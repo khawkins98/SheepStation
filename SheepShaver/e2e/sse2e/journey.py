@@ -353,10 +353,32 @@ def parse_active_emulators(
     return active
 
 
+def _shared_work_mode_allows_siblings() -> bool:
+    return (
+        os.environ.get("NS_E2E_WORK_AB") == "1"
+        and os.environ.get("NS_BOOT_ADMITTED") != "exclusive"
+        and not os.environ.get("NS_HOST_EXCLUSIVE_TOKEN")
+    )
+
+
 def host_contention_snapshot(
     exclude_pids: set[int] | frozenset[int] = frozenset(),
+    *,
+    allow_sibling_emulators: bool | None = None,
 ) -> dict[str, object]:
-    """Capture competing emulators and host saturation without modifying them."""
+    """Capture competing emulators and host saturation without modifying them.
+
+    Under exclusive/timing mode (``allow_sibling_emulators=False``), any
+    competing emulator or host load above logical CPU capacity fails
+    ``qualified``. Under shared work-count A/B mode (``allow_sibling_emulators=True``
+    or ``NS_E2E_WORK_AB=1`` without exclusive admission), sibling ``SheepShaver``
+    PIDs are recorded but do not fail ``qualified``.
+    """
+    allow_siblings = (
+        _shared_work_mode_allows_siblings()
+        if allow_sibling_emulators is None
+        else bool(allow_sibling_emulators)
+    )
     try:
         result = subprocess.run(
             ["ps", "-Ao", "pid=,pcpu=,args="],
@@ -368,6 +390,16 @@ def host_contention_snapshot(
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or f"ps exit {result.returncode}")
         active = parse_active_emulators(result.stdout, exclude_pids)
+        sibling_sheepshaver = [
+            entry
+            for entry in active
+            if Path(str(entry.get("command", "")).split(None, 1)[0]).name == "SheepShaver"
+        ]
+        disqualifying_emulators = (
+            [entry for entry in active if entry not in sibling_sheepshaver]
+            if allow_siblings
+            else active
+        )
         logical_cpus = os.cpu_count() or 1
         load_average = list(os.getloadavg())
         load_limit = logical_cpus * MAX_LOAD_PER_LOGICAL_CPU
@@ -380,7 +412,10 @@ def host_contention_snapshot(
             "load_qualified": load_qualified,
             "active_emulator_cpu_threshold_pct": ACTIVE_EMULATOR_CPU_PCT,
             "active_emulators": active,
-            "qualified": not active and load_qualified,
+            "sibling_emulators_allowed": allow_siblings,
+            "sibling_sheepshaver": sibling_sheepshaver,
+            "disqualifying_emulators": disqualifying_emulators,
+            "qualified": (not disqualifying_emulators) and (allow_siblings or load_qualified),
             "error": "",
         }
     except Exception as exc:
@@ -392,6 +427,9 @@ def host_contention_snapshot(
             "load_qualified": False,
             "active_emulator_cpu_threshold_pct": ACTIVE_EMULATOR_CPU_PCT,
             "active_emulators": [],
+            "sibling_emulators_allowed": allow_siblings,
+            "sibling_sheepshaver": [],
+            "disqualifying_emulators": [],
             "qualified": False,
             "error": str(exc),
         }

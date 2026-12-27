@@ -31,6 +31,7 @@ from sse2e import (
     uidump,
     vm_policy,
     waits,
+    work_count,
 )
 from sse2e.vnc import Vnc
 from sse2e.driver import UiDriver
@@ -707,13 +708,19 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
         }
         if native_map_enabled:
             extra_env.update({"NS_JIT_NATIVE_MAP": str(native_map_path)})
+        work_ab = os.environ.get("NS_E2E_WORK_AB") == "1"
+        if work_ab:
+            extra_env["NS_READY_CPU"] = "1"
+        shared_admission = shared_slot or work_ab
         slot_override = os.environ.get("NS_E2E_SLOT")
-        slot = int(slot_override) if slot_override is not None else (None if shared_slot else 3)
+        slot = int(slot_override) if slot_override is not None else (None if shared_admission else 3)
         runner = SlotRunner(media, dump_dir, slot, profile=PROFILE, extra_env=extra_env,
                             emulator_args=("--mousebus", "adb", "--noclipboard", "true"),
-                            slot_exclusive=not shared_slot, functional_admission=shared_slot)
-        if shared_slot:
+                            slot_exclusive=not shared_admission, functional_admission=shared_admission)
+        if shared_admission:
             result["boot_admission"] = runner.boot_admission
+        if work_ab:
+            result["work_ab"] = True
         runner.scored_log_files = scored_log_files
         runner.start()
         binary, metadata, launch = _validate_provenance(runner)
@@ -1128,6 +1135,8 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
         result["verified"] = True
         result["bootLogReceipts"] = fast_path.receipts(
             log, runner="appleworks-smoke", best_effort_warning=True)
+        if work_ab or "[READY-WORK]" in log:
+            result["work_counts"] = work_count.collect_boot_work_metrics(log)
         with runner.scored_publication(artifacts, result) as stage:
             _write_result(stage, result)
         timing_label = "qualified" if result["timing_qualified"] else "non-qualifying"

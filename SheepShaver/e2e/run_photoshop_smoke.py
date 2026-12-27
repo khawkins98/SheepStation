@@ -42,6 +42,7 @@ from sse2e import (
     uidump,
     vm_policy,
     waits,
+    work_count,
 )
 from sse2e.driver import UiDriver
 from sse2e.journey import (
@@ -581,20 +582,24 @@ def _run_smoke(run: dict[str, object]) -> int:
         shared_slot = bool(run.get("shared_slot"))
         if shared_slot and os.environ.get(REQUIRE_HEARTBEAT_QUIET_ENV):
             raise RuntimeError("--shared-slot is not admitted in scored heartbeat-quiet children")
+        work_ab = os.environ.get("NS_E2E_WORK_AB") == "1"
+        if work_ab:
+            extra_env["NS_READY_CPU"] = "1"
         shared_vmoff = shared_slot and not (vmon or coherent_vmon)
+        shared_admission = shared_vmoff or work_ab
         slot_override = run.get("slot_override")
         env_slot = os.environ.get("NS_E2E_SLOT")
         slot = (int(slot_override) if slot_override is not None
                 else int(env_slot) if env_slot is not None
-                else (None if shared_vmoff else 3))
+                else (None if shared_admission else 3))
         runner = SlotRunner(
             media, dump_dir, slot,
             profile=(VMON_PROFILE if vmon else
                      COHERENT_VMON_PROFILE if coherent_vmon else PROFILE),
             timeout=(VMON_SLOT_TIMEOUT if vmon else
                      COHERENT_VMON_SLOT_TIMEOUT if coherent_vmon else 360),
-            slot_exclusive=not (vmon or coherent_vmon or shared_vmoff),
-            **({"functional_admission": True} if shared_vmoff else {}),
+            slot_exclusive=not (vmon or coherent_vmon or shared_admission),
+            **({"functional_admission": True} if shared_admission else {}),
             extra_env=extra_env,
             # None unless the native arm is on, so an OFF launch is the legacy argv exactly.
             native=native if native is not None and native.mode == "on" else None,
@@ -605,6 +610,9 @@ def _run_smoke(run: dict[str, object]) -> int:
         )
         if shared_vmoff:
             result["shared_slot"] = True
+            result["boot_admission"] = runner.boot_admission
+        elif work_ab:
+            result["work_ab"] = True
             result["boot_admission"] = runner.boot_admission
         runner.scored_log_files = scored_log_files
         runner.start()
@@ -961,6 +969,8 @@ def _run_smoke(run: dict[str, object]) -> int:
             result["vm"] = _qualify_vm(log, vmon=coherent_vmon or vmon, source=source)
         result["bootLogReceipts"] = fast_path.receipts(
             log, runner="photoshop-smoke", best_effort_warning=True)
+        if work_ab or "[READY-WORK]" in log:
+            result["work_counts"] = work_count.collect_boot_work_metrics(log)
         with runner.scored_publication(artifacts, result) as stage:
             _write_result(stage, result)
         print(f"PASS: Photoshop 7.0.1 first launch ({result['launch_s']:.2f}s, "

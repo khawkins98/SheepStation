@@ -37,7 +37,8 @@ from sheeplib import profiles as profiles_mod  # noqa: E402
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (fast_path, finder_presentation, guest_clock, hle_span, native_nvram, newworld,
-                   observe, phase_profile, runner, session, shutdown_wait, system_alert, vm_policy)
+                   observe, phase_profile, runner, session, shutdown_wait, system_alert, vm_policy,
+                   work_count)
 from sse2e.rpc import METHOD_MOUSE_GRAB, RpcClient, RpcError, socket_path_from_log
 from sse2e.session import (
     CONSOLE_TRANSPORT_ENV,
@@ -1196,7 +1197,7 @@ def measured_run(args: argparse.Namespace) -> bool:
     functional-only additions (native NVRAM, the NM tracer), so those additions stay off."""
     return bool(args.ab_env or args.ab_pref or args.observer_campaign or args.aa_calibration
                 or args.host_exclusive or args.arm_label
-                or args.measurement_kind in {"timing", "observer"})
+                or args.measurement_kind in {"timing", "observer", "observer-work"})
 
 
 def arm_nm_reader(args: argparse.Namespace) -> None:
@@ -1605,9 +1606,17 @@ def ab_schedule(runs_per_arm: int, kind: str = "timing") -> tuple[str, ...]:
         return AB_SCHEDULE_3
     if kind == "observer" and runs_per_arm == 4:
         return OBSERVER_SCHEDULE_4
+    if kind == "observer-work" and runs_per_arm >= 1:
+        schedule: list[str] = []
+        for pair in range(runs_per_arm):
+            schedule.extend(("off", "on") if pair % 2 == 0 else ("on", "off"))
+        return tuple(schedule)
     if kind == "control" and runs_per_arm == 1:
         return AB_SCHEDULE_CONTROL
-    raise ValueError("timing A/B requires 3+3; observer A/B requires 4+4; control A/B requires 1+1")
+    raise ValueError(
+        "timing A/B requires 3+3; observer A/B requires 4+4; "
+        "observer-work A/B requires >=1; control A/B requires 1+1"
+    )
 
 
 def ab_env_arm_values(args: argparse.Namespace) -> dict[str, str]:
@@ -2142,11 +2151,13 @@ def run_ab(args: argparse.Namespace) -> int:
         "ab_kind": args.ab_kind,
         "comparison_kind": (
             "aa_calibration" if args.aa_calibration else
-            "observer_perturbation" if args.ab_kind == "observer" else "treatment"
+            "observer_perturbation" if args.ab_kind == "observer" else
+            "observer_work" if args.ab_kind == "observer-work" else "treatment"
         ),
         "timing_claim": args.ab_kind == "timing" and not args.aa_calibration,
         "performance_claim": args.ab_kind == "timing" and not args.aa_calibration,
-        "treatment_claim": args.ab_kind != "observer" and not args.aa_calibration,
+        "treatment_claim": args.ab_kind not in {"observer", "observer-work"} and not args.aa_calibration,
+        "work_count_claim": False,
         # Promote this only after liveness, pair arithmetic, and host-isolation
         # qualification all pass. Recording the intended comparison as a claim
         # on an inconclusive batch would turn missing evidence into evidence.
@@ -2227,6 +2238,55 @@ def run_ab(args: argparse.Namespace) -> int:
         except ValueError as exc:
             verdict, reason, code = "INCONCLUSIVE", str(exc), 4
             summary["verdict"], summary["reason"] = verdict, reason
+    elif complete and code == 0 and args.ab_kind == "observer-work":
+        work_records: dict[str, list[dict[str, object]]] = {"off": [], "on": []}
+        for arm in ("off", "on"):
+            value = env_arm_values[arm]
+            arm_env = ab_arm_overlays(args.env, args.ab_env, value)
+            arm_prefs = ([*args.pref,
+                          f"{args.ab_pref}={'true' if arm == 'on' else 'false'}"]
+                         if args.ab_pref else list(args.pref))
+            for idx, child_res in enumerate(arm_results[arm]):
+                wc = child_res.get("work_counts")
+                if not isinstance(wc, dict):
+                    artifact_log = Path(arm_artifacts[arm][idx]).with_name("boot.log")
+                    if artifact_log.is_file():
+                        wc = work_count.collect_boot_work_metrics(
+                            artifact_log.read_text(errors="replace"))
+                    else:
+                        wc = {"fastpath_state": "UNMEASURED"}
+                work_records[arm].append(wc)
+            arms[arm] = {
+                "runs": len(arm_results[arm]),
+                "env": arm_env,
+                "command_line_prefs": arm_prefs,
+                "run_exit_codes": arm_codes[arm],
+                "artifacts": arm_artifacts[arm],
+                "telemetry": [result.get("telemetry", {}) for result in arm_results[arm]],
+                "work_counts": work_records[arm],
+            }
+            if all(isinstance(r.get("host_seconds"), dict) and "launch_to_ready" in r["host_seconds"]
+                   for r in arm_results[arm]):
+                arms[arm].update(newworld.summarize_timings(arm_results[arm]))
+        work_summary = work_count.summarize_work_ab(work_records, arm_keys=("off", "on"))
+        summary["work_counts"] = work_summary
+        summary["work_qualified"] = bool(work_summary["qualified"])
+        summary["qualification_reasons"] = list(work_summary["reasons"])
+        if not work_summary["qualified"]:
+            has_off_or_mask = any(
+                rec.get("fastpath_state") == "OFF"
+                or (isinstance(rec.get("fastpath"), dict)
+                    and rec["fastpath"].get("dispatch_observe_mask_zero") is False)
+                for arm_list in work_records.values()
+                for rec in arm_list
+            )
+            detail = "; ".join(work_summary["reasons"])
+            if has_off_or_mask:
+                verdict, reason, code = "FAIL", f"observer-work A/B disqualified: {detail}", 3
+            else:
+                verdict, reason, code = "INCONCLUSIVE", f"observer-work A/B disqualified: {detail}", 4
+        else:
+            summary["work_count_claim"] = not args.aa_calibration
     if validation_error:
         summary["comparison_refusal"] = validation_error
     verdict, reason, code = qualify_lifecycle_result(summary, verdict, reason, code)
@@ -2267,6 +2327,11 @@ def run_ab(args: argparse.Namespace) -> int:
                   "no treatment claim", flush=True)
         else:
             print("PASS: counterbalanced OFF/ON 3+3 lifecycle timing A/B", flush=True)
+    elif code == 0 and args.ab_kind == "observer-work":
+        work_summary = summary.get("work_counts")
+        cluster = work_summary.get("j2i_matched_cluster") if isinstance(work_summary, dict) else None
+        print(f"PASS: shared observer-work OFF/ON {args.runs}+{args.runs} "
+              f"(fastpath=LIVE, j2i_cluster={cluster}); no timing claim", flush=True)
     elif code == 0:
         print("PASS: OFF/ON 1+1 lifecycle control A/B; no timing claim", flush=True)
     else:
@@ -2516,9 +2581,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="exact --ab-env ON value (default depends on measurement kind)")
     parser.add_argument("--ab-pref", metavar="NAME",
                         help="run OFF/ON using preference NAME=false/true; requires --ab-kind")
-    parser.add_argument("--ab-kind", choices=("timing", "observer", "control"),
+    parser.add_argument("--ab-kind", choices=("timing", "observer", "observer-work", "control"),
                         help=("timing is observer-free 3+3; observer measures one "
                               "admitted composite observer at drift-balanced 4+4; "
+                              "observer-work is shared-admission work-count A/B with NS_READY_CPU=1; "
                               "control is diagnostic 1+1"))
     parser.add_argument("--aa-calibration", action="store_true",
                         help="run timing A/A with identical explicit --ab-env values; never claims a treatment")
@@ -2528,7 +2594,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vm-treatment-unset", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--arm-label", choices=("off", "on"),
                         help=argparse.SUPPRESS)
-    parser.add_argument("--measurement-kind", choices=("timing", "observer", "control"),
+    parser.add_argument("--measurement-kind", choices=("timing", "observer", "observer-work", "control"),
                         help=argparse.SUPPRESS)
     parser.add_argument("--baseline-manifest", type=Path,
                         help="reuse baseline evidence generated by a parent repeat batch")
@@ -2574,14 +2640,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.wait_finder_scene or args.qualify_finder_presentation:
         if not math.isfinite(args.boot_timeout) or args.boot_timeout <= 0:
             parser.error("Finder scene readiness requires a finite positive --boot-timeout")
-        if (args.ab_kind in {"timing", "observer"} or args.observer_campaign
-                or args.aa_calibration or args.measurement_kind in {"timing", "observer"}):
+        if (args.ab_kind in {"timing", "observer", "observer-work"} or args.observer_campaign
+                or args.aa_calibration or args.measurement_kind in {"timing", "observer", "observer-work"}):
             parser.error("Finder scene readiness is functional-only, not timing/observer qualification")
     # Functional ownership must not silently become performance evidence. The
     # slot lease prevents competing guests; it does not qualify host CPU load.
-    if args.slot_exclusive and (args.host_exclusive or args.ab_kind in {"timing", "observer"}
+    if args.slot_exclusive and (args.host_exclusive or args.ab_kind in {"timing", "observer", "observer-work"}
                                 or args.observer_campaign or args.aa_calibration
-                                or args.measurement_kind in {"timing", "observer"}):
+                                or args.measurement_kind in {"timing", "observer", "observer-work"}):
         parser.error("--slot-exclusive is functional-only; use --host-exclusive for timing/observer qualification")
     if args.boot_phase_sample:
         # The sampler needs the semantic markers to establish its window. Keep
@@ -2651,10 +2717,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.ab_pref and not ENV_NAME_RE.fullmatch(args.ab_pref):
             parser.error(f"--ab-pref must be a preference name, got {args.ab_pref!r}")
         if not args.ab_kind:
-            parser.error("--ab-env/--ab-pref requires --ab-kind timing, observer, or control")
-        required_runs = 4 if args.ab_kind == "observer" else 3 if args.ab_kind == "timing" else 1
-        if args.runs != required_runs:
-            parser.error(f"--ab-kind {args.ab_kind} requires --runs {required_runs}")
+            parser.error("--ab-env/--ab-pref requires --ab-kind timing, observer, observer-work, or control")
+        if args.ab_kind == "observer-work":
+            if args.runs < 1:
+                parser.error("--ab-kind observer-work requires --runs >= 1")
+        else:
+            required_runs = 4 if args.ab_kind == "observer" else 3 if args.ab_kind == "timing" else 1
+            if args.runs != required_runs:
+                parser.error(f"--ab-kind {args.ab_kind} requires --runs {required_runs}")
         if args.ab_env and any(overlay.partition("=")[0] == args.ab_env for overlay in args.env):
             parser.error("--ab-env must not also appear in a common --env overlay")
         if args.ab_env:
@@ -2672,6 +2742,19 @@ def main(argv: list[str] | None = None) -> int:
             conflicts = timing_observer_conflicts(args.env)
             if conflicts:
                 parser.error("timing A/B forbids observer gates: " + ", ".join(conflicts))
+        elif args.ab_kind == "observer-work":
+            if args.ab_env == "NS_READY_CPU":
+                parser.error("observer-work A/B reserves NS_READY_CPU=1 for work-count receipts")
+            if args.ab_env in TIMING_OBSERVER_GATES:
+                parser.error(f"observer-work A/B forbids timing-heavy observer gate {args.ab_env!r}")
+            conflicts = timing_observer_conflicts(args.env)
+            if conflicts:
+                parser.error("observer-work A/B forbids observer gates: " + ", ".join(conflicts))
+            existing_ready_cpu = env_values(args.env).get("NS_READY_CPU")
+            if existing_ready_cpu is not None and existing_ready_cpu != "1":
+                parser.error("observer-work A/B requires NS_READY_CPU=1")
+            if existing_ready_cpu is None:
+                args.env = [*args.env, "NS_READY_CPU=1"]
         elif args.ab_kind == "observer":
             if not args.host_exclusive:
                 parser.error("observer A/B requires --host-exclusive")
@@ -2715,8 +2798,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--observer-campaign requires --ab-kind observer")
     if args.observer_campaign and args.aa_calibration:
         parser.error("--observer-campaign owns its A/A; do not add --aa-calibration")
-    if args.aa_calibration and args.ab_kind not in {"timing", "observer"}:
-        parser.error("--aa-calibration requires --ab-kind timing or observer")
+    if args.aa_calibration and args.ab_kind not in {"timing", "observer", "observer-work"}:
+        parser.error("--aa-calibration requires --ab-kind timing, observer, or observer-work")
     if bool(args.arm_label) != bool(args.measurement_kind):
         parser.error("internal A/B children require both arm and measurement labels")
     if args.host_exclusive and not args.host_exclusive_child:
@@ -3146,6 +3229,26 @@ def main(argv: list[str] | None = None) -> int:
                         verdict = "FAIL"
                         reason = f"lifecycle clock qualification failed: {clock.reason}"
                         code = 3
+                    if args.measurement_kind == "observer-work" or "[READY-WORK]" in log_text:
+                        wc = work_count.collect_boot_work_metrics(log_text)
+                        result["work_counts"] = wc
+                        if args.measurement_kind == "observer-work" and verdict == "PASS" and not wc["qualified"]:
+                            is_off_or_mask = (
+                                wc.get("fastpath_state") == "OFF"
+                                or (
+                                    isinstance(wc.get("fastpath"), dict)
+                                    and wc["fastpath"].get("dispatch_observe_mask_zero") is False
+                                )
+                            )
+                            detail = "; ".join(wc["reasons"])
+                            if is_off_or_mask:
+                                verdict = "FAIL"
+                                reason = f"observer-work fast-path/mask check failed: {detail}"
+                                code = 3
+                            else:
+                                verdict = "INCONCLUSIVE"
+                                reason = f"observer-work receipts incomplete: {detail}"
+                                code = 4
 
             try:
                 artifact_refusal = final_artifact_refusal(lifecycle_guard, collect_artifacts)

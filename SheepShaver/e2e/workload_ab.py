@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from pathlib import Path
@@ -9,16 +10,94 @@ import re
 import signal
 import statistics
 import subprocess
-from typing import Callable
+from typing import Any, Callable, Mapping, Sequence
 
-from run_newworld import HostExclusiveError, HostExclusiveLease
+from run_newworld import HostExclusiveError, HostExclusiveLease, TIMING_OBSERVER_GATES
 from run_newworld_benchmark import (
     HEARTBEAT_QUIET_ENV, REQUIRE_HEARTBEAT_QUIET_ENV,
 )
+from sse2e import work_count
+from sse2e.session import BootAdmissionError, _shared_boot_admission
 
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+WORK_AB_ENV = "NS_E2E_WORK_AB"
+READY_CPU_ENV = "NS_READY_CPU"
+
+
+def is_work_ab_enabled() -> bool:
+    """Return True when shared work-count A/B mode is requested."""
+    return os.environ.get(WORK_AB_ENV) == "1"
+
+
+def work_ab_treatment_conflict(name: str) -> str | None:
+    """Reject treatment variables that collide with work-count or timing observers."""
+    if name == READY_CPU_ENV:
+        return (f"{READY_CPU_ENV}=1 is armed by shared work-count A/B mode "
+                "and cannot be the treatment variable")
+    if name in TIMING_OBSERVER_GATES:
+        return (f"timing-heavy observer gate {name} is forbidden in shared "
+                "work-count A/B mode")
+    return None
+
+
+def call_contention_snapshot(fn: Callable[..., dict[str, object]],
+                             *, allow_sibling_emulators: bool) -> dict[str, object]:
+    """Call host_contention_snapshot while tolerating 0-arg test fakes."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "allow_sibling_emulators" in params:
+        return fn(allow_sibling_emulators=allow_sibling_emulators)
+    return fn()
+
+
+def _is_sibling_sheepshaver(entry: object) -> bool:
+    if isinstance(entry, Mapping):
+        cmd = str(entry.get("command", ""))
+        exe = Path(cmd.split(None, 1)[0]).name if cmd.strip() else ""
+        return exe == "SheepShaver"
+    return str(entry).startswith("SheepShaver")
+
+
+def contention_snapshot_qualified(snapshot: Mapping[str, object],
+                                  *, allow_sibling_emulators: bool) -> bool:
+    """Evaluate a host contention snapshot under exclusive vs shared work admission."""
+    if not allow_sibling_emulators:
+        return snapshot.get("qualified") is True
+    if snapshot.get("qualified") is True:
+        return True
+    disqualifying = snapshot.get("disqualifying_emulators")
+    if isinstance(disqualifying, list):
+        non_sibling = [
+            entry for entry in disqualifying
+            if not _is_sibling_sheepshaver(entry)
+        ]
+        return not non_sibling
+    return False
+
+
+def extract_child_work_counts(result: Mapping[str, Any] | None,
+                              artifact: Path,
+                              log_name: str = "boot.log") -> dict[str, Any] | None:
+    """Read or parse per-run work-count receipts from a child workload artifact."""
+    if isinstance(result, Mapping) and isinstance(result.get("work_counts"), Mapping):
+        return dict(result["work_counts"])
+    candidates = [artifact / log_name]
+    for fallback in ("boot.log", "emulator.log"):
+        path = artifact / fallback
+        if path not in candidates:
+            candidates.append(path)
+    for path in candidates:
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        if "[READY-WORK]" in text or "[JIT-FASTPATH]" in text or "[DISPATCH-OBSERVE]" in text:
+            return work_count.collect_boot_work_metrics(text)
+    return None
 
 
 def run_owned_child(command: list[str], *, env: dict[str, str]) -> int:
@@ -207,6 +286,120 @@ def run_host_exclusive_batch(
         print(f"INCONCLUSIVE: {failure}", flush=True)
     elif problem:
         print(f"INCONCLUSIVE: {problem}", flush=True)
+    if unexpected is not None:
+        raise unexpected
+    return code
+
+
+def apply_shared_work_evidence(summary: dict[str, object],
+                               admission: dict[str, object],
+                               *, failure: str = "") -> str:
+    """Persist shared boot admission evidence and disallow timing claims."""
+    summary["admission"] = "shared"
+    summary["shared_admission"] = admission
+    summary["timing_qualified"] = False
+    summary["timing_claim"] = False
+    summary["performance_claim"] = False
+    summary["treatment_claim"] = False
+    if failure:
+        summary["work_qualified"] = False
+        summary["work_count_claim"] = False
+        reasons = summary.setdefault("qualification_reasons", [])
+        if isinstance(reasons, list) and failure not in reasons:
+            reasons.append(failure)
+    return failure
+
+
+def apply_work_ab_qualification(
+    summary: dict[str, Any],
+    arm_records: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    arm_keys: tuple[str, str] = ("off", "on"),
+) -> dict[str, Any]:
+    """Summarize and qualify work-count A/B metrics on a workload summary."""
+    work_summary = work_count.summarize_work_ab(arm_records, arm_keys=arm_keys)
+    summary["measurement_kind"] = "observer-work"
+    summary.setdefault("admission", "shared")
+    summary["work_counts"] = work_summary
+    qualified = bool(work_summary["qualified"] and summary.get("complete"))
+    summary["work_qualified"] = qualified
+    summary["work_count_claim"] = qualified
+    summary["timing_qualified"] = False
+    summary["timing_claim"] = False
+    summary["performance_claim"] = False
+    summary["treatment_claim"] = False
+    reasons = summary.setdefault("qualification_reasons", [])
+    if isinstance(reasons, list):
+        for reason in work_summary.get("reasons", []):
+            if reason not in reasons:
+                reasons.append(reason)
+    return work_summary
+
+
+def run_shared_work_batch(
+        *, main: Callable[[], int], experiment_id: str, batch: Path,
+        runs: int, treatment_env: str, a_value: str, b_value: str,
+        calibration: bool = False,
+        admission_probe: Callable[[], dict[str, object]] | None = None) -> int:
+    """Run a work-count A/B batch under shared boot admission (no HostExclusiveLease)."""
+    if not SAFE_ID.fullmatch(experiment_id):
+        return main()
+    os.environ["NS_E2E_EXPERIMENT_ID"] = experiment_id
+    if (batch.exists() or runs < 1
+            or not valid_experiment(treatment_env, a_value, b_value,
+                                    calibration=calibration)
+            or work_ab_treatment_conflict(treatment_env)):
+        return main()
+
+    probe = admission_probe or (lambda: _shared_boot_admission(allow_exclusive=True))
+    try:
+        admission = dict(probe())
+    except BootAdmissionError as exc:
+        print(f"INCONCLUSIVE: {exc}", flush=True)
+        return 4
+
+    prior_work_ab = os.environ.get(WORK_AB_ENV)
+    os.environ[WORK_AB_ENV] = "1"
+    failure = ""
+    unexpected: BaseException | None = None
+    code = 4
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        code = 130
+        failure = "shared work-count run cancelled before completion"
+    except BaseException as exc:
+        unexpected = exc
+        failure = f"batch raised {type(exc).__name__}: {exc}"
+    finally:
+        if prior_work_ab is None:
+            os.environ.pop(WORK_AB_ENV, None)
+        else:
+            os.environ[WORK_AB_ENV] = prior_work_ab
+
+    if batch.exists():
+        (batch / "shared-admission.json").write_text(
+            json.dumps(admission, indent=2, sort_keys=True) + "\n")
+        summary_path = batch / "summary.json"
+        try:
+            summary = json.loads(summary_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            summary = {
+                "schema_version": 1,
+                "experiment_id": experiment_id,
+                "complete": False,
+                "work_qualified": False,
+                "qualification_reasons": [],
+            }
+        apply_shared_work_evidence(summary, admission, failure=failure)
+        if failure:
+            summary["failure"] = failure
+        summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+        if not summary.get("work_qualified", False) and code == 0:
+            code = 4
+
+    if failure:
+        print(f"INCONCLUSIVE: {failure}", flush=True)
     if unexpected is not None:
         raise unexpected
     return code

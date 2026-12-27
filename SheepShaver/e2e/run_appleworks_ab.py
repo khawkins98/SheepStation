@@ -10,14 +10,19 @@ import sys
 import time
 
 from run_appleworks_smoke import DEFAULT_DISK, EXPECTED_REPLACEMENTS
-from run_newworld import HostExclusiveLease
+from run_newworld import HostExclusiveLease, timing_observer_conflicts
 from run_newworld_benchmark import (
     EMULATOR, UNSET_TREATMENT_VALUE, ab_schedule, file_sha256, git_revision,
 )
 from run_newworld_workload import _host_contention_snapshot
 from workload_ab import (
-    ENV_NAME, SAFE_ID, apply_host_exclusive_evidence, run_host_exclusive_batch,
-    run_owned_child, summarize, valid_experiment, verified_heartbeat_quiet,
+    ENV_NAME, READY_CPU_ENV, SAFE_ID, WORK_AB_ENV,
+    apply_host_exclusive_evidence, apply_work_ab_qualification,
+    call_contention_snapshot, contention_snapshot_qualified,
+    extract_child_work_counts, is_work_ab_enabled,
+    run_host_exclusive_batch, run_owned_child, run_shared_work_batch,
+    summarize, valid_experiment, verified_heartbeat_quiet,
+    work_ab_treatment_conflict,
 )
 
 
@@ -34,9 +39,12 @@ _apply_host_exclusive_evidence = apply_host_exclusive_evidence
 
 
 def main() -> int:
+    work_ab = is_work_ab_enabled()
     runs = int(os.environ.get("NS_E2E_APPLEWORKS_RUNS", "3"))
-    if runs < 2:
-        print("FAIL: AppleWorks A/B requires at least two runs per arm")
+    min_runs = 1 if work_ab else 2
+    if runs < min_runs:
+        print(f"FAIL: AppleWorks {'work-count ' if work_ab else ''}A/B requires at least "
+              f"{min_runs} run{'s' if min_runs != 1 else ''} per arm")
         return 2
     treatment_env = os.environ.get("NS_E2E_AB_ENV", "")
     values = {
@@ -54,6 +62,16 @@ def main() -> int:
         else:
             print("FAIL: A/B values must be distinct, non-empty, and whitespace-free")
         return 2
+    if work_ab:
+        conflict = work_ab_treatment_conflict(treatment_env)
+        if conflict:
+            print(f"FAIL: {conflict}")
+            return 2
+        conflicts = timing_observer_conflicts([f"{treatment_env}={values['A']}"])
+        if conflicts:
+            print(f"FAIL: timing-heavy observer gate(s) forbidden in observer-work mode: "
+                  f"{', '.join(conflicts)}")
+            return 2
     if not SAFE_ID.fullmatch(experiment_id):
         print(f"FAIL: unsafe experiment id: {experiment_id!r}")
         return 2
@@ -104,14 +122,20 @@ def main() -> int:
         })
         if values[arm] == UNSET_TREATMENT_VALUE:
             child_env.pop(treatment_env, None)
-        print(f"\n=== AppleWorks Change All {'A/A' if calibration else 'A/B'} "
+        if work_ab:
+            child_env[WORK_AB_ENV] = "1"
+            child_env[READY_CPU_ENV] = "1"
+        print(f"\n=== AppleWorks Change All {'work-count ' if work_ab else ''}"
+              f"{'A/A' if calibration else 'A/B'} "
               f"{position}/{len(schedule)} "
               f"arm={arm} {treatment_env}={values[arm]} ===", flush=True)
-        contention_before = _host_contention_snapshot()
+        contention_before = call_contention_snapshot(
+            _host_contention_snapshot, allow_sibling_emulators=work_ab)
         code = run_owned_child(
             [sys.executable, str(HERE / "run_appleworks_smoke.py")],
             env=child_env)
-        contention_after = _host_contention_snapshot()
+        contention_after = call_contention_snapshot(
+            _host_contention_snapshot, allow_sibling_emulators=work_ab)
         result_path = artifact / "result.json"
         result = json.loads(result_path.read_text()) if result_path.is_file() else None
         activity = ((result or {}).get("host_contention", {})
@@ -123,7 +147,8 @@ def main() -> int:
             "after": contention_after,
         }
         contention_qualified = all(
-            snapshot.get("qualified") for snapshot in snapshots.values())
+            contention_snapshot_qualified(snapshot, allow_sibling_emulators=work_ab)
+            for snapshot in snapshots.values())
         error = ""
         if code != 0:
             error = f"child exit {code}"
@@ -145,6 +170,10 @@ def main() -> int:
             error = "child timing was not observer-free"
         elif not result.get("verified") or not result.get("clean_shutdown"):
             error = "lifecycle lacked verified result or authentic clean shutdown"
+        work_metrics = (
+            extract_child_work_counts(result, artifact, log_name="emulator.log")
+            if not error else None
+        )
         record = {
             "position": position,
             "arm": arm,
@@ -156,6 +185,8 @@ def main() -> int:
             "host_contention": {"qualified": contention_qualified, **snapshots},
             "result": result,
         }
+        if work_metrics is not None:
+            record["work_counts"] = work_metrics
         records.append(record)
         if error:
             failure = f"position {position}: {error}"
@@ -176,7 +207,22 @@ def main() -> int:
         record["host_contention"]["qualified"] for record in records))
     max_cv = max((float(arm.get("cv_pct", 100.0)) for arm in arms.values()),
                  default=100.0)
-    timing_qualified = bool(complete and contention_qualified and max_cv < 5.0)
+    if work_ab:
+        timing_qualified = False
+        reasons = []
+        if not complete:
+            reasons.append("batch incomplete")
+        if not contention_qualified:
+            reasons.append("foreign non-sibling emulator observed")
+    else:
+        timing_qualified = bool(complete and contention_qualified and max_cv < 5.0)
+        reasons = []
+        if not complete:
+            reasons.append("batch incomplete")
+        if not contention_qualified:
+            reasons.append("competing emulator or saturated host observed")
+        if max_cv >= 5.0:
+            reasons.append(f"Change All CV {max_cv:.2f}% >= 5%")
     comparison: dict[str, object] = {"pair_deltas_pct": pair_deltas}
     if arms["A"] and arms["B"]:
         a_median = float(arms["A"]["median"])
@@ -189,13 +235,6 @@ def main() -> int:
         if not calibration:
             comparison["all_pairs_favor_b"] = bool(
                 pair_deltas and all(delta < 0 for delta in pair_deltas))
-    reasons = []
-    if not complete:
-        reasons.append("batch incomplete")
-    if not contention_qualified:
-        reasons.append("competing emulator or saturated host observed")
-    if max_cv >= 5.0:
-        reasons.append(f"Change All CV {max_cv:.2f}% >= 5%")
     summary = {
         "schema_version": 1,
         "experiment_kind": "aa" if calibration else "ab",
@@ -218,8 +257,44 @@ def main() -> int:
         "qualification_reasons": reasons,
         "failure": failure,
     }
+    if work_ab:
+        accepted_records = [record for record in records if record["accepted"]]
+        arm_work_records = {
+            arm_key: [
+                record["work_counts"]
+                for record in accepted_records
+                if record["arm"] == arm_key and isinstance(record.get("work_counts"), dict)
+            ]
+            for arm_key in ("A", "B")
+        }
+        work_summary = apply_work_ab_qualification(
+            summary, arm_work_records, arm_keys=("A", "B"))
+        if not contention_qualified:
+            summary["work_qualified"] = False
+            summary["work_count_claim"] = False
+        if calibration:
+            summary["baseline_qualification"] = (
+                "qualified" if summary["work_qualified"] else "non_qualifying")
     summary_path = batch / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+    if work_ab:
+        print(f"\nAppleWorks Change All work-count {'A/A' if calibration else 'A/B'}: "
+              f"{'QUALIFIED' if summary['work_qualified'] else 'NON-QUALIFYING'}")
+        print(json.dumps({
+            "work_counts": summary["work_counts"],
+            "reasons": summary["qualification_reasons"],
+        }, indent=2, sort_keys=True))
+        print(f"summary: {summary_path}")
+        if not complete:
+            return 1
+        if not summary["work_qualified"]:
+            off_or_mask = any(
+                state != "LIVE"
+                for states in work_summary.get("fastpath_states", {}).values()
+                for state in states
+            ) or any("g_dispatch_observe_mask" in r for r in work_summary.get("reasons", []))
+            return 3 if off_or_mask else 4
+        return 0
     print(f"\nAppleWorks Change All {'A/A' if calibration else 'A/B'}: "
           f"{'QUALIFIED' if timing_qualified else 'NON-QUALIFYING'}")
     print(json.dumps({"arms": arms, "comparison": comparison, "reasons": reasons},
@@ -240,6 +315,12 @@ def run() -> int:
         runs = int(os.environ.get("NS_E2E_APPLEWORKS_RUNS", "3"))
     except ValueError:
         return main()
+    if is_work_ab_enabled():
+        return run_shared_work_batch(
+            main=main, experiment_id=experiment_id, batch=batch, runs=runs,
+            treatment_env=treatment_env, a_value=a_value, b_value=b_value,
+            calibration=calibration,
+        )
     return run_host_exclusive_batch(
         main=main, experiment_id=experiment_id, batch=batch, runs=runs,
         treatment_env=treatment_env, a_value=a_value, b_value=b_value,
@@ -249,4 +330,6 @@ def run() -> int:
 
 
 if __name__ == "__main__":
+    if "--work-ab" in sys.argv[1:]:
+        os.environ[WORK_AB_ENV] = "1"
     raise SystemExit(run())

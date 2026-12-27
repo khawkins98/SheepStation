@@ -14,9 +14,11 @@
 	game-lifecycle-gate sacrifice-lifecycle-gate sacrifice-fatal-frontier-gate \
 	e2e-newworld-workload e2e-newworld-workload-ab e2e-newworld-photoshop \
 	e2e-newworld-photoshop-vmoff e2e-newworld-photoshop-aa e2e-newworld-photoshop-ab \
+	e2e-newworld-photoshop-work-ab \
 	e2e-newworld-appleworks e2e-newworld-appleworks-aa e2e-newworld-appleworks-ab \
+	e2e-newworld-appleworks-work-ab \
 	e2e-newworld-bench e2e-newworld-bench-ab e2e-newworld-bench-profile \
-	e2e-newworld-jit-profile e2e-newworld-restart e2e-newworld-persistence \
+	e2e-newworld-jit-profile e2e-newworld-work-ab e2e-newworld-restart e2e-newworld-persistence \
 	e2e-newworld-native-install e2e-installed-target e2e-hilite-persistence \
 	e2e-siliconsheep-native-install e2e-siliconsheep-install e2e-installer-canary \
 	e2e-webview-variations e2e-webview-standard-resize e2e-webview-ati-resize \
@@ -184,16 +186,42 @@ e2e-newworld-appleworks-aa: build-ss e2e/.venv/.installed
 		.venv/bin/python run_appleworks_ab.py
 
 e2e-newworld-appleworks-ab: build-ss e2e/.venv/.installed
+ifeq ($(WORK_AB),1)
+	cd e2e && NS_E2E_WORK_AB=1 NS_E2E_AB_ENV='$(AB_ENV)' NS_E2E_AB_A='$(AB_A)' \
+		NS_E2E_AB_B='$(AB_B)' NS_E2E_EXPERIMENT_ID='$(EXPERIMENT_ID)' \
+		NS_E2E_APPLEWORKS_RUNS=$(if $(RUNS),$(RUNS),3) \
+		$(NS_E2E_ADMIT) .venv/bin/python run_appleworks_ab.py
+else
 	cd e2e && NS_E2E_AB_ENV='$(AB_ENV)' NS_E2E_AB_A='$(AB_A)' \
 		NS_E2E_AB_B='$(AB_B)' NS_E2E_EXPERIMENT_ID='$(EXPERIMENT_ID)' \
 		NS_E2E_APPLEWORKS_RUNS=$(if $(RUNS),$(RUNS),3) \
 		.venv/bin/python run_appleworks_ab.py
+endif
+
+e2e-newworld-appleworks-work-ab: build-ss e2e/.venv/.installed
+	cd e2e && NS_E2E_WORK_AB=1 NS_E2E_AB_ENV='$(AB_ENV)' NS_E2E_AB_A='$(AB_A)' \
+		NS_E2E_AB_B='$(AB_B)' NS_E2E_EXPERIMENT_ID='$(EXPERIMENT_ID)' \
+		NS_E2E_APPLEWORKS_RUNS=$(if $(RUNS),$(RUNS),3) \
+		$(NS_E2E_ADMIT) .venv/bin/python run_appleworks_ab.py
 
 e2e-newworld-photoshop-ab: build-ss e2e/.venv/.installed
+ifeq ($(WORK_AB),1)
+	cd e2e && NS_E2E_WORK_AB=1 NS_E2E_AB_ENV='$(AB_ENV)' NS_E2E_AB_A='$(AB_A)' \
+		NS_E2E_AB_B='$(AB_B)' NS_E2E_EXPERIMENT_ID='$(EXPERIMENT_ID)' \
+		NS_E2E_PHOTOSHOP_RUNS=$(if $(RUNS),$(RUNS),3) \
+		$(NS_E2E_ADMIT) .venv/bin/python run_photoshop_ab.py
+else
 	cd e2e && NS_E2E_AB_ENV='$(AB_ENV)' NS_E2E_AB_A='$(AB_A)' \
 		NS_E2E_AB_B='$(AB_B)' NS_E2E_EXPERIMENT_ID='$(EXPERIMENT_ID)' \
 		NS_E2E_PHOTOSHOP_RUNS=$(if $(RUNS),$(RUNS),3) \
 		.venv/bin/python run_photoshop_ab.py
+endif
+
+e2e-newworld-photoshop-work-ab: build-ss e2e/.venv/.installed
+	cd e2e && NS_E2E_WORK_AB=1 NS_E2E_AB_ENV='$(AB_ENV)' NS_E2E_AB_A='$(AB_A)' \
+		NS_E2E_AB_B='$(AB_B)' NS_E2E_EXPERIMENT_ID='$(EXPERIMENT_ID)' \
+		NS_E2E_PHOTOSHOP_RUNS=$(if $(RUNS),$(RUNS),3) \
+		$(NS_E2E_ADMIT) .venv/bin/python run_photoshop_ab.py
 
 e2e-newworld-photoshop-aa: build-ss e2e/.venv/.installed
 	cd e2e && NS_E2E_AA=1 NS_E2E_AB_ENV=NS_E2E_CALIBRATION_CONTROL \
@@ -211,27 +239,49 @@ e2e-newworld-workload-ab: build-ss e2e/.venv/.installed
 		.venv/bin/python run_newworld_workload.py $(if $(WORKLOAD),$(WORKLOAD),pinball-smoke)
 
 e2e-newworld-bench: build-ss e2e/.venv/.installed
-	cd e2e && NS_E2E_RUNS=$(if $(RUNS),$(RUNS),1) .venv/bin/python run_newworld_benchmark.py
+	cd e2e && NS_E2E_RUNS=$(if $(RUNS),$(RUNS),1) $(NS_E2E_ADMIT_EXCLUSIVE) .venv/bin/python run_newworld_benchmark.py
 
 e2e-newworld-bench-ab: build-ss e2e/.venv/.installed
 	cd e2e && NS_E2E_AB=1 NS_E2E_AB_ENV='$(AB_ENV)' NS_E2E_AB_A='$(AB_A)' \
 		NS_E2E_AB_B='$(AB_B)' NS_E2E_EXPERIMENT_ID='$(EXPERIMENT_ID)' \
-		NS_E2E_RUNS=$(if $(RUNS),$(RUNS),3) .venv/bin/python run_newworld_benchmark.py
+		NS_E2E_RUNS=$(if $(RUNS),$(RUNS),3) $(NS_E2E_ADMIT_EXCLUSIVE) .venv/bin/python run_newworld_benchmark.py
 
 e2e-newworld-bench-profile: build-ss e2e/.venv/.installed
 	cd e2e && NS_E2E_PHASE_PROFILE=1 \
 		NS_E2E_HOST_SAMPLE_SECONDS=$(if $(HOST_SAMPLE_SECONDS),$(HOST_SAMPLE_SECONDS),0) \
-		.venv/bin/python run_newworld_benchmark.py
+		$(NS_E2E_ADMIT_EXCLUSIVE) .venv/bin/python run_newworld_benchmark.py
 
 # #911 observer-cost protocol. Build explicitly before invoking this target:
 # compiling as a Make prerequisite would happen before the Python runner owns
 # the machine-wide lease and could perturb another contributor's active batch.
 # The runner fails closed on a stale binary. OFF is genuine absence because
 # NAME=0 would still arm presence-based observers and forge a control.
+# Shared work-count A/B mode (WORK_AB=1 or e2e-newworld-work-ab) runs under
+# $(NS_E2E_ADMIT) with NS_READY_CPU=1 and [JIT-FASTPATH] state=LIVE instead of
+# --host-exclusive / HostExclusiveLease.
 e2e-newworld-jit-profile:
+ifeq ($(WORK_AB),1)
+	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_newworld.py \
+		--profile $(if $(PROFILE),$(PROFILE),newworld-e2e-v0228) \
+		--runs $(if $(RUNS),$(RUNS),3) \
+		--ab-env '$(if $(AB_ENV),$(AB_ENV),NS_NO_CHAIN)' \
+		$(if $(AB_A),--ab-off-value '$(AB_A)',) \
+		$(if $(AB_B),--ab-on-value '$(AB_B)',) \
+		--ab-kind observer-work
+else
 	cd e2e && .venv/bin/python run_newworld.py --profile newworld-e2e --runs 4 \
 		--ab-env NS_JIT_PROFILE --ab-kind observer \
 		--observer-campaign --host-exclusive
+endif
+
+e2e-newworld-work-ab: build-ss e2e/.venv/.installed
+	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_newworld.py \
+		--profile $(if $(PROFILE),$(PROFILE),newworld-e2e-v0228) \
+		--runs $(if $(RUNS),$(RUNS),3) \
+		--ab-env '$(AB_ENV)' \
+		$(if $(AB_A),--ab-off-value '$(AB_A)',) \
+		$(if $(AB_B),--ab-on-value '$(AB_B)',) \
+		--ab-kind observer-work
 
 e2e-pram-roundtrip: build-ss e2e/.venv/.installed
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_pram_roundtrip.py
