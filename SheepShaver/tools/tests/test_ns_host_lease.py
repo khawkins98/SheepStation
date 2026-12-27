@@ -28,6 +28,7 @@ class HostLeaseTests(unittest.TestCase):
             "NS_BOOT_LOCK_POLL_S": "0.1",
         }
         self.env.pop("NS_BOOT_ADMITTED", None)
+        self.env.pop("NS_GUI_ADMITTED", None)
 
     def run_lease(self, *args: str, env_extra: dict[str, str] | None = None, timeout: int = 30):
         env = {**self.env, **(env_extra or {})}
@@ -83,6 +84,51 @@ class HostLeaseTests(unittest.TestCase):
         finally:
             holder.kill()
             holder.wait(timeout=30)
+
+        # Nested gui lease inside an active parent holder passes through via ancestor PID
+        # even when NS_GUI_ADMITTED is stripped, and NS_GUI_ADMITTED=1 also bypasses.
+        nested = subprocess.run(
+            [
+                str(TOOL),
+                "gui",
+                "--wait",
+                "5",
+                "--purpose",
+                "outer",
+                "--",
+                "env",
+                "-u",
+                "NS_GUI_ADMITTED",
+                str(TOOL),
+                "gui",
+                "--wait",
+                "0",
+                "--refuse-rc",
+                "75",
+                "--",
+                "echo",
+                "nested-ok",
+            ],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(nested.returncode, 0, nested.stderr)
+        self.assertEqual(nested.stdout.strip(), "nested-ok")
+
+        admitted = self.run_lease(
+            "gui",
+            "--wait",
+            "0",
+            "--",
+            sys.executable,
+            "-c",
+            "import os; print(os.environ.get('NS_GUI_ADMITTED'))",
+            env_extra={"NS_GUI_ADMITTED": "1"},
+        )
+        self.assertEqual(admitted.returncode, 0, admitted.stderr)
+        self.assertEqual(admitted.stdout.strip(), "exclusive")
 
     def test_status_prints_all_three_pools(self):
         r = self.run_lease("status")
@@ -146,6 +192,7 @@ class LaunchFdRelayTests(unittest.TestCase):
             "NS_BOOT_LOCK_POLL_S": "0.1",
         }
         self.env.pop("NS_BOOT_ADMITTED", None)
+        self.env.pop("NS_GUI_ADMITTED", None)
         lock = self.root / ".storage.lock"
         lock.write_bytes(b"")
         opened = os.open(lock, os.O_RDWR | os.O_CLOEXEC)

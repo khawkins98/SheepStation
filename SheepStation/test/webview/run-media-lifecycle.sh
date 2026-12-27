@@ -8,6 +8,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_root="$(cd "$here/../.." && pwd)"
 repo_root="$(cd "$app_root/.." && pwd)"
 e2e_root="$repo_root/SheepShaver/e2e"
+host_lease="$repo_root/SheepShaver/tools/core/ns-host-lease"
 sheep_cli="$repo_root/SheepShaver/tools/sheep"
 native_hfsplus="$repo_root/SheepShaver/tools/native-hfsplus.py"
 
@@ -40,6 +41,7 @@ fi
 iso="$(realpath "$iso")"
 
 [ -x "$binary" ] || { echo "ui-test binary not found: $binary" >&2; exit 1; }
+[ -x "$host_lease" ] || { echo "ns-host-lease not found: $host_lease" >&2; exit 1; }
 [ -x "$emulator" ] || { echo "emulator binary not found: $emulator" >&2; exit 1; }
 [ -f "$source_disk" ] || { echo "9.2.2 import source disk not found: $source_disk" >&2; exit 1; }
 [ -f "$iso" ] || { echo "iso-922 not found: $iso" >&2; exit 1; }
@@ -139,7 +141,9 @@ export NS_MEDIA_SESSION_DISK="$sources/local-session.dsk"
 export NS_MEDIA_PERSIST_DISK="$sources/local-persistent.dsk"
 export NS_MEDIA_MARKER_FILE="$host_files/session1-marker.txt"
 
-(cd "$app_root" && PYTHONPATH="$e2e_root" "$ports_python" -m sse2e.ports -- pnpm exec wdio run test/webview/wdio.conf.ts)
+(cd "$app_root" && "$host_lease" gui --purpose "SheepStation webview media-lifecycle" -- \
+  env PYTHONPATH="$e2e_root" "$ports_python" -m sse2e.ports -- \
+  pnpm exec wdio run test/webview/wdio.conf.ts)
 
 python3 - "$artifacts/media-lifecycle.json" "$binary" "$binary_sha" "$binary_uuid" "$emulator" "$emulator_sha" "$emulator_uuid" <<'PY'
 import json, sys

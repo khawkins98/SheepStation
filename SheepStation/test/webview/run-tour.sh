@@ -18,6 +18,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_root="$(cd "$here/../.." && pwd)"
 repo_root="$(cd "$app_root/.." && pwd)"
 e2e_root="$repo_root/SheepShaver/e2e"
+host_lease="$repo_root/SheepShaver/tools/core/ns-host-lease"
 ports_python="$e2e_root/.venv/bin/python"
 [ -x "$ports_python" ] || ports_python="python3"
 # An alternate packaged binary lets this isolated tour leave a maintainer’s
@@ -155,7 +156,25 @@ if [ "$lifecycle_wait_only" -eq 1 ]; then
   exit $?
 fi
 
+if [ ! -x "$host_lease" ]; then
+  echo "ns-host-lease not found at: $host_lease" >&2
+  exit 1
+fi
+
 run_root="$(mktemp -d "${TMPDIR:-/tmp}/siliconsheep-tour.XXXXXX")"
+
+# APFS-clone the packaged .app bundle into $run_root so lsof -d txt isolates
+# this run's process and same-worktree `build-ui-test.sh` codesign cannot
+# SIGKILL an active tour.
+if [[ "$binary" == *.app/Contents/MacOS/* ]]; then
+  app_bundle="${binary%/Contents/MacOS/*}"
+  bundle_rel="${binary#"$app_bundle/"}"
+  if [[ "$app_bundle" == *.app && -d "$app_bundle" ]]; then
+    cloned_bundle="$run_root/$(basename "$app_bundle")"
+    cp -c -R "$app_bundle" "$cloned_bundle" 2>/dev/null || cp -R "$app_bundle" "$cloned_bundle"
+    binary="$(realpath "$cloned_bundle/$bundle_rel")"
+  fi
+fi
 
 # Engine discovery must not silently skip the assistant on a fresh checkout. This
 # executable is discovery-only; its positive execution trap proves the tour boots no guest.
@@ -177,11 +196,18 @@ run_state() {
 
   # The tour does not install anything, but wdio.conf requires an ISO path for phases that do.
   # Pointing it at the isolated library proves the variable is unused without inventing media.
+  local refusal_file="$state_root/host-refusal.json"
+  rm -f "$refusal_file"
+  local refusal_nonce
+  refusal_nonce="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
   export NS_SILICONSHEEP_UI_TEST_BINARY="$binary"
   export NS_SILICONSHEEP_UI_TEST_LIBRARY="$library"
   export NS_SILICONSHEEP_UI_TEST_ISO="$library"
   export NS_SILICONSHEEP_UI_TEST_PHASE=tour
   export NS_TOUR_LIBRARY_STATE="$state"
+  export NS_GOLDEN_HOST_REFUSAL_FILE="$refusal_file"
+  export NS_GOLDEN_HOST_REFUSAL_NONCE="$refusal_nonce"
+  export NS_SHEEP_TOOLS_DIR="$repo_root/SheepShaver/tools"
   # Optional for a hand-run tour: a ROM lets it walk the later wizard pages. The assets-free
   # smoke deliberately leaves this empty and stops before any proprietary input is required.
   if [ "$state" = seeded ]; then
@@ -194,35 +220,77 @@ run_state() {
 
   echo "=== SheepStation surface tour: $state ==="
   set +e
-  (cd "$app_root" && PYTHONPATH="$e2e_root${PYTHONPATH:+:$PYTHONPATH}" "$ports_python" -m sse2e.ports -- pnpm exec wdio run test/webview/wdio.conf.ts)
+  (cd "$app_root" && "$host_lease" gui --purpose "SheepStation surface tour ($state)" -- \
+    env PYTHONPATH="$e2e_root${PYTHONPATH:+:$PYTHONPATH}" "$ports_python" -m sse2e.ports -- \
+    pnpm exec wdio run test/webview/wdio.conf.ts)
   local wdio_status=$?
   set -e
   # WDIO can return just before macOS reports the packaged process gone. Starting the next
   # fixture in that window reuses the embedded driver's fixed port and observes the wrong app.
   # Wait only for this exact worktree binary; never reap another contributor's SheepStation.
+  local wait_status=0
   if ! wait_for_packaged_exit; then
+    wait_status=1
     wdio_status=1
   fi
   echo
   echo "screenshots: $state_root/artifacts/tour"
   [ -f "$state_root/artifacts/tour/INDEX.md" ] && cat "$state_root/artifacts/tour/INDEX.md"
+  if [ "$wdio_status" -ne 0 ] && [ "$wait_status" -eq 0 ] && [ -f "$refusal_file" ]; then
+    local lock_detail=""
+    if lock_detail="$(python3 - "$refusal_file" "$refusal_nonce" <<'PY'
+import json, sys
+from pathlib import Path
+try:
+    record = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+if (not isinstance(record, dict)
+        or record.get("nonce") != sys.argv[2]
+        or record.get("state") != "locked"):
+    raise SystemExit(1)
+print(str(record.get("detail") or "current-user console is locked"))
+PY
+    )"; then
+      echo "TOUR-HOST-LOCKED: UNMEASURED ($lock_detail)"
+      return 3
+    fi
+  fi
+  # Reserve exit 3 strictly for a nonce-verified host desktop lock refusal above.
+  [ "$wdio_status" -eq 3 ] && wdio_status=1
   return "$wdio_status"
 }
 
 status=0
+host_locked=0
 if [ "$all_states" -eq 1 ]; then
   for state in empty populated unreadable; do
-    run_state "$state" || status=$?
+    state_rc=0
+    run_state "$state" || state_rc=$?
+    if [ "$state_rc" -eq 3 ]; then
+      host_locked=1
+      [ "$status" -eq 0 ] && status=3
+      break
+    elif [ "$state_rc" -ne 0 ]; then
+      status=1
+    fi
   done
 else
   run_state "$fixture_state" || status=$?
+  [ "$status" -eq 3 ] && host_locked=1
 fi
 
 echo "tour artifacts: $run_root"
 
 if [ -e "$engine.invoked" ]; then
   cat "$engine.invoked" >&2
+  [ "$host_locked" -eq 1 ] && echo "TOUR-HOST-LOCKED: FAIL (nonbooting engine invoked)"
   exit 1
 fi
 echo "nonbooting engine: never executed (surface tour only)"
+if [ "$status" -eq 3 ]; then
+  echo "TOUR-HOST-LOCKED: UNMEASURED (host desktop locked during tour; unlock and rerun)"
+elif [ "$status" -ne 0 ] && [ "$host_locked" -eq 1 ]; then
+  echo "TOUR-HOST-LOCKED: FAIL (prior tour state failed)"
+fi
 exit "$status"

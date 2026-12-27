@@ -23,6 +23,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_root="$(cd "$here/../.." && pwd)"
+repo_root="$(cd "$app_root/.." && pwd)"
+host_lease="$repo_root/SheepShaver/tools/core/ns-host-lease"
 
 build=1
 while [ $# -gt 0 ]; do
@@ -49,22 +51,30 @@ else
 fi
 
 phases=(run-dialogs.sh run-confirms.sh run-software-cancellation.sh run-tour.sh)
-failed=()
 
-for phase in "${phases[@]}"; do
-  echo
-  echo "=== $phase ==="
-  if "$here/$phase"; then
-    echo "--- $phase: PASS"
-  else
-    echo "--- $phase: FAIL"
-    failed+=("$phase")
-  fi
-done
-
-echo
-if [ "${#failed[@]}" -gt 0 ]; then
-  echo "webview phases FAILED: ${failed[*]}" >&2
+if [ ! -x "$host_lease" ]; then
+  echo "ns-host-lease not found at: $host_lease" >&2
   exit 1
 fi
-echo "webview phases: ${#phases[@]} passed (smoke not included -- it needs real media)."
+
+"$host_lease" gui --purpose "SheepStation webview suite" -- bash -c '
+  set -euo pipefail
+  here="$1"; shift
+  failed=()
+  for phase in "$@"; do
+    echo
+    echo "=== $phase ==="
+    if "$here/$phase"; then
+      echo "--- $phase: PASS"
+    else
+      echo "--- $phase: FAIL"
+      failed+=("$phase")
+    fi
+  done
+  echo
+  if [ "${#failed[@]}" -gt 0 ]; then
+    echo "webview phases FAILED: ${failed[*]}" >&2
+    exit 1
+  fi
+  echo "webview phases: $# passed (smoke not included -- it needs real media)."
+' _ "$here" "${phases[@]}"

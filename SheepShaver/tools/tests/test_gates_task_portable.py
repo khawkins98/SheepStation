@@ -38,6 +38,7 @@ os.environ.pop("NS_GATES_QOS", None)
 os.environ["NS_GATES_LOCK_ROOT"] = os.path.join(_NO_LEASE, "ns-gates-lock")
 os.environ.pop("NS_GATES_SKIP_HOST_LOCK", None)
 os.environ.pop("NS_GATES_LOCK_WAIT", None)
+os.environ.pop("NS_GUI_ADMITTED", None)
 
 
 def init_fixture_repo(root):
@@ -430,7 +431,7 @@ case " $* " in
   *' e2e '*) env >> "$CALLS.e2e_env"; [ "$FULL_GUEST_OK" = 1 ] && { echo 'e2e fixture'; exit 0; }; echo 'unexpected guest route' >&2; exit 99 ;;
   *' e2e-oldworld '*) echo 'oldworld fixture' ;;
   *' e2e-smoke-offline '*) echo 'product smoke offline fixture'; exit "${E2E_SMOKE_OFFLINE_STATUS:-0}" ;;
-  *' e2e-smoke-tour '*|*' e2e-smoke '*) echo 'product smoke fixture' ;;
+  *' e2e-smoke-tour '*|*' e2e-smoke '*) echo 'product smoke fixture'; printf '%s' "${E2E_SMOKE_TOUR_OUTPUT:-}"; echo "GUI_ADMITTED=${NS_GUI_ADMITTED:-}" >> "$CALLS.gui_env"; exit "${E2E_SMOKE_TOUR_STATUS:-0}" ;;
   *' e2e-test '*) printf '%s' "$E2E_TEST_OUTPUT"; exit "$E2E_TEST_STATUS" ;;
   *' e2e-test-host-integration '*)
     printf '%s' "$E2E_HOST_OUTPUT"; exit "$E2E_HOST_STATUS" ;;
@@ -556,6 +557,8 @@ esac
                                       if (boot_lock / "owner").is_file() else None)
             e2e_env_path = Path(str(calls) + ".e2e_env")
             result.e2e_env = e2e_env_path.read_text() if e2e_env_path.exists() else ""
+            gui_env_path = Path(str(calls) + ".gui_env")
+            result.gui_env = gui_env_path.read_text() if gui_env_path.exists() else ""
             result.taskpolicy_calls = (taskpolicy_log.read_text().splitlines()
                                        if taskpolicy_log.exists() else [])
             return result, calls.read_text() if calls.exists() else ""
@@ -713,6 +716,175 @@ esac
                 [("acquire", "shared", None), ("gate", "shared", "FAIL"), ("release", "shared", None)],
                 rows,
             )
+
+    def test_product_smoke_and_full_handle_locked_console_tour_as_unmeasured(self):
+        # Verified host-lock marker on nonzero tour exit scores UNMEASURED (exit 2),
+        # matching golden-journey, and exports NS_GUI_ADMITTED=1 during the tour.
+        for tier in ("product-smoke", "full"):
+            with self.subTest(tier=tier):
+                res, _calls = self.run_tier(
+                    tier=tier,
+                    node_modules=True,
+                    e2e_venv=True,
+                    oldworld_assets="missing",
+                    extra_env={
+                        "E2E_SMOKE_TOUR_STATUS": "2",
+                        "E2E_SMOKE_TOUR_OUTPUT": "TOUR-HOST-LOCKED: UNMEASURED (current-user console is locked)\n",
+                    },
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("GATE e2e-smoke-tour (SheepStation surface tour): UNMEASURED", res.stdout)
+                self.assertIn(f"GATES {tier}: UNMEASURED", res.stdout)
+                self.assertEqual(res.gui_env.strip(), "GUI_ADMITTED=1")
+                self.assertEqual(res.gate_receipt["status"], "UNMEASURED")
+                self.assertEqual(res.gate_receipt["exit_status"], 2)
+
+        # Negative controls: missing marker, indented marker, or subsequent FAIL stay FAIL (exit 1).
+        for bad_out in (
+            "tour crashed without lock refusal\n",
+            "  TOUR-HOST-LOCKED: UNMEASURED (indented)\n",
+            "TOUR-HOST-LOCKED: UNMEASURED (x)\nTOUR-HOST-LOCKED: FAIL (prior state failed)\n",
+        ):
+            with self.subTest(bad_out=bad_out):
+                res, _ = self.run_tier(
+                    tier="product-smoke",
+                    node_modules=True,
+                    extra_env={"E2E_SMOKE_TOUR_STATUS": "2", "E2E_SMOKE_TOUR_OUTPUT": bad_out},
+                )
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertIn("GATE e2e-smoke-tour (SheepStation surface tour): FAIL", res.stdout)
+
+        # A zero exit never becomes UNMEASURED even if the line appears in output.
+        ok_res, _ = self.run_tier(
+            tier="product-smoke",
+            node_modules=True,
+            extra_env={
+                "E2E_SMOKE_TOUR_STATUS": "0",
+                "E2E_SMOKE_TOUR_OUTPUT": "TOUR-HOST-LOCKED: UNMEASURED (stray)\n",
+            },
+        )
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        self.assertIn("GATE e2e-smoke-tour (SheepStation surface tour): PASS", ok_res.stdout)
+
+    def test_gui_lock_exports_admitted_and_bypasses_nested_gui_lease(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gui_root = Path(tmp) / "ns-gui-lock"
+            lease = ROOT / "SheepShaver/tools/core/ns-host-lease"
+            script = (
+                'source "$1"; '
+                'GATES_GUI_LOCK_ROOT="$2"; NS_GUI_LOCK_ROOT="$2"; '
+                'gates_gui_lock_acquire || exit 9; '
+                'echo "inside=$NS_GUI_ADMITTED"; '
+                '"$3" gui --wait 0 --purpose nested -- python3 -c "import os; print(\\"nested=\\" + os.environ.get(\\"NS_GUI_ADMITTED\\", \\"\\"))" || exit 10; '
+                'env -u NS_GUI_ADMITTED "$3" gui --wait 0 --purpose ancestor -- python3 -c "import os; print(\\"ancestor=\\" + os.environ.get(\\"NS_GUI_ADMITTED\\", \\"\\"))" || exit 11; '
+                'gates_gui_lock_release; '
+                'echo "after=${NS_GUI_ADMITTED:-unset}"'
+            )
+            env = {
+                **os.environ,
+                "GATES_LIB_ONLY": "1",
+                "NS_DIR": str(ROOT / "SheepShaver"),
+                "NS_GUI_LOCK_ROOT": str(gui_root),
+            }
+            env.pop("NS_GUI_ADMITTED", None)
+            res = subprocess.run(
+                ["bash", "-c", script, "fixture", str(GATES), str(gui_root), str(lease)],
+                env=env, text=True, capture_output=True, timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("inside=1", res.stdout)
+            self.assertIn("nested=exclusive", res.stdout)
+            self.assertIn("ancestor=exclusive", res.stdout)
+            self.assertIn("after=unset", res.stdout)
+
+    def test_run_tour_clones_app_bundle_and_verifies_host_lock_refusal(self):
+        run_tour = ROOT / "SheepStation/test/webview/run-tour.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            app_bundle = tmp_path / "build/SheepStation.app"
+            exe = app_bundle / "Contents/MacOS/SheepStation"
+            exe.parent.mkdir(parents=True)
+            exe.write_text("#!/bin/sh\nexit 0\n")
+            exe.chmod(0o755)
+            (app_bundle / "Contents/Info.plist").write_text("plist\n")
+
+            bindir = tmp_path / "bin"
+            bindir.mkdir()
+            recorded_env = tmp_path / "recorded.env"
+            pnpm = bindir / "pnpm"
+            pnpm.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "Path(os.environ['RECORD_ENV']).write_text(\n"
+                "    json.dumps({\n"
+                "        'binary': os.environ['NS_SILICONSHEEP_UI_TEST_BINARY'],\n"
+                "        'refusal_file': os.environ.get('NS_GOLDEN_HOST_REFUSAL_FILE', ''),\n"
+                "        'nonce': os.environ.get('NS_GOLDEN_HOST_REFUSAL_NONCE', ''),\n"
+                "        'gui_admitted': os.environ.get('NS_GUI_ADMITTED', ''),\n"
+                "    })\n"
+                ")\n"
+                "mode = os.environ.get('FAKE_WDIO_MODE', 'pass')\n"
+                "if mode == 'locked':\n"
+                "    Path(os.environ['NS_GOLDEN_HOST_REFUSAL_FILE']).write_text(\n"
+                "        json.dumps({'nonce': os.environ['NS_GOLDEN_HOST_REFUSAL_NONCE'],\n"
+                "                    'state': 'locked', 'detail': 'console locked fixture', 'boundary': 'tour'})\n"
+                "    )\n"
+                "    sys.exit(1)\n"
+                "if mode == 'bad-nonce':\n"
+                "    Path(os.environ['NS_GOLDEN_HOST_REFUSAL_FILE']).write_text(\n"
+                "        json.dumps({'nonce': 'wrong', 'state': 'locked', 'detail': 'forged', 'boundary': 'tour'})\n"
+                "    )\n"
+                "    sys.exit(1)\n"
+                "sys.exit(0)\n"
+            )
+            pnpm.chmod(0o755)
+            # Provide a minimal python3 shim for `python -m sse2e.ports` if e2e/.venv is absent,
+            # or let real sse2e.ports run with a temp webdriver port root.
+            base_env = {
+                **os.environ,
+                "PATH": f"{bindir}:{os.environ['PATH']}",
+                "TMPDIR": str(tmp_path),
+                "RECORD_ENV": str(recorded_env),
+                "NS_GUI_LOCK_ROOT": str(tmp_path / "gui-lock"),
+                "NS_E2E_WEBDRIVER_PORT_ROOT": str(tmp_path / "wd-ports"),
+            }
+            base_env.pop("NS_GUI_ADMITTED", None)
+
+            # 1. APFS-cloned bundle binary isolates tour from the original build path.
+            res = subprocess.run(
+                ["bash", str(run_tour), "--binary", str(exe), "--fixture-state", "empty"],
+                env={**base_env, "FAKE_WDIO_MODE": "pass"},
+                text=True, capture_output=True, timeout=60,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            rec = json.loads(recorded_env.read_text())
+            cloned_bin = Path(rec["binary"])
+            self.assertNotEqual(cloned_bin, exe.resolve())
+            self.assertIn("siliconsheep-tour.", str(cloned_bin))
+            self.assertTrue(str(cloned_bin).endswith("/SheepStation.app/Contents/MacOS/SheepStation"))
+            self.assertTrue(cloned_bin.is_file())
+            self.assertEqual(rec["gui_admitted"], "exclusive")
+
+            # 2. Verified locked refusal emits TOUR-HOST-LOCKED: UNMEASURED and exits 3.
+            locked = subprocess.run(
+                ["bash", str(run_tour), "--binary", str(exe), "--all-states"],
+                env={**base_env, "FAKE_WDIO_MODE": "locked"},
+                text=True, capture_output=True, timeout=60,
+            )
+            self.assertEqual(locked.returncode, 3, locked.stdout + locked.stderr)
+            self.assertIn("TOUR-HOST-LOCKED: UNMEASURED", locked.stdout)
+            # Stopped after first locked state instead of running populated/unreadable.
+            self.assertNotIn("SheepStation surface tour: populated", locked.stdout)
+
+            # 3. Mismatched nonce is refused as FAIL (exit 1), never UNMEASURED.
+            forged = subprocess.run(
+                ["bash", str(run_tour), "--binary", str(exe), "--fixture-state", "empty"],
+                env={**base_env, "FAKE_WDIO_MODE": "bad-nonce"},
+                text=True, capture_output=True, timeout=60,
+            )
+            self.assertEqual(forged.returncode, 1, forged.stdout + forged.stderr)
+            self.assertNotIn("TOUR-HOST-LOCKED: UNMEASURED", forged.stdout)
 
     def test_e2e_offline_runs_docs_and_e2e_test_without_building(self):
         result, calls = self.run_tier(tier="e2e-offline", configured=False, e2e_venv=True,
@@ -3019,9 +3191,9 @@ class HostGateLock(unittest.TestCase):
             return subprocess.run(["bash", "-c", 'source "$1"; gates_tier_needs_host_lock "$2"', "f", str(GATES), tier],
                                   env=lock_env(self.root), text=True, capture_output=True, timeout=120).returncode == 0
         for tier in ("tools", "host-cpp", "e2e-offline", "observer", "observer-fast", "observer-full",
-                     "inner", "task", "task-observer", "nvram", "full", "full-observer"):
+                     "inner", "task", "task-observer", "nvram", "full", "full-observer", "product-smoke"):
             self.assertEqual(mode(tier), "shared", tier)
-        for tier in ("golden", "product-smoke", "docs", "holder-tier", ""):
+        for tier in ("golden", "docs", "holder-tier", ""):
             self.assertEqual(mode(tier), "exclusive", tier)
         for tier in ("docs", "observer-fast", "host-cpp", "tools", "golden"):
             self.assertFalse(needs_lock(tier), f"{tier} should be lock-free on /tmp/ns-gates-lock")

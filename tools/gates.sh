@@ -836,7 +836,7 @@ gates_tier_needs_host_lock() {
 gates_host_lock_mode() {
     if [[ "${NS_GATES_LOCK_MODE:-}" == "exclusive" ]]; then echo exclusive; return 0; fi
     case "$1" in
-        tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|nvram|full|full-observer) echo shared ;;
+        tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|nvram|full|full-observer|product-smoke) echo shared ;;
         *) echo exclusive ;;
     esac
 }
@@ -958,7 +958,14 @@ gates_gui_lock_acquire() {
     local max="${NS_GATES_LOCK_WAIT:-${NS_HOST_WAIT:-7200}}" status start now waited queued=0
     GATES_GUI_LOCK_ROOT="${NS_GUI_LOCK_ROOT:-/tmp/ns-gui-lock}"
     GATES_GUI_LOCK_HOLDER=""
+    GATES_GUI_ADMITTED_OWNED=0
     if [[ "${NS_GATES_SKIP_HOST_LOCK:-0}" == "1" ]]; then
+        export NS_GUI_ADMITTED=1
+        GATES_GUI_ADMITTED_OWNED=1
+        return 0
+    fi
+    if [[ "${NS_GUI_ADMITTED:-}" == "1" || "${NS_GUI_ADMITTED:-}" == "exclusive" ]] \
+       || [[ "$(python3 -I -S "$NS_DIR/tools/core/ns_flock.py" ancestor-mode --root "$GATES_GUI_LOCK_ROOT" 2>/dev/null || true)" == "exclusive" ]]; then
         return 0
     fi
     status="$(mktemp "${TMPDIR:-/tmp}/gates-gui-status.XXXXXX")" || return 2
@@ -980,6 +987,8 @@ gates_gui_lock_acquire() {
             rm -f "$status"
             waited=$(( $(date +%s) - start ))
             [[ $queued -eq 1 ]] && echo "gates.sh: GUI focus lock acquired after ${waited}s"
+            export NS_GUI_ADMITTED=1
+            GATES_GUI_ADMITTED_OWNED=1
             return 0
         fi
         if ! kill -0 "$GATES_GUI_LOCK_HOLDER" 2>/dev/null; then
@@ -1005,6 +1014,10 @@ gates_gui_lock_release() {
         kill -TERM "$GATES_GUI_LOCK_HOLDER" 2>/dev/null || true
         wait "$GATES_GUI_LOCK_HOLDER" 2>/dev/null || true
         GATES_GUI_LOCK_HOLDER=""
+    fi
+    if [[ "${GATES_GUI_ADMITTED_OWNED:-0}" == "1" ]]; then
+        unset NS_GUI_ADMITTED
+        GATES_GUI_ADMITTED_OWNED=0
     fi
     return 0
 }
@@ -1461,6 +1474,7 @@ gates_run_clean_e2e_make() {
         -u NS_GATES_QOS \
         -u NS_GATES_SHARED_MAX \
         -u NS_GATES_TOOL_JOBS \
+        -u NS_GUI_ADMITTED \
         make -C "$NS_DIR" "$@"
 }
 
@@ -1586,6 +1600,16 @@ run_gate() {
                 elif [[ "$golden_verdict" == "GOLDEN-PATH: UNMEASURED native-nvram-witness stage="* ]]; then
                     unmeasured=1
                     detail="native NVRAM service/ownership witness unavailable; NOT MEASURED"
+                fi
+            fi
+            ;;
+        smoke-tour)
+            if [[ $rc -ne 0 ]]; then
+                local tour_verdict
+                tour_verdict=$(grep -E '^TOUR-HOST-LOCKED: ' "$logf" | tail -1)
+                if [[ "$tour_verdict" == "TOUR-HOST-LOCKED: UNMEASURED"* ]]; then
+                    unmeasured=1
+                    detail="host desktop locked (current-user console): ${tour_verdict#TOUR-HOST-LOCKED: UNMEASURED}; unlock and rerun; NOT MEASURED"
                 fi
             fi
             ;;
@@ -2010,12 +2034,22 @@ if [[ "$TIER" == "product-smoke" ]]; then
     gates_gui_lock_acquire || {
         echo "GATE gui focus lock: UNMEASURED (not acquired)"
         FAILED_GATE="gui focus lock"; FAILED_STATUS="UNMEASURED"
+        VERDICT_EXIT=2
         verdict FAIL
         exit 2
     }
-    run_gate "e2e-smoke-tour (SheepStation surface tour)" none \
+    run_gate "e2e-smoke-tour (SheepStation surface tour)" smoke-tour \
         make -C "$NS_DIR" e2e-smoke-tour \
-     || { gates_gui_lock_release; verdict FAIL; exit 1; }
+     || {
+        gates_gui_lock_release
+        _tour_exit=1
+        if [[ "$FAILED_STATUS" == "UNMEASURED" ]]; then
+            VERDICT_EXIT=2
+            _tour_exit=2
+        fi
+        verdict FAIL
+        exit "$_tour_exit"
+    }
     gates_gui_lock_release
     verdict PASS || exit $?
     exit 0
@@ -2366,12 +2400,22 @@ EOF
     gates_gui_lock_acquire || {
         echo "GATE gui focus lock: UNMEASURED (not acquired)"
         FAILED_GATE="gui focus lock"; FAILED_STATUS="UNMEASURED"
+        VERDICT_EXIT=2
         verdict FAIL
         exit 2
     }
-    run_gate "e2e-smoke-tour (SheepStation surface tour)" none \
+    run_gate "e2e-smoke-tour (SheepStation surface tour)" smoke-tour \
         make -C "$NS_DIR" e2e-smoke-tour \
-     || { gates_gui_lock_release; verdict FAIL; exit 1; }
+     || {
+        gates_gui_lock_release
+        _tour_exit=1
+        if [[ "$FAILED_STATUS" == "UNMEASURED" ]]; then
+            VERDICT_EXIT=2
+            _tour_exit=2
+        fi
+        verdict FAIL
+        exit "$_tour_exit"
+    }
     gates_gui_lock_release
 fi
 
