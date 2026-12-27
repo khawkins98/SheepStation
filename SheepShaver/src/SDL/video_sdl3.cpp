@@ -4614,6 +4614,19 @@ bool SDLVideoIsWindowFocused(void)
 	return s_sdl3_window_focused.load(std::memory_order_acquire);
 }
 
+bool SDLVideoGetPublishedHostExtent(int *out_width, int *out_height)
+{
+	int host_width = 0, host_height = 0;
+	ati_published_host_extent(host_width, host_height);
+	if (host_width <= 0 || host_height <= 0)
+		return false;
+	if (out_width)
+		*out_width = host_width;
+	if (out_height)
+		*out_height = host_height;
+	return true;
+}
+
 void SDLVideoConvertHostPointToGuest(int *x, int *y)
 {
 	if (!x || !y)

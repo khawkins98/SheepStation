@@ -240,6 +240,16 @@ impl McpBackend for HeadlessBackend {
         input_cursor_point_for_dir(&self.vm_dir)
     }
 
+    fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+        if vm_id != self.vm_id {
+            return Err(ToolError::invalid_params("Unknown Mac"));
+        }
+        if plan.get("action").and_then(|v| v.as_str()).unwrap_or("run") == "run" {
+            self.require_observer()?;
+        }
+        sheepstation_core::mcp::rpc_backend::input_gesture_for_dir(&self.vm_dir, plan)
+    }
+
     fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError> {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params("Unknown Mac"));

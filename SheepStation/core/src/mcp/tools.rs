@@ -18,7 +18,8 @@ use crate::mcp::redact::{
 use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -142,6 +143,14 @@ pub trait McpBackend: Send + Sync {
     fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError>;
     fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError>;
     fn input_cursor_point(&self, vm_id: &str) -> Result<(i32, i32), ToolError>;
+    fn input_gesture(&self, _vm_id: &str, _plan: &Value) -> Result<Value, ToolError> {
+        Ok(json!({
+            "ok": false,
+            "status": "unsupported",
+            "reason": "input_gesture_not_supported",
+            "capabilities": { "supported": false }
+        }))
+    }
     fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError>;
     fn save_snapshot(&self, vm_id: &str, label: Option<&str>) -> Result<Value, ToolError>;
     fn restart_vm(&self, vm_id: &str) -> Result<Value, ToolError>;
@@ -321,6 +330,12 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
         }),
         "held_menu_select" => Some(ToolMeta {
             name: "held_menu_select",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "input_gesture" => Some(ToolMeta {
+            name: "input_gesture",
             tier: McpCapabilityTier::HostControl,
             capability: Some(McpCapability::ControlInput),
             requires_vm_id: true,
@@ -594,6 +609,39 @@ pub fn list_tools_payload() -> Value {
                     "item_title": { "type": "string" }
                 },
                 "required": ["vm_id", "menu_title", "item_title"]
+            }
+        }),
+        json!({
+            "name": "input_gesture",
+            "description": "Execute a bounded guest-timed native pointer gesture (positions, button transitions, guest-tick dwells), query gesture capabilities, or cancel an active gesture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "action": { "type": "string", "enum": ["run", "cancel", "capabilities"] },
+                    "path": { "type": "string", "enum": ["linear", "direct"] },
+                    "steps": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "x": { "type": "integer", "minimum": 0, "maximum": 4096 },
+                                "y": { "type": "integer", "minimum": 0, "maximum": 4096 },
+                                "buttons": { "type": "integer", "minimum": 0, "maximum": 7 },
+                                "dwell_ticks": { "type": "integer", "minimum": 0, "maximum": 600 }
+                            },
+                            "required": ["x", "y", "buttons"]
+                        }
+                    },
+                    "tolerance_px": { "type": "integer", "minimum": 0, "maximum": 16 },
+                    "settle_ticks": { "type": "integer", "minimum": 0, "maximum": 10 },
+                    "stall_timeout_ms": { "type": "integer", "minimum": 50, "maximum": 10000 },
+                    "wall_timeout_ms": { "type": "integer", "minimum": 100, "maximum": 30000 },
+                    "allow_held_end": { "type": "boolean" }
+                },
+                "required": ["vm_id"]
             }
         }),
         json!({
@@ -1866,6 +1914,319 @@ fn execute_mac_tool(
                 "tier": meta.tier.as_str(),
                 "selected": true,
             })))
+        }
+        "input_gesture" => {
+            let action = match arguments.get("action") {
+                None => "run",
+                Some(v) => v.as_str().ok_or_else(|| {
+                    ToolError::invalid_params(
+                        "Parameter 'action' must be a string ('run', 'cancel', or 'capabilities')",
+                    )
+                })?,
+            };
+            if !matches!(action, "run" | "cancel" | "capabilities") {
+                return Err(ToolError::invalid_params(format!(
+                    "Parameter 'action' must be 'run', 'cancel', or 'capabilities' (got {action:?})"
+                )));
+            }
+            if action == "capabilities" {
+                let raw = services
+                    .backend
+                    .input_gesture(vm_id, &json!({ "action": "capabilities" }))?;
+                let mut out = raw.as_object().cloned().unwrap_or_default();
+                out.insert("vm_id".to_string(), json!(vm_id));
+                out.insert("tier".to_string(), json!(meta.tier.as_str()));
+                return Ok(text_tool_result(&Value::Object(out)));
+            }
+            if action == "cancel" {
+                let raw = services
+                    .backend
+                    .input_gesture(vm_id, &json!({ "action": "cancel" }))?;
+                let mut out = raw.as_object().cloned().unwrap_or_default();
+                out.insert("vm_id".to_string(), json!(vm_id));
+                out.insert("tier".to_string(), json!(meta.tier.as_str()));
+                return Ok(text_tool_result(&Value::Object(out)));
+            }
+
+            // Strictly validate bounded plan BEFORE pressing or calling the emulator (#228).
+            let raw_steps = arguments
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| ToolError::invalid_params("Missing required 'steps' array"))?;
+            if raw_steps.is_empty() || raw_steps.len() > 128 {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'steps' must contain between 1 and 128 entries",
+                ));
+            }
+            let tolerance_px = match arguments.get("tolerance_px") {
+                None => 0i32,
+                Some(v) => {
+                    let n = v.as_i64().ok_or_else(|| {
+                        ToolError::invalid_params("Parameter 'tolerance_px' must be an integer")
+                    })?;
+                    if !(0..=16).contains(&n) {
+                        return Err(ToolError::invalid_params(
+                            "Parameter 'tolerance_px' must be between 0 and 16",
+                        ));
+                    }
+                    n as i32
+                }
+            };
+            let settle_ticks = match arguments.get("settle_ticks") {
+                None => 1i32,
+                Some(v) => {
+                    let n = v.as_i64().ok_or_else(|| {
+                        ToolError::invalid_params("Parameter 'settle_ticks' must be an integer")
+                    })?;
+                    if !(0..=10).contains(&n) {
+                        return Err(ToolError::invalid_params(
+                            "Parameter 'settle_ticks' must be between 0 and 10",
+                        ));
+                    }
+                    n as i32
+                }
+            };
+            let stall_timeout_ms = match arguments.get("stall_timeout_ms") {
+                None => 1500i32,
+                Some(v) => {
+                    let n = v.as_i64().ok_or_else(|| {
+                        ToolError::invalid_params("Parameter 'stall_timeout_ms' must be an integer")
+                    })?;
+                    if !(50..=10_000).contains(&n) {
+                        return Err(ToolError::invalid_params(
+                            "Parameter 'stall_timeout_ms' must be between 50 and 10000",
+                        ));
+                    }
+                    n as i32
+                }
+            };
+            let wall_timeout_ms = match arguments.get("wall_timeout_ms") {
+                None => 15_000i32,
+                Some(v) => {
+                    let n = v.as_i64().ok_or_else(|| {
+                        ToolError::invalid_params("Parameter 'wall_timeout_ms' must be an integer")
+                    })?;
+                    if !(100..=30_000).contains(&n) {
+                        return Err(ToolError::invalid_params(
+                            "Parameter 'wall_timeout_ms' must be between 100 and 30000",
+                        ));
+                    }
+                    n as i32
+                }
+            };
+            let allow_held_end = match arguments.get("allow_held_end") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    ToolError::invalid_params("Parameter 'allow_held_end' must be a boolean")
+                })?,
+            };
+            let path_mode = match arguments.get("path") {
+                None => "linear",
+                Some(v) => {
+                    let s = v.as_str().ok_or_else(|| {
+                        ToolError::invalid_params("Parameter 'path' must be 'linear' or 'direct'")
+                    })?;
+                    if s != "linear" && s != "direct" {
+                        return Err(ToolError::invalid_params(
+                            "Parameter 'path' must be 'linear' or 'direct'",
+                        ));
+                    }
+                    s
+                }
+            };
+
+            let mut total_dwell: i64 = 0;
+            let mut validated_steps: Vec<(i32, i32, i64, i64)> =
+                Vec::with_capacity(raw_steps.len());
+            let mut last_buttons: i64 = 0;
+            for (idx, step_val) in raw_steps.iter().enumerate() {
+                let obj = step_val.as_object().ok_or_else(|| {
+                    ToolError::invalid_params(format!("Step {idx} must be an object"))
+                })?;
+                let gx = obj
+                    .get("x")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| ToolError::invalid_params(format!("Step {idx} missing integer 'x'")))?;
+                let gy = obj
+                    .get("y")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| ToolError::invalid_params(format!("Step {idx} missing integer 'y'")))?;
+                if !(0..=MAX_COORDINATE as i64).contains(&gx)
+                    || !(0..=MAX_COORDINATE as i64).contains(&gy)
+                {
+                    return Err(ToolError::invalid_params(format!(
+                        "Step {idx} coordinates ({gx}, {gy}) out of 0..{MAX_COORDINATE} range"
+                    )));
+                }
+                let buttons = obj
+                    .get("buttons")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| {
+                        ToolError::invalid_params(format!("Step {idx} missing integer 'buttons'"))
+                    })?;
+                if !(0..=7).contains(&buttons) {
+                    return Err(ToolError::invalid_params(format!(
+                        "Step {idx} 'buttons' must be between 0 and 7"
+                    )));
+                }
+                let dwell_ticks = match obj.get("dwell_ticks") {
+                    None => 0i64,
+                    Some(v) => {
+                        let d = v.as_i64().ok_or_else(|| {
+                            ToolError::invalid_params(format!(
+                                "Step {idx} 'dwell_ticks' must be an integer"
+                            ))
+                        })?;
+                        if !(0..=600).contains(&d) {
+                            return Err(ToolError::invalid_params(format!(
+                                "Step {idx} 'dwell_ticks' must be between 0 and 600"
+                            )));
+                        }
+                        d
+                    }
+                };
+                total_dwell += dwell_ticks;
+                if total_dwell > 1800 {
+                    return Err(ToolError::invalid_params(
+                        "Total dwell_ticks across all steps exceeds 1800",
+                    ));
+                }
+                last_buttons = buttons;
+                validated_steps.push((gx as i32, gy as i32, buttons, dwell_ticks));
+            }
+            if !allow_held_end && last_buttons != 0 {
+                return Err(ToolError::invalid_params(
+                    "Final gesture step must release all buttons (buttons=0) unless allow_held_end=true",
+                ));
+            }
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            // Resolve guest/canvas dimensions once for the entire polyline so multi-step
+            // gestures avoid 2*N sequential RPCs and use consistent scaling across steps.
+            let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
+            let mut mapped_steps: Vec<Value> = Vec::with_capacity(validated_steps.len());
+            for (gx, gy, buttons, dwell_ticks) in validated_steps {
+                let (hx, hy) = map_guest_to_canvas(guest_dims, canvas_dims, (gx, gy))
+                    .map_err(ToolError::invalid_params)?;
+                mapped_steps.push(json!({
+                    "x": hx,
+                    "y": hy,
+                    "buttons": buttons,
+                    "dwell_ticks": dwell_ticks,
+                }));
+            }
+            check_connection(disconnected)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+
+            let mut plan = json!({
+                "action": "run",
+                "path": path_mode,
+                "steps": mapped_steps,
+                "tolerance_px": tolerance_px,
+                "settle_ticks": settle_ticks,
+                "stall_timeout_ms": stall_timeout_ms,
+                "wall_timeout_ms": wall_timeout_ms,
+            });
+            if allow_held_end {
+                plan["allow_held_end"] = json!(true);
+            }
+            // Run the blocking gesture RPC on a scoped worker thread while the caller thread
+            // watches every ~50 ms for client disconnect, stop, pause, or token revocation and
+            // propagates a best-effort cancel to the emulator mid-gesture.
+            let done = AtomicBool::new(false);
+            let done_lock = Mutex::new(false);
+            let done_cv = Condvar::new();
+            let raw = thread::scope(|scope| -> Result<Value, ToolError> {
+                let worker = scope.spawn(|| {
+                    struct DoneGuard<'a> {
+                        done: &'a AtomicBool,
+                        lock: &'a Mutex<bool>,
+                        cv: &'a Condvar,
+                    }
+                    impl Drop for DoneGuard<'_> {
+                        fn drop(&mut self) {
+                            self.done.store(true, Ordering::Release);
+                            if let Ok(mut finished) = self.lock.lock() {
+                                *finished = true;
+                                self.cv.notify_all();
+                            }
+                        }
+                    }
+                    let _guard = DoneGuard {
+                        done: &done,
+                        lock: &done_lock,
+                        cv: &done_cv,
+                    };
+                    services.backend.input_gesture(vm_id, &plan)
+                });
+
+                let mut cancel_sent = false;
+                let mut finished = done_lock
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                while !*finished && !done.load(Ordering::Acquire) {
+                    let should_cancel = disconnected()
+                        || !services.control.client_holds_control(vm_id, &client.client_id)
+                        || services.control.is_paused_by_user(vm_id)
+                        || !services
+                            .clients
+                            .is_client_token_current(&client.client_id, &client.token_sha256);
+                    if should_cancel && !cancel_sent {
+                        cancel_sent = true;
+                        drop(finished);
+                        let _ = services
+                            .backend
+                            .input_gesture(vm_id, &json!({ "action": "cancel" }));
+                        finished = done_lock
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        continue;
+                    }
+                    let (next_guard, _) = done_cv
+                        .wait_timeout(finished, Duration::from_millis(50))
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    finished = next_guard;
+                }
+                drop(finished);
+
+                match worker.join() {
+                    Ok(res) => res,
+                    Err(_) => Err(ToolError::internal("Gesture execution worker panicked")),
+                }
+            })?;
+
+            // Synchronize held button state reported by the emulator into ControlCoordinator
+            // so later stop/pause/disconnect cleanup releases any allow_held_end buttons.
+            let final_buttons_mask = raw
+                .get("final_buttons_mask")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            for btn in 0..3 {
+                services.control.record_button_state(
+                    vm_id,
+                    &client.client_id,
+                    btn,
+                    (final_buttons_mask & (1u64 << btn)) != 0,
+                );
+            }
+            let post_check = check_connection(disconnected)
+                .and_then(|()| abort_if_paused_or_stale(services, client, vm_id, &before, true));
+            if let Err(err) = post_check {
+                if final_buttons_mask != 0 {
+                    for btn in 0..3 {
+                        if (final_buttons_mask & (1u64 << btn)) != 0 {
+                            let _ = services.backend.input_button(vm_id, btn, false);
+                            services
+                                .control
+                                .record_button_state(vm_id, &client.client_id, btn, false);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+            let mut out = raw.as_object().cloned().unwrap_or_default();
+            out.insert("vm_id".to_string(), json!(vm_id));
+            out.insert("tier".to_string(), json!(meta.tier.as_str()));
+            Ok(text_tool_result(&Value::Object(out)))
         }
         "pause_vm" => {
             let paused = arguments

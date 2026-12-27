@@ -268,6 +268,9 @@ pub const METHOD_SET_CPU_SPEED: i32 = 74;
 /// [guest_cooperative] Reserved for #159 C2 guest agent verbs (cooperative; never a gate verdict)
 #[allow(dead_code)]
 pub const METHOD_GUEST_AGENT_REQUEST: i32 = 75;
+/// [host_control] (string plan_json) -> result JSON; bounded guest-timed native pointer gesture (#228)
+#[allow(dead_code)]
+pub const METHOD_INPUT_GESTURE: i32 = 76;
 
 #[allow(dead_code)]
 pub const fn method_capability_tier(method: i32) -> Option<RpcCapabilityTier> {
@@ -340,6 +343,7 @@ pub const fn method_capability_tier(method: i32) -> Option<RpcCapabilityTier> {
         METHOD_EXTFS_REMOVE_ROOT => Some(RpcCapabilityTier::HostControl),
         METHOD_SET_CPU_SPEED => Some(RpcCapabilityTier::HostControl),
         METHOD_GUEST_AGENT_REQUEST => Some(RpcCapabilityTier::GuestCooperative),
+        METHOD_INPUT_GESTURE => Some(RpcCapabilityTier::HostControl),
         _ => None,
     }
 }
@@ -938,6 +942,39 @@ impl RpcClient {
             return Err(format!("Invalid Mac keycode: {mac_keycode}"));
         }
         self.invoke_int32_pair(METHOD_INPUT_KEY, mac_keycode, if down { 1 } else { 0 })
+    }
+
+    /// Execute or query a bounded guest-timed native pointer gesture (`RPC_METHOD_INPUT_GESTURE`, id=76).
+    ///
+    /// Tier: `host_control`. Invalid or oversized plans are rejected before pressing.
+    #[allow(dead_code)]
+    pub fn input_gesture(&mut self, plan_json: &str) -> Result<serde_json::Value, String> {
+        if plan_json.trim().is_empty() {
+            return Err("INPUT_GESTURE JSON must not be empty".to_string());
+        }
+        let wall_ms = serde_json::from_str::<serde_json::Value>(plan_json)
+            .ok()
+            .and_then(|v| v.get("wall_timeout_ms").and_then(|t| t.as_u64()))
+            .unwrap_or(15_000)
+            .clamp(100, 30_000);
+        let needed_timeout = Duration::from_millis(wall_ms + 3000);
+        let previous_timeout = self.stream.read_timeout().ok().flatten();
+        let raised_timeout = previous_timeout
+            .is_some_and(|prev| prev >= Duration::from_millis(500) && prev < needed_timeout);
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(Some(needed_timeout));
+        }
+        let raw_result = self.invoke_optional_string_typed(METHOD_INPUT_GESTURE, Some(plan_json));
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(previous_timeout);
+        }
+        let raw_payload = raw_result.map_err(|e| e.to_string())?;
+        let val: serde_json::Value = serde_json::from_str(&raw_payload)
+            .map_err(|e| format!("INPUT_GESTURE invalid JSON reply: {e}"))?;
+        if !val.is_object() {
+            return Err("INPUT_GESTURE reply must be a JSON object".to_string());
+        }
+        Ok(val)
     }
 
     #[allow(dead_code)]
@@ -3800,6 +3837,56 @@ mod tests {
                 .unwrap_err(),
             RpcReadError::Refused(_)
         ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn input_gesture_rpc_frames_method_76_and_parses_structured_reply() {
+        assert_eq!(METHOD_INPUT_GESTURE, 76);
+        assert_eq!(
+            method_capability_tier(METHOD_INPUT_GESTURE),
+            Some(RpcCapabilityTier::HostControl)
+        );
+
+        let (mut server_stream, client_stream) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut hdr = [0u8; 16];
+            server_stream.read_exact(&mut hdr).unwrap();
+            let start = i32::from_be_bytes(hdr[0..4].try_into().unwrap());
+            let method = i32::from_be_bytes(hdr[4..8].try_into().unwrap());
+            let tag = i32::from_be_bytes(hdr[8..12].try_into().unwrap());
+            let len = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            assert_eq!(start, RPC_MESSAGE_START);
+            assert_eq!(method, METHOD_INPUT_GESTURE);
+            assert_eq!(tag, RPC_TYPE_STRING);
+            let mut body = vec![0u8; len + 4];
+            server_stream.read_exact(&mut body).unwrap();
+            let end = i32::from_be_bytes(body[len..len + 4].try_into().unwrap());
+            assert_eq!(end, RPC_MESSAGE_END);
+            let req: serde_json::Value = serde_json::from_slice(&body[..len]).unwrap();
+            assert_eq!(req["action"], "run");
+            let reply = br#"{"ok":true,"status":"completed","reason":"ok","steps_requested":2,"steps_completed":2,"release_confirmed":true,"unconfirmed_release":false}"#;
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(reply).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        assert!(client.input_gesture("   ").is_err());
+        let res = client
+            .input_gesture(
+                r#"{"action":"run","steps":[{"x":150,"y":210,"buttons":1},{"x":450,"y":210,"buttons":0}]}"#,
+            )
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["status"], "completed");
+        assert_eq!(res["release_confirmed"], true);
         server.join().unwrap();
     }
 }

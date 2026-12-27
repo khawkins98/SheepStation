@@ -613,6 +613,14 @@
       "capability_tier": "guest_cooperative",
       "in_scope_read": false,
       "comment": "Reserved for #159 C2 guest agent verbs (cooperative; never a gate verdict)"
+    },
+    {
+      "id": 76,
+      "c_name": "RPC_METHOD_INPUT_GESTURE",
+      "short_name": "METHOD_INPUT_GESTURE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string plan_json) -> result JSON; bounded guest-timed native pointer gesture (#228)"
     }
   ],
   "console_frame": {

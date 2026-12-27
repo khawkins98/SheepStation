@@ -430,6 +430,7 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
             shutil.copy2(SHAVER_UNIX.parent / "include" / "vm_sleep.h", sub / "vm_sleep.h")
             shutil.copy2(SHAVER_UNIX.parent / "include" / "cpu_pace.h", sub / "cpu_pace.h")
+            shutil.copy2(SHAVER_UNIX.parent / "include" / "input_gesture.h", sub / "input_gesture.h")
 
             driver = sub / "driver.cpp"
             driver.write_text(TEST_DRIVER_CPP)

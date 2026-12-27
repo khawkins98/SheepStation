@@ -42,7 +42,7 @@ Keep capability tiers distinct across code, docs, and tool descriptions:
 |---|---|---|
 | **Structured introspection** | `sse2e.uidump` / `RpcClient.ui_snapshot()` | Windows, dialogs, controls, and menus with global console-clickable coordinates: find and click by name. Best for dialogs and standard Classic apps. |
 | **Framebuffer capture + pHash** | `RpcConsole.capture()` / `capture_region()` + `sse2e.imagecmp` | "What is on screen / did it change / who owns the menu bar" fallback when introspection cannot see Carbon/fullscreen apps (see gotchas). |
-| **Input** | `RpcConsole` (`sse2e.console_frame`) + `UiDriver` (`sse2e.driver`) | `click(x, y)`, `click_when_converged(...)`, `menu_select(...)`, `held_menu_review_select(...)`, `key(name)`, `type_text(s)`, `capture(path)`, `capture_region(rect, path)`. |
+| **Input** | `RpcConsole` (`sse2e.console_frame`) + `UiDriver` (`sse2e.driver`) | `click(x, y)`, `click_when_converged(...)`, `menu_select(...)`, `held_menu_review_select(...)`, `input_gesture(...)`, `input_gesture_capabilities()`, `cancel_input_gesture()`, `key(name)`, `type_text(s)`, `capture(path)`, `capture_region(rect, path)`. |
 
 ## Read API (`sse2e.uidump` and `RpcClient`)
 
@@ -134,6 +134,46 @@ else:
     menu_x = special.left + 12
     console.held_menu_review_select(menu_x, 10, "/tmp/special-menu.png", review_bounds_fn)
 ```
+
+### Bounded guest-timed native gestures (`#228`)
+
+For repeatable held drags, multi-point drawing strokes, scrollbar drags, and held menus without
+host-sleep drift or guest software, use `RpcConsole.input_gesture()` (backed by
+`RPC_METHOD_INPUT_GESTURE = 76`, `host_control`; inspired by Pit Forster's
+[AppleBridge virtual mouse experiment](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)):
+
+```python
+caps = console.input_gesture_capabilities()
+assert caps["capabilities"]["supported"]
+
+steps = console.build_polyline_gesture_steps(
+    ((150, 210), (225, 275), (300, 200), (375, 275), (450, 210)),
+    button=0,
+    start_dwell_ticks=3,
+    waypoint_dwell_ticks=1,
+    end_dwell_ticks=3,
+)
+reply = console.input_gesture(steps, path="linear", tolerance_px=0, settle_ticks=1)
+assert reply["ok"] and reply["release_confirmed"]
+```
+
+- **Zero guest software:** runs through normal emulated USB/ADB input with MCP off and without
+  AppleBridge or SheepStation Agent. Standard profiles and `usb_hid_mouse.h` are unchanged;
+  `Mouse [$0830] == RawMouse [$082C] == MTemp [$0828]` plus `settle_ticks` VBL dwell stay inside
+  the `#228` gesture scheduler.
+- **Fail-closed safety:** invalid or oversized plans are rejected before pressing (`status="rejected"`).
+  Cancellation (`console.cancel_input_gesture()`), peer disconnect, physical user takeover, or
+  warm Restart abort immediately; stalled guest polling reports `unconfirmed_release=True`
+  explicitly, and zero queued input crosses a Restart boundary.
+- **Authorized MCP parity:** external MCP clients access the same bounded RPC through the
+  `input_gesture` tool gated by `control_input` consent (`SheepStation/core/src/mcp/tools.rs`).
+  Without `control_input` consent, `input_gesture` is denied before any RPC call; physical user
+  input pauses MCP control immediately. Remember that MCP runs are never gate verdicts.
+- **Test guidance:** the clean-room Retro68 fixture lives in
+  [`SheepShaver/tools/guest-gesture-probe/`](../tools/guest-gesture-probe/README.md) and the live
+  Mac OS 9.2.2 (`v02.28`) harness is `SheepShaver/e2e/run_native_gestures_922.py`. Always score
+  runs with Guest Tools Direct Pointer active (`direct_pointer_ext=1`) separately from clean
+  unassisted runs (`direct_pointer_ext=0`).
 
 ### Same-PID Restart, C2.0 RPC, and exact slot-lease binding
 

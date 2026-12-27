@@ -29,6 +29,7 @@ import struct
 import sys
 import tempfile
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1642,6 +1643,103 @@ class RpcConsole:
                 time.sleep(hold)
         finally:
             self._rpc.input_button(0, 0)
+
+    @staticmethod
+    def build_polyline_gesture_steps(
+        points: Sequence[tuple[int, int]],
+        *,
+        button: int = 0,
+        start_dwell_ticks: int = 4,
+        waypoint_dwell_ticks: int = 2,
+        end_dwell_ticks: int = 4,
+        max_segment_px: int = 8,
+    ) -> list[dict[str, int]]:
+        """Build bounded gesture steps for a held drag or polyline stroke.
+
+        When ``max_segment_px > 0``, segments longer than ``max_segment_px`` are
+        linearly subdivided into rounded waypoints so USB HID relative deltas stay
+        inside the unaccelerated near-target band while remaining within the
+        emulator's 128-step bound.
+        """
+        if not points:
+            raise ValueError("polyline gesture requires at least one point")
+        if button not in (0, 1, 2):
+            raise ValueError(f"invalid mouse button {button!r}")
+        mask = 1 << button
+        sx, sy = int(points[0][0]), int(points[0][1])
+        steps: list[dict[str, int]] = [
+            {"x": sx, "y": sy, "buttons": mask, "dwell_ticks": int(start_dwell_ticks)}
+        ]
+        for idx in range(1, len(points)):
+            ax, ay = int(points[idx - 1][0]), int(points[idx - 1][1])
+            bx, by = int(points[idx][0]), int(points[idx][1])
+            is_last = idx == len(points) - 1
+            corner_dwell = int(end_dwell_ticks if is_last else waypoint_dwell_ticks)
+            if max_segment_px > 0:
+                span = max(abs(bx - ax), abs(by - ay))
+                sub = max(1, (span + max_segment_px - 1) // max_segment_px)
+                for k in range(1, sub + 1):
+                    px = int(round(ax + (bx - ax) * (k / sub)))
+                    py = int(round(ay + (by - ay) * (k / sub)))
+                    if px == steps[-1]["x"] and py == steps[-1]["y"] and k < sub:
+                        continue
+                    steps.append({
+                        "x": px,
+                        "y": py,
+                        "buttons": mask,
+                        "dwell_ticks": corner_dwell if k == sub else 0,
+                    })
+            else:
+                steps.append({"x": bx, "y": by, "buttons": mask, "dwell_ticks": corner_dwell})
+        ex, ey = int(points[-1][0]), int(points[-1][1])
+        steps.append({"x": ex, "y": ey, "buttons": 0, "dwell_ticks": 0})
+        return steps
+
+    def input_gesture(
+        self,
+        steps: Sequence[Mapping[str, Any]],
+        *,
+        path: str = "linear",
+        tolerance_px: int = 0,
+        settle_ticks: int = 1,
+        stall_timeout_ms: int = 1500,
+        wall_timeout_ms: int = 15000,
+        allow_held_end: bool = False,
+        map_canvas: bool = True,
+    ) -> dict[str, Any]:
+        """Run a bounded guest-timed native pointer gesture via RPC_METHOD_INPUT_GESTURE."""
+        mapped_steps: list[dict[str, int]] = []
+        for step in steps:
+            x = int(step["x"])
+            y = int(step["y"])
+            if map_canvas:
+                x, y = self.canvas_point(x, y)
+            item = {
+                "x": x,
+                "y": y,
+                "buttons": int(step["buttons"]),
+            }
+            if "dwell_ticks" in step:
+                item["dwell_ticks"] = int(step["dwell_ticks"])
+            mapped_steps.append(item)
+        plan: dict[str, Any] = {
+            "action": "run",
+            "path": path,
+            "steps": mapped_steps,
+            "tolerance_px": int(tolerance_px),
+            "settle_ticks": int(settle_ticks),
+            "stall_timeout_ms": int(stall_timeout_ms),
+            "wall_timeout_ms": int(wall_timeout_ms),
+        }
+        if allow_held_end:
+            plan["allow_held_end"] = True
+        return self._rpc.input_gesture(plan)
+
+    def input_gesture_capabilities(self) -> dict[str, Any]:
+        return self._rpc.input_gesture({"action": "capabilities"})
+
+    def cancel_input_gesture(self) -> dict[str, Any]:
+        return self._rpc.input_gesture({"action": "cancel"})
 
     def menu_select(
         self,

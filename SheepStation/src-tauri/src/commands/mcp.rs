@@ -240,6 +240,10 @@ impl McpBackend for AppMcpBackend {
         rpc_backend::input_cursor_point_for_dir(&vm::vm_dir_for(vm_id))
     }
 
+    fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+        rpc_backend::input_gesture_for_dir(&vm::vm_dir_for(vm_id), plan)
+    }
+
     fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError> {
         rpc_backend::set_vm_sleep_for_dir(&vm::vm_dir_for(vm_id), paused)
     }
@@ -528,8 +532,9 @@ pub fn mcp_pause_control(
     app: tauri::AppHandle,
 ) -> Result<(), CommandError> {
     let pressed = state.mcp.control.manual_pause(&vm_id);
+    let vm_dir = vm::vm_dir_for(&vm_id);
+    let _ = rpc_backend::input_gesture_for_dir(&vm_dir, &json!({ "action": "cancel" }));
     if !pressed.buttons.is_empty() || !pressed.keys.is_empty() {
-        let vm_dir = vm::vm_dir_for(&vm_id);
         for button in pressed.buttons {
             let _ = rpc_backend::input_button_for_dir(&vm_dir, button, false);
         }

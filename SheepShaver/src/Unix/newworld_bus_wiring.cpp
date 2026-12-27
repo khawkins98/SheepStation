@@ -1074,6 +1074,38 @@ bool ns_usb_pointer_guest_poll(uint32_t *out_active, int32_t *out_x, int32_t *ou
 	return true;
 }
 
+struct UsbGestureObsSnap {
+	bool usb_configured;
+	uint64_t reports_sent;
+	bool has_pending;
+	bool direct_pointer_active;
+};
+
+static void usb_gesture_obs_locked(void *opaque)
+{
+	UsbGestureObsSnap *s = (UsbGestureObsSnap *)opaque;
+	const UsbHidMouse &m = newworld_machine.usb_hid_mouse();
+	s->usb_configured = (usb_mouse_selected && m.configured != 0);
+	s->reports_sent = m.reports_sent;
+	s->has_pending = usb_hid_mouse_has_pending(&m) || (m.conv.count > 0);
+	s->direct_pointer_active = usb_host_mouse_cdm_active_locked(
+		&usb_host_mouse_route, usb_ptr_conv_now_ns());
+}
+
+static void ns_usb_gesture_obs_cb(bool *usb_configured,
+                                  uint64_t *reports_sent,
+                                  bool *has_pending,
+                                  bool *direct_pointer_active)
+{
+	UsbGestureObsSnap snap = { false, 0, false, false };
+	if (usb_on && usb_hid_mouse_on)
+		(void)MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_gesture_obs_locked, &snap);
+	if (usb_configured) *usb_configured = snap.usb_configured;
+	if (reports_sent) *reports_sent = snap.reports_sent;
+	if (has_pending) *has_pending = snap.has_pending;
+	if (direct_pointer_active) *direct_pointer_active = snap.direct_pointer_active;
+}
+
 static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 {
 	ns_m18_cursor_lowmem_sample();
@@ -6773,6 +6805,7 @@ void ns_newworld_post_bus_setup(void)
 		if (usb_mouse_selected)
 			HostMouseBind(usb_host_mouse_motion, usb_host_mouse_button,
 			              usb_host_mouse_mode, &usb_host_mouse_route);
+		ns_rpc_register_usb_gesture_obs_hook(ns_usb_gesture_obs_cb);
 		if (usb_hid_gamepad_on)
 			HostGamepadBind(usb_host_gamepad_connect, usb_host_gamepad_state, NULL);
 		fprintf(stderr, "[input] mouse transport: %s (mousebus=%s%s)\n",

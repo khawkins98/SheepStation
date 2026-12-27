@@ -1219,6 +1219,22 @@ exact local owner PID + same EUID before handlers execute (otherwise same-UID lo
 | `RPC_METHOD_GET_MEDIA_CAPTURE` (`70`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{"mic_enabled":bool, "mic_active":bool, "mic_device":str, "camera_enabled":bool, "camera_active":bool, "camera_device":str, "restart_required":bool}`. | `RPC_MESSAGE_FAILURE` or missing required fields fails closed. | Immediate host audio/webcam query; socket timeout leaves media capture state unmeasured. |
 | `RPC_METHOD_EXTFS_LIST_ROOTS` (`71`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{"mounted":bool, "virtual_root":bool, "primary":str, "roots":[{"cnid":uint, "name":str, "path":str, "read_only":bool, "open_handles":uint}]}`. | `RPC_MESSAGE_FAILURE` (unauthorized peer fails `NS_CONSOLE_OWNER_PID` / same-UID check) or missing/malformed fields fails closed (never returns empty roots on refusal). | Immediate host ExtFS snapshot read; socket timeout leaves ExtFS root listing unmeasured. |
 
+### Bounded guest-timed native gesture control (`RPC_METHOD_INPUT_GESTURE`, `id=76`)
+
+`RPC_METHOD_INPUT_GESTURE` (`id=76`, tier `host_control`, `#228` / `#205`) executes a bounded sequence
+of pointer positions, button transitions, and guest-tick dwells through the normal emulated USB/ADB
+input route without guest software, AppleBridge, or SheepStation Agent. Concept inspired by Pit
+Forster's AppleBridge virtual mouse experiment
+(<https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/>).
+
+- **Wire format:** one `RPC_TYPE_STRING` JSON object; returns one `RPC_TYPE_STRING` JSON object.
+  - Capabilities query: `{"action":"capabilities"}` -> reports `capabilities.supported`, `max_steps` (`128`), `max_coord` (`4096`), `max_step_dwell_ticks` (`600`), `max_total_dwell_ticks` (`1800`), `default_tolerance_px` (`0`), `max_tolerance_px` (`16`), `default_settle_ticks` (`1`), `max_settle_ticks` (`10`), `min_stall_timeout_ms` (`50`), `max_stall_timeout_ms` (`10000`), `max_wall_timeout_ms` (`30000`), `clock:"guest_ticks_0x016a"`, and `convergence:"mouse_rawmouse_mtemp_vbl"`.
+  - Cancel active gesture: `{"action":"cancel"}` -> sets the atomic cancel latch so the active worker releases held buttons and exits cleanly.
+  - Execute gesture: `{"action":"run","path":"linear"|"direct","steps":[{"x":int,"y":int,"buttons":0..7,"dwell_ticks":0..600},...],"tolerance_px":0..16,"settle_ticks":0..10,"stall_timeout_ms":50..10000,"wall_timeout_ms":100..30000,"allow_held_end":false}`.
+- **Pre-press rejection:** malformed JSON, unknown or duplicate keys, empty or oversized `steps`, out-of-bounds coordinates (checked against guest `CrsrPin [$0838]` screen bounds and `max_coord`), excessive per-step or total dwell ticks, or a final step leaving buttons pressed (`buttons != 0` unless `allow_held_end:true`) return `ok:false, status:"rejected"` before any pointer move or button press.
+- **Guest-timed convergence & physical USB mouse invariance:** `usb_hid_mouse.h` and standard profiles stay unchanged. Click-after-burst settling (`Mouse [$0830] == RawMouse [$082C] == MTemp [$0828]` plus `settle_ticks` guest `Ticks [$016A]` dwell) and guest-tick-paced `path:"linear"` relative stepping live strictly in `SheepShaver/src/include/input_gesture.h`.
+- **Safety, stall, and Restart isolation:** peer disconnect (`MSG_PEEK` EOF), `action:"cancel"`, physical user input (`ns_rpc_emit_user_input_observed()` takeover sequence), or warm Restart (`ns_rpc_gesture_notify_restart()`) immediately abort the gesture. On abort during the same session, held buttons are released and confirmed against `MBState [$0172]` and USB report counters; if guest polling is stalled and release cannot be confirmed within `stall_timeout_ms`, the reply sets `release_confirmed:false, unconfirmed_release:true` explicitly (never reporting success or retrying automatically). Across Restart (`session_epoch` change), zero compensating events are injected into the new session.
+
 ---
 
 ## Live 9.2.2 x v02.28 Qualification & Armed Release Policy
