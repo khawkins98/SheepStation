@@ -1782,10 +1782,17 @@ extern "C" void ns_vec_gate_request_jit_flush(void)
 	ns_jit_flush_latch_request(&ns_vec_gate_jit_flush_pending, 1u, NS_JIT_LATCH_VEC_GATE);
 }
 static void ns_ijit_shadow_flush_note();
-static inline void ns_m18_vm_shadow_consume_jit_flush()
+/* Cold out-of-line consumer for dispatcher-owned JIT flush latches.
+ * Split from the always_inline fast-path check below because clang -O2
+ * otherwise declines to inline the large fprintf/flush body into execute().
+ * s_disp_flush_mask (VM_SHADOW / VEC_GATE / NKS) is a correctness latch and
+ * MUST stay active in release builds (NS_ENABLE_DIAGNOSTICS=0); only the
+ * diagnostic flatmap-census tick/flush (ns_fl_tick_on / ns_fl_jit_flush_pending)
+ * is gated out, paired with ppc-execute.cpp ns_fl_arm() refusing arming in
+ * release so those latches remain 0 and never strand SPCFLAG_JIT_FLUSH_REQUEST. */
+static __attribute__((noinline, cold)) void ns_m18_vm_shadow_consume_jit_flush_slow(void)
 {
-	if (__builtin_expect((ns_fl_tick_on | __atomic_load_n(&s_disp_flush_mask, __ATOMIC_RELAXED)) == 0, true))
-		return;
+#if NS_ENABLE_DIAGNOSTICS
 	/* #1621 S0: the emitted JIT lane has no C call of its own, so the dispatcher
 	 * drives the census clock; and blocks translated before the lane armed carry
 	 * no counters, so they are discarded here (the #1882 [NK-SPLIT] pattern). */
@@ -1799,6 +1806,7 @@ static inline void ns_m18_vm_shadow_consume_jit_flush()
 		}
 		ns_fl_dispatch_tick();
 	}
+#endif
 	if (__builtin_expect(__atomic_load_n(&s_disp_flush_mask, __ATOMIC_RELAXED) != 0, false)) {
 		__atomic_and_fetch(&s_disp_flush_mask,
 		                   ~((1u << NS_JIT_LATCH_VM_SHADOW) |
@@ -1820,6 +1828,17 @@ static inline void ns_m18_vm_shadow_consume_jit_flush()
 			        "compiled with its MSR test are retranslated without it)\n");
 		}
 	}
+}
+static inline __attribute__((always_inline)) void ns_m18_vm_shadow_consume_jit_flush(void)
+{
+#if NS_ENABLE_DIAGNOSTICS
+	if (__builtin_expect((ns_fl_tick_on | __atomic_load_n(&s_disp_flush_mask, __ATOMIC_RELAXED)) == 0, true))
+		return;
+#else
+	if (__builtin_expect(__atomic_load_n(&s_disp_flush_mask, __ATOMIC_RELAXED) == 0, true))
+		return;
+#endif
+	ns_m18_vm_shadow_consume_jit_flush_slow();
 }
 /* #2967 NS_TEST_JIT_FLUSH_WAKE fixture: the dispatcher's own latch consumer, as both JIT
  * dispatch sites run it at their boundary (no other caller). */
@@ -1909,17 +1928,22 @@ static double jit_ticks_to_ns(uint64_t ticks) {
 
 volatile powerpc_registers *s_active_regs = NULL;
 
+#if NS_ENABLE_DIAGNOSTICS
 #define NS_PROGHWM_CAP  (1u << 20)          /* 1,048,576 slots -> 4MB, load factor tiny */
 #define NS_PROGHWM_EMPTY 0xffffffffu
 static uint32_t *s_proghwm_tbl   = NULL;    // lazily allocated hash set
 static uint32_t  s_proghwm_count = 0;       // the high-water mark (distinct r24)
 static uint32_t  s_proghwm_last  = NS_PROGHWM_EMPTY;  // dedup consecutive r24
+static int       s_proghwm_state = -1;      // -1 unparsed, 0 off, 1 on
+static bool      s_proghwm_full  = false;   // table saturated -> stop inserting
+#endif
+/* Guest 60.15 Hz Ticks producer latch: stays active in release builds too because
+ * it publishes guest Ticks ownership (ticks_guest60) and releases NS_DOBS_GUEST_TICKS. */
 static bool      s_guest_ticks_unseen = true; // process-lifetime authentic-producer reach latch
 static uint32_t  s_guest_ticks_fires = 0;     // times the latch fired (exactly 1 expected; fixture reads it)
 static bool      s_guest_ticks_route_abandoned = false; // route bit given up after the bound (#2927 C4 3a follow-up)
-static int       s_proghwm_state = -1;      // -1 unparsed, 0 off, 1 on
-static bool      s_proghwm_full  = false;   // table saturated -> stop inserting
 
+#if NS_ENABLE_DIAGNOSTICS
 // POSITIVE CONTROL (retrofit 2026-09-02, #1151) -- see
 // SheepShaver/src/include/ns_instrument_guard.h for the convention and
 // SheepShaver/tools/lane-visibility-audit.py for the lane facts this encodes.
@@ -1980,6 +2004,7 @@ static inline __attribute__((always_inline)) bool ns_progress_hwm_enabled(void) 
 		return ns_progress_hwm_init();
 	return s_proghwm_state != 0;
 }
+#endif /* NS_ENABLE_DIAGNOSTICS */
 
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 /* Defined further down (the dispatch mask and region counters live there); declared here only
@@ -2035,9 +2060,9 @@ ns_guest_ticks_record(uint32_t r24, uint32_t bpc) {
 	ns_guest_ticks_fire(r24, bpc);
 }
 
-static void ns_progress_hwm_record_armed(uint32_t r24, uint32_t bpc) {
-	if (!ns_dr_r24_live(bpc)) return;        // r24 must be a genuine 68k PC
-	if (r24 == s_proghwm_last) return;       // dedup dispatcher/loop ping-pong
+#if NS_ENABLE_DIAGNOSTICS
+/* Caller (ns_progress_hwm_record) already checked ns_dr_r24_live(bpc) and r24 != s_proghwm_last. */
+static __attribute__((noinline)) void ns_progress_hwm_record_armed(uint32_t r24) {
 	s_proghwm_last = r24;
 	if (s_proghwm_full) return;
 	uint32_t mask = NS_PROGHWM_CAP - 1;
@@ -2048,15 +2073,18 @@ static void ns_progress_hwm_record_armed(uint32_t r24, uint32_t bpc) {
 		if (v == r24) return;                // already counted
 		i = (i + 1) & mask;
 	}
-	s_proghwm_full = true;                   // full (never expected) — freeze, stay monotonic
+	s_proghwm_full = true;                   // full (never expected) -- freeze, stay monotonic
 }
+#endif /* NS_ENABLE_DIAGNOSTICS */
 
 static inline __attribute__((always_inline)) void
 ns_progress_hwm_record(uint32_t r24, uint32_t bpc) {
 	ns_guest_ticks_record(r24, bpc);
+#if NS_ENABLE_DIAGNOSTICS
 	if (__builtin_expect(ns_dr_r24_live(bpc) && r24 != s_proghwm_last &&
 	                     ns_progress_hwm_enabled(), false))
-		ns_progress_hwm_record_armed(r24, bpc);
+		ns_progress_hwm_record_armed(r24);
+#endif
 }
 
 extern "C" void jit_profile_opcode_mix_json(char *buf, int bufsz) {
@@ -2603,7 +2631,11 @@ extern "C" void ns_jit_region_block_counts(uint64_t out[5], uint32_t *hwm)
 {
 	for (int i = 0; i < 5; i++)
 		out[i] = __atomic_load_n(&rgn_jit_blocks[i], __ATOMIC_RELAXED);
+#if NS_ENABLE_DIAGNOSTICS
 	if (hwm) *hwm = s_proghwm_count;
+#else
+	if (hwm) *hwm = 0;
+#endif
 }
 static uint64 rgn_jit_to_interp;     /* JIT dispatch fell through to interpreter */
 /* #2871 NS_READY_CPU: set by emul_op.cpp at [READY]; the dispatch loop prints [READY-WORK]. */
@@ -12041,6 +12073,7 @@ void powerpc_cpu::execute(uint32 entry)
 										if (hb_i < sizeof excbuf)
 											ppc_jit_aarch64_fastpath_hb(excbuf + hb_i, sizeof excbuf - hb_i);
 									}
+#if NS_ENABLE_DIAGNOSTICS
 									/* [PROGRESS-HWM]: distinct-68k-PC guest-progress high-water mark.
 									 * Plumbing (NK blocks / dec_expiries) cannot raise it; only the
 									 * guest executing NEW 68k code does. Newworld-only suffix. */
@@ -12050,6 +12083,7 @@ void powerpc_cpu::execute(uint32 entry)
 											snprintf(excbuf + hb_p, sizeof excbuf - hb_p,
 											         " [PROGRESS hwm=%u]", s_proghwm_count);
 									}
+#endif
 									{
 										/* #2601: live code-arena use / capacity (KiB) and the
 										 * session peak. JIT lane only; observation only. */
@@ -12550,6 +12584,7 @@ void powerpc_cpu::execute(uint32 entry)
 										if (hb_i < sizeof excbuf)
 											ppc_jit_aarch64_fastpath_hb(excbuf + hb_i, sizeof excbuf - hb_i);
 									}
+#if NS_ENABLE_DIAGNOSTICS
 									/* [PROGRESS-HWM]: distinct-68k-PC guest-progress high-water mark.
 									 * Plumbing (NK blocks / dec_expiries) cannot raise it; only the
 									 * guest executing NEW 68k code does. Newworld-only suffix. */
@@ -12559,6 +12594,7 @@ void powerpc_cpu::execute(uint32 entry)
 											snprintf(excbuf + hb_p, sizeof excbuf - hb_p,
 											         " [PROGRESS hwm=%u]", s_proghwm_count);
 									}
+#endif
 									SheepAtaHbFormat(excbuf, sizeof excbuf);   /* #2604 */
 									static ns_tick_live::Monitor tick_live;   /* #2604 */
 									if (hb_due(&hb, now))   /* window = one printed HB, not one 5 s pass */

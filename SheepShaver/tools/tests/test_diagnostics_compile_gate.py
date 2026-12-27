@@ -16,6 +16,10 @@ RPC_SERVER = ROOT / "SheepShaver/src/Unix/rpc_server.cpp"
 RPC_SCHEMA = ROOT / "tools/rpc_schema.json"
 EMUL_OP = ROOT / "SheepShaver/src/emul_op.cpp"
 UI_INTROSPECT = ROOT / "SheepShaver/src/ui_introspect.cpp"
+PPC_CPU = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+PPC_EXECUTE = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp"
+PPC_OBSERVERS_HPP = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.hpp"
+PPC_OBSERVERS_CPP = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
 BUILD_RELEASE = ROOT / "SheepStation/tools/build-release.sh"
 
 
@@ -205,6 +209,86 @@ class DiagnosticsCompileGateTests(unittest.TestCase):
         self.assertIn("NS_UI_FOREGROUND_SNAPSHOT", ui_text)
         self.assertIn("NS_UI_PROCESS_CENSUS", ui_text)
         self.assertNotIn("NS_ENABLE_DIAGNOSTICS", ui_text)
+
+    def test_hot_observers_release_gate_and_inline_contracts(self) -> None:
+        # 1. ns_dr_r24_live must be static inline in ppc-cpu-observers.hpp (no out-of-line TU def)
+        obs_hpp = PPC_OBSERVERS_HPP.read_text(encoding="utf-8")
+        obs_cpp = PPC_OBSERVERS_CPP.read_text(encoding="utf-8")
+        self.assertRegex(
+            obs_hpp,
+            r"static\s+inline\s+(?:__attribute__\(\(always_inline\)\)\s+)?bool\s+ns_dr_r24_live\(uint32_t\s+bpc\)",
+        )
+        self.assertNotRegex(obs_cpp, r"(?m)^bool\s+ns_dr_r24_live\(")
+
+        # 2. ns_progress_hwm_record keeps ns_guest_ticks_record in release while dropping
+        #    s_proghwm_tbl / ns_progress_hwm_record_armed under -DNS_ENABLE_DIAGNOSTICS=0.
+        cpu_text = PPC_CPU.read_text(encoding="utf-8")
+        rec_m = re.search(
+            r"static inline __attribute__\(\(always_inline\)\) void\s+ns_progress_hwm_record\(uint32_t r24, uint32_t bpc\)\s*\{.*?\n\}",
+            cpu_text,
+            re.S,
+        )
+        self.assertIsNotNone(rec_m, "ns_progress_hwm_record definition missing")
+        # 3. ns_m18_vm_shadow_consume_jit_flush splits always_inline fast-path check from
+        #    noinline cold slow path, preserving s_disp_flush_mask in release while gating ns_fl_tick_on.
+        flush_m = re.search(
+            r"static __attribute__\(\(noinline,\s*cold\)\) void ns_m18_vm_shadow_consume_jit_flush_slow\(void\).*?"
+            r"static inline __attribute__\(\(always_inline\)\) void ns_m18_vm_shadow_consume_jit_flush\(void\)\s*\{.*?\n\}",
+            cpu_text,
+            re.S,
+        )
+        self.assertIsNotNone(flush_m, "split ns_m18_vm_shadow_consume_jit_flush missing")
+        # 4. ppc-execute.cpp ns_fl_arm() refuses arming in release so ns_fl_tick_on and
+        #    ns_fl_jit_flush_pending stay 0 and can never strand SPCFLAG_JIT_FLUSH_REQUEST.
+        exec_text = PPC_EXECUTE.read_text(encoding="utf-8")
+        fl_arm_m = re.search(
+            r"static void ns_fl_arm\(const char \*spec\)\s*\{.*?\n\}",
+            exec_text,
+            re.S,
+        )
+        self.assertIsNotNone(fl_arm_m, "ns_fl_arm definition missing in ppc-execute.cpp")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snip = Path(tmp) / "hot_obs_check.cpp"
+            snip.write_text(
+                '#include "ns_diagnostics_gate.h"\n'
+                + rec_m.group(0)
+                + "\n"
+                + flush_m.group(0)
+                + "\n"
+                + fl_arm_m.group(0)
+                + "\n",
+                encoding="utf-8",
+            )
+            inc = str(GATE_HDR.parent)
+            pp0 = subprocess.check_output(
+                [_cxx(), "-E", "-P", f"-I{inc}", "-DNS_ENABLE_DIAGNOSTICS=0", str(snip)],
+                text=True,
+                timeout=30,
+            )
+            pp1 = subprocess.check_output(
+                [_cxx(), "-E", "-P", f"-I{inc}", "-DNS_ENABLE_DIAGNOSTICS=1", str(snip)],
+                text=True,
+                timeout=30,
+            )
+            # Release: Ticks latch + s_disp_flush_mask preserved; hwm + flatmap arm/tick stripped.
+            self.assertIn("ns_guest_ticks_record(r24, bpc);", pp0)
+            self.assertNotIn("ns_progress_hwm_record_armed", pp0)
+            self.assertNotIn("s_proghwm_last", pp0)
+            self.assertIn("s_disp_flush_mask", pp0)
+            self.assertIn("ns_m18_vm_shadow_consume_jit_flush_slow()", pp0)
+            self.assertNotIn("ns_fl_tick_on", pp0)
+            self.assertNotIn("ns_fl_dispatch_tick", pp0)
+            self.assertNotIn("ns_fl_jit_armed", pp0)
+            self.assertNotIn("ns_fl_request_jit_flush", pp0)
+            self.assertIn("LANES refused (release build", pp0)
+            # Dev: both diagnostic observers and flatmap arming stay active.
+            self.assertIn("ns_guest_ticks_record(r24, bpc);", pp1)
+            self.assertIn("ns_progress_hwm_record_armed(r24);", pp1)
+            self.assertIn("ns_fl_tick_on", pp1)
+            self.assertIn("ns_fl_dispatch_tick()", pp1)
+            self.assertIn("ns_fl_jit_armed", pp1)
+            self.assertIn("ns_fl_request_jit_flush()", pp1)
 
 
 if __name__ == "__main__":

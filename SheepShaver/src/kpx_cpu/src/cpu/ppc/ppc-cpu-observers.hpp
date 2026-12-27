@@ -137,7 +137,15 @@ bool ns_m18_ati_mode_read32(uint32_t ea, uint32_t *out);
 extern int s_r24stream_state;
 void r24stream_emit(uint32_t r24, uint32_t opcode, uint32_t block_pc);
 void r24ring_record(uint32_t r24, uint32_t opcode, uint32_t block_pc);
-bool ns_dr_r24_live(uint32_t bpc);
+// Canonical genuine-68k-fetch discriminator (shared by the r24-deref probes).
+// A running PPC block inside the DR emulator-code arena means r24 is a live 68k
+// PC; outside it, r24 is stale and must never drive a memory deref. Kept inline
+// here to avoid cross-TU call overhead on both dev and release dispatch paths.
+#define NS_DR_ARENA_LO 0x68060000u
+#define NS_DR_ARENA_HI 0x68070000u
+static inline __attribute__((always_inline)) bool ns_dr_r24_live(uint32_t bpc) {
+	return bpc >= NS_DR_ARENA_LO && bpc < NS_DR_ARENA_HI;
+}
 bool ns_r24_plausible_68k(uint32_t r24);
 extern "C" int ppc_jit_aarch64_code_contains(const void *p);
 extern "C" int ns_m18_emulop_fline_bridge(void);
