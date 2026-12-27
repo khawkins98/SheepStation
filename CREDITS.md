@@ -493,9 +493,14 @@ to profiling instruction sequences and eliminating redundant work across them.
   [`abi.rs`](https://github.com/touchHLE/touchHLE/blob/ca1de89c578e79746f33c1332e28efd106c334ba/src/abi.rs#L258-L326).
 - **Jackson Dam**, [32Silicon](https://github.com/JacksonDam/32Silicon): leaf-call and
   direct-readback notes that led to our vector-read page-touch and readback tests
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), plus bridge boundary
+  design and recorded-reference compatibility comparison methods that shaped our
+  [Native Services architecture](docs/dev/NATIVE-SERVICES-ARCHITECTURE.md) and
+  compatibility-suite design.
   Source: [`jit_leaf.h`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/src/interp/jit_leaf.h),
-  [`metal-gl.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/metal-gl.md#L145-L147).
+  [`metal-gl.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/metal-gl.md#L145-L147),
+  [`lion.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/lion.md),
+  [`bridges.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/bridges.md).
 - **[Darling](https://github.com/darlinghq/darling)** (Lubos Dolezel, Cristian Magherusan-Stanciu
   and contributors) and **Ben Letchford and contributors**,
   [Systemless](https://github.com/benletchford/systemless): Mixed Mode callback checks verifying
