@@ -283,6 +283,27 @@ def check_compile_cache(makefile: Path | None = None) -> Check:
                  scope=SCOPE_BUILD)
 
 
+def check_rust_compile_cache() -> Check:
+    """Is `sccache` on PATH for SheepStation Cargo builds (SheepStation/tools/with-sccache.sh)?
+
+    Advisory WARN only: `with-sccache.sh` falls back transparently to uncached builds when
+    `sccache` is absent, so a missing binary slows down Rust builds rather than breaking them.
+    """
+    remedy = ("brew install sccache (optional; SheepStation/tools/with-sccache.sh uses it "
+              "automatically when on PATH; check `sccache --show-stats` after a build — "
+              "docs/GETTING-STARTED.md#configure-and-build)")
+    sccache_path = shutil.which("sccache")
+    if not sccache_path:
+        return Check(
+            "rust-compile-cache", WARN,
+            "sccache is not on PATH; SheepStation Cargo builds will compile uncached",
+            remedy, scope=SCOPE_BUILD)
+    return Check(
+        "rust-compile-cache", OK,
+        f"sccache on PATH ({sccache_path}); used by SheepStation/tools/with-sccache.sh",
+        scope=SCOPE_BUILD)
+
+
 def aqua_session_name() -> str | None:
     """`launchctl managername`, or None when it cannot be asked (not macOS).
 
