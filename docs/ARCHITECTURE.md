@@ -49,7 +49,12 @@ flowchart TB
 ```
 
 SheepStation manages VM lifecycle; both profiles use the same SheepShaver executable, CPU engine,
-direct-addressing model, and Mac-side services.
+direct-addressing model, and Mac-side services. Conceptually, the runtime separates three layers:
+**CPU execution** (PowerPC interpreter, PPC-to-ARM64 JIT, and Coherent Memory translation),
+**machine emulation** (bounded Core99 hardware devices and Open Firmware), and
+**[SheepStation Native Services](#sheepstation-native-services)** (selective host-native
+implementations of classic Mac OS operations that keep Mac OS 9 in charge of application state
+and fallback).
 
 ### Verification highlights
 
@@ -1001,6 +1006,146 @@ with about 356 MiB less memory and 25 percentage points less CPU. Dropping noVNC
 remove `libvncserver` and OpenSSL completely
 ([#3740](https://github.com/khawkins98/NewSheep/issues/3740)). The full plan, measurements and
 retired Metal prototypes are in the [SDL3 console plan](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/planning/2026-12-06-SDL3-CONSOLE-ARCHITECTURE-PLAN.md).
+
+## SheepStation Native Services
+
+**SheepStation Native Services** are selective, host-native implementations of classic Mac OS
+operations that preserve guest-visible application behavior while taking advantage of modern
+hardware and operating system capabilities (see the formal definition in
+[`GLOSSARY.md`](GLOSSARY.md#the-project-and-its-tools) and the detailed 6-axis contract companion
+in [`dev/NATIVE-SERVICES-ARCHITECTURE.md`](dev/NATIVE-SERVICES-ARCHITECTURE.md)).
+
+### Three architectural layers: CPU execution, machine emulation, and Native Services
+
+Keeping these three responsibilities distinct prevents over-emulating hardware when a narrow
+service suffices, and prevents bypassing Mac OS 9 state ownership when the guest OS must stay in
+charge:
+
+| Layer | Responsibility | Primary source paths |
+|---|---|---|
+| **CPU execution** | Translates and executes PowerPC instructions (plus Apple's ROM 68k engines as ordinary guest PPC) and reconciles guest virtual addresses under Coherent Memory. | [`ppc-jit.cpp`](../SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp), [`ppc-cpu.cpp`](../SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp), [`guest_xlate.h`](../SheepShaver/src/include/guest_xlate.h) |
+| **Machine emulation** | Models the bounded `PowerMac3,1` / Core99 hardware devices Mac OS 9.2.2 expects (OpenPIC, VIA/Cuda/PMU, KeyLargo ATA/ATAPI + DBDMA, OHCI USB HID, AWACS/Screamer audio, GMAC Ethernet, Rage 128 Pro / SheepStation Display BAR0, Open Firmware CI, Micron flash NVRAM). | [`SheepShaver/src/machine/`](../SheepShaver/src/machine/), [`dev_ata.cpp`](../SheepShaver/src/machine/dev_ata.cpp), [`dev_awacs.cpp`](../SheepShaver/src/machine/dev_awacs.cpp), [`dev_gmac.cpp`](../SheepShaver/src/machine/dev_gmac.cpp), [`dev_display.cpp`](../SheepShaver/src/machine/dev_display.cpp), [`dev_ati_rage128_probe.cpp`](../SheepShaver/src/machine/dev_ati_rage128_probe.cpp) |
+| **Native Services** | Delegates individual classic Mac OS operations to host C++/Objective-C++ backends while Mac OS 9 retains control of application state, window/port ownership, and guest fallback. | [`emul_op.cpp`](../SheepShaver/src/emul_op.cpp), [`rom_patches.cpp`](../SheepShaver/src/rom_patches.cpp), [`thunks.cpp`](../SheepShaver/src/thunks.cpp), [`gfxaccel.cpp`](../SheepShaver/src/gfxaccel.cpp), [`nqd_geometry.h`](../SheepShaver/src/include/nqd_geometry.h), [`opengl_spike/`](../SheepShaver/src/opengl_spike/), [`clip_macosx64.mm`](../SheepShaver/src/MacOSX/clip_macosx64.mm), [`extfs.cpp`](../SheepShaver/src/extfs.cpp) |
+
+### Boundary mechanisms and explicit non-dispatcher stance
+
+Today's Native Services enter the host through four concrete mechanisms already present in the
+engine:
+
+1. **EmulOps and patched A-traps:** Reserved 68k F-line opcodes (`M68K_EMUL_BREAK + selector` in
+   [`emul_op.h`](../SheepShaver/src/include/emul_op.h), dispatched in
+   [`emul_op.cpp`](../SheepShaver/src/emul_op.cpp)) wired at patched ROM trap sites such as
+   `ZeroScrap` (`0xa9fc`), `PutScrap` (`0xa9fe`), and `GetScrap` (`0xa9fd`)
+   ([`rom_patches.cpp`](../SheepShaver/src/rom_patches.cpp)), ExtFS (`OP_EXTFS_COMM` /
+   `OP_EXTFS_HFS`), `OP_IDLE_TIME`, and `OP_DEBUG_STR` (`0xfe67`), plus the standalone `0xfe7f`
+   Hibernate opcode ([`sheepshaver_glue.cpp`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)).
+2. **NativeOps and resident `SheepMem` thunks:** PowerPC native selectors registered in
+   [`thunks.cpp`](../SheepShaver/src/thunks.cpp) and dispatched by
+   `sheepshaver_cpu::execute_native_op()`
+   ([`sheepshaver_glue.cpp`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)), invoked through
+   guest transition vectors (`TVector`s) or resident `SheepMem` trampolines
+   (`ensure_resident_bridge_built()` in [`gfxaccel.cpp`](../SheepShaver/src/gfxaccel.cpp)).
+3. **Guest libraries and driver hooks:** Optional or adapter-scoped guest code that enters host
+   C++ at a narrow API seam while preserving guest fallback: the SheepRazor v0.2.2 CFM
+   `OpenGLLibrary` calling `NATIVE_OPENGL_SPIKE` via low-memory entry word `0x28e0`
+   (`XLM_OPENGL_SPIKE`), and the `SheepStation Display` NDRV registering `NQDMisc(6)` hooks for
+   bounded 32-bit QuickDraw operations.
+4. **Host backends:** Platform-native implementations behind those seams, including SDL3
+   GPU/Metal ([`rave_gpu.cpp`](../SheepShaver/src/opengl_spike/rave/rave_gpu.cpp),
+   [`video_sdl3.cpp`](../SheepShaver/src/SDL/video_sdl3.cpp)), macOS pasteboard and
+   CoreFoundation ([`clip_macosx64.mm`](../SheepShaver/src/MacOSX/clip_macosx64.mm),
+   [`clip_import_queue.h`](../SheepShaver/src/MacOSX/clip_import_queue.h)), and host filesystem
+   services ([`extfs_macosx.cpp`](../SheepShaver/src/MacOSX/extfs_macosx.cpp)).
+
+**No mandatory common dispatcher exists today.** `EmulOp`, `NativeOp`, QuickDraw `NQDMisc(6)`
+hooks, and Hosted OpenGL each keep their own direct entry point and contract. SheepStation
+deliberately defers any shared Native Services runtime dispatcher or generic bridge abstraction
+until at least two distinct services prove identical boundary mechanics (for example, identical
+page validation, handle lifetime, and fallback semantics) on measured workloads.
+
+### Implemented architecture vs. proposed design
+
+The table below separates native services currently implemented in the repository from
+prospective candidates under evaluation in issue #205 Section 9.
+
+| Status | Service | Guest entry and host path | Fallback and disable control |
+|---|---|---|---|
+| **Implemented architecture** | **QuickDraw 2D acceleration (`SheepStation Display`)** | `NQDMisc(6)` resident `SheepMem` TVectors (`NATIVE_NQD_BITBLT_HOOK`, `NATIVE_NQD_FILLRECT_HOOK`, `NATIVE_NQD_BITBLT`, `NATIVE_NQD_FILLRECT`) in [`gfxaccel.cpp`](../SheepShaver/src/gfxaccel.cpp) and [`nqd_geometry.h`](../SheepShaver/src/include/nqd_geometry.h); bounded 32-bit `FillRect` and `srcCopy` `BitBlt` (`>= 64` px). | Stage-1 pre-write decline returns to stock QuickDraw; Stage-2 pure-guest PPC (`MSR[DR]=1`) loop prevents dropped draws; disabled via `NS_SHEEPSTATION_DISPLAY_ACCEL=off` or `Standard Display`. |
+| **Implemented architecture** | **Hosted OpenGL Preview** | Opt-in SheepRazor v0.2.2 CFM `OpenGLLibrary` calling `NATIVE_OPENGL_SPIKE` (`XLM_OPENGL_SPIKE` `0x28e0`) -> [`opengl_spike.cpp`](../SheepShaver/src/opengl_spike/opengl_spike.cpp) -> [`gl_context.cpp`](../SheepShaver/src/opengl_spike/opengl/gl_context.cpp) -> SDL3 GPU/Metal with synchronous readback into guest `PixMap` / framebuffer. | Default off (`NS_OPENGL_SPIKE=0`); reversible setup disc restores stock Apple `OpenGLLibrary` and software/ATI renderers. |
+| **Implemented architecture** | **Clipboard (`GetScrap` / `PutScrap` / `ZeroScrap`)** | Patched A-traps (`0xa9fc`/`0xa9fd`/`0xa9fe`) -> `OP_ZERO_SCRAP` / `OP_PUT_SCRAP` / `OP_GET_SCRAP` ([`emul_op.cpp`](../SheepShaver/src/emul_op.cpp), [`clip_macosx64.mm`](../SheepShaver/src/MacOSX/clip_macosx64.mm), [`clip_import_queue.h`](../SheepShaver/src/MacOSX/clip_import_queue.h)). | Staged host-to-guest replay avoids nested `Execute68k` interrupt deferral; guest Scrap Manager remains authoritative. |
+| **Implemented architecture** | **Shared Folders (`ExtFS`)** | `OP_EXTFS_COMM` / `OP_EXTFS_HFS` ([`emul_op.cpp`](../SheepShaver/src/emul_op.cpp), [`extfs.cpp`](../SheepShaver/src/extfs.cpp), [`extfs_macosx.cpp`](../SheepShaver/src/MacOSX/extfs_macosx.cpp)) with per-call guest buffer validation. | Opt-in per folder; normal HFS/HFS+ ATA volumes stay untouched. |
+| **Implemented architecture** | **Guest Tools / UnClassic / Hibernate hooks** | `OP_DEBUG_STR` (`0xfe67`) behind `'SHST'`/`'Baah'` guard (`0x2860`/`0x2864`) and `0xfe7f` Hibernate ([`emul_op.cpp`](../SheepShaver/src/emul_op.cpp), [`sheepshaver_glue.cpp`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp), [`dev/UNCLASSIC.md`](dev/UNCLASSIC.md)). | Guarded by host signature; inert on real Macs and unpatched emulators; Guest Agent and UnClassic are opt-in. |
+| **Proposed design (prospective)** | **Sound Manager mixing and format conversion** | Not implemented. Would sit above or beside guest Sound Manager paths only if a measured workload justifies it. | Must establish synthetic PCM timing and guest audio equivalence first, keep guest Sound Manager fallback, and provide a disable switch. |
+| **Proposed design (prospective)** | **Selected QuickTime codecs** | Not implemented. Candidate for narrow codec offload only when measured cost or compatibility warrants a specific codec. | Must establish decoded output comparison against guest QuickTime and retain per-codec fallback and disable control. |
+| **Proposed design (prospective)** | **Game Sprockets controller and display integration** | Not implemented. Candidate for InputSprocket / DrawSprocket / SoundSprocket integration only after workload need is demonstrated. | Must establish controller event ordering and capture semantics against guest paths and remain disableable. |
+
+### Native Service invocation flow
+
+Every native service validates inputs and guest page mappings before any visible write so an
+unsupported or unmapped call declines cleanly to guest execution without duplicating side effects.
+
+```mermaid
+flowchart TD
+    G["Guest entry (app, Toolbox, CFM library, or NQDMisc hook)"]
+    E["Boundary crossing (EmulOp, NativeOp, or resident SheepMem stub)"]
+    V["Pre-write validation (ABI, big-endian decode, alignment, bounds, guest_xlate_data page check)"]
+    D{"Supported and all required guest pages valid?"}
+    FB["Safe guest fallback (decline before any visible write; stock Mac OS 9 runs unmodified)"]
+    H["Host execution (host-owned staging, SDL3 GPU, or host backend)"]
+    S{"Post-admission state still valid? (mode gen, driver armed, pages mapped)"}
+    R["Checked result propagation (validated guest write, return registers, GL/AGL/OS status)"]
+    P["Explicit recovery path (Stage-2 pure-guest PPC loop, or clean host rollback with error status)"]
+    RET["Return to guest (caller registers, MSR/HLE scope, and execution state restored)"]
+
+    G --> E
+    E --> V
+    V --> D
+    D -- "No" --> FB
+    FB --> RET
+    D -- "Yes" --> H
+    H --> S
+    S -- "Yes" --> R
+    R --> RET
+    S -- "No" --> P
+    P --> RET
+```
+
+### Compatibility verification flow
+
+Correctness of both guest-only operations and accelerated Native Services is verified by running
+an identical, trap-free guest probe binary (writing ordinary guest files, with zero emulator
+traps) across original hardware and SheepStation arms, feeding raw outputs into a versioned
+comparator and an explained-difference catalogue.
+
+```mermaid
+flowchart LR
+    PROBE["Trap-free guest probe binary (identical build, ordinary guest file output)"]
+    HW["Original PowerPC Mac OS 9.2.2 hardware (reference recording; UNMEASURED until captured)"]
+    FALL["SheepStation guest implementation (fallback / unaccelerated arm)"]
+    ACCEL["SheepStation native acceleration (accelerated arm, where available)"]
+    OBS["Raw observations + arm metadata (probe hash, ROM, VM, drivers, active route)"]
+    CMP["Versioned comparator (normalizes only documented variable fields)"]
+    CAT["Explained-difference catalogue (probe, profile, field, expected vs. observed, rationale, review trigger)"]
+    PASS["PASS (exact match or active catalogued exception)"]
+    FAIL["FAIL (unexplained difference or obsolete exception that no longer occurs)"]
+
+    PROBE --> HW
+    PROBE --> FALL
+    PROBE --> ACCEL
+    HW --> OBS
+    FALL --> OBS
+    ACCEL --> OBS
+    OBS --> CMP
+    CAT --> CMP
+    CMP -- "All diffs explained and active" --> PASS
+    CMP -- "Unexplained diff or stale exception" --> FAIL
+```
+
+Full per-path source citations, the 6-axis boundary contract (endianness/alignment, 68k/PPC
+calling conventions and Mixed Mode, guest VM page access order, relocatable `Handle`s vs. opaque
+host IDs, callbacks/reentrancy/restored state, and pre-write validation plus post-side-effect
+recovery), and three concrete anchor specifications live in
+[`docs/dev/NATIVE-SERVICES-ARCHITECTURE.md`](dev/NATIVE-SERVICES-ARCHITECTURE.md).
 
 ## Host–guest boundary
 

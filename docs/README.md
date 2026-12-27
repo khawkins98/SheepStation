@@ -76,6 +76,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/DOOM-CPU-JIT-OPTIMIZATIONS.md`](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md) | Instruction-count-driven AArch64 JIT optimization campaign inspired by Tony Samaritano's Doom CPU video: microbenchmark `ri_instructions` deltas, Mac OS 9.2.2 VM-on and Speedometer 4.02 ABBA evidence, and remaining audit backlog. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
 | [`dev/SHEEPRAZOR-OPENGL-SPIKE.md`](dev/SHEEPRAZOR-OPENGL-SPIKE.md) | OpenGL guest library bridge prototype and estimate for a per-VM option. |
+| [`dev/NATIVE-SERVICES-ARCHITECTURE.md`](dev/NATIVE-SERVICES-ARCHITECTURE.md) | SheepStation Native Services contract companion (Issue #205 Section 9): verified source inventory, 6-axis host-guest boundary rules, three anchor specs (Hosted GL, clipped padded QuickDraw `srcCopy`, Mixed-Mode callback), and read-only website review notes. |
 | [`dev/SHEEPSTATION-DISPLAY-PLAN.md`](dev/SHEEPSTATION-DISPLAY-PLAN.md) | New-Mac default native display adapter (SheepStation Display): design, Waves 1-4 receipts, new-Mac default cutover, and deprecated manual adapter options. |
 | [`dev/SHEEPSTATION-DISPLAY-W1-DISPATCH.md`](dev/SHEEPSTATION-DISPLAY-W1-DISPATCH.md) | Wave 1 device identity, `NQDMisc(6)` dispatch proof, and NameRegistry probe receipts. |
 | [`dev/SHEEPSTATION-DISPLAY-W1-BASELINE.md`](dev/SHEEPSTATION-DISPLAY-W1-BASELINE.md) | Wave 1 matched Standard vs. Rage 128 work-count baseline and prior-build snapshot check. |
@@ -146,6 +147,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | What shipped, and when | [`../CHANGELOG.md`](../CHANGELOG.md) | convention |
 | User-facing known issues in the current release | [`RELEASE-NOTES.md`](RELEASE-NOTES.md) | convention |
 | SheepStation's runtime architecture and relationship to upstream SheepShaver | [`ARCHITECTURE.md`](ARCHITECTURE.md) | convention |
+| SheepStation Native Services definition, implemented vs. prospective inventory, and 6-axis boundary contracts | [`ARCHITECTURE.md#sheepstation-native-services`](ARCHITECTURE.md#sheepstation-native-services) and [`dev/NATIVE-SERVICES-ARCHITECTURE.md`](dev/NATIVE-SERVICES-ARCHITECTURE.md) | convention |
 | The thin-layer design principle and which CPU contracts are SheepShaver's design versus removal candidates | [`ARCHITECTURE.md`](ARCHITECTURE.md#design-principle-as-thin-as-necessary) | convention |
 | Guest Virtual Memory policy (who decides VM on or off) | [`ARCHITECTURE.md`](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) | convention |
 | Why the Epicycle hypervisor CPU was closed, and when it would be reconsidered | [`planning/EPICYCLE-DECISION.md`](planning/EPICYCLE-DECISION.md) | convention |

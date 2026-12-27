@@ -211,29 +211,43 @@ class _RusageInfoV4(ctypes.Structure):
     ]
 
 
-_LIBC = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-_LIBC.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-_LIBC.proc_pid_rusage.restype = ctypes.c_int
+# Lazy-loaded macOS libSystem handle so offline unit tests can import this module on Linux CI.
+_LIBC: ctypes.CDLL | None = None
+_TB_INFO: "_MachTimebaseInfo | None" = None
+
 
 # mach_timebase_info converts ri_user_time / ri_system_time ticks to nanoseconds on Apple silicon.
 class _MachTimebaseInfo(ctypes.Structure):
     _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
 
-_TB_INFO = _MachTimebaseInfo()
-_LIBC.mach_timebase_info(ctypes.byref(_TB_INFO))
+def _darwin_rusage_libc() -> tuple[ctypes.CDLL, _MachTimebaseInfo]:
+    global _LIBC, _TB_INFO
+    if _LIBC is not None and _TB_INFO is not None:
+        return _LIBC, _TB_INFO
+    if sys.platform != "darwin":
+        raise RuntimeError(f"proc_pid_rusage requires macOS (current platform: {sys.platform})")
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    libc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    libc.proc_pid_rusage.restype = ctypes.c_int
+    tb_info = _MachTimebaseInfo()
+    libc.mach_timebase_info(ctypes.byref(tb_info))
+    _LIBC = libc
+    _TB_INFO = tb_info
+    return libc, tb_info
 
 
 def sample_pid_rusage(pid: int) -> dict[str, Any]:
     """Read exact process retired instructions and wakeups via proc_pid_rusage."""
     if ctypes.sizeof(_RusageInfoV4) != 296:
         raise RuntimeError(f"unexpected sizeof(_RusageInfoV4)={ctypes.sizeof(_RusageInfoV4)}")
+    libc, tb_info = _darwin_rusage_libc()
     ri = _RusageInfoV4()
-    rc = _LIBC.proc_pid_rusage(int(pid), RUSAGE_INFO_V4, ctypes.byref(ri))
+    rc = libc.proc_pid_rusage(int(pid), RUSAGE_INFO_V4, ctypes.byref(ri))
     if rc != 0:
         err = ctypes.get_errno()
         raise RuntimeError(f"proc_pid_rusage(pid={pid}) failed rc={rc} errno={err}")
-    scale_ns = (_TB_INFO.numer / _TB_INFO.denom) if _TB_INFO.denom else 1.0
+    scale_ns = (tb_info.numer / tb_info.denom) if tb_info.denom else 1.0
     user_s = (int(ri.ri_user_time) * scale_ns) / 1e9
     sys_s = (int(ri.ri_system_time) * scale_ns) / 1e9
     return {
@@ -645,9 +659,29 @@ def parse_qd_journal(journal: str, *, expected_w: int, expected_h: int, arm: str
         raise RuntimeError("Rage 128 Pro unexpectedly mapped Standard Display baseAddr 0x81000000")
     if "PASS NEG_CONTROL " not in journal:
         raise RuntimeError("QdBaselineProbe missing PASS NEG_CONTROL receipt")
+    fill_batch_ticks: list[int] = []
+    fill_batch_ops: list[int] = []
+    copy_batch_ticks: list[int] = []
+    copy_batch_ops: list[int] = []
     for idx in range(1, 5):
-        if f"PASS FILL_BATCH_{idx} " not in journal or f"PASS COPYBITS_BATCH_{idx} " not in journal:
-            raise RuntimeError(f"QdBaselineProbe missing batch {idx} PASS receipt")
+        fm = re.findall(
+            rf"^PASS FILL_BATCH_{idx} pairs=(\d+) fills=(\d+) ticks=(\d+) pixels=(pass|fail)$",
+            journal,
+            re.M,
+        )
+        if len(fm) != 1 or fm[0][3] != "pass":
+            raise RuntimeError(f"QdBaselineProbe missing or invalid FILL_BATCH_{idx} PASS receipt")
+        fill_batch_ops.append(int(fm[0][1]))
+        fill_batch_ticks.append(int(fm[0][2]))
+        cm = re.findall(
+            rf"^PASS COPYBITS_BATCH_{idx} ops=(\d+) ticks=(\d+) pixels=(pass|fail)$",
+            journal,
+            re.M,
+        )
+        if len(cm) != 1 or cm[0][2] != "pass":
+            raise RuntimeError(f"QdBaselineProbe missing or invalid COPYBITS_BATCH_{idx} PASS receipt")
+        copy_batch_ops.append(int(cm[0][0]))
+        copy_batch_ticks.append(int(cm[0][1]))
     sum_m = re.search(
         r"^SUMMARY probe=pass depth=32 mode=\d+x\d+ fill_ops=(\d+) fill_ticks=(\d+) "
         r"copy_ops=(\d+) copy_ticks=(\d+)$",
@@ -658,17 +692,44 @@ def parse_qd_journal(journal: str, *, expected_w: int, expected_h: int, arm: str
         raise RuntimeError(f"QdBaselineProbe missing SUMMARY probe=pass:\n{journal}")
     if "PASS HANDSHAKE start=g done=title quit=q" not in journal:
         raise RuntimeError(f"QdBaselineProbe missing PASS HANDSHAKE receipt:\n{journal}")
+    fill_ops = int(sum_m.group(1))
+    fill_ticks = int(sum_m.group(2))
+    copy_ops = int(sum_m.group(3))
+    copy_ticks = int(sum_m.group(4))
+    if (
+        sum(fill_batch_ops) != fill_ops
+        or sum(fill_batch_ticks) != fill_ticks
+        or sum(copy_batch_ops) != copy_ops
+        or sum(copy_batch_ticks) != copy_ticks
+    ):
+        raise RuntimeError(
+            "QdBaselineProbe batch totals disagree with SUMMARY: "
+            f"fill_ops={sum(fill_batch_ops)}/{fill_ops} fill_ticks={sum(fill_batch_ticks)}/{fill_ticks} "
+            f"copy_ops={sum(copy_batch_ops)}/{copy_ops} copy_ticks={sum(copy_batch_ticks)}/{copy_ticks}"
+        )
     return {
         "depth": depth,
         "mode": f"{mw}x{mh}",
         "row_bytes": row_bytes,
         "base_addr": base_addr,
         "gd_refnum": gd_refnum,
-        "fill_ops": int(sum_m.group(1)),
-        "fill_ticks": int(sum_m.group(2)),
-        "copy_ops": int(sum_m.group(3)),
-        "copy_ticks": int(sum_m.group(4)),
-        "total_ticks": int(sum_m.group(2)) + int(sum_m.group(4)),
+        "fill_ops": fill_ops,
+        "fill_ticks": fill_ticks,
+        "copy_ops": copy_ops,
+        "copy_ticks": copy_ticks,
+        "total_ticks": fill_ticks + copy_ticks,
+        "fill_batch_ticks": fill_batch_ticks,
+        "copy_batch_ticks": copy_batch_ticks,
+        "fill_batch_ops": fill_batch_ops,
+        "copy_batch_ops": copy_batch_ops,
+        "fill_batch_timing": summarize_metric([float(t) for t in fill_batch_ticks]),
+        "copy_batch_timing": summarize_metric([float(t) for t in copy_batch_ticks]),
+        "pixel_checks": {
+            "neg_control": True,
+            "fill_batches_passed": len(fill_batch_ticks),
+            "copy_batches_passed": len(copy_batch_ticks),
+            "all_passed": True,
+        },
     }
 
 
@@ -1008,7 +1069,7 @@ def run_single_arm(args: argparse.Namespace) -> int:
         "NS_READY_CPU": "1",
         "NS_TERM_DUMP": "1",
         "NS_JIT_PHASE_LEDGER": "1",
-        "NS_RTC_EPOCH": "3879871200",
+        "NS_RTC_EPOCH": os.environ.get("NS_RTC_EPOCH", "3879871200"),
         "NS_M18_GUEST_VM_OFF": vm_env_val,
     }
     if exchange_disk is not None:
@@ -1377,6 +1438,8 @@ def summarize_metric(vals: list[float]) -> dict[str, Any] | None:
         return None
     mean = statistics.fmean(vals)
     median = statistics.median(vals)
+    mad = statistics.median([abs(v - median) for v in vals])
+    mad_pct = (mad / abs(median) * 100.0) if median else 0.0
     vmin = min(vals)
     vmax = max(vals)
     stdev = statistics.stdev(vals) if len(vals) >= 2 else 0.0
@@ -1387,6 +1450,8 @@ def summarize_metric(vals: list[float]) -> dict[str, Any] | None:
         "values": vals,
         "mean": round(mean, 3),
         "median": round(median, 3),
+        "mad": round(mad, 3),
+        "mad_pct": round(mad_pct, 3),
         "min": round(vmin, 3),
         "max": round(vmax, 3),
         "stdev": round(stdev, 3),
@@ -1546,10 +1611,13 @@ def run_interleaved_campaign(args: argparse.Namespace) -> int:
             comparisons[mname] = {
                 "standard_mean": s_std["mean"],
                 "rage128_mean": s_ati["mean"],
+                "standard_mad": s_std["mad"],
+                "rage128_mad": s_ati["mad"],
                 "rage_vs_standard_pct": round(
                     (s_ati["mean"] - s_std["mean"]) / s_std["mean"] * 100.0, 3
                 ),
                 "max_arm_cv_pct": max(s_std["cv_pct"], s_ati["cv_pct"]),
+                "max_arm_mad_pct": max(s_std["mad_pct"], s_ati["mad_pct"]),
                 "max_arm_range_pct": max(s_std["range_pct"], s_ati["range_pct"]),
             }
 
@@ -1586,7 +1654,8 @@ def run_interleaved_campaign(args: argparse.Namespace) -> int:
                 f"  {k:<26}: Standard={c['standard_mean']:,.1f}  "
                 f"Rage128={c['rage128_mean']:,.1f}  "
                 f"delta={c['rage_vs_standard_pct']:+.2f}%  "
-                f"max_cv={c['max_arm_cv_pct']:.2f}%  max_range={c['max_arm_range_pct']:.2f}%",
+                f"max_cv={c['max_arm_cv_pct']:.2f}%  "
+                f"max_mad={c['max_arm_mad_pct']:.2f}%  max_range={c['max_arm_range_pct']:.2f}%",
                 flush=True,
             )
     print(f"Saved: {summary_path}", flush=True)

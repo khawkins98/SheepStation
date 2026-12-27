@@ -1686,6 +1686,117 @@ int main(void)
 		CHECK(memcmp(mvram, cvram, sizeof(mvram)) == 0);
 	}
 
+	{
+		/* Odd-left-edge textured triangle clipping parity (x=10 vs x=11) across
+		 * CPU oracle, Metal, and OpenGL backends with untouched guard borders. */
+		static const uint32_t kW = 64u, kH = 64u;
+		static const uint32_t kColorBytes = kW * kH * 4u;
+		static const uint32_t kDepthOff = kColorBytes;
+		static const uint32_t kDepthBytes = kW * kH * 2u;
+		static const uint32_t kTexOff = kDepthOff + kDepthBytes;
+		static const uint32_t kTexBytes = kW * kH * 2u;
+		static const uint32_t kVramBytes = kColorBytes + kDepthBytes + kTexBytes;
+		static const uint32_t kGuardRgb = 0x00a55a3cu;
+		static const uint32_t kScTop = 8u, kScRight = 22u, kScBottom = 20u;
+
+		uint8_t cpu_10[kVramBytes];
+		uint8_t metal_10[kVramBytes];
+		uint8_t cpu_11[kVramBytes];
+		uint8_t metal_11[kVramBytes];
+		auto seed_clip_buf = [&](uint8_t *buf) {
+			memset(buf, 0, kVramBytes);
+			for (uint32_t i = 0u; i < kW * kH; ++i) {
+				buf[i * 4u + 0u] = (uint8_t)(kGuardRgb >> 24u);
+				buf[i * 4u + 1u] = (uint8_t)(kGuardRgb >> 16u);
+				buf[i * 4u + 2u] = (uint8_t)(kGuardRgb >> 8u);
+				buf[i * 4u + 3u] = (uint8_t)(kGuardRgb);
+			}
+			memset(buf + kDepthOff, 0xff, kDepthBytes);
+			for (uint32_t ty = 0u; ty < kH; ++ty) {
+				for (uint32_t tx = 0u; tx < kW; ++tx) {
+					const uint16_t r5 = (uint16_t)((4u + ((tx * 3u) % 27u)) & 0x1fu);
+					const uint16_t g6 = (uint16_t)((8u + ((ty * 5u + tx) % 52u)) & 0x3fu);
+					const uint16_t b5 = (uint16_t)((3u + (((tx ^ ty) * 7u) % 25u)) & 0x1fu);
+					const uint16_t texel = (uint16_t)((r5 << 11u) | (g6 << 5u) | b5);
+					buf[kTexOff + (ty * kW + tx) * 2u + 0u] = (uint8_t)(texel & 0xffu);
+					buf[kTexOff + (ty * kW + tx) * 2u + 1u] = (uint8_t)(texel >> 8u);
+				}
+			}
+		};
+		uint32_t clip_verts[21] = {};
+		const float cxy[3][2] = {{4.0f, 6.0f}, {36.0f, 6.0f}, {4.0f, 38.0f}};
+		for (unsigned i = 0u; i < 3u; ++i) {
+			clip_verts[i * 7u + 0u] = float_word(cxy[i][0]);
+			clip_verts[i * 7u + 1u] = float_word(cxy[i][1]);
+			clip_verts[i * 7u + 2u] = float_word(0.5f);
+			clip_verts[i * 7u + 3u] = float_word(1.0f);
+			clip_verts[i * 7u + 4u] = 0xffffffffu;
+			clip_verts[i * 7u + 5u] = float_word(cxy[i][0] / (float)kW);
+			clip_verts[i * 7u + 6u] = float_word(cxy[i][1] / (float)kH);
+		}
+		uint32_t clip_tex_offsets[ATI_RAGE128_TEXTURE_PAIR_MIPS] = {};
+		clip_tex_offsets[0] = kTexOff;
+		auto run_all_backends = [&](uint32_t sc_left, uint8_t *cbuf, uint8_t *mbuf) {
+			seed_clip_buf(cbuf);
+			seed_clip_buf(mbuf);
+			uint32_t cctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {};
+			cctx[ATI_RAGE128_CTX_DST_PITCH_OFFSET] = (kW / 8u) << 21u;
+			cctx[ATI_RAGE128_CTX_GUI_MASTER_CNTL] = 6u << 8u;
+			cctx[ATI_RAGE128_CTX_SC_TOP_LEFT] = (kScTop << 16u) | sc_left;
+			cctx[ATI_RAGE128_CTX_SC_BOTTOM_RIGHT] = (kScBottom << 16u) | kScRight;
+			cctx[ATI_RAGE128_CTX_Z_OFFSET] = kDepthOff;
+			cctx[ATI_RAGE128_CTX_Z_PITCH] = (kW / 8u);
+			cctx[ATI_RAGE128_CTX_Z_STEN_CNTL] = 7u << 4u;
+			cctx[ATI_RAGE128_CTX_TEX_CNTL] = ATI_RAGE128_TEX_CNTL_TEXTURE_EN | 0x13u;
+			cctx[ATI_RAGE128_CTX_MISC_3D_STATE] = 0x00540000u;
+			AtiPM4HostRenderRequest req = {};
+			req.format = ATI_RAGE128_681_VC_FORMAT_ALPHA_ST;
+			req.control = ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING;
+			req.vertex_words = clip_verts;
+			req.vertex_word_count = 21u;
+			req.context = cctx;
+			req.context_valid = ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK |
+			    ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK;
+			req.scale_3d_cntl = ATI_RAGE128_SCALE_SRC_3D_SEL;
+			req.fpu_setup = ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+			req.fpu_setup_valid = true;
+			req.constant_color = 0u;
+			req.constant_color_valid = true;
+			req.mc_src1_cntl = 0u;
+			req.mc_src1_cntl_valid = true;
+			req.prim_tex_cntl = 4u << 16u;
+			req.prim_tex_combine = 0x0418d043u;
+			req.tex_size_pitch = 0x00006666u;
+			req.tex_offsets = clip_tex_offsets;
+			req.tex_offset_valid = 1u;
+			req.vram_size = kVramBytes;
+			req.framebuffer_width = kW;
+			req.framebuffer_height = kH;
+			AtiPM4HostFallbackReason r = ATI_PM4_HOST_FALLBACK_NONE;
+			req.vram = cbuf;
+			CHECK(AtiPM4HostRenderCpuOracle(&req, &r) == ATI_PM4_HOST_RENDER_HANDLED);
+			req.vram = mbuf;
+			CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &req, &r) == ATI_PM4_HOST_RENDER_HANDLED);
+			CHECK(memcmp(cbuf, mbuf, kVramBytes) == 0);
+		};
+		run_all_backends(10u, cpu_10, metal_10);
+		run_all_backends(11u, cpu_11, metal_11);
+		for (uint32_t y = kScTop; y <= kScBottom; ++y) {
+			const size_t off10 = (y * kW + 10u) * 4u;
+			const size_t off11 = (y * kW + 11u) * 4u;
+			const uint32_t g11 = ((uint32_t)metal_11[off10] << 24u) |
+			                     ((uint32_t)metal_11[off10 + 1u] << 16u) |
+			                     ((uint32_t)metal_11[off10 + 2u] << 8u) |
+			                     (uint32_t)metal_11[off10 + 3u];
+			const uint32_t d10 = ((uint32_t)metal_10[off10] << 24u) |
+			                     ((uint32_t)metal_10[off10 + 1u] << 16u) |
+			                     ((uint32_t)metal_10[off10 + 2u] << 8u) |
+			                     (uint32_t)metal_10[off10 + 3u];
+			CHECK(g11 == kGuardRgb && d10 != kGuardRgb);
+			CHECK(memcmp(metal_10 + off11, metal_11 + off11, 4u) == 0);
+		}
+	}
+
 	/* Production shutdown invokes these same owners. Repeating it after all host
 	 * work proves teardown neither double-releases nor depends on SDL lifetime. */
 	AtiPM4HostShutdown();

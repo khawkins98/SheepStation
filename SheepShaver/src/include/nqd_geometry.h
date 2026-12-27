@@ -281,4 +281,123 @@ static inline bool NQDCopyPlannedRows(uint8_t *src, uint8_t *dst,
 	return true;
 }
 
+// Minimum pixel area for bounded 32-bit QuickDraw 2D host admission (64 px =
+// 256 bytes at 32 bpp). Shared between gfxaccel.cpp and standalone unit tests
+// so threshold contracts (63 decline, 64/65 admit) cannot drift.
+static const uint64_t kNQDMinAccelPixels = 64u;
+
+enum NQDDeclineClass {
+	NQD_DECLINE_NONE = 0,
+	NQD_DECLINE_DEPTH,
+	NQD_DECLINE_SHAPE,
+	NQD_DECLINE_TRANSFER,
+	NQD_DECLINE_GEOMETRY,
+	NQD_DECLINE_SMALL
+};
+
+enum NQDShapeDeclineOp {
+	NQD_SHAPE_OP_FILLRECT = 0,
+	NQD_SHAPE_OP_BITBLT = 1,
+	NQD_SHAPE_OP_OTHER = 2
+};
+
+struct NQDShapeDeclineBucket {
+	uint64_t count;
+	uint64_t pixels;
+	uint64_t time_ns;
+};
+
+struct NQDShapeDeclineProfile {
+	NQDShapeDeclineBucket fillrect;
+	NQDShapeDeclineBucket bitblt;
+	NQDShapeDeclineBucket other;
+};
+
+static inline void NQDRecordShapeDecline(NQDShapeDeclineProfile *prof,
+	NQDShapeDeclineOp op, uint64_t pixels, uint64_t elapsed_ns)
+{
+	if (!prof)
+		return;
+	NQDShapeDeclineBucket *bucket = &prof->other;
+	if (op == NQD_SHAPE_OP_FILLRECT)
+		bucket = &prof->fillrect;
+	else if (op == NQD_SHAPE_OP_BITBLT)
+		bucket = &prof->bitblt;
+	bucket->count++;
+	bucket->pixels += pixels;
+	bucket->time_ns += elapsed_ns;
+}
+
+static inline uint64_t NQDShapeDeclineTotalCount(const NQDShapeDeclineProfile &prof)
+{
+	return prof.fillrect.count + prof.bitblt.count + prof.other.count;
+}
+
+static inline uint64_t NQDShapeDeclineTotalPixels(const NQDShapeDeclineProfile &prof)
+{
+	return prof.fillrect.pixels + prof.bitblt.pixels + prof.other.pixels;
+}
+
+static inline uint64_t NQDShapeDeclineTotalTimeNs(const NQDShapeDeclineProfile &prof)
+{
+	return prof.fillrect.time_ns + prof.bitblt.time_ns + prof.other.time_ns;
+}
+
+static inline NQDDeclineClass NQDClassifyFillRectPolicy(
+	uint32_t dst_pixel_type, uint32_t dst_pixel_size,
+	uint32_t dst_cmp_count, uint32_t dst_cmp_size,
+	uint32_t solid_pat, uint32_t transfer_mode, uint32_t pen_mode,
+	int32_t width, int32_t height, uint64_t *out_pixels,
+	uint64_t min_pixels = kNQDMinAccelPixels)
+{
+	const uint64_t pixels = (width > 0 && height > 0)
+		? (uint64_t)(uint32_t)width * (uint64_t)(uint32_t)height : 0u;
+	if (out_pixels)
+		*out_pixels = pixels;
+	if (dst_pixel_size != 32u || dst_pixel_type != 16u ||
+	    (dst_cmp_count != 3u && dst_cmp_count != 4u) || dst_cmp_size != 8u)
+		return NQD_DECLINE_DEPTH;
+	if (solid_pat == 0u)
+		return NQD_DECLINE_SHAPE;
+	if (transfer_mode != 8u || (pen_mode != 8u && pen_mode != 12u))
+		return NQD_DECLINE_TRANSFER;
+	if (width <= 0 || height <= 0)
+		return NQD_DECLINE_GEOMETRY;
+	if (pixels < min_pixels)
+		return NQD_DECLINE_SMALL;
+	return NQD_DECLINE_NONE;
+}
+
+static inline NQDDeclineClass NQDClassifyBitBltPolicy(
+	uint32_t src_pixel_type, uint32_t src_pixel_size,
+	uint32_t src_cmp_count, uint32_t src_cmp_size,
+	uint32_t dst_pixel_type, uint32_t dst_pixel_size,
+	uint32_t dst_cmp_count, uint32_t dst_cmp_size,
+	bool simple_shape, int32_t route_count, int32_t transfer_mode,
+	int32_t src_w, int32_t src_h, int32_t dst_w, int32_t dst_h,
+	uint64_t *out_pixels, uint64_t min_pixels = kNQDMinAccelPixels)
+{
+	const uint64_t pixels = (dst_w > 0 && dst_h > 0)
+		? (uint64_t)(uint32_t)dst_w * (uint64_t)(uint32_t)dst_h : 0u;
+	if (out_pixels)
+		*out_pixels = pixels;
+	if (src_pixel_size != 32u || dst_pixel_size != 32u ||
+	    src_pixel_type != 16u || dst_pixel_type != 16u ||
+	    (src_cmp_count != 3u && src_cmp_count != 4u) ||
+	    src_cmp_count != dst_cmp_count ||
+	    src_cmp_size != 8u || dst_cmp_size != 8u)
+		return NQD_DECLINE_DEPTH;
+	if (!simple_shape || route_count <= 0)
+		return NQD_DECLINE_SHAPE;
+	if (transfer_mode != 0)
+		return NQD_DECLINE_TRANSFER;
+	if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0)
+		return NQD_DECLINE_GEOMETRY;
+	if (src_w != dst_w || src_h != dst_h)
+		return NQD_DECLINE_TRANSFER;
+	if (pixels < min_pixels)
+		return NQD_DECLINE_SMALL;
+	return NQD_DECLINE_NONE;
+}
+
 #endif
