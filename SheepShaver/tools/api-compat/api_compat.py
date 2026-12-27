@@ -47,6 +47,9 @@ PROBE_SCHEMA = "api-compat-probe-v1"
 CATALOGUE_SCHEMA = "api-compat-difference-catalogue-v1"
 NORMALIZATION_SCHEMA = "api-compat-normalization-v1"
 
+QD_PROBE_ID = "qd-srccopy-clipped-padded-v1"
+SOUND_PROBE_ID = "snd-mgr-channel-callback-v1"
+
 HARDWARE = "hardware-ppc-922"
 FALLBACK = "sheepstation-guest-fallback"
 ACCELERATED = "sheepstation-accelerated"
@@ -80,8 +83,8 @@ CATALOGUE_REQUIRED = (
 )
 CATALOGUE_STATUSES = frozenset({"accepted", "open"})
 
-# Fields that no normalization may ever touch: a pixel, guard or padding digest, an
-# error code or the raw dump is the measurement itself.
+# Fields that no normalization may ever touch: a pixel, guard, padding or PCM digest,
+# callback order, error code, format parameter or raw dump is the measurement itself.
 PROTECTED_PATTERNS = (
     "*sha256*",
     "*digest*",
@@ -90,6 +93,15 @@ PROTECTED_PATTERNS = (
     "*qd_error*",
     "*roi*",
     "*self_*",
+    "*callback*",
+    "*_err",
+    "*format*",
+    "*snd_mgr_version*",
+    "*gestalt_sound*",
+    "*timed_out*",
+    "*status_busy*",
+    "*status_paused*",
+    "*pcm_bytes*",
     "dump.*",
     "probe_id",
     "input_seed",
@@ -124,7 +136,16 @@ REQUIRED_CASE_FIELDS = (
 # Hosts that only an emulator capture carries. A reference carrying any of them is an
 # emulator capture filed in the hardware store.
 EMULATOR_HOST_KEYS = frozenset(
-    {"binary_sha256", "binary_build_id", "emulator", "boot_sig", "lease_token", "fastpath", "qd2d"}
+    {
+        "binary_sha256",
+        "binary_build_id",
+        "emulator",
+        "boot_sig",
+        "lease_token",
+        "fastpath",
+        "qd2d",
+        "audio_out",
+    }
 )
 ATTESTATION_REQUIRED = ("operator", "machine", "captured_on", "medium")
 
@@ -182,6 +203,145 @@ PROBE_SPECS: dict[str, ProbeSpec] = {
         ),
     )
 }
+
+
+@dataclass(frozen=True)
+class SoundBufferSpec:
+    name: str
+    kind: str  # "pcm16_stereo" | "pcm8_mono" | "pcm8_flush"
+    frames: int
+    channels: int
+    sample_bits: int
+    sample_rate_hz: int
+    encode: str  # "extSH" | "stdSH"
+    format_str: str
+    pcm_bytes: int
+    guard_bytes: int
+    dump_row_bytes: int
+
+
+@dataclass(frozen=True)
+class SoundProbeSpec:
+    probe_id: str
+    input_seed: int
+    guard_bytes: int
+    dump_row_bytes: int
+    buffers: tuple[SoundBufferSpec, ...]
+    seq_expected_callbacks: str
+    seq_expected_count: int
+    flush_expected_callbacks: str
+    flush_expected_count: int
+
+
+# Mirrors api_compat_sound_probe.c constants; test_api_compat.py verifies parity.
+SOUND_PROBE_SPECS: dict[str, SoundProbeSpec] = {
+    SOUND_PROBE_ID: SoundProbeSpec(
+        probe_id=SOUND_PROBE_ID,
+        input_seed=0x5EED500D,
+        guard_bytes=64,
+        dump_row_bytes=256,
+        buffers=(
+            SoundBufferSpec(
+                name="pcm16_stereo",
+                kind="pcm16_stereo",
+                frames=1024,
+                channels=2,
+                sample_bits=16,
+                sample_rate_hz=22050,
+                encode="extSH",
+                format_str="extSH/22050Hz/2ch/16bit/1024f",
+                pcm_bytes=4096,
+                guard_bytes=64,
+                dump_row_bytes=256,
+            ),
+            SoundBufferSpec(
+                name="pcm8_mono",
+                kind="pcm8_mono",
+                frames=1024,
+                channels=1,
+                sample_bits=8,
+                sample_rate_hz=22050,
+                encode="stdSH",
+                format_str="stdSH/22050Hz/1ch/8bit/1024f",
+                pcm_bytes=1024,
+                guard_bytes=64,
+                dump_row_bytes=256,
+            ),
+            SoundBufferSpec(
+                name="pcm8_flush",
+                kind="pcm8_flush",
+                frames=8192,
+                channels=1,
+                sample_bits=8,
+                sample_rate_hz=22050,
+                encode="stdSH",
+                format_str="stdSH/22050Hz/1ch/8bit/8192f",
+                pcm_bytes=8192,
+                guard_bytes=64,
+                dump_row_bytes=256,
+            ),
+        ),
+        seq_expected_callbacks=(
+            "13:0x1001:0x534e4431:1,13:0x1002:0x534e4432:1,"
+            "13:0x1003:0x534e4433:1,13:0x1004:0x534e4434:1"
+        ),
+        seq_expected_count=4,
+        flush_expected_callbacks="13:0x2002:0x51554954:1",
+        flush_expected_count=1,
+    )
+}
+
+ALL_PROBE_IDS: tuple[str, ...] = tuple(PROBE_SPECS) + tuple(SOUND_PROBE_SPECS)
+
+REQUIRED_SOUND_FIELDS = (
+    "snd_mgr_version",
+    "gestalt_sound",
+    "case_count",
+    "case.seq_playback.new_channel_err",
+    "case.seq_playback.pcm16_format",
+    "case.seq_playback.pcm8_format",
+    "case.seq_playback.cmd_cb1_err",
+    "case.seq_playback.cmd_buf16_err",
+    "case.seq_playback.cmd_cb2_err",
+    "case.seq_playback.cmd_buf8_err",
+    "case.seq_playback.cmd_cb3_err",
+    "case.seq_playback.cmd_cb4_err",
+    "case.seq_playback.timed_out",
+    "case.seq_playback.status_err",
+    "case.seq_playback.status_busy",
+    "case.seq_playback.status_paused",
+    "case.seq_playback.dispose_err",
+    "case.seq_playback.callback_count",
+    "case.seq_playback.callback_order",
+    "case.flush_quiet.new_channel_err",
+    "case.flush_quiet.pcm_format",
+    "case.flush_quiet.cmd_buf_err",
+    "case.flush_quiet.cmd_flushed_cb_err",
+    "case.flush_quiet.cmd_flush_err",
+    "case.flush_quiet.cmd_quiet_err",
+    "case.flush_quiet.cmd_post_cb_err",
+    "case.flush_quiet.timed_out",
+    "case.flush_quiet.status_err",
+    "case.flush_quiet.status_busy",
+    "case.flush_quiet.dispose_err",
+    "case.flush_quiet.callback_count",
+    "case.flush_quiet.callback_order",
+    "case.invalid_calls.bad_synth_err",
+    "case.invalid_calls.bad_synth_chan_null",
+    "case.invalid_calls.valid_chan_open_err",
+    "case.invalid_calls.valid_chan_dispose_err",
+    "case.invalid_calls.unknown_info_err",
+    "case.invalid_calls.null_chan_cmd_err",
+    "case.invalid_calls.null_chan_dispose_err",
+)
+REQUIRED_SOUND_BUFFER_FIELDS = (
+    "pcm_bytes",
+    "guard_bytes",
+    "pre_pcm_sha256",
+    "post_pcm_sha256",
+    "head_guard_sha256",
+    "tail_guard_sha256",
+)
 
 
 class CaptureError(ValueError):
@@ -252,6 +412,86 @@ def region_digests(spec: ProbeSpec, case: CaseSpec, buf: bytes) -> dict[str, str
     }
 
 
+@functools.lru_cache(maxsize=None)
+def sound_model_buffer(spec: SoundProbeSpec, buf_spec: SoundBufferSpec) -> bytes:
+    """Expected [head_guard][PCM payload][tail_guard] bytes for the Sound Manager probe."""
+    g = buf_spec.guard_bytes
+    total = g + buf_spec.pcm_bytes + g
+    buf = bytearray(total)
+    for i in range(g):
+        buf[i] = sentinel_byte(i)
+        buf[g + buf_spec.pcm_bytes + i] = sentinel_byte(g + buf_spec.pcm_bytes + i)
+    if buf_spec.kind == "pcm16_stereo":
+        for frame in range(buf_spec.frames):
+            for ch in range(2):
+                v = mix32(spec.input_seed ^ (0x16000000 | (frame << 1) | ch))
+                sample = ((v & 0x0FFF) - 2048) & 0xFFFF
+                off = g + frame * 4 + ch * 2
+                buf[off] = (sample >> 8) & 0xFF
+                buf[off + 1] = sample & 0xFF
+    elif buf_spec.kind == "pcm8_mono":
+        for frame in range(buf_spec.frames):
+            v = mix32(spec.input_seed ^ (0x08000000 | frame))
+            buf[g + frame] = (0x70 + (v & 0x1F)) & 0xFF
+    elif buf_spec.kind == "pcm8_flush":
+        for frame in range(buf_spec.frames):
+            v = mix32(spec.input_seed ^ (0xF1000000 | frame))
+            buf[g + frame] = (0x78 + (v & 0x0F)) & 0xFF
+    else:
+        raise ValueError(f"unknown sound buffer kind: {buf_spec.kind}")
+    return bytes(buf)
+
+
+def sound_classify_regions(buf_spec: SoundBufferSpec, buf: bytes) -> dict[str, bytes]:
+    g = buf_spec.guard_bytes
+    want = g + buf_spec.pcm_bytes + g
+    if len(buf) != want:
+        raise CaptureError(f"buffer {buf_spec.name}: dump has {len(buf)} bytes, expected {want}")
+    return {
+        "head_guard": buf[:g],
+        "post_pcm": buf[g : g + buf_spec.pcm_bytes],
+        "tail_guard": buf[g + buf_spec.pcm_bytes :],
+    }
+
+
+def sound_region_digests(buf_spec: SoundBufferSpec, buf: bytes) -> dict[str, str]:
+    return {
+        f"{name}_sha256": hashlib.sha256(data).hexdigest()
+        for name, data in sound_classify_regions(buf_spec, buf).items()
+    }
+
+
+def _sound_buf_to_dump(buf_spec: SoundBufferSpec, buf: bytes) -> dict[str, Any]:
+    g = buf_spec.guard_bytes
+    rows = [buf[:g].hex()]
+    pcm = buf[g : g + buf_spec.pcm_bytes]
+    step = buf_spec.dump_row_bytes
+    for pos in range(0, len(pcm), step):
+        rows.append(pcm[pos : pos + step].hex())
+    return {"rows": rows, "tail": buf[g + buf_spec.pcm_bytes :].hex()}
+
+
+def _write_sound_buffer_fields(
+    probe: dict[str, str], spec: SoundProbeSpec, buf_spec: SoundBufferSpec, buf: bytes
+) -> None:
+    p = f"case.{buf_spec.name}."
+    regions = sound_classify_regions(buf_spec, buf)
+    model = sound_classify_regions(buf_spec, sound_model_buffer(spec, buf_spec))
+    probe[p + "pcm_bytes"] = str(buf_spec.pcm_bytes)
+    probe[p + "guard_bytes"] = str(buf_spec.guard_bytes)
+    digests = sound_region_digests(buf_spec, buf)
+    probe.setdefault(p + "pre_pcm_sha256", hashlib.sha256(model["post_pcm"]).hexdigest())
+    for k, v in digests.items():
+        probe[p + k] = v
+
+    def changed(a: bytes, b: bytes) -> int:
+        return sum(1 for x, y in zip(a, b) if x != y)
+
+    probe[p + "self_pcm_changed_bytes"] = str(changed(regions["post_pcm"], model["post_pcm"]))
+    probe[p + "self_head_guard_changed_bytes"] = str(changed(regions["head_guard"], model["head_guard"]))
+    probe[p + "self_tail_guard_changed_bytes"] = str(changed(regions["tail_guard"], model["tail_guard"]))
+
+
 def first_difference(a: bytes, b: bytes) -> int | None:
     for i, (x, y) in enumerate(zip(a, b)):
         if x != y:
@@ -319,11 +559,13 @@ def render_probe_text(probe: dict[str, str], dumps: dict[str, dict[str, Any]]) -
 
 def synthesize_capture(
     profile: str,
-    probe_id: str = "qd-srccopy-clipped-padded-v1",
+    probe_id: str = QD_PROBE_ID,
     *,
     environment: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """A capture whose destination equals the analytic model (unit-test fixture)."""
+    """A capture whose observations equal the analytic model (unit-test fixture)."""
+    if probe_id in SOUND_PROBE_SPECS:
+        return _synthesize_sound_capture(profile, SOUND_PROBE_SPECS[probe_id], environment=environment)
     spec = PROBE_SPECS[probe_id]
     probe: dict[str, str] = {
         "schema": PROBE_SCHEMA,
@@ -351,6 +593,89 @@ def synthesize_capture(
         probe[f"case.{case.name}.dst_base_addr"] = "0x20000000"
         dumps[case.name] = _buf_to_dump(case, buf)
     probe["ticks_end"] = "1010"
+    probe["self_check"] = "pass"
+    probe["probe_status"] = "complete"
+    return {"schema": CAPTURE_SCHEMA, "profile": profile, "probe": probe, "dumps": dumps, "host": {}}
+
+
+def _synthesize_sound_capture(
+    profile: str,
+    spec: SoundProbeSpec,
+    *,
+    environment: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    by_name = {b.name: b for b in spec.buffers}
+    probe: dict[str, str] = {
+        "schema": PROBE_SCHEMA,
+        "probe_id": spec.probe_id,
+        "probe_sha256": "0" * 64,
+        "input_seed": f"0x{spec.input_seed:08x}",
+        "ticks_start": "1000",
+        "gestalt_machine": "406",
+        "os_version": "0x0922",
+        "rom_version": "0x077d",
+        "gestalt_sound": "0x00001fff",
+        "snd_mgr_version": "0x03678000",
+        "vm_state": "on",
+        "extensions": "count:1,sha256:" + "1" * 64,
+        "display_pixel_format": "32bpp/type16/cmp3x8",
+        "machine_model": "PowerMac3,1",
+        "video_model": "SheepStation,Display",
+        "active_route": profile,
+        "route_basis": "synthetic",
+        "declared_route": profile,
+        "case_count": "3",
+        "case.seq_playback.new_channel_err": "0",
+        "case.seq_playback.chan_addr": "0x11000000",
+        "case.seq_playback.pcm16_addr": "0x11001000",
+        "case.seq_playback.pcm8_addr": "0x11002000",
+        "case.seq_playback.pcm16_format": by_name["pcm16_stereo"].format_str,
+        "case.seq_playback.pcm8_format": by_name["pcm8_mono"].format_str,
+        "case.seq_playback.cmd_cb1_err": "0",
+        "case.seq_playback.cmd_buf16_err": "0",
+        "case.seq_playback.cmd_cb2_err": "0",
+        "case.seq_playback.cmd_buf8_err": "0",
+        "case.seq_playback.cmd_cb3_err": "0",
+        "case.seq_playback.cmd_cb4_err": "0",
+        "case.seq_playback.timed_out": "0",
+        "case.seq_playback.elapsed_ticks": "8",
+        "case.seq_playback.status_err": "0",
+        "case.seq_playback.status_busy": "0",
+        "case.seq_playback.status_paused": "0",
+        "case.seq_playback.dispose_err": "0",
+        "case.seq_playback.callback_count": str(spec.seq_expected_count),
+        "case.seq_playback.callback_order": spec.seq_expected_callbacks,
+        "case.flush_quiet.new_channel_err": "0",
+        "case.flush_quiet.chan_addr": "0x11003000",
+        "case.flush_quiet.pcm_flush_addr": "0x11004000",
+        "case.flush_quiet.pcm_format": by_name["pcm8_flush"].format_str,
+        "case.flush_quiet.cmd_buf_err": "0",
+        "case.flush_quiet.cmd_flushed_cb_err": "0",
+        "case.flush_quiet.cmd_flush_err": "0",
+        "case.flush_quiet.cmd_quiet_err": "0",
+        "case.flush_quiet.cmd_post_cb_err": "0",
+        "case.flush_quiet.timed_out": "0",
+        "case.flush_quiet.elapsed_ticks": "2",
+        "case.flush_quiet.status_err": "0",
+        "case.flush_quiet.status_busy": "0",
+        "case.flush_quiet.dispose_err": "0",
+        "case.flush_quiet.callback_count": str(spec.flush_expected_count),
+        "case.flush_quiet.callback_order": spec.flush_expected_callbacks,
+        "case.invalid_calls.bad_synth_err": "-50",
+        "case.invalid_calls.bad_synth_chan_null": "1",
+        "case.invalid_calls.valid_chan_open_err": "0",
+        "case.invalid_calls.valid_chan_dispose_err": "0",
+        "case.invalid_calls.unknown_info_err": "-32767",
+        "case.invalid_calls.null_chan_cmd_err": "-205",
+        "case.invalid_calls.null_chan_dispose_err": "-205",
+    }
+    probe.update(environment or {})
+    dumps = {}
+    for bspec in spec.buffers:
+        buf = sound_model_buffer(spec, bspec)
+        _write_sound_buffer_fields(probe, spec, bspec, buf)
+        dumps[bspec.name] = _sound_buf_to_dump(bspec, buf)
+    probe["ticks_end"] = "1020"
     probe["self_check"] = "pass"
     probe["probe_status"] = "complete"
     return {"schema": CAPTURE_SCHEMA, "profile": profile, "probe": probe, "dumps": dumps, "host": {}}
@@ -406,7 +731,27 @@ def mutate_capture_byte(
     only the transported dump changes, which models corruption between guest and host.
     """
     out = copy.deepcopy(capture)
-    spec = PROBE_SPECS[out["probe"]["probe_id"]]
+    pid = out["probe"]["probe_id"]
+    if pid in SOUND_PROBE_SPECS:
+        spec = SOUND_PROBE_SPECS[pid]
+        bspec = next(b for b in spec.buffers if b.name == case_name)
+        buf = bytearray(dump_bytes(out, case_name))
+        g = bspec.guard_bytes
+        if region == "head_guard":
+            offsets = list(range(0, g))
+        elif region in ("pcm", "post_pcm"):
+            offsets = list(range(g, g + bspec.pcm_bytes))
+        elif region == "tail_guard":
+            offsets = list(range(g + bspec.pcm_bytes, len(buf)))
+        else:
+            raise ValueError(f"unknown sound buffer region: {region}")
+        target = offsets[index % len(offsets)]
+        buf[target] ^= 0x01
+        out["dumps"][case_name] = _sound_buf_to_dump(bspec, bytes(buf))
+        if not keep_probe_digests:
+            _write_sound_buffer_fields(out["probe"], spec, bspec, bytes(buf))
+        return out
+    spec = PROBE_SPECS[pid]
     case = next(c for c in spec.cases if c.name == case_name)
     buf = bytearray(dump_bytes(out, case_name))
     image = case.height * case.row_bytes
@@ -469,11 +814,14 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
         value = probe.get(key)
         if value is None or value == "":
             bad("MISSING_PROVENANCE", key, "required provenance field absent")
-    spec = PROBE_SPECS.get(probe.get("probe_id", ""))
-    if spec is None:
-        bad("UNKNOWN_PROBE", "probe_id", f"value={probe.get('probe_id')!r}")
+    pid = probe.get("probe_id", "")
+    qd_spec = PROBE_SPECS.get(pid)
+    snd_spec = SOUND_PROBE_SPECS.get(pid)
+    if qd_spec is None and snd_spec is None:
+        bad("UNKNOWN_PROBE", "probe_id", f"value={pid!r}")
         return out
-    if probe.get("input_seed") != f"0x{spec.input_seed:08x}":
+    expected_seed = qd_spec.input_seed if qd_spec is not None else snd_spec.input_seed
+    if probe.get("input_seed") != f"0x{expected_seed:08x}":
         bad("LAYOUT_MISMATCH", "input_seed", f"value={probe.get('input_seed')!r}")
 
     route = probe.get("active_route")
@@ -489,6 +837,12 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
             "probe_sha256",
             f"guest hashed {probe.get('probe_sha256')} but host staged {host_fork}",
         )
+
+    if snd_spec is not None:
+        _check_sound_capture(capture, snd_spec, profile=profile, bad=bad)
+        return out
+    assert qd_spec is not None
+    spec = qd_spec
 
     for case in spec.cases:
         p = f"case.{case.name}."
@@ -538,6 +892,116 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
     return out
 
 
+def _check_sound_capture(
+    capture: dict[str, Any],
+    spec: SoundProbeSpec,
+    *,
+    profile: str,
+    bad: Any,
+) -> None:
+    probe = capture.get("probe", {})
+    hw_advisory = profile == HARDWARE
+    for key in REQUIRED_SOUND_FIELDS:
+        if probe.get(key) in (None, ""):
+            bad("MISSING_PROVENANCE", key, "required sound probe field absent")
+
+    by_name = {b.name: b for b in spec.buffers}
+    pinned_layout = {
+        "case_count": "3",
+        "case.seq_playback.pcm16_format": by_name["pcm16_stereo"].format_str,
+        "case.seq_playback.pcm8_format": by_name["pcm8_mono"].format_str,
+        "case.flush_quiet.pcm_format": by_name["pcm8_flush"].format_str,
+    }
+    for key, want in pinned_layout.items():
+        if key in probe and probe.get(key) != want:
+            bad("LAYOUT_MISMATCH", key, f"value={probe.get(key)!r} pinned={want!r}")
+
+    for bspec in spec.buffers:
+        p = f"case.{bspec.name}."
+        for key in REQUIRED_SOUND_BUFFER_FIELDS:
+            if probe.get(p + key) in (None, ""):
+                bad("MISSING_PROVENANCE", p + key, "required sound buffer field absent")
+        for key, want in (("pcm_bytes", str(bspec.pcm_bytes)), ("guard_bytes", str(bspec.guard_bytes))):
+            if p + key in probe and probe.get(p + key) != want:
+                bad("LAYOUT_MISMATCH", p + key, f"value={probe.get(p + key)!r} pinned={want!r}")
+        try:
+            buf = dump_bytes(capture, bspec.name)
+            recomputed = sound_region_digests(bspec, buf)
+        except CaptureError as exc:
+            bad("DUMP_INVALID", f"dump.{bspec.name}", str(exc))
+            continue
+        for key, digest in recomputed.items():
+            if probe.get(p + key) != digest:
+                bad(
+                    "SELF_DIGEST_MISMATCH",
+                    p + key,
+                    f"probe reported {probe.get(p + key)} but dump hashes to {digest}",
+                )
+        model = sound_model_buffer(spec, bspec)
+        if buf != model:
+            off = first_difference(buf, model)
+            assert off is not None
+            bad(
+                "MODEL_MISMATCH",
+                f"dump.{bspec.name}",
+                f"first differing byte offset={off} observed=0x{buf[off]:02x} model=0x{model[off]:02x}",
+                advisory=hw_advisory,
+            )
+        if probe.get(p + "pre_pcm_sha256") != probe.get(p + "post_pcm_sha256"):
+            bad(
+                "MODEL_MISMATCH",
+                p + "post_pcm_sha256",
+                f"pre={probe.get(p + 'pre_pcm_sha256')} post={probe.get(p + 'post_pcm_sha256')}",
+                advisory=hw_advisory,
+            )
+
+    expected_exact = {
+        "case.seq_playback.new_channel_err": "0",
+        "case.seq_playback.cmd_cb1_err": "0",
+        "case.seq_playback.cmd_buf16_err": "0",
+        "case.seq_playback.cmd_cb2_err": "0",
+        "case.seq_playback.cmd_buf8_err": "0",
+        "case.seq_playback.cmd_cb3_err": "0",
+        "case.seq_playback.cmd_cb4_err": "0",
+        "case.seq_playback.timed_out": "0",
+        "case.seq_playback.status_err": "0",
+        "case.seq_playback.status_busy": "0",
+        "case.seq_playback.status_paused": "0",
+        "case.seq_playback.dispose_err": "0",
+        "case.seq_playback.callback_count": str(spec.seq_expected_count),
+        "case.seq_playback.callback_order": spec.seq_expected_callbacks,
+        "case.flush_quiet.new_channel_err": "0",
+        "case.flush_quiet.cmd_buf_err": "0",
+        "case.flush_quiet.cmd_flushed_cb_err": "0",
+        "case.flush_quiet.cmd_flush_err": "0",
+        "case.flush_quiet.cmd_quiet_err": "0",
+        "case.flush_quiet.cmd_post_cb_err": "0",
+        "case.flush_quiet.timed_out": "0",
+        "case.flush_quiet.status_err": "0",
+        "case.flush_quiet.status_busy": "0",
+        "case.flush_quiet.dispose_err": "0",
+        "case.flush_quiet.callback_count": str(spec.flush_expected_count),
+        "case.flush_quiet.callback_order": spec.flush_expected_callbacks,
+        "case.invalid_calls.bad_synth_chan_null": "1",
+        "case.invalid_calls.valid_chan_open_err": "0",
+        "case.invalid_calls.valid_chan_dispose_err": "0",
+    }
+    for key, want in expected_exact.items():
+        obs = probe.get(key)
+        if obs is not None and obs != want:
+            bad("MODEL_MISMATCH", key, f"observed={obs!r} model={want!r}", advisory=hw_advisory)
+
+    for key in (
+        "case.invalid_calls.bad_synth_err",
+        "case.invalid_calls.unknown_info_err",
+        "case.invalid_calls.null_chan_cmd_err",
+        "case.invalid_calls.null_chan_dispose_err",
+    ):
+        obs = probe.get(key)
+        if obs == "0":
+            bad("MODEL_MISMATCH", key, "expected nonzero OSErr for invalid Sound Manager call", advisory=hw_advisory)
+
+
 # ------------------------------------------------------- normalization / catalogue
 
 
@@ -576,7 +1040,7 @@ def validate_allowlist(entries: Iterable[dict[str, str]]) -> None:
 @functools.lru_cache(maxsize=None)
 def _protected_corpus() -> tuple[str, ...]:
     names: set[str] = set(REQUIRED_PROVENANCE)
-    for pid in PROBE_SPECS:
+    for pid in ALL_PROBE_IDS:
         cap = synthesize_capture(FALLBACK, pid)
         names |= set(cap["probe"])
         for case, slot in cap["dumps"].items():
@@ -806,13 +1270,17 @@ class Report:
 
 def build_report(
     root: Path,
-    probe_id: str = "qd-srccopy-clipped-padded-v1",
+    probe_id: str = QD_PROBE_ID,
     *,
     catalogue_path: Path | None = None,
     allowlist_path: Path | None = None,
 ) -> Report:
     root = Path(root)
     lines: list[str] = [f"API-COMPAT probe_id={probe_id} root={root}"]
+    if probe_id not in ALL_PROBE_IDS:
+        lines.append(f"UNKNOWN_PROBE probe_id={probe_id!r} known={list(ALL_PROBE_IDS)}")
+        lines.append("VERDICT=FAIL")
+        return Report(probe_id, lines, True, False, "FAIL", False)
     failing = False
     try:
         allowlist = load_allowlist(allowlist_path or root / "normalization.json")

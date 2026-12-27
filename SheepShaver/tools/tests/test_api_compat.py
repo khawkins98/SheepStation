@@ -886,5 +886,450 @@ class AnchorBAdmissionAndRecoveryContracts(unittest.TestCase):
             self.ab.verify_cross_arm_parity(bad)
 
 
+SOUND_PROBE_DIR = TOOLS / "api-compat-sound-probe"
+SOUND_PID = ac.SOUND_PROBE_ID
+
+
+class SoundProbeTrapFreeAudit(unittest.TestCase):
+    """Static trap-free portability audit for ApiCompatSoundProbe."""
+
+    def test_sound_probe_sources_carry_no_emulator_traps(self):
+        files = sorted(p for p in SOUND_PROBE_DIR.iterdir() if p.suffix in (".c", ".h", ".r", ".txt"))
+        self.assertTrue(any(p.name == "api_compat_sound_probe.c" for p in files), files)
+        for path in files:
+            with self.subTest(path=path.name):
+                self.assertEqual(trap_audit(path.read_text()), [], path)
+
+    def test_sound_probe_includes_only_public_interfaces(self):
+        src = (SOUND_PROBE_DIR / "api_compat_sound_probe.c").read_text()
+        includes = re.findall(r'#include\s+[<"]([^>"]+)[>"]', src)
+        self.assertEqual(
+            sorted(includes),
+            sorted(["Multiverse.h", "stdarg.h", "stddef.h", "stdint.h", "stdio.h", "string.h"]),
+        )
+
+    def test_sound_probe_positive_control_catches_injected_trap(self):
+        src = (SOUND_PROBE_DIR / "api_compat_sound_probe.c").read_text()
+        self.assertEqual(trap_audit(src), [])
+        for injected in (
+            "\n#include \"testbench_report.h\"\n",
+            "\nstatic uint16_t kTrap = 0xfe67;\n",
+            "\nif (*(uint32_t *)0x2860 == 'SHST') {}\n",
+        ):
+            with self.subTest(injected=injected.strip()):
+                self.assertNotEqual(trap_audit(src + injected), [])
+
+    def test_sound_probe_cmake_is_clean_room(self):
+        cm = (SOUND_PROBE_DIR / "CMakeLists.txt").read_text()
+        self.assertNotIn("guest-tools-launcher", cm)
+        self.assertNotIn("target_include_directories", cm)
+        self.assertIn("NameRegistryLib", cm)
+        self.assertIn("SoundLib", cm)
+        self.assertIn("-Werror", cm)
+
+    def test_built_sound_binary_is_free_of_testbench_stub_when_present(self):
+        bin_path = TOOLS.parent / "build" / "api-compat-sound-probe" / "ApiCompatSoundProbe.bin"
+        if not bin_path.is_file():
+            self.skipTest("UNMEASURED: sound probe binary not built in this checkout")
+        fork = ac.macbinary_data_fork(bin_path.read_bytes())
+        self.assertTrue(fork.startswith(b"Joy!peffpwpc"))
+        self.assertNotIn(bytes.fromhex("7600fe67508f"), fork)
+
+
+class SoundProbeModelParity(unittest.TestCase):
+    """Keep api_compat_sound_probe.c pinned parameters synchronized with api_compat.py."""
+
+    def test_c_constants_match_sound_spec(self):
+        src = (SOUND_PROBE_DIR / "api_compat_sound_probe.c").read_text()
+        spec = ac.SOUND_PROBE_SPECS[SOUND_PID]
+        self.assertIn(f'#define PROBE_ID "{SOUND_PID}"', src)
+        self.assertIn(f"kInputSeed = 0x{spec.input_seed:08X}u", src)
+        self.assertIn(f"kGuardBytes = {spec.guard_bytes},", src)
+        self.assertIn(f"kDumpRowBytes = {spec.dump_row_bytes},", src)
+        by_name = {b.name: b for b in spec.buffers}
+        self.assertIn(f"kPcm16Frames = {by_name['pcm16_stereo'].frames},", src)
+        self.assertIn(f"kPcm16Channels = {by_name['pcm16_stereo'].channels},", src)
+        self.assertIn(f"kPcm8Frames = {by_name['pcm8_mono'].frames},", src)
+        self.assertIn(f"kPcmFlushFrames = {by_name['pcm8_flush'].frames},", src)
+        for token in (
+            "extSH/22050Hz/2ch/16bit/1024f",
+            "stdSH/22050Hz/1ch/8bit/1024f",
+            "stdSH/22050Hz/1ch/8bit/8192f",
+            "0x1001",
+            "0x534E4431L",
+            "0x2001",
+            "0x464C5348L",
+            "0x2002",
+            "0x51554954L",
+        ):
+            self.assertIn(token, src)
+
+
+class SoundCaptureIntegrityAndMutantKills(unittest.TestCase):
+    """Per-capture checks, allowlist protections, and mutant kills for Sound Manager."""
+
+    def setUp(self):
+        self.allow = ac.load_allowlist(STORE / "normalization.json")
+        self.base = ac.synthesize_capture(ac.FALLBACK, SOUND_PID)
+        self.obs = ac.synthesize_capture(ac.ACCELERATED, SOUND_PID)
+
+    def cmp(self, obs, catalogue=()):
+        return ac.compare_captures(
+            self.base,
+            obs,
+            baseline_profile=ac.FALLBACK,
+            profile=ac.ACCELERATED,
+            catalogue=list(catalogue),
+            allowlist=self.allow,
+        )
+
+    def verdicts(self, c):
+        return {k: v for v, k, *_ in c.fields if v != ac.MATCH}
+
+    def test_sound_capture_round_trips_and_passes_integrity(self):
+        text = ac.render_probe_text(self.base["probe"], self.base["dumps"])
+        parsed = ac.parse_probe_text(text)
+        self.assertEqual(parsed["probe"], self.base["probe"])
+        self.assertEqual(parsed["dumps"], self.base["dumps"])
+        self.assertEqual(ac.check_capture(self.base, store_profile=ac.FALLBACK), [])
+
+    def test_allowlist_normalizes_sound_ticks_and_addresses_only(self):
+        obs = copy.deepcopy(self.obs)
+        obs["probe"]["ticks_start"] = "91234"
+        obs["probe"]["ticks_end"] = "91400"
+        obs["probe"]["case.seq_playback.elapsed_ticks"] = "142"
+        obs["probe"]["case.flush_quiet.elapsed_ticks"] = "37"
+        obs["probe"]["case.seq_playback.chan_addr"] = "0x0f123400"
+        obs["probe"]["case.seq_playback.pcm16_addr"] = "0x0f200000"
+        obs["probe"]["case.seq_playback.pcm8_addr"] = "0x0f300000"
+        obs["probe"]["case.flush_quiet.chan_addr"] = "0x0f400000"
+        obs["probe"]["case.flush_quiet.pcm_flush_addr"] = "0x0f500000"
+        self.assertEqual(self.cmp(obs).verdict(), "PASS")
+
+    def test_allowlist_refuses_protected_sound_fields(self):
+        for pattern in (
+            "case.seq_playback.callback_order",
+            "case.*.callback_*",
+            "case.invalid_calls.bad_synth_err",
+            "case.seq_playback.dispose_err",
+            "case.seq_playback.pcm16_format",
+            "case.flush_quiet.pcm_format",
+            "case.pcm16_stereo.post_pcm_sha256",
+            "case.pcm8_mono.head_guard_sha256",
+            "snd_mgr_version",
+            "gestalt_sound",
+            "case.seq_playback.timed_out",
+            "case.seq_playback.status_busy",
+        ):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ac.CaptureError):
+                    ac.validate_allowlist([{"field": pattern, "class": "timestamp", "reason": "x"}])
+
+    def test_mutant_kill_callback_order_swap(self):
+        obs = copy.deepcopy(self.obs)
+        obs["probe"]["case.seq_playback.callback_order"] = (
+            "13:0x1002:0x534e4432:1,13:0x1001:0x534e4431:1,"
+            "13:0x1003:0x534e4433:1,13:0x1004:0x534e4434:1"
+        )
+        c = self.cmp(obs)
+        self.assertEqual(c.verdict(), "FAIL")
+        self.assertEqual(
+            self.verdicts(c),
+            {"case.seq_playback.callback_order": ac.UNEXPLAINED_DIFF},
+        )
+        # Integrity check also catches the swapped callback order on emulator observations.
+        findings = ac.check_capture(obs, store_profile=ac.ACCELERATED)
+        self.assertTrue(
+            any(f.kind == "MODEL_MISMATCH" and not f.advisory and f.field == "case.seq_playback.callback_order" for f in findings)
+        )
+
+    def test_mutant_kill_flushed_callback_leak(self):
+        obs = copy.deepcopy(self.obs)
+        obs["probe"]["case.flush_quiet.callback_count"] = "2"
+        obs["probe"]["case.flush_quiet.callback_order"] = "13:0x2001:0x464c5348:1,13:0x2002:0x51554954:1"
+        c = self.cmp(obs)
+        self.assertEqual(c.verdict(), "FAIL")
+        self.assertEqual(self.verdicts(c)["case.flush_quiet.callback_order"], ac.UNEXPLAINED_DIFF)
+        self.assertEqual(self.verdicts(c)["case.flush_quiet.callback_count"], ac.UNEXPLAINED_DIFF)
+
+    def test_mutant_kill_oserr_flip(self):
+        for field, flipped in (
+            ("case.invalid_calls.unknown_info_err", "-205"),
+            ("case.invalid_calls.bad_synth_err", "0"),
+            ("case.seq_playback.dispose_err", "-205"),
+            ("case.flush_quiet.cmd_flush_err", "-203"),
+        ):
+            with self.subTest(field=field):
+                obs = copy.deepcopy(self.obs)
+                obs["probe"][field] = flipped
+                c = self.cmp(obs)
+                self.assertEqual(c.verdict(), "FAIL")
+                self.assertEqual(self.verdicts(c), {field: ac.UNEXPLAINED_DIFF})
+
+    def test_mutant_kill_format_mismatch(self):
+        for field, mutated in (
+            ("case.seq_playback.pcm16_format", "extSH/44100Hz/2ch/16bit/1024f"),
+            ("case.seq_playback.pcm8_format", "stdSH/22050Hz/2ch/8bit/1024f"),
+            ("case.flush_quiet.pcm_format", "stdSH/11025Hz/1ch/8bit/8192f"),
+        ):
+            with self.subTest(field=field):
+                obs = copy.deepcopy(self.obs)
+                obs["probe"][field] = mutated
+                c = self.cmp(obs)
+                self.assertEqual(c.verdict(), "FAIL")
+                self.assertEqual(self.verdicts(c), {field: ac.UNEXPLAINED_DIFF})
+                self.assertIn("LAYOUT_MISMATCH", {f.kind for f in ac.check_capture(obs, store_profile=ac.ACCELERATED)})
+
+    def test_mutant_kill_pcm_and_guard_corruption(self):
+        for buf_name in ("pcm16_stereo", "pcm8_mono", "pcm8_flush"):
+            for region, fld in (("head_guard", "head_guard_sha256"), ("pcm", "post_pcm_sha256"), ("tail_guard", "tail_guard_sha256")):
+                with self.subTest(buf=buf_name, region=region):
+                    mutated = ac.mutate_capture_byte(self.obs, buf_name, region, 5)
+                    c = self.cmp(mutated)
+                    self.assertEqual(c.verdict(), "FAIL")
+                    self.assertEqual(self.verdicts(c).get(f"case.{buf_name}.{fld}"), ac.UNEXPLAINED_DIFF)
+
+    def test_mutant_kill_stale_catalogue_exception(self):
+        stale = {
+            "probe_id": SOUND_PID,
+            "profile": ac.ACCELERATED,
+            "field": "case.invalid_calls.bad_synth_err",
+            "baseline": ac.FALLBACK,
+            "expected": "-50",
+            "observed": "-204",
+            "evidence": "old run",
+            "rationale": "resolved since",
+            "review_trigger": "any",
+            "status": "accepted",
+        }
+        c = self.cmp(self.obs, [stale])
+        self.assertEqual(c.verdict(), "FAIL")
+        self.assertEqual(len(c.stale), 1)
+        self.assertIn("no longer differs", c.stale[0])
+
+    def test_hardware_sound_model_mismatch_is_advisory_while_emulators_enforce(self):
+        hw = copy.deepcopy(ac.synthesize_capture(ac.HARDWARE, SOUND_PID))
+        hw["probe"]["case.invalid_calls.bad_synth_err"] = "0"
+        hw_findings = ac.check_capture(hw, store_profile=ac.HARDWARE)
+        self.assertEqual(len(hw_findings), 1)
+        self.assertEqual(hw_findings[0].kind, "MODEL_MISMATCH")
+        self.assertTrue(hw_findings[0].advisory)
+
+        emu = copy.deepcopy(ac.synthesize_capture(ac.FALLBACK, SOUND_PID))
+        emu["probe"]["case.invalid_calls.bad_synth_err"] = "0"
+        emu_findings = ac.check_capture(emu, store_profile=ac.FALLBACK)
+        self.assertEqual(len(emu_findings), 1)
+        self.assertEqual(emu_findings[0].kind, "MODEL_MISMATCH")
+        self.assertFalse(emu_findings[0].advisory)
+
+
+class SoundStoresAndRequireHardware(unittest.TestCase):
+    """Strict 3-pair --require-hardware and stage-run/check-repeats for Sound Manager (temp stores only)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="api-compat-sound-test-"))
+        for name in ("normalization.json", "catalogue.json"):
+            shutil.copy(STORE / name, self.tmp / name)
+        for rel in ac.STORE_DIRS.values():
+            (self.tmp / rel).mkdir(parents=True)
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").write_text("UNMEASURED\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def put(self, profile, cap):
+        path = self.tmp / ac.STORE_DIRS[profile] / f"{SOUND_PID}.json"
+        path.write_text(json.dumps(cap))
+        return path
+
+    def test_all_eight_presence_combinations_for_sound_probe(self):
+        att = {"operator": "o", "machine": "PowerMac3,1", "captured_on": "2027-01-01", "medium": "9.2.2"}
+        hw = ac.synthesize_capture(ac.HARDWARE, SOUND_PID)
+        hw["attestation"] = att
+        fb = ac.synthesize_capture(ac.FALLBACK, SOUND_PID)
+        acc = ac.synthesize_capture(ac.ACCELERATED, SOUND_PID)
+        by_profile = {ac.HARDWARE: hw, ac.FALLBACK: fb, ac.ACCELERATED: acc}
+        marker = self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED"
+
+        for has_hw, has_fb, has_acc in itertools.product((False, True), repeat=3):
+            with self.subTest(hw=has_hw, fb=has_fb, acc=has_acc):
+                for p in ac.PROFILES:
+                    (self.tmp / ac.STORE_DIRS[p] / f"{SOUND_PID}.json").unlink(missing_ok=True)
+                if has_hw:
+                    marker.unlink(missing_ok=True)
+                    self.put(ac.HARDWARE, by_profile[ac.HARDWARE])
+                else:
+                    marker.write_text("UNMEASURED\n")
+                if has_fb:
+                    self.put(ac.FALLBACK, by_profile[ac.FALLBACK])
+                if has_acc:
+                    self.put(ac.ACCELERATED, by_profile[ac.ACCELERATED])
+
+                want_g2g = "PASS" if (has_fb and has_acc) else "UNMEASURED"
+                want_hw = "MEASURED" if has_hw else "UNMEASURED"
+                want_overall = "PASS" if (has_hw and has_fb and has_acc) else "INCOMPLETE"
+                want_verdict = f"VERDICT guest_to_guest={want_g2g} hardware_ppc_922={want_hw} overall={want_overall}"
+
+                rc_ord, out_ord = _quiet(ac.main, ["report", "--root", str(self.tmp), "--probe-id", SOUND_PID])
+                self.assertEqual(rc_ord, 0, out_ord)
+                self.assertIn(want_verdict, out_ord)
+
+                rc_strict, out_strict = _quiet(
+                    ac.main, ["report", "--root", str(self.tmp), "--probe-id", SOUND_PID, "--require-hardware"]
+                )
+                want_strict_rc = 0 if (has_hw and has_fb and has_acc) else 2
+                self.assertEqual(rc_strict, want_strict_rc, out_strict)
+                self.assertIn(want_verdict, out_strict)
+
+    def test_sound_stage_run_and_check_repeats(self):
+        r1 = ac.synthesize_capture(ac.FALLBACK, SOUND_PID)
+        r2 = copy.deepcopy(r1)
+        r2["probe"]["ticks_start"] = "5000"
+        r2["probe"]["ticks_end"] = "5035"
+        r2["probe"]["case.seq_playback.elapsed_ticks"] = "29"
+        r2["probe"]["case.flush_quiet.elapsed_ticks"] = "6"
+        r2["probe"]["case.seq_playback.chan_addr"] = "0x12345600"
+        r2["probe"]["case.seq_playback.pcm16_addr"] = "0x12346000"
+
+        d1 = self.tmp / "repeats" / "run-01"
+        d2 = self.tmp / "repeats" / "run-02"
+        d3 = self.tmp / "repeats" / "run-03-drift"
+        ac.stage_raw_run(ac.render_probe_text(r1["probe"], r1["dumps"]), run_dir=d1, profile=ac.FALLBACK)
+        ac.stage_raw_run(ac.render_probe_text(r2["probe"], r2["dumps"]), run_dir=d2, profile=ac.FALLBACK)
+
+        rc, out = _quiet(
+            ac.main,
+            ["check-repeats", "--profile", ac.FALLBACK, "--allowlist", str(self.tmp / "normalization.json"), str(d1), str(d2)],
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"REPEATABLE profile={ac.FALLBACK} runs=2 probe_id={SOUND_PID}", out)
+
+        # Drift in an invalid-call OSErr must fail repeatability loudly.
+        r3 = copy.deepcopy(r1)
+        r3["probe"]["case.invalid_calls.unknown_info_err"] = "-205"
+        ac.stage_raw_run(ac.render_probe_text(r3["probe"], r3["dumps"]), run_dir=d3, profile=ac.FALLBACK)
+        rc_drift, out_drift = _quiet(
+            ac.main,
+            ["check-repeats", "--profile", ac.FALLBACK, "--allowlist", str(self.tmp / "normalization.json"), str(d1), str(d3)],
+        )
+        self.assertEqual(rc_drift, 1, out_drift)
+        self.assertIn("REPEAT_DRIFT run=1 field=case.invalid_calls.unknown_info_err", out_drift)
+
+
+class SoundLiveRunnerAndCommittedStore(unittest.TestCase):
+    """Offline contracts for run_sound_live_922.py and committed Sound Manager store state."""
+
+    @classmethod
+    def setUpClass(cls):
+        import run_sound_live_922
+
+        cls.live = run_sound_live_922
+
+    def test_sound_runner_targets_guest_fallback_only(self):
+        self.assertEqual(self.live.ACTIVE_ROUTE, ac.FALLBACK)
+        self.assertEqual(self.live.PROFILE, "newworld-native-product-v0228")
+        self.assertEqual(self.live.RTC_EPOCH, "3879103029")
+        env = self.live.sound_env(Path("/tmp/nonexistent.pcm"))
+        self.assertEqual(env["NS_RTC_EPOCH"], "3879103029")
+        self.assertEqual(env["SDL_AUDIODRIVER"], "disk")
+        self.assertEqual(env["NS_AUDIO_OUT_RECEIPT"], "1")
+        self.assertNotIn("NS_GATES_SKIP_HOST_LOCK", env)
+
+    def test_sound_title_regex_accepts_done_and_fail_only(self):
+        rx = self.live.PROBE_TITLE_RE
+        line = "[APP] frontApp='ApiCompatSoundProbe' modal=0 win=0x1a2b title='{}' ticks=456"
+        self.assertEqual(rx.search(line.format("API Sound Done")).group(1), "API Sound Done")
+        self.assertEqual(rx.search(line.format("API Sound Fail")).group(1), "API Sound Fail")
+        self.assertIsNone(rx.search(line.format("Untitled")))
+
+    def test_parse_audio_out_matches_live_burst_and_exit_lines(self):
+        sample_log = (
+            "Using SDL/disk audio output\n"
+            "Audio: 44100 Hz, 16-bit, 2 ch\n"
+            "[AUDIO-OUT] burst=1 start_ms=100 end_ms=340 src_frames=3666 out_frames=3666 "
+            "peak=1303 sources=native, audible=1 rate=44100 ch=2 driver=sdl3\n"
+            "[AUDIO-OUT] burst=2 start_ms=900 end_ms=1100 src_frames=9972 out_frames=0 "
+            "peak=0 sources=native, audible=0 rate=44100 ch=2 driver=sdl3\n"
+            "[AUDIO-OUT] when=exit frames=100000 out_nonsilent=3666 peak=1303 hle_nonsilent=0 "
+            "native_nonsilent=13638 suppressed=9972 bursts=2 audible_bursts=1 rate=44100 ch=2 device_open=1 driver=sdl3\n"
+        )
+        parsed = self.live.parse_audio_out(sample_log, Path("/nonexistent/capture.pcm"))
+        self.assertEqual(parsed["driver"], "SDL/disk")
+        self.assertEqual(parsed["burst_count"], 2)
+        self.assertEqual(parsed["audible_bursts"], 1)
+        self.assertEqual(parsed["exit_receipt"]["device_open"], "1")
+        self.assertEqual(parsed["exit_receipt"]["out_nonsilent"], "3666")
+
+    def test_mutant_kills_on_committed_sound_capture(self):
+        cap_path = STORE / ac.STORE_DIRS[ac.FALLBACK] / f"{SOUND_PID}.json"
+        if not cap_path.is_file():
+            self.skipTest("UNMEASURED: no committed live sound capture")
+        base = ac.load_capture_file(cap_path)
+        obs = copy.deepcopy(base)
+        obs["profile"] = ac.ACCELERATED
+        obs["probe"]["active_route"] = ac.ACCELERATED
+        obs["probe"]["declared_route"] = ac.ACCELERATED
+        allow = ac.load_allowlist(STORE / "normalization.json")
+        cat = ac.load_catalogue(STORE / "catalogue.json")
+
+        def run(o, c=cat):
+            return ac.compare_captures(
+                base, o, baseline_profile=ac.FALLBACK, profile=ac.ACCELERATED, catalogue=c, allowlist=allow
+            )
+
+        self.assertEqual(run(obs).verdict(), "PASS")
+        swapped = copy.deepcopy(obs)
+        swapped["probe"]["case.seq_playback.callback_order"] = (
+            "13:0x1002:0x534e4432:1,13:0x1001:0x534e4431:1,"
+            "13:0x1003:0x534e4433:1,13:0x1004:0x534e4434:1"
+        )
+        self.assertEqual(
+            run(swapped).verdict(),
+            "FAIL",
+        )
+        flipped = copy.deepcopy(obs)
+        flipped["probe"]["case.invalid_calls.unknown_info_err"] = "-231"
+        self.assertEqual(run(flipped).verdict(), "FAIL")
+        bad_fmt = copy.deepcopy(obs)
+        bad_fmt["probe"]["case.seq_playback.pcm16_format"] = "extSH/44100Hz/2ch/16bit/1024f"
+        self.assertEqual(run(bad_fmt).verdict(), "FAIL")
+        stale = {
+            "probe_id": SOUND_PID,
+            "profile": ac.ACCELERATED,
+            "field": "case.invalid_calls.bad_synth_err",
+            "baseline": ac.FALLBACK,
+            "expected": "-50",
+            "observed": "-204",
+            "evidence": "negative control",
+            "rationale": "negative control",
+            "review_trigger": "always",
+            "status": "accepted",
+        }
+        self.assertEqual(run(obs, cat + [stale]).verdict(), "FAIL")
+
+    def test_committed_sound_report_marks_hardware_and_accelerated_unmeasured(self):
+        self.assertFalse((STORE / ac.STORE_DIRS[ac.ACCELERATED] / f"{SOUND_PID}.json").exists())
+        r = ac.build_report(STORE, probe_id=SOUND_PID)
+        text = "\n".join(r.lines)
+        self.assertFalse(r.failing, text)
+        self.assertIn("hardware_ppc_922=UNMEASURED", text)
+        self.assertIn("sheepstation-accelerated=UNMEASURED", text)
+        self.assertIn("overall=INCOMPLETE", text)
+
+    def test_committed_sound_capture_matches_current_probe_build(self):
+        bin_path = TOOLS.parent / "build" / "api-compat-sound-probe" / "ApiCompatSoundProbe.bin"
+        cap_path = STORE / ac.STORE_DIRS[ac.FALLBACK] / f"{SOUND_PID}.json"
+        if not (bin_path.is_file() and cap_path.is_file()):
+            self.skipTest("UNMEASURED: sound probe binary or committed capture absent")
+        import hashlib
+
+        fork = hashlib.sha256(ac.macbinary_data_fork(bin_path.read_bytes())).hexdigest()
+        self.assertEqual(
+            ac.load_capture_file(cap_path)["probe"]["probe_sha256"],
+            fork,
+            "sound probe source changed since the committed live capture; re-run run_sound_live_922.py",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

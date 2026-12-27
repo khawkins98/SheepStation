@@ -1,11 +1,14 @@
 {
  "schema": "api-compat-normalization-v1",
- "comment": "Explicit allowlist only. api_compat.py refuses any entry that reaches a pixel digest, guard or padding byte, error code, dump or other protected field.",
+ "comment": "Explicit allowlist only. api_compat.py refuses any entry that reaches a pixel/PCM/guard/padding digest, callback order, error code, format, dump or other protected field.",
  "allowlist": [
   {"field": "ticks_start", "class": "timestamp", "reason": "TickCount() at probe start depends on boot time and launch latency."},
   {"field": "ticks_end", "class": "timestamp", "reason": "TickCount() at probe end depends on boot time and launch latency."},
+  {"field": "case.*.elapsed_ticks", "class": "timestamp", "reason": "Sound Manager playback wait elapsed ticks depend on host/guest audio timing; never assert exact duration."},
   {"field": "src_base_addr", "class": "heap_pointer", "reason": "Source GWorld pixel base is wherever the Memory Manager placed it."},
   {"field": "case.*.dst_base_addr", "class": "heap_pointer", "reason": "Destination GWorld pixel base is wherever the Memory Manager placed it."},
+  {"field": "case.*.chan_addr", "class": "heap_pointer", "reason": "SndChannel allocation address is wherever the Memory Manager placed it."},
+  {"field": "case.*.pcm*_addr", "class": "heap_pointer", "reason": "Guest PCM buffer address is wherever the Memory Manager placed it."},
   {"field": "lease_token", "class": "lease_or_boot_id", "reason": "Host slot lease identity; never part of a probe result."},
   {"field": "boot_sig", "class": "lease_or_boot_id", "reason": "Host boot signature; never part of a probe result."}
  ]
