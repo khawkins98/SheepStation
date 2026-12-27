@@ -25,6 +25,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_root="$(cd "$here/../.." && pwd)"
 repo_root="$(cd "$app_root/.." && pwd)"
 e2e_root="$repo_root/SheepShaver/e2e"
+host_lease="$repo_root/SheepShaver/tools/core/ns-host-lease"
 ports_python="$e2e_root/.venv/bin/python"
 [ -x "$ports_python" ] || ports_python="python3"
 binary="$app_root/src-tauri/target/release/bundle/macos/SheepStation.app/Contents/MacOS/SheepStation"
@@ -39,6 +40,10 @@ done
 if [ ! -x "$binary" ]; then
   echo "ui-test binary not found at: $binary" >&2
   echo "Build it first:  cd $app_root && pnpm build:ui-test" >&2
+  exit 1
+fi
+if [ ! -x "$host_lease" ]; then
+  echo "ns-host-lease not found at: $host_lease" >&2
   exit 1
 fi
 
@@ -90,7 +95,9 @@ export NS_SILICONSHEEP_UI_TEST_PHASE=dialogs
 
 echo "=== SheepStation writable-volume dialogs ==="
 set +e
-(cd "$app_root" && PYTHONPATH="$e2e_root${PYTHONPATH:+:$PYTHONPATH}" "$ports_python" -m sse2e.ports -- pnpm exec wdio run test/webview/wdio.conf.ts)
+(cd "$app_root" && "$host_lease" gui --purpose "SheepStation webview dialogs" -- \
+  env PYTHONPATH="$e2e_root${PYTHONPATH:+:$PYTHONPATH}" "$ports_python" -m sse2e.ports -- \
+  pnpm exec wdio run test/webview/wdio.conf.ts)
 status=$?
 set -e
 

@@ -1066,10 +1066,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("ns_flock: command required after --", file=sys.stderr)
         return 2
 
-    # Admission pass-through for boot pool (NS_BOOT_ADMITTED=shared|exclusive,
-    # or #3696 live ancestor holder in <root>/holders when NS_BOOT_ADMITTED was stripped).
+    # Admission pass-through for boot/GUI pools (NS_BOOT_ADMITTED=shared|exclusive,
+    # NS_GUI_ADMITTED=1|exclusive, or #3696 live ancestor holder in <root>/holders
+    # when the admission marker was stripped).
     if args.admit_env:
         parent_mode = os.environ.get(args.admit_env, "")
+        if args.admit_env == "NS_GUI_ADMITTED" and parent_mode == "1":
+            parent_mode = "exclusive"
         if parent_mode not in ("shared", "exclusive"):
             parent_mode = _ancestor_holder_mode(Path(args.root)) or ""
         if parent_mode == "exclusive":

@@ -3,6 +3,7 @@ import { expect } from "@wdio/globals";
 import fs from "node:fs";
 import path from "node:path";
 import { freshAttr, freshClick, freshEnabled, freshSetValue, freshText } from "../fresh-element.ts";
+import { hiddenConsoleMessage, hostDesktopLock, recordHostRefusal } from "../host-desktop.ts";
 
 /**
  * The screenshot tour: a capture pass over every surface a new user meets,
@@ -150,7 +151,18 @@ describe("SheepStation surface tour", () => {
       });
     };
 
-    await browser.tauri.switchWindow("main");
+    const throwIfDesktopLocked = (boundary: string): void => {
+      const lock = hostDesktopLock();
+      if (lock.state === "locked") {
+        recordHostRefusal(lock, boundary);
+        throw new Error(hiddenConsoleMessage(lock));
+      }
+    };
+
+    throwIfDesktopLocked("tour:before");
+
+    try {
+      await browser.tauri.switchWindow("main");
 
     // Wait for the first paint. `#app` is populated by render(); an empty body
     // means the frontend threw before its first render and every screenshot
@@ -998,7 +1010,11 @@ describe("SheepStation surface tour", () => {
     // ---- Contact sheet ---------------------------------------------------
     fs.writeFileSync(path.join(artifacts, "INDEX.md"), contactSheet(hasVms, captured));
 
-    // Fail closed. A tour that captured nothing must not report success.
-    expect(captured.length).toBeGreaterThan(2);
+      // Fail closed. A tour that captured nothing must not report success.
+      expect(captured.length).toBeGreaterThan(2);
+    } catch (error) {
+      throwIfDesktopLocked("tour");
+      throw error;
+    }
   });
 });
