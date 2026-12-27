@@ -151,6 +151,14 @@ enum {
 	NS_HLE_SITE_SCSI_BUF,           /* exec_tib scInc/scNoInc data buffer span       */
 	NS_HLE_SITE_AUDIO_PARAMS,       /* AudioDispatch ComponentParameters header/args */
 	NS_HLE_SITE_GUEST_AGENT_BUF,    /* 0xfe67 [SHEEPSTATION-AGENT] guest request/reply buffer */
+	NS_HLE_SITE_VIDEO_IMPORT_TABLE, /* VideoSetDriverImports CFM import table (56 B) */
+	NS_HLE_SITE_VIDEO_PB,           /* VideoControl/VideoStatus ParamBlockRec        */
+	NS_HLE_SITE_VIDEO_DRIVER_INIT,  /* VideoDoDriverIO DriverInitInfo.deviceEntry    */
+	NS_HLE_SITE_SERIAL_DCE,         /* Serial* DCtlEntry dCtlRefNum                  */
+	NS_HLE_SITE_SERIAL_PB,          /* Serial* ParamBlockRec                         */
+	NS_HLE_SITE_SERIAL_BUF,         /* SerialPrimeIn/Out ioBuffer guest span         */
+	NS_HLE_SITE_CDROM_TOC_BUF,      /* CDROMControl(100) ReadTOC guest output buffer */
+	NS_HLE_SITE_CDROM_STATUS_BUF,   /* CDROMStatus(6) format list guest output       */
 	NS_HLE_SITE_COUNT
 };
 

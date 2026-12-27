@@ -45,6 +45,7 @@ using std::vector;
 #include "sys.h"
 #include "prefs.h"
 #include "cdrom.h"
+#include "hle_guest_guard.h"
 #include "hle_prime_buffer.h"	// #1958: Prime ioBuffer resolve-or-refuse
 
 #define DEBUG 0
@@ -447,19 +448,21 @@ uint16 InsertNewDriverUnit(uint32 handle) {
 
 	uint16 unitEntryCount = ReadMacInt16(0x1d2);
 	uint32 unitTableAddr = ReadMacInt32(0x11c);
-	for (uint16 unitNum = unitEntryCount - 1; unitNum >= minUnitEntryToUse; unitNum-- ) {
-		uint32 unitEntryAddr = unitTableAddr + 4 * unitNum;
-		if (ReadMacInt32(unitEntryAddr) == 0) {
-			// found a spot
-			WriteMacInt32(unitEntryAddr, handle);
-			uint16 refNum = ~unitNum;
-			return refNum;
+	if (unitEntryCount > minUnitEntryToUse) {
+		for (uint16 unitNum = unitEntryCount - 1; unitNum >= minUnitEntryToUse; unitNum-- ) {
+			uint32 unitEntryAddr = unitTableAddr + 4 * unitNum;
+			if (ReadMacInt32(unitEntryAddr) == 0) {
+				// found a spot
+				WriteMacInt32(unitEntryAddr, handle);
+				uint16 refNum = ~unitNum;
+				return refNum;
+			}
 		}
 	}
 
 	// No space free.
 
-	if (unitEntryCount == maxUnitEntries) // Can't expand
+	if (unitEntryCount >= maxUnitEntries) // Can't expand
 		return 0;
 
 	// Trade up.
@@ -483,7 +486,7 @@ uint16 InsertNewDriverUnit(uint32 handle) {
 
 	// Write in our new entry
 	uint16 unitNum = newUnitEntryCount - 1;
-	uint32 unitEntryAddr = unitTableAddr + 4 * unitNum;
+	uint32 unitEntryAddr = newUnitTableAddr + 4 * unitNum;
 	WriteMacInt32(unitEntryAddr, handle);
 	uint16 refNum = ~unitNum;
 
@@ -801,6 +804,11 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 				case 3: {		// Get track starting address
 					uint32 buf = ReadMacInt32(pb + csParam + 2);
 					uint16 buf_size = ReadMacInt16(pb + csParam + 6);
+					const uint32 write_len = (uint32)(buf_size & ~3u);
+					if (write_len > 0 &&
+					    (buf == 0 ||
+					     !hle_guest_fields_ok_access(NS_HLE_SITE(CDROM_TOC_BUF), buf, write_len, VMGB_ACCESS_WRITE)))
+						return paramErr;
 					int track = bcd2bin[ReadMacInt8(pb + csParam + 8)];
 					
 					// Search start track in TOC
@@ -840,6 +848,9 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 				case 4: {		// Type 4 TOC for non-AppleCD SC
 					uint32 buf = ReadMacInt32(pb + csParam + 2);
 					uint16 buf_size = 512; // buffer must be 512 bytes for this TOC type
+					if (buf == 0 ||
+					    !hle_guest_fields_ok_access(NS_HLE_SITE(CDROM_TOC_BUF), buf, buf_size, VMGB_ACCESS_WRITE))
+						return paramErr;
 					
 					// start filling buffer
 					WriteMacInt8(buf, 0); buf++; // first byte reserved for 0
@@ -861,11 +872,11 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 					buf_size -= 5; // every 8 bits written decreases byte buffer size by 1
 					
 					// entry for point A1 (last track)
-					int buf_a1 = buf; // save for filling last track num
+					uint32 buf_a1 = buf; // save for filling last track num
 					buf += 5; buf_size -= 5;
 					
 					// entry for point A2 (address of start of lead out)
-					int buf_a2 = buf; // save for filling at end
+					uint32 buf_a2 = buf; // save for filling at end
 					buf += 5; buf_size -= 5;
 					
 					// Fill buffer
@@ -1195,10 +1206,11 @@ int16 CDROMStatus(uint32 pb, uint32 dce)
 						//
 						// We'll use our drive num as a SCSI ID for display purposes
 						WriteMacInt16(pb + csParam + 4, (info->num & 0x1f) << 11);
-					}
-					else
+						WriteMacInt16(pb + csParam + 6, info->driver_reference_number);
+					} else {
 						WriteMacInt16(pb + csParam + 4, 0);
-					WriteMacInt16(pb + csParam + 6, info->driver_reference_number);
+						WriteMacInt16(pb + csParam + 6, 0);
+					}
 					break;
 				case FOURCC('w','i','d','e'):	// 64-bit access supported?
 					WriteMacInt16(pb + csParam + 4, 0);
@@ -1246,6 +1258,9 @@ int16 CDROMStatus(uint32 pb, uint32 dce)
 		case 6:			// Return format list
 			if (ReadMacInt16(pb + csParam) > 0) {
 				uint32 adr = ReadMacInt32(pb + csParam + 2);
+				if (adr == 0 ||
+				    !hle_guest_fields_ok_access(NS_HLE_SITE(CDROM_STATUS_BUF), adr, 8u, VMGB_ACCESS_WRITE))
+					return paramErr;
 				WriteMacInt16(pb + csParam, 1);						// 1 format
 				WriteMacInt32(adr, uint32(SysGetFileSize(info->fh) / 512));	// Number of blocks
 				WriteMacInt32(adr + 4, 0);							// heads/track/sectors

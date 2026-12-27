@@ -47,6 +47,8 @@ def extract_function(text: str, signature: str) -> str:
 
 
 SIGNATURES = [
+    "static bool serial_guest_ram_span_ok(",
+    "static uint8 *serial_resolve_guest_buf(",
     "bool XSERDPort::open_pipe_pair(",
     "void XSERDPort::close_pipe_pair(",
     "void XSERDPort::signal_pipe(",
@@ -112,6 +114,8 @@ using uint32 = uint32_t;
 using int32 = int32_t;
 
 enum {
+    VMGB_ACCESS_READ = 1,
+    VMGB_ACCESS_WRITE = 2,
     noErr = 0,
     openErr = -23,
     readErr = -19,
@@ -172,6 +176,7 @@ enum {
 // never alias parameter blocks or buffers.
 static std::mutex mem_mutex;
 static uint8 guest_mem[0x100000];
+static constexpr uint32 RAMSize = sizeof(guest_mem);
 static std::atomic<int> irq_count{0};
 
 static uint8 ReadMacInt8(uint32 a) {
@@ -218,6 +223,10 @@ struct XSERDPort {
     pthread_attr_t thread_attr{};
     sem_t input_signal{}, output_signal{};
     uint32 input_pb = 0, output_pb = 0;
+    uint8 *input_buf = nullptr;
+    uint32 input_len = 0;
+    const uint8 *output_buf = nullptr;
+    uint32 output_len = 0;
     uint32 read_dce = 0, write_dce = 0;
     int16 read_result = 0, write_result = 0;
     std::mutex io_mutex;

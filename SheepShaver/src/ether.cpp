@@ -86,32 +86,33 @@ struct DLPIStream {
 		return group_sap[sap >> kGSshift] & (1L << ((sap >> 1) & kGSmask));
 	}
 
-	void AddMulticast(uint8 *addr)
+	bool AddMulticast(const uint8 *addr)
 	{
-		multicast_node *n = (multicast_node *)Mac2HostAddr(Mac_sysalloc(sizeof(multicast_node)));
+		const uint32 node_mac = Mac_sysalloc(sizeof(multicast_node));
+		if (node_mac == 0)
+			return false;
+		multicast_node *n = (multicast_node *)Mac2HostAddr(node_mac);
 		memcpy(n->addr, addr, kEnetPhysicalAddressLength);
 		n->next = multicast_list;
 		multicast_list = n;
+		return true;
 	}
 
 	void RemoveMulticast(uint8 *addr)
 	{
+		multicast_node *prev = NULL;
 		multicast_node *p = multicast_list;
 		while (p) {
-			if (memcmp(addr, p->addr, kEnetPhysicalAddressLength) == 0)
-				goto found;
-			p = p->next;
-		}
-		return;
-	found:
-		multicast_node *q = (multicast_node *)&multicast_list;
-		while (q) {
-			if (q->next == p) {
-				q->next = p->next;
+			if (memcmp(addr, p->addr, kEnetPhysicalAddressLength) == 0) {
+				if (prev)
+					prev->next = p->next;
+				else
+					multicast_list = p->next;
 				Mac_sysfree(Host2MacAddr((uint8 *)p));
 				return;
 			}
-			q = q->next;
+			prev = p;
+			p = p->next;
 		}
 	}
 
@@ -705,6 +706,12 @@ int ether_rsrv(queue_t *q)
 
 static void ether_ioctl(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 {
+	if (mp == NULL || mp->b_rptr == NULL || mp->b_wptr < mp->b_rptr ||
+	    (size_t)(mp->b_wptr - mp->b_rptr) < sizeof(struct iocblk)) {
+		if (mp != NULL)
+			freemsg(mp);
+		return;
+	}
 	struct iocblk *ioc = (struct iocblk *)(void *)mp->b_rptr;
 	D(bug(" ether_ioctl(%p,%p) cmd %d\n", q, mp, (int)ioc->ioc_cmd));
 
@@ -732,6 +739,10 @@ static void ether_ioctl(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 		case DL_IOC_HDR_INFO: {		// Special Mentat call, for fast transmits
 			D(bug("  DL_IOC_HDR_INFO\n"));
 			mblk_t *info_mp = mp->b_cont;
+			if (info_mp == NULL) {
+				ioc->ioc_error = MAC_EINVAL;
+				goto ioctl_error;
+			}
 
 			// Copy DL_UNITDATA_REQ block
 			mblk_t *unitdata_mp = copyb(info_mp);
@@ -902,6 +913,24 @@ static mblk_t *reuse_message_block(mblk_t *mp, uint16 needed_size)
 // whatever followed it.  Accept only a range that lies inside the block and
 // fits the largest bound address.  Deliberately not checked here: a minimum
 // length, which callers already tolerate by falling back to the stream DLSAP.
+// Validate that a DLPI request mblk holds at least `req_min_size` header bytes
+// and that [offset, offset + length) lies wholly within [b_rptr, b_wptr).
+static bool dlpi_span_ok(const mblk_t *mp, size_t req_min_size, uint32 offset, uint32 length)
+{
+	if (mp == NULL)
+		return false;
+	const uint8 *const start = mp->b_rptr;
+	const uint8 *const end = mp->b_wptr;
+	if (start == NULL || end < start)
+		return false;
+	const size_t avail = (size_t)(end - start);
+	if (avail < req_min_size)
+		return false;
+	if ((size_t)offset > avail || (size_t)length > avail - (size_t)offset)
+		return false;
+	return true;
+}
+
 static bool unitdata_dest_addr_ok(mblk_t *mp)
 {
 	uint8 *ctl_start = mp->b_rptr;
@@ -1567,12 +1596,19 @@ static void DLPI_unbind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 
 static void DLPI_subs_bind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 {
+	if (!dlpi_span_ok(mp, sizeof(dl_subs_bind_req_t), 0, 0)) {
+		DLPI_error_ack(the_stream, q, mp, DL_SUBS_BIND_REQ, DL_BADADDR, 0);
+		return;
+	}
 	dl_subs_bind_req_t *req = (dl_subs_bind_req_t *)(void *)mp->b_rptr;
-	uint8 *sap = ((uint8 *)req) + req->dl_subs_sap_offset;
 	int32 length = req->dl_subs_sap_length;
-	uint16 theSap = ntohs(*((uint16 *)sap));
+	if (length < 0 ||
+	    !dlpi_span_ok(mp, sizeof(dl_subs_bind_req_t), req->dl_subs_sap_offset, (uint32)length)) {
+		DLPI_error_ack(the_stream, q, mp, DL_SUBS_BIND_REQ, DL_BADADDR, 0);
+		return;
+	}
+	uint8 *sap = ((uint8 *)req) + req->dl_subs_sap_offset;
 	int32 error = 0;
-	D(bug("  DLPI_subs_bind(%p,%p) SAP %02x%02x%02x%02x%02x\n", the_stream, mp, sap[0], sap[1], sap[2], sap[3], sap[4]));
 	if (ether_dlpi_trace_enabled()) {
 		fprintf(stderr,
 		        "[ETHER-DLPI] ticks=%u op=subs-bind class=%u len=%d bytes=",
@@ -1592,20 +1628,25 @@ static void DLPI_subs_bind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 	switch (req->dl_subs_bind_class) {
 		case DL_PEER_BIND:			// Bind a group address
 			if (the_stream->dlsap <= kMax8022SAP) {
-				if ((theSap & 1) && (length == sizeof(theSap)))
-					the_stream->SetGroupSAP(theSap);
-				else
-					if (theSap == 0x0000)	// special case to receive all 802.2 packets
+				if (length == (int32)sizeof(uint16)) {
+					const uint16 theSap = (uint16)(((uint16)sap[0] << 8) | sap[1]);
+					if (theSap & 1)
+						the_stream->SetGroupSAP(theSap);
+					else if (theSap == 0x0000)	// special case to receive all 802.2 packets
 						the_stream->flags |= kAcceptAll8022Packets;
 					else
 						error = DL_BADADDR;
+				} else
+					error = DL_BADADDR;
 			} else
 				error = DL_UNSUPPORTED;
 			break;	
 
 		case DL_HIERARCHICAL_BIND:	// Bind an additional SNAP
 			if (the_stream->dlsap == kSNAPSAP) {
-				if (the_stream->flags & kSnapStream) 
+				if (length != k8022SNAPLength)
+					error = DL_BADADDR;
+				else if (the_stream->flags & kSnapStream) 
 					error = DL_TOOMANY;	// only one SNAP binding allowed 
 				else {
 					OTCopy8022SNAP(sap, the_stream->snap);
@@ -1660,11 +1701,19 @@ static void DLPI_subs_bind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 
 static void DLPI_subs_unbind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 {
+	if (!dlpi_span_ok(mp, sizeof(dl_subs_unbind_req_t), 0, 0)) {
+		DLPI_error_ack(the_stream, q, mp, DL_SUBS_UNBIND_REQ, DL_BADADDR, 0);
+		return;
+	}
 	dl_subs_unbind_req_t *req = (dl_subs_unbind_req_t *)(void *)mp->b_rptr;
-	uint8 *sap = ((uint8 *)req) + req->dl_subs_sap_offset;
 	int32 length = req->dl_subs_sap_length;
+	if (length < 0 ||
+	    !dlpi_span_ok(mp, sizeof(dl_subs_unbind_req_t), req->dl_subs_sap_offset, (uint32)length)) {
+		DLPI_error_ack(the_stream, q, mp, DL_SUBS_UNBIND_REQ, DL_BADADDR, 0);
+		return;
+	}
+	uint8 *sap = ((uint8 *)req) + req->dl_subs_sap_offset;
 	int32 error = 0;
-	D(bug("  DLPI_subs_unbind(%p,%p) SAP %02x%02x%02x%02x%02x\n", the_stream, mp, sap[0], sap[1], sap[2], sap[3], sap[4]));
 
 	// Stream must be idle
 	if (the_stream->dlpi_state != DL_IDLE) {
@@ -1690,6 +1739,8 @@ static void DLPI_subs_unbind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 				error = DL_BADADDR;
 		} else
 			error = DL_UNSUPPORTED;
+	} else {
+		error = DL_BADADDR;
 	}
 	if (error) {
 		DLPI_error_ack(the_stream, q, mp, DL_SUBS_UNBIND_REQ, error, 0);
@@ -1711,7 +1762,16 @@ static void DLPI_subs_unbind(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 
 static void DLPI_enable_multi(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 {
+	if (!dlpi_span_ok(mp, sizeof(dl_enabmulti_req_t), 0, 0)) {
+		DLPI_error_ack(the_stream, q, mp, DL_ENABMULTI_REQ, DL_BADADDR, 0);
+		return;
+	}
 	dl_enabmulti_req_t*	req = (dl_enabmulti_req_t*)(void *)mp->b_rptr;
+	if (req->dl_addr_length != kEnetPhysicalAddressLength ||
+	    !dlpi_span_ok(mp, sizeof(dl_enabmulti_req_t), req->dl_addr_offset, kEnetPhysicalAddressLength)) {
+		DLPI_error_ack(the_stream, q, mp, DL_ENABMULTI_REQ, DL_BADADDR, 0);
+		return;
+	}
 	uint8 *reqaddr = (uint8 *)(mp->b_rptr + req->dl_addr_offset);
 	D(bug("  DLPI_enable_multi(%p,%p) addr %02x%02x%02x%02x%02x%02x\n", the_stream, mp, reqaddr[0], reqaddr[1], reqaddr[2], reqaddr[3], reqaddr[4], reqaddr[5]));
 
@@ -1727,13 +1787,15 @@ static void DLPI_enable_multi(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 		return;
 	}
 
+	// Add new address to multicast list before enabling on add-on so OOM leaves
+	// add-on state unchanged. AddMulticast copies the 6 bytes into its node.
+	if (!the_stream->AddMulticast(reqaddr)) {
+		DLPI_error_ack(the_stream, q, mp, DL_ENABMULTI_REQ, DL_SYSERR, MAC_ENOMEM);
+		return;
+	}
+
 	// Tell add-on to enable multicast address
 	AO_enable_multicast(Host2MacAddr((uint8 *)reqaddr));
-
-	// Add new address to multicast list
-	uint8 *addr = Mac2HostAddr(Mac_sysalloc(kEnetPhysicalAddressLength));
-	OTCopy48BitAddress(reqaddr, addr);
-	the_stream->AddMulticast(addr);
 
 	// On receive now check multicast packets
 	the_stream->flags |= kAcceptMulticasts;
@@ -1750,7 +1812,16 @@ static void DLPI_enable_multi(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 
 static void DLPI_disable_multi(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 {
+	if (!dlpi_span_ok(mp, sizeof(dl_disabmulti_req_t), 0, 0)) {
+		DLPI_error_ack(the_stream, q, mp, DL_DISABMULTI_REQ, DL_BADADDR, 0);
+		return;
+	}
 	dl_disabmulti_req_t *req = (dl_disabmulti_req_t*)(void *)mp->b_rptr;
+	if (req->dl_addr_length != kEnetPhysicalAddressLength ||
+	    !dlpi_span_ok(mp, sizeof(dl_disabmulti_req_t), req->dl_addr_offset, kEnetPhysicalAddressLength)) {
+		DLPI_error_ack(the_stream, q, mp, DL_DISABMULTI_REQ, DL_BADADDR, 0);
+		return;
+	}
 	uint8 *reqaddr = (uint8 *)(mp->b_rptr + req->dl_addr_offset);
 	D(bug("  DLPI_disable_multi(%p,%p) addr %02x%02x%02x%02x%02x%02x\n", the_stream, mp, reqaddr[0], reqaddr[1], reqaddr[2], reqaddr[3], reqaddr[4], reqaddr[5]));
 
@@ -1767,9 +1838,9 @@ static void DLPI_disable_multi(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 		return;
 	}
 
-	// Found, then remove
+	// RemoveMulticast unlinks and frees the owning multicast_node; addr was
+	// an interior pointer into that node and must not be freed separately.
 	the_stream->RemoveMulticast(addr);
-	Mac_sysfree(Host2MacAddr(addr));
 
 	// Tell add-on to disable multicast address
 	AO_disable_multicast(Host2MacAddr((uint8 *)reqaddr));

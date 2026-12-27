@@ -201,11 +201,11 @@ static std::atomic<int> stale_commands,woke_without_quitting;
 static std::mutex lock;static std::condition_variable ready;static bool waiting;
 static char guest_buffer[64];
 static uint32 ReadMacInt32(uint32){stale_commands++;return 0;}
-static void WriteMacInt32(uint32,uint32){}static void WriteMacInt16(uint32,uint16){}
+static void WriteMacInt32(uint32,uint32){stale_commands++;}static void WriteMacInt16(uint32,uint16){}
 static void*Mac2HostAddr(uint32){return guest_buffer;}
-static void SetInterruptFlag(uint32){}static void TriggerInterrupt(){}
-static int32 fake_read(int,void*,uint32){pthread_testcancel();return -1;}
-static int32 fake_write(int,const void*,uint32){pthread_testcancel();return -1;}
+static void SetInterruptFlag(uint32){}static void TriggerInterrupt(){stale_commands++;}
+static int32 fake_read(int,void*,uint32){stale_commands++;pthread_testcancel();return -1;}
+static int32 fake_write(int,const void*,uint32){stale_commands++;pthread_testcancel();return -1;}
 static int fake_open(const char*,int){return 5;}static int fake_close(int){closed++;return 0;}
 static int fake_tcgetattr(int,termios*){return 0;}static int fake_tcsetattr(int,int,const termios*){return 0;}
 static void fake_cfmakeraw(termios*){}
@@ -224,6 +224,8 @@ struct XSERDPort{
  bool input_thread_active=false,output_thread_active=false;
  std::atomic<bool> read_pending{false},read_done{false},write_pending{false},write_done{false};
  uint32 input_pb=0,output_pb=0,input_dt=0,output_dt=0;
+ uint8 *input_buf=(uint8 *)guest_buffer;uint32 input_len=4;
+ const uint8 *output_buf=(const uint8 *)guest_buffer;uint32 output_len=4;
  int16 read_result=0,write_result=0;
  pthread_attr_t thread_attr;pthread_t input_thread,output_thread;sem_t input_signal,output_signal;termios mode;
  XSERDPort(){pthread_attr_init(&thread_attr);}~XSERDPort(){pthread_attr_destroy(&thread_attr);}
@@ -545,11 +547,11 @@ static std::atomic<int> stale_commands;
 static std::mutex lock;static std::condition_variable ready;static int waiting_count;
 static char guest_buffer[64];
 static uint32 ReadMacInt32(uint32){stale_commands++;return 0;}
-static void WriteMacInt32(uint32,uint32){}static void WriteMacInt16(uint32,uint16){}
+static void WriteMacInt32(uint32,uint32){stale_commands++;}static void WriteMacInt16(uint32,uint16){}
 static void*Mac2HostAddr(uint32){return guest_buffer;}
-static void SetInterruptFlag(uint32){}static void TriggerInterrupt(){}
-static int32 fake_read(int,void*,uint32){pthread_testcancel();return -1;}
-static int32 fake_write(int,const void*,uint32){pthread_testcancel();return -1;}
+static void SetInterruptFlag(uint32){}static void TriggerInterrupt(){stale_commands++;}
+static int32 fake_read(int,void*,uint32){stale_commands++;pthread_testcancel();return -1;}
+static int32 fake_write(int,const void*,uint32){stale_commands++;pthread_testcancel();return -1;}
 static int fake_destroy(semaphore_t*s){destroyed++;return semaphore_destroy(current_task(),*s);}
 static int fake_join(pthread_t t,void**out){int res=pthread_join(t,out);if(!res)joined++;return res;}
 static kern_return_t fake_wait(semaphore_t*s){
@@ -567,6 +569,8 @@ struct XSERDPort{
  bool read_worker_busy=false,write_worker_busy=false;
  bool read_worker_exited=false,write_worker_exited=false;
  uint32 input_pb=0,output_pb=0,input_dt=0,output_dt=0;
+ uint8 *input_buf=(uint8 *)guest_buffer;uint32 input_len=4;
+ const uint8 *output_buf=(const uint8 *)guest_buffer;uint32 output_len=4;
  int16 read_result=0,write_result=0;
  pthread_t input_thread,output_thread;sem_t input_signal,output_signal;
  void signal_all_cancel_pipes(){}
@@ -663,6 +667,8 @@ struct XSERDPort {
  bool read_worker_busy=false,write_worker_busy=false;
  bool read_worker_exited=false,write_worker_exited=false;
  uint32 input_pb=0,output_pb=0,input_dt=0,output_dt=0;
+ uint8 *input_buf=(uint8 *)guest_buffer;uint32 input_len=4;
+ const uint8 *output_buf=(const uint8 *)guest_buffer;uint32 output_len=4;
  int16 read_result=0,write_result=0;
  int input_signal=0,output_signal=0;
  int wait_fd_ready(short,bool is_out){return ((is_out?write_killed:read_killed)||quitting)?0:1;}
@@ -770,6 +776,8 @@ struct XSERDPort{
  ReqState read_state=REQ_IDLE,write_state=REQ_IDLE;
  bool read_worker_busy=false,write_worker_busy=false;
  bool read_worker_exited=false,write_worker_exited=false;
+ uint8_t *input_buf=nullptr;uint32_t input_len=0;
+ const uint8_t *output_buf=nullptr;uint32_t output_len=0;
  int input_thread=0,output_thread=0,input_signal=0,output_signal=0;
  void signal_all_cancel_pipes(){}
  void close_cancel_pipes(){}
@@ -966,6 +974,8 @@ int main(){
     def test_killio_completion_ordering_blocked_workers_and_close(self):
         text = SOURCE.read_text()
         fns = [
+            'static bool serial_guest_ram_span_ok(',
+            'static uint8 *serial_resolve_guest_buf(',
             'bool XSERDPort::open_pipe_pair(',
             'void XSERDPort::close_pipe_pair(',
             'void XSERDPort::signal_pipe(',
@@ -1017,6 +1027,7 @@ int main(){
 
 using uint8=uint8_t;using uint16=uint16_t;using int16=int16_t;using int32=int32_t;using uint32=uint32_t;
 enum {
+ VMGB_ACCESS_READ=1, VMGB_ACCESS_WRITE=2,
  noErr=0, abortErr=-27, readErr=-19, writErr=-20, controlErr=-17, paramErr=-50,
  dCtlRefNum=24, ioResult=16, csParam=28, ioBuffer=32, ioReqCount=36, ioActCount=40,
  INTFLAG_SERIAL=2,
@@ -1032,6 +1043,7 @@ enum {
 #define MONITOR 0
 
 static uint8 guest_mem[0x40000];
+static constexpr uint32 RAMSize = sizeof(guest_mem);
 static std::mutex mem_mutex;
 static std::atomic<int> irq_count{0};
 static std::atomic<int> tcflush_calls{0};
@@ -1081,6 +1093,8 @@ struct XSERDPort {
  pthread_t input_thread{}, output_thread{};
  sem_t input_signal{}, output_signal{};
  uint32 input_pb = 0, output_pb = 0;
+ uint8 *input_buf = nullptr; uint32 input_len = 0;
+ const uint8 *output_buf = nullptr; uint32 output_len = 0;
  uint32 input_dt = 0, output_dt = 0;
  uint32 read_dce = 0, write_dce = 0;
  int16 read_result = 0, write_result = 0;

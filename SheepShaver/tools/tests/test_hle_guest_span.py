@@ -2591,5 +2591,1141 @@ class Slice1EngineBoundsTest(unittest.TestCase):
             self.assertIn('DISK-PRIME-STAGING-OK', res.stdout)
 
 
+# --------------------------------------------------------------------------
+# 8. Engine boundary hardening PR A: ASan+UBSan extracted tests
+# --------------------------------------------------------------------------
+
+def extract_brace_fn(text, signature):
+    pos = 0
+    while True:
+        start = text.index(signature, pos)
+        semi = text.find(';', start)
+        brace = text.find('{', start)
+        if brace != -1 and (semi == -1 or brace < semi):
+            break
+        pos = start + len(signature)
+    i = brace + 1
+    depth = 1
+    while depth:
+        depth += (text[i] == '{') - (text[i] == '}')
+        i += 1
+    return text[start:i] + '\n'
+
+
+def run_asan_cpp(src, extra_flags=()):
+    cxx = compiler()
+    with tempfile.TemporaryDirectory() as d:
+        w = Path(d)
+        (w / 'drv.cpp').write_text(src, encoding='utf-8')
+        cc = subprocess.run(
+            [cxx, '-std=c++17', '-O1', '-g', '-fno-omit-frame-pointer',
+             '-fsanitize=address,undefined', '-Wall', '-Wextra',
+             '-Wno-unused-parameter', '-Wno-unused-function',
+             '-I', str(INCLUDE), *extra_flags,
+             str(w / 'drv.cpp'), '-o', str(w / 'drv')],
+            capture_output=True, text=True, timeout=120,
+        )
+        if cc.returncode != 0:
+            raise AssertionError(f'ASan harness compile failed:\n{cc.stderr}')
+        return subprocess.run([str(w / 'drv')], capture_output=True, text=True, timeout=30)
+
+
+VIDEO_HARDENING_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "video_ndrv_abi.h"
+#include "vm_guest_buffer.h"
+#include "hle_guest_span.h"
+
+using uint8 = uint8_t;
+using uint16 = uint16_t;
+using int16 = int16_t;
+using uint32 = uint32_t;
+using int32 = int32_t;
+using uint64 = uint64_t;
+using uintptr = uintptr_t;
+
+#define MACOS_UTIL_H
+#include "video_defs.h"
+enum { APPLE_8_BIT = 0x83 };
+
+static constexpr uint32 RAM_SIZE = 0x10000u;
+static uint8 g_ram[RAM_SIZE];
+static bool g_pal_updated = false;
+static unsigned g_memcpy_calls = 0;
+
+struct rgb_color { uint8 red, green, blue, alpha; };
+static rgb_color mac_pal[256];
+static uint8 g_pal_canary[64];
+struct VideoInfo { uint32 viAppleMode; };
+static VideoInfo VModes[1] = {{ APPLE_8_BIT }};
+static int cur_mode = 0;
+struct VidLocals { uint32 gammaTable = 0; bool luminanceMapping = false; uint32 regEntryID = 0; bool interruptsEnabled = false; };
+static VidLocals *private_data = nullptr;
+static bool video_private_native = false;
+static bool video_closure_live = false;
+static uint32 video_import_table = 0;
+static uint32 vsldois_tvect = 0;
+static uint32 nqdmisc_tvect = 0;
+static uint32 video_nqd_probe_logged_table = 0;
+static uint32 video_nqd_probe_logged_state = 0;
+static uint64 video_host_nqdmisc_calls = 0;
+static bool video_stats_registered = false;
+static void VideoNativeDriverDumpStats(void) {}
+static void video_set_palette(void) { g_pal_updated = true; }
+static void VideoDisposePrivateData(void) { delete private_data; private_data = nullptr; }
+
+enum { noErr = 0, paramErr = -50, controlErr = -17, statusErr = -18, notOpenErr = -28, abortErr = -27 };
+#define D(x) do {} while (0)
+
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return 1; }
+extern "C" int ns_hle_guest_fields_ok_access(int, uint32_t a, uint32_t n, int) {
+    if (n == 0) return 1;
+    if ((uint64_t)a + (uint64_t)n > UINT64_C(0x100000000)) return 0;
+    return ((uint64_t)a + (uint64_t)n) <= RAM_SIZE ? 1 : 0;
+}
+extern "C" int ns_hle_guest_fields_ok(int s, uint32_t a, uint32_t n) {
+    return ns_hle_guest_fields_ok_access(s, a, n, VMGB_ACCESS_READWRITE);
+}
+extern "C" uint8_t *ns_hle_guest_span_access(int, uint32_t a, uint32_t n, int) {
+    if (n == 0 || !ns_hle_guest_fields_ok_access(0, a, n, VMGB_ACCESS_READWRITE)) return nullptr;
+    return g_ram + a;
+}
+extern "C" uint8_t *ns_hle_guest_span(int s, uint32_t a, uint32_t n) {
+    return ns_hle_guest_span_access(s, a, n, VMGB_ACCESS_READWRITE);
+}
+static uint8 *Mac2HostAddr(uint32 a) { assert(a < RAM_SIZE); return g_ram + a; }
+#include "hle_guest_guard.h"
+
+static uint8 ReadMacInt8(uint32 a) { assert(a < RAM_SIZE); return g_ram[a]; }
+static uint16 ReadMacInt16(uint32 a) { return (uint16(ReadMacInt8(a)) << 8) | ReadMacInt8(a + 1); }
+static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
+static void WriteMacInt8(uint32 a, uint8 v) { assert(a < RAM_SIZE); g_ram[a] = v; }
+static void WriteMacInt16(uint32 a, uint16 v) { WriteMacInt8(a, uint8(v >> 8)); WriteMacInt8(a + 1, uint8(v)); }
+static void WriteMacInt32(uint32 a, uint32 v) { WriteMacInt16(a, uint16(v >> 16)); WriteMacInt16(a + 2, uint16(v)); }
+static void Mac2Mac_memcpy(uint32 dst, uint32 src, size_t n) {
+    ++g_memcpy_calls;
+    assert(ns_hle_guest_fields_ok_access(0, dst, (uint32)n, VMGB_ACCESS_WRITE));
+    assert(ns_hle_guest_fields_ok_access(0, src, (uint32)n, VMGB_ACCESS_READ));
+    std::memmove(g_ram + dst, g_ram + src, n);
+}
+
+#define NS_VIDEO_COLORSPEC_SIZE 8u
+
+/* VIDEO_SET_DRIVER_IMPORTS */
+
+static int16 run_set_entries(uint32 param, VidLocals *csSave) {
+    switch (cscSetEntries) {
+        /* VIDEO_SET_ENTRIES_CASE */
+    }
+    return controlErr;
+}
+
+int main() {
+    std::memset(g_ram, 0, sizeof(g_ram));
+    std::memset(mac_pal, 0x33, sizeof(mac_pal));
+    std::memset(g_pal_canary, 0xA5, sizeof(g_pal_canary));
+
+    // 1. VideoSetDriverImports: reject null, wrap, unmapped; accept valid 56 B table.
+    assert(!VideoSetDriverImports(0));
+    assert(!VideoSetDriverImports(0xffffffe0u));
+    assert(!VideoSetDriverImports(RAM_SIZE - 16u));
+    const uint32 tbl = 0x1000u;
+    WriteMacInt32(tbl + 0, NS_VIDEO_NDRV_MAGIC);
+    WriteMacInt32(tbl + 4, NS_VIDEO_NDRV_VERSION);
+    WriteMacInt32(tbl + 8, NS_VIDEO_NDRV_IMPORT_COUNT);
+    for (uint32 i = 0; i < NS_VIDEO_NDRV_IMPORT_COUNT; ++i)
+        WriteMacInt32(tbl + 12u + i * 4u, 0x2000u + i * 4u);
+    assert(VideoSetDriverImports(tbl));
+
+    // 2. cscSetEntries: reject count==256 and sequential start+count >= 256 (host BSS overflow).
+    VidLocals save = {};
+    const uint32 param = 0x3000u;
+    const uint32 cstab = 0x4000u;
+    for (uint32 i = 0; i < 257; ++i) {
+        WriteMacInt16(cstab + i * 8u + csValue, (uint16)(i & 0xff));
+        WriteMacInt16(cstab + i * 8u + csRed, 0x1100);
+        WriteMacInt16(cstab + i * 8u + csGreen, 0x2200);
+        WriteMacInt16(cstab + i * 8u + csBlue, 0x3300);
+    }
+    WriteMacInt32(param + csTable, cstab);
+    WriteMacInt16(param + csStart, 0xffff);
+    WriteMacInt16(param + csCount, 256);
+    assert(run_set_entries(param, &save) == controlErr);
+
+    WriteMacInt16(param + csStart, 250);
+    WriteMacInt16(param + csCount, 6); // 250 + 6 = 256 >= 256
+    assert(run_set_entries(param, &save) == controlErr);
+    for (uint8 b : g_pal_canary) assert(b == 0xA5);
+
+    // Valid edge: sequential start=250, count=5 -> writes slots 250..255.
+    WriteMacInt16(param + csStart, 250);
+    WriteMacInt16(param + csCount, 5);
+    assert(run_set_entries(param, &save) == noErr);
+    assert(mac_pal[255].red == 0x11 && mac_pal[255].green == 0x22 && mac_pal[255].blue == 0x33);
+
+    // 3. Gamma TOCTOU / invalid header fields.
+    const uint32 gt = 0x5000u;
+    save.gammaTable = gt;
+    WriteMacInt16(gt + gFormulaSize, 0);
+    WriteMacInt16(gt + gChanCnt, 2); // invalid chan_cnt
+    WriteMacInt16(gt + gDataCnt, 256);
+    WriteMacInt16(gt + gDataWidth, 8);
+    assert(run_set_entries(param, &save) == controlErr);
+
+    WriteMacInt16(gt + gChanCnt, 1);
+    WriteMacInt16(gt + gDataWidth, 9); // > 8 would UB-shift
+    WriteMacInt16(gt + gDataCnt, 512);
+    assert(run_set_entries(param, &save) == controlErr);
+
+    WriteMacInt16(gt + gDataWidth, 8);
+    WriteMacInt16(gt + gDataCnt, 100); // mismatch != 1<<8
+    assert(run_set_entries(param, &save) == controlErr);
+
+    // Valid 3-channel 8-bit gamma table succeeds and applies mapped values.
+    WriteMacInt16(gt + gChanCnt, 3);
+    WriteMacInt16(gt + gDataWidth, 8);
+    WriteMacInt16(gt + gDataCnt, 256);
+    for (uint32 i = 0; i < 256; ++i) {
+        WriteMacInt8(gt + gFormulaData + i, (uint8)(i ^ 0x01));
+        WriteMacInt8(gt + gFormulaData + 256 + i, (uint8)(i ^ 0x02));
+        WriteMacInt8(gt + gFormulaData + 512 + i, (uint8)(i ^ 0x04));
+    }
+    assert(run_set_entries(param, &save) == noErr);
+    assert(mac_pal[255].red == (0x11 ^ 0x01) &&
+           mac_pal[255].green == (0x22 ^ 0x02) &&
+           mac_pal[255].blue == (0x33 ^ 0x04));
+
+    std::printf("VIDEO-HARDENING-OK\n");
+    return 0;
+}
+'''
+
+SERIAL_HARDENING_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include "vm_guest_buffer.h"
+#include "hle_guest_span.h"
+
+using uint8 = uint8_t;
+using uint16 = uint16_t;
+using int16 = int16_t;
+using uint32 = uint32_t;
+using uint64 = uint64_t;
+
+static constexpr uint32 RAMBase = 0;
+static constexpr uint32 RAMSize = 0x10000u;
+static uint8 g_ram[RAMSize];
+static int g_xlate_on = 1;
+
+enum {
+    noErr = 0, controlErr = -17, statusErr = -18, readErr = -19, writErr = -20,
+    openErr = -23, notOpenErr = -28, paramErr = -50,
+    ioTrap = 6, ioResult = 16, csCode = 26, csParam = 28, ioBuffer = 32,
+    ioReqCount = 36, ioActCount = 40, dCtlRefNum = 24,
+    qLink = 0, qType = 4, dtQType = 7, dtAddr = 8, dtParam = 12, qHead = 2, qTail = 6,
+    serdtCode = 20, serdtResult = 36, serdtDCE = 40, serdtActive = 44, SIZEOF_serdt = 48,
+    kSERDSetPollWrite = 0x6a66, kSERDVersion = 9
+};
+#define D(x) do {} while (0)
+
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return g_xlate_on; }
+extern "C" int ns_hle_guest_fields_ok_access(int, uint32_t a, uint32_t n, int) {
+    if (n == 0) return 1;
+    if ((uint64_t)a + (uint64_t)n > UINT64_C(0x100000000)) return 0;
+    return ((uint64_t)a + (uint64_t)n) <= RAMSize ? 1 : 0;
+}
+extern "C" int ns_hle_guest_fields_ok(int s, uint32_t a, uint32_t n) {
+    return ns_hle_guest_fields_ok_access(s, a, n, VMGB_ACCESS_READWRITE);
+}
+extern "C" uint8_t *ns_hle_guest_span_access(int, uint32_t a, uint32_t n, int) {
+    if (n == 0 || !ns_hle_guest_fields_ok_access(0, a, n, VMGB_ACCESS_READWRITE)) return nullptr;
+    return g_ram + a;
+}
+extern "C" uint8_t *ns_hle_guest_span(int s, uint32_t a, uint32_t n) {
+    return ns_hle_guest_span_access(s, a, n, VMGB_ACCESS_READWRITE);
+}
+static uint8 *Mac2HostAddr(uint32 a) { assert(a < RAMSize); return g_ram + a; }
+#include "hle_guest_guard.h"
+
+static uint8 ReadMacInt8(uint32 a) { assert(a < RAMSize); return g_ram[a]; }
+static uint16 ReadMacInt16(uint32 a) { return (uint16(ReadMacInt8(a)) << 8) | ReadMacInt8(a + 1); }
+static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
+static void WriteMacInt8(uint32 a, uint8 v) { assert(a < RAMSize); g_ram[a] = v; }
+static void WriteMacInt16(uint32 a, uint16 v) { WriteMacInt8(a, uint8(v >> 8)); WriteMacInt8(a + 1, uint8(v)); }
+static void WriteMacInt32(uint32 a, uint32 v) { WriteMacInt16(a, uint16(v >> 16)); WriteMacInt16(a + 2, uint16(v)); }
+static uint32 FindLibSymbol(const char *, const char *) { return 1; }
+static uint32 Mac_sysalloc(uint32) { return 0x2000; }
+static void Mac_sysfree(uint32) {}
+static uint32 iocic_tvect = 0;
+static int16 IOCommandIsComplete(uint32, int16 res) { return res; }
+static void Enqueue(uint32, uint32) {}
+
+struct SERDPort {
+    bool is_open = true, read_pending = false, write_pending = false, read_done = false, write_done = false;
+    uint8 cum_errors = 0;
+    uint32 dt_store = 0, input_dt = 0, output_dt = 0, read_dce = 0, write_dce = 0;
+    int16 read_result = 0, write_result = 0;
+    int16 open(uint16) { return noErr; }
+    int16 prime_in(uint32, uint32) { return 1; }
+    int16 prime_out(uint32, uint32) { return 1; }
+    int16 control(uint32, uint32, uint16) { return noErr; }
+    int16 status(uint32, uint32, uint16) { return noErr; }
+    int16 close() { return noErr; }
+};
+static SERDPort port0, port1;
+static SERDPort *the_serd_port[2] = { &port0, &port1 };
+
+/* SERIAL_FUNCS */
+
+int main() {
+    std::memset(g_ram, 0, sizeof(g_ram));
+    const uint32 pb = 0x1000u, dce = 0x1200u;
+
+    // 1. Out-of-range dCtlRefNum values (including INT16_MIN = -32768) must never index OOB.
+    const int16 bad_refs[] = { 0, 5, -5, -10, -100, (int16)-32768, 32767 };
+    for (int16 ref : bad_refs) {
+        WriteMacInt16(dce + dCtlRefNum, (uint16)ref);
+        assert(serd_port_for_dce(dce) == nullptr);
+        assert(SerialOpen(pb, dce) == openErr);
+        assert(SerialClose(pb, dce) == notOpenErr);
+    }
+    assert(serd_port_for_dce(0) == nullptr);
+    assert(serd_port_for_dce(RAMSize) == nullptr);
+
+    // Valid refnums -6..-9 map to slots 0..3 -> port0, port0, port1, port1.
+    for (int s = 0; s < 4; ++s) {
+        WriteMacInt16(dce + dCtlRefNum, (uint16)(-(s + 6)));
+        int out_slot = -1;
+        SERDPort *p = serd_port_for_dce(dce, &out_slot);
+        assert(p == the_serd_port[s >> 1] && out_slot == s);
+    }
+
+    // 2. Unmapped or null pb refused with paramErr before touching memory.
+    WriteMacInt16(dce + dCtlRefNum, (uint16)(-6));
+    assert(SerialPrimeIn(0, dce) == paramErr);
+    assert(SerialPrimeIn(RAMSize, dce) == paramErr);
+    assert(SerialPrimeOut(0, dce) == paramErr);
+    assert(SerialControl(0, dce) == paramErr);
+    assert(SerialStatus(0, dce) == paramErr);
+
+    // 3. serial_resolve_guest_buf validates under both xlate=1 and xlate=0 fallback.
+    for (int xl : {1, 0}) {
+        g_xlate_on = xl;
+        assert(serial_resolve_guest_buf(0xfffffff0u, 0x20u, VMGB_ACCESS_WRITE) == nullptr);
+        assert(serial_resolve_guest_buf(RAMSize, 16u, VMGB_ACCESS_WRITE) == nullptr);
+        assert(serial_resolve_guest_buf(0x4000u, 64u, VMGB_ACCESS_WRITE) == g_ram + 0x4000u);
+    }
+    std::printf("SERIAL-HARDENING-OK\n");
+    return 0;
+}
+'''
+
+ETHER_HARDENING_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include "vm_guest_buffer.h"
+
+using uint8 = uint8_t;
+using uint16 = uint16_t;
+using int16 = int16_t;
+using uint32 = uint32_t;
+using int32 = int32_t;
+using uint64 = uint64_t;
+using uintptr = uintptr_t;
+
+static uint8 g_ram[0x20000];
+uint32 RAMBase = 0;
+uint32 RAMSize = sizeof(g_ram);
+static int g_xlate_on = 1;
+
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return g_xlate_on; }
+extern "C" uint8_t *vm_guest_buffer_host_access_ex(uint32_t a, uint32_t n, int, int *, uint32_t *, int *) {
+    if (n == 0 || (uint64_t)a + (uint64_t)n > UINT64_C(0x100000000)) return nullptr;
+    if ((uint64_t)a < RAMBase || (uint64_t)a + (uint64_t)n > (uint64_t)RAMBase + RAMSize) return nullptr;
+    return g_ram + a;
+}
+static uint8 ReadMacInt8(uint32 a) { assert(a < RAMSize); return g_ram[a]; }
+static uint16 ReadMacInt16(uint32 a) { return (uint16(ReadMacInt8(a)) << 8) | ReadMacInt8(a + 1); }
+static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
+static void WriteMacInt8(uint32 a, uint8 v) { assert(a < RAMSize); g_ram[a] = v; }
+static void WriteMacInt16(uint32 a, uint16 v) { WriteMacInt8(a, uint8(v >> 8)); WriteMacInt8(a + 1, uint8(v)); }
+static void WriteMacInt32(uint32 a, uint32 v) { WriteMacInt16(a, uint16(v >> 16)); WriteMacInt16(a + 2, uint16(v)); }
+static uint8 *Mac2HostAddr(uint32 a) { assert(a < RAMSize); return g_ram + a; }
+static uint32 Host2MacAddr(uint8 *p) { assert(p >= g_ram && p < g_ram + RAMSize); return (uint32)(p - g_ram); }
+static void Mac2Host_memcpy(void *dst, uint32 src, size_t n) {
+    assert((uint64_t)src + n <= RAMSize);
+    std::memcpy(dst, g_ram + src, n);
+}
+
+#include "ether.h"
+
+// Minimal DLPI/STREAMS model for testing extracted dlpi_span_ok, DLPI_enable_multi, DLPI_disable_multi.
+#define D(x) do {} while (0)
+enum {
+    kEnetPhysicalAddressLength = 6,
+    k8022SAPLength = 1,
+    k8022SNAPLength = 5,
+    kMax8022SAP = 0xfe,
+    kSNAPSAP = 0xaa,
+    kIPXSAP = 0xff,
+    DL_IDLE = 3,
+    DL_ENABMULTI_REQ = 0x1d,
+    DL_DISABMULTI_REQ = 0x1e,
+    DL_SUBS_BIND_REQ = 0x1b,
+    DL_SUBS_UNBIND_REQ = 0x15,
+    DL_PEER_BIND = 1,
+    DL_HIERARCHICAL_BIND = 2,
+    DL_BADADDR = 1,
+    DL_OUTSTATE = 3,
+    DL_SYSERR = 4,
+    DL_UNSUPPORTED = 7,
+    DL_TOOMANY = 10,
+    MAC_ENOMEM = 12,
+    MAC_EINVAL = 22,
+    kAcceptMulticasts = 0x02,
+    kSnapStream = 0x01,
+    kAcceptAll8022Packets = 0x04,
+    keaMulticast = 1,
+    keaUnicast = 0,
+    BPRI_HI = 2
+};
+struct datab { uint8 db_type; uint8 db_ref; };
+struct msgb {
+    msgb *b_next;
+    msgb *b_prev;
+    msgb *b_cont;
+    uint8 *b_rptr;
+    uint8 *b_wptr;
+    datab *b_datap;
+};
+struct queue { void *q_ptr; };
+struct dl_enabmulti_req_t { uint32 dl_primitive; uint32 dl_addr_length; uint32 dl_addr_offset; };
+using dl_disabmulti_req_t = dl_enabmulti_req_t;
+struct dl_subs_bind_req_t { uint32 dl_primitive; uint32 dl_subs_sap_offset; uint32 dl_subs_sap_length; uint32 dl_subs_bind_class; };
+struct dl_subs_unbind_req_t { uint32 dl_primitive; uint32 dl_subs_sap_offset; uint32 dl_subs_sap_length; };
+struct dl_subs_bind_ack_t { uint32 dl_primitive; uint32 dl_subs_sap_offset; uint32 dl_subs_sap_length; };
+
+static int32 get_address_type(const uint8 *addr) { return (addr[0] & 1) ? keaMulticast : keaUnicast; }
+static void OTCopy8022SNAP(const uint8 *src, uint8 *dst) { std::memcpy(dst, src, 5); }
+static bool ether_dlpi_trace_enabled(void) { return false; }
+
+struct AllocRec { uint32 addr; uint32 size; bool live; };
+static std::vector<AllocRec> g_allocs;
+static uint32 g_next_alloc = 0x8000u;
+static uint32 g_last_err_ack = 0, g_last_ok_ack = 0;
+
+static uint32 Mac_sysalloc(uint32 sz) {
+    uint32 a = g_next_alloc;
+    g_next_alloc += (sz + 15u) & ~15u;
+    g_allocs.push_back({a, sz, true});
+    return a;
+}
+static void Mac_sysfree(uint32 a) {
+    for (auto &rec : g_allocs) {
+        if (rec.addr == a) {
+            assert(rec.live && "double free detected");
+            rec.live = false;
+            return;
+        }
+    }
+    // Interior-pointer free (the old bug at ether.cpp:1772) MUST abort here!
+    assert(false && "Mac_sysfree called with interior/unknown pointer");
+}
+
+struct multicast_node {
+    multicast_node *next;
+    uint8 addr[kEnetPhysicalAddressLength];
+};
+struct DLPIStream {
+    uint32 dlpi_state = DL_IDLE;
+    uint32 flags = 0;
+    uint16 dlsap = 0;
+    uint8 snap[k8022SNAPLength] = {};
+    multicast_node *multicast_list = nullptr;
+    void SetGroupSAP(uint8) {}
+    void ClearGroupSAP(uint8) {}
+    /* ADD_REMOVE_MULTI */
+};
+
+static void DLPI_error_ack(DLPIStream *, queue_t *, mblk_t *, uint32, uint32 err, uint32) { g_last_err_ack = err; }
+static void DLPI_ok_ack(DLPIStream *, queue_t *, mblk_t *, uint32 prim) { g_last_ok_ack = prim; }
+void AO_enable_multicast(uint32) {}
+void AO_disable_multicast(uint32) {}
+mblk_t *allocb(size_t, int) { return nullptr; }
+static void freemsg(mblk_t *) {}
+static void qreply(queue_t *, mblk_t *) {}
+
+/* ETHER_DLPI_FUNCS */
+
+int main() {
+    std::memset(g_ram, 0, sizeof(g_ram));
+
+    // 1. ether_msgb_to_buffer: validate guest spans under both xlate=1 and xlate=0.
+    uint8 out[1514];
+    for (int xl : {1, 0}) {
+        g_xlate_on = xl;
+        assert(ether_msgb_to_buffer(RAMSize, out) == -1);
+        assert(ether_msgb_to_buffer(0xfffffff0u, out) == -1);
+
+        // Valid 2-block chain in RAM.
+        const uint32 m1 = 0x1000u, m2 = 0x1040u, d1 = 0x2000u, d2 = 0x2100u;
+        WriteMacInt32(m1 + 8, m2);
+        WriteMacInt32(m1 + 12, d1);
+        WriteMacInt32(m1 + 16, d1 + 10);
+        WriteMacInt32(m2 + 8, 0);
+        WriteMacInt32(m2 + 12, d2);
+        WriteMacInt32(m2 + 16, d2 + 6);
+        for (int i = 0; i < 10; ++i) g_ram[d1 + i] = uint8(0x10 + i);
+        for (int i = 0; i < 6; ++i) g_ram[d2 + i] = uint8(0x80 + i);
+        assert(ether_msgb_to_buffer(m1, out) == 16);
+        assert(out[0] == 0x10 && out[10] == 0x80 && out[15] == 0x85);
+
+        // Unmapped payload pointer in block 2 -> -1.
+        WriteMacInt32(m2 + 12, RAMSize);
+        WriteMacInt32(m2 + 16, RAMSize + 4);
+        assert(ether_msgb_to_buffer(m1, out) == -1);
+    }
+
+    // 2. dlpi_span_ok rejects wrap / OOB / inverted rptr>wptr.
+    uint8 *mblk_buf = g_ram + 0x4000u;
+    datab db = {0, 1};
+    mblk_t mp = {nullptr, nullptr, nullptr, mblk_buf, mblk_buf + sizeof(dl_enabmulti_req_t) + 6, &db};
+    assert(dlpi_span_ok(&mp, sizeof(dl_enabmulti_req_t), sizeof(dl_enabmulti_req_t), 6));
+    assert(!dlpi_span_ok(&mp, sizeof(dl_enabmulti_req_t), 0xfffffffcu, 8));
+    assert(!dlpi_span_ok(&mp, sizeof(dl_enabmulti_req_t), sizeof(dl_enabmulti_req_t), 7));
+
+    // 3. DLPI_enable_multi + DLPI_disable_multi: exact 1 alloc, 1 base-pointer free (no leak, no interior free).
+    DLPIStream st;
+    queue_t q = { &st };
+    auto *req = reinterpret_cast<dl_enabmulti_req_t *>(mblk_buf);
+    req->dl_primitive = DL_ENABMULTI_REQ;
+    req->dl_addr_length = 6;
+    req->dl_addr_offset = sizeof(dl_enabmulti_req_t);
+    uint8 mcast[6] = {0x01, 0x00, 0x5e, 0x00, 0x00, 0x01};
+    std::memcpy(mblk_buf + sizeof(dl_enabmulti_req_t), mcast, 6);
+
+    // Crafted OOB offset must fail DL_BADADDR cleanly without reading OOB.
+    req->dl_addr_offset = 0x1000u;
+    g_last_err_ack = 0;
+    DLPI_enable_multi(&st, &q, &mp);
+    assert(g_last_err_ack == DL_BADADDR);
+
+    // Valid enable + disable round-trip.
+    req->dl_addr_offset = sizeof(dl_enabmulti_req_t);
+    g_last_ok_ack = 0;
+    DLPI_enable_multi(&st, &q, &mp);
+    assert(g_last_ok_ack == DL_ENABMULTI_REQ);
+    assert(g_allocs.size() == 1 && g_allocs[0].live);
+
+    g_last_ok_ack = 0;
+    req->dl_primitive = DL_DISABMULTI_REQ;
+    DLPI_disable_multi(&st, &q, &mp);
+    assert(g_last_ok_ack == DL_DISABMULTI_REQ);
+    assert(g_allocs.size() == 1 && !g_allocs[0].live);
+    assert(st.multicast_list == nullptr && (st.flags & kAcceptMulticasts) == 0);
+
+    std::printf("ETHER-HARDENING-OK\n");
+    return 0;
+}
+'''
+
+RPC_VOL_LIST_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+/* RPC_JSON_FUNCS */
+
+int main() {
+    std::vector<RpcVolumeListEntry> entries;
+    for (int i = 0; i < 40; ++i) {
+        RpcVolumeListEntry e;
+        e.path = "/Volumes/Shared/" + std::string(1024, 'a' + (i % 26)) + "/quote\"slash\\ctrl\n" + std::to_string(i);
+        e.drive = 10 + i;
+        e.read_only = (i % 2) == 0;
+        e.installed = true;
+        e.host_window = false;
+        e.num_blocks = 2048u * (uint32_t)(i + 1);
+        e.mount_state = (i % 3 == 0) ? "mounted" : "not-mounted";
+        e.volume_name = "Vol\"" + std::to_string(i);
+        entries.push_back(std::move(e));
+    }
+    const std::string json = ns_rpc_format_volume_list_json(true, -5, 7ULL, entries);
+    assert(json.size() > 40000); // far larger than the old 16384-byte fixed buffer
+    std::printf("%s\n", json.c_str());
+    return 0;
+}
+'''
+
+CDROM_HARDENING_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "vm_guest_buffer.h"
+#include "hle_guest_span.h"
+
+using uint8 = uint8_t;
+using uint16 = uint16_t;
+using int16 = int16_t;
+using uint32 = uint32_t;
+using uint64 = uint64_t;
+using loff_t = int64_t;
+
+static constexpr uint32 RAMSize = 0x20000u;
+static uint8 g_ram[RAMSize];
+static uint32 g_alloc_ptr = 0x8000u;
+
+enum {
+    noErr = 0, paramErr = -50, offLinErr = -65, nsDrvErr = -56, statusErr = -18,
+    ioVRefNum = 22, ioRefNum = 24, csCode = 26, csParam = 28, dsDiskInPlace = 3
+};
+#define FOURCC(a,b,c,d) ((uint32(a)<<24)|(uint32(b)<<16)|(uint32(c)<<8)|uint32(d))
+#define D(x) do {} while (0)
+
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return 1; }
+extern "C" int ns_hle_guest_fields_ok_access(int, uint32_t a, uint32_t n, int) {
+    if (n == 0) return 1;
+    if ((uint64_t)a + (uint64_t)n > UINT64_C(0x100000000)) return 0;
+    return ((uint64_t)a + (uint64_t)n) <= RAMSize ? 1 : 0;
+}
+extern "C" int ns_hle_guest_fields_ok(int s, uint32_t a, uint32_t n) {
+    return ns_hle_guest_fields_ok_access(s, a, n, VMGB_ACCESS_READWRITE);
+}
+extern "C" uint8_t *ns_hle_guest_span(int, uint32_t a, uint32_t n) {
+    return ns_hle_guest_fields_ok(0, a, n) ? (g_ram + a) : nullptr;
+}
+extern "C" uint8_t *ns_hle_guest_span_access(int s, uint32_t a, uint32_t n, int) {
+    return ns_hle_guest_span(s, a, n);
+}
+static uint8 *Mac2HostAddr(uint32 a) { assert(a < RAMSize); return g_ram + a; }
+#include "hle_guest_guard.h"
+
+static uint8 ReadMacInt8(uint32 a) { assert(a < RAMSize); return g_ram[a]; }
+static uint16 ReadMacInt16(uint32 a) { return (uint16(ReadMacInt8(a)) << 8) | ReadMacInt8(a + 1); }
+static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
+static void WriteMacInt8(uint32 a, uint8 v) { assert(a < RAMSize); g_ram[a] = v; }
+static void WriteMacInt16(uint32 a, uint16 v) { WriteMacInt8(a, uint8(v >> 8)); WriteMacInt8(a + 1, uint8(v)); }
+static void WriteMacInt32(uint32 a, uint32 v) { WriteMacInt16(a, uint16(v >> 16)); WriteMacInt16(a + 2, uint16(v)); }
+static void Mac2Mac_memcpy(uint32 dst, uint32 src, size_t n) {
+    assert(dst + n <= RAMSize && src + n <= RAMSize);
+    std::memmove(g_ram + dst, g_ram + src, n);
+}
+static void Mac_memset(uint32 dst, int c, size_t n) {
+    assert(dst + n <= RAMSize);
+    std::memset(g_ram + dst, c, n);
+}
+struct M68kRegisters { uint32 d[8]; uint32 a[8]; };
+static void Execute68kTrap(uint16 trap, M68kRegisters *r) {
+    if (trap == 0xa71e) {
+        r->a[0] = g_alloc_ptr;
+        g_alloc_ptr += (r->d[0] + 15u) & ~15u;
+    }
+}
+
+struct drive_info {
+    int num = 1;
+    void *fh = reinterpret_cast<void *>(1);
+    uint32 status = 0x200u;
+    uint16 driver_reference_number = (uint16)-50;
+    uint8 toc[804] = {};
+    uint8 lead_out[3] = {1, 2, 3};
+    uint8 power_mode = 0;
+    uint16 twok_offset = 0;
+    uint16 block_size = 2048;
+};
+typedef std::vector<drive_info> drive_vec;
+static drive_vec drives(1);
+static drive_vec::iterator get_drive_info(int16 vref, int16) {
+    return vref == 1 ? drives.begin() : drives.end();
+}
+static loff_t SysGetFileSize(void *) { return 1024 * 512; }
+static uint8 bin2bcd[256] = {};
+static uint8 bcd2bin[256] = {};
+
+/* CDROM_FUNCS */
+
+int main() {
+    std::memset(g_ram, 0, sizeof(g_ram));
+    // 1. InsertNewDriverUnit: unitEntryCount==0 must not underflow, and expansion writes newUnitTableAddr!
+    const uint32 old_tbl = 0x1000u;
+    WriteMacInt16(0x1d2, 0);
+    WriteMacInt32(0x11c, old_tbl);
+    const uint16 ref = InsertNewDriverUnit(0xCAFEBABEu);
+    assert(ref == (uint16)~48);
+    const uint32 new_tbl = ReadMacInt32(0x11c);
+    assert(new_tbl != old_tbl);
+    assert(ReadMacInt32(new_tbl + 4u * 48u) == 0xCAFEBABEu);
+    assert(ReadMacInt32(old_tbl + 4u * 48u) == 0u);
+
+    // 2. CDROMStatus('boot') with invalid vref (info == drives.end()) must write 0 without UB/OOB.
+    const uint32 pb = 0x2000u;
+    WriteMacInt16(pb + ioVRefNum, 99);
+    WriteMacInt16(pb + csCode, 43);
+    WriteMacInt32(pb + csParam, FOURCC('b','o','o','t'));
+    WriteMacInt16(pb + csParam + 6, 0x1234);
+    assert(CDROMStatus(pb, 0) == noErr);
+    assert(ReadMacInt16(pb + csParam + 4) == 0 && ReadMacInt16(pb + csParam + 6) == 0);
+
+    // 3. CDROMStatus(6) with null/unmapped adr -> paramErr.
+    WriteMacInt16(pb + ioVRefNum, 1);
+    WriteMacInt16(pb + csCode, 6);
+    WriteMacInt16(pb + csParam, 1);
+    WriteMacInt32(pb + csParam + 2, 0);
+    assert(CDROMStatus(pb, 0) == paramErr);
+    WriteMacInt32(pb + csParam + 2, RAMSize);
+    assert(CDROMStatus(pb, 0) == paramErr);
+    WriteMacInt32(pb + csParam + 2, 0x3000u);
+    assert(CDROMStatus(pb, 0) == noErr);
+    assert(ReadMacInt32(0x3000u) == 1024u);
+
+    std::printf("CDROM-HARDENING-OK\n");
+    return 0;
+}
+'''
+
+
+class EngineBoundaryHardening2Test(unittest.TestCase):
+    def test_video_boundary_hardening_asan(self):
+        video_cpp = (ROOT / 'src/video.cpp').read_text(encoding='latin-1')
+        set_imports = extract_brace_fn(video_cpp, 'bool VideoSetDriverImports(')
+        vc = function_body(video_cpp, 'VideoControl')
+        set_entries_case = 'case cscSetEntries:' + case_body(vc, 'cscSetEntries')
+        src = (VIDEO_HARDENING_DRIVER
+               .replace('/* VIDEO_SET_DRIVER_IMPORTS */', set_imports)
+               .replace('/* VIDEO_SET_ENTRIES_CASE */', set_entries_case))
+        res = run_asan_cpp(src, extra_flags=('-DSHEEPSHAVER',))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('VIDEO-HARDENING-OK', res.stdout)
+
+        # Negative control: restoring old count > 256 must fail our test.
+        mut_src = src.replace('count > 255', 'count > 256', 1)
+        self.assertNotEqual(mut_src, src)
+        mut_res = run_asan_cpp(mut_src, extra_flags=('-DSHEEPSHAVER',))
+        self.assertNotEqual(mut_res.returncode, 0, 'count > 256 mutant SURVIVED')
+
+        # Source checks for VideoControl/VideoStatus pb guard and VideoDoDriverIO wrap guard.
+        clean = strip_comments(video_cpp)
+        for fn in ('VideoControl', 'VideoStatus'):
+            body = function_body(clean, fn)
+            g = body.find('hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_PB), pb, csParam + 4, VMGB_ACCESS_READ)')
+            first = body.find('ReadMacInt16(pb + csCode)')
+            self.assertGreater(g, 0, f'{fn} missing VIDEO_PB guard')
+            self.assertLess(g, first, f'{fn} reads pb+csCode before VIDEO_PB guard')
+        dio = function_body(clean, 'VideoDoDriverIO')
+        self.assertIn('commandContents > UINT32_MAX - 18u', dio)
+        self.assertIn('hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_DRIVER_INIT)', dio)
+
+    def test_serial_boundary_hardening_asan(self):
+        serial_cpp = (ROOT / 'src/serial.cpp').read_text(encoding='latin-1')
+        serial_unix = (ROOT / 'src/Unix/serial_unix.cpp').read_text(encoding='latin-1')
+        funcs = ''.join([
+            extract_brace_fn(serial_cpp, 'static bool is_dt_active('),
+            extract_brace_fn(serial_cpp, 'static bool dequeue_dt('),
+            extract_brace_fn(serial_cpp, 'static void cancel_queued_dt('),
+            extract_brace_fn(serial_cpp, 'static SERDPort *serd_port_for_dce('),
+            extract_brace_fn(serial_cpp, 'int16 SerialOpen('),
+            extract_brace_fn(serial_cpp, 'int16 SerialPrimeIn('),
+            extract_brace_fn(serial_cpp, 'int16 SerialPrimeOut('),
+            extract_brace_fn(serial_cpp, 'int16 SerialControl('),
+            extract_brace_fn(serial_cpp, 'int16 SerialStatus('),
+            extract_brace_fn(serial_cpp, 'int16 SerialClose('),
+            extract_brace_fn(serial_unix, 'static bool serial_guest_ram_span_ok('),
+            extract_brace_fn(serial_unix, 'static uint8 *serial_resolve_guest_buf('),
+        ])
+        res = run_asan_cpp(SERIAL_HARDENING_DRIVER.replace('/* SERIAL_FUNCS */', funcs),
+                           extra_flags=('-DSHEEPSHAVER',))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('SERIAL-HARDENING-OK', res.stdout)
+
+        # Source checks: zero-init + ioctl < 0 checks and no off-thread Mac2HostAddr.
+        clean_unix = strip_comments(serial_unix)
+        self.assertIn('int num = 0;', clean_unix)
+        self.assertIn('if (ioctl(fd, FIONREAD, &num) < 0)', clean_unix)
+        self.assertIn('unsigned int status = 0;', clean_unix)
+        self.assertIn('if (ioctl(fd, TIOCMGET, &status) < 0)', clean_unix)
+        for fn in ('void *XSERDPort::input_func(', 'void *XSERDPort::output_func('):
+            self.assertNotIn('Mac2HostAddr(', extract_brace_fn(clean_unix, fn))
+
+    def test_ether_boundary_hardening_asan(self):
+        ether_cpp = (ROOT / 'src/ether.cpp').read_text(encoding='latin-1')
+        add_rem = (
+            extract_brace_fn(ether_cpp, 'bool AddMulticast(')
+            + extract_brace_fn(ether_cpp, 'void RemoveMulticast(')
+            + extract_brace_fn(ether_cpp, 'uint8 *IsMulticastRegistered(')
+        )
+        dlpi_funcs = (
+            extract_brace_fn(ether_cpp, 'static bool dlpi_span_ok(')
+            + extract_brace_fn(ether_cpp, 'static void DLPI_enable_multi(')
+            + extract_brace_fn(ether_cpp, 'static void DLPI_disable_multi(')
+        )
+        src = (ETHER_HARDENING_DRIVER
+               .replace('/* ADD_REMOVE_MULTI */', add_rem)
+               .replace('/* ETHER_DLPI_FUNCS */', dlpi_funcs))
+        res = run_asan_cpp(src, extra_flags=('-DSHEEPSHAVER',))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('ETHER-HARDENING-OK', res.stdout)
+
+        # Negative control: reintroducing interior-pointer Mac_sysfree must abort.
+        mut = src.replace(
+            'the_stream->RemoveMulticast(addr);',
+            'the_stream->RemoveMulticast(addr);\n\tMac_sysfree(Host2MacAddr(addr));',
+            1,
+        )
+        self.assertNotEqual(mut, src)
+        mut_res = run_asan_cpp(mut, extra_flags=('-DSHEEPSHAVER',))
+        self.assertNotEqual(mut_res.returncode, 0, 'interior-pointer Mac_sysfree mutant SURVIVED')
+
+        # Source contracts: sheepshaver_glue.cpp, ether.cpp, ether_unix.cpp.
+        glue = (ROOT / 'src/kpx_cpu/sheepshaver_glue.cpp').read_text(encoding='latin-1')
+        for op in ('NATIVE_ETHER_OPEN', 'NATIVE_ETHER_CLOSE', 'NATIVE_ETHER_WPUT', 'NATIVE_ETHER_RSRV'):
+            arm = case_body(glue, op)
+            self.assertIn('#if defined(USE_ETHER_FULL_DRIVER) || SIZEOF_VOID_P != 4', arm)
+            self.assertIn('gpr(3) = MAC_ENXIO;', arm)
+        self.assertIn('InitStreamModule(', case_body(glue, 'NATIVE_ETHER_INIT'))
+        self.assertIn('TerminateStreamModule();', case_body(glue, 'NATIVE_ETHER_TERM'))
+
+        ioctl_fn = extract_brace_fn(strip_comments(ether_cpp), 'static void ether_ioctl(')
+        self.assertIn('sizeof(struct iocblk)', ioctl_fn)
+        self.assertIn('if (info_mp == NULL)', ioctl_fn)
+
+        ether_unix = strip_comments((ROOT / 'src/Unix/ether_unix.cpp').read_text(encoding='latin-1'))
+        for fn in ('void AO_get_ethernet_address(', 'void AO_enable_multicast(', 'void AO_disable_multicast('):
+            body = extract_brace_fn(ether_unix, fn)
+            self.assertIn('ether_guest_span(', body)
+            self.assertNotIn('Mac2HostAddr(', body)
+
+    def test_rpc_volume_list_overflow_asan(self):
+        import json
+        rpc_cpp = (ROOT / 'src/Unix/rpc_server.cpp').read_text(encoding='latin-1')
+        escape_fn = extract_brace_fn(rpc_cpp, 'static std::string ns_json_escape_str(')
+        struct_start = rpc_cpp.index('struct RpcVolumeListEntry {')
+        struct_end = rpc_cpp.index('};', struct_start) + 2
+        fmt_fn = extract_brace_fn(rpc_cpp, 'static std::string ns_rpc_format_volume_list_json(')
+        funcs = escape_fn + '\n' + rpc_cpp[struct_start:struct_end] + '\n' + fmt_fn
+        res = run_asan_cpp(RPC_VOL_LIST_DRIVER.replace('/* RPC_JSON_FUNCS */', funcs))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        parsed = json.loads(res.stdout)
+        self.assertTrue(parsed['ok'])
+        self.assertEqual(parsed['count'], 40)
+        self.assertEqual(len(parsed['volumes']), 40)
+        self.assertIn('quote"slash\\ctrl\n39', parsed['volumes'][39]['path'])
+
+    def test_cdrom_audio_clip_video_scrap_hardening(self):
+        cdrom_cpp = (ROOT / 'src/cdrom.cpp').read_text(encoding='latin-1')
+        cd_funcs = (
+            extract_brace_fn(cdrom_cpp, 'uint16 InsertNewDriverUnit(')
+            + extract_brace_fn(cdrom_cpp, 'int16 CDROMStatus(')
+        )
+        res = run_asan_cpp(CDROM_HARDENING_DRIVER.replace('/* CDROM_FUNCS */', cd_funcs),
+                           extra_flags=('-DSHEEPSHAVER',))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('CDROM-HARDENING-OK', res.stdout)
+
+        # CDROMControl(100) cases 3 & 4 guards
+        clean_cd = strip_comments(cdrom_cpp)
+        self.assertEqual(clean_cd.count('NS_HLE_SITE(CDROM_TOC_BUF)'), 2)
+        self.assertIn('NS_HLE_SITE(CDROM_STATUS_BUF)', clean_cd)
+
+        # Audio SDL3 caps
+        audio_sdl = strip_comments((ROOT / 'src/SDL/audio_sdl3.cpp').read_text(encoding='latin-1'))
+        for fn in ('bool audio_enqueue_native_buffer(', 'static SDL3InterruptBlock prepare_interrupt_audio_block('):
+            body = extract_brace_fn(audio_sdl, fn)
+            self.assertIn('kMaxAudioChannels = 8u', body)
+            self.assertIn('kMaxAudioBlockBytes = 4u * 1024u * 1024u', body)
+            self.assertIn('kMinAudioRateHz = 4000u', body)
+            self.assertIn('kMaxAudioRateHz = 96000u', body)
+
+        # emul_op.cpp OP_PUT_SCRAP 64 MiB cap
+        emul_op = strip_comments((ROOT / 'src/emul_op.cpp').read_text(encoding='latin-1'))
+        put_scrap = case_body(emul_op, 'OP_PUT_SCRAP')
+        self.assertIn('kMaxScrapPutBytes = 64 * 1024 * 1024', put_scrap)
+        self.assertIn('if (scrap_len > kMaxScrapPutBytes)', put_scrap)
+
+        # video_sdl3.cpp palette/gamma zero-init + modulo indexing
+        vsdl = strip_comments((ROOT / 'src/SDL/video_sdl3.cpp').read_text(encoding='latin-1'))
+        self.assertIn('uint8 pal[256 * 3] = {};', vsdl)
+        self.assertIn('uint8 gamma[256 * 3] = {};', vsdl)
+        sp = extract_brace_fn(vsdl, 'void SDL_monitor_desc::set_palette(')
+        self.assertIn('i % num_in', sp)
+        self.assertNotIn('i & (num_in-1)', sp)
+
+        # clip_macosx64.mm: no stack VLAs, DisposeUnicodeToTextRunInfo called, no unsigned - 1 underflow
+        clip_mm = strip_comments((ROOT / 'src/MacOSX/clip_macosx64.mm').read_text(encoding='latin-1'))
+        conv = extract_brace_fn(clip_mm, 'static NSData *ConvertToMacTextEncoding(')
+        self.assertIn('std::vector<unichar> chars(length);', conv)
+        self.assertIn('std::vector<uint8_t> buf(bufLen);', conv)
+        self.assertIn('std::vector<ScriptCodeRun> scriptRuns(scriptRunCount);', conv)
+        self.assertIn('std::vector<ByteOffset> inOffsets(inOffsetCount);', conv)
+        self.assertIn('std::vector<ByteOffset> offsets(inOffsetCount);', conv)
+        self.assertIn('DisposeUnicodeToTextRunInfo(&info);', conv)
+        self.assertIn('if (length == 0)', conv)
+        self.assertNotIn('offsetCount - 1', conv)
+        self.assertNotIn('scriptRunCount - 1', conv)
+
+        # extfs.cpp: fs_open, fs_rename, fs_cat_move do not carry FSItem* across Execute68k
+        extfs_cpp = strip_comments((SHARED / 'extfs.cpp').read_text(encoding='latin-1'))
+        for fn in ('static int16 fs_open(', 'static int16 fs_rename(', 'static int16 fs_cat_move('):
+            body = extract_brace_fn(extfs_cpp, fn)
+            self.assertIn('fs_item = NULL;', body, f'{fn} must clear fs_item before Execute68k')
+            self.assertIn('find_fsitem_by_id(', body, f'{fn} must re-resolve via find_fsitem_by_id')
+
+    def test_extfs_uaf_across_execute68k_asan(self):
+        extfs_cpp = (SHARED / 'extfs.cpp').read_text(encoding='latin-1')
+        funcs = ''.join([
+            extract_brace_fn(extfs_cpp, 'static void cstr2pstr('),
+            extract_brace_fn(extfs_cpp, 'static void strn2cstr('),
+            extract_brace_fn(extfs_cpp, 'static int16 fs_open('),
+            extract_brace_fn(extfs_cpp, 'static int16 fs_rename('),
+            extract_brace_fn(extfs_cpp, 'static int16 fs_cat_move('),
+        ])
+        driver = r'''
+#include <cassert>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
+
+using uint8 = uint8_t;
+using uint16 = uint16_t;
+using int16 = int16_t;
+using uint32 = uint32_t;
+using int32 = int32_t;
+using uint64 = uint64_t;
+
+enum {
+    MAX_PATH_LENGTH = 1024, ROOT_ID = 2, AL_BLK_SIZE = 512, CLUMP_SIZE = 4096,
+    noErr = 0, ioErr = -36, bdNamErr = -37, tmfoErr = -42, fnfErr = -43,
+    wPrErr = -44, fBsyErr = -47, dupFNErr = -48, paramErr = -50,
+    permErr = -54, dirNFErr = -120, badMovErr = -122,
+    ioVRefNum = 22, ioNamePtr = 18, ioRefNum = 24, ioPermssn = 27, ioMisc = 28,
+    ioDirID = 48, ioNewName = 28, ioNewDirID = 36,
+    fsCurPerm = 0, fsRdPerm = 1, fsWrPerm = 2, fsRdWrPerm = 3, fsRdWrShPerm = 4,
+    fcbFlNm = 0, fcbFlags = 4, fcbEOF = 12, fcbPLen = 16, fcbCrPs = 20,
+    fcbVPtr = 24, fcbClmpSize = 28, fcbFType = 50, fcbCatPos = 54,
+    fcbDirID = 58, fcbCName = 62, EXTFS_FCB_EXTENT = 94,
+    fcbWriteMask = 1, fcbResourceMask = 2, fcbFileLockedMask = 4, fdType = 0,
+    fsAllocateFCB = 10, fsReleaseFCB = 20, fsReturn = 0x100, fsPB = 0x200,
+    VMGB_ACCESS_READ = 1, VMGB_ACCESS_WRITE = 2
+};
+#define EXTFS_SITE(x) 0
+#define D(x) do {} while (0)
+
+static uint8 g_ram[0x10000];
+static uint32 fs_data = 0x4000u;
+static bool g_virtual_root_mode = false;
+static uint8 ReadMacInt8(uint32 a) { return g_ram[a]; }
+static uint16 ReadMacInt16(uint32 a) { return (uint16(g_ram[a]) << 8) | g_ram[a + 1]; }
+static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
+static void WriteMacInt8(uint32 a, uint8 v) { g_ram[a] = v; }
+static void WriteMacInt16(uint32 a, uint16 v) { g_ram[a] = uint8(v >> 8); g_ram[a + 1] = uint8(v); }
+static void WriteMacInt32(uint32 a, uint32 v) { WriteMacInt16(a, uint16(v >> 16)); WriteMacInt16(a + 2, uint16(v)); }
+static bool extfs_fields_ok(int, uint32 a, uint32 n, int) { return (uint64)a + n <= sizeof(g_ram); }
+static bool extfs_read_bytes(int, uint32 a, uint8 *dst, uint32 n) {
+    if ((uint64)a + n > sizeof(g_ram)) return false;
+    std::memcpy(dst, g_ram + a, n);
+    return true;
+}
+static bool extfs_copy_pb_to_scratch(uint32 pb) {
+    std::memcpy(g_ram + fs_data + fsPB, g_ram + pb, 64);
+    return true;
+}
+
+struct FSItem {
+    uint32 id = 0;
+    uint32 parent_id = 0;
+    FSItem *parent = nullptr;
+    char *name = nullptr;
+    char guest_name[32] = {};
+    const char *mount_root_path = nullptr;
+    ~FSItem() { delete[] name; }
+};
+
+static std::string g_root_dir;
+static std::unordered_map<uint32, FSItem *> g_items;
+static std::unordered_map<uint32, uint32> g_open_fcb_mount;
+static std::unordered_map<uint32, int32> g_mount_open_handles;
+static uint32 g_kill_cnid_on_exec = 0;
+static int g_get_item_calls = 0;
+
+static FSItem *make_item(uint32 id, uint32 pid, FSItem *parent, const char *nm) {
+    FSItem *it = new FSItem();
+    it->id = id;
+    it->parent_id = pid;
+    it->parent = parent;
+    it->name = new char[std::strlen(nm) + 1];
+    std::strcpy(it->name, nm);
+    std::snprintf(it->guest_name, sizeof(it->guest_name), "%s", nm);
+    g_items[id] = it;
+    return it;
+}
+static void retire_fsitem(FSItem *it) {
+    if (!it) return;
+    g_items.erase(it->id);
+    delete it;
+}
+static FSItem *find_fsitem_by_id(uint32 id) {
+    auto i = g_items.find(id);
+    return i == g_items.end() ? nullptr : i->second;
+}
+static FSItem *find_fsitem_guest(const char *, FSItem *, bool) { return nullptr; }
+static FSItem *extfs_item_mount_root(FSItem *) { return g_items.count(ROOT_ID) ? g_items[ROOT_ID] : nullptr; }
+static bool extfs_item_is_read_only(FSItem *) { return false; }
+static bool extfs_raw_mac_component_ok(const char *, size_t) { return true; }
+static bool extfs_host_component_ok(const char *s) { return s && s[0] != 0; }
+static bool extfs_guest_component_ok(const char *s) { return s && s[0] != 0; }
+static const char *macroman_to_host_encoding(const char *s) { return s; }
+static const char *host_encoding_to_macroman(const char *s) { return s; }
+static void extfs_unique_guest_name(const char *, const char *raw, FSItem *, char out[32]) {
+    std::snprintf(out, 32, "%s", raw);
+}
+static void extfs_index_detach_parent(FSItem *) {}
+static void extfs_index_attach_parent(FSItem *) {}
+static void extfs_dir_invalidate(FSItem *) {}
+static int16 errno2oserr(void) { return ioErr; }
+static bool extfs_size_oversized(off_t) { return false; }
+static uint32 extfs_size_to_mac(off_t s) { return (uint32)s; }
+static int open_rfork_at(int, const char *, int) { return -1; }
+static uint32 extfs_handle_alloc(int fd, uint32, bool) { if (fd >= 0) close(fd); return 77u; }
+static void get_finfo_at(int, const char *, uint32, uint32, bool) {}
+static void ss_extfs_note_handle_open(void) {}
+static bool extfs_rename_at(int, const char *, int, const char *) { return true; }
+static void save_trace_field(const char *, int64_t, int64_t = 0) {}
+
+static int extfs_open_strict_parent_anchored(FSItem *it, char *leaf, size_t cap) {
+    std::snprintf(leaf, cap, "%s", it->name);
+    return open(g_root_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+static int extfs_open_dir_anchored(FSItem *) {
+    return open(g_root_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+struct M68kRegisters { uint32 d[8]; uint32 a[8]; };
+static void Execute68k(uint32 pc, M68kRegisters *r) {
+    if (g_kill_cnid_on_exec != 0) {
+        FSItem *victim = find_fsitem_by_id(g_kill_cnid_on_exec);
+        g_kill_cnid_on_exec = 0;
+        retire_fsitem(victim); // heap-free victim mid-Execute68k!
+    }
+    if (pc == fs_data + fsAllocateFCB) {
+        WriteMacInt16(r->a[0], 2);
+        WriteMacInt32(r->a[1], 0x8000u);
+        r->d[0] = 0;
+    }
+}
+
+static FSItem *g_next_items[4] = {};
+static int16 get_item_and_path(uint32, uint32, FSItem *&out, bool, bool) {
+    int idx = g_get_item_calls++;
+    if (idx == 1 && g_kill_cnid_on_exec != 0) {
+        // Simulate reentrant Execute68k inside second get_item_and_path freeing src FSItem!
+        M68kRegisters dummy = {};
+        Execute68k(0, &dummy);
+    }
+    out = g_next_items[idx];
+    return out ? noErr : fnfErr;
+}
+
+/* EXTFS_FUNCS */
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    g_root_dir = argv[1];
+    std::string fpath = g_root_dir + "/victim.txt";
+    FILE *f = std::fopen(fpath.c_str(), "wb");
+    assert(f);
+    std::fputs("hello", f);
+    std::fclose(f);
+
+    FSItem *root = make_item(ROOT_ID, 1, nullptr, "");
+    FSItem *dst_dir = make_item(10, ROOT_ID, root, "sub");
+
+    // 1. fs_open: victim freed during Execute68k(fsAllocateFCB) -> ZERO ASan UAF!
+    {
+        FSItem *v = make_item(100, ROOT_ID, root, "victim.txt");
+        g_get_item_calls = 0;
+        g_next_items[0] = v;
+        g_kill_cnid_on_exec = 100;
+        const uint32 pb = 0x1000u;
+        WriteMacInt8(pb + ioPermssn, fsRdPerm);
+        assert(fs_open(pb, ROOT_ID, 0x7000u, false) == noErr);
+        assert(ReadMacInt32(0x8000u + fcbFlNm) == 100u);
+        assert(ReadMacInt32(0x8000u + fcbDirID) == ROOT_ID);
+    }
+
+    // 2. fs_rename: victim freed during 2nd get_item_and_path Execute68k -> fnfErr, ZERO UAF!
+    {
+        FSItem *v = make_item(101, ROOT_ID, root, "victim.txt");
+        FSItem *dst = make_item(102, ROOT_ID, root, "renamed.txt");
+        g_get_item_calls = 0;
+        g_next_items[0] = v;
+        g_next_items[1] = dst;
+        g_kill_cnid_on_exec = 101;
+        const uint32 pb = 0x1000u, namep = 0x1200u;
+        g_ram[namep] = 11;
+        std::memcpy(g_ram + namep + 1, "renamed.txt", 11);
+        WriteMacInt32(pb + ioMisc, namep);
+        assert(fs_rename(pb, ROOT_ID) == fnfErr);
+    }
+
+    // 3. fs_cat_move: victim freed during 2nd get_item_and_path Execute68k -> fnfErr, ZERO UAF!
+    {
+        FSItem *v = make_item(103, ROOT_ID, root, "victim.txt");
+        g_get_item_calls = 0;
+        g_next_items[0] = v;
+        g_next_items[1] = dst_dir;
+        g_kill_cnid_on_exec = 103;
+        const uint32 pb = 0x1000u;
+        WriteMacInt32(pb + ioDirID, ROOT_ID);
+        WriteMacInt32(pb + ioNewDirID, 10);
+        assert(fs_cat_move(pb) == fnfErr);
+    }
+
+    retire_fsitem(dst_dir);
+    retire_fsitem(root);
+    std::printf("EXTFS-UAF-SAFE-OK\n");
+    return 0;
+}
+'''
+        cxx = compiler()
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            data_dir = w / 'root'
+            data_dir.mkdir()
+            (w / 'drv.cpp').write_text(driver.replace('/* EXTFS_FUNCS */', funcs), encoding='utf-8')
+            cc = subprocess.run(
+                [cxx, '-std=c++17', '-O1', '-g', '-fno-omit-frame-pointer',
+                 '-fsanitize=address,undefined', '-Wall', '-Wextra',
+                 '-Wno-unused-parameter', '-Wno-unused-function',
+                 str(w / 'drv.cpp'), '-o', str(w / 'drv')],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(cc.returncode, 0, cc.stderr)
+            res = subprocess.run([str(w / 'drv'), str(data_dir)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn('EXTFS-UAF-SAFE-OK', res.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

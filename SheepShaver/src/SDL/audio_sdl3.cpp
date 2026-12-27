@@ -1166,6 +1166,10 @@ bool audio_enqueue_native_buffer(uint32 sound_data)
 		return false;
 	}
 
+	static constexpr uint16 kMaxAudioChannels = 8u;
+	static constexpr uint32 kMaxAudioBlockBytes = 4u * 1024u * 1024u;
+	static constexpr uint32 kMinAudioRateHz = 4000u;
+	static constexpr uint32 kMaxAudioRateHz = 96000u;
 	const uint16 channels = ReadMacInt16(sound_data + scd_numChannels);
 	const uint32 frames = ReadMacInt32(sound_data + scd_sampleCount);
 	const uint32 buffer = ReadMacInt32(sound_data + scd_buffer);
@@ -1174,8 +1178,13 @@ bool audio_enqueue_native_buffer(uint32 sound_data)
 	audio_native_last_frames = frames;
 	audio_native_last_buffer = buffer;
 	audio_native_last_rate = rate;
-	if (!channels || !frames || !buffer || frames > INT_MAX / (sample_size * channels)) {
+	if (!channels || channels > kMaxAudioChannels || !frames || !buffer ||
+	    frames > kMaxAudioBlockBytes / (uint32)(sample_size * channels)) {
 		++audio_native_reject_descriptor;
+		return false;
+	}
+	if (rate < kMinAudioRateHz || rate > kMaxAudioRateHz) {
+		++audio_native_reject_stream_format;
 		return false;
 	}
 
@@ -1355,6 +1364,10 @@ static SDL3InterruptBlock prepare_interrupt_audio_block()
 	                          format == FOURCC('r','a','w',' ');
 	const SDL_AudioFormat source_format = format == FOURCC('t','w','o','s')
 	    ? SDL_AUDIO_S16BE : SDL_AUDIO_U8;
+	static constexpr uint16 kMaxAudioChannels = 8u;
+	static constexpr uint32 kMaxAudioBlockBytes = 4u * 1024u * 1024u;
+	static constexpr uint32 kMinAudioRateHz = 4000u;
+	static constexpr uint32 kMaxAudioRateHz = 96000u;
 	const uint16 channels = ReadMacInt16(info + scd_numChannels);
 	const uint32 frames = ReadMacInt32(info + scd_sampleCount);
 	const uint32 bytes_per_frame = (source_format == SDL_AUDIO_S16BE ? 2u : 1u) * channels;
@@ -1363,9 +1376,12 @@ static SDL3InterruptBlock prepare_interrupt_audio_block()
 		block.clear_stream = false;
 		return block;
 	}
-	if (frames > INT_MAX / bytes_per_frame)
+	if (channels > kMaxAudioChannels || frames > kMaxAudioBlockBytes / bytes_per_frame)
 		return block;
 	const uint32 size = frames * bytes_per_frame;
+	const uint32 rate_hz = ReadMacInt32(info + scd_sampleRate) >> 16;
+	if (rate_hz < kMinAudioRateHz || rate_hz > kMaxAudioRateHz)
+		return block;
 	const bool copy_samples = known_format && !main_mute.load(std::memory_order_relaxed) && !speaker_mute;
 	uint32 buffer = 0;
 	if (copy_samples) {
@@ -1374,8 +1390,7 @@ static SDL3InterruptBlock prepare_interrupt_audio_block()
 		                           buffer, size))
 			return block;
 	}
-	const uint32 rate = ReadMacInt32(info + scd_sampleRate);
-	block.spec = {source_format, channels, (uint16)(rate >> 16)};
+	block.spec = {source_format, channels, (int)rate_hz};
 	block.bytes.resize(size);
 	if (copy_samples) {
 		audio_buf_region_count(buffer, size);

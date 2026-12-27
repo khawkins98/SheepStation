@@ -21,6 +21,13 @@
 #ifndef ETHER_H
 #define ETHER_H
 
+#ifdef SHEEPSHAVER
+#include <string.h>
+#include "vm_guest_buffer.h"
+extern uint32 RAMBase;
+extern uint32 RAMSize;
+#endif
+
 struct queue;
 struct msgb;
 typedef struct queue queue_t;
@@ -114,14 +121,61 @@ static inline int ether_msgb_to_buffer(uint32 mp, uint8 *p)
 	for (unsigned blocks = 0; mp; ++blocks) {
 		if (blocks >= 64)
 			return -1;
+#ifdef SHEEPSHAVER
+		uint32 next_mp = 0, start = 0, end = 0;
+		if (ns_m18_hle_guest_buffer_xlate_on()) {
+			const uint8 *block = vm_guest_buffer_host_access_ex(
+				mp, 20, VMGB_ACCESS_READ, NULL, NULL, NULL);
+			if (!block)
+				return -1;
+			next_mp = ((uint32)block[8] << 24) | ((uint32)block[9] << 16) |
+			          ((uint32)block[10] << 8) | (uint32)block[11];
+			start = ((uint32)block[12] << 24) | ((uint32)block[13] << 16) |
+			        ((uint32)block[14] << 8) | (uint32)block[15];
+			end = ((uint32)block[16] << 24) | ((uint32)block[17] << 16) |
+			      ((uint32)block[18] << 8) | (uint32)block[19];
+		} else {
+			if ((uint64)mp + 20u > UINT64_C(0x100000000) ||
+			    (uint64)mp < (uint64)RAMBase ||
+			    (uint64)mp + 20u > (uint64)RAMBase + (uint64)RAMSize)
+				return -1;
+			next_mp = ReadMacInt32(mp + 8);
+			start = ReadMacInt32(mp + 12);
+			end = ReadMacInt32(mp + 16);
+		}
+		if (end < start || end - start > capacity - len)
+			return -1;
+		const uint32 size = end - start;
+		if (size > 0) {
+			if (ns_m18_hle_guest_buffer_xlate_on()) {
+				const uint8 *bytes = vm_guest_buffer_host_access_ex(
+					start, size, VMGB_ACCESS_READ, NULL, NULL, NULL);
+				if (!bytes)
+					return -1;
+				memcpy(p, bytes, size);
+			} else {
+				if ((uint64)start + (uint64)size > UINT64_C(0x100000000) ||
+				    (uint64)start < (uint64)RAMBase ||
+				    (uint64)start + (uint64)size > (uint64)RAMBase + (uint64)RAMSize)
+					return -1;
+				Mac2Host_memcpy(p, start, size);
+			}
+			len += size;
+			p += size;
+		}
+		mp = next_mp;
+#else
 		const uint32 start = ReadMacInt32(mp + 12), end = ReadMacInt32(mp + 16);
 		if (end < start || end - start > capacity - len)
 			return -1;
 		const uint32 size = end - start;
-		Mac2Host_memcpy(p, start, size);
-		len += size;
-		p += size;
+		if (size > 0) {
+			Mac2Host_memcpy(p, start, size);
+			len += size;
+			p += size;
+		}
 		mp = ReadMacInt32(mp + 8);
+#endif
 	}
 	return (int)len;
 }

@@ -108,6 +108,14 @@ static const char *const k_site_names[] = {
 	"scsi-buf",
 	"audio-params",
 	"guest-agent-buf",
+	"video-import-table",
+	"video-pb",
+	"video-driver-init",
+	"serial-dce",
+	"serial-pb",
+	"serial-buf",
+	"cdrom-toc-buf",
+	"cdrom-status-buf",
 };
 /* One name per enum value: an unnamed site would print "(null)" in every
  * witness, and a reader grepping for it would find nothing (#1967). */

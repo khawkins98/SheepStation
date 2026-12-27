@@ -729,7 +729,11 @@ bool VideoDriverOwnsVBL(void)
  */
 bool VideoSetDriverImports(uint32 table)
 {
+	const uint32 import_table_size =
+	    (NS_VIDEO_NDRV_NQD_MISC_OFFSET - NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET) + 4u;
 	if (table == 0 ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_IMPORT_TABLE), table,
+	                                import_table_size, VMGB_ACCESS_READ) ||
 	    ReadMacInt32(table + 0) != NS_VIDEO_NDRV_MAGIC ||
 	    ReadMacInt32(table + 4) != NS_VIDEO_NDRV_VERSION ||
 	    ReadMacInt32(table + 8) != NS_VIDEO_NDRV_IMPORT_COUNT) {
@@ -817,11 +821,20 @@ bool VideoSetDriverImports(uint32 table)
 		 * reason. Dereference the three VSL TVectors so VSLNewInterruptService
 		 * can be probed on the ATI arm, where our NDRV is not loaded and this
 		 * table therefore never appears. */
+		const uint32 vsl_new_code = hle_guest_fields_ok_access(
+		    NS_HLE_SITE(VIDEO_IMPORT_TABLE), imports[7], 4u, VMGB_ACCESS_READ)
+		    ? ReadMacInt32(imports[7]) : 0u;
+		const uint32 vsl_disp_code = hle_guest_fields_ok_access(
+		    NS_HLE_SITE(VIDEO_IMPORT_TABLE), imports[8], 4u, VMGB_ACCESS_READ)
+		    ? ReadMacInt32(imports[8]) : 0u;
+		const uint32 vsl_do_code = hle_guest_fields_ok_access(
+		    NS_HLE_SITE(VIDEO_IMPORT_TABLE), imports[9], 4u, VMGB_ACCESS_READ)
+		    ? ReadMacInt32(imports[9]) : 0u;
 		fprintf(stderr, "[VIDEO-NDRV] VSL TVector -> code: new=%08x->%08x "
 		        "dispose=%08x->%08x do=%08x->%08x\n",
-		        (unsigned)imports[7], (unsigned)ReadMacInt32(imports[7]),
-		        (unsigned)imports[8], (unsigned)ReadMacInt32(imports[8]),
-		        (unsigned)imports[9], (unsigned)ReadMacInt32(imports[9]));
+		        (unsigned)imports[7], (unsigned)vsl_new_code,
+		        (unsigned)imports[8], (unsigned)vsl_disp_code,
+		        (unsigned)imports[9], (unsigned)vsl_do_code);
 	}
 	return true;
 }
@@ -1298,6 +1311,8 @@ static inline void hwc_arm_report(void)
 
 static int16 VideoControl(uint32 pb, VidLocals *csSave)
 {
+	if (pb == 0 || !hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_PB), pb, csParam + 4, VMGB_ACCESS_READ))
+		return controlErr;
 	int16 code = ReadMacInt16(pb + csCode);
 	D(bug("VideoControl %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
@@ -1341,7 +1356,11 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			uint32 s_pal = ReadMacInt32(param + csTable);
 			uint16 start = ReadMacInt16(param + csStart);
 			uint16 count = ReadMacInt16(param + csCount);
-			if (s_pal == 0 || count > 256) return controlErr;
+			// Both loops write count + 1 entries (i = 0..count) into mac_pal[256];
+			// sequential mode starts at mac_pal + start, so start + count must stay < 256.
+			if (s_pal == 0 || count > 255 ||
+			    (start != 0xffff && (uint32)start + (uint32)count >= 256u))
+				return controlErr;
 			/* #1695: csTable is a guest-stored pointer (#1759 Class A) read per
 			 * field below, count+1 records in both modes; admitted before the
 			 * palette is touched, so a refusal leaves mac_pal unchanged. */
@@ -1365,16 +1384,25 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					uint32 gamma_table = csSave->gammaTable;
 					/* #1695: the driver's own table (set_gamma).  Its header is
 					 * read per field; its data is then indexed through ONE host
-					 * pointer (red, then +ofs green, +2*ofs blue), so that part
-					 * must resolve contiguously.  Indices stay below gDataCnt ==
-					 * 1 << gDataWidth, which set_gamma validated.  Refused with
-					 * controlErr rather than drawn uncorrected, before mac_pal
-					 * is touched. */
+					 * pointer (red, then +gamma_cnt green, +2*gamma_cnt blue), so
+					 * that part must resolve contiguously.  Re-validate the
+					 * guest-writable header fields into locals before span lookup
+					 * so guest mutation after set_gamma cannot cause TOCTOU/OOB.
+					 * Refused with controlErr before mac_pal is touched. */
 					if (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE), gamma_table, SIZEOF_GammaTbl))
 						return controlErr;
-					const uint32 gamma_data = gamma_table + gFormulaData + ReadMacInt16(gamma_table + gFormulaSize);
-					int chan_cnt = ReadMacInt16(gamma_table + gChanCnt);
-					const uint32 gamma_cnt = ReadMacInt16(gamma_table + gDataCnt);
+					const uint32 formula_size = (uint16)ReadMacInt16(gamma_table + gFormulaSize);
+					const uint32 gamma_off = (uint32)gFormulaData + formula_size;
+					if (gamma_table > UINT32_MAX - gamma_off)
+						return controlErr;
+					const uint32 gamma_data = gamma_table + gamma_off;
+					const int chan_cnt = (uint16)ReadMacInt16(gamma_table + gChanCnt);
+					const uint32 raw_width = (uint16)ReadMacInt16(gamma_table + gDataWidth);
+					const uint32 gamma_cnt = (uint16)ReadMacInt16(gamma_table + gDataCnt);
+					if ((chan_cnt != 1 && chan_cnt != 3) ||
+					    raw_width > 8u ||
+					    gamma_cnt != (1u << raw_width))
+						return controlErr;
 					red_gamma = hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), gamma_data,
 					                           (chan_cnt == 1 ? 1u : 3u) * gamma_cnt);
 					if (red_gamma == NULL)
@@ -1382,11 +1410,10 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					if (chan_cnt == 1)
 						green_gamma = blue_gamma = red_gamma;
 					else {
-						int ofs = ReadMacInt16(gamma_table + gDataCnt);
-						green_gamma = red_gamma + ofs;
-						blue_gamma = green_gamma + ofs;
+						green_gamma = red_gamma + gamma_cnt;
+						blue_gamma = green_gamma + gamma_cnt;
 					}
-					gamma_data_width = ReadMacInt16(gamma_table + gDataWidth);
+					gamma_data_width = (int)raw_width;
 					do_gamma = true;
 				}
 			}
@@ -1870,6 +1897,8 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 		}
 
 		case 43: {	// Driver Gestalt
+			if (!hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_PB), pb, csParam + 8, VMGB_ACCESS_READWRITE))
+				return controlErr;
 			uint32 sel = ReadMacInt32(pb + csParam);
 			D(bug(" driver gestalt %c%c%c%c\n", sel >> 24, sel >> 16,  sel >> 8, sel));
 			switch (sel) {
@@ -4151,6 +4180,8 @@ static void service_dynamic_mode(bool from_checkload, uint32 caller_a5)
 
 static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 {
+	if (pb == 0 || !hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_PB), pb, csParam + 4, VMGB_ACCESS_READ))
+		return statusErr;
 	int16 code = ReadMacInt16(pb + csCode);
 	D(bug("VideoStatus %d: ", code));
 	uint32 param = ReadMacInt32(pb + csParam);
@@ -4619,7 +4650,6 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 				    video_driver_data(NS_VIDEO_NDRV_GAMMA_OFFSET);
 				private_data->maxGammaTableSize =
 				    NS_VIDEO_NDRV_GAMMA_SIZE;
-				video_closure_live = true;
 			} else {
 				private_data->regEntryID =
 				    Mac_sysalloc(sizeof(RegEntryID));
@@ -4632,8 +4662,20 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 					break;
 				}
 			}
+			if (commandContents == 0 || commandContents > UINT32_MAX - 18u ||
+			    !hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_DRIVER_INIT),
+			                                commandContents + 2u, 16u, VMGB_ACCESS_READ) ||
+			    !hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_DRIVER_INIT),
+			                                private_data->regEntryID, 16u, VMGB_ACCESS_WRITE)) {
+				VideoDisposePrivateData();
+				video_closure_live = false;
+				err = paramErr;
+				break;
+			}
 			Mac2Mac_memcpy(private_data->regEntryID, commandContents + 2, 16);	// DriverInitInfo.deviceEntry
 			private_data->interruptsEnabled = false;	// Disable interrupts
+			if (video_private_native)
+				video_closure_live = true;
 			break;
 
 		case kFinalizeCommand:

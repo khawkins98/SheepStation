@@ -3511,11 +3511,15 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			const uint32 scrap_type = ReadMacInt32(r->a[7] + 8);
 			const int32 scrap_len = (int32)ReadMacInt32(r->a[7] + 12);
 			/* PutScrap() ignores length <= 0 (clip_macosx64.mm), so only a
-			 * positive length names bytes to resolve. */
+			 * positive length names bytes to resolve. Cap at 64 MiB so a
+			 * crafted PutScrap length cannot trigger a multi-GiB staging alloc. */
 			if (scrap_len <= 0) {
 				PutScrap(scrap_type, nullptr, scrap_len);
 				break;
 			}
+			static constexpr int32 kMaxScrapPutBytes = 64 * 1024 * 1024;
+			if (scrap_len > kMaxScrapPutBytes)
+				break;
 			if (!hle_guest_fields_ok_access(NS_HLE_SITE(SCRAP_PUT_BUF), scrap_addr,
 			                                (uint32)scrap_len, VMGB_ACCESS_READ))
 				break;

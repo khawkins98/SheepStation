@@ -21,7 +21,9 @@
  */
 
 #include "sysdeps.h"
+#include <algorithm>
 #include <ctype.h>
+#include <vector>
 #define _UINT64
 #import <Cocoa/Cocoa.h>
 #include <ApplicationServices/ApplicationServices.h>
@@ -231,7 +233,18 @@ static TextEncoding MacDefaultTextEncoding()
 
 static NSData *ConvertToMacTextEncoding(NSAttributedString *aStr, NSArray **styleAndScriptRuns)
 {
+	static constexpr NSUInteger kMaxConvertChars = 1024 * 1024;
 	NSUInteger length = [aStr length];
+
+	if (length == 0) {
+		if (styleAndScriptRuns)
+			*styleAndScriptRuns = [NSArray array];
+		return [NSData data];
+	}
+	if (length > kMaxConvertChars) {
+		aStr = [aStr attributedSubstringFromRange:NSMakeRange(0, kMaxConvertChars)];
+		length = kMaxConvertChars;
+	}
 
 	NSMutableArray *styleRuns = [NSMutableArray array];
 
@@ -246,7 +259,7 @@ static NSData *ConvertToMacTextEncoding(NSAttributedString *aStr, NSArray **styl
 		index = NSMaxRange(attrRange);
 	}
 
-	UnicodeToTextRunInfo info;
+	UnicodeToTextRunInfo info = NULL;
 
 	OSStatus err = CreateUnicodeToTextRunInfoByScriptCode(0, NULL, &info);
 
@@ -257,37 +270,38 @@ static NSData *ConvertToMacTextEncoding(NSAttributedString *aStr, NSArray **styl
 		return [[aStr string] dataUsingEncoding:CFStringConvertEncodingToNSStringEncoding(MacDefaultTextEncoding())];
 	}
 
-	unichar chars[length];
+	std::vector<unichar> chars(length);
 
-	[[aStr string] getCharacters:chars range:NSMakeRange(0, length)];
+	[[aStr string] getCharacters:chars.data() range:NSMakeRange(0, length)];
 
-	ByteCount unicodeLength = length * sizeof(unichar);
+	const ByteCount unicodeLength = length * sizeof(unichar);
 	ByteCount bufLen = unicodeLength * 2;
-	uint8_t buf[bufLen];
-	ByteCount bytesRead;
+	std::vector<uint8_t> buf(bufLen);
+	ByteCount bytesRead = 0;
 
 	ItemCount scriptRunCount = 1601; // max number of allowed style changes
-	ScriptCodeRun scriptRuns[scriptRunCount];
+	std::vector<ScriptCodeRun> scriptRuns(scriptRunCount);
 
-	ItemCount inOffsetCount = [styleRuns count];
-	ByteOffset inOffsets[inOffsetCount];
+	const ItemCount inOffsetCount = [styleRuns count];
+	std::vector<ByteOffset> inOffsets(inOffsetCount);
 
-	if (inOffsetCount) {
-		for (NSUInteger i = 0; i < inOffsetCount; i++) {
-			NSDictionary *eachRun = [styleRuns objectAtIndex:i];
+	for (NSUInteger i = 0; i < inOffsetCount; i++) {
+		NSDictionary *eachRun = [styleRuns objectAtIndex:i];
 
-			inOffsets[i] = [[eachRun objectForKey:@"offset"] unsignedLongValue] * 2;
-		}
+		inOffsets[i] = [[eachRun objectForKey:@"offset"] unsignedLongValue] * 2;
 	}
 
-	ItemCount offsetCount;
-	ByteOffset offsets[inOffsetCount];
+	ItemCount offsetCount = 0;
+	std::vector<ByteOffset> offsets(inOffsetCount);
 
-	err = ConvertFromUnicodeToScriptCodeRun(info, unicodeLength, chars,
+	err = ConvertFromUnicodeToScriptCodeRun(info, unicodeLength, chars.data(),
 											kUnicodeTextRunMask | kUnicodeUseFallbacksMask | kUnicodeLooseMappingsMask,
-											inOffsetCount, inOffsets, &offsetCount, offsets,
-											bufLen, &bytesRead, &bufLen, buf,
-											scriptRunCount, &scriptRunCount, scriptRuns);
+											inOffsetCount, inOffsetCount ? inOffsets.data() : NULL,
+											&offsetCount, inOffsetCount ? offsets.data() : NULL,
+											bufLen, &bytesRead, &bufLen, buf.data(),
+											scriptRunCount, &scriptRunCount, scriptRuns.data());
+
+	DisposeUnicodeToTextRunInfo(&info);
 
 	if (err != noErr) {
 		if (styleAndScriptRuns)
@@ -296,40 +310,56 @@ static NSData *ConvertToMacTextEncoding(NSAttributedString *aStr, NSArray **styl
 		return [[aStr string] dataUsingEncoding:CFStringConvertEncodingToNSStringEncoding(MacDefaultTextEncoding())];
 	}
 
+	if (bufLen > buf.size())
+		bufLen = buf.size();
+
 	if (styleAndScriptRuns) {
 		NSMutableArray *runs = [NSMutableArray array];
+		const NSUInteger usableStyleCount = std::min<NSUInteger>(offsetCount, [styleRuns count]);
+		const NSUInteger usableScriptCount = std::min<NSUInteger>(scriptRunCount, scriptRuns.size());
 		NSUInteger currentStyleRun = 0;
 		NSUInteger currentScriptRun = 0;
 
-		for (NSUInteger currentOffset = 0; currentOffset < bufLen;) {
+		for (NSUInteger currentOffset = 0;
+		     currentOffset < bufLen &&
+		     currentStyleRun < usableStyleCount &&
+		     currentScriptRun < usableScriptCount;) {
 			ScriptCodeRun scriptRun = scriptRuns[currentScriptRun];
 			NSDictionary *attrs = [[styleRuns objectAtIndex:currentStyleRun] objectForKey:@"attributes"];
 
-			NSUInteger nextStyleOffset = (currentStyleRun < offsetCount - 1) ? offsets[currentStyleRun + 1] : bufLen;
-			NSUInteger nextScriptOffset = (currentScriptRun < scriptRunCount - 1) ? scriptRuns[currentScriptRun + 1].offset : bufLen;
+			NSUInteger nextStyleOffset = (currentStyleRun + 1 < usableStyleCount) ? offsets[currentStyleRun + 1] : bufLen;
+			NSUInteger nextScriptOffset = (currentScriptRun + 1 < usableScriptCount) ? scriptRuns[currentScriptRun + 1].offset : bufLen;
+			if (nextStyleOffset > bufLen)
+				nextStyleOffset = bufLen;
+			if (nextScriptOffset > bufLen)
+				nextScriptOffset = bufLen;
 
 			[runs addObject:[NSDictionary dictionaryWithObjectsAndKeys:
 							 [NSNumber numberWithUnsignedInteger:currentOffset], @"offset",
 							 [NSNumber numberWithShort:scriptRun.script], @"script",
 							 attrs, @"attributes", nil]];
 
+			NSUInteger nextOffset;
 			if (nextStyleOffset == nextScriptOffset) {
 				currentStyleRun++;
 				currentScriptRun++;
-				currentOffset = nextStyleOffset;
+				nextOffset = nextStyleOffset;
 			} else if (nextStyleOffset < nextScriptOffset) {
 				currentStyleRun++;
-				currentOffset = nextStyleOffset;
+				nextOffset = nextStyleOffset;
 			} else {
 				currentScriptRun++;
-				currentOffset = nextScriptOffset;
+				nextOffset = nextScriptOffset;
 			}
+			if (nextOffset < currentOffset)
+				break;
+			currentOffset = nextOffset;
 		}
 
 		*styleAndScriptRuns = runs;
 	}
 
-	return [NSData dataWithBytes:buf length:bufLen];
+	return [NSData dataWithBytes:buf.data() length:bufLen];
 }
 
 /*
