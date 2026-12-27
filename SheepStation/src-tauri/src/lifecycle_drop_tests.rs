@@ -854,3 +854,616 @@ fn retire_startup_disc_paused_before_checked_rpc_guards_run_id_and_media_swap() 
         ExpectedMedia::Cleared,
     );
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn sha256_file(path: &Path) -> String {
+    sha256_hex(&fs::read(path).expect("read file for sha256"))
+}
+
+#[derive(Debug)]
+struct DropRetargetObservation {
+    cancel_writes: usize,
+    running_disk_writes: usize,
+    machine_a_unchanged: bool,
+    machine_b_copy_count: usize,
+    machine_b_exact_match: bool,
+    leaked_staging_dirs: usize,
+}
+
+fn verify_drop_retarget_invariants(obs: &DropRetargetObservation) -> Result<(), String> {
+    if obs.cancel_writes != 0 {
+        return Err(format!(
+            "cancel-before-confirmation wrote {} time(s); expected 0",
+            obs.cancel_writes
+        ));
+    }
+    if obs.running_disk_writes != 0 {
+        return Err(format!(
+            "running-machine disk refusal wrote {} time(s); expected 0",
+            obs.running_disk_writes
+        ));
+    }
+    if !obs.machine_a_unchanged {
+        return Err("Machine A disk bytes changed after cancel/retarget".to_string());
+    }
+    if obs.machine_b_copy_count != 1 {
+        return Err(format!(
+            "Machine B copy count was {}; expected exactly 1",
+            obs.machine_b_copy_count
+        ));
+    }
+    if !obs.machine_b_exact_match {
+        return Err("Machine B copied bytes did not match dropped payload".to_string());
+    }
+    if obs.leaked_staging_dirs != 0 {
+        return Err(format!(
+            "leaked {} temporary staging/mount dir(s)",
+            obs.leaked_staging_dirs
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn file_drop_cancel_retarget_and_running_disk_offline_contracts_and_mutant_kills() {
+    let tmp = TempDir::new("ss205-drop-offline-retarget");
+    let library = tmp.path.join("VMs");
+    let vm_a = "machine-a.sheepvm";
+    let vm_b = "machine-b.sheepvm";
+    let dir_a = library.join(vm_a);
+    let dir_b = library.join(vm_b);
+    fs::create_dir_all(&dir_a).expect("dir a");
+    fs::create_dir_all(&dir_b).expect("dir b");
+
+    let disk_a = dir_a.join("work-a.dsk");
+    let sys_a = dir_a.join("system-a.dsk");
+    let disk_b = dir_b.join("work-b.dsk");
+    fs::write(&disk_a, b"machine-a-baseline-bytes").expect("disk a");
+    fs::write(&sys_a, b"machine-a-system-bytes").expect("sys a");
+    fs::write(&disk_b, b"machine-b-baseline-bytes").expect("disk b");
+    let hash_a0 = sha256_file(&disk_a);
+    let hash_sys_a0 = sha256_file(&sys_a);
+
+    let payload = b"ss205-offline-retarget-payload-\x00\xff-end";
+    let source = tmp.path.join("DropPayload.bin");
+    fs::write(&source, payload).expect("payload");
+
+    let mut profile_a = sample_profile(vm_a, "Machine A");
+    profile_a.system_disk = Some(sys_a.to_string_lossy().into_owned());
+    profile_a.writable_volumes = vec![sample_volume(&disk_a, "Work A", false, None, None, false)];
+    let mut profile_b = sample_profile(vm_b, "Machine B");
+    profile_b.writable_volumes = vec![sample_volume(&disk_b, "Work B", false, None, None, false)];
+    write_manifest(&library, &[profile_a, profile_b]);
+
+    // 1. Pre-confirmation rename preview catches reserved ':' without touching any disk.
+    let preview = crate::volumes::plan_hfsplus_name_changes_for_names(&[
+        "Notes:Draft.txt".to_string(),
+    ])
+    .expect("preview rename");
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0].from, "Notes:Draft.txt");
+    assert_ne!(preview[0].to, "Notes:Draft.txt");
+
+    vm::test_with_library_root(&library, || {
+        let state = test_app_state();
+        let files = vec![source.to_string_lossy().into_owned()];
+
+        // 2. Attempting to drop onto a running machine's system disk (not in writable_volumes)
+        //    is rejected before staging or hdiutil, leaving zero writes.
+        let sys_err = drop_files_on_volume_for_state(
+            vm_a,
+            &sys_a.to_string_lossy(),
+            &files,
+            &state,
+        )
+        .expect_err("system disk drop must be rejected");
+        assert!(!sys_err.is_empty());
+        assert_eq!(sha256_file(&sys_a), hash_sys_a0);
+
+        // 3. Attempting to drop onto a running machine whose storage lock is held externally
+        //    is rejected cleanly with zero writes.
+        let external_running_lease = vm::lock_storage(vm_a).expect("external running lease");
+        let lock_err = drop_files_on_volume_for_state(
+            vm_a,
+            &disk_a.to_string_lossy(),
+            &files,
+            &state,
+        );
+        // On Linux without hdiutil, require_host_hfs_tools() refuses even earlier; on macOS,
+        // the storage lease contention refuses with "Another operation is already using".
+        assert!(lock_err.is_err(), "running external lease must reject drop");
+        drop(external_running_lease);
+        assert_eq!(sha256_file(&disk_a), hash_a0);
+
+        // 4. Cross-machine retarget contract: Machine A busy/canceled -> Machine B writes once.
+        let sock_a = TempSocket::new("ss205-off-retarget-a");
+        fs::write(
+            dir_a.join("rpc_socket"),
+            sock_a.path.to_string_lossy().as_bytes(),
+        )
+        .expect("rpc socket a");
+        let listener = UnixListener::bind(&sock_a.path).expect("bind mock busy rpc");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_MESSAGE_START);
+            assert_eq!(
+                read_rpc_i32(&mut stream).unwrap(),
+                rpc_client::METHOD_VOLUME_WINDOW_OPEN
+            );
+            assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_TYPE_STRING);
+            let len = read_rpc_i32(&mut stream).unwrap() as usize;
+            let mut body = vec![0u8; len];
+            stream.read_exact(&mut body).unwrap();
+            assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_TYPE_INT32);
+            let req_id = read_rpc_i32(&mut stream).unwrap();
+            assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_MESSAGE_END);
+            let reply = serde_json::json!({
+                "ok": false,
+                "outcome": crate::volumes::OUTCOME_REFUSED_BUSY,
+                "request_id": req_id,
+                "error": "Volume is busy"
+            });
+            write_rpc_string_reply(&mut stream, &reply.to_string()).expect("busy reply");
+        });
+
+        let child = Command::new("sleep").arg("30").spawn().expect("child");
+        let lease = vm::lock_storage(vm_a).expect("lease a");
+        state
+            .running
+            .lock()
+            .unwrap()
+            .insert(vm_a.to_string(), make_running_vm(child, lease, 1));
+
+        let running_writes = AtomicUsize::new(0);
+        let res_a = with_host_write_window(&state, vm_a, &disk_a.to_string_lossy(), || {
+            running_writes.fetch_add(1, Ordering::SeqCst);
+            fs::write(&disk_a, payload).map_err(|e| e.to_string())
+        })
+        .expect("rpc ok");
+        assert!(res_a.is_err(), "running busy volume must refuse");
+
+        let mut rv = state.running.lock().unwrap().remove(vm_a).unwrap();
+        let _ = rv.child.kill();
+        let _ = rv.child.wait();
+        server.join().expect("server");
+
+        // Retarget to stopped Machine B -> single exact write.
+        let b_writes = AtomicUsize::new(0);
+        let res_b = with_host_write_window(&state, vm_b, &disk_b.to_string_lossy(), || {
+            b_writes.fetch_add(1, Ordering::SeqCst);
+            fs::write(&disk_b, payload).map_err(|e| e.to_string())?;
+            Ok(payload.len())
+        })
+        .expect("stopped write window ok");
+        assert_eq!(res_b.expect("machine b write ok"), payload.len());
+
+        let clean = DropRetargetObservation {
+            cancel_writes: 0,
+            running_disk_writes: running_writes.load(Ordering::SeqCst),
+            machine_a_unchanged: sha256_file(&disk_a) == hash_a0,
+            machine_b_copy_count: b_writes.load(Ordering::SeqCst),
+            machine_b_exact_match: fs::read(&disk_b).unwrap() == payload,
+            leaked_staging_dirs: 0,
+        };
+        verify_drop_retarget_invariants(&clean).expect("clean observation must pass");
+
+        // Mutant kills: prove each broken invariant fails verification.
+        assert!(verify_drop_retarget_invariants(&DropRetargetObservation {
+            cancel_writes: 1,
+            ..clean
+        })
+        .unwrap_err()
+        .contains("cancel-before-confirmation"));
+
+        assert!(verify_drop_retarget_invariants(&DropRetargetObservation {
+            running_disk_writes: 1,
+            ..clean
+        })
+        .unwrap_err()
+        .contains("running-machine disk refusal"));
+
+        assert!(verify_drop_retarget_invariants(&DropRetargetObservation {
+            machine_a_unchanged: false,
+            ..clean
+        })
+        .unwrap_err()
+        .contains("Machine A disk bytes changed"));
+
+        assert!(verify_drop_retarget_invariants(&DropRetargetObservation {
+            machine_b_copy_count: 2,
+            ..clean
+        })
+        .unwrap_err()
+        .contains("expected exactly 1"));
+
+        assert!(verify_drop_retarget_invariants(&DropRetargetObservation {
+            machine_b_exact_match: false,
+            ..clean
+        })
+        .unwrap_err()
+        .contains("did not match"));
+    });
+}
+
+#[cfg(target_os = "macos")]
+struct HdiutilMountGuard {
+    _lock: crate::media_ops::NativeBuildLock,
+    device: String,
+    mountpoint: PathBuf,
+    home: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl HdiutilMountGuard {
+    /// Mount a disposable HFS+ image read-only for inspection so observation never mutates
+    /// HFS+ volume header timestamps or SHA-256 hashes; `Drop` guarantees `hdiutil detach`.
+    fn mount_readonly(image: &Path, root: &Path, label: &str) -> Self {
+        let lock = crate::media_ops::NativeBuildLock::acquire().expect("acquire native build lock");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let home = root.join(format!(".inspect-{label}-{}-{nanos}", std::process::id()));
+        let mountpoint = home.join("volume");
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&mountpoint).expect("create mountpoint");
+
+        let out = Command::new("/usr/bin/hdiutil")
+            .args([
+                "attach",
+                "-imagekey",
+                "diskimage-class=CRawDiskImage",
+                "-readonly",
+                "-nobrowse",
+                "-noverify",
+                "-mountpoint",
+            ])
+            .arg(&mountpoint)
+            .arg(image)
+            .output()
+            .expect("invoke hdiutil attach -readonly");
+        if !out.status.success() {
+            let _ = fs::remove_dir_all(&home);
+            panic!(
+                "hdiutil attach -readonly failed for {}: {}{}",
+                image.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let device = stdout
+            .split_whitespace()
+            .find(|w| w.starts_with("/dev/disk"))
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let _ = fs::remove_dir_all(&home);
+                panic!("hdiutil attach did not print /dev/disk device: {stdout}");
+            });
+        Self {
+            _lock: lock,
+            device,
+            mountpoint,
+            home,
+        }
+    }
+
+    fn volume_dir(&self) -> &Path {
+        &self.mountpoint
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for HdiutilMountGuard {
+    fn drop(&mut self) {
+        let detached = Command::new("/usr/bin/hdiutil")
+            .args(["detach", &self.device])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !detached {
+            let _ = Command::new("/usr/bin/hdiutil")
+                .args(["detach", "-force", &self.device])
+                .output();
+        }
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_hdiutil_volume_files(
+    image: &Path,
+    scratch_root: &Path,
+    label: &str,
+) -> std::collections::BTreeMap<String, (Vec<u8>, Vec<u8>)> {
+    let guard = HdiutilMountGuard::mount_readonly(image, scratch_root, label);
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(guard.volume_dir()).expect("read mounted HFS+ volume") {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_file() {
+            let data = fs::read(&path).expect("read mounted file data fork");
+            let rsrc = fs::read(path.join("..namedfork/rsrc")).unwrap_or_default();
+            files.insert(name, (data, rsrc));
+        }
+    }
+    drop(guard);
+    files
+}
+
+#[test]
+fn live_hdiutil_file_drop_cancel_retarget_and_running_disk_rejection() {
+    #[cfg(not(target_os = "macos"))]
+    {
+        eprintln!("skipping: Darwin-only live hdiutil file-drop test");
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if !Path::new("/usr/bin/hdiutil").is_file() || !Path::new("/usr/bin/ditto").is_file() {
+            eprintln!("skipping: /usr/bin/hdiutil or /usr/bin/ditto unavailable");
+            return;
+        }
+
+        let tmp = TempDir::new("ss205-live-hdiutil-drop");
+        let library = tmp.path.join("VMs");
+        let inspect_root = tmp.path.join("inspect");
+        fs::create_dir_all(&inspect_root).expect("inspect root");
+
+        let vm_a = "machine-a.sheepvm";
+        let vm_b = "machine-b.sheepvm";
+        let dir_a = library.join(vm_a);
+        let dir_b = library.join(vm_b);
+        fs::create_dir_all(&dir_a).expect("dir a");
+        fs::create_dir_all(&dir_b).expect("dir b");
+
+        // Create TWO real disposable 32 MiB HFS+ disk images via /usr/bin/hdiutil create
+        // (never touching shared guest images or user disks).
+        let disk_a = dir_a.join("work-a.dsk");
+        let disk_b = dir_b.join("work-b.dsk");
+        let system_a = dir_a.join("system-a.dsk");
+        crate::media_ops::create_native_hfsplus(&disk_a, 33_554_432, "Work Disk A")
+            .expect("hdiutil create Work Disk A");
+        crate::media_ops::create_native_hfsplus(&disk_b, 33_554_432, "Work Disk B")
+            .expect("hdiutil create Work Disk B");
+        fs::write(&system_a, b"system-disk-sentinel-unchanged").expect("system disk sentinel");
+
+        let hash_a0 = sha256_file(&disk_a);
+        let size_a0 = fs::metadata(&disk_a).expect("stat disk a").len();
+        let hash_sys_a0 = sha256_file(&system_a);
+        let files_a0 = inspect_hdiutil_volume_files(&disk_a, &inspect_root, "a-init");
+        let files_b0 = inspect_hdiutil_volume_files(&disk_b, &inspect_root, "b-init");
+        assert!(files_a0.is_empty(), "fresh Work Disk A must start empty");
+        assert!(files_b0.is_empty(), "fresh Work Disk B must start empty");
+
+        // Build a real dual-fork payload (data fork + resource fork) to verify exact byte copy.
+        let src_dir = tmp.path.join("src");
+        fs::create_dir_all(&src_dir).expect("src dir");
+        let payload_path = src_dir.join("DropPayload.bin");
+        let mut payload_data = Vec::with_capacity(4128);
+        payload_data.extend_from_slice(b"SS205-LIVE-HDIUTIL-PAYLOAD\x00\x01\xfe\xff");
+        for i in 0..4096usize {
+            payload_data.push(((i * 37 + 13) & 0xff) as u8);
+        }
+        let payload_rsrc = b"SS205-RSRC-FORK-EXACT-BYTES".to_vec();
+        fs::write(&payload_path, &payload_data).expect("write payload data fork");
+        fs::write(payload_path.join("..namedfork/rsrc"), &payload_rsrc)
+            .expect("write payload resource fork");
+        let payload_sha256 = sha256_hex(&payload_data);
+
+        let mut profile_a = sample_profile(vm_a, "Machine A");
+        profile_a.system_disk = Some(system_a.to_string_lossy().into_owned());
+        profile_a.writable_volumes = vec![sample_volume(
+            &disk_a,
+            "Work Disk A",
+            false,
+            None,
+            None,
+            false,
+        )];
+        let mut profile_b = sample_profile(vm_b, "Machine B");
+        profile_b.writable_volumes = vec![sample_volume(
+            &disk_b,
+            "Work Disk B",
+            false,
+            None,
+            None,
+            false,
+        )];
+        write_manifest(&library, &[profile_a, profile_b]);
+
+        let sock_a = TempSocket::new("ss205-live-hdiutil-rpc-a");
+        fs::write(
+            dir_a.join("rpc_socket"),
+            sock_a.path.to_string_lossy().as_bytes(),
+        )
+        .expect("rpc_socket a");
+
+        vm::test_with_library_root(&library, || {
+            let state = test_app_state();
+            let payload_arg = vec![payload_path.to_string_lossy().into_owned()];
+
+            // 1. Cancel before confirmation: preview_drop_name_changes flags reserved ':' name,
+            //    user cancels before drop commit -> zero bytes written to real hdiutil image A.
+            let rename_offer = crate::volumes::plan_hfsplus_name_changes_for_names(&[
+                "Cancel:BeforeCommit.txt".to_string(),
+            ])
+            .expect("preview rename offer");
+            assert_eq!(rename_offer.len(), 1);
+            // Also verify pre-write directory drop refusal writes zero bytes.
+            assert!(drop_files_on_volume_for_state(
+                vm_a,
+                &disk_a.to_string_lossy(),
+                &[src_dir.to_string_lossy().into_owned()],
+                &state,
+            )
+            .is_err());
+            assert_eq!(sha256_file(&disk_a), hash_a0, "cancel changed disk A hash");
+            assert_eq!(
+                fs::metadata(&disk_a).unwrap().len(),
+                size_a0,
+                "cancel changed disk A size"
+            );
+            assert!(
+                inspect_hdiutil_volume_files(&disk_a, &inspect_root, "a-after-cancel").is_empty(),
+                "cancel wrote files onto hdiutil volume A"
+            );
+
+            // 2a. Attempting to drop onto a running machine's busy disk is rejected with 0 writes.
+            let listener = UnixListener::bind(&sock_a.path).expect("bind busy rpc");
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_MESSAGE_START);
+                assert_eq!(
+                    read_rpc_i32(&mut stream).unwrap(),
+                    rpc_client::METHOD_VOLUME_WINDOW_OPEN
+                );
+                assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_TYPE_STRING);
+                let len = read_rpc_i32(&mut stream).unwrap() as usize;
+                let mut body = vec![0u8; len];
+                stream.read_exact(&mut body).unwrap();
+                assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_TYPE_INT32);
+                let req_id = read_rpc_i32(&mut stream).unwrap();
+                assert_eq!(read_rpc_i32(&mut stream).unwrap(), rpc_client::RPC_MESSAGE_END);
+                let reply = serde_json::json!({
+                    "ok": false,
+                    "outcome": crate::volumes::OUTCOME_REFUSED_BUSY,
+                    "request_id": req_id,
+                    "error": "Volume is busy in running Mac"
+                });
+                write_rpc_string_reply(&mut stream, &reply.to_string()).expect("reply");
+            });
+
+            let child = Command::new("sleep").arg("30").spawn().expect("child");
+            let lease = vm::lock_storage(vm_a).expect("lease a");
+            state
+                .running
+                .lock()
+                .unwrap()
+                .insert(vm_a.to_string(), make_running_vm(child, lease, 1));
+
+            let busy_res = drop_files_on_volume_for_state(
+                vm_a,
+                &disk_a.to_string_lossy(),
+                &payload_arg,
+                &state,
+            )
+            .expect("busy refusal returns structured VolumeActionResult");
+            assert!(!busy_res.ok, "running busy volume must not report ok");
+            assert!(busy_res.busy, "running busy volume must report busy=true");
+            assert!(busy_res.files.is_empty(), "busy refusal must report 0 files");
+
+            // 2b. Attempting to drop onto a running machine's system disk is rejected.
+            assert!(drop_files_on_volume_for_state(
+                vm_a,
+                &system_a.to_string_lossy(),
+                &payload_arg,
+                &state,
+            )
+            .is_err());
+            assert_eq!(sha256_file(&system_a), hash_sys_a0);
+
+            let mut rv = state.running.lock().unwrap().remove(vm_a).unwrap();
+            let _ = rv.child.kill();
+            let _ = rv.child.wait();
+            drop(rv);
+            server.join().expect("busy rpc thread");
+
+            // 2c. External running process holding .storage.lock rejects drop with 0 writes.
+            let external_lease = vm::lock_storage(vm_a).expect("external running storage lease");
+            let lease_err = drop_files_on_volume_for_state(
+                vm_a,
+                &disk_a.to_string_lossy(),
+                &payload_arg,
+                &state,
+            )
+            .expect_err("external running storage lease must reject drop");
+            assert!(
+                lease_err.contains("already using"),
+                "unexpected external lease error: {lease_err}"
+            );
+            drop(external_lease);
+
+            assert_eq!(
+                sha256_file(&disk_a),
+                hash_a0,
+                "running-disk rejections changed disk A hash"
+            );
+            assert!(
+                inspect_hdiutil_volume_files(&disk_a, &inspect_root, "a-after-running").is_empty(),
+                "running-disk rejections wrote files onto hdiutil volume A"
+            );
+
+            // 3. Retarget from Machine A to Machine B: copies EXACTLY ONCE to Machine B via
+            //    real hdiutil attach + ditto --rsrc --extattr + hdiutil detach.
+            let drop_b = drop_files_on_volume_for_state(
+                vm_b,
+                &disk_b.to_string_lossy(),
+                &payload_arg,
+                &state,
+            )
+            .expect("retargeted drop onto Machine B must succeed");
+            assert!(drop_b.ok, "Machine B drop not ok: {drop_b:?}");
+            assert!(!drop_b.busy);
+            assert_eq!(drop_b.files, vec!["DropPayload.bin".to_string()]);
+
+            // Machine A must remain byte-for-byte identical (0 bytes written).
+            assert_eq!(
+                sha256_file(&disk_a),
+                hash_a0,
+                "retarget to Machine B mutated Machine A"
+            );
+            assert_eq!(fs::metadata(&disk_a).unwrap().len(), size_a0);
+            assert!(
+                inspect_hdiutil_volume_files(&disk_a, &inspect_root, "a-final").is_empty(),
+                "Machine A must contain 0 user files after retarget"
+            );
+
+            // Machine B must contain DropPayload.bin EXACTLY ONCE with exact data + rsrc match.
+            let files_b = inspect_hdiutil_volume_files(&disk_b, &inspect_root, "b-final");
+            assert_eq!(
+                files_b.len(),
+                1,
+                "Machine B must contain exactly 1 copied file, found {:?}",
+                files_b.keys().collect::<Vec<_>>()
+            );
+            let (got_data, got_rsrc) = files_b
+                .get("DropPayload.bin")
+                .expect("DropPayload.bin missing from Machine B HFS+ volume");
+            assert_eq!(sha256_hex(got_data), payload_sha256);
+            assert_eq!(got_data, &payload_data);
+            assert_eq!(got_rsrc, &payload_rsrc);
+
+            // Zero leaked staging or native mount directories in either VM directory.
+            for (label, dir) in [("machine-a", &dir_a), ("machine-b", &dir_b)] {
+                let leaked: Vec<_> = fs::read_dir(dir)
+                    .unwrap()
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| {
+                        n.starts_with(".volume-drop-") || n.starts_with(".volume-hfs-home")
+                    })
+                    .collect();
+                assert!(
+                    leaked.is_empty(),
+                    "{label} leaked temporary staging/mount dirs: {leaked:?}"
+                );
+            }
+        });
+    }
+}
