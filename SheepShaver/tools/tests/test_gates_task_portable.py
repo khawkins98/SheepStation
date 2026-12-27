@@ -3419,7 +3419,10 @@ class ToolsTierScope(unittest.TestCase):
              "SheepShaver/tools/tests/test_xlate_leaf_nosimd.py (executed by build-ss/test-jit)\n"),
             (("SheepShaver/tools/tests/test_nk_dr_stack_transition_observer.py", "SheepShaver/src/Unix/about_window_unix.cpp"), 3,
              "SheepShaver/tools/tests/test_nk_dr_stack_transition_observer.py\n"),
-            ((".github/workflows/tool-tests.yml",), 1, ".github/workflows/tool-tests.yml\n"),
+            ((".github/workflows/e2e-harness.yml", ".github/workflows/tool-tests.yml",
+              ".github/workflows/custom.yaml"), 0, ""),
+            ((".github/workflows/helper.sh",), 1, ".github/workflows/helper.sh\n"),
+            ((".github/CODEOWNERS",), 1, ".github/CODEOWNERS\n"),
         ]
         for paths, want_rc, want_out in cases:
             for commit in (False, True):
@@ -3543,6 +3546,70 @@ class ToolsTierScope(unittest.TestCase):
         # Any other policy path in the same diff still escalates.
         self.assertIn("FULL (policy surface changed: tools/gates.sh)", both.stdout)
         self.assertNotIn("gate selector tests", both.stdout)
+
+    def test_workflow_yaml_admitted_unless_registered_observer(self):
+        # Non-observer workflow YAML edits run the tools tier (includes
+        # test_workflow_runner_safety and tool-tests inventory), while any
+        # workflow listed in tools/observer-tier-surfaces.txt still escalates.
+        for commit in (False, True):
+            with self.subTest(case="non-observer", commit=commit):
+                tmp, root = self.fixture()
+                try:
+                    for rel in (".github/workflows/e2e-harness.yml", ".github/workflows/custom.yaml"):
+                        self.edit(root, rel, commit=commit)
+                    scope = self.scope(root)
+                    env = {**os.environ}
+                    env.pop("GATES_LIB_ONLY", None)
+                    auto = subprocess.run(
+                        ["bash", str(root / "tools/gates.sh"), "auto", "--print-only"],
+                        cwd=root, env=env, text=True, capture_output=True, timeout=120,
+                    )
+                finally:
+                    tmp.cleanup()
+                self.assertEqual((scope.returncode, scope.stdout), (0, ""), scope.stderr)
+                self.assertEqual(auto.returncode, 0, auto.stderr)
+                self.assertEqual(auto.stdout.strip(), "tools", auto.stderr)
+
+        registered_workflows = [
+            line for line in (ROOT / "tools/observer-tier-surfaces.txt").read_text().splitlines()
+            if line.startswith(".github/workflows/")
+        ]
+        obs_workflow = registered_workflows[0] if registered_workflows else ".github/workflows/e2e-harness.yml"
+        for commit in (False, True):
+            with self.subTest(case="observer-workflow", commit=commit):
+                tmp, root = self.fixture()
+                try:
+                    if not registered_workflows:
+                        registry = root / "tools/observer-tier-surfaces.txt"
+                        registry.write_text(registry.read_text() + obs_workflow + "\n")
+                        wf = root / obs_workflow
+                        wf.parent.mkdir(parents=True, exist_ok=True)
+                        wf.write_text("baseline\n")
+                        subprocess.run(["git", "add", "tools/observer-tier-surfaces.txt", obs_workflow],
+                                       cwd=root, check=True, timeout=60)
+                        subprocess.run(["git", "commit", "-qm", "register workflow observer"],
+                                       cwd=root, check=True, timeout=60)
+                        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
+                                       cwd=root, check=True, timeout=60)
+                    self.edit(root, obs_workflow, commit=commit)
+                    scope = self.scope(root)
+                    env = {**os.environ, "GATES_TMPDIR": str(root / ".git/gate-logs")}
+                    env.pop("GATES_LIB_ONLY", None)
+                    cli = subprocess.run(
+                        ["bash", str(root / "tools/gates.sh"), "tools"],
+                        cwd=root, env=env, text=True, capture_output=True, timeout=60,
+                    )
+                    auto = subprocess.run(
+                        ["bash", str(root / "tools/gates.sh"), "auto", "--print-only"],
+                        cwd=root, env=env, text=True, capture_output=True, timeout=120,
+                    )
+                finally:
+                    tmp.cleanup()
+                self.assertEqual((scope.returncode, scope.stdout), (3, f"{obs_workflow}\n"), scope.stderr)
+                self.assertEqual(cli.returncode, 2, cli.stdout + cli.stderr)
+                self.assertIn("tools/gates.sh task-observer", cli.stderr)
+                self.assertEqual(auto.returncode, 0, auto.stderr)
+                self.assertEqual(auto.stdout.strip(), "task-observer", auto.stderr)
 
     def test_build_inputs_list_covers_every_tool_the_build_executes(self):
         # The allow-list trusts that no SheepShaver/tools file feeds build-ss or
@@ -4067,10 +4134,12 @@ class AutoTierSelection(unittest.TestCase):
             (("README.md", "docs/guide.md", ".github/ISSUE_TEMPLATE/config.yml"), "docs"),
             # addresses.tsv is refused by docs, admitted by tools (runs test-addresses-tsv)
             (("docs/newworld-boot/addresses.tsv",), "tools"),
-            # Tools + manifests + docs -> tools
+            # Tools + manifests + workflow YAML + docs -> tools
             (("tools/check_doc_links.py", "SheepShaver/tools/core/ss-slot-boot.sh",
               "SheepShaver/mk/test-tools-ci.txt", "SheepShaver/mk/test-sheep.txt",
+              ".github/workflows/e2e-harness.yml", ".github/workflows/custom.yaml",
               "docs/guide.md"), "tools"),
+            ((".github/workflows/helper.sh",), "task"),
             (("SheepShaver/tools/core/vde-guest-peer.cpp",), "host-cpp"),
             # host-cpp + docs -> host-cpp
             (("SheepShaver/src/sheepssl/sheepssl_test.cpp", "SheepShaver/mk/host-tools.mk",
