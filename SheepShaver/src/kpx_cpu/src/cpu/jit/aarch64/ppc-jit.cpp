@@ -671,10 +671,10 @@ static void retry_line_refresh(int index)
     }
     retry_line_owners[retry_line_count++] = {index, e.pc};
 }
-static bool retry_line_preflight(uint32_t start, uint32_t end)
+static bool retry_line_preflight(uint32_t start, uint64_t end)
 {
     if (!retry_line_enabled() || retry_line_refused ||
-        start != retry_line_start || end != retry_line_end) return false;
+        start != retry_line_start || end != (uint64_t)retry_line_end) return false;
     /* Validate the entire set before any code pointer or chain is changed.
      * Pool-slot rollover is reset in jit_bc_flush, including metadata-only flush. */
     for (unsigned i = 0; i < retry_line_count; ++i) {
@@ -7653,10 +7653,10 @@ static bool jit_retry_tail_metadata(int i,const jit_bc_entry *e,bool dormant) {
         e->n_insns==(int)jit_retry_tail_shape[i].n && e->complete && b.unchained && b.code && b.end>b.code &&
         (uint8_t*)b.code>=jit_cache_base && b.end<=jit_cache_wp;
 }
-static void jit_retry_tail_retire(jit_bc_entry *e,uint32_t start,uint32_t end) {
+static void jit_retry_tail_retire(jit_bc_entry *e,uint32_t start,uint64_t end) {
     if(!jit_retry_tail_enabled)return;const int i=jit_retry_tail_slot(e->pc);if(i<0)return;
     auto &b=jit_retry_tail[i];
-    if(start!=0x00f15920u || end!=0x00f15940u){b={};return;}
+    if(start!=0x00f15920u || end!=0x00f15940ull){b={};return;}
     if(!jit_retry_tail_metadata(i,e,false) || !jit_retained_body_same_context(b.context,jit_retained_body_context()) ||
         !jit_retry_tail_source(i,b.ram,b.ram_size)) {++jit_retry_tail_refused;jit_retry_tail_note(jit_retry_tail_total.refused,i);b={};return;}
     b.dormant=true;++jit_retry_tail_dormant;
@@ -8898,7 +8898,7 @@ bool ppc_jit_aarch64_is_xlate_mapped_compilable(uint32_t pc, uint32_t msr, uint3
 #endif
 }
 
-void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end)
+void ppc_jit_aarch64_invalidate_range(uint32_t start, uint64_t end)
 {
 	ppc_jit_aarch64_invalidate_range_profiled(start, end, NULL);
 }
@@ -9086,7 +9086,7 @@ static bool jit_invalidation_page_index_enabled(void) {
 	return s_jit_invalidation_page_index != 0;
 }
 
-void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
+void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint64_t end,
 	ppc_jit_invalidation_effect *effect)
 {
 	/* Range-based JIT block invalidation for icbi/isync handling.
@@ -9103,8 +9103,10 @@ void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
 	if (effect)
 		memset(effect, 0, sizeof(*effect));
 	jit_bc_ensure_init();
-	if (end <= start)
+	if (end <= (uint64_t)start)
 		return;
+	if (end > UINT64_C(0x100000000))
+		end = UINT64_C(0x100000000);
 	const bool indexed = jit_invalidation_indexed_enabled();
 	const bool block_indexed = jit_invalidation_block_indexed_enabled();
 	const bool page_index = jit_invalidation_page_index_enabled();
@@ -9419,11 +9421,12 @@ void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
 			if (expected != actual) {
 				fprintf(stderr,
 				        "[JIT-INVALIDATION-SHADOW] FAIL kind=block call=%llu "
-				        "generation=%llu range=%08x-%08x index=%d pc=%08x "
+				        "generation=%llu range=%08x-%08llx index=%d pc=%08x "
 				        "legacy=%u production=%u; audit disabled without "
 				        "changing production execution\n",
 				        (unsigned long long)jit_invalidation_shadow.calls + 1u,
-				        (unsigned long long)jit_cache_generation_load(), start, end,
+				        (unsigned long long)jit_cache_generation_load(), start,
+				        (unsigned long long)end,
 				        i, jit_bc_pool[i].pc, expected, actual);
 				jit_invalidation_shadow.failed = true;
 				shadow_audit = false;
@@ -9441,11 +9444,12 @@ void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
 				if (expected != actual) {
 					fprintf(stderr,
 					        "[JIT-INVALIDATION-SHADOW] FAIL kind=chain call=%llu "
-					        "generation=%llu range=%08x-%08x index=%d target=%08x "
+					        "generation=%llu range=%08x-%08llx index=%d target=%08x "
 					        "legacy=%u production=%u; audit disabled without "
 					        "changing production execution\n",
 					        (unsigned long long)jit_invalidation_shadow.calls + 1u,
-					        (unsigned long long)jit_cache_generation_load(), start, end,
+					        (unsigned long long)jit_cache_generation_load(), start,
+					        (unsigned long long)end,
 					        i, chain_site_pool[i].target_pc, expected, actual);
 					jit_invalidation_shadow.failed = true;
 					shadow_audit = false;
@@ -9536,14 +9540,14 @@ void ppc_jit_aarch64_register_boot_owned_range(uint32_t guest_base, uint32_t siz
 	jit_boot_owned_ranges[jit_boot_owned_range_count++] = {guest_base, size};
 	/* Registration can occur after dispatcher initialization.  Revert chains
 	 * and discard any block compiled before ownership became known. */
-	ppc_jit_aarch64_invalidate_range(guest_base, guest_base + size);
+	ppc_jit_aarch64_invalidate_range(guest_base, (uint64_t)guest_base + (uint64_t)size);
 }
 
 void ppc_jit_aarch64_clear_boot_owned_ranges(void)
 {
 	for (int i = 0; i < jit_boot_owned_range_count; ++i)
 		ppc_jit_aarch64_invalidate_range(jit_boot_owned_ranges[i].base,
-			jit_boot_owned_ranges[i].base + jit_boot_owned_ranges[i].size);
+			(uint64_t)jit_boot_owned_ranges[i].base + (uint64_t)jit_boot_owned_ranges[i].size);
 	jit_boot_owned_range_count = 0;
 }
 

@@ -78,10 +78,20 @@ class XlateS3Pr1Wiring(unittest.TestCase):
                 code = re.sub(r"//[^\n]*", " ", re.sub(r"/\*.*?\*/", " ", body, flags=re.S))
                 first = code[code.index("{") + 1:].lstrip()
                 # #3117: the opt-in privileged-instruction gate may come first (a 7400 checks
-                # privilege before the instruction does anything); nothing else may.
+                # privilege before the instruction does anything). For tlbie/tlbia, flushing
+                # a pending deferred icbi range and clearing lwarx reserve_valid precede the
+                # unarmed no-op; nothing else may.
                 gate = "NS_WP4_PRIVILEGED_GATE(opcode);"
                 if first.startswith(gate):
                     first = first[len(gate):].lstrip()
+                if name in ("tlbie", "tlbia"):
+                    m_pre = re.match(
+                        r"if \(__builtin_expect\(cache_range\.start != cache_range\.end, false\)\)\s*"
+                        r"execute_invalidate_cache_range\(\(uint32\)pc\(\), 1\);\s*"
+                        r"regs\(\)\.reserve_valid = 0;\s*",
+                        first, re.S)
+                    if m_pre:
+                        first = first[m_pre.end():]
                 arm = re.match(r"if \(__builtin_expect\(ns_xlate_armed == 0, 1\)\) \{(.*?)\n\t\}",
                                first, re.S)
                 self.assertIsNotNone(arm, first[:160])

@@ -284,11 +284,12 @@ bool powerpc_cpu::le_scalar(uint32 opcode, uint32 ea, unsigned size, bool store,
 	return true;
 }
 
-/* Alignment interrupt, vector 0x600: SRR0 = this instruction, SRR1 = masked MSR (keeps
- * LE so rfi returns to LE), handler MSR from ILE, DAR = the instruction's EA (unmunged),
- * DSISR per PEM Table 6-14. Raised before any register or memory effect.
- * Foreign delivery validates the installed stub before publishing the frame. */
-void powerpc_cpu::le_alignment_interrupt(uint32 opcode, uint32 ea, const char *why)
+/* Shared Alignment interrupt delivery, vector 0x600: SRR0 = this instruction,
+ * SRR1 = masked MSR (keeps LE so rfi returns to LE), handler MSR from ILE,
+ * DAR = the instruction's EA (unmunged), DSISR per PEM Table 6-14. Raised before
+ * any register or memory effect. Foreign delivery validates the installed stub
+ * before publishing the frame. */
+void powerpc_cpu::deliver_alignment_interrupt(uint32 opcode, uint32 ea, const char *site)
 {
 	ExcEntryTable table = {};
 	table.alignment_entry = ExcAlignmentVectorPC(regs().msr);
@@ -299,12 +300,18 @@ void powerpc_cpu::le_alignment_interrupt(uint32 opcode, uint32 ea, const char *w
 	ExcEntryPlan entry(t, ExcEntryPlan::WriteDarDsisr);
 	entry.dar = ea;
 	entry.dsisr = ExcAlignmentSyndrome(opcode);
+	apply_exception_entry(entry, "HOST_ALIGN", site);
+}
+
+void powerpc_cpu::le_alignment_interrupt(uint32 opcode, uint32 ea, const char *why)
+{
+	const uint32 faulting_pc = pc();
+	deliver_alignment_interrupt(opcode, ea, "le_alignment");
 	const uint64 n = ++s_ppc_le.align_irq;
 	if (n <= 16)
 		fprintf(stderr, "[PPC-LE] ALIGN #%llu pc=%08x op=%08x dar=%08x dsisr=%08x "
-		        "vector=%08x srr1=%08x why=%s\n", (unsigned long long)n, pc(), opcode,
-		        entry.dar, entry.dsisr, t.pc, t.srr1, why);
-	apply_exception_entry(entry, "HOST_ALIGN", "le_alignment");
+		        "vector=%08x srr1=%08x why=%s\n", (unsigned long long)n, faulting_pc, opcode,
+		        regs().dar, regs().dsisr, pc(), regs().srr1, why);
 }
 
 static inline uint64 ppc_le_bswap(uint64 v, unsigned size)

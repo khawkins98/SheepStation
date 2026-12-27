@@ -696,6 +696,115 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 			        raw[PPCR_GPR(10) / 4], dsisr_keep, dar_keep, srr0_keep, lmw_pc);
 	}
 
+	/* 10. Real-PTE 2-page lswi/stswi straddle completion (upfront DR=1 slow-exit
+	 *     to execute_load_string / execute_store_string across discontiguous frames). */
+	{
+		auto X31 = [](uint32_t rt, uint32_t ra, uint32_t nb, uint32_t xo) -> uint32_t {
+			return (31u << 26) | ((rt & 31u) << 21) | ((ra & 31u) << 16) |
+			       ((nb & 31u) << 11) | ((xo & 0x3ffu) << 1);
+		};
+		clear_htab();
+		install_pte(P1_EA, P1_PA >> 12, 0x2u);
+		install_pte(P2_EA, P2_PA >> 12, 0x2u);
+		memset(h->low_ram + P1_PA, 0x11, 0x1000u);
+		memset(h->low_ram + P2_PA, 0x22, 0x1000u);
+		seed_poison();
+		s_xl_straddle = 1;
+		s_xl_multi_fast = 1;
+		s_xl_fast_hit = 1;
+		s_xl_fast_tight = 1;
+		s_xl_cold_flush = 1;
+		s_xl_hot_cold = 1;
+		flush_caches();
+
+		/* stswi r28, r4, 16 at P1_EA+0xff9 (7 bytes on P1, 9 bytes on P2), then lswi r24, r4, 16 */
+		put_ram(CODE_A + 0x00u, X31(28, 4, 16, 725)); /* stswi r28, r4, 16 */
+		put_ram(CODE_A + 0x04u, X31(24, 4, 16, 597)); /* lswi  r24, r4, 16 */
+		put_ram(CODE_A + 0x08u, B_rel(CODE_A + 0x08u, SENTINEL));
+		put_ram(SENTINEL, 0x00000000u);
+
+		memset(raw, 0, PPCR_MSR);
+		raw[PPCR_GPR(4) / 4] = P1_EA + 0xff9u;
+		raw[PPCR_GPR(28) / 4] = 0x11223344u;
+		raw[PPCR_GPR(29) / 4] = 0x55667788u;
+		raw[PPCR_GPR(30) / 4] = 0x99aabbcdu;
+		raw[PPCR_GPR(31) / 4] = 0xddeeff01u;
+		raw[PPCR_PC / 4] = CODE_A;
+		raw[PPCR_MSR / 4] = 0x00000010u;
+		h->clear_fault_regs(h->ctx);
+		h->exec(h->ctx, CODE_A);
+		const bool ok_swi =
+			check_poison() &&
+			raw[PPCR_GPR(24) / 4] == 0x11223344u &&
+			raw[PPCR_GPR(25) / 4] == 0x55667788u &&
+			raw[PPCR_GPR(26) / 4] == 0x99aabbcdu &&
+			raw[PPCR_GPR(27) / 4] == 0xddeeff01u &&
+			h->low_ram[P1_PA + 0xff9u] == 0x11 && h->low_ram[P1_PA + 0xfffu] == 0x77 &&
+			h->low_ram[P2_PA + 0x000u] == 0x88 && h->low_ram[P2_PA + 0x008u] == 0x01;
+		if (require(ok_swi, "swi-straddle-ok"))
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] case=swi-straddle-ok PASS\n");
+	}
+
+	/* 11. Real-PTE 2-page lswi (unmapped P2) & stswi (RO P2) DSI parity */
+	{
+		auto X31 = [](uint32_t rt, uint32_t ra, uint32_t nb, uint32_t xo) -> uint32_t {
+			return (31u << 26) | ((rt & 31u) << 21) | ((ra & 31u) << 16) |
+			       ((nb & 31u) << 11) | ((xo & 0x3ffu) << 1);
+		};
+		/* lswi r3, r10, 32 at P1_EA+0xff0 (P2 unmapped; r10 in load range!) */
+		clear_htab();
+		install_pte(P1_EA, P1_PA >> 12, 0x2u);
+		for (uint32_t i = 0; i < 4u; ++i)
+			put_low(P1_PA + 0xff0u + i * 4u, 0x66660001u + i);
+		flush_caches();
+
+		put_ram(CODE_A + 0x00u, X31(3, 10, 0, 597)); /* lswi r3, r10, 32 (nb=0 -> 32) */
+		put_ram(CODE_A + 0x04u, B_rel(CODE_A + 0x04u, SENTINEL));
+		put_ram(SENTINEL, 0x00000000u);
+
+		memset(raw, 0, PPCR_MSR);
+		raw[PPCR_GPR(10) / 4] = P1_EA + 0xff0u;
+		raw[PPCR_PC / 4] = CODE_A;
+		raw[PPCR_MSR / 4] = 0x00000010u;
+		h->clear_fault_regs(h->ctx);
+		h->exec(h->ctx, CODE_A);
+		uint32_t dsisr_l = 0, dar_l = 0, srr0_l = 0, srr1_l = 0;
+		h->read_fault_regs(h->ctx, &dsisr_l, &dar_l, &srr0_l, &srr1_l);
+		const bool ok_ldsi = (dsisr_l == 0x40000000u) && (dar_l == P2_EA) && (srr0_l == CODE_A);
+		if (require(ok_ldsi, "lswi-straddle-p2-dsi"))
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] case=lswi-straddle-p2-dsi PASS dar=%08x srr0=%08x\n",
+			        dar_l, srr0_l);
+
+		/* stswi r28, r4, 16 at P1_EA+0xff8 (P1 RW, P2 RO) */
+		clear_htab();
+		install_pte(P1_EA, P1_PA >> 12, 0x2u);
+		install_pte(P2_EA, P2_PA >> 12, 0x3u); /* RO */
+		memset(h->low_ram + P1_PA, 0x3a, 0x1000u);
+		memset(h->low_ram + P2_PA, 0x4b, 0x1000u);
+		flush_caches();
+
+		put_ram(CODE_A + 0x00u, X31(28, 4, 16, 725)); /* stswi r28, r4, 16 */
+		put_ram(CODE_A + 0x04u, B_rel(CODE_A + 0x04u, SENTINEL));
+		put_ram(SENTINEL, 0x00000000u);
+
+		memset(raw, 0, PPCR_MSR);
+		raw[PPCR_GPR(4) / 4] = P1_EA + 0xff8u;
+		raw[PPCR_GPR(28) / 4] = 0xaabbccddu;
+		raw[PPCR_GPR(29) / 4] = 0x11223344u;
+		raw[PPCR_GPR(30) / 4] = 0x55667788u;
+		raw[PPCR_GPR(31) / 4] = 0x9900aau;
+		raw[PPCR_PC / 4] = CODE_A;
+		raw[PPCR_MSR / 4] = 0x00000010u;
+		h->clear_fault_regs(h->ctx);
+		h->exec(h->ctx, CODE_A);
+		uint32_t dsisr_s = 0, dar_s = 0, srr0_s = 0, srr1_s = 0;
+		h->read_fault_regs(h->ctx, &dsisr_s, &dar_s, &srr0_s, &srr1_s);
+		const bool ok_sdsi = (dsisr_s == 0x0a000000u) && (dar_s == P2_EA) && (srr0_s == CODE_A);
+		if (require(ok_sdsi, "stswi-straddle-p2-ro-dsi"))
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] case=stswi-straddle-p2-ro-dsi PASS dar=%08x srr0=%08x\n",
+			        dar_s, srr0_s);
+	}
+
 	s_xl_straddle = saved_straddle;
 	s_xl_multi_fast = saved_multi;
 	s_xl_fast_hit = saved_fast_hit;

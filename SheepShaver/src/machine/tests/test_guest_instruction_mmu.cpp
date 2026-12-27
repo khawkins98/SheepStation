@@ -532,24 +532,36 @@ int main()
 	check_no_event(fake, 'C');
 	check_no_event(fake, 'R');
 
-	/* IBAT denial and Guarded own no PTE and require no physical read. */
-	for (unsigned guarded = 0; guarded < 2; ++guarded) {
+	/* IBAT denial owns no PTE and requires no physical read. PEM Table 7-10:
+	 * IBATxL has no G bit, so setting bit 28 (kG) on a permitted IBAT does
+	 * not fault Guarded and resolves normally through TranslationRoute::Bat. */
+	{
 		reset_fake(&fake);
 		memset(&state, 0, sizeof(state));
 		state.msr = 0x20u;
 		state.bat[0] = 0x80000000u | 0x2u;
-		state.bat[1] = 0x20000000u |
-		               (guarded ? (0x2u | kG) : 0u);
+		state.bat[1] = 0x20000000u; /* PP=00 -> Protection */
 		backend = make_backend(&fake);
 		result = guest_instruction_mmu_execute_untrusted(
 			request(0x80001000u), state, backend);
-		check_fault(result, guarded ? InstructionFaultCause::Guarded
-		                            : InstructionFaultCause::Protection,
-		            0x80001000u);
+		check_fault(result, InstructionFaultCause::Protection, 0x80001000u);
 		CHECK(strcmp(fake.events, "S") == 0);
 		check_no_event(fake, 'P');
 		check_no_event(fake, 'A');
 		check_no_event(fake, 'C');
+
+		reset_fake(&fake);
+		memset(&state, 0, sizeof(state));
+		state.msr = 0x20u;
+		state.bat[0] = 0x80000000u | 0x2u;
+		state.bat[1] = 0x20000000u | 0x2u | kG; /* bit 28 ignored on IBAT */
+		backend = make_backend(&fake);
+		result = guest_instruction_mmu_execute_untrusted(
+			request(0x80001000u), state, backend);
+		check_completed_untrusted(result);
+		CHECK(strcmp(fake.events, "CSER") == 0);
+		CHECK(result.candidate.route == TranslationRoute::Bat);
+		CHECK(result.candidate.common.resolved_pa == 0x20001000u);
 	}
 
 	printf("Battery 5: stale fault/route/endpoint observations fail closed\n");

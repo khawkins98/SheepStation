@@ -3578,10 +3578,11 @@ static guest_tlb_resolve_status_t xlate_hle_finalize(
 	case GUEST_TLB_RESOLVE_PAGE_LIST:
 	case GUEST_TLB_RESOLVE_REAL: {
 		uint8_t *host = 0;
-		if (ram_extent_for_span(pa, 1, &host) < 0) {
-			/* The map names a frame we do not host: report it as refused so the caller
-			 * keeps its existing route instead of dereferencing a foreign frame, and
-			 * drop the entry the fill installed so no CPU lane is served from it. */
+		if (!xlate_page_servable(pa & 0xfffff000u) || ram_extent_for_span(pa, 1, &host) < 0) {
+			/* The map names a frame we do not host (or a trapped MMIO/aperture
+			 * page): report it as refused so the caller keeps its existing route
+			 * instead of dereferencing a foreign/MMIO frame, and drop the entry
+			 * the fill installed so no CPU lane is served from it. */
 			if (s == GUEST_TLB_RESOLVE_MAP)
 				xlate_forget(write ? GUEST_TLB_WRITE : GUEST_TLB_READ, ea);
 			--s_xlate_counts.hle[s];

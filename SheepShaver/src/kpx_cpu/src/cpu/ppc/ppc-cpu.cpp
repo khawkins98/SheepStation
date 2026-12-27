@@ -14161,10 +14161,11 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end,
 	if (__builtin_expect(ns_xlate_armed != 0, 0) && source_kind != 0) {
 		uint32 alias_pages[64];
 		const unsigned na = ns_xlate_icbi_cross_alias((uint32)requested_start,
-		                                              (uint32)requested_end,
+		                                              (uint64_t)requested_end,
 		                                              (uint32)regs().msr, alias_pages, 64);
 		for (unsigned k = 0; k < na; ++k) {
-			const uint32 visits = my_block_cache.clear_range(alias_pages[k], alias_pages[k] + 4096);
+			const uint32 visits = my_block_cache.clear_range(alias_pages[k],
+			                                                 (uintptr)alias_pages[k] + 4096u);
 			if (__builtin_expect(s_dcs_on, 0))   /* #3008 census, default off */
 				ns_dcs_note_range(alias_pages[k], alias_pages[k] + 4096, source_kind, visits);
 		}
@@ -14186,7 +14187,7 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end,
 	 * relocated stubs, self-modifying application code). */
 	ppc_jit_invalidation_effect effect = {};
 	g_jit_census_inval_src = source_kind != 0 ? 2u : 4u;   /* #2871 census: icbi : host */
-	ppc_jit_aarch64_invalidate_range_profiled((uint32_t)start, (uint32_t)end, &effect);
+	ppc_jit_aarch64_invalidate_range_profiled((uint32_t)start, (uint64_t)end, &effect);
 	g_jit_census_inval_src = 0;
 	jit_phase_record_invalidation(source_pc, source_kind,
 	                              requested_start, requested_end, effect);

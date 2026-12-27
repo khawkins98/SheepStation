@@ -79,7 +79,7 @@ struct ppc_jit_invalidation_effect {
 	uint32_t owner_live_at_patch_reverted;
 	uint32_t owner_stale_at_patch_reverted;
 };
-void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end);
+void ppc_jit_aarch64_invalidate_range(uint32_t start, uint64_t end);
 /* #2017 (e): the latched NS_JIT_INVALIDATION_INDEXED mode (0, 1 or 2) exactly as the
  * invalidation path uses it.  Selftests and fixtures must read the mode through this
  * rather than re-parse the env: a private parser diverged on unrecognised values
@@ -87,7 +87,7 @@ void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end);
 int ppc_jit_aarch64_invalidation_mode(void);
 /* Coupled stale-owner/recycling policy; not an execution or reuse witness. */
 bool ppc_jit_aarch64_chain_recycle_stale_owner_enabled(void);
-void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
+void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint64_t end,
 	ppc_jit_invalidation_effect *effect);
 struct ppc_jit_chain_owner_stats {
 	/* Lifecycle recycled/reused totals are always available. Other fields need
