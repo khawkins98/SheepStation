@@ -293,10 +293,25 @@ def _ensure_cleanup_hooks() -> None:
             _CLEANUP_HOOKS_INSTALLED = True
 
 
+def thread_qos_env(argv: list[str], env: dict[str, str] | None) -> dict[str, str] | None:
+    """Default NS_THREAD_QOS=interactive for direct SheepShaver boots (#219), preserving overrides."""
+    if not argv or any("ss-slot-boot" in str(a) for a in argv):
+        return env
+    if Path(argv[0]).name != "SheepShaver":
+        return env
+    if env is not None and "NS_THREAD_QOS" in env:
+        return env
+    if env is None and "NS_THREAD_QOS" in os.environ:
+        return env
+    merged = dict(os.environ if env is None else env)
+    merged.setdefault("NS_THREAD_QOS", "interactive")
+    return merged
+
+
 class Runner:
     def __init__(self, argv: list[str], env: dict[str, str] | None = None):
         self.argv = argv
-        self.env = window_title_env(argv, env)
+        self.env = thread_qos_env(argv, window_title_env(argv, env))
         from . import session
         if self.env is None and session.resolve_console_transport() in ("shm", "rpc"):
             self.env = dict(os.environ)

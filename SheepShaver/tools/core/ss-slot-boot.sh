@@ -666,6 +666,25 @@ for kv in "${ENV_DEFAULTS_CONST[@]}"; do
     fi
 done
 
+# PR B1 (#219): default live guest boots to NS_THREAD_QOS=interactive so the CPU, tick,
+# pump, and Mach exception threads run at interactive QoS on macOS (avoiding E-core
+# placement and fault priority inversion under concurrent utility-clamped gates).
+# Applies to both diagnostic and product profiles, while preserving explicit overrides:
+#   - UNSET= / --unset NS_THREAD_QOS
+#   - profile ENV= or CLI --env/--setenv NS_THREAD_QOS=... (applied later, last-wins)
+#   - inherited ambient NS_THREAD_QOS in the caller's environment (including empty "")
+_qos_unset=0
+for _u in "${PROFILE_UNSET[@]:-}"; do
+    [[ "$_u" == "NS_THREAD_QOS" ]] && { _qos_unset=1; break; }
+done
+if [[ $_qos_unset -eq 0 ]]; then
+    if [[ -n "${NS_THREAD_QOS:-}" ]]; then
+        ENV_DEFAULTS+=("NS_THREAD_QOS=$NS_THREAD_QOS")
+    elif [[ -z "${NS_THREAD_QOS+x}" ]]; then
+        ENV_DEFAULTS+=("NS_THREAD_QOS=interactive")
+    fi
+fi
+
 # The diagnostic harness normally reserves a unique JIT log even when no
 # heartbeat later opens it. Shipping profiles use the same slot isolation but
 # should not advertise or force a diagnostic sink. The named profile policy

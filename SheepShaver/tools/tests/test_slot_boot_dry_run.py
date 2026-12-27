@@ -1859,5 +1859,63 @@ class HostClipboardSharingDefaultsOff(DryRunCase):
         self.assertEqual(sharing, ["newworld-play.prefs"])
 
 
+class LiveBootThreadQosDefault(DryRunCase):
+    """#219: ss-slot-boot.sh defaults NS_THREAD_QOS=interactive for live boots,
+    including product profiles (HARNESS_DIAGNOSTICS=0), while preserving overrides."""
+
+    def _env_map(self, rec: dict) -> dict:
+        out = {}
+        for token in shlex.split(rec.get("env", "")):
+            k, sep, v = token.partition("=")
+            if sep:
+                out[k] = v
+        return out
+
+    def _base_env(self) -> dict:
+        env = dict(os.environ,
+                   NS_SLOTS_ROOT=str(self.slots_root),
+                   NS_HOST_EXCLUSIVE_ROOT=str(self.tmp / "hostx"),
+                   NS_SLOT_ALLOW_NO_DISK="1")
+        env.pop("NS_THREAD_QOS", None)
+        return env
+
+    def test_defaults_interactive_for_diagnostic_and_product_profiles(self):
+        for extra in ((), ("--profile", "newworld-native-product-v0228")):
+            rundir = self.tmp / f"qos-{'prod' if extra else 'diag'}"
+            proc = subprocess.run(
+                [str(SLOT_BOOT), f"--dry-run={rundir}", "--binary", str(self.binary), *extra],
+                capture_output=True, text=True, env=self._base_env(), timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rec = parse_record(rundir / "launch")
+            self.assertEqual(self._env_map(rec).get("NS_THREAD_QOS"), "interactive", extra)
+
+    def test_explicit_cli_and_ambient_overrides_and_unset_preserved(self):
+        rundir_cli = self.tmp / "qos-cli"
+        proc = subprocess.run(
+            [str(SLOT_BOOT), f"--dry-run={rundir_cli}", "--binary", str(self.binary),
+             "--setenv", "NS_THREAD_QOS=observe"],
+            capture_output=True, text=True, env=self._base_env(), timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self._env_map(parse_record(rundir_cli / "launch")).get("NS_THREAD_QOS"),
+                         "observe")
+
+        rundir_amb = self.tmp / "qos-amb"
+        env_amb = {**self._base_env(), "NS_THREAD_QOS": "off"}
+        proc = subprocess.run(
+            [str(SLOT_BOOT), f"--dry-run={rundir_amb}", "--binary", str(self.binary)],
+            capture_output=True, text=True, env=env_amb, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self._env_map(parse_record(rundir_amb / "launch")).get("NS_THREAD_QOS"),
+                         "off")
+
+        rundir_unset = self.tmp / "qos-unset"
+        proc = subprocess.run(
+            [str(SLOT_BOOT), f"--dry-run={rundir_unset}", "--binary", str(self.binary),
+             "--unset", "NS_THREAD_QOS"],
+            capture_output=True, text=True, env=self._base_env(), timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("NS_THREAD_QOS", self._env_map(parse_record(rundir_unset / "launch")))
+
+
 if __name__ == "__main__":
     unittest.main()

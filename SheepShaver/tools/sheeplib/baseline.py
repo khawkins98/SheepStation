@@ -49,7 +49,12 @@ ALLOWED_AMBIENT_NS_BINDINGS = {
     "NS_SHEEP_ROM_NEWWORLD_922": "assets.rom-newworld-922.sha256",
     "NS_SHEEP_ROM_CACHE": "assets.rom-newworld-922.sha256",
     "NS_SHEEP_ASSETS_IGNORE_STAGED": "assets.*.sha256",
+    # #219: host thread QoS setting for live guest boots; bounded to the exact modes
+    # ns_thread_qos.h accepts so invalid values fail closed and unknown NS_* still reject.
+    "NS_THREAD_QOS": "host.thread_qos",
 }
+
+ALLOWED_THREAD_QOS_VALUES = frozenset({"interactive", "observe", "off", "0"})
 
 # Boot-admission bookkeeping that ns-boot-lock.sh exports to the command it admits (#2299).
 # WHY (technical): the refusal above exists so nothing outside the profile can change what the
@@ -255,6 +260,12 @@ def validate_release_environment(
         raise BaselineError(
             "release baseline refuses ambient emulator/harness controls: "
             + ", ".join(unexpected))
+    if "NS_THREAD_QOS" in present:
+        qos_value = source["NS_THREAD_QOS"]
+        if qos_value not in ALLOWED_THREAD_QOS_VALUES:
+            raise BaselineError(
+                f"release baseline refuses NS_THREAD_QOS={qos_value!r}: "
+                "expected one of interactive, observe, off, 0")
     return {name: ALLOWED_AMBIENT_NS_BINDINGS[name] for name in present}
 
 

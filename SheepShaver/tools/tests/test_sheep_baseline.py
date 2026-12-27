@@ -249,6 +249,19 @@ markers = ["[READY]", "[DUMP-DONE]"]
         with self.assertRaisesRegex(baseline.BaselineError, "NS_GATES_RUN_CI_STEPS"):
             self.evidence(ambient_env={"NS_GATES_RUN_CI_STEPS": "1"})
 
+    def test_thread_qos_is_admitted_for_known_modes_and_refused_otherwise(self):
+        for mode in ("interactive", "observe", "off", "0"):
+            with self.subTest(mode=mode):
+                bindings = baseline.validate_release_environment({"NS_THREAD_QOS": mode})
+                self.assertEqual(bindings, {"NS_THREAD_QOS": "host.thread_qos"})
+        for bad in ("background", "bogus"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(baseline.BaselineError, "NS_THREAD_QOS"):
+                    self.evidence(ambient_env={"NS_THREAD_QOS": bad})
+        with self.assertRaisesRegex(baseline.BaselineError, "NS_UNKNOWN_CONTROL"):
+            self.evidence(ambient_env={"NS_THREAD_QOS": "interactive",
+                                       "NS_UNKNOWN_CONTROL": "1"})
+
     def test_boot_admission_marker_is_recorded_not_bound(self):
         # #2299: ns-boot-lock.sh exports NS_BOOT_ADMITTED to what it admits. It is not a
         # behaviour control, so admitted evidence must equal unadmitted evidence in every

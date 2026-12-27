@@ -105,9 +105,11 @@
 # Override: NS_GATES_SKIP_HOST_LOCK=1 (printed loudly; runs concurrently with
 # the holder and contaminates BOTH runs' timings and any cost budget they score).
 #
-# Opt-in QoS: NS_GATES_QOS=utility|background re-executes this runner under
-# `taskpolicy -c <class>` (macOS), so every build/test step inherits the clamp.
-# Measured n=1 cost is recorded in README-slots; default is unclamped.
+# Leaf offline QoS (PR B1 / #219): on Darwin, leaf offline compile/test commands
+# run under `taskpolicy -c utility` by default (when NS_GATES_QOS is unset or
+# `utility`). Opt out with NS_GATES_QOS=off|0|none; `background`/`-b` is refused
+# (pri=4 causes 58x-195x stalls under load). Never wraps whole gates.sh or any
+# live guest boot (e2e, e2e-oldworld, e2e-golden-path, e2e-nvram, e2e-smoke-tour).
 #
 # NOTE on `full`: paravirtual `make e2e-oldworld` is REQUIRED only when the change touches
 # code reachable on paravirtual. When every new line is structurally inside
@@ -127,6 +129,36 @@ if [[ -n "${GATES_LIB_ONLY:-}" ]]; then
 else
     _gates_lib_only=0
 fi
+
+GATES_LEAF_QOS_CMD=()
+
+# Resolve leaf offline QoS clamping (PR B1 / #219).
+# Sets GATES_LEAF_QOS_CMD=(taskpolicy -c utility) on Darwin when taskpolicy(8)
+# is on PATH and NS_GATES_QOS is unset, empty, or "utility".
+# Opt-out: NS_GATES_QOS=off|0|none disables leaf clamping.
+# Refuses background/-b (pri=4 causes 58x-195x stalls under load) and unknown values.
+gates_resolve_leaf_qos() {
+    GATES_LEAF_QOS_CMD=()
+    local qos="${NS_GATES_QOS:-utility}"
+    case "$qos" in
+        ""|utility)
+            if [[ "$(uname -s)" == "Darwin" ]] && command -v taskpolicy >/dev/null 2>&1; then
+                GATES_LEAF_QOS_CMD=(taskpolicy -c utility)
+            fi
+            ;;
+        off|0|none)
+            ;;
+        background|-b)
+            echo "gates.sh: refusing NS_GATES_QOS='$qos' (taskpolicy -b / background pri=4 causes 58x-195x stalls under load; use 'utility' or 'off')" >&2
+            return 2
+            ;;
+        *)
+            echo "gates.sh: NS_GATES_QOS must be 'utility' or 'off'|'0'|'none' (got '$qos')" >&2
+            return 2
+            ;;
+    esac
+    return 0
+}
 
 ORIG_ARGS=("$@")
 TIER="${1:-}"
@@ -161,27 +193,7 @@ if [[ "$_gates_lib_only" == 0 ]]; then
         exit 2
     fi
 
-    # Opt-in background QoS. Re-exec (rather than wrapping each step) because
-    # several gates are shell functions that taskpolicy cannot exec; a clamp on
-    # this process is inherited by every make/compiler/test child. It changes
-    # scheduling only, never what a gate runs or how it is scored. It does NOT
-    # make a concurrent gate harmless to a scored measurement -- the lease hold
-    # below is what protects those; the clamp only lowers the interference.
-    if [[ -n "${NS_GATES_QOS:-}" && ! ( "$TIER" == "auto" && "$AUTO_PRINT_ONLY" == 1 ) ]]; then
-        case "$NS_GATES_QOS" in
-            utility|background) ;;
-            *) echo "gates.sh: NS_GATES_QOS must be 'utility' or 'background' (got '$NS_GATES_QOS')" >&2; exit 2 ;;
-        esac
-        if [[ "${_NS_GATES_QOS_APPLIED:-}" != "$NS_GATES_QOS" ]]; then
-            command -v taskpolicy >/dev/null 2>&1 || {
-                echo "gates.sh: NS_GATES_QOS=$NS_GATES_QOS needs macOS taskpolicy(8), which is not on PATH; refusing rather than running unclamped" >&2
-                exit 2
-            }
-            exec env _NS_GATES_QOS_APPLIED="$NS_GATES_QOS" \
-                taskpolicy -c "$NS_GATES_QOS" bash "${BASH_SOURCE[0]}" "${ORIG_ARGS[@]}"
-        fi
-        echo "gates.sh: QoS clamp '$NS_GATES_QOS' applied via 'taskpolicy -c $NS_GATES_QOS'; every gate step inherits it"
-    fi
+    gates_resolve_leaf_qos || exit $?
 fi
 
 PASSED=0
@@ -522,10 +534,10 @@ gates_observer_tools() {
     # exact serial CI command. Measured basis for the default: README-slots.
     local jobs="${NS_GATES_TOOL_JOBS:-$GATES_TOOL_JOBS_DEFAULT}"
     if [[ "$jobs" =~ ^[0-9]+$ && "$jobs" -gt 1 && -f "$REPO_ROOT/tools/unittest_fanout.py" ]]; then
-        make -C "$NS_DIR" test-tools-ci \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" test-tools-ci \
             "TOOL_UNITTEST_RUNNER=python3 '$REPO_ROOT/tools/unittest_fanout.py' -j $jobs --serial $GATES_TOOL_SERIAL_MODULES --shard '$GATES_TOOL_SHARD_SPEC' --"
     else
-        make -C "$NS_DIR" test-tools-ci
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" test-tools-ci
     fi
     rc=$?
     after="$(gates_host_lease_owner || true)"
@@ -541,7 +553,7 @@ gates_observer_runner_inventory() {
     make -C "$NS_DIR" --no-print-directory -n test-tool-runner-inventory > "$TMPDIR_GATES/observer-runner-inventory-plan.log" 2>&1 || {
         cat "$TMPDIR_GATES/observer-runner-inventory-plan.log"; return 2;
     }
-    make -C "$NS_DIR" test-tool-runner-inventory
+    ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" test-tool-runner-inventory
 }
 
 # Keep the fast sequence in one function so the explicit composite tier runs
@@ -552,11 +564,11 @@ gates_observer_runner_inventory() {
 gates_run_observer_fast_gates() {
     run_gate "observer prerequisites" availability gates_observer_preflight \
      && run_gate "lane audit mutation controls" lane-mutations \
-        python3 "$NS_DIR/tools/tests/lane-visibility-audit-test.py" \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 "$NS_DIR/tools/tests/lane-visibility-audit-test.py" \
      && run_gate "lane audit unit tests" observer-unit \
-        python3 "$NS_DIR/tools/tests/test_lane_visibility_audit.py" \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 "$NS_DIR/tools/tests/test_lane_visibility_audit.py" \
      && run_gate "lane declarations" lane-audit \
-        python3 "$NS_DIR/tools/diagnostics/lane-visibility-audit.py" \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 "$NS_DIR/tools/diagnostics/lane-visibility-audit.py" \
      && run_gate "observer runner inventory" runner-inventory gates_observer_runner_inventory
 }
 
@@ -659,7 +671,8 @@ gates_gate_selector_tests() {
            NS_HOST_EXCLUSIVE_ROOT="$iso/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= \
            NS_BOOT_FLOCK_ROOT="$iso/boot-flock" NS_GUI_LOCK_ROOT="$iso/gui-lock" \
            NS_BOOT_LOCK_ROOT="$iso/no-boot-lock" NS_BOOT_SHARED_ROOT="$iso/boot-shared" \
-           NS_BOOT_SHARED_MAX=64 python3 -m unittest -v test_gates_task_portable ) || rc=$?
+           NS_BOOT_SHARED_MAX=64 \
+           ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 -m unittest -v test_gates_task_portable ) || rc=$?
     rm -rf "$iso"
     return "$rc"
 }
@@ -1870,11 +1883,11 @@ gates_run_doc_gates() {
         check_handoff_freshness.py \
         check_recipes.py; do
         printf '== %s\n' "$check"
-        python3 "$REPO_ROOT/tools/$check" || return $?
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 "$REPO_ROOT/tools/$check" || return $?
     done
     if [[ "$include_test_refs" -eq 1 ]]; then
         printf '== check_test_references.py\n'
-        python3 "$REPO_ROOT/tools/check_test_references.py" || return $?
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 "$REPO_ROOT/tools/check_test_references.py" || return $?
     fi
 }
 
@@ -1884,9 +1897,9 @@ gates_run_doc_gates() {
 if [[ "$TIER" == "tools" ]]; then
     run_gate "doc gates (links + conflicts + claim references)" none gates_run_doc_gates \
      && run_gate "root tool units (tools/test_*.py)" observer-unit \
-        python3 -m unittest discover -v -s "$REPO_ROOT/tools" -p 'test_*.py' \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 -m unittest discover -v -s "$REPO_ROOT/tools" -p 'test_*.py' \
      && run_gate "gate-poke-lint" none \
-        make -C "$NS_DIR" gate-poke-lint \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" gate-poke-lint \
      && run_gate "observer runner inventory" runner-inventory gates_observer_runner_inventory \
      && run_gate "observer tool units (CI test-tools-ci)" observer-tools gates_observer_tools \
      || { verdict FAIL; exit 1; }
@@ -1912,13 +1925,13 @@ gates_run_e2e_tests() {
     local pytest_jobs_arg=()
     [[ -n "${GATES_E2E_PYTEST_JOBS:-}" ]] && pytest_jobs_arg=("NS_E2E_PYTEST_JOBS=$GATES_E2E_PYTEST_JOBS")
     run_gate "e2e-test (offline)" pytest \
-        env "${pytest_jobs_arg[@]}" "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-offline.xml\"" \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} env "${pytest_jobs_arg[@]}" "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-offline.xml\"" \
         make -C "$NS_DIR" e2e-test || return $?
     if [[ "$(uname -s)" == "Darwin" ]]; then
         # run_gate handles measurement admission before the command. The target
         # takes only the DiskImages lane lock, even under full's exclusive gate lock.
         run_gate "e2e-test (host integration)" pytest-host \
-            env "${pytest_jobs_arg[@]}" "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-host.xml\"" \
+            ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} env "${pytest_jobs_arg[@]}" "PYTEST_ADDOPTS=--junitxml=\"$TMPDIR_GATES/e2e-host.xml\"" \
             make -C "$NS_DIR" e2e-test-host-integration || return $?
     fi
 }
@@ -1933,22 +1946,22 @@ fi
 
 # ---- host-cpp tier (standalone host C++/tooling targets; NO build-ss, NO boot) -
 gates_host_cpp_guest_tools() {
-    (cd "$NS_DIR/tools/tests" && python3 -m unittest -v test_make_guest_tools_disc test_guest_tools_host_guard)
+    (cd "$NS_DIR/tools/tests" && ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 -m unittest -v test_make_guest_tools_disc test_guest_tools_host_guard)
 }
 gates_host_cpp_env_catalogue_parity() {
-    (cd "$NS_DIR/tools/tests" && python3 -m unittest -v test_env_catalogue_parity)
+    (cd "$NS_DIR/tools/tests" && ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 -m unittest -v test_env_catalogue_parity)
 }
 if [[ "$TIER" == "host-cpp" ]]; then
     run_gate "doc gates (links + conflicts + claim references)" none gates_run_doc_gates --with-test-refs \
      && run_gate "gate-poke-lint" none \
-        make -C "$NS_DIR" gate-poke-lint \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" gate-poke-lint \
      && run_gate "env catalogue parity" observer-unit gates_host_cpp_env_catalogue_parity \
      && run_gate "sheepssl-unit-test" none \
-        make -C "$NS_DIR" sheepssl-unit-test \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" sheepssl-unit-test \
      && run_gate "vde-reconnect-policy-test" none \
-        make -C "$NS_DIR" vde-reconnect-policy-test \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" vde-reconnect-policy-test \
      && run_gate "host units and VDE peer build" none \
-        make -C "$NS_DIR" printer-unit-test guest-settings-unit-test guest-agent-unit-test station-disk-unit-test build-vde-guest-peer \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" printer-unit-test guest-settings-unit-test guest-agent-unit-test station-disk-unit-test build-vde-guest-peer \
      && run_gate "Guest Tools disc and host guard" none gates_host_cpp_guest_tools \
      || { verdict FAIL; exit 1; }
     verdict PASS || exit $?
@@ -1988,7 +2001,7 @@ if [[ "$TIER" == "product-smoke" ]]; then
     gates_require_host_lock shared
     _smoke_offline_rc=0
     run_gate "e2e-smoke-offline (SheepStation check + build)" none \
-        make -C "$NS_DIR" e2e-smoke-offline || _smoke_offline_rc=$?
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" e2e-smoke-offline || _smoke_offline_rc=$?
     gates_host_lock_release
     if [[ $_smoke_offline_rc -ne 0 ]]; then
         verdict FAIL
@@ -2255,13 +2268,13 @@ fi
 # branch tip by task/full; run `inner` or the batch make command to cover it.
 _batch_gate=(true)
 if [[ "$TIER" == "inner" ]]; then
-    _batch_gate=(run_gate "test-jit (batch)" metric env NS_HARNESS_BATCH=1 make -C "$NS_DIR" test-jit)
+    _batch_gate=(run_gate "test-jit (batch)" metric ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} env NS_HARNESS_BATCH=1 make -C "$NS_DIR" test-jit)
 fi
 run_gate "build-ss" build \
-    make -C "$NS_DIR" build-ss \
+    ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" build-ss \
  && "${_batch_gate[@]}" \
  && run_gate "machine suite" machine \
-    ${MACHINE_ENV[@]+"${MACHINE_ENV[@]}"} make -C "$NS_DIR/src/machine" test \
+    ${MACHINE_ENV[@]+"${MACHINE_ENV[@]}"} ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR/src/machine" test \
  || { verdict FAIL; exit 1; }
 
 # ---- task tier ---------------------------------------------------------------
@@ -2289,8 +2302,8 @@ if [[ "$TIER" == "task" || "$TIER" == "task-observer" || "$TIER" == "full" || "$
         # Use CI's target, not a copied test list: TESTS_PORTABLE is owned by the
         # machine Makefile. The legacy inner `test` recipe does not run this set.
         _ci_portable=(run_gate "portable machine suite (CI check-portable)" portable
-                      make -C "$NS_DIR/src/machine" check-portable)
-        _ci_romplan=(run_gate "test-rom-compat-plan" none make -C "$NS_DIR" test-rom-compat-plan)
+                      ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR/src/machine" check-portable)
+        _ci_romplan=(run_gate "test-rom-compat-plan" none ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" test-rom-compat-plan)
     elif [[ $_ci_runs_rc -eq 3 ]]; then
         echo "gates.sh: check-portable and test-rom-compat-plan skipped: no machine-tests.yml inputs changed ($_ci_runs; NS_GATES_RUN_CI_STEPS=1 forces local run)"
     else
@@ -2300,12 +2313,12 @@ if [[ "$TIER" == "task" || "$TIER" == "task-observer" || "$TIER" == "full" || "$
     "${_ci_portable[@]}" \
      && run_gate "doc gates (links + conflicts + claim references)" none gates_run_doc_gates \
      && run_gate "gate-poke-lint" none \
-        make -C "$NS_DIR" gate-poke-lint \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" gate-poke-lint \
      && "${_ci_romplan[@]}" \
      && run_gate "build-rom-harness (link)" none \
-        make -C "$NS_DIR" build-rom-harness \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" build-rom-harness \
      && run_gate "test-jit (plain, authoritative)" metric \
-        make -C "$NS_DIR" test-jit \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" test-jit \
      && gates_run_e2e_tests \
      || { verdict FAIL; exit 1; }
 fi
@@ -2347,7 +2360,7 @@ EOF
      && "${_oldworld_gate[@]}" \
      && run_gate "product smoke prerequisites" availability gates_product_smoke_prereqs \
      && run_gate "e2e-smoke-offline (SheepStation check + build)" none \
-        make -C "$NS_DIR" e2e-smoke-offline \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" e2e-smoke-offline \
      || { verdict FAIL; exit 1; }
     gates_host_lock_release
     gates_gui_lock_acquire || {

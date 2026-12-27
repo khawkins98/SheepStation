@@ -638,13 +638,17 @@ contaminated clean-cell arm `VOID-CONTAMINATED`. The hold is only cooperative. A
 older checkout, or any build that bypasses the hooks above, is caught only by the census, and only
 if a sample lands while that build is running. An overridden build also leaves a receipt (above).
 
-**Opt-in background QoS for gates.** `NS_GATES_QOS=utility|background tools/gates.sh <tier>`
-re-executes the runner under `taskpolicy -c <class>` (macOS), so every build and test step
-inherits the clamp. Any other value, or a host without `taskpolicy`, is refused (exit 2); the
-runner never silently continues without the clamp. The clamp lowers a gate's interference but
-does not make it safe to run during a measurement. Only the lease hold does that. The clamp is
-not the default because it slows the gate. Measured cost, **n=1 each, same checkout, no ccache
-(`CCACHE_DISABLE=1`), from `make clean`, host not quiet**:
+**Leaf offline QoS for gates (#219).** By default on macOS (`NS_GATES_QOS` unset or
+`utility`), `tools/gates.sh <tier>` wraps ONLY leaf offline compile and test commands
+(`build-ss`, `src/machine`, `test-jit`, `test-tools-ci`, `test-rom-compat-plan`,
+`build-rom-harness`, `e2e-test`, `e2e-smoke-offline`, `host-cpp` / `tools` / `observer`
+leaves) under `taskpolicy -c utility`. `NS_GATES_QOS=off|0|none` disables leaf clamping.
+`NS_GATES_QOS=background` / `-b` is explicitly refused (exit 2; `pri=4` causes 58x-195x
+stalls under load), and whole `gates.sh` and live guest boots (`e2e`, `e2e-oldworld`,
+`e2e-golden-path`, `e2e-nvram`, `e2e-smoke-tour`) are never clamped. The clamp lowers a
+gate's P-core contention against interactive boots, but does not replace host-exclusive
+admission on timing benchmarks. Earlier whole-runner `utility` measurements (**n=1 each,
+same checkout, no ccache (`CCACHE_DISABLE=1`), from `make clean`, host not quiet**):
 
 | step | default | `utility` | ratio |
 | --- | --- | --- | --- |
