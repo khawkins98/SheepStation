@@ -475,6 +475,47 @@ inline assembly), Section 9A adds [`api_compat_gl_probe.c`](../../SheepShaver/to
 - **Explicit `UNMEASURED` boundary:** `hardware_ppc_922=UNMEASURED` (no attested physical PowerPC
   Mac OS 9.2.2 capture exists yet in `references/hardware-ppc-922/`).
 
+### Section 9A Event Manager Ordering Pilot (`evt-mgr-ordering-mask-v1`)
+
+To establish a reusable baseline for deterministic Mac OS 9 Event Manager queue semantics (with
+zero runtime C++ changes), Section 9A adds a trap-free Retro68 guest probe
+([`api_compat_eventmgr_probe.c`](../../SheepShaver/tools/api-compat-eventmgr-probe/api_compat_eventmgr_probe.c))
+with its isolated validator module
+([`eventmgr_compat.py`](../../SheepShaver/tools/api-compat/eventmgr_compat.py)) hooked into
+[`api_compat.py`](../../SheepShaver/tools/api-compat/api_compat.py) and driven by
+[`run_eventmgr_live_922.py`](../../SheepShaver/tools/api-compat/run_eventmgr_live_922.py):
+
+- **Coverage and determinism:** Purely synthetic events with zero host-injected timing races and
+  zero wall-clock duration assertions (`ticks_start`, `ticks_end`, `case.*.elapsed_ticks`, and
+  `case.*.qel*_addr` are strictly allowlisted). Covers: (1) `FlushEvents(everyEvent, 0)`,
+  `PostEvent`/`PPostEvent` across `keyDown`, `keyUp`, `autoKey`, `app1Evt`, and `app2Evt`,
+  non-destructive `EventAvail` peeking, and exact FIFO `GetNextEvent` dequeue; (2) selective mask
+  filtering (`app1Mask`, `app2Mask`, `keyUpMask`, `keyDownMask`, `everyEvent`) proving masked-out
+  events stay queued and dequeue afterward in FIFO order; (3) deterministic `PPostEvent`
+  `evtQModifiers` preservation (`0x1180`, `0x0a80`, `0x1280`), `FlushEvents(everyEvent, app1Mask)`
+  `stopMask` barrier semantics, and selective `FlushEvents(keyDownMask, 0)` filtering; and
+  (4) `SetEventMask` disabling `app1Mask | keyUpMask` to produce deterministic `evtNotEnb` (`1`)
+  `OSErr` on blocked types while allowed types succeed (`0`), followed by clean
+  `SetEventMask(everyEvent)` restoration. All 21 observed slots are also written to a canonical
+  336-byte big-endian transcript bounded by 64-byte head/tail sentinel guards with guest-computed
+  SHA-256 digests and raw hex dumps.
+- **Live Mac OS 9.2.2 `v02.28` repeatability receipt (`VERIFIED`):** Two independent boots on
+  `newworld-native-product-v0228` (private APFS clones, shared `/tmp/ns-boot-flock`,
+  `NS_RTC_EPOCH=3879103029`, `vm_state=on` guest-controlled, `binary_sha256=539bfa6fc3fb41fe...`,
+  `build_id=macho-loaded-v1:16606ae066647b10...`, `probe_sha256=e11dd2d0f8f24b13...`,
+  `dserr=clean`, `ss-fastpath.py=JIT-FASTPATH LIVE`, `shutdown=exit_code=0 powerdown=True clean=True`)
+  ran stock guest Mac OS 9.2.2 Event Manager. Staged via `stage-run` and verified via
+  `check-repeats`:
+  `REPEATABLE profile=sheepstation-guest-fallback runs=2 probe_id=evt-mgr-ordering-mask-v1`
+  (zero non-allowlisted drift), ingested into
+  [`observations/sheepstation-guest-fallback/evt-mgr-ordering-mask-v1.json`](../../SheepShaver/tools/api-compat/observations/sheepstation-guest-fallback/evt-mgr-ordering-mask-v1.json).
+- **Explicit `UNMEASURED` boundaries:** `hardware_ppc_922=UNMEASURED` (no attested physical PowerPC
+  Mac OS 9.2.2 capture exists yet in `references/hardware-ppc-922/`) and
+  `sheepstation-accelerated=UNMEASURED` (no host-native Event Manager replacement path exists, so
+  `api_compat.py report --probe-id evt-mgr-ordering-mask-v1` reports
+  `guest_to_guest=UNMEASURED hardware_ppc_922=UNMEASURED overall=INCOMPLETE` and never falsely
+  `PASS`).
+
 ---
 
 ## 4. Website visibility review notes (applied on `docs/205-native-services-visibility`)

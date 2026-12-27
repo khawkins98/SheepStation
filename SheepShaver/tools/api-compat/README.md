@@ -12,7 +12,11 @@ separated stores:
 - [`ApiCompatGLProbe`](../api-compat-gl-probe/README.md) (`gl-offscreen-compat-v1`): deterministic
   offscreen AGL/OpenGL clear + scissor, orthographic quads, clipped flat-shaded triangles,
   `glReadPixels` RGBA/BGRA readback, and `glGetError()` transitions with `GL_VENDOR` /
-  `GL_RENDERER` / `GL_VERSION` / `GL_EXTENSIONS` isolated as renderer identity metadata.
+  `GL_RENDERER` / `GL_VERSION` / `GL_EXTENSIONS` isolated as renderer identity metadata;
+- [`ApiCompatEventMgrProbe`](../api-compat-eventmgr-probe/README.md) (`evt-mgr-ordering-mask-v1`):
+  Event Manager flush, synthetic `PostEvent`/`PPostEvent` FIFO ordering, non-destructive
+  `EventAvail` peeking, selective mask filtering, modifier preservation, `FlushEvents(mask, stopMask)`,
+  and `SetEventMask` / `evtNotEnb` `OSErr` behavior.
 
 Each remaining difference must either be explained in a catalogue or fail. The structure follows the
 "documented difference" approach that 32Silicon describes in
@@ -23,8 +27,9 @@ Each remaining difference must either be explained in a catalogue or fail. The s
 
 | Path | Contents |
 |---|---|
-| `api_compat.py` | Parser, analytic QuickDraw `srcCopy`, Sound Manager, and OpenGL (`gl_compat.py`) models, per-capture checks, comparator, `stage-run`/`check-repeats`, report and `ingest` CLI |
+| `api_compat.py` | Parser, analytic QuickDraw `srcCopy`, Sound Manager, File Manager (`filemgr_compat.py`), OpenGL (`gl_compat.py`), and Event Manager (`eventmgr_compat.py`) models, per-capture checks, comparator, `stage-run`/`check-repeats`, report and `ingest` CLI |
 | `gl_compat.py` | OpenGL compatibility pilot (`gl-offscreen-compat-v1`) pixel/error models and renderer-identity separation |
+| `eventmgr_compat.py` | Event Manager compatibility pilot (`evt-mgr-ordering-mask-v1`) transcript model and queue/mask/OSErr checks |
 | `references/hardware-ppc-922/` | Physical PowerPC Mac OS 9.2.2 captures only, each with an operator attestation. Currently an `UNMEASURED` marker |
 | `observations/sheepstation-guest-fallback/` | SheepStation guest fallback (`NS_SHEEPSTATION_DISPLAY_ACCEL=off` for QuickDraw; stock guest Mac OS 9.2.2 Sound Manager over emulated Core99 AWACS for Sound Manager) |
 | `observations/sheepstation-accelerated/` | SheepStation host-native accelerated path (`NS_SHEEPSTATION_DISPLAY_ACCEL=on` for QuickDraw; `UNMEASURED` for Sound Manager since native Sound Manager mixing is not implemented) |
@@ -83,6 +88,7 @@ To compare everything in the stores:
 python3 SheepShaver/tools/api-compat/api_compat.py report                                         # QuickDraw (default)
 python3 SheepShaver/tools/api-compat/api_compat.py report --probe-id snd-mgr-channel-callback-v1  # Sound Manager
 python3 SheepShaver/tools/api-compat/api_compat.py report --probe-id gl-offscreen-compat-v1       # OpenGL (Apple SW vs Hosted GL)
+python3 SheepShaver/tools/api-compat/api_compat.py report --probe-id evt-mgr-ordering-mask-v1     # Event Manager
 python3 SheepShaver/tools/api-compat/api_compat.py report --require-hardware                      # exit 2 unless all 3 profiles match
 ```
 
@@ -143,6 +149,17 @@ SheepShaver/tools/ns-boot-lock.sh shared --purpose "api-compat gl pilot" -- \
   SheepShaver/e2e/.venv/bin/python SheepShaver/tools/api-compat/run_gl_live_922.py --run-dir /path/to/private/run
 ```
 
-Tests: `SheepShaver/tools/tests/test_api_compat.py` and
-`SheepShaver/tools/tests/test_api_compat_gl.py` (registered in
+To run the live 9.2.2 `v02.28` Event Manager capture (2 repeats staged via `stage-run` and verified
+via `check-repeats`, filing only `observations/sheepstation-guest-fallback/evt-mgr-ordering-mask-v1.json`
+while keeping `hardware-ppc-922` and `sheepstation-accelerated` `UNMEASURED`):
+
+```sh
+SheepShaver/tools/ns-boot-lock.sh shared --purpose "api-compat eventmgr pilot" -- \
+  SheepShaver/e2e/.venv/bin/python SheepShaver/tools/api-compat/run_eventmgr_live_922.py --run-dir /path/to/private/run
+```
+
+Tests: `SheepShaver/tools/tests/test_api_compat.py`,
+`SheepShaver/tools/tests/test_api_compat_filemgr.py`,
+`SheepShaver/tools/tests/test_api_compat_gl.py`, and
+`SheepShaver/tools/tests/test_api_compat_eventmgr.py` (registered in
 `SheepShaver/mk/test-tools-ci.txt`).
