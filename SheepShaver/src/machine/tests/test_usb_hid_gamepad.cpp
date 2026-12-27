@@ -418,7 +418,8 @@ static void test_ohci_port2_enum_alongside_mouse_and_hotplug(void)
 	usb_hid_mouse_motion(&mouse, 12, -7);
 	CHECK(!UsbOhciIsQuiet(&u));
 
-	put_td(TD_M, 0x03100000u, M_BUF, TD_M_TAIL, M_BUF + 2u);
+	const unsigned mouse_len = usb_hid_mouse_wide() ? 5 : 3;
+	put_td(TD_M, 0x03100000u, M_BUF, TD_M_TAIL, M_BUF + mouse_len - 1);
 	put_ed(ED2, 1u | (1u << 7) | (2u << 11) | (8u << 16), TD_M, TD_M_TAIL, 0);
 	UsbOhciFrameTick(&u);
 	wr(&u, OHCI_INTSTATUS, OHCI_INT_WDH);
@@ -434,7 +435,11 @@ static void test_ohci_port2_enum_alongside_mouse_and_hotplug(void)
 	CHECK(g_dma[G_BUF - g_dma_base + 7] == 0x34);
 	CHECK(g_dma[G_BUF - g_dma_base + 8] == 0x12);
 	CHECK((int8_t)g_dma[M_BUF - g_dma_base + 1] == 12);
-	CHECK((int8_t)g_dma[M_BUF - g_dma_base + 2] == -7);
+	CHECK((int8_t)g_dma[M_BUF - g_dma_base + (mouse_len == 5 ? 3 : 2)] == -7);
+	if (mouse_len == 5) {
+		CHECK(g_dma[M_BUF - g_dma_base + 2] == 0);
+		CHECK(g_dma[M_BUF - g_dma_base + 4] == 0xff);
+	}
 	CHECK(UsbOhciIsQuiet(&u));
 
 	/* Failed DMA on gamepad report leaves dirty intact for retry */
