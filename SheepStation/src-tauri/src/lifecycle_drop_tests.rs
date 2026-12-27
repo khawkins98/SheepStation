@@ -75,6 +75,58 @@ impl Drop for TempSocket {
     }
 }
 
+/// RAII guard ensuring a test `sleep` child inserted into `state.running` is killed
+/// and reaped even if an assertion panics before explicit teardown.
+struct RunningVmChildGuard<'a> {
+    state: &'a AppState,
+    vm_id: String,
+}
+
+impl<'a> RunningVmChildGuard<'a> {
+    fn spawn_sleep(
+        state: &'a AppState,
+        vm_id: &str,
+        lease: vm::StorageLock,
+        run_id: u64,
+    ) -> (Self, u32) {
+        let child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn child");
+        let pid = child.id();
+        state
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(vm_id.to_string(), make_running_vm(child, lease, run_id));
+        (
+            Self {
+                state,
+                vm_id: vm_id.to_string(),
+            },
+            pid,
+        )
+    }
+
+    fn stop_and_reap(self) {
+        drop(self);
+    }
+}
+
+impl Drop for RunningVmChildGuard<'_> {
+    fn drop(&mut self) {
+        let mut map = self
+            .state
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(mut rv) = map.remove(&self.vm_id) {
+            let _ = rv.child.kill();
+            let _ = rv.child.wait();
+        }
+    }
+}
+
 fn test_app_state() -> AppState {
     AppState {
         running: Mutex::new(HashMap::new()),
@@ -294,13 +346,7 @@ fn lifecycle_double_open_during_startup_then_quit_and_reacquire() {
             vm::lock_storage(vm_id).is_err(),
             "second lease while running must fail"
         );
-        let child = Command::new("sleep").arg("30").spawn().expect("spawn child");
-        let child_pid = child.id();
-        state
-            .running
-            .lock()
-            .unwrap()
-            .insert(vm_id.to_string(), make_running_vm(child, lease, 1));
+        let (_vm_guard, child_pid) = RunningVmChildGuard::spawn_sleep(&state, vm_id, lease, 1);
         drop(reservation);
 
         assert_eq!(state.running.lock().unwrap().len(), 1);
@@ -634,13 +680,8 @@ fn file_drop_cancel_and_retarget_write_only_final_eligible_target() {
 
     vm::test_with_library_root(&library, || {
         let state = test_app_state();
-        let child = Command::new("sleep").arg("30").spawn().expect("child");
         let lease = vm::lock_storage(vm_id).expect("lease");
-        state
-            .running
-            .lock()
-            .unwrap()
-            .insert(vm_id.to_string(), make_running_vm(child, lease, 1));
+        let (vm_guard, _) = RunningVmChildGuard::spawn_sleep(&state, vm_id, lease, 1);
 
         // First attempt hits busy target A: writer must NOT run and target A stays untouched.
         let writes_a = AtomicUsize::new(0);
@@ -670,9 +711,7 @@ fn file_drop_cancel_and_retarget_write_only_final_eligible_target() {
         assert_eq!(fs::read(&target_a).unwrap(), b"target-a-original");
         assert_eq!(fs::read(&target_b).unwrap(), payload);
 
-        let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
-        let _ = rv.child.kill();
-        let _ = rv.child.wait();
+        vm_guard.stop_and_reap();
     });
     server.join().expect("server thread");
 
@@ -774,13 +813,8 @@ fn retire_startup_disc_paused_before_checked_rpc_guards_run_id_and_media_swap() 
 
         vm::test_with_library_root(&library, || {
             let state = test_app_state();
-            let child = Command::new("sleep").arg("30").spawn().expect("child");
             let lease = vm::lock_storage(vm_id).expect("lease");
-            state
-                .running
-                .lock()
-                .unwrap()
-                .insert(vm_id.to_string(), make_running_vm(child, lease, 1));
+            let (vm_guard, _) = RunningVmChildGuard::spawn_sleep(&state, vm_id, lease, 1);
 
             let paused = AtomicBool::new(false);
             let retired =
@@ -806,9 +840,7 @@ fn retire_startup_disc_paused_before_checked_rpc_guards_run_id_and_media_swap() 
                 "case {label}: runtime_optical_media mismatch"
             );
 
-            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
-            let _ = rv.child.kill();
-            let _ = rv.child.wait();
+            vm_guard.stop_and_reap();
         });
 
         stop_srv.store(true, Ordering::Release);
@@ -1016,13 +1048,8 @@ fn file_drop_cancel_retarget_and_running_disk_offline_contracts_and_mutant_kills
             write_rpc_string_reply(&mut stream, &reply.to_string()).expect("busy reply");
         });
 
-        let child = Command::new("sleep").arg("30").spawn().expect("child");
         let lease = vm::lock_storage(vm_a).expect("lease a");
-        state
-            .running
-            .lock()
-            .unwrap()
-            .insert(vm_a.to_string(), make_running_vm(child, lease, 1));
+        let (vm_guard, _) = RunningVmChildGuard::spawn_sleep(&state, vm_a, lease, 1);
 
         let running_writes = AtomicUsize::new(0);
         let res_a = with_host_write_window(&state, vm_a, &disk_a.to_string_lossy(), || {
@@ -1032,9 +1059,7 @@ fn file_drop_cancel_retarget_and_running_disk_offline_contracts_and_mutant_kills
         .expect("rpc ok");
         assert!(res_a.is_err(), "running busy volume must refuse");
 
-        let mut rv = state.running.lock().unwrap().remove(vm_a).unwrap();
-        let _ = rv.child.kill();
-        let _ = rv.child.wait();
+        vm_guard.stop_and_reap();
         server.join().expect("server");
 
         // Retarget to stopped Machine B -> single exact write.
@@ -1349,13 +1374,8 @@ fn live_hdiutil_file_drop_cancel_retarget_and_running_disk_rejection() {
                 write_rpc_string_reply(&mut stream, &reply.to_string()).expect("reply");
             });
 
-            let child = Command::new("sleep").arg("30").spawn().expect("child");
             let lease = vm::lock_storage(vm_a).expect("lease a");
-            state
-                .running
-                .lock()
-                .unwrap()
-                .insert(vm_a.to_string(), make_running_vm(child, lease, 1));
+            let (vm_guard, _) = RunningVmChildGuard::spawn_sleep(&state, vm_a, lease, 1);
 
             let busy_res = drop_files_on_volume_for_state(
                 vm_a,
@@ -1378,10 +1398,7 @@ fn live_hdiutil_file_drop_cancel_retarget_and_running_disk_rejection() {
             .is_err());
             assert_eq!(sha256_file(&system_a), hash_sys_a0);
 
-            let mut rv = state.running.lock().unwrap().remove(vm_a).unwrap();
-            let _ = rv.child.kill();
-            let _ = rv.child.wait();
-            drop(rv);
+            vm_guard.stop_and_reap();
             server.join().expect("busy rpc thread");
 
             // 2c. External running process holding .storage.lock rejects drop with 0 writes.

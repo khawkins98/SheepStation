@@ -1,6 +1,6 @@
 {
  "schema": "api-compat-difference-catalogue-v1",
- "comment": "Keyed by (probe_id, profile, field). Each entry records the baseline profile it is relative to, the expected (baseline) and observed values, evidence, rationale, review_trigger and status (accepted | open). An entry whose difference no longer reproduces fails the report as STALE_EXCEPTION.",
+ "comment": "Keyed by (probe_id, profile, baseline, field). Each entry records the baseline profile it is relative to, the expected (baseline) and observed values, evidence, rationale, review_trigger and status (accepted | open). An entry whose difference no longer reproduces fails the report as STALE_EXCEPTION.",
  "entries": [
   {
    "probe_id": "gl-offscreen-compat-v1",

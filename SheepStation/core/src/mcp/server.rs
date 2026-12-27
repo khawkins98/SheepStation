@@ -1190,6 +1190,7 @@ impl McpRuntime {
         self.clients.clear_session_grants_for_vm(vm_id);
         let (_, pressed) = self.control.stop_vm_control(vm_id);
         if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
+            let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
             release_pressed_inputs(&*backend, vm_id, pressed);
             backend.sync_chrome_indicator(vm_id);
         }

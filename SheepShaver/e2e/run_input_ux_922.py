@@ -55,6 +55,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shutil
 import subprocess
 import sys
@@ -1558,6 +1559,38 @@ def _compile_swift_helper(work: Path, name: str, source: str) -> Path:
     return exe
 
 
+def _read_line_with_timeout(stream: Any, *, timeout: float = 10.0) -> str:
+    """Read one newline-terminated line from a pipe with a bounded select() timeout.
+
+    Reads from `stream.fileno()` via `select.select` so a stalled helper emitting no
+    output or partial output without a trailing newline raises `TimeoutError` instead
+    of blocking indefinitely in `readline()`.
+    """
+    if stream is None:
+        return ""
+    fd = stream.fileno()
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    buf = bytearray()
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(
+                f"timed out after {timeout:.1f}s waiting for line from helper stdout"
+            )
+        ready, _, _ = select.select([fd], [], [], rem)
+        if not ready:
+            raise TimeoutError(
+                f"timed out after {timeout:.1f}s waiting for line from helper stdout"
+            )
+        chunk = os.read(fd, 1)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if chunk == b"\n":
+            break
+    return buf.decode("utf-8", errors="replace")
+
+
 def _terminate_pid_only(proc: subprocess.Popen[str] | None) -> None:
     """Terminate ONLY our own launched helper PID; never kill by process name."""
     if proc is None:
@@ -1695,7 +1728,14 @@ def _run_cocoa_window_live(guest, console, root: Path) -> dict[str, Any]:
             stderr=subprocess.PIPE,
             text=True,
         )
-        ready_line = decoy_proc.stdout.readline().strip() if decoy_proc.stdout else ""
+        try:
+            ready_line = _read_line_with_timeout(decoy_proc.stdout, timeout=10.0).strip()
+        except TimeoutError as exc:
+            _terminate_pid_only(decoy_proc)
+            decoy_proc = None
+            raise RuntimeError(
+                f"dedicated focus decoy timed out waiting for READY: {exc}"
+            ) from exc
         if not ready_line.startswith("READY pid="):
             raise RuntimeError(f"dedicated focus decoy failed to launch: {ready_line!r}")
         _activate_pid_cocoa(decoy_proc.pid)
