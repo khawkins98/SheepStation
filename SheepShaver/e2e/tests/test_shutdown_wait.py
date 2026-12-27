@@ -308,3 +308,100 @@ def test_cli_requests_shutdown_by_sigusr1_and_reports_exit(tmp_path):
     assert record["outcome"] == "exited" and record["exitCode"] is None
     assert record["requestSeenInLog"] is True
     assert record["policy"]["capS"] == 20.0  # fixed bound: no progress extension
+
+
+# --- v2 P-core + RUSAGE_INFO_V4 starvation tests ---------------------------------------------
+
+def test_classify_expiry_v2_boundaries_and_fail_closed():
+    policy = sw.WaitPolicy(base_s=90.0)
+
+    # Stalled always FAILs regardless of telemetry.
+    assert sw.classify_expiry(
+        policy, 61.0, load5=50.0,
+        telemetry={"d_wall": 10.0, "d_cpu": 1.0, "d_runnable": 8.0, "pcore_non_self_busy": 95.0},
+    )[0] == "FAIL"
+
+    # cpu_share == 0.40 is NOT < 0.40 -> FAIL even if starvation and P-core busy are high.
+    assert sw.classify_expiry(
+        policy, 5.0, load5=12.0,
+        telemetry={"d_wall": 10.0, "d_cpu": 4.0, "d_runnable": 9.0, "pcore_non_self_busy": 90.0},
+    )[0] == "FAIL"
+
+    # cpu_share < 0.40, starvation == 0.30 (not > 0.30), pcore == 75.0 (not > 75.0) -> FAIL.
+    assert sw.classify_expiry(
+        policy, 5.0, load5=12.0,
+        telemetry={"d_wall": 10.0, "d_cpu": 3.0, "d_runnable": 6.0, "pcore_non_self_busy": 75.0},
+    )[0] == "FAIL"
+
+    # Starved by runqueue wait (> 0.30) even when load5 <= 4 and pcore <= 75 -> UNMEASURED.
+    verdict, _ = sw.classify_expiry(
+        policy, 5.0, load5=1.2,
+        telemetry={"d_wall": 10.0, "d_cpu": 3.5, "d_runnable": 7.0, "pcore_non_self_busy": 20.0},
+    )
+    assert verdict == "UNMEASURED"
+
+    # Saturated P-cores (> 75%) with low cpu_share (< 0.40) -> UNMEASURED.
+    verdict, _ = sw.classify_expiry(
+        policy, 5.0, load5=1.0,
+        telemetry={"d_wall": 10.0, "d_cpu": 3.5, "d_runnable": 3.6, "pcore_non_self_busy": 75.1},
+    )
+    assert verdict == "UNMEASURED"
+
+    # Decaying load5 > 4 while emulator is NOT starved and P-cores are quiet -> FAIL.
+    verdict, _ = sw.classify_expiry(
+        policy, 5.0, load5=19.5,
+        telemetry={"d_wall": 10.0, "d_cpu": 2.5, "d_runnable": 2.7, "pcore_non_self_busy": 15.0},
+    )
+    assert verdict == "FAIL"
+
+    # Missing/unreadable telemetry fails closed (never UNMEASURED).
+    for bad in (
+        {"d_wall": None, "d_cpu": 1.0, "d_runnable": 5.0, "pcore_non_self_busy": 90.0},
+        {"d_wall": 10.0, "d_cpu": None, "d_runnable": 5.0, "pcore_non_self_busy": 90.0},
+        {"d_wall": 10.0, "d_cpu": 1.0, "d_runnable": None, "pcore_non_self_busy": 90.0},
+        {"d_wall": 10.0, "d_cpu": 1.0, "d_runnable": 5.0, "pcore_non_self_busy": None},
+    ):
+        verdict, reason = sw.classify_expiry(policy, 5.0, load5=15.0, telemetry=bad)
+        assert verdict == "FAIL" and "unreadable" in reason
+
+
+def test_wait_for_shutdown_uses_v2_telemetry_eliminating_load5_deadzone():
+    lines = [(0.5, REQUEST)] + [region(10.0 * i, 0x0e800000 + (i << 16)) for i in range(40)]
+
+    # Decaying load5=15.0 from earlier work, but P-cores quiet & no starvation -> FAIL (no confound).
+    host_quiet = FakeHost(lines, load5=15.0)
+    quiet_v2 = sw.wait_for_shutdown(
+        poll=host_quiet.poll,
+        read_log=host_quiet.read,
+        policy=sw.WaitPolicy(base_s=90.0, cap_s=300.0),
+        clock=host_quiet.clock,
+        load=host_quiet.load,
+        telemetry=lambda: {"d_wall": 20.0, "d_cpu": 6.0, "d_runnable": 6.2, "pcore_non_self_busy": 18.0},
+    )
+    assert quiet_v2.verdict == "FAIL"
+    assert quiet_v2.telemetry["pcore_non_self_busy"] == 18.0
+
+    # Quiet load5=1.5, but real RUSAGE_INFO_V4 starvation -> UNMEASURED.
+    host_starved = FakeHost(lines, load5=1.5)
+    starved_v2 = sw.wait_for_shutdown(
+        poll=host_starved.poll,
+        read_log=host_starved.read,
+        policy=sw.WaitPolicy(base_s=90.0, cap_s=300.0),
+        clock=host_starved.clock,
+        load=host_starved.load,
+        telemetry=lambda: {"d_wall": 20.0, "d_cpu": 5.0, "d_runnable": 14.0, "pcore_non_self_busy": 40.0},
+    )
+    assert starved_v2.verdict == "UNMEASURED"
+    assert starved_v2.to_dict()["hostTelemetry"]["d_runnable"] == 14.0
+
+    # Unreadable telemetry -> FAIL (never UNMEASURED).
+    host_missing = FakeHost(lines, load5=15.0)
+    missing_v2 = sw.wait_for_shutdown(
+        poll=host_missing.poll,
+        read_log=host_missing.read,
+        policy=sw.WaitPolicy(base_s=90.0, cap_s=300.0),
+        clock=host_missing.clock,
+        load=host_missing.load,
+        telemetry=lambda: None,
+    )
+    assert missing_v2.verdict == "FAIL"

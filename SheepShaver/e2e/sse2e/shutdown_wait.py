@@ -64,10 +64,11 @@ Limits, so a later edit does not widen them
   wait, never turn a timeout into UNMEASURED.
 * "Progress at the cap" means an event within PROGRESS_WINDOW_S of the cap. It does not show
   the guest would have finished, and UNMEASURED does not show the guest is healthy.
-* The load threshold is ns-loadgate's QUIET ceiling (`load5 <= 4`, the executable admission
-  for timing claims). A run above it is one this project would not admit as timing evidence,
-  so a timing bound that expires there while the guest still progresses is not attributed to
-  the guest. An unreadable load is missing evidence, not a quiet host: it scores FAIL.
+* The load threshold replaces the legacy `load5 <= 4` proxy with dynamic P-core occupancy
+  (`cluster-type == "P"` from `IODeviceTree:/cpus` via Mach `host_processor_info`) and XNU
+  `proc_pid_rusage(emu_pid, RUSAGE_INFO_V4)` scheduler starvation:
+  `(d_cpu / d_wall < 0.40) AND ((d_runnable - d_cpu) / d_wall > 0.30 OR pcore_non_self_busy > 75.0%)`.
+  An unreadable load/rusage metric is missing evidence, not a quiet host: it scores FAIL.
 """
 
 from __future__ import annotations
@@ -76,10 +77,17 @@ import math
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
+
+_TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from sheeplib import host_load  # noqa: E402
 
 SCHEMA = "shutdown-wait/1"
 
@@ -87,8 +95,11 @@ SCHEMA = "shutdown-wait/1"
 PROGRESS_WINDOW_S = 60.0
 EXTENSION_STEP_S = 30.0
 PROGRESS_CAP_S = 300.0
-# ns-loadgate.sh QUIET ceiling (load5 <= 4). Above it a timing bound is load-confounded.
+# Legacy fallback ceiling when unit tests pass an explicit load5 scalar without v2 telemetry.
 LOAD5_CONFOUND_THRESHOLD = 4.0
+CPU_SHARE_CONFOUND_MAX = host_load.CPU_SHARE_CONFOUND_MAX
+STARVATION_CONFOUND_MIN = host_load.STARVATION_CONFOUND_MIN
+PCORE_NON_SELF_CONFOUND_MIN = host_load.PCORE_NON_SELF_CONFOUND_MIN
 # Total wait cap in seconds from the request; values <= the caller's base disable extension.
 CAP_ENV = "NS_E2E_SHUTDOWN_PROGRESS_CAP_S"
 POLL_S = 1.0
@@ -121,6 +132,9 @@ class WaitPolicy:
     cap_s: float = PROGRESS_CAP_S
     window_s: float = PROGRESS_WINDOW_S
     load5_threshold: float = LOAD5_CONFOUND_THRESHOLD
+    cpu_share_threshold: float = CPU_SHARE_CONFOUND_MAX
+    starvation_threshold: float = STARVATION_CONFOUND_MIN
+    pcore_non_self_threshold: float = PCORE_NON_SELF_CONFOUND_MIN
 
     @classmethod
     def for_base(cls, base_s: float, env: Mapping[str, str] | None = None) -> "WaitPolicy":
@@ -142,8 +156,16 @@ class WaitPolicy:
         return cls(base_s=float(base_s), cap_s=max(float(base_s), cap))
 
     def to_dict(self) -> dict[str, float]:
-        return {"baseS": self.base_s, "stepS": self.step_s, "capS": self.cap_s,
-                "progressWindowS": self.window_s, "load5Threshold": self.load5_threshold}
+        return {
+            "baseS": self.base_s,
+            "stepS": self.step_s,
+            "capS": self.cap_s,
+            "progressWindowS": self.window_s,
+            "load5Threshold": self.load5_threshold,
+            "cpuShareThreshold": self.cpu_share_threshold,
+            "starvationThreshold": self.starvation_threshold,
+            "pcoreNonSelfThreshold": self.pcore_non_self_threshold,
+        }
 
 
 class ProgressScanner:
@@ -230,12 +252,18 @@ def next_deadline(policy: WaitPolicy, deadline_s: float, elapsed_s: float,
     return min(max(deadline_s, elapsed_s) + policy.step_s, policy.cap_s)
 
 
-def classify_expiry(policy: WaitPolicy, since_progress_s: float,
-                    load5: float | None) -> tuple[str, str]:
+def classify_expiry(
+    policy: WaitPolicy,
+    since_progress_s: float,
+    load5: float | None = None,
+    *,
+    telemetry: Mapping[str, float | None] | None = None,
+) -> tuple[str, str]:
     """Verdict and reason for a wait that expired without the process exiting.
 
     Never PASS. UNMEASURED needs BOTH in-band progress within the window at the final deadline
-    AND a measured load5 above the threshold; anything else is FAIL with its class.
+    AND load-confounded scheduler starvation / P-core saturation (or explicit legacy load5 > 4
+    when unit tests supply a scalar load5 without v2 telemetry); anything else is FAIL.
     """
     progressing = since_progress_s <= policy.window_s
     if not progressing:
@@ -244,6 +272,30 @@ def classify_expiry(policy: WaitPolicy, since_progress_s: float,
                             f"(window {policy.window_s:.0f} s)")
         return "FAIL", (f"shutdown stalled: no in-band progress for {since_progress_s:.0f} s "
                         f"(window {policy.window_s:.0f} s)")
+    if telemetry is not None:
+        assessment = host_load.assess_load_confound(
+            d_wall=telemetry.get("d_wall"),
+            d_cpu=telemetry.get("d_cpu"),
+            d_runnable=telemetry.get("d_runnable"),
+            pcore_non_self_busy=telemetry.get("pcore_non_self_busy"),
+            cpu_share_threshold=policy.cpu_share_threshold,
+            starvation_threshold=policy.starvation_threshold,
+            pcore_threshold=policy.pcore_non_self_threshold,
+        )
+        if not assessment.readable:
+            return "FAIL", (
+                "slow shutdown: in-band progress continued to the cap but host P-core/"
+                "rusage telemetry was unreadable (missing evidence is not a quiet host)"
+            )
+        if assessment.confounded:
+            return "UNMEASURED", (
+                f"{LOAD_CONFOUNDED}: in-band progress continued to the "
+                f"{policy.cap_s:.0f} s cap ({assessment.reason})"
+            )
+        return "FAIL", (
+            f"slow shutdown: in-band progress continued to the {policy.cap_s:.0f} s "
+            f"cap without scheduler starvation ({assessment.reason})"
+        )
     if load5 is None:
         return "FAIL", ("slow shutdown: in-band progress continued to the cap but host load "
                         "was unreadable (missing evidence is not a quiet host)")
@@ -280,6 +332,7 @@ class WaitResult:
     regions: int = 0
     confirmed: bool = False
     load: dict[str, dict[str, float] | None] = field(default_factory=dict)
+    telemetry: dict[str, object] | None = None
     hb_cpu_percent: int | None = None
     receipts: list[str] = field(default_factory=list)
 
@@ -317,6 +370,7 @@ class WaitResult:
             "confirmSeen": self.confirmed,
             "firstProgressEvents": self.events[:40],
             "load": self.load,
+            "hostTelemetry": self.telemetry,
             "lastHeartbeatCpuPercent": self.hb_cpu_percent,
             "powerReceipts": self.receipts,
         }
@@ -371,7 +425,119 @@ def popen_poll(proc: subprocess.Popen) -> Callable[[float], int | None]:
             return proc.wait(timeout=max(0.0, timeout))
         except subprocess.TimeoutExpired:
             return None
+    poll._proc = proc  # type: ignore[attr-defined]
     return poll
+
+
+def _emu_pid_from_log_path(log_path: Path | None) -> int | None:
+    if log_path is None:
+        return None
+    try:
+        lease_path = log_path.parent.parent.parent / "lease"
+        if not lease_path.is_file():
+            return None
+        fields: dict[str, str] = {}
+        for line in lease_path.read_text(errors="replace").splitlines():
+            k, sep, v = line.partition("=")
+            if sep:
+                fields[k] = v
+        rundir = fields.get("rundir", "")
+        emu_pid = fields.get("emu_pid", "")
+        if not rundir or not emu_pid.isdigit() or "end" in fields:
+            return None
+        if Path(rundir).resolve() == log_path.parent.resolve():
+            return int(emu_pid)
+    except OSError:
+        return None
+    return None
+
+
+def _resolve_emu_pid(
+    *,
+    emu_pid: int | None,
+    poll: Callable[[float], int | None],
+    read_log: Callable[[], str] | None,
+) -> int | None:
+    if emu_pid is not None and int(emu_pid) > 0:
+        return int(emu_pid)
+    if read_log is not None:
+        log_self = getattr(read_log, "__self__", None)
+        log_path = getattr(log_self, "path", None)
+        if isinstance(log_path, Path):
+            from_lease = _emu_pid_from_log_path(log_path)
+            if from_lease is not None:
+                return from_lease
+    proc = getattr(poll, "_proc", None)
+    if proc is not None and hasattr(proc, "pid"):
+        args = getattr(proc, "args", None)
+        exe = args[0] if isinstance(args, (list, tuple)) and args else (
+            args.split()[0] if isinstance(args, str) and args else ""
+        )
+        if os.path.basename(str(exe)) == "SheepShaver":
+            return int(proc.pid)
+    return None
+
+
+def _take_live_snap(emu_pid: int | None) -> tuple[host_load.CpuLoadSnapshot, host_load.PidRusageSnapshot] | None:
+    if emu_pid is None:
+        return None
+    try:
+        cpu_snap = host_load.sample_processor_load()
+        ru_snap = host_load.sample_pid_rusage(emu_pid)
+        return (cpu_snap, ru_snap)
+    except host_load.HostLoadError:
+        return None
+
+
+def _compute_live_telemetry(
+    prev: tuple[host_load.CpuLoadSnapshot, host_load.PidRusageSnapshot] | None,
+    curr: tuple[host_load.CpuLoadSnapshot, host_load.PidRusageSnapshot] | None,
+) -> dict[str, object]:
+    if prev is None or curr is None:
+        return {
+            "d_wall": None,
+            "d_cpu": None,
+            "d_runnable": None,
+            "pcore_non_self_busy": None,
+        }
+    try:
+        topo = host_load.resolve_cpu_topology()
+        ru_delta = host_load.compute_rusage_delta(prev[1], curr[1])
+        occ = host_load.compute_pcore_occupancy(
+            prev[0],
+            curr[0],
+            topo.p_cores,
+            self_cpu_s=ru_delta.d_cpu,
+            d_wall_s=ru_delta.d_wall,
+        )
+        return {
+            "emu_pid": ru_delta.pid,
+            "p_cores": list(occ.p_cores),
+            "topology_source": topo.source,
+            "d_wall": round(ru_delta.d_wall, 6),
+            "d_cpu": round(ru_delta.d_cpu, 6),
+            "d_runnable": round(ru_delta.d_runnable, 6),
+            "d_instructions": ru_delta.d_instructions,
+            "cpu_share": round(ru_delta.cpu_share, 4),
+            "starvation": round(ru_delta.starvation, 4),
+            "pcore_busy_pct": occ.pcore_busy_pct,
+            "pcore_non_self_busy": occ.pcore_non_self_busy,
+            "overall_idle_pct": occ.overall_idle_pct,
+        }
+    except host_load.HostLoadError:
+        return {
+            "d_wall": None,
+            "d_cpu": None,
+            "d_runnable": None,
+            "pcore_non_self_busy": None,
+        }
+
+
+_V2_TELEMETRY_KEYS = ("d_wall", "d_cpu", "d_runnable", "pcore_non_self_busy")
+
+
+def _has_v2_telemetry_keys(mapping: Mapping[str, object] | None) -> bool:
+    return mapping is not None and all(k in mapping for k in _V2_TELEMETRY_KEYS)
 
 
 def wait_for_shutdown(*, poll: Callable[[float], int | None],
@@ -379,6 +545,8 @@ def wait_for_shutdown(*, poll: Callable[[float], int | None],
                       policy: WaitPolicy,
                       clock: Callable[[], float] = time.monotonic,
                       load: Callable[[], dict[str, float] | None] = read_load,
+                      emu_pid: int | None = None,
+                      telemetry: Callable[[], Mapping[str, float | None] | None] | None = None,
                       ) -> WaitResult:
     """Wait for the process to exit after a shutdown request, extending only on progress.
 
@@ -394,6 +562,13 @@ def wait_for_shutdown(*, poll: Callable[[float], int | None],
     # None until the first progress event: the request itself is not progress, so a guest
     # that never answers it is never extended, even at a base shorter than the window.
     last_progress: float | None = None
+
+    use_live_v2 = telemetry is None and load is read_load
+    target_pid = _resolve_emu_pid(emu_pid=emu_pid, poll=poll, read_log=read_log) if use_live_v2 else None
+    older_snap = _take_live_snap(target_pid) if use_live_v2 else None
+    older_t = start
+    newer_snap: tuple[host_load.CpuLoadSnapshot, host_load.PidRusageSnapshot] | None = None
+    newer_t = start
 
     def since(now: float) -> float:
         return math.inf if last_progress is None else now - last_progress
@@ -429,6 +604,14 @@ def wait_for_shutdown(*, poll: Callable[[float], int | None],
         code = poll(min(POLL_S, max(0.0, start + deadline - now)))
         now = clock()
         drain(now)
+        if use_live_v2 and target_pid is not None:
+            if newer_snap is None and now - older_t >= 15.0:
+                newer_snap = _take_live_snap(target_pid)
+                newer_t = now
+            elif newer_snap is not None and now - newer_t >= 15.0:
+                older_snap, older_t = newer_snap, newer_t
+                newer_snap = _take_live_snap(target_pid)
+                newer_t = now
         if code is not None:
             result.verdict = "EXITED"
             return finish(code, now)
@@ -443,8 +626,30 @@ def wait_for_shutdown(*, poll: Callable[[float], int | None],
             now = clock()
             load_now = load()
             result.load["timeout"] = load_now
-            verdict, reason = classify_expiry(
-                policy, since(now), None if load_now is None else load_now["load5"])
+            telemetry_now: Mapping[str, object] | None = None
+            if telemetry is not None:
+                telemetry_now = telemetry()
+                result.telemetry = dict(telemetry_now) if telemetry_now is not None else {
+                    "d_wall": None, "d_cpu": None, "d_runnable": None, "pcore_non_self_busy": None,
+                }
+            elif _has_v2_telemetry_keys(load_now):
+                telemetry_now = load_now
+                result.telemetry = dict(load_now)  # type: ignore[arg-type]
+            elif use_live_v2:
+                prev_snap = newer_snap if (newer_snap is not None and now - newer_t >= 5.0) else older_snap
+                end_snap = _take_live_snap(target_pid)
+                telemetry_now = _compute_live_telemetry(prev_snap, end_snap)
+                result.telemetry = dict(telemetry_now)
+            if telemetry_now is not None or telemetry is not None or use_live_v2:
+                verdict, reason = classify_expiry(
+                    policy,
+                    since(now),
+                    None if load_now is None else load_now.get("load5"),
+                    telemetry=result.telemetry,
+                )
+            else:
+                verdict, reason = classify_expiry(
+                    policy, since(now), None if load_now is None else load_now["load5"])
             result.verdict, result.reason = verdict, reason
             return finish(None, now)
         result.extensions.append({
@@ -498,7 +703,12 @@ def main(argv: list[str] | None = None) -> int:
     policy = WaitPolicy(base_s=args.base, cap_s=max(args.base, args.cap or args.base))
     tail = LogTail(args.log)
     os.kill(args.pid, _signal.SIGUSR1)
-    result = wait_for_shutdown(poll=pid_poll(args.pid), read_log=tail.read, policy=policy)
+    result = wait_for_shutdown(
+        poll=pid_poll(args.pid),
+        read_log=tail.read,
+        policy=policy,
+        emu_pid=args.pid,
+    )
     record = result.to_dict()
     record["exitCode"] = None  # not our child; see pid_poll
     print(json.dumps(record, indent=2))

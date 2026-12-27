@@ -49,7 +49,8 @@ def run_gate(args, loadavg="{ 1.00 1.00 1.00 }", env=None, cpuidle="d d 99 1.00 
     # 3 samples. The guard has its own cases in ConsecutiveGuard below.
     e.setdefault("NS_LOADGATE_CONSEC", "1")
     for k in ("NS_LOADGATE_MAX", "NS_LOADGATE_METRIC", "NS_LOADGATE_ACCEPT_HIGH",
-              "NS_LOADGATE_LOG"):
+              "NS_LOADGATE_LOG", "NS_LOADGATE_MODE", "NS_LOADGATE_PID",
+              "NS_LOADGATE_V2_CMD", "NS_LOADGATE_V2_INTERVAL"):
         e.pop(k, None)
     e.update(env or {})
     p = subprocess.run(["/bin/sh", GATE] + args, env=e, capture_output=True, text=True, timeout=120)
@@ -320,10 +321,6 @@ class DocumentationTest(unittest.TestCase):
         self.assertIn("PROXY", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ConsecutiveGuard(unittest.TestCase):
     """#1653: one sub-threshold sample is not a quiet host.
 
@@ -346,3 +343,133 @@ class ConsecutiveGuard(unittest.TestCase):
                           "NS_LOADGATE_POLL": "5"})
         self.assertNotEqual(p.returncode, 0,
                             "one sample at the threshold passed; that is the #1653 defect")
+
+
+class V2ModeTest(unittest.TestCase):
+    """v2 dynamic P-core occupancy and RUSAGE_INFO_V4 mode + v1 schema preservation."""
+
+    def test_v1_default_output_validates_against_load_contract(self):
+        import importlib.util
+        contract_path = os.path.join(HERE, "experimental", "wp4-dec-api-shape", "load_contract.py")
+        spec = importlib.util.spec_from_file_location("load_contract", contract_path)
+        load_contract = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(load_contract)
+
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "v1.log")
+            for phase in ("pre", "during", "post"):
+                p = run_gate(["sample", "--phase", phase, "--log", log],
+                             loadavg="{ 2.50 2.60 2.70 }")
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            rep = run_gate(["report", "--phase", "during", "--log", log])
+            self.assertEqual(rep.returncode, 0, rep.stdout + rep.stderr)
+            with open(log) as fh:
+                parsed = load_contract.validate(fh.read())
+            self.assertEqual(parsed["during_report"]["verdict"], "QUIET")
+
+    def test_v2_passes_immediately_even_with_decaying_load5_above_4(self):
+        for mode in ("v2", "pcore_v2"):
+            with self.subTest(mode=mode):
+                p = run_gate(
+                    ["wait"],
+                    loadavg="{ 18.50 22.40 15.10 }",
+                    env={
+                        "NS_LOADGATE_MODE": mode,
+                        "NS_LOADGATE_WAIT": "10",
+                        "NS_LOADGATE_CONSEC": "2",
+                        "NS_LOADGATE_POLL": "0",
+                        "NS_LOADGATE_V2_CMD": (
+                            "echo 'pcore_busy_pct=15.00 pcore_non_self_busy=12.50 "
+                            "overall_idle_pct=85.00 pcore_cores=6,7,8,9'"
+                        ),
+                    },
+                )
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                v = verdict_fields(p.stdout)
+                self.assertEqual(v["verdict"], "PASS")
+                self.assertEqual(v["metric"], "pcore_non_self_busy")
+                self.assertEqual(v["threshold"], "75")
+
+    def test_v2_pid_starvation_confounded_refuses_even_when_pcore_low(self):
+        p = run_gate(
+            ["wait", "--mode", "v2", "--pid", "1234"],
+            loadavg="{ 2.00 2.00 2.00 }",
+            env={
+                "NS_LOADGATE_WAIT": "1",
+                "NS_LOADGATE_POLL": "1",
+                "NS_LOADGATE_CONSEC": "1",
+                "NS_LOADGATE_V2_CMD": (
+                    "echo 'pcore_busy_pct=35.00 pcore_non_self_busy=30.00 "
+                    "overall_idle_pct=65.00 pcore_cores=6,7,8,9 "
+                    "emu_pid=1234 cpu_share=0.2500 starvation=0.4500 confounded=1'"
+                ),
+            },
+        )
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertEqual(verdict_fields(p.stdout)["verdict"], "REFUSED")
+
+    def test_v2_pcore_above_75_refuses(self):
+        p = run_gate(
+            ["wait", "--mode", "v2"],
+            loadavg="{ 1.00 1.00 1.00 }",
+            env={
+                "NS_LOADGATE_WAIT": "1",
+                "NS_LOADGATE_POLL": "1",
+                "NS_LOADGATE_CONSEC": "1",
+                "NS_LOADGATE_V2_CMD": (
+                    "echo 'pcore_busy_pct=85.00 pcore_non_self_busy=80.00 "
+                    "overall_idle_pct=15.00 pcore_cores=6,7,8,9'"
+                ),
+            },
+        )
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertEqual(verdict_fields(p.stdout)["verdict"], "REFUSED")
+
+    def test_v2_unreadable_telemetry_fails_closed(self):
+        for bad_cmd in ("true", "echo 'pcore_busy_pct=na pcore_non_self_busy=na'"):
+            p = run_gate(
+                ["wait", "--mode", "v2"],
+                env={"NS_LOADGATE_V2_CMD": bad_cmd},
+            )
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_v2_report_flags_confounded_pid_sample_as_invaded(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "v2.log")
+            p = run_gate(
+                ["sample", "--mode", "v2", "--pid", "1234", "--phase", "during", "--log", log],
+                env={
+                    "NS_LOADGATE_V2_CMD": (
+                        "echo 'pcore_busy_pct=35.00 pcore_non_self_busy=30.00 "
+                        "overall_idle_pct=65.00 pcore_cores=6,7,8,9 "
+                        "emu_pid=1234 cpu_share=0.2500 starvation=0.4500 confounded=1'"
+                    ),
+                },
+            )
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            rep = run_gate(["report", "--mode", "v2", "--phase", "during", "--log", log])
+            self.assertEqual(rep.returncode, 0, rep.stdout + rep.stderr)
+            self.assertEqual(verdict_fields(rep.stdout)["verdict"], "INVADED")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mach/IODeviceTree telemetry is macOS-only")
+    def test_live_v2_sample_emits_dynamic_pcores(self):
+        e = dict(os.environ)
+        for k in list(e):
+            if k.startswith("NS_LOADGATE_"):
+                e.pop(k)
+        p = subprocess.run(
+            ["/bin/sh", GATE, "sample", "--mode", "v2"],
+            env={**e, "NS_LOADGATE_V2_INTERVAL": "0.05"},
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        line = [l for l in p.stdout.splitlines() if l.startswith("[LOADGATE-SAMPLE]")][0]
+        fields = dict(t.split("=", 1) for t in line.split() if "=" in t)
+        self.assertEqual(fields.get("mode"), "v2")
+        self.assertIn("pcore_cores", fields)
+        float(fields["pcore_busy_pct"])
+        float(fields["pcore_non_self_busy"])
+
+
+if __name__ == "__main__":
+    unittest.main()
