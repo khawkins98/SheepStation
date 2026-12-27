@@ -10,7 +10,6 @@ import queue
 import re
 import subprocess
 import threading
-from unittest import mock
 
 
 _VECTOR_MARKER_RE = re.compile(r"^=== VECTOR (v\d+) ===$", re.M)
@@ -120,11 +119,9 @@ def run_ordered(items, worker_fn, jobs, stop_event=None):
 
 
 def _batch_enabled():
-    """Return True unless NS_JIT_TEST_BATCH=0 or subprocess.run is mocked by unit tests."""
+    """Return True unless NS_JIT_TEST_BATCH=0."""
     raw = os.environ.get("NS_JIT_TEST_BATCH", "1").strip().lower()
     if raw in ("0", "false", "no", "off"):
-        return False
-    if isinstance(subprocess.run, mock.NonCallableMock) or hasattr(subprocess.run, "assert_called"):
         return False
     return True
 

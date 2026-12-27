@@ -245,7 +245,7 @@ class RunMergeUnpackAliasMockedTest(unittest.TestCase):
                     active_homes.remove(home)
 
         buf = io.StringIO()
-        with mock.patch.dict(os.environ, {"NS_JIT_TEST_JOBS": str(jobs)}), \
+        with mock.patch.dict(os.environ, {"NS_JIT_TEST_JOBS": str(jobs), "NS_JIT_TEST_BATCH": "0"}), \
                 mock.patch.object(sys, "argv", argv), \
                 mock.patch.object(subprocess, "check_output", return_value="0" * 40 + "\n"), \
                 mock.patch.object(subprocess, "run", side_effect=fake_run), \
@@ -421,9 +421,27 @@ class RunVectorsPoolTest(unittest.TestCase):
 
 
 class RunHexBatchTest(unittest.TestCase):
+    @staticmethod
+    def _runtime_env(extra: dict[str, str]) -> dict[str, str]:
+        """Preserve shared-library search paths so setup-python's libpython loads on Linux CI."""
+        env = {"FAKE_PYTHON": sys.executable}
+        for key in ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONPATH", "SYSTEMROOT"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        env.setdefault("PATH", "/usr/bin:/bin")
+        env.update(extra)
+        return env
+
+    @staticmethod
+    def _write_python_executable(path: Path, py_body: str) -> None:
+        py_path = path.with_name(path.name + ".py")
+        py_path.write_text(py_body, encoding="utf-8")
+        launcher = '#!/bin/sh\nexec "${FAKE_PYTHON:-python3}" "$0.py" "$@"\n'
+        path.write_text(launcher, encoding="utf-8")
+        path.chmod(0o755)
+
     def _write_fake_binary(self, path: Path) -> None:
-        script = '''#!/usr/bin/env python3
-import os
+        script = '''import os
 from pathlib import Path
 import sys
 
@@ -472,8 +490,7 @@ if dpc:
     sys.stderr.write(f"JIT-DBG {dpc}: compiled n=1 complete=1\\n")
 sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
 '''
-        path.write_text(script, encoding="utf-8")
-        path.chmod(0o755)
+        self._write_python_executable(path, script)
 
     def test_batches_homogeneous_envs_propagates_arming_and_preserves_order(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -499,13 +516,12 @@ sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
             def prepare(item):
                 _name, lane, hx, dpc, skip, use_target = item
                 cmd = [str(fake_bin if use_target else other_bin), "--config", str(prefs)]
-                env = {
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                env = self._runtime_env({
                     "FAKE_SPAWN_LOG": str(spawn_log),
                     "NS_TEST_HEX": hx,
                     "NS_TEST_JIT": "1" if lane == "jit" else "0",
                     "NS_TEST_REQUIRE_FPU_EXCEPTIONS": "1",
-                }
+                })
                 if dpc:
                     env["NS_JIT_DEBUG_PC"] = dpc
                 if skip:
@@ -573,12 +589,11 @@ sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
 
             def make_prepare(extra_env):
                 def prepare(item):
-                    env = {
-                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    env = self._runtime_env({
                         "FAKE_SPAWN_LOG": str(spawn_log),
                         "NS_TEST_HEX": item[1],
                         "NS_TEST_JIT": "1",
-                    }
+                    })
                     env.update(extra_env)
                     return [str(fake_bin), "--config", str(prefs)], env
                 return prepare
@@ -643,8 +658,7 @@ sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_bin = root / "FakeSheepShaver"
-            script = '''#!/usr/bin/env python3
-import os
+            script = '''import os
 from pathlib import Path
 import sys
 import time
@@ -673,8 +687,7 @@ if hx == fail_hx:
     sys.exit(1)
 sys.stderr.write(f"REGDUMP: GPR3={hx}\\n")
 '''
-            fake_bin.write_text(script, encoding="utf-8")
-            fake_bin.chmod(0o755)
+            self._write_python_executable(fake_bin, script)
             prefs = root / "prefs"
             prefs.write_text("rom /fake\n", encoding="utf-8")
 
@@ -693,12 +706,11 @@ sys.stderr.write(f"REGDUMP: GPR3={hx}\\n")
 
                         def prepare(item):
                             _i, lane, hx = item
-                            env = {
-                                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                            env = self._runtime_env({
                                 "NS_TEST_HEX": hx,
                                 "FAKE_LANE": lane,
                                 "FAKE_FAIL_HEX": fail_hx,
-                            }
+                            })
                             return [str(fake_bin), "--config", str(prefs)], env
 
                         def score(item, _env, proc, exc):
