@@ -7,6 +7,7 @@
     "dialog:allow-open",
     "core:window:allow-destroy",
     "core:window:allow-set-focus",
-    "core:window:allow-show"
+    "core:window:allow-show",
+    "core:webview:allow-create-webview-window"
   ]
 }

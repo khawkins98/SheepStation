@@ -139,6 +139,13 @@ export async function openMacSettings(
   section = "general",
   options?: { activateHost?: boolean },
 ): Promise<void> {
+  if (store.isSettingsWindow && store.selectedVmId === vmId) {
+    if (settingsSections().some(([key]) => key === section) && store.settingsSection !== section) {
+      store.settingsSection = section;
+      store.requestRender();
+    }
+    return;
+  }
   const label = `configuration-${vmId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const existing = await WebviewWindow.getByLabel(label);
   if (existing) {

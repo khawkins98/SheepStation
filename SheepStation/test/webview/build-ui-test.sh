@@ -4,7 +4,7 @@ set -euo pipefail
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 app_root=$(CDPATH= cd -- "$script_dir/../.." && pwd)
 schema_dir="$app_root/src-tauri/gen/schemas"
-schema_names=(acl-manifests.json desktop-schema.json macOS-schema.json)
+schema_names=(acl-manifests.json capabilities.json desktop-schema.json macOS-schema.json)
 
 for schema_name in "${schema_names[@]}"; do
   if [[ ! -f "$schema_dir/$schema_name" ]]; then

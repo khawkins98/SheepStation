@@ -16,7 +16,8 @@
           "windows": ["main", "setup-assistant", "app-settings", "configuration-*", "console-*", "inspector", "inspector-*", "runs", "help"],
           "permissions": [
             "wdio:default",
-            "wdio-webdriver:default"
+            "wdio-webdriver:default",
+            "core:window:allow-set-size"
           ]
         }
       ]

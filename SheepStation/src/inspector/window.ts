@@ -707,14 +707,22 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
   document.getElementById("insp-compare-a")?.addEventListener("click", async () => {
     compareA = await loadSessionFile("Baseline (A)");
     const label = document.getElementById("insp-compare-a-label");
-    if (label) label.textContent = compareA ? `${compareA.vmName} (${((compareA.endTime - compareA.startTime)/1000).toFixed(0)}s)` : "—";
+    if (label) {
+      const startA = Number(compareA?.startTime) || 0;
+      const endA = Number(compareA?.endTime) || startA;
+      label.textContent = compareA ? `${compareA.vmName} (${((endA - startA) / 1000).toFixed(0)}s)` : "—";
+    }
     if (compareA && compareB) renderComparison();
   });
 
   document.getElementById("insp-compare-b")?.addEventListener("click", async () => {
     compareB = await loadSessionFile("Changed (B)");
     const label = document.getElementById("insp-compare-b-label");
-    if (label) label.textContent = compareB ? `${compareB.vmName} (${((compareB.endTime - compareB.startTime)/1000).toFixed(0)}s)` : "—";
+    if (label) {
+      const startB = Number(compareB?.startTime) || 0;
+      const endB = Number(compareB?.endTime) || startB;
+      label.textContent = compareB ? `${compareB.vmName} (${((endB - startB) / 1000).toFixed(0)}s)` : "—";
+    }
     if (compareA && compareB) renderComparison();
   });
 
@@ -999,8 +1007,10 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
       // Try to establish/verify RPC connection
       try {
         await invoke("rpc_get_stats", { id: vmId });
+        if (disposed) return;
         updateRpcStatus(true);
       } catch {
+        if (disposed) return;
         updateRpcStatus(false);
       }
 
@@ -1008,6 +1018,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         // Fetch guest UI state via RPC
         try {
           const uiJson = await invoke("rpc_ui_snapshot", { id: vmId }) as string;
+          if (disposed) return;
           if (uiJson) {
             const ui = JSON.parse(uiJson);
             // Record guest state snapshot
@@ -1046,6 +1057,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         } catch { /* UI snapshot not available */ }
 
         const data: VmInspectorState = await invokeIpc("get_vm_inspector", { id: vmId });
+        if (disposed) return;
 
         // Overview panel
         const statsEl = document.getElementById("insp-stats");

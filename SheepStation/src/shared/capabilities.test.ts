@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import mainTs from "../main.ts?raw";
+import buildUiTestSh from "../../test/webview/build-ui-test.sh?raw";
 import tauriConfRaw from "../../src-tauri/tauri.conf.json?raw";
 import tauriUiTestConfRaw from "../../src-tauri/tauri.ui-test.conf.json?raw";
 import generatedCapabilitiesRaw from "../../src-tauri/gen/schemas/capabilities.json?raw";
@@ -67,7 +68,7 @@ describe("Tauri CSP, split least-privilege capabilities, and window event hygien
       for (const forbidden of FORBIDDEN_UNUSED_PERMISSIONS) {
         expect(cap.permissions).not.toContain(forbidden);
       }
-      if (name === "main") {
+      if (name === "main" || name === "setup-assistant") {
         expect(cap.permissions).toContain("core:webview:allow-create-webview-window");
       } else {
         expect(cap.permissions).not.toContain("core:webview:allow-create-webview-window");
@@ -91,10 +92,14 @@ describe("Tauri CSP, split least-privilege capabilities, and window event hygien
     expect(stringIds).toEqual([...EXPECTED_CAPABILITY_IDS]);
     expect(stringIds).not.toContain("default");
 
-    const inlineIds = uiTestConf.app.security.capabilities
-      .filter((entry): entry is { identifier: string } => typeof entry !== "string")
-      .map((entry) => entry.identifier);
-    expect(inlineIds).toEqual(["ui-test-webdriver"]);
+    const inlineCaps = uiTestConf.app.security.capabilities.filter(
+      (entry): entry is { identifier: string; permissions?: string[] } => typeof entry !== "string",
+    );
+    expect(inlineCaps.map((entry) => entry.identifier)).toEqual(["ui-test-webdriver"]);
+    expect(inlineCaps[0].permissions).toContain("core:window:allow-set-size");
+    expect(buildUiTestSh).toContain(
+      "schema_names=(acl-manifests.json capabilities.json desktop-schema.json macOS-schema.json)",
+    );
   });
 
   it("keeps generated gen/schemas/capabilities.json synced without ui-test-webdriver leakage", () => {
