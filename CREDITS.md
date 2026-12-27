@@ -507,8 +507,9 @@ to profiling instruction sequences and eliminating redundant work across them.
   [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu), and
   [PocketBasilisk](https://github.com/LoetLuemmel/PocketBasilisk): timing mouse clicks inside Mac
   OS, inspiring our bounded guest-timed native pointer gesture RPC, clean-room Retro68 probe, and
-  consent-gated MCP tool without guest software, separating keyboard layout mapping from key-hold
-  duration (with discussion from Carl Björkman) for our keyboard tests
+  consent-gated MCP tool without guest software
+  ([native gestures](https://github.com/khawkins98/SheepStation/pull/269)), separating keyboard
+  layout mapping from key-hold duration (with discussion from Carl Björkman) for our keyboard tests
   ([our tests](https://github.com/khawkins98/SheepStation/pull/207),
   [live 9.2.2 German KCHR tests](https://github.com/khawkins98/SheepStation/pull/262)), splitting or coalescing
   binary RPC replies across byte boundaries
