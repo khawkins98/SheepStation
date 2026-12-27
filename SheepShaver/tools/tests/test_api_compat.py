@@ -11,10 +11,12 @@ from __future__ import annotations
 import contextlib
 import copy
 import io
+import itertools
 import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -167,7 +169,33 @@ class CaptureIntegrity(unittest.TestCase):
         bad = ac.mutate_capture_byte(self.cap, "unaligned", "padding", 2)
         found = [f for f in ac.check_capture(bad, store_profile=ac.FALLBACK) if f.kind == "MODEL_MISMATCH"]
         self.assertEqual(len(found), 1)
+        self.assertFalse(found[0].advisory)
         self.assertIn("first differing byte offset=", found[0].detail)
+
+    def test_hardware_model_mismatch_is_advisory_while_emulators_enforce(self):
+        hw_bad = ac.mutate_capture_byte(ac.synthesize_capture(ac.HARDWARE), "aligned", "roi", 4)
+        hw_findings = ac.check_capture(hw_bad, store_profile=ac.HARDWARE)
+        self.assertEqual(len(hw_findings), 1)
+        self.assertEqual(hw_findings[0].kind, "MODEL_MISMATCH")
+        self.assertTrue(hw_findings[0].advisory)
+        self.assertTrue(hw_findings[0].line().startswith("ADVISORY MODEL_MISMATCH profile=hardware-ppc-922"))
+
+        # Malformed or corrupted hardware captures remain blocking errors.
+        hw_corrupt = ac.mutate_capture_byte(
+            ac.synthesize_capture(ac.HARDWARE), "aligned", "roi", 4, keep_probe_digests=True
+        )
+        blocking = [f for f in ac.check_capture(hw_corrupt, store_profile=ac.HARDWARE) if not f.advisory]
+        self.assertEqual({f.kind for f in blocking}, {"SELF_DIGEST_MISMATCH"})
+
+        # Both emulator profiles still hard-fail MODEL_MISMATCH.
+        for emu_profile in (ac.FALLBACK, ac.ACCELERATED):
+            with self.subTest(profile=emu_profile):
+                emu_bad = ac.mutate_capture_byte(ac.synthesize_capture(emu_profile), "aligned", "roi", 4)
+                emu_findings = ac.check_capture(emu_bad, store_profile=emu_profile)
+                self.assertEqual(len(emu_findings), 1)
+                self.assertEqual(emu_findings[0].kind, "MODEL_MISMATCH")
+                self.assertFalse(emu_findings[0].advisory)
+                self.assertFalse(emu_findings[0].line().startswith("ADVISORY "))
 
     def test_route_and_store_checks(self):
         cap = copy.deepcopy(self.cap)
@@ -474,6 +502,219 @@ class StoresAndReport(unittest.TestCase):
         self.assertIn("STORE_ROUTE_MISMATCH", {f.kind for f in findings})
         self.assertFalse((self.tmp / ac.STORE_DIRS[ac.FALLBACK] / f"{PID}.json").exists())
 
+    def test_hardware_model_mismatch_ingests_advisory_and_remains_reference(self):
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").unlink()
+        hw_cap = ac.mutate_capture_byte(ac.synthesize_capture(ac.HARDWARE), "aligned", "roi", 0)
+        hw_text = ac.render_probe_text(hw_cap["probe"], hw_cap["dumps"])
+        att = {"operator": "o", "machine": "PowerMac3,1", "captured_on": "2027-01-01", "medium": "9.2.2"}
+        _, findings = ac.ingest(hw_text, profile=ac.HARDWARE, root=self.tmp, attestation=att)
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0].advisory)
+        self.assertEqual(findings[0].kind, "MODEL_MISMATCH")
+        self.assertTrue((self.tmp / ac.STORE_DIRS[ac.HARDWARE] / f"{PID}.json").is_file())
+
+        # Emulator captures with the same MODEL_MISMATCH are still refused at ingest.
+        for emu_profile in (ac.FALLBACK, ac.ACCELERATED):
+            with self.subTest(refused_profile=emu_profile):
+                emu_bad = ac.mutate_capture_byte(ac.synthesize_capture(emu_profile), "aligned", "roi", 0)
+                emu_text = ac.render_probe_text(emu_bad["probe"], emu_bad["dumps"])
+                _, emu_findings = ac.ingest(emu_text, profile=emu_profile, root=self.tmp)
+                self.assertTrue(any(f.kind == "MODEL_MISMATCH" and not f.advisory for f in emu_findings))
+                self.assertFalse((self.tmp / ac.STORE_DIRS[emu_profile] / f"{PID}.json").exists())
+
+        # With clean emulator observations, hardware stays the reference: report surfaces the
+        # advisory AND flags UNEXPLAINED_DIFF where emulator disagrees with hardware until catalogued.
+        self.put(ac.FALLBACK, ac.synthesize_capture(ac.FALLBACK))
+        self.put(ac.ACCELERATED, ac.synthesize_capture(ac.ACCELERATED))
+        r = ac.build_report(self.tmp)
+        text = "\n".join(r.lines)
+        self.assertTrue(r.hardware_measured)
+        self.assertIn("ADVISORY MODEL_MISMATCH profile=hardware-ppc-922 field=dump.aligned", text)
+        self.assertIn("UNEXPLAINED_DIFF (qd-srccopy-clipped-padded-v1, sheepstation-guest-fallback, case.aligned.roi_sha256)", text)
+        self.assertTrue(r.failing)
+
+        # Explaining the hardware-vs-emulator differences in the catalogue yields overall=PASS
+        # while still surfacing the advisory for review.
+        fb = ac.synthesize_capture(ac.FALLBACK)
+        cat_entries = []
+        for emu_profile in (ac.FALLBACK, ac.ACCELERATED):
+            for fld in ("case.aligned.roi_sha256", "case.aligned.self_roi_model_mismatch_bytes"):
+                cat_entries.append(
+                    {
+                        "probe_id": PID,
+                        "profile": emu_profile,
+                        "field": fld,
+                        "baseline": ac.HARDWARE,
+                        "expected": hw_cap["probe"][fld],
+                        "observed": fb["probe"][fld],
+                        "evidence": "hardware reference review",
+                        "rationale": "model under review against real PPC hardware",
+                        "review_trigger": "analytic model update",
+                        "status": "accepted",
+                    }
+                )
+        (self.tmp / "catalogue.json").write_text(
+            json.dumps({"schema": ac.CATALOGUE_SCHEMA, "entries": cat_entries})
+        )
+        rc, out = _quiet(ac.main, ["report", "--root", str(self.tmp), "--require-hardware"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ADVISORY MODEL_MISMATCH profile=hardware-ppc-922 field=dump.aligned", out)
+        self.assertIn("VERDICT guest_to_guest=PASS hardware_ppc_922=MEASURED overall=PASS", out)
+
+    def test_all_eight_presence_combinations_and_missing_profile_mismatch_control(self):
+        # Issue #246: test every subset of (hardware, fallback, accelerated) at the CLI,
+        # checking both ordinary and --require-hardware strict verdicts and exit codes,
+        # plus missing-profile-with-mismatch controls. Uses temporary stores only.
+        att = {"operator": "o", "machine": "PowerMac3,1", "captured_on": "2027-01-01", "medium": "9.2.2"}
+        hw = ac.synthesize_capture(ac.HARDWARE)
+        hw["attestation"] = att
+        fb = ac.synthesize_capture(ac.FALLBACK)
+        acc = ac.synthesize_capture(ac.ACCELERATED)
+        by_profile = {ac.HARDWARE: hw, ac.FALLBACK: fb, ac.ACCELERATED: acc}
+        marker = self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED"
+
+        for has_hw, has_fb, has_acc in itertools.product((False, True), repeat=3):
+            with self.subTest(hw=has_hw, fb=has_fb, acc=has_acc):
+                for p in ac.PROFILES:
+                    (self.tmp / ac.STORE_DIRS[p] / f"{PID}.json").unlink(missing_ok=True)
+                if has_hw:
+                    marker.unlink(missing_ok=True)
+                    self.put(ac.HARDWARE, by_profile[ac.HARDWARE])
+                else:
+                    marker.write_text("UNMEASURED\n")
+                if has_fb:
+                    self.put(ac.FALLBACK, by_profile[ac.FALLBACK])
+                if has_acc:
+                    self.put(ac.ACCELERATED, by_profile[ac.ACCELERATED])
+
+                want_g2g = "PASS" if (has_fb and has_acc) else "UNMEASURED"
+                want_hw = "MEASURED" if has_hw else "UNMEASURED"
+                want_overall = "PASS" if (has_hw and has_fb and has_acc) else "INCOMPLETE"
+                want_verdict = f"VERDICT guest_to_guest={want_g2g} hardware_ppc_922={want_hw} overall={want_overall}"
+
+                rc_ord, out_ord = _quiet(ac.main, ["report", "--root", str(self.tmp)])
+                self.assertEqual(rc_ord, 0, out_ord)
+                self.assertIn(want_verdict, out_ord)
+
+                rc_strict, out_strict = _quiet(ac.main, ["report", "--root", str(self.tmp), "--require-hardware"])
+                want_strict_rc = 0 if (has_hw and has_fb and has_acc) else 2
+                self.assertEqual(rc_strict, want_strict_rc, out_strict)
+                self.assertIn(want_verdict, out_strict)
+
+        # Subprocess CLI spot-check on a previously false-passing subset (hardware + fallback only).
+        (self.tmp / ac.STORE_DIRS[ac.ACCELERATED] / f"{PID}.json").unlink()
+        proc = subprocess.run(
+            [sys.executable, str(STORE / "api_compat.py"), "report", "--root", str(self.tmp), "--require-hardware"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("VERDICT guest_to_guest=UNMEASURED hardware_ppc_922=MEASURED overall=INCOMPLETE", proc.stdout)
+
+        # Missing-profile plus actual mismatch control: must FAIL (exit 1) in both modes!
+        # Case A: accelerated absent, hardware vs fallback disagree on vm_state.
+        fb_mismatch = copy.deepcopy(fb)
+        fb_mismatch["probe"]["vm_state"] = "off"
+        self.put(ac.FALLBACK, fb_mismatch)
+        for strict in (False, True):
+            argv = ["report", "--root", str(self.tmp)] + (["--require-hardware"] if strict else [])
+            rc, out = _quiet(ac.main, argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("UNEXPLAINED_DIFF (qd-srccopy-clipped-padded-v1, sheepstation-guest-fallback, vm_state)", out)
+            self.assertIn("overall=FAIL", out)
+
+        # Case B: hardware absent, fallback vs accelerated disagree on padding byte.
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / f"{PID}.json").unlink()
+        marker.write_text("UNMEASURED\n")
+        self.put(ac.FALLBACK, fb)
+        self.put(ac.ACCELERATED, ac.mutate_capture_byte(acc, "unaligned", "padding", 1))
+        for strict in (False, True):
+            argv = ["report", "--root", str(self.tmp)] + (["--require-hardware"] if strict else [])
+            rc, out = _quiet(ac.main, argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("overall=FAIL", out)
+
+    def test_stage_raw_runs_and_repeatability_check_before_ingestion(self):
+        # §9A pre-hardware guardrail: keep raw repeats and metadata in separate run dirs
+        # and verify repeatability before selecting a reference for ingestion.
+        att = {"operator": "o", "machine": "PowerMac3,1", "captured_on": "2027-01-01", "medium": "9.2.2"}
+        r1 = ac.mutate_capture_byte(ac.synthesize_capture(ac.HARDWARE), "aligned", "roi", 2)
+        r2 = copy.deepcopy(r1)
+        # Allowlisted volatile fields may differ across clean repeat runs.
+        r2["probe"]["ticks_start"] = "2000"
+        r2["probe"]["ticks_end"] = "2012"
+        r2["probe"]["case.aligned.dst_base_addr"] = "0x21000000"
+
+        d1 = self.tmp / "raw-repeats" / "run-01"
+        d2 = self.tmp / "raw-repeats" / "run-02"
+        d3 = self.tmp / "raw-repeats" / "run-03-drift"
+        ac.stage_raw_run(ac.render_probe_text(r1["probe"], r1["dumps"]), run_dir=d1, profile=ac.HARDWARE, attestation=att)
+        ac.stage_raw_run(ac.render_probe_text(r2["probe"], r2["dumps"]), run_dir=d2, profile=ac.HARDWARE, attestation=att)
+
+        # Refuses overwriting an existing raw run directory.
+        with self.assertRaises(ac.CaptureError):
+            ac.stage_raw_run(ac.render_probe_text(r1["probe"], r1["dumps"]), run_dir=d1, profile=ac.HARDWARE, attestation=att)
+
+        # Staging never writes into references/.
+        self.assertEqual(list((self.tmp / ac.STORE_DIRS[ac.HARDWARE]).glob("*.json")), [])
+
+        # Repeatability passes across r1 & r2 while surfacing ADVISORY MODEL_MISMATCH.
+        rc, out = _quiet(
+            ac.main,
+            [
+                "check-repeats",
+                "--profile",
+                ac.HARDWARE,
+                "--allowlist",
+                str(self.tmp / "normalization.json"),
+                str(d1),
+                str(d2),
+            ],
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ADVISORY MODEL_MISMATCH profile=hardware-ppc-922 field=dump.aligned", out)
+        self.assertIn("REPEATABLE profile=hardware-ppc-922 runs=2", out)
+
+        # A 1-byte drift in a repeat fails repeatability loudly.
+        r3 = ac.mutate_capture_byte(copy.deepcopy(r1), "unaligned", "padding", 0)
+        ac.stage_raw_run(ac.render_probe_text(r3["probe"], r3["dumps"]), run_dir=d3, profile=ac.HARDWARE, attestation=att)
+        rc_drift, out_drift = _quiet(
+            ac.main,
+            [
+                "check-repeats",
+                "--profile",
+                ac.HARDWARE,
+                "--allowlist",
+                str(self.tmp / "normalization.json"),
+                str(d1),
+                str(d3),
+            ],
+        )
+        self.assertEqual(rc_drift, 1, out_drift)
+        self.assertIn("REPEAT_DRIFT run=1 field=case.unaligned.padding_sha256", out_drift)
+        self.assertIn("REPEAT_FAILED", out_drift)
+
+        # Single directory or duplicate path is refused.
+        rc_one, out_one = _quiet(
+            ac.main,
+            ["check-repeats", "--profile", ac.HARDWARE, "--allowlist", str(self.tmp / "normalization.json"), str(d1)],
+        )
+        self.assertEqual(rc_one, 1, out_one)
+        rc_dup, out_dup = _quiet(
+            ac.main,
+            [
+                "check-repeats",
+                "--profile",
+                ac.HARDWARE,
+                "--allowlist",
+                str(self.tmp / "normalization.json"),
+                str(d1),
+                str(d1),
+            ],
+        )
+        self.assertEqual(rc_dup, 1, out_dup)
+
 
 class LiveRunnerContracts(unittest.TestCase):
     """Offline contracts for run_live_922.py (its e2e imports are lazy)."""
@@ -593,6 +834,55 @@ class CommittedStores(unittest.TestCase):
             "status": "accepted",
         }
         self.assertEqual(run(obs, cat + [stale]).verdict(), "FAIL")
+
+
+class AnchorBAdmissionAndRecoveryContracts(unittest.TestCase):
+    """Offline contracts for AnchorBContractProbe and run_anchor_b_contracts_922.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        import run_anchor_b_contracts_922 as ab
+
+        cls.ab = ab
+
+    def test_admission_probe_is_clean_room_and_matches_api_compat_cases(self):
+        probe_dir = TOOLS / "api-compat-admission-probe"
+        for path in sorted(p for p in probe_dir.iterdir() if p.suffix in (".c", ".h", ".r", ".txt")):
+            with self.subTest(path=path.name):
+                self.assertEqual(trap_audit(path.read_text()), [], path)
+        src = (probe_dir / "anchor_b_contract_probe.c").read_text()
+        body = src.split("static const CaseSpec kCases[] = {", 1)[1].split("};", 1)[0]
+        rows = re.findall(r'\{"(\w+)",\s*([-\d,\s]+)\}', body)
+        spec = ac.PROBE_SPECS[PID]
+        self.assertEqual(len(rows), len(spec.cases))
+        for (name, nums), case in zip(rows, spec.cases):
+            v = [int(x) for x in nums.replace(" ", "").split(",") if x]
+            self.assertEqual(name, case.name)
+            self.assertEqual(v[0:3], [case.width, case.height, case.row_bytes])
+            self.assertEqual(tuple(v[3:7]), case.clip)
+            self.assertEqual(tuple(v[7:11]), case.dst)
+            self.assertEqual(v[11:13], [case.src_left, case.src_top])
+
+    def test_arm_environments_and_cross_arm_parity_kill_divergences(self):
+        self.assertEqual(self.ab.PROFILE, "newworld-native-product-v0228")
+        self.assertEqual(self.ab.RTC_EPOCH, "3879103029")
+        self.assertEqual(self.ab.arm_env("fallback_hook")["NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK"], "hook")
+        self.assertEqual(self.ab.arm_env("fallback_draw")["NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK"], "draw")
+        self.assertNotIn("NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK", self.ab.arm_env("accel_on_full"))
+        for arm in self.ab.ARMS:
+            env = self.ab.arm_env(arm)
+            self.assertEqual(env["NS_RTC_EPOCH"], "3879103029")
+            self.assertNotIn("NS_GATES_SKIP_HOST_LOCK", env)
+
+        fields = {k: f"0x{i:016x}" for i, k in enumerate(self.ab.DIGEST_KEYS, start=1)}
+        recs = {arm: {"fields": dict(fields)} for arm in self.ab.ARMS}
+        self.ab.verify_cross_arm_parity(recs)
+
+        # Negative control: a 1-field divergence on fallback_draw or srcXor fails loudly.
+        bad = copy.deepcopy(recs)
+        bad["fallback_draw"]["fields"]["unsupported.srcxor.roi_fnv"] = "0xdeadbeefdeadbeef"
+        with self.assertRaises(AssertionError):
+            self.ab.verify_cross_arm_parity(bad)
 
 
 if __name__ == "__main__":

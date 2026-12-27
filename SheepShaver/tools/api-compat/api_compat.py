@@ -22,7 +22,9 @@ Rules this module enforces (see README.md):
 * Each capture is first checked on its own: probe-reported digests must equal digests
   recomputed from the raw dump, the layout must equal the pinned spec, the observed
   route must equal both the store it sits in and any route the harness declared, and the
-  destination must equal the analytic srcCopy model (``MODEL_MISMATCH`` otherwise).
+  destination is checked against the analytic srcCopy model (``MODEL_MISMATCH`` is a
+  hard error for emulator observations and advisory for ``hardware-ppc-922`` so physical
+  hardware remains the reference).
 """
 from __future__ import annotations
 
@@ -441,9 +443,11 @@ class Finding:
     profile: str
     field: str
     detail: str
+    advisory: bool = False
 
     def line(self) -> str:
-        return f"{self.kind} profile={self.profile} field={self.field} {self.detail}".rstrip()
+        prefix = f"ADVISORY {self.kind}" if self.advisory else self.kind
+        return f"{prefix} profile={self.profile} field={self.field} {self.detail}".rstrip()
 
 
 def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) -> list[Finding]:
@@ -452,8 +456,8 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
     profile = store_profile or capture.get("profile", "?")
     out: list[Finding] = []
 
-    def bad(kind: str, fld: str, detail: str) -> None:
-        out.append(Finding(kind, profile, fld, detail))
+    def bad(kind: str, fld: str, detail: str, *, advisory: bool = False) -> None:
+        out.append(Finding(kind, profile, fld, detail, advisory=advisory))
 
     if capture.get("schema") != CAPTURE_SCHEMA:
         bad("SCHEMA_MISMATCH", "schema", f"capture schema={capture.get('schema')!r}")
@@ -521,11 +525,15 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
             off = first_difference(buf, model)
             assert off is not None
             y, col = divmod(off, case.row_bytes)
+            # Real PPC hardware is the reference, not our analytic model: surface any
+            # hardware disagreement as advisory so the capture is preserved for review,
+            # while emulator observations still hard-fail on MODEL_MISMATCH.
             bad(
                 "MODEL_MISMATCH",
                 f"dump.{case.name}",
                 f"first differing byte offset={off} row={y} col_byte={col} "
                 f"observed=0x{buf[off]:02x} model=0x{model[off]:02x}",
+                advisory=(profile == HARDWARE),
             )
     return out
 
@@ -714,6 +722,7 @@ class StoreView:
     captures: dict[str, dict[str, dict[str, Any]]]  # profile -> probe_id -> capture
     errors: list[Finding]
     hardware_marker: bool
+    advisories: list[Finding] = dc_field(default_factory=list)
 
 
 def load_capture_file(path: Path) -> dict[str, Any]:
@@ -730,6 +739,7 @@ def load_store(root: Path) -> StoreView:
     root = Path(root)
     captures: dict[str, dict[str, dict[str, Any]]] = {p: {} for p in PROFILES}
     errors: list[Finding] = []
+    advisories: list[Finding] = []
     marker = (root / STORE_DIRS[HARDWARE] / "UNMEASURED").is_file()
     for profile, rel in STORE_DIRS.items():
         d = root / rel
@@ -748,7 +758,8 @@ def load_store(root: Path) -> StoreView:
                 errors.append(
                     Finding("STORE_CONTAMINATED", profile, path.name, "observation carries a hardware attestation")
                 )
-            errors.extend(check_capture(cap, store_profile=profile))
+            for finding in check_capture(cap, store_profile=profile):
+                (advisories if finding.advisory else errors).append(finding)
             pid = cap["probe"].get("probe_id", path.stem)
             if path.stem != pid:
                 errors.append(Finding("CAPTURE_INVALID", profile, path.name, f"file name must be {pid}.json"))
@@ -762,7 +773,7 @@ def load_store(root: Path) -> StoreView:
                 "marker present beside a capture; remove the marker when an attested capture lands",
             )
         )
-    return StoreView(root, captures, errors, marker)
+    return StoreView(root, captures, errors, marker, advisories)
 
 
 def _check_reference(cap: dict[str, Any], path: Path) -> list[Finding]:
@@ -790,6 +801,7 @@ class Report:
     failing: bool
     hardware_measured: bool
     guest_to_guest: str
+    complete: bool = False
 
 
 def build_report(
@@ -808,11 +820,13 @@ def build_report(
     except (CaptureError, OSError, json.JSONDecodeError) as exc:
         lines.append(f"CONFIG_INVALID {exc}")
         lines.append("VERDICT=FAIL")
-        return Report(probe_id, lines, True, False, "FAIL")
+        return Report(probe_id, lines, True, False, "FAIL", False)
     store = load_store(root)
     for err in store.errors:
         lines.append(err.line())
         failing = True
+    for adv in store.advisories:
+        lines.append(adv.line())
 
     caps = {p: store.captures[p].get(probe_id) for p in PROFILES}
     hw = caps[HARDWARE]
@@ -860,12 +874,16 @@ def build_report(
             lines.append(f"  {STALE_EXCEPTION} ({probe_id}, {c.profile}) {s}")
         failing = failing or c.failing
     g2g = next(c for c in comparisons if c.baseline == FALLBACK)
+    # All three pairwise comparisons must be measured before overall can report PASS;
+    # a present hardware capture with a missing guest observation stays INCOMPLETE.
+    complete = hardware_measured and all(c.status == "MEASURED" for c in comparisons)
+    overall = "FAIL" if failing else ("PASS" if complete else "INCOMPLETE")
     lines.append(
         f"VERDICT guest_to_guest={g2g.verdict()} "
         f"hardware_ppc_922={'MEASURED' if hardware_measured else UNMEASURED} "
-        f"overall={'FAIL' if failing else ('PASS' if hardware_measured else 'INCOMPLETE')}"
+        f"overall={overall}"
     )
-    return Report(probe_id, lines, failing, hardware_measured, g2g.verdict())
+    return Report(probe_id, lines, failing, hardware_measured, g2g.verdict(), complete)
 
 
 # ----------------------------------------------------------------------- ingest
@@ -913,11 +931,134 @@ def ingest(
     else:
         findings = []
     findings += check_capture(capture, store_profile=profile)
-    if write and not findings:
+    blocking = [f for f in findings if not f.advisory]
+    if write and not blocking:
         dest = Path(root) / STORE_DIRS[profile] / f"{capture['probe']['probe_id']}.json"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(capture, indent=1, sort_keys=True) + "\n")
     return capture, findings
+
+
+RAW_RUN_SCHEMA = "api-compat-raw-run-v1"
+RAW_PROBE_FILENAME = "api_compat_probe.txt"
+RAW_META_FILENAME = "metadata.json"
+
+
+def stage_raw_run(
+    probe_text: str,
+    *,
+    run_dir: Path,
+    profile: str,
+    host: dict[str, Any] | None = None,
+    attestation: dict[str, Any] | None = None,
+    probe_bin: Path | None = None,
+) -> Path:
+    """Write one raw repeat and its metadata into an isolated run directory before ingest."""
+    if profile not in PROFILES:
+        raise CaptureError(f"profile must be one of {PROFILES}")
+    if profile != HARDWARE and attestation:
+        raise CaptureError("attestations belong to hardware-ppc-922 captures only")
+    run_dir = Path(run_dir)
+    if run_dir.exists() and any(run_dir.iterdir()):
+        raise CaptureError(f"run directory {run_dir} already contains files; use a separate directory per repeat")
+    # Parse up front so malformed raw text is caught before staging.
+    parse_probe_text(probe_text)
+    host_meta = dict(host or {})
+    if probe_bin is not None:
+        blob = Path(probe_bin).read_bytes()
+        host_meta["probe_bin_sha256"] = hashlib.sha256(blob).hexdigest()
+        host_meta["probe_data_fork_sha256"] = hashlib.sha256(macbinary_data_fork(blob)).hexdigest()
+    meta: dict[str, Any] = {
+        "schema": RAW_RUN_SCHEMA,
+        "profile": profile,
+        "host": host_meta,
+    }
+    if attestation is not None:
+        meta["attestation"] = dict(attestation)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / RAW_PROBE_FILENAME).write_text(probe_text)
+    (run_dir / RAW_META_FILENAME).write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n")
+    return run_dir
+
+
+def check_repeatability(
+    run_dirs: Iterable[Path],
+    *,
+    profile: str,
+    allowlist: list[dict[str, str]],
+) -> tuple[bool, list[str], dict[str, Any] | None]:
+    """Verify >=2 separate raw repeat directories agree on every non-allowlisted field."""
+    if profile not in PROFILES:
+        raise CaptureError(f"profile must be one of {PROFILES}")
+    dirs = [Path(d) for d in run_dirs]
+    if len(dirs) < 2:
+        raise CaptureError("repeatability check requires at least 2 separate run directories")
+    resolved = [d.resolve() for d in dirs]
+    if len(set(resolved)) != len(resolved):
+        raise CaptureError("repeatability check requires distinct run directories")
+
+    lines: list[str] = [f"API-COMPAT-REPEATS profile={profile} runs={len(dirs)}"]
+    captures: list[dict[str, Any]] = []
+    failing = False
+    for idx, d in enumerate(dirs):
+        probe_path = d / RAW_PROBE_FILENAME
+        meta_path = d / RAW_META_FILENAME
+        if not probe_path.is_file():
+            lines.append(f"REPEAT_INVALID run={idx} dir={d.name} missing {RAW_PROBE_FILENAME}")
+            failing = True
+            continue
+        meta: dict[str, Any] = {}
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text())
+            if meta.get("schema") != RAW_RUN_SCHEMA:
+                lines.append(f"REPEAT_INVALID run={idx} dir={d.name} bad metadata schema={meta.get('schema')!r}")
+                failing = True
+                continue
+            if meta.get("profile") != profile:
+                lines.append(
+                    f"REPEAT_INVALID run={idx} dir={d.name} metadata profile={meta.get('profile')!r} != {profile!r}"
+                )
+                failing = True
+                continue
+        cap, findings = ingest(
+            probe_path.read_text(errors="replace"),
+            profile=profile,
+            root=d,
+            host=meta.get("host"),
+            attestation=meta.get("attestation"),
+            write=False,
+        )
+        for f in findings:
+            lines.append(f"run={idx} {f.line()}")
+            if not f.advisory:
+                failing = True
+        captures.append(cap)
+
+    if failing or len(captures) != len(dirs):
+        lines.append(f"REPEAT_FAILED profile={profile} runs={len(dirs)}")
+        return False, lines, None
+
+    base = captures[0]
+    for idx, other in enumerate(captures[1:], start=1):
+        cmp_ = compare_captures(
+            base,
+            other,
+            baseline_profile=profile,
+            profile=profile,
+            catalogue=[],
+            allowlist=allowlist,
+        )
+        if cmp_.failing:
+            failing = True
+            for verdict, key, bv, ov in cmp_.fields:
+                if verdict != MATCH:
+                    where = _diff_locations(base, other, key)
+                    lines.append(f"REPEAT_DRIFT run={idx} field={key} run0={bv} run{idx}={ov}{where}")
+    if failing:
+        lines.append(f"REPEAT_FAILED profile={profile} runs={len(dirs)}")
+        return False, lines, None
+    lines.append(f"REPEATABLE profile={profile} runs={len(dirs)} probe_id={base['probe'].get('probe_id', '?')}")
+    return True, lines, base
 
 
 # -------------------------------------------------------------------------- CLI
@@ -934,7 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument(
         "--require-hardware",
         action="store_true",
-        help="exit 2 when the hardware reference is UNMEASURED",
+        help="exit 2 when the hardware reference or any pairwise comparison is UNMEASURED",
     )
     ing = sub.add_parser("ingest", help="validate a probe output and file it in its store")
     ing.add_argument("--root", type=Path, default=DEFAULT_ROOT)
@@ -943,6 +1084,23 @@ def main(argv: list[str] | None = None) -> int:
     ing.add_argument("--host-json", type=Path)
     ing.add_argument("--attestation", type=Path)
     ing.add_argument("--probe-bin", type=Path)
+    stg = sub.add_parser(
+        "stage-run",
+        help="preserve one raw repeat and its metadata in its own directory before ingestion",
+    )
+    stg.add_argument("--run-dir", type=Path, required=True)
+    stg.add_argument("--profile", required=True, choices=PROFILES)
+    stg.add_argument("--probe-output", type=Path, required=True)
+    stg.add_argument("--host-json", type=Path)
+    stg.add_argument("--attestation", type=Path)
+    stg.add_argument("--probe-bin", type=Path)
+    chk = sub.add_parser(
+        "check-repeats",
+        help="verify repeatability across >=2 staged raw run directories before selecting a reference",
+    )
+    chk.add_argument("--profile", required=True, choices=PROFILES)
+    chk.add_argument("--allowlist", type=Path, default=DEFAULT_ROOT / "normalization.json")
+    chk.add_argument("run_dirs", type=Path, nargs="+")
     args = ap.parse_args(argv)
 
     if args.cmd == "report":
@@ -952,9 +1110,37 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(report.lines))
         if report.failing:
             return 1
-        if args.require_hardware and not report.hardware_measured:
+        if args.require_hardware and not report.complete:
             return 2
         return 0
+
+    if args.cmd == "stage-run":
+        host = json.loads(args.host_json.read_text()) if args.host_json else None
+        att = json.loads(args.attestation.read_text()) if args.attestation else None
+        try:
+            dest = stage_raw_run(
+                args.probe_output.read_text(errors="replace"),
+                run_dir=args.run_dir,
+                profile=args.profile,
+                host=host,
+                attestation=att,
+                probe_bin=args.probe_bin,
+            )
+        except CaptureError as exc:
+            print(f"STAGE_REFUSED {exc}")
+            return 1
+        print(f"STAGED profile={args.profile} run_dir={dest}")
+        return 0
+
+    if args.cmd == "check-repeats":
+        try:
+            allowlist = load_allowlist(args.allowlist)
+            ok, lines, _ = check_repeatability(args.run_dirs, profile=args.profile, allowlist=allowlist)
+        except (CaptureError, OSError, json.JSONDecodeError) as exc:
+            print(f"REPEAT_FAILED {exc}")
+            return 1
+        print("\n".join(lines))
+        return 0 if ok else 1
 
     host = json.loads(args.host_json.read_text()) if args.host_json else None
     att = json.loads(args.attestation.read_text()) if args.attestation else None
@@ -970,10 +1156,16 @@ def main(argv: list[str] | None = None) -> int:
     except CaptureError as exc:
         print(f"INGEST_REFUSED {exc}")
         return 1
+    blocking = [f for f in findings if not f.advisory]
+    advisories = [f for f in findings if f.advisory]
     for f in findings:
         print(f.line())
-    print("INGEST_REFUSED" if findings else f"INGESTED profile={args.profile}")
-    return 1 if findings else 0
+    if blocking:
+        print("INGEST_REFUSED")
+        return 1
+    suffix = f" advisories={len(advisories)}" if advisories else ""
+    print(f"INGESTED profile={args.profile}{suffix}")
+    return 0
 
 
 if __name__ == "__main__":

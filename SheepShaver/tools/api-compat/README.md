@@ -33,9 +33,12 @@ store rejects any file that carries emulator provenance (`binary_sha256`, `binar
   (`SELF_DIGEST_MISMATCH`);
 - the layout must equal the pinned spec (`LAYOUT_MISMATCH`);
 - the probe's self-hash must equal the data fork of the staged binary (`PROBE_IDENTITY_MISMATCH`);
-- the destination must equal the analytic model of a 1:1 rectangular-clip `srcCopy`: copied ROI,
-  every padding, guard and tail byte untouched (`MODEL_MISMATCH`, which names the first differing
-  byte).
+- the destination is checked against the analytic model of a 1:1 rectangular-clip `srcCopy`:
+  copied ROI, every padding, guard and tail byte untouched (`MODEL_MISMATCH`, which names the first
+  differing byte). `MODEL_MISMATCH` is a blocking error for emulator observations and advisory
+  (`ADVISORY MODEL_MISMATCH`) for `hardware-ppc-922` so valid physical-hardware observations are
+  preserved as the reference and surfaced for review, while malformed captures, digest mismatches,
+  and store contamination remain blocked.
 
 **Normalization is an allowlist only.** `api_compat.py` refuses an allowlist entry that is itself
 protected, that is wildcard-only, or that matches any protected field the probe emits: pixel,
@@ -58,7 +61,7 @@ which fails).
 | Values differ, matching `accepted` entry | `EXPLAINED_DIFF` |
 | Values differ, no entry or an entry for a different difference | `UNEXPLAINED_DIFF` (fails) |
 | Entry whose difference no longer reproduces, or whose field is gone | `STALE_EXCEPTION` (fails) |
-| Hardware capture absent | `hardware_ppc_922=UNMEASURED`, never `PASS` or zero diffs |
+| Any profile capture absent | `UNMEASURED` and `overall=INCOMPLETE` (`--require-hardware` exits `2`), never `PASS` |
 
 ## Use
 
@@ -66,7 +69,22 @@ To compare everything in the stores:
 
 ```sh
 python3 SheepShaver/tools/api-compat/api_compat.py report            # exit 1 on any failure
-python3 SheepShaver/tools/api-compat/api_compat.py report --require-hardware  # also exit 2 while UNMEASURED
+python3 SheepShaver/tools/api-compat/api_compat.py report --require-hardware  # exit 2 unless all 3 profiles match
+```
+
+Before ingesting a physical PowerPC Mac OS 9.2.2 reference, preserve at least two raw repeats and
+their metadata in separate run directories and verify repeatability before selecting one for
+`ingest`:
+
+```sh
+python3 SheepShaver/tools/api-compat/api_compat.py stage-run \
+  --run-dir /path/to/raw/run-01 --profile hardware-ppc-922 \
+  --probe-output /path/to/run1/api_compat_probe.txt --attestation /path/to/att.json
+python3 SheepShaver/tools/api-compat/api_compat.py stage-run \
+  --run-dir /path/to/raw/run-02 --profile hardware-ppc-922 \
+  --probe-output /path/to/run2/api_compat_probe.txt --attestation /path/to/att.json
+python3 SheepShaver/tools/api-compat/api_compat.py check-repeats \
+  --profile hardware-ppc-922 /path/to/raw/run-01 /path/to/raw/run-02
 ```
 
 To run the live 9.2.2 `v02.28` guest-to-guest capture, which boots both routes on private APFS
