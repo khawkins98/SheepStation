@@ -686,7 +686,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "lwarx",
 	  EXECUTE_1(lwarx, operand_RA_or_0),
 	  PPC_I(LWARX),
-	  X_form, 31, 20, CFLOW_NORMAL
+	  X_form, 31, 20, CFLOW_TRAP
 	},
 	{ "lwbrx",
 	  EXECUTE_LOADSTORE(nop, RA_or_0, RB, true, 4, false, true),
@@ -1079,7 +1079,7 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	{ "stwcx.",
 	  EXECUTE_1(stwcx, operand_RA_or_0),
 	  PPC_I(STWCX),
-	  X_form, 31, 150, CFLOW_NORMAL
+	  X_form, 31, 150, CFLOW_TRAP
 	},
 	{ "stwu",
 	  EXECUTE_LOADSTORE(nop, RA, D, false, 4, true, false),

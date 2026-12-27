@@ -220,6 +220,7 @@ extern "C" int ns_xlate_jit_fetch_class(uint32_t, uint32_t, uint32_t *, const ui
 extern "C" void *ns_xlate_jit_fetch_memo_entry(uint32_t) { return nullptr; }
 extern "C" uint64_t ns_xlate_jit_miss(uint32_t, uint32_t, powerpc_registers *) { return 0; }
 extern "C" void ns_jit_exit_census_note_ea_wrap(void) {}
+extern "C" bool ns_lwarx_align_trap_enabled(void) { return false; }
 extern "C" uint64_t ns_xlate_multi_straddle_c(uint32_t, uint32_t, powerpc_registers *) { return 1u; }
 extern "C" uint64_t pk_guest_tb() { return 0; }
 
@@ -246,6 +247,27 @@ struct WrapTestState {
 	powerpc_registers *regs;
 };
 static WrapTestState g_st = {};
+
+extern "C" guest_xlate_status_t ns_xlate_jit_probe_byte(
+	uint32_t byte_ea, bool store, uint32_t msr)
+{
+	if (!ns_xlate_armed || (msr & 0x10u) == 0)
+		return GUEST_XLATE_APERTURE;
+	const uint32_t page = byte_ea & 0xfffff000u;
+	if (page == 0xfffff000u) {
+		if (g_st.ap_hi)
+			return GUEST_XLATE_APERTURE;
+		if (g_st.fault_hi || (store && g_st.ro_hi))
+			return GUEST_XLATE_FAULT;
+		return GUEST_XLATE_OK;
+	}
+	if (page == 0x00000000u) {
+		if (g_st.fault_lo)
+			return GUEST_XLATE_FAULT;
+		return GUEST_XLATE_OK;
+	}
+	return GUEST_XLATE_UNSERVED;
+}
 
 extern "C" guest_xlate_status_t ns_xlate_jit_resolve_byte(
 	uint32_t byte_ea, bool store, uint32_t msr, uint8_t **out_host, uint32_t *out_fault_bits)
@@ -449,6 +471,7 @@ int main()
 		CHECK(g_st.interp_pc == CODE + 8u);
 		CHECK(g_st.interp_r8 == 0x11110002u);
 		CHECK((g_st.interp_nzcv & 0xf0000000u) == 0x80000000u); /* LT preserved */
+		CHECK(g_st.resolve_calls == 0); /* pre-validation stopped before mutating page 0 PTE.C */
 		CHECK(std::memcmp(frame_hi, hi_snap, 4096) == 0); /* atomic: zero bytes written */
 		std::fprintf(stderr, "[EA-WRAP-XLATE] PASS faulting_stw_atomic_zero_mutation\n");
 	}

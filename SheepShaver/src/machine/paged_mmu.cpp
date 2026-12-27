@@ -336,7 +336,9 @@ paged_mmu_instruction_walk_status_t paged_mmu_walk_instruction(
 		out_walk->pp = (uint8_t)(batl & 0x3u);
 		out_walk->protection_denied =
 			!data_bat_permission(out_walk->pp, /*write_access=*/false);
-		out_walk->guarded = (batl & 0x8u) != 0;
+		/* PEM Table 7-10: IBATxL has no G (guarded) bit; bit 28 (0x8) is
+		 * reserved/ignored on instruction BATs (unlike DBATxL). */
+		out_walk->guarded = false;
 		out_walk->status = instruction_selected_status(
 			!out_walk->protection_denied, out_walk->guarded,
 			PAGED_MMU_INSTRUCTION_RESOLVED_BAT);

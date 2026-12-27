@@ -589,26 +589,24 @@ int main()
 	CHECK(iwalk.protection_denied && !iwalk.guarded);
 
 	/* Independent instruction BAT truth table: PP=00 denies fetch; 01,10,11
-	 * permit it. G classifies an otherwise permitted mapping as non-fetchable.
-	 * The combined denied+G row deliberately pins protection precedence while
-	 * retaining both attributes in the evidence. */
+	 * permit it. PEM Table 7-10: IBATxL has no G (guarded) bit, so bit 28
+	 * (0x8) is ignored and never produces PAGED_MMU_INSTRUCTION_GUARDED. */
 	static const bool instruction_bat_read_allow[4] =
 		{false, true, true, true};
 	for (uint32_t pp = 0; pp < 4; ++pp) {
-		for (uint32_t guarded = 0; guarded < 2; ++guarded) {
+		for (uint32_t gbit = 0; gbit < 2; ++gbit) {
 			init_instruction_arch_state(&state, /*problem=*/false);
 			state.bat[0] = 0x90000000u | 0x2u;
-			state.bat[1] = 0x10000000u | pp | (guarded ? 0x8u : 0u);
+			state.bat[1] = 0x10000000u | pp | (gbit ? 0x8u : 0u);
 			iwalk = instruction_walk(&state, 0x90000040u, 0);
 			const paged_mmu_instruction_walk_status_t expected =
 				!instruction_bat_read_allow[pp]
 				? PAGED_MMU_INSTRUCTION_PROTECTION
-				: guarded ? PAGED_MMU_INSTRUCTION_GUARDED
-				          : PAGED_MMU_INSTRUCTION_RESOLVED_BAT;
+				: PAGED_MMU_INSTRUCTION_RESOLVED_BAT;
 			CHECK(iwalk.status == expected);
 			CHECK(iwalk.pp == pp);
 			CHECK(iwalk.protection_denied == !instruction_bat_read_allow[pp]);
-			CHECK(iwalk.guarded == (guarded != 0));
+			CHECK(!iwalk.guarded);
 		}
 	}
 

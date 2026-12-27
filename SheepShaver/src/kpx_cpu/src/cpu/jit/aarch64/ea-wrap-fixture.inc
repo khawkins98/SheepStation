@@ -638,9 +638,22 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 			const bool is_string_x = ((c.op0 >> 26) == 31u) &&
 			                         ((((c.op0 >> 1) & 0x3ffu) == 533u) ||
 			                          (((c.op0 >> 1) & 0x3ffu) == 661u));
-			/* lswx/stswx intentionally take slow_exit (emit_inline_interp_call)
-			 * on top-page 32-bit wraparound, returning at cur_code + 4. */
-			exp_raw[PPCR_PC / 4] = is_string_x ? (cur_code + 4u) : (cur_code + 4u + 0x100u);
+			const bool is_xl_string_i = (c.xlate_mode != 0) && ((c.op0 >> 26) == 31u) &&
+			                            ((((c.op0 >> 1) & 0x3ffu) == 597u) ||
+			                             (((c.op0 >> 1) & 0x3ffu) == 725u));
+			/* lswx/stswx (always) and XLATE DR=1 straddling lswi/stswi take slow_exit
+			 * (emit_inline_interp_call), returning at cur_code + 4. */
+			exp_raw[PPCR_PC / 4] = (is_string_x || is_xl_string_i)
+				? (cur_code + 4u) : (cur_code + 4u + 0x100u);
+		}
+
+		const bool is_xl_string_i = (c.xlate_mode != 0) && ((c.op0 >> 26) == 31u) &&
+		                            ((((c.op0 >> 1) & 0x3ffu) == 597u) ||
+		                             (((c.op0 >> 1) & 0x3ffu) == 725u));
+		uint8_t paged_hi_snap[4096], paged_lo_snap[4096];
+		if (is_xl_string_i && c.xlate_mode == 2) {
+			memcpy(paged_hi_snap, frame_hi, 4096);
+			memcpy(paged_lo_snap, frame_lo, 4096);
 		}
 
 		if (c.kind == 3) {
@@ -663,7 +676,30 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 				fprintf(stderr, "[JIT-EA-WRAP] FAIL case=%s reason=compile_failed\n", c.name);
 				return false;
 			}
+			/* Disarm ns_xlate_armed AFTER compile for XLATE straddling lswi/stswi
+			 * so the interpreter retry completes on flat host backing (this fixture
+			 * has no real guest HTAB; real paged-HTAB lswi/stswi straddles are tested
+			 * in xlate-straddle-fixture.inc). */
+			if (is_xl_string_i)
+				ns_xlate_armed = 0u;
 			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b.code, regs);
+			if (is_xl_string_i)
+				ns_xlate_armed = 1u;
+		}
+
+		if (is_xl_string_i && c.xlate_mode == 2) {
+			/* Upfront DR=1 straddle slow-exit must exit at cur_code + 4 before
+			 * mutating translated frame_hi / frame_lo. */
+			const bool ok_str = (raw[PPCR_PC / 4] == cur_code + 4u) &&
+			                    (memcmp(frame_hi, paged_hi_snap, 4096) == 0) &&
+			                    (memcmp(frame_lo, paged_lo_snap, 4096) == 0);
+			if (!ok_str) {
+				fprintf(stderr, "[JIT-EA-WRAP] FAIL case=%s reason=xl_swi_slow_exit pc=%08x(exp=%08x)\n",
+				        c.name, raw[PPCR_PC / 4], cur_code + 4u);
+				return false;
+			}
+			fprintf(stderr, "[JIT-EA-WRAP] PASS case=%s\n", c.name);
+			return true;
 		}
 
 		bool ok = true;

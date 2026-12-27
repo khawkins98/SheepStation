@@ -456,7 +456,7 @@ void ns_xlate_register_report(void);
 /* #1621 S3 review gap 4: an icbi/isync invalidation while armed (ppc-cpu.cpp
  * invalidate_cache_range): evict the JIT at the translated frame(s) and their arena alias,
  * and return those pages (<= cap) for the caller's decode-cache clear.  CPU thread only. */
-unsigned ns_xlate_icbi_cross_alias(uint32_t start, uint32_t end, uint32_t msr,
+unsigned ns_xlate_icbi_cross_alias(uint32_t start, uint64_t end, uint32_t msr,
                                    uint32_t *out, unsigned cap);
 /* The CPU frame for a low EA disagrees with the host's static view: activate the S1a
  * alias now or fail-stop (s1_lowmem_view.h xlate_low_consistent). */

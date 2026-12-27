@@ -2605,6 +2605,7 @@ extern void emit_xl_wrap_slow_exit_inline(JitCompilerState &jit);
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 extern "C" void ns_xlate_multi_straddle_stub(void);
 extern "C" void ns_jit_exit_census_note_ea_wrap(void);
+extern "C" bool ns_lwarx_align_trap_enabled(void);
 extern void emit_xl_multi_straddle_call(JitCompilerState &jit);
 extern void emit_xl_inline_slow_exit_body(JitCompilerState &jit);
 extern void emit_xlate_fast_hit(JitCompilerState &jit, int ea_reg, uint32_t width, bool store, XlFastHitSite &s,

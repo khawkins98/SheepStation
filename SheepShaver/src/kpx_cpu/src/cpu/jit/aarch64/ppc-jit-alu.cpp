@@ -1915,6 +1915,28 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			} else {
 				int hB = ra_load(jit, rb); a64_mov_reg(jit.emit, RTMP0, hB);
 			}
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			if (ns_lwarx_align_trap_enabled()) {
+				/* Flagless (EA & 3) alignment check: slow-exit to execute_lwarx for
+				 * Alignment 0x600 before any memory read or register/reservation write. */
+				emit32(jit, 0x12000400u | (RTMP0 << 5) | RTMP1); /* AND W1, W0, #3 */
+				uint32_t *br_aligned = jit.emit.code_ptr;
+				emit32(jit, 0x34000000u | RTMP1);                /* CBZ W1, aligned */
+				emit32(jit, 0xD53B4200u | RSHADOW_NZCV);         /* MRS X9, NZCV */
+				const uint8_t r24_slow_saved = gs_r24_save();
+				XlDirtyRegSnap snap;
+				snap.capture(s_arena_pin_active);
+				const uint8_t sl_ctr_reg_plus1 =
+					(s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
+				emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, snap, sl_ctr_reg_plus1,
+				                            s_vscr_sat_qc_armed, op, pc, true,
+				                            -1, s_xl_cur_rev_gpr_plus1, s_xl_cur_rev_host,
+				                            s_sl_sink_cr.mem_in_body);
+				gs_r24_restore(jit, r24_slow_saved);
+				*br_aligned = 0x34000000u |
+					(((uint32_t)(jit.emit.code_ptr - br_aligned) & 0x7ffffu) << 5) | RTMP1;
+			}
+#endif
 			if (jit_load_direct_dest_enabled() && !lazy_cr0_valid) {
 				int hD = ra_reserve_store(jit, rd);
 				emit_guest_ldr_w_rev(jit, hD, RTMP0);
@@ -1951,6 +1973,28 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				emit32(jit, 0x0B000000 | (hB << 16) | (hA << 5) | RTMP0); /* ADD W0,W(hA),W(hB) */
 			else
 				a64_mov_reg(jit.emit, RTMP0, hB);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			if (ns_lwarx_align_trap_enabled()) {
+				/* Flagless (EA & 3) alignment check: slow-exit to execute_stwcx for
+				 * Alignment 0x600 before testing/clearing reservation or CR0. */
+				emit32(jit, 0x12000400u | (RTMP0 << 5) | RTMP1); /* AND W1, W0, #3 */
+				uint32_t *br_aligned = jit.emit.code_ptr;
+				emit32(jit, 0x34000000u | RTMP1);                /* CBZ W1, aligned */
+				emit32(jit, 0xD53B4200u | RSHADOW_NZCV);         /* MRS X9, NZCV */
+				const uint8_t r24_slow_saved = gs_r24_save();
+				XlDirtyRegSnap snap;
+				snap.capture(s_arena_pin_active);
+				const uint8_t sl_ctr_reg_plus1 =
+					(s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
+				emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, snap, sl_ctr_reg_plus1,
+				                            s_vscr_sat_qc_armed, op, pc, true,
+				                            -1, s_xl_cur_rev_gpr_plus1, s_xl_cur_rev_host,
+				                            s_sl_sink_cr.mem_in_body);
+				gs_r24_restore(jit, r24_slow_saved);
+				*br_aligned = 0x34000000u |
+					(((uint32_t)(jit.emit.code_ptr - br_aligned) & 0x7ffffu) << 5) | RTMP1;
+			}
+#endif
 			/* RTMP1 = reserve_valid (old); RTMP2 = reserve_addr (old) */
 			a64_ldr_w_imm(jit.emit, RTMP1, RSTATE, PPCR_RESERVE_VALID);
 			a64_ldr_w_imm(jit.emit, RTMP2, RSTATE, PPCR_RESERVE_ADDR);
@@ -2053,6 +2097,35 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			if (ra == 0) { a64_movz(jit.emit, RTMP0, 0, 0); }
 			else { int hA = ra_load(jit, ra); a64_mov_reg(jit.emit, RTMP0, hA); }
 			emit_stage6_edp_transfer_preflight(jit, RTMP0, nb);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			if (s_xl_jit_emit && nb > 1u) {
+				/* Flagless upfront DR=1 4 KiB page-straddle check: slow-exit to
+				 * execute_load_string before any GPR write or RA eviction. */
+				emit32(jit, 0x12002C00u | (RTMP0 << 5) | RTMP1); /* AND W1, W0, #0xfff */
+				emit32(jit, 0x11000000u | ((nb - 1u) << 10) | (RTMP1 << 5) | RTMP1); /* ADD W1, W1, #(nb-1) */
+				uint32_t *br_no_straddle = jit.emit.code_ptr;
+				emit32(jit, 0x36600000u | RTMP1);                /* TBZ W1, #12, no_straddle */
+				a64_ldr_w_imm(jit.emit, RTMP1, RSTATE, PPCR_MSR);
+				uint32_t *br_dr0 = jit.emit.code_ptr;
+				emit32(jit, 0x36200000u | RTMP1);                /* TBZ W1, #4, no_straddle (DR=0) */
+				emit32(jit, 0xD53B4200u | RSHADOW_NZCV);         /* MRS X9, NZCV */
+				const uint8_t r24_slow_saved = gs_r24_save();
+				XlDirtyRegSnap snap;
+				snap.capture(s_arena_pin_active);
+				const uint8_t sl_ctr_reg_plus1 =
+					(s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
+				emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, snap, sl_ctr_reg_plus1,
+				                            s_vscr_sat_qc_armed, op, pc, true,
+				                            -1, s_xl_cur_rev_gpr_plus1, s_xl_cur_rev_host,
+				                            s_sl_sink_cr.mem_in_body);
+				gs_r24_restore(jit, r24_slow_saved);
+				uint32_t *no_straddle = jit.emit.code_ptr;
+				*br_no_straddle = 0x36600000u |
+					(((uint32_t)(no_straddle - br_no_straddle) & 0x3fffu) << 5) | RTMP1;
+				*br_dr0 = 0x36200000u |
+					(((uint32_t)(no_straddle - br_dr0) & 0x3fffu) << 5) | RTMP1;
+			}
+#endif
 			uint32_t r = rd;
 			uint32_t bytes_done = 0;
 			while (bytes_done < nb) {
@@ -2084,6 +2157,35 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			if (ra == 0) { a64_movz(jit.emit, RTMP0, 0, 0); }
 			else { int hA = ra_load(jit, ra); a64_mov_reg(jit.emit, RTMP0, hA); }
 			emit_stage6_edp_transfer_preflight(jit, RTMP0, nb);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			if (s_xl_jit_emit && nb > 1u) {
+				/* Flagless upfront DR=1 4 KiB page-straddle check: slow-exit to
+				 * execute_store_string before any partial page-1 store. */
+				emit32(jit, 0x12002C00u | (RTMP0 << 5) | RTMP1); /* AND W1, W0, #0xfff */
+				emit32(jit, 0x11000000u | ((nb - 1u) << 10) | (RTMP1 << 5) | RTMP1); /* ADD W1, W1, #(nb-1) */
+				uint32_t *br_no_straddle = jit.emit.code_ptr;
+				emit32(jit, 0x36600000u | RTMP1);                /* TBZ W1, #12, no_straddle */
+				a64_ldr_w_imm(jit.emit, RTMP1, RSTATE, PPCR_MSR);
+				uint32_t *br_dr0 = jit.emit.code_ptr;
+				emit32(jit, 0x36200000u | RTMP1);                /* TBZ W1, #4, no_straddle (DR=0) */
+				emit32(jit, 0xD53B4200u | RSHADOW_NZCV);         /* MRS X9, NZCV */
+				const uint8_t r24_slow_saved = gs_r24_save();
+				XlDirtyRegSnap snap;
+				snap.capture(s_arena_pin_active);
+				const uint8_t sl_ctr_reg_plus1 =
+					(s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
+				emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, snap, sl_ctr_reg_plus1,
+				                            s_vscr_sat_qc_armed, op, pc, true,
+				                            -1, s_xl_cur_rev_gpr_plus1, s_xl_cur_rev_host,
+				                            s_sl_sink_cr.mem_in_body);
+				gs_r24_restore(jit, r24_slow_saved);
+				uint32_t *no_straddle = jit.emit.code_ptr;
+				*br_no_straddle = 0x36600000u |
+					(((uint32_t)(no_straddle - br_no_straddle) & 0x3fffu) << 5) | RTMP1;
+				*br_dr0 = 0x36200000u |
+					(((uint32_t)(no_straddle - br_dr0) & 0x3fffu) << 5) | RTMP1;
+			}
+#endif
 			uint32_t r = PPC_RS(op);
 			uint32_t bytes_done = 0;
 			while (bytes_done < nb) {

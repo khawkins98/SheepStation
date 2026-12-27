@@ -9457,6 +9457,28 @@ extern "C" uint64_t ns_xlate_multi_straddle_c(uint32_t ea, uint32_t desc, powerp
 	return rc;
 }
 
+/* Non-mutating 1-byte probe under XLATE DR=1 for 32-bit EA-wrapping JIT accesses:
+ * pre-validates every byte before ns_xlate_jit_resolve_byte can mutate page-0 PTE.R/C. */
+extern "C" guest_xlate_status_t ns_xlate_jit_probe_byte(
+	uint32_t byte_ea, bool store, uint32_t msr)
+{
+	if (!ns_xlate_armed || (msr & 0x10u) == 0)
+		return GUEST_XLATE_APERTURE;
+	if (MMIOApertureSpanInRange(byte_ea, 1u) ||
+	    (mmio_bus_active && MMIOBusSpanIntersects(byte_ea, 1u)))
+		return GUEST_XLATE_APERTURE;
+	if (__builtin_expect(ns_xlate_jit_test_data != NULL, 0)) {
+		uint8_t *host = NULL;
+		const guest_xlate_status_t xs = ns_xlate_jit_test_data(byte_ea, 1u, store, msr, &host);
+		if (xs == GUEST_XLATE_OK && !host)
+			return GUEST_XLATE_FAULT;
+		return xs;
+	}
+	return guest_xlate_probe_ram_nopte_mutate(
+		byte_ea, 1u, store, msr, ns_s1_low_armed != 0, ns_xlate_static_low_end,
+		NULL, NULL);
+}
+
 /* Resolve a single byte under XLATE DR=1 for 32-bit EA-wrapping JIT accesses (#3730). */
 extern "C" guest_xlate_status_t ns_xlate_jit_resolve_byte(
 	uint32_t byte_ea, bool store, uint32_t msr, uint8_t **out_host, uint32_t *out_fault_bits)
@@ -9478,6 +9500,8 @@ extern "C" guest_xlate_status_t ns_xlate_jit_resolve_byte(
 	if (xs == GUEST_XLATE_OK) {
 		if (!host)
 			return GUEST_XLATE_FAULT;
+		if (__builtin_expect(ns_xlate_jit_test_data == NULL, 1))
+			ns_xlate_low_note(byte_ea, pa, "jit-data");
 		if (out_host)
 			*out_host = host;
 	}
@@ -9680,7 +9704,7 @@ extern "C" void ns_xlate_test_consume(uint32_t msr)
 }
 
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
-void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end);
+void ppc_jit_aarch64_invalidate_range(uint32_t start, uint64_t end);
 extern "C" { extern unsigned g_jit_census_inval_src; }   /* #2871 census tag (ppc-jit.cpp) */
 #endif
 static uint64_t s_xl_icbi_cross, s_xl_icbi_jit_pa_evicts, s_xl_icbi_pa_index_evicts,
@@ -9695,11 +9719,11 @@ static uint64_t s_xl_icbi_cross, s_xl_icbi_jit_pa_evicts, s_xl_icbi_pa_index_evi
  *    whose earlier EA still holds a (pc, xl_key=pa|1) JIT block.  If a reverse-index bucket
  *    overflowed or the range exceeds 1 MiB, fails safe by flushing the JIT, flagging a full
  *    decode-cache invalidation, and resetting the PA index. */
-extern "C" unsigned ns_xlate_icbi_cross_alias(uint32_t start, uint32_t end, uint32_t msr,
+extern "C" unsigned ns_xlate_icbi_cross_alias(uint32_t start, uint64_t end, uint32_t msr,
                                               uint32_t *out, unsigned cap)
 {
 	++s_xl_icbi_cross;
-	if (end <= start)
+	if (end <= (uint64_t)start)
 		return 0;
 	auto fail_safe_flush = [&]() -> unsigned {
 		++s_xl_icbi_full_flushes;
@@ -9710,10 +9734,10 @@ extern "C" unsigned ns_xlate_icbi_cross_alias(uint32_t start, uint32_t end, uint
 		guest_xlate_pa_index_reset();
 		return 0;
 	};
-	if (end - start > 0x100000u)
+	if (end - (uint64_t)start > 0x100000ull)
 		return fail_safe_flush();
 	unsigned n = 0;
-	for (uint64_t page64 = (uint64_t)(start & 0xfffff000u); page64 < (uint64_t)end; page64 += 0x1000u) {
+	for (uint64_t page64 = (uint64_t)(start & 0xfffff000u); page64 < end; page64 += 0x1000u) {
 		const uint32_t page = (uint32_t)page64;
 		uint32_t pa = page;
 		if (msr & 0x10u) {
@@ -9764,7 +9788,7 @@ extern "C" unsigned ns_xlate_icbi_cross_alias(uint32_t start, uint32_t end, uint
 		for (unsigned k = 0; k < nc; ++k) {
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 			g_jit_census_inval_src = 3u;   /* #2871 census: icbi cross-alias */
-			ppc_jit_aarch64_invalidate_range(cand[k], cand[k] + 0x1000u);
+			ppc_jit_aarch64_invalidate_range(cand[k], (uint64_t)cand[k] + 0x1000ull);
 			g_jit_census_inval_src = 0;
 #endif
 			++s_xl_icbi_jit_pa_evicts;
@@ -13535,10 +13559,23 @@ extern "C" bool ns_string_x_flat_ram_allowed(void)
  *		RA		Input operand as base EA
  **/
 
+#ifdef SHEEPSHAVER
+extern "C" bool ns_lwarx_align_trap_enabled(void)
+{
+	return MachineProfileIsNewWorld() || MachineEnvFlag("NS_TEST_ALIGN_STUB");
+}
+#endif
+
 template< class RA >
 void powerpc_cpu::execute_lwarx(uint32 opcode)
 {
 	const uint32 ea = RA::get(this, opcode) + operand_RB::get(this, opcode);
+#ifdef SHEEPSHAVER
+	if (__builtin_expect((ea & 3u) != 0, false) && ns_lwarx_align_trap_enabled()) {
+		deliver_alignment_interrupt(opcode, ea, "lwarx_align");
+		return;
+	}
+#endif
 	uint32 reserve_data;
 #ifdef SHEEPSHAVER
 	if (ppc_data_needs_canonical_dr1(regs_ptr(), pc(), regs().msr, ea, 4, VM_DATA_READ, true, opcode)) {
@@ -13569,6 +13606,10 @@ void powerpc_cpu::execute_stwcx(uint32 opcode)
 {
 	const uint32 ea = RA::get(this, opcode) + operand_RB::get(this, opcode);
 #ifdef SHEEPSHAVER
+	if (__builtin_expect((ea & 3u) != 0, false) && ns_lwarx_align_trap_enabled()) {
+		deliver_alignment_interrupt(opcode, ea, "stwcx_align");
+		return;
+	}
 	ppc_native_data_guard(pc(), regs().msr, ea, 4, true, false);
 #endif
 	bool stored = false;
@@ -13861,6 +13902,8 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 
 void powerpc_cpu::execute_syscall(uint32 opcode)
 {
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
 #ifdef SHEEPSHAVER
 	if (nk_mmu_trace_enabled())
 		nk_mmu_trace_record(NK_MMU_SC, pc(), opcode, 0, gpr(0));
@@ -14494,6 +14537,8 @@ void powerpc_cpu::apply_exception_entry(const ExcEntryPlan &plan, const char *sr
                                         const char *srr_site)
 {
 #ifdef SHEEPSHAVER
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
 	// NS_EXC_RING (default off, observation only): record the frame before any register
 	// write so msr_before is the interrupted MSR. Unset: one cached compare.
 	NS_EXC_RING_APPLY(regs(), plan, srr_kind, srr_site);
@@ -14667,6 +14712,8 @@ void powerpc_cpu::set_msr_architectural(uint32 value, const char *caller)
 void powerpc_cpu::execute_mtmsr(uint32 opcode)
 {
 	NS_WP4_PRIVILEGED_GATE(opcode);   /* #3117: before any effect, as on a 7400 */
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
 	ns_ct_priv(NS_CT_PRIV_PR1_MSR, pc(), regs().msr);   /* #2927: count-only */
 	// Wave 0: store MSR (previously silently dropped via execute_illegal).
 	// Replicate the NS_LOG_ILLEGAL mtmsr/MSR[VEC] telemetry from execute_illegal
@@ -14826,12 +14873,15 @@ bool powerpc_cpu::represent_msr_irq(uint32 old_msr, uint32 new_msr, MsrIrqSite s
 void powerpc_cpu::execute_mtsr(uint32 opcode)
 {
 	NS_WP4_PRIVILEGED_GATE(opcode);   /* #3117: before any effect, as on a 7400 */
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
 	ns_ct_priv(NS_CT_PRIV_PR1_SR, pc(), regs().msr);
 	// Wave 0: store to segment register SR[n] (previously silently dropped).
 	uint32 mtsr_idx = SR_field::extract(opcode);
 	uint32 mtsr_val = gpr(rS_field::extract(opcode));
 	const bool sr_changed_mtsr_idx = regs().sr[mtsr_idx] != mtsr_val;   /* #1621 S3: flush only on change */
 	regs().sr[mtsr_idx] = mtsr_val;
+	regs().reserve_valid = 0;
 	if (nk_mmu_trace_enabled())
 		nk_mmu_trace_record(NK_MMU_MTSR, pc(), opcode, mtsr_idx, mtsr_val);
 	if (PagedMmuEnabled() || ns_core99_native_engine_active() ||
@@ -14849,12 +14899,15 @@ void powerpc_cpu::execute_mtsr(uint32 opcode)
 void powerpc_cpu::execute_mtsrin(uint32 opcode)
 {
 	NS_WP4_PRIVILEGED_GATE(opcode);   /* #3117: before any effect, as on a 7400 */
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
 	ns_ct_priv(NS_CT_PRIV_PR1_SR, pc(), regs().msr);
 	// Wave 0: store to SR indexed by high 4 bits of rB (previously silently dropped).
 	uint32 mtsrin_idx = gpr(rB_field::extract(opcode)) >> 28;
 	uint32 mtsrin_val = gpr(rS_field::extract(opcode));
 	const bool sr_changed_mtsrin_idx = regs().sr[mtsrin_idx] != mtsrin_val;   /* #1621 S3: flush only on change */
 	regs().sr[mtsrin_idx] = mtsrin_val;
+	regs().reserve_valid = 0;
 	if (nk_mmu_trace_enabled())
 		nk_mmu_trace_record(NK_MMU_MTSRIN, pc(), opcode, mtsrin_idx, mtsrin_val);
 	if (PagedMmuEnabled() || ns_core99_native_engine_active() ||
@@ -14888,6 +14941,9 @@ static inline void ns_tlb_unarmed_nop(void) { s_illegal_benign_tlb_unarmed++; }
 void powerpc_cpu::execute_tlbie(uint32 opcode)
 {
 	NS_WP4_PRIVILEGED_GATE(opcode);   /* #3117: before any effect, as on a 7400 */
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
+	regs().reserve_valid = 0;
 	if (__builtin_expect(ns_xlate_armed == 0, 1)) {
 		ns_tlb_unarmed_nop();
 		ns_ct_illegal_nop(opcode, pc());   /* tripwire row illegal_nop.tlb_pre_xlate */
@@ -14906,6 +14962,9 @@ void powerpc_cpu::execute_tlbie(uint32 opcode)
 void powerpc_cpu::execute_tlbia(uint32 opcode)
 {
 	NS_WP4_PRIVILEGED_GATE(opcode);   /* #3117: before any effect, as on a 7400 */
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
+	regs().reserve_valid = 0;
 	if (__builtin_expect(ns_xlate_armed == 0, 1)) {
 		ns_tlb_unarmed_nop();
 		ns_ct_illegal_nop(opcode, pc());   /* tripwire row illegal_nop.tlb_pre_xlate */
@@ -15108,6 +15167,15 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 	const uint32 s = operand_RS::get(this, opcode);
 	if (ns_ct_on() && (spr & 0x10u))	/* supervisor-only SPR, as in execute_mfspr */
 		ns_ct_priv(NS_CT_PRIV_PR1_SPR, pc(), regs().msr);
+#ifdef SHEEPSHAVER
+	/* Flush deferred icbi before SDR1 or BAT updates change address translation.
+	 * Placed before switch (spr) to keep source-slicing fixtures intact. */
+	if (spr == powerpc_registers::SPR_SDR1 ||
+	    (spr >= powerpc_registers::SPR_IBAT0U && spr <= powerpc_registers::SPR_DBAT3L)) {
+		if (__builtin_expect(cache_range.start != cache_range.end, false))
+			execute_invalidate_cache_range((uint32)pc(), 1);
+	}
+#endif
 
 	switch (spr) {
 	case powerpc_registers::SPR_XER:	xer().set(s);	break;
@@ -15141,6 +15209,7 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
         // POST_NOTIFY names the boundary even when the original gate skipped
         // notification. The packet says whether it ran and whether PML exists.
         caller_writer.notified(caller_notify);
+		regs().reserve_valid = 0;
 		/* #1621 S3: a new HTAB base/size invalidates every PTE-filled entry. */
 		if (__builtin_expect(ns_jit_flush_gap_on, false))   /* #2967 census, default off */
 			ns_jit_flush_gap_note_mapping_write(NS_FGAP_TRIG_SDR1, 0, sdr1_before, s);
@@ -15246,6 +15315,12 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 				pc(), opcode, s);
 		break;
 	}
+	case powerpc_registers::SPR_DSISR:
+		regs().dsisr = s;
+		break;
+	case powerpc_registers::SPR_DAR:
+		regs().dar = s;
+		break;
 	case powerpc_registers::SPR_SPRG0:
 	case powerpc_registers::SPR_SPRG0 + 1:
 	case powerpc_registers::SPR_SPRG0 + 2:
@@ -15263,6 +15338,8 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 		const uint32 pair_u_slot = bat_slot & ~1u;
 		const uint32 old_batu = regs().bat[pair_u_slot];
 		regs().bat[spr - powerpc_registers::SPR_IBAT0U] = s;
+		if (bat_slot >= 8u)
+			regs().reserve_valid = 0;
 		const uint32 new_batu = regs().bat[pair_u_slot];
 		if (nk_mmu_trace_enabled()) {
 			int bat_kind; uint32 bat_idx;
@@ -16418,6 +16495,8 @@ static void ns_wp3_rfi_latch_try_seal_live(uint32 sdr1, uint32 old_msr,
 void powerpc_cpu::execute_rfi(uint32 opcode)
 {
 	NS_WP4_PRIVILEGED_GATE(opcode);   /* #3117: before any effect, as on a 7400 */
+	if (__builtin_expect(cache_range.start != cache_range.end, false))
+		execute_invalidate_cache_range((uint32)pc(), 1);
 #ifdef SHEEPSHAVER
 	// DEC observes both existing commits before IRQ presentation; it must never
 	// become an eligibility interlock that changes which RFI path executes.

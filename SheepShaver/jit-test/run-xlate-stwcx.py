@@ -91,6 +91,9 @@ STRADDLE_CASES = (
     'mutant-drop-ra-sync-red',
     'lmw-r3-ra12-nomulti-dsi',
     'lmw-r3-keep-p2-dsi',
+    'swi-straddle-ok',
+    'lswi-straddle-p2-dsi',
+    'stswi-straddle-p2-ro-dsi',
 )
 straddle_env = os.environ.copy()
 for k in ('NS_HARNESS_BATCH', 'NS_TEST_HEX_FILE', 'NS_TEST_DATA_MMU', 'NS_TEST_JIT_XLATE_STWCX'):

@@ -416,6 +416,7 @@ private:
 	               bool store, uint64 &value, bool atomic = false);
 	bool le_scalar(uint32 opcode, uint32 ea, unsigned size, bool store,
 	               uint64 &value, bool atomic = false);
+	void deliver_alignment_interrupt(uint32 opcode, uint32 ea, const char *site);
 	void le_alignment_interrupt(uint32 opcode, uint32 ea, const char *why);
 	// Aligned with ii_table (one entry per decode entry) and empty unless armed.
 	std::vector<execute_fn> vec_gate_real;

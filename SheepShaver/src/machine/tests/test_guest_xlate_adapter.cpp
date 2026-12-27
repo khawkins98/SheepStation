@@ -526,6 +526,22 @@ int main()
 		CHECK(ns_xlate_jit_tlb.ld[12].tag != 0 && ns_xlate_jit_tlb.ld[12].ftag != 0);
 	}
 
+	/* xlate_hle_finalize: a PA inside registered RAM that overlaps an MMIO
+	 * aperture is NOT servable and must be refused with REFUSED_OTHER. */
+	{
+		static const MMIODevice ap_dev = {"test-mmio-ap", 0, 0, 0, 0};
+		CHECK(MMIOBusRegister(0x0000f000u, 0x1000u, MMIO_APERTURE, &ap_dev));
+		install_pte(0x000c0000u, 0xfu, 0x2u);
+		guest_xlate_flush_all("other");
+		host = 0;
+		pa = 0;
+		CHECK(guest_xlate_hle_resolve(0x000c0010u, false, page_list, &host, &pa) ==
+		      GUEST_TLB_RESOLVE_REFUSED_OTHER);
+		CHECK(host == 0);
+		CHECK(guest_xlate_served_host(0x000c0010u, 4, kMsrDr) == 0);
+		MMIOBusReset();
+	}
+
 	printf("test_guest_xlate_adapter: %u checks passed\n", n_pass);
 	return 0;
 }

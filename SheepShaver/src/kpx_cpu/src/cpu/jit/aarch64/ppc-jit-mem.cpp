@@ -1810,6 +1810,8 @@ void jit_fatal_record_native_load(JitCompilerState &jit, uint8_t width, int ea_h
 #if defined(NS_MMIO_BACKPATCH) && !defined(PPC_JIT_STANDALONE_HARNESS)
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+extern "C" guest_xlate_status_t ns_xlate_jit_probe_byte(
+	uint32_t byte_ea, bool store, uint32_t msr);
 extern "C" guest_xlate_status_t ns_xlate_jit_resolve_byte(
 	uint32_t byte_ea, bool store, uint32_t msr, uint8_t **out_host, uint32_t *out_fault_bits);
 #endif
@@ -1852,6 +1854,15 @@ extern "C" uint64_t ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
 	bool xlate_aperture[8] = {};
 	const bool xlate_dr = (ns_xlate_armed != 0 && (msr & 0x10u) != 0);
 	if (xlate_dr) {
+		/* Pre-validate every byte non-mutatingly BEFORE resolving so a fault on
+		 * page 1 (0x00000000) never mutates page 0 (0xfffff000) PTE.R/C. */
+		for (uint32_t i = 0; i < width; ++i) {
+			const uint32_t byte_ea = (uint32_t)(ea32 + i);
+			const guest_xlate_status_t ps =
+				ns_xlate_jit_probe_byte(byte_ea, is_store, msr);
+			if (ps != GUEST_XLATE_OK && ps != GUEST_XLATE_APERTURE)
+				return 1u;
+		}
 		for (uint32_t i = 0; i < width; ++i) {
 			const uint32_t byte_ea = (uint32_t)(ea32 + i);
 			uint8_t *host = nullptr;
