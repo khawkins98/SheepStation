@@ -369,6 +369,16 @@ static void test_transfer_engine(void)
 	const uint8_t set_config[8] = {0x00, UHM_REQ_SET_CONFIG, 1, 0, 0, 0, 0, 0};
 	queue_control(&u, 3, set_config, 0);
 	CHECK(mouse.configured == 1);
+
+	// wLength requests a full report, but the control data TD has only three
+	// bytes. The next guest byte must survive and EP0 must not drain EP1.
+	const uint8_t get_report[8] = {0xa1, 1, 0, 1, 0, 0, 5, 0};
+	uint8_t *reply = g_dma + (BUF + 0x100u - g_dma_base);
+	memset(reply, 0xa5, 5);
+	usb_hid_mouse_buttons(&mouse, 1);
+	queue_control(&u, 3, get_report, 3);
+	CHECK(reply[0] == 1 && !reply[1] && !reply[2] && reply[3] == 0xa5);
+	CHECK(mouse.button_queue.count == 1 && mouse.reports_sent == 0);
 	wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL | 0x14u); /* restore CLE + PLE */
 	const uint32_t config_done = get32(HCCA + 0x84u);
 	const uint64_t deferrals_before = u.done_write_deferrals;
@@ -383,10 +393,11 @@ static void test_transfer_engine(void)
 	UsbOhciFrameTick(&u);
 	CHECK(((get32(int_td) >> 28) & 15u) == 0);
 	CHECK((int8_t)g_dma[BUF + 0x201u - g_dma_base] == 50);
-	CHECK((int8_t)g_dma[BUF + 0x202u - g_dma_base] == -40);
-	/* The report is three bytes in an eight-byte TD. Rounding accepts the short
+	const unsigned report_len = usb_hid_mouse_wide() ? 5 : 3;
+	CHECK((int8_t)g_dma[BUF + 0x200u + (report_len == 5 ? 3 : 2) - g_dma_base] == -40);
+	/* The report is shorter than an eight-byte TD. Rounding accepts the short
 	 * packet, while CBP preserves its exact actual length for the Apple UIM. */
-	CHECK(get32(int_td + 4u) == BUF + 0x203u);
+	CHECK(get32(int_td + 4u) == BUF + 0x200u + report_len);
 	CHECK(mouse.units_out == mouse.units_in);
 	/* The previous control DoneHead remains guest-owned while WDH is set. The
 	 * interrupt TD stays in the controller's new queue instead of overwriting it. */
@@ -453,7 +464,7 @@ static void test_transfer_engine(void)
 	wr(&u, OHCI_INTSTATUS, OHCI_INT_WDH);
 
 	/* An unrounded short ACK retires as DATAUNDERRUN immediately even with DI=7.
-	 * It advances CBP by the actual three bytes and advances DATA1 carry to DATA0. */
+	 * It advances CBP by the actual payload length and advances DATA1 carry to DATA0. */
 	const uint32_t short_td = TD0 + 0x120u, short_tail = short_td + 0x10u;
 	le32(HCCA + 0x84u, 0);
 	put_td(short_td, (3u << 24) | (7u << 21), BUF + 0x260u,
@@ -463,7 +474,7 @@ static void test_transfer_engine(void)
 	usb_hid_mouse_motion(&mouse, 5, -2);
 	UsbOhciFrameTick(&u);
 	CHECK(((get32(short_td) >> 28) & 15u) == 9u);
-	CHECK(get32(short_td + 4u) == BUF + 0x263u);
+	CHECK(get32(short_td + 4u) == BUF + 0x260u + report_len);
 	CHECK((get32(ED + 8u) & 3u) == 1u); /* Halt=1, Carry=DATA0 */
 	CHECK(get32(HCCA + 0x84u) == short_td);
 	CHECK((u.intstatus & OHCI_INT_WDH) != 0);
@@ -715,7 +726,7 @@ static void test_quiet_predicate_wake_and_hcca_coherence(void)
 	CHECK(UsbOhciIsQuiet(&u));
 	usb_hid_mouse_buttons(&m, 1);
 	CHECK(!UsbOhciIsQuiet(&u));
-	uint8_t rep[4];
+	uint8_t rep[UHM_WIDE_REPORT_LEN];
 	CHECK(usb_hid_mouse_report(&m, rep, sizeof rep) > 0);
 	CHECK(UsbOhciIsQuiet(&u));
 
@@ -746,11 +757,6 @@ static void test_quiet_predicate_wake_and_hcca_coherence(void)
 
 int main(void)
 {
-	if (usb_hid_mouse_wide()) {
-		test_hid_report_dma_transaction();
-		printf("test_dev_usb_ohci: wide TD checks passed\n");
-		return 0;
-	}
 	test_mouse_remote_wakeup();
 	UsbOhci u;
 

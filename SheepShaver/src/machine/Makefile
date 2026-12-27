@@ -286,9 +286,11 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_overcap_policy
 	NS_USB_HID_16BIT=1 ./test_usb_hid_mouse
 	NS_USB_HID_16BIT=0 ./test_usb_hid_mouse
-	./test_usb_hid_gamepad
+	NS_USB_HID_16BIT=1 ./test_usb_hid_gamepad
+	NS_USB_HID_16BIT=0 ./test_usb_hid_gamepad
 	./test_mouse_button_queue
-	./test_usb_pointer_convergence
+	NS_USB_HID_16BIT=1 ./test_usb_pointer_convergence
+	NS_USB_HID_16BIT=0 ./test_usb_pointer_convergence
 	./test_adb_modifier_keycodes
 	./test_adb_hle_key_ring
 	./test_host_page_prot
@@ -422,10 +424,17 @@ check-portable: check-portable-build check-rsrc-search check-rsrc-patch-bounds c
 	fi; \
 	test_log=$$(mktemp "$${TMPDIR:-/tmp}/ss-machine-test.XXXXXX") || exit 2; \
 	trap 'rm -f "$$test_log"' EXIT HUP INT TERM; \
+	run_portable() { \
+	  case "$$1" in \
+	    test_dev_usb_ohci|test_usb_hid_mouse|test_usb_hid_gamepad|test_usb_pointer_convergence|test_vm_snapshot|test_newworld_device_save_restore) \
+	      NS_USB_HID_16BIT=1 ./$$1 && NS_USB_HID_16BIT=0 ./$$1 ;; \
+	    *) ./$$1 ;; \
+	  esac; \
+	}; \
 	fail=0; ran=0; \
 	for t in $(TESTS_PORTABLE); do \
 	  ran=`expr $$ran + 1`; \
-	  if ./$$t >"$$test_log" 2>&1; then echo "  PASS $$t"; \
+	  if run_portable "$$t" >"$$test_log" 2>&1; then echo "  PASS $$t"; \
 	    grep '^ADVISORY UNMEASURED:' "$$test_log" | sed 's/^/    /' || :; \
 	  else echo "  FAIL $$t"; cat "$$test_log"; fail=1; fi; \
 	done; \

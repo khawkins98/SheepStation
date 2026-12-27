@@ -46,7 +46,6 @@
 
 #include <stdint.h>
 #include <stdlib.h>
-#include <stdio.h>
 #include <string.h>
 #include "mouse_button_queue.h"
 #include "usb_pointer_convergence.h"
@@ -158,9 +157,7 @@ inline bool usb_hid_mouse_wide()
 {
 	static const bool enabled = [] {
 		const char *value = getenv("NS_USB_HID_16BIT");
-		const bool wide = !value || strcmp(value, "0") != 0;
-		fprintf(stderr, "[USB-HID] hid16=%d (NS_USB_HID_16BIT)\n", wide);
-		return wide;
+		return !value || strcmp(value, "0") != 0;
 	}();
 	return enabled;
 }

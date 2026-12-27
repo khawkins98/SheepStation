@@ -6239,8 +6239,13 @@ void ns_newworld_bringup_bus(bool display_device_on,
 		usb_hid_gamepad_on =
 		    usb_on && !usb_mass_storage_on && !gamepad_opt_out &&
 		    (PrefsFindBool("gamepad") || usb_hid_gamepad_virtual_on);
-		if (usb_on && usb_hid_mouse_on)
+		if (usb_on && usb_hid_mouse_on) {
+			// Prime the process latch before publishing OHCI. Transfer callbacks
+			// run under the region lock and must never initialize it or log.
+			const bool wide = usb_hid_mouse_wide();
+			fprintf(stderr, "[USB-HID] hid16=%d (NS_USB_HID_16BIT)\n", wide);
 			usb_hid_apply_diagnostic_identity();
+		}
 		{
 			const char *producer_trace = getenv("NS_M18_USB_PRODUCER_TRACE");
 			NewWorldUSBConfig usb = {};

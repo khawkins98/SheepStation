@@ -13182,7 +13182,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[USB-HID] hid16="
-    output_marker_source_file: "SheepShaver/src/include/usb_hid_mouse.h"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "NewWorld OHCI mouse enumeration and UHM0 snapshot compatibility"
     blind_to: "ADB and Boot Protocol motion (always narrow)"
     issue: "#270"
