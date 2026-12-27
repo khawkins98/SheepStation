@@ -366,7 +366,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   a network packet overflow, refilling executable pages through aliases
   ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), and dismissing a guest modal
   alert while a foreground app owns mouse capture
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/253)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/253),
+  [live Cocoa focus-steal checks](https://github.com/khawkins98/SheepStation/pull/263)).
   Source: [rounding test](https://github.com/alollini/ShapeShiftShaver/blob/dffd84475b99ec3fe6cd4babce20bd9625d842a1/tools/probe/gen_cases.py),
   [overflow](https://github.com/alollini/ShapeShiftShaver/commit/fa0870f04fae8be8b5824ecbec7acef5dd65b320),
   [page reuse](https://github.com/alollini/Ptolemy-Ports/commit/0e039d5857a650c73e1c208723cde78626ab1c11),
@@ -441,7 +442,8 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Guilherme Rambo** and **Sash Zats**, [VirtualBuddy](https://github.com/insidegui/VirtualBuddy):
   checking the version of Guest Tools, noticing changes to shared folders, and cancelling or
   retargeting a file drop before import
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208),
+  [live hdiutil file-drop checks](https://github.com/khawkins98/SheepStation/pull/263)).
   Source: [Guest Tools](https://github.com/insidegui/VirtualBuddy/blob/62822904bf5cbccadca719518281eff3efc67781/VirtualCore/Source/GuestSupport/GuestAdditionsDiskImage.swift),
   [shared folders](https://github.com/insidegui/VirtualBuddy/commit/ff855c2808ab4252f285e30db8db12a73298db7d),
   [file drop](https://github.com/zats/VirtualBuddy/commit/09df6a6df8242d171630cb1a5fda0e98fac46995).
@@ -503,7 +505,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   state and zero stale callbacks across guest restarts
   ([our tests](https://github.com/khawkins98/SheepStation/pull/231)), and exercising Command-period
   cancellation during blocked guest operations with modifier release and non-polling timeout
-  controls ([our tests](https://github.com/khawkins98/SheepStation/pull/253)).
+  controls ([our tests](https://github.com/khawkins98/SheepStation/pull/253),
+  [live OS takeover checks](https://github.com/khawkins98/SheepStation/pull/263)).
   Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/),
   [German layout](https://github.com/LoetLuemmel/macemu/commit/22353535b3d399fe11b98100d44f7e6fbfff965c),
   [key timing](https://github.com/LoetLuemmel/macemu/commit/c7007bea092d13d009c17167f071b53cc6755410),

@@ -362,3 +362,124 @@ class TestKbdRestart207Contract:
                     "READY mode=kbd-restart-207 nonce=abc button_down=1 keys_down=0 kchr=0 cursor=320,240",
                 )
             )
+
+
+class TestCocoaWindowLiveContract:
+    def test_parse_mouse_capture_events(self):
+        log = "\n".join(
+            [
+                "[input] mouse capture=ON source=rpc",
+                "[RPC] unrelated",
+                "[input] mouse capture=OFF source=focus-lost",
+                "[input] mouse capture=ON source=rpc",
+                "[input] mouse capture=OFF source=rpc",
+            ]
+        )
+        parsed = runner.parse_mouse_capture_events(log)
+        assert parsed == [
+            {"state": "ON", "source": "rpc"},
+            {"state": "OFF", "source": "focus-lost"},
+            {"state": "ON", "source": "rpc"},
+            {"state": "OFF", "source": "rpc"},
+        ]
+
+    def test_score_cocoa_window_live_clean_and_mutants(self):
+        clean_focus = {
+            "input_provenance": runner.COCOA_DECOY_PROVENANCE,
+            "initial_grab_on": True,
+            "focus_lost_event": {"event": "focus_changed", "seq": 2, "focused": False},
+            "focus_lost_ungrab": True,
+            "refocus_event": {"event": "focus_changed", "seq": 3, "focused": True},
+            "regrab_count_after_refocus": 0,
+            "explicit_regrab_on": True,
+            "final_capture_released": True,
+        }
+        clean_takeover = {
+            "input_provenance": runner.MACOS_OS_INPUT_PROVENANCE,
+            "dialog_takeover": {
+                "status": "TAKEOVER_ABORT",
+                "keys_sent": [[runner.MAC_KEY_COMMAND, 1], [runner.MAC_KEY_COMMAND, 0]],
+            },
+            "dialog_user_input_event": {
+                "event": "user_input_observed",
+                "seq": 5,
+                "kind": "keyboard",
+            },
+            "plain_period_kept_dialog_open": True,
+            "main_window_takeover": {
+                "status": "TAKEOVER_ABORT",
+                "keys_sent": [[runner.MAC_KEY_COMMAND, 1], [runner.MAC_KEY_COMMAND, 0]],
+            },
+            "main_window_user_input_event": {
+                "event": "user_input_observed",
+                "seq": 8,
+                "kind": "keyboard",
+            },
+        }
+        clean_journal = "\n".join(
+            [
+                "READY mode=cmd-period-cancel nonce=abc front_self=1",
+                "PASS RESPONSIVE_CANCEL canceled=1 elapsed_ticks=9 cmd_still_down=0 period_still_down=0",
+                "PASS MODIFIER_RELEASE key=k cmd_mod=0 cmd_key=0 period_key=0",
+                "SUMMARY mode=cmd-period-cancel responsive=1 nonpoll=0 done=1",
+            ]
+        )
+        scored = runner.score_cocoa_window_live(clean_focus, clean_takeover, clean_journal)
+        assert scored["focus_steal_verified"] is True
+        assert scored["takeover_verified"] is True
+
+        # Mutant 1: focus-lost ungrab missing.
+        with pytest.raises(RuntimeError, match="mouse capture=OFF source=focus-lost"):
+            runner.score_cocoa_window_live(
+                {**clean_focus, "focus_lost_ungrab": False}, clean_takeover, clean_journal
+            )
+
+        # Mutant 2: capture auto-regrabbed on window refocus.
+        with pytest.raises(RuntimeError, match="auto-regrabbed"):
+            runner.score_cocoa_window_live(
+                {**clean_focus, "regrab_count_after_refocus": 1}, clean_takeover, clean_journal
+            )
+
+        # Mutant 2b: refocus_event missing.
+        with pytest.raises(RuntimeError, match="focus_changed\\(focused=true\\) on refocus"):
+            runner.score_cocoa_window_live(
+                {**clean_focus, "refocus_event": None}, clean_takeover, clean_journal
+            )
+
+        # Mutant 3: OS-level takeover failed to send compensating Command key-up.
+        with pytest.raises(RuntimeError, match="compensating Command release"):
+            runner.score_cocoa_window_live(
+                clean_focus,
+                {
+                    **clean_takeover,
+                    "dialog_takeover": {
+                        "status": "TAKEOVER_ABORT",
+                        "keys_sent": [[runner.MAC_KEY_COMMAND, 1]],
+                    },
+                },
+                clean_journal,
+            )
+
+        # Mutant 4: stuck Command modifier let plain Period cancel dialog.
+        with pytest.raises(RuntimeError, match="Command modifier remained stuck"):
+            runner.score_cocoa_window_live(
+                clean_focus,
+                {**clean_takeover, "plain_period_kept_dialog_open": False},
+                clean_journal,
+            )
+
+        # Mutant 5: stuck Command modifier on follow-up plain key 'k'.
+        with pytest.raises(RuntimeError, match="stuck Command modifier"):
+            runner.score_cocoa_window_live(
+                clean_focus,
+                clean_takeover,
+                clean_journal.replace("key=k cmd_mod=0", "key=k cmd_mod=1"),
+            )
+
+        # Mutant 6: missing macos-os-input provenance label.
+        with pytest.raises(RuntimeError, match="macos-os-input provenance"):
+            runner.score_cocoa_window_live(
+                clean_focus,
+                {**clean_takeover, "input_provenance": "human-usb-mouse"},
+                clean_journal,
+            )

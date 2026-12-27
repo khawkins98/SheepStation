@@ -6,6 +6,7 @@ const {
   emitToMock,
   askConfirmMock,
   showForgetVolumeModalMock,
+  openModalMock,
   stageAndInsertMock,
   showToastMock,
   webviewCtorMock,
@@ -16,6 +17,7 @@ const {
   emitToMock: vi.fn(async () => {}),
   askConfirmMock: vi.fn(async () => true),
   showForgetVolumeModalMock: vi.fn(async () => "keep"),
+  openModalMock: vi.fn(async () => true),
   stageAndInsertMock: vi.fn<(_id: string, path: string, opts?: unknown) => Promise<void>>(async () => {}),
   showToastMock: vi.fn(),
   webviewCtorMock: vi.fn(),
@@ -70,6 +72,14 @@ vi.mock("../shared/toast.ts", () => ({
   showToast: showToastMock,
 }));
 
+vi.mock("../shared/modal-shell.ts", async () => {
+  const actual = await vi.importActual<typeof import("../shared/modal-shell.ts")>("../shared/modal-shell.ts");
+  return {
+    ...actual,
+    openModal: openModalMock,
+  };
+});
+
 vi.mock("./media-modals.ts", async () => {
   const actual = await vi.importActual<typeof import("./media-modals.ts")>("./media-modals.ts");
   return {
@@ -82,7 +92,10 @@ vi.mock("./media-modals.ts", async () => {
 });
 
 import type { VmProfile } from "../shared/ipc-types.ts";
+import { chooseDropTargetVm } from "../shared/drop-target.ts";
+import { renameOfferPlan } from "../shared/hfs-names.ts";
 import { store } from "../state/app-store.ts";
+import { copyFilesOntoVolume } from "./media-modals.ts";
 import {
   OPEN_INSPECTOR_EVENT,
   handleFileDrop,
@@ -101,6 +114,8 @@ describe("library-actions FIFO drops, storage-busy wrapping, snapshot re-check, 
     askConfirmMock.mockResolvedValue(true);
     showForgetVolumeModalMock.mockReset();
     showForgetVolumeModalMock.mockResolvedValue("keep");
+    openModalMock.mockReset();
+    openModalMock.mockResolvedValue(true);
     stageAndInsertMock.mockReset();
     stageAndInsertMock.mockResolvedValue(undefined);
     showToastMock.mockClear();
@@ -247,5 +262,102 @@ describe("library-actions FIFO drops, storage-busy wrapping, snapshot re-check, 
 
     expect(emitToMock).toHaveBeenCalledWith("main", OPEN_INSPECTOR_EVENT, { id: "mac-1" });
     expect(webviewCtorMock).not.toHaveBeenCalled();
+  });
+
+  it("canceling file drop before confirmation writes zero times and retargeting A -> B copies once to B", async () => {
+    const rename = [{ folder: "", from: "Notes:Draft.txt", to: "Notes-Draft.txt" }];
+    const droppedOn: Array<{ id: string; path: string; files: string[] }> = [];
+
+    invokeMock.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "preview_drop_name_changes") return rename;
+      if (cmd === "drop_files_on_volume") {
+        droppedOn.push(args as { id: string; path: string; files: string[] });
+        return {
+          ok: true,
+          busy: false,
+          outcome: "ok",
+          volumeName: "Work Disk B",
+          message: "'Notes-Draft.txt' is on Work Disk B now.",
+          files: ["Notes-Draft.txt"],
+        };
+      }
+      return null;
+    });
+
+    // 1. User drops onto Machine A and cancels the pre-confirmation rename modal.
+    openModalMock.mockResolvedValueOnce(false);
+    await copyFilesOntoVolume("mac-a", "/vms/mac-a/work-a.dsk", ["/tmp/Notes:Draft.txt"]);
+    expect(droppedOn).toEqual([]);
+    expect(showToastMock).toHaveBeenCalledWith(
+      expect.stringContaining("Nothing was copied"),
+      "info",
+      5000,
+    );
+
+    // 2. User retargets the drop onto Machine B and confirms -> exactly 1 copy to B, 0 to A.
+    openModalMock.mockResolvedValueOnce(true);
+    await copyFilesOntoVolume("mac-b", "/vms/mac-b/work-b.dsk", ["/tmp/Notes:Draft.txt"]);
+    expect(droppedOn).toEqual([
+      {
+        id: "mac-b",
+        path: "/vms/mac-b/work-b.dsk",
+        files: ["/tmp/Notes:Draft.txt"],
+      },
+    ]);
+    expect(store.storageBusy).toBeNull();
+  });
+
+  it("surfaces running-disk busy refusal without retrying or mutating target", async () => {
+    let dropCalls = 0;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "preview_drop_name_changes") return [];
+      if (cmd === "drop_files_on_volume") {
+        dropCalls += 1;
+        return {
+          ok: false,
+          busy: true,
+          outcome: "refused-busy",
+          volumeName: "Work Disk A",
+          message: "Work Disk A is busy in the running Mac.",
+          files: [],
+        };
+      }
+      return null;
+    });
+
+    await copyFilesOntoVolume("mac-a", "/vms/mac-a/work-a.dsk", ["/tmp/DropPayload.bin"]);
+    expect(dropCalls).toBe(1);
+    expect(showToastMock).toHaveBeenCalledWith(
+      expect.stringContaining("busy"),
+      expect.any(String),
+      expect.any(Number),
+    );
+    expect(store.storageBusy).toBeNull();
+  });
+
+  it("enforces cancel-before-commit and ambiguous-target refusal contracts (mutant controls)", () => {
+    const cancelPlan = renameOfferPlan(
+      false,
+      [{ folder: "", from: "A:B.txt", to: "A-B.txt" }],
+      "Nothing was copied.",
+    );
+    expect(cancelPlan.action).toBe("tell");
+    expect(cancelPlan.action).not.toBe("proceed");
+
+    // Two running machines with no explicit selection must refuse rather than guess Machine A.
+    const ambiguous = chooseDropTargetVm({
+      vms: [{ id: "mac-a" }, { id: "mac-b" }],
+      runningVmIds: new Set(["mac-a", "mac-b"]),
+      selectedVmId: null,
+    });
+    expect(ambiguous).toEqual({ kind: "refuse", reason: "ambiguous" });
+
+    // Retargeting selection explicitly to Machine B selects Machine B and never Machine A.
+    const retargeted = chooseDropTargetVm({
+      vms: [{ id: "mac-a" }, { id: "mac-b" }],
+      runningVmIds: new Set(["mac-a", "mac-b"]),
+      selectedVmId: "mac-b",
+    });
+    expect(retargeted).toEqual({ kind: "vm", id: "mac-b" });
   });
 });

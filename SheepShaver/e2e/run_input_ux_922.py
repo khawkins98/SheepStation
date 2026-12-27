@@ -58,6 +58,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable
 
@@ -73,13 +74,27 @@ from sse2e import (
     modal_alert,
     native_nvram,
     newworld,
+    rpc as rpc_mod,
     session,
     shutdown_wait,
     uidump,
     waits,
 )
 from sse2e.driver import UiDriver
-from sse2e.rpc import RpcError, RpcTimeoutError, RpcUnavailableError
+from sse2e.rpc import (
+    METHOD_INPUT_LOCKOUT,
+    METHOD_MOUSE_GRAB,
+    METHOD_RAISE_WINDOW,
+    RPC_MESSAGE_ACK,
+    RPC_MESSAGE_END,
+    RPC_MESSAGE_REPLY,
+    RPC_MESSAGE_START,
+    RPC_TYPE_INT32,
+    RpcClient,
+    RpcError,
+    RpcTimeoutError,
+    RpcUnavailableError,
+)
 
 PROFILE = "newworld-native-product-v0228"
 RTC_EPOCH_PIN = "3879103029"
@@ -103,6 +118,113 @@ _SDL_CURSOR_RE = re.compile(
     r"^\[SDL-CURSOR\] #(\d+) (-?\d+),(-?\d+) -> (-?\d+),(-?\d+) delta=(-?\d+),(-?\d+)$",
     re.M,
 )
+_MOUSE_CAPTURE_RE = re.compile(
+    r"^\[input\] mouse capture=(ON|OFF) source=([^\s]+)$",
+    re.M,
+)
+
+MACOS_OS_INPUT_PROVENANCE = "macos-os-input/orca-computer"
+COCOA_DECOY_PROVENANCE = "macos-os-input/cocoa-decoy-activate"
+
+
+def parse_mouse_capture_events(log_text: str) -> list[dict[str, str]]:
+    """Parse `[input] mouse capture=ON|OFF source=...` transitions from emulator boot.log."""
+    return [
+        {"state": m.group(1), "source": m.group(2)}
+        for m in _MOUSE_CAPTURE_RE.finditer(log_text or "")
+    ]
+
+
+def score_cocoa_window_live(
+    focus_steal: dict[str, Any],
+    takeover: dict[str, Any],
+    journal: str,
+) -> dict[str, Any]:
+    """Verify real-window macOS Cocoa focus-steal and OS-level takeover mid-Cmd-. contracts."""
+    fs_prov = str(focus_steal.get("input_provenance", ""))
+    if not fs_prov.startswith("macos-os-input"):
+        raise RuntimeError(f"focus-steal missing macos-os-input provenance: {fs_prov!r}")
+    if not focus_steal.get("initial_grab_on"):
+        raise RuntimeError("focus-steal never achieved initial SDL3 mouse capture=ON")
+    if not focus_steal.get("focus_lost_event"):
+        raise RuntimeError("focus-steal did not receive RPC focus_changed(focused=false)")
+    if not focus_steal.get("focus_lost_ungrab"):
+        raise RuntimeError("focus-steal did not emit [input] mouse capture=OFF source=focus-lost")
+    refocus_evt = focus_steal.get("refocus_event") or {}
+    if refocus_evt.get("event") != "focus_changed" or refocus_evt.get("focused") is not True:
+        raise RuntimeError(
+            f"focus-steal did not observe focus_changed(focused=true) on refocus: {refocus_evt}"
+        )
+    if int(focus_steal.get("regrab_count_after_refocus", -1)) != 0:
+        raise RuntimeError(
+            "capture auto-regrabbed on window refocus: "
+            f"regrab_count_after_refocus={focus_steal.get('regrab_count_after_refocus')!r}"
+        )
+    if not focus_steal.get("explicit_regrab_on"):
+        raise RuntimeError("explicit re-engagement of mouse capture after focus-steal failed")
+    if not focus_steal.get("final_capture_released"):
+        raise RuntimeError("mouse capture was not released cleanly in focus-steal teardown")
+
+    tk_prov = str(takeover.get("input_provenance", ""))
+    if not tk_prov.startswith("macos-os-input"):
+        raise RuntimeError(f"takeover missing macos-os-input provenance: {tk_prov!r}")
+    dlg_res = takeover.get("dialog_takeover") or {}
+    if dlg_res.get("status") != "TAKEOVER_ABORT":
+        raise RuntimeError(f"mid-dialog takeover did not abort cleanly: {dlg_res}")
+    if dlg_res.get("keys_sent") != [[MAC_KEY_COMMAND, 1], [MAC_KEY_COMMAND, 0]]:
+        raise RuntimeError(
+            f"mid-dialog takeover failed compensating Command release or sent Period: {dlg_res}"
+        )
+    dlg_evt = takeover.get("dialog_user_input_event") or {}
+    if dlg_evt.get("event") != "user_input_observed":
+        raise RuntimeError(f"mid-dialog takeover missing RPC user_input_observed event: {dlg_evt}")
+    if not takeover.get("plain_period_kept_dialog_open"):
+        raise RuntimeError(
+            "plain Period canceled dialog after takeover (Command modifier remained stuck)"
+        )
+
+    main_res = takeover.get("main_window_takeover") or {}
+    if main_res.get("status") != "TAKEOVER_ABORT":
+        raise RuntimeError(f"main-window takeover did not abort cleanly: {main_res}")
+    if main_res.get("keys_sent") != [[MAC_KEY_COMMAND, 1], [MAC_KEY_COMMAND, 0]]:
+        raise RuntimeError(
+            f"main-window takeover failed compensating Command release or sent Period: {main_res}"
+        )
+    main_evt = takeover.get("main_window_user_input_event") or {}
+    if main_evt.get("event") != "user_input_observed":
+        raise RuntimeError(
+            f"main-window takeover missing RPC user_input_observed event: {main_evt}"
+        )
+
+    lines = [ln.strip() for ln in journal.splitlines() if ln.strip()]
+    if any(ln.startswith(("FAIL ", "ERROR ")) for ln in lines):
+        raise RuntimeError(
+            f"InputUxProbe cocoa-window-live reported failure: "
+            f"{[l for l in lines if l.startswith(('FAIL ', 'ERROR '))]}"
+        )
+    resp_hits = [_parse_kv_line(ln) for ln in lines if ln.startswith("PASS RESPONSIVE_CANCEL ")]
+    if len(resp_hits) != 1 or resp_hits[0].get("canceled") != "1":
+        raise RuntimeError(f"missing clean PASS RESPONSIVE_CANCEL in journal: {resp_hits}")
+    if resp_hits[0].get("cmd_still_down") != "0" or resp_hits[0].get("period_still_down") != "0":
+        raise RuntimeError(f"stuck modifier after responsive cancel: {resp_hits[0]}")
+
+    mod_hits = [_parse_kv_line(ln) for ln in lines if ln.startswith("PASS MODIFIER_RELEASE ")]
+    if not mod_hits:
+        raise RuntimeError("missing PASS MODIFIER_RELEASE after takeover plain follow-up key")
+    for hit in mod_hits:
+        if (
+            hit.get("cmd_mod") != "0"
+            or hit.get("cmd_key") != "0"
+            or hit.get("period_key") != "0"
+        ):
+            raise RuntimeError(f"stuck Command modifier on follow-up plain key: {hit}")
+
+    return {
+        "focus_steal_verified": True,
+        "takeover_verified": True,
+        "responsive_cancel": resp_hits[0],
+        "post_takeover_plain_keys": mod_hits,
+    }
 
 
 class Unavailable(RuntimeError):
@@ -690,6 +812,13 @@ def prerequisites(system: Path | None, probe: Path, bg_probe: Path, mode: str) -
         raise Unavailable(f"missing {APP_NAME} binary ({probe})")
     if mode == "alert-capture" and not bg_probe.is_file():
         raise Unavailable(f"missing {BG_APP_NAME} binary ({bg_probe})")
+    if mode == "cocoa-window-live":
+        if sys.platform != "darwin":
+            raise Unavailable("cocoa-window-live requires macOS AppKit/Cocoa host")
+        if not shutil.which("swiftc"):
+            raise Unavailable("cocoa-window-live requires /usr/bin/swiftc for dedicated decoy window")
+        if not shutil.which("orca"):
+            raise Unavailable("cocoa-window-live requires `orca` CLI for macos-os-input injection")
     try:
         session.resolve_sheep_asset("rom-newworld-922")
     except RuntimeError as exc:
@@ -1253,10 +1382,531 @@ def _run_cmd_period_cancel_live(guest, console, root: Path) -> dict[str, Any]:
             "reason": (
                 "headless live 9.2.2 has no physical HID user takeover event; "
                 "Command-period takeover abort and compensating modifier release verified offline "
-                "in SheepStation/core/src/mcp/control.rs and test_input_ux_contracts.py"
+                "in SheepStation/core/src/mcp/control.rs and test_input_ux_contracts.py "
+                "(and with macos-os-input/orca-computer on a visible Cocoa window via --mode cocoa-window-live)"
             ),
         },
     }
+
+
+_COCOA_DECOY_SWIFT = r"""
+import AppKit
+import Foundation
+
+final class DecoyDelegate: NSObject, NSApplicationDelegate {
+    var win: NSWindow?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let w = NSWindow(
+            contentRect: NSRect(x: 90, y: 90, width: 300, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        w.title = "SheepStation Focus Decoy"
+        w.makeKeyAndOrderFront(nil)
+        self.win = w
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        print("READY pid=\(ProcessInfo.processInfo.processIdentifier)")
+        fflush(stdout)
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = DecoyDelegate()
+app.delegate = delegate
+app.run()
+"""
+
+def _rpc_set_input_lockout(client: RpcClient, enabled: bool) -> None:
+    """Invoke RPC_METHOD_INPUT_LOCKOUT (sends empty REPLY+END+ACK frame)."""
+    import struct
+    frame = struct.pack(
+        "!5i",
+        RPC_MESSAGE_START,
+        METHOD_INPUT_LOCKOUT,
+        RPC_TYPE_INT32,
+        1 if enabled else 0,
+        RPC_MESSAGE_END,
+    )
+    client._stream.sendall(frame)
+    marker = client._recv_i32()
+    if marker == RPC_MESSAGE_ACK:
+        return
+    if marker == RPC_MESSAGE_REPLY:
+        end_m = client._recv_i32()
+        ack_m = client._recv_i32()
+        if end_m != RPC_MESSAGE_END or ack_m != RPC_MESSAGE_ACK:
+            raise RpcError(f"METHOD_INPUT_LOCKOUT bad empty reply markers: {end_m}, {ack_m}")
+        return
+    raise RpcError(f"METHOD_INPUT_LOCKOUT unexpected marker {marker}")
+
+
+def _frontmost_pid_cocoa() -> int | None:
+    cp = subprocess.run(
+        [
+            "osascript",
+            "-e",
+            'tell application "System Events" to get unix id of first process whose frontmost is true',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5.0,
+    )
+    if cp.returncode == 0 and cp.stdout.strip().isdigit():
+        return int(cp.stdout.strip())
+    return None
+
+
+def _activate_pid_cocoa(pid: int) -> None:
+    cp = subprocess.run(
+        [
+            "osascript",
+            "-e",
+            f'tell application "System Events" to set frontmost of first process whose unix id is {int(pid)} to true',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+    )
+    if cp.returncode != 0:
+        raise RuntimeError(f"osascript activate pid:{pid} failed: {cp.stdout}{cp.stderr}")
+
+
+class RpcEventRecorder:
+    """Dedicated subscribed RPC client recording reverse-pushed ConsoleEvents."""
+
+    def __init__(self, socket_path: Path) -> None:
+        self._client = RpcClient.connect(socket_path, timeout=5.0)
+        self._client.subscribe_events()
+        self._client._stream.settimeout(0.25)
+        self._cond = threading.Condition()
+        self._events: list[dict[str, Any]] = []
+        self._stop = threading.Event()
+        self._error: str | None = None
+        self._thread = threading.Thread(target=self._loop, name="rpc-event-recorder", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                evt = self._client.read_event()
+            except RpcTimeoutError:
+                continue
+            except Exception as exc:
+                if not self._stop.is_set():
+                    with self._cond:
+                        self._error = f"{type(exc).__name__}: {exc}"
+                        self._cond.notify_all()
+                break
+            with self._cond:
+                self._events.append(evt)
+                self._cond.notify_all()
+
+    def mark(self) -> int:
+        with self._cond:
+            return len(self._events)
+
+    def wait_for(
+        self,
+        predicate: Callable[[dict[str, Any]], bool],
+        *,
+        since: int = 0,
+        timeout: float = 5.0,
+    ) -> dict[str, Any] | None:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                for evt in self._events[since:]:
+                    if predicate(evt):
+                        return evt
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return None
+                self._cond.wait(timeout=min(0.1, rem))
+
+    def has_user_input_since(self, mark: int) -> bool:
+        with self._cond:
+            return any(e.get("event") == "user_input_observed" for e in self._events[mark:])
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        with self._cond:
+            return list(self._events)
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._client.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2.0)
+
+
+def _compile_swift_helper(work: Path, name: str, source: str) -> Path:
+    src = work / f"{name}.swift"
+    exe = work / name
+    src.write_text(source, encoding="utf-8")
+    cp = subprocess.run(
+        ["swiftc", "-framework", "AppKit", str(src), "-o", str(exe)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if cp.returncode != 0:
+        raise RuntimeError(f"swiftc failed compiling {name}: {cp.stdout}{cp.stderr}")
+    return exe
+
+
+def _terminate_pid_only(proc: subprocess.Popen[str] | None) -> None:
+    """Terminate ONLY our own launched helper PID; never kill by process name."""
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5.0)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+                proc.wait(timeout=3.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+
+def _orca_computer_json(args: list[str], *, timeout: float = 15.0) -> dict[str, Any]:
+    orca_bin = os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    cp = subprocess.run(
+        [orca_bin, "computer", *args, "--json"],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if cp.returncode != 0:
+        raise RuntimeError(
+            f"orca computer {' '.join(args)} failed (rc={cp.returncode}): {cp.stdout}{cp.stderr}"
+        )
+    try:
+        data = json.loads(cp.stdout)
+    except ValueError as exc:
+        raise RuntimeError(f"orca computer returned non-JSON: {cp.stdout!r}") from exc
+    if not data.get("ok"):
+        raise RuntimeError(f"orca computer {' '.join(args)} error: {data}")
+    return data
+
+
+def _wait_for_capture_event(
+    guest,
+    *,
+    since_count: int,
+    state: str,
+    source: str | None = None,
+    timeout: float = 5.0,
+) -> dict[str, str] | None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        events = parse_mouse_capture_events(guest.log_text())
+        for ev in events[since_count:]:
+            if ev["state"] == state and (source is None or ev["source"] == source):
+                return ev
+        time.sleep(0.05)
+    return None
+
+
+def _run_cocoa_window_live(guest, console, root: Path) -> dict[str, Any]:
+    """Run real visible-window macOS Cocoa focus-steal and OS-level takeover mid-Cmd-. checks.
+
+    Explicitly tags all OS-injected AppKit/HID events as `macos-os-input/*` (synthetic OS
+    events, never claimed equivalent to a human hand on a physical USB mouse/keyboard),
+    targets ONLY our launched emulator PID and our dedicated temporary decoy window PID,
+    never captures full-screen screenshots, and restores mouse capture + input lockout in
+    a guaranteed `finally` block.
+    """
+    emu_pid = int(guest.lease_identity.emulator_pid)
+    rpc_sock = rpc_mod.socket_path_from_log(guest.log_text())
+    if rpc_sock is None:
+        raise RuntimeError("could not resolve RPC socket path from boot.log")
+
+    helper_dir = root / "cocoa-helpers"
+    helper_dir.mkdir(exist_ok=True)
+    decoy_bin = _compile_swift_helper(helper_dir, "focus-decoy", _COCOA_DECOY_SWIFT)
+    prior_frontmost_pid = _frontmost_pid_cocoa()
+
+    def _activate_emu() -> None:
+        try:
+            console._rpc.invoke_optional_string_get_string(METHOD_RAISE_WINDOW, "")
+        except Exception:
+            pass
+        _activate_pid_cocoa(emu_pid)
+
+    _launch_app_from_testout(guest, console, root, "InputUx", "launch-cocoa-window-live")
+    _wait_for_app_window(
+        guest, console, expected_owner=APP_NAME, window_title_contains="CmdPeriodProbe",
+        expect_dialog=False, timeout=30.0,
+    )
+
+    # Confirm the emulator has a real visible Cocoa window via orca computer list-windows.
+    win_listing = _orca_computer_json(["list-windows", "--app", f"pid:{emu_pid}"])
+    windows = (win_listing.get("result") or {}).get("windows") or []
+    if not windows:
+        raise RuntimeError(f"no visible Cocoa window reported for emulator pid:{emu_pid}: {win_listing}")
+    target_window_id = str(windows[0].get("id") or "")
+
+    recorder = RpcEventRecorder(rpc_sock)
+    decoy_proc: subprocess.Popen[str] | None = None
+    try:
+        # Focus the visible SheepShaver SDL3 window and release NS_INPUT_LOCKOUT strictly
+        # inside this guarded try/finally block.
+        mark_focus_in = recorder.mark()
+        _activate_emu()
+        focus_in_evt = recorder.wait_for(
+            lambda e: e.get("event") == "focus_changed" and e.get("focused") is True,
+            since=0,
+            timeout=5.0,
+        )
+        if focus_in_evt is None:
+            raise RuntimeError(
+                f"emulator pid:{emu_pid} did not emit focus_changed(focused=true) after activation "
+                f"(events={recorder.snapshot()})"
+            )
+
+        _rpc_set_input_lockout(console._rpc, False)
+        time.sleep(0.15)
+
+        # ---- Phase 1: Real Cocoa focus-steal while InputUxProbe holds relative capture ----
+        cap_before = len(parse_mouse_capture_events(guest.log_text()))
+        console._rpc.invoke_int32(METHOD_MOUSE_GRAB, 1)
+        grab_on_ev = _wait_for_capture_event(
+            guest, since_count=cap_before, state="ON", source="rpc", timeout=5.0
+        )
+        if grab_on_ev is None:
+            raise RuntimeError(
+                "SDL3 did not log [input] mouse capture=ON source=rpc "
+                f"(events={parse_mouse_capture_events(guest.log_text())})"
+            )
+        pre_steal_burst = _send_relative_burst(console, steps=4, dx=10, dy=6)
+
+        # Steal macOS Cocoa focus to our dedicated temporary harmless decoy window PID.
+        mark_steal = recorder.mark()
+        cap_before_steal = len(parse_mouse_capture_events(guest.log_text()))
+        decoy_proc = subprocess.Popen(
+            [str(decoy_bin)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        ready_line = decoy_proc.stdout.readline().strip() if decoy_proc.stdout else ""
+        if not ready_line.startswith("READY pid="):
+            raise RuntimeError(f"dedicated focus decoy failed to launch: {ready_line!r}")
+        _activate_pid_cocoa(decoy_proc.pid)
+
+        focus_lost_evt = recorder.wait_for(
+            lambda e: e.get("event") == "focus_changed" and e.get("focused") is False,
+            since=mark_steal,
+            timeout=6.0,
+        )
+        focus_lost_ungrab = _wait_for_capture_event(
+            guest, since_count=cap_before_steal, state="OFF", source="focus-lost", timeout=6.0
+        )
+
+        # Capture refocus mark BEFORE terminating decoy because macOS may restore focus to
+        # SheepShaver immediately when the decoy window closes.
+        cap_after_ungrab = len(parse_mouse_capture_events(guest.log_text()))
+        mark_refocus = recorder.mark()
+        _terminate_pid_only(decoy_proc)
+        decoy_proc = None
+        time.sleep(0.25)
+
+        _activate_emu()
+        refocus_evt = recorder.wait_for(
+            lambda e: e.get("event") == "focus_changed" and e.get("focused") is True,
+            since=mark_refocus,
+            timeout=5.0,
+        )
+        time.sleep(0.5)
+        regrab_events_on_refocus = [
+            ev for ev in parse_mouse_capture_events(guest.log_text())[cap_after_ungrab:]
+            if ev["state"] == "ON"
+        ]
+
+        # Confirm explicit re-engagement still works, then cleanly release capture.
+        cap_before_regrab = len(parse_mouse_capture_events(guest.log_text()))
+        console._rpc.invoke_int32(METHOD_MOUSE_GRAB, 1)
+        explicit_regrab_ev = _wait_for_capture_event(
+            guest, since_count=cap_before_regrab, state="ON", source="rpc", timeout=5.0
+        )
+        cap_before_release = len(parse_mouse_capture_events(guest.log_text()))
+        console._rpc.invoke_int32(METHOD_MOUSE_GRAB, 0)
+        final_release_ev = _wait_for_capture_event(
+            guest, since_count=cap_before_release, state="OFF", source="rpc", timeout=5.0
+        )
+
+        focus_steal_obs: dict[str, Any] = {
+            "input_provenance": COCOA_DECOY_PROVENANCE,
+            "provenance_note": (
+                "synthetic macOS AppKit activation of dedicated temporary decoy NSWindow "
+                "(not a human hand on a physical USB mouse/keyboard)"
+            ),
+            "emu_pid": emu_pid,
+            "window_id": target_window_id,
+            "focus_in_event": focus_in_evt,
+            "initial_grab_on": grab_on_ev is not None,
+            "pre_steal_relative_burst": pre_steal_burst,
+            "focus_lost_event": focus_lost_evt,
+            "focus_lost_ungrab": focus_lost_ungrab is not None,
+            "refocus_event": refocus_evt,
+            "regrab_count_after_refocus": len(regrab_events_on_refocus),
+            "explicit_regrab_on": explicit_regrab_ev is not None,
+            "final_capture_released": final_release_ev is not None,
+            "capture_transitions": parse_mouse_capture_events(guest.log_text()),
+        }
+
+        # ---- Phase 2: Real OS-level takeover mid-Cmd-. via orca-computer ----
+        def _read_owner() -> str:
+            try:
+                snap = _rpc_snapshot(console, ownership="foreground-v1")
+                return snapshot_owner_name(snap)
+            except (RpcError, RpcTimeoutError, RpcUnavailableError, TimeoutError, ValueError, RuntimeError):
+                return ""
+
+        def _is_dialog_gone() -> bool:
+            try:
+                snap = _rpc_snapshot(console, ownership="foreground-v1")
+                front = snap.front_window()
+                return front is not None and not front.is_dialog and "cmdperiodprobe" in front.title.lower()
+            except (RpcError, RpcTimeoutError, RpcUnavailableError, TimeoutError):
+                return False
+
+        def _run_mid_chord_takeover(tag: str) -> tuple[CancelResult, dict[str, Any] | None, dict[str, Any]]:
+            _activate_emu()
+            time.sleep(0.15)
+            mark_ui = recorder.mark()
+            inject_out: dict[str, Any] = {}
+            inject_thread: list[threading.Thread] = []
+
+            def _inject_os_key() -> None:
+                try:
+                    cmd = ["press-key", "--app", f"pid:{emu_pid}", "--key", "x", "--no-screenshot"]
+                    if target_window_id:
+                        cmd.extend(["--window-id", target_window_id])
+                    inject_out["orca_reply"] = _orca_computer_json(cmd, timeout=10.0)
+                except Exception as exc:
+                    inject_out["error"] = f"{type(exc).__name__}: {exc}"
+
+            def _hooked_send_key(code: int, down: int) -> None:
+                console._rpc.input_key(code, down)
+                if code == MAC_KEY_COMMAND and down == 1 and not inject_thread:
+                    t = threading.Thread(target=_inject_os_key, name=f"os-takeover-{tag}", daemon=True)
+                    inject_thread.append(t)
+                    t.start()
+
+            res = send_command_period_cancel(
+                send_key=_hooked_send_key,
+                read_foreground_owner=_read_owner,
+                check_canceled=_is_dialog_gone,
+                expected_owner=APP_NAME,
+                timeout_s=2.0,
+                hold_s=1.8,
+                takeover_check=lambda: recorder.has_user_input_since(mark_ui),
+            )
+            if inject_thread:
+                inject_thread[0].join(timeout=10.0)
+            ui_evt = recorder.wait_for(
+                lambda e: e.get("event") == "user_input_observed",
+                since=mark_ui,
+                timeout=1.0,
+            )
+            return res, ui_evt, inject_out
+
+        # 2a. Open responsive blocked dialog ('r'), start authorized Cmd-., inject OS-level key
+        #     mid-chord via orca-computer -> must TAKEOVER_ABORT with compensating Command up.
+        console.key("r")
+        _wait_for_app_window(
+            guest, console, expected_owner=APP_NAME, expect_dialog=True, timeout=15.0
+        )
+        dlg_takeover, dlg_ui_evt, dlg_inject = _run_mid_chord_takeover("dialog")
+        time.sleep(0.2)
+
+        # Proof before any second Cmd-. runs: sending plain Period ('.') must NOT cancel the
+        # dialog (if Command were stuck down, plain Period would be read as Command-period!).
+        console._rpc.input_key(MAC_KEY_PERIOD, 1)
+        time.sleep(0.05)
+        console._rpc.input_key(MAC_KEY_PERIOD, 0)
+        time.sleep(0.35)
+        snap_after_plain_period = _rpc_snapshot(console, ownership="foreground-v1")
+        front_after_period = snap_after_plain_period.front_window()
+        plain_period_kept_dialog_open = bool(
+            front_after_period is not None and front_after_period.is_dialog
+        )
+
+        # Now cancel the responsive dialog cleanly with an uninterrupted authorized Cmd-.
+        _rpc_set_input_lockout(console._rpc, True)
+        time.sleep(0.1)
+        responsive = send_command_period_cancel(
+            send_key=lambda code, down: console._rpc.input_key(code, down),
+            read_foreground_owner=_read_owner,
+            check_canceled=_is_dialog_gone,
+            expected_owner=APP_NAME,
+            timeout_s=6.0,
+        )
+        if responsive.status != "CANCELED":
+            raise RuntimeError(f"clean post-takeover responsive cancel failed: {responsive}")
+        time.sleep(0.25)
+
+        # 2b. Second mid-chord OS-level takeover on main CmdPeriodProbe window followed
+        #     IMMEDIATELY by unmodified plain key 'k' (zero intervening Cmd-.!) so guest
+        #     GetKeys + EventRecord.modifiers directly certify zero stuck Command modifier.
+        _rpc_set_input_lockout(console._rpc, False)
+        time.sleep(0.1)
+        main_takeover, main_ui_evt, main_inject = _run_mid_chord_takeover("main")
+        _rpc_set_input_lockout(console._rpc, True)
+        time.sleep(0.25)
+        console.key("k")
+        time.sleep(0.25)
+        console.key("q")
+
+        takeover_obs: dict[str, Any] = {
+            "input_provenance": MACOS_OS_INPUT_PROVENANCE,
+            "provenance_note": (
+                "synthetic OS-level keyboard event injected via `orca computer press-key` "
+                "(not a human hand on a physical USB keyboard)"
+            ),
+            "dialog_takeover": dlg_takeover.to_dict(),
+            "dialog_user_input_event": dlg_ui_evt,
+            "dialog_os_inject": dlg_inject,
+            "plain_period_kept_dialog_open": plain_period_kept_dialog_open,
+            "responsive_cancel": responsive.to_dict(),
+            "main_window_takeover": main_takeover.to_dict(),
+            "main_window_user_input_event": main_ui_evt,
+            "main_window_os_inject": main_inject,
+        }
+
+        return {
+            "input_provenance": MACOS_OS_INPUT_PROVENANCE,
+            "focus_steal": focus_steal_obs,
+            "takeover_mid_cmd_period": takeover_obs,
+            "recorded_rpc_events": recorder.snapshot(),
+        }
+    finally:
+        _terminate_pid_only(decoy_proc)
+        try:
+            console._rpc.invoke_int32(METHOD_MOUSE_GRAB, 0)
+        except Exception:
+            pass
+        try:
+            console.mouse_rel_mode(False)
+        except Exception:
+            pass
+        try:
+            _rpc_set_input_lockout(console._rpc, True)
+        except Exception:
+            pass
+        if prior_frontmost_pid is not None and prior_frontmost_pid != emu_pid:
+            try:
+                _activate_pid_cocoa(prior_frontmost_pid)
+            except Exception:
+                pass
+        recorder.close()
 
 
 def _await_return_to_finder(guest, console, artifacts: Path, timeout: float = 60.0):
@@ -1329,7 +1979,10 @@ def run(args: argparse.Namespace) -> int:
             session.apply_su_schedule("off", source, medium, result)
             result["binary_sha256"] = session.file_sha256(session.EMULATOR)
 
-            plan_text = f"mode={args.mode}\nnonce={nonce}\n"
+            guest_probe_mode = (
+                "cmd-period-cancel" if args.mode == "cocoa-window-live" else args.mode
+            )
+            plan_text = f"mode={guest_probe_mode}\nnonce={nonce}\n"
             exchange = build_testout_with_probes(root, probe, plan_text, bg_probe=bg_probe)
 
             def make_runner(*params, **kwargs):
@@ -1387,6 +2040,8 @@ def run(args: argparse.Namespace) -> int:
                     )
                 elif args.mode == "cmd-period-cancel":
                     live_obs = _run_cmd_period_cancel_live(guest, console, root)
+                elif args.mode == "cocoa-window-live":
+                    live_obs = _run_cocoa_window_live(guest, console, root)
                 else:
                     console, live_obs = _run_kbd_restart_207_live(
                         guest, console, root, ready_timeout=args.ready_timeout
@@ -1413,6 +2068,12 @@ def run(args: argparse.Namespace) -> int:
                     scored = {"guest_journal_lines": journal.strip().splitlines()}
                 elif args.mode == "cmd-period-cancel":
                     scored = score_cmd_period_journal(journal)
+                elif args.mode == "cocoa-window-live":
+                    scored = score_cocoa_window_live(
+                        live_obs["focus_steal"],
+                        live_obs["takeover_mid_cmd_period"],
+                        journal,
+                    )
                 else:
                     scored = score_kbd_restart_207_journal(journal)
 
@@ -1462,7 +2123,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",
-        choices=("alert-capture", "cursor-latency", "cmd-period-cancel", "kbd-restart-207"),
+        choices=(
+            "alert-capture",
+            "cursor-latency",
+            "cmd-period-cancel",
+            "kbd-restart-207",
+            "cocoa-window-live",
+        ),
         required=True,
     )
     parser.add_argument("--system", type=Path, required=True)
