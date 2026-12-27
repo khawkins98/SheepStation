@@ -335,14 +335,16 @@ to profiling instruction sequences and eliminating redundant work across them.
   keeping queued sound from running ahead, handling Pause and Stop safely, keeping the host's and
   the Mac's rounding modes apart, a stress test for programs that rewrite their own code, and
   reporting median absolute deviation (MAD) timing spread for QuickDraw work
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/225)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/225),
+  [patterned-fill measurement](https://github.com/khawkins98/SheepStation/pull/257)).
   Source: [sound](https://github.com/billcavalieri/macemu/commit/cb4fa43758d0a6ac495f776cd8a94a377b306609),
   [rounding](https://github.com/billcavalieri/macemu/blob/31205ecfe9f48bf496c06638c25fe59edaee9685/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-fp-environment.hpp),
   [stress test](https://github.com/billcavalieri/macemu/blob/6e90d26cde9eb59c268f1a6a7c650000ca02e186/guest/sheepbench/suite_mmu.c),
   [timing spread](https://github.com/billcavalieri/macemu/commit/6e90d26cde9eb59c268f1a6a7c650000ca02e186).
 - **[xenia-canary](https://github.com/xenia-canary/xenia-canary)** (Herman S., Reality and
   Shuren81): faster vector arithmetic, and checking device access on both sides of a guest page
-  boundary ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  boundary ([our tests](https://github.com/khawkins98/SheepStation/pull/208),
+  [Mach MMIO checks](https://github.com/khawkins98/SheepStation/pull/256)).
   Source: [first commit](https://github.com/xenia-canary/xenia-canary/commit/3906ff11ef93bcfe4cb1784ace26144356df3051),
   [second](https://github.com/xenia-canary/xenia-canary/commit/84b05bd20ae7b707d35fc88b01f6ff66310809f9),
   [page boundary](https://github.com/xenia-canary/xenia-canary/commit/7db37093dae81e91c60b7198d779d23b75d14631).
@@ -352,7 +354,8 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **ptitSeb and Yang Liu (ksco)**, [Box64](https://github.com/ptitSeb/box64): faster returns from
   functions in translated code, and deferring base-register updates across faulting stores behind
   our `stwu`/`stwux` guest PTE-repair retry tests
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/214),
+  [write-count checks](https://github.com/khawkins98/SheepStation/pull/256)).
   Source: [`dynarec_arm64_00.c`](https://github.com/ptitSeb/box64/blob/909383569757d3fcac67df4b38ee9888f08ef5bf/src/dynarec/arm64/dynarec_arm64_00.c#L4524-L4544),
   [faulting store update](https://github.com/ptitSeb/box64/commit/663211c1e70ab33d7afde0139dd49b7b70c2a5ed).
 - **[oaknut](https://github.com/merryhime/oaknut)** (Merry): a cross-check for encoding ARM64
@@ -363,8 +366,7 @@ to profiling instruction sequences and eliminating redundant work across them.
   a network packet overflow, refilling executable pages through aliases
   ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), and dismissing a guest modal
   alert while a foreground app owns mouse capture
-  ([our contracts](SheepShaver/tools/tests/test_input_ux_contracts.py),
-  [live runner](SheepShaver/e2e/run_input_ux_922.py)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/253)).
   Source: [rounding test](https://github.com/alollini/ShapeShiftShaver/blob/dffd84475b99ec3fe6cd4babce20bd9625d842a1/tools/probe/gen_cases.py),
   [overflow](https://github.com/alollini/ShapeShiftShaver/commit/fa0870f04fae8be8b5824ecbec7acef5dd65b320),
   [page reuse](https://github.com/alollini/Ptolemy-Ports/commit/0e039d5857a650c73e1c208723cde78626ab1c11),
@@ -499,8 +501,7 @@ to profiling instruction sequences and eliminating redundant work across them.
   state and zero stale callbacks across guest restarts
   ([our tests](https://github.com/khawkins98/SheepStation/pull/231)), and exercising Command-period
   cancellation during blocked guest operations with modifier release and non-polling timeout
-  controls ([our contracts](SheepShaver/tools/tests/test_input_ux_contracts.py),
-  [live runner](SheepShaver/e2e/run_input_ux_922.py)).
+  controls ([our tests](https://github.com/khawkins98/SheepStation/pull/253)).
   Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/),
   [German layout](https://github.com/LoetLuemmel/macemu/commit/22353535b3d399fe11b98100d44f7e6fbfff965c),
   [key timing](https://github.com/LoetLuemmel/macemu/commit/c7007bea092d13d009c17167f071b53cc6755410),
@@ -509,8 +510,7 @@ to profiling instruction sequences and eliminating redundant work across them.
   [PocketBasilisk](https://github.com/LoetLuemmel/PocketBasilisk/commit/0fdd94f7d4ab10995cfd8fef27ce92b63dde3e7d).
 - **Joshua Liebowitz**, [taquitos/macemu](https://github.com/taquitos/macemu): measuring idle vs.
   animated desktop cursor update latency across pointer modes with a visible presentation witness
-  ([our contracts](SheepShaver/tools/tests/test_input_ux_contracts.py),
-  [live runner](SheepShaver/e2e/run_input_ux_922.py)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/253)).
   Source: [cursor presentation](https://github.com/taquitos/macemu/commit/d718d1d0602ad98432f31b689d6249da6bcc22b2).
 - **nfzerox**, [VirtualIntelMacOnAppleSilicon](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon),
   and **[touchHLE](https://github.com/touchHLE/touchHLE)**: OpenGL pointer-size checks,
@@ -525,9 +525,12 @@ to profiling instruction sequences and eliminating redundant work across them.
   checks ([our tests](https://github.com/khawkins98/SheepStation/pull/214)), plus bridge boundary
   design and recorded-reference compatibility comparison methods that shaped our
   [Native Services architecture](docs/dev/NATIVE-SERVICES-ARCHITECTURE.md)
-  ([architecture](https://github.com/khawkins98/SheepStation/pull/227)) and
+  ([architecture](https://github.com/khawkins98/SheepStation/pull/227),
+  [overview diagram and website](https://github.com/khawkins98/SheepStation/pull/251)) and
   compatibility-suite design
-  ([pilot](https://github.com/khawkins98/SheepStation/pull/235)).
+  ([pilot](https://github.com/khawkins98/SheepStation/pull/235),
+  [strict checks and Anchor B](https://github.com/khawkins98/SheepStation/pull/250),
+  [Sound Manager pilot](https://github.com/khawkins98/SheepStation/pull/254)).
   Source: [`jit_leaf.h`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/src/interp/jit_leaf.h),
   [`metal-gl.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/metal-gl.md#L145-L147),
   [`check_lion.py`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/tests/check_lion.py),
@@ -537,8 +540,9 @@ to profiling instruction sequences and eliminating redundant work across them.
   and contributors) and **Ben Letchford and contributors**,
   [Systemless](https://github.com/benletchford/systemless): Mixed Mode callback checks verifying
   argument order, callback globals (`r2`) and restored caller state
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), plus colored `srcXor` and
-  `notSrcXor` QuickDraw fallback checks inspired by Sam's test
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209),
+  [live 9.2.2 probe](https://github.com/khawkins98/SheepStation/pull/250)), plus colored `srcXor`
+  and `notSrcXor` QuickDraw fallback checks inspired by Sam's test
   ([our tests](https://github.com/khawkins98/SheepStation/pull/225)).
   Source: [`cfm_mm68k.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/cfm_mm68k.c#L358-L468),
   [`check_mixedmode.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/tests/ppc-cfm/check_mixedmode.c),
@@ -565,7 +569,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [UAE instruction tests](https://github.com/jhonnaker1/macemu/commit/d2e43981de07b33cfa85e397c22aded7a9684872).
 - **rickgcn**, [RustyPPC](https://github.com/rickgcn/rustyppc): deterministic timebase rollover
   checks for split and paired clock reads
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/214),
+  [generated-PPC retry checks](https://github.com/khawkins98/SheepStation/pull/256)).
   Source: [delay loop](https://github.com/rickgcn/rustyppc/commit/bc03fd2e84d5500f07537e626b0a262f1c781faf).
 - **Rithul Kamesh**, [dcompile](https://github.com/rithulkamesh/dcompile): perturbing supposedly
   dead incoming condition bits in differential JIT tests behind our CR0 live and dead controls
