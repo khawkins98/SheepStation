@@ -4469,8 +4469,6 @@ static void reset_usb_route_locked(void *)
 
 bool newworld_bus_wiring_reset_for_restart(void)
 {
-	// Cancel any in-flight native gesture before Gen-2 USB/ADB state initializes (#228).
-	ns_rpc_gesture_notify_restart();
 	// The tick thread is stopped and scheduler events have been drained.
 	g_atapi_pacing_pending_deadline.store(0, std::memory_order_release);
 	g_adb_tail = {};
