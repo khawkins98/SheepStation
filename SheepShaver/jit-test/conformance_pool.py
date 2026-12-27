@@ -158,7 +158,8 @@ def _batch_enabled():
     raw = os.environ.get("NS_JIT_TEST_BATCH", "1").strip().lower()
     if raw in ("0", "false", "no", "off"):
         return False
-    if isinstance(subprocess.run, mock.NonCallableMock) or hasattr(subprocess.run, "assert_called"):
+    sp_run = vars(subprocess).get("run")
+    if isinstance(sp_run, mock.NonCallableMock) or hasattr(sp_run, "assert_called"):
         return False
     return True
 
