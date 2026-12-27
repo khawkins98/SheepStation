@@ -3099,10 +3099,10 @@ static void emit_seq_span_alu(JitCompilerState &jit, const SeqSpanItem &it, bool
 static bool seq_span_skip_env_armed(void)
 {
 	static int cached = -1;
-	if (__builtin_expect(cached < 0, 0)) {
-		const char *eo = getenv("NS_JIT_SKIP_OPC");
-		const char *ex = getenv("NS_JIT_SKIP_XO");
-		cached = ((eo && *eo) || (ex && *ex)) ? 1 : 0;
+	static uint32_t cached_epoch = 0;
+	if (__builtin_expect(cached < 0 || cached_epoch != g_jit_test_env_epoch, 0)) {
+		cached_epoch = g_jit_test_env_epoch;
+		cached = jit_test_skip_opc_or_xo_armed() ? 1 : 0;
 	}
 	return cached != 0;
 }
@@ -3818,10 +3818,10 @@ static bool jit_fuse_imm32_enabled(void)
 static bool jit_fuse_imm32_skip_env_armed(void)
 {
 	static int cached = -1;
-	if (__builtin_expect(cached < 0, 0)) {
-		const char *eo = getenv("NS_JIT_SKIP_OPC");
-		const char *ex = getenv("NS_JIT_SKIP_XO");
-		cached = ((eo && *eo) || (ex && *ex)) ? 1 : 0;
+	static uint32_t cached_epoch = 0;
+	if (__builtin_expect(cached < 0 || cached_epoch != g_jit_test_env_epoch, 0)) {
+		cached_epoch = g_jit_test_env_epoch;
+		cached = jit_test_skip_opc_or_xo_armed() ? 1 : 0;
 	}
 	return cached != 0;
 }
@@ -3921,10 +3921,10 @@ bool jit_rev_cancel_enabled(void)
 bool rev_cancel_skip_env_armed(void)
 {
 	static int cached = -1;
-	if (__builtin_expect(cached < 0, 0)) {
-		const char *eo = getenv("NS_JIT_SKIP_OPC");
-		const char *ex = getenv("NS_JIT_SKIP_XO");
-		cached = ((eo && *eo) || (ex && *ex)) ? 1 : 0;
+	static uint32_t cached_epoch = 0;
+	if (__builtin_expect(cached < 0 || cached_epoch != g_jit_test_env_epoch, 0)) {
+		cached_epoch = g_jit_test_env_epoch;
+		cached = jit_test_skip_opc_or_xo_armed() ? 1 : 0;
 	}
 	return cached != 0;
 }

@@ -7,11 +7,13 @@
 import os
 import re
 import runpy
-import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import conformance_pool
 GEN = runpy.run_path(str(ROOT / "jit-test/gen-altivec-vectors.py"))
 BIN = ROOT / "src/Unix/SheepShaver"
 PREFS = ROOT / "e2e/config/test.prefs.template"
@@ -50,7 +52,8 @@ def read_vscr(gpr, slot_off):
     return [mfvscr(15), li(3, slot_off), stvx(15, 1, 3), lwz(gpr, slot_off + 12, 1)]
 
 
-def run_prog(program, *, use_jit, sat_qc=1, fp_fast=1, dump_pc=None, debug_pc=None):
+def prepare_prog(req):
+    program, use_jit, sat_qc, fp_fast, dump_pc, debug_pc = req
     env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
     env.update(
         NS_USE_JIT=str(use_jit),
@@ -64,43 +67,71 @@ def run_prog(program, *, use_jit, sat_qc=1, fp_fast=1, dump_pc=None, debug_pc=No
         env["NS_JIT_DUMP_ARM64"] = f"{dump_pc:x}"
     if debug_pc is not None:
         env["NS_JIT_DEBUG_PC"] = f"{debug_pc:x}"
-    res = subprocess.run(
-        [str(BIN), "--config", str(PREFS)],
-        cwd=ROOT, env=env, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
-    )
+    return [str(BIN), "--config", str(PREFS)], env
+
+
+def score_prog(req, _env, res, exc):
+    _, use_jit, _, _, dump_pc, _ = req
+    if exc is not None:
+        raise SystemExit(f"exec error: {exc}")
+    out = (res.stdout or "") + (res.stderr or "")
     if res.returncode != 0:
-        raise SystemExit(f"exit={res.returncode}\n{res.stdout}")
-    if use_jit and "reached_sentinel=1" not in res.stdout:
-        raise SystemExit(f"JIT did not reach sentinel\n{res.stdout}")
-    m = re.search(r"^REGDUMP:(.*)$", res.stdout, re.M)
+        raise SystemExit(f"exit={res.returncode}\n{out}")
+    if use_jit and "reached_sentinel=1" not in out:
+        raise SystemExit(f"JIT did not reach sentinel\n{out}")
+    m = re.search(r"^REGDUMP:(.*)$", out, re.M)
     if not m:
-        raise SystemExit(f"missing REGDUMP\n{res.stdout}")
+        raise SystemExit(f"missing REGDUMP\n{out}")
     regs = {int(k): int(v, 16) for k, v in re.findall(r"GPR(\d+)=([0-9a-fA-F]+)", m.group(1))}
     words = []
     if dump_pc is not None:
-        dm = re.search(rf"\[JIT-DUMP-ARM64\] ppc={dump_pc:08x}\.\.[^\n]*\n((?:  \+[^\n]*\n)+)", res.stdout)
+        dm = re.search(rf"\[JIT-DUMP-ARM64\] ppc={dump_pc:08x}\.\.[^\n]*\n((?:  \+[^\n]*\n)+)", out)
         if dm:
             words = [int(t, 16) for t in re.sub(r"\+[0-9a-f]+:", "", dm.group(1)).split()]
-    return regs, words, res.stdout
+    return regs, words, out
 
 
-def check_parity(name, program, check_gprs, *, dump_pc=None, no_fallback_pc=None, expect=None):
-    interp, _, _ = run_prog(program, use_jit=0)
-    qc1, words1, log1 = run_prog(program, use_jit=1, sat_qc=1, dump_pc=dump_pc, debug_pc=no_fallback_pc)
-    qc0, words0, _ = run_prog(program, use_jit=1, sat_qc=0, dump_pc=dump_pc)
-    for g in check_gprs:
-        if interp[g] != qc1[g] or interp[g] != qc0[g]:
-            raise SystemExit(
-                f"{name}: GPR{g} mismatch interp={interp[g]:08x} qc1={qc1[g]:08x} qc0={qc0[g]:08x}"
+PENDING_PARITY = []
+
+
+def check_parity(name, program, check_gprs, *, dump_pc=None, no_fallback_pc=None, expect=None, on_done=None):
+    PENDING_PARITY.append((name, program, list(check_gprs), dump_pc, no_fallback_pc, expect, on_done))
+
+
+def flush_parity():
+    reqs = []
+    for _name, program, _check_gprs, dump_pc, no_fallback_pc, _expect, _on_done in PENDING_PARITY:
+        reqs.append((program, 0, 1, 1, None, None))
+        reqs.append((program, 1, 1, 1, dump_pc, no_fallback_pc))
+        reqs.append((program, 1, 0, 1, dump_pc, None))
+    jobs = conformance_pool.resolve_jobs()
+    with tempfile.TemporaryDirectory(prefix="altivec-sat-qc-pool-") as tmp:
+        home_pool = conformance_pool.WorkerHomePool(Path(tmp), jobs)
+        outcomes = [
+            outcome
+            for _, outcome in conformance_pool.run_hex_batch(
+                reqs, prepare_prog, score_prog,
+                binary=BIN, prefs=PREFS, home_pool=home_pool, jobs=jobs, timeout=30, cwd=ROOT,
             )
-    if expect:
-        for g, want in expect.items():
-            if qc1[g] != want:
-                raise SystemExit(f"{name}: GPR{g} got={qc1[g]:08x} want={want:08x}")
-    if no_fallback_pc is not None and "FALLBACK->inline-interp" in log1:
-        raise SystemExit(f"{name}: unexpected interpreter fallback at {no_fallback_pc:08x}\n{log1}")
-    return words1, words0
+        ]
+    for idx, (name, _program, check_gprs, _dump_pc, no_fallback_pc, expect, on_done) in enumerate(PENDING_PARITY):
+        interp, _, _ = outcomes[3 * idx]
+        qc1, words1, log1 = outcomes[3 * idx + 1]
+        qc0, words0, _ = outcomes[3 * idx + 2]
+        for g in check_gprs:
+            if interp[g] != qc1[g] or interp[g] != qc0[g]:
+                raise SystemExit(
+                    f"{name}: GPR{g} mismatch interp={interp[g]:08x} qc1={qc1[g]:08x} qc0={qc0[g]:08x}"
+                )
+        if expect:
+            for g, want in expect.items():
+                if qc1[g] != want:
+                    raise SystemExit(f"{name}: GPR{g} got={qc1[g]:08x} want={want:08x}")
+        if no_fallback_pc is not None and "FALLBACK->inline-interp" in log1:
+            raise SystemExit(f"{name}: unexpected interpreter fallback at {no_fallback_pc:08x}\n{log1}")
+        if on_done is not None:
+            on_done(words1, words0)
+    PENDING_PARITY.clear()
 
 
 def test_stale_qc_and_sticky():
@@ -188,20 +219,25 @@ def test_qc_codegen_and_cr0():
         branch_rel(4),
     ]
     suffix = read_vscr(6, OFF + 0x20) + store_read(6, 7, OFF + 0x30) + store_read(9, 11, OFF + 0x40)
-    words1, words0 = check_parity(
+    qc_counts = []
+
+    def check_qc(words1, words0):
+        mrs_fpsr = sum(1 for w in words1 if w == 0xD53B4430)
+        msr_fpsr = sum(1 for w in words1 if w == 0xD51B4430)
+        umaxv_cnt = sum(1 for w in words1 if w == 0x6EB0A863)
+        if mrs_fpsr < 2 or msr_fpsr != 1 or umaxv_cnt != 0:
+            raise SystemExit(
+                f"qc-codegen: unexpected FPSR/UMAXV counts mrs={mrs_fpsr} msr={msr_fpsr} umaxv={umaxv_cnt}"
+            )
+        if len(words1) >= len(words0):
+            raise SystemExit(f"qc-codegen: expected QC block shorter than software ({len(words1)} vs {len(words0)})")
+        qc_counts.append((len(words0), len(words1)))
+
+    check_parity(
         "qc-codegen-and-cr0", prefix + body + suffix, list(range(5, 15)) + [16],
-        dump_pc=site, no_fallback_pc=site,
+        dump_pc=site, no_fallback_pc=site, on_done=check_qc,
     )
-    mrs_fpsr = sum(1 for w in words1 if w == 0xD53B4430)
-    msr_fpsr = sum(1 for w in words1 if w == 0xD51B4430)
-    umaxv_cnt = sum(1 for w in words1 if w == 0x6EB0A863)
-    if mrs_fpsr < 2 or msr_fpsr != 1 or umaxv_cnt != 0:
-        raise SystemExit(
-            f"qc-codegen: unexpected FPSR/UMAXV counts mrs={mrs_fpsr} msr={msr_fpsr} umaxv={umaxv_cnt}"
-        )
-    if len(words1) >= len(words0):
-        raise SystemExit(f"qc-codegen: expected QC block shorter than software ({len(words1)} vs {len(words0)})")
-    return len(words0), len(words1)
+    return qc_counts
 
 
 def test_vmsumhm_and_rev32():
@@ -224,13 +260,15 @@ def test_vmsumhm_and_rev32():
         + store_read(1, 13, OFF + 0x40)
         + store_read(3, 17, OFF + 0x50)
     )
-    words1, _ = check_parity(
+    def check_rev32(words1, _words0):
+        rev32_8h = sum(1 for w in words1 if (w & 0xFFFFFC00) == 0x6E600800)
+        if rev32_8h != 0:
+            raise SystemExit(f"vmsumhm: expected 0 REV32.8H instructions, got {rev32_8h}")
+
+    check_parity(
         "vmsumhm-no-rev32", prefix + body + suffix, range(5, 21),
-        dump_pc=site, no_fallback_pc=site,
+        dump_pc=site, no_fallback_pc=site, on_done=check_rev32,
     )
-    rev32_8h = sum(1 for w in words1 if (w & 0xFFFFFC00) == 0x6E600800)
-    if rev32_8h != 0:
-        raise SystemExit(f"vmsumhm: expected 0 REV32.8H instructions, got {rev32_8h}")
 
 
 def test_vcmpequh_dot():
@@ -339,12 +377,15 @@ def test_qc_across_scalar_fp_slow_tramp():
 def main():
     if not BIN.is_file():
         raise SystemExit(f"missing binary: {BIN}")
+    PENDING_PARITY.clear()
     test_stale_qc_and_sticky()
-    sw_insns, qc_insns = test_qc_codegen_and_cr0()
+    qc_counts = test_qc_codegen_and_cr0()
     test_vmsumhm_and_rev32()
     test_vcmpequh_dot()
     test_vcmpeqfp_vrefp_explog_and_qc_preserve()
     test_qc_across_scalar_fp_slow_tramp()
+    flush_parity()
+    sw_insns, qc_insns = qc_counts[0]
     print(
         f"ALTIVEC-SAT-QC PASS: parity=exact (stale-qc, sticky, NJ, CR0, vmsumhm-no-rev32, "
         f"vcmpequh., vcmpeqfp, vrefp, vexptefp, vlogefp, qc-across-explog, qc-across-fp-slow) "

@@ -420,5 +420,431 @@ class RunVectorsPoolTest(unittest.TestCase):
             self.assertEqual(rc, 2)
 
 
+class RunHexBatchTest(unittest.TestCase):
+    def _write_fake_binary(self, path: Path) -> None:
+        script = '''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+log_path = Path(os.environ["FAKE_SPAWN_LOG"])
+mode = "batch" if "NS_TEST_HEX_FILE" in os.environ else "single"
+jit = os.environ.get("NS_TEST_JIT", "0")
+skip = os.environ.get("NS_JIT_SKIP_ALTIVEC", "")
+fail_batch = os.environ.get("FAKE_FAIL_BATCH", "")
+drop_vec = os.environ.get("FAKE_DROP_VEC", "")
+suppress_fallback_vec = os.environ.get("FAKE_SUPPRESS_FALLBACK_VEC", "")
+
+with log_path.open("a", encoding="utf-8") as log_f:
+    log_f.write(f"{mode}|jit={jit}|skip={skip}|home={Path(os.environ['HOME']).name}\\n")
+
+if mode == "batch":
+    if fail_batch == "1":
+        sys.stderr.write("simulated batch crash\\n")
+        sys.exit(13)
+    rows = Path(os.environ["NS_TEST_HEX_FILE"]).read_text(encoding="utf-8").splitlines()
+    first = True
+    for raw in rows:
+        parts = raw.split("\\t")
+        name, hx = parts[0], parts[1]
+        dirs = dict(p.split("=", 1) for p in parts[2:] if "=" in p)
+        dpc = dirs.get("debug_pc", "")
+        sys.stderr.write(f"=== VECTOR {name} ===\\n")
+        if first:
+            if skip:
+                sys.stderr.write(f"[JIT] NS_JIT_SKIP_ALTIVEC: sub-opcodes {skip} skipped\\n")
+            if os.environ.get("NS_TEST_REQUIRE_FPU_EXCEPTIONS") == "1":
+                sys.stderr.write("NS_TEST_FPU_EXCEPTIONS: armed\\n")
+            first = False
+        for k, tag in (("skip_opc", "NS_JIT_SKIP_OPC"), ("skip_vxo", "NS_JIT_SKIP_VXO")):
+            if k in dirs and dirs[k]:
+                sys.stderr.write(f"[JIT] {tag}: skipped={dirs[k]}\\n")
+                if name != suppress_fallback_vec:
+                    sys.stderr.write(f"FALLBACK->inline-interp at +0 op={hx}\\n")
+        for g in ("vec_gate", "fp_gate"):
+            if g in dirs:
+                sys.stderr.write(f"[VEC-UNAVAIL] {g}={dirs[g]}\\n")
+        if dpc:
+            sys.stderr.write(f"JIT-DBG {dpc}: compiled n=1 complete=1\\n")
+        if name == drop_vec:
+            sys.stderr.write("missing regdump on purpose\\n")
+        else:
+            sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit}\\n")
+    sys.exit(0)
+
+hx = os.environ.get("NS_TEST_HEX", "none")
+dpc = os.environ.get("NS_JIT_DEBUG_PC", "")
+if skip:
+    sys.stderr.write(f"[JIT] NS_JIT_SKIP_ALTIVEC: sub-opcodes {skip} skipped\\n")
+if os.environ.get("NS_TEST_REQUIRE_FPU_EXCEPTIONS") == "1":
+    sys.stderr.write("NS_TEST_FPU_EXCEPTIONS: armed\\n")
+if dpc:
+    sys.stderr.write(f"JIT-DBG {dpc}: compiled n=1 complete=1\\n")
+sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
+'''
+        path.write_text(script, encoding="utf-8")
+        path.chmod(0o755)
+
+    def test_batches_homogeneous_envs_propagates_arming_and_preserves_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "FakeSheepShaver"
+            other_bin = root / "OtherOracle"
+            self._write_fake_binary(fake_bin)
+            self._write_fake_binary(other_bin)
+            prefs = root / "prefs"
+            prefs.write_text("rom /fake\n", encoding="utf-8")
+            spawn_log = root / "spawns.log"
+            pool = conformance_pool.WorkerHomePool(root / "homes", jobs=3)
+
+            items = [
+                ("i0", "jit", "10000001", "00010000", "268", True),
+                ("i1", "interp", "10000002", "", "", True),
+                ("i2", "jit", "10000003", "00020000", "268", True),
+                ("i3", "other", "10000004", "", "", False),
+                ("i4", "interp", "10000005", "", "", True),
+                ("i5", "jit", "10000006", "00030000", "268", True),
+            ]
+
+            def prepare(item):
+                _name, lane, hx, dpc, skip, use_target = item
+                cmd = [str(fake_bin if use_target else other_bin), "--config", str(prefs)]
+                env = {
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "FAKE_SPAWN_LOG": str(spawn_log),
+                    "NS_TEST_HEX": hx,
+                    "NS_TEST_JIT": "1" if lane == "jit" else "0",
+                    "NS_TEST_REQUIRE_FPU_EXCEPTIONS": "1",
+                }
+                if dpc:
+                    env["NS_JIT_DEBUG_PC"] = dpc
+                if skip:
+                    env["NS_JIT_SKIP_ALTIVEC"] = skip
+                return cmd, env
+
+            def score(item, env, proc, exc):
+                self.assertIsNone(exc)
+                self.assertIsNotNone(proc)
+                self.assertEqual(proc.returncode, 0)
+                return {
+                    "name": item[0],
+                    "home": Path(env["HOME"]).name,
+                    "stderr": proc.stderr,
+                }
+
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "1"}):
+                got = list(
+                    conformance_pool.run_hex_batch(
+                        items,
+                        prepare,
+                        score,
+                        binary=fake_bin,
+                        prefs=prefs,
+                        home_pool=pool,
+                        jobs=3,
+                        chunk_size=2,
+                    )
+                )
+
+            self.assertEqual([it[0] for it, _ in got], ["i0", "i1", "i2", "i3", "i4", "i5"])
+            by_name = {res["name"]: res["stderr"] for _, res in got}
+
+            # i0 and i2 shared a chunk_size=2 JIT batch: both receive arming banners and their own debug_pc!
+            self.assertIn("GPR3=10000001 JIT=1", by_name["i0"])
+            self.assertIn("JIT-DBG 00010000:", by_name["i0"])
+            self.assertIn("[JIT] NS_JIT_SKIP_ALTIVEC: sub-opcodes 268 skipped", by_name["i2"])
+            self.assertIn("NS_TEST_FPU_EXCEPTIONS: armed", by_name["i2"])
+            self.assertIn("JIT-DBG 00020000:", by_name["i2"])
+            self.assertNotIn("JIT-DBG 00010000:", by_name["i2"])
+            self.assertNotIn("SINGLE=1", by_name["i2"])
+
+            # Non-target binary ran via single-process path without batching.
+            self.assertIn("GPR3=10000004 JIT=0 SINGLE=1", by_name["i3"])
+            # Trailing 1-element chunk ("i5") executes cleanly via single-process path.
+            self.assertIn("GPR3=10000006 JIT=1 SINGLE=1", by_name["i5"])
+
+            spawns = spawn_log.read_text(encoding="utf-8").splitlines()
+            batch_spawns = [line for line in spawns if line.startswith("batch|")]
+            single_spawns = [line for line in spawns if line.startswith("single|")]
+            # 2 batches (JIT [i0, i2] and interp [i1, i4]) + 2 singles (other [i3] and 1-item tail [i5]).
+            self.assertEqual(len(batch_spawns), 2)
+            self.assertEqual(len(single_spawns), 2)
+
+    def test_per_vector_skip_and_gate_directives_do_not_leak_and_failures_propagate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "FakeSheepShaver"
+            self._write_fake_binary(fake_bin)
+            prefs = root / "prefs"
+            prefs.write_text("rom /fake\n", encoding="utf-8")
+            spawn_log = root / "spawns.log"
+            pool = conformance_pool.WorkerHomePool(root / "homes", jobs=2)
+
+            # Mix forced-fallback (skip_vxo=330), native (no skip_vxo), missing-fallback mutant,
+            # and bad REGDUMP vector inside ONE batch to verify both isolation and failure detection.
+            items = [
+                ("native_ok", "10000001", {"NS_JIT_DEBUG_PC": "10004000", "NS_VEC_GATE": "1"}),
+                ("forced_ok", "10000002", {"NS_JIT_DEBUG_PC": "10004004", "NS_JIT_SKIP_VXO": "330"}),
+                ("forced_broken", "10000003", {"NS_JIT_SKIP_VXO": "330"}),
+                ("bad_vector", "deadbeef", {}),
+            ]
+
+            def prepare(item):
+                _name, hx, extra = item
+                env = {
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "FAKE_SPAWN_LOG": str(spawn_log),
+                    "FAKE_SUPPRESS_FALLBACK_VEC": "v2",
+                    "NS_TEST_HEX": hx,
+                    "NS_TEST_JIT": "1",
+                }
+                env.update(extra)
+                return [str(fake_bin), "--config", str(prefs)], env
+
+            def score(item, _env, proc, exc):
+                name, _, extra = item
+                out = proc.stderr if proc else str(exc)
+                forced = bool(extra.get("NS_JIT_SKIP_VXO"))
+                fallback = "FALLBACK->inline-interp" in out
+                has_skip = "[JIT] NS_JIT_SKIP_VXO:" in out
+                has_gate = "[VEC-UNAVAIL] vec_gate=1" in out
+                reg_ok = "GPR3=deadbeef" not in out
+                ok = (proc is not None and proc.returncode == 0
+                      and fallback == forced and has_skip == forced and reg_ok)
+                return ok, out, has_gate
+
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "1"}):
+                got = list(
+                    conformance_pool.run_hex_batch(
+                        items, prepare, score,
+                        binary=fake_bin, prefs=prefs, home_pool=pool, jobs=1, chunk_size=16,
+                    )
+                )
+
+            # All 4 ran in a single batch spawn.
+            spawns = spawn_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len([s for s in spawns if s.startswith("batch|")]), 1)
+
+            by_name = {item[0]: outcome for item, outcome in got}
+            self.assertTrue(by_name["native_ok"][0])
+            self.assertTrue(by_name["native_ok"][2])
+            self.assertTrue(by_name["forced_ok"][0])
+            self.assertFalse(by_name["forced_ok"][2])   # vec_gate=1 did not leak from v0
+            self.assertFalse(by_name["forced_broken"][0])  # missing FALLBACK fails loudly
+            self.assertFalse(by_name["bad_vector"][0])     # bad GPR3 fails loudly
+
+    def test_falls_back_to_single_process_on_missing_frame_or_batch_crash_or_opt_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "FakeSheepShaver"
+            self._write_fake_binary(fake_bin)
+            prefs = root / "prefs"
+            prefs.write_text("rom /fake\n", encoding="utf-8")
+            spawn_log = root / "spawns.log"
+            pool = conformance_pool.WorkerHomePool(root / "homes", jobs=2)
+            items = [("a", "20000001"), ("b", "20000002")]
+
+            def make_prepare(extra_env):
+                def prepare(item):
+                    env = {
+                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                        "FAKE_SPAWN_LOG": str(spawn_log),
+                        "NS_TEST_HEX": item[1],
+                        "NS_TEST_JIT": "1",
+                    }
+                    env.update(extra_env)
+                    return [str(fake_bin), "--config", str(prefs)], env
+                return prepare
+
+            def score(item, _env, proc, exc):
+                self.assertIsNone(exc)
+                self.assertEqual(proc.returncode, 0)
+                return proc.stderr
+
+            # Case 1: v1 omits REGDUMP -> v0 uses batch output, v1 retries singly.
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "1"}):
+                got_drop = list(
+                    conformance_pool.run_hex_batch(
+                        items,
+                        make_prepare({"FAKE_DROP_VEC": "v1"}),
+                        score,
+                        binary=fake_bin,
+                        prefs=prefs,
+                        home_pool=pool,
+                        jobs=2,
+                    )
+                )
+            self.assertNotIn("SINGLE=1", got_drop[0][1])
+            self.assertIn("GPR3=20000002 JIT=1 SINGLE=1", got_drop[1][1])
+
+            # Case 2: batch exits nonzero -> all entries retry singly and succeed.
+            spawn_log.unlink(missing_ok=True)
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "1"}):
+                got_crash = list(
+                    conformance_pool.run_hex_batch(
+                        items,
+                        make_prepare({"FAKE_FAIL_BATCH": "1"}),
+                        score,
+                        binary=fake_bin,
+                        prefs=prefs,
+                        home_pool=pool,
+                        jobs=2,
+                    )
+                )
+            self.assertTrue(all("SINGLE=1" in stderr for _, stderr in got_crash))
+
+            # Case 3: NS_JIT_TEST_BATCH=0 bypasses batching entirely.
+            spawn_log.unlink(missing_ok=True)
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "0"}):
+                got_off = list(
+                    conformance_pool.run_hex_batch(
+                        items,
+                        make_prepare({}),
+                        score,
+                        binary=fake_bin,
+                        prefs=prefs,
+                        home_pool=pool,
+                        jobs=2,
+                    )
+                )
+            self.assertEqual([it[0] for it, _ in got_off], ["a", "b"])
+            spawns_off = spawn_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(spawns_off), 2)
+            self.assertTrue(all(line.startswith("single|") for line in spawns_off))
+
+    def test_stop_event_across_interleaved_env_chunks_never_strands_failing_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "FakeSheepShaver"
+            script = '''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+import time
+
+lane = os.environ.get("FAKE_LANE", "interp")
+fail_hx = os.environ.get("FAKE_FAIL_HEX", "")
+# Make interp slower than jit so jit chunk finishes first under jobs=4.
+if lane == "interp":
+    time.sleep(0.03)
+elif lane == "fallback":
+    time.sleep(0.015)
+
+if "NS_TEST_HEX_FILE" in os.environ:
+    for raw in Path(os.environ["NS_TEST_HEX_FILE"]).read_text(encoding="utf-8").splitlines():
+        name, hx = raw.split("\\t")[:2]
+        sys.stderr.write(f"=== VECTOR {name} ===\\n")
+        if hx == fail_hx:
+            sys.stderr.write("omitted regdump\\n")
+        else:
+            sys.stderr.write(f"REGDUMP: GPR3={hx}\\n")
+    sys.exit(0)
+
+hx = os.environ["NS_TEST_HEX"]
+if hx == fail_hx:
+    sys.stderr.write("fatal single retry missing regdump\\n")
+    sys.exit(1)
+sys.stderr.write(f"REGDUMP: GPR3={hx}\\n")
+'''
+            fake_bin.write_text(script, encoding="utf-8")
+            fake_bin.chmod(0o755)
+            prefs = root / "prefs"
+            prefs.write_text("rom /fake\n", encoding="utf-8")
+
+            # Interleave 3 distinct env buckets: interp (0,3,6,9), jit (1,4,7,10), fallback (2,5,8,11).
+            items = []
+            lanes = ("interp", "jit", "fallback")
+            for idx in range(12):
+                items.append((idx, lanes[idx % 3], f"300000{idx:02d}"))
+
+            for jobs in (1, 4):
+                for fail_idx in (4, 5, 6, 8):
+                    with self.subTest(jobs=jobs, fail_idx=fail_idx):
+                        pool = conformance_pool.WorkerHomePool(root / f"homes-{jobs}-{fail_idx}", jobs=jobs)
+                        stop = threading.Event()
+                        fail_hx = items[fail_idx][2]
+
+                        def prepare(item):
+                            _i, lane, hx = item
+                            env = {
+                                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                                "NS_TEST_HEX": hx,
+                                "FAKE_LANE": lane,
+                                "FAKE_FAIL_HEX": fail_hx,
+                            }
+                            return [str(fake_bin), "--config", str(prefs)], env
+
+                        def score(item, _env, proc, exc):
+                            ok = exc is None and proc is not None and proc.returncode == 0 and "REGDUMP:" in proc.stderr
+                            if not ok:
+                                stop.set()
+                            return ok
+
+                        with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "1"}):
+                            observed = []
+                            for it, ok in conformance_pool.run_hex_batch(
+                                items,
+                                prepare,
+                                score,
+                                binary=fake_bin,
+                                prefs=prefs,
+                                home_pool=pool,
+                                jobs=jobs,
+                                stop_event=stop,
+                            ):
+                                observed.append((it[0], ok))
+                                if not ok:
+                                    break
+
+                        self.assertEqual(
+                            observed,
+                            [(i, True) for i in range(fail_idx)] + [(fail_idx, False)],
+                        )
+
+    def test_real_sheepshaver_batch_long_vector_and_negative_controls(self):
+        real_bin = ROOT / "SheepShaver/src/Unix/SheepShaver"
+        if not real_bin.is_file():
+            self.skipTest("SheepShaver binary not built")
+        prefs = ROOT / "SheepShaver/e2e/config/test.prefs.template"
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = conformance_pool.WorkerHomePool(Path(tmp), jobs=1)
+            # 600 words (`addi r5, r5, 1`) = 5399-byte hex line (> 4096 old buffer limit).
+            long_prog = " ".join(["38a50001"] * 600)
+            # Forced-fallback negative control + wrong-expected negative control in same batch.
+            items = [
+                ("long_vec", long_prog, {"NS_TEST_JIT": "1"}, None),
+                ("forced_bad", "38600007 7c630214", {
+                    "NS_TEST_JIT": "1", "NS_JIT_SKIP_OPC": "31",
+                    "NS_JIT_DEBUG_PC": "10004000",
+                }, "no_fallback"),
+                ("bad_gpr3", "3860002a", {"NS_TEST_JIT": "1"}, "GPR3=00000000"),
+            ]
+
+            def prepare(item):
+                _, hx, extra, _ = item
+                env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
+                env.update(NS_TEST_HEX=hx, NS_TEST_DUMP="1")
+                env.update(extra)
+                return [str(real_bin), "--config", str(prefs)], env
+
+            def score(item, _env, proc, exc):
+                name, _, _, bad_check = item
+                out = (proc.stdout or "") + (proc.stderr or "")
+                self.assertIsNone(exc)
+                self.assertEqual(proc.returncode, 0, out)
+                if name == "long_vec":
+                    return "GPR5=00000258" in out
+                if bad_check == "no_fallback":
+                    return "FALLBACK->inline-interp" not in out
+                return bad_check in out
+
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "1"}):
+                got = [outcome for _, outcome in conformance_pool.run_hex_batch(
+                    items, prepare, score,
+                    binary=real_bin, prefs=prefs, home_pool=pool, jobs=1, chunk_size=8,
+                )]
+            self.assertEqual(got, [True, False, False])
+
+
 if __name__ == "__main__":
     unittest.main()

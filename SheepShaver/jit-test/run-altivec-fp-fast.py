@@ -6,12 +6,13 @@ import os
 from pathlib import Path
 import re
 import runpy
-import subprocess
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import conformance_pool
 BIN = ROOT / "src/Unix/SheepShaver"
 GEN = runpy.run_path(str(HERE / "gen-altivec-vectors.py"))
 
@@ -23,21 +24,28 @@ def load_words(reg, words):
     return GEN["load_bytes"](reg, raw)
 
 
-def run_prog(binary, prefs, home, words, *, route="jit", extra_env=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
-    env.update(
-        HOME=str(home),
-        NS_USE_JIT="0",
-        NS_TEST_HEX=" ".join(f"{w:08x}" for w in words),
-        NS_TEST_DUMP="1",
-    )
-    if route != "interp":
-        env["NS_TEST_JIT"] = "1"
-    if extra_env:
-        env.update(extra_env)
-    proc = subprocess.run([str(binary), "--config", str(prefs)], env=env,
-                          capture_output=True, text=True, timeout=30)
-    log = proc.stdout + proc.stderr
+def prepare_prog(binary, prefs):
+    def _prepare(req):
+        words, route, extra_env = req
+        env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
+        env.update(
+            NS_USE_JIT="0",
+            NS_TEST_HEX=" ".join(f"{w:08x}" for w in words),
+            NS_TEST_DUMP="1",
+        )
+        if route != "interp":
+            env["NS_TEST_JIT"] = "1"
+        if extra_env:
+            env.update(extra_env)
+        return [str(binary), "--config", str(prefs)], env
+    return _prepare
+
+
+def score_prog(req, _env, proc, exc):
+    _, route, _ = req
+    if exc is not None:
+        raise RuntimeError(f"run failed route={route} exc={exc}")
+    log = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0 or "REGDUMP:" not in log:
         raise RuntimeError(f"run failed route={route} rc={proc.returncode}\n{log}")
     return log
@@ -79,8 +87,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ss-vfp-fast-") as d:
         prefs = Path(d) / "prefs"
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
-        home = Path(d) / "home"
-        home.mkdir()
+        reqs = []
+        deferred_checks = []
+
+        def q(words, *, route="jit", extra_env=None):
+            idx = len(reqs)
+            reqs.append((words, route, extra_env))
+            return idx
 
         # 1. Mixed finite + denormal + NaN + +/-0 + +/-Inf across all 8 fast-path ops,
         #    covering both NJ=0 and NJ=1, non-mutation of cached denormal inputs,
@@ -144,21 +157,26 @@ def main():
                 enc_vx(29, 4, 29, 74),             # vsubfp vD==vB alias
             ]
             prog = prefix + body
-            r_interp = parse_regdump(run_prog(binary, prefs, home, prog, route="interp"))
-            log_fast = run_prog(binary, prefs, home, prog, route="jit",
-                                extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1", "NS_JIT_DUMP_ARM64": f"{site:08x}"})
-            log_slow = run_prog(binary, prefs, home, prog, route="jit",
-                                extra_env={"NS_JIT_ALTIVEC_FP_FAST": "0", "NS_JIT_DUMP_ARM64": f"{site:08x}"})
-            assert "[JIT-VFP-FAST] enabled=1" in log_fast, log_fast
-            assert "[JIT-VFP-FAST] enabled=0" in log_slow, log_slow
-            check_parity(r_interp, parse_regdump(log_fast), f"matrix-nj{nj}-fast")
-            check_parity(r_interp, parse_regdump(log_slow), f"matrix-nj{nj}-rollback")
+            j_i = q(prog, route="interp")
+            j_f = q(prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1", "NS_JIT_DUMP_ARM64": f"{site:08x}"})
+            j_s = q(prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_FAST": "0", "NS_JIT_DUMP_ARM64": f"{site:08x}"})
 
-            # Verify non-mutation of cached denormal v1 explicitly (v10 == v1 == denorm_in)
-            want_v1 = "".join(f"{w:08x}" for w in denorm_in)
-            got_v10 = parse_regdump(log_fast)["VR10"].lower()
-            if got_v10 != want_v1:
-                raise AssertionError(f"NJ={nj} mutated cached denormal input: VR10={got_v10} want={want_v1}")
+            def _check_sec1(nj=nj, j_i=j_i, j_f=j_f, j_s=j_s):
+                r_interp = parse_regdump(logs[j_i])
+                log_fast = logs[j_f]
+                log_slow = logs[j_s]
+                assert "[JIT-VFP-FAST] enabled=1" in log_fast, log_fast
+                assert "[JIT-VFP-FAST] enabled=0" in log_slow, log_slow
+                check_parity(r_interp, parse_regdump(log_fast), f"matrix-nj{nj}-fast")
+                check_parity(r_interp, parse_regdump(log_slow), f"matrix-nj{nj}-rollback")
+
+                # Verify non-mutation of cached denormal v1 explicitly (v10 == v1 == denorm_in)
+                want_v1 = "".join(f"{w:08x}" for w in denorm_in)
+                got_v10 = parse_regdump(log_fast)["VR10"].lower()
+                if got_v10 != want_v1:
+                    raise AssertionError(f"NJ={nj} mutated cached denormal input: VR10={got_v10} want={want_v1}")
+
+            deferred_checks.append(_check_sec1)
 
         # 2. Hot-path instruction density check on a pure Fractal-like inner loop (12x vmaddfp/vnmsubfp/vcmpgtfp)
         loop_setup = GEN["nj_jit_entry"](1) + [
@@ -179,32 +197,39 @@ def main():
             enc_vx(11, 10, 4, 710),
         ]
         loop_prog = loop_setup + loop_body
-        r_li = parse_regdump(run_prog(binary, prefs, home, loop_prog, route="interp"))
-        l_fast = run_prog(binary, prefs, home, loop_prog, route="jit",
-                          extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1", "NS_JIT_DUMP_ARM64": f"{loop_site:08x}"})
-        l_slow = run_prog(binary, prefs, home, loop_prog, route="jit",
-                          extra_env={"NS_JIT_ALTIVEC_FP_FAST": "0", "NS_JIT_DUMP_ARM64": f"{loop_site:08x}"})
-        check_parity(r_li, parse_regdump(l_fast), "fractal-loop-fast")
-        check_parity(r_li, parse_regdump(l_slow), "fractal-loop-slow")
+        i_li = q(loop_prog, route="interp")
+        i_fast = q(loop_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1", "NS_JIT_DUMP_ARM64": f"{loop_site:08x}"})
+        i_slow = q(loop_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_FAST": "0", "NS_JIT_DUMP_ARM64": f"{loop_site:08x}"})
 
-        fast_words = extract_arm64_words(l_fast, f"{loop_site:08x}")
-        slow_words = extract_arm64_words(l_slow, f"{loop_site:08x}")
-        # Count instructions BEFORE the block-body epilogue RET (with OOL entry
-        # poll enabled, the first RET is the block body's epilogue; any later RET
-        # belongs to OOL cold tails such as cold_vfp_nj1).
         def hot_len(ws):
             ret_idxs = [idx for idx, w in enumerate(ws) if w == 0xD65F03C0]
             return (ret_idxs[0] + 1) if ret_idxs else len(ws)
-        hot_fast = hot_len(fast_words)
-        hot_slow = hot_len(slow_words)
-        # Expect only ONE LDR W15, [X20, #PPCR_VSCR] in the hot body vs 7 LDR W0 in rollback
-        vscr_ldrs_fast = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFFFFFE0) == (0xB9400000 | ((1304 // 4) << 10) | (20 << 5)))
-        vscr_ldrs_slow = sum(1 for w in slow_words[:hot_slow] if (w & 0xFFFFFFE0) == (0xB9400000 | ((1304 // 4) << 10) | (20 << 5)))
-        if not (vscr_ldrs_fast == 1 and vscr_ldrs_slow == len(loop_body) and hot_fast * 2 < hot_slow):
-            raise AssertionError(
-                f"fast path density regression: hot_fast={hot_fast} hot_slow={hot_slow} "
-                f"vscr_ldrs_fast={vscr_ldrs_fast} vscr_ldrs_slow={vscr_ldrs_slow}"
-            )
+
+        metrics = {}
+
+        def _check_sec2():
+            r_li = parse_regdump(logs[i_li])
+            l_fast = logs[i_fast]
+            l_slow = logs[i_slow]
+            check_parity(r_li, parse_regdump(l_fast), "fractal-loop-fast")
+            check_parity(r_li, parse_regdump(l_slow), "fractal-loop-slow")
+
+            fast_words = extract_arm64_words(l_fast, f"{loop_site:08x}")
+            slow_words = extract_arm64_words(l_slow, f"{loop_site:08x}")
+            hot_fast = hot_len(fast_words)
+            hot_slow = hot_len(slow_words)
+            vscr_ldrs_fast = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFFFFFE0) == (0xB9400000 | ((1304 // 4) << 10) | (20 << 5)))
+            vscr_ldrs_slow = sum(1 for w in slow_words[:hot_slow] if (w & 0xFFFFFFE0) == (0xB9400000 | ((1304 // 4) << 10) | (20 << 5)))
+            if not (vscr_ldrs_fast == 1 and vscr_ldrs_slow == len(loop_body) and hot_fast * 2 < hot_slow):
+                raise AssertionError(
+                    f"fast path density regression: hot_fast={hot_fast} hot_slow={hot_slow} "
+                    f"vscr_ldrs_fast={vscr_ldrs_fast} vscr_ldrs_slow={vscr_ldrs_slow}"
+                )
+            metrics.update(hot_fast=hot_fast, hot_slow=hot_slow,
+                           vscr_ldrs_fast=vscr_ldrs_fast, vscr_ldrs_slow=vscr_ldrs_slow,
+                           fast_words=fast_words, r_li=r_li, l_fast=l_fast)
+
+        deferred_checks.append(_check_sec2)
 
         # 3. Reused compiled PC across mtvscr flips (NJ=0 -> NJ=1 -> NJ=0)
         #    Subroutine at 0x10004004 runs vmaddfp + vnmsubfp + blr.
@@ -230,35 +255,48 @@ def main():
                 GEN["lwz"](reg + 1, off, 1),
             ]
         sub_prog += [0x7D4803A6]           # mtlr r10
-        r_si = parse_regdump(run_prog(binary, prefs, home, sub_prog, route="interp"))
-        r_sf = parse_regdump(run_prog(binary, prefs, home, sub_prog, route="jit",
-                                      extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1"}))
-        check_parity(r_si, r_sf, "reused-pc-mtvscr-flip")
-        # Confirm NJ=0 and NJ=1 actually differed on the reused subroutine
-        if r_sf["GPR14"] == r_sf["GPR16"] or r_sf["GPR14"] != r_sf["GPR18"]:
-            raise AssertionError(f"reused-pc-mtvscr-flip control weak: r14={r_sf['GPR14']} r16={r_sf['GPR16']} r18={r_sf['GPR18']}")
+        i_si = q(sub_prog, route="interp")
+        i_sf = q(sub_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1"})
+
+        def _check_sec3():
+            r_si = parse_regdump(logs[i_si])
+            r_sf = parse_regdump(logs[i_sf])
+            check_parity(r_si, r_sf, "reused-pc-mtvscr-flip")
+            if r_sf["GPR14"] == r_sf["GPR16"] or r_sf["GPR14"] != r_sf["GPR18"]:
+                raise AssertionError(f"reused-pc-mtvscr-flip control weak: r14={r_sf['GPR14']} r16={r_sf['GPR16']} r18={r_sf['GPR18']}")
+
+        deferred_checks.append(_check_sec3)
 
         # 4. GO #4 hot-insn shrink & exact rollback (NS_JIT_ALTIVEC_FP_SPEC=1 vs 0)
         #    on the 7-op Fractal-like chain above.
-        l_spec0 = run_prog(binary, prefs, home, loop_prog, route="jit",
-                           extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1", "NS_JIT_ALTIVEC_FP_SPEC": "0",
-                                      "NS_JIT_DUMP_ARM64": f"{loop_site:08x}"})
-        assert "[JIT-VFP-SPEC] enabled=1" in l_fast, l_fast
-        assert "[JIT-VFP-SPEC] enabled=0" in l_spec0, l_spec0
-        check_parity(r_li, parse_regdump(l_spec0), "fractal-loop-spec0")
-        spec0_words = extract_arm64_words(l_spec0, f"{loop_site:08x}")
-        hot_spec0 = hot_len(spec0_words)
-        # Count TBNZ W15, #16 (0x3780000F) and FMOV W*, S4 (0x1E260080/0x1E260090) in hot body.
-        tbnz_spec1 = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFF8001F) == 0x3780000F)
-        tbnz_spec0 = sum(1 for w in spec0_words[:hot_spec0] if (w & 0xFFF8001F) == 0x3780000F)
-        fmov_spec1 = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFFFFFE0) == 0x1E260080)
-        fmov_spec0 = sum(1 for w in spec0_words[:hot_spec0] if (w & 0xFFFFFFE0) == 0x1E260080)
-        if not (hot_fast < hot_spec0 and tbnz_spec1 == 1 and tbnz_spec0 >= 6 and
-                fmov_spec1 == 1 and fmov_spec0 == 6):
-            raise AssertionError(
-                f"GO #4 spec density regression: hot_spec1={hot_fast} hot_spec0={hot_spec0} "
-                f"tbnz=({tbnz_spec1},{tbnz_spec0}) fmov=({fmov_spec1},{fmov_spec0})"
-            )
+        i_spec0 = q(loop_prog, route="jit",
+                    extra_env={"NS_JIT_ALTIVEC_FP_FAST": "1", "NS_JIT_ALTIVEC_FP_SPEC": "0",
+                               "NS_JIT_DUMP_ARM64": f"{loop_site:08x}"})
+
+        def _check_sec4():
+            l_fast = metrics["l_fast"]
+            r_li = metrics["r_li"]
+            fast_words = metrics["fast_words"]
+            hot_fast = metrics["hot_fast"]
+            l_spec0 = logs[i_spec0]
+            assert "[JIT-VFP-SPEC] enabled=1" in l_fast, l_fast
+            assert "[JIT-VFP-SPEC] enabled=0" in l_spec0, l_spec0
+            check_parity(r_li, parse_regdump(l_spec0), "fractal-loop-spec0")
+            spec0_words = extract_arm64_words(l_spec0, f"{loop_site:08x}")
+            hot_spec0 = hot_len(spec0_words)
+            tbnz_spec1 = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFF8001F) == 0x3780000F)
+            tbnz_spec0 = sum(1 for w in spec0_words[:hot_spec0] if (w & 0xFFF8001F) == 0x3780000F)
+            fmov_spec1 = sum(1 for w in fast_words[:hot_fast] if (w & 0xFFFFFFE0) == 0x1E260080)
+            fmov_spec0 = sum(1 for w in spec0_words[:hot_spec0] if (w & 0xFFFFFFE0) == 0x1E260080)
+            if not (hot_fast < hot_spec0 and tbnz_spec1 == 1 and tbnz_spec0 >= 6 and
+                    fmov_spec1 == 1 and fmov_spec0 == 6):
+                raise AssertionError(
+                    f"GO #4 spec density regression: hot_spec1={hot_fast} hot_spec0={hot_spec0} "
+                    f"tbnz=({tbnz_spec1},{tbnz_spec0}) fmov=({fmov_spec1},{fmov_spec0})"
+                )
+            metrics["hot_spec0"] = hot_spec0
+
+        deferred_checks.append(_check_sec4)
 
         # 5. Straight-line vmaddfp; mtvscr (NJ flip); vmaddfp (both 0->1 and 1->0).
         for nj_before, nj_after in ((0, 1), (1, 0)):
@@ -274,15 +312,20 @@ def main():
                 enc_va(7, 1, 3, 2, 46),            # vmaddfp after NJ flip
                 enc_va(8, 7, 3, 2, 46),            # 2nd vmaddfp after NJ flip
             ]
-            r_fi = parse_regdump(run_prog(binary, prefs, home, sl_flip, route="interp"))
-            r_f1 = parse_regdump(run_prog(binary, prefs, home, sl_flip, route="jit",
-                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
-            r_f0 = parse_regdump(run_prog(binary, prefs, home, sl_flip, route="jit",
-                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
-            check_parity(r_fi, r_f1, f"straightline-mtvscr-{nj_before}to{nj_after}-spec1")
-            check_parity(r_fi, r_f0, f"straightline-mtvscr-{nj_before}to{nj_after}-spec0")
-            if r_f1["VR5"] == r_f1["VR7"]:
-                raise AssertionError(f"straightline-mtvscr-{nj_before}to{nj_after}: NJ flip had no effect")
+            j_fi = q(sl_flip, route="interp")
+            j_f1 = q(sl_flip, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"})
+            j_f0 = q(sl_flip, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"})
+
+            def _check_sec5(nj_before=nj_before, nj_after=nj_after, j_fi=j_fi, j_f1=j_f1, j_f0=j_f0):
+                r_fi = parse_regdump(logs[j_fi])
+                r_f1 = parse_regdump(logs[j_f1])
+                r_f0 = parse_regdump(logs[j_f0])
+                check_parity(r_fi, r_f1, f"straightline-mtvscr-{nj_before}to{nj_after}-spec1")
+                check_parity(r_fi, r_f0, f"straightline-mtvscr-{nj_before}to{nj_after}-spec0")
+                if r_f1["VR5"] == r_f1["VR7"]:
+                    raise AssertionError(f"straightline-mtvscr-{nj_before}to{nj_after}: NJ flip had no effect")
+
+            deferred_checks.append(_check_sec5)
 
         # 6. vaddubs (SAT); mtvscr/mfvscr mixed with specialized VFP ops (Ptolemy vmx-chain-jit.c).
         sat_mix = GEN["nj_jit_entry"](0) + [
@@ -303,15 +346,20 @@ def main():
             enc_va(13, 12, 4, 3, 46),              # vmaddfp
             GEN["mfvscr"](14),                     # observe SAT=0
         ]
-        r_smi = parse_regdump(run_prog(binary, prefs, home, sat_mix, route="interp"))
-        r_sm1 = parse_regdump(run_prog(binary, prefs, home, sat_mix, route="jit",
-                                       extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
-        r_sm0 = parse_regdump(run_prog(binary, prefs, home, sat_mix, route="jit",
-                                       extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
-        check_parity(r_smi, r_sm1, "vaddubs-sat-mtvscr-mfvscr-spec1")
-        check_parity(r_smi, r_sm0, "vaddubs-sat-mtvscr-mfvscr-spec0")
-        if int(r_sm1["VR10"], 16) != 1 or int(r_sm1["VR14"], 16) != 0:
-            raise AssertionError(f"SAT/mfvscr mismatch: VR10={r_sm1['VR10']} VR14={r_sm1['VR14']}")
+        i_smi = q(sat_mix, route="interp")
+        i_sm1 = q(sat_mix, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"})
+        i_sm0 = q(sat_mix, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"})
+
+        def _check_sec6():
+            r_smi = parse_regdump(logs[i_smi])
+            r_sm1 = parse_regdump(logs[i_sm1])
+            r_sm0 = parse_regdump(logs[i_sm0])
+            check_parity(r_smi, r_sm1, "vaddubs-sat-mtvscr-mfvscr-spec1")
+            check_parity(r_smi, r_sm0, "vaddubs-sat-mtvscr-mfvscr-spec0")
+            if int(r_sm1["VR10"], 16) != 1 or int(r_sm1["VR14"], 16) != 0:
+                raise AssertionError(f"SAT/mfvscr mismatch: VR10={r_sm1['VR10']} VR14={r_sm1['VR14']}")
+
+        deferred_checks.append(_check_sec6)
 
         # 7. Chained FFT-butterfly loop (lvx lvx vmaddfp vnmsubfp vperm stvx bdnz) across NJ=0/1,
         #    with finite vectors in iters 0..1 and denormal+NaN in iters 2..3 (cannot replay past stvx!).
@@ -369,13 +417,18 @@ def main():
             # Read all 4 stored output vectors into v20..v23 so REGDUMP checks every byte!
             for idx in range(4):
                 fft_prog += [GEN["li"](9, base_out + idx * 16), GEN["lvx"](20 + idx, 1, 9)]
-            r_fi = parse_regdump(run_prog(binary, prefs, home, fft_prog, route="interp"))
-            r_f1 = parse_regdump(run_prog(binary, prefs, home, fft_prog, route="jit",
-                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
-            r_f0 = parse_regdump(run_prog(binary, prefs, home, fft_prog, route="jit",
-                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
-            check_parity(r_fi, r_f1, f"fft-butterfly-nj{nj}-spec1")
-            check_parity(r_fi, r_f0, f"fft-butterfly-nj{nj}-spec0")
+            j_fi = q(fft_prog, route="interp")
+            j_f1 = q(fft_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"})
+            j_f0 = q(fft_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"})
+
+            def _check_sec7(nj=nj, j_fi=j_fi, j_f1=j_f1, j_f0=j_f0):
+                r_fi = parse_regdump(logs[j_fi])
+                r_f1 = parse_regdump(logs[j_f1])
+                r_f0 = parse_regdump(logs[j_f0])
+                check_parity(r_fi, r_f1, f"fft-butterfly-nj{nj}-spec1")
+                check_parity(r_fi, r_f0, f"fft-butterfly-nj{nj}-spec0")
+
+            deferred_checks.append(_check_sec7)
 
         # 8. xenia-canary (3906ff11ef / 84b05bd20a) NaN-payload-order + non-propagating sinks
         #    (vcmpgtfp, vcmpgefp, vcmpeqfp, vsel, vctsxs, vctuxs) + vector/scalar FPCR isolation.
@@ -413,13 +466,18 @@ def main():
                 enc_va(18, 4, 4, 4, 46),           # vmaddfp on finite 1/3 lane
                 enc_vx(19, 18, 4, 10),             # vaddfp
             ]
-            r_xi = parse_regdump(run_prog(binary, prefs, home, xenia_prog, route="interp"))
-            r_x1 = parse_regdump(run_prog(binary, prefs, home, xenia_prog, route="jit",
-                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"}))
-            r_x0 = parse_regdump(run_prog(binary, prefs, home, xenia_prog, route="jit",
-                                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"}))
-            check_parity(r_xi, r_x1, f"xenia-nan-sinks-rn{rn}-spec1")
-            check_parity(r_xi, r_x0, f"xenia-nan-sinks-rn{rn}-spec0")
+            j_xi = q(xenia_prog, route="interp")
+            j_x1 = q(xenia_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"})
+            j_x0 = q(xenia_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"})
+
+            def _check_sec8(rn=rn, j_xi=j_xi, j_x1=j_x1, j_x0=j_x0):
+                r_xi = parse_regdump(logs[j_xi])
+                r_x1 = parse_regdump(logs[j_x1])
+                r_x0 = parse_regdump(logs[j_x0])
+                check_parity(r_xi, r_x1, f"xenia-nan-sinks-rn{rn}-spec1")
+                check_parity(r_xi, r_x0, f"xenia-nan-sinks-rn{rn}-spec0")
+
+            deferred_checks.append(_check_sec8)
 
         # 9. Mandelbrot-style self-loop (bdnz) with in-place aliased accumulators (vD==vB)
         #    where lane 0 overflows to Inf-Inf=NaN on iter >= 4 (tests self-loop iter>=1
@@ -449,20 +507,28 @@ def main():
         ]
         mandel_loop.append(enc_bdnz(-4 * len(mandel_loop)))
         mandel_prog = mandel_setup + mandel_loop
-        r_mi = parse_regdump(run_prog(binary, prefs, home, mandel_prog, route="interp"))
-        l_m1 = run_prog(binary, prefs, home, mandel_prog, route="jit",
-                        extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1", "NS_JIT_DUMP_ARM64": f"{mandel_site:08x}"})
-        l_m0 = run_prog(binary, prefs, home, mandel_prog, route="jit",
-                        extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0", "NS_JIT_DUMP_ARM64": f"{mandel_site:08x}"})
-        check_parity(r_mi, parse_regdump(l_m1), "mandel-self-loop-spec1")
-        check_parity(r_mi, parse_regdump(l_m0), "mandel-self-loop-spec0")
-        mw1 = extract_arm64_words(l_m1, f"{mandel_site:08x}")
-        mw0 = extract_arm64_words(l_m0, f"{mandel_site:08x}")
-        mh1, mh0 = hot_len(mw1), hot_len(mw0)
-        mtbnz1 = sum(1 for w in mw1[:mh1] if (w & 0xFFF8001F) == 0x3780000F)
-        mtbnz0 = sum(1 for w in mw0[:mh0] if (w & 0xFFF8001F) == 0x3780000F)
-        if not (mh1 < mh0 and mtbnz1 == 1 and mtbnz0 >= 5):
-            raise AssertionError(f"mandel-self-loop shrink failed: mh1={mh1} mh0={mh0} tbnz=({mtbnz1},{mtbnz0})")
+        i_mi = q(mandel_prog, route="interp")
+        i_m1 = q(mandel_prog, route="jit",
+                 extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1", "NS_JIT_DUMP_ARM64": f"{mandel_site:08x}"})
+        i_m0 = q(mandel_prog, route="jit",
+                 extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0", "NS_JIT_DUMP_ARM64": f"{mandel_site:08x}"})
+
+        def _check_sec9():
+            r_mi = parse_regdump(logs[i_mi])
+            l_m1 = logs[i_m1]
+            l_m0 = logs[i_m0]
+            check_parity(r_mi, parse_regdump(l_m1), "mandel-self-loop-spec1")
+            check_parity(r_mi, parse_regdump(l_m0), "mandel-self-loop-spec0")
+            mw1 = extract_arm64_words(l_m1, f"{mandel_site:08x}")
+            mw0 = extract_arm64_words(l_m0, f"{mandel_site:08x}")
+            mh1, mh0 = hot_len(mw1), hot_len(mw0)
+            mtbnz1 = sum(1 for w in mw1[:mh1] if (w & 0xFFF8001F) == 0x3780000F)
+            mtbnz0 = sum(1 for w in mw0[:mh0] if (w & 0xFFF8001F) == 0x3780000F)
+            if not (mh1 < mh0 and mtbnz1 == 1 and mtbnz0 >= 5):
+                raise AssertionError(f"mandel-self-loop shrink failed: mh1={mh1} mh0={mh0} tbnz=({mtbnz1},{mtbnz0})")
+            metrics.update(mh0=mh0, mh1=mh1)
+
+        deferred_checks.append(_check_sec9)
 
         # 10. Compile-under-NJ==1 regression test (iTunes 2.0.4 Velocity Engine MP3
         #     encoder runs with VSCR[NJ]=1): verify compile-time VSCR[NJ] gate emits
@@ -486,21 +552,25 @@ def main():
         ]
         nj1_loop.append(enc_bdnz(-4 * len(nj1_loop)))
         nj1_prog = nj1_setup + nj1_loop
-        r_nj1_i = parse_regdump(run_prog(binary, prefs, home, nj1_prog, route="interp"))
-        l_nj1_1 = run_prog(binary, prefs, home, nj1_prog, route="jit",
-                           extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1",
-                                      "NS_JIT_DUMP_ARM64": f"{nj1_site:08x}"})
-        check_parity(r_nj1_i, parse_regdump(l_nj1_1), "compile-under-nj1-loop")
-        if "[JIT-VFP-SPEC] nj1_deopt" in l_nj1_1:
-            raise AssertionError(f"compile-under-nj1-loop unexpectedly deopted:\n{l_nj1_1}")
-        nj1_words = extract_arm64_words(l_nj1_1, f"{nj1_site:08x}")
-        if not nj1_words:
-            raise AssertionError(f"compile-under-nj1-loop missing ARM64 dump at {nj1_site:08x}")
-        # Under compile-time NJ==1 gate, block must NOT emit a single entry TBNZ-to-cold_nj1;
-        # it emits Wave 1's per-op native NJ==1 path (multiple TBNZ/TBZ checks, no deopt).
-        nj1_entry_tbnz = sum(1 for w in nj1_words[:hot_len(nj1_words)] if (w & 0xFFF8001F) == 0x3780000F)
-        if nj1_entry_tbnz < 2:
-            raise AssertionError(f"compile-under-nj1-loop unexpectedly specialized (tbnz={nj1_entry_tbnz})")
+        i_nj1_i = q(nj1_prog, route="interp")
+        i_nj1_1 = q(nj1_prog, route="jit",
+                    extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1",
+                               "NS_JIT_DUMP_ARM64": f"{nj1_site:08x}"})
+
+        def _check_sec10():
+            r_nj1_i = parse_regdump(logs[i_nj1_i])
+            l_nj1_1 = logs[i_nj1_1]
+            check_parity(r_nj1_i, parse_regdump(l_nj1_1), "compile-under-nj1-loop")
+            if "[JIT-VFP-SPEC] nj1_deopt" in l_nj1_1:
+                raise AssertionError(f"compile-under-nj1-loop unexpectedly deopted:\n{l_nj1_1}")
+            nj1_words = extract_arm64_words(l_nj1_1, f"{nj1_site:08x}")
+            if not nj1_words:
+                raise AssertionError(f"compile-under-nj1-loop missing ARM64 dump at {nj1_site:08x}")
+            nj1_entry_tbnz = sum(1 for w in nj1_words[:hot_len(nj1_words)] if (w & 0xFFF8001F) == 0x3780000F)
+            if nj1_entry_tbnz < 2:
+                raise AssertionError(f"compile-under-nj1-loop unexpectedly specialized (tbnz={nj1_entry_tbnz})")
+
+        deferred_checks.append(_check_sec10)
 
         # 11. Compile-under-NJ==0, then call 100x under NJ==1, then 10x under NJ==0:
         #     verify 1-shot runtime deopt (exactly 1 nj1_deopt at sub_site, native
@@ -563,14 +633,30 @@ def main():
             enc_vx(8, 8, 3, 74),
             BLR,
         ]
-        r_dp_i = parse_regdump(run_prog(binary, prefs, home, deopt_prog, route="interp"))
-        l_dp_1 = run_prog(binary, prefs, home, deopt_prog, route="jit",
-                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"})
-        l_dp_0 = run_prog(binary, prefs, home, deopt_prog, route="jit",
-                          extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"})
-        l_dp_sh = run_prog(binary, prefs, home, deopt_prog, route="jit",
-                           extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1",
-                                      "NS_JIT_CONTENT_REUSE": "shadow"})
+        i_dp_i = q(deopt_prog, route="interp")
+        i_dp_1 = q(deopt_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1"})
+        i_dp_0 = q(deopt_prog, route="jit", extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0"})
+        i_dp_sh = q(deopt_prog, route="jit",
+                    extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "1",
+                               "NS_JIT_CONTENT_REUSE": "shadow"})
+
+        jobs = conformance_pool.resolve_jobs()
+        home_pool = conformance_pool.WorkerHomePool(Path(d) / "homes", jobs)
+        logs = [
+            outcome
+            for _, outcome in conformance_pool.run_hex_batch(
+                reqs, prepare_prog(binary, prefs), score_prog,
+                binary=binary, prefs=prefs, home_pool=home_pool, jobs=jobs, timeout=30,
+            )
+        ]
+
+        for fn in deferred_checks:
+            fn()
+
+        r_dp_i = parse_regdump(logs[i_dp_i])
+        l_dp_1 = logs[i_dp_1]
+        l_dp_0 = logs[i_dp_0]
+        l_dp_sh = logs[i_dp_sh]
         check_parity(r_dp_i, parse_regdump(l_dp_1), "nj0-to-nj1-1shot-deopt-spec1")
         check_parity(r_dp_i, parse_regdump(l_dp_0), "nj0-to-nj1-1shot-deopt-spec0")
         check_parity(r_dp_i, parse_regdump(l_dp_sh), "nj0-to-nj1-1shot-deopt-cr-shadow")
@@ -582,6 +668,12 @@ def main():
         if "[JIT-VFP-SPEC] nj1_deopts=1" not in l_dp_1:
             raise AssertionError(f"expected nj1_deopts=1 summary on exit:\n{l_dp_1}")
 
+        hot_fast = metrics["hot_fast"]
+        hot_slow = metrics["hot_slow"]
+        hot_spec0 = metrics["hot_spec0"]
+        vscr_ldrs_fast = metrics["vscr_ldrs_fast"]
+        vscr_ldrs_slow = metrics["vscr_ldrs_slow"]
+        mh0, mh1 = metrics["mh0"], metrics["mh1"]
         print(
             f"ALTIVEC-FP-FAST PASS: parity=exact (NJ=0/1, NaN A->B->C, denormals, non-mutation, aliases, "
             f"mtvscr-flip, straightline-mtvscr, sat-mfvscr, fft-butterfly, xenia-nan-sinks-rn, "

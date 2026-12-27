@@ -127,6 +127,15 @@ public:
 		ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
 	}
 
+	/* Batch vector boundary only: configure_data_mmu_for_test() calls
+	 * reset_supervisor_for_test() mid-test after prep() seeds lwarx state. */
+	void reset_reservation_for_test() {
+		auto *r = static_cast<powerpc_registers *>(regs_for_jit());
+		r->reserve_valid = 0;
+		r->reserve_addr = 0;
+		r->hid0 = 0;
+	}
+
 	void set_msr_for_test(uint32 v) { set_msr_architectural(v); }
 	void set_fault_registers_for_test(uint32 dsisr, uint32 dar) {
 		dsisr_reg() = dsisr;
@@ -177,6 +186,7 @@ public:
 	void reset_fp_vec_for_test() {
 		for (int i = 0; i < 32; i++) { fpr_dw(i) = 0; vr(i).j[0] = 0; vr(i).j[1] = 0; }
 		fpscr() = 0;
+		vscr().set(0);
 		vrsave() = 0;
 		fesetround(FE_TONEAREST);
 		feclearexcept(FE_ALL_EXCEPT);

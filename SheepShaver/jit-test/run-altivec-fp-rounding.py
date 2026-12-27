@@ -6,12 +6,13 @@ import os
 from pathlib import Path
 import re
 import runpy
-import subprocess
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import conformance_pool
 BIN = ROOT / "src/Unix/SheepShaver"
 GEN = runpy.run_path(str(HERE / "gen-altivec-vectors.py"))
 GEN_FP = runpy.run_path(str(HERE / "gen-fp-vectors.py"))
@@ -43,21 +44,28 @@ def load_words(reg, words):
     return GEN["load_bytes"](reg, raw)
 
 
-def run_prog(binary, prefs, home, words, *, route="jit", extra_env=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
-    env.update(
-        HOME=str(home),
-        NS_USE_JIT="0",
-        NS_TEST_HEX=" ".join(f"{w:08x}" for w in words),
-        NS_TEST_DUMP="1",
-    )
-    if route != "interp":
-        env["NS_TEST_JIT"] = "1"
-    if extra_env:
-        env.update(extra_env)
-    proc = subprocess.run([str(binary), "--config", str(prefs)], env=env,
-                          capture_output=True, text=True, timeout=30)
-    log = proc.stdout + proc.stderr
+def prepare_prog(binary, prefs):
+    def _prepare(req):
+        words, route, extra_env = req
+        env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
+        env.update(
+            NS_USE_JIT="0",
+            NS_TEST_HEX=" ".join(f"{w:08x}" for w in words),
+            NS_TEST_DUMP="1",
+        )
+        if route != "interp":
+            env["NS_TEST_JIT"] = "1"
+        if extra_env:
+            env.update(extra_env)
+        return [str(binary), "--config", str(prefs)], env
+    return _prepare
+
+
+def score_prog(req, _env, proc, exc):
+    _, route, _ = req
+    if exc is not None:
+        raise RuntimeError(f"run failed route={route} exc={exc}")
+    log = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0 or "REGDUMP:" not in log:
         raise RuntimeError(f"run failed route={route} rc={proc.returncode}\n{log}")
     return log
@@ -159,8 +167,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ss-altivec-fp-round-") as d:
         prefs = Path(d) / "prefs"
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
-        home = Path(d) / "home"
-        home.mkdir()
+        reqs = []
+        checks = []
 
         # 1. All 10 AltiVec FP ops across RN=0..3 and NJ=0..1, followed by scalar fadds
         #    and with live lazy CR0 across the AltiVec op.
@@ -185,21 +193,9 @@ def main():
                         GEN_FP["mtfsfi"](7, 0),
                     ]
                     for label, route, extra in jit_modes:
-                        rd = parse_regdump(run_prog(binary, prefs, home, prog, route=route, extra_env=extra))
-                        got = vr_lanes(rd, 8)
-                        if got != expected:
-                            raise AssertionError(
-                                f"{name} ({label}) NJ={nj} RN={rn}: got={[hex(x) for x in got]} exp={[hex(x) for x in expected]}"
-                            )
-                        got_fadds = (int(rd["GPR14"], 16), int(rd["GPR15"], 16))
-                        if got_fadds != exp_fadds:
-                            raise AssertionError(
-                                f"{name} ({label}) NJ={nj} RN={rn} post-op fadds: got={got_fadds} exp={exp_fadds}"
-                            )
-                        if (int(rd["CR"], 16) >> 28) != 0x4:
-                            raise AssertionError(
-                                f"{name} ({label}) NJ={nj} RN={rn} clobbered lazy CR0: CR={rd['CR']}"
-                            )
+                        idx = len(reqs)
+                        reqs.append((prog, route, extra))
+                        checks.append(("sec1", idx, name, label, nj, rn, expected, exp_fadds))
 
         # 2. Mid-block mtfsfi 7, 2 after >=2 VFP ops (catches pre-scan early break) + fadds.
         f1, f2, exp_fadds = SCALAR_BY_RN[2]
@@ -223,15 +219,9 @@ def main():
             GEN_FP["mtfsfi"](7, 0),
         ]
         for label, route, extra in jit_modes:
-            rd = parse_regdump(run_prog(binary, prefs, home, mid_block, route=route, extra_env=extra))
-            for vr in (10, 11):
-                got = vr_lanes(rd, vr)
-                exp = (ONE, NEG_ONE, 0x3F800002, 0xBF800002)
-                if got != exp:
-                    raise AssertionError(f"mid-block mtfsfi VR{vr} ({label}): got={[hex(x) for x in got]} exp={[hex(x) for x in exp]}")
-            got_fadds = (int(rd["GPR14"], 16), int(rd["GPR15"], 16))
-            if got_fadds != exp_fadds:
-                raise AssertionError(f"mid-block mtfsfi fadds ({label}): got={got_fadds} exp={exp_fadds}")
+            idx = len(reqs)
+            reqs.append((mid_block, route, extra))
+            checks.append(("sec2", idx, label, exp_fadds))
 
         # 3a. Hot s_vfp_nj0_spec-eligible vector loop entered with FPSCR[RN] != 0.
         def enc_mtctr(rs):
@@ -268,16 +258,9 @@ def main():
                 env_x = dict(extra)
                 if rn == 0 and label == "jit-spec1":
                     env_x["NS_JIT_DUMP_ARM64"] = f"{loop_site:08x}"
-                log = run_prog(binary, prefs, home, loop_prog, route=route, extra_env=env_x)
-                rd = parse_regdump(log)
-                if vr_lanes(rd, 9) != (ONE, NEG_ONE, 0x3F800002, 0xBF800002):
-                    raise AssertionError(f"spec-loop rn={rn} ({label}): VR9={rd['VR9']}")
-                if (int(rd["GPR14"], 16), int(rd["GPR15"], 16)) != exp_fadds:
-                    raise AssertionError(f"spec-loop rn={rn} ({label}): post-loop fadds mismatch")
-                if rn == 0 and label == "jit-spec1":
-                    words = extract_arm64_words(log, f"{loop_site:08x}")
-                    if any((w & 0xFFFFFC00) in (0xD53B4400, 0xD51B4400) for w in words):
-                        raise AssertionError(f"RN=0 spec-loop unexpectedly emitted MRS/MSR FPCR:\n{log}")
+                idx = len(reqs)
+                reqs.append((loop_prog, route, env_x))
+                checks.append(("sec3a", idx, rn, label, exp_fadds, loop_site))
 
         # 3b. Loop/subroutine compiled with RN=0 (s_vfp_nj0_spec), then re-entered with RN=2
         #     (must trigger 1-shot deopt and produce exact RNE results while keeping RN=2 for fadds).
@@ -297,28 +280,6 @@ def main():
             *MOVES["load_fpr"](1, SCALAR_BY_RN[2][0], LOAD32),
             *MOVES["load_fpr"](2, SCALAR_BY_RN[2][1], LOAD32),
         ]
-        # 12 caller words before sub_site
-        sub_idx = len(reenter_prefix) + 12
-        bl1_idx = len(reenter_prefix) + 3
-        bl2_idx = len(reenter_prefix) + 7
-        reenter_prog = reenter_prefix + [
-            GEN_FP["mtfsfi"](7, 0),
-            GEN["li"](18, 2),
-            enc_mtctr(18),
-            enc_bl(4 * (sub_idx - bl1_idx)),           # call 1..2 with RN=0
-            enc_bdnz(-4),
-            GEN_FP["mtfsfi"](7, 2),
-            GEN["li"](18, 4),
-            enc_mtctr(18),
-            enc_bl(4 * (sub_idx - bl2_idx)),           # call 3..6 with RN=2
-            enc_bdnz(-4),
-            FADDS_F3_F1_F2,
-            *MOVES["save_fpr"](3, 14, 0x180),
-            GEN_FP["mtfsfi"](7, 0),
-            enc_mtlr(29),
-            BLR,
-        ]
-        # Wait: save_fpr is >1 word, so recompute sub_idx directly!
         caller_body_before_sub = [
             GEN_FP["mtfsfi"](7, 0),
             GEN["li"](18, 2),
@@ -345,14 +306,9 @@ def main():
             BLR,
         ]
         for label, route, extra in jit_modes:
-            log = run_prog(binary, prefs, home, reenter_prog, route=route, extra_env=extra)
-            rd = parse_regdump(log)
-            if vr_lanes(rd, 8) != (ONE, NEG_ONE, 0x3F800002, 0xBF800002):
-                raise AssertionError(f"reenter-rn0-to-rn2 ({label}) VR8={rd['VR8']}")
-            if (int(rd["GPR14"], 16), int(rd["GPR15"], 16)) != SCALAR_BY_RN[2][2]:
-                raise AssertionError(f"reenter-rn0-to-rn2 ({label}) post fadds mismatch")
-            if label == "jit-spec1" and "[JIT-VFP-SPEC] nj1_deopts=1" not in log:
-                raise AssertionError(f"reenter-rn0-to-rn2 expected 1-shot spec deopt:\n{log}")
+            idx = len(reqs)
+            reqs.append((reenter_prog, route, extra))
+            checks.append(("sec3b", idx, label))
 
         # 4. Unaffected ops (vmaxfp/vminfp/vcmpeqfp) must not emit MRS/MSR FPCR.
         unaff_prefix = GEN["nj_jit_entry"](0) + [
@@ -366,12 +322,77 @@ def main():
             enc_vx(9, 1, 2, 1098),                     # vminfp
             enc_vx(10, 1, 2, 198),                     # vcmpeqfp
         ]
-        unaff_log = run_prog(binary, prefs, home, unaff_prog, route="jit",
-                             extra_env={"NS_JIT_ALTIVEC_FP_SPEC": "0",
-                                        "NS_JIT_DUMP_ARM64": f"{unaff_site:08x}"})
-        unaff_words = extract_arm64_words(unaff_log, f"{unaff_site:08x}")
-        if any((w & 0xFFFFFC00) in (0xD53B4400, 0xD51B4400) for w in unaff_words):
-            raise AssertionError(f"unaffected ops emitted MRS/MSR FPCR:\n{unaff_log}")
+        unaff_idx = len(reqs)
+        reqs.append((unaff_prog, "jit", {"NS_JIT_ALTIVEC_FP_SPEC": "0",
+                                         "NS_JIT_DUMP_ARM64": f"{unaff_site:08x}"}))
+        checks.append(("sec4", unaff_idx, unaff_site))
+
+        jobs = conformance_pool.resolve_jobs()
+        home_pool = conformance_pool.WorkerHomePool(Path(d) / "homes", jobs)
+        logs = [
+            outcome
+            for _, outcome in conformance_pool.run_hex_batch(
+                reqs, prepare_prog(binary, prefs), score_prog,
+                binary=binary, prefs=prefs, home_pool=home_pool, jobs=jobs, timeout=30,
+            )
+        ]
+
+        for entry in checks:
+            kind = entry[0]
+            log = logs[entry[1]]
+            if kind == "sec1":
+                _, _, name, label, nj, rn, expected, exp_fadds = entry
+                rd = parse_regdump(log)
+                got = vr_lanes(rd, 8)
+                if got != expected:
+                    raise AssertionError(
+                        f"{name} ({label}) NJ={nj} RN={rn}: got={[hex(x) for x in got]} exp={[hex(x) for x in expected]}"
+                    )
+                got_fadds = (int(rd["GPR14"], 16), int(rd["GPR15"], 16))
+                if got_fadds != exp_fadds:
+                    raise AssertionError(
+                        f"{name} ({label}) NJ={nj} RN={rn} post-op fadds: got={got_fadds} exp={exp_fadds}"
+                    )
+                if (int(rd["CR"], 16) >> 28) != 0x4:
+                    raise AssertionError(
+                        f"{name} ({label}) NJ={nj} RN={rn} clobbered lazy CR0: CR={rd['CR']}"
+                    )
+            elif kind == "sec2":
+                _, _, label, exp_fadds = entry
+                rd = parse_regdump(log)
+                for vr in (10, 11):
+                    got = vr_lanes(rd, vr)
+                    exp = (ONE, NEG_ONE, 0x3F800002, 0xBF800002)
+                    if got != exp:
+                        raise AssertionError(f"mid-block mtfsfi VR{vr} ({label}): got={[hex(x) for x in got]} exp={[hex(x) for x in exp]}")
+                got_fadds = (int(rd["GPR14"], 16), int(rd["GPR15"], 16))
+                if got_fadds != exp_fadds:
+                    raise AssertionError(f"mid-block mtfsfi fadds ({label}): got={got_fadds} exp={exp_fadds}")
+            elif kind == "sec3a":
+                _, _, rn, label, exp_fadds, loop_site = entry
+                rd = parse_regdump(log)
+                if vr_lanes(rd, 9) != (ONE, NEG_ONE, 0x3F800002, 0xBF800002):
+                    raise AssertionError(f"spec-loop rn={rn} ({label}): VR9={rd['VR9']}")
+                if (int(rd["GPR14"], 16), int(rd["GPR15"], 16)) != exp_fadds:
+                    raise AssertionError(f"spec-loop rn={rn} ({label}): post-loop fadds mismatch")
+                if rn == 0 and label == "jit-spec1":
+                    words = extract_arm64_words(log, f"{loop_site:08x}")
+                    if any((w & 0xFFFFFC00) in (0xD53B4400, 0xD51B4400) for w in words):
+                        raise AssertionError(f"RN=0 spec-loop unexpectedly emitted MRS/MSR FPCR:\n{log}")
+            elif kind == "sec3b":
+                _, _, label = entry
+                rd = parse_regdump(log)
+                if vr_lanes(rd, 8) != (ONE, NEG_ONE, 0x3F800002, 0xBF800002):
+                    raise AssertionError(f"reenter-rn0-to-rn2 ({label}) VR8={rd['VR8']}")
+                if (int(rd["GPR14"], 16), int(rd["GPR15"], 16)) != SCALAR_BY_RN[2][2]:
+                    raise AssertionError(f"reenter-rn0-to-rn2 ({label}) post fadds mismatch")
+                if label == "jit-spec1" and "[JIT-VFP-SPEC] nj1_deopts=1" not in log:
+                    raise AssertionError(f"reenter-rn0-to-rn2 expected 1-shot spec deopt:\n{log}")
+            elif kind == "sec4":
+                _, _, unaff_site = entry
+                unaff_words = extract_arm64_words(log, f"{unaff_site:08x}")
+                if any((w & 0xFFFFFC00) in (0xD53B4400, 0xD51B4400) for w in unaff_words):
+                    raise AssertionError(f"unaffected ops emitted MRS/MSR FPCR:\n{log}")
 
     print("ALTIVEC-FP-ROUNDING PASS: all 10 ops + post-op fadds + spec-loop + mid-block mtfsfi + lazy CR0")
     return 0

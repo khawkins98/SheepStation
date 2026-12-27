@@ -41,9 +41,24 @@ extern "C" {
 }
 NsJitExitCensusState s_jit_exit_census;
 static int s_jit_exit_census_armed_cache = -1;
+uint32_t g_jit_test_env_epoch = 0;
+int s_jit_ov_same_page_ebb = -1;
+int s_jit_ov_altivec_fp_fast = -1;
+int s_jit_ov_altivec_fp_spec = -1;
+int s_jit_ov_altivec_sat_qc = -1;
+int s_jit_ov_native_fpscr_ops = -1;
+int s_jit_ov_scalar_fp = -1;
+int s_jit_ov_scalar_fp_fast = -1;
+int s_jit_ov_scalar_fp_nan_only = -1;
+int s_jit_ov_vr_ra = -1;
+int s_jit_ov_fp_vr_unified = -1;
+int s_jit_ov_fp_vr_24reg = -1;
+int s_jit_ov_exit_census = -1;
 
 extern "C" int ns_jit_exit_census_armed(void)
 {
+	if (__builtin_expect(s_jit_ov_exit_census >= 0, 0))
+		return s_jit_ov_exit_census;
 	int cached = __atomic_load_n(&s_jit_exit_census_armed_cache, __ATOMIC_RELAXED);
 	if (__builtin_expect(cached < 0, 0)) {
 		const char *e = getenv("NS_JIT_EXIT_CENSUS");
@@ -7280,11 +7295,13 @@ void ppc_jit_aarch64_code_cache_occupancy(size_t *out_peak_used, size_t *out_use
 	if (out_pool_full)      *out_pool_full      = jit_bc_pool_full_events;
 }
 
-extern "C" void ns_jit_exit_census_dump(void)
+bool ppc_jit_aarch64_is_inited(void)
 {
-	static int dumped = 0;
-	if (!jit_exit_census_armed() || __atomic_exchange_n(&dumped, 1, __ATOMIC_RELAXED))
-		return;
+	return jit_cache_base != NULL;
+}
+
+static void jit_exit_census_format_now(void)
+{
 	int blocks = 0, pool = 0;
 	size_t used = 0, total = 0, peak = 0;
 	unsigned long long forced_flushes = 0, pool_full = 0;
@@ -7295,6 +7312,77 @@ extern "C" void ns_jit_exit_census_dump(void)
 	        "[JIT-EXIT-CENSUS] blocks compiled=%d pool=%d cache_used=%zu peak=%zu flushes=%llu pool_full=%llu\n",
 	        blocks, pool, used, peak, forced_flushes, pool_full);
 	fflush(stderr);
+}
+
+extern "C" void ns_jit_exit_census_dump(void)
+{
+	static int dumped = 0;
+	if (!jit_exit_census_armed() || __atomic_exchange_n(&dumped, 1, __ATOMIC_RELAXED))
+		return;
+	jit_exit_census_format_now();
+}
+
+void ppc_jit_aarch64_reset_batch_flags_for_test(void)
+{
+	++g_jit_test_env_epoch;
+	s_jit_ov_same_page_ebb = -1;
+	s_jit_ov_altivec_fp_fast = -1;
+	s_jit_ov_altivec_fp_spec = -1;
+	s_jit_ov_altivec_sat_qc = -1;
+	s_jit_ov_native_fpscr_ops = -1;
+	s_jit_ov_scalar_fp = -1;
+	s_jit_ov_scalar_fp_fast = -1;
+	s_jit_ov_scalar_fp_nan_only = -1;
+	s_jit_ov_vr_ra = -1;
+	s_jit_ov_fp_vr_unified = -1;
+	s_jit_ov_fp_vr_24reg = -1;
+	s_jit_ov_exit_census = -1;
+	s_jit_same_page_ebb = -1;
+	s_jit_altivec_fp_fast = -1;
+	s_jit_altivec_fp_spec = -1;
+	s_jit_altivec_sat_qc = -1;
+	s_jit_native_fpscr_ops = -1;
+	s_jit_fp_vr_unified = -1;
+	s_jit_fp_vr_24reg = -1;
+	s_jit_vr_ra = -1;
+	__atomic_store_n(&s_jit_exit_census_armed_cache, -1, __ATOMIC_RELAXED);
+	memset(&s_jit_exit_census, 0, sizeof(s_jit_exit_census));
+}
+
+bool ppc_jit_aarch64_set_batch_flag_for_test(const char *key, const char *val)
+{
+	if (!key || !val)
+		return false;
+	const int b01 = (val[0] == '0' && val[1] == '\0') ? 0 : 1;
+	if (strcmp(key, "same_page_ebb") == 0) { s_jit_ov_same_page_ebb = b01; return true; }
+	if (strcmp(key, "altivec_fp_fast") == 0) { s_jit_ov_altivec_fp_fast = b01; return true; }
+	if (strcmp(key, "altivec_fp_spec") == 0) { s_jit_ov_altivec_fp_spec = b01; return true; }
+	if (strcmp(key, "altivec_sat_qc") == 0) { s_jit_ov_altivec_sat_qc = b01; return true; }
+	if (strcmp(key, "native_fpscr_ops") == 0) { s_jit_ov_native_fpscr_ops = b01; return true; }
+	if (strcmp(key, "scalar_fp") == 0) { s_jit_ov_scalar_fp = b01; return true; }
+	if (strcmp(key, "scalar_fp_fast") == 0) { s_jit_ov_scalar_fp_fast = b01; return true; }
+	if (strcmp(key, "scalar_fp_nan_only") == 0) { s_jit_ov_scalar_fp_nan_only = b01; return true; }
+	if (strcmp(key, "vr_ra") == 0) { s_jit_ov_vr_ra = b01; return true; }
+	if (strcmp(key, "fp_vr_unified") == 0) { s_jit_ov_fp_vr_unified = b01; return true; }
+	if (strcmp(key, "fp_vr_24reg") == 0) { s_jit_ov_fp_vr_24reg = b01; return true; }
+	if (strcmp(key, "exit_census") == 0) {
+		s_jit_ov_exit_census = (val[0] && val[0] != '0') ? 1 : 0;
+		return true;
+	}
+	return false;
+}
+
+void ppc_jit_aarch64_batch_vector_end_for_test(void)
+{
+	if (s_vfp_spec_deopt_count > 0u) {
+		fprintf(stderr, "[JIT-VFP-SPEC] nj1_deopts=%llu\n",
+		        (unsigned long long)s_vfp_spec_deopt_count);
+		s_vfp_spec_deopt_count = 0u;
+	}
+	if (jit_exit_census_armed()) {
+		jit_exit_census_format_now();
+		memset(&s_jit_exit_census, 0, sizeof(s_jit_exit_census));
+	}
 }
 
 void ppc_jit_aarch64_get_chain_owner_stats(ppc_jit_chain_owner_stats *out)
@@ -9577,8 +9665,39 @@ void jit_report_cum_blockers(void) {
 	}
 }
 
-/* NS_JIT_DEBUG_PC=<hex>: trace every compile decision for one PC (diagnostic) */
+/* NS_JIT_DEBUG_PC=<hex>: trace every compile decision for one PC (diagnostic).
+ * Word-aligned guest PCs are never 1, so 1 marks "no batch override active" and
+ * preserves the zero-getenv production fast path once `v` is initialized. */
+static uint32_t s_jit_debug_pc_override = 1;
+static bool s_jit_dump_arm64_override_set = false;
+static char s_jit_dump_arm64_override[128] = "";
+
+void ppc_jit_aarch64_set_debug_pc_for_test(uint32_t pc) {
+	s_jit_debug_pc_override = pc;
+}
+
+void ppc_jit_aarch64_reset_debug_pc_for_test(void) {
+	s_jit_debug_pc_override = 1;
+}
+
+void ppc_jit_aarch64_set_dump_arm64_for_test(const char *pcs) {
+	s_jit_dump_arm64_override_set = true;
+	if (pcs) {
+		strncpy(s_jit_dump_arm64_override, pcs, sizeof(s_jit_dump_arm64_override) - 1);
+		s_jit_dump_arm64_override[sizeof(s_jit_dump_arm64_override) - 1] = '\0';
+	} else {
+		s_jit_dump_arm64_override[0] = '\0';
+	}
+}
+
+void ppc_jit_aarch64_reset_dump_arm64_for_test(void) {
+	s_jit_dump_arm64_override_set = false;
+	s_jit_dump_arm64_override[0] = '\0';
+}
+
 static uint32_t jit_debug_pc(void) {
+	if (s_jit_debug_pc_override != 1)
+		return s_jit_debug_pc_override;
 	static uint32_t v = 1; /* 1 = uninitialized (PC values are word-aligned, never 1) */
 	if (v == 1) {
 		const char *s = getenv("NS_JIT_DEBUG_PC");
@@ -9962,7 +10081,11 @@ bool jit_self_loop_persist_enabled(void)
 		const char *e = getenv("NS_JIT_SELF_LOOP_PERSIST");
 		const bool from_env = (e && *e);
 		s_jit_self_loop_persist = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
-		atexit(jit_self_loop_report_atexit);
+		static bool s_sl_atexit_reg = false;
+		if (!s_sl_atexit_reg) {
+			s_sl_atexit_reg = true;
+			atexit(jit_self_loop_report_atexit);
+		}
 		fprintf(stderr, "[JIT-SELF-LOOP] armed=%d (NS_JIT_SELF_LOOP_PERSIST; %s)\n",
 		        s_jit_self_loop_persist, from_env ? "env" : "default");
 	}
@@ -9972,15 +10095,13 @@ bool jit_self_loop_persist_enabled(void)
 static bool jit_self_loop_env_disallows(void)
 {
 	static int s_disallowed = -1;
-	if (__builtin_expect(s_disallowed < 0, 0)) {
+	static uint32_t s_disallowed_epoch = 0;
+	if (__builtin_expect(s_disallowed < 0 || s_disallowed_epoch != g_jit_test_env_epoch, 0)) {
+		s_disallowed_epoch = g_jit_test_env_epoch;
 		const char *ev = getenv("NS_JIT_VERIFY");
-		const char *eo = getenv("NS_JIT_SKIP_OPC");
-		const char *ex = getenv("NS_JIT_SKIP_XO");
-		const char *evx = getenv("NS_JIT_SKIP_VXO");
-		const char *eva = getenv("NS_JIT_SKIP_VAO");
 		const char *ec = getenv("NS_JIT_CR_TRACE");
 		const bool verify = (ev && *ev && strcmp(ev, "0") != 0);
-		const bool skip = (eo && *eo) || (ex && *ex) || (evx && *evx) || (eva && *eva);
+		const bool skip = jit_test_skip_opc_or_xo_armed() || jit_test_skip_any_vec_armed();
 		const bool crtrace = (ec && *ec);
 		s_disallowed = (verify || skip || crtrace) ? 1 : 0;
 	}
@@ -13932,10 +14053,15 @@ bool ppc_jit_aarch64_compile_body(
 	 * codegen of the beq-handler block). Compile-time, one dump per block (cached after). */
 	{
 		static int dump_checked = 0;
+		static uint32_t dump_epoch = 0;
 		static uint32_t dump_pcs[8]; static int dump_n = 0;
-		if (!dump_checked) {
+		if (!dump_checked || dump_epoch != g_jit_test_env_epoch) {
 			dump_checked = 1;
-			const char *e = getenv("NS_JIT_DUMP_ARM64");
+			dump_epoch = g_jit_test_env_epoch;
+			dump_n = 0;
+			const char *e = s_jit_dump_arm64_override_set
+				? s_jit_dump_arm64_override
+				: getenv("NS_JIT_DUMP_ARM64");
 			while (e && *e && dump_n < 8) {
 				dump_pcs[dump_n++] = (uint32_t)strtoul(e, (char **)&e, 16);
 				while (*e == ',' || *e == ';' || *e == ' ') e++;

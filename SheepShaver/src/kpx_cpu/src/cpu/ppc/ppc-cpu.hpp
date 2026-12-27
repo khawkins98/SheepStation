@@ -404,6 +404,7 @@ public:
 	// gated words natively behind one MSR test per block; when the unit is off
 	// that test sends the word here through the inline interpreter bridge.
 	void execute_vec_gated(uint32 opcode);
+	bool vec_gate_decoder_ready() const { return !vec_gate_real.empty(); }
 	// MSR[LE]=1 interpreter model (NS_PPC_LE_MODEL=munge; ppc-le-mode.inc,
 	// docs/PPC-LE-MODE.md). do_interpret offers every LE-fetched instruction to
 	// execute_le_memory() before its decoded handler; true = retired or excepted here.

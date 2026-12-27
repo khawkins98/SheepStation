@@ -242,6 +242,11 @@ def main():
         (name, word, route)
         for ((name, word), route) in product(unsupported, ("interpreter", "jit"))
     ]
+    compare_arms = [
+        (name, word, route, mode, gate)
+        for name, word, route in compare_items
+        for mode, gate in ((MSR_ON, True), (MSR_OFF, True), (MSR_OFF, False))
+    ]
     checks = []
     stops = []
     with tempfile.TemporaryDirectory(prefix="ss-scalar-availability-") as directory:
@@ -249,20 +254,67 @@ def main():
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
         home_pool = conformance_pool.WorkerHomePool(directory, jobs)
 
-        def run_compare(item):
-            name, word, route = item
-            with home_pool.acquire() as home:
-                return _evaluate_case(name, word, route, binary, prefs, home=home)
+        def prepare_arm(item):
+            name, word, route, mode, gate = item
+            pc, program = fixture(word, mode)
+            env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
+            env.update(NS_TEST_HEX=program, NS_TEST_DUMP="1", NS_USE_JIT="0", NS_FP_GATE=str(int(gate)))
+            if route != "interpreter":
+                env.update(NS_TEST_JIT="1", NS_JIT_DEBUG_PC=f"{pc:08x}")
+            if route == "forced":
+                skip, _domain, value = target_skip(word)
+                env[skip] = str(value)
+            return [str(binary), "--config", str(prefs)], env
+
+        def score_arm(item, _env, result, exc):
+            if exc is not None:
+                raise exc
+            name, word, route, mode, gate = item
+            pc, _ = fixture(word, mode)
+            force_tag = None
+            if route == "forced":
+                skip, domain, value = target_skip(word)
+                force_tag = f"[JIT] {skip}: {domain} {value}"
+            log = result.stdout + result.stderr
+            errors = witness_errors(log, pc, word, mode, gate)
+            if mode == MSR_OFF and gate and not witness_errors(log, pc, word ^ 1, mode, gate):
+                errors.append("accepted the wrong opcode in the gate receipt")
+            if result.returncode:
+                errors.append(f"exit={result.returncode}")
+            if route != "interpreter":
+                case = dict(target=word, target_pc=pc,
+                            default_bridge=route == "forced" or not native_form(name))
+                errors.extend(checker["route_errors"](case, "jit", log))
+            if force_tag and not re.search(re.escape(force_tag) + r"\s", log):
+                errors.append("missing explicit target skip receipt")
+            readback = None
+            try:
+                regs = checker["actual_fields"](log)
+                errors.extend(checker["mismatches"](regs, {14: mode, 15: mode}))
+                readback = tuple(regs[index] for index in READBACK)
+            except ValueError as failure:
+                errors.append(str(failure))
+            return errors, readback
 
         def run_unsupported(item):
             name, word, route = item
             with home_pool.acquire() as home:
                 return check_unsupported(name, word, route, binary, prefs, home=home, collect_output=True)
 
-        for _, (arm_failures, output) in conformance_pool.run_ordered(compare_items, run_compare, jobs):
-            for line in output:
-                print(line)
-            checks.extend(arm_failures)
+        baselines = {}
+        for item, (errors, readback) in conformance_pool.run_hex_batch(
+            compare_arms, prepare_arm, score_arm, binary=binary, prefs=prefs, home_pool=home_pool, jobs=jobs
+        ):
+            name, _word, route, mode, gate = item
+            key = (name, route)
+            if readback is not None:
+                if mode == MSR_ON and key not in baselines:
+                    baselines[key] = readback
+                elif readback != baselines.get(key):
+                    errors.append("readback differs from the matched FP-on control")
+            if errors:
+                print(f"{name} {route} MSR={mode:08x} gate={int(gate)}: {', '.join(errors)}")
+            checks.append(bool(errors))
         for _, (failed, output) in conformance_pool.run_ordered(unsupported_items, run_unsupported, jobs):
             if output:
                 print(output)

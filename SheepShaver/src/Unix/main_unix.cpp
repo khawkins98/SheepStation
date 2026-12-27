@@ -2464,7 +2464,7 @@ extern "C" void ns_guest_clock_milestone(const char *name)
  * with either: it owns 60 Hz tick delivery, and under mode=work both read the same lane
  * counter (this clock excludes the nap warp units icount adds, because a nap already earns
  * its wall time as idle). */
-static bool ns_guest_clock_init_from_env(void)
+static bool ns_guest_clock_init_from_env(bool hex_harness)
 {
 #if NS_ENABLE_DIAGNOSTICS
 	const char *mode = getenv("NS_GUEST_CLOCK");
@@ -2479,7 +2479,13 @@ static bool ns_guest_clock_init_from_env(void)
 	const bool mode_explicit = false;
 	const bool determinism = false;
 #endif
-	const GuestClockMode m = GuestClockResolveMode(mode, determinism);
+	/* Opcode/conformance runs (NS_TEST_HEX / NS_TEST_HEX_FILE) execute in
+	 * milliseconds without a guest OS boot, so defaulting unset NS_GUEST_CLOCK
+	 * to host avoids spawning gclk_heartbeat_main thousands of times while
+	 * still honoring an explicit NS_GUEST_CLOCK setting. */
+	const GuestClockMode m = (hex_harness && !mode_explicit)
+		? GUEST_CLOCK_MODE_HOST
+		: GuestClockResolveMode(mode, determinism);
 	if (m == GUEST_CLOCK_MODE_INVALID) {
 		fprintf(stderr, "[GCLK] FATAL NS_GUEST_CLOCK=%s is not recognised (only 'cpu', "
 		        "'work' or 'clamp'; 'host', '0', 'off', 'false' or 'no' mean the host clock; unset means "
@@ -2506,7 +2512,7 @@ static bool ns_guest_clock_init_from_env(void)
 			        "/ _MAX_STEP_US set but the guest clock resolved to host: ignored\n");
 		/* Say why an unset switch did not take the clamp default, so a determinism run's
 		 * log shows which clock it ran without anyone reading this function. */
-		if (!mode_explicit)
+		if (!mode_explicit && !hex_harness)
 			fprintf(stderr, "[GCLK] host clock: NS_GUEST_CLOCK unset and a determinism switch "
 			        "(NS_VIRT_TICK/NS_VIRT_TB) is armed, so the clamp default is not applied\n");
 		return false;
@@ -2931,8 +2937,11 @@ static void VirtClockInitHost(bool prefs_ready)
 		 * the armed-only checkpoint poll is emitted into every block. */
 		/* #1998: NS_VIRT_CLOCK=icount replaces the same seam with the work counter; it refuses
 		 * NS_GUEST_CLOCK, so at most one of the two is armed. */
+		const bool hex_harness = !prefs_ready &&
+			((getenv("NS_TEST_HEX") && *getenv("NS_TEST_HEX")) ||
+			 (getenv("NS_TEST_HEX_FILE") && *getenv("NS_TEST_HEX_FILE")));
 		const bool virt_now = ns_virt_clock_init_from_env();
-		const bool paced = !virt_now && ns_guest_clock_init_from_env();
+		const bool paced = !virt_now && ns_guest_clock_init_from_env(hex_harness);
 		VirtClockInit(&g_virt_clock, (uint32_t)TimebaseSpeed,
 		              virt_now ? vclk_work_now_ns
 		              : paced  ? vclk_gclk_now_ns : vclk_host_now_ns, NULL);
@@ -5002,7 +5011,9 @@ int main(int argc, char **argv)
 				ns_fptb_arm_from_env(NULL, NULL, NULL);
 		}
 		ns_run_opcode_test();
-		ns_wp3_bridge::emit(ns_wp3_bridge::Event::opcode_test);
+		const char *hex_file = getenv("NS_TEST_HEX_FILE");
+		if (!(hex_file && *hex_file))
+			ns_wp3_bridge::emit(ns_wp3_bridge::Event::opcode_test);
 		return 0;
 	}
 

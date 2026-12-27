@@ -8,8 +8,8 @@ produce canonical +QNaN.  This is deliberately literal, not interpreter-led.
 import os
 import re
 import runpy
-import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(os.environ.get("NS_VLOGE_SNAN_TEST_ROOT", Path(__file__).resolve().parents[2])).resolve()
@@ -18,6 +18,8 @@ GENERATOR = ROOT / "SheepShaver/jit-test/gen-altivec-vectors.py"
 BIN = ROOT / "SheepShaver/src/Unix/SheepShaver"
 if not GENERATOR.is_file() or not BIN.is_file():
     raise SystemExit("VLOGE-SNAN ROOT INVALID: generator or binary missing at %s" % ROOT)
+sys.path.insert(0, str(ROOT / "SheepShaver/tools"))
+import conformance_pool
 m = runpy.run_path(str(GENERATOR))
 
 def bytes_of(values):
@@ -38,8 +40,7 @@ CASES = (
      (0x7fc01234, 0xffc05678, 0xffc0abcd, 0x7fc00000)),
 )
 
-failures = 0
-runs = 0
+items = []
 for opname, xo, source, want_words in CASES:
     want = tuple("%08x" % word for word in want_words)
     for vd, alias in ((2, "distinct"), (1, "vd_eq_vb")):
@@ -53,29 +54,57 @@ for opname, xo, source, want_words in CASES:
         hex_program = " ".join(m["H"](word) for word in program)
         for use_jit in (0, 1):
             for test_jit in (0, 1):
-                runs += 1
-                env = os.environ.copy()
-                env.update(NS_USE_JIT=str(use_jit), NS_TEST_JIT=str(test_jit),
-                           NS_TEST_DUMP="1", NS_TEST_HEX=hex_program)
-                result = subprocess.run([str(BIN), "--config", "/dev/null"], env=env,
-                                        text=True, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, timeout=60)
-                print("=== CASE op=%s xo=%d destination=%s NS_USE_JIT=%d NS_TEST_JIT=%d ===" %
-                      (opname, xo, alias, use_jit, test_jit))
-                print("ARGV %s --config /dev/null" % BIN)
-                print("ENV NS_USE_JIT=%d NS_TEST_JIT=%d NS_TEST_DUMP=1 NS_TEST_HEX=%s" %
-                      (use_jit, test_jit, hex_program))
-                print("EXIT %d" % result.returncode)
-                print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
-                line = next((line for line in result.stdout.splitlines()
-                             if line.startswith("REGDUMP:")), "")
-                got = dict(re.findall(r"(GPR[5-8])=([0-9A-Fa-f]+)", line))
-                actual = tuple(got.get("GPR%d" % reg, "").lower() for reg in range(5, 9))
-                native = "native blocks executed=" in result.stdout and "reached_sentinel=1" in result.stdout
-                ok = result.returncode == 0 and actual == want and (native if test_jit else not native)
-                print("VLOGE-SNAN op=%s destination=%s use_jit=%d test_jit=%d %s expected=%s got=%s" %
-                      (opname, alias, use_jit, test_jit, "PASS" if ok else "FAIL",
-                       "/".join(want), "/".join(actual)))
-                failures += not ok
-print("VLOGE-SNAN summary runs=%d failures=%d" % (runs, failures))
+                items.append((opname, xo, alias, want, use_jit, test_jit, hex_program))
+
+PREFS = "/dev/null"
+
+
+def prepare_item(item):
+    _, _, _, _, use_jit, test_jit, hex_program = item
+    env = os.environ.copy()
+    env.pop("NS_TEST_HEX_FILE", None)
+    env.pop("HOME", None)
+    env.update(NS_USE_JIT=str(use_jit), NS_TEST_JIT=str(test_jit),
+               NS_TEST_DUMP="1", NS_TEST_HEX=hex_program)
+    return [str(BIN), "--config", PREFS], env
+
+
+def score_item(item, env, result, exc):
+    opname, xo, alias, want, use_jit, test_jit, hex_program = item
+    if exc is not None:
+        out = str(exc)
+        rc = -1
+    else:
+        out = (result.stdout or "") + (result.stderr or "")
+        rc = result.returncode
+    lines = []
+    lines.append("=== CASE op=%s xo=%d destination=%s NS_USE_JIT=%d NS_TEST_JIT=%d ===" %
+                 (opname, xo, alias, use_jit, test_jit))
+    lines.append("ARGV %s --config %s" % (BIN, PREFS))
+    lines.append("ENV NS_USE_JIT=%d NS_TEST_JIT=%d NS_TEST_DUMP=1 NS_TEST_HEX=%s" %
+                 (use_jit, test_jit, hex_program))
+    lines.append("EXIT %d" % rc)
+    lines.append(out.rstrip("\n") if out else "")
+    line = next((line for line in out.splitlines() if line.startswith("REGDUMP:")), "")
+    got = dict(re.findall(r"(GPR[5-8])=([0-9A-Fa-f]+)", line))
+    actual = tuple(got.get("GPR%d" % reg, "").lower() for reg in range(5, 9))
+    native = "native blocks executed=" in out and "reached_sentinel=1" in out
+    ok = rc == 0 and actual == want and (native if test_jit else not native)
+    lines.append("VLOGE-SNAN op=%s destination=%s use_jit=%d test_jit=%d %s expected=%s got=%s" %
+                 (opname, alias, use_jit, test_jit, "PASS" if ok else "FAIL",
+                  "/".join(want), "/".join(actual)))
+    return ok, "\n".join(lines) + "\n"
+
+
+failures = 0
+jobs = conformance_pool.resolve_jobs()
+with tempfile.TemporaryDirectory(prefix="vloge-snan-pool-") as tmp:
+    home_pool = conformance_pool.WorkerHomePool(Path(tmp), jobs)
+    for _, (ok, block) in conformance_pool.run_hex_batch(
+        items, prepare_item, score_item,
+        binary=BIN, prefs=PREFS, home_pool=home_pool, jobs=jobs, timeout=60,
+    ):
+        print(block, end="")
+        failures += not ok
+print("VLOGE-SNAN summary runs=%d failures=%d" % (len(items), failures))
 sys.exit(bool(failures))

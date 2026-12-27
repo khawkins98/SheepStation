@@ -1,6 +1,190 @@
 #include "ppc-jit-internal.h"
 
 #ifdef __aarch64__
+static uint8_t s_skip_opc[64] = {0};
+static int s_skip_opc_checked = 0;
+static bool s_skip_opc_ov_set = false;
+static uint16_t s_skip_xo[1024] = {0};
+static int s_skip_xo_checked = 0;
+static bool s_skip_xo_ov_set = false;
+static uint16_t s_skip_spr[1024] = {0};
+static int s_skip_spr_checked = 0;
+static uint16_t s_skip_xo63[1024] = {0};
+static int s_skip_xo63_checked = 0;
+static uint16_t s_skip_xo19[1024] = {0};
+static int s_skip_xo19_checked = 0;
+static uint8_t s_skip_vxo[2048] = {0};
+static int s_skip_vxo_checked = 0;
+static bool s_skip_vxo_ov_set = false;
+static uint8_t s_skip_vao[64] = {0};
+static int s_skip_vao_checked = 0;
+static bool s_skip_vao_ov_set = false;
+
+template <typename T>
+static void jit_parse_skip_csv(const char *csv, T *table, int count)
+{
+	if (!csv)
+		return;
+	char buf[256];
+	strncpy(buf, csv, sizeof(buf) - 1);
+	buf[sizeof(buf) - 1] = 0;
+	char *tok = strtok(buf, ",");
+	while (tok) {
+		int n = atoi(tok);
+		if (n >= 0 && n < count)
+			table[n] = 1;
+		tok = strtok(NULL, ",");
+	}
+}
+
+template <typename T>
+static void jit_emit_skip_banner(const char *env_name, const char *domain,
+                                 const T *table, int count)
+{
+	fprintf(stderr, "[JIT] %s: %s", env_name, domain);
+	for (int i = 0; i < count; i++) {
+		if (table[i])
+			fprintf(stderr, " %d", i);
+	}
+	fprintf(stderr, " forced to interpreter\n");
+}
+
+void ppc_jit_aarch64_reset_skips_for_test(void)
+{
+	memset(s_skip_opc, 0, sizeof(s_skip_opc));
+	memset(s_skip_xo, 0, sizeof(s_skip_xo));
+	memset(s_skip_spr, 0, sizeof(s_skip_spr));
+	memset(s_skip_xo63, 0, sizeof(s_skip_xo63));
+	memset(s_skip_xo19, 0, sizeof(s_skip_xo19));
+	memset(s_skip_vxo, 0, sizeof(s_skip_vxo));
+	memset(s_skip_vao, 0, sizeof(s_skip_vao));
+	s_skip_opc_checked = 0;
+	s_skip_xo_checked = 0;
+	s_skip_spr_checked = 0;
+	s_skip_xo63_checked = 0;
+	s_skip_xo19_checked = 0;
+	s_skip_vxo_checked = 0;
+	s_skip_vao_checked = 0;
+	s_skip_opc_ov_set = false;
+	s_skip_xo_ov_set = false;
+	s_skip_vxo_ov_set = false;
+	s_skip_vao_ov_set = false;
+	s_jit_skip_any_armed = false;
+}
+
+bool ppc_jit_aarch64_set_skip_for_test(const char *key, const char *csv)
+{
+	if (!key || !csv)
+		return false;
+	if (strcmp(key, "skip_opc") == 0) {
+		memset(s_skip_opc, 0, sizeof(s_skip_opc));
+		s_skip_opc_checked = 1;
+		s_skip_opc_ov_set = true;
+		if (*csv) {
+			jit_parse_skip_csv(csv, s_skip_opc, 64);
+			jit_emit_skip_banner("NS_JIT_SKIP_OPC", "opcodes", s_skip_opc, 64);
+			s_jit_skip_any_armed = true;
+		}
+		return true;
+	}
+	if (strcmp(key, "skip_xo") == 0) {
+		memset(s_skip_xo, 0, sizeof(s_skip_xo));
+		s_skip_xo_checked = 1;
+		s_skip_xo_ov_set = true;
+		if (*csv) {
+			jit_parse_skip_csv(csv, s_skip_xo, 1024);
+			jit_emit_skip_banner("NS_JIT_SKIP_XO", "XO31 sub-opcodes", s_skip_xo, 1024);
+			s_jit_skip_any_armed = true;
+		}
+		return true;
+	}
+	if (strcmp(key, "skip_spr") == 0) {
+		memset(s_skip_spr, 0, sizeof(s_skip_spr));
+		s_skip_spr_checked = 1;
+		if (*csv) {
+			jit_parse_skip_csv(csv, s_skip_spr, 1024);
+			jit_emit_skip_banner("NS_JIT_SKIP_SPR", "SPRs", s_skip_spr, 1024);
+		}
+		return true;
+	}
+	if (strcmp(key, "skip_xo63") == 0) {
+		memset(s_skip_xo63, 0, sizeof(s_skip_xo63));
+		s_skip_xo63_checked = 1;
+		if (*csv) {
+			jit_parse_skip_csv(csv, s_skip_xo63, 1024);
+			jit_emit_skip_banner("NS_JIT_SKIP_XO63", "XO63 sub-opcodes", s_skip_xo63, 1024);
+		}
+		return true;
+	}
+	if (strcmp(key, "skip_xo19") == 0) {
+		memset(s_skip_xo19, 0, sizeof(s_skip_xo19));
+		s_skip_xo19_checked = 1;
+		if (*csv) {
+			jit_parse_skip_csv(csv, s_skip_xo19, 1024);
+			jit_emit_skip_banner("NS_JIT_SKIP_XO19", "XO19 sub-opcodes", s_skip_xo19, 1024);
+		}
+		return true;
+	}
+	if (strcmp(key, "skip_vxo") == 0) {
+		memset(s_skip_vxo, 0, sizeof(s_skip_vxo));
+		s_skip_vxo_checked = 1;
+		s_skip_vxo_ov_set = true;
+		if (*csv) {
+			jit_parse_skip_csv(csv, s_skip_vxo, 2048);
+			jit_emit_skip_banner("NS_JIT_SKIP_VXO", "AltiVec sub-opcodes", s_skip_vxo, 2048);
+		}
+		return true;
+	}
+	if (strcmp(key, "skip_vao") == 0) {
+		memset(s_skip_vao, 0, sizeof(s_skip_vao));
+		s_skip_vao_checked = 1;
+		s_skip_vao_ov_set = true;
+		if (*csv) {
+			jit_parse_skip_csv(csv, s_skip_vao, 64);
+			jit_emit_skip_banner("NS_JIT_SKIP_VAO", "AltiVec sub-opcodes", s_skip_vao, 64);
+		}
+		return true;
+	}
+	return false;
+}
+
+bool jit_test_skip_opc_or_xo_armed(void)
+{
+	if (s_skip_opc_ov_set) {
+		for (int i = 0; i < 64; i++)
+			if (s_skip_opc[i]) return true;
+	} else {
+		const char *eo = getenv("NS_JIT_SKIP_OPC");
+		if (eo && *eo) return true;
+	}
+	if (s_skip_xo_ov_set) {
+		for (int i = 0; i < 1024; i++)
+			if (s_skip_xo[i]) return true;
+	} else {
+		const char *ex = getenv("NS_JIT_SKIP_XO");
+		if (ex && *ex) return true;
+	}
+	return false;
+}
+
+bool jit_test_skip_any_vec_armed(void)
+{
+	if (s_skip_vxo_ov_set) {
+		for (int i = 0; i < 2048; i++)
+			if (s_skip_vxo[i]) return true;
+	} else {
+		const char *evx = getenv("NS_JIT_SKIP_VXO");
+		if (evx && *evx) return true;
+	}
+	if (s_skip_vao_ov_set) {
+		for (int i = 0; i < 64; i++)
+			if (s_skip_vao[i]) return true;
+	} else {
+		const char *eva = getenv("NS_JIT_SKIP_VAO");
+		if (eva && *eva) return true;
+	}
+	return false;
+}
 /* Lower lswx (XO=533) and stswx (XO=661) inline in the JIT block.
  *
  * WHY: Mac OS 9.2.2 ROM BlockMove executes lswx/stswx pairs millions of times
@@ -462,132 +646,77 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 
 	/* NS_JIT_SKIP_OPC: force interpreter for specific primary opcodes */
 	{
-		static uint8_t skip_opc[64] = {0};
-		static int checked = 0;
-		if (!checked) {
-			checked = 1;
+		if (!s_skip_opc_checked) {
+			s_skip_opc_checked = 1;
 			const char *env = getenv("NS_JIT_SKIP_OPC");
-			if (env) {
-				char buf[256];
-				strncpy(buf, env, sizeof(buf)-1); buf[sizeof(buf)-1] = 0;
-				char *tok = strtok(buf, ",");
-				while (tok) {
-					int n = atoi(tok);
-					if (n >= 0 && n < 64) skip_opc[n] = 1;
-					tok = strtok(NULL, ",");
-				}
-				fprintf(stderr, "[JIT] NS_JIT_SKIP_OPC: opcodes");
-				for (int i = 0; i < 64; i++) if (skip_opc[i]) fprintf(stderr, " %d", i);
-				fprintf(stderr, " forced to interpreter\n");
+			if (env && *env) {
+				jit_parse_skip_csv(env, s_skip_opc, 64);
+				jit_emit_skip_banner("NS_JIT_SKIP_OPC", "opcodes", s_skip_opc, 64);
 				s_jit_skip_any_armed = true;
 			}
 		}
-		if (skip_opc[opc]) return false;
+		if (s_skip_opc[opc]) return false;
 	}
 
 	/* NS_JIT_SKIP_XO: force interpreter for specific XO31 sub-opcodes */
 	if (opc == 31) {
-		static uint16_t skip_xo[1024] = {0};
-		static int xo_checked = 0;
-		if (!xo_checked) {
-			xo_checked = 1;
+		if (!s_skip_xo_checked) {
+			s_skip_xo_checked = 1;
 			const char *env = getenv("NS_JIT_SKIP_XO");
-			if (env) {
-				char buf[256];
-				strncpy(buf, env, sizeof(buf)-1); buf[sizeof(buf)-1] = 0;
-				char *tok = strtok(buf, ",");
-				while (tok) {
-					int n = atoi(tok);
-					if (n >= 0 && n < 1024) skip_xo[n] = 1;
-					tok = strtok(NULL, ",");
-				}
-				fprintf(stderr, "[JIT] NS_JIT_SKIP_XO: XO31 sub-opcodes");
-				for (int i = 0; i < 1024; i++) if (skip_xo[i]) fprintf(stderr, " %d", i);
-				fprintf(stderr, " forced to interpreter\n");
+			if (env && *env) {
+				jit_parse_skip_csv(env, s_skip_xo, 1024);
+				jit_emit_skip_banner("NS_JIT_SKIP_XO", "XO31 sub-opcodes", s_skip_xo, 1024);
 				s_jit_skip_any_armed = true;
 			}
 		}
 		uint32_t xo = (op >> 1) & 0x3FF;
-		if (skip_xo[xo]) return false;
+		if (s_skip_xo[xo]) return false;
 
 		/* Operand-level bisection for mfspr/mtspr. This keeps same-binary A/Bs
 		 * scoped to one modeled SPR instead of forcing every LR/CTR/XER access
 		 * through the interpreter along with the candidate. */
 		if (xo == 339 || xo == 467) {
-			static uint16_t skip_spr[1024] = {0};
-			static int spr_checked = 0;
-			if (!spr_checked) {
-				spr_checked = 1;
+			if (!s_skip_spr_checked) {
+				s_skip_spr_checked = 1;
 				const char *env = getenv("NS_JIT_SKIP_SPR");
-				if (env) {
-					char buf[256];
-					strncpy(buf, env, sizeof(buf)-1); buf[sizeof(buf)-1] = 0;
-					char *tok = strtok(buf, ",");
-					while (tok) {
-						int n = atoi(tok);
-						if (n >= 0 && n < 1024) skip_spr[n] = 1;
-						tok = strtok(NULL, ",");
-					}
-					fprintf(stderr, "[JIT] NS_JIT_SKIP_SPR: SPRs");
-					for (int i = 0; i < 1024; i++) if (skip_spr[i]) fprintf(stderr, " %d", i);
-					fprintf(stderr, " forced to interpreter\n");
+				if (env && *env) {
+					jit_parse_skip_csv(env, s_skip_spr, 1024);
+					jit_emit_skip_banner("NS_JIT_SKIP_SPR", "SPRs", s_skip_spr, 1024);
 				}
 			}
 			uint32_t spr = ((op >> 16) & 0x1F) | ((op >> 6) & 0x3E0);
-			if (skip_spr[spr]) return false;
+			if (s_skip_spr[spr]) return false;
 		}
 	}
 
 	/* NS_JIT_SKIP_XO63: same as SKIP_XO but for opcode-63 (FP double) sub-opcodes.
 	 * Uses both the 10-bit (X-form) and 5-bit (A-form) XO fields. */
 	if (opc == 63) {
-		static uint16_t skip_xo63[1024] = {0};
-		static int xo63_checked = 0;
-		if (!xo63_checked) {
-			xo63_checked = 1;
+		if (!s_skip_xo63_checked) {
+			s_skip_xo63_checked = 1;
 			const char *env = getenv("NS_JIT_SKIP_XO63");
-			if (env) {
-				char buf[256];
-				strncpy(buf, env, sizeof(buf)-1); buf[sizeof(buf)-1] = 0;
-				char *tok = strtok(buf, ",");
-				while (tok) {
-					int n = atoi(tok);
-					if (n >= 0 && n < 1024) skip_xo63[n] = 1;
-					tok = strtok(NULL, ",");
-				}
-				fprintf(stderr, "[JIT] NS_JIT_SKIP_XO63: XO63 sub-opcodes");
-				for (int i = 0; i < 1024; i++) if (skip_xo63[i]) fprintf(stderr, " %d", i);
-				fprintf(stderr, " forced to interpreter\n");
+			if (env && *env) {
+				jit_parse_skip_csv(env, s_skip_xo63, 1024);
+				jit_emit_skip_banner("NS_JIT_SKIP_XO63", "XO63 sub-opcodes", s_skip_xo63, 1024);
 			}
 		}
 		uint32_t xo10 = (op >> 1) & 0x3FF;
 		uint32_t xo5 = (op >> 1) & 0x1F;
-		if (skip_xo63[xo10] || skip_xo63[xo5]) return false;
+		if (s_skip_xo63[xo10] || s_skip_xo63[xo5]) return false;
 	}
 
 	/* NS_JIT_SKIP_XO19: skip specific opcode-19 (CR/branch) sub-opcodes */
 	if (opc == 19) {
-		static uint16_t skip_xo19[1024] = {0};
-		static int xo19_checked = 0;
-		if (!xo19_checked) {
-			xo19_checked = 1;
+		if (!s_skip_xo19_checked) {
+			s_skip_xo19_checked = 1;
 			const char *env = getenv("NS_JIT_SKIP_XO19");
-			if (env) {
-				char buf[256];
-				strncpy(buf, env, sizeof(buf)-1); buf[sizeof(buf)-1] = 0;
-				char *tok = strtok(buf, ",");
-				while (tok) {
-					int n = atoi(tok);
-					if (n >= 0 && n < 1024) skip_xo19[n] = 1;
-					tok = strtok(NULL, ",");
-				}
-				fprintf(stderr, "[JIT] NS_JIT_SKIP_XO19: XO19 sub-opcodes");
-				for (int i = 0; i < 1024; i++) if (skip_xo19[i]) fprintf(stderr, " %d", i);
-				fprintf(stderr, " forced to interpreter\n");
+			if (env && *env) {
+				jit_parse_skip_csv(env, s_skip_xo19, 1024);
+				jit_emit_skip_banner("NS_JIT_SKIP_XO19", "XO19 sub-opcodes", s_skip_xo19, 1024);
 			}
 		}
 		uint32_t xo19 = (op >> 1) & 0x3FF;
-		if (skip_xo19[xo19]) return false;
+		if (s_skip_xo19[xo19]) return false;
 	}
 
 	/* Live host carry (NZCV.C == XER[CA]) entry gate: flush eagerly before
@@ -3687,32 +3816,23 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		/* Opcode-4 bisection mirrors NS_JIT_SKIP_XO for the two AltiVec
 		 * encodings. X-form is tested before its native switch; VA-form is
 		 * tested only after that switch rejects the raw 11-bit XO. */
-		static uint8_t skip_vxo[2048] = {0}, skip_vao[64] = {0};
-		static int vector_skip_checked = 0;
-		if (!vector_skip_checked) {
-			vector_skip_checked = 1;
-			struct { const char *name; uint8_t *table; int count; } specs[] = {
-				{"NS_JIT_SKIP_VXO", skip_vxo, 2048},
-				{"NS_JIT_SKIP_VAO", skip_vao, 64},
-			};
-			for (unsigned s = 0; s < sizeof(specs) / sizeof(specs[0]); s++) {
-				const char *env = getenv(specs[s].name);
-				if (!env) continue;
-				char buf[256];
-				strncpy(buf, env, sizeof(buf)-1); buf[sizeof(buf)-1] = 0;
-				char *tok = strtok(buf, ",");
-				while (tok) {
-					int n = atoi(tok);
-					if (n >= 0 && n < specs[s].count) specs[s].table[n] = 1;
-					tok = strtok(NULL, ",");
-				}
-				fprintf(stderr, "[JIT] %s: AltiVec sub-opcodes", specs[s].name);
-				for (int i = 0; i < specs[s].count; i++)
-					if (specs[s].table[i]) fprintf(stderr, " %d", i);
-				fprintf(stderr, " forced to interpreter\n");
+		if (!s_skip_vxo_checked) {
+			s_skip_vxo_checked = 1;
+			const char *env = getenv("NS_JIT_SKIP_VXO");
+			if (env && *env) {
+				jit_parse_skip_csv(env, s_skip_vxo, 2048);
+				jit_emit_skip_banner("NS_JIT_SKIP_VXO", "AltiVec sub-opcodes", s_skip_vxo, 2048);
 			}
 		}
-		if (skip_vxo[vxo]) return false;
+		if (!s_skip_vao_checked) {
+			s_skip_vao_checked = 1;
+			const char *env = getenv("NS_JIT_SKIP_VAO");
+			if (env && *env) {
+				jit_parse_skip_csv(env, s_skip_vao, 64);
+				jit_emit_skip_banner("NS_JIT_SKIP_VAO", "AltiVec sub-opcodes", s_skip_vao, 64);
+			}
+		}
+		if (s_skip_vxo[vxo]) return false;
 		switch (vxo) {
 		case 0: emit_vr_binop(jit, va, vb, vd, 0x4E208400u); return true; /* vaddubm ADD.16B */
 		case 64: emit_vr_binop(jit, va, vb, vd, 0x4E608400u); return true; /* vadduhm ADD.8H */
@@ -4141,7 +4261,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		/* (dead cases 1356/1420 removed: not real XOs; vslo=1036/vsro=1100 above.) */
 		default: break;
 		}
-		if (skip_vao[vao]) return false;
+		if (s_skip_vao[vao]) return false;
 		switch (vao) {
 		case 46: emit_vfp_fused(jit, va, vb, vc, vd, false); return true; /* vmaddfp */
 		case 47: emit_vfp_fused(jit, va, vb, vc, vd, true); return true; /* vnmsubfp */

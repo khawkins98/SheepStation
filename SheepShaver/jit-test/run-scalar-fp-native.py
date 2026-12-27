@@ -7,12 +7,13 @@ from pathlib import Path
 import re
 import runpy
 import struct
-import subprocess
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import conformance_pool
 BIN = ROOT / "src/Unix/SheepShaver"
 MOVES = runpy.run_path(str(HERE / "run-scalar-fp-moves.py"))
 LOAD32 = runpy.run_path(str(HERE / "run-scalar-fp-conversions.py"))["load_r3"]
@@ -43,32 +44,69 @@ def mtfsfi(field, nibble):
     return 0xFC00010C | (field << 23) | (nibble << 12)
 
 
-def run_prog(binary, prefs, home, words, site_pc, *, route="jit", extra_env=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
-    env.update(
-        HOME=str(home),
-        NS_USE_JIT="0",
-        NS_TEST_HEX=" ".join(f"{w:08x}" for w in words),
-        NS_TEST_DUMP="1",
-    )
-    if route != "interp":
+def _prepare_prog(binary, prefs):
+    def _prepare(req):
+        words, site_pc, route, extra_env = req
+        env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
         env.update(
-            NS_TEST_JIT="1",
-            NS_JIT_DEBUG_PC=f"{site_pc:08x}",
-            NS_JIT_DUMP_ARM64=f"{site_pc:08x}",
+            NS_USE_JIT="0",
+            NS_TEST_HEX=" ".join(f"{w:08x}" for w in words),
+            NS_TEST_DUMP="1",
         )
-    if extra_env:
-        env.update(extra_env)
-    proc = subprocess.run([str(binary), "--config", str(prefs)], env=env,
-                          capture_output=True, text=True, timeout=30)
-    log = proc.stdout + proc.stderr
+        if route != "interp":
+            env.update(
+                NS_TEST_JIT="1",
+                NS_JIT_DEBUG_PC=f"{site_pc:08x}",
+                NS_JIT_DUMP_ARM64=f"{site_pc:08x}",
+            )
+        if extra_env:
+            env.update(extra_env)
+        return [str(binary), "--config", str(prefs)], env
+    return _prepare
+
+
+def _score_prog(req, _env, proc, exc):
+    _, _, route, _ = req
+    if exc is not None:
+        raise RuntimeError(f"run failed route={route} exc={exc}")
+    log = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0 or "REGDUMP:" not in log:
         raise RuntimeError(f"run failed route={route} rc={proc.returncode}\n{log}")
     regs = CHECKS["actual_fields"](log)
     return regs, log
 
 
-def check_all_21_forms_and_rollback(binary, prefs, home):
+class BatchRunner:
+    def __init__(self, binary, prefs):
+        self.binary = binary
+        self.prefs = prefs
+        self.reqs = []
+        self.checks = []
+
+    def q(self, words, site_pc, *, route="jit", extra_env=None):
+        idx = len(self.reqs)
+        self.reqs.append((words, site_pc, route, extra_env))
+        return idx
+
+    def check(self, fn):
+        self.checks.append(fn)
+
+    def flush(self):
+        jobs = conformance_pool.resolve_jobs()
+        with tempfile.TemporaryDirectory(prefix="ss-scalar-fp-native-pool-") as tmp:
+            home_pool = conformance_pool.WorkerHomePool(Path(tmp), jobs)
+            results = [
+                outcome
+                for _, outcome in conformance_pool.run_hex_batch(
+                    self.reqs, _prepare_prog(self.binary, self.prefs), _score_prog,
+                    binary=self.binary, prefs=self.prefs, home_pool=home_pool, jobs=jobs, timeout=30,
+                )
+            ]
+        for fn in self.checks:
+            fn(results)
+
+
+def check_all_21_forms_and_rollback(runner):
     """Verify every one of the 21 lowered forms emits native ARM64, bridges on NS_JIT_SCALAR_FP=0,
     and matches interpreter + NS_JIT_SKIP_OPC=59,63 bit-for-bit on FPR, FPSCR, and CR."""
     forms = [
@@ -112,31 +150,39 @@ def check_all_21_forms_and_rollback(binary, prefs, home):
             0x7CE00026,                          # mfcr r7
         ]
         prog = [*setup, word, *readback]
-        interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
-        native, nlog = run_prog(binary, prefs, home, prog, site, route="jit")
-        rollback, rlog = run_prog(binary, prefs, home, prog, site, route="jit",
-                                  extra_env={"NS_JIT_SCALAR_FP": "0"})
-        skip, slog = run_prog(binary, prefs, home, prog, site, route="jit",
-                              extra_env={"NS_JIT_SKIP_OPC": "59,63"})
-        if f"FALLBACK->inline-interp at +0 op={word:08x}" in nlog:
-            raise AssertionError(f"{name}: expected native emission, saw fallback\n{nlog}")
-        if "[JIT-DUMP-ARM64]" not in nlog:
-            raise AssertionError(f"{name}: missing ARM64 dump\n{nlog}")
-        if f"FALLBACK->inline-interp at +0 op={word:08x}" not in rlog:
-            raise AssertionError(f"{name}: NS_JIT_SCALAR_FP=0 did not force fallback\n{rlog}")
-        if f"FALLBACK->inline-interp at +0 op={word:08x}" not in slog:
-            raise AssertionError(f"{name}: NS_JIT_SKIP_OPC=59,63 did not force fallback\n{slog}")
-        for r in (4, 5, 6, 7):
-            if not (interp[r] == native[r] == rollback[r] == skip[r]):
-                raise AssertionError(
-                    f"{name}: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x} "
-                    f"rollback={rollback[r]:08x} skip={skip[r]:08x}"
-                )
+        i_interp = runner.q(prog, site, route="interp")
+        i_native = runner.q(prog, site, route="jit")
+        i_rollback = runner.q(prog, site, route="jit", extra_env={"NS_JIT_SCALAR_FP": "0"})
+        i_skip = runner.q(prog, site, route="jit", extra_env={"NS_JIT_SKIP_OPC": "59,63"})
+
+        def _verify_21(res, name=name, word=word,
+                       i_interp=i_interp, i_native=i_native,
+                       i_rollback=i_rollback, i_skip=i_skip):
+            interp, _ = res[i_interp]
+            native, nlog = res[i_native]
+            rollback, rlog = res[i_rollback]
+            skip, slog = res[i_skip]
+            if f"FALLBACK->inline-interp at +0 op={word:08x}" in nlog:
+                raise AssertionError(f"{name}: expected native emission, saw fallback\n{nlog}")
+            if "[JIT-DUMP-ARM64]" not in nlog:
+                raise AssertionError(f"{name}: missing ARM64 dump\n{nlog}")
+            if f"FALLBACK->inline-interp at +0 op={word:08x}" not in rlog:
+                raise AssertionError(f"{name}: NS_JIT_SCALAR_FP=0 did not force fallback\n{rlog}")
+            if f"FALLBACK->inline-interp at +0 op={word:08x}" not in slog:
+                raise AssertionError(f"{name}: NS_JIT_SKIP_OPC=59,63 did not force fallback\n{slog}")
+            for r in (4, 5, 6, 7):
+                if not (interp[r] == native[r] == rollback[r] == skip[r]):
+                    raise AssertionError(
+                        f"{name}: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x} "
+                        f"rollback={rollback[r]:08x} skip={skip[r]:08x}"
+                    )
+
+        runner.check(_verify_21)
         count += 1
     return count
 
 
-def check_chained_ra_and_cold_trampoline(binary, prefs, home):
+def check_chained_ra_and_cold_trampoline(runner):
     """Exercise >8 live FPRs across a single JIT block with normal, +/-0, subnormal, Inf, NaN,
     non-binary32 fused-single inputs, NI mode, and integer lazy CR0, verifying exact 64-bit
     FPR/FPSCR/CR parity (including cold-trampoline preservation of V16..V23)."""
@@ -205,15 +251,21 @@ def check_chained_ra_and_cold_trampoline(binary, prefs, home):
             *MOVES["save_fpr"](15, 4, 0x258),
         ]
         prog = [*setup, *body, 0x48000008, 0x60000000, *readback]
-        interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
-        native, nlog = run_prog(binary, prefs, home, prog, site, route="jit")
-        if "FALLBACK->inline-interp" in nlog:
-            raise AssertionError(f"{label}: unexpected fallback inside chained native FP block\n{nlog}")
-        for r in (4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29):
-            if interp[r] != native[r]:
-                raise AssertionError(
-                    f"{label}: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
-                )
+        i_interp = runner.q(prog, site, route="interp")
+        i_native = runner.q(prog, site, route="jit")
+
+        def _verify_chain(res, label=label, i_interp=i_interp, i_native=i_native):
+            interp, _ = res[i_interp]
+            native, nlog = res[i_native]
+            if "FALLBACK->inline-interp" in nlog:
+                raise AssertionError(f"{label}: unexpected fallback inside chained native FP block\n{nlog}")
+            for r in (4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29):
+                if interp[r] != native[r]:
+                    raise AssertionError(
+                        f"{label}: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
+                    )
+
+        runner.check(_verify_chain)
         count += 1
     return count
 
@@ -242,7 +294,7 @@ def count_fpscr_bfi(words):
     return fprf, fpcc
 
 
-def check_dead_fprf_ool_and_barriers(binary, prefs, home):
+def check_dead_fprf_ool_and_barriers(runner):
     """Verify dead-FPRF elision, OOL cold stubs, FPRF[C] preservation across fcmpu/fcmpo,
     live FPRF across memory ops/branches/mffs/mcrfs/block-exit, direct-dest aliasing,
     and exact-binary32 fmadds tracking vs interpreter and NS_JIT_SCALAR_FP_FAST=0."""
@@ -254,37 +306,44 @@ def check_dead_fprf_ool_and_barriers(binary, prefs, home):
         nonlocal checks
         site = START + 4 * len(setup)
         prog = [*setup, *body, *readback]
-        interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
-        fast, flog = run_prog(binary, prefs, home, prog, site, route="jit",
-                              extra_env=extra_env)
+        i_interp = runner.q(prog, site, route="interp")
+        i_fast = runner.q(prog, site, route="jit", extra_env=extra_env)
         slow_env = dict(extra_env or {})
         slow_env["NS_JIT_SCALAR_FP_FAST"] = "0"
-        slow, slog = run_prog(binary, prefs, home, prog, site, route="jit",
-                              extra_env=slow_env)
-        for r in extra_regs:
-            if not (interp[r] == fast[r] == slow[r]):
+        i_slow = runner.q(prog, site, route="jit", extra_env=slow_env)
+
+        def _verify_fast(res, label=label, i_interp=i_interp, i_fast=i_fast, i_slow=i_slow,
+                         check_fast_shrink=check_fast_shrink,
+                         expect_fprf_bfi=expect_fprf_bfi, expect_fpcc_bfi=expect_fpcc_bfi,
+                         extra_regs=extra_regs):
+            interp, _ = res[i_interp]
+            fast, flog = res[i_fast]
+            slow, slog = res[i_slow]
+            for r in extra_regs:
+                if not (interp[r] == fast[r] == slow[r]):
+                    raise AssertionError(
+                        f"{label}: GPR{r} mismatch interp={interp[r]:08x} "
+                        f"fast={fast[r]:08x} fast0={slow[r]:08x}"
+                    )
+            fwords = dump_arm64_words(flog)
+            swords = dump_arm64_words(slog)
+            if check_fast_shrink and not (0 < len(fwords) < len(swords)):
                 raise AssertionError(
-                    f"{label}: GPR{r} mismatch interp={interp[r]:08x} "
-                    f"fast={fast[r]:08x} fast0={slow[r]:08x}"
+                    f"{label}: expected fast codegen < NS_JIT_SCALAR_FP_FAST=0 "
+                    f"(fast={len(fwords)} words, fast0={len(swords)} words)"
                 )
-        fwords = dump_arm64_words(flog)
-        swords = dump_arm64_words(slog)
-        if check_fast_shrink and not (0 < len(fwords) < len(swords)):
-            raise AssertionError(
-                f"{label}: expected fast codegen < NS_JIT_SCALAR_FP_FAST=0 "
-                f"(fast={len(fwords)} words, fast0={len(swords)} words)"
-            )
-        fprf_n, fpcc_n = count_fpscr_bfi(fwords)
-        if expect_fprf_bfi is not None and fprf_n != expect_fprf_bfi:
-            raise AssertionError(
-                f"{label}: expected {expect_fprf_bfi} FPRF BFI insns, got {fprf_n}\n{flog}"
-            )
-        if expect_fpcc_bfi is not None and fpcc_n != expect_fpcc_bfi:
-            raise AssertionError(
-                f"{label}: expected {expect_fpcc_bfi} FPCC BFI insns, got {fpcc_n}\n{flog}"
-            )
+            fprf_n, fpcc_n = count_fpscr_bfi(fwords)
+            if expect_fprf_bfi is not None and fprf_n != expect_fprf_bfi:
+                raise AssertionError(
+                    f"{label}: expected {expect_fprf_bfi} FPRF BFI insns, got {fprf_n}\n{flog}"
+                )
+            if expect_fpcc_bfi is not None and fpcc_n != expect_fpcc_bfi:
+                raise AssertionError(
+                    f"{label}: expected {expect_fpcc_bfi} FPCC BFI insns, got {fpcc_n}\n{flog}"
+                )
+
+        runner.check(_verify_fast)
         checks += 1
-        return fwords, swords
 
     # 1. Dead-FPRF interior chain (4 double ops: first 3 dead, last 1 live before block exit).
     # Each live op has 2 FPRF BFI insns (normal + +/-0.0 cold), dead op has 0 -> total 2!
@@ -499,7 +558,7 @@ def hot_prefix_len(words):
     return len(words)
 
 
-def check_dead_fprf_nan_only(binary, prefs, home):
+def check_dead_fprf_nan_only(runner):
     """Verify GO #1 (NS_JIT_SCALAR_FP_NAN_ONLY): hoisted FPSCR[NI]==0 check,
     FPSCR[NI]==1 subnormal flush-to-signed-zero parity, reused-PC NI flip,
     64-bit NaN payload precedence (double & single, distinct & aliased),
@@ -549,23 +608,27 @@ def check_dead_fprf_nan_only(binary, prefs, home):
         ]
         site = START + 4 * len(s_ni)
         prog = [*s_ni, *b_ni, *rb_ni]
-        interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
-        nan1, _ = run_prog(binary, prefs, home, prog, site, route="jit",
-                           extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
-        nan0, _ = run_prog(binary, prefs, home, prog, site, route="jit",
-                           extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "0"})
-        for r in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23):
-            if not (interp[r] == nan1[r] == nan0[r]):
-                raise AssertionError(
-                    f"ni-subn-fpscr{fpscr_lo}: GPR{r} mismatch "
-                    f"interp={interp[r]:08x} nan1={nan1[r]:08x} nan0={nan0[r]:08x}"
-                )
-        # Confirm NI=1 actually flushed +/-subnormal to signed +/-0.0 (not left as subnormal).
-        if fpscr_lo & 4:
-            if nan1[8] != 0 or nan1[9] != 0 or nan1[10] != 0x80000000 or nan1[11] != 0:
-                raise AssertionError(f"ni1 double subn not flushed: +={nan1[8]:08x}{nan1[9]:08x} -={nan1[10]:08x}{nan1[11]:08x}")
-            if nan1[16] != 0 or nan1[17] != 0 or nan1[18] != 0x80000000 or nan1[19] != 0:
-                raise AssertionError(f"ni1 single subn not flushed: +={nan1[16]:08x}{nan1[17]:08x} -={nan1[18]:08x}{nan1[19]:08x}")
+        i_interp = runner.q(prog, site, route="interp")
+        i_nan1 = runner.q(prog, site, route="jit", extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
+        i_nan0 = runner.q(prog, site, route="jit", extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "0"})
+
+        def _verify_ni(res, fpscr_lo=fpscr_lo, i_interp=i_interp, i_nan1=i_nan1, i_nan0=i_nan0):
+            interp, _ = res[i_interp]
+            nan1, _ = res[i_nan1]
+            nan0, _ = res[i_nan0]
+            for r in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23):
+                if not (interp[r] == nan1[r] == nan0[r]):
+                    raise AssertionError(
+                        f"ni-subn-fpscr{fpscr_lo}: GPR{r} mismatch "
+                        f"interp={interp[r]:08x} nan1={nan1[r]:08x} nan0={nan0[r]:08x}"
+                    )
+            if fpscr_lo & 4:
+                if nan1[8] != 0 or nan1[9] != 0 or nan1[10] != 0x80000000 or nan1[11] != 0:
+                    raise AssertionError(f"ni1 double subn not flushed: +={nan1[8]:08x}{nan1[9]:08x} -={nan1[10]:08x}{nan1[11]:08x}")
+                if nan1[16] != 0 or nan1[17] != 0 or nan1[18] != 0x80000000 or nan1[19] != 0:
+                    raise AssertionError(f"ni1 single subn not flushed: +={nan1[16]:08x}{nan1[17]:08x} -={nan1[18]:08x}{nan1[19]:08x}")
+
+        runner.check(_verify_ni)
         checks += 1
 
     # 2. Reuse the same subroutine across mtfsfi NI changes in both directions.
@@ -602,23 +665,29 @@ def check_dead_fprf_nan_only(binary, prefs, home):
                 *MOVES["save_fpr"](10, dst_r, off),
             ]
         sub_prog += [0x7D4803A6]                  # mtlr r10
-        interp_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="interp")
-        nan1_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="jit",
-                             extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
-        for i, mode in enumerate(modes):
-            r = 14 + 2 * i
-            expected = 0 if mode & 4 else 2 * SUBN_F64
-            for label, regs in (("interp", interp_s), ("jit", nan1_s)):
-                value = (regs[r] << 32) | regs[r + 1]
-                if value != expected:
-                    raise AssertionError(f"{label} call {i} modes={modes}: {value:#x} != {expected:#x}")
-        # Keep the parity run above free of the exit tags emitted for the census.
-        _, log = run_prog(binary, prefs, home, sub_prog, START + 4, route="jit",
-                          extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1", "NS_JIT_EXIT_CENSUS": "1"})
-        cold = re.search(r"\[JIT-EXIT-CENSUS\] causes .*?fp_ni_cold=(\d+)", log)
-        actual_cold = int(cold[1]) if cold else None
-        if actual_cold != expected_cold:
-            raise AssertionError(f"modes={modes}: expected {expected_cold} NI bailouts, got {actual_cold}")
+        i_interp_s = runner.q(sub_prog, START + 4, route="interp")
+        i_nan1_s = runner.q(sub_prog, START + 4, route="jit", extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
+        i_census = runner.q(sub_prog, START + 4, route="jit",
+                            extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1", "NS_JIT_EXIT_CENSUS": "1"})
+
+        def _verify_sub(res, modes=modes, expected_cold=expected_cold,
+                        i_interp_s=i_interp_s, i_nan1_s=i_nan1_s, i_census=i_census):
+            interp_s, _ = res[i_interp_s]
+            nan1_s, _ = res[i_nan1_s]
+            for i, mode in enumerate(modes):
+                r = 14 + 2 * i
+                expected = 0 if mode & 4 else 2 * SUBN_F64
+                for label, regs in (("interp", interp_s), ("jit", nan1_s)):
+                    value = (regs[r] << 32) | regs[r + 1]
+                    if value != expected:
+                        raise AssertionError(f"{label} call {i} modes={modes}: {value:#x} != {expected:#x}")
+            _, log = res[i_census]
+            cold = re.search(r"\[JIT-EXIT-CENSUS\] causes .*?fp_ni_cold=(\d+)", log)
+            actual_cold = int(cold[1]) if cold else None
+            if actual_cold != expected_cold:
+                raise AssertionError(f"modes={modes}: expected {expected_cold} NI bailouts, got {actual_cold}")
+
+        runner.check(_verify_sub)
         checks += 1
 
     # 3. 64-bit NaN payload precedence (low 29 bits!) on dead-FPRF double AND single ops,
@@ -670,19 +739,24 @@ def check_dead_fprf_nan_only(binary, prefs, home):
     ]
     site_nan = START + 4 * len(s_nan)
     prog_nan = [*s_nan, *b_nan, *rb_nan]
-    interp_n, _ = run_prog(binary, prefs, home, prog_nan, site_nan, route="interp")
-    nan1_n, _ = run_prog(binary, prefs, home, prog_nan, site_nan, route="jit",
-                         extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
-    nan0_n, _ = run_prog(binary, prefs, home, prog_nan, site_nan, route="jit",
-                         extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "0"})
-    for r in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23):
-        if not (interp_n[r] == nan1_n[r] == nan0_n[r]):
-            raise AssertionError(
-                f"nan-payload-ca-cr0: GPR{r} mismatch "
-                f"interp={interp_n[r]:08x} nan1={nan1_n[r]:08x} nan0={nan0_n[r]:08x}"
-            )
-    if nan1_n[8] != 1:
-        raise AssertionError(f"live XER[CA] clobbered before FCMP: r8={nan1_n[8]:08x}")
+    i_interp_n = runner.q(prog_nan, site_nan, route="interp")
+    i_nan1_n = runner.q(prog_nan, site_nan, route="jit", extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
+    i_nan0_n = runner.q(prog_nan, site_nan, route="jit", extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "0"})
+
+    def _verify_nan(res, i_interp_n=i_interp_n, i_nan1_n=i_nan1_n, i_nan0_n=i_nan0_n):
+        interp_n, _ = res[i_interp_n]
+        nan1_n, _ = res[i_nan1_n]
+        nan0_n, _ = res[i_nan0_n]
+        for r in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23):
+            if not (interp_n[r] == nan1_n[r] == nan0_n[r]):
+                raise AssertionError(
+                    f"nan-payload-ca-cr0: GPR{r} mismatch "
+                    f"interp={interp_n[r]:08x} nan1={nan1_n[r]:08x} nan0={nan0_n[r]:08x}"
+                )
+        if nan1_n[8] != 1:
+            raise AssertionError(f"live XER[CA] clobbered before FCMP: r8={nan1_n[8]:08x}")
+
+    runner.check(_verify_nan)
     checks += 1
 
     # 4. Hot-insn-count & encoding assertion (double chain AND single chain) +
@@ -719,42 +793,47 @@ def check_dead_fprf_nan_only(binary, prefs, home):
     site_hot = START + 4 * len(s_hot)
     for label, body_h, is_single in hot_chains:
         prog_h = [*s_hot, *body_h, *rb_hot]
-        interp_h, _ = run_prog(binary, prefs, home, prog_h, site_hot, route="interp")
-        r1, log1 = run_prog(binary, prefs, home, prog_h, site_hot, route="jit",
-                            extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
-        r0, log0 = run_prog(binary, prefs, home, prog_h, site_hot, route="jit",
-                            extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "0"})
-        for r in (4, 5, 6, 7):
-            if not (interp_h[r] == r1[r] == r0[r]):
-                raise AssertionError(f"{label}: GPR{r} mismatch interp={interp_h[r]:08x} r1={r1[r]:08x} r0={r0[r]:08x}")
-        w1 = dump_arm64_words(log1)
-        w0 = dump_arm64_words(log0)
-        h1 = hot_prefix_len(w1)
-        h0 = hot_prefix_len(w0)
-        # 3 dead-FPRF ops each save 3 hot insns (-9) plus 2 hoisted NI check insns (+2) = -7 net hot insns!
-        if h0 - h1 != 7:
-            raise AssertionError(f"{label}: expected hot shrink of 7 insns, got h0={h0} h1={h1} (delta={h0 - h1})")
-        bvs_1 = sum(1 for w in w1[:h1] if (w & 0xFF00001F) == 0x54000006)
-        bvs_0 = sum(1 for w in w0[:h0] if (w & 0xFF00001F) == 0x54000006)
-        ni_tbnz_1 = sum(1 for w in w1[:h1] if (w & 0xFFF8001F) == 0x37100010)
-        ni_tbnz_0 = sum(1 for w in w0[:h0] if (w & 0xFFF8001F) == 0x37100010)
-        if is_single:
-            fmov_1 = sum(1 for w in w1[:h1] if (w & 0xFFFFFC1F) == 0x1E260000)
-            fmov_0 = sum(1 for w in w0[:h0] if (w & 0xFFFFFC1F) == 0x1E260000)
-        else:
-            fmov_1 = sum(1 for w in w1[:h1] if (w & 0xFFFFFC1F) == 0x9E660000)
-            fmov_0 = sum(1 for w in w0[:h0] if (w & 0xFFFFFC1F) == 0x9E660000)
-        if not (bvs_1 == 3 and bvs_0 == 0 and ni_tbnz_1 == 1 and ni_tbnz_0 == 0 and fmov_1 == 1 and fmov_0 == 4):
-            raise AssertionError(
-                f"{label}: encoding mismatch bvs=({bvs_1},{bvs_0}) ni_tbnz=({ni_tbnz_1},{ni_tbnz_0}) "
-                f"fmov=({fmov_1},{fmov_0})"
-            )
+        i_interp_h = runner.q(prog_h, site_hot, route="interp")
+        i_r1 = runner.q(prog_h, site_hot, route="jit", extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
+        i_r0 = runner.q(prog_h, site_hot, route="jit", extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "0"})
+
+        def _verify_hot(res, label=label, is_single=is_single,
+                        i_interp_h=i_interp_h, i_r1=i_r1, i_r0=i_r0):
+            interp_h, _ = res[i_interp_h]
+            r1, log1 = res[i_r1]
+            r0, log0 = res[i_r0]
+            for r in (4, 5, 6, 7):
+                if not (interp_h[r] == r1[r] == r0[r]):
+                    raise AssertionError(f"{label}: GPR{r} mismatch interp={interp_h[r]:08x} r1={r1[r]:08x} r0={r0[r]:08x}")
+            w1 = dump_arm64_words(log1)
+            w0 = dump_arm64_words(log0)
+            h1 = hot_prefix_len(w1)
+            h0 = hot_prefix_len(w0)
+            if h0 - h1 != 7:
+                raise AssertionError(f"{label}: expected hot shrink of 7 insns, got h0={h0} h1={h1} (delta={h0 - h1})")
+            bvs_1 = sum(1 for w in w1[:h1] if (w & 0xFF00001F) == 0x54000006)
+            bvs_0 = sum(1 for w in w0[:h0] if (w & 0xFF00001F) == 0x54000006)
+            ni_tbnz_1 = sum(1 for w in w1[:h1] if (w & 0xFFF8001F) == 0x37100010)
+            ni_tbnz_0 = sum(1 for w in w0[:h0] if (w & 0xFFF8001F) == 0x37100010)
+            if is_single:
+                fmov_1 = sum(1 for w in w1[:h1] if (w & 0xFFFFFC1F) == 0x1E260000)
+                fmov_0 = sum(1 for w in w0[:h0] if (w & 0xFFFFFC1F) == 0x1E260000)
+            else:
+                fmov_1 = sum(1 for w in w1[:h1] if (w & 0xFFFFFC1F) == 0x9E660000)
+                fmov_0 = sum(1 for w in w0[:h0] if (w & 0xFFFFFC1F) == 0x9E660000)
+            if not (bvs_1 == 3 and bvs_0 == 0 and ni_tbnz_1 == 1 and ni_tbnz_0 == 0 and fmov_1 == 1 and fmov_0 == 4):
+                raise AssertionError(
+                    f"{label}: encoding mismatch bvs=({bvs_1},{bvs_0}) ni_tbnz=({ni_tbnz_1},{ni_tbnz_0}) "
+                    f"fmov=({fmov_1},{fmov_0})"
+                )
+
+        runner.check(_verify_hot)
         checks += 1
 
     return checks
 
 
-def check_native_fpscr_ops(binary, prefs, home):
+def check_native_fpscr_ops(runner):
     """Verify native Rc=0 FPSCR control ops (mffs, mtfsf, mtfsfi, mtfsb0, mtfsb1):
     non-block-breaking emission, NS_JIT_NATIVE_FPSCR_OPS=0 rollback, all 4 RN
     transitions synced to host FPCR (verified via rounding-sensitive fadd/fctiw),
@@ -801,24 +880,31 @@ def check_native_fpscr_ops(binary, prefs, home):
             0x7CE00026,                        # r7 = CR
         ]
         prog = [*setup, *body, *readback]
-        interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
-        native, nlog = run_prog(binary, prefs, home, prog, site, route="jit")
-        rollback, rlog = run_prog(binary, prefs, home, prog, site, route="jit",
-                                  extra_env={"NS_JIT_NATIVE_FPSCR_OPS": "0"})
-        if f"FALLBACK->inline-interp at +0 op={word:08x}" in nlog:
-            raise AssertionError(f"{name}: expected native emission, saw fallback\n{nlog}")
-        if "[JIT-FPSCR-OPS] enabled=1" not in nlog:
-            raise AssertionError(f"{name}: missing [JIT-FPSCR-OPS] enabled=1 receipt\n{nlog}")
-        if f"FALLBACK->inline-interp at +0 op={word:08x}" not in rlog:
-            raise AssertionError(f"{name}: NS_JIT_NATIVE_FPSCR_OPS=0 did not force fallback\n{rlog}")
-        if "[JIT-FPSCR-OPS] enabled=0" not in rlog:
-            raise AssertionError(f"{name}: missing [JIT-FPSCR-OPS] enabled=0 receipt\n{rlog}")
-        for r in (4, 5, 6, 7, 8):
-            if not (interp[r] == native[r] == rollback[r]):
-                raise AssertionError(
-                    f"{name}: GPR{r} mismatch interp={interp[r]:08x} "
-                    f"native={native[r]:08x} rollback={rollback[r]:08x}"
-                )
+        i_interp = runner.q(prog, site, route="interp")
+        i_native = runner.q(prog, site, route="jit")
+        i_rollback = runner.q(prog, site, route="jit", extra_env={"NS_JIT_NATIVE_FPSCR_OPS": "0"})
+
+        def _verify_fpscr_op(res, name=name, word=word,
+                             i_interp=i_interp, i_native=i_native, i_rollback=i_rollback):
+            interp, _ = res[i_interp]
+            native, nlog = res[i_native]
+            rollback, rlog = res[i_rollback]
+            if f"FALLBACK->inline-interp at +0 op={word:08x}" in nlog:
+                raise AssertionError(f"{name}: expected native emission, saw fallback\n{nlog}")
+            if "[JIT-FPSCR-OPS] enabled=1" not in nlog:
+                raise AssertionError(f"{name}: missing [JIT-FPSCR-OPS] enabled=1 receipt\n{nlog}")
+            if f"FALLBACK->inline-interp at +0 op={word:08x}" not in rlog:
+                raise AssertionError(f"{name}: NS_JIT_NATIVE_FPSCR_OPS=0 did not force fallback\n{rlog}")
+            if "[JIT-FPSCR-OPS] enabled=0" not in rlog:
+                raise AssertionError(f"{name}: missing [JIT-FPSCR-OPS] enabled=0 receipt\n{rlog}")
+            for r in (4, 5, 6, 7, 8):
+                if not (interp[r] == native[r] == rollback[r]):
+                    raise AssertionError(
+                        f"{name}: GPR{r} mismatch interp={interp[r]:08x} "
+                        f"native={native[r]:08x} rollback={rollback[r]:08x}"
+                    )
+
+        runner.check(_verify_fpscr_op)
         checks += 1
 
     # 2. Single-block RN-switching torture: CINEBENCH mffs/mtfsf save-restore plus
@@ -874,15 +960,21 @@ def check_native_fpscr_ops(binary, prefs, home):
         mffs(31), 0xDBE10240, 0x82810244,     # r20 = FPSCR
     ]
     prog_rn = [*s_rn, *b_rn, *rb_rn]
-    interp, _ = run_prog(binary, prefs, home, prog_rn, site_rn, route="interp")
-    native, nlog = run_prog(binary, prefs, home, prog_rn, site_rn, route="jit")
-    if "FALLBACK->inline-interp" in nlog:
-        raise AssertionError(f"rn-switch-block: unexpected fallback in native FPSCR block\n{nlog}")
-    for r in range(4, 21):
-        if interp[r] != native[r]:
-            raise AssertionError(
-                f"rn-switch-block: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
-            )
+    i_interp_rn = runner.q(prog_rn, site_rn, route="interp")
+    i_native_rn = runner.q(prog_rn, site_rn, route="jit")
+
+    def _verify_rn(res, i_interp_rn=i_interp_rn, i_native_rn=i_native_rn):
+        interp, _ = res[i_interp_rn]
+        native, nlog = res[i_native_rn]
+        if "FALLBACK->inline-interp" in nlog:
+            raise AssertionError(f"rn-switch-block: unexpected fallback in native FPSCR block\n{nlog}")
+        for r in range(4, 21):
+            if interp[r] != native[r]:
+                raise AssertionError(
+                    f"rn-switch-block: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
+                )
+
+    runner.check(_verify_rn)
     checks += 1
 
     # 3. Mid-block mtfsf NI=1 transition: verifies FpscrNiColdEntry cold exit flushes
@@ -915,18 +1007,24 @@ def check_native_fpscr_ops(binary, prefs, home):
             0x7D200026,                       # r9 = CR
         ]
         prog_ni = [*s_ni, *b_ni, *rb_ni]
-        interp, _ = run_prog(binary, prefs, home, prog_ni, site_ni, route="interp")
-        native, nlog = run_prog(binary, prefs, home, prog_ni, site_ni, route="jit")
-        ic_jit, _ = run_prog(binary, prefs, home, prog_ni, site_ni, route="jit",
-                             extra_env={"NS_ICOUNT_EXACT": "1"})
-        if "FALLBACK->inline-interp" in nlog:
-            raise AssertionError(f"{tag}: unexpected fallback before NI=1 cold exit\n{nlog}")
-        for r in (4, 5, 6, 7, 8, 9, 11, 12):
-            if not (interp[r] == native[r] == ic_jit[r]):
-                raise AssertionError(
-                    f"{tag}: GPR{r} mismatch interp={interp[r]:08x} "
-                    f"native={native[r]:08x} icount={ic_jit[r]:08x}"
-                )
+        i_interp_ni = runner.q(prog_ni, site_ni, route="interp")
+        i_native_ni = runner.q(prog_ni, site_ni, route="jit")
+        i_ic_ni = runner.q(prog_ni, site_ni, route="jit", extra_env={"NS_ICOUNT_EXACT": "1"})
+
+        def _verify_fpscr_ni(res, tag=tag, i_interp_ni=i_interp_ni, i_native_ni=i_native_ni, i_ic_ni=i_ic_ni):
+            interp, _ = res[i_interp_ni]
+            native, nlog = res[i_native_ni]
+            ic_jit, _ = res[i_ic_ni]
+            if "FALLBACK->inline-interp" in nlog:
+                raise AssertionError(f"{tag}: unexpected fallback before NI=1 cold exit\n{nlog}")
+            for r in (4, 5, 6, 7, 8, 9, 11, 12):
+                if not (interp[r] == native[r] == ic_jit[r]):
+                    raise AssertionError(
+                        f"{tag}: GPR{r} mismatch interp={interp[r]:08x} "
+                        f"native={native[r]:08x} icount={ic_jit[r]:08x}"
+                    )
+
+        runner.check(_verify_fpscr_ni)
         checks += 1
 
     # 4. dead_fprf interactions with mffs and mtfsf:
@@ -975,18 +1073,25 @@ def check_native_fpscr_ops(binary, prefs, home):
     for label, body, expect_bfi in df_cases:
         site_df = START + 4 * len(s_df)
         prog_df = [*s_df, *body, *rb_df]
-        interp, _ = run_prog(binary, prefs, home, prog_df, site_df, route="interp")
-        native, nlog = run_prog(binary, prefs, home, prog_df, site_df, route="jit")
-        for r in (4, 5, 6):
-            if interp[r] != native[r]:
+        i_interp_df = runner.q(prog_df, site_df, route="interp")
+        i_native_df = runner.q(prog_df, site_df, route="jit")
+
+        def _verify_df(res, label=label, expect_bfi=expect_bfi,
+                       i_interp_df=i_interp_df, i_native_df=i_native_df):
+            interp, _ = res[i_interp_df]
+            native, nlog = res[i_native_df]
+            for r in (4, 5, 6):
+                if interp[r] != native[r]:
+                    raise AssertionError(
+                        f"{label}: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
+                    )
+            fprf_n, _ = count_fpscr_bfi(dump_arm64_words(nlog))
+            if fprf_n != expect_bfi:
                 raise AssertionError(
-                    f"{label}: GPR{r} mismatch interp={interp[r]:08x} native={native[r]:08x}"
+                    f"{label}: expected {expect_bfi} FPRF BFI insns, got {fprf_n}\n{nlog}"
                 )
-        fprf_n, _ = count_fpscr_bfi(dump_arm64_words(nlog))
-        if fprf_n != expect_bfi:
-            raise AssertionError(
-                f"{label}: expected {expect_bfi} FPRF BFI insns, got {fprf_n}\n{nlog}"
-            )
+
+        runner.check(_verify_df)
         checks += 1
 
     # 5. Combined GO #1 (NS_JIT_SCALAR_FP_NAN_ONLY) + Promote 8A interop:
@@ -1020,21 +1125,27 @@ def check_native_fpscr_ops(binary, prefs, home):
         mffs(31), 0xDBE10218, 0x8141021C,     # r10 = FPSCR
     ]
     prog_c1 = [*s_combo, *b_c1, *rb_c1]
-    interp_c1, _ = run_prog(binary, prefs, home, prog_c1, site_c1, route="interp")
-    jit_c1, log_c1 = run_prog(binary, prefs, home, prog_c1, site_c1, route="jit")
-    if "FALLBACK->inline-interp" in log_c1:
-        raise AssertionError(f"go1-8a-ni-exit: unexpected fallback\n{log_c1}")
-    w_c1 = dump_arm64_words(log_c1)
-    h_c1 = hot_prefix_len(w_c1)
-    ni_tbnz_c1 = sum(1 for w in w_c1[:h_c1] if (w & 0xFFF8001F) == 0x37100010)
-    bvs_c1 = sum(1 for w in w_c1[:h_c1] if (w & 0xFF00001F) == 0x54000006)
-    if ni_tbnz_c1 != 1 or bvs_c1 < 1:
-        raise AssertionError(f"go1-8a-ni-exit: expected GO #1 hoist (ni_tbnz={ni_tbnz_c1}, bvs={bvs_c1})\n{log_c1}")
-    if jit_c1[6] != 0 or jit_c1[7] != 0 or jit_c1[8] != 0x80000000 or jit_c1[9] != 0:
-        raise AssertionError(f"go1-8a-ni-exit: subnormals did not flush to +/-0.0: {jit_c1}")
-    for r in (4, 5, 6, 7, 8, 9, 10):
-        if interp_c1[r] != jit_c1[r]:
-            raise AssertionError(f"go1-8a-ni-exit: GPR{r} mismatch interp={interp_c1[r]:08x} jit={jit_c1[r]:08x}")
+    i_interp_c1 = runner.q(prog_c1, site_c1, route="interp")
+    i_jit_c1 = runner.q(prog_c1, site_c1, route="jit")
+
+    def _verify_c1(res, i_interp_c1=i_interp_c1, i_jit_c1=i_jit_c1):
+        interp_c1, _ = res[i_interp_c1]
+        jit_c1, log_c1 = res[i_jit_c1]
+        if "FALLBACK->inline-interp" in log_c1:
+            raise AssertionError(f"go1-8a-ni-exit: unexpected fallback\n{log_c1}")
+        w_c1 = dump_arm64_words(log_c1)
+        h_c1 = hot_prefix_len(w_c1)
+        ni_tbnz_c1 = sum(1 for w in w_c1[:h_c1] if (w & 0xFFF8001F) == 0x37100010)
+        bvs_c1 = sum(1 for w in w_c1[:h_c1] if (w & 0xFF00001F) == 0x54000006)
+        if ni_tbnz_c1 != 1 or bvs_c1 < 1:
+            raise AssertionError(f"go1-8a-ni-exit: expected GO #1 hoist (ni_tbnz={ni_tbnz_c1}, bvs={bvs_c1})\n{log_c1}")
+        if jit_c1[6] != 0 or jit_c1[7] != 0 or jit_c1[8] != 0x80000000 or jit_c1[9] != 0:
+            raise AssertionError(f"go1-8a-ni-exit: subnormals did not flush to +/-0.0: {jit_c1}")
+        for r in (4, 5, 6, 7, 8, 9, 10):
+            if interp_c1[r] != jit_c1[r]:
+                raise AssertionError(f"go1-8a-ni-exit: GPR{r} mismatch interp={interp_c1[r]:08x} jit={jit_c1[r]:08x}")
+
+    runner.check(_verify_c1)
     checks += 1
 
     site_c2 = START + 4 * len(s_combo)
@@ -1052,22 +1163,28 @@ def check_native_fpscr_ops(binary, prefs, home):
         mffs(31), 0xDBE10208, 0x80C1020C,     # r6 = FPSCR
     ]
     prog_c2 = [*s_combo, *b_c2, *rb_c2]
-    interp_c2, _ = run_prog(binary, prefs, home, prog_c2, site_c2, route="interp")
-    jit_c2, log_c2 = run_prog(binary, prefs, home, prog_c2, site_c2, route="jit")
-    if "FALLBACK->inline-interp" in log_c2:
-        raise AssertionError(f"go1-8a-cinebench-block: unexpected fallback\n{log_c2}")
-    w_c2 = dump_arm64_words(log_c2)
-    h_c2 = hot_prefix_len(w_c2)
-    ni_tbnz_c2 = sum(1 for w in w_c2[:h_c2] if (w & 0xFFF8001F) == 0x37100010)
-    bvs_c2 = sum(1 for w in w_c2[:h_c2] if (w & 0xFF00001F) == 0x54000006)
-    if ni_tbnz_c2 != 1 or bvs_c2 != 3:
-        raise AssertionError(
-            f"go1-8a-cinebench-block: expected GO #1 hoist across mffs/mtfsf "
-            f"(ni_tbnz={ni_tbnz_c2}, bvs={bvs_c2})\n{log_c2}"
-        )
-    for r in (4, 5, 6):
-        if interp_c2[r] != jit_c2[r]:
-            raise AssertionError(f"go1-8a-cinebench-block: GPR{r} mismatch interp={interp_c2[r]:08x} jit={jit_c2[r]:08x}")
+    i_interp_c2 = runner.q(prog_c2, site_c2, route="interp")
+    i_jit_c2 = runner.q(prog_c2, site_c2, route="jit")
+
+    def _verify_c2(res, i_interp_c2=i_interp_c2, i_jit_c2=i_jit_c2):
+        interp_c2, _ = res[i_interp_c2]
+        jit_c2, log_c2 = res[i_jit_c2]
+        if "FALLBACK->inline-interp" in log_c2:
+            raise AssertionError(f"go1-8a-cinebench-block: unexpected fallback\n{log_c2}")
+        w_c2 = dump_arm64_words(log_c2)
+        h_c2 = hot_prefix_len(w_c2)
+        ni_tbnz_c2 = sum(1 for w in w_c2[:h_c2] if (w & 0xFFF8001F) == 0x37100010)
+        bvs_c2 = sum(1 for w in w_c2[:h_c2] if (w & 0xFF00001F) == 0x54000006)
+        if ni_tbnz_c2 != 1 or bvs_c2 != 3:
+            raise AssertionError(
+                f"go1-8a-cinebench-block: expected GO #1 hoist across mffs/mtfsf "
+                f"(ni_tbnz={ni_tbnz_c2}, bvs={bvs_c2})\n{log_c2}"
+            )
+        for r in (4, 5, 6):
+            if interp_c2[r] != jit_c2[r]:
+                raise AssertionError(f"go1-8a-cinebench-block: GPR{r} mismatch interp={interp_c2[r]:08x} jit={jit_c2[r]:08x}")
+
+    runner.check(_verify_c2)
     checks += 1
 
     return checks
@@ -1081,13 +1198,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ss-scalar-fp-native-") as d:
         prefs = Path(d) / "prefs"
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
-        home = Path(d) / "home"
-        home.mkdir()
-        n_forms = check_all_21_forms_and_rollback(binary, prefs, home)
-        n_chains = check_chained_ra_and_cold_trampoline(binary, prefs, home)
-        n_fast = check_dead_fprf_ool_and_barriers(binary, prefs, home)
-        n_nan_only = check_dead_fprf_nan_only(binary, prefs, home)
-        n_fpscr = check_native_fpscr_ops(binary, prefs, home)
+        runner = BatchRunner(binary, prefs)
+        n_forms = check_all_21_forms_and_rollback(runner)
+        n_chains = check_chained_ra_and_cold_trampoline(runner)
+        n_fast = check_dead_fprf_ool_and_barriers(runner)
+        n_nan_only = check_dead_fprf_nan_only(runner)
+        n_fpscr = check_native_fpscr_ops(runner)
+        runner.flush()
     print(f"SCALAR-FP-NATIVE forms={n_forms} chains={n_chains} fast={n_fast} nan_only={n_nan_only} fpscr={n_fpscr} failures=0")
     return 0
 

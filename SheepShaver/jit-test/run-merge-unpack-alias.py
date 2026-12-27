@@ -137,7 +137,7 @@ def main():
         for route in (('interpreter', 'jit') if case['default_bridge'] else ('interpreter', 'jit', 'forced-fallback'))
     ]
 
-    def run_item(item):
+    def prepare_item(item):
         case_index, case, route = item
         env = {key: os.environ[key] for key in ('PATH', 'TMPDIR') if key in os.environ}
         # Pin enabled vector semantics without expanding this arithmetic
@@ -149,22 +149,25 @@ def main():
         if route == 'forced-fallback':
             env[case['skip_env']] = str(case['skip_value'])
         argv = [str(binary), '--config', str(prefs)]
+        return argv, env
+
+    def score_item(item, env, result, exc):
+        case_index, case, route = item
+        argv = [str(binary), '--config', str(prefs)]
         infrastructure_errors = []
-        with home_pool.acquire() as worker_home:
-            env['HOME'] = str(worker_home)
-            try:
-                result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
-            except subprocess.TimeoutExpired as error:
-                # subprocess.run kills/reaps its timed-out child. Keep partial
-                # output and the exact case/route instead of losing the packet
-                # to an exception before the final manifest can be written.
-                def decoded(value):
-                    return value.decode(errors='replace') if isinstance(value, bytes) else (value or '')
-                result = subprocess.CompletedProcess(argv, 124, decoded(error.stdout), decoded(error.stderr))
-                infrastructure_errors.append('FATAL-HARNESS: child timed out after 30 seconds')
-            except OSError as error:
-                result = subprocess.CompletedProcess(argv, 127, '', str(error))
-                infrastructure_errors.append('FATAL-HARNESS: cannot execute child: ' + str(error))
+        if isinstance(exc, subprocess.TimeoutExpired):
+            # subprocess.run kills/reaps its timed-out child. Keep partial
+            # output and the exact case/route instead of losing the packet
+            # to an exception before the final manifest can be written.
+            def decoded(value):
+                return value.decode(errors='replace') if isinstance(value, bytes) else (value or '')
+            result = subprocess.CompletedProcess(argv, 124, decoded(exc.stdout), decoded(exc.stderr))
+            infrastructure_errors.append('FATAL-HARNESS: child timed out after 30 seconds')
+        elif isinstance(exc, OSError):
+            result = subprocess.CompletedProcess(argv, 127, '', str(exc))
+            infrastructure_errors.append('FATAL-HARNESS: cannot execute child: ' + str(exc))
+        elif exc is not None:
+            raise exc
         stem = case['name'] + '-' + route
         errors = list(infrastructure_errors)
         if result.returncode:
@@ -214,7 +217,17 @@ def main():
             stop_event.set()
         return stem, result.stdout, result.stderr, row, failed, control_rejected, infrastructure_errors
 
-    for _, outcome in conformance_pool.run_ordered(items, run_item, jobs, stop_event=stop_event):
+    for _, outcome in conformance_pool.run_hex_batch(
+        items,
+        prepare_item,
+        score_item,
+        binary=binary,
+        prefs=prefs,
+        home_pool=home_pool,
+        jobs=jobs,
+        timeout=30,
+        stop_event=stop_event,
+    ):
         stem, stdout, stderr, row, failed, control_rejected, infrastructure_errors = outcome
         (output / (stem + '.stdout')).write_text(stdout)
         (output / (stem + '.stderr')).write_text(stderr)
