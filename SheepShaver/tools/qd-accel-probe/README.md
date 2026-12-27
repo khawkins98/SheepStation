@@ -29,14 +29,17 @@ docker run --rm --platform linux/amd64 \
   `SheepStation,display-caps` feature bits against `TestOut:qd_accel_expect.txt`
   (`standard`, `sheepstation_off`, `sheepstation_on`).
 - Parks with window title `"QD Accel Ready"` until the host observes `[APP]`
-  foreground ownership and sends `'g'`, executes 8 deterministic sub-suites
+  foreground ownership and sends `'g'`, executes 10 deterministic sub-suites
   (solid large/sub-threshold fills, 4-edge + non-rectangular `RgnHandle` clips,
   odd pixel widths + 2-byte-aligned non-multiple-of-4 `rowBytes` `134`/`310`,
   all 9 bidirectional overlap vectors on screen and offscreen RAM, `CopyMask` +
   `maskRgn` + non-solid patterns, unsupported transfer modes + `InvertRect` +
   scaled `CopyBits`, multi-page `320x260` 32-bit + 16-bit + 8-bit `GWorld`s across
-  all `RAM<->Screen` and `RAM->RAM` directions, and `8x4` boundary geometry),
-  records per-suite and final `rgb24` + `raw32` 64-bit FNV-1a digests plus a
-  1-pixel RGB and pad-byte mismatch negative control (`PASS NEG_CONTROL`) to
+  all `RAM<->Screen` and `RAM->RAM` directions, `8x4` boundary geometry, exact
+  `63`/`64`/`65`-pixel solid-fill and simple-`srcCopy` threshold checks, and
+  32-bit/16-bit colored `srcXor`/`notSrcXor` 1st-draw + 2nd-draw restoration +
+  clipped-edge + border checks with a clipped pattern fill), records per-suite
+  and final `rgb24` + `raw32` 64-bit FNV-1a digests plus a 1-pixel RGB and
+  pad-byte mismatch negative control (`PASS NEG_CONTROL`) to
   `TestOut:qd_accel_probe.txt`, transitions title to `"QD Accel Done"`, awaits
   `'q'`, and exits cleanly to Finder.

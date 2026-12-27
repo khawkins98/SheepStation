@@ -326,10 +326,12 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [commit](https://github.com/twvd/snow/commit/f23dda7d781b317460cc4611fca4a65522bb4b98).
 - **Bill Cavalieri**, [sheepforce](https://github.com/billcavalieri/macemu/tree/sheepforce):
   keeping queued sound from running ahead, handling Pause and Stop safely, keeping the host's and
-  the Mac's rounding modes apart, and a stress test for programs that rewrite their own code.
+  the Mac's rounding modes apart, a stress test for programs that rewrite their own code, and
+  reporting median absolute deviation (MAD) timing spread for QuickDraw work.
   Source: [sound](https://github.com/billcavalieri/macemu/commit/cb4fa43758d0a6ac495f776cd8a94a377b306609),
   [rounding](https://github.com/billcavalieri/macemu/blob/31205ecfe9f48bf496c06638c25fe59edaee9685/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-fp-environment.hpp),
-  [stress test](https://github.com/billcavalieri/macemu/blob/6e90d26cde9eb59c268f1a6a7c650000ca02e186/guest/sheepbench/suite_mmu.c).
+  [stress test](https://github.com/billcavalieri/macemu/blob/6e90d26cde9eb59c268f1a6a7c650000ca02e186/guest/sheepbench/suite_mmu.c),
+  [timing spread](https://github.com/billcavalieri/macemu/commit/6e90d26cde9eb59c268f1a6a7c650000ca02e186).
 - **[xenia-canary](https://github.com/xenia-canary/xenia-canary)** (Herman S., Reality and
   Shuren81): faster vector arithmetic, and checking device access on both sides of a guest page
   boundary ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
@@ -505,10 +507,16 @@ to profiling instruction sequences and eliminating redundant work across them.
   and contributors) and **Ben Letchford and contributors**,
   [Systemless](https://github.com/benletchford/systemless): Mixed Mode callback checks verifying
   argument order, callback globals (`r2`) and restored caller state
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), plus colored `srcXor` and
+  `notSrcXor` QuickDraw fallback checks inspired by Sam's test.
   Source: [`cfm_mm68k.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/cfm_mm68k.c#L358-L468),
   [`check_mixedmode.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/tests/ppc-cfm/check_mixedmode.c),
-  [`mixed_mode.rs`](https://github.com/benletchford/systemless/blob/4364fa24d72260c537f0ac5c38a86228176f86eb/src/systems/macintosh/loader/ppc/tests/mixed_mode.rs#L1407-L1478).
+  [`mixed_mode.rs`](https://github.com/benletchford/systemless/blob/4364fa24d72260c537f0ac5c38a86228176f86eb/src/systems/macintosh/loader/ppc/tests/mixed_mode.rs#L1407-L1478),
+  [colored XOR](https://github.com/benletchford/systemless/commit/cc3e4553a8611d0bc582c5a43c212478e8d51fb2).
+- **startergo**, [startergo/ptolemy](https://github.com/startergo/ptolemy) (distinct from
+  dadanobel's Ptolemy): odd-left-edge textured triangle clipping checks with untouched guard
+  borders and FIFO marker progression (clean-room Rage128 tests only; proprietary assets excluded).
+  Source: [odd-left-edge clipping](https://github.com/startergo/ptolemy/commit/cdfe4f3df0ee5af9a11ce8792d860402afabf9b7).
 - **The [Granny Smith](https://github.com/pappadf/granny-smith) team**: notes that helped us test
   AppleTalk printing.
   Source: [LaserWriter notes](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md).
