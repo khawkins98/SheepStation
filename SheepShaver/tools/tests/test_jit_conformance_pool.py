@@ -421,9 +421,21 @@ class RunVectorsPoolTest(unittest.TestCase):
 
 
 class RunHexBatchTest(unittest.TestCase):
+    @staticmethod
+    def _fake_base_env(**extra: str) -> dict[str, str]:
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SYSTEMROOT"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        env.update(extra)
+        return env
+
+    @staticmethod
+    def _shebang() -> str:
+        return f"#!{sys.executable}\n" if len(sys.executable) < 120 else "#!/usr/bin/env python3\n"
+
     def _write_fake_binary(self, path: Path) -> None:
-        script = '''#!/usr/bin/env python3
-import os
+        script = self._shebang() + '''import os
 from pathlib import Path
 import sys
 
@@ -509,13 +521,12 @@ sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
             def prepare(item):
                 _name, lane, hx, dpc, skip, use_target = item
                 cmd = [str(fake_bin if use_target else other_bin), "--config", str(prefs)]
-                env = {
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                    "FAKE_SPAWN_LOG": str(spawn_log),
-                    "NS_TEST_HEX": hx,
-                    "NS_TEST_JIT": "1" if lane == "jit" else "0",
-                    "NS_TEST_REQUIRE_FPU_EXCEPTIONS": "1",
-                }
+                env = self._fake_base_env(
+                    FAKE_SPAWN_LOG=str(spawn_log),
+                    NS_TEST_HEX=hx,
+                    NS_TEST_JIT="1" if lane == "jit" else "0",
+                    NS_TEST_REQUIRE_FPU_EXCEPTIONS="1",
+                )
                 if dpc:
                     env["NS_JIT_DEBUG_PC"] = dpc
                 if skip:
@@ -591,13 +602,12 @@ sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
 
             def prepare(item):
                 _name, hx, extra = item
-                env = {
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                    "FAKE_SPAWN_LOG": str(spawn_log),
-                    "FAKE_SUPPRESS_FALLBACK_VEC": "v2",
-                    "NS_TEST_HEX": hx,
-                    "NS_TEST_JIT": "1",
-                }
+                env = self._fake_base_env(
+                    FAKE_SPAWN_LOG=str(spawn_log),
+                    FAKE_SUPPRESS_FALLBACK_VEC="v2",
+                    NS_TEST_HEX=hx,
+                    NS_TEST_JIT="1",
+                )
                 env.update(extra)
                 return [str(fake_bin), "--config", str(prefs)], env
 
@@ -646,12 +656,11 @@ sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
 
             def make_prepare(extra_env):
                 def prepare(item):
-                    env = {
-                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                        "FAKE_SPAWN_LOG": str(spawn_log),
-                        "NS_TEST_HEX": item[1],
-                        "NS_TEST_JIT": "1",
-                    }
+                    env = self._fake_base_env(
+                        FAKE_SPAWN_LOG=str(spawn_log),
+                        NS_TEST_HEX=item[1],
+                        NS_TEST_JIT="1",
+                    )
                     env.update(extra_env)
                     return [str(fake_bin), "--config", str(prefs)], env
                 return prepare
@@ -716,8 +725,7 @@ sys.stderr.write(f"REGDUMP: GPR3={hx} JIT={jit} SINGLE=1\\n")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_bin = root / "FakeSheepShaver"
-            script = '''#!/usr/bin/env python3
-import os
+            script = self._shebang() + '''import os
 from pathlib import Path
 import sys
 import time
@@ -766,12 +774,11 @@ sys.stderr.write(f"REGDUMP: GPR3={hx}\\n")
 
                         def prepare(item):
                             _i, lane, hx = item
-                            env = {
-                                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                                "NS_TEST_HEX": hx,
-                                "FAKE_LANE": lane,
-                                "FAKE_FAIL_HEX": fail_hx,
-                            }
+                            env = self._fake_base_env(
+                                NS_TEST_HEX=hx,
+                                FAKE_LANE=lane,
+                                FAKE_FAIL_HEX=fail_hx,
+                            )
                             return [str(fake_bin), "--config", str(prefs)], env
 
                         def score(item, _env, proc, exc):
@@ -865,12 +872,11 @@ sys.stderr.write(f"REGDUMP: GPR3={hx}\\n")
 
             def prepare(item):
                 _, hx = item
-                return [str(fake_bin), "--config", str(prefs)], {
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                    "FAKE_SPAWN_LOG": str(spawn_log),
-                    "NS_TEST_HEX": hx,
-                    "NS_TEST_JIT": "1",
-                }
+                return [str(fake_bin), "--config", str(prefs)], self._fake_base_env(
+                    FAKE_SPAWN_LOG=str(spawn_log),
+                    NS_TEST_HEX=hx,
+                    NS_TEST_JIT="1",
+                )
 
             def score(item, _env, proc, exc):
                 self.assertIsNone(exc)

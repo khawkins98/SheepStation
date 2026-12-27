@@ -13,10 +13,10 @@ static uint16_t s_skip_xo63[1024] = {0};
 static int s_skip_xo63_checked = 0;
 static uint16_t s_skip_xo19[1024] = {0};
 static int s_skip_xo19_checked = 0;
-static uint8_t s_skip_vxo[2048] = {0};
+static uint8_t skip_vxo[2048] = {0};
 static int s_skip_vxo_checked = 0;
 static bool s_skip_vxo_ov_set = false;
-static uint8_t s_skip_vao[64] = {0};
+static uint8_t skip_vao[64] = {0};
 static int s_skip_vao_checked = 0;
 static bool s_skip_vao_ov_set = false;
 
@@ -56,8 +56,8 @@ void ppc_jit_aarch64_reset_skips_for_test(void)
 	memset(s_skip_spr, 0, sizeof(s_skip_spr));
 	memset(s_skip_xo63, 0, sizeof(s_skip_xo63));
 	memset(s_skip_xo19, 0, sizeof(s_skip_xo19));
-	memset(s_skip_vxo, 0, sizeof(s_skip_vxo));
-	memset(s_skip_vao, 0, sizeof(s_skip_vao));
+	memset(skip_vxo, 0, sizeof(skip_vxo));
+	memset(skip_vao, 0, sizeof(skip_vao));
 	s_skip_opc_checked = 0;
 	s_skip_xo_checked = 0;
 	s_skip_spr_checked = 0;
@@ -126,22 +126,22 @@ bool ppc_jit_aarch64_set_skip_for_test(const char *key, const char *csv)
 		return true;
 	}
 	if (strcmp(key, "skip_vxo") == 0) {
-		memset(s_skip_vxo, 0, sizeof(s_skip_vxo));
+		memset(skip_vxo, 0, sizeof(skip_vxo));
 		s_skip_vxo_checked = 1;
 		s_skip_vxo_ov_set = true;
 		if (*csv) {
-			jit_parse_skip_csv(csv, s_skip_vxo, 2048);
-			jit_emit_skip_banner("NS_JIT_SKIP_VXO", "AltiVec sub-opcodes", s_skip_vxo, 2048);
+			jit_parse_skip_csv(csv, skip_vxo, 2048);
+			jit_emit_skip_banner("NS_JIT_SKIP_VXO", "AltiVec sub-opcodes", skip_vxo, 2048);
 		}
 		return true;
 	}
 	if (strcmp(key, "skip_vao") == 0) {
-		memset(s_skip_vao, 0, sizeof(s_skip_vao));
+		memset(skip_vao, 0, sizeof(skip_vao));
 		s_skip_vao_checked = 1;
 		s_skip_vao_ov_set = true;
 		if (*csv) {
-			jit_parse_skip_csv(csv, s_skip_vao, 64);
-			jit_emit_skip_banner("NS_JIT_SKIP_VAO", "AltiVec sub-opcodes", s_skip_vao, 64);
+			jit_parse_skip_csv(csv, skip_vao, 64);
+			jit_emit_skip_banner("NS_JIT_SKIP_VAO", "AltiVec sub-opcodes", skip_vao, 64);
 		}
 		return true;
 	}
@@ -171,14 +171,14 @@ bool jit_test_skip_any_vec_armed(void)
 {
 	if (s_skip_vxo_ov_set) {
 		for (int i = 0; i < 2048; i++)
-			if (s_skip_vxo[i]) return true;
+			if (skip_vxo[i]) return true;
 	} else {
 		const char *evx = getenv("NS_JIT_SKIP_VXO");
 		if (evx && *evx) return true;
 	}
 	if (s_skip_vao_ov_set) {
 		for (int i = 0; i < 64; i++)
-			if (s_skip_vao[i]) return true;
+			if (skip_vao[i]) return true;
 	} else {
 		const char *eva = getenv("NS_JIT_SKIP_VAO");
 		if (eva && *eva) return true;
@@ -3820,19 +3820,19 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			s_skip_vxo_checked = 1;
 			const char *env = getenv("NS_JIT_SKIP_VXO");
 			if (env && *env) {
-				jit_parse_skip_csv(env, s_skip_vxo, 2048);
-				jit_emit_skip_banner("NS_JIT_SKIP_VXO", "AltiVec sub-opcodes", s_skip_vxo, 2048);
+				jit_parse_skip_csv(env, skip_vxo, 2048);
+				jit_emit_skip_banner("NS_JIT_SKIP_VXO", "AltiVec sub-opcodes", skip_vxo, 2048);
 			}
 		}
 		if (!s_skip_vao_checked) {
 			s_skip_vao_checked = 1;
 			const char *env = getenv("NS_JIT_SKIP_VAO");
 			if (env && *env) {
-				jit_parse_skip_csv(env, s_skip_vao, 64);
-				jit_emit_skip_banner("NS_JIT_SKIP_VAO", "AltiVec sub-opcodes", s_skip_vao, 64);
+				jit_parse_skip_csv(env, skip_vao, 64);
+				jit_emit_skip_banner("NS_JIT_SKIP_VAO", "AltiVec sub-opcodes", skip_vao, 64);
 			}
 		}
-		if (s_skip_vxo[vxo]) return false;
+		if (skip_vxo[vxo]) return false;
 		switch (vxo) {
 		case 0: emit_vr_binop(jit, va, vb, vd, 0x4E208400u); return true; /* vaddubm ADD.16B */
 		case 64: emit_vr_binop(jit, va, vb, vd, 0x4E608400u); return true; /* vadduhm ADD.8H */
@@ -4261,7 +4261,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		/* (dead cases 1356/1420 removed: not real XOs; vslo=1036/vsro=1100 above.) */
 		default: break;
 		}
-		if (s_skip_vao[vao]) return false;
+		if (skip_vao[vao]) return false;
 		switch (vao) {
 		case 46: emit_vfp_fused(jit, va, vb, vc, vd, false); return true; /* vmaddfp */
 		case 47: emit_vfp_fused(jit, va, vb, vc, vd, true); return true; /* vnmsubfp */
