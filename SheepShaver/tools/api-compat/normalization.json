@@ -13,6 +13,7 @@
   {"field": "case.*.pcm*_addr", "class": "heap_pointer", "reason": "Guest PCM buffer address is wherever the Memory Manager placed it."},
   {"field": "offscreen_base_addr", "class": "heap_pointer", "reason": "Offscreen AGL surface buffer address is wherever the Memory Manager placed it."},
   {"field": "readpixels_*_addr", "class": "heap_pointer", "reason": "Guest glReadPixels buffer address is wherever the Memory Manager placed it."},
+  {"field": "case.*.qel*_addr", "class": "heap_pointer", "reason": "OS event queue element address returned by PPostEvent is wherever the Event Manager placed it."},
   {"field": "lease_token", "class": "lease_or_boot_id", "reason": "Host slot lease identity; never part of a probe result."},
   {"field": "boot_sig", "class": "lease_or_boot_id", "reason": "Host boot signature; never part of a probe result."}
  ]

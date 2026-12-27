@@ -43,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_ROOT = HERE
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import eventmgr_compat  # noqa: E402
 import filemgr_compat  # noqa: E402
 import gl_compat  # noqa: E402
 
@@ -57,6 +58,7 @@ FILEMGR_PROBE_ID = filemgr_compat.FILEMGR_PROBE_ID
 GL_PROBE_ID = gl_compat.GL_PROBE_ID
 GL_PROBE_SPECS = gl_compat.GL_PROBE_SPECS
 RENDERER_IDENTITY_FIELDS = gl_compat.RENDERER_IDENTITY_FIELDS
+EVENTMGR_PROBE_ID = eventmgr_compat.EVENTMGR_PROBE_ID
 
 HARDWARE = "hardware-ppc-922"
 FALLBACK = "sheepstation-guest-fallback"
@@ -115,7 +117,7 @@ PROTECTED_PATTERNS = (
     "input_seed",
     "probe_status",
     "self_check",
-) + filemgr_compat.FILEMGR_PROTECTED_PATTERNS + gl_compat.GL_PROTECTED_PATTERNS
+) + filemgr_compat.FILEMGR_PROTECTED_PATTERNS + gl_compat.GL_PROTECTED_PATTERNS + eventmgr_compat.PROTECTED_PATTERNS
 
 # The comparison axis itself: these name which route ran, so they differ between stores
 # by construction. They are validated against the store instead of being compared.
@@ -301,8 +303,13 @@ SOUND_PROBE_SPECS: dict[str, SoundProbeSpec] = {
 }
 
 FILEMGR_PROBE_SPECS = filemgr_compat.FILEMGR_PROBE_SPECS
+EVENTMGR_PROBE_SPECS = eventmgr_compat.EVENTMGR_PROBE_SPECS
 ALL_PROBE_IDS: tuple[str, ...] = (
-    tuple(PROBE_SPECS) + tuple(SOUND_PROBE_SPECS) + tuple(FILEMGR_PROBE_SPECS) + tuple(GL_PROBE_SPECS)
+    tuple(PROBE_SPECS)
+    + tuple(SOUND_PROBE_SPECS)
+    + tuple(FILEMGR_PROBE_SPECS)
+    + tuple(GL_PROBE_SPECS)
+    + tuple(EVENTMGR_PROBE_SPECS)
 )
 
 REQUIRED_SOUND_FIELDS = (
@@ -590,6 +597,8 @@ def synthesize_capture(
             probe_schema=PROBE_SCHEMA,
             environment=environment,
         )
+    if probe_id in EVENTMGR_PROBE_SPECS:
+        return eventmgr_compat.synthesize_capture(profile, probe_id, environment=environment)
     spec = PROBE_SPECS[probe_id]
     probe: dict[str, str] = {
         "schema": PROBE_SCHEMA,
@@ -794,6 +803,15 @@ def mutate_capture_byte(
             dump_bytes_fn=dump_bytes,
             keep_probe_digests=keep_probe_digests,
         )
+    if pid in EVENTMGR_PROBE_SPECS:
+        return eventmgr_compat.mutate_capture_byte(
+            out,
+            case_name,
+            region,
+            index,
+            keep_probe_digests=keep_probe_digests,
+            dump_bytes_fn=dump_bytes,
+        )
     spec = PROBE_SPECS[pid]
     case = next(c for c in spec.cases if c.name == case_name)
     buf = bytearray(dump_bytes(out, case_name))
@@ -862,7 +880,8 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
     snd_spec = SOUND_PROBE_SPECS.get(pid)
     fm_spec = FILEMGR_PROBE_SPECS.get(pid)
     gl_spec = GL_PROBE_SPECS.get(pid)
-    if qd_spec is None and snd_spec is None and fm_spec is None and gl_spec is None:
+    evt_spec = EVENTMGR_PROBE_SPECS.get(pid)
+    if qd_spec is None and snd_spec is None and fm_spec is None and gl_spec is None and evt_spec is None:
         bad("UNKNOWN_PROBE", "probe_id", f"value={pid!r}")
         return out
     expected_seed = (
@@ -871,7 +890,11 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
         else (
             snd_spec.input_seed
             if snd_spec is not None
-            else (fm_spec.input_seed if fm_spec is not None else gl_spec.input_seed)
+            else (
+                fm_spec.input_seed
+                if fm_spec is not None
+                else (gl_spec.input_seed if gl_spec is not None else evt_spec.input_seed)
+            )
         )
     )
     if probe.get("input_seed") != f"0x{expected_seed:08x}":
@@ -915,6 +938,18 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
             accelerated_profile=ACCELERATED,
             dump_bytes_fn=dump_bytes,
             bad=bad,
+        )
+        return out
+    if evt_spec is not None:
+        eventmgr_compat.check_eventmgr_capture(
+            capture,
+            evt_spec,
+            profile=profile,
+            hardware_profile=HARDWARE,
+            bad=bad,
+            dump_bytes_fn=dump_bytes,
+            first_difference_fn=first_difference,
+            capture_error_cls=CaptureError,
         )
         return out
     assert qd_spec is not None
