@@ -1123,6 +1123,14 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 extern "C" int ns_request_jit_profile_phase(int action, uint64 *epoch);
 
 #if NS_ENABLE_DIAGNOSTICS
+// Optional read-only callback registered by gfxaccel.cpp so standalone
+// rpc_server.cpp unit-test harnesses do not need to include gfxaccel.h or link
+// gfxaccel.cpp.
+static std::atomic<void (*)(int, uint64_t)> ns_rpc_qd_profile_phase_hook{nullptr};
+extern "C" void ns_rpc_register_qd_profile_phase_hook(void (*fn)(int, uint64_t)) {
+	ns_rpc_qd_profile_phase_hook.store(fn, std::memory_order_release);
+}
+
 static int ns_rpc_handle_profile_phase(rpc_connection_t *conn) {
 	int32_t action;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &action, RPC_TYPE_INVALID) < 0)
@@ -1130,6 +1138,8 @@ static int ns_rpc_handle_profile_phase(rpc_connection_t *conn) {
 	uint64 epoch = 0;
 	if (!ns_request_jit_profile_phase(action, &epoch))
 		return RPC_ERROR_GENERIC;
+	if (auto *qd_hook = ns_rpc_qd_profile_phase_hook.load(std::memory_order_acquire))
+		qd_hook(action, static_cast<uint64_t>(epoch));
 	fprintf(stderr, "[RPC] profile phase action=%d queued epoch=%llu\n",
 	        (int)action, (unsigned long long)epoch);
 	return RPC_ERROR_NO_ERROR;

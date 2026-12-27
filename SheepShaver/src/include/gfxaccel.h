@@ -13,6 +13,7 @@
 #define GFXACCEL_H
 
 #include "sysdeps.h"
+#include "ns_diagnostics_gate.h"
 
 struct NqdGuestFallbackRegs {
 	uint32 r4;
@@ -46,5 +47,12 @@ extern void NQDOnNativeDriverIO(uint32 import_table, uint32 command_code,
                                 uint32 command_kind, int16 driver_err);
 extern void NQDOnSnapshotRestore(uint32 import_table);
 extern void NQDResetForRestart(void);
+
+#if NS_ENABLE_DIAGNOSTICS
+// Read-only phase snapshot hook invoked by RPC_METHOD_PROFILE_PHASE (START=1,
+// STOP=2) so startup patterned-fill counters are separated from steady-state
+// interaction windows without altering admission or drawing semantics.
+extern "C" void NQDOnProfilePhase(int action, uint64_t epoch);
+#endif
 
 #endif /* GFXACCEL_H */
