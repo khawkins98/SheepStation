@@ -496,7 +496,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   [PocketBasilisk](https://github.com/LoetLuemmel/PocketBasilisk): timing mouse clicks inside Mac
   OS, separating keyboard layout mapping from key-hold duration (with discussion from Carl
   Björkman) for our keyboard tests
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/207)), splitting or coalescing
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/207),
+  [live 9.2.2 German KCHR tests](https://github.com/khawkins98/SheepStation/pull/262)), splitting or coalescing
   binary RPC replies across byte boundaries
   ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), verifying clean Ethernet
   state and zero stale callbacks across guest restarts
