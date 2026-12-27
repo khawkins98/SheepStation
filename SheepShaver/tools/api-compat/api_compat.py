@@ -40,11 +40,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 HERE = Path(__file__).resolve().parent
+DEFAULT_ROOT = HERE
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import filemgr_compat  # noqa: E402
-
-DEFAULT_ROOT = HERE
+import gl_compat  # noqa: E402
 
 CAPTURE_SCHEMA = "api-compat-capture-v1"
 PROBE_SCHEMA = "api-compat-probe-v1"
@@ -54,6 +54,9 @@ NORMALIZATION_SCHEMA = "api-compat-normalization-v1"
 QD_PROBE_ID = "qd-srccopy-clipped-padded-v1"
 SOUND_PROBE_ID = "snd-mgr-channel-callback-v1"
 FILEMGR_PROBE_ID = filemgr_compat.FILEMGR_PROBE_ID
+GL_PROBE_ID = gl_compat.GL_PROBE_ID
+GL_PROBE_SPECS = gl_compat.GL_PROBE_SPECS
+RENDERER_IDENTITY_FIELDS = gl_compat.RENDERER_IDENTITY_FIELDS
 
 HARDWARE = "hardware-ppc-922"
 FALLBACK = "sheepstation-guest-fallback"
@@ -112,7 +115,7 @@ PROTECTED_PATTERNS = (
     "input_seed",
     "probe_status",
     "self_check",
-) + filemgr_compat.FILEMGR_PROTECTED_PATTERNS
+) + filemgr_compat.FILEMGR_PROTECTED_PATTERNS + gl_compat.GL_PROTECTED_PATTERNS
 
 # The comparison axis itself: these name which route ran, so they differ between stores
 # by construction. They are validated against the store instead of being compared.
@@ -150,6 +153,7 @@ EMULATOR_HOST_KEYS = frozenset(
         "fastpath",
         "qd2d",
         "audio_out",
+        "opengl_spike",
     }
 )
 ATTESTATION_REQUIRED = ("operator", "machine", "captured_on", "medium")
@@ -298,7 +302,7 @@ SOUND_PROBE_SPECS: dict[str, SoundProbeSpec] = {
 
 FILEMGR_PROBE_SPECS = filemgr_compat.FILEMGR_PROBE_SPECS
 ALL_PROBE_IDS: tuple[str, ...] = (
-    tuple(PROBE_SPECS) + tuple(SOUND_PROBE_SPECS) + tuple(FILEMGR_PROBE_SPECS)
+    tuple(PROBE_SPECS) + tuple(SOUND_PROBE_SPECS) + tuple(FILEMGR_PROBE_SPECS) + tuple(GL_PROBE_SPECS)
 )
 
 REQUIRED_SOUND_FIELDS = (
@@ -578,6 +582,14 @@ def synthesize_capture(
         return filemgr_compat.synthesize_filemgr_capture(
             profile, FILEMGR_PROBE_SPECS[probe_id], environment=environment
         )
+    if probe_id in GL_PROBE_SPECS:
+        return gl_compat.synthesize_gl_capture(
+            profile,
+            GL_PROBE_SPECS[probe_id],
+            capture_schema=CAPTURE_SCHEMA,
+            probe_schema=PROBE_SCHEMA,
+            environment=environment,
+        )
     spec = PROBE_SPECS[probe_id]
     probe: dict[str, str] = {
         "schema": PROBE_SCHEMA,
@@ -772,6 +784,16 @@ def mutate_capture_byte(
             keep_probe_digests=keep_probe_digests,
             dump_bytes_fn=dump_bytes,
         )
+    if pid in GL_PROBE_SPECS:
+        return gl_compat.mutate_gl_capture_byte(
+            out,
+            GL_PROBE_SPECS[pid],
+            case_name,
+            region,
+            index,
+            dump_bytes_fn=dump_bytes,
+            keep_probe_digests=keep_probe_digests,
+        )
     spec = PROBE_SPECS[pid]
     case = next(c for c in spec.cases if c.name == case_name)
     buf = bytearray(dump_bytes(out, case_name))
@@ -839,13 +861,18 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
     qd_spec = PROBE_SPECS.get(pid)
     snd_spec = SOUND_PROBE_SPECS.get(pid)
     fm_spec = FILEMGR_PROBE_SPECS.get(pid)
-    if qd_spec is None and snd_spec is None and fm_spec is None:
+    gl_spec = GL_PROBE_SPECS.get(pid)
+    if qd_spec is None and snd_spec is None and fm_spec is None and gl_spec is None:
         bad("UNKNOWN_PROBE", "probe_id", f"value={pid!r}")
         return out
     expected_seed = (
         qd_spec.input_seed
         if qd_spec is not None
-        else (snd_spec.input_seed if snd_spec is not None else fm_spec.input_seed)
+        else (
+            snd_spec.input_seed
+            if snd_spec is not None
+            else (fm_spec.input_seed if fm_spec is not None else gl_spec.input_seed)
+        )
     )
     if probe.get("input_seed") != f"0x{expected_seed:08x}":
         bad("LAYOUT_MISMATCH", "input_seed", f"value={probe.get('input_seed')!r}")
@@ -877,6 +904,17 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
             dump_bytes_fn=dump_bytes,
             first_difference_fn=first_difference,
             capture_error_cls=CaptureError,
+        )
+        return out
+    if gl_spec is not None:
+        gl_compat.check_gl_capture(
+            capture,
+            gl_spec,
+            profile=profile,
+            hardware_profile=HARDWARE,
+            accelerated_profile=ACCELERATED,
+            dump_bytes_fn=dump_bytes,
+            bad=bad,
         )
         return out
     assert qd_spec is not None
@@ -1118,8 +1156,8 @@ def validate_catalogue(entries: list[dict[str, Any]]) -> None:
             raise CaptureError(f"catalogue profile/baseline must be one of {PROFILES}: {entry!r}")
         if entry["profile"] == entry["baseline"]:
             raise CaptureError(f"catalogue entry compares a profile with itself: {entry!r}")
-        if entry["field"] in AXIS_FIELDS:
-            raise CaptureError(f"catalogue may not except axis field {entry['field']!r}")
+        if entry["field"] in AXIS_FIELDS or entry["field"] in RENDERER_IDENTITY_FIELDS:
+            raise CaptureError(f"catalogue may not except axis or renderer identity field {entry['field']!r}")
         key = (entry["probe_id"], entry["profile"], entry["field"])
         if key in seen:
             raise CaptureError(f"duplicate catalogue key {key}")
@@ -1178,7 +1216,11 @@ def compare_captures(
         for e in catalogue
         if e["probe_id"] == probe_id and e["profile"] == profile and e["baseline"] == baseline_profile
     }
-    keys = sorted((set(b) | set(o)) - AXIS_FIELDS)
+    # Renderer identity fields (GL_VENDOR/RENDERER/VERSION/EXTENSIONS) are separated
+    # from cross-profile portable comparisons, while still compared within one profile
+    # during repeatability checks (baseline_profile == profile).
+    excluded = AXIS_FIELDS | (RENDERER_IDENTITY_FIELDS if baseline_profile != profile else frozenset())
+    keys = sorted((set(b) | set(o)) - excluded)
     for key in keys:
         bv, ov = b.get(key, _ABSENT), o.get(key, _ABSENT)
         entry = entries.get(key)

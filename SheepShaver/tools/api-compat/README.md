@@ -8,7 +8,11 @@ separated stores:
   offscreen QuickDraw `srcCopy` with padded rows;
 - [`ApiCompatSoundProbe`](../api-compat-sound-probe/README.md) (`snd-mgr-channel-callback-v1`):
   Sound Manager version, channel lifecycle, 16-bit/8-bit PCM ownership, callback order,
-  `flushCmd`/`quietCmd`, and invalid-call `OSErr` behavior.
+  `flushCmd`/`quietCmd`, and invalid-call `OSErr` behavior;
+- [`ApiCompatGLProbe`](../api-compat-gl-probe/README.md) (`gl-offscreen-compat-v1`): deterministic
+  offscreen AGL/OpenGL clear + scissor, orthographic quads, clipped flat-shaded triangles,
+  `glReadPixels` RGBA/BGRA readback, and `glGetError()` transitions with `GL_VENDOR` /
+  `GL_RENDERER` / `GL_VERSION` / `GL_EXTENSIONS` isolated as renderer identity metadata.
 
 Each remaining difference must either be explained in a catalogue or fail. The structure follows the
 "documented difference" approach that 32Silicon describes in
@@ -19,7 +23,8 @@ Each remaining difference must either be explained in a catalogue or fail. The s
 
 | Path | Contents |
 |---|---|
-| `api_compat.py` | Parser, analytic QuickDraw `srcCopy` and Sound Manager models, per-capture checks, comparator, `stage-run`/`check-repeats`, report and `ingest` CLI |
+| `api_compat.py` | Parser, analytic QuickDraw `srcCopy`, Sound Manager, and OpenGL (`gl_compat.py`) models, per-capture checks, comparator, `stage-run`/`check-repeats`, report and `ingest` CLI |
+| `gl_compat.py` | OpenGL compatibility pilot (`gl-offscreen-compat-v1`) pixel/error models and renderer-identity separation |
 | `references/hardware-ppc-922/` | Physical PowerPC Mac OS 9.2.2 captures only, each with an operator attestation. Currently an `UNMEASURED` marker |
 | `observations/sheepstation-guest-fallback/` | SheepStation guest fallback (`NS_SHEEPSTATION_DISPLAY_ACCEL=off` for QuickDraw; stock guest Mac OS 9.2.2 Sound Manager over emulated Core99 AWACS for Sound Manager) |
 | `observations/sheepstation-accelerated/` | SheepStation host-native accelerated path (`NS_SHEEPSTATION_DISPLAY_ACCEL=on` for QuickDraw; `UNMEASURED` for Sound Manager since native Sound Manager mixing is not implemented) |
@@ -77,6 +82,7 @@ To compare everything in the stores:
 ```sh
 python3 SheepShaver/tools/api-compat/api_compat.py report                                         # QuickDraw (default)
 python3 SheepShaver/tools/api-compat/api_compat.py report --probe-id snd-mgr-channel-callback-v1  # Sound Manager
+python3 SheepShaver/tools/api-compat/api_compat.py report --probe-id gl-offscreen-compat-v1       # OpenGL (Apple SW vs Hosted GL)
 python3 SheepShaver/tools/api-compat/api_compat.py report --require-hardware                      # exit 2 unless all 3 profiles match
 ```
 
@@ -126,5 +132,17 @@ SheepShaver/tools/ns-boot-lock.sh shared --purpose "api-compat sound pilot" -- \
   SheepShaver/e2e/.venv/bin/python SheepShaver/tools/api-compat/run_sound_live_922.py --run-dir /path/to/private/run
 ```
 
-Tests: `SheepShaver/tools/tests/test_api_compat.py` (registered in
+To run the live 9.2.2 `v02.28` OpenGL Apple SW vs Hosted OpenGL capture (2 repeats per route staged
+via `stage-run` and verified via `check-repeats`, filing both
+`observations/sheepstation-guest-fallback/gl-offscreen-compat-v1.json` and
+`observations/sheepstation-accelerated/gl-offscreen-compat-v1.json` while keeping
+`hardware-ppc-922` `UNMEASURED`):
+
+```sh
+SheepShaver/tools/ns-boot-lock.sh shared --purpose "api-compat gl pilot" -- \
+  SheepShaver/e2e/.venv/bin/python SheepShaver/tools/api-compat/run_gl_live_922.py --run-dir /path/to/private/run
+```
+
+Tests: `SheepShaver/tools/tests/test_api_compat.py` and
+`SheepShaver/tools/tests/test_api_compat_gl.py` (registered in
 `SheepShaver/mk/test-tools-ci.txt`).

@@ -1,5 +1,78 @@
 {
  "schema": "api-compat-difference-catalogue-v1",
  "comment": "Keyed by (probe_id, profile, field). Each entry records the baseline profile it is relative to, the expected (baseline) and observed values, evidence, rationale, review_trigger and status (accepted | open). An entry whose difference no longer reproduces fails the report as STALE_EXCEPTION.",
- "entries": []
+ "entries": [
+  {
+   "probe_id": "gl-offscreen-compat-v1",
+   "profile": "sheepstation-accelerated",
+   "field": "case.readpixels_rgba.center_rgba",
+   "baseline": "sheepstation-guest-fallback",
+   "expected": "ffff00ff",
+   "observed": "63fe19b4",
+   "evidence": "Live 9.2.2 v02.28 ApiCompatGLProbe comparison (Apple SW vs Hosted OpenGL) and SheepShaver/src/opengl_spike/opengl_spike.cpp:651-828",
+   "rationale": "F_glReadPixels is intentionally omitted from opengl_spike.cpp's dispatch allowlist while its guest memory ABI is unported, leaving the sentinel buffer unmodified.",
+   "review_trigger": "When F_glReadPixels is ported and admitted in SheepShaver/src/opengl_spike/opengl_spike.cpp",
+   "status": "accepted"
+  },
+  {
+   "probe_id": "gl-offscreen-compat-v1",
+   "profile": "sheepstation-accelerated",
+   "field": "case.readpixels_rgba.changed_bytes",
+   "baseline": "sheepstation-guest-fallback",
+   "expected": "1020",
+   "observed": "0",
+   "evidence": "Live 9.2.2 v02.28 ApiCompatGLProbe comparison (Apple SW vs Hosted OpenGL) and SheepShaver/src/opengl_spike/opengl_spike.cpp:651-828",
+   "rationale": "F_glReadPixels is intentionally omitted from opengl_spike.cpp's dispatch allowlist while its guest memory ABI is unported, so 0 sentinel bytes change on Hosted OpenGL (vs 1020/1024 bytes differing from the deterministic sentinel on Apple SW).",
+   "review_trigger": "When F_glReadPixels is ported and admitted in SheepShaver/src/opengl_spike/opengl_spike.cpp",
+   "status": "accepted"
+  },
+  {
+   "probe_id": "gl-offscreen-compat-v1",
+   "profile": "sheepstation-accelerated",
+   "field": "case.readpixels_rgba.pixels_sha256",
+   "baseline": "sheepstation-guest-fallback",
+   "expected": "34cfd029fad3bcac2285a3c2c669ac33dbf553c72814ae52a98020fa58359645",
+   "observed": "b357c6d05b3a1f7bce20b539eaf37a312a0f566270a08d81d6d8ed2b23cfe173",
+   "evidence": "Live 9.2.2 v02.28 ApiCompatGLProbe comparison (Apple SW vs Hosted OpenGL) and SheepShaver/src/opengl_spike/opengl_spike.cpp:651-828",
+   "rationale": "F_glReadPixels is intentionally omitted from opengl_spike.cpp's dispatch allowlist while its guest memory ABI is unported, so the buffer keeps its initial sentinel SHA-256 instead of the rendered RGBA yellow patch.",
+   "review_trigger": "When F_glReadPixels is ported and admitted in SheepShaver/src/opengl_spike/opengl_spike.cpp",
+   "status": "accepted"
+  },
+  {
+   "probe_id": "gl-offscreen-compat-v1",
+   "profile": "sheepstation-accelerated",
+   "field": "case.readpixels_bgra.center_rgba",
+   "baseline": "sheepstation-guest-fallback",
+   "expected": "00ffffff",
+   "observed": "63fe19b4",
+   "evidence": "Live 9.2.2 v02.28 ApiCompatGLProbe comparison (Apple SW vs Hosted OpenGL) and SheepShaver/src/opengl_spike/opengl_spike.cpp:651-828",
+   "rationale": "F_glReadPixels is intentionally omitted from opengl_spike.cpp's dispatch allowlist while its guest memory ABI is unported, leaving the sentinel buffer unmodified.",
+   "review_trigger": "When F_glReadPixels is ported and admitted in SheepShaver/src/opengl_spike/opengl_spike.cpp",
+   "status": "accepted"
+  },
+  {
+   "probe_id": "gl-offscreen-compat-v1",
+   "profile": "sheepstation-accelerated",
+   "field": "case.readpixels_bgra.changed_bytes",
+   "baseline": "sheepstation-guest-fallback",
+   "expected": "1024",
+   "observed": "0",
+   "evidence": "Live 9.2.2 v02.28 ApiCompatGLProbe comparison (Apple SW vs Hosted OpenGL) and SheepShaver/src/opengl_spike/opengl_spike.cpp:651-828",
+   "rationale": "F_glReadPixels is intentionally omitted from opengl_spike.cpp's dispatch allowlist while its guest memory ABI is unported, so 0 sentinel bytes change on Hosted OpenGL (vs 1024/1024 on Apple SW).",
+   "review_trigger": "When F_glReadPixels is ported and admitted in SheepShaver/src/opengl_spike/opengl_spike.cpp",
+   "status": "accepted"
+  },
+  {
+   "probe_id": "gl-offscreen-compat-v1",
+   "profile": "sheepstation-accelerated",
+   "field": "case.readpixels_bgra.pixels_sha256",
+   "baseline": "sheepstation-guest-fallback",
+   "expected": "f31d06c072e1ac043c3c4275fc9ccaea924a3823b0de6afd75a4c816bbe4005d",
+   "observed": "b357c6d05b3a1f7bce20b539eaf37a312a0f566270a08d81d6d8ed2b23cfe173",
+   "evidence": "Live 9.2.2 v02.28 ApiCompatGLProbe comparison (Apple SW vs Hosted OpenGL) and SheepShaver/src/opengl_spike/opengl_spike.cpp:651-828",
+   "rationale": "F_glReadPixels is intentionally omitted from opengl_spike.cpp's dispatch allowlist while its guest memory ABI is unported, so the buffer keeps its initial sentinel SHA-256 instead of the rendered BGRA yellow patch.",
+   "review_trigger": "When F_glReadPixels is ported and admitted in SheepShaver/src/opengl_spike/opengl_spike.cpp",
+   "status": "accepted"
+  }
+ ]
 }
