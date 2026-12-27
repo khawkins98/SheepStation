@@ -313,6 +313,82 @@ int main()
 		CHECK(NQDShapeDeclineTotalCount(mutated) != NQDShapeDeclineTotalCount(prof));
 	}
 
+	// Patterned-fill breakdown classification, size bucket boundaries,
+	// startup-vs-interaction delta subtraction, and mutant kills (Issue #205 S4).
+	{
+		// Pattern kind classification from accl_params+0x280.
+		CHECK(NQDClassifyPatternKind(0u) == NQD_PAT_MONO_1BIT);
+		CHECK(NQDClassifyPatternKind(1u) == NQD_PAT_COLOR_PIXPAT);
+		CHECK(NQDClassifyPatternKind(2u) == NQD_PAT_RGB_DITHER);
+		CHECK(NQDClassifyPatternKind(3u) == NQD_PAT_OTHER);
+		CHECK(NQDClassifyPatternKind(0xffffffffu) == NQD_PAT_OTHER);
+		CHECK(strcmp(NQDPatternKindName(NQD_PAT_MONO_1BIT), "mono_1bit") == 0);
+		CHECK(strcmp(NQDPatternKindName(NQD_PAT_COLOR_PIXPAT), "color_pixpat") == 0);
+		CHECK(strcmp(NQDPatternKindName(NQD_PAT_RGB_DITHER), "rgb_dither") == 0);
+		CHECK(strcmp(NQDPatternKindName(NQD_PAT_OTHER), "other") == 0);
+
+		// Transfer/pen mode classification: prefer pen_mode when in [8..15] so
+		// QuickDraw's notPatCopy (t=8, p=12) and notPatXor (t=10, p=14) stay distinct.
+		CHECK(NQDClassifyFillTransferMode(8u, 8u) == NQD_TMODE_PATCOPY);
+		CHECK(NQDClassifyFillTransferMode(9u, 9u) == NQD_TMODE_PATOR);
+		CHECK(NQDClassifyFillTransferMode(10u, 10u) == NQD_TMODE_PATXOR);
+		CHECK(NQDClassifyFillTransferMode(11u, 11u) == NQD_TMODE_PATBIC);
+		CHECK(NQDClassifyFillTransferMode(8u, 12u) == NQD_TMODE_NOTPATCOPY);
+		CHECK(NQDClassifyFillTransferMode(9u, 13u) == NQD_TMODE_NOTPATOR);
+		CHECK(NQDClassifyFillTransferMode(10u, 14u) == NQD_TMODE_NOTPATXOR);
+		CHECK(NQDClassifyFillTransferMode(11u, 15u) == NQD_TMODE_NOTPATBIC);
+		CHECK(NQDClassifyFillTransferMode(8u, 0u) == NQD_TMODE_PATCOPY);
+		CHECK(NQDClassifyFillTransferMode(40u, 40u) == NQD_TMODE_OTHER);
+
+		// Size bucket boundary checks (63/64, 1023/1024, 16383/16384).
+		CHECK(NQDClassifyPixelSizeBucket(0u) == NQD_SIZE_TINY);
+		CHECK(NQDClassifyPixelSizeBucket(63u) == NQD_SIZE_TINY);
+		CHECK(NQDClassifyPixelSizeBucket(64u) == NQD_SIZE_SMALL);
+		CHECK(NQDClassifyPixelSizeBucket(1023u) == NQD_SIZE_SMALL);
+		CHECK(NQDClassifyPixelSizeBucket(1024u) == NQD_SIZE_MEDIUM);
+		CHECK(NQDClassifyPixelSizeBucket(16383u) == NQD_SIZE_MEDIUM);
+		CHECK(NQDClassifyPixelSizeBucket(16384u) == NQD_SIZE_LARGE);
+		CHECK(NQDClassifyPixelSizeBucket(49152u) == NQD_SIZE_LARGE);
+
+		// Startup vs. steady-state delta subtraction and conservation invariants.
+		NQDPatternFillProfile startup = {};
+		NQDRecordPatternFillDecline(&startup, 1u, 8u, 8u, 416u, 900u);   // Finder startup PixPat small
+		NQDRecordPatternFillDecline(&startup, 0u, 10u, 14u, 352u, 700u); // Finder outline 1-bit notPatXor small
+		NQDRecordSolidFillSample(&startup, true, 4096u);
+		NQDRecordSolidFillSample(&startup, false, 36u);
+
+		NQDPatternFillProfile end = startup;
+		NQDRecordPatternFillDecline(&end, 0u, 8u, 8u, 49u, 500u);       // 1-bit patCopy tiny
+		NQDRecordPatternFillDecline(&end, 0u, 8u, 8u, 49152u, 1200u);   // 1-bit patCopy large
+		NQDRecordPatternFillDecline(&end, 1u, 8u, 8u, 49152u, 1100u);   // color PixPat patCopy large
+		NQDRecordPatternFillDecline(&end, 2u, 8u, 8u, 4096u, 800u);     // rgb_dither patCopy medium
+		NQDRecordSolidFillSample(&end, true, 49152u);
+
+		NQDPatternFillProfile delta = {};
+		CHECK(NQDPatternFillProfileDelta(startup, end, &delta));
+		CHECK(NQDPatternFillTotalCount(delta) == 4u);
+		CHECK(NQDPatternFillTotalPixels(delta) == 49u + 49152u + 49152u + 4096u);
+		CHECK(NQDPatternFillTotalRejectNs(delta) == 500u + 1200u + 1100u + 800u);
+		CHECK(delta.cells[NQD_PAT_MONO_1BIT][NQD_TMODE_PATCOPY][NQD_SIZE_TINY].count == 1u);
+		CHECK(delta.cells[NQD_PAT_MONO_1BIT][NQD_TMODE_PATCOPY][NQD_SIZE_LARGE].count == 1u);
+		CHECK(delta.cells[NQD_PAT_COLOR_PIXPAT][NQD_TMODE_PATCOPY][NQD_SIZE_LARGE].count == 1u);
+		CHECK(delta.cells[NQD_PAT_RGB_DITHER][NQD_TMODE_PATCOPY][NQD_SIZE_MEDIUM].count == 1u);
+		// Startup-only buckets subtract cleanly to zero in the interaction delta.
+		CHECK(delta.cells[NQD_PAT_COLOR_PIXPAT][NQD_TMODE_PATCOPY][NQD_SIZE_SMALL].count == 0u);
+		CHECK(delta.cells[NQD_PAT_MONO_1BIT][NQD_TMODE_NOTPATXOR][NQD_SIZE_SMALL].count == 0u);
+		CHECK(delta.solid_admitted[NQD_SIZE_LARGE] == 1u);
+		CHECK(delta.solid_admitted[NQD_SIZE_MEDIUM] == 0u);
+		CHECK(delta.solid_declined[NQD_SIZE_TINY] == 0u);
+
+		// Mutant kill: non-monotonic counter regression (after < before) MUST fail delta.
+		NQDPatternFillProfile bad_after = end;
+		bad_after.cells[NQD_PAT_COLOR_PIXPAT][NQD_TMODE_PATCOPY][NQD_SIZE_SMALL].count = 0u;
+		CHECK(!NQDPatternFillProfileDelta(startup, bad_after, &delta));
+		NQDPatternFillProfile bad_solid = end;
+		bad_solid.solid_admitted[NQD_SIZE_MEDIUM] = 0u;
+		CHECK(!NQDPatternFillProfileDelta(startup, bad_solid, &delta));
+	}
+
 	printf("test_nqd_geometry: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

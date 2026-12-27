@@ -51,6 +51,7 @@
 #include "audio.h"
 #include "webcam.h"
 #include "video.h"
+#include "gfxaccel.h"
 #include "adb.h"
 #include "disk.h"
 #include "extfs.h"
@@ -1130,6 +1131,7 @@ static int ns_rpc_handle_profile_phase(rpc_connection_t *conn) {
 	uint64 epoch = 0;
 	if (!ns_request_jit_profile_phase(action, &epoch))
 		return RPC_ERROR_GENERIC;
+	NQDOnProfilePhase(action, epoch);
 	fprintf(stderr, "[RPC] profile phase action=%d queued epoch=%llu\n",
 	        (int)action, (unsigned long long)epoch);
 	return RPC_ERROR_NO_ERROR;

@@ -343,6 +343,225 @@ static inline uint64_t NQDShapeDeclineTotalTimeNs(const NQDShapeDeclineProfile &
 	return prof.fillrect.time_ns + prof.bitblt.time_ns + prof.other.time_ns;
 }
 
+// Read-only patterned-fill measurement breakdown (Issue #205 Section 4).
+// Classifies declined non-solid FillRect calls by pattern type (accl_params+0x280),
+// QuickDraw transfer/pen mode, and requested pixel area bucket, without changing
+// any admission or drawing decision.
+enum NQDPatternKind {
+	NQD_PAT_MONO_1BIT = 0,
+	NQD_PAT_COLOR_PIXPAT = 1,
+	NQD_PAT_RGB_DITHER = 2,
+	NQD_PAT_OTHER = 3,
+	NQD_PAT_KIND_COUNT = 4
+};
+
+enum NQDTransferModeBucket {
+	NQD_TMODE_PATCOPY = 0,
+	NQD_TMODE_PATOR = 1,
+	NQD_TMODE_PATXOR = 2,
+	NQD_TMODE_PATBIC = 3,
+	NQD_TMODE_NOTPATCOPY = 4,
+	NQD_TMODE_NOTPATOR = 5,
+	NQD_TMODE_NOTPATXOR = 6,
+	NQD_TMODE_NOTPATBIC = 7,
+	NQD_TMODE_OTHER = 8,
+	NQD_TMODE_BUCKET_COUNT = 9
+};
+
+enum NQDSizeBucket {
+	NQD_SIZE_TINY = 0,   // < 64 px (below kNQDMinAccelPixels floor)
+	NQD_SIZE_SMALL = 1,  // 64..1023 px
+	NQD_SIZE_MEDIUM = 2, // 1024..16383 px
+	NQD_SIZE_LARGE = 3,  // >= 16384 px
+	NQD_SIZE_BUCKET_COUNT = 4
+};
+
+struct NQDPatternFillCell {
+	uint64_t count;
+	uint64_t pixels;
+	uint64_t reject_ns;
+};
+
+struct NQDPatternFillProfile {
+	NQDPatternFillCell cells[NQD_PAT_KIND_COUNT][NQD_TMODE_BUCKET_COUNT][NQD_SIZE_BUCKET_COUNT];
+	uint64_t solid_admitted[NQD_SIZE_BUCKET_COUNT];
+	uint64_t solid_admitted_pixels[NQD_SIZE_BUCKET_COUNT];
+	uint64_t solid_declined[NQD_SIZE_BUCKET_COUNT];
+	uint64_t solid_declined_pixels[NQD_SIZE_BUCKET_COUNT];
+};
+
+static inline NQDPatternKind NQDClassifyPatternKind(uint32_t pat_type_raw)
+{
+	switch (pat_type_raw) {
+	case 0u: return NQD_PAT_MONO_1BIT;
+	case 1u: return NQD_PAT_COLOR_PIXPAT;
+	case 2u: return NQD_PAT_RGB_DITHER;
+	default: return NQD_PAT_OTHER;
+	}
+}
+
+static inline const char *NQDPatternKindName(NQDPatternKind kind)
+{
+	switch (kind) {
+	case NQD_PAT_MONO_1BIT:    return "mono_1bit";
+	case NQD_PAT_COLOR_PIXPAT: return "color_pixpat";
+	case NQD_PAT_RGB_DITHER:   return "rgb_dither";
+	default:                   return "other";
+	}
+}
+
+// Mac OS 9 Native QuickDraw folds notPatCopy (12) -> transfer_mode=8 and
+// notPatXor (14) -> transfer_mode=10 while preserving the exact pat*/notPat*
+// mode in acclPenMode (8..15). Prefer pen_mode when it lies in [8..15], else
+// fall back to transfer_mode.
+static inline NQDTransferModeBucket NQDClassifyFillTransferMode(
+	uint32_t transfer_mode, uint32_t pen_mode)
+{
+	const uint32_t m = (pen_mode >= 8u && pen_mode <= 15u) ? pen_mode : transfer_mode;
+	switch (m) {
+	case 8u:  return NQD_TMODE_PATCOPY;
+	case 9u:  return NQD_TMODE_PATOR;
+	case 10u: return NQD_TMODE_PATXOR;
+	case 11u: return NQD_TMODE_PATBIC;
+	case 12u: return NQD_TMODE_NOTPATCOPY;
+	case 13u: return NQD_TMODE_NOTPATOR;
+	case 14u: return NQD_TMODE_NOTPATXOR;
+	case 15u: return NQD_TMODE_NOTPATBIC;
+	default:  return NQD_TMODE_OTHER;
+	}
+}
+
+static inline const char *NQDTransferModeBucketName(NQDTransferModeBucket mode)
+{
+	switch (mode) {
+	case NQD_TMODE_PATCOPY:    return "patCopy";
+	case NQD_TMODE_PATOR:      return "patOr";
+	case NQD_TMODE_PATXOR:     return "patXor";
+	case NQD_TMODE_PATBIC:     return "patBic";
+	case NQD_TMODE_NOTPATCOPY: return "notPatCopy";
+	case NQD_TMODE_NOTPATOR:   return "notPatOr";
+	case NQD_TMODE_NOTPATXOR:  return "notPatXor";
+	case NQD_TMODE_NOTPATBIC:  return "notPatBic";
+	default:                   return "other";
+	}
+}
+
+static inline NQDSizeBucket NQDClassifyPixelSizeBucket(uint64_t pixels)
+{
+	if (pixels < kNQDMinAccelPixels)
+		return NQD_SIZE_TINY;
+	if (pixels < 1024u)
+		return NQD_SIZE_SMALL;
+	if (pixels < 16384u)
+		return NQD_SIZE_MEDIUM;
+	return NQD_SIZE_LARGE;
+}
+
+static inline const char *NQDSizeBucketName(NQDSizeBucket bucket)
+{
+	switch (bucket) {
+	case NQD_SIZE_TINY:   return "tiny";
+	case NQD_SIZE_SMALL:  return "small";
+	case NQD_SIZE_MEDIUM: return "medium";
+	default:              return "large";
+	}
+}
+
+static inline void NQDRecordPatternFillDecline(NQDPatternFillProfile *prof,
+	uint32_t pat_type_raw, uint32_t transfer_mode, uint32_t pen_mode,
+	uint64_t pixels, uint64_t reject_ns)
+{
+	if (!prof)
+		return;
+	const NQDPatternKind pk = NQDClassifyPatternKind(pat_type_raw);
+	const NQDTransferModeBucket tm = NQDClassifyFillTransferMode(transfer_mode, pen_mode);
+	const NQDSizeBucket sb = NQDClassifyPixelSizeBucket(pixels);
+	NQDPatternFillCell &cell = prof->cells[pk][tm][sb];
+	cell.count++;
+	cell.pixels += pixels;
+	cell.reject_ns += reject_ns;
+}
+
+static inline void NQDRecordSolidFillSample(NQDPatternFillProfile *prof,
+	bool admitted, uint64_t pixels)
+{
+	if (!prof)
+		return;
+	const NQDSizeBucket sb = NQDClassifyPixelSizeBucket(pixels);
+	if (admitted) {
+		prof->solid_admitted[sb]++;
+		prof->solid_admitted_pixels[sb] += pixels;
+	} else {
+		prof->solid_declined[sb]++;
+		prof->solid_declined_pixels[sb] += pixels;
+	}
+}
+
+static inline uint64_t NQDPatternFillTotalCount(const NQDPatternFillProfile &prof)
+{
+	uint64_t total = 0;
+	for (unsigned p = 0; p < NQD_PAT_KIND_COUNT; ++p)
+		for (unsigned m = 0; m < NQD_TMODE_BUCKET_COUNT; ++m)
+			for (unsigned s = 0; s < NQD_SIZE_BUCKET_COUNT; ++s)
+				total += prof.cells[p][m][s].count;
+	return total;
+}
+
+static inline uint64_t NQDPatternFillTotalPixels(const NQDPatternFillProfile &prof)
+{
+	uint64_t total = 0;
+	for (unsigned p = 0; p < NQD_PAT_KIND_COUNT; ++p)
+		for (unsigned m = 0; m < NQD_TMODE_BUCKET_COUNT; ++m)
+			for (unsigned s = 0; s < NQD_SIZE_BUCKET_COUNT; ++s)
+				total += prof.cells[p][m][s].pixels;
+	return total;
+}
+
+static inline uint64_t NQDPatternFillTotalRejectNs(const NQDPatternFillProfile &prof)
+{
+	uint64_t total = 0;
+	for (unsigned p = 0; p < NQD_PAT_KIND_COUNT; ++p)
+		for (unsigned m = 0; m < NQD_TMODE_BUCKET_COUNT; ++m)
+			for (unsigned s = 0; s < NQD_SIZE_BUCKET_COUNT; ++s)
+				total += prof.cells[p][m][s].reject_ns;
+	return total;
+}
+
+static inline bool NQDPatternFillProfileDelta(
+	const NQDPatternFillProfile &before,
+	const NQDPatternFillProfile &after,
+	NQDPatternFillProfile *out)
+{
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	for (unsigned p = 0; p < NQD_PAT_KIND_COUNT; ++p) {
+		for (unsigned m = 0; m < NQD_TMODE_BUCKET_COUNT; ++m) {
+			for (unsigned s = 0; s < NQD_SIZE_BUCKET_COUNT; ++s) {
+				const NQDPatternFillCell &b = before.cells[p][m][s];
+				const NQDPatternFillCell &a = after.cells[p][m][s];
+				if (a.count < b.count || a.pixels < b.pixels || a.reject_ns < b.reject_ns)
+					return false;
+				out->cells[p][m][s].count = a.count - b.count;
+				out->cells[p][m][s].pixels = a.pixels - b.pixels;
+				out->cells[p][m][s].reject_ns = a.reject_ns - b.reject_ns;
+			}
+		}
+	}
+	for (unsigned s = 0; s < NQD_SIZE_BUCKET_COUNT; ++s) {
+		if (after.solid_admitted[s] < before.solid_admitted[s] ||
+		    after.solid_admitted_pixels[s] < before.solid_admitted_pixels[s] ||
+		    after.solid_declined[s] < before.solid_declined[s] ||
+		    after.solid_declined_pixels[s] < before.solid_declined_pixels[s])
+			return false;
+		out->solid_admitted[s] = after.solid_admitted[s] - before.solid_admitted[s];
+		out->solid_admitted_pixels[s] = after.solid_admitted_pixels[s] - before.solid_admitted_pixels[s];
+		out->solid_declined[s] = after.solid_declined[s] - before.solid_declined[s];
+		out->solid_declined_pixels[s] = after.solid_declined_pixels[s] - before.solid_declined_pixels[s];
+	}
+	return true;
+}
+
 static inline NQDDeclineClass NQDClassifyFillRectPolicy(
 	uint32_t dst_pixel_type, uint32_t dst_pixel_size,
 	uint32_t dst_cmp_count, uint32_t dst_cmp_size,
