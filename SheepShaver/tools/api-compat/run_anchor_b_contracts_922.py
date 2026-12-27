@@ -143,17 +143,23 @@ def build_exchange_disk(run_dir: Path, probe_bin: Path, mode: str) -> Path:
     hfs_home.mkdir(exist_ok=True)
     env = {**os.environ, "HOME": str(hfs_home)}
     tools = {n: shutil.which(n) for n in ("hmount", "hcopy", "humount")}
-    mnt = subprocess.run([str(tools["hmount"]), str(disk), "1"], env=env, text=True, capture_output=True)
+    mnt = subprocess.run(
+        [str(tools["hmount"]), str(disk), "1"], env=env, text=True, capture_output=True, timeout=60
+    )
     if mnt.returncode != 0:
         raise RuntimeError(f"hmount TestOut failed: {mnt.stdout}{mnt.stderr}")
     try:
         cp = subprocess.run(
-            [str(tools["hcopy"]), "-t", str(hint), f":{MODE_FILE}"], env=env, text=True, capture_output=True
+            [str(tools["hcopy"]), "-t", str(hint), f":{MODE_FILE}"],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
         )
         if cp.returncode != 0:
             raise RuntimeError(f"hcopy {MODE_FILE} failed: {cp.stdout}{cp.stderr}")
     finally:
-        subprocess.run([str(tools["humount"])], env=env, text=True, capture_output=True)
+        subprocess.run([str(tools["humount"])], env=env, text=True, capture_output=True, timeout=60)
     return disk
 
 
@@ -296,7 +302,9 @@ def run_arm(
         raise RuntimeError(f"guest DSErrCode/crash detected: {dserr.status}")
     fp = fast_path.receipts(boot_log, runner="anchor-b-contracts-922")
     ss_fp = subprocess.check_output(
-        [sys.executable, str(TOOLS / "diagnostics" / "ss-fastpath.py"), str(boot_log_path)], text=True
+        [sys.executable, str(TOOLS / "diagnostics" / "ss-fastpath.py"), str(boot_log_path)],
+        text=True,
+        timeout=60,
     ).strip()
     record["fastpath"] = ss_fp
     if fp.get("jitFastPathState") != "LIVE":

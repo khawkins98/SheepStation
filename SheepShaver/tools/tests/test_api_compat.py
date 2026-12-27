@@ -607,6 +607,7 @@ class StoresAndReport(unittest.TestCase):
             [sys.executable, str(STORE / "api_compat.py"), "report", "--root", str(self.tmp), "--require-hardware"],
             capture_output=True,
             text=True,
+            timeout=60,
             check=False,
         )
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)

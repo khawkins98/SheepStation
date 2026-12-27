@@ -405,7 +405,9 @@ def run_live(
         raise RuntimeError(f"guest DSErrCode/crash detected: {record['dserr']}")
     fp = fast_path.receipts(boot_log, runner="mixedmode-live-922")
     ss_fp = subprocess.check_output(
-        [sys.executable, str(TOOLS / "diagnostics" / "ss-fastpath.py"), str(boot_log_path)], text=True
+        [sys.executable, str(TOOLS / "diagnostics" / "ss-fastpath.py"), str(boot_log_path)],
+        text=True,
+        timeout=60,
     ).strip()
     record["fastpath"] = {"state": fp.get("jitFastPathState"), "ss_fastpath_cli": ss_fp}
     if fp.get("jitFastPathState") != "LIVE":
