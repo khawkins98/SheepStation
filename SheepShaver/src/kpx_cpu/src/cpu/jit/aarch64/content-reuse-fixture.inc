@@ -1,5 +1,6 @@
 #include "inval-alias-abi-fixture.inc"
 #include "irq-loop-exit-fixture.inc"
+#include "tb-rollover-fixture.inc"
 
 /* #2601 content-validated reuse: private NS_TEST_JIT fixture. It owns a
  * synthetic low-RAM mapping only; no guest, ROM or media. It runs the real
@@ -20,6 +21,11 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
     const char *irq_only = getenv("JIT_SELFTEST_IRQ_LOOP_ONLY");
     if (irq_only && strcmp(irq_only, "1") == 0)
         return jit_test_irq_loop_exits(ram, size, regs);
+#if defined(SHEEPSHAVER)
+    const char *tb_only = getenv("JIT_SELFTEST_TB_ROLLOVER_ONLY");
+    if (tb_only && strcmp(tb_only, "1") == 0)
+        return jit_test_tb_rollover(ram, size, regs);
+#endif
 #endif
     JitCompilerState jit{};
     const uint32_t base = jit_ram_guest_base(ram);
