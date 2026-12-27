@@ -14,6 +14,18 @@
  *      reserve_valid must clear to 0.
  *   3. PP=RW PTE (PP=2) TLB-miss -> fast-fill served + lwarx; stwcx.; bne- fusion.
  */
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#if defined(__APPLE__) && defined(__MACH__)
+#include <sys/ucontext.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <mach/thread_status.h>
+#else
+#include <ucontext.h>
+#endif
+
 extern "C" {
 extern guest_xlate_status_t (*ns_xlate_jit_test_data)(uint32_t ea, uint32_t width, bool store,
                                                       uint32_t msr, uint8_t **host);
@@ -21,6 +33,150 @@ void ns_xlate_jit_test_counts(uint64_t out[4]);
 }
 
 static uint64_t s_xlstwcx_unserved_calls = 0;
+
+/* #205 Section 2: hardware write-trap observer for stwu/stwux PTE-repair retry.
+ * Protects the isolated host page containing PA as PROT_READ while keeping a
+ * writable alias (Darwin mach_vm_remap) or toggling mprotect (Linux), so EVERY
+ * store transaction to PA traps once — catching duplicate same-value writes that
+ * final-memory assertions cannot distinguish. */
+struct XlStwcxWriteWatch {
+	uintptr_t page_lo;
+	uintptr_t page_hi;
+	uintptr_t alias_lo;
+	uintptr_t target_host;
+	volatile uint32_t writes_target;
+	volatile uint32_t writes_other;
+	volatile uint32_t last_val_be;
+	volatile uint32_t bad_insn;
+	volatile uintptr_t last_pc;
+	bool active;
+	struct sigaction prev_bus;
+	struct sigaction prev_segv;
+};
+
+static XlStwcxWriteWatch s_xlstwcx_ww = {};
+
+static void xlstwcx_write_watch_handler(int sig, siginfo_t *si, void *uctx)
+{
+	const uintptr_t fault = si ? (uintptr_t)si->si_addr : 0u;
+	if (!s_xlstwcx_ww.active || fault < s_xlstwcx_ww.page_lo || fault >= s_xlstwcx_ww.page_hi) {
+		struct sigaction sa = (sig == SIGBUS) ? s_xlstwcx_ww.prev_bus : s_xlstwcx_ww.prev_segv;
+		sigaction(sig, &sa, NULL);
+		return;
+	}
+	ucontext_t *uc = static_cast<ucontext_t *>(uctx);
+#if defined(__APPLE__) && defined(__MACH__) && defined(_STRUCT_ARM_THREAD_STATE64)
+	uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
+	uint64_t *x = uc->uc_mcontext->__ss.__x;
+#elif defined(__linux__) && defined(__aarch64__)
+	uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+	uint64_t *x = reinterpret_cast<uint64_t *>(uc->uc_mcontext.regs);
+#else
+	(void)uc;
+	s_xlstwcx_ww.bad_insn = 0xffffffffu;
+	mprotect((void *)s_xlstwcx_ww.page_lo, s_xlstwcx_ww.page_hi - s_xlstwcx_ww.page_lo,
+	         PROT_READ | PROT_WRITE);
+	return;
+#endif
+	const uint32_t insn = *(const uint32_t *)pc;
+	const bool is_str_uimm = (insn & 0xFFC00000u) == 0xB9000000u; /* STR Wt, [Xn, #uimm] */
+	const bool is_str_reg  = (insn & 0xFFE00C00u) == 0xB8200800u; /* STR Wt, [Xn, Xm/Wm, ext] */
+	const bool is_stur     = (insn & 0xFFE00C00u) == 0xB8000000u; /* STUR Wt, [Xn, #simm9] */
+	const bool is_stlr     = (insn & 0xFFFFFC00u) == 0x889FFC00u; /* STLR Wt, [Xn] */
+	if (!is_str_uimm && !is_str_reg && !is_stur && !is_stlr) {
+		s_xlstwcx_ww.bad_insn = insn;
+		mprotect((void *)s_xlstwcx_ww.page_lo, s_xlstwcx_ww.page_hi - s_xlstwcx_ww.page_lo,
+		         PROT_READ | PROT_WRITE);
+		return;
+	}
+	const unsigned rt = insn & 31u;
+	const uint32_t val = (rt == 31u) ? 0u : (uint32_t)x[rt];
+	if (s_xlstwcx_ww.alias_lo) {
+		*(volatile uint32_t *)(s_xlstwcx_ww.alias_lo + (fault - s_xlstwcx_ww.page_lo)) = val;
+	} else {
+		mprotect((void *)s_xlstwcx_ww.page_lo, s_xlstwcx_ww.page_hi - s_xlstwcx_ww.page_lo,
+		         PROT_READ | PROT_WRITE);
+		*(volatile uint32_t *)fault = val;
+		mprotect((void *)s_xlstwcx_ww.page_lo, s_xlstwcx_ww.page_hi - s_xlstwcx_ww.page_lo,
+		         PROT_READ);
+	}
+	if (fault == s_xlstwcx_ww.target_host) {
+		s_xlstwcx_ww.writes_target++;
+		s_xlstwcx_ww.last_val_be = val;
+		s_xlstwcx_ww.last_pc = pc;
+	} else {
+		s_xlstwcx_ww.writes_other++;
+	}
+#if defined(__APPLE__) && defined(__MACH__) && defined(_STRUCT_ARM_THREAD_STATE64)
+	arm_thread_state64_set_pc_fptr(uc->uc_mcontext->__ss, (void *)(pc + 4u));
+#elif defined(__linux__) && defined(__aarch64__)
+	uc->uc_mcontext.pc = pc + 4u;
+#endif
+}
+
+static bool xlstwcx_write_watch_arm(uint8_t *low_ram, uint32_t pa, size_t host_pg)
+{
+	memset(&s_xlstwcx_ww, 0, sizeof s_xlstwcx_ww);
+	const uintptr_t page_off = (uintptr_t)pa & ~(host_pg - 1u);
+	s_xlstwcx_ww.page_lo = (uintptr_t)(low_ram + page_off);
+	s_xlstwcx_ww.page_hi = s_xlstwcx_ww.page_lo + host_pg;
+	s_xlstwcx_ww.target_host = (uintptr_t)(low_ram + pa);
+#if defined(__APPLE__) && defined(__MACH__)
+	mach_vm_address_t alias = 0;
+	vm_prot_t cur_prot = 0, max_prot = 0;
+	if (mach_vm_remap(mach_task_self(), &alias, (mach_vm_size_t)host_pg, 0,
+	                  VM_FLAGS_ANYWHERE, mach_task_self(),
+	                  (mach_vm_address_t)s_xlstwcx_ww.page_lo, FALSE,
+	                  &cur_prot, &max_prot, VM_INHERIT_NONE) != KERN_SUCCESS)
+		return false;
+	if (mprotect((void *)(uintptr_t)alias, host_pg, PROT_READ | PROT_WRITE) != 0) {
+		mach_vm_deallocate(mach_task_self(), alias, (mach_vm_size_t)host_pg);
+		return false;
+	}
+	s_xlstwcx_ww.alias_lo = (uintptr_t)alias;
+#endif
+	struct sigaction sa = {};
+	sa.sa_sigaction = xlstwcx_write_watch_handler;
+	sa.sa_flags = SA_SIGINFO;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGBUS, &sa, &s_xlstwcx_ww.prev_bus) != 0 ||
+	    sigaction(SIGSEGV, &sa, &s_xlstwcx_ww.prev_segv) != 0) {
+#if defined(__APPLE__) && defined(__MACH__)
+		if (s_xlstwcx_ww.alias_lo)
+			mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)s_xlstwcx_ww.alias_lo,
+			                   (mach_vm_size_t)host_pg);
+#endif
+		return false;
+	}
+	s_xlstwcx_ww.active = true;
+	if (mprotect((void *)s_xlstwcx_ww.page_lo, host_pg, PROT_READ) != 0) {
+		s_xlstwcx_ww.active = false;
+		sigaction(SIGBUS, &s_xlstwcx_ww.prev_bus, NULL);
+		sigaction(SIGSEGV, &s_xlstwcx_ww.prev_segv, NULL);
+#if defined(__APPLE__) && defined(__MACH__)
+		if (s_xlstwcx_ww.alias_lo)
+			mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)s_xlstwcx_ww.alias_lo,
+			                   (mach_vm_size_t)host_pg);
+#endif
+		return false;
+	}
+	return true;
+}
+
+static void xlstwcx_write_watch_disarm(size_t host_pg)
+{
+	if (s_xlstwcx_ww.page_lo)
+		mprotect((void *)s_xlstwcx_ww.page_lo, host_pg, PROT_READ | PROT_WRITE);
+	s_xlstwcx_ww.active = false;
+	sigaction(SIGBUS, &s_xlstwcx_ww.prev_bus, NULL);
+	sigaction(SIGSEGV, &s_xlstwcx_ww.prev_segv, NULL);
+#if defined(__APPLE__) && defined(__MACH__)
+	if (s_xlstwcx_ww.alias_lo)
+		mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)s_xlstwcx_ww.alias_lo,
+		                   (mach_vm_size_t)host_pg);
+#endif
+	memset(&s_xlstwcx_ww, 0, sizeof s_xlstwcx_ww);
+}
 
 static guest_xlate_status_t xlstwcx_unserved_once(uint32_t ea, uint32_t width, bool store,
                                                   uint32_t msr, uint8_t **host)
@@ -377,19 +533,41 @@ bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registe
 
 	/* #205: unlike independent fault and hit trials, resume this same CPU
 	 * through rfi. With rS == rA, premature writeback changes the stored
-	 * value and a second execution hits a guard word. The guards detect
-	 * architectural effects, not duplicate identical bus transactions. */
+	 * value and a second execution hits a guard word. We also arm a real
+	 * PROT_READ hardware write-trap on PA's isolated host page to count
+	 * every store transaction during the fault and rfi retry phases
+	 * separately, excluding a duplicate store with the same final value.
+	 *
+	 * Explicit negative controls (unset in normal runs):
+	 *   JIT_SELFTEST_STWU_MUTANT=dup-retry-write   (emits extra same-value stw after update)
+	 *   JIT_SELFTEST_STWU_MUTANT=fault-phase-write (writes unchanged value to PA on RO fault)
+	 */
+	const char *stwu_mutant = getenv("JIT_SELFTEST_STWU_MUTANT");
+	const bool mut_dup_retry = stwu_mutant && strcmp(stwu_mutant, "dup-retry-write") == 0;
+	const bool mut_fault_write = stwu_mutant && strcmp(stwu_mutant, "fault-phase-write") == 0;
+	const size_t host_pg = (size_t)sysconf(_SC_PAGESIZE);
+
 	for (bool indexed : {false, true}) {
 		const uint32_t pc = base + (indexed ? 0x7900u : 0x7800u);
 		const uint32_t resume = pc + 0x40u;
 		const uint32_t delta = indexed ? 8u : 4u;
 		const uint32_t before = EA - delta;
 		put_ram(pc, indexed ? 0x7c84296eu : 0x94840004u); // stwux r4,r4,r5 or stwu r4,4(r4)
-		put_ram(pc + 4, 0x38e70001u); // addi r7,r7,1 counts completions
-		put_ram(pc + 8, BLR);
+		if (mut_dup_retry) {
+			/* Duplicate same-value store to EA after r4 updated to EA (r3 == before).
+			 * Final memory [PA], r4, r5, r7, and guard words stay identical to clean run;
+			 * only the hardware write-count trap catches writes_retry==2. */
+			put_ram(pc + 4,  0x90640000u); // stw r3, 0(r4)
+			put_ram(pc + 8,  0x38e70001u); // addi r7,r7,1
+			put_ram(pc + 12, BLR);
+		} else {
+			put_ram(pc + 4, 0x38e70001u); // addi r7,r7,1 counts completions
+			put_ram(pc + 8, BLR);
+		}
 		put_ram(resume, 0x4c000064u); // rfi uses the fault's SRR0/SRR1
 		h->set_pte_rw(h->ctx, false);
 		prep(pc, 0u, 0u, 0u, 0u, true);
+		raw[PPCR_GPR(3) / 4] = before;
 		raw[PPCR_GPR(4) / 4] = before;
 		raw[PPCR_GPR(5) / 4] = 8;
 		put_low(PA - delta, 0xaabbccddu);
@@ -398,27 +576,54 @@ bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registe
 			return raw[PPCR_GPR(5) / 4] == 8 &&
 			       get_low(PA - delta) == 0xaabbccddu && get_low(PA + delta) == 0x55667788u;
 		};
-		h->exec(h->ctx, pc);
-		uint32_t dsisr, dar, srr0, srr1;
-		h->read_fault_regs(h->ctx, &dsisr, &dar, &srr0, &srr1);
-		const uint32_t fault_ra = raw[PPCR_GPR(4) / 4];
-		const uint32_t fault_mem = get_low(PA);
-		const bool fault_ok = dsisr == 0x0a000000u && dar == EA && srr0 == pc &&
-		                      (srr1 & 0x10u) && fault_ra == before && fault_mem == 0x11223344u &&
-		                      raw[PPCR_GPR(7) / 4] == 0 && guards_ok();
-		if (fault_ok) {
-			h->set_pte_rw(h->ctx, true);
-			flush_all();
-			h->exec(h->ctx, resume);
+		const bool watch_ok = xlstwcx_write_watch_arm(h->low_ram, PA, host_pg);
+		uint32_t writes_fault = 0, other_fault = 0, bad_fault = 0;
+		uint32_t writes_retry = 0, other_retry = 0, bad_retry = 0, retry_val = 0;
+		uint32_t dsisr = 0, dar = 0, srr0 = 0, srr1 = 0;
+		uint32_t fault_ra = 0, fault_mem = 0;
+		bool fault_ok = false;
+		if (watch_ok) {
+			h->exec(h->ctx, pc);
+			if (mut_fault_write) {
+				/* Same-value write to PA during RO fault leaves fault_mem == 0x11223344. */
+				*(volatile uint32_t *)(h->low_ram + PA) = __builtin_bswap32(0x11223344u);
+			}
+			writes_fault = s_xlstwcx_ww.writes_target;
+			other_fault = s_xlstwcx_ww.writes_other;
+			bad_fault = s_xlstwcx_ww.bad_insn;
+			h->read_fault_regs(h->ctx, &dsisr, &dar, &srr0, &srr1);
+			fault_ra = raw[PPCR_GPR(4) / 4];
+			fault_mem = get_low(PA);
+			fault_ok = dsisr == 0x0a000000u && dar == EA && srr0 == pc &&
+			           (srr1 & 0x10u) && fault_ra == before && fault_mem == 0x11223344u &&
+			           raw[PPCR_GPR(7) / 4] == 0 && guards_ok() &&
+			           writes_fault == 0u && other_fault == 0u && bad_fault == 0u;
+			if (fault_ok) {
+				s_xlstwcx_ww.writes_target = 0;
+				s_xlstwcx_ww.writes_other = 0;
+				s_xlstwcx_ww.last_val_be = 0;
+				s_xlstwcx_ww.bad_insn = 0;
+				h->set_pte_rw(h->ctx, true);
+				flush_all();
+				h->exec(h->ctx, resume);
+				writes_retry = s_xlstwcx_ww.writes_target;
+				other_retry = s_xlstwcx_ww.writes_other;
+				bad_retry = s_xlstwcx_ww.bad_insn;
+				retry_val = __builtin_bswap32(s_xlstwcx_ww.last_val_be);
+			}
+			xlstwcx_write_watch_disarm(host_pg);
 		}
 		const uint32_t final_ra = raw[PPCR_GPR(4) / 4];
 		const uint32_t completed = raw[PPCR_GPR(7) / 4];
-		char detail[224];
+		char detail[288];
 		snprintf(detail, sizeof detail,
-		         "dsisr=%08x dar=%08x srr0=%08x srr1=%08x fault_ra=%08x fault_mem=%08x ra=%08x mem=%08x done=%u",
-		         dsisr, dar, srr0, srr1, fault_ra, fault_mem, final_ra, get_low(PA), completed);
+		         "dsisr=%08x dar=%08x srr0=%08x srr1=%08x fault_ra=%08x fault_mem=%08x ra=%08x mem=%08x done=%u writes_fault=%u writes_retry=%u other=%u bad=%08x",
+		         dsisr, dar, srr0, srr1, fault_ra, fault_mem, final_ra, get_low(PA), completed,
+		         writes_fault, writes_retry, other_fault + other_retry, bad_fault | bad_retry);
 		check_case(indexed ? "stwux-retry" : "stwu-retry",
-		           fault_ok && final_ra == EA && get_low(PA) == before && completed == 1 && guards_ok(), detail);
+		           watch_ok && fault_ok && final_ra == EA && get_low(PA) == before &&
+		           completed == 1 && guards_ok() && writes_fault == 0u && writes_retry == 1u &&
+		           other_retry == 0u && bad_retry == 0u && retry_val == before, detail);
 	}
 
 
