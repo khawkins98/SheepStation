@@ -46,7 +46,10 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
 
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor)
   - The renderer and guest library behind the optional Hosted OpenGL Preview. We changed the
-    renderer to work with Virtual Memory on; the guest library ships unchanged.
+    renderer to work with Virtual Memory on, enabled and hardened SheepRazor's compiled vertex
+    array (`glLockArraysEXT`/`glUnlockArraysEXT`) path
+    ([CVA enablement](https://github.com/khawkins98/SheepStation/pull/248)), and ship the guest
+    library unchanged.
     Source: [OpenGL](https://github.com/ibraud/SheepRazor/blob/781c3606810c3a98819b356e72b8605e73cb8994/SheepRazor/src/opengl/gl_context.cpp),
     [3D drawing](https://github.com/ibraud/SheepRazor/blob/781c3606810c3a98819b356e72b8605e73cb8994/SheepRazor/src/rave/rave_gpu.cpp),
     [guest library](https://github.com/ibraud/SheepRazor/blob/781c3606810c3a98819b356e72b8605e73cb8994/tools/gl/mkgllib.py).
@@ -235,8 +238,10 @@ to profiling instruction sequences and eliminating redundant work across them.
   [RetroBoot](https://github.com/amcchord/RetroBoot): the missing end marker that made Apple's
   sound software read too far, test cases for resetting fractional pointer motion and held inputs
   across capture changes and warm restarts
-  ([our fix](https://github.com/khawkins98/SheepStation/pull/207)), and Guest Tools cleanup checks
-  across warm restarts ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  ([our fix](https://github.com/khawkins98/SheepStation/pull/207),
+  [live recapture and restart checks](https://github.com/khawkins98/SheepStation/pull/253)), and
+  Guest Tools cleanup checks across warm restarts
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [patch](https://github.com/amcchord/ClassicMac/blob/88e9c39b6d2463832f653c0ab407508c99ca6161/powermac/openbios-sound-objects-terminator.patch),
   [`test_pointer.c`](https://github.com/amcchord/RetroBoot/blob/6f2d153497bd4474f0c62d276344552a29583242/presenter/tests/test_pointer.c#L201-L287),
   [`MachineDownloadTests.swift`](https://github.com/amcchord/ClassicMac/blob/980eb68d488446e0c9ca05b80b48367bf3e62626/app/Tests/ClassicMacTests/MachineDownloadTests.swift#L1071-L1087).
@@ -310,13 +315,16 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [`r128_reg.h`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-r128/-/blob/524f48c4f7c89564d9d041cf49cafcd07b657868/src/r128_reg.h).
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor): AltiVec rounding, gamepad
   mapping, removing timers safely, a 300-texture drawing test for our Hosted OpenGL checks
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), per-call OpenGL
-  benchmarking ideas for our profiling docs
-  ([our docs](https://github.com/khawkins98/SheepStation/pull/215)) and Hosted OpenGL CVA
-  benchmarks ([our CVA PR](https://github.com/khawkins98/SheepStation/pull/248)), checking guest PC
-  reporting on invalid opcodes and selectors
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/212)), and tracing Ethernet
-  multicast joins, leaves, and post-restart delivery
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209),
+  [texture-rebinding checks](https://github.com/khawkins98/SheepStation/pull/214)), per-call OpenGL
+  benchmarking ideas (`9f54a5ce`) for our profiling docs
+  ([our docs](https://github.com/khawkins98/SheepStation/pull/215)) and CVA benchmark methodology
+  ([benchmark harness](https://github.com/khawkins98/SheepStation/pull/248); the adapted
+  `gl_context.cpp` CVA code is credited under Code we adapted), checking guest PC reporting on
+  invalid opcodes and selectors
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/212),
+  [fail-stop PC reporting](https://github.com/khawkins98/SheepStation/pull/213)), and tracing
+  Ethernet multicast joins, leaves, and post-restart delivery
   ([our tests](https://github.com/khawkins98/SheepStation/pull/231)).
   Source: [rounding](https://github.com/ibraud/SheepRazor/commit/c663492868910ba524aa1f35d540fa70de54a757),
   [gamepads](https://github.com/ibraud/SheepRazor/blob/a7bcfd80fbcd0c861a686dd68fd7f61980783181/SheepRazor/src/gamepad/gamepad.cpp),
@@ -463,7 +471,8 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Tim McBride**, [Blue](https://github.com/mcbridet/Blue), and **Adam Lawson**,
   [Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9): design references for Seamless
   Mode, and Zac-OS-9's stale-frame probe checks behind our Hosted OpenGL frame-identity tests
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209),
+  [window-identity checks](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [Blue](https://github.com/mcbridet/Blue/commit/80bb5a81fcd90806182b0c9aa9de1e6173ccc7ce),
   [Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9/blob/a54809ce693927d5398482e48d589f2382aa97c9/tests/emulation/test_classic_probe.py#L91-L217).
 - **DieHard and macTron**, [Mac OS 9 Lives](http://forums.macos9lives.com/): the recommendations

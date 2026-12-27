@@ -63,10 +63,15 @@ uint32 RAMBase = 0, RAMSize = 0;
 #include "opengl_spike.cpp"
 
 static uint8_t ram[0x4000];
+static bool allow_xlate_fault = false;
 guest_xlate_status_t guest_xlate_data(uint32_t ea, uint32_t size, bool, uint32_t,
                                       uint8_t **out, uint32_t *, uint32_t *)
 {
-	assert(uint64_t(ea) + size <= sizeof(ram));
+	if (uint64_t(ea) + size > sizeof(ram)) {
+		if (allow_xlate_fault)
+			return GUEST_XLATE_UNSERVED;
+		assert(uint64_t(ea) + size <= sizeof(ram));
+	}
 	*out = ram + ea;
 	return GUEST_XLATE_OK;
 }
@@ -331,6 +336,43 @@ static void cva_lock_bounds()
 	OpenGLSpikeReset();
 }
 
+static void read_page_cache_bounds()
+{
+	opengl_spike::ReadPageCache cache;
+	uint8_t scratch[32] = {};
+	ram[0x1ff8] = 0x11;
+	ram[0x1fff] = 0x22;
+	ram[0x2000] = 0x33;
+	ram[0x2007] = 0x44;
+
+	// Single-page span stays inline (returns direct pointer into translated page).
+	const uint8_t *exact = cache.ReadInlineOrCopy(0, 0x1ff0u, 16u, scratch);
+	assert(exact == ram + 0x1ff0u);
+	assert(cache.ReadInlineOrCopy(0, 0x1010u, 0u, scratch) == ram + 0x1010u);
+
+	// Cross-page span copies into caller scratch.
+	const uint8_t *cross = cache.ReadInlineOrCopy(0, 0x1ff8u, 16u, scratch);
+	assert(cross == scratch && scratch[0] == 0x11 && scratch[7] == 0x22 &&
+	       scratch[8] == 0x33 && scratch[15] == 0x44);
+
+	// Guard against 32-bit uint32_t wrap in offset + size <= 4096u:
+	// - (ea=16, size=0xFFFFFFF0u) reaches exactly 2^32 (passes ea+size <= 2^32)
+	//   and wraps uint32_t(16 + 0xFFFFFFF0u) == 0 <= 4096u; must NOT return an
+	//   inline single-page pointer and must fail cleanly via ReadRam.
+	// - (ea=16, size=0xFFFFFFF8u) exceeds 2^32 and also wraps uint32_t(offset + size).
+	// - (ea=4, size=0xFFFFFFFCu) and (ea=0xFFC, size=0xFFFFF004u) also hit 2^32 wrap.
+	// Size big_scratch to sizeof(ram) because ReadRam copies valid leading pages
+	// before failing on the first unmapped page at 0x4000.
+	std::vector<uint8_t> big_scratch(sizeof(ram), 0);
+	allow_xlate_fault = true;
+	assert(cache.ReadInlineOrCopy(0, 0u, 16u, big_scratch.data()) == nullptr);
+	assert(cache.ReadInlineOrCopy(0, 16u, 0xFFFFFFF8u, big_scratch.data()) == nullptr);
+	assert(cache.ReadInlineOrCopy(0, 16u, 0xFFFFFFF0u, big_scratch.data()) == nullptr);
+	assert(cache.ReadInlineOrCopy(0, 4u, 0xFFFFFFFCu, big_scratch.data()) == nullptr);
+	assert(cache.ReadInlineOrCopy(0, 0x0FFCu, 0xFFFFF004u, big_scratch.data()) == nullptr);
+	allow_xlate_fault = false;
+}
+
 int main()
 {
 	rave_gpu::tried = true;
@@ -343,6 +385,7 @@ int main()
 	}
 	assert(opengl_spike::WriteRam(0, 0x3000, &value, 1) && ram[0x3000] == value);
 	assert(put_word({}, 0x3000, 1) && ram[0x3003] == 1);
+	read_page_cache_bounds();
 	batches();
 	retries();
 	textures();

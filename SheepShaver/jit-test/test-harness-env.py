@@ -7,6 +7,7 @@ emulated state, to prove that engine isolation has not bypassed the scorer.
 An owned copy selects three real vectors; full opcode coverage belongs to the
 separate authoritative suite, so corpus growth cannot exhaust this control's bound.
 """
+import fnmatch
 import os
 from pathlib import Path
 import re
@@ -152,6 +153,150 @@ sys.exit(p.returncode)
     print('HARNESS-ENV oracle missing rejected PASS')
 
 
+def parse_oracle_functions(source):
+    """Return {func_name: [case_label, ...]} for all *_oracle_expected() tables."""
+    tables = {}
+    for match in re.finditer(
+            r'^([a-zA-Z0-9_]+_oracle_expected)\(\)\s*\{(.*?)^\}',
+            source, re.M | re.S):
+        fn_name, body = match.group(1), match.group(2)
+        labels = []
+        in_arm = False
+        for raw in body.splitlines():
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            if line.startswith('case ') or line == 'esac':
+                in_arm = False
+                continue
+            if not in_arm:
+                if ')' not in line:
+                    continue
+                lhs, rhs = line.split(')', 1)
+                for pat in lhs.split('|'):
+                    pat = pat.strip()
+                    if pat and pat != '*':
+                        labels.append(pat)
+                if ';;' not in rhs:
+                    in_arm = True
+            elif ';;' in line:
+                in_arm = False
+        tables[fn_name] = labels
+    return tables
+
+
+def parse_guarded_oracle_calls(source):
+    """Return [(func_name, [guard_patterns_per_enclosing_case, ...]), ...]."""
+    calls = []
+    call_re = re.compile(r'\$\(([a-zA-Z0-9_]+_oracle_expected)\s+"\$name"\)')
+    case_stack = []
+    for raw in source.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line == 'case "$name" in':
+            case_stack.append(None)
+            continue
+        if not case_stack:
+            continue
+        if line == 'esac':
+            case_stack.pop()
+            continue
+        if case_stack[-1] is None:
+            if ')' not in line:
+                continue
+            lhs, rhs = line.split(')', 1)
+            pats = [p.strip() for p in lhs.split('|') if p.strip()]
+            case_stack[-1] = pats
+            for m in call_re.finditer(rhs):
+                calls.append((m.group(1), [list(layer) for layer in case_stack]))
+            if ';;' in rhs:
+                case_stack[-1] = None
+        else:
+            for m in call_re.finditer(line):
+                calls.append((m.group(1), [list(layer) for layer in case_stack]))
+            if line.endswith(';;'):
+                case_stack[-1] = None
+    return calls
+
+
+def check_oracle_prefix_guards(source):
+    """Assert every case label in every guarded *_oracle_expected() matches its outer guard(s)."""
+    tables = parse_oracle_functions(source)
+    guarded_calls = parse_guarded_oracle_calls(source)
+    assert len(guarded_calls) >= 15, (
+        f'expected >= 15 guarded *_oracle_expected calls, found {len(guarded_calls)}')
+    violations = []
+    total_labels = 0
+    for fn_name, guard_layers in guarded_calls:
+        assert fn_name in tables, f'guarded call to undefined oracle function {fn_name}'
+        labels = tables[fn_name]
+        assert labels, f'oracle function {fn_name} has no case labels'
+        total_labels += len(labels)
+        for label in labels:
+            for layer in guard_layers:
+                if not any(fnmatch.fnmatchcase(label, guard) for guard in layer):
+                    violations.append(
+                        f'{fn_name}: label {label!r} does not match outer guard {"|".join(layer)!r}')
+    if violations:
+        raise AssertionError(
+            'oracle prefix-guard drift detected:\n  ' + '\n  '.join(violations))
+    return len(guarded_calls), total_labels
+
+
+def test_oracle_prefix_guards(source):
+    # 1. Production run.sh must have zero unguarded oracle case labels.
+    n_funcs, n_labels = check_oracle_prefix_guards(source)
+    assert n_labels >= 800, f'unexpectedly few oracle labels parsed: {n_labels}'
+
+    # 2. Negative control (mutant 1): unguarded case label added to spr_oracle_expected().
+    mutant_label = source.replace(
+        '        mfspr_dsisr_dar) echo "13579BDF 2468ACE0" ;;',
+        '        mfspr_dsisr_dar) echo "13579BDF 2468ACE0" ;;\n'
+        '        rogue_unguarded_spr_vector) echo "DEADBEEF CAFEBABE" ;;',
+        1,
+    )
+    assert mutant_label != source
+    try:
+        check_oracle_prefix_guards(mutant_label)
+    except AssertionError as exc:
+        assert 'spr_oracle_expected' in str(exc) and 'rogue_unguarded_spr_vector' in str(exc), exc
+    else:
+        raise AssertionError('unguarded oracle label mutant was not caught')
+
+    # 3. Negative control (mutant 2): outer prefix guard narrowed so existing label skips oracle.
+    mutant_guard = source.replace(
+        '            fpscr_*) expected="$(fpscr_oracle_expected "$name")" ;;',
+        '            fpscr_exc_*) expected="$(fpscr_oracle_expected "$name")" ;;',
+        1,
+    )
+    assert mutant_guard != source
+    try:
+        check_oracle_prefix_guards(mutant_guard)
+    except AssertionError as exc:
+        assert 'fpscr_oracle_expected' in str(exc) and 'fpscr_fadd_fprf' in str(exc), exc
+    else:
+        raise AssertionError('narrowed outer prefix guard mutant was not caught')
+
+    # 4. Negative control (mutant 3): unguarded label inside nested alias-matrix oracle.
+    mutant_nested = source.replace(
+        'merge_unpack_oracle_expected() {\n    case "$1" in',
+        'merge_unpack_oracle_expected() {\n    case "$1" in\n'
+        '        av_wrong_prefix_case) echo "GPR5=00000000" ;;',
+        1,
+    )
+    assert mutant_nested != source
+    try:
+        check_oracle_prefix_guards(mutant_nested)
+    except AssertionError as exc:
+        assert 'merge_unpack_oracle_expected' in str(exc) and 'av_wrong_prefix_case' in str(exc), exc
+    else:
+        raise AssertionError('nested unguarded oracle label mutant was not caught')
+
+    print(f'HARNESS-ENV oracle prefix-guard drift + mutant kills PASS '
+          f'(functions={n_funcs}, labels={n_labels})')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='ss-harness-negative-') as tmp:
         root = Path(tmp)
@@ -212,6 +357,7 @@ sys.exit(p.returncode)
             raise AssertionError('zero native-block witness was accepted')
 
         test_oracle_and_regdump_controls(root, source, marker, wrapper)
+        test_oracle_prefix_guards(source)
     print('HARNESS-ENV PASS: isolated engines, identical dumps, corruption rejected')
 
 

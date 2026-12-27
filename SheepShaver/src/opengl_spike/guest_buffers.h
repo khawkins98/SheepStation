@@ -103,7 +103,7 @@ struct ReadPageCache {
 		if (!ea || uint64_t(ea) + size > (uint64_t(1) << 32))
 			return nullptr;
 		const uint32_t offset = ea & 4095u;
-		if (offset + size <= 4096u) {
+		if (size <= 4096u - offset) {
 			const uint8_t *page_host = TranslatePage(msr, ea & ~4095u);
 			return page_host ? page_host + offset : nullptr;
 		}
