@@ -60,11 +60,11 @@ silently compiling as NOP.
 ## Running
 
 ```bash
-# Full harness (legacy, authoritative gate — one process per vector)
+# Full harness (default batch mode — one process per mode)
 ./jit-test/run.sh
 
-# Full harness (batch mode — one process per mode, ~3s vs ~32s)
-NS_HARNESS_BATCH=1 ./jit-test/run.sh
+# Full harness (process-per-vector opt-out, pooled across NS_JIT_TEST_JOBS workers)
+NS_HARNESS_BATCH=0 ./jit-test/run.sh
 
 # Single vector (interpreter)
 NS_TEST_HEX="38600064 388000c8 7CA32214" NS_TEST_DUMP=1 src/Unix/SheepShaver
@@ -73,12 +73,17 @@ NS_TEST_HEX="38600064 388000c8 7CA32214" NS_TEST_DUMP=1 src/Unix/SheepShaver
 NS_TEST_HEX="38600064 388000c8 7CA32214" NS_TEST_DUMP=1 NS_TEST_JIT=1 src/Unix/SheepShaver
 ```
 
-## Batch mode (`NS_HARNESS_BATCH=1`)
+## Batch mode (`NS_HARNESS_BATCH=1`, default; `=0` opt-out)
 
-Opt-in mode that runs all vectors in **one emulator process per mode** (two total: one
-interpreter run, one JIT run) instead of spawning a fresh process per vector (~700 launches
-→ 2). Timing: **~3s vs ~32s** (legacy). The METRIC contract (`pass=N fail=N total=N score=N`)
-and per-vector REGDUMP content are identical in both modes.
+Default mode in `jit-test/run.sh` (`NS_HARNESS_BATCH` unset or `1`): runs all vectors in
+**one emulator process per mode** (two total: one interpreter run, one JIT run) instead of
+spawning a fresh process per vector per mode. Set `NS_HARNESS_BATCH=0` to opt out to
+process-per-vector execution (for single-process bisect or per-vector isolation checks).
+`SheepShaver/Makefile` intentionally does **not** export `NS_HARNESS_BATCH=1`, so plain
+`make test-jit` still runs all 32 per-spawn AltiVec/Scalar-FP conformance prerequisites and
+all stateful MMU/exception targets in full while `run.sh` runs its vector table in batch
+mode. The METRIC contract (`pass=N fail=N total=N score=N`) and per-vector REGDUMP
+content are identical in both modes.
 
 ### How batch mode works
 
@@ -144,9 +149,10 @@ real check.
 
 | Mode | When to use |
 |------|-------------|
-| `NS_HARNESS_BATCH=1 make test-jit` | Inner development loop — fast feedback after each change (~3s) |
-| `make test-jit` (legacy) | Authoritative gate — at least once per task/commit; process-per-vector isolation is the stronger contract |
-| `NS_HARNESS_KEEP=1 NS_HARNESS_BATCH=1 make test-jit` | Preserve REGDUMPs in `/tmp/` for manual auditing |
+| `NS_HARNESS_BATCH=1 make test-jit` | Inner development loop — fast feedback after each change (skips the 32 per-spawn AltiVec/Scalar-FP conformance targets) |
+| `make test-jit` | Authoritative gate — runs all 32 AltiVec/Scalar-FP conformance targets, stateful MMU/exception targets, and `run.sh` (batched by default) |
+| `NS_HARNESS_BATCH=0 make test-jit` | Full gate with process-per-vector opt-out in `run.sh` (stronger per-vector process isolation / bisect) |
+| `NS_HARNESS_KEEP=1 make test-jit` | Preserve REGDUMPs in `/tmp/` for manual auditing |
 
 ## FPSCR oracle and exception-enabled lane
 

@@ -144,18 +144,19 @@ fi
 # for the aarch64 JIT codegen. It does not affect the default Linux usage.
 NS_HARNESS_MODE="${NS_HARNESS_MODE:-interp}"
 
-# NS_HARNESS_BATCH=1 runs ALL vectors in ONE emulator process per mode (via the
-# binary's NS_TEST_HEX_FILE batch path) instead of spawning a fresh process per
-# vector per mode (~700 launches -> 2). The default (unset/0) is byte-identical to
-# the historical per-vector path. The scoring/diff logic and METRIC output are the
-# same in both; only HOW the REGDUMPs are produced differs.
+# NS_HARNESS_BATCH=1 (default) runs ALL vectors in ONE emulator process per mode
+# (via the binary's NS_TEST_HEX_FILE batch path) instead of spawning a fresh
+# process per vector per mode. Set NS_HARNESS_BATCH=0 to restore the
+# process-per-vector path (pooled via run_vectors_pool.py unless
+# NS_JIT_TEST_JOBS=1). The scoring/diff logic and METRIC output are the same in
+# both; only HOW the REGDUMPs are produced differs.
 #
 # Per-vector isolation: the batch path reuses one RAM mapping, CPU and JIT
 # session. It zeros RAM, resets registers and interpreter caches per vector,
 # and flushes the explicitly driven JIT cache. Runtime JIT dispatch is pinned
 # off below so the reference cannot retain native blocks at reused test PCs.
 # Compare per-vector REGDUMP content, not merely suite scores (see README).
-NS_HARNESS_BATCH="${NS_HARNESS_BATCH:-0}"
+NS_HARNESS_BATCH="${NS_HARNESS_BATCH:-1}"
 
 # Generous batch timeout: ONE process runs all vectors, so the per-vector 15s
 # ss_timeout above would kill it partway through. Mirror ss_timeout's portable
@@ -5969,6 +5970,54 @@ minmax_snan_oracle_expected() {
     esac
 }
 
+# Pure-bash single-line REGDUMP reader and case-insensitive field matcher.
+# Avoids ~47,500 per-vector wc/grep/diff/subshell forks across 1,500+ vectors.
+_read_regdump() {
+    _rd_lines=0
+    _rd_line=""
+    _rd_partial=0
+    local _tmp=""
+    while IFS= read -r _tmp; do
+        if [ "$_rd_lines" -eq 0 ]; then
+            _rd_line="$_tmp"
+        fi
+        _rd_lines=$((_rd_lines + 1))
+    done < "$1"
+    if [ -n "$_tmp" ]; then
+        _rd_partial=1
+    fi
+}
+
+_regdump_has_field_ci() {
+    local _n="$1" _p="$2" _l="$3" _f="$4" _fld="$5"
+    if [ "$_n" -eq 1 ] && [ "$_p" -eq 0 ]; then
+        local _restore=0 _ok=1
+        shopt -q nocasematch || _restore=1
+        shopt -s nocasematch
+        [[ " $_l " == *" $_fld "* ]] && _ok=0
+        if [ "$_restore" -eq 1 ]; then
+            shopt -u nocasematch
+        fi
+        return "$_ok"
+    fi
+    grep -qi " $_fld " "$_f"
+}
+
+_regdump_has_word_ci() {
+    local _n="$1" _p="$2" _l="$3" _f="$4" _fld="$5"
+    if [ "$_n" -eq 1 ] && [ "$_p" -eq 0 ]; then
+        local _restore=0 _ok=1
+        shopt -q nocasematch || _restore=1
+        shopt -s nocasematch
+        [[ " $_l " == *" $_fld "* ]] && _ok=0
+        if [ "$_restore" -eq 1 ]; then
+            shopt -u nocasematch
+        fi
+        return "$_ok"
+    fi
+    grep -qiE "(^| )$_fld( |$)" "$_f"
+}
+
 for name in "${TEST_ORDER[@]}"; do
     eval "hex=\"\${T_${name}}\""
     out1="$RUN_DIR/${name}-run1.txt"
@@ -5992,105 +6041,168 @@ for name in "${TEST_ORDER[@]}"; do
     fi
 
     if [ -s "$out1" ] && [ -s "$out2" ]; then
+        _read_regdump "$out1"
+        _n1="$_rd_lines"; _p1="$_rd_partial"; _l1="$_rd_line"
+        _read_regdump "$out2"
+        _n2="$_rd_lines"; _p2="$_rd_partial"; _l2="$_rd_line"
+
         oracle_ok=1
-        expected="$(fpscr_oracle_expected "$name")"
+        # Prefix-guard each oracle lookup to its vector family so unrelated vectors
+        # avoid subshell forks; keep every *_oracle_expected() table authoritative.
+        expected=""
+        case "$name" in
+            fpscr_*) expected="$(fpscr_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected" ]; then
             read -r expected_fpscr expected_cr expected_r4 expected_r5 <<< "$expected"
-            for observed in "$out1" "$out2"; do
-                if ! grep -qi " GPR6=$expected_fpscr " "$observed" ||
-                   ! grep -qi " CR=$expected_cr " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_fpscr" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "CR=$expected_cr"; then
                     echo "  ORACLE MISMATCH for $name: expected FPSCR(r6)=$expected_fpscr CR=$expected_cr" >&2
                     sed -n 's/^REGDUMP: .*GPR6=\([0-9A-Fa-f]*\).* CR=\([0-9A-Fa-f]*\) .*/    observed FPSCR(r6)=\1 CR=\2/p' "$observed" >&2
                     oracle_ok=0
                 fi
                 if [ -n "${expected_r4:-}" ] &&
-                   { ! grep -qi " GPR4=$expected_r4 " "$observed" ||
-                     ! grep -qi " GPR5=$expected_r5 " "$observed"; }; then
+                   { ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR4=$expected_r4" ||
+                     ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_r5"; }; then
                     echo "  ORACLE MISMATCH for $name: expected adjusted FPR1(r4:r5)=$expected_r4:$expected_r5" >&2
                     sed -n 's/^REGDUMP: .*GPR4=\([0-9A-Fa-f]*\) GPR5=\([0-9A-Fa-f]*\).*/    observed adjusted FPR1(r4:r5)=\1:\2/p' "$observed" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_spr="$(spr_oracle_expected "$name")"
+        expected_spr=""
+        case "$name" in
+            mfspr_*|sprg_*|srr_*|mfsr_*|mfsrin_*) expected_spr="$(spr_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_spr" ]; then
             read -r expected_gpr5 expected_gpr6 <<< "$expected_spr"
-            for observed in "$out1" "$out2"; do
-                if ! grep -qi " GPR5=$expected_gpr5 " "$observed" ||
-                   ! grep -qi " GPR6=$expected_gpr6 " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_gpr5" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_gpr6"; then
                     echo "  ORACLE MISMATCH for $name: expected SPR readback r5=$expected_gpr5 r6=$expected_gpr6" >&2
                     oracle_ok=0
                 fi
             done
         fi
 
-        expected_vscr_sat="$(vscr_sat_oracle_expected "$name")"
+        expected_vscr_sat=""
+        case "$name" in
+            av_vscr_sat_*) expected_vscr_sat="$(vscr_sat_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_vscr_sat" ]; then
-            for observed in "$out1" "$out2"; do
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
                 # One vector must yield one final register dump. A loose grep could
                 # accept an obsolete intermediate readback while the final mfvscr
                 # state is wrong, particularly in the batched output splitter.
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_vscr_sat " "$observed"; then
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_vscr_sat"; then
                     echo "  ORACLE MISMATCH for $name: expected VSCR[SAT] readback (r5)=$expected_vscr_sat" >&2
                     sed -n 's/^REGDUMP: .*GPR5=\([0-9A-Fa-f]*\) .*/    observed GPR5=\1/p' "$observed" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_vscr_nj="$(vscr_nj_oracle_expected "$name")"
+        expected_vscr_nj=""
+        case "$name" in
+            av_vscr_nj_*) expected_vscr_nj="$(vscr_nj_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_vscr_nj" ]; then
             read -r expected_nj expected_result <<< "$expected_vscr_nj"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_nj " "$observed" ||
-                   ! grep -qi " GPR6=$expected_result " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_nj" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_result"; then
                     echo "  ORACLE MISMATCH for $name: expected VSCR(r5)=$expected_nj result(r6)=$expected_result" >&2
                     sed -n 's/^REGDUMP: .*GPR5=\([0-9A-Fa-f]*\).*GPR6=\([0-9A-Fa-f]*\).*/    observed VSCR(r5)=\1 result(r6)=\2/p' "$observed" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_vscr_nj_minmax="$(vscr_nj_minmax_oracle_expected "$name")"
+        expected_vscr_nj_minmax=""
+        case "$name" in
+            av_vscr_nj_*) expected_vscr_nj_minmax="$(vscr_nj_minmax_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_vscr_nj_minmax" ]; then
             read -r expected_r5 expected_r6 expected_r7 expected_r8 expected_r9 <<< "$expected_vscr_nj_minmax"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_r5 " "$observed" ||
-                   ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                   ! grep -qi " GPR7=$expected_r7 " "$observed" ||
-                   ! grep -qi " GPR8=$expected_r8 " "$observed" ||
-                   ! grep -qi " GPR9=$expected_r9 " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_r5" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_r7" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR9=$expected_r9"; then
                     echo "  ORACLE MISMATCH for $name: expected NJ min/max(r5:r9)=$expected_r5:$expected_r6:$expected_r7:$expected_r8:$expected_r9" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_vscr_nj_estimate="$(vscr_nj_estimate_oracle_expected "$name")"
+        expected_vscr_nj_estimate=""
+        case "$name" in
+            av_vscr_nj_*) expected_vscr_nj_estimate="$(vscr_nj_estimate_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_vscr_nj_estimate" ]; then
             read -r expected_r5 expected_r6 expected_r7 expected_r8 expected_r9 <<< "$expected_vscr_nj_estimate"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_r5 " "$observed" ||
-                   ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                   ! grep -qi " GPR7=$expected_r7 " "$observed" ||
-                   ! grep -qi " GPR8=$expected_r8 " "$observed" ||
-                   ! grep -qi " GPR9=$expected_r9 " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_r5" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_r7" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR9=$expected_r9"; then
                     echo "  ORACLE MISMATCH for $name: expected NJ estimate(r5:r9)=$expected_r5:$expected_r6:$expected_r7:$expected_r8:$expected_r9" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_fp_compare="$(fp_compare_oracle_expected "$name")"
+        expected_fp_compare=""
+        case "$name" in
+            av_fp_cmp*) expected_fp_compare="$(fp_compare_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_fp_compare" ]; then
             read -r expected_r6 expected_r8 expected_r9 expected_r10 expected_cr <<< "$expected_fp_compare"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                   ! grep -qi " GPR8=$expected_r8 " "$observed" ||
-                   ! grep -qi " GPR9=$expected_r9 " "$observed" ||
-                   ! grep -qi " GPR10=$expected_r10 " "$observed" ||
-                   ! grep -qi " GPR7=$expected_cr " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR9=$expected_r9" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR10=$expected_r10" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_cr"; then
                     echo "  ORACLE MISMATCH for $name: expected lanes=$expected_r6/$expected_r8/$expected_r9/$expected_r10 CR=$expected_cr" >&2
 
                     oracle_ok=0
@@ -6108,13 +6220,18 @@ for name in "${TEST_ORDER[@]}"; do
                     oracle_ok=0
                 else
                     read -r expected_vscr expected_r6 expected_r7 expected_r8 expected_r9 <<< "$expected_pack_alias"
-                    for observed in "$out1" "$out2"; do
-                        if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                           ! grep -qi " GPR5=$expected_vscr " "$observed" ||
-                           ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                           ! grep -qi " GPR7=$expected_r7 " "$observed" ||
-                           ! grep -qi " GPR8=$expected_r8 " "$observed" ||
-                           ! grep -qi " GPR9=$expected_r9 " "$observed"; then
+                    for _arm in 1 2; do
+                        if [ "$_arm" -eq 1 ]; then
+                            observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                        else
+                            observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                        fi
+                        if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                           ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_vscr" ||
+                           ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                           ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_r7" ||
+                           ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8" ||
+                           ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR9=$expected_r9"; then
                             echo "  ORACLE MISMATCH for $name: expected VSCR=$expected_vscr bytes=$expected_r6/$expected_r7/$expected_r8/$expected_r9" >&2
                             oracle_ok=0
                         fi
@@ -6135,13 +6252,18 @@ for name in "${TEST_ORDER[@]}"; do
                 if [ -z "$expected_alias" ]; then
                     echo "  ORACLE MISSING for $name" >&2; oracle_ok=0
                 else
-                    for observed in "$out1" "$out2"; do
-                        if [ "$(wc -l < "$observed")" -ne 1 ]; then
+                    for _arm in 1 2; do
+                        if [ "$_arm" -eq 1 ]; then
+                            observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                        else
+                            observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                        fi
+                        if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ]; then
                             echo "  ORACLE MISMATCH for $name: expected exactly one REGDUMP" >&2
                             oracle_ok=0
                         fi
                         for field in $expected_alias; do
-                            if ! grep -qi " $field " "$observed"; then
+                            if ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "$field"; then
                                 echo "  ORACLE MISMATCH for $name: expected $field" >&2
                                 oracle_ok=0
                             fi
@@ -6150,80 +6272,122 @@ for name in "${TEST_ORDER[@]}"; do
                 fi
                 ;;
         esac
-        expected_directional_round="$(directional_round_oracle_expected "$name")"
+        expected_directional_round=""
+        case "$name" in
+            av_vrfi*) expected_directional_round="$(directional_round_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_directional_round" ]; then
             read -r expected_vscr expected_r6 expected_r7 expected_r8 expected_r9 <<< "$expected_directional_round"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_vscr " "$observed" ||
-                   ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                   ! grep -qi " GPR7=$expected_r7 " "$observed" ||
-                   ! grep -qi " GPR8=$expected_r8 " "$observed" ||
-                   ! grep -qi " GPR9=$expected_r9 " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_vscr" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_r7" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR9=$expected_r9"; then
                     echo "  ORACLE MISMATCH for $name: expected VSCR=$expected_vscr lanes=$expected_r6/$expected_r7/$expected_r8/$expected_r9" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_altivec_round="$(altivec_round_oracle_expected "$name")"
+        expected_altivec_round=""
+        case "$name" in
+            av_vrfin|av_vrfin_*) expected_altivec_round="$(altivec_round_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_altivec_round" ]; then
             read -r expected_r5 expected_r6 expected_r7 expected_r8 <<< "$expected_altivec_round"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_r5 " "$observed" ||
-                   ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                   ! grep -qi " GPR7=$expected_r7 " "$observed" ||
-                   ! grep -qi " GPR8=$expected_r8 " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_r5" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_r7" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8"; then
                     echo "  ORACLE MISMATCH for $name: expected vrfin(r5:r8)=$expected_r5:$expected_r6:$expected_r7:$expected_r8" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_altivec_minmax="$(altivec_minmax_oracle_expected "$name")"
+        expected_altivec_minmax=""
+        case "$name" in
+            av_vmaxfp_*|av_vminfp_*) expected_altivec_minmax="$(altivec_minmax_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_altivec_minmax" ]; then
             read -r expected_r5 expected_r6 expected_r7 expected_r8 <<< "$expected_altivec_minmax"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_r5 " "$observed" ||
-                   ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                   ! grep -qi " GPR7=$expected_r7 " "$observed" ||
-                   ! grep -qi " GPR8=$expected_r8 " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_r5" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_r7" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8"; then
                     echo "  ORACLE MISMATCH for $name: expected min/max(r5:r8)=$expected_r5:$expected_r6:$expected_r7:$expected_r8" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_minmax_snan="$(minmax_snan_oracle_expected "$name")"
+        expected_minmax_snan=""
+        case "$name" in
+            av_vmaxfp_*|av_vminfp_*) expected_minmax_snan="$(minmax_snan_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_minmax_snan" ]; then
             read -r expected_r5 expected_r6 expected_r7 expected_r8 expected_r9 <<< "$expected_minmax_snan"
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ] ||
-                   ! grep -qi " GPR5=$expected_r5 " "$observed" ||
-                   ! grep -qi " GPR6=$expected_r6 " "$observed" ||
-                   ! grep -qi " GPR7=$expected_r7 " "$observed" ||
-                   ! grep -qi " GPR8=$expected_r8 " "$observed" ||
-                   ! grep -qi " GPR9=$expected_r9 " "$observed"; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ] ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR5=$expected_r5" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR6=$expected_r6" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR7=$expected_r7" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR8=$expected_r8" ||
+                   ! _regdump_has_field_ci "$_on" "$_op" "$_ol" "$observed" "GPR9=$expected_r9"; then
                     echo "  ORACLE MISMATCH for $name: expected selected-NaN(r5:r9)=$expected_r5:$expected_r6:$expected_r7:$expected_r8:$expected_r9" >&2
                     oracle_ok=0
                 fi
             done
         fi
-        expected_gprs="$(gpr_oracle_expected "$name")"
+        expected_gprs=""
+        case "$name" in
+            rc1_*|fuzz_rlwinm_*|string_*) expected_gprs="$(gpr_oracle_expected "$name")" ;;
+        esac
         if [ -n "$expected_gprs" ]; then
-            for observed in "$out1" "$out2"; do
-                if [ "$(wc -l < "$observed")" -ne 1 ]; then
+            for _arm in 1 2; do
+                if [ "$_arm" -eq 1 ]; then
+                    observed="$out1"; _on="$_n1"; _op="$_p1"; _ol="$_l1"
+                else
+                    observed="$out2"; _on="$_n2"; _op="$_p2"; _ol="$_l2"
+                fi
+                if [ "$_on" -ne 1 ] || [ "$_op" -ne 0 ]; then
                     echo "  ORACLE MISMATCH for $name: expected exactly one REGDUMP" >&2
                     oracle_ok=0
                 fi
                 for field in $expected_gprs; do
-                    if ! grep -qiE "(^| )$field( |$)" "$observed"; then
+                    if ! _regdump_has_word_ci "$_on" "$_op" "$_ol" "$observed" "$field"; then
                         echo "  ORACLE MISMATCH for $name: expected $field" >&2
                         oracle_ok=0
                     fi
                 done
             done
         fi
-        if [ "$oracle_ok" = "1" ] && diff -q "$out1" "$out2" >/dev/null 2>&1; then
+        if [ "$oracle_ok" = "1" ] &&
+           { { [ "$_n1" -eq 1 ] && [ "$_p1" -eq 0 ] && [ "$_n2" -eq 1 ] && [ "$_p2" -eq 0 ] && [ "$_l1" = "$_l2" ]; } ||
+             diff -q "$out1" "$out2" >/dev/null 2>&1; }; then
             echo "METRIC opcode_${name}=1"
             PASS=$((PASS+1))
         else

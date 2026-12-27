@@ -1050,10 +1050,18 @@ esac
         self.assertNotIn("test-rom-compat-plan", calls)
         self.assertNotIn("GATE test-jit (batch)", result.stdout)
         self.assertIn("GATE test-jit (plain, authoritative): PASS", result.stdout)
+        task_lines = calls.splitlines()
+        build_idx = next(i for i, l in enumerate(task_lines) if l.endswith(" build-ss"))
+        jit_idx = next(i for i, l in enumerate(task_lines) if l.endswith(" -j 2 test-jit"))
+        self.assertLess(build_idx, jit_idx, task_lines)
         self.assertRegex(result.stdout, r"GATES task: PASS \(.*CI-certified: check-portable, test-rom-compat-plan")
         inner, inner_calls = self.run_tier(tier="inner", ci_steps=False, machine_ci=True)
         self.assertEqual(inner.returncode, 0, inner.stdout + inner.stderr)
         self.assertIn("GATE test-jit (batch): PASS", inner.stdout)
+        inner_lines = inner_calls.splitlines()
+        ibuild_idx = next(i for i, l in enumerate(inner_lines) if l.endswith(" build-ss"))
+        ijit_idx = next(i for i, l in enumerate(inner_lines) if l.endswith(" -j 2 test-jit"))
+        self.assertLess(ibuild_idx, ijit_idx, inner_lines)
         self.assertNotIn("CI-certified", inner.stdout)
 
     def test_ci_certified_steps_run_locally_when_ci_would_not(self):
