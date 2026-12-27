@@ -347,6 +347,44 @@ admission, unsupported-input, and fallback-recovery run
 | **Lifetime** | `SheepVar32` return trampoline lives for one `execute_macos_code` call; `NativeOp` `SheepRoutineDescriptor`s live from `ThunksInit()` to `ThunksExit()` ([`thunks.cpp:395-417`](../../SheepShaver/src/thunks.cpp)). Guest `RoutineDescriptor`s (`NewRoutineDescriptor` / `DisposeRoutineDescriptor`) and `PPCProcDescriptor` TVectors are guest-owned and must stay live and mapped across the entire callback. |
 | **Matching Workstream A comparison probe** | Existing `#209` offline harness (verified on both `NS_USE_JIT=0` and `NS_USE_JIT=1`): [`run-mixedmode-contract.py`](../../SheepShaver/jit-test/run-mixedmode-contract.py) driving `ns_test_mixedmode_contract()` ([`sheepshaver_glue_tests.cpp:4309-4457`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp)), checking nonzero callee TOC (`0xCAFEBABE`), argument order (`0x13572468`, `0x24681357`), `callee_r1 = caller_r1 - 64`, return value, restored caller `r1`/`r2`/`r3`/`r4`, and independent `mutate_toc` / `swap_args` negative controls. **Live 9.2.2 `v02.28` PEF probe (`VERIFIED`):** standalone trap-free [`mixedmode_live_probe.c`](../../SheepShaver/tools/guest-mixedmode-probe/mixedmode_live_probe.c) driven by [`run_mixedmode_live_922.py`](../../SheepShaver/e2e/run_mixedmode_live_922.py) (`os_version=0x0922`, `rom=v02.28`, `vm_state=on`, `binary_sha256=882bd5a5...`, `dserr=clean`, `ss-fastpath.py=LIVE`, `shutdown=exit_code=0 powerdown=True`) verifies both compiler-emitted (`real_rd`, `r2=0x0f1f3068`) and guest-owned synthetic-TOC (`synth_rd`, `r2=0xcafebabe != caller_r2`, `RoutineDescriptor` `0xAAFE`/v7/`kPowerPCISA`/`0x000003f1`) 2-arg `CallUniversalProc` callbacks, exact argument order and return values, 16-byte-aligned stack pointer (`callee_r1 == caller_r1 = 0x0f417de0`, observing that Mac OS 9's Mixed Mode Manager tail-dispatches `kPowerPCISA` UPPs via `bctr`), restored caller `r2`/`r1`, in-guest `neg_toc` (`0xcafebabf`) and `neg_swap` negative controls, and 6 host-side verifier mutant kills ([`test_mixedmode_live_probe.py`](../../SheepShaver/tools/tests/test_mixedmode_live_probe.py)). Original physical PPC 9.2.2 hardware execution remains `UNMEASURED`. |
 
+### Section 9B Second API Pilot: Sound Manager compatibility probe (`snd-mgr-channel-callback-v1`)
+
+To establish a reusable baseline before any future native Sound Manager mixing proposal is
+considered (with zero runtime C++ or audio mixing changes), Section 9B adds a second trap-free
+Retro68 guest probe ([`api_compat_sound_probe.c`](../../SheepShaver/tools/api-compat-sound-probe/api_compat_sound_probe.c))
+integrated directly into [`api_compat.py`](../../SheepShaver/tools/api-compat/api_compat.py) and
+driven by [`run_sound_live_922.py`](../../SheepShaver/tools/api-compat/run_sound_live_922.py):
+
+- **Coverage and determinism:** Records `SndSoundManagerVersion` (`0x03678000`) and
+  `Gestalt('snd ')` (`0x00001fff`), exercises `SndNewChannel` / `SndDisposeChannel`, sequential
+  16-bit stereo `ExtSoundHeader` (`extSH/22050Hz/2ch/16bit/1024f`) and 8-bit mono `SoundHeader`
+  (`stdSH/22050Hz/1ch/8bit/1024f`) `bufferCmd` playback interleaved with 4 deterministic
+  `callBackCmd` tokens (`0x1001`/`'SND1'` .. `0x1004`/`'SND4'`), `flushCmd` + `quietCmd`
+  cancellation (`0x2001`/`'FLSH'` flushed; post-quiet `0x2002`/`'QUIT'` delivered), safe
+  invalid-call `OSErr` codes (`bad_synth_err=-50`, `unknown_info_err=-32767`,
+  `null_chan_cmd_err=-205`, `null_chan_dispose_err=-205`), and pre/post SHA-256 + raw dump
+  verification of all three synthetic PCM buffers and 64-byte head/tail guards. No exact wall-clock
+  duration assertions exist (`ticks_start`, `ticks_end`, and `case.*.elapsed_ticks` are allowlisted
+  as `timestamp`).
+- **Live Mac OS 9.2.2 `v02.28` repeatability receipt (`VERIFIED`):** Two independent boots on
+  `newworld-native-product-v0228` (private APFS clones, shared `/tmp/ns-boot-flock`,
+  `NS_RTC_EPOCH=3879103029`, `vm_state=on` guest-controlled, `binary_sha256=1dacf5d4437980c8...`,
+  `build_id=macho-loaded-v1:7e4937cb93f9784c...`, `probe_sha256=effc7a5efeacd9a0...`,
+  `dserr=clean`, `ss-fastpath.py=LIVE`, `shutdown=exit_code=0 powerdown=True clean=True`) ran
+  stock guest Mac OS 9.2.2 Sound Manager over emulated Core99 AWACS/Screamer DBDMA
+  (`dev_awacs.cpp`) into SDL3 `disk` audio (`device_open=1`, `bursts=2`, `audible_bursts=1`,
+  `out_nonsilent=3666`, `peak=1303`, `pcm_nonzero_frames=3966` on both repeats). Staged via
+  `stage-run` and verified via `check-repeats`:
+  `REPEATABLE profile=sheepstation-guest-fallback runs=2 probe_id=snd-mgr-channel-callback-v1`
+  (zero non-allowlisted drift), ingested into
+  [`observations/sheepstation-guest-fallback/snd-mgr-channel-callback-v1.json`](../../SheepShaver/tools/api-compat/observations/sheepstation-guest-fallback/snd-mgr-channel-callback-v1.json).
+- **Explicit `UNMEASURED` boundaries:** `hardware_ppc_922=UNMEASURED` (no attested physical PowerPC
+  Mac OS 9.2.2 capture exists yet in `references/hardware-ppc-922/`) and
+  `sheepstation-accelerated=UNMEASURED` (native Sound Manager mixing is prospective / not
+  implemented, so `api_compat.py report --probe-id snd-mgr-channel-callback-v1` reports
+  `guest_to_guest=UNMEASURED hardware_ppc_922=UNMEASURED overall=INCOMPLETE` and never falsely
+  `PASS`).
+
 ---
 
 ## 4. Website visibility review notes (applied on `docs/205-native-services-visibility`)
