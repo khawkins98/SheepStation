@@ -20,7 +20,7 @@ BINARY = HERE.parent / 'src/Unix/SheepShaver'
 CONTROL_CASES = ('alu_add', 'alu_sub', 'av_vsro')
 
 
-def run(script, use_jit, expected_fail=0, retain_failure=True):
+def run(script, use_jit, expected_fail=0, retain_failure=True, return_output=False):
     # Keep inherited loader/toolchain settings, but make the test independent of
     # unrelated diagnostic switches; the production runner owns engine choice.
     env = {k: v for k, v in os.environ.items() if not k.startswith('NS_')}
@@ -68,12 +68,88 @@ def run(script, use_jit, expected_fail=0, retain_failure=True):
                 assert witness and int(witness[1]) > 0, 'alu_add has no native execution witness'
         print(f'HARNESS-ENV use_jit={use_jit} fail={expected_fail} total={total} PASS')
         passed = True
-        return dumps
+        return (dumps, output) if return_output else dumps
     finally:
         if passed or not retain_failure:
             shutil.rmtree(directory)
         else:
             print(f'HARNESS-ENV failure evidence retained: {directory}', file=sys.stderr)
+
+
+def run_oracle_case(script, env_overrides):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('NS_')}
+    env.update(NS_HARNESS_MODE='jit')
+    env.update(env_overrides)
+    proc = subprocess.run(['bash', str(script)], env=env, capture_output=True,
+                          text=True, timeout=180)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def test_oracle_and_regdump_controls(root, source, marker, wrapper):
+    oracle_cases = ('fpscr_fadd_fprf', 'av_vrfin', 'rc1_dead_lt_clear',
+                    'av_vscr_sat_vaddubs_clear')
+    script = root / 'jit-test/run.sh'
+    script.write_text(source.replace(
+        marker, f'TEST_ORDER=({" ".join(oracle_cases)})\n\n' + marker))
+
+    # 1. Real binary baseline passes all 4 oracle families (batch=1).
+    wrapper.unlink()
+    wrapper.symlink_to(BINARY)
+    rc, out = run_oracle_case(script, {'NS_HARNESS_BATCH': '1'})
+    assert rc == 0 and 'METRIC pass=4' in out and 'METRIC fail=0' in out, out[-2000:]
+    print('HARNESS-ENV oracle baseline PASS')
+
+    # 2. ORACLE MISMATCH: corrupt expected fields identically in BOTH arms so a
+    # diff-only scorer would pass vacuously. All 4 oracle checks must reject.
+    wrapper.unlink()
+    wrapper.write_text(f'''#!{sys.executable}
+import re, subprocess, sys
+p = subprocess.run([{str(BINARY)!r}, *sys.argv[1:]], capture_output=True)
+data = p.stdout + p.stderr
+# Flip GPR5/GPR6/CR values so fpscr, av_vrfin, av_vscr_sat, and rc1_dead_lt_clear mismatch.
+data = re.sub(rb'GPR5=[0-9a-fA-F]{{8}}', b'GPR5=deadbeef', data)
+data = re.sub(rb'GPR6=[0-9a-fA-F]{{8}}', b'GPR6=deadbeef', data)
+data = re.sub(rb'GPR3=[0-9a-fA-F]{{8}}', b'GPR3=deadbeef', data)
+sys.stdout.buffer.write(data)
+sys.exit(p.returncode)
+''')
+    wrapper.chmod(0o755)
+    rc, out = run_oracle_case(script, {'NS_HARNESS_BATCH': '1'})
+    assert rc == 1 and 'METRIC fail=4' in out, (rc, out[-2000:])
+    for name in oracle_cases:
+        assert f'ORACLE MISMATCH for {name}:' in out, (name, out[-2000:])
+    print('HARNESS-ENV oracle mismatch rejected PASS')
+
+    # 3. 2-line REGDUMP rejection (under NS_HARNESS_BATCH=0 where duplicate
+    # REGDUMP lines reach the file): both arms emit identical duplicate lines.
+    wrapper.write_text(f'''#!{sys.executable}
+import subprocess, sys
+p = subprocess.run([{str(BINARY)!r}, *sys.argv[1:]], capture_output=True)
+data = p.stdout + p.stderr
+for line in data.splitlines(keepends=True):
+    sys.stdout.buffer.write(line)
+    if line.startswith(b'REGDUMP:'):
+        sys.stdout.buffer.write(line)
+sys.exit(p.returncode)
+''')
+    wrapper.chmod(0o755)
+    script.write_text(source.replace(marker, 'TEST_ORDER=(av_vrfin)\n\n' + marker))
+    rc, out = run_oracle_case(script, {'NS_HARNESS_BATCH': '0', 'NS_JIT_TEST_JOBS': '1'})
+    assert rc == 1 and 'METRIC fail=1' in out and 'ORACLE MISMATCH for av_vrfin:' in out, (
+        rc, out[-2000:])
+    print('HARNESS-ENV 2-line REGDUMP rejected PASS')
+
+    # 4. ORACLE MISSING: synthetic av_pack_alias_* entry with no oracle tuple.
+    wrapper.unlink()
+    wrapper.symlink_to(BINARY)
+    script.write_text(source.replace(
+        marker,
+        'T_av_pack_alias_nonexistent_test="38600001"\n'
+        'TEST_ORDER=(av_pack_alias_nonexistent_test)\n\n' + marker))
+    rc, out = run_oracle_case(script, {'NS_HARNESS_BATCH': '1'})
+    assert rc == 1 and 'METRIC fail=1' in out and 'ORACLE MISSING for av_pack_alias_nonexistent_test' in out, (
+        rc, out[-2000:])
+    print('HARNESS-ENV oracle missing rejected PASS')
 
 
 def main():
@@ -115,7 +191,8 @@ sys.exit(p.returncode)
 '''
         wrapper.write_text(wrapper_source)
         wrapper.chmod(0o755)
-        damaged = run(harness / 'run.sh', '1', expected_fail=1)
+        damaged, damaged_out = run(harness / 'run.sh', '1', expected_fail=1, return_output=True)
+        assert '  DIFF for alu_add:' in damaged_out, damaged_out[-2000:]
         assert damaged['interp'] == baseline['interp']
         changed = [name for name, dump in damaged['jit'].items()
                    if dump != baseline['jit'][name]]
@@ -133,6 +210,8 @@ sys.exit(p.returncode)
             print('HARNESS-ENV zero native-block witness rejected PASS')
         else:
             raise AssertionError('zero native-block witness was accepted')
+
+        test_oracle_and_regdump_controls(root, source, marker, wrapper)
     print('HARNESS-ENV PASS: isolated engines, identical dumps, corruption rejected')
 
 
