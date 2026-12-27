@@ -6219,33 +6219,37 @@ fn extfs_root_spec_parses_formats_and_allows_readonly_preflight() {
         "ro:Work-Dir-1=/tmp/a"
     );
 
-    let dir =
+    let base =
         std::env::temp_dir().join(format!("siliconsheep-extfs-ro-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join("share");
+    let lib = base.join("library");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("vms.json"), b"[]").unwrap();
     let canonical = super::preflight_shared_folder_with_mode(&dir, true).unwrap();
     assert_eq!(canonical, dir.canonicalize().unwrap());
 
     // Borrowed StorageLock path (matching with_vm_storage_lease while running):
-    let vm_id = format!("extfs-root-lease-test-{}", std::process::id());
-    let vm_dir = crate::vm::vm_dir_for(&vm_id);
-    let _ = std::fs::remove_dir_all(&vm_dir);
-    std::fs::create_dir_all(&vm_dir).unwrap();
-    std::fs::write(vm_dir.join("prefs"), "").unwrap();
-    let lock = crate::vm::lock_storage(&vm_id).unwrap();
-    let (added_canon, added_spec) =
-        super::add_shared_folder_root_prefs_impl(&vm_id, &dir, Some("Archive"), true, &lock)
-            .unwrap();
-    assert_eq!(added_canon, canonical.to_string_lossy());
-    assert!(added_spec.starts_with("ro:Archive="));
-    let pf = crate::prefs::load_prefs(&vm_dir.join("prefs")).unwrap();
-    assert_eq!(pf.get_all("extfs_root"), vec![added_spec.as_str()]);
-    super::remove_shared_folder_root_prefs_impl(&vm_id, &added_canon, &lock).unwrap();
-    let pf_after = crate::prefs::load_prefs(&vm_dir.join("prefs")).unwrap();
-    assert!(pf_after.get_all("extfs_root").is_empty());
-    drop(lock);
-    let _ = std::fs::remove_dir_all(&vm_dir);
-    std::fs::remove_dir_all(&dir).unwrap();
+    crate::vm::test_with_library_root(&lib, || {
+        let vm_id = format!("extfs-root-lease-test-{}", std::process::id());
+        let vm_dir = crate::vm::vm_dir_for(&vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        std::fs::write(vm_dir.join("prefs"), "").unwrap();
+        let lock = crate::vm::lock_storage(&vm_id).unwrap();
+        let (added_canon, added_spec) =
+            super::add_shared_folder_root_prefs_impl(&vm_id, &dir, Some("Archive"), true, &lock)
+                .unwrap();
+        assert_eq!(added_canon, canonical.to_string_lossy());
+        assert!(added_spec.starts_with("ro:Archive="));
+        let pf = crate::prefs::load_prefs(&vm_dir.join("prefs")).unwrap();
+        assert_eq!(pf.get_all("extfs_root"), vec![added_spec.as_str()]);
+        super::remove_shared_folder_root_prefs_impl(&vm_id, &added_canon, &lock).unwrap();
+        let pf_after = crate::prefs::load_prefs(&vm_dir.join("prefs")).unwrap();
+        assert!(pf_after.get_all("extfs_root").is_empty());
+        drop(lock);
+    });
+    std::fs::remove_dir_all(&base).unwrap();
 }
 
 fn handed_over_test_volume() -> crate::vm::WritableVolume {
