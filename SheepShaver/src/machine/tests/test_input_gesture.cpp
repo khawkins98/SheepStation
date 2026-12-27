@@ -11,10 +11,12 @@
 #include "../../include/input_gesture.h"
 #include "../../include/usb_hid_mouse.h"
 
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct TraceEvent {
@@ -40,9 +42,10 @@ struct SimGuest {
 	bool direct_pointer_active = false;
 	uint64_t session_epoch = 1;
 	uint64_t takeover_seq = 0;
+	uint64_t cancel_seq = 0;
+	std::atomic<uint64_t> *external_cancel_seq = nullptr;
 	bool vm_sleeping = false;
 	bool stop_requested = false;
-	bool cancel_requested = false;
 	bool peer_disconnected = false;
 
 	/* Fault injection knobs */
@@ -80,7 +83,7 @@ struct SimGuest {
 		for (uint32_t dt = 0; dt < ms; ++dt) {
 			now_ms++;
 			if (trigger_cancel_at_ms && now_ms == trigger_cancel_at_ms)
-				cancel_requested = true;
+				cancel_seq++;
 			if (trigger_disconnect_at_ms && now_ms == trigger_disconnect_at_ms)
 				peer_disconnected = true;
 			if (trigger_takeover_at_ms && now_ms == trigger_takeover_at_ms)
@@ -212,9 +215,11 @@ static bool sim_read_obs(void *op, InputGestureGuestObs *out) {
 	out->direct_pointer_active = g->direct_pointer_active;
 	out->session_epoch = g->session_epoch;
 	out->takeover_seq = g->takeover_seq;
+	out->cancel_seq = g->external_cancel_seq
+		? g->external_cancel_seq->load(std::memory_order_acquire)
+		: g->cancel_seq;
 	out->vm_sleeping = g->vm_sleeping;
 	out->stop_requested = g->stop_requested;
-	out->cancel_requested = g->cancel_requested;
 	out->peer_disconnected = g->peer_disconnected;
 	return true;
 }
@@ -705,6 +710,83 @@ static void test_host_canvas_vs_guest_crsrpin_validation() {
 	printf("[PASS] host-canvas vs guest CrsrPin scaled pre-press validation (host>guest, host<guest, unpublished, post-conv)\n");
 }
 
+static void test_monotonic_cancel_seq_race_regression() {
+	/* Overflow-safe abs check (must be UBSan-clean for INT32_MIN). */
+	assert(input_gesture_detail::i32_abs(INT32_MIN) == UINT32_C(2147483648));
+	assert(input_gesture_detail::i32_abs(INT32_MAX) == UINT32_C(2147483647));
+	assert(input_gesture_detail::i32_abs(0) == 0u);
+
+	/* 1. Pre-entry handoff race: cancel_seq bumps between start-CAS snapshot and
+	 *    worker entering input_gesture_execute(). Must cancel immediately before
+	 *    any pointer move or button press. */
+	{
+		SimGuest g;
+		g.cancel_seq = 42;
+		InputGesturePlan plan = make_five_point_plan();
+		plan.has_baseline_cancel_seq = true;
+		plan.baseline_cancel_seq = g.cancel_seq;
+		/* Concurrent action:"cancel" arrives before worker starts executing! */
+		g.cancel_seq++;
+		InputGestureResult res;
+		input_gesture_execute(plan, make_ops(g), res);
+		assert(!res.ok && res.status == "cancelled" && res.reason == "cancelled");
+		assert(res.steps_completed == 0);
+		assert(g.move_calls == 0 && g.button_calls == 0);
+		assert(res.release_confirmed && !res.unconfirmed_release);
+
+		/* 2. Follow-up gesture starting at the bumped monotonic cancel_seq (never
+		 *    cleared/reset) completes cleanly without stale-cancel poisoning. */
+		plan.baseline_cancel_seq = g.cancel_seq;
+		InputGestureResult res2;
+		input_gesture_execute(plan, make_ops(g), res2);
+		assert(res2.ok && res2.status == "completed" && res2.steps_completed == 6);
+		assert(res2.release_confirmed && !res2.unconfirmed_release);
+	}
+
+	/* 3. Concurrent start/cancel race across threads: a monotonic atomic cancel_seq
+	 *    bumped while a gesture starts or runs is never cleared or lost. */
+	{
+		std::atomic<uint64_t> shared_cancel_seq{10};
+		std::atomic<bool> stop_canceller{false};
+		std::atomic<int> cancelled_count{0};
+		std::atomic<int> completed_count{0};
+
+		std::thread canceller([&]() {
+			while (!stop_canceller.load(std::memory_order_acquire)) {
+				shared_cancel_seq.fetch_add(1, std::memory_order_acq_rel);
+				std::this_thread::yield();
+			}
+		});
+
+		for (int iter = 0; iter < 64; ++iter) {
+			SimGuest g;
+			g.external_cancel_seq = &shared_cancel_seq;
+			InputGesturePlan plan = make_five_point_plan();
+			plan.has_baseline_cancel_seq = true;
+			plan.baseline_cancel_seq = shared_cancel_seq.load(std::memory_order_acquire);
+			InputGestureResult res;
+			input_gesture_execute(plan, make_ops(g), res);
+			const uint64_t seq_after = shared_cancel_seq.load(std::memory_order_acquire);
+			/* Monotonicity: sequence must never decrease or be cleared. */
+			assert(seq_after >= plan.baseline_cancel_seq);
+			if (res.status == "cancelled" && res.reason == "cancelled") {
+				assert(seq_after > plan.baseline_cancel_seq);
+				assert(res.release_confirmed && !res.unconfirmed_release && !g.mb_down);
+				cancelled_count.fetch_add(1, std::memory_order_relaxed);
+			} else {
+				assert(res.ok && res.status == "completed");
+				completed_count.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+
+		stop_canceller.store(true, std::memory_order_release);
+		canceller.join();
+		assert(cancelled_count.load() > 0);
+	}
+
+	printf("[PASS] monotonic cancel_seq start/cancel race regression & overflow-safe i32_abs\n");
+}
+
 int main() {
 	test_pre_press_validation_rejects_invalid_plans();
 	test_five_point_stroke_and_poll_gap_preservation();
@@ -712,6 +794,7 @@ int main() {
 	test_mutant_kill_controls();
 	test_linear_bresenham_mode_and_restart_isolation();
 	test_host_canvas_vs_guest_crsrpin_validation();
+	test_monotonic_cancel_seq_race_regression();
 	printf("ALL test_input_gesture CHECKS PASSED\n");
 	return 0;
 }

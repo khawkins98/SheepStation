@@ -79,6 +79,10 @@ struct InputGesturePlan {
 	int32_t stall_timeout_ms = INPUT_GESTURE_DEFAULT_STALL_MS;
 	int32_t wall_timeout_ms = INPUT_GESTURE_DEFAULT_WALL_MS;
 	bool allow_held_end = false;
+	/* Optional monotonic cancel baseline captured atomically at gesture start
+	 * so a cancel arriving before worker entry is never missed. */
+	bool has_baseline_cancel_seq = false;
+	uint64_t baseline_cancel_seq = 0;
 };
 
 struct InputGestureGuestObs {
@@ -91,16 +95,16 @@ struct InputGestureGuestObs {
 	int32_t mtemp_y = 0;
 	uint32_t guest_ticks = 0;
 	bool mb_readable = false;
-	bool mb_down = false;              /* true iff MBState [$0172] == 0 */
+	bool mb_down = false;              /* true iff bit 7 of MBState [$0172] == 0 */
 	bool usb_configured = false;
 	uint64_t usb_reports_sent = 0;
 	bool usb_has_pending = false;
 	bool direct_pointer_active = false;
 	uint64_t session_epoch = 0;
 	uint64_t takeover_seq = 0;
+	uint64_t cancel_seq = 0;
 	bool vm_sleeping = false;
 	bool stop_requested = false;
-	bool cancel_requested = false;
 	bool peer_disconnected = false;
 };
 
@@ -351,8 +355,8 @@ static inline std::string json_escape(const std::string &s) {
 	return out;
 }
 
-static inline int32_t i32_abs(int32_t v) {
-	return v < 0 ? -v : v;
+static inline uint32_t i32_abs(int64_t v) {
+	return static_cast<uint32_t>(v < 0 ? -v : v);
 }
 
 } /* namespace input_gesture_detail */
@@ -662,20 +666,23 @@ namespace input_gesture_detail {
 static inline bool cursor_agreed_at(const InputGestureGuestObs &obs,
                                     int32_t tx, int32_t ty,
                                     int32_t tol_px) {
-	if (!obs.guest_readable)
+	if (!obs.guest_readable || tol_px < 0)
 		return false;
 	/* Binding #228 rule: Mouse [$0830] == RawMouse [$082C] == MTemp [$0828] */
 	if (obs.mouse_x != obs.raw_mouse_x || obs.mouse_y != obs.raw_mouse_y)
 		return false;
 	if (obs.mouse_x != obs.mtemp_x || obs.mouse_y != obs.mtemp_y)
 		return false;
-	return i32_abs(obs.mouse_x - tx) <= tol_px &&
-	       i32_abs(obs.mouse_y - ty) <= tol_px;
+	return i32_abs(static_cast<int64_t>(obs.mouse_x) - static_cast<int64_t>(tx)) <=
+	           static_cast<uint32_t>(tol_px) &&
+	       i32_abs(static_cast<int64_t>(obs.mouse_y) - static_cast<int64_t>(ty)) <=
+	           static_cast<uint32_t>(tol_px);
 }
 
 static inline bool check_abort_reason(const InputGestureGuestObs &obs,
                                       uint64_t start_epoch,
                                       uint64_t start_takeover,
+                                      uint64_t start_cancel_seq,
                                       uint64_t start_ms,
                                       uint64_t now_ms,
                                       int32_t wall_timeout_ms,
@@ -696,7 +703,7 @@ static inline bool check_abort_reason(const InputGestureGuestObs &obs,
 		out_reason = "user_takeover";
 		return true;
 	}
-	if (obs.cancel_requested) {
+	if (obs.cancel_seq != start_cancel_seq) {
 		out_status = "cancelled";
 		out_reason = "cancelled";
 		return true;
@@ -756,6 +763,9 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 	const uint64_t start_ms = ops.now_ms(ops.opaque);
 	const uint64_t start_epoch = init_obs.session_epoch;
 	const uint64_t start_takeover = init_obs.takeover_seq;
+	const uint64_t start_cancel_seq = plan.has_baseline_cancel_seq
+		? plan.baseline_cancel_seq
+		: init_obs.cancel_seq;
 	const uint64_t start_reports = init_obs.usb_reports_sent;
 	res.start_ticks = init_obs.guest_ticks;
 	res.session_epoch = start_epoch;
@@ -815,7 +825,7 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 			update_obs(obs);
 			const uint64_t now_ms = ops.now_ms(ops.opaque);
 			if (input_gesture_detail::check_abort_reason(
-			        obs, start_epoch, start_takeover, start_ms, now_ms,
+			        obs, start_epoch, start_takeover, start_cancel_seq, start_ms, now_ms,
 			        plan.wall_timeout_ms, abort_status, abort_reason)) {
 				aborted = true;
 				return false;
@@ -857,7 +867,7 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 			update_obs(obs);
 			const uint64_t t_now = ops.now_ms(ops.opaque);
 			if (input_gesture_detail::check_abort_reason(
-			        obs, start_epoch, start_takeover, start_ms, t_now,
+			        obs, start_epoch, start_takeover, start_cancel_seq, start_ms, t_now,
 			        plan.wall_timeout_ms, abort_status, abort_reason)) {
 				aborted = true;
 				return false;
@@ -914,7 +924,7 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 			update_obs(obs);
 			const uint64_t now_ms = ops.now_ms(ops.opaque);
 			if (input_gesture_detail::check_abort_reason(
-			        obs, start_epoch, start_takeover, start_ms, now_ms,
+			        obs, start_epoch, start_takeover, start_cancel_seq, start_ms, now_ms,
 			        plan.wall_timeout_ms, abort_status, abort_reason)) {
 				aborted = true;
 				return false;
@@ -1019,7 +1029,7 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 		InputGestureGuestObs obs{};
 		update_obs(obs);
 		if (input_gesture_detail::check_abort_reason(
-		        obs, start_epoch, start_takeover, start_ms, ops.now_ms(ops.opaque),
+		        obs, start_epoch, start_takeover, start_cancel_seq, start_ms, ops.now_ms(ops.opaque),
 		        plan.wall_timeout_ms, abort_status, abort_reason)) {
 			aborted = true;
 			break;
@@ -1070,7 +1080,7 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 				update_obs(obs);
 				const uint64_t now_ms = ops.now_ms(ops.opaque);
 				if (input_gesture_detail::check_abort_reason(
-				        obs, start_epoch, start_takeover, start_ms, now_ms,
+				        obs, start_epoch, start_takeover, start_cancel_seq, start_ms, now_ms,
 				        plan.wall_timeout_ms, abort_status, abort_reason)) {
 					aborted = true;
 					break;
@@ -1158,7 +1168,7 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 				update_obs(obs);
 				const uint64_t now_ms = ops.now_ms(ops.opaque);
 				if (input_gesture_detail::check_abort_reason(
-				        obs, start_epoch, start_takeover, start_ms, now_ms,
+				        obs, start_epoch, start_takeover, start_cancel_seq, start_ms, now_ms,
 				        plan.wall_timeout_ms, abort_status, abort_reason)) {
 					aborted = true;
 					break;
@@ -1204,7 +1214,7 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 				update_obs(obs);
 				const uint64_t now_ms = ops.now_ms(ops.opaque);
 				if (input_gesture_detail::check_abort_reason(
-				        obs, start_epoch, start_takeover, start_ms, now_ms,
+				        obs, start_epoch, start_takeover, start_cancel_seq, start_ms, now_ms,
 				        plan.wall_timeout_ms, abort_status, abort_reason)) {
 					aborted = true;
 					break;

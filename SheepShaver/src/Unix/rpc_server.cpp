@@ -129,13 +129,13 @@ static std::atomic<int> ns_rpc_agent_inflight{0};
 
 static std::atomic<uint64_t> ns_gesture_session_epoch{1};
 static std::atomic<uint64_t> ns_gesture_takeover_seq{0};
-static std::atomic<bool> ns_gesture_cancel_requested{false};
+static std::atomic<uint64_t> ns_gesture_cancel_seq{0};
 static std::atomic<bool> ns_gesture_active{false};
 static std::atomic<ns_rpc_usb_gesture_obs_fn> ns_gesture_usb_obs_hook{nullptr};
 
 extern "C" void ns_rpc_gesture_notify_restart(void) {
 	ns_gesture_session_epoch.fetch_add(1, std::memory_order_acq_rel);
-	ns_gesture_cancel_requested.store(true, std::memory_order_release);
+	ns_gesture_cancel_seq.fetch_add(1, std::memory_order_acq_rel);
 }
 
 extern "C" void ns_rpc_register_usb_gesture_obs_hook(ns_rpc_usb_gesture_obs_fn fn) {
@@ -2437,9 +2437,9 @@ static bool ns_rpc_gesture_read_obs(void *opaque, InputGestureGuestObs *out) {
 	const NsRpcGestureExecCtx *ctx = static_cast<const NsRpcGestureExecCtx *>(opaque);
 	out->session_epoch = ns_gesture_session_epoch.load(std::memory_order_acquire);
 	out->takeover_seq = ns_gesture_takeover_seq.load(std::memory_order_acquire);
+	out->cancel_seq = ns_gesture_cancel_seq.load(std::memory_order_acquire);
 	out->vm_sleeping = ns_vm_sleep_is_active();
 	out->stop_requested = ns_rpc_stop_requested.load(std::memory_order_acquire);
-	out->cancel_requested = ns_gesture_cancel_requested.load(std::memory_order_acquire);
 	out->peer_disconnected = ctx ? ns_rpc_gesture_peer_disconnected(ctx->conn) : false;
 
 	if (auto *usb_hook = ns_gesture_usb_obs_hook.load(std::memory_order_acquire)) {
@@ -2476,7 +2476,9 @@ static bool ns_rpc_gesture_read_obs(void *opaque, InputGestureGuestObs *out) {
 	const uint32_t mb_word = ns_m18_bootstate_read32(0x0170u);
 	if (mb_word != 0xffffffffu) {
 		out->mb_readable = true;
-		out->mb_down = (((mb_word >> 8) & 0xffu) == 0u);
+		// Mac OS Inside Macintosh: bit 7 of MBState ($0172) is 0 when the mouse button
+		// is down and 1 (0x80) when up; low bits may be non-zero on some ROMs.
+		out->mb_down = (((mb_word >> 8) & 0x80u) == 0u);
 	}
 #endif
 	return true;
@@ -2643,7 +2645,7 @@ static int ns_rpc_handle_input_gesture(rpc_connection_t *conn) {
 
 	if (plan.action == INPUT_GESTURE_ACTION_CANCEL) {
 		const bool was_active = ns_gesture_active.load(std::memory_order_acquire);
-		ns_gesture_cancel_requested.store(true, std::memory_order_release);
+		ns_gesture_cancel_seq.fetch_add(1, std::memory_order_acq_rel);
 		InputGestureResult can{};
 		can.ok = true;
 		can.status = "cancelled";
@@ -2653,6 +2655,9 @@ static int ns_rpc_handle_input_gesture(rpc_connection_t *conn) {
 		return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
 	}
 
+	// Capture monotonic cancel sequence BEFORE claiming ns_gesture_active so any
+	// concurrent cancel bump (including between CAS and worker thread start) is never lost.
+	const uint64_t baseline_cancel_seq = ns_gesture_cancel_seq.load(std::memory_order_acquire);
 	bool expected = false;
 	if (!ns_gesture_active.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
 		InputGestureResult busy{};
@@ -2664,7 +2669,8 @@ static int ns_rpc_handle_input_gesture(rpc_connection_t *conn) {
 		const std::string reply = input_gesture_result_to_json(busy);
 		return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
 	}
-	ns_gesture_cancel_requested.store(false, std::memory_order_release);
+	plan.has_baseline_cancel_seq = true;
+	plan.baseline_cancel_seq = baseline_cancel_seq;
 
 	if (ns_rpc_dispatch_peer && ns_rpc_dispatch_peer->conn == conn) {
 		ns_rpc_pending_gesture_handoff.conn = conn;
@@ -2675,7 +2681,6 @@ static int ns_rpc_handle_input_gesture(rpc_connection_t *conn) {
 
 	const std::string reply = ns_rpc_run_input_gesture(conn, plan);
 	ns_gesture_active.store(false, std::memory_order_release);
-	ns_gesture_cancel_requested.store(false, std::memory_order_release);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
 }
 
@@ -2939,7 +2944,6 @@ static void ns_rpc_spawn_gesture_worker(rpc_connection_t *conn, InputGesturePlan
 		std::thread worker([conn, plan = std::move(plan), done]() {
 			const std::string reply = ns_rpc_run_input_gesture(conn, plan);
 			ns_gesture_active.store(false, std::memory_order_release);
-			ns_gesture_cancel_requested.store(false, std::memory_order_release);
 			const bool ok = !ns_rpc_stop_requested.load(std::memory_order_acquire) &&
 			                rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR &&
 			                rpc_method_send_ack(conn) == RPC_ERROR_NO_ERROR;
@@ -2965,7 +2969,6 @@ static void ns_rpc_spawn_gesture_worker(rpc_connection_t *conn, InputGesturePlan
 		}
 	} catch (...) {
 		ns_gesture_active.store(false, std::memory_order_release);
-		ns_gesture_cancel_requested.store(false, std::memory_order_release);
 		rpc_close_peer(conn);
 	}
 }
@@ -3096,7 +3099,6 @@ static void *ns_rpc_poll_main(void *) {
 					drop_peer[i] = true;
 					if (ret < 0 || ns_rpc_stop_requested.load(std::memory_order_acquire)) {
 						ns_gesture_active.store(false, std::memory_order_release);
-						ns_gesture_cancel_requested.store(false, std::memory_order_release);
 						rpc_close_peer(handed_conn);
 					} else {
 						ns_rpc_spawn_gesture_worker(handed_conn, std::move(plan));
@@ -3251,7 +3253,7 @@ void ns_rpc_exit_server(void) {
 	if (!ns_rpc_server)
 		return;
 	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
-	ns_gesture_cancel_requested.store(true, std::memory_order_release);
+	ns_gesture_cancel_seq.fetch_add(1, std::memory_order_acq_rel);
 	ns_rpc_stop_requested.store(true, std::memory_order_release);
 	// Wake any guest-agent worker blocked inside ns_guest_agent_rpc_request() before joining.
 	ns_guest_agent_reset_guest_session();

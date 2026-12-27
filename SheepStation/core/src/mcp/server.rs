@@ -946,6 +946,9 @@ fn handle_connection(
     if !released.is_empty() {
         services.control.notify_change();
         for (vm_id, pressed) in released {
+            let _ = services
+                .backend
+                .input_gesture(&vm_id, &json!({ "action": "cancel" }));
             release_pressed_inputs(&*services.backend, &vm_id, pressed);
             services.backend.sync_chrome_indicator(&vm_id);
         }
@@ -1075,6 +1078,7 @@ impl McpRuntime {
         let backend_opt = self.backend.lock().ok().and_then(|g| g.clone());
         for (vm_id, pressed) in released {
             if let Some(ref backend) = backend_opt {
+                let _ = backend.input_gesture(&vm_id, &json!({ "action": "cancel" }));
                 release_pressed_inputs(&**backend, &vm_id, pressed);
                 backend.sync_chrome_indicator(&vm_id);
             }
@@ -1135,6 +1139,7 @@ impl McpRuntime {
         for status in self.control.all_statuses() {
             let (_, pressed) = self.control.stop_vm_control(&status.vm_id);
             if let Some(ref backend) = backend_opt {
+                let _ = backend.input_gesture(&status.vm_id, &json!({ "action": "cancel" }));
                 release_pressed_inputs(&**backend, &status.vm_id, pressed);
                 backend.sync_chrome_indicator(&status.vm_id);
             }
@@ -1165,6 +1170,7 @@ impl McpRuntime {
         self.consent.cancel_for_vm(vm_id);
         let (_, pressed) = self.control.stop_vm_control(vm_id);
         if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
+            let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
             release_pressed_inputs(&*backend, vm_id, pressed);
             backend.sync_chrome_indicator(vm_id);
         }
@@ -1192,6 +1198,7 @@ impl McpRuntime {
     pub fn stop_vm_control(&self, vm_id: &str) -> bool {
         let (stopped, pressed) = self.control.stop_vm_control(vm_id);
         if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
+            let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
             release_pressed_inputs(&*backend, vm_id, pressed);
             backend.sync_chrome_indicator(vm_id);
         }
@@ -1205,13 +1212,13 @@ impl McpRuntime {
 
     pub fn on_user_input(&self, vm_id: &str, reason: Option<&str>) {
         let pressed: PressedInputState = self.control.on_user_input(vm_id, reason);
-        if !pressed.buttons.is_empty() || !pressed.keys.is_empty() {
+        let has_pressed = !pressed.buttons.is_empty() || !pressed.keys.is_empty();
+        if has_pressed || self.control.status_for_vm(vm_id).is_some() {
             if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
-                release_pressed_inputs(&*backend, vm_id, pressed);
-                backend.sync_chrome_indicator(vm_id);
-            }
-        } else if self.control.status_for_vm(vm_id).is_some() {
-            if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
+                let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
+                if has_pressed {
+                    release_pressed_inputs(&*backend, vm_id, pressed);
+                }
                 backend.sync_chrome_indicator(vm_id);
             }
         }

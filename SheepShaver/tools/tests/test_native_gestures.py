@@ -25,6 +25,7 @@ PROBE_SRC = PROBE_DIR / "guest_gesture_probe.c"
 INPUT_GESTURE_H = SHAVER / "src" / "include" / "input_gesture.h"
 TEST_INPUT_GESTURE_CPP = SHAVER / "src" / "machine" / "tests" / "test_input_gesture.cpp"
 USB_HID_MOUSE_H = SHAVER / "src" / "include" / "usb_hid_mouse.h"
+RPC_SERVER_CPP = SHAVER / "src" / "Unix" / "rpc_server.cpp"
 MCP_TOOLS_RS = REPO_ROOT / "SheepStation" / "core" / "src" / "mcp" / "tools.rs"
 
 FORBIDDEN_PROBE_PATTERNS = (
@@ -98,7 +99,7 @@ class NativeGesturesOfflineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="i228-cpp-") as tdir:
             bin_path = Path(tdir) / "test_input_gesture"
             cmd = [
-                "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                "c++", "-std=c++17", "-pthread", "-Wall", "-Wextra", "-Werror",
                 str(TEST_INPUT_GESTURE_CPP),
                 "-o", str(bin_path),
             ]
@@ -184,6 +185,23 @@ class NativeGesturesOfflineTest(unittest.TestCase):
                 self.assertEqual(can_rep["status"], "cancelled")
             th.join(timeout=5.0)
             self.assertEqual(len(received), 3)
+
+    def test_rpc_server_monotonic_cancel_seq_and_mbstate_bit7(self) -> None:
+        # Regression guard for PR #269 audit: cancel state must be a monotonic
+        # atomic uint64_t sequence (never a mutable bool cleared on finish/start),
+        # and MBState ($0172) must test bit 7 (0x80u) per Inside Macintosh.
+        rpc_src = RPC_SERVER_CPP.read_text(encoding="utf-8")
+        hdr = INPUT_GESTURE_H.read_text(encoding="utf-8")
+        self.assertNotIn("ns_gesture_cancel_requested", rpc_src)
+        self.assertIn("std::atomic<uint64_t> ns_gesture_cancel_seq{0};", rpc_src)
+        self.assertNotRegex(rpc_src, r"ns_gesture_cancel_seq\.store\(")
+        self.assertGreaterEqual(
+            len(re.findall(r"ns_gesture_cancel_seq\.fetch_add\(1\b", rpc_src)),
+            3,
+            "expected fetch_add(1) in action:cancel, notify_restart, and exit_server",
+        )
+        self.assertIn("obs.cancel_seq != start_cancel_seq", hdr)
+        self.assertIn("(((mb_word >> 8) & 0x80u) == 0u)", rpc_src)
 
     def test_journal_scorer_rejects_distorted_path_with_same_endpoint(self) -> None:
         sample = "\n".join([
