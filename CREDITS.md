@@ -359,11 +359,15 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [`imm.hpp`](https://github.com/merryhime/oaknut/blob/94c726ce0338b054eb8cb5ea91de8fe6c19f4392/include/oaknut/impl/imm.hpp).
 - **alollini**, [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver) and
   [Ptolemy-Ports](https://github.com/alollini/Ptolemy-Ports): checking AltiVec rounding, a lead on
-  a network packet overflow, and refilling executable pages through aliases
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  a network packet overflow, refilling executable pages through aliases
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), and dismissing a guest modal
+  alert while a foreground app owns mouse capture
+  ([our contracts](SheepShaver/tools/tests/test_input_ux_contracts.py),
+  [live runner](SheepShaver/e2e/run_input_ux_922.py)).
   Source: [rounding test](https://github.com/alollini/ShapeShiftShaver/blob/dffd84475b99ec3fe6cd4babce20bd9625d842a1/tools/probe/gen_cases.py),
   [overflow](https://github.com/alollini/ShapeShiftShaver/commit/fa0870f04fae8be8b5824ecbec7acef5dd65b320),
-  [page reuse](https://github.com/alollini/Ptolemy-Ports/commit/0e039d5857a650c73e1c208723cde78626ab1c11).
+  [page reuse](https://github.com/alollini/Ptolemy-Ports/commit/0e039d5857a650c73e1c208723cde78626ab1c11),
+  [`alertcheck.c`](https://github.com/alollini/ShapeShiftShaver/blob/608e906b371c4c9f79dd98fac5a5944d15531cdf/tools/lab/alertcheck/alertcheck.c).
 - **[Unicorn Engine](https://github.com/unicorn-engine/unicorn)**: a second PowerPC to check our
   translator against.
 - **nerdistmonk**, [basilisk68k](https://github.com/nerdistmonk/basilisk68k): the correct serial
@@ -483,19 +487,30 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Mathieu Tozer**, [classic-sdk](https://github.com/mathieutozer/classic-sdk): a test that
   Finder opens the right app from a shared folder.
   Source: [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md).
-- **Pit Förster**, [AppleBridge](https://github.com/LoetLuemmel/AppleBridge) and
-  [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu): timing mouse clicks inside Mac OS,
-  separating keyboard layout mapping from key-hold duration (with discussion from Carl Björkman)
-  for our keyboard tests ([our tests](https://github.com/khawkins98/SheepStation/pull/207)),
-  splitting or coalescing binary RPC replies across byte boundaries
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), and verifying clean Ethernet
+- **Pit Förster**, [AppleBridge](https://github.com/LoetLuemmel/AppleBridge),
+  [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu), and
+  [PocketBasilisk](https://github.com/LoetLuemmel/PocketBasilisk): timing mouse clicks inside Mac
+  OS, separating keyboard layout mapping from key-hold duration (with discussion from Carl
+  Björkman) for our keyboard tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/207)), splitting or coalescing
+  binary RPC replies across byte boundaries
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), verifying clean Ethernet
   state and zero stale callbacks across guest restarts
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/231)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/231)), and exercising Command-period
+  cancellation during blocked guest operations with modifier release and non-polling timeout
+  controls ([our contracts](SheepShaver/tools/tests/test_input_ux_contracts.py),
+  [live runner](SheepShaver/e2e/run_input_ux_922.py)).
   Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/),
   [German layout](https://github.com/LoetLuemmel/macemu/commit/22353535b3d399fe11b98100d44f7e6fbfff965c),
   [key timing](https://github.com/LoetLuemmel/macemu/commit/c7007bea092d13d009c17167f071b53cc6755410),
   [RPC framing](https://github.com/LoetLuemmel/AppleBridge/commit/941631d9ec78267ab55982c6d37b08d7b32a7ced),
-  [ether reset](https://github.com/LoetLuemmel/macemu/commit/6674442ee9fef49cc7fdf302351f540303c56128).
+  [ether reset](https://github.com/LoetLuemmel/macemu/commit/6674442ee9fef49cc7fdf302351f540303c56128),
+  [PocketBasilisk](https://github.com/LoetLuemmel/PocketBasilisk/commit/0fdd94f7d4ab10995cfd8fef27ce92b63dde3e7d).
+- **Joshua Liebowitz**, [taquitos/macemu](https://github.com/taquitos/macemu): measuring idle vs.
+  animated desktop cursor update latency across pointer modes with a visible presentation witness
+  ([our contracts](SheepShaver/tools/tests/test_input_ux_contracts.py),
+  [live runner](SheepShaver/e2e/run_input_ux_922.py)).
+  Source: [cursor presentation](https://github.com/taquitos/macemu/commit/d718d1d0602ad98432f31b689d6249da6bcc22b2).
 - **nfzerox**, [VirtualIntelMacOnAppleSilicon](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon),
   and **[touchHLE](https://github.com/touchHLE/touchHLE)**: OpenGL pointer-size checks,
   surface-ownership boundaries and typed guest call checks behind our Hosted OpenGL readback and
