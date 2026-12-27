@@ -705,6 +705,21 @@ extern int s_jit_altivec_shift_128;
 extern int s_jit_fp_vr_unified;
 extern int s_jit_fp_vr_24reg;
 extern int s_jit_vr_ra;
+extern uint32_t g_jit_test_env_epoch;
+extern int s_jit_ov_same_page_ebb;
+extern int s_jit_ov_altivec_fp_fast;
+extern int s_jit_ov_altivec_fp_spec;
+extern int s_jit_ov_altivec_sat_qc;
+extern int s_jit_ov_native_fpscr_ops;
+extern int s_jit_ov_scalar_fp;
+extern int s_jit_ov_scalar_fp_fast;
+extern int s_jit_ov_scalar_fp_nan_only;
+extern int s_jit_ov_vr_ra;
+extern int s_jit_ov_fp_vr_unified;
+extern int s_jit_ov_fp_vr_24reg;
+extern int s_jit_ov_exit_census;
+extern bool jit_test_skip_opc_or_xo_armed(void);
+extern bool jit_test_skip_any_vec_armed(void);
 #define RA_NUM_REGS  8
 #define RA_FIRST_REG 21  /* x21 */
 extern int  ra_ppc_to_host[32];
@@ -2129,13 +2144,22 @@ extern size_t s_ebb_compile_reserve;
 extern void jit_same_page_ebb_report_atexit(void);
 extern bool jit_ebb_test_content_reuse_isolation(const uint8_t *ram, size_t size);
 static inline bool jit_same_page_ebb_enabled(void) {
-	if (__builtin_expect(s_jit_same_page_ebb < 0, 0)) {
-		const char *e = getenv("NS_JIT_SAME_PAGE_EBB");
-		const bool from_env = (e && *e);
-		s_jit_same_page_ebb = from_env
-			? (JIT_SAME_PAGE_EBB_DEFAULT ? (strcmp(e, "0") != 0 ? 1 : 0) : (strcmp(e, "1") == 0 ? 1 : 0))
-			: JIT_SAME_PAGE_EBB_DEFAULT;
-		atexit(jit_same_page_ebb_report_atexit);
+	static uint32_t s_ebb_epoch = 0;
+	if (__builtin_expect(s_jit_same_page_ebb < 0 || s_ebb_epoch != g_jit_test_env_epoch, 0)) {
+		s_ebb_epoch = g_jit_test_env_epoch;
+		const bool has_ov = (s_jit_ov_same_page_ebb >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_SAME_PAGE_EBB");
+		const bool from_env = has_ov || (e && *e);
+		s_jit_same_page_ebb = has_ov
+			? s_jit_ov_same_page_ebb
+			: (from_env
+				? (JIT_SAME_PAGE_EBB_DEFAULT ? (strcmp(e, "0") != 0 ? 1 : 0) : (strcmp(e, "1") == 0 ? 1 : 0))
+				: JIT_SAME_PAGE_EBB_DEFAULT);
+		static bool s_ebb_atexit_reg = false;
+		if (!s_ebb_atexit_reg) {
+			s_ebb_atexit_reg = true;
+			atexit(jit_same_page_ebb_report_atexit);
+		}
 		fprintf(stderr, "[JIT-EBB] armed=%d max_exits=%d (NS_JIT_SAME_PAGE_EBB; %s)\n",
 		        s_jit_same_page_ebb, EBB_SIDE_EXIT_MAX, from_env ? "env" : "default");
 	}
@@ -3337,9 +3361,11 @@ static inline uint32_t jit_encode_bl_imm26(ptrdiff_t byte_off) {
 }
 static inline bool jit_altivec_fp_fast_enabled(void) {
 	if (__builtin_expect(s_jit_altivec_fp_fast < 0, 0)) {
-		const char *e = getenv("NS_JIT_ALTIVEC_FP_FAST");
-		const bool from_env = (e && *e);
-		s_jit_altivec_fp_fast = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		const bool has_ov = (s_jit_ov_altivec_fp_fast >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_ALTIVEC_FP_FAST");
+		const bool from_env = has_ov || (e && *e);
+		s_jit_altivec_fp_fast = has_ov ? s_jit_ov_altivec_fp_fast
+		                               : ((!from_env || strcmp(e, "0") != 0) ? 1 : 0);
 		fprintf(stderr, "[JIT-VFP-FAST] enabled=%d (NS_JIT_ALTIVEC_FP_FAST; %s)\n",
 		        s_jit_altivec_fp_fast, from_env ? "env" : "default");
 	}
@@ -3347,9 +3373,11 @@ static inline bool jit_altivec_fp_fast_enabled(void) {
 }
 static inline bool jit_altivec_fp_spec_enabled(void) {
 	if (__builtin_expect(s_jit_altivec_fp_spec < 0, 0)) {
-		const char *e = getenv("NS_JIT_ALTIVEC_FP_SPEC");
-		const bool from_env = (e && *e);
-		s_jit_altivec_fp_spec = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		const bool has_ov = (s_jit_ov_altivec_fp_spec >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_ALTIVEC_FP_SPEC");
+		const bool from_env = has_ov || (e && *e);
+		s_jit_altivec_fp_spec = has_ov ? s_jit_ov_altivec_fp_spec
+		                               : ((!from_env || strcmp(e, "0") != 0) ? 1 : 0);
 		fprintf(stderr, "[JIT-VFP-SPEC] enabled=%d (NS_JIT_ALTIVEC_FP_SPEC; %s)\n",
 		        s_jit_altivec_fp_spec, from_env ? "env" : "default");
 	}
@@ -3357,9 +3385,11 @@ static inline bool jit_altivec_fp_spec_enabled(void) {
 }
 static inline bool jit_altivec_sat_qc_enabled(void) {
 	if (__builtin_expect(s_jit_altivec_sat_qc < 0, 0)) {
-		const char *e = getenv("NS_JIT_ALTIVEC_SAT_QC");
-		const bool from_env = (e && *e);
-		s_jit_altivec_sat_qc = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		const bool has_ov = (s_jit_ov_altivec_sat_qc >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_ALTIVEC_SAT_QC");
+		const bool from_env = has_ov || (e && *e);
+		s_jit_altivec_sat_qc = has_ov ? s_jit_ov_altivec_sat_qc
+		                              : ((!from_env || strcmp(e, "0") != 0) ? 1 : 0);
 		fprintf(stderr, "[JIT-VSAT-QC] enabled=%d (NS_JIT_ALTIVEC_SAT_QC; %s)\n",
 		        s_jit_altivec_sat_qc, from_env ? "env" : "default");
 	}
@@ -3398,11 +3428,15 @@ static inline void emit_vscr_sat_qc_flush(JitCompilerState &jit) {
 }
 static inline bool jit_fp_vr_unified_enabled(void) {
 	if (__builtin_expect(s_jit_fp_vr_unified < 0, 0)) {
-		const char *e = getenv("NS_JIT_FP_VR_UNIFIED");
-		const bool from_env = (e && *e);
-		s_jit_fp_vr_unified = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
-		const char *e24 = getenv("NS_JIT_FP_VR_24REG");
-		const bool req24 = !(e24 && *e24 && strcmp(e24, "0") == 0);
+		const bool has_ov = (s_jit_ov_fp_vr_unified >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_FP_VR_UNIFIED");
+		const bool from_env = has_ov || (e && *e);
+		s_jit_fp_vr_unified = has_ov ? s_jit_ov_fp_vr_unified
+		                             : ((!from_env || strcmp(e, "0") != 0) ? 1 : 0);
+		const bool req24 = (s_jit_ov_fp_vr_24reg >= 0)
+			? (s_jit_ov_fp_vr_24reg != 0)
+			: !(getenv("NS_JIT_FP_VR_24REG") && *getenv("NS_JIT_FP_VR_24REG") &&
+			    strcmp(getenv("NS_JIT_FP_VR_24REG"), "0") == 0);
 		fprintf(stderr, "[JIT-FP-VR-RA] unified=%d pool=%s (NS_JIT_FP_VR_UNIFIED; %s)\n",
 		        s_jit_fp_vr_unified,
 		        s_jit_fp_vr_unified ? (req24 ? "v8..v31(24)" : "v16..v31(16)") : "fp:v16..v23(8),vr:v24..v31(8)",
@@ -3412,9 +3446,11 @@ static inline bool jit_fp_vr_unified_enabled(void) {
 }
 static inline bool jit_fp_vr_24reg_enabled(void) {
 	if (__builtin_expect(s_jit_fp_vr_24reg < 0, 0)) {
-		const char *e = getenv("NS_JIT_FP_VR_24REG");
-		const bool from_env = (e && *e);
-		const int req = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		const bool has_ov = (s_jit_ov_fp_vr_24reg >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_FP_VR_24REG");
+		const bool from_env = has_ov || (e && *e);
+		const int req = has_ov ? (s_jit_ov_fp_vr_24reg != 0 ? 1 : 0)
+		                       : ((!from_env || strcmp(e, "0") != 0) ? 1 : 0);
 		const bool unified = jit_fp_vr_unified_enabled();
 		s_jit_fp_vr_24reg = (req && unified) ? 1 : 0;
 		fprintf(stderr, "[JIT-FP-VR-24REG] enabled=%d pool=%s (NS_JIT_FP_VR_24REG, #36; %s)\n",
@@ -3435,9 +3471,11 @@ static inline void ra_fp_pool_range(int &lo, int &hi) {
 }
 static inline bool jit_vr_ra_enabled(void) {
 	if (__builtin_expect(s_jit_vr_ra < 0, 0)) {
-		const char *e = getenv("NS_JIT_VR_RA");
-		const bool from_env = (e && *e);
-		s_jit_vr_ra = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		const bool has_ov = (s_jit_ov_vr_ra >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_VR_RA");
+		const bool from_env = has_ov || (e && *e);
+		s_jit_vr_ra = has_ov ? s_jit_ov_vr_ra
+		                     : ((!from_env || strcmp(e, "0") != 0) ? 1 : 0);
 		const bool unified = jit_fp_vr_unified_enabled();
 		const bool reg24 = jit_fp_vr_24reg_enabled();
 		fprintf(stderr, "[JIT-VR-RA] enabled=%d regs=%s unified=%d (NS_JIT_VR_RA; %s)\n",
@@ -3501,9 +3539,11 @@ static inline size_t fp_cold_pending_bytes(void)
 static inline bool jit_native_fpscr_ops_enabled(void)
 {
 	if (__builtin_expect(s_jit_native_fpscr_ops < 0, 0)) {
-		const char *e = getenv("NS_JIT_NATIVE_FPSCR_OPS");
-		const bool from_env = (e && *e);
-		s_jit_native_fpscr_ops = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		const bool has_ov = (s_jit_ov_native_fpscr_ops >= 0);
+		const char *e = has_ov ? nullptr : getenv("NS_JIT_NATIVE_FPSCR_OPS");
+		const bool from_env = has_ov || (e && *e);
+		s_jit_native_fpscr_ops = has_ov ? s_jit_ov_native_fpscr_ops
+		                                : ((!from_env || strcmp(e, "0") != 0) ? 1 : 0);
 		fprintf(stderr, "[JIT-FPSCR-OPS] enabled=%d (NS_JIT_NATIVE_FPSCR_OPS; %s)\n",
 		        s_jit_native_fpscr_ops, from_env ? "env" : "default");
 	}

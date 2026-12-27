@@ -872,8 +872,8 @@
 | NS_IJIT_CACHE | SheepShaver/src/kpx_cpu/guest_instruction_jit_live.cpp | null | null | null | null | null | null | null | null | null | null | null | null |
 | NS_JIT_MMIO_SITE_BINARY_SEARCH | SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp | Use sorted patched-site metadata lookup in the shared MMIO thunk; NewWorld defaults on, `=0` is rollback, paravirtual defaults off. | null | null | null | null | null | null | null | null | null | null | null |
 | NS_JIT_MMIO_SITE_DIRECT | SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp | Exact-guarded 16-bit ATA Data region specialization; NewWorld defaults on, `=0` is rollback, paravirtual defaults off; reports per-generation hits/misses and retains generic fallback. | null | null | null | null | null | null | null | null | null | null | null |
-| NS_JIT_SKIP_VAO | SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp | null | null | null | null | null | null | null | null | null | null | null | null |
-| NS_JIT_SKIP_VXO | SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp | null | null | null | null | null | null | null | null | null | null | null | null |
+| NS_JIT_SKIP_VAO | SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp | null | null | null | null | null | null | null | null | null | null | null | null |
+| NS_JIT_SKIP_VXO | SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp | null | null | null | null | null | null | null | null | null | null | null | null |
 | NS_JIT_SKIP_XO31 | SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp | null | null | null | null | null | null | null | null | null | null | null | null |
 | NS_M18_ADB_HLE_BRIDGE | SheepShaver/src/Unix/newworld_bus_wiring.cpp | Trace native request re-registration, or disable the default NewWorld HLE→Cuda input bridge for the exact pre-fix A/B. The bridge polls only after completed HLE enumeration and emits only fresh nonempty reports | null | null | null | null | null | null | null | null | null | null | null |
 | NS_M18_ASSET | SheepShaver/src/include/trampoline_loader.h | null | null | null | null | null | null | null | null | null | null | null | null |

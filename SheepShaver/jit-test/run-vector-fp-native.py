@@ -6,10 +6,15 @@ import os
 from pathlib import Path
 import re
 import runpy
-import subprocess
+import sys
+import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import conformance_pool
 GEN = runpy.run_path(str(ROOT / "jit-test/gen-altivec-vectors.py"))
 GEN_FP = runpy.run_path(str(ROOT / "jit-test/gen-fp-vectors.py"))
 BIN = ROOT / "src/Unix/SheepShaver"
@@ -60,7 +65,8 @@ def load(reg, lanes):
     return GEN["load_bytes"](reg, list(bytes.fromhex("".join(f"{word:08x}" for word in lanes))))
 
 
-def run(form, program, site, opcode, forced, visits=1, check_fpscr=False):
+def prepare_run(req):
+    form, program, site, _opcode, forced, _visits, _check_fpscr = req
     env = {key: value for key, value in os.environ.items() if not key.startswith("NS_")}
     env.update(NS_TEST_JIT="1", NS_TEST_DUMP="1", NS_TEST_HEX=" ".join(map(GEN["H"], program)),
                NS_JIT_DEBUG_PC=f"{site:x}", NS_JIT_DUMP_ARM64=f"{site:x}",
@@ -68,9 +74,14 @@ def run(form, program, site, opcode, forced, visits=1, check_fpscr=False):
     skip_env, xo = ROUTES[form]
     if forced:
         env[skip_env] = xo
-    result = subprocess.run([BIN, "--config", PREFS], env=env, cwd=ROOT, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
-    log = result.stdout
+    return [str(BIN), "--config", str(PREFS)], env
+
+
+def score_run(req, _env, result, exc):
+    form, _program, site, opcode, forced, visits, check_fpscr = req
+    if exc is not None:
+        raise SystemExit(f"{form} dispatch failed (forced={forced}): {exc}")
+    log = (result.stdout or "") + (result.stderr or "")
     expected_source = f"JIT-DBG {site:08x}: source +0 op={opcode:08x}"
     emitted = re.search(rf"\[JIT-DUMP-ARM64\] ppc={site:08x}\.\.[^\n]*\n"
                         r"((?:  \+[^\n]*\n)+)", log)
@@ -91,7 +102,20 @@ def run(form, program, site, opcode, forced, visits=1, check_fpscr=False):
     return tuple(int(regs[str(reg)], 16) for reg in range(5, 10))
 
 
-def check(form, name, nj, vd, operand_setup, opcode, expected=None, rn=0):
+def execute_runs(reqs):
+    jobs = conformance_pool.resolve_jobs()
+    with tempfile.TemporaryDirectory(prefix="vec-fp-native-pool-") as tmp:
+        home_pool = conformance_pool.WorkerHomePool(Path(tmp), jobs)
+        return [
+            outcome
+            for _, outcome in conformance_pool.run_hex_batch(
+                reqs, prepare_run, score_run,
+                binary=BIN, prefs=PREFS, home_pool=home_pool, jobs=jobs, timeout=30, cwd=ROOT,
+            )
+        ]
+
+
+def build_check_reqs(form, name, nj, vd, operand_setup, opcode, expected=None, rn=0):
     vscr = (nj << 16) | 1
     off = GEN["OFF"] + 0x20
     program = [GEN_FP["mtfsfi"](7, rn)] + GEN["nj_jit_entry"](vscr) + operand_setup
@@ -102,8 +126,16 @@ def check(form, name, nj, vd, operand_setup, opcode, expected=None, rn=0):
                 GEN["li"](3, off + 16), GEN["stvx"](vd, 1, 3)]
     program += [GEN["lwz"](6 + lane, off + 16 + 4 * lane, 1) for lane in range(4)]
     program += GEN_FP["grabfpscr"](11, off)
-    native = run(form, program, site, opcode, forced=False, check_fpscr=True)
-    forced = run(form, program, site, opcode, forced=True, check_fpscr=True)
+    meta = (form, name, nj, rn, vd, vscr, expected)
+    reqs = [
+        (form, program, site, opcode, False, 1, True),
+        (form, program, site, opcode, True, 1, True),
+    ]
+    return reqs, meta
+
+
+def verify_check_pair(meta, native, forced):
+    form, name, nj, rn, vd, vscr, expected = meta
     if native != forced or native[0] != vscr or (expected is not None and native[1:] != expected):
         raise SystemExit(f"{form} {name} NJ={nj} RN={rn} vD={vd}: "
                          f"native={native} forced={forced} expected={expected}")
@@ -111,11 +143,16 @@ def check(form, name, nj, vd, operand_setup, opcode, expected=None, rn=0):
 
 
 def check_vnmsubfp():
+    reqs = []
+    metas = []
     for name, a, b, c, java, nonjava in CASES:
         for nj, expected in enumerate((java, nonjava)):
             for vd in (1, 2, 3, 4):
-                check("vnmsubfp", name, nj, vd, load(1, a) + load(3, b) + load(4, c),
-                      GEN["va"](vd, 1, 3, 4, 47), expected)
+                pair, meta = build_check_reqs("vnmsubfp", name, nj, vd,
+                                              load(1, a) + load(3, b) + load(4, c),
+                                              GEN["va"](vd, 1, 3, 4, 47), expected)
+                reqs.extend(pair)
+                metas.append(meta)
     a = (ONE, 0xbf800000, ONE, ONE)
     b = (0xb3800000, 0x33800000, ONE, 0x33800000)
     setup = load(1, a) + load(3, b) + load(4, (ONE,) * 4)
@@ -127,10 +164,17 @@ def check_vnmsubfp():
         # regardless of FPSCR[RN].
         for rn in range(4):
             expected = (0xbf800000, ONE, NEGZERO, 0xbf7fffff)
-            check("vnmsubfp", "directed half-ULP", nj, 2, setup, opcode, expected, rn)
+            pair, meta = build_check_reqs("vnmsubfp", "directed half-ULP", nj, 2, setup, opcode, expected, rn)
+            reqs.extend(pair)
+            metas.append(meta)
             underflow = (NEGZERO, 0) if nj else (NEGZERO, 0)
             expected = (0xff800000, INF, *underflow)
-            check("vnmsubfp", "directed range", nj, 2, extremes, opcode, expected, rn)
+            pair, meta = build_check_reqs("vnmsubfp", "directed range", nj, 2, extremes, opcode, expected, rn)
+            reqs.extend(pair)
+            metas.append(meta)
+    results = execute_runs(reqs)
+    for idx, meta in enumerate(metas):
+        verify_check_pair(meta, results[2 * idx], results[2 * idx + 1])
     return 40
 
 
@@ -144,11 +188,16 @@ def check_vcmpgtfp():
         ((1, 0, 0x00800000, 0x80000001), (0, 0x80000001, 0x007fffff, 0),
          (greater, greater, greater, 0), (0, 0, greater, 0)),
     )
+    reqs = []
+    metas = []
     for a, b, java, nonjava in cases:
         for nj, expected in enumerate((java, nonjava)):
             for vd in (1, 2, 3):
-                check("vcmpgtfp", "ordered", nj, vd, load(1, a) + load(3, b),
-                      GEN["vx"](vd, 1, 3, 710), expected)
+                pair, meta = build_check_reqs("vcmpgtfp", "ordered", nj, vd,
+                                              load(1, a) + load(3, b),
+                                              GEN["vx"](vd, 1, 3, 710), expected)
+                reqs.extend(pair)
+                metas.append(meta)
     # Call one cached guest block across an mtvscr change. Both true lanes
     # become false when the two signed subnormal operands flush to zero.
     opcode = GEN["vx"](2, 1, 3, 710)
@@ -163,8 +212,14 @@ def check_vcmpgtfp():
                     GEN["stvx"](2, 1, 3), GEN["lwz"](reg, off, 1), GEN["lwz"](reg + 1, off + 4, 1)]
     program += [GEN["mfvscr"](5), GEN["li"](3, off), GEN["stvx"](5, 1, 3),
                 GEN["lwz"](5, off + 12, 1), 0x7d4803a6]  # mtlr r10
+    reused_idx = len(reqs)
     for forced in (False, True):
-        result = run("vcmpgtfp", program, site, opcode, forced, visits=2)
+        reqs.append(("vcmpgtfp", program, site, opcode, forced, 2, False))
+    results = execute_runs(reqs)
+    for idx, meta in enumerate(metas):
+        verify_check_pair(meta, results[2 * idx], results[2 * idx + 1])
+    for offset, forced in enumerate((False, True)):
+        result = results[reused_idx + offset]
         if result != (0x10001, greater, greater, 0, 0):
             raise SystemExit(f"vcmpgtfp NJ change at reused PC: forced={forced}, got={result}")
     return 6 * len(cases) + 1
@@ -185,23 +240,38 @@ def check_vrsqrtefp():
          (0x3f7fcf0d, 0x3f3504f3, 0x3f13cd3a, 0x5f000000)),
         ((0x00800001, 0x3f7fffff, 0x7f7fffff, 0x42960001), None, None),
     )
+    reqs = []
+    metas = []
+    rn_groups = []
     for vb, vd in ((1, 1), (1, 2)):
         for nj in (0, 1):
             for words, java, nonjava in cases:
-                modes = [check("vrsqrtefp", "sqrt/divide", nj, vd, load(vb, words),
-                               GEN["vx"](vd, 0, vb, 330),
-                               (java, nonjava)[nj], rn)
-                         for rn in range(4)]
-                if words[0] == 0x3f803100 and len(set(modes)) != 1:
-                    raise SystemExit("vrsqrtefp rounding depended on FPSCR[RN]")
+                group_indices = []
+                for rn in range(4):
+                    pair, meta = build_check_reqs("vrsqrtefp", "sqrt/divide", nj, vd, load(vb, words),
+                                                  GEN["vx"](vd, 0, vb, 330),
+                                                  (java, nonjava)[nj], rn)
+                    group_indices.append(len(metas))
+                    reqs.extend(pair)
+                    metas.append(meta)
+                if words[0] == 0x3f803100:
+                    rn_groups.append(group_indices)
     exponents = (0, 1, 2, 31, 63, 64, 126, 127, 128, 129, 190, 253, 254)
     for exponent in exponents:
         words = tuple((exponent << 23) | fraction for fraction in (1, 0x13b515, 0x400000, 0x7ffffe))
         for nj in (0, 1):
             for rn in range(4):
                 vd = 1 + (rn & 1)
-                check("vrsqrtefp", f"biased exponent {exponent}", nj, vd, load(1, words),
-                      GEN["vx"](vd, 0, 1, 330), rn=rn)
+                pair, meta = build_check_reqs("vrsqrtefp", f"biased exponent {exponent}", nj, vd, load(1, words),
+                                              GEN["vx"](vd, 0, 1, 330), rn=rn)
+                reqs.extend(pair)
+                metas.append(meta)
+    results = execute_runs(reqs)
+    lanes = [verify_check_pair(meta, results[2 * idx], results[2 * idx + 1])
+             for idx, meta in enumerate(metas)]
+    for group in rn_groups:
+        if len({lanes[idx] for idx in group}) != 1:
+            raise SystemExit("vrsqrtefp rounding depended on FPSCR[RN]")
     return 80 + len(exponents) * 8
 
 

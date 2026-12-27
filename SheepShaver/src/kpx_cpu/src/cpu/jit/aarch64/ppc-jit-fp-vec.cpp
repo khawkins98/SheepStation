@@ -220,9 +220,15 @@ void emit_fp_store_single_convert(JitCompilerState &jit, int fs)
 bool jit_scalar_fp_fast_enabled(void)
 {
 	static int latched = -1;
-	if (__builtin_expect(latched < 0, 0)) {
-		const char *env = getenv("NS_JIT_SCALAR_FP_FAST");
-		latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+	static uint32_t latched_epoch = 0;
+	if (__builtin_expect(latched < 0 || latched_epoch != g_jit_test_env_epoch, 0)) {
+		latched_epoch = g_jit_test_env_epoch;
+		if (s_jit_ov_scalar_fp_fast >= 0) {
+			latched = s_jit_ov_scalar_fp_fast;
+		} else {
+			const char *env = getenv("NS_JIT_SCALAR_FP_FAST");
+			latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+		}
 	}
 	return latched != 0;
 }
@@ -236,9 +242,15 @@ bool jit_scalar_fp_fast_enabled(void)
 bool jit_scalar_fp_nan_only_enabled(void)
 {
 	static int latched = -1;
-	if (__builtin_expect(latched < 0, 0)) {
-		const char *env = getenv("NS_JIT_SCALAR_FP_NAN_ONLY");
-		latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+	static uint32_t latched_epoch = 0;
+	if (__builtin_expect(latched < 0 || latched_epoch != g_jit_test_env_epoch, 0)) {
+		latched_epoch = g_jit_test_env_epoch;
+		if (s_jit_ov_scalar_fp_nan_only >= 0) {
+			latched = s_jit_ov_scalar_fp_nan_only;
+		} else {
+			const char *env = getenv("NS_JIT_SCALAR_FP_NAN_ONLY");
+			latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+		}
 	}
 	return latched != 0;
 }
@@ -262,9 +274,15 @@ uint32_t s_fpr_is_exact_f32_mask = 0;
 bool jit_scalar_fp_enabled(void)
 {
 	static int latched = -1;
-	if (__builtin_expect(latched < 0, 0)) {
-		const char *env = getenv("NS_JIT_SCALAR_FP");
-		latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+	static uint32_t latched_epoch = 0;
+	if (__builtin_expect(latched < 0 || latched_epoch != g_jit_test_env_epoch, 0)) {
+		latched_epoch = g_jit_test_env_epoch;
+		if (s_jit_ov_scalar_fp >= 0) {
+			latched = s_jit_ov_scalar_fp;
+		} else {
+			const char *env = getenv("NS_JIT_SCALAR_FP");
+			latched = (env && env[0] == '0' && env[1] == '\0') ? 0 : 1;
+		}
 	}
 	return latched != 0;
 }

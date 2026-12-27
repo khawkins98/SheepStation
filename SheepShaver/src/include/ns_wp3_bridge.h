@@ -12,10 +12,12 @@ extern bool enabled;
 void init_from_env();
 void emit(Event event);
 void emit_phase(bool stop, uint64_t epoch);
+void reset_for_test();
 #else
 inline void init_from_env() {}
 inline void emit(Event) {}
 inline void emit_phase(bool, uint64_t) {}
+inline void reset_for_test() {}
 #endif
 
 } // namespace ns_wp3_bridge

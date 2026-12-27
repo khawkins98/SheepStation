@@ -207,6 +207,9 @@ def compile_batch(
         env["NS_TEST_JIT_CODEGEN_ONLY"] = "xlate" if mode == "xlate" else "1"
         env["NS_JIT_DUMP_ARM64"] = f"0x{TEST_PC_HEX}"
         env["NS_TEST_HEX_FILE"] = str(batch_path)
+        # Golden snapshots record the shipping default `clamp` guest-clock prologue
+        # (`ns_guest_clock_armed()`), whereas NS_TEST_HEX* defaults unset NS_GUEST_CLOCK to `host`.
+        env["NS_GUEST_CLOCK"] = "clamp"
 
         proc = subprocess.run(
             [str(binary)],

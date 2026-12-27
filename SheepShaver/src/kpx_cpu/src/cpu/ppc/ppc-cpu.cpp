@@ -5454,6 +5454,15 @@ void emit_phase(bool stop, uint64_t epoch)
 	emit_counts(phase);
 }
 
+void reset_for_test()
+{
+	ns_altivec_fallback_census_reset(&ns_altivec_census::state);
+	ns_altivec_census::exit_emitted = false;
+	memset(classes, 0, sizeof(classes));
+	total = 0;
+	seq = 0;
+}
+
 } // namespace ns_wp3_bridge
 
 void powerpc_cpu::jit_interp_one(uint32 opcode, uint32 pc_val)
@@ -6008,6 +6017,20 @@ static NsUnavailStats s_vec_gate_stats, s_fp_gate_stats;
  * native form never ran. */
 uint64_t ns_vec_gate_jit_sites[2];
 
+/* Reset per-process unavailability receipt counters, caps, and overrides
+ * between NS_TEST_HEX_FILE batch vectors so vectors #9+ / #17+ never get
+ * silenced and per-vector vec_gate=/fp_gate= directives stay isolated. */
+void ns_unavail_gate_reset_for_test(int vec_override, int fp_override)
+{
+	s_vec_gate_stats = NsUnavailStats{};
+	s_fp_gate_stats = NsUnavailStats{};
+	ns_vec_gate_jit_sites[0] = 0;
+	ns_vec_gate_jit_sites[1] = 0;
+	ns_vec_gate::disarm_bits() = 0;
+	ns_vec_gate::vec_override_for_test() = vec_override;
+	ns_vec_gate::fp_override_for_test() = fp_override;
+}
+
 /* Guest-physical main-RAM word, or false. The tables, handler prefixes, the
  * KDP context word and the save-area pointer all live in main RAM on the
  * NewWorld arm (KDP 0x0fdfe000, handlers 0x00f1xxxx in the i1608a2 image), so a
@@ -6107,8 +6130,10 @@ void powerpc_cpu::execute_vec_gated(uint32 opcode)
 		vec_gate_real[idx](this, opcode);
 		return;
 	}
-	/* Disarmed by an unrecognised NK: the old behaviour, the original handler. */
-	if (__builtin_expect(ns_vec_gate::disarmed(fp), 0)) {
+	/* Disarmed by an unrecognised NK or turned off for this batch vector:
+	 * run the original handler. */
+	if (__builtin_expect(ns_vec_gate::disarmed(fp) ||
+	                     !(fp ? ns_vec_gate::fp_enabled() : ns_vec_gate::enabled()), 0)) {
 		vec_gate_real[idx](this, opcode);
 		return;
 	}

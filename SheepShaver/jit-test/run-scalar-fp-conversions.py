@@ -339,7 +339,7 @@ def main():
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
         home_pool = conformance_pool.WorkerHomePool(directory, jobs)
 
-        def run_one(item):
+        def prepare_one(item):
             case, route = item
             env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
             env.update(NS_USE_JIT="0", NS_TEST_HEX=case["words"], NS_TEST_DUMP="1")
@@ -350,9 +350,12 @@ def main():
             command = [str(binary), "--config", str(prefs)]
             if route == "qemu":
                 command = [sys.executable, str(QEMU), "--cpu", "750", "--hex", case["words"]]
-            with home_pool.acquire() as home:
-                env["HOME"] = str(home)
-                child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+            return command, env
+
+        def score_one(item, _env, child, exc):
+            if exc is not None:
+                raise exc
+            case, route = item
             errors = []
             if child.returncode:
                 errors.append(f"exit={child.returncode}")
@@ -368,12 +371,12 @@ def main():
                 result_errors, qemu_difference = score(case, actual, checks["mismatches"], route)
                 errors.extend(result_errors)
                 errors.extend(checks["route_errors"](case, route, child.stderr) if route == "jit" else [])
-            except ValueError as exc:
-                errors.append(str(exc))
+            except ValueError as err:
+                errors.append(str(err))
             return errors, qemu_difference, child.stdout, child.stderr
 
-        for (case, route), (errors, qemu_difference, stdout, stderr) in conformance_pool.run_ordered(
-            product(cases, routes), run_one, jobs
+        for (case, route), (errors, qemu_difference, stdout, stderr) in conformance_pool.run_hex_batch(
+            product(cases, routes), prepare_one, score_one, binary=binary, prefs=prefs, home_pool=home_pool, jobs=jobs
         ):
             failures += bool(errors)
             qemu_differences += qemu_difference

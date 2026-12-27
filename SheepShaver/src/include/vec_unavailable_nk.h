@@ -358,6 +358,16 @@ inline bool requested(Source *src = nullptr)
  * byte-identical admitted handlers at the same offsets (decoded ROMs, 2026-09-26), and
  * measured boots show refused_unknown_handler=0, so this does not fire on them.
  * Bit 0 = vector unit, bit 1 = FP unit. */
+inline int &vec_override_for_test(void)
+{
+	static int ov = -1;
+	return ov;
+}
+inline int &fp_override_for_test(void)
+{
+	static int ov = -1;
+	return ov;
+}
 inline unsigned &disarm_bits(void)
 {
 	static unsigned bits = 0;   /* written and read on the CPU thread only */
@@ -367,6 +377,9 @@ inline bool disarmed(bool fp) { return (disarm_bits() & (fp ? 2u : 1u)) != 0; }
 inline void disarm(bool fp) { disarm_bits() |= (fp ? 2u : 1u); }
 inline bool armed_at_start(void)
 {
+	const int ov = vec_override_for_test();
+	if (ov >= 0)
+		return ov != 0;
 	static int cached = -1;
 	if (cached < 0)
 		/* #2210: the NS_M18_VECTOR_LANE=1 conflict refusal went with that retired
@@ -382,6 +395,9 @@ inline bool fp_requested(Source *src = nullptr)
 }
 inline bool fp_armed_at_start(void)
 {
+	const int ov = fp_override_for_test();
+	if (ov >= 0)
+		return ov != 0;
 	static int cached = -1;
 	if (cached < 0)
 		cached = fp_requested() ? 1 : 0;

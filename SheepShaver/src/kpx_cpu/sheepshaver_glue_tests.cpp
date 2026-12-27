@@ -38,6 +38,7 @@
 #include "ns_kdp_inforec_alias.h"
 #include "ns_irp_redirect.h"
 #include "ns_wp3.h"
+#include "ns_wp3_bridge.h"
 #include "ns_wp3_trap_latch.h"
 #include "ns_wp3_rfi_latch.h"
 #include "paged_mmu.h"
@@ -2679,6 +2680,9 @@ static bool ns_test_guest_vectors_setup(sheepshaver_cpu *cpu, uint8 *test_ram,
 #endif
 }
 
+static int s_batch_msr_override_set = 0;
+static uint32 s_batch_msr_override = 0;
+
 static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 {
 	static int parsed = 0;
@@ -2855,7 +2859,9 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 			p[4*i + 3] =  w        & 0xFF;
 		}
 	}
-	if (knob_msr_set)
+	if (s_batch_msr_override_set)
+		cpu->set_msr_for_test(s_batch_msr_override);
+	else if (knob_msr_set)
 		cpu->set_msr_for_test(knob_msr);
 	cpu->set_fault_registers_for_test(knob_dsisr, knob_dar);
 	if (knob_stub) {
@@ -2905,7 +2911,10 @@ static bool ns_test_exc_stats_enabled()
 static void ns_test_session_end(void)
 {
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
-	if (s_session_jit_inited) { ppc_jit_aarch64_exit(); s_session_jit_inited = false; }
+	if (s_session_jit_inited || ppc_jit_aarch64_is_inited()) {
+		ppc_jit_aarch64_exit();
+		s_session_jit_inited = false;
+	}
 #endif
 	if (s_session_cpu) { ns_cpu_retire_and_delete(s_session_cpu); s_session_cpu = NULL; ns_cpu_clear_plain_for_test(); }
 	if (s_session_ram) { munmap(s_session_ram, NS_TEST_RAM_SIZE); s_session_ram = NULL; }
@@ -5081,7 +5090,15 @@ have_ram:
 		MachineConfigInit();
 
 	/* Create CPU (batch: reuse the session CPU, resetting its caches + spcflags so
-	   the same guest PC recompiles fresh and no execute-return flag bleeds over). */
+	   the same guest PC recompiles fresh and no execute-return flag bleeds over).
+	   If a per-vector directive enabled a gate that was off when the decoder was
+	   first built, rebuild the session CPU so vec_gate_real is populated. */
+	if (s_in_batch && s_session_cpu && ns_vec_gate::any_enabled() &&
+	    !s_session_cpu->vec_gate_decoder_ready()) {
+		ns_cpu_retire_and_delete(s_session_cpu);
+		s_session_cpu = NULL;
+		ns_cpu_clear_plain_for_test();
+	}
 	sheepshaver_cpu *cpu;
 	if (s_in_batch && s_session_cpu) {
 		cpu = s_session_cpu;
@@ -5089,12 +5106,21 @@ have_ram:
 		cpu->reset_fp_vec_for_test();       /* FPR/VR/FPSCR/vrsave back to fresh-CPU state */
 		cpu->reset_spcflags_for_test();     /* AFTER invalidate_cache (which sets a flag) */
 		cpu->reset_supervisor_for_test();   /* Wave 0: sprg/sdr1/bat/srr0/srr1/sr/msr */
+		cpu->reset_reservation_for_test();  /* lwarx/stwcx. + hid0 per batch vector */
 	} else {
 		cpu = new sheepshaver_cpu();
 		if (s_in_batch)
 			s_session_cpu = cpu;
 	}
 	ns_cpu_install(cpu);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	/* Flush any JIT block cache created by a prior batch vector (whether via
+	   NS_TEST_JIT=1 or NS_USE_JIT=1) while keeping the persistent JIT arena. */
+	if (s_in_batch && ppc_jit_aarch64_is_inited()) {
+		s_session_jit_inited = true;
+		ppc_jit_aarch64_flush();
+	}
+#endif
 
 	/* #1884: NS_TEST_FAULT_HANDLER=1 installs the production SIGSEGV handler for a
 	 * single-vector run, so a vector that branches to an unbacked PC exercises the real
@@ -6239,15 +6265,14 @@ have_ram:
 					"bank that hosts NS_M18_REACH / NS_M18_TRACE_68K / NS_PROBE_PC is "
 					"NOT on this path. The armed instruments below report their own "
 					"verdict (VOID = unmeasured, not a zero). See issue #1317.\n");
-			/* Batch: init the JIT once for the session, then flush (reset the code
-			   cache to base) per vector so the same guest PC recompiles fresh.
-			   Single: init/exit around this one vector as before. */
+			/* Batch: init the JIT once for the session (earlier vectors already flushed
+			   ppc_jit_aarch64_flush() above); Single: init/exit around this vector. */
 			bool jit_ready;
 			if (s_in_batch) {
-				if (!s_session_jit_inited)
+				if (!s_session_jit_inited && !ppc_jit_aarch64_is_inited())
 					s_session_jit_inited = ppc_jit_aarch64_init(1024);
 				else
-					ppc_jit_aarch64_flush();
+					s_session_jit_inited = ppc_jit_aarch64_is_inited();
 				jit_ready = s_session_jit_inited;
 			} else {
 				jit_ready = ppc_jit_aarch64_init(retry_tail_test?65536:1024);
@@ -6769,8 +6794,17 @@ regdump:
 	}
 
 	/* Batch keeps the CPU + RAM alive for the next vector (torn down once by
-	   ns_test_session_end). Single mode frees everything here, as before. */
-	if (!s_in_batch) {
+	   ns_test_session_end). Flush per-vector bridge/JIT receipts before the
+	   next frame begins. Single mode frees everything here, as before. */
+	if (s_in_batch) {
+		if (ns_wp3_bridge::enabled) {
+			ns_wp3_bridge::emit(ns_wp3_bridge::Event::opcode_test);
+			ns_wp3_bridge::reset_for_test();
+		}
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		ppc_jit_aarch64_batch_vector_end_for_test();
+#endif
+	} else {
 		ns_cpu_retire_and_delete(cpu);
 		ns_cpu_clear_plain_for_test();
 		munmap(test_ram, test_ram_size);
@@ -6785,14 +6819,15 @@ regdump:
  *     historical path (just the REGDUMP line).
  *
  *   - Batch (NS_TEST_HEX_FILE=/path): runs ALL vectors in ONE process. The file
- *     is one vector per line, "name<TAB>hexwords". Each vector is preceded by a
- *     "=== VECTOR name ===" frame marker on stderr so the harness can split the
- *     combined output, then runs through ns_run_one_vector() against the persistent
- *     session resources (one CPU, one RAM mapping, one JIT cache), with per-vector
- *     RAM zero + register reset + cache invalidate/flush giving full per-vector
- *     register/memory isolation. This collapses the harness from ~700 process
- *     launches to 2 — see ns_run_one_vector / ns_test_session_end.
+ *     is one vector per line, "name<TAB>hexwords[<TAB>key=val...]". Each vector
+ *     is preceded by a "=== VECTOR name ===" frame marker on stderr so the
+ *     harness can split the combined output, then runs through ns_run_one_vector()
+ *     against the persistent session resources (one CPU, one RAM mapping, one
+ *     JIT cache), with per-vector RAM zero + register reset + cache invalidate/
+ *     flush + directive/latch resets giving full per-vector isolation.
  */
+extern void ns_unavail_gate_reset_for_test(int vec_override, int fp_override);
+
 bool ns_run_opcode_test(void)
 {
 	const char *require_fpu_exceptions = getenv("NS_TEST_REQUIRE_FPU_EXCEPTIONS");
@@ -6828,29 +6863,116 @@ bool ns_run_opcode_test(void)
 			return true;
 		}
 		s_in_batch = true;
-		char line[8192];
+		bool batch_oversized = false;
+		/* 64 KiB line buffer accommodates long vector sequences + per-vector metadata. */
+		static char line[65536];
 		while (fgets(line, sizeof(line), f)) {
-			/* Strip trailing newline / CR */
+			/* Fail closed if a line fills the buffer without reaching '\n' or EOF,
+			 * and drain up to '\n' so the tail is never parsed as a second vector. */
 			size_t len = strlen(line);
+			if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
+				int next_ch = fgetc(f);
+				if (next_ch != EOF && next_ch != '\n') {
+					char *tab = strchr(line, '\t');
+					if (tab) *tab = '\0';
+					fprintf(stderr,
+					        "NS_TEST_HEX_FILE: FATAL line exceeds %zu bytes for '%s'\n",
+					        sizeof(line) - 1, tab ? line : "<unknown>");
+					fflush(stderr);
+					while (next_ch != EOF && next_ch != '\n')
+						next_ch = fgetc(f);
+					batch_oversized = true;
+					continue;
+				}
+			}
+			/* Strip trailing newline / CR */
 			while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r'))
 				line[--len] = '\0';
 			if (len == 0) continue;
-			/* Split "name<TAB>hex". Tolerate spaces around the tab. */
+			/* Split "name<TAB>hex[<TAB>key=val...]". Tolerate spaces around tabs. */
 			char *tab = strchr(line, '\t');
 			if (!tab) continue;        /* malformed line: skip */
 			*tab = '\0';
 			char *name = line;
 			char *hex = tab + 1;
+			char *meta = strchr(hex, '\t');
+			if (meta) {
+				*meta++ = '\0';
+				while (*meta == ' ' || *meta == '\t') meta++;
+			}
 			while (*name == ' ') name++;
 			while (*hex == ' ' || *hex == '\t') hex++;
+
+			s_batch_msr_override_set = 0;
+			s_batch_msr_override = 0;
+			int vec_gate_ov = -1;
+			int fp_gate_ov = -1;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+			ppc_jit_aarch64_reset_debug_pc_for_test();
+			ppc_jit_aarch64_reset_dump_arm64_for_test();
+			ppc_jit_aarch64_reset_skips_for_test();
+			ppc_jit_aarch64_reset_batch_flags_for_test();
+#endif
 			fprintf(stderr, "=== VECTOR %s ===\n", name);
 			fflush(stderr);
+			if (meta && *meta) {
+				char *p = meta;
+				while (*p) {
+					while (*p == ' ' || *p == '\t') p++;
+					if (!*p) break;
+					char *tok = p;
+					while (*p && *p != '\t' && *p != ' ') p++;
+					if (*p) *p++ = '\0';
+					char *eq = strchr(tok, '=');
+					if (!eq) continue;
+					*eq = '\0';
+					const char *key = tok;
+					const char *val = eq + 1;
+					if (strcmp(key, "msr") == 0 && *val) {
+						char *endp = NULL;
+						unsigned long msr_v = strtoul(val, &endp, 16);
+						if (endp != val) {
+							s_batch_msr_override = (uint32)msr_v;
+							s_batch_msr_override_set = 1;
+						}
+					} else if (strcmp(key, "vec_gate") == 0 && *val) {
+						vec_gate_ov = (*val != '0') ? 1 : 0;
+					} else if (strcmp(key, "fp_gate") == 0 && *val) {
+						fp_gate_ov = (*val != '0') ? 1 : 0;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+					} else if (strcmp(key, "debug_pc") == 0 && *val) {
+						char *endp = NULL;
+						unsigned long dpc = strtoul(val, &endp, 16);
+						if (endp != val)
+							ppc_jit_aarch64_set_debug_pc_for_test((uint32_t)dpc);
+					} else if (strcmp(key, "dump_arm64") == 0) {
+						ppc_jit_aarch64_set_dump_arm64_for_test(val);
+					} else if (ppc_jit_aarch64_set_skip_for_test(key, val)) {
+						/* applied + banner emitted inside this vector's frame */
+					} else if (ppc_jit_aarch64_set_batch_flag_for_test(key, val)) {
+						/* applied */
+#endif
+					}
+				}
+			}
+			ns_unavail_gate_reset_for_test(vec_gate_ov, fp_gate_ov);
 			ns_run_one_vector(hex);
 			fflush(stderr);
 		}
 		fclose(f);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		ppc_jit_aarch64_reset_debug_pc_for_test();
+		ppc_jit_aarch64_reset_dump_arm64_for_test();
+		ppc_jit_aarch64_reset_skips_for_test();
+		ppc_jit_aarch64_reset_batch_flags_for_test();
+#endif
+		ns_unavail_gate_reset_for_test(-1, -1);
+		s_batch_msr_override_set = 0;
+		s_batch_msr_override = 0;
 		ns_test_session_end();
 		s_in_batch = false;
+		if (batch_oversized)
+			exit(2);
 		return true;
 	}
 

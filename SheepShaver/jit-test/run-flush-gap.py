@@ -34,8 +34,10 @@ prefs = out / 'private.prefs'
 prefs.write_text('nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n')
 (out / 'home').mkdir()
 env = {k: v for k, v in os.environ.items() if not k.startswith('NS_')}
+# off1 pins the shipping default `clamp` guest-clock prologue (which includes the
+# `ns_guest_clock_armed()` checkpoint poll), whereas NS_TEST_HEX* defaults unset NS_GUEST_CLOCK to `host`.
 env.update(HOME=str(out / 'home'), NS_USE_JIT='0', NS_TEST_DUMP='1', NS_TEST_HEX='60000000',
-           NS_TEST_JIT='1', NS_TEST_JIT_FLUSH_GAP='1')
+           NS_TEST_JIT='1', NS_TEST_JIT_FLUSH_GAP='1', NS_GUEST_CLOCK='clamp')
 q = subprocess.run([str(a.binary.resolve()), '--config', str(prefs)], env=env,
                    capture_output=True, text=True, timeout=120)
 text = q.stdout + q.stderr

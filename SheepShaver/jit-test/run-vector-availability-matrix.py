@@ -10,10 +10,14 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import conformance_pool  # noqa: E402
 GENERATOR = HERE / 'gen-altivec-vectors.py'
 SCORER = HERE / 'run-merge-unpack-alias.py'
 GUEST_START = 0x10004000
@@ -166,15 +170,95 @@ def main():
                     source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
                     corrupt_f20=args.corrupt_f20, results=[])
     print(f'VECTOR-AVAILABILITY artifacts={output}', flush=True)
+    prefs = output / 'prefs'
+    jobs = conformance_pool.resolve_jobs()
+    items = []
     for op, case in sorted(cases.items()):
+        sampled = set(case['expected']) | set(case.get('bounds', {}))
+        assert not {2, 4} & sampled
         routes = ['interpreter', 'jit']
         if not case['default_bridge'] and case.get('skip_env'):
             routes.append('forced-fallback')
         for route in routes:
-            for record in run_pair(g, scorer, binary, output, case, route, args.corrupt_f20):
-                manifest['results'].append(record)
-                if record['errors']:
-                    print(record['name'], *record['errors'], sep='\n')
+            for mode in (MSR_ON, MSR_OFF):
+                pc, program = make_program(g, case, mode)
+                items.append((op, case, route, mode, pc, program, sampled))
+
+    def prepare_item(item):
+        op, case, route, mode, pc, program, _ = item
+        env = {key: os.environ[key] for key in ('PATH', 'TMPDIR') if key in os.environ}
+        env.update(NS_USE_JIT='0', NS_TEST_HEX=program,
+                   NS_TEST_DUMP='1', NS_TEST_MSR=f'{MSR_ON:#x}',
+                   NS_VEC_GATE='1', NS_FP_GATE='0', NS_LAZY_GATE_SPLIT='1')
+        if route != 'interpreter':
+            env.update(NS_TEST_JIT='1', NS_JIT_DEBUG_PC=f'{pc:08x}')
+        if route == 'forced-fallback':
+            env[case['skip_env']] = str(case['skip_value'])
+        return [str(binary), '--config', str(prefs)], env
+
+    def score_item(item, env, child, exc):
+        op, case, route, mode, pc, _, sampled = item
+        name = f'{op}-{route}-{mode:08x}'
+        argv = [str(binary), '--config', str(prefs)]
+        masks = case.get('masks', {})
+        errors = []
+        if isinstance(exc, subprocess.TimeoutExpired):
+            text = lambda raw: raw.decode(errors='replace') if isinstance(raw, bytes) else (raw or '')
+            child = subprocess.CompletedProcess(argv, 124, text(exc.stdout), text(exc.stderr))
+            errors.append('fixture execution timed out')
+        elif exc is not None:
+            raise exc
+        log = child.stdout + child.stderr
+        if child.returncode:
+            errors.append(f'exit={child.returncode}')
+        try:
+            regs = scorer['actual_fields'](child.stderr)
+        except ValueError as err:
+            errors.append(str(err))
+            regs = {}
+        events = F20_EVENT.findall(log)
+        retry = mode == MSR_OFF and op not in EXEMPT
+        expected_event = [('probe', f'{pc:08x}', f"{case['target']:08x}", '00001000')] if retry else []
+        if args.corrupt_f20 and retry:
+            expected_event = []
+        if events != expected_event:
+            errors.append(f'F20 expected={expected_event} observed={events}')
+        if '[VEC-GATE] UNRESOLVED' in log or '[VEC-GATE] DISARMED:' in log:
+            errors.append('permissive or disarmed vector route')
+        if regs.get(2) != mode or regs.get(4) != (MSR_ON if retry else mode):
+            errors.append('wrong MSR before or after the target')
+        if route != 'interpreter':
+            errors.extend(scorer['route_errors'](dict(case, target_pc=pc), route, log))
+        readback = {i: regs[i] & masks.get(i, 0xffffffff) for i in sampled if i in regs}
+        record = dict(name=name, op=op, route=route, mode=mode, exit=child.returncode,
+                      actual=regs, readback=readback, events=events, expected_f20=expected_event,
+                      target=case['target'], target_pc=pc, errors=errors,
+                      env={key: value for key, value in env.items() if key.startswith('NS_')})
+        return record, child.stdout, child.stderr
+
+    baselines = {}
+    with tempfile.TemporaryDirectory(prefix='ss-vector-f20-homes-') as home_dir:
+        home_pool = conformance_pool.WorkerHomePool(home_dir, jobs)
+        for item, (record, stdout, stderr) in conformance_pool.run_hex_batch(
+            items,
+            prepare_item,
+            score_item,
+            binary=binary,
+            prefs=prefs,
+            home_pool=home_pool,
+            jobs=jobs,
+            timeout=30,
+        ):
+            op, _, route, mode, _, _, _ = item
+            (output / (record['name'] + '.stdout')).write_text(stdout)
+            (output / (record['name'] + '.stderr')).write_text(stderr)
+            if mode == MSR_ON:
+                baselines[(op, route)] = record['readback']
+            elif record['readback'] != baselines.get((op, route)):
+                record['errors'].append('readback differs from the matched enabled control')
+            manifest['results'].append(record)
+            if record['errors']:
+                print(record['name'], *record['errors'], sep='\n')
     results = manifest['results']
     failures = sum(bool(record['errors']) for record in results)
     manifest['binary_unchanged'] = hashlib.sha256(binary.read_bytes()).hexdigest() == digest

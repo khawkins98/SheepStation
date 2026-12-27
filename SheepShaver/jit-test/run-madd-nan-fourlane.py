@@ -9,8 +9,8 @@ committed fixture implementation instead.
 import os
 import re
 import runpy
-import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # This runner is a standalone test-jit prerequisite, and must work from a
@@ -21,6 +21,10 @@ os.chdir(ROOT)
 GENERATOR = ROOT / "SheepShaver/jit-test/gen-altivec-vectors.py"
 if not GENERATOR.is_file():
     raise SystemExit("MADD-NAN ROOT INVALID: generator missing at %s" % GENERATOR)
+JIT_TEST_DIR = str(Path(__file__).resolve().parent)
+if JIT_TEST_DIR not in sys.path:
+    sys.path.insert(0, JIT_TEST_DIR)
+import conformance_pool
 m = runpy.run_path(str(GENERATOR))
 
 def words(values):
@@ -64,50 +68,81 @@ CASES = (("mixed", A, B, C, WANT),
            # subtracts like-signed zeros, giving +0 before that negate.
            "vnmsubfp": ("ff800000", "7f800000", "80000000", "80000000")}))
 
-failures = 0
+items = []
 for case_name, case_a, case_b, case_c, case_want in CASES:
- for opname, xo in (("vmaddfp", 46), ("vnmsubfp", 47)):
-    for nj in (0, 0x00010000):
-        for vd in (2, 1, 3, 4):
-            # VA form is A, B(addend), C(multiplier).  Preserve the branch
-            # boundary used by every committed NJ vector before the FP opcode.
-            program = (m["nj_jit_entry"](nj | 1) +
-                       m["load_bytes"](1, words(case_a)) +
-                       m["load_bytes"](3, words(case_b)) +
-                       m["load_bytes"](4, words(case_c)) +
-                       [m["va"](vd, 1, 3, 4, xo)] +
-                       [m["mfvscr"](5), m["li"](3, m["OFF"] + 0x20),
-                        m["stvx"](5, 1, 3), m["lwz"](5, m["OFF"] + 0x2c, 1),
-                        m["li"](3, m["OFF"] + 0x30), m["stvx"](vd, 1, 3),
-                        m["lwz"](6, m["OFF"] + 0x30, 1),
-                        m["lwz"](7, m["OFF"] + 0x34, 1),
-                        m["lwz"](8, m["OFF"] + 0x38, 1), m["lwz"](9, m["OFF"] + 0x3c, 1)])
-            for use_jit in (0, 1):
-                for test_jit in (0, 1):
-                    env = os.environ.copy()
-                    env.update(NS_USE_JIT=str(use_jit), NS_TEST_JIT=str(test_jit),
-                               NS_TEST_DUMP="1", NS_TEST_HEX=" ".join(m["H"](x) for x in program))
-                    p = subprocess.run(["SheepShaver/src/Unix/SheepShaver", "--config", "/dev/null"],
-                                       env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-                    print("=== CASE %s nj=%d vd=%d NS_USE_JIT=%d NS_TEST_JIT=%d ===" %
-                          (case_name + ":" + opname, bool(nj), vd, use_jit, test_jit))
-                    print("ARGV SheepShaver/src/Unix/SheepShaver --config /dev/null")
-                    print("ENV NS_USE_JIT=%d NS_TEST_JIT=%d NS_TEST_DUMP=1 NS_TEST_HEX=%s" %
-                          (use_jit, test_jit, env["NS_TEST_HEX"]))
-                    print("EXIT %d" % p.returncode)
-                    # Evidence callers retain this stream verbatim.  Do not replace it
-                    # with a grep-selected REGDUMP: the native sentinel and any failure
-                    # diagnostics are part of the observation.
-                    print(p.stdout, end="" if p.stdout.endswith("\n") else "\n")
-                    line = next((x for x in p.stdout.splitlines() if x.startswith("REGDUMP:")), "")
-                    got = dict(re.findall(r"(GPR[5-9])=([0-9A-Fa-f]+)", line))
-                    actual = tuple(got.get("GPR%d" % i, "").lower() for i in range(5, 10))
-                    expected = case_want[opname] if isinstance(case_want, dict) else case_want
-                    want = (("00010001" if nj else "00000001"),) + tuple(expected)
-                    native = "native blocks executed=" in p.stdout and "reached_sentinel=1" in p.stdout
-                    ok = p.returncode == 0 and actual == want and (native if test_jit else not native)
-                    print("MADD-NAN %s nj=%d vd=%d use_jit=%d test_jit=%d %s got=%s" %
-                          (case_name + ":" + opname, bool(nj), vd, use_jit, test_jit, "PASS" if ok else "FAIL", "/".join(actual)))
-                    failures += not ok
-print("MADD-NAN summary runs=640 failures=%d" % failures)
+    for opname, xo in (("vmaddfp", 46), ("vnmsubfp", 47)):
+        for nj in (0, 0x00010000):
+            for vd in (2, 1, 3, 4):
+                # VA form is A, B(addend), C(multiplier).  Preserve the branch
+                # boundary used by every committed NJ vector before the FP opcode.
+                program = (m["nj_jit_entry"](nj | 1) +
+                           m["load_bytes"](1, words(case_a)) +
+                           m["load_bytes"](3, words(case_b)) +
+                           m["load_bytes"](4, words(case_c)) +
+                           [m["va"](vd, 1, 3, 4, xo)] +
+                           [m["mfvscr"](5), m["li"](3, m["OFF"] + 0x20),
+                            m["stvx"](5, 1, 3), m["lwz"](5, m["OFF"] + 0x2c, 1),
+                            m["li"](3, m["OFF"] + 0x30), m["stvx"](vd, 1, 3),
+                            m["lwz"](6, m["OFF"] + 0x30, 1),
+                            m["lwz"](7, m["OFF"] + 0x34, 1),
+                            m["lwz"](8, m["OFF"] + 0x38, 1), m["lwz"](9, m["OFF"] + 0x3c, 1)])
+                hex_program = " ".join(m["H"](x) for x in program)
+                expected = case_want[opname] if isinstance(case_want, dict) else case_want
+                want = (("00010001" if nj else "00000001"),) + tuple(expected)
+                for use_jit in (0, 1):
+                    for test_jit in (0, 1):
+                        items.append((case_name, opname, nj, vd, use_jit, test_jit, hex_program, want))
+
+BIN = "SheepShaver/src/Unix/SheepShaver"
+PREFS = "/dev/null"
+
+
+def prepare_item(item):
+    _, _, _, _, use_jit, test_jit, hex_program, _ = item
+    env = os.environ.copy()
+    env.pop("NS_TEST_HEX_FILE", None)
+    env.pop("HOME", None)
+    env.update(NS_USE_JIT=str(use_jit), NS_TEST_JIT=str(test_jit),
+               NS_TEST_DUMP="1", NS_TEST_HEX=hex_program)
+    return [BIN, "--config", PREFS], env
+
+
+def score_item(item, env, p, exc):
+    case_name, opname, nj, vd, use_jit, test_jit, _, want = item
+    if exc is not None:
+        out = str(exc)
+        rc = -1
+    else:
+        out = (p.stdout or "") + (p.stderr or "")
+        rc = p.returncode
+    lines = []
+    lines.append("=== CASE %s nj=%d vd=%d NS_USE_JIT=%d NS_TEST_JIT=%d ===" %
+                 (case_name + ":" + opname, bool(nj), vd, use_jit, test_jit))
+    lines.append("ARGV %s --config %s" % (BIN, PREFS))
+    lines.append("ENV NS_USE_JIT=%d NS_TEST_JIT=%d NS_TEST_DUMP=1 NS_TEST_HEX=%s" %
+                 (use_jit, test_jit, env["NS_TEST_HEX"]))
+    lines.append("EXIT %d" % rc)
+    lines.append(out.rstrip("\n") if out else "")
+    line = next((x for x in out.splitlines() if x.startswith("REGDUMP:")), "")
+    got = dict(re.findall(r"(GPR[5-9])=([0-9A-Fa-f]+)", line))
+    actual = tuple(got.get("GPR%d" % i, "").lower() for i in range(5, 10))
+    native = "native blocks executed=" in out and "reached_sentinel=1" in out
+    ok = rc == 0 and actual == want and (native if test_jit else not native)
+    lines.append("MADD-NAN %s nj=%d vd=%d use_jit=%d test_jit=%d %s got=%s" %
+                 (case_name + ":" + opname, bool(nj), vd, use_jit, test_jit,
+                  "PASS" if ok else "FAIL", "/".join(actual)))
+    return ok, "\n".join(lines) + "\n"
+
+
+failures = 0
+jobs = conformance_pool.resolve_jobs()
+with tempfile.TemporaryDirectory(prefix="madd-nan-pool-") as tmp:
+    home_pool = conformance_pool.WorkerHomePool(Path(tmp), jobs)
+    for _, (ok, block) in conformance_pool.run_hex_batch(
+        items, prepare_item, score_item,
+        binary=BIN, prefs=PREFS, home_pool=home_pool, jobs=jobs, timeout=120,
+    ):
+        print(block, end="")
+        failures += not ok
+print("MADD-NAN summary runs=%d failures=%d" % (len(items), failures))
 sys.exit(bool(failures))

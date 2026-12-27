@@ -179,16 +179,17 @@ def arithmetic_fx_cases():
             }
 
 
-def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=False):
+def prepare_run(case, route, binary, prefs, exceptions):
     env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
-    env.update(HOME=str(home if home is not None else prefs.parent), NS_TEST_HEX=case["words"],
-               NS_USE_JIT="0", NS_TEST_DUMP="1")
+    env.update(NS_TEST_HEX=case["words"], NS_USE_JIT="0", NS_TEST_DUMP="1")
     if exceptions:
         env["NS_TEST_REQUIRE_FPU_EXCEPTIONS"] = "1"
     if route == "jit":
         env.update(NS_TEST_JIT="1", NS_JIT_DEBUG_PC=f"{case['target_pc']:08x}")
-    result = subprocess.run([str(binary), "--config", str(prefs)], env=env,
-                            capture_output=True, text=True, timeout=30)
+    return [str(binary), "--config", str(prefs)], env
+
+
+def score_run(case, route, result, *, collect_output=False):
     errors = [f"exit={result.returncode}"] if result.returncode else []
     try:
         actual = checker["actual_fields"](result.stderr)
@@ -216,6 +217,13 @@ def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=Fal
     return not errors
 
 
+def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=False):
+    command, env = prepare_run(case, route, binary, prefs, exceptions)
+    env["HOME"] = str(home if home is not None else prefs.parent)
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+    return score_run(case, route, result, collect_output=collect_output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=HERE.parent / "src/Unix/SheepShaver")
@@ -233,12 +241,19 @@ def main():
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
         home_pool = conformance_pool.WorkerHomePool(directory, jobs)
 
-        def run_one(item):
+        def prepare_one(item):
             case, route = item
-            with home_pool.acquire() as home:
-                return run(case, route, binary, prefs, args.exceptions, home=home, collect_output=True)
+            return prepare_run(case, route, binary, prefs, args.exceptions)
 
-        for _, (ok, output) in conformance_pool.run_ordered(product(programs, routes), run_one, jobs):
+        def score_one(item, _env, result, exc):
+            if exc is not None:
+                raise exc
+            case, route = item
+            return score_run(case, route, result, collect_output=True)
+
+        for _, (ok, output) in conformance_pool.run_hex_batch(
+            product(programs, routes), prepare_one, score_one, binary=binary, prefs=prefs, home_pool=home_pool, jobs=jobs
+        ):
             if output:
                 print(output[0])
                 print(*output[1], sep="\n")
