@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import consoleControllerTs from "../sdl3-console/console-controller.ts?raw";
 import {
   decisionKeyAction,
   renderConsoleCloseDecision,
@@ -120,5 +121,22 @@ describe("decisionKeyAction", () => {
     expect(decisionKeyAction("a", false, 0, 4)).toEqual({ kind: "none" });
     expect(decisionKeyAction(" ", false, 0, 4)).toEqual({ kind: "none" });
     expect(decisionKeyAction("Tab", false, -1, 0)).toEqual({ kind: "none" });
+  });
+});
+
+describe("console decision modal lifecycle contract", () => {
+  it("routes showConsoleDecision through openModal(customPanel: true) and FIFO-drains multi-VM close requests", () => {
+    const start = consoleControllerTs.indexOf("export function showConsoleDecision<");
+    const body = consoleControllerTs.slice(start, consoleControllerTs.indexOf("export function showConsoleCloseDecision(", start));
+    expect(body).toContain("return openModal<T>({");
+    expect(body).toContain('overlayClass: "console-close-overlay"');
+    expect(body).toContain("customPanel: true");
+    expect(body).not.toContain('document.addEventListener("keydown"');
+
+    const closeStart = consoleControllerTs.indexOf("export async function handleSdl3CloseRequested(");
+    const closeBody = consoleControllerTs.slice(closeStart, consoleControllerTs.indexOf("export async function syncSdl3ChromeForVm(", closeStart));
+    expect(closeBody).toContain("store.sdl3CloseQueue.push(vmId)");
+    expect(closeBody).toContain("while (store.sdl3CloseQueue.length > 0)");
+    expect(closeBody).toContain("store.sdl3ClosePendingVms.delete(nextVmId)");
   });
 });

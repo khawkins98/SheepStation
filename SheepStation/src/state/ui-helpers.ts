@@ -20,7 +20,7 @@ import { openModal, wireModalChoice } from "../shared/modal-shell.ts";
 import { requestSoftwareCancellation } from "../shared/software-cancellation.ts";
 import { measuredPercent, progressDetail, type StageProgress } from "../shared/stage-progress.ts";
 import { showToast } from "../shared/toast.ts";
-import { store } from "./app-store.ts";
+import { store, type StorageBusyEntry } from "./app-store.ts";
 
 const DISC_TITLES_STORAGE_KEY = "siliconsheep.discTitles";
 
@@ -50,6 +50,22 @@ export function discLabelFor(path: string): string {
 const DEFAULT_STORAGE_BUSY_DETAIL =
   "Copying disk images can take several minutes. This Mac stays untouched until it finishes.";
 
+function syncStorageBusy(): void {
+  if (store.storageBusySuspendedCount > 0) {
+    store.storageBusy = null;
+  } else {
+    store.storageBusy = store.storageBusyStack[store.storageBusyStack.length - 1] ?? null;
+  }
+  renderStorageBusy();
+}
+
+function findStorageBusyIndexByOperation(operationId: string): number {
+  for (let i = store.storageBusyStack.length - 1; i >= 0; i--) {
+    if (store.storageBusyStack[i].operationId === operationId) return i;
+  }
+  return -1;
+}
+
 export function renderStorageBusy(): void {
   const existing = document.getElementById("storage-busy");
   const busy = store.storageBusy;
@@ -78,27 +94,65 @@ export function renderStorageBusy(): void {
   overlay.querySelector('[data-action="cancel-software"]')?.addEventListener("click", async () => {
     if (!renderedOperationId || store.storageBusy?.operationId !== renderedOperationId || store.storageBusy.cancelling) return;
     const operationId = renderedOperationId;
-    const beforeCancellation = store.storageBusy;
-    store.storageBusy = {
-      ...store.storageBusy,
-      cancelling: true,
-      label: "Cancelling software operation…",
-      detail: "Stopping and cleaning up its incomplete work.",
-    };
-    renderStorageBusy();
-    const outcome = await requestSoftwareCancellation(
-      () => invoke<boolean>("cancel_software_operation", { operationId }),
-    );
-    if (outcome.kind === "rejected" && store.storageBusy?.operationId === operationId) {
+    const idx = findStorageBusyIndexByOperation(operationId);
+    const beforeCancellation = idx !== -1 ? store.storageBusyStack[idx] : store.storageBusy;
+    if (idx !== -1) {
+      store.storageBusyStack[idx] = {
+        ...store.storageBusyStack[idx],
+        cancelling: true,
+        label: "Cancelling software operation…",
+        detail: "Stopping and cleaning up its incomplete work.",
+      };
+      syncStorageBusy();
+    } else {
       store.storageBusy = {
-        ...beforeCancellation,
-        cancelling: false,
-        detail: outcome.detail,
+        ...store.storageBusy,
+        cancelling: true,
+        label: "Cancelling software operation…",
+        detail: "Stopping and cleaning up its incomplete work.",
       };
       renderStorageBusy();
     }
+    const outcome = await requestSoftwareCancellation(
+      () => invoke<boolean>("cancel_software_operation", { operationId }),
+    );
+    if (outcome.kind === "rejected") {
+      const currentIdx = findStorageBusyIndexByOperation(operationId);
+      if (currentIdx !== -1) {
+        store.storageBusyStack[currentIdx] = {
+          ...(beforeCancellation as StorageBusyEntry),
+          token: store.storageBusyStack[currentIdx].token,
+          cancelling: false,
+          detail: outcome.detail,
+        };
+        syncStorageBusy();
+      } else if (store.storageBusy?.operationId === operationId) {
+        store.storageBusy = {
+          ...beforeCancellation,
+          cancelling: false,
+          detail: outcome.detail,
+        };
+        renderStorageBusy();
+      }
+    }
   });
   if (!existing) document.body.appendChild(overlay);
+}
+
+/**
+ * Temporarily hide the busy overlay while an interactive decision modal (such as the writable
+ * persistence prompt) needs user input mid-operation, then restore whatever entry is currently
+ * on top of `storageBusyStack` rather than a stale snapshot.
+ */
+export async function suspendStorageBusy<T>(work: () => Promise<T>): Promise<T> {
+  store.storageBusySuspendedCount += 1;
+  syncStorageBusy();
+  try {
+    return await work();
+  } finally {
+    store.storageBusySuspendedCount = Math.max(0, store.storageBusySuspendedCount - 1);
+    syncStorageBusy();
+  }
 }
 
 export async function withStorageBusy<T>(
@@ -107,24 +161,47 @@ export async function withStorageBusy<T>(
   work: () => Promise<T>,
   detail: string = DEFAULT_STORAGE_BUSY_DETAIL,
 ): Promise<T> {
-  store.storageBusy = { vmId, label, detail };
-  renderStorageBusy();
+  const token = Symbol(label);
+  const entry: StorageBusyEntry = { token, vmId, label, detail };
+  store.storageBusyStack.push(entry);
+  syncStorageBusy();
   try {
     return await work();
   } finally {
-    store.storageBusy = null;
-    renderStorageBusy();
+    const idx = store.storageBusyStack.findIndex((item) => item.token === token);
+    if (idx !== -1) store.storageBusyStack.splice(idx, 1);
+    syncStorageBusy();
     store.requestRender();
   }
 }
 
 export function setStorageBusyLabel(label: string, detail?: string): void {
+  const topIndex = store.storageBusyStack.length - 1;
+  if (topIndex >= 0) {
+    const top = store.storageBusyStack[topIndex];
+    store.storageBusyStack[topIndex] = {
+      ...top,
+      label,
+      detail: detail ?? top.detail,
+    };
+    syncStorageBusy();
+    return;
+  }
   if (!store.storageBusy) return;
   store.storageBusy = { ...store.storageBusy, label, detail: detail ?? store.storageBusy.detail };
   renderStorageBusy();
 }
 
-export function setSoftwareProgress(progress: StageProgress): void {
+export function setSoftwareProgress(progress: StageProgress, operationId?: string): void {
+  const idx = operationId
+    ? findStorageBusyIndexByOperation(operationId)
+    : store.storageBusyStack.length - 1;
+  if (idx >= 0 && store.storageBusyStack[idx]?.operationId) {
+    const entry = store.storageBusyStack[idx];
+    store.storageBusyStack[idx] = { ...entry, progress, detail: progressDetail(progress) };
+    syncStorageBusy();
+    return;
+  }
   if (!store.storageBusy?.operationId) return;
   store.storageBusy = { ...store.storageBusy, progress, detail: progressDetail(progress) };
   renderStorageBusy();
@@ -134,6 +211,19 @@ export async function closeSoftwareCancellation(operationId: string | undefined)
   if (operationId === undefined) return;
   const cancellationClosed = await invoke<boolean>("close_software_cancellation", { operationId });
   if (!cancellationClosed) throw new Error("__SHEEP_CANCELLED__");
+  const idx = findStorageBusyIndexByOperation(operationId);
+  if (idx !== -1) {
+    const entry = store.storageBusyStack[idx];
+    store.storageBusyStack[idx] = {
+      token: entry.token,
+      vmId: entry.vmId,
+      label: entry.label,
+      detail: entry.detail,
+      cancelling: false,
+    };
+    syncStorageBusy();
+    return;
+  }
   const currentBusy = store.storageBusy;
   if (currentBusy?.operationId === operationId) {
     store.storageBusy = {
@@ -147,12 +237,19 @@ export async function closeSoftwareCancellation(operationId: string | undefined)
 }
 
 export async function withSoftwareProgress<T>(operationId: string, work: () => Promise<T>): Promise<T> {
+  const targetToken = store.storageBusyStack[store.storageBusyStack.length - 1]?.token;
   const unlisten = await listen<StageProgress>(`software-progress-${operationId}`, (event) => {
-    setSoftwareProgress(event.payload);
+    setSoftwareProgress(event.payload, operationId);
   });
   try {
     await invoke("begin_software_operation", { operationId });
-    if (store.storageBusy) {
+    const idx = targetToken
+      ? store.storageBusyStack.findIndex((item) => item.token === targetToken)
+      : store.storageBusyStack.length - 1;
+    if (idx >= 0) {
+      store.storageBusyStack[idx] = { ...store.storageBusyStack[idx], operationId };
+      syncStorageBusy();
+    } else if (store.storageBusy) {
       store.storageBusy = { ...store.storageBusy, operationId };
       renderStorageBusy();
     }

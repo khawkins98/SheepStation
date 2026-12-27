@@ -1,0 +1,9 @@
+{
+  "identifier": "app-settings",
+  "description": "SheepStation Settings window capabilities",
+  "windows": ["app-settings"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open"
+  ]
+}

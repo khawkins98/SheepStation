@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { catalogResolutionOutcome } from "./catalog-outcome.ts";
+import catalogModalTs from "../library/catalog-modal.ts?raw";
+import { catalogResolutionOutcome, parseSafeExternalUrl } from "./catalog-outcome.ts";
 
 describe("catalogResolutionOutcome", () => {
   it("maps a fetched resolution to an insert outcome carrying its path and cache state", () => {
@@ -31,5 +32,42 @@ describe("catalogResolutionOutcome", () => {
     // The backend's reason survives verbatim, but only as an optional detail the UI can put
     // behind a "Why?" disclosure -- not as the headline.
     expect(outcome.reasonDetail).toBe("Macintosh Garden has no public download API.");
+  });
+});
+
+describe("parseSafeExternalUrl", () => {
+  it("accepts http and https URLs and trims surrounding whitespace", () => {
+    expect(parseSafeExternalUrl("https://macintoshgarden.org/games/example")).toBe(
+      "https://macintoshgarden.org/games/example",
+    );
+    expect(parseSafeExternalUrl("  http://archive.org/details/example  ")).toBe(
+      "http://archive.org/details/example",
+    );
+  });
+
+  it("rejects non-http(s) schemes, empty inputs, and malformed URLs", () => {
+    for (const unsafe of [
+      "",
+      "   ",
+      null,
+      undefined,
+      "file:///Applications/Calculator.app",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "smb://host/share",
+      "mailto:test@example.com",
+      "ftp://example.com/file.sit",
+      "not-a-url",
+      "http://",
+    ]) {
+      expect(parseSafeExternalUrl(unsafe)).toBeNull();
+    }
+  });
+
+  it("gates both dynamic openExternal call sites in catalog-modal.ts", () => {
+    expect(catalogModalTs).not.toContain("openExternal(entry.url)");
+    expect(catalogModalTs).not.toContain("openExternal(outcome.url)");
+    const parsedCalls = catalogModalTs.match(/parseSafeExternalUrl\(/g) ?? [];
+    expect(parsedCalls.length).toBeGreaterThanOrEqual(2);
   });
 });

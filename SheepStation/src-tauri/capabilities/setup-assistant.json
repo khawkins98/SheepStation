@@ -1,0 +1,13 @@
+{
+  "identifier": "setup-assistant",
+  "description": "New Mac Setup Assistant window capabilities",
+  "windows": ["setup-assistant"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "core:window:allow-destroy",
+    "core:window:allow-set-focus",
+    "core:window:allow-show",
+    "core:webview:allow-create-webview-window"
+  ]
+}

@@ -15,6 +15,8 @@ import {
   loadScreenshots,
   loadVms,
   offerSoftwareUpdateChanges,
+  OPEN_INSPECTOR_EVENT,
+  openInspectorWindow,
   pollRunningStatus,
   refreshGuestVmRuntimeStatus,
   showDeviceMenu,
@@ -58,6 +60,7 @@ import {
   bindAppSettingsEvents,
   handleAppSettingsAction,
   loadDeveloperTools,
+  OPEN_APP_SETTINGS_EVENT,
   openAppSettingsWindow,
   promptPrintToHostPrinter,
   refreshAppSettings,
@@ -621,7 +624,6 @@ async function init(): Promise<void> {
       onCloseBlocked: () => showToast(UNCLASSIC_PENDING_CLOSE_MESSAGE, "info"),
     });
     await refreshAppSettings();
-    void listen("developer-tools-changed", () => render());
     void listen("mcp-settings-changed", async () => {
       await refreshMcpAppSettings();
       render();
@@ -913,6 +915,13 @@ async function init(): Promise<void> {
   });
 
   if (!store.isAssistantWindow) {
+    void listen(OPEN_APP_SETTINGS_EVENT, () => {
+      void openAppSettingsWindow();
+    });
+    void listen<{ id?: string }>(OPEN_INSPECTOR_EVENT, (event) => {
+      const targetId = event.payload?.id;
+      if (targetId) void openInspectorWindow(targetId);
+    });
     void listen(OPEN_SHEEP_APPS_EVENT, () => {
       const openCatalog = document.querySelector<HTMLElement>("#catalog-modal");
       if (openCatalog && !store.storageBusy) {

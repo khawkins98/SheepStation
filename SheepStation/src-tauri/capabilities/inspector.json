@@ -1,0 +1,9 @@
+{
+  "identifier": "inspector",
+  "description": "Inspector window capabilities",
+  "windows": ["inspector", "inspector-*"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open"
+  ]
+}

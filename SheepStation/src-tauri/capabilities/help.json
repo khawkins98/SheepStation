@@ -1,0 +1,11 @@
+{
+  "identifier": "help",
+  "description": "Help window capabilities",
+  "windows": ["help"],
+  "permissions": [
+    "core:default",
+    "shell:allow-open",
+    "core:window:allow-set-focus",
+    "core:window:allow-show"
+  ]
+}

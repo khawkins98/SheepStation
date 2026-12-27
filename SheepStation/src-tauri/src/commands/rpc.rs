@@ -369,7 +369,7 @@ pub async fn rpc_read_memory(
 pub(crate) const MAX_PROFILE_SESSION_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_READ_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) static PROFILE_SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
-/// Inspector capability window labels (`inspector` or `inspector-*` in `capabilities/default.json`).
+/// Inspector capability window labels (`inspector` or `inspector-*` in `capabilities/inspector.json`).
 /// Prevents non-inspector windows from invoking inspector-only file commands.
 pub(crate) fn is_inspector_window_label(label: &str) -> bool {
     label == "inspector" || label.starts_with("inspector-")

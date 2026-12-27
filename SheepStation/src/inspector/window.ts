@@ -625,19 +625,28 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
     const el = document.getElementById("insp-compare-result");
     if (!el || !compareA || !compareB) return;
 
-    const durA = ((compareA.endTime - compareA.startTime) / 1000).toFixed(1);
-    const durB = ((compareB.endTime - compareB.startTime) / 1000).toFixed(1);
+    const eventsA = Array.isArray(compareA.events) ? compareA.events : [];
+    const eventsB = Array.isArray(compareB.events) ? compareB.events : [];
+    const snapsA = Array.isArray(compareA.statsSnapshots) ? compareA.statsSnapshots : [];
+    const snapsB = Array.isArray(compareB.statsSnapshots) ? compareB.statsSnapshots : [];
+
+    const startA = Number(compareA.startTime) || 0;
+    const endA = Number(compareA.endTime) || startA;
+    const startB = Number(compareB.startTime) || 0;
+    const endB = Number(compareB.endTime) || startB;
+    const durA = ((endA - startA) / 1000).toFixed(1);
+    const durB = ((endB - startB) / 1000).toFixed(1);
 
     // Compare average stats
-    const avgStat = (session: ProfileSession, key: string): string => {
-      const vals = (Array.isArray(session.statsSnapshots) ? session.statsSnapshots : []).map(s => (s.stats as any)[key] || "").filter(Boolean);
+    const avgStat = (snaps: ProfileSession["statsSnapshots"], key: string): string => {
+      const vals = snaps.map(s => (s?.stats as any)?.[key] || "").filter(Boolean);
       return vals.length > 0 ? vals[vals.length - 1] : "—";
     };
 
     const statKeys = ["blocks", "rate", "compiled", "j2i", "cpu", "rss"];
     const rows = statKeys.map(key => {
-      const a = avgStat(compareA!, key);
-      const b = avgStat(compareB!, key);
+      const a = avgStat(snapsA, key);
+      const b = avgStat(snapsB, key);
       return `<tr style="border-top: 1px solid var(--ss-border);">
         <td style="padding: 2px 8px; font-weight: 600;">${key}</td>
         <td style="padding: 2px 8px; text-align: center;">${escapeHtml(a)}</td>
@@ -654,18 +663,18 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         </tr>
         <tr style="border-top: 1px solid var(--ss-border);">
           <td style="padding: 2px 8px; font-weight: 600;">Duration</td>
-          <td style="padding: 2px 8px; text-align: center;">${durA}s</td>
-          <td style="padding: 2px 8px; text-align: center;">${durB}s</td>
+          <td style="padding: 2px 8px; text-align: center;">${escapeHtml(durA)}s</td>
+          <td style="padding: 2px 8px; text-align: center;">${escapeHtml(durB)}s</td>
         </tr>
         <tr style="border-top: 1px solid var(--ss-border);">
           <td style="padding: 2px 8px; font-weight: 600;">Events</td>
-          <td style="padding: 2px 8px; text-align: center;">${fmtCount(Array.isArray(compareA.events) ? compareA.events.length : 0)}</td>
-          <td style="padding: 2px 8px; text-align: center;">${fmtCount(Array.isArray(compareB.events) ? compareB.events.length : 0)}</td>
+          <td style="padding: 2px 8px; text-align: center;">${fmtCount(eventsA.length)}</td>
+          <td style="padding: 2px 8px; text-align: center;">${fmtCount(eventsB.length)}</td>
         </tr>
         <tr style="border-top: 1px solid var(--ss-border);">
           <td style="padding: 2px 8px; font-weight: 600;">Snapshots</td>
-          <td style="padding: 2px 8px; text-align: center;">${compareA.statsSnapshots.length}</td>
-          <td style="padding: 2px 8px; text-align: center;">${compareB.statsSnapshots.length}</td>
+          <td style="padding: 2px 8px; text-align: center;">${fmtCount(snapsA.length)}</td>
+          <td style="padding: 2px 8px; text-align: center;">${fmtCount(snapsB.length)}</td>
         </tr>
         ${rows}
       </table>
@@ -674,8 +683,8 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         <div style="flex:1;">
           <div class="ss-text-muted" style="font-size: 10px; margin-bottom: 4px;">A (baseline)</div>
           <div class="sparkline-chart" style="height: 30px;">
-            ${compareA.statsSnapshots.map(s => {
-              const r = parseFloat(s.stats.rate) || 0;
+            ${snapsA.map(s => {
+              const r = parseFloat(s?.stats?.rate) || 0;
               const h = Math.max(1, Math.round((r / 2) * 30));
               return `<div class="sparkline-bar" style="height:${h}px;width:4px;" title="${r.toFixed(1)}M/s"></div>`;
             }).join("")}
@@ -684,8 +693,8 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         <div style="flex:1;">
           <div class="ss-text-muted" style="font-size: 10px; margin-bottom: 4px;">B (changed)</div>
           <div class="sparkline-chart" style="height: 30px;">
-            ${compareB.statsSnapshots.map(s => {
-              const r = parseFloat(s.stats.rate) || 0;
+            ${snapsB.map(s => {
+              const r = parseFloat(s?.stats?.rate) || 0;
               const h = Math.max(1, Math.round((r / 2) * 30));
               return `<div class="sparkline-bar" style="height:${h}px;width:4px;background:var(--ss-success);" title="${r.toFixed(1)}M/s"></div>`;
             }).join("")}
@@ -698,14 +707,22 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
   document.getElementById("insp-compare-a")?.addEventListener("click", async () => {
     compareA = await loadSessionFile("Baseline (A)");
     const label = document.getElementById("insp-compare-a-label");
-    if (label) label.textContent = compareA ? `${compareA.vmName} (${((compareA.endTime - compareA.startTime)/1000).toFixed(0)}s)` : "—";
+    if (label) {
+      const startA = Number(compareA?.startTime) || 0;
+      const endA = Number(compareA?.endTime) || startA;
+      label.textContent = compareA ? `${compareA.vmName} (${((endA - startA) / 1000).toFixed(0)}s)` : "—";
+    }
     if (compareA && compareB) renderComparison();
   });
 
   document.getElementById("insp-compare-b")?.addEventListener("click", async () => {
     compareB = await loadSessionFile("Changed (B)");
     const label = document.getElementById("insp-compare-b-label");
-    if (label) label.textContent = compareB ? `${compareB.vmName} (${((compareB.endTime - compareB.startTime)/1000).toFixed(0)}s)` : "—";
+    if (label) {
+      const startB = Number(compareB?.startTime) || 0;
+      const endB = Number(compareB?.endTime) || startB;
+      label.textContent = compareB ? `${compareB.vmName} (${((endB - startB) / 1000).toFixed(0)}s)` : "—";
+    }
     if (compareA && compareB) renderComparison();
   });
 
@@ -982,106 +999,117 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
   // Poll for updates + try RPC connection. Returning a cleanup hook lets unit tests tear
   // down the interval and event listener deterministically; closing the Inspector window also
   // tears down this WebView.
+  let pollInFlight = false;
   const pollInterval = setInterval(async () => {
-    // Try to establish/verify RPC connection
+    if (disposed || pollInFlight) return;
+    pollInFlight = true;
     try {
-      await invoke("rpc_get_stats", { id: vmId });
-      updateRpcStatus(true);
-    } catch {
-      updateRpcStatus(false);
-    }
-
-    try {
-      // Fetch guest UI state via RPC
+      // Try to establish/verify RPC connection
       try {
-        const uiJson = await invoke("rpc_ui_snapshot", { id: vmId }) as string;
-        if (uiJson) {
-          const ui = JSON.parse(uiJson);
-          // Record guest state snapshot
-          if (inspectorRecording) {
-            inspectorGuestSnapshots.push({ ts: Date.now(), state: ui });
+        await invoke("rpc_get_stats", { id: vmId });
+        if (disposed) return;
+        updateRpcStatus(true);
+      } catch {
+        if (disposed) return;
+        updateRpcStatus(false);
+      }
+
+      try {
+        // Fetch guest UI state via RPC
+        try {
+          const uiJson = await invoke("rpc_ui_snapshot", { id: vmId }) as string;
+          if (disposed) return;
+          if (uiJson) {
+            const ui = JSON.parse(uiJson);
+            // Record guest state snapshot
+            if (inspectorRecording) {
+              inspectorGuestSnapshots.push({ ts: Date.now(), state: ui });
+            }
+            const guestEl = document.getElementById("insp-guest-state");
+            if (guestEl) {
+              const windows = Array.isArray(ui.windows) ? ui.windows : [];
+              const frontApp = formatFrontAppDisplay(extractSnapshotFrontApp(ui));
+              guestEl.innerHTML = `
+                <div class="inspector-gauge-grid">
+                  <div class="inspector-gauge"><span class="inspector-gauge__label">OS</span><span class="inspector-gauge__value">${escapeHtml(ui.sysVersion || "—")}</span></div>
+                  <div class="inspector-gauge"><span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">${escapeHtml(ui.ticks ?? "-")}</span></div>
+                  <div class="inspector-gauge"><span class="inspector-gauge__label">Screen</span><span class="inspector-gauge__value">${ui.screen ? `${escapeHtml(ui.screen.width)}×${escapeHtml(ui.screen.height)}` : "—"}</span></div>
+                  <div class="inspector-gauge"><span class="inspector-gauge__label">Windows</span><span class="inspector-gauge__value">${fmtCount(windows.length)}</span></div>
+                  <div class="inspector-gauge"><span class="inspector-gauge__label">Modal</span><span class="inspector-gauge__value">${ui.modalActive ? "Yes" : "No"}</span></div>
+                  <div class="inspector-gauge"><span class="inspector-gauge__label">Front</span><span class="inspector-gauge__value">${escapeHtml(frontApp)}</span></div>
+                </div>
+                ${windows.length > 0 ? `
+                <div style="margin-top: 8px;">
+                  <table style="width: 100%; font-size: 10px; font-family: 'SF Mono', Menlo, monospace; border-collapse: collapse;">
+                    <tr style="color: var(--ss-text-muted);"><th style="text-align:left; padding: 2px 4px;">Title</th><th>Kind</th><th>Bounds</th><th>Visible</th></tr>
+                    ${windows.slice(0, 10).map((w: any) => `
+                    <tr style="border-top: 1px solid var(--ss-border);">
+                      <td style="padding: 2px 4px;">${escapeHtml(w?.title || "(untitled)")}</td>
+                      <td style="text-align:center;">${escapeHtml(w?.role || w?.kind || "?")}</td>
+                      <td style="text-align:center; font-size: 9px;">${w?.bounds ? `${escapeHtml(w.bounds.x)},${escapeHtml(w.bounds.y)} ${escapeHtml(w.bounds.w)}×${escapeHtml(w.bounds.h)}` : "—"}</td>
+                      <td style="text-align:center;">${w?.visible ? "✓" : "·"}</td>
+                    </tr>`).join("")}
+                  </table>
+                </div>` : ""}
+              `;
+            }
           }
-          const guestEl = document.getElementById("insp-guest-state");
-          if (guestEl) {
-            const windows = ui.windows || [];
-            const frontApp = formatFrontAppDisplay(extractSnapshotFrontApp(ui));
-            guestEl.innerHTML = `
-              <div class="inspector-gauge-grid">
-                <div class="inspector-gauge"><span class="inspector-gauge__label">OS</span><span class="inspector-gauge__value">${escapeHtml(ui.sysVersion || "—")}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">${escapeHtml(ui.ticks ?? "-")}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Screen</span><span class="inspector-gauge__value">${ui.screen ? `${escapeHtml(ui.screen.width)}×${escapeHtml(ui.screen.height)}` : "—"}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Windows</span><span class="inspector-gauge__value">${windows.length}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Modal</span><span class="inspector-gauge__value">${ui.modalActive ? "Yes" : "No"}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Front</span><span class="inspector-gauge__value">${escapeHtml(frontApp)}</span></div>
-              </div>
-              ${windows.length > 0 ? `
-              <div style="margin-top: 8px;">
-                <table style="width: 100%; font-size: 10px; font-family: 'SF Mono', Menlo, monospace; border-collapse: collapse;">
-                  <tr style="color: var(--ss-text-muted);"><th style="text-align:left; padding: 2px 4px;">Title</th><th>Kind</th><th>Bounds</th><th>Visible</th></tr>
-                  ${windows.slice(0, 10).map((w: any) => `
-                  <tr style="border-top: 1px solid var(--ss-border);">
-                    <td style="padding: 2px 4px;">${escapeHtml(w.title || "(untitled)")}</td>
-                    <td style="text-align:center;">${escapeHtml(w.role || w.kind || "?")}</td>
-                    <td style="text-align:center; font-size: 9px;">${w.bounds ? `${escapeHtml(w.bounds.x)},${escapeHtml(w.bounds.y)} ${escapeHtml(w.bounds.w)}×${escapeHtml(w.bounds.h)}` : "—"}</td>
-                    <td style="text-align:center;">${w.visible ? "✓" : "·"}</td>
-                  </tr>`).join("")}
-                </table>
-              </div>` : ""}
-            `;
+        } catch { /* UI snapshot not available */ }
+
+        const data: VmInspectorState = await invokeIpc("get_vm_inspector", { id: vmId });
+        if (disposed) return;
+
+        // Overview panel
+        const statsEl = document.getElementById("insp-stats");
+        if (statsEl && data.stats.blocks) {
+          statsEl.innerHTML = `
+            <div class="inspector-gauge-grid">
+              <div class="inspector-gauge"><span class="inspector-gauge__label">Blocks</span><span class="inspector-gauge__value">${escapeHtml(data.stats.blocks)}</span></div>
+              <div class="inspector-gauge"><span class="inspector-gauge__label">Rate</span><span class="inspector-gauge__value">${escapeHtml(data.stats.rate)}</span></div>
+              <div class="inspector-gauge"><span class="inspector-gauge__label">Compiled</span><span class="inspector-gauge__value">${escapeHtml(data.stats.compiled)}</span></div>
+              <div class="inspector-gauge"><span class="inspector-gauge__label">CPU</span><span class="inspector-gauge__value">${escapeHtml(data.stats.cpu || "—")}</span></div>
+              <div class="inspector-gauge"><span class="inspector-gauge__label">RSS</span><span class="inspector-gauge__value">${escapeHtml(data.stats.rss || "—")}</span></div>
+              <div class="inspector-gauge"><span class="inspector-gauge__label">j2i</span><span class="inspector-gauge__value">${escapeHtml(data.stats.j2i || "0")}</span></div>
+            </div>
+            <div class="inspector-region-bar">Regions: NK=${escapeHtml(data.stats.jnk || "0")} DR=${escapeHtml(data.stats.jdr || "0")} RAM=${escapeHtml(data.stats.jram || "0")}</div>
+            ${data.stats.warnings ? `<div class="inspector-warning">${escapeHtml(data.stats.warnings)}</div>` : ""}
+            <p class="ss-text-muted" style="margin-top: 4px;">Updated: ${escapeHtml(data.stats.timestamp)}</p>
+          `;
+        }
+
+        // Timeline panel
+        const signalsEl = document.getElementById("insp-signals");
+        if (signalsEl && data.signals.length > 0) {
+          signalsEl.innerHTML = data.signals.slice(-30).reverse().map(s =>
+            `<div class="inspector-signal"><span class="inspector-signal__tag">${escapeHtml(s.kind)}</span> <span class="ss-text-muted">${escapeHtml(s.payload.substring(0, 120))}</span></div>`
+          ).join("");
+        }
+
+        // Log panel
+        const logEl = document.getElementById("insp-log");
+        if (logEl && data.log_tail.length > 0) {
+          logEl.innerHTML = `<pre class="inspector-log-pre">${data.log_tail.slice(-100).map(escapeHtml).join("\n")}</pre>`;
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        // Recording — capture events, stats snapshots, and guest state
+        if (inspectorRecording) {
+          // Capture new signal events
+          if (data.signals.length > 0) {
+            const latest = data.signals[data.signals.length - 1];
+            if (!inspectorRecordedEvents.length || inspectorRecordedEvents[inspectorRecordedEvents.length - 1].payload !== latest.payload) {
+              inspectorRecordedEvents.push({ ts: Date.now(), kind: latest.kind, payload: latest.payload });
+            }
+          }
+          // Capture stats snapshot
+          if (data.stats.blocks) {
+            inspectorStatsSnapshots.push({ ts: Date.now(), stats: { ...data.stats } });
           }
         }
-      } catch { /* UI snapshot not available */ }
-
-      const data: VmInspectorState = await invokeIpc("get_vm_inspector", { id: vmId });
-
-      // Overview panel
-      const statsEl = document.getElementById("insp-stats");
-      if (statsEl && data.stats.blocks) {
-        statsEl.innerHTML = `
-          <div class="inspector-gauge-grid">
-            <div class="inspector-gauge"><span class="inspector-gauge__label">Blocks</span><span class="inspector-gauge__value">${escapeHtml(data.stats.blocks)}</span></div>
-            <div class="inspector-gauge"><span class="inspector-gauge__label">Rate</span><span class="inspector-gauge__value">${escapeHtml(data.stats.rate)}</span></div>
-            <div class="inspector-gauge"><span class="inspector-gauge__label">Compiled</span><span class="inspector-gauge__value">${escapeHtml(data.stats.compiled)}</span></div>
-            <div class="inspector-gauge"><span class="inspector-gauge__label">CPU</span><span class="inspector-gauge__value">${escapeHtml(data.stats.cpu || "—")}</span></div>
-            <div class="inspector-gauge"><span class="inspector-gauge__label">RSS</span><span class="inspector-gauge__value">${escapeHtml(data.stats.rss || "—")}</span></div>
-            <div class="inspector-gauge"><span class="inspector-gauge__label">j2i</span><span class="inspector-gauge__value">${escapeHtml(data.stats.j2i || "0")}</span></div>
-          </div>
-          <div class="inspector-region-bar">Regions: NK=${escapeHtml(data.stats.jnk || "0")} DR=${escapeHtml(data.stats.jdr || "0")} RAM=${escapeHtml(data.stats.jram || "0")}</div>
-          ${data.stats.warnings ? `<div class="inspector-warning">${escapeHtml(data.stats.warnings)}</div>` : ""}
-          <p class="ss-text-muted" style="margin-top: 4px;">Updated: ${escapeHtml(data.stats.timestamp)}</p>
-        `;
-      }
-
-      // Timeline panel
-      const signalsEl = document.getElementById("insp-signals");
-      if (signalsEl && data.signals.length > 0) {
-        signalsEl.innerHTML = data.signals.slice(-30).reverse().map(s =>
-          `<div class="inspector-signal"><span class="inspector-signal__tag">${escapeHtml(s.kind)}</span> <span class="ss-text-muted">${escapeHtml(s.payload.substring(0, 120))}</span></div>`
-        ).join("");
-      }
-
-      // Log panel
-      const logEl = document.getElementById("insp-log");
-      if (logEl && data.log_tail.length > 0) {
-        logEl.innerHTML = `<pre class="inspector-log-pre">${data.log_tail.slice(-100).map(escapeHtml).join("\n")}</pre>`;
-        logEl.scrollTop = logEl.scrollHeight;
-      }
-
-      // Recording — capture events, stats snapshots, and guest state
-      if (inspectorRecording) {
-        // Capture new signal events
-        if (data.signals.length > 0) {
-          const latest = data.signals[data.signals.length - 1];
-          if (!inspectorRecordedEvents.length || inspectorRecordedEvents[inspectorRecordedEvents.length - 1].payload !== latest.payload) {
-            inspectorRecordedEvents.push({ ts: Date.now(), kind: latest.kind, payload: latest.payload });
-          }
-        }
-        // Capture stats snapshot
-        if (data.stats.blocks) {
-          inspectorStatsSnapshots.push({ ts: Date.now(), stats: { ...data.stats } });
-        }
-      }
-    } catch { /* the Mac may not be running */ }
+      } catch { /* the Mac may not be running */ }
+    } finally {
+      pollInFlight = false;
+    }
   }, 2000);
 
   return () => {

@@ -36,3 +36,21 @@ export function catalogResolutionOutcome(resolution: CatalogResolution): Catalog
     reasonDetail: resolution.reason,
   };
 }
+
+/**
+ * Validate dynamic external catalog URLs before passing them to the host shell opener.
+ * Only http: and https: URLs are accepted; file:, javascript:, data:, smb:, and custom
+ * schemes are rejected so catalog data cannot launch local files or handlers.
+ */
+export function parseSafeExternalUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
