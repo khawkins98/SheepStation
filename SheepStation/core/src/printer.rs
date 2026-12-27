@@ -2271,8 +2271,8 @@ mod tests {
 
     #[test]
     fn architectural_ppd_assets_cover_large_format_sizes_and_register_in_guest_tools_manifest() {
-        let printer_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/guest-tools/sheepstation-printer");
+        let printer_dir = crate::test_support::repo_root()
+            .join("SheepShaver/tools/guest-tools/sheepstation-printer");
         let arch_ppd_path = printer_dir.join("SheepStation Architectural");
         let arch_ppd = std::fs::read_to_string(&arch_ppd_path)
             .expect("SheepStation Architectural PPD must exist beside SheepStation PDF");
@@ -2303,8 +2303,8 @@ mod tests {
             );
         }
 
-        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
+        let manifest_path = crate::test_support::repo_root()
+            .join("SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest_bytes = std::fs::read(&manifest_path).unwrap();
         let manifest = crate::guest_tools::Manifest::parse(&manifest_bytes).unwrap();
         let printer_comp = manifest

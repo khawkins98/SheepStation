@@ -263,18 +263,21 @@ impl HfsHome {
     /// The state file binds one mountpoint to one exact device. Two app windows can act
     /// concurrently, so this directory is per-call rather than shared per VM.
     pub fn create(parent: PathBuf) -> Result<Self, String> {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        let seq = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = parent.with_file_name(format!(
-            "{}-{}-{}",
+            "{}-{}-{}-{}",
             parent
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| ".volume-hfs-home".to_string()),
             std::process::id(),
-            nonce
+            nonce,
+            seq
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)
@@ -318,6 +321,8 @@ fn tool_detail(output: &std::process::Output) -> String {
     .trim()
     .to_string()
 }
+
+pub use crate::media_ops::NativeBuildLock;
 
 pub fn hfs_mount(image: &Path, home: &Path) -> Result<(), String> {
     require_host_hfs_tools()?;
@@ -860,6 +865,10 @@ pub fn install_tree_onto_volume_with(
             copy_tool.display()
         ));
     }
+    // Hold the reentrant native HFS+ build lock across the entire mounted interval
+    // (`attach` -> `ditto` -> `detach`), declared before `home` so `HfsHome::drop`
+    // detaches while `_build_lock` is still held on early return or unwind.
+    let _build_lock = crate::media_ops::NativeBuildLock::acquire()?;
     let home = HfsHome::create(
         image
             .parent()
@@ -2711,10 +2720,14 @@ mod tests {
 
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        hfs_mount(&image, &home).unwrap();
         let back = root.join("back");
-        hfs_get_path(":Keep", &back, &home).unwrap();
-        let _ = hfs_unmount(&home);
+        {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            hfs_mount(&image, &home).unwrap();
+            let got = hfs_get_path(":Keep", &back, &home);
+            let _ = hfs_unmount(&home);
+            got.unwrap();
+        }
         assert_eq!(std::fs::read(back).unwrap(), b"guest bytes");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2734,14 +2747,17 @@ mod tests {
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "siliconsheep-{}-{}-{}",
+            "siliconsheep-{}-{}-{}-{}",
             name,
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            seq
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -2974,11 +2990,16 @@ mod tests {
 
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        hfs_mount(&image, &home).unwrap();
-        let listing = hfs_list(":", &home).unwrap();
         let back = root.join("Marathon.back");
-        hfs_get_path(":Marathon", &back, &home).unwrap();
-        hfs_unmount(&home).unwrap();
+        let listing = {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            hfs_mount(&image, &home).unwrap();
+            let listing = hfs_list(":", &home);
+            let copied = hfs_get_path(":Marathon", &back, &home);
+            hfs_unmount(&home).unwrap();
+            copied.unwrap();
+            listing.unwrap()
+        };
 
         assert!(
             listing.iter().any(|entry| entry.name == "Marathon"),
@@ -3041,19 +3062,28 @@ mod tests {
         // `ditto` deliberately omits Finder bookkeeping. Seed these through the mounted
         // guest image so the round trip actually proves filtered host inventory leaves
         // pre-existing guest-only dotfiles untouched.
-        hfs_mount(&image, &home).unwrap();
-        std::fs::write(home.join("volume/.DS_Store"), GUEST_ROOT_DS).unwrap();
-        std::fs::write(home.join("volume/Games/.DS_Store"), GUEST_NESTED_DS).unwrap();
-        hfs_unmount(&home).unwrap();
+        {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            hfs_mount(&image, &home).unwrap();
+            let w1 = std::fs::write(home.join("volume/.DS_Store"), GUEST_ROOT_DS);
+            let w2 = std::fs::write(home.join("volume/Games/.DS_Store"), GUEST_NESTED_DS);
+            hfs_unmount(&home).unwrap();
+            w1.unwrap();
+            w2.unwrap();
+        }
 
         // Hand over.
         let folder = root.join("handover");
         std::fs::create_dir_all(&folder).unwrap();
-        hfs_mount(&image, &home).unwrap();
         let mut exported = Vec::new();
         let mut skipped = Vec::new();
-        hfs_export_tree(&home, ":", &folder, 0, &mut exported, "", &mut skipped).unwrap();
-        hfs_unmount(&home).unwrap();
+        {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            hfs_mount(&image, &home).unwrap();
+            let res = hfs_export_tree(&home, ":", &folder, 0, &mut exported, "", &mut skipped);
+            hfs_unmount(&home).unwrap();
+            res.unwrap();
+        }
         assert!(skipped.is_empty(), "{:?}", skipped);
         assert_eq!(
             std::fs::read(folder.join("Report.txt")).unwrap(),
@@ -3088,25 +3118,39 @@ mod tests {
             vec!["Added.txt", "Games/Marathon", "Report.txt"]
         );
 
-        hfs_mount(&image, &home).unwrap();
-        for relative in &plan.delete_files {
-            hfs_delete(&guest_path_for(relative)[1..], &home).unwrap();
+        {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            hfs_mount(&image, &home).unwrap();
+            let mut del_res = Ok(());
+            for relative in &plan.delete_files {
+                if let Err(err) = hfs_delete(&guest_path_for(relative)[1..], &home) {
+                    del_res = Err(err);
+                    break;
+                }
+            }
+            hfs_unmount(&home).unwrap();
+            del_res.unwrap();
         }
-        hfs_unmount(&home).unwrap();
         let staging = root.join("put-back-staging");
         stage_handover_inventory(&folder, &present, &staging).unwrap();
         install_tree(&staging, &image).unwrap();
 
-        hfs_mount(&image, &home).unwrap();
-        let listing = hfs_list(":", &home).unwrap();
-        let games = hfs_list(":Games:", &home).unwrap();
         let back = root.join("back.txt");
-        hfs_get_path(":Report.txt", &back, &home).unwrap();
         let application = root.join("Marathon.back");
-        hfs_get_path(":Games:Marathon", &application, &home).unwrap();
-        let guest_root_ds = std::fs::read(home.join("volume/.DS_Store")).ok();
-        let guest_nested_ds = std::fs::read(home.join("volume/Games/.DS_Store")).ok();
-        hfs_unmount(&home).unwrap();
+        let (listing, games, guest_root_ds, guest_nested_ds) = {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            hfs_mount(&image, &home).unwrap();
+            let listing = hfs_list(":", &home);
+            let games = hfs_list(":Games:", &home);
+            let c1 = hfs_get_path(":Report.txt", &back, &home);
+            let c2 = hfs_get_path(":Games:Marathon", &application, &home);
+            let guest_root_ds = std::fs::read(home.join("volume/.DS_Store")).ok();
+            let guest_nested_ds = std::fs::read(home.join("volume/Games/.DS_Store")).ok();
+            hfs_unmount(&home).unwrap();
+            c1.unwrap();
+            c2.unwrap();
+            (listing.unwrap(), games.unwrap(), guest_root_ds, guest_nested_ds)
+        };
 
         let names: Vec<&str> = listing.iter().map(|e| e.name.as_str()).collect();
         assert!(names.contains(&"Added.txt"), "{:?}", names);

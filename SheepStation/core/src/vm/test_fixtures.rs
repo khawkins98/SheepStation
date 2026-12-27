@@ -1,47 +1,11 @@
 use super::*;
 
-struct TestVmLibraryFixture {
-    dir: PathBuf,
-}
-
-impl Drop for TestVmLibraryFixture {
-    fn drop(&mut self) {
-        // A failed assertion must not poison every later parallel cargo-test worker with
-        // this process-global override. Drop runs during unwinding while the serial fixture
-        // lock is still held, so no other VM test can observe a half-cleaned library.
-        *TEST_DIR_OVERRIDE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        fs::remove_dir_all(&self.dir).ok();
-    }
-}
-
 pub fn with_temp_dir<F: FnOnce(&Path)>(f: F) {
-    // Several VM tests also temporarily set process-wide launcher environment
-    // variables. Keep the whole fixture lifetime exclusive as well as keeping the
-    // path override thread-local, so neither resource can leak between tests.
-    let _serial = TEST_VM_LIBRARY_SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let dir = std::env::temp_dir().join(format!(
-        "silicon-sheep-test-{:x}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos() as u64
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let mut override_dir = TEST_DIR_OVERRIDE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    assert!(
-        override_dir.replace(dir.clone()).is_none(),
-        "nested Mac library test override"
-    );
-    drop(override_dir);
-    let fixture = TestVmLibraryFixture { dir };
-    let _space = test_fixture_free_space();
-    f(&fixture.dir);
+    // Delegate through `test_with_library_root` with an exclusive PID+atomic `TempDir` so
+    // parallel `--test-threads` workers and concurrent `test_run_isolated_fork_control`
+    // child processes never collide on 1 us timestamps or leak `NS_SHEEP_CLI` overrides.
+    let dir = crate::test_support::TempDir::new("silicon-sheep-test");
+    test_with_library_root(dir.path(), || f(dir.path()));
 }
 
 pub fn sample_request() -> CreateVmRequest {

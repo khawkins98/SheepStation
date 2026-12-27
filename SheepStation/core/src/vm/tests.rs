@@ -160,7 +160,7 @@ fn writable_ata_fixture(dir: &Path, name: &str) -> PathBuf {
     bytes[mdb + 0x5c..mdb + 0x60].copy_from_slice(&2u32.to_be_bytes());
     fs::write(&bare, bytes).unwrap();
     let output = dir.join(format!("{}.dsk", name));
-    let sheep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+    let sheep = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
     let wrapped = std::process::Command::new(sheep)
         .args(["media", "wrap"])
         .arg(&bare)
@@ -296,10 +296,20 @@ fn unclassic_installation_is_staged_before_publication_isolated_worker() {
 }
 
 fn with_sheep_cli<F: FnOnce()>(f: F) {
-    let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+    let prev = std::env::var_os("NS_SHEEP_CLI");
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("NS_SHEEP_CLI", v),
+                None => std::env::remove_var("NS_SHEEP_CLI"),
+            }
+        }
+    }
+    let _restore = Restore(prev);
+    let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
     std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
     f();
-    std::env::remove_var("NS_SHEEP_CLI");
 }
 
 fn state_names(id: &str) -> Vec<String> {
@@ -894,7 +904,7 @@ fn disk_only_restore_leaves_the_pram_store_and_binding_untouched_isolated_worker
 #[test]
 fn fresh_install_names_its_disk_file_after_the_mac() {
     with_temp_dir(|_| {
-        let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
         std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
         let mut req = sample_request();
         req.name = "Ken's Test: Mac 9".to_string();
@@ -1358,9 +1368,13 @@ fn a_host_write_keeps_the_desktop_database_and_the_volume_name() {
         fs::create_dir_all(&drop_tree).unwrap();
         fs::write(drop_tree.join("Notes.txt"), b"hello from the host").unwrap();
         install_tree(&drop_tree, &image);
-        crate::volumes::hfs_mount(&image, &home).unwrap();
-        let listing = crate::volumes::hfs_list(":", &home).unwrap();
-        crate::volumes::hfs_unmount(&home).unwrap();
+        let listing = {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            crate::volumes::hfs_mount(&image, &home).unwrap();
+            let res = crate::volumes::hfs_list(":", &home);
+            crate::volumes::hfs_unmount(&home).unwrap();
+            res.unwrap()
+        };
 
         let names: Vec<&str> = listing.iter().map(|entry| entry.name.as_str()).collect();
         assert!(
@@ -2190,7 +2204,7 @@ fn test_create_newworld_profile_uses_media_source_not_disk_pref() {
 #[test]
 fn chosen_system_disk_size_is_created_and_recorded() {
     with_temp_dir(|_| {
-        let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
         std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
         let mut req = sample_request();
         req.machine_target = "newworld".to_string();
@@ -2221,7 +2235,7 @@ fn chosen_system_disk_size_is_created_and_recorded() {
 #[test]
 fn default_newworld_profile_keeps_iso_and_system_disk_as_explicit_roles() {
     with_temp_dir(|_| {
-        let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
         std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
         let mut req = sample_request();
         req.machine_target = "newworld".to_string();
@@ -2496,7 +2510,7 @@ fn guest_tools_prompt_dismissed_persists_on_profile_and_roundtrips() {
 #[test]
 fn managed_exchange_disk_is_bundle_owned_reusable_and_excludes_optical() {
     with_temp_dir(|dir| {
-        let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
         std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
         let profile = small_native_profile();
         update_metadata(&profile.id, |vm| {
@@ -2567,7 +2581,7 @@ fn imported_removable_disk_is_verified_owned_and_reconnectable_isolated_worker()
     (|| {
         with_temp_dir(|root| {
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let source_dir = root.join("outside-source");
             fs::create_dir(&source_dir).unwrap();
@@ -2677,7 +2691,7 @@ fn interrupted_removable_manifest_commit_recovers_verified_media_isolated_worker
     (|| {
         with_temp_dir(|root| {
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let source_dir = root.join("outside-source");
             fs::create_dir(&source_dir).unwrap();
@@ -2725,7 +2739,7 @@ fn interrupted_removable_publication_and_directory_sync_failures_are_recoverable
     (|| {
         with_temp_dir(|root| {
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let source_dir = root.join("outside-source");
             fs::create_dir(&source_dir).unwrap();
@@ -2777,7 +2791,7 @@ fn interrupted_removable_publication_and_directory_sync_failures_are_recoverable
 
         with_temp_dir(|root| {
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let source_dir = root.join("outside-source");
             fs::create_dir(&source_dir).unwrap();
@@ -2833,7 +2847,7 @@ fn removable_import_refuses_bundle_sources_and_existing_device_one_media_isolate
     (|| {
         with_temp_dir(|root| {
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let source_dir = root.join("outside-source");
             fs::create_dir(&source_dir).unwrap();
@@ -2867,7 +2881,7 @@ fn removable_import_refuses_bundle_sources_and_existing_device_one_media_isolate
 #[test]
 fn managed_exchange_host_access_fails_closed_while_storage_is_owned() {
     with_temp_dir(|dir| {
-        let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
         std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
         let profile = small_native_profile();
         update_metadata(&profile.id, |vm| {
@@ -2943,7 +2957,7 @@ fn exchange_transfer_stages_import_and_atomically_exports_exact_bytes_isolated_w
             let source_disk = formatted_exchange_fixture(dir)
                 .expect("formatted HFS+ exchange fixture must succeed without hfsutils");
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let profile = small_native_profile();
             update_metadata(&profile.id, |vm| {
@@ -3041,7 +3055,7 @@ fn managed_exchange_creation_cleans_interrupted_staging_and_publishes_valid_medi
             // Strip Homebrew directories so hfsutils cannot participate on PATH.
             std::env::set_var("PATH", path_without_hfsutils(dir));
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let profile = small_native_profile();
             update_metadata(&profile.id, |vm| {
@@ -3089,7 +3103,7 @@ fn exchange_host_access_refuses_legacy_classic_hfs_and_non_macos_without_hfsutil
     (|| {
         with_temp_dir(|dir| {
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let profile = small_native_profile();
             update_metadata(&profile.id, |vm| {
@@ -3145,7 +3159,7 @@ fn native_newworld_import_copies_validates_and_records_provenance() {
     for force_full_copy in [false, true] {
         with_temp_dir(|dir| {
             let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+                crate::test_support::repo_root().join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let fixture = writable_ata_fixture(dir, "Imported System");
             let source = dir.join("Installed Mac Ω with spaces.dsk");
@@ -3242,7 +3256,7 @@ fn native_newworld_import_unlocks_apfs_immutable_stage_and_preserves_locked_sour
     }
 
     with_temp_dir(|dir| {
-        let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
         std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
 
         let source = writable_ata_fixture(dir, "Finder Locked System");
@@ -3466,7 +3480,7 @@ fn an_unreadable_manifest_refuses_writes_until_it_is_repaired() {
 #[test]
 fn native_manifest_failure_removes_uncommitted_bundle() {
     with_temp_dir(|root| {
-        let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
         std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
         let mut req = sample_request();
         req.machine_target = "newworld".to_string();
@@ -3974,7 +3988,7 @@ fn private_media_graft_creates_one_combined_ata_disk() {
         eprintln!("skipping: {} not present in this environment", source_iso);
         return;
     }
-    let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+    let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
     if !sheep_cli.is_file() {
         eprintln!("skipping: sheep CLI not found at {:?}", sheep_cli);
         return;

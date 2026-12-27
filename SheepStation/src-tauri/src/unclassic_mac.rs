@@ -62,7 +62,7 @@ pub(crate) fn wait_for_reapers(timeout: Duration) -> bool {
 }
 
 #[tauri::command]
-pub(crate) async fn unclassic_availability(window: tauri::WebviewWindow) -> &'static str {
+pub async fn unclassic_availability(window: tauri::WebviewWindow) -> &'static str {
     if window.label() != "setup-assistant" {
         return "absent";
     }

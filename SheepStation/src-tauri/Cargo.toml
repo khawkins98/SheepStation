@@ -10,6 +10,10 @@ description = "A modern launcher and VM manager for SheepShaver"
 license = "GPL-2.0-or-later"
 default-run = "silicon-sheep"
 
+[lib]
+name = "silicon_sheep"
+path = "src/lib.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

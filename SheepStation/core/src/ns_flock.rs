@@ -1570,8 +1570,8 @@ mod tests {
     #[test]
     fn interoperates_with_python_ns_flock_pool() {
         let _guard = flock_write_guard();
-        let ns_flock_py = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/core/ns_flock.py");
+        let ns_flock_py = crate::test_support::repo_root()
+            .join("SheepShaver/tools/core/ns_flock.py");
         assert!(
             ns_flock_py.is_file(),
             "ns_flock.py missing at {}",
@@ -1640,10 +1640,9 @@ pool.release()
     #[test]
     fn concurrent_max_6_overflow_and_sigkill_reclamation() {
         let _guard = flock_write_guard();
-        let core_py = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/core/ns_flock.py");
-        let legacy_py = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/ns_flock.py");
+        let root = crate::test_support::repo_root();
+        let core_py = root.join("SheepShaver/tools/core/ns_flock.py");
+        let legacy_py = root.join("SheepShaver/tools/ns_flock.py");
         let ns_flock_py = if core_py.is_file() { core_py } else { legacy_py };
         assert!(ns_flock_py.is_file(), "ns_flock.py missing");
 

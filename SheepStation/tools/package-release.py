@@ -2875,6 +2875,9 @@ def app_dependency_problems(app: Path,
 
 def build(overlay_path: Path, env: dict[str, str] | None = None) -> None:
     merged_env = {**os.environ, **(env or {}), "MACOSX_DEPLOYMENT_TARGET": RELEASE_MACOS_TARGET}
+    if "RUSTC_WRAPPER" not in merged_env and shutil.which("sccache", path=merged_env.get("PATH")):
+        merged_env["RUSTC_WRAPPER"] = "sccache"
+        merged_env.setdefault("CARGO_INCREMENTAL", "0")
     argv = ["pnpm", "exec", "tauri", "build",
             "--bundles", "app", "--config", str(overlay_path)]
     print("+ " + " ".join(argv), flush=True)

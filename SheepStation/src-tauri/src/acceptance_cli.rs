@@ -137,7 +137,7 @@ pub(crate) fn acceptance_env(args: &[String]) -> Result<HashMap<String, String>,
     Ok(vars)
 }
 
-pub(crate) fn acceptance_emit(payload: serde_json::Value) {
+pub fn acceptance_emit(payload: serde_json::Value) {
     println!("{}", payload);
     std::io::stdout().flush().ok();
 }
@@ -395,7 +395,7 @@ pub(crate) fn write_install_claim_receipt(
 /// create/launch/restart/mark-installed functions as Tauri commands, but keeps all VM state under
 /// a caller-supplied isolated library. Guest interaction is authentic ADB, driven over RPC input
 /// and SHM frames when a ui-test `launch` names the harness as console owner (#29).
-pub(crate) fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
+pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     let command = args.first().ok_or(
         "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|set-sheepssl-simplify|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
     )?;
@@ -893,7 +893,7 @@ pub(crate) fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     }
 }
 
-pub(crate) fn parse_ui_acceptance_library(args: &[String]) -> Result<Option<&str>, String> {
+pub fn parse_ui_acceptance_library(args: &[String]) -> Result<Option<&str>, String> {
     if args.get(1).is_none_or(|arg| arg != "--ui-acceptance") {
         return Ok(None);
     }
@@ -906,9 +906,9 @@ pub(crate) fn parse_ui_acceptance_library(args: &[String]) -> Result<Option<&str
 #[cfg(feature = "ui-test")]
 #[derive(serde::Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct UiAcceptanceIdentity {
-    pub(crate) library: String,
-    pub(crate) pid: u32,
+pub struct UiAcceptanceIdentity {
+    pub library: String,
+    pub pid: u32,
 }
 
 /// Return this `ui-test` process's `--ui-acceptance --library` identity and PID (#3698).

@@ -57,3 +57,34 @@ mod shutdown_wait;
 pub mod test_support;
 
 pub const SAMEPID_RESTART_RECEIPT: &str = "[RESTART] machine reset/rebind complete";
+
+fn is_repo_root(dir: &std::path::Path) -> bool {
+    dir.join("SheepShaver").is_dir() && dir.join("SheepStation").is_dir()
+}
+
+/// Locate the checkout root at runtime without embedding `CARGO_MANIFEST_DIR`,
+/// so `sheepstation-core` cache keys remain identical across worktrees.
+pub fn runtime_repo_root() -> Option<std::path::PathBuf> {
+    if let Some(cli) = std::env::var_os("NS_SHEEP_CLI").filter(|v| !v.is_empty()) {
+        for ancestor in std::path::Path::new(&cli).ancestors() {
+            if is_repo_root(ancestor) {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors() {
+            if is_repo_root(ancestor) {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            if is_repo_root(ancestor) {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+    None
+}

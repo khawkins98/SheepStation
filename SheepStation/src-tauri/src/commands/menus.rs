@@ -30,60 +30,60 @@ use tauri::{Emitter, Manager, State};
 ///
 /// Tauri rebuilds nothing for us: a menu is constructed once and mutated afterwards, so the handles
 /// have to outlive `setup`. They live in app state alongside the running map.
-pub(crate) struct MacMenuItems {
-    pub(crate) start: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) shut_down: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) restart: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) save_snapshot: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) suspend: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) force_stop: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) configure: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) insert_disc: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) software_library: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) insert_folder: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) attach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) attach_writable_disk_image: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) detach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) eject_disc: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) lock_input: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) release_input: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) full_screen: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) seamless: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) open_mac: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) rename: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) duplicate: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) show_files: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) mark_installed: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) boot_installer: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) delete_mac: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) emulator_window: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) hide_emulator_window: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) inspector: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) shared_folder: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) bug_report: tauri::menu::MenuItem<tauri::Wry>,
+pub struct MacMenuItems {
+    pub start: tauri::menu::MenuItem<tauri::Wry>,
+    pub shut_down: tauri::menu::MenuItem<tauri::Wry>,
+    pub restart: tauri::menu::MenuItem<tauri::Wry>,
+    pub save_snapshot: tauri::menu::MenuItem<tauri::Wry>,
+    pub suspend: tauri::menu::MenuItem<tauri::Wry>,
+    pub force_stop: tauri::menu::MenuItem<tauri::Wry>,
+    pub configure: tauri::menu::MenuItem<tauri::Wry>,
+    pub insert_disc: tauri::menu::MenuItem<tauri::Wry>,
+    pub software_library: tauri::menu::MenuItem<tauri::Wry>,
+    pub insert_folder: tauri::menu::MenuItem<tauri::Wry>,
+    pub attach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
+    pub attach_writable_disk_image: tauri::menu::MenuItem<tauri::Wry>,
+    pub detach_work_disk: tauri::menu::MenuItem<tauri::Wry>,
+    pub eject_disc: tauri::menu::MenuItem<tauri::Wry>,
+    pub lock_input: tauri::menu::MenuItem<tauri::Wry>,
+    pub release_input: tauri::menu::MenuItem<tauri::Wry>,
+    pub full_screen: tauri::menu::MenuItem<tauri::Wry>,
+    pub seamless: tauri::menu::MenuItem<tauri::Wry>,
+    pub open_mac: tauri::menu::MenuItem<tauri::Wry>,
+    pub rename: tauri::menu::MenuItem<tauri::Wry>,
+    pub duplicate: tauri::menu::MenuItem<tauri::Wry>,
+    pub show_files: tauri::menu::MenuItem<tauri::Wry>,
+    pub mark_installed: tauri::menu::MenuItem<tauri::Wry>,
+    pub boot_installer: tauri::menu::MenuItem<tauri::Wry>,
+    pub delete_mac: tauri::menu::MenuItem<tauri::Wry>,
+    pub emulator_window: tauri::menu::MenuItem<tauri::Wry>,
+    pub hide_emulator_window: tauri::menu::MenuItem<tauri::Wry>,
+    pub inspector: tauri::menu::MenuItem<tauri::Wry>,
+    pub shared_folder: tauri::menu::MenuItem<tauri::Wry>,
+    pub bug_report: tauri::menu::MenuItem<tauri::Wry>,
     /// Per-device submenus, and the disabled leading row each uses to say why it is grey.
     ///
     /// The PARENT stays enabled and its ITEMS are disabled, never the reverse: a disabled
     /// parent submenu cannot be opened on macOS, so an explanation inside one is unreachable
     /// by construction. Apple's own menus use this shape -- "No Recent Items".
-    pub(crate) optical_menu: tauri::menu::Submenu<tauri::Wry>,
-    pub(crate) optical_reason_item: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) work_disk_menu: tauri::menu::Submenu<tauri::Wry>,
-    pub(crate) work_disk_reason_item: tauri::menu::MenuItem<tauri::Wry>,
-    pub(crate) shared_folder_menu: tauri::menu::Submenu<tauri::Wry>,
-    pub(crate) shared_folder_reason_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub optical_menu: tauri::menu::Submenu<tauri::Wry>,
+    pub optical_reason_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub work_disk_menu: tauri::menu::Submenu<tauri::Wry>,
+    pub work_disk_reason_item: tauri::menu::MenuItem<tauri::Wry>,
+    pub shared_folder_menu: tauri::menu::Submenu<tauri::Wry>,
+    pub shared_folder_reason_item: tauri::menu::MenuItem<tauri::Wry>,
     /// The Window menu, and the Mac-window entries currently listed in it.
     ///
     /// macOS normally fills this itself through `NSApp.windowsMenu`, and Tauri exposes no way
     /// to claim that role -- so the list is maintained by hand and can drift if this is not
     /// kept in step with the windows that actually exist.
-    pub(crate) window_menu: tauri::menu::Submenu<tauri::Wry>,
-    pub(crate) window_items: std::sync::Mutex<Vec<tauri::menu::MenuItem<tauri::Wry>>>,
+    pub window_menu: tauri::menu::Submenu<tauri::Wry>,
+    pub window_items: std::sync::Mutex<Vec<tauri::menu::MenuItem<tauri::Wry>>>,
     /// Held so it can be disabled while a Mac window is key.
     ///
     /// Its six items are `PredefinedMenuItem`s, which expose no `set_enabled` -- only the
     /// submenu itself can be disabled, so it is the submenu that is held. See `sync_mac_menu`.
-    pub(crate) edit_menu: tauri::menu::Submenu<tauri::Wry>,
+    pub edit_menu: tauri::menu::Submenu<tauri::Wry>,
 }
 
 pub(crate) const WEBVIEW_ZOOM_MIN: f64 = 0.75;
@@ -91,16 +91,16 @@ pub(crate) const WEBVIEW_ZOOM_MAX: f64 = 2.0;
 pub(crate) const WEBVIEW_ZOOM_DEFAULT: f64 = 1.0;
 pub(crate) const WEBVIEW_ZOOM_STEP: f64 = 0.125;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WebviewZoomAction {
+pub enum WebviewZoomAction {
     In,
     Out,
     Reset,
 }
 
 #[derive(Default)]
-pub(crate) struct WebviewZoomState(Mutex<HashMap<String, f64>>);
+pub struct WebviewZoomState(Mutex<HashMap<String, f64>>);
 impl WebviewZoomState {
-    pub(crate) fn apply(&self, label: &str, action: WebviewZoomAction) -> f64 {
+    pub fn apply(&self, label: &str, action: WebviewZoomAction) -> f64 {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let current = guard.get(label).copied().unwrap_or(WEBVIEW_ZOOM_DEFAULT);
         let next = next_webview_zoom(current, action);
@@ -112,7 +112,7 @@ impl WebviewZoomState {
         next
     }
 
-    pub(crate) fn remove(&self, label: &str) {
+    pub fn remove(&self, label: &str) {
         if let Ok(mut guard) = self.0.lock() {
             guard.remove(label);
         }
@@ -134,7 +134,7 @@ pub(crate) fn next_webview_zoom(current: f64, action: WebviewZoomAction) -> f64 
     raw.clamp(WEBVIEW_ZOOM_MIN, WEBVIEW_ZOOM_MAX)
 }
 
-pub(crate) fn webview_zoom_action_for_menu_id(id: &str) -> Option<WebviewZoomAction> {
+pub fn webview_zoom_action_for_menu_id(id: &str) -> Option<WebviewZoomAction> {
     match id {
         "view.zoom_in" => Some(WebviewZoomAction::In),
         "view.zoom_out" => Some(WebviewZoomAction::Out),
@@ -148,7 +148,7 @@ pub(crate) fn webview_zoom_action_for_menu_id(id: &str) -> Option<WebviewZoomAct
 // Devices before their existing JavaScript actions can run.
 pub(crate) const FRONTEND_MENU_NAMESPACES: &[&str] =
     &["file.", "mac.", "view.", "devices.", "help."];
-pub(crate) fn frontend_menu_command(id: &str) -> bool {
+pub fn frontend_menu_command(id: &str) -> bool {
     !id.ends_with(".reason")
         && webview_zoom_action_for_menu_id(id).is_none()
         && FRONTEND_MENU_NAMESPACES
@@ -159,7 +159,7 @@ pub(crate) fn frontend_menu_command(id: &str) -> bool {
 /// What the front window can currently do, as the frontend sees it.
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MacMenuState {
+pub struct MacMenuState {
     pub(crate) vm_name: Option<String>,
     pub(crate) running: bool,
     #[serde(default)]

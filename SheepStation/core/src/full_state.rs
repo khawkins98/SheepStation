@@ -706,47 +706,8 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
-    fn producer() -> &'static std::path::PathBuf {
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        HELPER.get_or_init(|| {
-            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/src");
-            // OnceLock is process-local: the ordinary suite and self-exec
-            // archive worker can compile concurrently. Each owns an exclusive
-            // build directory so link/unlink cannot replace the other's live
-            // producer (including the interval before its next exec).
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let directory = std::env::current_exe().unwrap().parent().unwrap()
-                .join(format!("full-state-fixture-{}-{stamp}", std::process::id()));
-            std::fs::create_dir(&directory).unwrap();
-            let output = directory.join("producer");
-            let mut command = Command::new("c++");
-            command
-                .args(["-std=c++17", "-pthread", "-I"])
-                .arg(source.join("include"));
-            for file in [
-                "machine/nvram_full_state_fixture.cpp",
-                "Unix/nvram_recovery_owner.cpp",
-                "Unix/nvram_launch_owner.cpp",
-                "Unix/nvram_store_unix.cpp",
-                "Unix/nvram_durable_flash.cpp",
-                "machine/nvram_image.cpp",
-                "machine/nvram_micron_flash.cpp",
-                "machine/nvram_firmware_format.cpp",
-                "machine/nvram_firmware_transaction.cpp",
-            ] {
-                command.arg(source.join(file));
-            }
-            let result = command.arg("-o").arg(&output).output().unwrap();
-            assert!(
-                result.status.success(),
-                "producer {}: {}",
-                output.display(),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            eprintln!("FULL-STATE-PRODUCER: pid={} path={}", std::process::id(), output.display());
-            output
-        })
+    fn producer() -> &'static Path {
+        crate::test_support::nvram_full_state_producer()
     }
     struct ProcessFixture {
         root: std::path::PathBuf,

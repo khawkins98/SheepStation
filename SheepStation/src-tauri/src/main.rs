@@ -1,44 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use sheepstation_core::{
-    app_updater, boot_admission, bug_report, console_frame, emulator_locator, engine_identity,
-    error, full_state, guest_services, guest_settings, guest_tools,
-    mac_pointer, machine_type, manifest_store, mcp, media_devices, media_health,
-    media_ops, native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
-    nvram_reset, prefs, printer, ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots,
-    software_update, staging_ops, system_architecture, unclassic_model, unclassic_runtime,
-    vde_setup, volumes,
+use silicon_sheep::{
+    acceptance_cli, acknowledgements, commands, dock_emblem, error, guest_settings, mcp,
+    nvram_cli, prefs, supervisor, unclassic, unclassic_mac, vm,
 };
 
-mod unclassic;
-mod unclassic_mac;
-// Keep the supervisor-dependent worker tests in this executable so their
-// existing --exact self-exec names continue to select the same tests.
-mod vm {
-    pub use sheepstation_core::vm::*;
-    #[cfg(test)]
-    mod tests;
-}
-mod dock_emblem;
-mod acknowledgements;
-mod ipc_codegen;
-mod supervisor;
-mod acceptance_cli;
-mod commands;
-#[cfg(test)]
-#[path = "main_tests.rs"]
-mod main_tests;
-#[cfg(test)]
-#[path = "lifecycle_drop_tests.rs"]
-mod lifecycle_drop_tests;
-
 use std::collections::{HashMap, HashSet};
-#[cfg(test)]
-use std::process::{Command, Stdio};
-#[cfg(test)]
-use vm::VmProfile;
-#[cfg(test)]
-use boot_admission::LaunchQueueState;
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 
@@ -47,17 +14,6 @@ use commands::menus::*;
 use commands::staging::StageOperations;
 use error::CommandError;
 use supervisor::*;
-
-/// The public source repository, the one place the backend names it (#3651).
-///
-/// WHY (technical): the frontend twin is `PROJECT_REPO_URL` in `src/shared/project-links.ts`;
-/// keep the two identical. The private development repository (`khawkins98/NewSheep`) is not
-/// reachable by public users, so nothing the app writes or shows may name it.
-/// WHY (plain): a bug report that tells the user where to file it must name a page they can open.
-///
-/// Limit: the public repository is created at the cutover (#3646). Until then this URL 404s,
-/// including for the maintainer.
-pub(crate) const PROJECT_REPO_URL: &str = "https://github.com/khawkins98/SheepStation";
 
 // Thin Tauri command delegates retained here so existing cross-layer contract tests
 // (`test_extfs_multiroot.py`, `test_seamless_live_toggle.py`) continue to verify handler wiring.
@@ -119,9 +75,6 @@ fn apply_seamless_setting_dispatch(pf: &mut prefs::PrefsFile, key: &str, value: 
     }
     false
 }
-
-#[cfg(test)]
-use commands::{lifecycle::*, optical::*, rpc::*, snapshots::*, staging::*, volumes::*};
 
 macro_rules! silicon_sheep_invoke_handler {
     ($($extra:path),* $(,)?) => {
@@ -433,7 +386,7 @@ fn main() {
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
-            guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
+            guest_settings_state: Arc::new(Mutex::new(guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             stopped_ops_in_flight: Mutex::new(HashSet::new()),

@@ -1873,8 +1873,8 @@ fn guest_tools_status_reads_seen_and_holding_older_disc_without_rebuilding() {
     let _ = std::fs::remove_dir_all(&root);
     let bundle_dir = root.join("bundle");
     std::fs::create_dir_all(&bundle_dir).unwrap();
-    let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
+    let manifest_path = sheepstation_core::test_support::repo_root()
+        .join("SheepShaver/tools/guest-tools/guest-tools.json");
     let manifest_bytes = std::fs::read(&manifest_path).unwrap();
     let manifest = crate::guest_tools::Manifest::parse(&manifest_bytes).unwrap();
     let template = vec![0u8; 64];
@@ -1901,11 +1901,21 @@ fn guest_tools_status_reads_seen_and_holding_older_disc_without_rebuilding() {
     )
     .unwrap();
 
-    let prev_bundle = std::env::var_os("NS_GUEST_TOOLS_BUNDLE");
-    std::env::set_var("NS_GUEST_TOOLS_BUNDLE", &bundle_dir);
     let lib_root = root.join("lib");
     std::fs::create_dir_all(lib_root.join("vms/vm1.sheepvm")).unwrap();
     crate::vm::test_with_library_root(&lib_root, || {
+        let prev_bundle = std::env::var_os("NS_GUEST_TOOLS_BUNDLE");
+        struct RestoreBundle(Option<std::ffi::OsString>);
+        impl Drop for RestoreBundle {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("NS_GUEST_TOOLS_BUNDLE", v),
+                    None => std::env::remove_var("NS_GUEST_TOOLS_BUNDLE"),
+                }
+            }
+        }
+        let _restore = RestoreBundle(prev_bundle);
+        std::env::set_var("NS_GUEST_TOOLS_BUNDLE", &bundle_dir);
         let gt_dir = super::guest_tools_disc_dir();
         let old_img = gt_dir.join("sheepstation-guest-tools-1111111111111111.img");
         let mut profile = profile_from_json(serde_json::json!({
@@ -1940,10 +1950,6 @@ fn guest_tools_status_reads_seen_and_holding_older_disc_without_rebuilding() {
         // Must not create or rebuild any disc during status check.
         assert!(!gt_dir.exists());
     });
-    match prev_bundle {
-        Some(v) => std::env::set_var("NS_GUEST_TOOLS_BUNDLE", v),
-        None => std::env::remove_var("NS_GUEST_TOOLS_BUNDLE"),
-    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -5708,13 +5714,23 @@ struct ManagedIdentityFixture {
 #[cfg(target_os = "macos")]
 impl ManagedIdentityFixture {
     fn new(name: &str) -> Self {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("managed identity {} {nonce}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let dir = loop {
+            let seq = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let candidate = std::env::temp_dir().join(format!(
+                "managed identity {} {nonce} {seq}",
+                std::process::id()
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("cannot create managed identity fixture dir: {err}"),
+            }
+        };
         let src = dir.join("stub.c");
         // Build a single-slice native Mach-O stub instead of copying /bin/sleep.
         // On macOS 27.0 (M5), /bin/sleep is a fat x86_64/arm64e/arm64e.x1 system
@@ -6474,8 +6490,8 @@ fn gui_launch_arms_writable_volumes_for_get_writable_volumes() {
     fs::create_dir_all(&lib_dir).unwrap();
     fs::create_dir_all(&tools_dir).unwrap();
 
-    let helper_src =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/native-hfsplus.py");
+    let helper_src = sheepstation_core::test_support::repo_root()
+        .join("SheepShaver/tools/native-hfsplus.py");
     fs::copy(&helper_src, tools_dir.join("native-hfsplus.py")).unwrap();
 
     let armed_dir = lib_dir.join("armed-work.sheepvm");
@@ -9967,8 +9983,8 @@ mod tests {
         )
         .unwrap();
 
-        let fixture_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+        let fixture_path = sheepstation_core::test_support::repo_root()
+            .join("SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
         let base_manifest =
             snapshots::parse_manifest_json(&std::fs::read_to_string(&fixture_path).unwrap())
                 .unwrap();

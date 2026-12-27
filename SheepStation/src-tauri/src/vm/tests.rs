@@ -105,8 +105,8 @@ fn exchange_detach_failure_retains_recovery_blocks_launch_and_reconciles_isolate
             std::env::set_var("PATH", path_without_hfsutils(dir));
             let source_disk = formatted_exchange_fixture(dir)
                 .expect("formatted HFS+ exchange fixture must succeed without hfsutils");
-            let sheep_cli =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+            let sheep_cli = sheepstation_core::test_support::repo_root()
+                .join("SheepShaver/tools/sheep");
             std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
             let profile = small_native_profile();
             update_metadata(&profile.id, |vm| {

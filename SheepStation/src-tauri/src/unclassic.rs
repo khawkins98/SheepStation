@@ -2,7 +2,7 @@
 //! A normal build has no process-launch implementation or workspace discovery.
 
 #[tauri::command]
-pub(crate) async fn unclassic_runtime_status(
+pub async fn unclassic_runtime_status(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::unclassic_runtime::RuntimeStatus, String> {
     let mut status = crate::unclassic_runtime::runtime_status();
@@ -11,7 +11,7 @@ pub(crate) async fn unclassic_runtime_status(
 }
 
 #[tauri::command]
-pub(crate) async fn install_unclassic_runtime(
+pub async fn install_unclassic_runtime(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::unclassic_runtime::RuntimeStatus, String> {
@@ -44,7 +44,7 @@ pub(crate) async fn install_unclassic_runtime(
 }
 
 #[tauri::command]
-pub(crate) async fn remove_unclassic_runtime(
+pub async fn remove_unclassic_runtime(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::unclassic_runtime::RuntimeStatus, String> {

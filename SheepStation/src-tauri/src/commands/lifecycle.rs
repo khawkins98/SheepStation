@@ -1418,7 +1418,7 @@ pub async fn set_vm_fullscreen(
     result.map_err(crate::error::CommandError::from)
 }
 
-pub(crate) async fn set_vm_seamless_impl(
+pub async fn set_vm_seamless_impl(
     id: String,
     want: Option<bool>,
     state: State<'_, AppState>,
@@ -1442,7 +1442,7 @@ pub(crate) async fn set_vm_seamless_impl(
     result.map_err(crate::error::CommandError::from)
 }
 
-pub(crate) async fn get_vm_seamless_impl(
+pub async fn get_vm_seamless_impl(
     id: String,
     state: State<'_, AppState>,
     app: tauri::AppHandle,

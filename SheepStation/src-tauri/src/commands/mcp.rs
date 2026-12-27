@@ -96,12 +96,12 @@ impl From<AuditRecord> for McpAuditEntry {
     }
 }
 
-pub(crate) struct AppMcpBackend {
+pub struct AppMcpBackend {
     app: tauri::AppHandle,
 }
 
 impl AppMcpBackend {
-    pub(crate) fn new(app: tauri::AppHandle) -> Self {
+    pub fn new(app: tauri::AppHandle) -> Self {
         Self { app }
     }
 
