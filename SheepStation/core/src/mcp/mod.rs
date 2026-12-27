@@ -3005,10 +3005,11 @@ mod tests {
             }
         };
 
-        // Test Stop, User-Input Pause, Manual Pause (watcher), Revoke, Revoke-All,
-        // Disable, and Client Disconnect.
+        // Test Stop, VM Stopped/Restarted, User-Input Pause, Manual Pause (watcher),
+        // Revoke, Revoke-All, Disable, and Client Disconnect.
         for case in [
             "stop",
+            "vm-stopped-or-restarted",
             "user-pause",
             "manual-pause",
             "revoke",
@@ -3048,6 +3049,9 @@ mod tests {
             match case {
                 "stop" => {
                     rt.stop_vm_control("mac-1");
+                }
+                "vm-stopped-or-restarted" => {
+                    rt.on_vm_stopped_or_restarted("mac-1");
                 }
                 "user-pause" => {
                     rt.on_user_input("mac-1", Some("mouse"));
@@ -3098,6 +3102,29 @@ mod tests {
             // Clean up lease between subcases.
             rt.stop_vm_control("mac-1");
         }
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn on_vm_stopped_or_restarted_emits_gesture_cancel() {
+        let dir = temp_mcp_dir("vm-stopped-emits-cancel");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+
+        rt.on_vm_stopped_or_restarted("mac-1");
+
+        let plans = backend
+            .vms
+            .lock()
+            .unwrap()
+            .get("mac-1")
+            .unwrap()
+            .gesture_plans
+            .clone();
+        assert_eq!(plans, vec![json!({ "action": "cancel" })]);
 
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

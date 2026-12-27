@@ -189,15 +189,40 @@ def parse_guarded_oracle_calls(source):
     """Return [(func_name, [guard_patterns_per_enclosing_case, ...]), ...]."""
     calls = []
     call_re = re.compile(r'\$\(([a-zA-Z0-9_]+_oracle_expected)\s+"\$name"\)')
+    non_name_case_re = re.compile(r'^case\s+.+\s+in(?:\s|$)')
+    esac_end_re = re.compile(r'(?:^|[;\s])esac$')
     case_stack = []
+    non_name_depth = 0
+
+    def active_guards():
+        return [list(layer) for layer in case_stack if layer is not None]
+
     for raw in source.splitlines():
         line = raw.strip()
         if not line or line.startswith('#'):
             continue
-        if line == 'case "$name" in':
+        if line == 'case "$name" in' and non_name_depth == 0:
             case_stack.append(None)
             continue
         if not case_stack:
+            for m in call_re.finditer(line):
+                calls.append((m.group(1), []))
+            continue
+        if non_name_case_re.match(line):
+            # Single-line `case "$other" in ... ;; esac` opens and closes on one line;
+            # multi-line nested non-$name `case` blocks increment the nesting depth so
+            # inner `;;` and `esac` never pop the outer `case "$name" in` guard.
+            if esac_end_re.search(line):
+                for m in call_re.finditer(line):
+                    calls.append((m.group(1), active_guards()))
+            else:
+                non_name_depth += 1
+            continue
+        if non_name_depth > 0:
+            for m in call_re.finditer(line):
+                calls.append((m.group(1), active_guards()))
+            if esac_end_re.search(line):
+                non_name_depth -= 1
             continue
         if line == 'esac':
             case_stack.pop()
@@ -209,12 +234,12 @@ def parse_guarded_oracle_calls(source):
             pats = [p.strip() for p in lhs.split('|') if p.strip()]
             case_stack[-1] = pats
             for m in call_re.finditer(rhs):
-                calls.append((m.group(1), [list(layer) for layer in case_stack]))
+                calls.append((m.group(1), active_guards()))
             if ';;' in rhs:
                 case_stack[-1] = None
         else:
             for m in call_re.finditer(line):
-                calls.append((m.group(1), [list(layer) for layer in case_stack]))
+                calls.append((m.group(1), active_guards()))
             if line.endswith(';;'):
                 case_stack[-1] = None
     return calls
@@ -230,6 +255,9 @@ def check_oracle_prefix_guards(source):
     total_labels = 0
     for fn_name, guard_layers in guarded_calls:
         assert fn_name in tables, f'guarded call to undefined oracle function {fn_name}'
+        if not guard_layers:
+            violations.append(f'{fn_name}: unguarded oracle call outside case "$name" in')
+            continue
         labels = tables[fn_name]
         assert labels, f'oracle function {fn_name} has no case labels'
         total_labels += len(labels)
@@ -292,6 +320,61 @@ def test_oracle_prefix_guards(source):
         assert 'merge_unpack_oracle_expected' in str(exc) and 'av_wrong_prefix_case' in str(exc), exc
     else:
         raise AssertionError('nested unguarded oracle label mutant was not caught')
+
+    # 5. Negative control (mutant 4): nested non-$name `case "$other" in ... esac` inside
+    #    `case "$name" in` must preserve the outer guard across inner `;;` and `esac`, AND
+    #    an unguarded oracle call placed after the outer `esac` must still be caught.
+    nested_snippet = '''
+        case "$name" in
+            fpscr_*)
+                case "$other" in
+                    inner_a) expected_inner="$(fpscr_oracle_expected "$name")" ;;
+                esac
+                expected_after_inner="$(fpscr_oracle_expected "$name")"
+                ;;
+        esac
+        expected_unguarded="$(spr_oracle_expected "$name")"
+    '''
+    parsed_nested = parse_guarded_oracle_calls(nested_snippet)
+    assert parsed_nested == [
+        ('fpscr_oracle_expected', [['fpscr_*']]),
+        ('fpscr_oracle_expected', [['fpscr_*']]),
+        ('spr_oracle_expected', []),
+    ], parsed_nested
+
+    # Verify check_oracle_prefix_guards accepts a valid nested non-$name case while still
+    # catching a mismatched prefix after the inner esac, and rejects an unguarded call after
+    # the outer esac.
+    valid_with_nested = source.replace(
+        '            fpscr_*) expected="$(fpscr_oracle_expected "$name")" ;;',
+        '            fpscr_*)\n'
+        '                case "$other" in\n'
+        '                    mode_a) : ;;\n'
+        '                esac\n'
+        '                expected="$(fpscr_oracle_expected "$name")"\n'
+        '                ;;',
+        1,
+    )
+    assert valid_with_nested != source
+    check_oracle_prefix_guards(valid_with_nested)
+
+    mutant_nested_unguarded = valid_with_nested.replace(
+        '                expected="$(fpscr_oracle_expected "$name")"\n'
+        '                ;;\n'
+        '        esac',
+        '                expected="$(fpscr_oracle_expected "$name")"\n'
+        '                ;;\n'
+        '        esac\n'
+        '        expected_rogue="$(spr_oracle_expected "$name")"',
+        1,
+    )
+    assert mutant_nested_unguarded != valid_with_nested
+    try:
+        check_oracle_prefix_guards(mutant_nested_unguarded)
+    except AssertionError as exc:
+        assert 'spr_oracle_expected' in str(exc) and 'unguarded oracle call' in str(exc), exc
+    else:
+        raise AssertionError('unguarded oracle call after outer esac was not caught')
 
     print(f'HARNESS-ENV oracle prefix-guard drift + mutant kills PASS '
           f'(functions={n_funcs}, labels={n_labels})')

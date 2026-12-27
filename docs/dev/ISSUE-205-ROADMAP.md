@@ -2,6 +2,12 @@
 
 26 December 2026 · [Issue 205](https://github.com/khawkins98/SheepStation/issues/205) · [Coordinator handoff](ISSUE-205-COORDINATOR.md) · [Original comparison](32SILICON-STUDY.md)
 
+> **Historical planning snapshot (26 December 2026, Wave 1B/2A):** Superseded by closed
+> [Issue #205](https://github.com/khawkins98/SheepStation/issues/205) (`origin/main` at
+> `b769df5ed`) and follow-on tracking in
+> [Issue #270](https://github.com/khawkins98/SheepStation/issues/270). Retained for Wave 1B/2A
+> provenance; see [`docs/dev/HANDOFF.md`](HANDOFF.md) for current priorities.
+
 **Keep Mac OS 9 in charge. Choose the handoff separately for each operation.**
 The open question is whether handing work to the host earlier saves time
 while preserving what applications see. The next deliverable is a breakdown

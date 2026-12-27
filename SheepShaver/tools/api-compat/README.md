@@ -67,7 +67,7 @@ padding and guard digests, `qd_error`, self-check counts, dumps, `probe_id`, `in
 `machine_model` and `video_model`. The route fields (`active_route`, `route_basis` and
 `declared_route`) are the comparison axis. They are checked against the store, not compared.
 
-**The difference catalogue is keyed by `(probe_id, profile, field)`.** Each entry needs `baseline`
+**The difference catalogue is keyed by `(probe_id, profile, baseline, field)`.** Each entry needs `baseline`
 (the profile it is relative to), `expected`, `observed`, `evidence`, `rationale`,
 `review_trigger` and `status`. Status is `accepted` (`EXPLAINED_DIFF`) or `open` (`OPEN_DIFF`,
 which fails).

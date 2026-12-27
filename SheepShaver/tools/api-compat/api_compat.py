@@ -15,7 +15,7 @@ Rules this module enforces (see README.md):
   lease/boot identifiers). The allowlist may never name a protected field (pixel
   digests, guard or padding bytes, error codes, dumps); loading one that does fails.
 * Every remaining difference must be explained by a difference-catalogue entry keyed by
-  ``(probe_id, profile, field)``; otherwise it is ``UNEXPLAINED_DIFF``.
+  ``(probe_id, profile, baseline, field)``; otherwise it is ``UNEXPLAINED_DIFF``.
 * A catalogue entry whose recorded difference no longer reproduces is ``STALE_EXCEPTION``.
 * A missing hardware reference is reported as ``hardware_ppc_922=UNMEASURED``; it is
   never rendered as ``PASS`` or as zero differences.
@@ -1180,7 +1180,7 @@ def load_catalogue(path: Path) -> list[dict[str, Any]]:
 
 
 def validate_catalogue(entries: list[dict[str, Any]]) -> None:
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str]] = set()
     for entry in entries:
         missing = [k for k in CATALOGUE_REQUIRED if k not in entry or entry[k] in (None, "")]
         if missing:
@@ -1193,7 +1193,7 @@ def validate_catalogue(entries: list[dict[str, Any]]) -> None:
             raise CaptureError(f"catalogue entry compares a profile with itself: {entry!r}")
         if entry["field"] in AXIS_FIELDS or entry["field"] in RENDERER_IDENTITY_FIELDS:
             raise CaptureError(f"catalogue may not except axis or renderer identity field {entry['field']!r}")
-        key = (entry["probe_id"], entry["profile"], entry["field"])
+        key = (entry["probe_id"], entry["profile"], entry["baseline"], entry["field"])
         if key in seen:
             raise CaptureError(f"duplicate catalogue key {key}")
         seen.add(key)

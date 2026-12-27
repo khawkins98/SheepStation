@@ -1,6 +1,7 @@
 """Offline pytest contracts and negative controls for run_input_ux_922 (Issue #205 S3)."""
 from __future__ import annotations
 
+import os
 import pytest
 
 import run_input_ux_922 as runner
@@ -483,3 +484,35 @@ class TestCocoaWindowLiveContract:
                 {**clean_takeover, "input_provenance": "human-usb-mouse"},
                 clean_journal,
             )
+
+    def test_read_line_with_timeout_returns_ready_line_and_times_out_on_stall(self):
+        # Clean line arrives immediately.
+        r_fd, w_fd = os.pipe()
+        try:
+            os.write(w_fd, b"READY pid=4242\n")
+            with os.fdopen(r_fd, "r", encoding="utf-8", closefd=False) as reader:
+                assert runner._read_line_with_timeout(reader, timeout=1.0).strip() == "READY pid=4242"
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
+        # Stalled pipe with zero bytes times out cleanly instead of blocking forever.
+        r_fd, w_fd = os.pipe()
+        try:
+            with os.fdopen(r_fd, "r", encoding="utf-8", closefd=False) as reader:
+                with pytest.raises(TimeoutError, match="timed out"):
+                    runner._read_line_with_timeout(reader, timeout=0.05)
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
+        # Partial output without a trailing newline also times out cleanly.
+        r_fd, w_fd = os.pipe()
+        try:
+            os.write(w_fd, b"READY")
+            with os.fdopen(r_fd, "r", encoding="utf-8", closefd=False) as reader:
+                with pytest.raises(TimeoutError, match="timed out"):
+                    runner._read_line_with_timeout(reader, timeout=0.05)
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)

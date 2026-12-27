@@ -281,6 +281,40 @@ class AllowlistAndCatalogue(unittest.TestCase):
                     ac.validate_catalogue([broken])
         with self.assertRaises(ac.CaptureError):
             ac.validate_catalogue([self._entry(), self._entry(observed="c")])
+        # Same (probe_id, profile, field) with distinct baselines loads cleanly without collision,
+        # while a duplicate (probe_id, profile, baseline, field) is still rejected.
+        fb_entry = self._entry(
+            probe_id=ac.GL_PROBE_ID,
+            field="case.readpixels_rgba.pixels_sha256",
+            baseline=ac.FALLBACK,
+            expected="fb_hash",
+            observed="acc_hash",
+        )
+        hw_entry = self._entry(
+            probe_id=ac.GL_PROBE_ID,
+            field="case.readpixels_rgba.pixels_sha256",
+            baseline=ac.HARDWARE,
+            expected="hw_hash",
+            observed="acc_hash",
+        )
+        with tempfile.TemporaryDirectory(prefix="api-compat-cat-") as tmp:
+            cat_path = Path(tmp) / "catalogue.json"
+            cat_path.write_text(
+                json.dumps({"schema": ac.CATALOGUE_SCHEMA, "entries": [fb_entry, hw_entry]})
+            )
+            loaded = ac.load_catalogue(cat_path)
+            self.assertEqual(len(loaded), 2)
+            self.assertEqual({e["baseline"] for e in loaded}, {ac.FALLBACK, ac.HARDWARE})
+            cat_path.write_text(
+                json.dumps(
+                    {
+                        "schema": ac.CATALOGUE_SCHEMA,
+                        "entries": [fb_entry, hw_entry, dict(hw_entry, observed="other")],
+                    }
+                )
+            )
+            with self.assertRaises(ac.CaptureError):
+                ac.load_catalogue(cat_path)
         self.assertEqual(
             [e for e in ac.load_catalogue(STORE / "catalogue.json") if e["probe_id"] == PID],
             [],
