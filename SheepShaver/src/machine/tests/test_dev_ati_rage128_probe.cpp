@@ -13161,6 +13161,63 @@ CHECK(strstr(ring_stats,
 		CHECK(!verify_clipped_vram(vram_corrupt, 11u, true));
 	}
 
+	{
+		/* 7. O(1) AtiRage128DepthClearFits exact equivalence with AtiRage128ClearDepth
+		 *    across linear, tiled, complete_tiles, and narrow-pitch prev_tile_bottom. */
+		static uint8_t zbuf[65536];
+		memset(zbuf, 0xaa, sizeof(zbuf));
+
+		/* Invalid arguments rejected cleanly. */
+		CHECK(!AtiRage128DepthClearFits(sizeof(zbuf), 0u, 64u, 1u, false, 0, 0, 8, 8));
+		CHECK(!AtiRage128DepthClearFits(sizeof(zbuf), 0u, 0u, 2u, false, 0, 0, 8, 8));
+		CHECK(!AtiRage128DepthClearFits(sizeof(zbuf), 0u, 0x80000001u, 2u, false, 0, 0, 1, 1));
+		CHECK(!AtiRage128DepthClearFits(sizeof(zbuf), 0u, 64u, 2u, false, 0, 0, 0, 8));
+		CHECK(!AtiRage128DepthClearFits(sizeof(zbuf), 0u, 64u, 2u, false, 0, 0, 8, 0));
+		CHECK(!AtiRage128DepthClearFits(sizeof(zbuf), 0u, 64u, 2u, false, 60, 0, 8, 8));
+		CHECK(!AtiRage128DepthClearFits(1024u, 1025u, 64u, 2u, false, 0, 0, 1, 1));
+
+		auto verify_equiv = [&](uint64_t ap, uint32_t off, uint32_t pitch,
+		                        uint32_t bpp, bool tiled,
+		                        uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+		                        uint32_t depth) {
+			const bool fits = AtiRage128DepthClearFits(ap, off, pitch, bpp, tiled, x, y, w, h);
+			const bool cleared = AtiRage128ClearDepth(zbuf, ap, off, pitch, bpp, tiled, x, y, w, h, depth);
+			CHECK(fits == cleared);
+			return fits;
+		};
+
+		/* Linear 16-bpp and 32-bpp exact fit vs 1-byte OOB. */
+		CHECK(verify_equiv(100u + (9u * 32u + 20u) * 2u, 100u, 32u, 2u, false, 4, 2, 16, 8, 0xffffu));
+		CHECK(!verify_equiv(100u + (9u * 32u + 20u) * 2u - 1u, 100u, 32u, 2u, false, 4, 2, 16, 8, 0xffffu));
+		CHECK(verify_equiv(64u + (5u * 16u + 12u) * 4u, 64u, 16u, 4u, false, 2, 1, 10, 5, 0x12345678u));
+		CHECK(!verify_equiv(64u + (5u * 16u + 12u) * 4u - 1u, 64u, 16u, 4u, false, 2, 1, 10, 5, 0x12345678u));
+
+		/* Tiled complete_tiles (16-bpp 64x32, 32-bpp 32x32) exact fit vs 1-byte OOB. */
+		CHECK(verify_equiv(4096u, 0u, 64u, 2u, true, 0, 0, 64, 32, 0xffffu));
+		CHECK(!verify_equiv(4095u, 0u, 64u, 2u, true, 0, 0, 64, 32, 0xffffu));
+		CHECK(verify_equiv(4096u, 0u, 32u, 4u, true, 0, 0, 32, 32, 0xffffffffu));
+		CHECK(!verify_equiv(4095u, 0u, 32u, 4u, true, 0, 0, 32, 32, 0xffffffffu));
+
+		/* Narrow-pitch tiled 16-bpp (pitch_pixels=8 -> pitch_bytes=16 < 64):
+		 * y=0, height=17 -> y_bottom=16 (offset 270, end 272),
+		 * prev_tile_bottom=15 (offset 974, end 976). */
+		CHECK(!verify_equiv(272u, 0u, 8u, 2u, true, 0, 0, 8, 17, 0x5555u));
+		CHECK(!verify_equiv(975u, 0u, 8u, 2u, true, 0, 0, 8, 17, 0x5555u));
+		CHECK(verify_equiv(976u, 0u, 8u, 2u, true, 0, 0, 8, 17, 0x5555u));
+
+		/* Narrow-pitch tiled 16-bpp spanning 3 tile rows (y=1, h=32 -> y_bottom=32,
+		 * prev_tile_bottom=31 at offset 256 + 15*64 + 14 = 1230, end 1232). */
+		CHECK(!verify_equiv(1231u, 0u, 8u, 2u, true, 0, 1, 8, 32, 0x1234u));
+		CHECK(verify_equiv(1232u, 0u, 8u, 2u, true, 0, 1, 8, 32, 0x1234u));
+
+		/* Narrow-pitch tiled 32-bpp (pitch_pixels=4 -> pitch_bytes=16 < 64):
+		 * y=15, h=2 -> y_bottom=16 (offset 268, end 272),
+		 * prev_tile_bottom=15 (offset 15*64 + 12 = 972, end 976). */
+		CHECK(!verify_equiv(272u, 0u, 4u, 4u, true, 0, 15, 4, 2, 0x11223344u));
+		CHECK(!verify_equiv(975u, 0u, 4u, 4u, true, 0, 15, 4, 2, 0x11223344u));
+		CHECK(verify_equiv(976u, 0u, 4u, 4u, true, 0, 15, 4, 2, 0x11223344u));
+	}
+
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);
 	return 0;
 }

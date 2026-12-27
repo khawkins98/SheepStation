@@ -256,6 +256,42 @@ void TestTlvRoundTripAndCorruption()
 	std::vector<uint8_t> truncated(bytes1.begin(), bytes1.begin() + 20);
 	CHECK(!r.Parse(truncated, &err));
 
+	// Crafted valid-SHA256 headers with huge/out-of-bounds section_count must
+	// fail closed before reserving parsed vector memory.
+	auto make_crafted_tlv = [](uint32_t section_count, size_t extra_body_bytes) {
+		std::vector<uint8_t> buf(24u + extra_body_bytes + 32u, 0u);
+		static const uint8_t kMagic[8] = {'S', 'S', 'V', 'M', 'S', 'T', '0', '1'};
+		std::memcpy(buf.data(), kMagic, sizeof(kMagic));
+		buf[8] = 1u; // kFormatVersion = 1
+		buf[16] = static_cast<uint8_t>(section_count & 0xffu);
+		buf[17] = static_cast<uint8_t>((section_count >> 8) & 0xffu);
+		buf[18] = static_cast<uint8_t>((section_count >> 16) & 0xffu);
+		buf[19] = static_cast<uint8_t>((section_count >> 24) & 0xffu);
+		Sha256 sh;
+		sh.Update(buf.data(), buf.size() - 32u);
+		sh.FinalRaw(buf.data() + buf.size() - 32u);
+		return buf;
+	};
+	CHECK(!r.Parse(make_crafted_tlv(0xffffffffu, 0u), &err));
+	CHECK(err.find("section_count") != std::string::npos);
+	CHECK(!r.Parse(make_crafted_tlv(9u, 9u * 16u), &err));
+	CHECK(err.find("section_count") != std::string::npos);
+	CHECK(!r.Parse(make_crafted_tlv(2u, 0u), &err));
+	CHECK(err.find("section_count") != std::string::npos);
+
+	// All 8 known sections in one state.bin still parse cleanly.
+	StateTlvWriter w_all;
+	const SectionId all_ids[8] = {
+		SectionId::kCpuPpc, SectionId::kMmuState, SectionId::kNkPk, SectionId::kClocks,
+		SectionId::kDevices, SectionId::kHleDrivers, SectionId::kStorageMeta, SectionId::kNativeNvram
+	};
+	for (size_t i = 0; i < 8u; ++i)
+		CHECK(w_all.AddSection(all_ids[i], 1u, std::vector<uint8_t>{static_cast<uint8_t>(i)}, &err));
+	std::vector<uint8_t> all_bytes;
+	CHECK(w_all.Finalize(&all_bytes, &err));
+	CHECK(r.Parse(all_bytes, &err));
+	CHECK(r.Sections().size() == 8u);
+
 	++g_passed;
 	std::printf("  PASS test_tlv_roundtrip_and_corruption\n");
 }

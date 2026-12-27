@@ -3081,6 +3081,10 @@ bool AtaDevice::SaveState(DeviceStateWriter &w) const
 	// An acknowledged PIO sector can still live only in the file batch
 	// buffer. Neither snapshot version serializes it. Retry after the flush.
 	if (batch_is_write && batch_sector_idx) return false;
+	// In-flight fixed-disk DMA keeps staged bytes in host dma_stage_buf, which
+	// is not serialized; snapshot capture must quiesce DMA first.
+	if (this->dma_active != 0u || this->dma_total_bytes != 0u || this->dma_offset != 0u)
+		return false;
 	char digest[65];
 	if (!snapshot_overlay_digest(*this, digest)) return false;
 	if (this->data_len > ATA_SECTOR_SIZE || this->data_idx > this->data_len)
@@ -3420,14 +3424,15 @@ bool AtaDevice::LoadState(DeviceStateReader &r)
 		return false;
 
 	if (pm_state_v[0] > ATA_PM_SLEEP || pm_state_v[1] > ATA_PM_SLEEP ||
-	    dma_active_v > 2u || dma_dev_v > 1u || dma_offset_v > dma_total_bytes_v)
+	    dma_active_v != 0u || dma_dev_v > 1u ||
+	    dma_total_bytes_v != 0u || dma_offset_v != 0u)
 		return false;
 
 	/* Validate and load nested embedded ATAPI before committing ATA scalars. */
 	if (!this->atapi.LoadState(sub) || !sub.ExpectEOF())
 		return false;
 
-	/* Commit restored guest state; preserve host backends, IRQ, dma_kick, dma_stage_buf. */
+	/* Commit restored guest state; preserve host backends, IRQ, dma_kick. */
 	if (disarm_overlay_after_load) {
 		// Snapshot was captured without an overlay, so guest RAM already holds the
 		// on-disk Apple_Driver_ATA driver; disarm any startup-armed overlay so disk
@@ -3498,6 +3503,7 @@ bool AtaDevice::LoadState(DeviceStateReader &r)
 	this->disk_mwdma_selected[0] = disk_mwdma_v[0];
 	this->disk_mwdma_selected[1] = disk_mwdma_v[1];
 	this->dma_active = dma_active_v;
+	this->dma_stage_buf = NULL;
 	this->dma_dev = dma_dev_v;
 	this->dma_start_lba = dma_start_lba_v;
 	this->dma_total_bytes = dma_total_bytes_v;

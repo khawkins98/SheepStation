@@ -5,6 +5,7 @@
  * documents; each divergence has its own block below so a later edit cannot drift
  * back silently. */
 #include "dev_gmac.h"
+#include "device_state_codec.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -518,6 +519,63 @@ int main()
 		join_hash(h_a);
 		CHECK(GmacReceive(&g, pkt_a, sizeof(pkt_a)) == sizeof(pkt_a));
 		CHECK(g.rx_frames == 2 && (get64(0x11010) & GMAC_RXD_HPASS) != 0);
+	}
+
+	/* ---- 11. RINGSZ clamping and LoadState ring-mask validation ---- */
+	{
+		fresh();
+		/* Valid max code n == 8 -> 8192 entries (mask 8191). */
+		wr(GMAC_TXDMA_BASE + TXDMA_CFG, (8u << 1));
+		wr(GMAC_RXDMA_BASE + RXDMA_CFG, (8u << 1));
+		CHECK(g.tx_mask == 8191u && g.rx_mask == 8191u);
+		/* Reserved codes n == 9..15 clamp to n == 8 (8192 entries, never 1M). */
+		for (uint32_t code = 9u; code <= 15u; ++code) {
+			wr(GMAC_TXDMA_BASE + TXDMA_CFG, (code << 1));
+			wr(GMAC_RXDMA_BASE + RXDMA_CFG, (code << 1));
+			CHECK(g.tx_mask == 8191u && g.rx_mask == 8191u);
+		}
+
+		/* Valid round-trip with clamped RINGSZ == 15 succeeds. */
+		DeviceStateWriter w;
+		CHECK(g.SaveState(w) && w.Finalized());
+		Gmac restored;
+		GmacReset(&restored, 0, MAC);
+		DeviceStateReader r_ok(w.Data());
+		CHECK(restored.LoadState(r_ok) && r_ok.ExpectEOF());
+		CHECK(restored.tx_mask == 8191u && restored.rx_mask == 8191u);
+
+		/* Tampered rx_mask or tx_mask (non-power-of-two or mismatched RINGSZ)
+		 * must be rejected atomically without mutating destination state. */
+		std::vector<uint8_t> good = w.Data();
+		/* Header(12) + base(4) + mac(6) + phy(4) + link(1) + irq(1) = 28 -> rx_mask, 32 -> tx_mask */
+		auto read_u32 = [](const std::vector<uint8_t> &b, size_t off) -> uint32_t {
+			return (uint32_t)b[off] | ((uint32_t)b[off + 1] << 8) |
+			       ((uint32_t)b[off + 2] << 16) | ((uint32_t)b[off + 3] << 24);
+		};
+		auto write_u32 = [](std::vector<uint8_t> &b, size_t off, uint32_t v) {
+			b[off + 0] = (uint8_t)(v & 0xffu);
+			b[off + 1] = (uint8_t)((v >> 8) & 0xffu);
+			b[off + 2] = (uint8_t)((v >> 16) & 0xffu);
+			b[off + 3] = (uint8_t)((v >> 24) & 0xffu);
+		};
+		CHECK(read_u32(good, 28) == 8191u && read_u32(good, 32) == 8191u);
+
+		const uint32_t bad_masks[] = { 0u, 2u, 31u, 16383u, 0x000fffffu };
+		for (uint32_t bm : bad_masks) {
+			std::vector<uint8_t> bad_tx = good;
+			write_u32(bad_tx, 32, bm);
+			restored.tx_mask = 511u;
+			DeviceStateReader r_tx(bad_tx);
+			CHECK(!restored.LoadState(r_tx));
+			CHECK(restored.tx_mask == 511u);
+
+			std::vector<uint8_t> bad_rx = good;
+			write_u32(bad_rx, 28, bm);
+			restored.rx_mask = 511u;
+			DeviceStateReader r_rx(bad_rx);
+			CHECK(!restored.LoadState(r_rx));
+			CHECK(restored.rx_mask == 511u);
+		}
 	}
 
 	printf("test_dev_gmac: %d checks passed\n", n_pass);

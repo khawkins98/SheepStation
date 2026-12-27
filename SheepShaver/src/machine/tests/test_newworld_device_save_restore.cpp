@@ -1053,7 +1053,7 @@ static void test_corrupt_streams_fail_closed()
 		assert(!g.LoadState(r, 0, 0));
 	}
 
-	/* Standalone GMAC corrupt tx_size (> GMAC_MAX_PACKET) rejected */
+	/* Standalone GMAC corrupt tx_size (> GMAC_MAX_PACKET) and mismatched masks rejected */
 	{
 		Gmac g;
 		const uint8_t mac[6] = GMAC_DEFAULT_MAC_INIT;
@@ -1066,6 +1066,45 @@ static void test_corrupt_streams_fail_closed()
 		bad[37] = 0xFFu;
 		DeviceStateReader r(bad);
 		assert(!g.LoadState(r));
+
+		std::vector<uint8_t> bad_mask = gw.Data();
+		bad_mask[32] = 0x02u; /* non-power-of-two tx_mask */
+		bad_mask[33] = 0x00u;
+		bad_mask[34] = 0x00u;
+		bad_mask[35] = 0x00u;
+		DeviceStateReader rm(bad_mask);
+		assert(!g.LoadState(rm));
+	}
+
+	/* Standalone ATAPI corrupt static continuation (blocks_left==0 && bytes_remaining!=0)
+	 * and invalid logical_block_size==0 on configured device rejected */
+	{
+		AtapiDevice a_src, a_dst;
+		AtapiReset(&a_src, ATAPI_CORE99_BASE, NULL);
+		AtapiReset(&a_dst, ATAPI_CORE99_BASE, NULL);
+		a_src.xfer_active = 1;
+		a_src.blocks_left = 0;
+		a_src.bytes_remaining = 4096u;
+		DeviceStateWriter aw;
+		assert(a_src.SaveState(aw) && aw.Finalized());
+		DeviceStateReader ar(aw.Data());
+		assert(!a_dst.LoadState(ar));
+
+		AtapiReset(&a_src, ATAPI_CORE99_BASE, NULL);
+		a_src.logical_block_size = 0;
+		DeviceStateWriter aw2;
+		assert(a_src.SaveState(aw2) && aw2.Finalized());
+		DeviceStateReader ar2(aw2.Data());
+		assert(!a_dst.LoadState(ar2));
+	}
+
+	/* In-flight ATA fixed-disk DMA rejected by SaveState */
+	{
+		AtaDevice a;
+		AtaReset(&a, ATA_CORE99_BASE, NULL);
+		a.dma_active = 1;
+		DeviceStateWriter aw;
+		assert(!a.SaveState(aw));
 	}
 }
 
