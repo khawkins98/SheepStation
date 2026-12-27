@@ -66,14 +66,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        id: setup-py
         with:
           # tomllib (assets.toml parsing) is stdlib from 3.11; matches tool-tests.yml.
           python-version: "3.12"
+      - uses: actions/cache@v4
+        id: cache-e2e-venv
+        with:
+          path: SheepShaver/e2e/.venv
+          # Key by runner.name so contabo-x86_64 and contabo-x86_64-2 never share
+          # venv symlinks pointing into another runner's _work/_tool Python path.
+          key: ${{ runner.os }}-${{ runner.name }}-py-${{ steps.setup-py.outputs.python-version }}-e2e-venv-${{ hashFiles('SheepShaver/e2e/requirements.txt') }}
       - name: harness venv
         run: |
           cd SheepShaver/e2e
-          python3 -m venv .venv
-          .venv/bin/pip install -r requirements.txt
+          if [ "${{ steps.cache-e2e-venv.outputs.cache-hit }}" != "true" ] || \
+             ! .venv/bin/python -c "import pytest, xdist, PIL, imagehash, machfs, pyflakes" >/dev/null 2>&1; then
+            rm -rf .venv
+            python3 -m venv .venv
+            .venv/bin/pip install -r requirements.txt
+          fi
       - name: offline harness units (all cases)
         run: |
           cd SheepShaver/e2e

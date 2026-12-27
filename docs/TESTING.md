@@ -21,7 +21,7 @@ does not turn a later failed shutdown into a passing lifecycle.
 `make -C SheepShaver test-tools-ci` runs the tool-unit aggregate serially in one
 interpreter; generated-configure direct-addressing probes live separately under
 `make -C SheepShaver test-configure-addressing` (wired to `configure-addressing.yml` on
-`contabo-short`). In `tool-tests.yml`, both PR CI and `push` to `main` use bounded
+`contabo`). In `tool-tests.yml`, both PR CI and `push` to `main` use bounded
 four-worker fanout with stateless sharding of the slowest I/O-bound modules from
 `tools/unittest_fanout.py`, while the nightly `schedule` (`17 3 * * *`) and manual
 `tool-workers=1` preserve full shared-interpreter serial coverage (`2` and `4` are also
@@ -1080,10 +1080,11 @@ unset on determinism arms.
 
 Three self-hosted runners serve pull requests: two labelled `contabo` and one labelled
 `contabo-short`. The tool tests (`tool-tests.yml`, 4-worker sharded fanout on PRs and
-`main` pushes, plus a nightly serial `schedule`) and the 253-mutant SheepSSL C++ suite
-(`sheepssl-units.yml`) run on `contabo`. The fast source-contract and VDE checks
-(`source-contracts.yml`), generated-configure addressing probes (`configure-addressing.yml`),
-machine unit tests, offline e2e harness units, docs audit, PR lints and queue helpers below run
+`main` pushes, plus a nightly serial `schedule`), the 253-mutant SheepSSL C++ suite
+(`sheepssl-units.yml`), generated-configure addressing probes (`configure-addressing.yml`),
+machine unit tests (`machine-tests.yml`), and offline e2e harness units
+(`e2e-harness.yml`) run on `contabo`. The fast source-contract and VDE checks
+(`source-contracts.yml`), docs audit, PR lints and queue helpers below run
 on `contabo-short`. Since 2026-11-20:
 
 - **A closed or merged PR's runs are cancelled** by `cancel-closed-pr-runs.yml`. It does not
