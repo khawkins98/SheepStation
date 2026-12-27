@@ -14,7 +14,7 @@ test-heartbeat: $(HEARTBEAT_TEST)
 test-jit-invalidation-profile:
 	@profile_test="$$(mktemp -t ss-jit-invalidation-profile.XXXXXX)"; \
 	trap 'rm -f "$$profile_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src/include -o "$$profile_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I src/include -o "$$profile_test" \
 		src/jit_invalidation_profile_test.cpp && "$$profile_test"
 
 # InterruptFlags RMW helpers (src/Unix/interrupt_flag_atomics.h): threads own
@@ -26,13 +26,13 @@ test-jit: test-interrupt-flag-atomics
 test-interrupt-flag-atomics:
 	@ifa_test="$$(mktemp -t ss-interrupt-flag-atomics.XXXXXX)"; \
 	trap 'rm -f "$$ifa_test"' EXIT; \
-	c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I src -o "$$ifa_test" \
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I src -o "$$ifa_test" \
 		src/interrupt_flag_atomics_test.cpp && "$$ifa_test"
 
 test-phase-ledger-state:
 	@phase_test="$$(mktemp -t ss-phase-ledger-state.XXXXXX)"; \
 	trap 'rm -f "$$phase_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src -o "$$phase_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I src -o "$$phase_test" \
 		src/phase_ledger_state_test.cpp && "$$phase_test"
 	@python3 tools/tests/test_jit_fast_dispatch_canonical_handoff.py
 	@$(MAKE) -C src/machine test_guest_instruction_jit_live >/dev/null
@@ -41,26 +41,26 @@ test-phase-ledger-state:
 test-boot-ladder-state:
 	@ladder_test="$$(mktemp -t ss-boot-ladder-state.XXXXXX)"; \
 	trap 'rm -f "$$ladder_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src -o "$$ladder_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I src -o "$$ladder_test" \
 		src/boot_ladder_state_test.cpp && "$$ladder_test"
 
 # #1650: NS_EXTFS_DISK_UNIT62 admission rules and the .Disk call census (header-only logic).
 test-extfs-unit62-state:
 	@u62_test="$$(mktemp -t ss-extfs-unit62-state.XXXXXX)"; \
 	trap 'rm -f "$$u62_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o "$$u62_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/include -o "$$u62_test" \
 		src/extfs_unit62_state_test.cpp && "$$u62_test"
 
 test-ijit-68k-owner:
 	@owner_test="$$(mktemp -t ss-ijit-68k-owner.XXXXXX)"; \
 	trap 'rm -f "$$owner_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$owner_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$owner_test" \
 		src/kpx_cpu/src/cpu/ppc/ijit_68k_owner_test.cpp && "$$owner_test"
 
 test-ijit-68k-owner-runtime:
 	@runtime_test="$$(mktemp -t ss-ijit-68k-owner-runtime.XXXXXX)"; \
 	trap 'rm -f "$$runtime_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$runtime_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$runtime_test" \
 		src/kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime.cpp \
 		src/kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime_test.cpp && "$$runtime_test"
 
@@ -68,28 +68,28 @@ test-vm-selector-census:
 	@python3 tools/tests/test_vm_census_arming.py
 	@census_test="$$(mktemp -t ss-vm-selector-census.XXXXXX)"; \
 	trap 'rm -f "$$census_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$census_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$census_test" \
 		src/kpx_cpu/src/cpu/ppc/vm_selector_census_test.cpp && "$$census_test"
 
 test-vm-walk-segments:
 	@walk_test="$$(mktemp -t ss-vm-walk-segments.XXXXXX)"; \
 	trap 'rm -f "$$walk_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$walk_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$walk_test" \
 		src/kpx_cpu/src/cpu/ppc/vm_walk_segments_test.cpp && "$$walk_test"
 	@c_test="$$(mktemp -t ss-vm-walk-segments-c.XXXXXX)"; \
 	trap 'rm -f "$$c_test" "$$c_test.c"' EXIT; \
 	printf '#include "vm_walk_segments.h"\nint main(void){struct NsVmWalkTrace w;ns_vm_walk_init(&w,3);ns_vm_walk_record(&w,3,0,1,0,0);ns_vm_walk_close(&w);return w.runs==1?0:1;}\n' > "$$c_test.c"; \
-	cc -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
+	$(CC) -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
 
 test-vm-return-values:
 	@ret_test="$$(mktemp -t ss-vm-return-values.XXXXXX)"; \
 	trap 'rm -f "$$ret_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$ret_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$ret_test" \
 		src/kpx_cpu/src/cpu/ppc/vm_return_values_test.cpp && "$$ret_test"
 	@c_test="$$(mktemp -t ss-vm-return-values-c.XXXXXX)"; \
 	trap 'rm -f "$$c_test" "$$c_test.c"' EXIT; \
 	printf '#include "vm_return_values.h"\nint main(void){struct NsVmRetCensus c;uint32_t s=3;ns_vm_ret_init(&c,&s,1);ns_vm_ret_arrival(&c,3,1,0);ns_vm_ret_return(&c,1);ns_vm_ret_finish(&c);return c.paired==1?0:1;}\n' > "$$c_test.c"; \
-	cc -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
+	$(CC) -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
 
 # WHY `ulimit -s 8192` (#1354 review, 2026-09-12): GNU make raises RLIMIT_STACK to the
 # HARD limit for its recipes (64 MB on this host), so a test whose frame overflows an
@@ -101,48 +101,48 @@ test-vm-postret-trail:
 	@ulimit -s 8192 2>/dev/null || true; \
 	trail_test="$$(mktemp -t ss-vm-postret-trail.XXXXXX)"; \
 	trap 'rm -f "$$trail_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$trail_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$trail_test" \
 		src/kpx_cpu/src/cpu/ppc/vm_postret_trail_test.cpp && "$$trail_test"
 	@c_test="$$(mktemp -t ss-vm-postret-trail-c.XXXXXX)"; \
 	trap 'rm -f "$$c_test" "$$c_test.c"' EXIT; \
 	printf '#include "vm_postret_trail.h"\nint main(void){struct NsTrailCensus t;uint32_t s=3,a=0xfffc;uint8_t y=0;ns_trail_init(&t,&s,&a,&y,1);ns_trail_arrival(&t,3,0xfffc,0x2d51b4,0x301000,1,1,0);ns_trail_return(&t,0);ns_trail_step(&t,0x301000);ns_trail_finish(&t);return (t.rts_match==1&&t.pred[0].occ[0].n==1)?0:1;}\n' > "$$c_test.c"; \
-	cc -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
+	$(CC) -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
 
 test-jit-phase-work-state:
 	@work_test="$$(mktemp -t ss-jit-phase-work.XXXXXX)"; \
 	trap 'rm -f "$$work_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$work_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$work_test" \
 		src/jit_phase_work_state_test.cpp && "$$work_test"
 
 test-jit-phase-span-state:
 	@span_test="$$(mktemp -t ss-jit-phase-span.XXXXXX)"; \
 	trap 'rm -f "$$span_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$span_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$span_test" \
 		src/jit_phase_span_state_test.cpp && "$$span_test"
 
 test-jit-phase-requested-state:
 	@requested_test="$$(mktemp -t ss-jit-phase-requested.XXXXXX)"; \
 	trap 'rm -f "$$requested_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$requested_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$requested_test" \
 		src/jit_phase_requested_state_test.cpp && "$$requested_test"
 
 test-jit-interp-ranges:
 	@ranges_test="$$(mktemp -t ss-jit-interp-ranges.XXXXXX)"; \
 	trap 'rm -f "$$ranges_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$ranges_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$ranges_test" \
 		src/jit_interp_ranges_test.cpp && "$$ranges_test"
 
 test-jit-sfx-queue-probe:
 	@probe_test="$$(mktemp -t ss-jit-sfx-queue-probe.XXXXXX)"; \
 	trap 'rm -f "$$probe_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$probe_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$probe_test" \
 		src/jit_sfx_queue_probe_test.cpp && "$$probe_test"
 	@python3 tools/tests/test_jit_sfx_queue_probe_codegen.py
 
 test-jit-sfx-queue-capsule-state:
 	@capsule_test="$$(mktemp -t ss-jit-sfx-queue-capsule.XXXXXX)"; \
 	trap 'rm -f "$$capsule_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src/kpx_cpu/src/cpu/jit -o "$$capsule_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I src/kpx_cpu/src/cpu/jit -o "$$capsule_test" \
 		src/jit_sfx_queue_capsule_state_test.cpp && "$$capsule_test"
 
 # #3105: exact cancellation distinguishes post-round negation from sign-folded FMA.
@@ -196,12 +196,12 @@ test-illegal-opcode: build-ss
 	@echo "=== Illegal-opcode census and TLB no-op lane (#2927) ==="
 	@census_test="$$(mktemp -t ss-illegal-census.XXXXXX)"; \
 	trap 'rm -f "$$census_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$census_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$census_test" \
 		src/kpx_cpu/src/cpu/ppc/ns_illegal_opcode_census_test.cpp && "$$census_test"
 	@c_test="$$(mktemp -t ss-illegal-census-c.XXXXXX)"; \
 	trap 'rm -f "$$c_test" "$$c_test.c"' EXIT; \
 	printf '#include "ns_illegal_opcode_census.h"\nint main(void){static struct NsIllegalCensus c;ns_illegal_census_note(&c,4,0);return (c.nrows==1&&c.total_hits==1)?0:1;}\n' > "$$c_test.c"; \
-	cc -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
+	$(CC) -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
 	@bash jit-test/run-illegal-opcode.sh
 
 # test-decode-cache-span (#3008): the decode cache drops every block whose words overlap an
@@ -216,7 +216,7 @@ test-decode-cache-span: build-ss
 	@echo "=== Decode-cache span invalidation (#3008) ==="
 	@unit_test="$$(mktemp -t ss-dcache-span.XXXXXX)"; \
 	trap 'rm -f "$$unit_test"' EXIT; \
-	c++ -std=c++11 -Wall -Werror -Wno-deprecated-declarations -I src/kpx_cpu/include \
+	$(CXX) -std=c++11 -Wall -Werror -Wno-deprecated-declarations -I src/kpx_cpu/include \
 		-I src/kpx_cpu/src -o "$$unit_test" jit-test/test-decode-cache-span.cpp && "$$unit_test"
 	@python3 jit-test/run-decode-cache-span.py --binary src/Unix/SheepShaver
 
@@ -230,7 +230,7 @@ test-ppc-le-mode: build-ss
 	@echo "=== PowerPC little-endian (MSR[LE]) model ==="
 	@le_test="$$(mktemp -t ss-ppc-le-mode.XXXXXX)"; \
 	trap 'rm -f "$$le_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src -o "$$le_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src -o "$$le_test" \
 		src/ppc_le_mode_test.cpp && "$$le_test"
 	@$(MAKE) -C src/machine test_exc_core >/dev/null && src/machine/test_exc_core
 	@log="$$(mktemp -t ss-ppc-le-lane.XXXXXX)"; status=0; \
@@ -247,7 +247,7 @@ test-exc-ring: build-ss
 	@echo "=== NS_EXC_RING exception-entry ring ==="
 	@ring_test="$$(mktemp -t ss-exc-ring-unit.XXXXXX)"; \
 	trap 'rm -f "$$ring_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -I src/include -o "$$ring_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -I src/include -o "$$ring_test" \
 		src/kpx_cpu/src/cpu/ppc/ns_exc_ring_test.cpp && "$$ring_test"
 	@bash jit-test/run-exc-ring.sh
 
@@ -360,7 +360,7 @@ test-sdl-mainthread:
 test-jit-native-phase-map:
 	@map_test="$$(mktemp -t ss-jit-native-map.XXXXXX)"; \
 	trap 'rm -f "$$map_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$map_test" \
+	$(CXX) -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$map_test" \
 		src/jit_native_phase_map_test.cpp && "$$map_test"
 
 # Issue #205 Wave 1: pre-change readback, clipping/padding, failure cleanup,

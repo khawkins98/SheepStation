@@ -62,7 +62,7 @@ jobs:
     # Layer two only; the repo's fork-approval setting is the lock
     # (.github/workflows/README.md#fork-pull-requests).
     if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, contabo-short]
+    runs-on: [self-hosted, contabo]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

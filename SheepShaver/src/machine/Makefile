@@ -1,6 +1,11 @@
 # Standalone unit tests for the machine layer (no emulator build needed).
-CXX      = clang++
+NS_CCACHE := $(wildcard ../../tools/core/ns-ccache)
+ifeq ($(origin CXX),default)
+CXX      = $(if $(NS_CCACHE),$(NS_CCACHE) clang++,clang++)
+endif
 CXXFLAGS = -std=c++11 -Wall -g
+MACHINE_BUILD_JOBS ?= $(or $(BUILD_JOBS),6)
+MACHINE_SUBMAKE_JOBS = $(if $(filter -j% --jobserver%,$(MAKEFLAGS)),,-j$(MACHINE_BUILD_JOBS))
 # The standalone test build defines out sysdeps.h; force-include the standard headers it
 # would have provided so the suite builds under strict (Linux/libstdc++) includes too — not
 # just macOS/libc++ where these come in transitively. (Fixes the CI portability gap, #283.)
@@ -137,7 +142,11 @@ TESTS += test_dev_awacs
 TESTS += test_cpu_pace test_classic_watch test_mmio_guest_page_boundary
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
-test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
+.PHONY: test-build
+test-build:
+	@$(MAKE) --no-print-directory $(MACHINE_SUBMAKE_JOBS) $(TESTS)
+
+test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
 	./test_wp4_poll_return_lease
 	./test_nvram_native_wire
 	./test_nvram_bank_checkpoint
@@ -344,7 +353,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 .PHONY: check check-portable check-portable-build
 check: check-portable
 check-portable-build:
-	@if $(MAKE) --no-print-directory $(TESTS_PORTABLE); then \
+	@if $(MAKE) --no-print-directory $(MACHINE_SUBMAKE_JOBS) $(TESTS_PORTABLE); then \
 	  echo "check-portable: BUILD OK ($(words $(TESTS_PORTABLE)) binaries)"; \
 	else \
 	  echo "=========================================================="; \
@@ -392,7 +401,7 @@ check-portable: check-portable-build check-rsrc-search check-rsrc-patch-bounds c
 	  for t in $(TESTS_PORTABLE); do \
 	    if [ -n "$$newest" ] && [ "$$newest" -nt "./$$t" ]; then rm -f "./$$t"; fi; \
 	  done; \
-	  $(MAKE) --no-print-directory $(TESTS_PORTABLE) >/dev/null || { \
+	  $(MAKE) --no-print-directory $(MACHINE_SUBMAKE_JOBS) $(TESTS_PORTABLE) >/dev/null || { \
 	    echo "check-portable: REBUILD FAILED -- NOT A TEST RESULT."; exit 2; }; \
 	  for t in $(TESTS_PORTABLE); do \
 	    if [ ! -x ./$$t ] || { [ -n "$$newest" ] && [ "$$newest" -nt "./$$t" ]; }; then \
