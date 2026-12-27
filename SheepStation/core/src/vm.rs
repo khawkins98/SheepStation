@@ -3981,7 +3981,9 @@ pub fn resize_declared_disk(id: &str, path: &Path, size_gb: f64) -> Result<(), S
 // confer custody: repeat the actual library/policy/full-restore and foreign-media
 // checks after acquiring the bundle. Pure reads hold no library lock while
 // acquiring the bundle, preserving the bundle -> short-publication lock order.
-pub(crate) fn require_storage_admission(id: &str) -> Result<(), String> {    crate::manifest_store::require_settled(&vm_library_dir())?;
+pub(crate) fn require_storage_admission(id: &str) -> Result<(), String> {
+    require_plain_vm_id(id)?;
+    crate::manifest_store::require_settled(&vm_library_dir())?;
     require_no_policy_marker(&vm_dir_for(id))?;
     let profiles: ManifestSnapshot = crate::manifest_store::load(&manifest_path()).map_err(|e| e.to_string())?;
     if let Some(profile) = profiles.iter().find(|profile| profile.id == id) {
@@ -3990,6 +3992,7 @@ pub(crate) fn require_storage_admission(id: &str) -> Result<(), String> {    cra
     Ok(())
 }
 pub fn lock_storage(id: &str) -> Result<StorageLock, String> {
+    require_plain_vm_id(id)?;
     require_storage_admission(id)?;
     let lease=StorageLock::acquire(&vm_dir_for(id)).map_err(|e|format!("Another storage transition is active or ownership cannot be validated: {e}"))?;
     #[cfg(any(test, feature = "test-support"))]
@@ -4001,7 +4004,9 @@ pub fn lock_storage(id: &str) -> Result<StorageLock, String> {
     Ok(lease)
 }
 
-pub(crate) fn lock_local_storage(id: &str) -> Result<crate::nvram_ownership::LocalStorageGuard, String> {    require_storage_admission(id)?;
+pub(crate) fn lock_local_storage(id: &str) -> Result<crate::nvram_ownership::LocalStorageGuard, String> {
+    require_plain_vm_id(id)?;
+    require_storage_admission(id)?;
     let owner = crate::nvram_ownership::LocalStorageGuard::acquire(&vm_dir_for(id))
         .map_err(|e| format!("Another local storage operation is active or ownership cannot be validated: {e}"))?;
     #[cfg(any(test, feature = "test-support"))]

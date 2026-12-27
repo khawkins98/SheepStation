@@ -580,7 +580,7 @@ pub(crate) fn restore_vm_snapshot_impl(
         if running.contains_key(id) {
             return Err("Shut down this Mac before restoring a snapshot.".into());
         }
-        running.keys().cloned().collect::<Vec<_>>()
+        collect_active_vm_ids(&*running, &state.launches_in_flight, id)?
     };
 
     let mut rv = match spawn_vm_with_companion_and_ids(
@@ -610,7 +610,14 @@ pub(crate) fn restore_vm_snapshot_impl(
             stop_uninserted_running_vm(Some(id), rv);
             return Err("Shut down this Mac before restoring a snapshot.".into());
         }
-        let current_running_ids: Vec<String> = running.keys().cloned().collect();
+        let current_running_ids = match collect_active_vm_ids(&*running, &state.launches_in_flight, id) {
+            Ok(ids) => ids,
+            Err(err) => {
+                drop(running);
+                stop_uninserted_running_vm(Some(id), rv);
+                return Err(err);
+            }
+        };
         if let Err(conflict) = check_disk_not_in_use_by_ids(id, &profile, &current_running_ids) {
             drop(running);
             stop_uninserted_running_vm(Some(id), rv);

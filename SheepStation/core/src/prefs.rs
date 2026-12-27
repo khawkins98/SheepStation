@@ -8,9 +8,12 @@
 // calls `SavePrefsToStream()`.)
 
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrefEntry {
@@ -200,10 +203,97 @@ pub fn load_prefs(path: &Path) -> Result<PrefsFile, String> {
 }
 
 pub fn save_prefs(path: &Path, prefs: &PrefsFile) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to write prefs to non-regular path: {}",
+                    path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot inspect prefs path: {}", e)),
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Cannot inspect prefs directory: {}", e))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(format!(
+            "Refusing to write prefs inside non-directory or symlink parent: {}",
+            parent.display()
+        ));
+    }
+
     let content = prefs.serialize();
-    let mut f = fs::File::create(path).map_err(|e| format!("Cannot write prefs: {}", e))?;
-    f.write_all(content.as_bytes())
-        .map_err(|e| format!("Write failed: {}", e))
+    let seq = PREFS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".prefs.tmp.{}.{}", std::process::id(), seq));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("Cannot stage prefs: {}", e))?;
+    if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Write failed: {}", e));
+    }
+    drop(f);
+
+    // Recheck target right before rename so a concurrent swap to a symlink/dir is rejected.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "Refusing to overwrite non-regular prefs path: {}",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Cannot verify prefs path: {}", e));
+        }
+    }
+
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot commit prefs: {}", e));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        if let Ok(c_parent) = CString::new(parent.as_os_str().as_encoded_bytes()) {
+            let fd = unsafe {
+                libc::open(
+                    c_parent.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd >= 0 {
+                unsafe {
+                    let _ = libc::fsync(fd);
+                    libc::close(fd);
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -355,5 +445,61 @@ nocdrom true
         assert!(output.contains("# ROM and disk"));
         assert!(output.contains("# Hardware"));
         assert!(output.contains("# Boot"));
+    }
+
+    #[test]
+    fn save_prefs_writes_atomically_0600_and_rejects_symlinks_and_dirs() {
+        let base = std::env::temp_dir().join(format!("ss-prefs-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let prefs_path = base.join("prefs");
+        let mut pf = PrefsFile::parse("ramsize 256M\n");
+        save_prefs(&prefs_path, &pf).expect("initial save_prefs");
+        assert_eq!(load_prefs(&prefs_path).unwrap().get("ramsize"), Some("256M"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&prefs_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Atomic overwrite updates content cleanly and leaves no .prefs.tmp.* files behind.
+        pf.set("ramsize", "512M");
+        save_prefs(&prefs_path, &pf).expect("overwrite save_prefs");
+        assert_eq!(load_prefs(&prefs_path).unwrap().get("ramsize"), Some("512M"));
+        let leftovers: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".prefs.tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files must be cleaned up");
+
+        // Reject directory target.
+        let dir_target = base.join("prefs_dir");
+        fs::create_dir_all(&dir_target).unwrap();
+        assert!(save_prefs(&dir_target, &pf).is_err());
+
+        #[cfg(unix)]
+        {
+            // Reject symlink target without modifying its target file.
+            let victim = base.join("victim");
+            fs::write(&victim, b"original").unwrap();
+            let link_target = base.join("prefs_link");
+            std::os::unix::fs::symlink(&victim, &link_target).unwrap();
+            assert!(save_prefs(&link_target, &pf).is_err());
+            assert_eq!(fs::read(&victim).unwrap(), b"original");
+
+            // Reject symlinked leaf parent directory.
+            let real_dir = base.join("real_dir");
+            fs::create_dir_all(&real_dir).unwrap();
+            let link_dir = base.join("link_dir");
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+            assert!(save_prefs(&link_dir.join("prefs"), &pf).is_err());
+            assert!(!real_dir.join("prefs").exists());
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
