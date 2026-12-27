@@ -3,7 +3,6 @@ fn main() {
     // in a release build, so check the profile independently of that setting.
     println!("cargo:rerun-if-changed=build.rs");
     configure_ns_ccache();
-    configure_ns_ccache();
     if std::env::var_os("CARGO_FEATURE_TEST_SUPPORT").is_some()
         && std::env::var("PROFILE").as_deref() == Ok("release")
     {

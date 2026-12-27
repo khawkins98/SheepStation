@@ -6224,7 +6224,7 @@ pub fn show_library_window(app: &tauri::AppHandle) {
     show_library_window_for_command(app, None);
 }
 
-pub(crate) fn library_window_url(command: Option<&str>) -> String {
+pub fn library_window_url(command: Option<&str>) -> String {
     // Only these non-destructive, Library-level commands may run after startup.
     // Carrying the first command in the URL survives a newly created WebView
     // not having registered its event listener yet.
