@@ -1003,12 +1003,12 @@ impl ThumbnailStopSignal {
     }
 }
 
-pub(crate) struct RunningVm {
+pub struct RunningVm {
     pub(crate) child: Child, // SheepStation owns this host-timed process alongside the emulator so stop, Restart, and
     // process-exit all cancel/reap it. Letting an independent player outlive the VM is especially
     // confusing when a failed boot returns to the Library but its chime keeps playing.
     pub(crate) startup_sound: Option<HostStartupSound>,
-    pub(crate) console_transport: vm::ConsoleTransport, // When this Mac was started, as milliseconds since the Unix epoch.
+    pub console_transport: vm::ConsoleTransport, // When this Mac was started, as milliseconds since the Unix epoch.
     //
     // The supervisor owns this rather than the frontend because every window is a separate
     // WebView with its own module state: the Console's Start wrote the timestamp into the
@@ -1144,8 +1144,8 @@ pub(crate) fn start_host_startup_sound(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct VmConsoleTransport {
-    pub(crate) console_transport: String,
+pub struct VmConsoleTransport {
+    pub console_transport: String,
 }
 
 /// Live, per-launch evidence for SheepStation's experimental Guest Virtual Memory setting.
@@ -1154,7 +1154,7 @@ pub(crate) struct VmConsoleTransport {
 /// prove that the guest completed Virtual Memory activation.
 #[derive(Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GuestVmRuntimeStatus {
+pub struct GuestVmRuntimeStatus {
     pub(crate) run_id: u64,
     pub(crate) requested: bool,
     pub(crate) observed: bool,
@@ -1320,55 +1320,55 @@ pub(crate) fn observe_samepid_restart(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TargetSupport {
-    pub(crate) available: bool,
-    pub(crate) rom_path: String,
-    pub(crate) detail: String,
+pub struct TargetSupport {
+    pub available: bool,
+    pub rom_path: String,
+    pub detail: String,
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use sheepstation_core::host_power::start_watch as ns_host_power_watch_start;
+pub use sheepstation_core::host_power::start_watch as ns_host_power_watch_start;
 
-pub(crate) struct AppState {
-    pub(crate) running: Mutex<HashMap<String, RunningVm>>,
-    pub(crate) inspector: Arc<Mutex<HashMap<String, VmInspectorState>>>,
-    pub(crate) next_run_id: Arc<AtomicU64>,
+pub struct AppState {
+    pub running: Mutex<HashMap<String, RunningVm>>,
+    pub inspector: Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    pub next_run_id: Arc<AtomicU64>,
     /// #3013: Macs whose Software Update offer got "Not Now" in THIS app process. Kept in memory
     /// on purpose: the next launch asks again; only Don't Ask Again is written to the bundle.
-    pub(crate) su_offer_deferred: Mutex<HashSet<String>>,
+    pub su_offer_deferred: Mutex<HashSet<String>>,
     /// Running `(vm_id, run_id)` pairs whose `attach_at_start` writable disks have converged.
-    pub(crate) writable_converged: Mutex<HashMap<String, u64>>,
+    pub writable_converged: Mutex<HashMap<String, u64>>,
     /// In-flight background writable-volume convergence probes keyed by `(vm_id, run_id)` so
     /// 2-second `get_running_vms` polls deduplicate without blocking the AppKit main thread.
-    pub(crate) writable_converging: Arc<Mutex<HashSet<(String, u64)>>>,
+    pub writable_converging: Arc<Mutex<HashSet<(String, u64)>>>,
     /// Most recently focused or launched SDL3-managed Mac for host menu bar fallback routing.
-    pub(crate) last_focused_sdl3_vm_id: Arc<Mutex<Option<String>>>,
-    pub(crate) sleeping_vm_ids: Arc<Mutex<HashSet<String>>>,
-    pub(crate) host_sleep_paused_vm_ids: Arc<Mutex<HashSet<String>>>,
+    pub last_focused_sdl3_vm_id: Arc<Mutex<Option<String>>>,
+    pub sleeping_vm_ids: Arc<Mutex<HashSet<String>>>,
+    pub host_sleep_paused_vm_ids: Arc<Mutex<HashSet<String>>>,
     /// Per-VM foreground focus gate and live flags for in-guest SheepStation Settings (Issue #35).
-    pub(crate) guest_settings_state: Arc<Mutex<guest_settings::HostGuestSettingsState>>,
-    pub(crate) snapshot_ops_in_flight: Mutex<HashSet<String>>,
+    pub guest_settings_state: Arc<Mutex<guest_settings::HostGuestSettingsState>>,
+    pub snapshot_ops_in_flight: Mutex<HashSet<String>>,
     /// Per-Mac launch reservations held across async companion preparation (`unclassic_mac::prepare`)
     /// until `running.insert` completes or launch fails, preventing overlapping `uc-supervisor`
     /// spawns from unlinking an active `uc3` socket.
-    pub(crate) launches_in_flight: Mutex<HashSet<String>>,
+    pub launches_in_flight: Mutex<HashSet<String>>,
     /// Per-Mac reservations held across stopped-VM disk/lifecycle operations so `launch_vm` and
     /// `restore_vm_snapshot` cannot start that Mac concurrently while `state.running` stays
     /// unlocked for all other Macs. Excluded from `active_running_vm_ids_for_quit` so
     /// stopped-disk work does not trigger running-VM quit dialogs.
-    pub(crate) stopped_ops_in_flight: Mutex<HashSet<String>>,
+    pub stopped_ops_in_flight: Mutex<HashSet<String>>,
     /// Set when `app.quit` (`Cmd+Q`) arrives while the Library window is closed and at least one
     /// Mac is running, so the reopened Library window shows the quit confirmation on startup.
-    pub(crate) pending_app_quit: AtomicBool,
+    pub pending_app_quit: AtomicBool,
     /// True once the `"main"` Library WebView has registered its `"menu-command"` listener and
     /// called `take_pending_app_quit`, cleared on window build/destroy so `Cmd+Q` during window
     /// creation never emits into an unready WebView.
-    pub(crate) library_ready: AtomicBool,
+    pub library_ready: AtomicBool,
     /// Set atomically before `stop_running_vms_for_quit` / `app.exit(0)` so new launches or
     /// snapshot restores cannot slip past the running check while quitting is in progress.
-    pub(crate) app_quitting: AtomicBool,
-    pub(crate) mcp: Arc<crate::mcp::McpRuntime>,
-    pub(crate) mcp_frame_tracker: Arc<crate::mcp::rpc_backend::RpcFrameTracker>,
+    pub app_quitting: AtomicBool,
+    pub mcp: Arc<crate::mcp::McpRuntime>,
+    pub mcp_frame_tracker: Arc<crate::mcp::rpc_backend::RpcFrameTracker>,
 }
 
 impl AppState {
@@ -4759,7 +4759,7 @@ pub(crate) fn sync_dock_emblem_from_app(app: &tauri::AppHandle) {
     dock_emblem::apply_dock_emblem(app, emblem);
 }
 
-pub(crate) fn activate_macos_process_pid(pid: u32) -> Result<(), String> {
+pub fn activate_macos_process_pid(pid: u32) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
@@ -4839,7 +4839,7 @@ pub(crate) fn raise_vm_window_for_state(
     }
 }
 
-pub(crate) fn focus_running_vm_pid_for_menu(label: &str, state: &AppState) -> Option<u32> {
+pub fn focus_running_vm_pid_for_menu(label: &str, state: &AppState) -> Option<u32> {
     let info = match with_checked_rpc_context(
         state,
         label,
@@ -5369,7 +5369,7 @@ pub(crate) fn handle_host_power_transition(app: &tauri::AppHandle, will_sleep: b
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) extern "C" fn on_host_power_event(will_sleep: libc::c_int, ctx: *mut libc::c_void) {
+pub extern "C" fn on_host_power_event(will_sleep: libc::c_int, ctx: *mut libc::c_void) {
     if ctx.is_null() {
         return;
     }
@@ -5687,7 +5687,7 @@ pub(crate) fn converge_pending_volumes_nonblocking(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct VmLaunchInfo {
+pub struct VmLaunchInfo {
     pub(crate) launched_at_ms: u64,
     pub(crate) run_id: u64,
     pub(crate) unclassic_disk_attached: bool,
@@ -5695,7 +5695,7 @@ pub(crate) struct VmLaunchInfo {
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MachineTypeStatus {
+pub struct MachineTypeStatus {
     pub(crate) configured: String,
     pub(crate) effective_next_start: String,
     pub(crate) running_as: Option<String>,
@@ -5703,7 +5703,7 @@ pub(crate) struct MachineTypeStatus {
 }
 
 #[derive(Debug)]
-pub(crate) enum VmLifecycleEvent {
+pub enum VmLifecycleEvent {
     Stopped {
         id: String,
         code: Option<i32>,
@@ -5715,7 +5715,7 @@ pub(crate) enum VmLifecycleEvent {
 /// runs in-process inside the same emulator PID; the #460 exit-75 relaunch path is retired).
 /// Kept state-independent so the packaged acceptance CLI can exercise this production seam
 /// without macOS Accessibility permission.
-pub(crate) fn join_reaped_threads(handles: Vec<std::thread::JoinHandle<()>>) {
+pub fn join_reaped_threads(handles: Vec<std::thread::JoinHandle<()>>) {
     for handle in handles {
         let _ = handle.join();
     }
@@ -5730,7 +5730,7 @@ pub(crate) fn refresh_running_vms(
     events
 }
 
-pub(crate) fn refresh_running_vms_collecting(
+pub fn refresh_running_vms_collecting(
     running: &mut HashMap<String, RunningVm>,
     inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
 ) -> (Vec<VmLifecycleEvent>, Vec<std::thread::JoinHandle<()>>) {
@@ -5852,9 +5852,9 @@ pub(crate) fn refresh_running_vms_collecting(
 /// auto-booting. Credits: Em Adespoton (`adespoton`, `dadanobel/ptolemy#14`) and
 /// Christian Bauer (Frodo 4.5).
 #[derive(Default)]
-pub(crate) struct PendingOpenQueue(Mutex<Vec<String>>);
+pub struct PendingOpenQueue(Mutex<Vec<String>>);
 impl PendingOpenQueue {
-    pub(crate) fn new(initial: Vec<String>) -> Self {
+    pub fn new(initial: Vec<String>) -> Self {
         Self(Mutex::new(initial))
     }
 
@@ -5897,7 +5897,7 @@ pub(crate) fn normalize_open_arg(raw: &str) -> Result<String, String> {
     Ok(strip_trailing_slash(trimmed.to_string()))
 }
 
-pub(crate) fn parse_open_paths_from_args(args: &[String]) -> Result<Vec<String>, String> {
+pub fn parse_open_paths_from_args(args: &[String]) -> Result<Vec<String>, String> {
     let mut paths = Vec::new();
     let mut i = 1usize;
     while i < args.len() {
@@ -5937,7 +5937,7 @@ pub(crate) fn opened_urls_to_paths(urls: &[tauri::Url]) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn handle_run_event_opened(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+pub fn handle_run_event_opened(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
     let paths = opened_urls_to_paths(&urls);
     if paths.is_empty() {
         return;
@@ -6051,7 +6051,7 @@ pub(crate) fn current_emulator_status() -> EmulatorStatus {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EmulatorStatus {
+pub struct EmulatorStatus {
     pub(crate) found: bool,
     pub(crate) path: String,
     pub(crate) detail: String,
@@ -6131,7 +6131,7 @@ pub(crate) fn quarantine_target(path: &Path) -> &Path {
 /// it, and no eviction. Reported at 12 GB on a maintainer's machine (#1007 item 3).
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct StagedCacheStatus {
+pub struct StagedCacheStatus {
     pub(crate) path: String,
     pub(crate) exists: bool,
     pub(crate) entries: usize,
@@ -6154,7 +6154,7 @@ pub(crate) fn staged_images_in_use() -> std::collections::HashSet<std::path::Pat
         .collect()
 }
 
-pub(crate) fn staged_cache_dir() -> std::path::PathBuf {
+pub fn staged_cache_dir() -> std::path::PathBuf {
     vm::vm_library_path()
         .parent()
         .map(|parent| parent.join("staged"))
@@ -6191,7 +6191,7 @@ pub(crate) fn staged_entry_is_deletable(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LibraryLocation {
+pub struct LibraryLocation {
     pub(crate) exists: bool,
     pub(crate) path: String,
 }
@@ -6220,11 +6220,11 @@ pub(crate) fn resolve_allowed_printer_dir(
 /// reopen a closed window, and every other window belongs to a specific Mac. The process stayed
 /// alive, unreachable, until it was killed from Activity Monitor -- which is also the state the
 /// quit guard warns about, reached by the ordinary red close button rather than by quitting.
-pub(crate) fn show_library_window(app: &tauri::AppHandle) {
+pub fn show_library_window(app: &tauri::AppHandle) {
     show_library_window_for_command(app, None);
 }
 
-pub(crate) fn library_window_url(command: Option<&str>) -> String {
+pub fn library_window_url(command: Option<&str>) -> String {
     // Only these non-destructive, Library-level commands may run after startup.
     // Carrying the first command in the URL survives a newly created WebView
     // not having registered its event listener yet.
@@ -6285,7 +6285,7 @@ pub(crate) fn send_quit_signal_to_vm(id: Option<&str>, vm: &mut RunningVm, kill:
     }
 }
 
-pub(crate) fn try_begin_app_quit_if_idle(state: &AppState) -> Result<(), Vec<String>> {
+pub fn try_begin_app_quit_if_idle(state: &AppState) -> Result<(), Vec<String>> {
     let (ids, reaped_threads) = {
         // Lock ordering: always acquire `running` before `launches_in_flight`.
         let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -6466,7 +6466,7 @@ pub(crate) fn handle_library_window_build_result(
     }
 }
 
-pub(crate) fn show_library_window_for_command(app: &tauri::AppHandle, command: Option<&str>) {
+pub fn show_library_window_for_command(app: &tauri::AppHandle, command: Option<&str>) {
     let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();

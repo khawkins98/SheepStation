@@ -1081,11 +1081,10 @@ fn extract_bounds_center(obj: &Value) -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     fn load_shared_gesture_fixture() -> Value {
-        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/e2e/tests/fixtures/console-gesture-contract-v1.json");
+        let fixture_path = crate::test_support::repo_root()
+            .join("SheepShaver/e2e/tests/fixtures/console-gesture-contract-v1.json");
         let raw = std::fs::read_to_string(&fixture_path)
             .unwrap_or_else(|e| panic!("Cannot read {}: {e}", fixture_path.display()));
         serde_json::from_str(&raw).expect("parse console-gesture-contract-v1.json")

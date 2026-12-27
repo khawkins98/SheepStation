@@ -2018,10 +2018,11 @@ fn extract_launcher_from_template(template_img: &Path, dest: &Path) -> Result<()
 fn find_dev_classic_launcher() -> Option<PathBuf> {
     #[cfg(any(test, debug_assertions))]
     {
-        let cand = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/build/guest-tools/launcher/GetClassicSoftware.bin");
-        if cand.is_file() {
-            return Some(cand);
+        if let Some(root) = crate::runtime_repo_root() {
+            let cand = root.join("SheepShaver/build/guest-tools/launcher/GetClassicSoftware.bin");
+            if cand.is_file() {
+                return Some(cand);
+            }
         }
     }
     None

@@ -421,10 +421,11 @@ fn exe_inside_dir(exe: &Path, dir: &Path) -> bool {
 pub fn locate_bundle_dir() -> Option<PathBuf> {
     let explicit = std::env::var("NS_GUEST_TOOLS_BUNDLE").ok();
     let exe = std::env::current_exe().ok();
+    let tauri_dir = crate::runtime_repo_root().map(|root| root.join("SheepStation/src-tauri"));
     locate_bundle_dir_with(
         explicit.as_deref(),
         exe.as_deref(),
-        &Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("src-tauri"),
+        tauri_dir.as_deref(),
         cfg!(any(test, debug_assertions)),
     )
 }
@@ -432,7 +433,7 @@ pub fn locate_bundle_dir() -> Option<PathBuf> {
 fn locate_bundle_dir_with(
     explicit: Option<&str>,
     exe: Option<&Path>,
-    manifest_dir: &Path,
+    manifest_dir: Option<&Path>,
     allow_dev_fallback: bool,
 ) -> Option<PathBuf> {
     if let Some(explicit) = explicit {
@@ -446,10 +447,12 @@ fn locate_bundle_dir_with(
             candidates.push(dir.join("../Resources/guest-tools"));
         }
     }
-    let target_dir = manifest_dir.join("target");
-    let in_checkout_target = exe.map(|p| exe_inside_dir(p, &target_dir)).unwrap_or(false);
-    if allow_dev_fallback || in_checkout_target {
-        candidates.push(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"));
+    if let Some(manifest_dir) = manifest_dir {
+        let target_dir = manifest_dir.join("target");
+        let in_checkout_target = exe.map(|p| exe_inside_dir(p, &target_dir)).unwrap_or(false);
+        if allow_dev_fallback || in_checkout_target {
+            candidates.push(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"));
+        }
     }
     candidates.into_iter().find(|p| p.join(BUNDLE_RECORD).is_file())
 }
@@ -3071,8 +3074,8 @@ mod tests {
 
     #[test]
     fn the_shipped_manifest_is_valid() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
+        let path = crate::test_support::repo_root()
+            .join("SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
         assert_eq!(manifest.disc_version, 14);
         let agent_comp = manifest.components.iter().find(|c| c.id == "guest-agent").unwrap();
@@ -3568,7 +3571,8 @@ mod tests {
     /// above only mirrors the fields this writer uses. Skipped (and says so) otherwise.
     #[test]
     fn fills_the_real_hfsutils_template_when_built() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/build/guest-tools/bundle");
+        let dir = crate::test_support::repo_root()
+            .join("SheepShaver/build/guest-tools/bundle");
         let Ok(bundle) = Bundle::load(&dir) else {
             eprintln!("SKIPPED (not measured): no built Guest Tools bundle at {}", dir.display());
             return;
@@ -3836,7 +3840,7 @@ mod tests {
 
         // 1. Explicit override wins even when nothing exists there.
         assert_eq!(
-            locate_bundle_dir_with(Some("/custom/bundle"), None, &manifest_dir, false),
+            locate_bundle_dir_with(Some("/custom/bundle"), None, Some(&manifest_dir), false),
             Some(PathBuf::from("/custom/bundle"))
         );
 
@@ -3847,7 +3851,7 @@ mod tests {
         fs::create_dir_all(dev_exe.parent().unwrap()).unwrap();
         fs::write(&dev_exe, b"").unwrap();
         assert_eq!(
-            locate_bundle_dir_with(None, Some(&dev_exe), &manifest_dir, false),
+            locate_bundle_dir_with(None, Some(&dev_exe), Some(&manifest_dir), false),
             Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
         );
 
@@ -3856,7 +3860,7 @@ mod tests {
         fs::create_dir_all(&packaged).unwrap();
         fs::write(packaged.join(BUNDLE_RECORD), b"{}").unwrap();
         assert_eq!(
-            locate_bundle_dir_with(None, Some(&dev_exe), &manifest_dir, false),
+            locate_bundle_dir_with(None, Some(&dev_exe), Some(&manifest_dir), false),
             Some(dev_exe.parent().unwrap().join("../Resources/guest-tools"))
         );
 
@@ -3864,11 +3868,14 @@ mod tests {
         let installed_exe = root.join("Applications/SheepStation.app/Contents/MacOS/SheepStation");
         fs::create_dir_all(installed_exe.parent().unwrap()).unwrap();
         fs::write(&installed_exe, b"").unwrap();
-        assert_eq!(locate_bundle_dir_with(None, Some(&installed_exe), &manifest_dir, false), None);
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&installed_exe), Some(&manifest_dir), false),
+            None
+        );
 
         // 5. Debug/test builds still fall back even when exe is outside target/.
         assert_eq!(
-            locate_bundle_dir_with(None, Some(&installed_exe), &manifest_dir, true),
+            locate_bundle_dir_with(None, Some(&installed_exe), Some(&manifest_dir), true),
             Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
         );
 

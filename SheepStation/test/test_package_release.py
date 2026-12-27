@@ -371,7 +371,7 @@ class Licences(unittest.TestCase):
         import re
         app = HERE.parent
         ts = (app / "src" / "shared" / "project-links.ts").read_text()
-        rust = (app / "src-tauri" / "src" / "main.rs").read_text()
+        rust = (app / "src-tauri" / "src" / "lib.rs").read_text()
         ts_url = re.search(r'export const PROJECT_REPO_URL = "([^"]+)";', ts)
         rust_url = re.search(r'const PROJECT_REPO_URL: &str = "([^"]+)";', rust)
         self.assertIsNotNone(ts_url)

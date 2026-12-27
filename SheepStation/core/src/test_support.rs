@@ -39,6 +39,11 @@ impl Drop for TempDir {
     }
 }
 
+pub fn repo_root() -> PathBuf {
+    crate::runtime_repo_root()
+        .expect("cannot locate repository root from NS_SHEEP_CLI, current_exe, or cwd")
+}
+
 #[cfg(test)]
 const NVRAM_PRODUCER_SOURCES: [&str; 9] = [
     "machine/nvram_full_state_fixture.cpp",
@@ -65,7 +70,7 @@ pub(crate) fn nvram_full_state_producer() -> &'static Path {
 
     static PRODUCER: OnceLock<PathBuf> = OnceLock::new();
     PRODUCER.get_or_init(|| {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/src");
+        let source = repo_root().join("SheepShaver/src");
         let mut hasher = Sha256::new();
         hasher.update(b"nvram-full-state-producer-v1\0");
         hasher.update(std::env::consts::OS.as_bytes());

@@ -1969,8 +1969,8 @@ mod tests {
 
     #[test]
     fn snapshot_graphics_adapter_and_capability_compat_with_legacy_v1_fixture() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+        let fixture_path = crate::test_support::repo_root()
+            .join("SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
         let raw_fixture = fs::read_to_string(&fixture_path).unwrap();
         let legacy = parse_manifest_json(&raw_fixture).unwrap();
         assert_eq!(legacy.format_version, SNAPSHOT_FORMAT_VERSION);

@@ -1873,8 +1873,8 @@ fn guest_tools_status_reads_seen_and_holding_older_disc_without_rebuilding() {
     let _ = std::fs::remove_dir_all(&root);
     let bundle_dir = root.join("bundle");
     std::fs::create_dir_all(&bundle_dir).unwrap();
-    let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
+    let manifest_path = sheepstation_core::test_support::repo_root()
+        .join("SheepShaver/tools/guest-tools/guest-tools.json");
     let manifest_bytes = std::fs::read(&manifest_path).unwrap();
     let manifest = crate::guest_tools::Manifest::parse(&manifest_bytes).unwrap();
     let template = vec![0u8; 64];
@@ -6490,8 +6490,8 @@ fn gui_launch_arms_writable_volumes_for_get_writable_volumes() {
     fs::create_dir_all(&lib_dir).unwrap();
     fs::create_dir_all(&tools_dir).unwrap();
 
-    let helper_src =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/native-hfsplus.py");
+    let helper_src = sheepstation_core::test_support::repo_root()
+        .join("SheepShaver/tools/native-hfsplus.py");
     fs::copy(&helper_src, tools_dir.join("native-hfsplus.py")).unwrap();
 
     let armed_dir = lib_dir.join("armed-work.sheepvm");
@@ -9983,8 +9983,8 @@ mod tests {
         )
         .unwrap();
 
-        let fixture_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+        let fixture_path = sheepstation_core::test_support::repo_root()
+            .join("SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
         let base_manifest =
             snapshots::parse_manifest_json(&std::fs::read_to_string(&fixture_path).unwrap())
                 .unwrap();

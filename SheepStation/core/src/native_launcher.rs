@@ -116,10 +116,8 @@ pub fn find_ethernet_pci_pef() -> Option<PathBuf> {
 fn checkout_ethernet_pci_pef_candidate() -> Option<PathBuf> {
     #[cfg(any(test, debug_assertions))]
     {
-        return Some(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../SheepShaver/tools/ether-ndrv/ethernet-pci.pef"),
-        );
+        return crate::runtime_repo_root()
+            .map(|root| root.join("SheepShaver/tools/ether-ndrv/ethernet-pci.pef"));
     }
     #[cfg(not(any(test, debug_assertions)))]
     None

@@ -110,7 +110,7 @@ pub fn decline_software_update_offer(
     result.map_err(crate::error::CommandError::from)
 }
 
-pub(crate) use sheepstation_core::staging::*;
+pub use sheepstation_core::staging::*;
 
 /// Run a `sheep ... --json` subcommand and parse the result as `T`.
 ///

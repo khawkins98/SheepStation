@@ -543,14 +543,11 @@ mod tests {
 #[cfg(test)]
 mod cpp_parity_tests {
     use super::*;
-    use std::path::Path;
     use std::process::Command;
 
     #[test]
     fn rust_ram_vm_and_architecture_policies_match_cpp_headers() {
-        let include_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
+        let include_dir = crate::test_support::repo_root()
             .join("SheepShaver")
             .join("src")
             .join("include");

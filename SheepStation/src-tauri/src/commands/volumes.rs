@@ -56,7 +56,7 @@ pub(crate) struct WritableVolumeView {
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct WritableVolumesStatus {
+pub struct WritableVolumesStatus {
     pub(crate) supported: bool,
     /// Why not, when `supported` is false. A sentence, ready to show.
     pub(crate) reason: Option<String>,
@@ -2206,20 +2206,20 @@ pub(crate) const EXTFS_MAX_PATH_BYTES: usize = 1024;
 pub(crate) const EXTFS_GUEST_CHILD_HEADROOM: usize = 64;
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SharedFolderSetting {
+pub struct SharedFolderSetting {
     pub(crate) connected: bool,
     pub(crate) path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SharedFolderRoot {
-    pub(crate) path: String,
-    pub(crate) label: Option<String>,
-    pub(crate) read_only: bool,
-    pub(crate) live_mounted: bool,
-    pub(crate) cnid: Option<u32>,
-    pub(crate) open_handles: i32,
+pub struct SharedFolderRoot {
+    pub path: String,
+    pub label: Option<String>,
+    pub read_only: bool,
+    pub live_mounted: bool,
+    pub cnid: Option<u32>,
+    pub open_handles: i32,
 }
 
 // The engine announces its private inbox at startup, before Finder can confirm
@@ -2718,7 +2718,7 @@ pub(crate) fn remove_shared_folder_root_prefs_impl(
     Ok(())
 }
 
-pub(crate) fn list_shared_folder_roots_impl(
+pub fn list_shared_folder_roots_impl(
     id: String,
     state: State<AppState>,
 ) -> Result<Vec<SharedFolderRoot>, String> {
@@ -2771,7 +2771,7 @@ pub(crate) fn list_shared_folder_roots_impl(
     Ok(roots)
 }
 
-pub(crate) fn add_shared_folder_root_impl(
+pub fn add_shared_folder_root_impl(
     id: String,
     path: String,
     label: Option<String>,
@@ -2843,7 +2843,7 @@ pub(crate) fn add_shared_folder_root_impl(
     }
 }
 
-pub(crate) fn remove_shared_folder_root_impl(
+pub fn remove_shared_folder_root_impl(
     id: String,
     path: String,
     state: State<AppState>,
