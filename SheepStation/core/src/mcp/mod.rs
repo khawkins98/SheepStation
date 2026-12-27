@@ -1095,13 +1095,19 @@ mod tests {
         let dir = temp_mcp_dir("consent_broker");
         let rt = McpRuntime::open(&dir).unwrap();
         rt.consent.cancel_all();
-        let broker = Arc::new(ConsentBroker::new(Duration::from_millis(80)));
+        let broker = Arc::new(ConsentBroker::new(Duration::from_secs(5)));
         let b1 = Arc::clone(&broker);
         let h1 = thread::spawn(move || {
             b1.request_and_wait("c1", "Claude", "mac-1", "Mac OS 9.2.2", McpCapability::ShareScreen, &|| false)
         });
-        thread::sleep(Duration::from_millis(20));
-        let pending = broker.pending_prompts();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let pending = loop {
+            let cur = broker.pending_prompts();
+            if cur.len() == 1 || std::time::Instant::now() >= deadline {
+                break cur;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
         assert_eq!(pending.len(), 1);
         assert!(pending[0].body.contains("share screen content") || pending[0].body.contains("capture images"));
         broker
