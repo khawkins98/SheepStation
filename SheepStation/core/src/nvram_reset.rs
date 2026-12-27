@@ -624,39 +624,9 @@ mod tests {
     use super::*;
     use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::OnceLock;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn producer() -> &'static Path {
-        static EXE: OnceLock<PathBuf> = OnceLock::new();
-        EXE.get_or_init(|| {
-            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/src");
-            let out =
-                std::env::temp_dir().join(format!("nvram-reset-producer-{}", std::process::id()));
-            let mut command = Command::new("c++");
-            command
-                .args(["-std=c++17", "-pthread", "-I"])
-                .arg(source.join("include"));
-            for file in [
-                "machine/nvram_full_state_fixture.cpp",
-                "Unix/nvram_recovery_owner.cpp",
-                "Unix/nvram_launch_owner.cpp",
-                "Unix/nvram_store_unix.cpp",
-                "Unix/nvram_durable_flash.cpp",
-                "machine/nvram_image.cpp",
-                "machine/nvram_micron_flash.cpp",
-                "machine/nvram_firmware_format.cpp",
-                "machine/nvram_firmware_transaction.cpp",
-            ] {
-                command.arg(source.join(file));
-            }
-            let output = command.arg("-o").arg(&out).output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            out
-        })
+        crate::test_support::nvram_full_state_producer()
     }
     struct Fixture {
         root: PathBuf,

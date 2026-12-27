@@ -1226,10 +1226,19 @@ static TEST_VM_LIBRARY_SERIAL: Mutex<()> = Mutex::new(());
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_with_library_root(root: &Path, run: impl FnOnce()) {
     let _serial = TEST_VM_LIBRARY_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    struct Reset;
-    impl Drop for Reset { fn drop(&mut self) { *TEST_DIR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = None; } }
+    let prev_sheep_cli = std::env::var_os("NS_SHEEP_CLI");
+    struct Reset(Option<std::ffi::OsString>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *TEST_DIR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            match self.0.take() {
+                Some(v) => std::env::set_var("NS_SHEEP_CLI", v),
+                None => std::env::remove_var("NS_SHEEP_CLI"),
+            }
+        }
+    }
     assert!(TEST_DIR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).replace(root.to_path_buf()).is_none());
-    let _reset = Reset;
+    let _reset = Reset(prev_sheep_cli);
     let _space = test_fixture_free_space();
     run();
 }

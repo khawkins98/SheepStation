@@ -2758,16 +2758,22 @@ mod tests {
         )
         .unwrap();
 
-        let prev_slots = std::env::var_os("NS_SLOTS_ROOT");
-        std::env::set_var("NS_SLOTS_ROOT", &slots);
         let mut board = serde_json::Value::Null;
         crate::vm::test_with_library_root(&lib, || {
+            let prev_slots = std::env::var_os("NS_SLOTS_ROOT");
+            struct RestoreSlots(Option<std::ffi::OsString>);
+            impl Drop for RestoreSlots {
+                fn drop(&mut self) {
+                    match self.0.take() {
+                        Some(v) => std::env::set_var("NS_SLOTS_ROOT", v),
+                        None => std::env::remove_var("NS_SLOTS_ROOT"),
+                    }
+                }
+            }
+            let _restore = RestoreSlots(prev_slots);
+            std::env::set_var("NS_SLOTS_ROOT", &slots);
             board = list_host_runs();
         });
-        match prev_slots {
-            Some(v) => std::env::set_var("NS_SLOTS_ROOT", v),
-            None => std::env::remove_var("NS_SLOTS_ROOT"),
-        }
 
         assert_eq!(board.get("schema").and_then(|v| v.as_str()), Some("sheep-runs/1"));
         assert!(board.get("generated_at").and_then(|v| v.as_u64()).is_some());

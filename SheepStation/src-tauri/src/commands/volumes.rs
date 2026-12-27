@@ -1240,16 +1240,20 @@ pub(crate) fn hand_over_volume_for_state(
                 return Ok(status.clone().into());
             }
         }
-        let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
-        let exported = (|| -> Result<(Vec<volumes::HandoverEntry>, Vec<String>), String> {
-            volumes::hfs_mount(std::path::Path::new(path), home.path())?;
-            let mut entries = Vec::new();
-            let mut skipped = Vec::new();
-            volumes::hfs_export_tree(home.path(), ":", &folder, 0, &mut entries, "", &mut skipped)?;
-            Ok((entries, skipped))
-        })();
-        let detached = volumes::hfs_unmount(home.path());
-        drop(home);
+        let (exported, detached) = {
+            let _build_lock = volumes::NativeBuildLock::acquire()?;
+            let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
+            let exported = (|| -> Result<(Vec<volumes::HandoverEntry>, Vec<String>), String> {
+                volumes::hfs_mount(std::path::Path::new(path), home.path())?;
+                let mut entries = Vec::new();
+                let mut skipped = Vec::new();
+                volumes::hfs_export_tree(home.path(), ":", &folder, 0, &mut entries, "", &mut skipped)?;
+                Ok((entries, skipped))
+            })();
+            let detached = volumes::hfs_unmount(home.path());
+            drop(home);
+            (exported, detached)
+        };
 
         let exported = run_native_volume_command_phase(
             NativeVolumeFlow::HandOver,
@@ -1435,20 +1439,24 @@ pub(crate) fn put_volume_back_for_state(
 
         // Two passes, and they cannot be merged. Remove absent items on one exclusive native
         // mount, detach it, then let the metadata-preserving tree copy own a fresh mount.
-        let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
-        let removed = (|| -> Result<(), String> {
-            volumes::hfs_mount(std::path::Path::new(path), home.path())?;
-            // Removals first, so a folder replaced by a file of the same name works.
-            for relative in &plan.delete_files {
-                volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
-            }
-            for relative in &plan.delete_directories {
-                volumes::hfs_rmdir(&volumes::guest_path_for(relative), home.path())?;
-            }
-            Ok(())
-        })();
-        let detached = volumes::hfs_unmount(home.path());
-        drop(home);
+        let (removed, detached) = {
+            let _build_lock = volumes::NativeBuildLock::acquire()?;
+            let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
+            let removed = (|| -> Result<(), String> {
+                volumes::hfs_mount(std::path::Path::new(path), home.path())?;
+                // Removals first, so a folder replaced by a file of the same name works.
+                for relative in &plan.delete_files {
+                    volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
+                }
+                for relative in &plan.delete_directories {
+                    volumes::hfs_rmdir(&volumes::guest_path_for(relative), home.path())?;
+                }
+                Ok(())
+            })();
+            let detached = volumes::hfs_unmount(home.path());
+            drop(home);
+            (removed, detached)
+        };
 
         if detached.is_err() {
             return run_native_volume_command_phase(
@@ -1692,19 +1700,23 @@ pub(crate) fn retry_retained_put_back_for_state(
             volumes::stage_handover_inventory(&folder, &present, staging.path())?;
             Some(staging)
         };
-        let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
-        let removed = (|| -> Result<(), String> {
-            volumes::hfs_mount(std::path::Path::new(path), home.path())?;
-            for relative in &plan.delete_files {
-                volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
-            }
-            for relative in &plan.delete_directories {
-                volumes::hfs_rmdir(&volumes::guest_path_for(relative), home.path())?;
-            }
-            Ok(())
-        })();
-        let detached = volumes::hfs_unmount(home.path());
-        drop(home);
+        let (removed, detached) = {
+            let _build_lock = volumes::NativeBuildLock::acquire()?;
+            let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
+            let removed = (|| -> Result<(), String> {
+                volumes::hfs_mount(std::path::Path::new(path), home.path())?;
+                for relative in &plan.delete_files {
+                    volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
+                }
+                for relative in &plan.delete_directories {
+                    volumes::hfs_rmdir(&volumes::guest_path_for(relative), home.path())?;
+                }
+                Ok(())
+            })();
+            let detached = volumes::hfs_unmount(home.path());
+            drop(home);
+            (removed, detached)
+        };
         run_native_volume_command_phase(
             NativeVolumeFlow::PutBackDelete,
             id,
