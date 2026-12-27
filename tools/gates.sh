@@ -2297,15 +2297,15 @@ if [[ "$TIER" == "docs" ]]; then
 fi
 
 # ---- inner tier (inner/task/full only) ------------------------------------
-# Batch test-jit runs only in `inner`. Every other tier that reaches here runs the
+# Batch test-jit runs only in `inner` (omits the 32 per-spawn AltiVec/Scalar-FP
+# conformance prerequisites via NS_HARNESS_BATCH=1; jit-test/run.sh defaults to
+# in-process batching in all tiers). Every other tier that reaches here runs the
 # plain, authoritative test-jit below, which is the one CONTRIBUTING requires
 # before merge; running both cost ~130 s per task run (1.3 h/day of gate-lock time,
 # 2026-11-05..07). Decision: Ken, 2026-11-07 (docs/planning/2026-11-07-GATE-POLICY.md).
-# What this gives up: the NS_HARNESS_BATCH=1 harness path is not exercised at the
-# branch tip by task/full; run `inner` or the batch make command to cover it.
 _batch_gate=(true)
 if [[ "$TIER" == "inner" ]]; then
-    _batch_gate=(run_gate "test-jit (batch)" metric ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} env NS_HARNESS_BATCH=1 make -C "$NS_DIR" test-jit)
+    _batch_gate=(run_gate "test-jit (batch)" metric ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} env NS_HARNESS_BATCH=1 make -C "$NS_DIR" -j 2 test-jit)
 fi
 run_gate "build-ss" build \
     ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" build-ss \
@@ -2355,7 +2355,7 @@ if [[ "$TIER" == "task" || "$TIER" == "task-observer" || "$TIER" == "full" || "$
      && run_gate "build-rom-harness (link)" none \
         ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" build-rom-harness \
      && run_gate "test-jit (plain, authoritative)" metric \
-        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" test-jit \
+        ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} make -C "$NS_DIR" -j 2 test-jit \
      && gates_run_e2e_tests \
      || { verdict FAIL; exit 1; }
 fi
