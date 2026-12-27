@@ -546,7 +546,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   ([pilot](https://github.com/khawkins98/SheepStation/pull/235),
   [strict checks and Anchor B](https://github.com/khawkins98/SheepStation/pull/250),
   [Sound Manager pilot](https://github.com/khawkins98/SheepStation/pull/254),
-  [File Manager pilot](https://github.com/khawkins98/SheepStation/pull/265)).
+  [File Manager pilot](https://github.com/khawkins98/SheepStation/pull/265),
+  [OpenGL pilot](https://github.com/khawkins98/SheepStation/pull/267)).
   Source: [`jit_leaf.h`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/src/interp/jit_leaf.h),
   [`metal-gl.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/metal-gl.md#L145-L147),
   [`check_lion.py`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/tests/check_lion.py),

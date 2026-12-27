@@ -281,7 +281,10 @@ class AllowlistAndCatalogue(unittest.TestCase):
                     ac.validate_catalogue([broken])
         with self.assertRaises(ac.CaptureError):
             ac.validate_catalogue([self._entry(), self._entry(observed="c")])
-        self.assertEqual(ac.load_catalogue(STORE / "catalogue.json"), [])
+        self.assertEqual(
+            [e for e in ac.load_catalogue(STORE / "catalogue.json") if e["probe_id"] == PID],
+            [],
+        )
 
 
 class Comparator(unittest.TestCase):

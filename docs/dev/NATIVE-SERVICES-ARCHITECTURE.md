@@ -428,6 +428,53 @@ validated by [`filemgr_compat.py`](../../SheepShaver/tools/api-compat/filemgr_co
   `guest_to_guest=UNMEASURED hardware_ppc_922=UNMEASURED overall=INCOMPLETE` and
   `--require-hardware` exits `2`).
 
+### Section 9A OpenGL API Pilot: Portable Apple GL vs. Hosted OpenGL (`gl-offscreen-compat-v1`)
+
+To compare stock Apple Software OpenGL against SheepStation's opt-in Hosted OpenGL Preview using
+the identical trap-free PEF binary (zero `NS_TESTBENCH`, `EmulOp`, `0xFExx`, `0x2860`/`SHST`, or
+inline assembly), Section 9A adds [`api_compat_gl_probe.c`](../../SheepShaver/tools/api-compat-gl-probe/api_compat_gl_probe.c),
+[`gl_compat.py`](../../SheepShaver/tools/api-compat/gl_compat.py) hooked into
+[`api_compat.py`](../../SheepShaver/tools/api-compat/api_compat.py),
+[`run_gl_live_922.py`](../../SheepShaver/tools/api-compat/run_gl_live_922.py), and
+[`test_api_compat_gl.py`](../../SheepShaver/tools/tests/test_api_compat_gl.py):
+
+- **Coverage and renderer-identity separation:** Exercises 64x64 double-buffered AGL rendering via
+  `aglSetDrawable` + `aglSwapBuffers` + `CopyBits` readback into a sentinel-guarded 32-bit `GWorld`
+  (`clear_scissor`, `ortho_quads`, `clipped_triangles` with integer-aligned geometry to avoid
+  subpixel rounding ambiguity), `glReadPixels` RGBA/BGRA readback with 64-byte tail guards, and
+  deterministic `glGetError()` transitions (`GL_NO_ERROR=0x0000`, `GL_INVALID_ENUM=0x0500` via
+  `glBindTexture(0xDEAD, 0)`, `GL_INVALID_VALUE=0x0501` via negative `glViewport`/`glScissor`/
+  `glGenTextures`, each drained back to `0x0000`). Renderer identity strings (`renderer.gl_vendor`,
+  `renderer.gl_renderer`, `renderer.gl_version`, `renderer.gl_extensions`, `renderer.agl_version`,
+  `renderer.accelerated`) are strictly isolated from cross-profile portable comparisons while still
+  checked for non-empty presence and within-profile repeatability.
+- **Live Mac OS 9.2.2 `v02.28` repeatability & comparison receipt (`VERIFIED`):** Two independent
+  repeats per route on `newworld-native-product-v0228` (private APFS clones, shared
+  `/tmp/ns-boot-flock`, `NS_RTC_EPOCH=3879103029`, `vm_state=on` guest-controlled,
+  `binary_sha256=4c7dfdbe6f7ab07e...`, `build_id=macho-loaded-v1:9dfdceb279c365be...`,
+  `probe_sha256=20fb115e9c55755c...`, `dserr=clean`, `ss-fastpath.py=JIT-FASTPATH LIVE`,
+  `shutdown=exit_code=0 powerdown=True clean=True` across all 4 boots):
+  - `sheepstation-guest-fallback` (stock Apple Software OpenGL, `NS_OPENGL_SPIKE=0`,
+    `renderer.gl_vendor=Apple`, `renderer.gl_renderer=Generic`, `renderer.gl_version=1.1`):
+    `REPEATABLE` across 2 repeats (`stage-run` + `check-repeats`), ingested into
+    [`observations/sheepstation-guest-fallback/gl-offscreen-compat-v1.json`](../../SheepShaver/tools/api-compat/observations/sheepstation-guest-fallback/gl-offscreen-compat-v1.json).
+  - `sheepstation-accelerated` (Hosted OpenGL Preview installed via `Hosted OpenGL Setup.iso`,
+    `NS_OPENGL_SPIKE=1`, `renderer.gl_vendor=SheepStation`,
+    `renderer.gl_renderer=SheepRazor SDL GPU`, `renderer.gl_version=1.1`,
+    `[OPENGL-SPIKE] swaps=3 rejected=0` on both repeats):
+    `REPEATABLE` across 2 repeats (`stage-run` + `check-repeats`), ingested into
+    [`observations/sheepstation-accelerated/gl-offscreen-compat-v1.json`](../../SheepShaver/tools/api-compat/observations/sheepstation-accelerated/gl-offscreen-compat-v1.json).
+  - `api_compat.py report --probe-id gl-offscreen-compat-v1`: `71/77` portable fields exact `MATCH`
+    (all three 64x64 surface RGB SHA-256 digests, center/background RGB samples, 64-byte tail
+    guards, all 9 `glGetError()` checks, and environment/extensions provenance) plus `6`
+    `EXPLAINED_DIFF` entries in [`catalogue.json`](../../SheepShaver/tools/api-compat/catalogue.json)
+    documenting that `F_glReadPixels` is currently omitted from `opengl_spike.cpp`'s dispatch
+    allowlist (`review_trigger` fires `STALE_EXCEPTION` automatically when `F_glReadPixels` is
+    ported): `VERDICT guest_to_guest=PASS hardware_ppc_922=UNMEASURED overall=INCOMPLETE`
+    (`--require-hardware` exits `2`).
+- **Explicit `UNMEASURED` boundary:** `hardware_ppc_922=UNMEASURED` (no attested physical PowerPC
+  Mac OS 9.2.2 capture exists yet in `references/hardware-ppc-922/`).
+
 ---
 
 ## 4. Website visibility review notes (applied on `docs/205-native-services-visibility`)
