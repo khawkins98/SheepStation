@@ -92,6 +92,18 @@ bool startup_trace_enabled()
 	return enabled;
 }
 
+// Opt-off switch (default ON) for GL_EXT_compiled_vertex_array advertisement,
+// glLockArraysEXT/glUnlockArraysEXT allowlisting, and per-draw page-cached
+// read_array. Literal "0" restores the pre-CVA uncached path on the same binary.
+bool cva_enabled()
+{
+	static const bool enabled = [] {
+		const char *value = getenv("NS_OPENGL_SPIKE_CVA");
+		return !(value && strcmp(value, "0") == 0);
+	}();
+	return enabled;
+}
+
 uint64_t clock_us()
 {
 	using namespace std::chrono;
@@ -624,6 +636,20 @@ uint32_t float_vector_call(const OpenGLSpikeCall &call, Process &process, int sc
 	return gl::ContextCall(process.context, scalar_selector, args.data(), call.msr);
 }
 
+uint32_t unhandled_gl_call(const OpenGLSpikeCall &call)
+{
+	// Texture loading can exhaust the startup trace before the first scene.
+	// Record each unhandled selector once, with a separate per-boot cap.
+	if (startup_trace_enabled() && call.selector < gl::F_COUNT &&
+	    unhandled_trace_count < kStartupTraceLimit && !unhandled_trace.test(call.selector)) {
+		unhandled_trace.set(call.selector);
+		++unhandled_trace_count;
+		fprintf(stderr, "[OPENGL-STARTUP] unhandled selector=%u name=%s toc=%08x first-arg=%08x second-arg=%08x\n",
+		        call.selector, selector_name(call.selector), call.toc, call.gpr[0], call.gpr[1]);
+	}
+	return 0;
+}
+
 uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned register_words)
 {
 	if (!process.current || (!process.target.base && !process.window_port))
@@ -691,6 +717,23 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned registe
 		break;
 	case gl::F_glDrawElements:
 		if (process.drawing || call.gpr[0] > 9 || call.gpr[1] > kMaxVertices)
+			return 0;
+		break;
+	case gl::F_glLockArraysEXT: {
+		if (!cva_enabled())
+			return unhandled_gl_call(call);
+		const int32_t first = static_cast<int32_t>(call.gpr[0]);
+		const int32_t count = static_cast<int32_t>(call.gpr[1]);
+		if (process.drawing || first < 0 || count < 0 ||
+		    static_cast<uint32_t>(count) > kMaxVertices ||
+		    int64_t(first) + int64_t(count) > INT32_MAX)
+			return 0;
+		break;
+	}
+	case gl::F_glUnlockArraysEXT:
+		if (!cva_enabled())
+			return unhandled_gl_call(call);
+		if (process.drawing)
 			return 0;
 		break;
 	case gl::F_glGetFloatv:
@@ -780,16 +823,7 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned registe
 	case gl::F_glViewport:
 		break;
 	default:
-		// Texture loading can exhaust the startup trace before the first scene.
-		// Record each unhandled selector once, with a separate per-boot cap.
-		if (startup_trace_enabled() && call.selector < gl::F_COUNT &&
-		    unhandled_trace_count < kStartupTraceLimit && !unhandled_trace.test(call.selector)) {
-			unhandled_trace.set(call.selector);
-			++unhandled_trace_count;
-			fprintf(stderr, "[OPENGL-STARTUP] unhandled selector=%u name=%s toc=%08x first-arg=%08x second-arg=%08x\n",
-			        call.selector, selector_name(call.selector), call.toc, call.gpr[0], call.gpr[1]);
-		}
-		return 0;
+		return unhandled_gl_call(call);
 	}
 	std::array<gl::Arg, 16> args{};
 	if (!decode_arguments(call, register_words, args))
@@ -906,7 +940,8 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		if (!process.format || call.gpr[0] != kFormat || call.gpr[1] || process.context)
 			return 0;
 		process.shared = gl::SharedNew();
-		process.context = gl::ContextNew(process.shared, process.pixel_format, startup_trace_enabled());
+		process.context = gl::ContextNew(process.shared, process.pixel_format,
+		                                 startup_trace_enabled(), cva_enabled());
 		return kContext;
 	case gl::F_aglDestroyContext: {
 		if (!process.context || call.gpr[0] != kContext)
@@ -1078,10 +1113,15 @@ void OpenGLSpikeReset()
 
 void OpenGLSpikeInitialize()
 {
-	const std::array<const char *, 4> text = {"SheepStation", "SheepRazor SDL GPU", "1.1", ""};
+	const bool cva = cva_enabled();
+	const std::array<const char *, 4> text = {
+		"SheepStation", "SheepRazor SDL GPU", "1.1",
+		cva ? "GL_EXT_compiled_vertex_array" : ""
+	};
 	for (size_t i = 0; i < text.size(); ++i) {
 		const size_t size = strlen(text[i]) + 1;
 		guest_strings[i] = SheepMem::Reserve(size);
 		Host2Mac_memcpy(guest_strings[i], text[i], size);
 	}
+	fprintf(stderr, "[OPENGL-SPIKE] cva=%u (NS_OPENGL_SPIKE_CVA)\n", unsigned(cva));
 }

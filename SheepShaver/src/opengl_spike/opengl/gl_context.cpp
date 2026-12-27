@@ -145,6 +145,7 @@ enum {
 
 const int MAX_TEXTURE_SIZE = 1024;
 const int MAX_LEVELS = 11;					// Down from MAX_TEXTURE_SIZE
+const int MAX_LOCK_VERTICES = 16384;		// Matches kMaxVertices dispatch bound
 const size_t STACK_DEPTH[3] = {32, 2, 2};	// Modelview, projection, texture
 const size_t ATTRIB_DEPTH = 16;
 
@@ -407,6 +408,7 @@ struct Context {
 	int w = 0, h = 0;
 	bool sized = false;
 	bool trace_draws = false;
+	bool cva_enabled = true;
 	FrameTrace frame_trace;
 	uint32 error = GL_NO_ERROR;
 
@@ -457,6 +459,12 @@ Matrix &current_matrix(Context *c)
 	return c->stacks[c->matrix_mode].back();
 }
 
+void invalidate_lock_cache(Context *c)
+{
+	if (c->lock_count > 0)
+		std::fill(c->lock_serial.begin(), c->lock_serial.begin() + c->lock_count, 0u);
+}
+
 void matrix_changed(Context *c)
 {
 	if (c->matrix_mode == 0)
@@ -466,8 +474,11 @@ void matrix_changed(Context *c)
 	else {
 		c->mvp_valid = false;
 		c->mvp_serial++;
-		if (c->mvp_serial == 0)
+		if (c->mvp_serial == 0) {
 			c->mvp_serial = 1;
+			// Prevent a wrapped serial from matching an entry cached 2^32-1 updates ago.
+			invalidate_lock_cache(c);
+		}
 	}
 }
 
@@ -1081,42 +1092,55 @@ void make_vtx(Context *c, const float *pos, const float *col, const float *tex, 
 }
 
 // Components of an array's element; false if the guest's memory is not there
-bool read_array(const ArrayPtr &p, int i, float *out, bool normalize, uint32 msr)
+bool read_array(const ArrayPtr &p, int i, float *out, bool normalize, uint32 msr,
+                opengl_spike::ReadPageCache *page_cache = nullptr)
 {
 	const int size = type_size(p.type);
 	if (!p.ptr || size == 0 || p.size < 1 || p.size > 4 || p.stride < 0 || i < 0)
 		return false;
 	const uint64 addr = uint64(p.ptr) + uint64(i) * uint32(p.step());
+	const uint32 bytes = uint32(p.size * size);
 	uint8 src[32];
-	if (addr > UINT32_MAX || !opengl_spike::ReadRam(msr, uint32(addr), src, p.size * size))
-		return false;
+	const uint8 *src_ptr = nullptr;
+	if (page_cache) {
+		if (addr > UINT32_MAX)
+			return false;
+		src_ptr = page_cache->ReadInlineOrCopy(msr, uint32(addr), bytes, src);
+		if (!src_ptr)
+			return false;
+	} else {
+		if (addr > UINT32_MAX || !opengl_spike::ReadRam(msr, uint32(addr), src, bytes))
+			return false;
+		src_ptr = src;
+	}
 	if (p.type == GL_FLOAT)
 		for (int k = 0; k < p.size; k++)
-			out[k] = bef(src + 4 * k);
+			out[k] = bef(src_ptr + 4 * k);
 	else
 		for (int k = 0; k < p.size; k++)
-			out[k] = read_value(src + k * size, p.type, normalize);
+			out[k] = read_value(src_ptr + k * size, p.type, normalize);
 	return true;
 }
 
 // Element i of the enabled arrays; false if there is no vertex
-bool array_element(Context *c, int i, Vtx &v, bool update_current, uint32 msr)
+bool array_element(Context *c, int i, Vtx &v, bool update_current, uint32 msr,
+                   opengl_spike::ReadPageCache *page_cache = nullptr)
 {
 	float col[4] = {0, 0, 0, 1}, tex[4];
 	Vec3 normal = c->a.normal;
 	const float *colp = c->a.color, *texp = c->a.texcoord;
 	if (c->ca.color.on) {
-		if (read_array(c->ca.color, i, col, true, msr))
+		if (read_array(c->ca.color, i, col, true, msr, page_cache))
 			colp = col;
 	}
 	if (c->ca.texcoord.on) {
 		tex[1] = tex[2] = 0;
 		tex[3] = 1;
-		if (read_array(c->ca.texcoord, i, tex, false, msr))
+		if (read_array(c->ca.texcoord, i, tex, false, msr, page_cache))
 			texp = tex;
 	}
 	if (c->ca.normal.on && (c->a.lighting.enabled || update_current) &&
-	    !read_array(c->ca.normal, i, normal.data(), true, msr))
+	    !read_array(c->ca.normal, i, normal.data(), true, msr, page_cache))
 		return false;
 	if (update_current) {
 		if (colp == col) {
@@ -1130,13 +1154,15 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current, uint32 msr)
 	if (!c->ca.vertex.on)
 		return false;
 
-	// Positions of locked arrays are transformed once
-	const int k = i - c->lock_first;
-	if (!c->a.lighting.enabled && c->lock_count && k >= 0 && k < c->lock_count) {
+	// Positions of locked arrays are transformed once per MVP serial.
+	// Guard i >= lock_first before subtracting to avoid signed overflow when i < 0.
+	if (c->cva_enabled && !c->a.lighting.enabled && c->lock_count > 0 &&
+	    i >= c->lock_first && i - c->lock_first < c->lock_count) {
+		const int k = i - c->lock_first;
 		Vtx &cached = c->lock_cache[k];
 		if (c->lock_serial[k] != c->mvp_serial) {
 			float pos[4] = {0, 0, 0, 1};
-			if (!read_array(c->ca.vertex, i, pos, false, msr))
+			if (!read_array(c->ca.vertex, i, pos, false, msr, page_cache))
 				return false;
 			transform(get_mvp(c), pos, cached.c);
 			c->lock_serial[k] = c->mvp_serial;
@@ -1147,7 +1173,7 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current, uint32 msr)
 	}
 
 	float pos[4] = {0, 0, 0, 1};
-	if (!read_array(c->ca.vertex, i, pos, false, msr))
+	if (!read_array(c->ca.vertex, i, pos, false, msr, page_cache))
 		return false;
 	make_vtx(c, pos, colp, texp, v, normal);
 	return true;
@@ -2013,11 +2039,12 @@ void SharedDelete(Shared *s)
 	rave_gpu::DrainDeadTextures();
 }
 
-Context *ContextNew(Shared *s, const Format &f, bool trace_draws)
+Context *ContextNew(Shared *s, const Format &f, bool trace_draws, bool cva_enabled)
 {
 	parse_immediate();
 	Context *c = new Context;
 	c->trace_draws = trace_draws;
+	c->cva_enabled = cva_enabled;
 	c->shared = s;
 	c->format = f;
 	for (int i = 0; i < 3; i++)
@@ -2174,6 +2201,10 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		p.type = a[1].u;
 		p.stride = (int32)a[2].u;
 		p.ptr = a[3].u;
+		// Only vertex positions are cached in lock_cache; multi-pass CVA shaders
+		// intentionally rebind color/texcoord pointers while arrays stay locked.
+		if (f == F_glVertexPointer)
+			invalidate_lock_cache(c);
 		if (p.size < 1 || p.size > 4 || type_size(p.type) == 0)
 			set_error(c, GL_INVALID_VALUE);
 		return 0;
@@ -2188,6 +2219,8 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		ArrayPtr *p = client_array(c, a[0].u);
 		if (p)
 			p->on = f == F_glEnableClientState;
+		if (a[0].u == GL_VERTEX_ARRAY)
+			invalidate_lock_cache(c);
 		if (f == F_glEnableClientState)
 			st.enabled.insert(a[0].u);
 		else
@@ -2202,13 +2235,20 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		return 0;
 	}
 	case F_glDrawArrays: {
-		const int first = (int32)a[1].u, count = (int32)a[2].u;
-		if (count <= 0 || first < 0 || int64(first) + count - 1 > INT32_MAX)
+		if (c->in_begin) {
+			set_error(c, GL_INVALID_OPERATION);
 			return 0;
+		}
+		const int first = (int32)a[1].u, count = (int32)a[2].u;
+		if (count <= 0 || count > MAX_LOCK_VERTICES || first < 0 || int64(first) + count - 1 > INT32_MAX)
+			return 0;
+		// Stack-local page cache lives strictly for this single draw call.
+		opengl_spike::ReadPageCache page_cache;
+		opengl_spike::ReadPageCache *cache_ptr = c->cva_enabled ? &page_cache : nullptr;
 		c->verts.resize(count);
 		for (int i = 0; i < count; ++i) {
 			// A refused guest position cannot shift the remaining vertices into other primitives.
-			if (!array_element(c, first + i, c->verts[i], false, msr)) {
+			if (!array_element(c, first + i, c->verts[i], false, msr, cache_ptr)) {
 				if (c->trace_draws)
 					++c->frame_trace.array_rejects;
 				return 0;
@@ -2218,6 +2258,10 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		return 0;
 	}
 	case F_glDrawElements: {
+		if (c->in_begin) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
 		const uint32 mode = a[0].u, type = a[2].u, indices = a[3].u;
 		const int count = (int32)a[1].u;
 		const int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
@@ -2225,11 +2269,17 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 			set_error(c, GL_INVALID_ENUM);
 			return 0;
 		}
-		if (count <= 0)
+		if (count <= 0 || count > MAX_LOCK_VERTICES)
 			return 0;
+		// Stack-local page cache lives strictly for this single draw call.
+		opengl_spike::ReadPageCache page_cache;
+		opengl_spike::ReadPageCache *cache_ptr = c->cva_enabled ? &page_cache : nullptr;
 		auto &bytes = c->index_bytes;
-		bytes.resize(count * size); // The dispatch adapter caps count before allocation.
-		if (!opengl_spike::ReadRam(msr, indices, bytes.data(), bytes.size())) {
+		bytes.resize(count * size); // Both dispatch and context cap count before allocation.
+		const bool indices_ok = cache_ptr
+		    ? cache_ptr->ReadRam(msr, indices, bytes.data(), uint32(bytes.size()))
+		    : opengl_spike::ReadRam(msr, indices, bytes.data(), uint32(bytes.size()));
+		if (!indices_ok) {
 			if (c->trace_draws)
 				++c->frame_trace.array_rejects;
 			return 0;
@@ -2240,7 +2290,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 			const uint8 *p = bytes.data() + i * size;
 			const uint32 index = size == 1 ? *p : size == 2 ? be16(p) : be32(p);
 			// Dropping a missing vertex would change the topology of the whole draw.
-			if (index > INT32_MAX || !array_element(c, int(index), c->verts[i], false, msr)) {
+			if (index > INT32_MAX || !array_element(c, int(index), c->verts[i], false, msr, cache_ptr)) {
 				if (c->trace_draws)
 					++c->frame_trace.array_rejects;
 				return 0;
@@ -2253,9 +2303,24 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		Missing("glInterleavedArrays");
 		return 0;
 	case F_glLockArraysEXT: {
+		if (!c->cva_enabled) {
+			Missing(names[f]);
+			return 0;
+		}
+		if (c->in_begin) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
 		const int first = (int32)a[0].u, count = (int32)a[1].u;
-		if (first < 0 || count <= 0) {
+		if (first < 0 || count < 0 || count > MAX_LOCK_VERTICES ||
+		    int64(first) + int64(count) > INT32_MAX) {
 			set_error(c, GL_INVALID_VALUE);
+			return 0;
+		}
+		if (count == 0) {
+			invalidate_lock_cache(c);
+			c->lock_first = 0;
+			c->lock_count = 0;
 			return 0;
 		}
 		c->lock_first = first;
@@ -2265,6 +2330,16 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		return 0;
 	}
 	case F_glUnlockArraysEXT:
+		if (!c->cva_enabled) {
+			Missing(names[f]);
+			return 0;
+		}
+		if (c->in_begin) {
+			set_error(c, GL_INVALID_OPERATION);
+			return 0;
+		}
+		invalidate_lock_cache(c);
+		c->lock_first = 0;
 		c->lock_count = 0;
 		return 0;
 
@@ -2679,6 +2754,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		else {
 			c->ca = c->client_attrib_stack.back();
 			c->client_attrib_stack.pop_back();
+			invalidate_lock_cache(c);
 		}
 		return 0;
 

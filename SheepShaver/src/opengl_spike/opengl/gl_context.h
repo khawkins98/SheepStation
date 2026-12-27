@@ -46,7 +46,7 @@ void SharedDelete(Shared *s);
 constexpr int kLightCount = 8;
 
 struct Context;
-Context *ContextNew(Shared *s, const Format &f, bool trace_draws);
+Context *ContextNew(Shared *s, const Format &f, bool trace_draws, bool cva_enabled = true);
 void ContextDelete(Context *c);
 
 // The size of the drawable. The picture is lost when it changes. False

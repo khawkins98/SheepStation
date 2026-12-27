@@ -105,7 +105,8 @@ static Boolean probe_portable_metadata(ConnectionID connection, TbLog *journal, 
     meta->hosted_strings_ok = meta->portable_strings_ok &&
                               strcmp((const char *)vendor, "SheepStation") == 0 &&
                               strcmp((const char *)gl_version, "1.1") == 0 &&
-                              !*extensions;
+                              (!*extensions ||
+                               strcmp((const char *)extensions, "GL_EXT_compiled_vertex_array") == 0);
     return format_ok && meta->agl_major >= 1 && meta->agl_minor >= 0 &&
            meta->depth >= 16 && meta->stencil >= 0 &&
            meta->portable_strings_ok && meta->lights >= 8;

@@ -253,6 +253,84 @@ static void textures()
 	assert(releases == before + 50 && rave_gpu::dead_textures.empty());
 }
 
+static void cva_lock_bounds()
+{
+	using namespace gl;
+	Process &p = processes[2];
+	p.shared = SharedNew();
+	Context *c = p.context = ContextNew(p.shared, {}, false, true);
+	Arg args[4] = {};
+	auto error = [&]() { return ContextCall(c, F_glGetError, args, 0); };
+	auto lock = [&](int32 first, int32 count) {
+		args[0].u = static_cast<uint32>(first);
+		args[1].u = static_cast<uint32>(count);
+		ContextCall(c, F_glLockArraysEXT, args, 0);
+	};
+
+	// Reject negative first, negative count, count > MAX_LOCK_VERTICES, and first + count overflow.
+	const std::pair<int32, int32> bad_ranges[] = {
+		{-1, 4}, {INT32_MIN, 1}, {0, -1}, {0, INT32_MIN},
+		{0, MAX_LOCK_VERTICES + 1}, {0, INT32_MAX},
+		{INT32_MAX, 1}, {INT32_MAX - 5, 10},
+	};
+	for (const auto &range : bad_ranges) {
+		lock(range.first, range.second);
+		assert(error() == GL_INVALID_VALUE);
+		assert(c->lock_count == 0 && c->lock_cache.empty());
+	}
+
+	// Valid lock, then verify invalid calls do not clobber active lock state.
+	lock(2, 8);
+	assert(error() == GL_NO_ERROR && c->lock_first == 2 && c->lock_count == 8);
+	lock(-1, 4);
+	assert(error() == GL_INVALID_VALUE && c->lock_first == 2 && c->lock_count == 8);
+
+	// Reject lock/unlock inside glBegin..glEnd.
+	args[0].u = GL_TRIANGLES;
+	ContextCall(c, F_glBegin, args, 0);
+	lock(0, 4);
+	assert(error() == GL_INVALID_OPERATION && c->lock_first == 2 && c->lock_count == 8);
+	ContextCall(c, F_glUnlockArraysEXT, args, 0);
+	assert(error() == GL_INVALID_OPERATION && c->lock_first == 2 && c->lock_count == 8);
+	// Negative glArrayElement index must not trigger signed overflow against high lock_first.
+	c->lock_first = INT32_MAX - 10;
+	c->lock_count = 4;
+	args[0].u = static_cast<uint32>(-1);
+	ContextCall(c, F_glArrayElement, args, 0);
+	ContextCall(c, F_glEnd, args, 0);
+
+	// count == 0 cleanly clears an active lock without error.
+	lock(0, 0);
+	assert(error() == GL_NO_ERROR && c->lock_count == 0 && c->lock_first == 0);
+
+	// mvp_serial wraparound clears lock_serial so wrapped serial 1 cannot alias stale entries.
+	lock(0, 4);
+	assert(error() == GL_NO_ERROR);
+	c->lock_serial[0] = 1;
+	c->mvp_serial = UINT32_MAX;
+	c->matrix_mode = 0;
+	matrix_changed(c);
+	assert(c->mvp_serial == 1 && c->lock_serial[0] == 0);
+
+	// PopClientAttrib restores client array pointers and must invalidate lock_serial.
+	c->lock_serial[0] = c->mvp_serial;
+	ContextCall(c, F_glPushClientAttrib, args, 0);
+	ContextCall(c, F_glPopClientAttrib, args, 0);
+	assert(c->lock_serial[0] == 0);
+
+	// Unlock clears lock state.
+	ContextCall(c, F_glUnlockArraysEXT, args, 0);
+	assert(error() == GL_NO_ERROR && c->lock_count == 0 && c->lock_first == 0);
+
+	// When CVA is disabled on the context, glLockArraysEXT is ignored.
+	destroy_context(p);
+	p.shared = SharedNew();
+	c = p.context = ContextNew(p.shared, {}, false, false);
+	lock(0, 4);
+	assert(c->lock_count == 0 && c->lock_cache.empty());
+	OpenGLSpikeReset();
+}
+
 int main()
 {
 	rave_gpu::tried = true;
@@ -268,4 +346,5 @@ int main()
 	batches();
 	retries();
 	textures();
+	cva_lock_bounds();
 }

@@ -30,6 +30,87 @@ inline bool ReadRam(uint32_t msr, uint32_t ea, void *output, uint32_t size)
 	return true;
 }
 
+// Per-draw guest-page read cache for glDrawElements / glDrawArrays.
+// Deliberate bound: construct strictly on the stack for one draw call inside a
+// single PPC trap; never store on Context/Process or retain across draws/traps,
+// and never cache refused translations. Splits every access at 4 KiB boundaries
+// in ascending EA order and validates the full 4 KiB page via guest_xlate_data,
+// so discontiguous VM frames and refused pages match ReadRam semantics.
+struct ReadPageCache {
+	static constexpr uint32_t kSets = 32;
+	static constexpr uint32_t kSetMask = kSets - 1;
+
+	struct Entry {
+		uint32_t page;
+		const uint8_t *host;
+	};
+
+	uint64_t valid_mask = 0;
+	uint32_t replace_way = 0;
+	Entry entries[kSets * 2];
+
+	const uint8_t *TranslatePage(uint32_t msr, uint32_t page)
+	{
+		const uint32_t set = (page >> 12) & kSetMask;
+		const uint32_t base = set * 2u;
+		const uint64_t bit0 = uint64_t(1) << base;
+		if ((valid_mask & bit0) && entries[base].page == page)
+			return entries[base].host;
+		const uint64_t bit1 = bit0 << 1;
+		if ((valid_mask & bit1) && entries[base + 1].page == page)
+			return entries[base + 1].host;
+		uint8_t *host = nullptr;
+		if (guest_xlate_data(page, 4096u, false, msr, &host, nullptr, nullptr) != GUEST_XLATE_OK)
+			return nullptr;
+		uint32_t way;
+		if (!(valid_mask & bit0)) {
+			way = 0;
+		} else if (!(valid_mask & bit1)) {
+			way = 1;
+		} else {
+			way = (replace_way >> set) & 1u;
+			replace_way ^= uint32_t(1) << set;
+		}
+		entries[base + way] = {page, host};
+		valid_mask |= uint64_t(1) << (base + way);
+		return host;
+	}
+
+	bool ReadRam(uint32_t msr, uint32_t ea, void *output, uint32_t size)
+	{
+		if (!ea || uint64_t(ea) + size > (uint64_t(1) << 32))
+			return false;
+		auto *destination = static_cast<uint8_t *>(output);
+		while (size) {
+			const uint32_t offset = ea & 4095u;
+			const uint32_t chunk = std::min(size, 4096u - offset);
+			const uint8_t *page_host = TranslatePage(msr, ea & ~4095u);
+			if (!page_host)
+				return false;
+			memcpy(destination, page_host + offset, chunk);
+			ea += chunk;
+			destination += chunk;
+			size -= chunk;
+		}
+		return true;
+	}
+
+	// Returns a direct pointer into the translated page when the span stays
+	// within one 4 KiB page; otherwise copies across discontiguous pages into
+	// caller-supplied scratch and returns scratch.
+	const uint8_t *ReadInlineOrCopy(uint32_t msr, uint32_t ea, uint32_t size, void *scratch)
+	{
+		if (!ea || uint64_t(ea) + size > (uint64_t(1) << 32))
+			return nullptr;
+		const uint32_t offset = ea & 4095u;
+		if (offset + size <= 4096u) {
+			const uint8_t *page_host = TranslatePage(msr, ea & ~4095u);
+			return page_host ? page_host + offset : nullptr;
+		}
+		return ReadRam(msr, ea, scratch, size) ? static_cast<const uint8_t *>(scratch) : nullptr;
+	}
+};
+
 inline bool ReadWord(uint32_t msr, uint32_t ea, uint32_t &value)
 {
 	uint8_t bytes[4];
