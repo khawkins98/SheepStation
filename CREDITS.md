@@ -312,7 +312,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   mapping, removing timers safely, a 300-texture drawing test for our Hosted OpenGL checks
   ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), per-call OpenGL
   benchmarking ideas for our profiling docs
-  ([our docs](https://github.com/khawkins98/SheepStation/pull/215)), checking guest PC
+  ([our docs](https://github.com/khawkins98/SheepStation/pull/215)) and Hosted OpenGL CVA
+  benchmarks ([our CVA PR](https://github.com/khawkins98/SheepStation/pull/248)), checking guest PC
   reporting on invalid opcodes and selectors
   ([our tests](https://github.com/khawkins98/SheepStation/pull/212)), and tracing Ethernet
   multicast joins, leaves, and post-restart delivery
