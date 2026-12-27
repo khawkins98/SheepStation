@@ -1,0 +1,2 @@
+UNMEASURED: no physical PowerPC Mac OS 9.2.2 capture of qd-srccopy-clipped-padded-v1 exists yet.
+Remove this marker in the same change that adds an attested capture; api_compat.py fails while both are present.

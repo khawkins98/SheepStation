@@ -1,0 +1,599 @@
+"""Issue #205 Section 9 Workstream A pilot: API compatibility probe + comparator contracts.
+
+Covers the trap-free static audit of the portable guest probe, parity between the C case
+table and the host model, the separated reference/observation stores, the normalization
+allowlist, the difference catalogue, and both mandatory negative controls (a 1-byte
+destination/padding mutation must fail as UNEXPLAINED_DIFF; a catalogue exception whose
+difference no longer reproduces must fail as STALE_EXCEPTION).
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+TOOLS = Path(__file__).resolve().parents[1]
+PROBE_DIR = TOOLS / "api-compat-probe"
+STORE = TOOLS / "api-compat"
+sys.path.insert(0, str(STORE))
+
+import api_compat as ac  # noqa: E402
+
+PID = "qd-srccopy-clipped-padded-v1"
+
+# Anything that would make the probe binary emulator-specific: SheepStation testbench
+# headers (which carry the 0xfe67 EmulOp stub), EmulOp/NativeOp names, raw 0xFExx
+# 16-bit opcodes, the host low-memory signature, or inline assembly.
+FORBIDDEN = (
+    (re.compile(r"NS_TESTBENCH"), "NS_TESTBENCH"),
+    (re.compile(r"emul_?op", re.I), "EmulOp"),
+    (re.compile(r"native_?op", re.I), "NativeOp"),
+    (re.compile(r"\b0x[fF][eE][0-9a-fA-F]{2}\b"), "16-bit 0xFExx EmulOp opcode"),
+    (re.compile(r"testbench_(report|io)"), "SheepStation testbench header"),
+    (re.compile(r"gt_host_guard|guest_tools_common|guest-tools-launcher"), "Guest Tools header"),
+    (re.compile(r"\b0x286[04]\b|'SHST'|'Baah'|XLM_"), "SheepStation low-memory signature"),
+    (re.compile(r"\b(__asm__|asm)\s*(volatile\s*)?\("), "inline assembly"),
+    (re.compile(r"\bsheepshaver\b|\bNS_[A-Z_]+\b"), "emulator-only symbol"),
+)
+
+
+def trap_audit(text: str) -> list[str]:
+    return [label for rx, label in FORBIDDEN if rx.search(text)]
+
+
+def _quiet(fn, *a, **kw):
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = fn(*a, **kw)
+    return rc, buf.getvalue()
+
+
+class TrapFreeProbeAudit(unittest.TestCase):
+    def test_probe_sources_carry_no_emulator_traps(self):
+        files = sorted(p for p in PROBE_DIR.iterdir() if p.suffix in (".c", ".h", ".r", ".txt"))
+        self.assertTrue(any(p.name == "api_compat_probe.c" for p in files), files)
+        for path in files:
+            with self.subTest(path=path.name):
+                self.assertEqual(trap_audit(path.read_text()), [], path)
+
+    def test_probe_includes_only_public_interfaces(self):
+        src = (PROBE_DIR / "api_compat_probe.c").read_text()
+        includes = re.findall(r'#include\s+[<"]([^>"]+)[>"]', src)
+        self.assertEqual(sorted(includes), sorted(["Multiverse.h", "stdarg.h", "stddef.h", "stdint.h", "stdio.h", "string.h"]))
+
+    def test_audit_kills_planted_traps(self):
+        # Negative control for the audit itself: each planted token must be caught.
+        for planted in (
+            '#include "testbench_report.h"',
+            "static UInt16 stub[] = {0xfe67};",
+            "tb_invoke_bridge(); /* NS_TESTBENCH */",
+            "if (GT_READ_LOWMEM32(0x2860) == 'SHST')",
+            '__asm__ volatile("mr %0, 2" : "=r"(x));',
+            "EmulOp(OP_DEBUG_STR);",
+        ):
+            with self.subTest(planted=planted):
+                self.assertNotEqual(trap_audit(planted), [])
+
+    def test_audit_flags_the_real_testbench_header(self):
+        # Positive control on a real file: the Guest Tools testbench header the probe must
+        # never include carries the 0xfe67 EmulOp stub and must be flagged.
+        hdr = TOOLS / "guest-tools-launcher" / "testbench_report.h"
+        self.assertIn("16-bit 0xFExx EmulOp opcode", trap_audit(hdr.read_text()))
+
+    def test_built_binary_is_free_of_testbench_stub_when_present(self):
+        bin_path = TOOLS.parent / "build" / "api-compat-probe" / "ApiCompatProbe.bin"
+        if not bin_path.is_file():
+            self.skipTest("UNMEASURED: probe binary not built in this checkout")
+        fork = ac.macbinary_data_fork(bin_path.read_bytes())
+        self.assertTrue(fork.startswith(b"Joy!peffpwpc"))
+        # The Guest Tools testbench stub's tail: moveq #0,d3; 0xfe67 (EmulOp); addq.l #8,sp.
+        self.assertNotIn(bytes.fromhex("7600fe67508f"), fork)
+
+    def test_cmake_does_not_reach_guest_tools(self):
+        cm = (PROBE_DIR / "CMakeLists.txt").read_text()
+        self.assertNotIn("guest-tools-launcher", cm)
+        self.assertNotIn("target_include_directories", cm)
+        self.assertIn("NameRegistryLib", cm)
+
+
+class CaseTableParity(unittest.TestCase):
+    def test_c_case_table_matches_host_model(self):
+        src = (PROBE_DIR / "api_compat_probe.c").read_text()
+        body = src.split("static const CaseSpec kCases[] = {", 1)[1].split("};", 1)[0]
+        rows = re.findall(r'\{"(\w+)",\s*([-\d,\s]+)\}', body)
+        spec = ac.PROBE_SPECS[PID]
+        self.assertEqual(len(rows), len(spec.cases))
+        for (name, nums), case in zip(rows, spec.cases):
+            v = [int(x) for x in nums.replace(" ", "").split(",") if x]
+            self.assertEqual(name, case.name)
+            self.assertEqual(v[0:3], [case.width, case.height, case.row_bytes])
+            self.assertEqual(tuple(v[3:7]), case.clip)
+            self.assertEqual(tuple(v[7:11]), case.dst)
+            self.assertEqual(v[11:13], [case.src_left, case.src_top])
+
+    def test_c_constants_match_host_model(self):
+        src = (PROBE_DIR / "api_compat_probe.c").read_text()
+        spec = ac.PROBE_SPECS[PID]
+        self.assertIn(f'#define PROBE_ID "{PID}"', src)
+        self.assertIn(f"kInputSeed = 0x{spec.input_seed:08X}u", src)
+        self.assertIn(f"kSrcW = {spec.src_w},", src)
+        self.assertIn(f"kSrcH = {spec.src_h},", src)
+        self.assertIn(f"kTailGuard = {spec.tail_guard},", src)
+        for token in ("0x7feb352du", "0x846ca68bu", "offset * 0x9Du", "^ 0xC3u"):
+            self.assertIn(token, src)
+        self.assertEqual(ac.mix32(0), 0)
+        self.assertEqual(ac.sentinel_byte(0), 0xC3)
+
+    def test_layout_exercises_padding_and_alignment(self):
+        spec = ac.PROBE_SPECS[PID]
+        mods = set()
+        for case in spec.cases:
+            self.assertGreater(case.row_bytes, case.width * 4, case.name)
+            self.assertEqual(case.row_bytes % 2, 0, case.name)
+            mods.add(case.row_bytes % 4)
+            top, left, bottom, right = case.roi
+            self.assertGreaterEqual((bottom - top) * (right - left), 64, "below kMinAccelPixels")
+            self.assertTrue(top > 0 or left > 0, "ROI must leave a border guard")
+        self.assertEqual(mods, {0, 2}, "need a multiple-of-4 and a 2-mod-4 rowBytes case")
+        edges = {e % 8 for c in spec.cases for e in c.clip}
+        self.assertIn(0, edges)
+        self.assertTrue(edges - {0}, "need unaligned clip edges")
+
+
+class CaptureIntegrity(unittest.TestCase):
+    def setUp(self):
+        self.cap = ac.synthesize_capture(ac.FALLBACK)
+
+    def test_synthetic_capture_round_trips_and_is_clean(self):
+        text = ac.render_probe_text(self.cap["probe"], self.cap["dumps"])
+        parsed = ac.parse_probe_text(text)
+        self.assertEqual(parsed["probe"], self.cap["probe"])
+        self.assertEqual(parsed["dumps"], self.cap["dumps"])
+        self.assertEqual(ac.check_capture(self.cap, store_profile=ac.FALLBACK), [])
+
+    def test_dump_only_mutation_is_self_digest_mismatch(self):
+        bad = ac.mutate_capture_byte(self.cap, "aligned", "roi", 5, keep_probe_digests=True)
+        kinds = {f.kind for f in ac.check_capture(bad, store_profile=ac.FALLBACK)}
+        self.assertIn("SELF_DIGEST_MISMATCH", kinds)
+        self.assertIn("MODEL_MISMATCH", kinds)
+
+    def test_model_mismatch_names_first_byte(self):
+        bad = ac.mutate_capture_byte(self.cap, "unaligned", "padding", 2)
+        found = [f for f in ac.check_capture(bad, store_profile=ac.FALLBACK) if f.kind == "MODEL_MISMATCH"]
+        self.assertEqual(len(found), 1)
+        self.assertIn("first differing byte offset=", found[0].detail)
+
+    def test_route_and_store_checks(self):
+        cap = copy.deepcopy(self.cap)
+        kinds = {f.kind for f in ac.check_capture(cap, store_profile=ac.ACCELERATED)}
+        self.assertIn("STORE_ROUTE_MISMATCH", kinds)
+        cap["probe"]["declared_route"] = ac.ACCELERATED
+        kinds = {f.kind for f in ac.check_capture(cap, store_profile=ac.FALLBACK)}
+        self.assertIn("ROUTE_MISMATCH", kinds)
+
+    def test_missing_provenance_and_incomplete(self):
+        cap = copy.deepcopy(self.cap)
+        del cap["probe"]["vm_state"]
+        cap["probe"]["probe_status"] = "started"
+        kinds = {f.kind for f in ac.check_capture(cap, store_profile=ac.FALLBACK)}
+        self.assertEqual(kinds, {"MISSING_PROVENANCE", "INCOMPLETE_CAPTURE"})
+
+    def test_layout_drift_is_caught(self):
+        cap = copy.deepcopy(self.cap)
+        cap["probe"]["case.aligned.row_bytes"] = "320"
+        kinds = {f.kind for f in ac.check_capture(cap, store_profile=ac.FALLBACK)}
+        self.assertIn("LAYOUT_MISMATCH", kinds)
+
+    def test_probe_identity_cross_check(self):
+        cap = copy.deepcopy(self.cap)
+        cap["host"]["probe_data_fork_sha256"] = "f" * 64
+        kinds = {f.kind for f in ac.check_capture(cap, store_profile=ac.FALLBACK)}
+        self.assertIn("PROBE_IDENTITY_MISMATCH", kinds)
+
+
+class AllowlistAndCatalogue(unittest.TestCase):
+    def test_committed_allowlist_loads(self):
+        names = [e["field"] for e in ac.load_allowlist(STORE / "normalization.json")]
+        self.assertIn("ticks_start", names)
+        self.assertIn("case.*.dst_base_addr", names)
+
+    def test_allowlist_refuses_protected_fields(self):
+        for pattern in (
+            "case.*.roi_sha256",
+            "case.aligned.padding_sha256",
+            "case.*.border_guard_sha256",
+            "case.*.qd_error",
+            "dump.*",
+            "case.*",
+            "*",
+            "*.tail_guard_sha256",
+            "probe_sha256",
+            "case.*.self_padding_changed_bytes",
+        ):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ac.CaptureError):
+                    ac.validate_allowlist([{"field": pattern, "class": "timestamp", "reason": "x"}])
+
+    def test_allowlist_refuses_unknown_class(self):
+        with self.assertRaises(ac.CaptureError):
+            ac.validate_allowlist([{"field": "vm_state", "class": "environment", "reason": "x"}])
+
+    def _entry(self, **kw):
+        e = {
+            "probe_id": PID,
+            "profile": ac.ACCELERATED,
+            "field": "case.aligned.roi_sha256",
+            "baseline": ac.FALLBACK,
+            "expected": "a",
+            "observed": "b",
+            "evidence": "run",
+            "rationale": "why",
+            "review_trigger": "when",
+            "status": "accepted",
+        }
+        e.update(kw)
+        return e
+
+    def test_catalogue_schema(self):
+        ac.validate_catalogue([self._entry()])
+        for broken in (
+            {k: v for k, v in self._entry().items() if k != "review_trigger"},
+            self._entry(status="ignored"),
+            self._entry(baseline=ac.ACCELERATED),
+            self._entry(field="active_route"),
+        ):
+            with self.subTest(broken=broken):
+                with self.assertRaises(ac.CaptureError):
+                    ac.validate_catalogue([broken])
+        with self.assertRaises(ac.CaptureError):
+            ac.validate_catalogue([self._entry(), self._entry(observed="c")])
+        self.assertEqual(ac.load_catalogue(STORE / "catalogue.json"), [])
+
+
+class Comparator(unittest.TestCase):
+    def setUp(self):
+        self.allow = ac.load_allowlist(STORE / "normalization.json")
+        self.base = ac.synthesize_capture(ac.FALLBACK)
+        self.obs = ac.synthesize_capture(ac.ACCELERATED)
+
+    def cmp(self, obs, catalogue=()):
+        return ac.compare_captures(
+            self.base,
+            obs,
+            baseline_profile=ac.FALLBACK,
+            profile=ac.ACCELERATED,
+            catalogue=list(catalogue),
+            allowlist=self.allow,
+        )
+
+    def verdicts(self, c):
+        return {k: v for v, k, *_ in c.fields if v != ac.MATCH}
+
+    def test_identical_captures_match(self):
+        c = self.cmp(self.obs)
+        self.assertEqual(c.verdict(), "PASS")
+        self.assertEqual(self.verdicts(c), {})
+        self.assertNotIn("active_route", {k for _, k, *_ in c.fields})
+
+    def test_allowlisted_volatile_fields_normalize(self):
+        obs = copy.deepcopy(self.obs)
+        obs["probe"]["ticks_start"] = "999999"
+        obs["probe"]["case.unaligned.dst_base_addr"] = "0x01234560"
+        self.assertEqual(self.cmp(obs).verdict(), "PASS")
+
+    def test_mutant_kill_destination_pixel_byte(self):
+        for case in ("aligned", "unaligned", "clip_edge"):
+            with self.subTest(case=case):
+                c = self.cmp(ac.mutate_capture_byte(self.obs, case, "roi", 17))
+                self.assertEqual(self.verdicts(c).get(f"case.{case}.roi_sha256"), ac.UNEXPLAINED_DIFF)
+                self.assertEqual(c.verdict(), "FAIL")
+
+    def test_mutant_kill_row_padding_byte(self):
+        for case in ("aligned", "unaligned", "clip_edge"):
+            with self.subTest(case=case):
+                c = self.cmp(ac.mutate_capture_byte(self.obs, case, "padding", 3))
+                self.assertEqual(self.verdicts(c).get(f"case.{case}.padding_sha256"), ac.UNEXPLAINED_DIFF)
+                self.assertEqual(c.verdict(), "FAIL")
+
+    def test_mutant_kill_border_and_tail_guard(self):
+        c = self.cmp(ac.mutate_capture_byte(self.obs, "clip_edge", "border_guard", 0))
+        self.assertEqual(self.verdicts(c).get("case.clip_edge.border_guard_sha256"), ac.UNEXPLAINED_DIFF)
+        c = self.cmp(ac.mutate_capture_byte(self.obs, "aligned", "tail_guard", 63))
+        self.assertEqual(self.verdicts(c).get("case.aligned.tail_guard_sha256"), ac.UNEXPLAINED_DIFF)
+
+    def test_error_code_difference_is_unexplained(self):
+        obs = copy.deepcopy(self.obs)
+        obs["probe"]["case.aligned.qd_error"] = "-108"
+        self.assertEqual(self.verdicts(self.cmp(obs)), {"case.aligned.qd_error": ac.UNEXPLAINED_DIFF})
+
+    def test_environment_difference_needs_catalogue(self):
+        obs = copy.deepcopy(self.obs)
+        obs["probe"]["vm_state"] = "off"
+        self.assertEqual(self.verdicts(self.cmp(obs)), {"vm_state": ac.UNEXPLAINED_DIFF})
+        entry = self._entry("vm_state", "on", "off")
+        c = self.cmp(obs, [entry])
+        self.assertEqual(self.verdicts(c), {"vm_state": ac.EXPLAINED_DIFF})
+        self.assertEqual(c.verdict(), "PASS")
+        c = self.cmp(obs, [dict(entry, status="open")])
+        self.assertEqual(c.verdict(), "FAIL")
+
+    def _entry(self, fld, expected, observed, **kw):
+        e = {
+            "probe_id": PID,
+            "profile": ac.ACCELERATED,
+            "field": fld,
+            "baseline": ac.FALLBACK,
+            "expected": expected,
+            "observed": observed,
+            "evidence": "synthetic",
+            "rationale": "unit test",
+            "review_trigger": "never",
+            "status": "accepted",
+        }
+        e.update(kw)
+        return e
+
+    def test_mutant_kill_stale_exception(self):
+        roi = self.base["probe"]["case.aligned.roi_sha256"]
+        stale = self._entry("case.aligned.roi_sha256", roi, "0" * 64)
+        c = self.cmp(self.obs, [stale])
+        self.assertEqual(len(c.stale), 1)
+        self.assertIn("no longer differs", c.stale[0])
+        self.assertEqual(c.verdict(), "FAIL")
+
+    def test_exception_for_a_different_difference_is_stale_and_unexplained(self):
+        obs = ac.mutate_capture_byte(self.obs, "aligned", "roi", 1)
+        entry = self._entry("case.aligned.roi_sha256", self.base["probe"]["case.aligned.roi_sha256"], "0" * 64)
+        c = self.cmp(obs, [entry])
+        self.assertEqual(self.verdicts(c)["case.aligned.roi_sha256"], ac.UNEXPLAINED_DIFF)
+        self.assertEqual(len(c.stale), 1)
+
+    def test_exception_for_absent_field_is_stale(self):
+        c = self.cmp(self.obs, [self._entry("case.gone.roi_sha256", "a", "b")])
+        self.assertIn("absent from both", c.stale[0])
+        self.assertEqual(c.verdict(), "FAIL")
+
+    def test_exception_scoped_by_baseline(self):
+        obs = copy.deepcopy(self.obs)
+        obs["probe"]["vm_state"] = "off"
+        hw_entry = self._entry("vm_state", "on", "off", baseline=ac.HARDWARE)
+        self.assertEqual(self.verdicts(self.cmp(obs, [hw_entry])), {"vm_state": ac.UNEXPLAINED_DIFF})
+
+
+class StoresAndReport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="api-compat-test-"))
+        for name in ("normalization.json", "catalogue.json"):
+            shutil.copy(STORE / name, self.tmp / name)
+        for rel in ac.STORE_DIRS.values():
+            (self.tmp / rel).mkdir(parents=True)
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").write_text("UNMEASURED\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def put(self, profile, cap):
+        path = self.tmp / ac.STORE_DIRS[profile] / f"{PID}.json"
+        path.write_text(json.dumps(cap))
+        return path
+
+    def test_empty_stores_are_unmeasured_never_pass(self):
+        r = ac.build_report(self.tmp)
+        text = "\n".join(r.lines)
+        self.assertIn("hardware_ppc_922=UNMEASURED", text)
+        self.assertIn("guest_to_guest=UNMEASURED", text)
+        self.assertNotIn("verdict=PASS", text)
+        self.assertNotIn("unexplained=0", text)
+        self.assertFalse(r.failing)
+        self.assertFalse(r.hardware_measured)
+
+    def test_guest_to_guest_pass_still_reports_hardware_unmeasured(self):
+        self.put(ac.FALLBACK, ac.synthesize_capture(ac.FALLBACK))
+        self.put(ac.ACCELERATED, ac.synthesize_capture(ac.ACCELERATED))
+        r = ac.build_report(self.tmp)
+        text = "\n".join(r.lines)
+        self.assertEqual(r.guest_to_guest, "PASS")
+        self.assertIn("VERDICT guest_to_guest=PASS hardware_ppc_922=UNMEASURED overall=INCOMPLETE", text)
+        self.assertIn("COMPARE baseline=hardware-ppc-922 profile=sheepstation-accelerated verdict=UNMEASURED", text)
+        rc, out = _quiet(ac.main, ["report", "--root", str(self.tmp)])
+        self.assertEqual(rc, 0, out)
+        rc, out = _quiet(ac.main, ["report", "--root", str(self.tmp), "--require-hardware"])
+        self.assertEqual(rc, 2, out)
+
+    def test_report_fails_loudly_on_mutation(self):
+        self.put(ac.FALLBACK, ac.synthesize_capture(ac.FALLBACK))
+        self.put(ac.ACCELERATED, ac.mutate_capture_byte(ac.synthesize_capture(ac.ACCELERATED), "unaligned", "padding", 0))
+        rc, out = _quiet(ac.main, ["report", "--root", str(self.tmp)])
+        self.assertEqual(rc, 1)
+        self.assertIn("UNEXPLAINED_DIFF (qd-srccopy-clipped-padded-v1, sheepstation-accelerated, case.unaligned.padding_sha256)", out)
+        self.assertIn("first_dump_diff_offset=", out)
+
+    def test_report_fails_loudly_on_stale_catalogue(self):
+        self.put(ac.FALLBACK, ac.synthesize_capture(ac.FALLBACK))
+        self.put(ac.ACCELERATED, ac.synthesize_capture(ac.ACCELERATED))
+        cat = json.loads((self.tmp / "catalogue.json").read_text())
+        cat["entries"].append(
+            {
+                "probe_id": PID,
+                "profile": ac.ACCELERATED,
+                "field": "case.aligned.padding_sha256",
+                "baseline": ac.FALLBACK,
+                "expected": "x",
+                "observed": "y",
+                "evidence": "old run",
+                "rationale": "fixed since",
+                "review_trigger": "any",
+                "status": "accepted",
+            }
+        )
+        (self.tmp / "catalogue.json").write_text(json.dumps(cat))
+        rc, out = _quiet(ac.main, ["report", "--root", str(self.tmp)])
+        self.assertEqual(rc, 1)
+        self.assertIn("STALE_EXCEPTION", out)
+
+    def test_emulator_capture_in_hardware_store_is_contamination(self):
+        cap = ac.synthesize_capture(ac.FALLBACK)
+        cap["host"] = {"binary_sha256": "0" * 64}
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").unlink()
+        self.put(ac.HARDWARE, cap)
+        r = ac.build_report(self.tmp)
+        text = "\n".join(r.lines)
+        self.assertTrue(r.failing)
+        self.assertIn("STORE_CONTAMINATED profile=hardware-ppc-922", text)
+        self.assertIn("STORE_ROUTE_MISMATCH profile=hardware-ppc-922", text)
+        self.assertFalse(r.hardware_measured)
+
+    def test_attested_hardware_capture_with_marker_is_rejected(self):
+        cap = ac.synthesize_capture(ac.HARDWARE)
+        cap["attestation"] = {"operator": "o", "machine": "PowerMac3,1", "captured_on": "2027-01-01", "medium": "9.2.2"}
+        self.put(ac.HARDWARE, cap)
+        r = ac.build_report(self.tmp)
+        self.assertIn("marker present beside a capture", "\n".join(r.lines))
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").unlink()
+        self.put(ac.FALLBACK, ac.synthesize_capture(ac.FALLBACK))
+        self.put(ac.ACCELERATED, ac.synthesize_capture(ac.ACCELERATED))
+        r = ac.build_report(self.tmp)
+        self.assertTrue(r.hardware_measured)
+        self.assertFalse(r.failing, r.lines)
+
+    def test_ingest_refuses_attestation_for_observation_and_files_clean_capture(self):
+        cap = ac.synthesize_capture(ac.ACCELERATED)
+        text = ac.render_probe_text(cap["probe"], cap["dumps"])
+        with self.assertRaises(ac.CaptureError):
+            ac.ingest(text, profile=ac.ACCELERATED, root=self.tmp, attestation={"operator": "x"})
+        _, findings = ac.ingest(text, profile=ac.ACCELERATED, root=self.tmp, host={"emulator": "SheepStation"})
+        self.assertEqual(findings, [])
+        self.assertTrue((self.tmp / ac.STORE_DIRS[ac.ACCELERATED] / f"{PID}.json").is_file())
+        _, findings = ac.ingest(text, profile=ac.FALLBACK, root=self.tmp)
+        self.assertIn("STORE_ROUTE_MISMATCH", {f.kind for f in findings})
+        self.assertFalse((self.tmp / ac.STORE_DIRS[ac.FALLBACK] / f"{PID}.json").exists())
+
+
+class LiveRunnerContracts(unittest.TestCase):
+    """Offline contracts for run_live_922.py (its e2e imports are lazy)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import run_live_922
+
+        cls.live = run_live_922
+
+    def test_routes_never_target_the_hardware_store(self):
+        self.assertEqual(set(self.live.ROUTE_ARMS), {ac.FALLBACK, ac.ACCELERATED})
+        self.assertNotIn(ac.HARDWARE, self.live.ROUTE_ARMS)
+        self.assertEqual(self.live.ROUTE_ARMS[ac.FALLBACK], "sheepstation_off")
+        self.assertEqual(self.live.ROUTE_ARMS[ac.ACCELERATED], "sheepstation_on")
+
+    def test_route_env_differs_only_in_the_acceleration_switch(self):
+        fb = self.live.route_env(ac.FALLBACK)
+        acc = self.live.route_env(ac.ACCELERATED)
+        self.assertEqual(fb["NS_RTC_EPOCH"], "3879103029")
+        self.assertEqual(acc["NS_RTC_EPOCH"], "3879103029")
+        self.assertEqual((fb["NS_SHEEPSTATION_DISPLAY"], acc["NS_SHEEPSTATION_DISPLAY"]), ("1", "1"))
+        self.assertEqual((fb["NS_SHEEPSTATION_DISPLAY_ACCEL"], acc["NS_SHEEPSTATION_DISPLAY_ACCEL"]), ("off", "on"))
+        diff = {k for k in set(fb) | set(acc) if fb.get(k) != acc.get(k)}
+        self.assertEqual(diff, {"NS_SHEEPSTATION_DISPLAY_ACCEL"})
+        self.assertNotIn("NS_GATES_SKIP_HOST_LOCK", fb)
+
+    def test_ati_keys_match_display_baseline(self):
+        src = (TOOLS.parent / "e2e" / "run_display_baseline.py").read_text()
+        block = src.split("STANDARD_DISPLAY_ENV", 1)[1].split(")", 1)[0]
+        self.assertEqual(set(re.findall(r'"(NS_[A-Z0-9_]+)"', block)), set(self.live._ATI_OFF))
+
+    def test_probe_title_regex_accepts_done_and_fail_only(self):
+        rx = self.live.PROBE_TITLE_RE
+        line = "[APP] frontApp='ApiCompatProbe' modal=0 win=0x1a2b title='{}' ticks=123"
+        self.assertEqual(rx.search(line.format("API Compat Done")).group(1), "API Compat Done")
+        self.assertEqual(rx.search(line.format("API Compat Fail")).group(1), "API Compat Fail")
+        self.assertIsNone(rx.search(line.format("Untitled")))
+
+    def test_runner_pins_profile_and_store(self):
+        self.assertEqual(self.live.PROFILE, "newworld-native-product-v0228")
+        self.assertEqual(self.live.API_COMPAT, STORE)
+        self.assertEqual(self.live.DEFAULT_PROBE_BIN.name, "ApiCompatProbe.bin")
+
+
+class CommittedStores(unittest.TestCase):
+    """The repository's own stores: hardware stays UNMEASURED and nothing is contaminated."""
+
+    def test_hardware_store_is_unmeasured_placeholder(self):
+        hw = STORE / ac.STORE_DIRS[ac.HARDWARE]
+        self.assertTrue((hw / "UNMEASURED").is_file())
+        self.assertEqual(sorted(hw.glob("*.json")), [])
+
+    def test_committed_captures_match_the_current_probe_build(self):
+        # Retro68 output is reproducible for the PEF data fork (the MacBinary header carries
+        # timestamps), so a local build must hash to the probe_sha256 the guest reported.
+        bin_path = TOOLS.parent / "build" / "api-compat-probe" / "ApiCompatProbe.bin"
+        caps = sorted((STORE / "observations").glob(f"*/{PID}.json"))
+        if not bin_path.is_file() or not caps:
+            self.skipTest("UNMEASURED: probe binary or committed captures absent")
+        import hashlib
+
+        fork = hashlib.sha256(ac.macbinary_data_fork(bin_path.read_bytes())).hexdigest()
+        for path in caps:
+            with self.subTest(capture=path.parent.name):
+                self.assertEqual(
+                    ac.load_capture_file(path)["probe"]["probe_sha256"],
+                    fork,
+                    "probe source changed since the committed live capture; re-run api-compat/run_live_922.py",
+                )
+
+    def test_committed_captures_carry_no_host_paths(self):
+        for path in sorted((STORE / "observations").glob("*/*.json")):
+            with self.subTest(capture=path.parent.name):
+                text = path.read_text()
+                self.assertIsNone(re.search(r"/Users/|/private/|/tmp/|/home/", text))
+
+    def test_scrub_host_paths(self):
+        import run_live_922
+
+        log = Path("/private/run/x/boot.log")
+        self.assertEqual(run_live_922.scrub_host_paths(f"JIT-FASTPATH LIVE  {log}", log), "JIT-FASTPATH LIVE  boot.log")
+
+    def test_committed_report_has_no_failures(self):
+        r = ac.build_report(STORE)
+        self.assertFalse(r.failing, "\n".join(r.lines))
+        self.assertIn("hardware_ppc_922=UNMEASURED", "\n".join(r.lines))
+
+    def test_mutant_kills_on_committed_live_captures(self):
+        fb = STORE / ac.STORE_DIRS[ac.FALLBACK] / f"{PID}.json"
+        acc = STORE / ac.STORE_DIRS[ac.ACCELERATED] / f"{PID}.json"
+        if not (fb.is_file() and acc.is_file()):
+            self.skipTest("UNMEASURED: no committed live captures")
+        base, obs = ac.load_capture_file(fb), ac.load_capture_file(acc)
+        allow = ac.load_allowlist(STORE / "normalization.json")
+        cat = ac.load_catalogue(STORE / "catalogue.json")
+
+        def run(o, c=cat):
+            return ac.compare_captures(
+                base, o, baseline_profile=ac.FALLBACK, profile=ac.ACCELERATED, catalogue=c, allowlist=allow
+            )
+
+        self.assertEqual(run(obs).verdict(), "PASS")
+        for region, fld in (("roi", "roi_sha256"), ("padding", "padding_sha256")):
+            c = run(ac.mutate_capture_byte(obs, "unaligned", region, 7))
+            self.assertIn((ac.UNEXPLAINED_DIFF, f"case.unaligned.{fld}"), {(v, k) for v, k, *_ in c.fields})
+        stale = {
+            "probe_id": PID,
+            "profile": ac.ACCELERATED,
+            "field": "case.clip_edge.roi_sha256",
+            "baseline": ac.FALLBACK,
+            "expected": base["probe"]["case.clip_edge.roi_sha256"],
+            "observed": "0" * 64,
+            "evidence": "negative control",
+            "rationale": "negative control",
+            "review_trigger": "always",
+            "status": "accepted",
+        }
+        self.assertEqual(run(obs, cat + [stale]).verdict(), "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()

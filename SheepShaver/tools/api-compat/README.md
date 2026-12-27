@@ -1,0 +1,94 @@
+# Mac OS 9 API compatibility comparator
+
+Issue [#205](https://github.com/khawkins98/NewSheep/issues/205) Section 9 Workstream A pilot. This
+directory compares captures of the trap-free
+[`ApiCompatProbe`](../api-compat-probe/README.md) across separated stores. Each remaining
+difference must either be explained in a catalogue or fail. The structure follows the
+"documented difference" approach that 32Silicon describes in
+[`docs/lion.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/lion.md)
+(see [`docs/dev/32SILICON-STUDY.md`](../../../docs/dev/32SILICON-STUDY.md)).
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `api_compat.py` | Parser, analytic `srcCopy` model, per-capture checks, comparator, report and `ingest` CLI |
+| `references/hardware-ppc-922/` | Physical PowerPC Mac OS 9.2.2 captures only, each with an operator attestation. Currently an `UNMEASURED` marker |
+| `observations/sheepstation-guest-fallback/` | SheepStation Display with `NS_SHEEPSTATION_DISPLAY_ACCEL=off` |
+| `observations/sheepstation-accelerated/` | SheepStation Display with `NS_SHEEPSTATION_DISPLAY_ACCEL=on` |
+| `normalization.json` | Explicit allowlist of fields that may differ: timestamps, heap base pointers, and lease or boot IDs |
+| `catalogue.json` | Difference catalogue |
+
+## Rules
+
+**Stores stay separate.** A capture is accepted only when the probe's own `active_route` equals the
+store it sits in. Any route the harness declared (`declared_route`) must also match. The hardware
+store rejects any file that carries emulator provenance (`binary_sha256`, `binary_build_id`,
+`boot_sig`, `lease_token`, `fastpath`, `qd2d`) or lacks an attestation (`operator`, `machine`,
+`captured_on`, `medium`). An `UNMEASURED` marker beside a real capture is also an error.
+
+**Each capture is checked on its own first:**
+
+- the probe-reported digests must equal the digests recomputed from the raw dump
+  (`SELF_DIGEST_MISMATCH`);
+- the layout must equal the pinned spec (`LAYOUT_MISMATCH`);
+- the probe's self-hash must equal the data fork of the staged binary (`PROBE_IDENTITY_MISMATCH`);
+- the destination must equal the analytic model of a 1:1 rectangular-clip `srcCopy`: copied ROI,
+  every padding, guard and tail byte untouched (`MODEL_MISMATCH`, which names the first differing
+  byte).
+
+**Normalization is an allowlist only.** `api_compat.py` refuses an allowlist entry that is itself
+protected, that is wildcard-only, or that matches any protected field the probe emits: pixel,
+padding and guard digests, `qd_error`, self-check counts, dumps, `probe_id`, `input_seed` and
+`probe_sha256`. Allowed classes are `timestamp`, `heap_pointer` and `lease_or_boot_id`.
+
+**Every other field is compared exactly, environment fields included.** These are
+`gestalt_machine`, `os_version`, `rom_version`, `vm_state`, `extensions`, `display_pixel_format`,
+`machine_model` and `video_model`. The route fields (`active_route`, `route_basis` and
+`declared_route`) are the comparison axis. They are checked against the store, not compared.
+
+**The difference catalogue is keyed by `(probe_id, profile, field)`.** Each entry needs `baseline`
+(the profile it is relative to), `expected`, `observed`, `evidence`, `rationale`,
+`review_trigger` and `status`. Status is `accepted` (`EXPLAINED_DIFF`) or `open` (`OPEN_DIFF`,
+which fails).
+
+| Outcome | Verdict |
+|---|---|
+| Values equal, no entry | `MATCH` |
+| Values differ, matching `accepted` entry | `EXPLAINED_DIFF` |
+| Values differ, no entry or an entry for a different difference | `UNEXPLAINED_DIFF` (fails) |
+| Entry whose difference no longer reproduces, or whose field is gone | `STALE_EXCEPTION` (fails) |
+| Hardware capture absent | `hardware_ppc_922=UNMEASURED`, never `PASS` or zero diffs |
+
+## Use
+
+To compare everything in the stores:
+
+```sh
+python3 SheepShaver/tools/api-compat/api_compat.py report            # exit 1 on any failure
+python3 SheepShaver/tools/api-compat/api_compat.py report --require-hardware  # also exit 2 while UNMEASURED
+```
+
+To run the live 9.2.2 `v02.28` guest-to-guest capture, which boots both routes on private APFS
+clones with `NS_RTC_EPOCH=3879103029` pinned, ingests both captures and prints the report:
+
+```sh
+SheepShaver/tools/ns-boot-lock.sh shared --purpose "api-compat pilot" -- \
+  SheepShaver/e2e/.venv/bin/python SheepShaver/tools/api-compat/run_live_922.py --run-dir /path/to/private/run
+```
+
+The runner accepts a route only with these witnesses:
+
+- `rom=v02.28` and `osVersion=0x0922`;
+- guest-controlled VM policy;
+- clean DSErrCode history;
+- LIVE fast path (`ss-fastpath.py`);
+- the arm's `[SHEEPSTATION-DISPLAY]` and `[SHEEPSTATION-QD2D]` witness;
+- clean shutdown;
+- a matching `binary_build_id`.
+
+The QD2D counters cover the whole boot. They show that the accelerated route was armed and completed
+BitBlts, but not that each probe `CopyBits` was admitted.
+
+Tests: `SheepShaver/tools/tests/test_api_compat.py` (registered in
+`SheepShaver/mk/test-tools-ci.txt`).

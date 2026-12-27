@@ -1,0 +1,980 @@
+#!/usr/bin/env python3
+"""Mac OS 9 API compatibility comparator (issue #205 Section 9 Workstream A pilot).
+
+Compares captures of the trap-free ``ApiCompatProbe`` (``SheepShaver/tools/api-compat-probe``)
+across three strictly separated stores under one root:
+
+    references/hardware-ppc-922/            physical PowerPC Mac OS 9.2.2 only (attested)
+    observations/sheepstation-guest-fallback/
+    observations/sheepstation-accelerated/
+
+Rules this module enforces (see README.md):
+
+* Every compared field must match exactly unless the field is on the explicit
+  normalization allowlist (``normalization.json``: timestamps, heap base pointers,
+  lease/boot identifiers). The allowlist may never name a protected field (pixel
+  digests, guard or padding bytes, error codes, dumps); loading one that does fails.
+* Every remaining difference must be explained by a difference-catalogue entry keyed by
+  ``(probe_id, profile, field)``; otherwise it is ``UNEXPLAINED_DIFF``.
+* A catalogue entry whose recorded difference no longer reproduces is ``STALE_EXCEPTION``.
+* A missing hardware reference is reported as ``hardware_ppc_922=UNMEASURED``; it is
+  never rendered as ``PASS`` or as zero differences.
+* Each capture is first checked on its own: probe-reported digests must equal digests
+  recomputed from the raw dump, the layout must equal the pinned spec, the observed
+  route must equal both the store it sits in and any route the harness declared, and the
+  destination must equal the analytic srcCopy model (``MODEL_MISMATCH`` otherwise).
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import fnmatch
+import functools
+import hashlib
+import json
+import sys
+from dataclasses import dataclass, field as dc_field
+from pathlib import Path
+from typing import Any, Iterable
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_ROOT = HERE
+
+CAPTURE_SCHEMA = "api-compat-capture-v1"
+PROBE_SCHEMA = "api-compat-probe-v1"
+CATALOGUE_SCHEMA = "api-compat-difference-catalogue-v1"
+NORMALIZATION_SCHEMA = "api-compat-normalization-v1"
+
+HARDWARE = "hardware-ppc-922"
+FALLBACK = "sheepstation-guest-fallback"
+ACCELERATED = "sheepstation-accelerated"
+PROFILES = (HARDWARE, FALLBACK, ACCELERATED)
+STORE_DIRS = {
+    HARDWARE: Path("references") / HARDWARE,
+    FALLBACK: Path("observations") / FALLBACK,
+    ACCELERATED: Path("observations") / ACCELERATED,
+}
+
+# Verdicts.
+MATCH = "MATCH"
+EXPLAINED_DIFF = "EXPLAINED_DIFF"
+OPEN_DIFF = "OPEN_DIFF"
+UNEXPLAINED_DIFF = "UNEXPLAINED_DIFF"
+STALE_EXCEPTION = "STALE_EXCEPTION"
+UNMEASURED = "UNMEASURED"
+FAILING_VERDICTS = frozenset({UNEXPLAINED_DIFF, STALE_EXCEPTION, OPEN_DIFF})
+
+CATALOGUE_REQUIRED = (
+    "probe_id",
+    "profile",
+    "field",
+    "baseline",
+    "expected",
+    "observed",
+    "evidence",
+    "rationale",
+    "review_trigger",
+    "status",
+)
+CATALOGUE_STATUSES = frozenset({"accepted", "open"})
+
+# Fields that no normalization may ever touch: a pixel, guard or padding digest, an
+# error code or the raw dump is the measurement itself.
+PROTECTED_PATTERNS = (
+    "*sha256*",
+    "*digest*",
+    "*guard*",
+    "*padding*",
+    "*qd_error*",
+    "*roi*",
+    "*self_*",
+    "dump.*",
+    "probe_id",
+    "input_seed",
+    "probe_status",
+    "self_check",
+)
+
+# The comparison axis itself: these name which route ran, so they differ between stores
+# by construction. They are validated against the store instead of being compared.
+AXIS_FIELDS = frozenset({"active_route", "route_basis", "declared_route"})
+
+REQUIRED_PROVENANCE = (
+    "probe_id",
+    "probe_sha256",
+    "input_seed",
+    "gestalt_machine",
+    "os_version",
+    "rom_version",
+    "vm_state",
+    "extensions",
+    "display_pixel_format",
+    "active_route",
+)
+REQUIRED_CASE_FIELDS = (
+    "qd_error",
+    "roi_sha256",
+    "padding_sha256",
+    "border_guard_sha256",
+    "tail_guard_sha256",
+)
+
+# Hosts that only an emulator capture carries. A reference carrying any of them is an
+# emulator capture filed in the hardware store.
+EMULATOR_HOST_KEYS = frozenset(
+    {"binary_sha256", "binary_build_id", "emulator", "boot_sig", "lease_token", "fastpath", "qd2d"}
+)
+ATTESTATION_REQUIRED = ("operator", "machine", "captured_on", "medium")
+
+
+@dataclass(frozen=True)
+class CaseSpec:
+    name: str
+    width: int
+    height: int
+    row_bytes: int
+    clip: tuple[int, int, int, int]  # top, left, bottom, right
+    dst: tuple[int, int, int, int]
+    src_left: int
+    src_top: int
+
+    @property
+    def src_rect(self) -> tuple[int, int, int, int]:
+        h = self.dst[2] - self.dst[0]
+        w = self.dst[3] - self.dst[1]
+        return (self.src_top, self.src_left, self.src_top + h, self.src_left + w)
+
+    @property
+    def roi(self) -> tuple[int, int, int, int]:
+        return (
+            max(self.clip[0], self.dst[0], 0),
+            max(self.clip[1], self.dst[1], 0),
+            min(self.clip[2], self.dst[2], self.height),
+            min(self.clip[3], self.dst[3], self.width),
+        )
+
+
+@dataclass(frozen=True)
+class ProbeSpec:
+    probe_id: str
+    input_seed: int
+    src_w: int
+    src_h: int
+    tail_guard: int
+    cases: tuple[CaseSpec, ...]
+
+
+# Mirrors kCases in api_compat_probe.c; test_api_compat.py parses the C table to keep
+# them identical.
+PROBE_SPECS: dict[str, ProbeSpec] = {
+    "qd-srccopy-clipped-padded-v1": ProbeSpec(
+        probe_id="qd-srccopy-clipped-padded-v1",
+        input_seed=0x5EED0205,
+        src_w=112,
+        src_h=64,
+        tail_guard=64,
+        cases=(
+            CaseSpec("aligned", 80, 40, 336, (8, 8, 32, 72), (4, 4, 36, 76), 5, 3),
+            CaseSpec("unaligned", 77, 41, 314, (5, 3, 37, 71), (1, 1, 40, 76), 13, 7),
+            CaseSpec("clip_edge", 96, 48, 400, (7, 13, 41, 85), (0, 0, 48, 96), 9, 11),
+        ),
+    )
+}
+
+
+class CaptureError(ValueError):
+    """A capture, store, allowlist or catalogue is malformed or contaminated."""
+
+
+# --------------------------------------------------------------------------- model
+
+
+def mix32(x: int) -> int:
+    x &= 0xFFFFFFFF
+    x ^= x >> 16
+    x = (x * 0x7FEB352D) & 0xFFFFFFFF
+    x ^= x >> 15
+    x = (x * 0x846CA68B) & 0xFFFFFFFF
+    x ^= x >> 16
+    return x
+
+
+def source_pixel(spec: ProbeSpec, x: int, y: int) -> int:
+    return mix32(spec.input_seed ^ ((y * spec.src_w + x) & 0xFFFFFFFF)) & 0x00FFFFFF
+
+
+def sentinel_byte(offset: int) -> int:
+    return ((offset * 0x9D) ^ 0xC3) & 0xFF
+
+
+@functools.lru_cache(maxsize=None)
+def model_buffer(spec: ProbeSpec, case: CaseSpec) -> bytes:
+    """Expected destination bytes for a 1:1 rectangular-clip srcCopy (Inside Macintosh)."""
+    total = case.height * case.row_bytes + spec.tail_guard
+    buf = bytearray(sentinel_byte(o) for o in range(total))
+    top, left, bottom, right = case.roi
+    st, sl = case.src_rect[0], case.src_rect[1]
+    for y in range(top, bottom):
+        for x in range(left, right):
+            v = source_pixel(spec, x - case.dst[1] + sl, y - case.dst[0] + st)
+            o = y * case.row_bytes + x * 4
+            buf[o : o + 4] = v.to_bytes(4, "big")
+    return bytes(buf)
+
+
+def classify_regions(spec: ProbeSpec, case: CaseSpec, buf: bytes) -> dict[str, bytes]:
+    """Split a destination buffer into ROI, row padding, border guard and tail guard bytes."""
+    image = case.height * case.row_bytes
+    if len(buf) != image + spec.tail_guard:
+        raise CaptureError(
+            f"case {case.name}: dump has {len(buf)} bytes, expected {image + spec.tail_guard}"
+        )
+    top, left, bottom, right = case.roi
+    roi, pad, guard = bytearray(), bytearray(), bytearray()
+    width_bytes = case.width * 4
+    for o in range(image):
+        y, col = divmod(o, case.row_bytes)
+        if col >= width_bytes:
+            pad.append(buf[o])
+        elif top <= y < bottom and left <= col // 4 < right:
+            roi.append(buf[o])
+        else:
+            guard.append(buf[o])
+    return {"roi": bytes(roi), "padding": bytes(pad), "border_guard": bytes(guard), "tail_guard": buf[image:]}
+
+
+def region_digests(spec: ProbeSpec, case: CaseSpec, buf: bytes) -> dict[str, str]:
+    return {
+        f"{name}_sha256": hashlib.sha256(data).hexdigest()
+        for name, data in classify_regions(spec, case, buf).items()
+    }
+
+
+def first_difference(a: bytes, b: bytes) -> int | None:
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return i
+    return None if len(a) == len(b) else min(len(a), len(b))
+
+
+# ------------------------------------------------------------------- probe output
+
+
+def parse_probe_text(text: str) -> dict[str, Any]:
+    """Parse ``api_compat_probe.txt`` into ``{"probe": {...}, "dumps": {...}}``."""
+    probe: dict[str, str] = {}
+    dumps: dict[str, dict[str, Any]] = {}
+    for raw in text.replace("\r", "\n").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        key, sep, value = line.partition("=")
+        if not sep:
+            raise CaptureError(f"malformed probe line: {line[:80]!r}")
+        if key.startswith("dump."):
+            _, case, row = key.split(".", 2)
+            slot = dumps.setdefault(case, {"rows": {}, "tail": None})
+            if row == "tail":
+                slot["tail"] = value
+            elif row.startswith("r") and row[1:].isdigit():
+                slot["rows"][int(row[1:])] = value
+            else:
+                raise CaptureError(f"malformed dump key: {key}")
+            continue
+        if key in probe and key != "probe_status":
+            raise CaptureError(f"duplicate probe field: {key}")
+        probe[key] = value
+    out_dumps = {}
+    for case, slot in dumps.items():
+        rows = slot["rows"]
+        if sorted(rows) != list(range(len(rows))):
+            raise CaptureError(f"case {case}: dump rows are not contiguous")
+        if slot["tail"] is None:
+            raise CaptureError(f"case {case}: missing tail dump")
+        out_dumps[case] = {"rows": [rows[i] for i in range(len(rows))], "tail": slot["tail"]}
+    return {"probe": probe, "dumps": out_dumps}
+
+
+def dump_bytes(capture: dict[str, Any], case: str) -> bytes:
+    slot = capture["dumps"].get(case)
+    if slot is None:
+        raise CaptureError(f"case {case}: no dump")
+    try:
+        return bytes.fromhex("".join(slot["rows"]) + slot["tail"])
+    except ValueError as exc:
+        raise CaptureError(f"case {case}: dump is not hex: {exc}") from exc
+
+
+def render_probe_text(probe: dict[str, str], dumps: dict[str, dict[str, Any]]) -> str:
+    """Inverse of :func:`parse_probe_text` (used to build synthetic fixtures)."""
+    lines = [f"{k}={v}" for k, v in probe.items() if k != "probe_status"]
+    for case, slot in dumps.items():
+        lines += [f"dump.{case}.r{i:02d}={row}" for i, row in enumerate(slot["rows"])]
+        lines.append(f"dump.{case}.tail={slot['tail']}")
+    lines.append(f"probe_status={probe.get('probe_status', 'complete')}")
+    return "\n".join(lines) + "\n"
+
+
+def synthesize_capture(
+    profile: str,
+    probe_id: str = "qd-srccopy-clipped-padded-v1",
+    *,
+    environment: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """A capture whose destination equals the analytic model (unit-test fixture)."""
+    spec = PROBE_SPECS[probe_id]
+    probe: dict[str, str] = {
+        "schema": PROBE_SCHEMA,
+        "probe_id": probe_id,
+        "probe_sha256": "0" * 64,
+        "input_seed": f"0x{spec.input_seed:08x}",
+        "ticks_start": "1000",
+        "gestalt_machine": "406",
+        "os_version": "0x0922",
+        "rom_version": "0x077d",
+        "vm_state": "on",
+        "extensions": "count:1,sha256:" + "1" * 64,
+        "display_pixel_format": "32bpp/type16/cmp3x8",
+        "active_route": profile,
+        "route_basis": "synthetic",
+        "declared_route": profile,
+        "case_count": str(len(spec.cases)),
+        "src_base_addr": "0x10000000",
+    }
+    probe.update(environment or {})
+    dumps = {}
+    for case in spec.cases:
+        buf = model_buffer(spec, case)
+        _write_case_fields(probe, spec, case, buf)
+        probe[f"case.{case.name}.dst_base_addr"] = "0x20000000"
+        dumps[case.name] = _buf_to_dump(case, buf)
+    probe["ticks_end"] = "1010"
+    probe["self_check"] = "pass"
+    probe["probe_status"] = "complete"
+    return {"schema": CAPTURE_SCHEMA, "profile": profile, "probe": probe, "dumps": dumps, "host": {}}
+
+
+def _buf_to_dump(case: CaseSpec, buf: bytes) -> dict[str, Any]:
+    image = case.height * case.row_bytes
+    rows = [buf[r * case.row_bytes : (r + 1) * case.row_bytes].hex() for r in range(case.height)]
+    return {"rows": rows, "tail": buf[image:].hex()}
+
+
+def _write_case_fields(probe: dict[str, str], spec: ProbeSpec, case: CaseSpec, buf: bytes) -> None:
+    p = f"case.{case.name}."
+    regions = classify_regions(spec, case, buf)
+    model = classify_regions(spec, case, model_buffer(spec, case))
+    probe[p + "width"] = str(case.width)
+    probe[p + "height"] = str(case.height)
+    probe[p + "row_bytes"] = str(case.row_bytes)
+    probe[p + "clip"] = ",".join(map(str, case.clip))
+    probe[p + "dst_rect"] = ",".join(map(str, case.dst))
+    probe[p + "src_rect"] = ",".join(map(str, case.src_rect))
+    probe[p + "roi"] = ",".join(map(str, case.roi))
+    probe.setdefault(p + "qd_error", "0")
+    probe[p + "roi_pixels"] = str(len(regions["roi"]) // 4)
+    probe[p + "padding_bytes"] = str(len(regions["padding"]))
+    probe[p + "border_guard_bytes"] = str(len(regions["border_guard"]))
+    for name, digest in region_digests(spec, case, buf).items():
+        probe[p + name] = digest
+
+    def changed(a: bytes, b: bytes) -> int:
+        return sum(1 for x, y in zip(a, b) if x != y)
+
+    probe[p + "self_roi_model_mismatch_bytes"] = str(changed(regions["roi"], model["roi"]))
+    probe[p + "self_padding_changed_bytes"] = str(changed(regions["padding"], model["padding"]))
+    probe[p + "self_border_guard_changed_bytes"] = str(
+        changed(regions["border_guard"], model["border_guard"])
+    )
+    probe[p + "self_tail_guard_changed_bytes"] = str(changed(regions["tail_guard"], model["tail_guard"]))
+
+
+def mutate_capture_byte(
+    capture: dict[str, Any],
+    case_name: str,
+    region: str,
+    index: int = 0,
+    *,
+    keep_probe_digests: bool = False,
+) -> dict[str, Any]:
+    """Flip one byte of ``region`` in the destination dump (negative control).
+
+    With ``keep_probe_digests=False`` the probe-reported digests are recomputed too, which
+    models a genuine emulator defect: the guest itself saw the wrong byte. With ``True``
+    only the transported dump changes, which models corruption between guest and host.
+    """
+    out = copy.deepcopy(capture)
+    spec = PROBE_SPECS[out["probe"]["probe_id"]]
+    case = next(c for c in spec.cases if c.name == case_name)
+    buf = bytearray(dump_bytes(out, case_name))
+    image = case.height * case.row_bytes
+    top, left, bottom, right = case.roi
+    offsets: list[int] = []
+    for o in range(len(buf)):
+        y, col = divmod(o, case.row_bytes)
+        if o >= image:
+            kind = "tail_guard"
+        elif col >= case.width * 4:
+            kind = "padding"
+        elif top <= y < bottom and left <= col // 4 < right:
+            kind = "roi"
+        else:
+            kind = "border_guard"
+        if kind == region:
+            offsets.append(o)
+    if not offsets:
+        raise ValueError(f"case {case_name} has no {region} bytes")
+    target = offsets[index % len(offsets)]
+    buf[target] ^= 0x01
+    out["dumps"][case_name] = _buf_to_dump(case, bytes(buf))
+    if not keep_probe_digests:
+        _write_case_fields(out["probe"], spec, case, bytes(buf))
+    return out
+
+
+# ----------------------------------------------------------------- per-capture checks
+
+
+@dataclass
+class Finding:
+    kind: str
+    profile: str
+    field: str
+    detail: str
+
+    def line(self) -> str:
+        return f"{self.kind} profile={self.profile} field={self.field} {self.detail}".rstrip()
+
+
+def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) -> list[Finding]:
+    """Integrity checks a single capture must pass before it may be compared."""
+    probe = capture.get("probe", {})
+    profile = store_profile or capture.get("profile", "?")
+    out: list[Finding] = []
+
+    def bad(kind: str, fld: str, detail: str) -> None:
+        out.append(Finding(kind, profile, fld, detail))
+
+    if capture.get("schema") != CAPTURE_SCHEMA:
+        bad("SCHEMA_MISMATCH", "schema", f"capture schema={capture.get('schema')!r}")
+    if probe.get("schema") != PROBE_SCHEMA:
+        bad("SCHEMA_MISMATCH", "probe.schema", f"probe schema={probe.get('schema')!r}")
+    if probe.get("probe_status") != "complete":
+        bad("INCOMPLETE_CAPTURE", "probe_status", f"value={probe.get('probe_status')!r}")
+    for key in REQUIRED_PROVENANCE:
+        value = probe.get(key)
+        if value is None or value == "":
+            bad("MISSING_PROVENANCE", key, "required provenance field absent")
+    spec = PROBE_SPECS.get(probe.get("probe_id", ""))
+    if spec is None:
+        bad("UNKNOWN_PROBE", "probe_id", f"value={probe.get('probe_id')!r}")
+        return out
+    if probe.get("input_seed") != f"0x{spec.input_seed:08x}":
+        bad("LAYOUT_MISMATCH", "input_seed", f"value={probe.get('input_seed')!r}")
+
+    route = probe.get("active_route")
+    if store_profile is not None and route != store_profile:
+        bad("STORE_ROUTE_MISMATCH", "active_route", f"capture route={route!r} filed under {store_profile}")
+    declared = probe.get("declared_route", "none")
+    if declared not in ("none", route):
+        bad("ROUTE_MISMATCH", "declared_route", f"harness declared {declared!r}, probe observed {route!r}")
+    host_fork = capture.get("host", {}).get("probe_data_fork_sha256")
+    if host_fork is not None and host_fork != probe.get("probe_sha256"):
+        bad(
+            "PROBE_IDENTITY_MISMATCH",
+            "probe_sha256",
+            f"guest hashed {probe.get('probe_sha256')} but host staged {host_fork}",
+        )
+
+    for case in spec.cases:
+        p = f"case.{case.name}."
+        for key in REQUIRED_CASE_FIELDS:
+            if p + key not in probe:
+                bad("MISSING_PROVENANCE", p + key, "required case field absent")
+        layout = {
+            "width": str(case.width),
+            "height": str(case.height),
+            "row_bytes": str(case.row_bytes),
+            "clip": ",".join(map(str, case.clip)),
+            "dst_rect": ",".join(map(str, case.dst)),
+            "src_rect": ",".join(map(str, case.src_rect)),
+            "roi": ",".join(map(str, case.roi)),
+        }
+        for key, want in layout.items():
+            if probe.get(p + key) != want:
+                bad("LAYOUT_MISMATCH", p + key, f"value={probe.get(p + key)!r} pinned={want!r}")
+        try:
+            buf = dump_bytes(capture, case.name)
+            recomputed = region_digests(spec, case, buf)
+        except CaptureError as exc:
+            bad("DUMP_INVALID", f"dump.{case.name}", str(exc))
+            continue
+        for key, digest in recomputed.items():
+            if probe.get(p + key) != digest:
+                bad(
+                    "SELF_DIGEST_MISMATCH",
+                    p + key,
+                    f"probe reported {probe.get(p + key)} but dump hashes to {digest}",
+                )
+        model = model_buffer(spec, case)
+        if buf != model:
+            off = first_difference(buf, model)
+            assert off is not None
+            y, col = divmod(off, case.row_bytes)
+            bad(
+                "MODEL_MISMATCH",
+                f"dump.{case.name}",
+                f"first differing byte offset={off} row={y} col_byte={col} "
+                f"observed=0x{buf[off]:02x} model=0x{model[off]:02x}",
+            )
+    return out
+
+
+# ------------------------------------------------------- normalization / catalogue
+
+
+def _is_protected(name: str) -> bool:
+    return any(fnmatch.fnmatchcase(name, pat) for pat in PROTECTED_PATTERNS)
+
+
+def load_allowlist(path: Path) -> list[dict[str, str]]:
+    doc = json.loads(Path(path).read_text())
+    if doc.get("schema") != NORMALIZATION_SCHEMA:
+        raise CaptureError(f"{path}: schema must be {NORMALIZATION_SCHEMA}")
+    entries = doc.get("allowlist")
+    if not isinstance(entries, list):
+        raise CaptureError(f"{path}: allowlist must be a list")
+    validate_allowlist(entries)
+    return entries
+
+
+def validate_allowlist(entries: Iterable[dict[str, str]]) -> None:
+    for entry in entries:
+        pattern = entry.get("field", "")
+        if not pattern or not entry.get("class") or not entry.get("reason"):
+            raise CaptureError(f"allowlist entry needs field, class and reason: {entry!r}")
+        if entry["class"] not in ("timestamp", "heap_pointer", "lease_or_boot_id"):
+            raise CaptureError(f"allowlist class {entry['class']!r} is not permitted")
+        # A pattern is rejected if it is itself protected, is wildcard-only, or reaches
+        # any protected field the probe actually emits; a glob broad enough to touch a
+        # digest therefore never passes.
+        reach = [n for n in _protected_corpus() if fnmatch.fnmatchcase(n, pattern)]
+        if pattern.strip("*.?") == "" or _is_protected(pattern) or reach:
+            raise CaptureError(
+                f"allowlist may not normalize protected field pattern {pattern!r} (reaches {reach[:3]})"
+            )
+
+
+@functools.lru_cache(maxsize=None)
+def _protected_corpus() -> tuple[str, ...]:
+    names: set[str] = set(REQUIRED_PROVENANCE)
+    for pid in PROBE_SPECS:
+        cap = synthesize_capture(FALLBACK, pid)
+        names |= set(cap["probe"])
+        for case, slot in cap["dumps"].items():
+            names |= {f"dump.{case}.r{i:02d}" for i in range(len(slot["rows"]))}
+            names.add(f"dump.{case}.tail")
+    return tuple(sorted(n for n in names if _is_protected(n)))
+
+
+def normalize(probe: dict[str, str], allowlist: Iterable[dict[str, str]]) -> dict[str, str]:
+    pats = [e["field"] for e in allowlist]
+    return {
+        k: ("<normalized>" if any(fnmatch.fnmatchcase(k, p) for p in pats) else v)
+        for k, v in probe.items()
+    }
+
+
+def load_catalogue(path: Path) -> list[dict[str, Any]]:
+    doc = json.loads(Path(path).read_text())
+    if doc.get("schema") != CATALOGUE_SCHEMA:
+        raise CaptureError(f"{path}: schema must be {CATALOGUE_SCHEMA}")
+    entries = doc.get("entries")
+    if not isinstance(entries, list):
+        raise CaptureError(f"{path}: entries must be a list")
+    validate_catalogue(entries)
+    return entries
+
+
+def validate_catalogue(entries: list[dict[str, Any]]) -> None:
+    seen: set[tuple[str, str, str]] = set()
+    for entry in entries:
+        missing = [k for k in CATALOGUE_REQUIRED if k not in entry or entry[k] in (None, "")]
+        if missing:
+            raise CaptureError(f"catalogue entry missing {missing}: {entry!r}")
+        if entry["status"] not in CATALOGUE_STATUSES:
+            raise CaptureError(f"catalogue status {entry['status']!r} not in {sorted(CATALOGUE_STATUSES)}")
+        if entry["profile"] not in PROFILES or entry["baseline"] not in PROFILES:
+            raise CaptureError(f"catalogue profile/baseline must be one of {PROFILES}: {entry!r}")
+        if entry["profile"] == entry["baseline"]:
+            raise CaptureError(f"catalogue entry compares a profile with itself: {entry!r}")
+        if entry["field"] in AXIS_FIELDS:
+            raise CaptureError(f"catalogue may not except axis field {entry['field']!r}")
+        key = (entry["probe_id"], entry["profile"], entry["field"])
+        if key in seen:
+            raise CaptureError(f"duplicate catalogue key {key}")
+        seen.add(key)
+
+
+# ------------------------------------------------------------------- comparison
+
+
+@dataclass
+class Comparison:
+    baseline: str
+    profile: str
+    probe_id: str
+    status: str  # MEASURED or UNMEASURED
+    fields: list[tuple[str, str, str, str]] = dc_field(default_factory=list)  # verdict, field, base, obs
+    stale: list[str] = dc_field(default_factory=list)
+    detail: str = ""
+
+    def counts(self) -> dict[str, int]:
+        out = {MATCH: 0, EXPLAINED_DIFF: 0, OPEN_DIFF: 0, UNEXPLAINED_DIFF: 0}
+        for verdict, *_ in self.fields:
+            out[verdict] += 1
+        out[STALE_EXCEPTION] = len(self.stale)
+        return out
+
+    @property
+    def failing(self) -> bool:
+        c = self.counts()
+        return any(c[v] for v in FAILING_VERDICTS)
+
+    def verdict(self) -> str:
+        if self.status == UNMEASURED:
+            return UNMEASURED
+        return "FAIL" if self.failing else "PASS"
+
+
+_ABSENT = "<absent>"
+
+
+def compare_captures(
+    baseline: dict[str, Any],
+    observed: dict[str, Any],
+    *,
+    baseline_profile: str,
+    profile: str,
+    catalogue: list[dict[str, Any]],
+    allowlist: list[dict[str, str]],
+) -> Comparison:
+    probe_id = observed["probe"].get("probe_id", "?")
+    cmp_ = Comparison(baseline_profile, profile, probe_id, "MEASURED")
+    b = normalize(baseline["probe"], allowlist)
+    o = normalize(observed["probe"], allowlist)
+    entries = {
+        e["field"]: e
+        for e in catalogue
+        if e["probe_id"] == probe_id and e["profile"] == profile and e["baseline"] == baseline_profile
+    }
+    keys = sorted((set(b) | set(o)) - AXIS_FIELDS)
+    for key in keys:
+        bv, ov = b.get(key, _ABSENT), o.get(key, _ABSENT)
+        entry = entries.get(key)
+        if bv == ov:
+            cmp_.fields.append((MATCH, key, bv, ov))
+            if entry is not None:
+                cmp_.stale.append(f"{key}: recorded {entry['expected']!r}->{entry['observed']!r} no longer differs")
+            continue
+        if entry is not None and entry["expected"] == bv and entry["observed"] == ov:
+            verdict = EXPLAINED_DIFF if entry["status"] == "accepted" else OPEN_DIFF
+            cmp_.fields.append((verdict, key, bv, ov))
+            continue
+        cmp_.fields.append((UNEXPLAINED_DIFF, key, bv, ov))
+        if entry is not None:
+            cmp_.stale.append(
+                f"{key}: recorded {entry['expected']!r}->{entry['observed']!r} but now {bv!r}->{ov!r}"
+            )
+    for key, entry in entries.items():
+        if key not in keys:
+            cmp_.stale.append(f"{key}: field absent from both captures")
+    return cmp_
+
+
+def _diff_locations(baseline: dict[str, Any], observed: dict[str, Any], key: str) -> str:
+    """For a differing case digest, name the first differing dump byte (diagnosis aid)."""
+    parts = key.split(".")
+    if len(parts) != 3 or parts[0] != "case":
+        return ""
+    try:
+        a, b = dump_bytes(baseline, parts[1]), dump_bytes(observed, parts[1])
+    except CaptureError:
+        return ""
+    off = first_difference(a, b)
+    return "" if off is None else f" first_dump_diff_offset={off}"
+
+
+# ----------------------------------------------------------------------- stores
+
+
+@dataclass
+class StoreView:
+    root: Path
+    captures: dict[str, dict[str, dict[str, Any]]]  # profile -> probe_id -> capture
+    errors: list[Finding]
+    hardware_marker: bool
+
+
+def load_capture_file(path: Path) -> dict[str, Any]:
+    try:
+        doc = json.loads(Path(path).read_text())
+    except json.JSONDecodeError as exc:
+        raise CaptureError(f"{path}: {exc}") from exc
+    if not isinstance(doc, dict) or "probe" not in doc or "dumps" not in doc:
+        raise CaptureError(f"{path}: not an api-compat capture")
+    return doc
+
+
+def load_store(root: Path) -> StoreView:
+    root = Path(root)
+    captures: dict[str, dict[str, dict[str, Any]]] = {p: {} for p in PROFILES}
+    errors: list[Finding] = []
+    marker = (root / STORE_DIRS[HARDWARE] / "UNMEASURED").is_file()
+    for profile, rel in STORE_DIRS.items():
+        d = root / rel
+        if not d.is_dir():
+            errors.append(Finding("STORE_MISSING", profile, str(rel), "store directory absent"))
+            continue
+        for path in sorted(d.glob("*.json")):
+            try:
+                cap = load_capture_file(path)
+            except CaptureError as exc:
+                errors.append(Finding("CAPTURE_INVALID", profile, path.name, str(exc)))
+                continue
+            if profile == HARDWARE:
+                errors.extend(_check_reference(cap, path))
+            elif cap.get("attestation"):
+                errors.append(
+                    Finding("STORE_CONTAMINATED", profile, path.name, "observation carries a hardware attestation")
+                )
+            errors.extend(check_capture(cap, store_profile=profile))
+            pid = cap["probe"].get("probe_id", path.stem)
+            if path.stem != pid:
+                errors.append(Finding("CAPTURE_INVALID", profile, path.name, f"file name must be {pid}.json"))
+            captures[profile][pid] = cap
+    if marker and captures[HARDWARE]:
+        errors.append(
+            Finding(
+                "STORE_CONTAMINATED",
+                HARDWARE,
+                "UNMEASURED",
+                "marker present beside a capture; remove the marker when an attested capture lands",
+            )
+        )
+    return StoreView(root, captures, errors, marker)
+
+
+def _check_reference(cap: dict[str, Any], path: Path) -> list[Finding]:
+    out = []
+    host = cap.get("host", {}) or {}
+    leaked = sorted(EMULATOR_HOST_KEYS & set(host))
+    if leaked:
+        out.append(
+            Finding("STORE_CONTAMINATED", HARDWARE, path.name, f"emulator provenance {leaked} in hardware store")
+        )
+    att = cap.get("attestation") or {}
+    missing = [k for k in ATTESTATION_REQUIRED if not att.get(k)]
+    if missing:
+        out.append(Finding("STORE_CONTAMINATED", HARDWARE, path.name, f"attestation missing {missing}"))
+    return out
+
+
+# ----------------------------------------------------------------------- report
+
+
+@dataclass
+class Report:
+    probe_id: str
+    lines: list[str]
+    failing: bool
+    hardware_measured: bool
+    guest_to_guest: str
+
+
+def build_report(
+    root: Path,
+    probe_id: str = "qd-srccopy-clipped-padded-v1",
+    *,
+    catalogue_path: Path | None = None,
+    allowlist_path: Path | None = None,
+) -> Report:
+    root = Path(root)
+    lines: list[str] = [f"API-COMPAT probe_id={probe_id} root={root}"]
+    failing = False
+    try:
+        allowlist = load_allowlist(allowlist_path or root / "normalization.json")
+        catalogue = load_catalogue(catalogue_path or root / "catalogue.json")
+    except (CaptureError, OSError, json.JSONDecodeError) as exc:
+        lines.append(f"CONFIG_INVALID {exc}")
+        lines.append("VERDICT=FAIL")
+        return Report(probe_id, lines, True, False, "FAIL")
+    store = load_store(root)
+    for err in store.errors:
+        lines.append(err.line())
+        failing = True
+
+    caps = {p: store.captures[p].get(probe_id) for p in PROFILES}
+    hw = caps[HARDWARE]
+    hardware_measured = hw is not None and not any(e.profile == HARDWARE for e in store.errors)
+    if hw is None:
+        lines.append(f"hardware_ppc_922={UNMEASURED} (no attested capture in {STORE_DIRS[HARDWARE]})")
+    for p in (FALLBACK, ACCELERATED):
+        if caps[p] is None:
+            lines.append(f"{p}={UNMEASURED} (no capture in {STORE_DIRS[p]})")
+
+    comparisons: list[Comparison] = []
+    pairs = [(HARDWARE, FALLBACK), (HARDWARE, ACCELERATED), (FALLBACK, ACCELERATED)]
+    for base_p, obs_p in pairs:
+        if caps[base_p] is None or caps[obs_p] is None:
+            missing = base_p if caps[base_p] is None else obs_p
+            comparisons.append(
+                Comparison(base_p, obs_p, probe_id, UNMEASURED, detail=f"{missing} capture absent")
+            )
+            continue
+        comparisons.append(
+            compare_captures(
+                caps[base_p],
+                caps[obs_p],
+                baseline_profile=base_p,
+                profile=obs_p,
+                catalogue=catalogue,
+                allowlist=allowlist,
+            )
+        )
+    for c in comparisons:
+        if c.status == UNMEASURED:
+            lines.append(f"COMPARE baseline={c.baseline} profile={c.profile} verdict={UNMEASURED} ({c.detail})")
+            continue
+        n = c.counts()
+        lines.append(
+            f"COMPARE baseline={c.baseline} profile={c.profile} fields={len(c.fields)} "
+            f"match={n[MATCH]} explained={n[EXPLAINED_DIFF]} open={n[OPEN_DIFF]} "
+            f"unexplained={n[UNEXPLAINED_DIFF]} stale={n[STALE_EXCEPTION]} verdict={c.verdict()}"
+        )
+        for verdict, key, bv, ov in c.fields:
+            if verdict != MATCH:
+                where = _diff_locations(caps[c.baseline], caps[c.profile], key)
+                lines.append(f"  {verdict} ({probe_id}, {c.profile}, {key}) baseline={bv} observed={ov}{where}")
+        for s in c.stale:
+            lines.append(f"  {STALE_EXCEPTION} ({probe_id}, {c.profile}) {s}")
+        failing = failing or c.failing
+    g2g = next(c for c in comparisons if c.baseline == FALLBACK)
+    lines.append(
+        f"VERDICT guest_to_guest={g2g.verdict()} "
+        f"hardware_ppc_922={'MEASURED' if hardware_measured else UNMEASURED} "
+        f"overall={'FAIL' if failing else ('PASS' if hardware_measured else 'INCOMPLETE')}"
+    )
+    return Report(probe_id, lines, failing, hardware_measured, g2g.verdict())
+
+
+# ----------------------------------------------------------------------- ingest
+
+
+def macbinary_data_fork(blob: bytes) -> bytes:
+    if len(blob) < 128 or blob[0] != 0 or blob[74] != 0:
+        raise CaptureError("not a MacBinary file")
+    length = int.from_bytes(blob[83:87], "big")
+    if 128 + length > len(blob):
+        raise CaptureError("MacBinary data fork length exceeds file")
+    return blob[128 : 128 + length]
+
+
+def ingest(
+    probe_text: str,
+    *,
+    profile: str,
+    root: Path,
+    host: dict[str, Any] | None = None,
+    attestation: dict[str, Any] | None = None,
+    probe_bin: Path | None = None,
+    write: bool = True,
+) -> tuple[dict[str, Any], list[Finding]]:
+    if profile not in PROFILES:
+        raise CaptureError(f"profile must be one of {PROFILES}")
+    parsed = parse_probe_text(probe_text)
+    host = dict(host or {})
+    if probe_bin is not None:
+        blob = Path(probe_bin).read_bytes()
+        host["probe_bin_sha256"] = hashlib.sha256(blob).hexdigest()
+        host["probe_data_fork_sha256"] = hashlib.sha256(macbinary_data_fork(blob)).hexdigest()
+    capture: dict[str, Any] = {
+        "schema": CAPTURE_SCHEMA,
+        "profile": profile,
+        "probe": parsed["probe"],
+        "dumps": parsed["dumps"],
+        "host": host,
+    }
+    if profile == HARDWARE:
+        capture["attestation"] = attestation or {}
+        findings = _check_reference(capture, Path(f"{profile}.json"))
+    elif attestation:
+        raise CaptureError("attestations belong to hardware-ppc-922 captures only")
+    else:
+        findings = []
+    findings += check_capture(capture, store_profile=profile)
+    if write and not findings:
+        dest = Path(root) / STORE_DIRS[profile] / f"{capture['probe']['probe_id']}.json"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(capture, indent=1, sort_keys=True) + "\n")
+    return capture, findings
+
+
+# -------------------------------------------------------------------------- CLI
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    rep = sub.add_parser("report", help="compare every store and print verdicts")
+    rep.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    rep.add_argument("--probe-id", default="qd-srccopy-clipped-padded-v1")
+    rep.add_argument("--catalogue", type=Path)
+    rep.add_argument("--allowlist", type=Path)
+    rep.add_argument(
+        "--require-hardware",
+        action="store_true",
+        help="exit 2 when the hardware reference is UNMEASURED",
+    )
+    ing = sub.add_parser("ingest", help="validate a probe output and file it in its store")
+    ing.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    ing.add_argument("--profile", required=True, choices=PROFILES)
+    ing.add_argument("--probe-output", type=Path, required=True)
+    ing.add_argument("--host-json", type=Path)
+    ing.add_argument("--attestation", type=Path)
+    ing.add_argument("--probe-bin", type=Path)
+    args = ap.parse_args(argv)
+
+    if args.cmd == "report":
+        report = build_report(
+            args.root, args.probe_id, catalogue_path=args.catalogue, allowlist_path=args.allowlist
+        )
+        print("\n".join(report.lines))
+        if report.failing:
+            return 1
+        if args.require_hardware and not report.hardware_measured:
+            return 2
+        return 0
+
+    host = json.loads(args.host_json.read_text()) if args.host_json else None
+    att = json.loads(args.attestation.read_text()) if args.attestation else None
+    try:
+        _, findings = ingest(
+            args.probe_output.read_text(errors="replace"),
+            profile=args.profile,
+            root=args.root,
+            host=host,
+            attestation=att,
+            probe_bin=args.probe_bin,
+        )
+    except CaptureError as exc:
+        print(f"INGEST_REFUSED {exc}")
+        return 1
+    for f in findings:
+        print(f.line())
+    print("INGEST_REFUSED" if findings else f"INGESTED profile={args.profile}")
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
