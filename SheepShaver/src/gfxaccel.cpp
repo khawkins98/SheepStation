@@ -42,7 +42,14 @@
 
 extern "C" volatile uint32_t g_ns_boot_generation;
 #if NS_ENABLE_DIAGNOSTICS
-extern void ns_rpc_register_qd_profile_phase_hook(void (*fn)(int, uint64_t));
+// Weak no-op fallback so standalone gfxaccel.cpp harnesses (e.g.
+// test_video_mode_policy.py) link cleanly without rpc_server.cpp; the full
+// emulator links rpc_server.cpp's strong definition.
+extern "C" __attribute__((weak)) void ns_rpc_register_qd_profile_phase_hook(
+    void (*fn)(int, uint64_t))
+{
+	(void)fn;
+}
 #endif
 
 namespace {
@@ -1324,7 +1331,7 @@ void NQDResetForRestart(void)
 }
 
 #if NS_ENABLE_DIAGNOSTICS
-void NQDOnProfilePhase(int action, uint64_t epoch)
+extern "C" void NQDOnProfilePhase(int action, uint64_t epoch)
 {
 	if (!MachineSheepStationDisplayEnabled() &&
 	    s_stats.attempts_total == 0 &&

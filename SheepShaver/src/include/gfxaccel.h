@@ -52,7 +52,7 @@ extern void NQDResetForRestart(void);
 // Read-only phase snapshot hook invoked by RPC_METHOD_PROFILE_PHASE (START=1,
 // STOP=2) so startup patterned-fill counters are separated from steady-state
 // interaction windows without altering admission or drawing semantics.
-extern void NQDOnProfilePhase(int action, uint64_t epoch);
+extern "C" void NQDOnProfilePhase(int action, uint64_t epoch);
 #endif
 
 #endif /* GFXACCEL_H */

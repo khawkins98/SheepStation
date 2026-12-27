@@ -1127,7 +1127,7 @@ extern "C" int ns_request_jit_profile_phase(int action, uint64 *epoch);
 // rpc_server.cpp unit-test harnesses do not need to include gfxaccel.h or link
 // gfxaccel.cpp.
 static std::atomic<void (*)(int, uint64_t)> ns_rpc_qd_profile_phase_hook{nullptr};
-void ns_rpc_register_qd_profile_phase_hook(void (*fn)(int, uint64_t)) {
+extern "C" void ns_rpc_register_qd_profile_phase_hook(void (*fn)(int, uint64_t)) {
 	ns_rpc_qd_profile_phase_hook.store(fn, std::memory_order_release);
 }
 
