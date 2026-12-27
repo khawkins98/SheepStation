@@ -125,6 +125,8 @@ template<class... A> void ns_loader_read_instruction(A...){}
 template<class... A> void ns_icount_add(A...){}
 class powerpc_cpu {
 public:powerpc_registers r;
+struct { uintptr_t start = 0, end = 0; } cache_range;
+void execute_invalidate_cache_range(uint32, uint32) {}
 static constexpr bool guest_vector_foreign(){return false;}
 void guest_vector_enter(uint32,const ExcTransition &,const char *){std::abort();}
 powerpc_registers &regs(){return r;}powerpc_registers *regs_ptr(){return &r;}

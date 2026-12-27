@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -354,11 +355,14 @@ def main() -> int:
 
     passed = failed = 0
 
+    run_jit = platform.machine() in ("arm64", "aarch64")
+    modes = ("interp", "jit") if run_jit else ("interp",)
+
     def check_case(name: str, words: list[int], expect: dict[str, str], extra_env=None,
                    require_jit_native: bool = True):
         nonlocal passed, failed
         dumps = {}
-        for mode in ("interp", "jit"):
+        for mode in modes:
             rc, out, rd = run_hex(args.binary, words, mode == "jit", extra_env)
             errs = []
             if rc != 0:
@@ -380,11 +384,12 @@ def main() -> int:
             else:
                 passed += 1
                 print(f"PPC-MMU-EXC {name}.{mode} PASS")
-        if dumps["interp"] != dumps["jit"]:
-            failed += 1
-            print(f"PPC-MMU-EXC {name}.cross FAIL interp != jit REGDUMP", file=sys.stderr)
-        else:
-            passed += 1
+        if run_jit:
+            if dumps["interp"] != dumps["jit"]:
+                failed += 1
+                print(f"PPC-MMU-EXC {name}.cross FAIL interp != jit REGDUMP", file=sys.stderr)
+            else:
+                passed += 1
 
     # 1. Deferred icbi coherency (NO isync!) across all context-sync & MMU ops
     for kind in ("mtmsr", "rfi", "mtsr", "mtsrin", "tlbie", "tlbia", "mtsdr1", "mtibat", "mtdbat"):

@@ -97,6 +97,8 @@ template<class...T>static void ns_wp3_srr_write_after(T...){}
 namespace wp4_ext_trial {bool active=false,context_open=false;template<class...T>void context_exception(T...){} }
 class powerpc_cpu {
 public:powerpc_registers r;unsigned depth=1;bool published=true;
+struct { uintptr_t start = 0, end = 0; } cache_range;
+void execute_invalidate_cache_range(uint32, uint32) {}
 void *regs_for_jit(){return &r;}powerpc_registers &regs(){return r;}powerpc_registers *regs_ptr(){return &r;}
 uint32 &pc(){return r.pc;}uint32 &lr(){return r.lr;}uint32 &gpr(unsigned i){return r.gpr[i];}
 uint32 &sprg_reg(unsigned i){return r.sprg[i];}uint32 &srr0_reg(){return r.srr0;}uint32 &srr1_reg(){return r.srr1;}
