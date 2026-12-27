@@ -457,11 +457,9 @@ mod tests {
             b1.request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ShareScreen, &|| false)
         });
         // Wait until prompt appears.
-        for _ in 0..50 {
-            if !broker.pending_prompts().is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while broker.pending_prompts().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
         }
         let pending = broker.pending_prompts();
         assert_eq!(pending.len(), 1);
@@ -470,7 +468,23 @@ mod tests {
         let h2 = std::thread::spawn(move || {
             b2.request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ShareScreen, &|| false)
         });
-        std::thread::sleep(Duration::from_millis(20));
+        // Wait until the second caller has joined the in-flight entry before responding.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let waiters = {
+                let guard = broker.inner.lock().unwrap();
+                guard
+                    .active
+                    .values()
+                    .next()
+                    .and_then(|e| e.0.lock().ok().map(|entry| entry.waiters))
+                    .unwrap_or(0)
+            };
+            if waiters == 2 || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(broker.pending_prompts().len(), 1);
 
         broker.respond(&req_id, ConsentDecision::AllowSession).unwrap();
