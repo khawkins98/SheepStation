@@ -440,7 +440,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [HFS checker](https://github.com/jpep-in/okapia/commit/a5405af47f23e53ff1f8427fb0879c8b966cc849).
 - **Eric Butler**, [AfterTalk](https://github.com/codebutler/AfterTalk): dual-fork and Finder
   metadata round-trip checks with truncated resource-map rejection
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/211),
+  [File Manager pilot](https://github.com/khawkins98/SheepStation/pull/265)).
   Source: [archive and HFS support](https://github.com/codebutler/AfterTalk/commit/892527c93de30d3e9072981535b4bd9f554e5c28).
 - **jarreboum**, [Retro68](https://github.com/jarreboum/Retro68): `Rez` nested-include dependency
   tracking contracts ([our tests](https://github.com/khawkins98/SheepStation/pull/211)) and live
@@ -544,7 +545,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   compatibility-suite design
   ([pilot](https://github.com/khawkins98/SheepStation/pull/235),
   [strict checks and Anchor B](https://github.com/khawkins98/SheepStation/pull/250),
-  [Sound Manager pilot](https://github.com/khawkins98/SheepStation/pull/254)).
+  [Sound Manager pilot](https://github.com/khawkins98/SheepStation/pull/254),
+  [File Manager pilot](https://github.com/khawkins98/SheepStation/pull/265)).
   Source: [`jit_leaf.h`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/src/interp/jit_leaf.h),
   [`metal-gl.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/metal-gl.md#L145-L147),
   [`check_lion.py`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/tests/check_lion.py),
