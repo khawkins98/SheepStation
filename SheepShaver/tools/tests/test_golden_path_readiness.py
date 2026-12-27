@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 import sys as _ns_sys; from pathlib import Path as _NsPath; _ns_tools = str(_NsPath(__file__).resolve().parents[1]); _ns_tools in _ns_sys.path or _ns_sys.path.insert(0, _ns_tools)
-from sheeplib import assets, golden_path, preflight
+from sheeplib import assets, golden_path, preflight, readiness
 
 
 class GoldenPathReadinessTests(unittest.TestCase):
@@ -132,6 +132,7 @@ class GoldenPathReadinessTests(unittest.TestCase):
             preflight.Check("frontend-toolchain", preflight.WARN),
             preflight.Check("gui-session", preflight.WARN),
             preflight.Check("compile-cache", preflight.WARN, scope=preflight.SCOPE_BUILD),
+            preflight.Check("rust-compile-cache", preflight.WARN, scope=preflight.SCOPE_BUILD),
         ]
         self.assertEqual([c.name for c in golden_path.blockers(checks)],
                          ["configured", "frontend-toolchain", "gui-session"])
@@ -361,6 +362,73 @@ class GoldenReceiptSummaryTests(unittest.TestCase):
             self.assertIsNone(golden_path.receipt_summary(root))
             self.write_receipt(root, "/x", status="FAIL")
             self.assertIsNone(golden_path.receipt_summary(root))
+
+
+class RustCompileCacheTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.machinery
+        import importlib.util
+        tools = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_loader(
+            "sheep_cli_rust_cache",
+            importlib.machinery.SourceFileLoader("sheep_cli_rust_cache", str(tools / "core/sheep")))
+        cls.sheep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.sheep)
+
+    def test_sccache_present_is_ok(self):
+        with patch("sheeplib.readiness.shutil.which", return_value="/opt/homebrew/bin/sccache") as which:
+            ch = readiness.check_rust_compile_cache()
+        which.assert_called_once_with("sccache")
+        self.assertEqual(ch.name, "rust-compile-cache")
+        self.assertEqual(ch.status, preflight.OK)
+        self.assertEqual(ch.scope, preflight.SCOPE_BUILD)
+        self.assertFalse(ch.blocking)
+        self.assertIn("/opt/homebrew/bin/sccache", ch.detail)
+
+    def test_sccache_absent_warns_without_blocking_golden_or_non_rust_readiness(self):
+        import contextlib
+        import io
+        with patch("sheeplib.readiness.shutil.which", return_value=None) as which:
+            ch = readiness.check_rust_compile_cache()
+        which.assert_called_once_with("sccache")
+        self.assertEqual(ch.name, "rust-compile-cache")
+        self.assertEqual(ch.status, preflight.WARN)
+        self.assertEqual(ch.scope, preflight.SCOPE_BUILD)
+        self.assertFalse(ch.blocking)
+        self.assertIn("brew install sccache", ch.remedy)
+
+        # Golden readiness must not block when sccache is absent.
+        golden_checks = [preflight.Check(name, preflight.OK) for name in golden_path.PREREQUISITES]
+        golden_checks.append(ch)
+        self.assertEqual(golden_path.blockers(golden_checks), [])
+
+        # Non-Rust boot readiness (`sheep doctor`) must still exit 0 when sccache is absent.
+        ok = preflight.Check("stub", preflight.OK, "ready")
+        out = io.StringIO()
+        with patch("sheeplib.readiness.shutil.which", return_value=None), \
+                patch.object(self.sheep.readiness_mod, "check_configured", return_value=ok), \
+                patch.object(self.sheep.readiness_mod, "check_binary", return_value=[]), \
+                patch.object(self.sheep.readiness_mod, "check_dylibs", return_value=[]), \
+                patch.object(self.sheep.readiness_mod, "check_sheepssl", return_value=ok), \
+                patch.object(self.sheep.readiness_mod, "check_compile_cache", return_value=ok), \
+                patch.object(self.sheep.readiness_mod, "check_rage128ps_assets", return_value=[]), \
+                patch.object(self.sheep.readiness_mod, "check_gui_session", return_value=ok), \
+                patch.object(self.sheep.assets_mod, "resolve_all", return_value={}), \
+                patch.object(self.sheep.rom_media_mod, "identify",
+                             side_effect=self.sheep.rom_media_mod.RomMediaError("no installer")), \
+                patch.object(self.sheep, "check_prefs", return_value=ok), \
+                patch.object(self.sheep, "check_frontend_toolchain", return_value=ok), \
+                patch.object(self.sheep.dumps_mod, "doctor_check", return_value=ok), \
+                patch.object(self.sheep.readiness_e2e_mod, "all_checks", return_value=[]), \
+                patch.object(self.sheep.golden_path_mod, "receipt_summary",
+                             return_value=("receipt", False)), \
+                contextlib.redirect_stdout(out):
+            rc = self.sheep.cmd_doctor(SimpleNamespace(
+                require=preflight.SCOPE_BOOT, deep=False, fix=False))
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("rust-compile-cache", out.getvalue())
+        self.assertIn("brew install sccache", out.getvalue())
 
 
 if __name__ == "__main__":

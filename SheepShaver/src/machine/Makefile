@@ -617,7 +617,7 @@ test_mmio_machfault: tests/test_mmio_machfault.cpp mmio_machfault.cpp mmio_bus.c
 
 test_mmio_guest_page_boundary: tests/test_mmio_guest_page_boundary.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp \
     ../include/mmio_bus.h ../include/a64_mmio_decode.h
-	$(call link_with_deps,,tests/test_mmio_guest_page_boundary.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp machine_profile.cpp)
+	$(call link_with_deps,-pthread,tests/test_mmio_guest_page_boundary.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp machine_profile.cpp)
 
 test_virt_clock: tests/test_virt_clock.cpp virt_clock.cpp ../include/virt_clock.h ../include/ns_virt_tick.h
 	$(call link_with_deps,,tests/test_virt_clock.cpp virt_clock.cpp)

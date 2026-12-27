@@ -124,7 +124,7 @@ team makeups, and operating rules 1-10 live in
 1. **Pick the narrowest eligible gate tier** (`tools/gates.sh auto` or [`CONTRIBUTING.md#build-and-gate-selection`](../../CONTRIBUTING.md#build-and-gate-selection)); never set `NS_GATES_SKIP_HOST_LOCK=1`.
 2. **Iterate fast; gate once *after* red-team review** (bundle cosmetic fixes before the single
    branch-tip gate, or defer to a follow-up).
-3. **Match host lock capacity:** `<= 3` active writers, `<= 3` concurrent shared-lock `gates.sh`
+3. **Match host lock capacity:** `<= 3` active writers, `<= 2` concurrent shared-lock `gates.sh`
    runs, serialize GUI WebView tours on `/tmp/ns-gui-lock`.
 4. **Never re-gate** on PR-body edits, `.md`-only edits (`tools/gates.sh docs` or the 5 doc
    scripts), or unrelated `main` movement.

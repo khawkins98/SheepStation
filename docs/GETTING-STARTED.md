@@ -90,6 +90,12 @@ Pass `--without-sheepssl` to omit it; see
   an object). `sheep doctor` reports `compile-cache`, and `ccache -s` shows the hit rate. The native
   NVRAM creator (`make -C SheepShaver nvram-creator`) uses a separate content-keyed cache rather
   than a shared `CARGO_TARGET_DIR` (see [TESTING.md](TESTING.md#native-nvram-on-the-ordinary-922-lanes)).
+- **Rust compile cache (`sccache`).** `brew bundle --file=Brewfile` also installs `sccache`
+  (optional; `brew install sccache`). `SheepStation` Cargo scripts
+  ([`SheepStation/tools/with-sccache.sh`](../SheepStation/tools/with-sccache.sh)) enable
+  `RUSTC_WRAPPER=sccache` automatically when `sccache` is on `PATH`, falling back to uncached
+  builds when absent. `sheep doctor` reports `rust-compile-cache`, and `sccache --show-stats` shows
+  the hit rate.
 - **Video backend (SDL3 only).** `configure` uses **SDL 3.x** (`sdl3`
   pkg-config module; `brew install sdl3`, tested with `3.4.10`). SDL3 is boot-verified: it links
   `libSDL3.0.dylib`, and Mac OS 8.6 boots to Finder (verified 2026-06-04). There is no

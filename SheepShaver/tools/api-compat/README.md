@@ -1,9 +1,16 @@
 # Mac OS 9 API compatibility comparator
 
-Issue [#205](https://github.com/khawkins98/NewSheep/issues/205) Section 9 Workstream A pilot. This
-directory compares captures of the trap-free
-[`ApiCompatProbe`](../api-compat-probe/README.md) across separated stores. Each remaining
-difference must either be explained in a catalogue or fail. The structure follows the
+Issue [#205](https://github.com/khawkins98/NewSheep/issues/205) Section 9 Workstream A/B API
+compatibility harness. This directory compares captures of trap-free portable guest probes across
+separated stores:
+
+- [`ApiCompatProbe`](../api-compat-probe/README.md) (`qd-srccopy-clipped-padded-v1`): clipped
+  offscreen QuickDraw `srcCopy` with padded rows;
+- [`ApiCompatSoundProbe`](../api-compat-sound-probe/README.md) (`snd-mgr-channel-callback-v1`):
+  Sound Manager version, channel lifecycle, 16-bit/8-bit PCM ownership, callback order,
+  `flushCmd`/`quietCmd`, and invalid-call `OSErr` behavior.
+
+Each remaining difference must either be explained in a catalogue or fail. The structure follows the
 "documented difference" approach that 32Silicon describes in
 [`docs/lion.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/lion.md)
 (see [`docs/dev/32SILICON-STUDY.md`](../../../docs/dev/32SILICON-STUDY.md)).
@@ -12,10 +19,10 @@ difference must either be explained in a catalogue or fail. The structure follow
 
 | Path | Contents |
 |---|---|
-| `api_compat.py` | Parser, analytic `srcCopy` model, per-capture checks, comparator, report and `ingest` CLI |
+| `api_compat.py` | Parser, analytic QuickDraw `srcCopy` and Sound Manager models, per-capture checks, comparator, `stage-run`/`check-repeats`, report and `ingest` CLI |
 | `references/hardware-ppc-922/` | Physical PowerPC Mac OS 9.2.2 captures only, each with an operator attestation. Currently an `UNMEASURED` marker |
-| `observations/sheepstation-guest-fallback/` | SheepStation Display with `NS_SHEEPSTATION_DISPLAY_ACCEL=off` |
-| `observations/sheepstation-accelerated/` | SheepStation Display with `NS_SHEEPSTATION_DISPLAY_ACCEL=on` |
+| `observations/sheepstation-guest-fallback/` | SheepStation guest fallback (`NS_SHEEPSTATION_DISPLAY_ACCEL=off` for QuickDraw; stock guest Mac OS 9.2.2 Sound Manager over emulated Core99 AWACS for Sound Manager) |
+| `observations/sheepstation-accelerated/` | SheepStation host-native accelerated path (`NS_SHEEPSTATION_DISPLAY_ACCEL=on` for QuickDraw; `UNMEASURED` for Sound Manager since native Sound Manager mixing is not implemented) |
 | `normalization.json` | Explicit allowlist of fields that may differ: timestamps, heap base pointers, and lease or boot IDs |
 | `catalogue.json` | Difference catalogue |
 
@@ -68,8 +75,9 @@ which fails).
 To compare everything in the stores:
 
 ```sh
-python3 SheepShaver/tools/api-compat/api_compat.py report            # exit 1 on any failure
-python3 SheepShaver/tools/api-compat/api_compat.py report --require-hardware  # exit 2 unless all 3 profiles match
+python3 SheepShaver/tools/api-compat/api_compat.py report                                         # QuickDraw (default)
+python3 SheepShaver/tools/api-compat/api_compat.py report --probe-id snd-mgr-channel-callback-v1  # Sound Manager
+python3 SheepShaver/tools/api-compat/api_compat.py report --require-hardware                      # exit 2 unless all 3 profiles match
 ```
 
 Before ingesting a physical PowerPC Mac OS 9.2.2 reference, preserve at least two raw repeats and
@@ -107,6 +115,16 @@ The runner accepts a route only with these witnesses:
 
 The QD2D counters cover the whole boot. They show that the accelerated route was armed and completed
 BitBlts, but not that each probe `CopyBits` was admitted.
+
+To run the live 9.2.2 `v02.28` Sound Manager capture (2 repeats staged via `stage-run` and verified
+via `check-repeats`, capturing silent `SDL/disk` audio receipts, filing only
+`observations/sheepstation-guest-fallback/snd-mgr-channel-callback-v1.json` while keeping
+`hardware-ppc-922` and `sheepstation-accelerated` `UNMEASURED`):
+
+```sh
+SheepShaver/tools/ns-boot-lock.sh shared --purpose "api-compat sound pilot" -- \
+  SheepShaver/e2e/.venv/bin/python SheepShaver/tools/api-compat/run_sound_live_922.py --run-dir /path/to/private/run
+```
 
 Tests: `SheepShaver/tools/tests/test_api_compat.py` (registered in
 `SheepShaver/mk/test-tools-ci.txt`).

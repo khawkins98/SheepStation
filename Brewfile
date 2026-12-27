@@ -20,6 +20,7 @@ brew "pkgconf"        # configure.ac uses PKG_CHECK_MODULES (SDL3)
 brew "sdl3"           # video/audio backend (the only one; configure has no SDL2 option)
 brew "vde"            # libvdeplug.h for --with-vdeplug (configure default: yes)
 brew "ccache"         # optional; SheepShaver/tools/ns-ccache shares one cache across worktrees
+brew "sccache"        # optional; SheepStation/tools/with-sccache.sh caches Cargo builds
 
 # --- Test and tooling ---------------------------------------------------------
 # Node 26 (Active LTS; CI uses 26). link: true keeps `node` on PATH even if Homebrew later makes

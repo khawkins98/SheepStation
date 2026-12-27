@@ -3,7 +3,7 @@
 
 One audited implementation shared by:
   - /tmp/ns-boot-flock   (unified shared/exclusive boot pool; default cap 6)
-  - /tmp/ns-gates-lock   (shared/exclusive host gate lock; default cap 3)
+  - /tmp/ns-gates-lock   (shared/exclusive host gate lock; default cap 2)
   - /tmp/ns-gui-lock     (exclusive macOS desktop-focus lock for WebView/GUI journeys)
   - sse2e/ports.py       (per-run VNC and WebDriver port locks)
 
@@ -1472,7 +1472,7 @@ def main(argv: list[str] | None = None) -> int:
     p_hold = sub.add_parser("hold-for-parent", help="Hold lock until parent exits")
     p_hold.add_argument("--root", required=True)
     p_hold.add_argument("--mode", choices=("shared", "exclusive"), required=True)
-    p_hold.add_argument("--cap", type=int, default=3)
+    p_hold.add_argument("--cap", type=int, default=2)
     p_hold.add_argument("--parent-pid", type=int, required=True)
     p_hold.add_argument("--status-file", required=True)
     p_hold.add_argument("--tier", default="")
