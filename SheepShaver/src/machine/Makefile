@@ -225,7 +225,8 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_dev_ata_dbdma_bridge
 	./test_dev_atapi_dma
 	./test_dev_ata_disk_dma
-	./test_dev_usb_ohci
+	NS_USB_HID_16BIT=1 ./test_dev_usb_ohci
+	NS_USB_HID_16BIT=0 ./test_dev_usb_ohci
 	./test_usb_mass_storage
 	./test_dev_gmac
 	./test_dev_pci_config
@@ -283,7 +284,8 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_edge_release
 	./test_edge_release_over_adb
 	./test_overcap_policy
-	./test_usb_hid_mouse
+	NS_USB_HID_16BIT=1 ./test_usb_hid_mouse
+	NS_USB_HID_16BIT=0 ./test_usb_hid_mouse
 	./test_usb_hid_gamepad
 	./test_mouse_button_queue
 	./test_usb_pointer_convergence
@@ -323,9 +325,11 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_guest_vec_route
 	./test_host_battery
 	./test_dev_pmu
-	./test_vm_snapshot
+	NS_USB_HID_16BIT=1 ./test_vm_snapshot
+	NS_USB_HID_16BIT=0 ./test_vm_snapshot
 	./test_ram_cow_alias
-	./test_newworld_device_save_restore
+	NS_USB_HID_16BIT=1 ./test_newworld_device_save_restore
+	NS_USB_HID_16BIT=0 ./test_newworld_device_save_restore
 	./test_cpu_mmu_snapshot
 	./test_cpu_pace
 	./test_classic_watch

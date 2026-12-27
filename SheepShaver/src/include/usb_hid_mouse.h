@@ -23,10 +23,9 @@
  *  scheduling and interrupts. Keeping that boundary lets unit tests drive the device
  *  without an emulator while live boots prove the complete native Mac OS path.
  *
- *  REPORT FORMAT. Both protocols use the standard three-byte buttons/X8/Y8 boot-mouse
- *  layout. Mac OS 9.2.1's disk HID stack parses this descriptor, selects report protocol,
- *  and has moved/clicked the Finder cursor through native OHCI transfers. Do not widen
- *  the layout without a new live A/B.
+ *  REPORT FORMAT. #270 keeps the boot interface for Apple driver matching.
+ *  Report protocol defaults to signed 16-bit X/Y on 9.2.2. Boot protocol
+ *  and the rollback descriptor retain the three-byte 9.2.1 layout.
  *
  *  ⚠ THAT CLAIM IS MEDIA-DEPENDENT, AND THE OMISSION COST A DAY (#574).
  *
@@ -46,6 +45,8 @@
 #define USB_HID_MOUSE_H
 
 #include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include "mouse_button_queue.h"
 #include "usb_pointer_convergence.h"
@@ -72,15 +73,13 @@
 #define UHM_REQ_SET_PROTOCOL     0x0B   /* HID class: 0=boot, 1=report */
 #define UHM_REQ_GET_PROTOCOL     0x03
 
-/* EP0 is eight bytes for USB 1.x. Endpoint 1 is the exact three-byte interrupt
- * report, at 10 ms (100 Hz -- well inside
- * what the ADB bus could ever manage, and raisable to 1 ms if the guest asks). */
 #define UHM_EP0_MAXPKT           8
 #define UHM_EP_IN                0x81
 #define UHM_EP_MAXPKT            3
 #define UHM_EP_INTERVAL_MS       10
 
-/* Report: buttons(1) + dx(1) + dy(1) = 3 bytes in both protocols. */
+/* Legacy and boot reports share the narrow layout. */
+#define UHM_WIDE_REPORT_LEN      5
 #define UHM_REPORT_LEN           3
 #define UHM_BOOT_REPORT_LEN      3
 
@@ -104,10 +103,11 @@ typedef struct {
 	 * loss channel counted NOWHERE, and a 120532-unit loss read as zero for it). */
 	uint64_t units_in, units_out, reports_sent;
 	uint64_t units_superseded; /* pending target correction replaced/retired */
-	uint64_t clamped_reports;  /* an axis exceeded the 8-bit field this poll */
+	uint64_t clamped_reports;  /* an axis exceeded the active field this poll */
 	struct NsPointerTrace *pointer_trace; /* optional observer; never touched by report generation */
-	int8_t   last_report_dx;   /* last motion deltas emitted by usb_hid_mouse_report */
-	int8_t   last_report_dy;
+	int16_t  last_report_dx;   /* last motion deltas emitted by usb_hid_mouse_report */
+	int16_t  last_report_dy;
+	uint32_t last_td_len;      /* successful interrupt IN capacity, diagnostics only */
 	UsbPtrConvergence conv;
 } UsbHidMouse;
 
@@ -142,6 +142,28 @@ static const uint8_t uhm_report_descriptor[] = {
 	0xC0,              /*   End Collection                  */
 	0xC0               /* End Collection                    */
 };
+
+/* Share the button and usage prefix verbatim with the rollback descriptor. */
+static const uint8_t uhm_wide_axes[] = {
+	0x16, 0x00, 0x80,  /* Logical Minimum (-32768) */
+	0x26, 0xff, 0x7f,  /* Logical Maximum (32767) */
+	0x75, 0x10, 0x95, 0x02,  /* two 16-bit fields */
+	0x81, 0x06, 0xc0, 0xc0   /* relative, end both collections */
+};
+enum { UHM_AXIS_OFFSET = 38, UHM_WIDE_DESC_LEN = UHM_AXIS_OFFSET + sizeof(uhm_wide_axes) };
+
+/* External inline linkage shares one latch across OHCI and snapshot translation
+ * units. A reset or SET_PROTOCOL must never change the enumerated endpoint. */
+inline bool usb_hid_mouse_wide()
+{
+	static const bool enabled = [] {
+		const char *value = getenv("NS_USB_HID_16BIT");
+		const bool wide = !value || strcmp(value, "0") != 0;
+		fprintf(stderr, "[USB-HID] hid16=%d (NS_USB_HID_16BIT)\n", wide);
+		return wide;
+	}();
+	return enabled;
+}
 
 /* DIAGNOSTIC-ONLY identity override (#574). NOT a fix, NOT default-on, and must
  * never be landed as one.
@@ -286,20 +308,17 @@ static inline bool usb_hid_mouse_auto_fallback_needed(const UsbHidMouse *m,
 	return auto_mode && usb_selected && !m->configured && delivery_required_now;
 }
 
-/* Build one input report. Returns UHM_REPORT_LEN in report protocol,
- * UHM_BOOT_REPORT_LEN in boot protocol, or 0 if there is
- * nothing to report -- an interrupt endpoint with no change must NAK rather than send
- * a zero report, or the guest sees a continuous stream of "no movement" events.
- *
- * Motion beyond the 8-bit field is CARRIED, not dropped. That is the substantive
- * difference from the ADB path: there the surplus was discarded (measured: 120532
- * units in one session, ~52% of input), because a real ADB mouse cannot bank motion
- * and the report field is only 7 bits. Here the field is wide enough that clamping is
- * can require several polls to drain, so preserving the remainder is load-bearing.
- */
+static inline int usb_hid_mouse_report_length(const UsbHidMouse *m)
+{
+	return m->protocol == 1 && usb_hid_mouse_wide() ? UHM_WIDE_REPORT_LEN : UHM_BOOT_REPORT_LEN;
+}
+
+/* NAK idle or undersized polls before consuming any button edge or motion.
+ * Excess motion is carried to the next poll in either protocol. */
 static inline int usb_hid_mouse_report(UsbHidMouse *m, uint8_t *out, int out_max)
 {
-	const int report_len = UHM_REPORT_LEN;
+	const int report_len = usb_hid_mouse_report_length(m);
+	const bool wide = report_len == UHM_WIDE_REPORT_LEN;
 	if (out_max < report_len)
 		return 0;
 	/* Report on motion OR a button transition. Reporting only on motion would swallow
@@ -312,8 +331,8 @@ static inline int usb_hid_mouse_report(UsbHidMouse *m, uint8_t *out, int out_max
 	if (!moved && !buttons_changed)
 		return 0;
 
-	const int32_t LO = -127;
-	const int32_t HI = 127;
+	const int32_t LO = wide ? -32768 : -127;
+	const int32_t HI = wide ? 32767 : 127;
 	int32_t sx = m->dx, sy = m->dy;
 	if (sx > HI) { sx = HI; m->clamped_reports++; }
 	if (sx < LO) { sx = LO; m->clamped_reports++; }
@@ -321,15 +340,21 @@ static inline int usb_hid_mouse_report(UsbHidMouse *m, uint8_t *out, int out_max
 	if (sy < LO) { sy = LO; m->clamped_reports++; }
 
 	out[0] = report_buttons;
-	out[1] = (uint8_t)(int8_t)sx;
-	out[2] = (uint8_t)(int8_t)sy;
+	out[1] = (uint8_t)sx;
+	if (wide) {
+		out[2] = (uint8_t)((uint16_t)sx >> 8);
+		out[3] = (uint8_t)sy;
+		out[4] = (uint8_t)((uint16_t)sy >> 8);
+	} else {
+		out[2] = (uint8_t)sy;
+	}
 
 	m->dx -= sx;                /* carry the remainder, never discard it */
 	m->dy -= sy;
 	m->wheel = 0;
 	m->last_buttons = report_buttons;
-	m->last_report_dx = (int8_t)sx;
-	m->last_report_dy = (int8_t)sy;
+	m->last_report_dx = (int16_t)sx;
+	m->last_report_dy = (int16_t)sy;
 	m->units_out += (uint64_t)((sx < 0 ? -sx : sx) + (sy < 0 ? -sy : sy));
 	m->reports_sent++;
 	return report_len;
@@ -368,12 +393,25 @@ static inline int usb_hid_mouse_control(UsbHidMouse *m,
 	}
 	if (type == 0 && bRequest == UHM_REQ_GET_DESCRIPTOR && in) {
 		const uint8_t dt = (uint8_t)(wValue >> 8);
+		if (out_max < 0) return -1;
+		uint8_t descriptor[UHM_WIDE_DESC_LEN];
 		const uint8_t *src = NULL;
 		int len = 0;
 		if (dt == UHM_DESC_DEVICE) {
 			src = uhm_device_descriptor; len = (int)sizeof(uhm_device_descriptor);
 		} else if (dt == UHM_DESC_CONFIG) {
 			src = uhm_config_descriptor; len = (int)sizeof(uhm_config_descriptor);
+			if (usb_hid_mouse_wide()) {
+				memcpy(descriptor, src, len);
+				descriptor[25] = UHM_WIDE_DESC_LEN;
+				descriptor[31] = UHM_WIDE_REPORT_LEN;
+				src = descriptor;
+			}
+		} else if (dt == UHM_DESC_HID_REPORT && usb_hid_mouse_wide()) {
+			memcpy(descriptor, uhm_report_descriptor, UHM_AXIS_OFFSET);
+			memcpy(descriptor + UHM_AXIS_OFFSET, uhm_wide_axes, sizeof(uhm_wide_axes));
+			src = descriptor;
+			len = sizeof(descriptor);
 		} else if (dt == UHM_DESC_HID_REPORT) {
 			src = uhm_report_descriptor; len = (int)sizeof(uhm_report_descriptor);
 		} else {
@@ -399,7 +437,19 @@ static inline int usb_hid_mouse_control(UsbHidMouse *m,
 		out[0] = m->configured ? 1 : 0;
 		return 1;
 	}
-	if (type == 1 && bRequest == UHM_REQ_SET_PROTOCOL && !in) {
+	/* GET_REPORT samples current buttons. Relative axes have no persistent
+	 * position, and EP0 must not steal pending interrupt motion or edges. */
+	if (bmRequestType == 0xa1 && bRequest == 1 && wValue == 0x0100 && wIndex == 0) {
+		int n = usb_hid_mouse_report_length(m);
+		if (n > wLength) n = wLength;
+		if (n > out_max) n = out_max;
+		if (n <= 0) return -1;
+		memset(out, 0, n);
+		out[0] = m->buttons;
+		return n;
+	}
+	if (bmRequestType == 0x21 && bRequest == UHM_REQ_SET_PROTOCOL &&
+	    wValue <= 1 && wIndex == 0 && wLength == 0) {
 		m->protocol = (uint8_t)(wValue & 1);
 		return 0;
 	}

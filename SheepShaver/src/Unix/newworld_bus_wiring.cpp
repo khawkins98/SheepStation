@@ -1646,18 +1646,24 @@ static void ns_native_pointer_print(const NsNativePointerDrain &d)
 	static const char *reason[] = { "window", "superseded", "untagged", "mode", "fallback", "reset", "port", "shutdown", "reset-unavailable" };
 	for (unsigned i = 0; i < d.count; ++i) {
 		const NsPointerTraceRecord &r = d.records[i];
+		char bytes[16];
+		const bool wide = r.report_length == 5;
+		if (wide)
+			snprintf(bytes, sizeof bytes, "%02x,%02x,%02x,%02x,%02x", r.buttons, r.dx_byte, r.dx_hi, r.dy_byte, r.dy_hi);
+		else
+			snprintf(bytes, sizeof bytes, "%02x,%02x,%02x", r.buttons, r.dx_byte, r.dy_byte);
 		fprintf(stderr, "[NATIVE-POINTER] kind=%s order=%llu target_seq=%llu native_seq=%llu "
 			"event_ns=%llu window=%u device=%u transport_generation=%u frame=%u elapsed=%u "
 			"target=%d,%d raw_valid=%d raw=%d,%d observation=%llu post_commit=%d post_motion=%d "
-			"report=%llu motion_report=%llu length=%u bytes=%02x,%02x,%02x dx=%d dy=%d "
+			"report=%llu motion_report=%llu length=%u bytes=%s dx=%d dy=%d "
 			"pending=%d,%d remaining=%d,%d reason=%s dropped_commits=%u dropped_motion=%u dropped_other=%u dropped_samples=%u duplicates=%u\n",
 			kind[r.kind], (unsigned long long)r.order, (unsigned long long)r.target_sequence,
 			(unsigned long long)r.native_sequence, (unsigned long long)r.event_ns,
 			r.window, r.device, r.generation, r.frame, r.elapsed, r.target_x, r.target_y,
 			(int)r.raw_valid, r.raw_x, r.raw_y, (unsigned long long)r.observation,
 			(int)r.post_commit, (int)r.post_motion, (unsigned long long)r.report, (unsigned long long)r.motion_report,
-			r.report_length, r.buttons, r.dx_byte, r.dy_byte, (int)(int8_t)r.dx_byte,
-			(int)(int8_t)r.dy_byte, r.pending_x, r.pending_y, r.remaining_x, r.remaining_y,
+			r.report_length, bytes, wide ? (int16_t)(r.dx_byte | r.dx_hi << 8) : (int8_t)r.dx_byte,
+			wide ? (int16_t)(r.dy_byte | r.dy_hi << 8) : (int8_t)r.dy_byte, r.pending_x, r.pending_y, r.remaining_x, r.remaining_y,
 			r.kind == NS_PTR_FINAL ? reason[r.reason] : "-", r.dropped_commits,
 			r.dropped_motion, r.dropped_other, r.dropped_samples, r.duplicates);
 	}
@@ -1726,7 +1732,7 @@ static void ns_usb_ohci_report(void)
 	        newworld_machine.usb_hid_timer_retired() ? 1 : 0);
 	if (usb_hid_mouse_on)
 		fprintf(stderr, "[USB-HID] address=%u configured=%u protocol=%s "
-		        "reports=%llu units={in=%llu out=%llu superseded=%llu} clamped=%llu "
+		        "reports=%llu units={in=%llu out=%llu superseded=%llu} clamped=%llu td_len=%u "
 		        "button-transitions={in=%llu out=%llu coalesced=%llu overflow=%llu} "
 		        "host={selected=%u motion=%llu buttons=%llu lock-failures=%llu}\n",
 		        (unsigned)newworld_machine.usb_hid_mouse().address,
@@ -1737,6 +1743,7 @@ static void ns_usb_ohci_report(void)
 		        (unsigned long long)newworld_machine.usb_hid_mouse().units_out,
 		        (unsigned long long)newworld_machine.usb_hid_mouse().units_superseded,
 		        (unsigned long long)newworld_machine.usb_hid_mouse().clamped_reports,
+		        newworld_machine.usb_hid_mouse().last_td_len,
 		        (unsigned long long)newworld_machine.usb_hid_mouse().button_queue.transitions_in,
 		        (unsigned long long)newworld_machine.usb_hid_mouse().button_queue.transitions_out,
 		        (unsigned long long)newworld_machine.usb_hid_mouse().button_queue.duplicates_coalesced,

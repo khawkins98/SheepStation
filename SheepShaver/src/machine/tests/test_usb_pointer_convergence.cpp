@@ -527,6 +527,8 @@ static void test_cdm_active_still_gates_wa1_button_edges(void)
 
 int main(void)
 {
+	// These fixtures model three-byte TDs and the legacy carry curve.
+	setenv("NS_USB_HID_16BIT", "0", 1);
 	test_zero_init_is_valid_reset_state();
 	test_trial_j_button_held_until_cursor_reaches_target();
 	test_trial_j_stationary_5px_residual_nudge_to_zero();

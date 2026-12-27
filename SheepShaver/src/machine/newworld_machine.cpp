@@ -1933,14 +1933,19 @@ void NewWorldMachine::BindCore()
 }
 
 static const uint32_t kUsbHidMouseStateTag = 0x304D4855u; /* "UHM0" */
-static const uint16_t kUsbHidMouseStateVersion = 1u;
+// v1 is byte-for-byte legacy. Even in boot protocol the guest may retain
+// report-mode TDs, so require the same descriptor on both sides of restore.
+static uint16_t UsbHidMouseStateVersion()
+{
+	return usb_hid_mouse_wide() ? 2u : 1u;
+}
 
 static bool SaveUsbHidMouse(const UsbHidMouse &m, DeviceStateWriter &w)
 {
-	if (m.button_queue.read_index >= MOUSE_BUTTON_QUEUE_CAPACITY ||
+	if (m.protocol > 1 || m.button_queue.read_index >= MOUSE_BUTTON_QUEUE_CAPACITY ||
 	    m.button_queue.count > MOUSE_BUTTON_QUEUE_CAPACITY)
 		return false;
-	if (!w.BeginBlock(kUsbHidMouseStateTag, kUsbHidMouseStateVersion))
+	if (!w.BeginBlock(kUsbHidMouseStateTag, UsbHidMouseStateVersion()))
 		return false;
 	if (!w.WriteU8(m.address) ||
 	    !w.WriteU8(m.configured) ||
@@ -1973,7 +1978,7 @@ static bool SaveUsbHidMouse(const UsbHidMouse &m, DeviceStateWriter &w)
 static bool LoadUsbHidMouse(UsbHidMouse &m, DeviceStateReader &r)
 {
 	DeviceStateReader sub;
-	if (!r.ReadBlock(kUsbHidMouseStateTag, kUsbHidMouseStateVersion, &sub))
+	if (!r.ReadBlock(kUsbHidMouseStateTag, UsbHidMouseStateVersion(), &sub))
 		return false;
 
 	UsbHidMouse tmp;
@@ -2006,7 +2011,7 @@ static bool LoadUsbHidMouse(UsbHidMouse &m, DeviceStateReader &r)
 	    !sub.ExpectEOF())
 		return false;
 
-	if (tmp.button_queue.read_index >= MOUSE_BUTTON_QUEUE_CAPACITY ||
+	if (tmp.protocol > 1 || tmp.button_queue.read_index >= MOUSE_BUTTON_QUEUE_CAPACITY ||
 	    tmp.button_queue.count > MOUSE_BUTTON_QUEUE_CAPACITY)
 		return false;
 

@@ -136,6 +136,22 @@ static void test_hid_report_dma_transaction(void)
 		const uint32_t tail = TD0 + 0x10u;
 		const uint32_t ed_control = 3u | (1u << 7) | (2u << 11) | (8u << 16);
 		const uint32_t buffer = BUF + 0x300u;
+		if (usb_hid_mouse_wide()) {
+			// A stale three-byte TD must NAK without consuming the click.
+			memset(g_dma + buffer - g_dma_base, 0xa5, 6);
+			put_td(TD0, 0x03140000u, buffer, tail, buffer + 2u);
+			put_ed(ed_control, TD0, tail, 0);
+			UsbOhciFrameTick(&u);
+			CHECK(u.tds_completed == 0 && !memcmp(&mouse, &before, sizeof mouse));
+			CHECK(g_dma[buffer - g_dma_base] == 0xa5 && trace.commits == 0);
+			put_td(TD0, 0x03140000u, buffer, tail, buffer + 4u);
+			UsbOhciFrameTick(&u);
+			const uint8_t bytes[] = {1, 200, 0, 106, 255, 0xa5};
+			CHECK(!memcmp(g_dma + buffer - g_dma_base, bytes, sizeof bytes));
+			CHECK(mouse.last_td_len == 5 && mouse.reports_sent == 1 && trace.commits == 1);
+			CHECK(trace.rows[trace.used - 1].dy_hi == 255);
+			return;
+		}
 		if (failure >= 0) {
 			const uint32_t outside = g_dma_base + sizeof g_dma;
 			const uint32_t cbp = failure == 0 ? outside : BUF + 0xfffu;
@@ -153,6 +169,7 @@ static void test_hid_report_dma_transaction(void)
 				CHECK(g_dma[cbp - g_dma_base] == 1); // partial DMA is not report consumption
 		}
 		UsbHidMouse expected = before;
+		expected.last_td_len = 8;
 		uint8_t expected_report[3];
 		CHECK(usb_hid_mouse_report(&expected, expected_report, 3) == 3);
 		CHECK(expected_report[0] == 1 && (int8_t)expected_report[1] == 127 &&
@@ -729,6 +746,11 @@ static void test_quiet_predicate_wake_and_hcca_coherence(void)
 
 int main(void)
 {
+	if (usb_hid_mouse_wide()) {
+		test_hid_report_dma_transaction();
+		printf("test_dev_usb_ohci: wide TD checks passed\n");
+		return 0;
+	}
 	test_mouse_remote_wakeup();
 	UsbOhci u;
 

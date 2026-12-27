@@ -404,8 +404,60 @@ static void test_remote_wakeup_permission(void)
 	CHECK(!m.remote_wakeup);
 }
 
+static void test_report_width(bool wide)
+{
+	UsbHidMouse m;
+	usb_hid_mouse_reset(&m);
+	uint8_t b[64];
+	CHECK(usb_hid_mouse_control(&m, 0x80, 6, 0x200, 0, 64, b, 64) == 34);
+	CHECK(b[14] == 3 && b[15] == 1 && b[16] == 2);
+	CHECK(b[25] == (wide ? 52 : 50) && !b[26] && b[31] == (wide ? 5 : 3) && !b[32] && b[33] == 10);
+	if (!wide) CHECK(!memcmp(b, uhm_config_descriptor, 34));
+	CHECK(usb_hid_mouse_control(&m, 0x81, 6, 0x2200, 0, 64, b, 64) == (wide ? 52 : 50));
+	const uint8_t axes[] = {0x16,0,0x80,0x26,0xff,0x7f,0x75,16,0x95,2,0x81,6,0xc0,0xc0};
+	CHECK(!memcmp(b, uhm_report_descriptor, wide ? 38 : 50));
+	if (wide) CHECK(!memcmp(b + 38, axes, sizeof axes));
+
+	const int values[] = {-40000, -32768, -32767, -250, 10, 250, 300, 32767, 40000};
+	for (int protocol = 0; protocol <= 1; ++protocol) {
+		CHECK(usb_hid_mouse_control(&m, 0x21, 11, protocol, 0, 0, b, 64) == 0);
+		const int len = wide && protocol ? 5 : 3;
+		const int lo = len == 5 ? -32768 : -127, hi = len == 5 ? 32767 : 127;
+		for (int x : values) {
+			usb_hid_mouse_buttons(&m, m.buttons ^ 5);
+			usb_hid_mouse_motion(&m, x, -x);
+			for (int n = 1; n <= len; ++n) {
+				memset(b, 0xaa, sizeof b);
+				CHECK(usb_hid_mouse_control(&m, 0xa1, 1, 0x100, 0, n, b, 64) == n);
+				CHECK(b[0] == m.buttons && b[n] == 0xaa && (n == 1 || !b[n-1]));
+				CHECK(usb_hid_mouse_control(&m, 0xa1, 1, 0x100, 0, 64, b, n) == n && b[n] == 0xaa);
+				memset(b, 0xaa, sizeof b);
+				if (n < len) CHECK(!usb_hid_mouse_report(&m, b, n) && b[0] == 0xaa && m.dx == x);
+			}
+			const int dx = x < lo ? lo : x > hi ? hi : x;
+			const int dy = -x < lo ? lo : -x > hi ? hi : -x;
+			CHECK(usb_hid_mouse_report(&m, b, len) == len && b[len] == 0xaa);
+			CHECK(b[0] == m.buttons && b[1] == (uint8_t)dx && b[len == 5 ? 3 : 2] == (uint8_t)dy);
+			if (len == 5) CHECK(b[2] == ((uint16_t)dx >> 8) && b[4] == ((uint16_t)dy >> 8));
+			CHECK(m.dx == x - dx && m.dy == -x - dy);
+			while (usb_hid_mouse_report(&m, b, len)) {}
+			CHECK(m.units_in == m.units_out);
+		}
+	}
+}
+
 int main(void)
 {
+	const char *value = getenv("NS_USB_HID_16BIT");
+	const bool wide = !value || strcmp(value, "0") != 0;
+	CHECK(usb_hid_mouse_wide() == wide);
+	setenv("NS_USB_HID_16BIT", wide ? "0" : "1", 1);
+	test_report_width(wide);
+	test_boot_protocol_report_layout_and_carry();
+	if (wide) {
+		printf("test_usb_hid_mouse (wide): %d checks passed\n", n_pass);
+		return 0;
+	}
 	test_remote_wakeup_permission();
 	test_enumeration_sequence();
 	test_hid_report_descriptor_declares_mouse_axes();

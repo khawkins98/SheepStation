@@ -788,6 +788,8 @@ static void test_monotonic_cancel_seq_race_regression() {
 }
 
 int main() {
+	// These fixtures model three-byte TDs and the legacy carry curve.
+	setenv("NS_USB_HID_16BIT", "0", 1);
 	test_pre_press_validation_rejects_invalid_plans();
 	test_five_point_stroke_and_poll_gap_preservation();
 	test_cancel_disconnect_takeover_stall_restart();
