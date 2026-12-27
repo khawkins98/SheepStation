@@ -293,19 +293,22 @@ padding byte before proposing any shared runtime code.
 
 ---
 
-## 4. Read-only review for website updates (deferred to a follow-up website PR)
+## 4. Website visibility review notes (applied on `docs/205-native-services-visibility`)
 
-**Do not edit `website/*.html` in this PR.** The read-only review below records exact sections and
-anchors verified on `origin/main` (`f28c6fe1c`) for a subsequent website PR (note that
-`website/tools/check_site.py` enforces zero em dashes across `website/*.html` and `website/*.js`):
+The website updates reviewed below against `origin/main` (`f28c6fe1c`) are now applied on
+`docs/205-native-services-visibility` (`Part of #205`), keeping zero em dashes (enforced by
+`website/tools/check_site.py`), explicitly distinguishing shipped Native Services from candidate /
+prospective families, preserving Mac OS 9 as the compatibility baseline with no mandatory shared
+dispatcher, and keeping physical PowerPC Mac OS 9.2.2 hardware parity (`hardware_ppc_922`) marked
+`UNMEASURED`:
 
-1. **[`website/architecture.html`](../../website/architecture.html):**
-   - **`section#architecture` (lines 59-64, "The architectural choice / Keep the thin design. Move the engine forward."):** Introduce the explicit three-layer split (CPU execution, machine emulation, and **SheepStation Native Services**) and link directly to `docs/ARCHITECTURE.md#sheepstation-native-services`.
-   - **`article#accuracy` (lines 72-86, "02 / Check the arithmetic."):** Add a short bullet or note pointing to the trap-free Mac OS 9.2.2 guest API compatibility suite alongside the ISA conformance suites, keeping uncaptured original-hardware reference results labeled honestly.
-   - **`article` "03 / Give Mac OS the machine it needs." (lines 87-91) and `article#host` "04 / Let the new Mac lend a hand." (lines 92-109):** Clearly distinguish bounded Core99 machine devices in Article 03 (KeyLargo ATA/ATAPI, AWACS, OHCI USB, Rage 128 Pro, SheepStation Display BAR0) from **SheepStation Native Services** in Article 04 (bounded QuickDraw 2D acceleration, opt-in Hosted OpenGL Preview, clipboard, Shared Folders, printing, SheepSSL, UnClassic), stating plainly that Mac OS 9 stays in control of application state and guest fallback.
-   - **`.story-source` links (line 129):** Keep the link to `docs/ARCHITECTURE.md` and consider linking `docs/dev/NATIVE-SERVICES-ARCHITECTURE.md` for technical readers wanting the 6-axis boundary contract.
-2. **[`website/compare.html`](../../website/compare.html):**
-   - **`section#features` (lines 89-114, "Five ways to run classic software."):** Cross-link `architecture.html#host` where SheepStation's thin hybrid design is compared against full-machine emulators (QEMU, UTM) and translation-only environments, highlighting selective host-native acceleration with Mac OS 9 fallback.
-   - **`section#benchmarks` / `div#ptolemy-results` (lines 115-165):** Keep hardware vs. emulator comparison notes aligned with the compatibility verification rules (explicitly marking missing real-hardware results `UNMEASURED` and keeping fallback vs. accelerated arms separate).
-3. **[`website/index.html`](../../website/index.html):**
-   - **`section#under-the-hood` (`article#feature-hardware`, lines 142-145, and `article#feature-network`, lines 158-161):** Add a concise link to `architecture.html#host` (once updated) so landing-page readers interested in how SheepStation accelerates QuickDraw 2D and Hosted OpenGL while keeping Mac OS 9 in charge can jump straight to the Native Services overview.
+1. **[`website/architecture.html`](../../website/architecture.html) (applied):**
+   - **`section#architecture` ("The architectural choice / Keep the thin design. Move the engine forward."):** Added the explicit three-layer split (CPU execution, machine emulation, and **SheepStation Native Services** across separate existing entry points with no mandatory dispatcher) and linked directly to `docs/ARCHITECTURE.md#sheepstation-native-services`.
+   - **`article#accuracy` ("02 / Check the arithmetic."):** Added the `Guest API compatibility (pilot).` bullet citing the trap-free Mac OS 9.2.2 probe (`api_compat_probe.c` / `api_compat.py`), keeping per-call admission and physical PowerPC Mac OS 9.2.2 hardware reference recordings explicitly marked `UNMEASURED`.
+   - **`article` "03 / Give Mac OS the machine it needs." and `article#host` "04 / Let the new Mac lend a hand.":** Separated bounded Core99 machine devices in Article 03 from **SheepStation Native Services** in Article 04, explicitly distinguishing **shipped Native Services** (QuickDraw 2D acceleration, opt-in Hosted OpenGL Preview, clipboard, Shared Folders, Guest Tools / Hibernate / UnClassic hooks) from **candidate / prospective families (not implemented)** (Sound Manager mixing/conversion, selected QuickTime codecs, Game Sprockets), plus surrounding host services and conveniences.
+   - **`.story-source` links:** Kept `docs/ARCHITECTURE.md` and added `docs/dev/NATIVE-SERVICES-ARCHITECTURE.md`.
+2. **[`website/compare.html`](../../website/compare.html) (applied):**
+   - **`section#features` ("Five ways to run classic software."):** Cross-linked `architecture.html#host` highlighting SheepStation's selective host-native acceleration with Mac OS 9 fallback compared against full-machine emulators (QEMU, UTM) and translation-only environments.
+   - **`section#benchmarks` / `div#ptolemy-results` and `div#display-opengl`:** Added explicit notes keeping fallback vs. accelerated arms separate and marking physical PowerPC Mac OS 9.2.2 hardware parity checks for the compatibility suite `UNMEASURED`.
+3. **[`website/index.html`](../../website/index.html) (applied):**
+   - **`section#under-the-hood` (`article#feature-hardware` and `article#feature-network`):** Added concise links to `architecture.html#host` and `architecture.html#sheepssl` so landing-page readers can jump straight to the Native Services overview.
