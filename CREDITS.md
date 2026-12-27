@@ -310,14 +310,18 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [`r128_reg.h`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-r128/-/blob/524f48c4f7c89564d9d041cf49cafcd07b657868/src/r128_reg.h).
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor): AltiVec rounding, gamepad
   mapping, removing timers safely, a 300-texture drawing test for our Hosted OpenGL checks
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), checking guest PC
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), per-call OpenGL
+  benchmarking ideas for our profiling docs
+  ([our docs](https://github.com/khawkins98/SheepStation/pull/215)), checking guest PC
   reporting on invalid opcodes and selectors
   ([our tests](https://github.com/khawkins98/SheepStation/pull/212)), and tracing Ethernet
-  multicast joins, leaves, and post-restart delivery.
+  multicast joins, leaves, and post-restart delivery
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/231)).
   Source: [rounding](https://github.com/ibraud/SheepRazor/commit/c663492868910ba524aa1f35d540fa70de54a757),
   [gamepads](https://github.com/ibraud/SheepRazor/blob/a7bcfd80fbcd0c861a686dd68fd7f61980783181/SheepRazor/src/gamepad/gamepad.cpp),
   [timers](https://github.com/ibraud/SheepRazor/blob/df1152d2ad84f69de176cb1c8ce7af0482689ca9/PLAN.md#L4670-L4683),
   [texture test](https://github.com/ibraud/SheepRazor/blob/ef60a89cb1b90673e35f355e313008d4c5c50f94/tools/gl/gltest/gltest.cpp#L2989-L3025),
+  [GL benchmark](https://github.com/ibraud/SheepRazor/commit/9f54a5ce03710475f21f6f7a63badfe2479f2034),
   [strict mode](https://github.com/ibraud/SheepRazor/commit/453cafc6867291ddb271f92ca3126c5fab1881fd),
   [multicast](https://github.com/ibraud/SheepRazor/commit/91f2a88eba905b1a2a0cb385230cde14ffc55374).
 - **Benjamin Herrenschmidt**, [Snow](https://github.com/twvd/snow): keeping long shared-folder
@@ -329,7 +333,8 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Bill Cavalieri**, [sheepforce](https://github.com/billcavalieri/macemu/tree/sheepforce):
   keeping queued sound from running ahead, handling Pause and Stop safely, keeping the host's and
   the Mac's rounding modes apart, a stress test for programs that rewrite their own code, and
-  reporting median absolute deviation (MAD) timing spread for QuickDraw work.
+  reporting median absolute deviation (MAD) timing spread for QuickDraw work
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/225)).
   Source: [sound](https://github.com/billcavalieri/macemu/commit/cb4fa43758d0a6ac495f776cd8a94a377b306609),
   [rounding](https://github.com/billcavalieri/macemu/blob/31205ecfe9f48bf496c06638c25fe59edaee9685/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-fp-environment.hpp),
   [stress test](https://github.com/billcavalieri/macemu/blob/6e90d26cde9eb59c268f1a6a7c650000ca02e186/guest/sheepbench/suite_mmu.c),
@@ -484,7 +489,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   for our keyboard tests ([our tests](https://github.com/khawkins98/SheepStation/pull/207)),
   splitting or coalescing binary RPC replies across byte boundaries
   ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), and verifying clean Ethernet
-  state and zero stale callbacks across guest restarts.
+  state and zero stale callbacks across guest restarts
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/231)).
   Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/),
   [German layout](https://github.com/LoetLuemmel/macemu/commit/22353535b3d399fe11b98100d44f7e6fbfff965c),
   [key timing](https://github.com/LoetLuemmel/macemu/commit/c7007bea092d13d009c17167f071b53cc6755410),
@@ -499,12 +505,16 @@ to profiling instruction sequences and eliminating redundant work across them.
   [`abi.rs`](https://github.com/touchHLE/touchHLE/blob/ca1de89c578e79746f33c1332e28efd106c334ba/src/abi.rs#L258-L326).
 - **Jackson Dam**, [32Silicon](https://github.com/JacksonDam/32Silicon): leaf-call and
   direct-readback notes that led to our vector-read page-touch and readback tests
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), plus bridge boundary
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), ATI record verification
+  checks ([our tests](https://github.com/khawkins98/SheepStation/pull/214)), plus bridge boundary
   design and recorded-reference compatibility comparison methods that shaped our
-  [Native Services architecture](docs/dev/NATIVE-SERVICES-ARCHITECTURE.md) and
-  compatibility-suite design.
+  [Native Services architecture](docs/dev/NATIVE-SERVICES-ARCHITECTURE.md)
+  ([architecture](https://github.com/khawkins98/SheepStation/pull/227)) and
+  compatibility-suite design
+  ([pilot](https://github.com/khawkins98/SheepStation/pull/235)).
   Source: [`jit_leaf.h`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/src/interp/jit_leaf.h),
   [`metal-gl.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/metal-gl.md#L145-L147),
+  [`check_lion.py`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/tests/check_lion.py),
   [`lion.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/lion.md),
   [`bridges.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/bridges.md).
 - **[Darling](https://github.com/darlinghq/darling)** (Lubos Dolezel, Cristian Magherusan-Stanciu
@@ -512,14 +522,17 @@ to profiling instruction sequences and eliminating redundant work across them.
   [Systemless](https://github.com/benletchford/systemless): Mixed Mode callback checks verifying
   argument order, callback globals (`r2`) and restored caller state
   ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), plus colored `srcXor` and
-  `notSrcXor` QuickDraw fallback checks inspired by Sam's test.
+  `notSrcXor` QuickDraw fallback checks inspired by Sam's test
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/225)).
   Source: [`cfm_mm68k.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/cfm_mm68k.c#L358-L468),
   [`check_mixedmode.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/tests/ppc-cfm/check_mixedmode.c),
   [`mixed_mode.rs`](https://github.com/benletchford/systemless/blob/4364fa24d72260c537f0ac5c38a86228176f86eb/src/systems/macintosh/loader/ppc/tests/mixed_mode.rs#L1407-L1478),
   [colored XOR](https://github.com/benletchford/systemless/commit/cc3e4553a8611d0bc582c5a43c212478e8d51fb2).
 - **startergo**, [startergo/ptolemy](https://github.com/startergo/ptolemy) (distinct from
   dadanobel's Ptolemy): odd-left-edge textured triangle clipping checks with untouched guard
-  borders and FIFO marker progression (clean-room Rage128 tests only; proprietary assets excluded).
+  borders and FIFO marker progression
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/225)). Clean-room Rage128 tests only;
+  proprietary assets excluded.
   Source: [odd-left-edge clipping](https://github.com/startergo/ptolemy/commit/cdfe4f3df0ee5af9a11ce8792d860402afabf9b7).
 - **The [Granny Smith](https://github.com/pappadf/granny-smith) team**: notes that helped us test
   AppleTalk printing.
@@ -543,10 +556,12 @@ to profiling instruction sequences and eliminating redundant work across them.
   ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [`difftest.h`](https://github.com/rithulkamesh/dcompile/blob/baea95565ccfd7d18c5999dbbb29d5e0eab1257f/src/jit/difftest.h#L23-L142).
 - **sirmick**, [mac-phoenix](https://github.com/sirmick/mac-phoenix): comparing synchronous and
-  asynchronous guest Open Transport TCP echo with exact nonce and single-completion checks.
+  asynchronous guest Open Transport TCP echo with exact nonce and single-completion checks
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/231)).
   Source: [G3 TCP reproducer](https://github.com/sirmick/mac-phoenix/commit/35fc366f961fceac96525321b8a930788405c3da).
 - **ryaxnb**, [Snow](https://github.com/ryaxnb/snow): testing live guest network recovery across
-  isolated VDE link loss without rebooting.
+  isolated VDE link loss without rebooting
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/231)).
   Source: [VDE branch](https://github.com/ryaxnb/snow/commit/55283e1cac791f328c3fc80629fdf1533f15dd0f).
 - **[Macintosh Garden](https://macintoshgarden.org/) volunteers**: preserving the applications and
   games in the [Software Library](https://khawkins98.github.io/SheepStation/software.html#library).

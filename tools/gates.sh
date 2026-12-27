@@ -19,10 +19,10 @@
 #   tools  tooling-only change (NO emulator build, NO test-jit, NO boot): doc gates
 #            + root tools/ unit tests + poke lint + runner inventory + CI
 #            test-tools-ci. REFUSES unless every changed path (committed, staged,
-#            unstaged, untracked) is documentation, tools/**, SheepShaver/mk/*.txt,
-#            or SheepShaver/tools/** other than the emulator build's own inputs;
-#            REFUSES a registered observer surface (use task-observer). No override:
-#            a change it refuses needs the tier it names.
+#            unstaged, untracked) is documentation, .github/workflows/*.{yml,yaml},
+#            tools/**, SheepShaver/mk/*.txt, or SheepShaver/tools/** other than
+#            the emulator build's own inputs; REFUSES a registered observer surface
+#            (use task-observer). No override: a change it refuses needs the tier it names.
 #   e2e-offline  e2e harness + docs only (NO emulator build, NO test-jit, NO boot):
 #            doc gates + offline harness tests (fast and host stages on macOS).
 #            REFUSES unless every
@@ -1027,6 +1027,7 @@ gates_gui_lock_release() {
 # machine suite, so it needs the tool tests CI runs, not the 15-120 min task tier.
 # The allow-list is deliberately narrow and path-based, like the docs tier:
 #   - documentation (*.md, docs/**, the issue-form config);
+#   - workflow definitions (.github/workflows/*.{yml,yaml});
 #   - repository tools/** and SheepShaver/tools/**;
 # and it EXCLUDES the SheepShaver/tools files that `make build-ss` or `make test-jit`
 # execute (GATES_TOOLS_BUILD_INPUTS: the generator, the lease helper, the ns-ccache
@@ -1082,7 +1083,7 @@ gates_tools_scope() {
             continue
         fi
         case "$path" in
-            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt) continue ;;
+            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|.github/workflows/*.yml|.github/workflows/*.yaml|tools/*|SheepShaver/mk/*.txt) continue ;;
             # Only host-cpp compiles this peer. The Python tool inventory cannot cover it.
             SheepShaver/tools/core/vde-guest-peer.cpp) ;;
             SheepShaver/tools/*)
@@ -1262,7 +1263,7 @@ gates_auto_select_tier() {
         esac
         is_tools=0
         case "$path" in
-            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt)
+            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|.github/workflows/*.yml|.github/workflows/*.yaml|tools/*|SheepShaver/mk/*.txt)
                 is_tools=1 ;;
             SheepShaver/tools/core/vde-guest-peer.cpp) ;;
             SheepShaver/tools/*)

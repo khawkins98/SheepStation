@@ -278,6 +278,62 @@ padding byte before proposing any shared runtime code.
 | **Lifetime** | Resident `SheepMem` block allocated once at `ThunksInit()` (`NQDInitResidentBridge`, [`gfxaccel.cpp:1219`](../../SheepShaver/src/gfxaccel.cpp)); armed/disarmed on NDRV lifecycle (`kInitialize`, `kClose`, `kFinalize`, `kSuperseded`, `kReplace` via `NQDOnNativeDriverIO`, [`gfxaccel.cpp:1293`](../../SheepShaver/src/gfxaccel.cpp)) and same-PID Restart (`NQDResetForRestart`, [`gfxaccel.cpp:1225`](../../SheepShaver/src/gfxaccel.cpp)). Disarmed calls fast-decline (`r3 = 0`) in pure guest PPC without touching unloaded PEF memory. |
 | **Matching Workstream A comparison probe** | Existing baseline: [`test_nqd_geometry.cpp`](../../SheepShaver/src/machine/tests/test_nqd_geometry.cpp) (`162/162`), [`qd_accel_probe.c`](../../SheepShaver/tools/qd-accel-probe/qd_accel_probe.c) (`ODD_STRIDE_DIGEST`, `OFFSCREEN_BIG32_DIGEST`, 16-pixel guard ring, `NEG_CONTROL`), and 13-boot equivalence receipts in [`SHEEPSTATION-DISPLAY-W2-2D.md`](SHEEPSTATION-DISPLAY-W2-2D.md). Workstream A pilot probe runs an identical trap-free clipped offscreen `srcCopy` with padded rows (`rowBytes > width * 4`) and a deliberate 1-byte mutation control across original PPC Mac OS 9.2.2 hardware (`UNMEASURED`), SheepStation guest fallback (`ACCEL=off` / `Standard Display`), and SheepStation native acceleration (`ACCEL=on`), checking both destination pixels and untouched border/padding bytes against this contract. **Pilot implemented:** the trap-free [`api_compat_probe.c`](../../SheepShaver/tools/api-compat-probe/api_compat_probe.c) (three cases: `rowBytes` 336/314/400 with aligned and odd clip edges, sentinel border, padding and tail guards) and the [`api_compat.py`](../../SheepShaver/tools/api-compat/api_compat.py) comparator (separated `references/hardware-ppc-922/` and `observations/` stores, normalization allowlist, `(probe_id, profile, field)` difference catalogue, `UNEXPLAINED_DIFF` and `STALE_EXCEPTION` mutant kills). Live 9.2.2 x `v02.28` (VM on, guest-controlled): `sheepstation-guest-fallback` (`ACCEL=off`) vs `sheepstation-accelerated` (`ACCEL=on`) match on `80/80` compared fields, and both equal the analytic `srcCopy` model byte for byte; original PPC hardware stays `UNMEASURED`. The `[SHEEPSTATION-QD2D]` counters are boot-wide, so per-call admission of the probe's own `CopyBits` is `UNMEASURED`. |
 
+#### S9-2 Joint `srcCopy` contract-vs-observation verification receipt
+
+Cross-checked Anchor B against PR `#235`'s committed captures under
+`SheepShaver/tools/api-compat/observations/` (`probe_id=qd-srccopy-clipped-padded-v1`,
+`input_seed=0x5eed0205`, `probe_sha256=fef311e2...`, `os_version=0x0922`, `rom=v02.28`,
+`vm_state=on` guest-controlled, `binary_sha256=60f6708a...`) plus a 5-arm live 9.2.2 `v02.28`
+admission, unsupported-input, and fallback-recovery run
+([`anchor_b_contract_probe.c`](../../SheepShaver/tools/api-compat-admission-probe/anchor_b_contract_probe.c),
+[`run_anchor_b_contracts_922.py`](../../SheepShaver/tools/api-compat/run_anchor_b_contracts_922.py),
+`binary_sha256=882bd5a5...`, `build_id=macho-loaded-v1:6482b626...`, `dserr=clean`,
+`ss-fastpath.py=LIVE`, `shutdown=exit_code=0 powerdown=True`):
+
+- **Verified guest-to-guest parity (`80/80` fields):** `api_compat.py report` matches `80/80`
+  compared fields (`explained=0 open=0 unexplained=0 stale=0 verdict=PASS`) between
+  `sheepstation-guest-fallback` (`ACCEL=off`, `nr-caps:features=0x00000003`, `admitted.bitblt=0`)
+  and `sheepstation-accelerated` (`ACCEL=on`, `nr-caps:features=0x0000001b`,
+  `admitted.bitblt=56/58`, `completed.bitblt=56`, `draw_fallbacks=0`). Across all three cases
+  (`aligned` `rowBytes=336` +16 B pad, `unaligned` `rowBytes=314` 2-mod-4 +6 B pad, `clip_edge`
+  `rowBytes=400` +16 B pad), both routes report `qd_error=0` and zero changed bytes across ROI,
+  clipped border guard, row padding, and 64-byte tail guard, matching Anchor B's analytic `srcCopy`
+  contract byte for byte.
+- **Verified direct per-call admission of offscreen `srcCopy` (`VERIFIED`):** Running
+  `ApiCompatProbe`'s exact 3 clipped offscreen cases x 200 iterations (`600` calls, `1,232,000` px)
+  in `accel_on_offscreen_only` drove `[SHEEPSTATION-QD2D]` from the `#235` single-iteration
+  baseline (`admitted.bitblt=56`, `pixels.bitblt=205,720`) to `attempts.bitblt=654`,
+  `admitted.bitblt=652`, `completed.bitblt=652`, `pixels.bitblt=1,426,308` (`+596` admitted
+  BitBlts, `+1,220,588` px, `draw_fallbacks=0`, `0` changed guard/padding/tail bytes). Adding the
+  full unsupported-input and on-screen burst (`accel_on_full`: `100` on-screen `100x50` calls +
+  offscreen/on-screen `7x7=49 px` small rects + offscreen/on-screen `srcXor` + oval clips) drove
+  `admitted.bitblt=751` (`+99`), `pixels.bitblt=1,924,868`, `fallbacks.small: 0 -> 2`, and
+  `fallbacks.transfer: 27 -> 29`, directly confirming that Mac OS 9.2.2 QuickDraw dispatches
+  both offscreen `GWorld` and on-screen `BAR0` `CopyBits` through `NQDMisc(6)`.
+- **Verified Axis 6 unsupported-input decline and post-commitment recovery (`VERIFIED`):**
+  - `fallback_hook` (`NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=hook`): `attempts.bitblt=757`,
+    `admitted.bitblt=0`, `completed.bitblt=0`, `fallbacks.forced=1036`, `fallbacks.small=2`,
+    `fallbacks.transfer=29`. All 18 64-bit FNV-1a digests (including non-idempotent `srcXor`
+    `0xe8d23591ec493d40` with only 18/4608 zero-source RGB bytes unchanged, `small49`, and
+    `oval_clip`) matched `accel_off` bit for bit.
+  - `fallback_draw` (`NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=draw`): `admitted.bitblt=751`,
+    `completed.bitblt=0`, `draw_fallbacks=1036`, `fallbacks.forced=1036` (100% of admitted calls
+    recovered via the resident `SheepMem` pure-guest PPC `MSR[DR]=1` loop after Stage-1
+    `acclDrawProc` commitment). All 18 digests matched `accel_off`, `accel_on_full`, and
+    `fallback_hook` bit for bit, proving zero dropped draws and zero duplicate execution.
+- **Comparator pre-hardware guardrails (`#246`, `api_compat.py`):** (1) `overall=PASS` and
+  `--require-hardware` strict exit `0` now require all three pairwise comparisons to be measured
+  (verified across all 8 presence combinations plus missing-profile mismatch controls); (2)
+  `MODEL_MISMATCH` is advisory (`ADVISORY MODEL_MISMATCH`) for `hardware-ppc-922` so valid
+  physical-hardware observations stay preserved as the reference while emulator observations still
+  hard-fail; (3) `stage-run` and `check-repeats` preserve raw repeats and metadata in separate
+  run directories and check repeatability before selecting a reference for `ingest`.
+- **Remaining `UNMEASURED` boundary:** `hardware_ppc_922=UNMEASURED` (no attested physical PowerPC
+  Mac OS 9.2.2 capture exists yet in `references/hardware-ppc-922/`).
+- **Architecture disposition:** Anchor B's contract predicts every observed guest-to-guest pixel,
+  untouched padding/guard byte, unsupported-input decline, and Stage-2 recovery outcome; no shared
+  runtime dispatcher or cross-service helper is proposed from this review.
+
 ### Anchor C: Mixed-Mode callback (`RoutineDescriptor` + guest-owned nonzero-TOC `TVector`, building on `#209`)
 
 | Field | Specification |
@@ -289,23 +345,26 @@ padding byte before proposing any shared runtime code.
 | **Errors** | Calling `Execute68k` outside `MODE_EMUL_OP` fails fatally ([`sheepshaver_glue.cpp:7669`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). A null or unmapped `tvect`, `code_addr`, or callback stack triggers guest DSI/ISI or Mac OS `dsAddressErr`/`dsIllInstErr`. A callback that never returns to `POWERPC_EXEC_RETURN` hangs the nested execute frame (tracked in [`sheepshaver_glue.cpp:4682-4684`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). |
 | **Side effects** | Allocates a 64-byte frame on guest `r1`, points `lr` at a stack-scoped `SheepVar32` `POWERPC_EXEC_RETURN` trampoline ([`sheepshaver_glue.cpp:7863-7864`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)), loads callee `r2 = toc` and `r3..(r3+nargs-1) = args`, executes guest PPC until `blr` hits `POWERPC_EXEC_RETURN`, captures `r3`, restores caller `r2`, argument GPRs, `r1`, `pc`, `lr`, `ctr`, and calls `post_nested_return_interrupt("execute_macos_code")` ([`sheepshaver_glue.cpp:7869-7897`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). Callee writes to guest memory persist. |
 | **Lifetime** | `SheepVar32` return trampoline lives for one `execute_macos_code` call; `NativeOp` `SheepRoutineDescriptor`s live from `ThunksInit()` to `ThunksExit()` ([`thunks.cpp:395-417`](../../SheepShaver/src/thunks.cpp)). Guest `RoutineDescriptor`s (`NewRoutineDescriptor` / `DisposeRoutineDescriptor`) and `PPCProcDescriptor` TVectors are guest-owned and must stay live and mapped across the entire callback. |
-| **Matching Workstream A comparison probe** | Existing `#209` offline harness (verified on both `NS_USE_JIT=0` and `NS_USE_JIT=1`): [`run-mixedmode-contract.py`](../../SheepShaver/jit-test/run-mixedmode-contract.py) driving `ns_test_mixedmode_contract()` ([`sheepshaver_glue_tests.cpp:4309-4457`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp)), checking nonzero callee TOC (`0xCAFEBABE`), argument order (`0x13572468`, `0x24681357`), `callee_r1 = caller_r1 - 64`, return value, restored caller `r1`/`r2`/`r3`/`r4`, and independent `mutate_toc` / `swap_args` negative controls. Live trap-free guest PEF probe (`#209`, live OS 9 execution currently `UNMEASURED`): [`mixedmode_contract_probe.c`](../../SheepShaver/tools/guest-testbench/mixedmode_contract_probe.c) (writes `mixedmode_contract.txt` via standard guest File Manager), ready to run unchanged on original PPC 9.2.2 hardware (`UNMEASURED`) and SheepStation (interpreter + JIT) under Workstream A. |
+| **Matching Workstream A comparison probe** | Existing `#209` offline harness (verified on both `NS_USE_JIT=0` and `NS_USE_JIT=1`): [`run-mixedmode-contract.py`](../../SheepShaver/jit-test/run-mixedmode-contract.py) driving `ns_test_mixedmode_contract()` ([`sheepshaver_glue_tests.cpp:4309-4457`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp)), checking nonzero callee TOC (`0xCAFEBABE`), argument order (`0x13572468`, `0x24681357`), `callee_r1 = caller_r1 - 64`, return value, restored caller `r1`/`r2`/`r3`/`r4`, and independent `mutate_toc` / `swap_args` negative controls. **Live 9.2.2 `v02.28` PEF probe (`VERIFIED`):** standalone trap-free [`mixedmode_live_probe.c`](../../SheepShaver/tools/guest-mixedmode-probe/mixedmode_live_probe.c) driven by [`run_mixedmode_live_922.py`](../../SheepShaver/e2e/run_mixedmode_live_922.py) (`os_version=0x0922`, `rom=v02.28`, `vm_state=on`, `binary_sha256=882bd5a5...`, `dserr=clean`, `ss-fastpath.py=LIVE`, `shutdown=exit_code=0 powerdown=True`) verifies both compiler-emitted (`real_rd`, `r2=0x0f1f3068`) and guest-owned synthetic-TOC (`synth_rd`, `r2=0xcafebabe != caller_r2`, `RoutineDescriptor` `0xAAFE`/v7/`kPowerPCISA`/`0x000003f1`) 2-arg `CallUniversalProc` callbacks, exact argument order and return values, 16-byte-aligned stack pointer (`callee_r1 == caller_r1 = 0x0f417de0`, observing that Mac OS 9's Mixed Mode Manager tail-dispatches `kPowerPCISA` UPPs via `bctr`), restored caller `r2`/`r1`, in-guest `neg_toc` (`0xcafebabf`) and `neg_swap` negative controls, and 6 host-side verifier mutant kills ([`test_mixedmode_live_probe.py`](../../SheepShaver/tools/tests/test_mixedmode_live_probe.py)). Original physical PPC 9.2.2 hardware execution remains `UNMEASURED`. |
 
 ---
 
-## 4. Read-only review for website updates (deferred to a follow-up website PR)
+## 4. Website visibility review notes (applied on `docs/205-native-services-visibility`)
 
-**Do not edit `website/*.html` in this PR.** The read-only review below records exact sections and
-anchors verified on `origin/main` (`f28c6fe1c`) for a subsequent website PR (note that
-`website/tools/check_site.py` enforces zero em dashes across `website/*.html` and `website/*.js`):
+The website updates reviewed below against `origin/main` (`f28c6fe1c`) are now applied on
+`docs/205-native-services-visibility` (`Part of #205`), keeping zero em dashes (enforced by
+`website/tools/check_site.py`), explicitly distinguishing shipped Native Services from candidate /
+prospective families, preserving Mac OS 9 as the compatibility baseline with no mandatory shared
+dispatcher, and keeping physical PowerPC Mac OS 9.2.2 hardware parity (`hardware_ppc_922`) marked
+`UNMEASURED`:
 
-1. **[`website/architecture.html`](../../website/architecture.html):**
-   - **`section#architecture` (lines 59-64, "The architectural choice / Keep the thin design. Move the engine forward."):** Introduce the explicit three-layer split (CPU execution, machine emulation, and **SheepStation Native Services**) and link directly to `docs/ARCHITECTURE.md#sheepstation-native-services`.
-   - **`article#accuracy` (lines 72-86, "02 / Check the arithmetic."):** Add a short bullet or note pointing to the trap-free Mac OS 9.2.2 guest API compatibility suite alongside the ISA conformance suites, keeping uncaptured original-hardware reference results labeled honestly.
-   - **`article` "03 / Give Mac OS the machine it needs." (lines 87-91) and `article#host` "04 / Let the new Mac lend a hand." (lines 92-109):** Clearly distinguish bounded Core99 machine devices in Article 03 (KeyLargo ATA/ATAPI, AWACS, OHCI USB, Rage 128 Pro, SheepStation Display BAR0) from **SheepStation Native Services** in Article 04 (bounded QuickDraw 2D acceleration, opt-in Hosted OpenGL Preview, clipboard, Shared Folders, printing, SheepSSL, UnClassic), stating plainly that Mac OS 9 stays in control of application state and guest fallback.
-   - **`.story-source` links (line 129):** Keep the link to `docs/ARCHITECTURE.md` and consider linking `docs/dev/NATIVE-SERVICES-ARCHITECTURE.md` for technical readers wanting the 6-axis boundary contract.
-2. **[`website/compare.html`](../../website/compare.html):**
-   - **`section#features` (lines 89-114, "Five ways to run classic software."):** Cross-link `architecture.html#host` where SheepStation's thin hybrid design is compared against full-machine emulators (QEMU, UTM) and translation-only environments, highlighting selective host-native acceleration with Mac OS 9 fallback.
-   - **`section#benchmarks` / `div#ptolemy-results` (lines 115-165):** Keep hardware vs. emulator comparison notes aligned with the compatibility verification rules (explicitly marking missing real-hardware results `UNMEASURED` and keeping fallback vs. accelerated arms separate).
-3. **[`website/index.html`](../../website/index.html):**
-   - **`section#under-the-hood` (`article#feature-hardware`, lines 142-145, and `article#feature-network`, lines 158-161):** Add a concise link to `architecture.html#host` (once updated) so landing-page readers interested in how SheepStation accelerates QuickDraw 2D and Hosted OpenGL while keeping Mac OS 9 in charge can jump straight to the Native Services overview.
+1. **[`website/architecture.html`](../../website/architecture.html) (applied):**
+   - **`section#architecture` ("The architectural choice / Keep the thin design. Move the engine forward."):** Added the explicit three-layer split (CPU execution, machine emulation, and **SheepStation Native Services** across separate existing entry points with no mandatory dispatcher) and linked directly to `docs/ARCHITECTURE.md#sheepstation-native-services`.
+   - **`article#accuracy` ("02 / Check the arithmetic."):** Added the `Guest API compatibility (pilot).` bullet citing the trap-free Mac OS 9.2.2 probe (`api_compat_probe.c` / `api_compat.py`), keeping per-call admission and physical PowerPC Mac OS 9.2.2 hardware reference recordings explicitly marked `UNMEASURED`.
+   - **`article` "03 / Give Mac OS the machine it needs." and `article#host` "04 / Let the new Mac lend a hand.":** Separated bounded Core99 machine devices in Article 03 from **SheepStation Native Services** in Article 04, explicitly distinguishing **shipped Native Services** (QuickDraw 2D acceleration, opt-in Hosted OpenGL Preview, clipboard, Shared Folders, Guest Tools / Hibernate / UnClassic hooks) from **candidate / prospective families (not implemented)** (Sound Manager mixing/conversion, selected QuickTime codecs, Game Sprockets), plus surrounding host services and conveniences.
+   - **`.story-source` links:** Kept `docs/ARCHITECTURE.md` and added `docs/dev/NATIVE-SERVICES-ARCHITECTURE.md`.
+2. **[`website/compare.html`](../../website/compare.html) (applied):**
+   - **`section#features` ("Five ways to run classic software."):** Cross-linked `architecture.html#host` highlighting SheepStation's selective host-native acceleration with Mac OS 9 fallback compared against full-machine emulators (QEMU, UTM) and translation-only environments.
+   - **`section#benchmarks` / `div#ptolemy-results` and `div#display-opengl`:** Added explicit notes keeping fallback vs. accelerated arms separate and marking physical PowerPC Mac OS 9.2.2 hardware parity checks for the compatibility suite `UNMEASURED`.
+3. **[`website/index.html`](../../website/index.html) (applied):**
+   - **`section#under-the-hood` (`article#feature-hardware` and `article#feature-network`):** Added concise links to `architecture.html#host` and `architecture.html#sheepssl` so landing-page readers can jump straight to the Native Services overview.

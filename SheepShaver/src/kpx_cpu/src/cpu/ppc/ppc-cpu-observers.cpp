@@ -2644,11 +2644,8 @@ static int s_r24ring_enabled = -1;       // -1 unparsed, 0 off, 1 on
 // mechanism behind the NS_PROBE_68K SIGSEGV (EXIT=139) in System-RAM: a stale
 // r24 matched the armed target and the downstream deref / disassembler walk
 // faulted on garbage. Same window REACH_ARENA/T68K_ARENA already use.
-#define NS_DR_ARENA_LO 0x68060000u
-#define NS_DR_ARENA_HI 0x68070000u
-bool ns_dr_r24_live(uint32_t bpc) {
-	return bpc >= NS_DR_ARENA_LO && bpc < NS_DR_ARENA_HI;
-}
+// NS_DR_ARENA_LO, NS_DR_ARENA_HI, and static inline ns_dr_r24_live(uint32_t bpc)
+// live in ppc-cpu-observers.hpp to avoid cross-TU call overhead on hot dispatch paths.
 
 // NS_PROBE_68K_ALLBANDS widening (#137/#311 milestone-5 tooling). By milestone-5
 // the DR emulates 68k as OUT-OF-ARENA PPC (bpc no longer in [0x68060000,0x68070000)),
