@@ -434,8 +434,9 @@ to profiling instruction sequences and eliminating redundant work across them.
   ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
   Source: [archive and HFS support](https://github.com/codebutler/AfterTalk/commit/892527c93de30d3e9072981535b4bd9f554e5c28).
 - **jarreboum**, [Retro68](https://github.com/jarreboum/Retro68): `Rez` nested-include dependency
-  tracking contracts for icon-only and menu-only incremental rebuilds
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
+  tracking contracts ([our tests](https://github.com/khawkins98/SheepStation/pull/211)) and live
+  Retro68 `Rez` incremental rebuild verification for icon-only and menu-only edits
+  ([live verification](https://github.com/khawkins98/SheepStation/pull/261)).
   Source: [`--depfile`](https://github.com/jarreboum/Retro68/commit/3213b554eab795435e7223ec35edef5f64fdad6f).
 - **Guilherme Rambo** and **Sash Zats**, [VirtualBuddy](https://github.com/insidegui/VirtualBuddy):
   checking the version of Guest Tools, noticing changes to shared folders, and cancelling or
