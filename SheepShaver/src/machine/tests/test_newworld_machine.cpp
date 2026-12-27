@@ -987,6 +987,180 @@ static void test_runtime_lifecycle()
 	assert(unlink(ata_path) == 0);
 }
 
+static uint8_t gmac_restart_ram[0x20000];
+static int gmac_restart_mem(void *, uint32_t pa, void *buf, size_t len, int write)
+{
+	if ((uint64_t)pa + len > sizeof(gmac_restart_ram))
+		return -1;
+	if (write)
+		memcpy(&gmac_restart_ram[pa], buf, len);
+	else
+		memcpy(buf, &gmac_restart_ram[pa], len);
+	return 0;
+}
+static unsigned gmac_restart_tx_count = 0;
+static void gmac_restart_tx(void *, const uint8_t *, size_t) { ++gmac_restart_tx_count; }
+static unsigned gmac_restart_pic_edges = 0;
+static bool gmac_restart_pic_level = false;
+static void gmac_restart_pic_output(void *, bool level)
+{
+	gmac_restart_pic_level = level;
+	++gmac_restart_pic_edges;
+}
+
+static void gmac_put64(uint32_t pa, uint64_t v)
+{
+	for (int i = 0; i < 8; ++i)
+		gmac_restart_ram[pa + i] = (uint8_t)(v >> (8 * i));
+}
+
+static void test_gmac_multicast_restart_isolation()
+{
+	MMIOBusReset();
+	NewWorldMachine machine;
+	EventScheduler scheduler;
+	NewWorldCoreConfig core = core_config(NULL, &scheduler, &machine);
+	core.openpic_output = gmac_restart_pic_output;
+	assert(machine.ConfigureCore(core));
+	NewWorldStorageConfig storage = {};
+	assert(machine.ConfigureStorage(storage));
+	NewWorldDisplayConfig display = { false };
+	assert(machine.ConfigureDisplay(display));
+	NewWorldUSBConfig usb = {};
+	assert(machine.ConfigureUSB(usb));
+	NewWorldAtiConfig ati = {};
+	assert(machine.ConfigureAti(ati));
+
+	NewWorldGmacConfig gmac_cfg = {};
+	gmac_cfg.enabled = true;
+	const uint8_t mac[6] = GMAC_DEFAULT_MAC_INIT;
+	memcpy(gmac_cfg.mac, mac, sizeof(mac));
+	gmac_cfg.memory = gmac_restart_mem;
+	gmac_cfg.tx_fn = gmac_restart_tx;
+	assert(machine.ConfigureGmac(gmac_cfg));
+
+	NewWorldPciConfig pci = {};
+	pci.scan_enabled = true;
+	pci.gmac_enabled = true;
+	assert(machine.ConfigurePci(pci));
+
+	NewWorldRuntimeConfig runtime = {};
+	assert(machine.ConfigureRuntime(runtime));
+	NewWorldProducerConfig producer = {};
+	producer.scheduler = &scheduler;
+	producer.now_ns = fake_producer_now;
+	producer.locked_call = fake_locked_call;
+	assert(machine.ConfigureProducers(producer));
+
+	gmac_restart_pic_edges = 0;
+	gmac_restart_pic_level = false;
+	gmac_restart_tx_count = 0;
+	memset(gmac_restart_ram, 0, sizeof(gmac_restart_ram));
+	machine.BindRuntime();
+	assert(machine.StartRuntime());
+
+	/* Unmask OPENPIC_IRQ_GMAC in OpenPIC (level-sensitive, priority 8, dest CPU 0). */
+	const uint32_t pic_base = machine.openpic().base;
+	OpenPICWrite(&machine.openpic(),
+	             pic_base + 0x10000u + OPENPIC_IRQ_GMAC * 0x20u,
+	             4, (8u << 16) | 0x40u);
+	OpenPICWrite(&machine.openpic(),
+	             pic_base + 0x10000u + OPENPIC_IRQ_GMAC * 0x20u + 0x10u,
+	             4, 1u);
+	OpenPICWrite(&machine.openpic(), pic_base + 0x20080u, 4, 0u); /* CTPR = 0 */
+
+	const uint8_t m_g0[6] = { 0x01, 0x00, 0x5E, 0x00, 0x01, 0x4D };
+	const uint8_t m_g1[6] = { 0x01, 0x00, 0x5E, 0x00, 0x01, 0x4E };
+	const uint32_t h_g0 = GmacCrc32Le(m_g0, 6) >> 24;
+	const uint32_t h_g1 = GmacCrc32Le(m_g1, 6) >> 24;
+	assert(h_g0 != h_g1);
+
+	auto wr = [&](uint32_t off, uint32_t v) {
+		GmacWrite(&machine.gmac(), PCI_GMAC_BAR0_BASE + off, 4, v);
+	};
+	auto rd = [&](uint32_t off) -> uint32_t {
+		return (uint32_t)GmacRead(&machine.gmac(), PCI_GMAC_BAR0_BASE + off, 4);
+	};
+	auto arm_rx = [&](uint32_t ring_pa, uint32_t buf_pa, uint32_t hash_idx) {
+		wr(GMAC_RXDMA_BASE + RXDMA_DBLOW, ring_pa);
+		wr(GMAC_RXDMA_BASE + RXDMA_DBHI, 0);
+		wr(GMAC_RXDMA_BASE + RXDMA_CFG, RXDMA_CFG_ENABLE | (2u << 10));
+		wr(GMAC_MAC_BASE + MAC_MAXFSZ, 0x5EE);
+		wr(GMAC_MAC_BASE + MAC_HASH0 + ((hash_idx >> 2) & 0x3Cu),
+		   1u << (15u - (hash_idx & 0xFu)));
+		wr(GMAC_MAC_BASE + MAC_RXCFG, MAC_RXCFG_ENAB | MAC_RXCFG_SFCS | MAC_RXCFG_HFE);
+		for (uint32_t i = 0; i < 32u; ++i)
+			gmac_put64(ring_pa + i * 16u + 8u, buf_pa + i * 0x400u);
+		wr(GMAC_RXDMA_BASE + RXDMA_KICK, 31);
+		wr(GREG_IMASK, ~GREG_STAT_RXDONE);
+	};
+
+	uint8_t f0[64], f1[64];
+	memset(f0, 0x11, sizeof(f0));
+	memcpy(f0, m_g0, 6);
+	memcpy(f0 + 6, mac, 6);
+	memset(f1, 0x22, sizeof(f1));
+	memcpy(f1, m_g1, 6);
+	memcpy(f1 + 6, mac, 6);
+
+	/* Gen 0: join m_g0, deliver frame, verify OpenPIC raises GMAC IRQ. */
+	arm_rx(0x2000u, 0x4000u, h_g0);
+	assert(GmacReceive(&machine.gmac(), f0, sizeof(f0)) == sizeof(f0));
+	assert(machine.gmac().rx_frames == 1);
+	assert(machine.gmac().irq_asserted);
+	assert(machine.openpic().raises[OPENPIC_IRQ_GMAC] == 1);
+	assert(gmac_restart_pic_level);
+
+	/* Restart boundary: stop producers, reset runtime, wipe RAM to canary 0xA5, rebind. */
+	machine.StopRuntime();
+	machine.ResetRuntimeForRestart();
+	memset(gmac_restart_ram, 0xA5u, sizeof(gmac_restart_ram));
+	for (uint32_t i = 0; i < 16u; ++i)
+		assert(rd(GMAC_MAC_BASE + MAC_HASH0 + i * 4u) == 0);
+	assert(!GmacCanReceive(&machine.gmac()));
+	assert(!machine.gmac().irq_asserted);
+	assert(machine.openpic().raises[OPENPIC_IRQ_GMAC] == 0);
+
+	machine.BindRuntime();
+	assert(machine.StartRuntime());
+	const unsigned edges_after_bind = gmac_restart_pic_edges;
+
+	/* Frames arriving while Gen 1 has not enabled GMAC must produce zero DMA
+	 * writes and zero stale OpenPIC IRQ raises. */
+	assert(GmacReceive(&machine.gmac(), f0, sizeof(f0)) == 0);
+	assert(GmacReceive(&machine.gmac(), f1, sizeof(f1)) == 0);
+	assert(machine.gmac().rx_dropped_disabled == 2);
+	assert(machine.openpic().raises[OPENPIC_IRQ_GMAC] == 0);
+	assert(gmac_restart_pic_edges == edges_after_bind);
+	for (uint32_t off = 0x4000u; off < 0x4400u; ++off)
+		assert(gmac_restart_ram[off] == 0xA5u);
+
+	/* Gen 1 re-arms OpenPIC + GMAC for m_g1 only: stale m_g0 drops, fresh m_g1
+	 * delivers cleanly and raises OPENPIC_IRQ_GMAC exactly once. */
+	OpenPICWrite(&machine.openpic(),
+	             pic_base + 0x10000u + OPENPIC_IRQ_GMAC * 0x20u,
+	             4, (8u << 16) | 0x41u);
+	OpenPICWrite(&machine.openpic(),
+	             pic_base + 0x10000u + OPENPIC_IRQ_GMAC * 0x20u + 0x10u,
+	             4, 1u);
+	OpenPICWrite(&machine.openpic(), pic_base + 0x20080u, 4, 0u);
+	arm_rx(0x10000u, 0x12000u, h_g1);
+
+	assert(GmacReceive(&machine.gmac(), f0, sizeof(f0)) == sizeof(f0));
+	assert(machine.gmac().rx_frames == 0 && machine.gmac().rx_dropped_filter == 1);
+	assert(machine.openpic().raises[OPENPIC_IRQ_GMAC] == 0);
+
+	assert(GmacReceive(&machine.gmac(), f1, sizeof(f1)) == sizeof(f1));
+	assert(machine.gmac().rx_frames == 1);
+	assert(memcmp(&gmac_restart_ram[0x12000u + 2u], f1, sizeof(f1)) == 0);
+	assert(machine.openpic().raises[OPENPIC_IRQ_GMAC] == 1);
+	assert(gmac_restart_pic_level);
+	for (uint32_t off = 0x4000u; off < 0x4400u; ++off)
+		assert(gmac_restart_ram[off] == 0xA5u);
+
+	machine.StopRuntime();
+}
+
 static void test_pci_shared_irq_wire_or_and_owned_bus_registration()
 {
 	MMIOBusReset();
@@ -1550,6 +1724,7 @@ int main()
 	test_usb_quiet_batching_and_hid_retire();
 	test_usb_gamepad_frame_tick_reports();
 	test_runtime_lifecycle();
+	test_gmac_multicast_restart_isolation();
 	test_pci_shared_irq_wire_or_and_owned_bus_registration();
 	test_mmio_registration_contract();
 	test_mmio_registration(machine);

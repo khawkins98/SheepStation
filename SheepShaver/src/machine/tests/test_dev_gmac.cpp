@@ -345,6 +345,181 @@ int main()
 		CHECK(GmacCrc32Le(bc, 6) == ~0x41D9ED00u);
 	}
 
+	/* ---- 10. Multicast join/leave/traffic lifecycle across machine restart ---- */
+	{
+		/* AppleTalk Phase 2 multicast (09:00:07:...) and IPv4 multicast (01:00:5e:...)
+		 * are the real multicast classes Apple's ROM gmac lanLib filters through
+		 * MAC_HASH0..15 + MAC_RXCFG_HFE on Mac OS 9.2.2 v02.28. */
+		static const uint8_t m_atalk[6] = { 0x09, 0x00, 0x07, 0x00, 0x00, 0x42 };
+		static const uint8_t m_ipv4_a[6] = { 0x01, 0x00, 0x5E, 0x00, 0x01, 0x4D };
+		static const uint8_t m_ipv4_b[6] = { 0x01, 0x00, 0x5E, 0x00, 0x01, 0x4E };
+
+		/* Ensure the three groups land on distinct 256-bit hash buckets so join/leave
+		 * and post-restart rejection are independently observable. */
+		const uint32_t h_atalk = GmacCrc32Le(m_atalk, 6) >> 24;
+		const uint32_t h_a = GmacCrc32Le(m_ipv4_a, 6) >> 24;
+		const uint32_t h_b = GmacCrc32Le(m_ipv4_b, 6) >> 24;
+		CHECK(h_atalk != h_a && h_atalk != h_b && h_a != h_b);
+
+		auto hash_off = [](uint32_t h) -> uint32_t {
+			return GMAC_MAC_BASE + MAC_HASH0 + ((h >> 2) & 0x3Cu);
+		};
+		auto hash_bit = [](uint32_t h) -> uint32_t {
+			return 1u << (15u - (h & 0xFu));
+		};
+		auto join_hash = [&](uint32_t h) {
+			uint32_t off = hash_off(h);
+			wr(off, rd(off) | hash_bit(h));
+		};
+		auto leave_hash = [&](uint32_t h) {
+			uint32_t off = hash_off(h);
+			wr(off, rd(off) & ~hash_bit(h));
+		};
+		auto make_mcast = [](const uint8_t dst[6], uint8_t tag, uint8_t out[64]) {
+			memset(out, tag, 64);
+			memcpy(out, dst, 6);
+			memcpy(out + 6, MAC, 6);
+			out[12] = 0x08;
+			out[13] = 0x00;
+		};
+
+		uint8_t pkt_atalk[64], pkt_a[64], pkt_b[64];
+		make_mcast(m_atalk, 0xA1, pkt_atalk);
+		make_mcast(m_ipv4_a, 0xB2, pkt_a);
+		make_mcast(m_ipv4_b, 0xC3, pkt_b);
+
+		/* Gen 0: bring up rings, unmask RXDONE, verify pre-join drops. */
+		fresh();
+		bring_up();
+		wr(GREG_IMASK, ~GREG_STAT_RXDONE);
+		CHECK(GmacReceive(&g, pkt_atalk, sizeof(pkt_atalk)) == sizeof(pkt_atalk));
+		CHECK(GmacReceive(&g, pkt_a, sizeof(pkt_a)) == sizeof(pkt_a));
+		CHECK(g.rx_frames == 0 && g.rx_dropped_filter == 2 && !irq_level);
+
+		/* Negative control / mutant kill 1: setting the right hash bit WITHOUT
+		 * MAC_RXCFG_HFE must still reject multicast frames. */
+		join_hash(h_atalk);
+		CHECK(GmacReceive(&g, pkt_atalk, sizeof(pkt_atalk)) == sizeof(pkt_atalk));
+		CHECK(g.rx_frames == 0 && g.rx_dropped_filter == 3 && !irq_level);
+
+		/* Negative control / mutant kill 2: wrong bit in MAC_HASH with HFE on must
+		 * reject the target group. */
+		leave_hash(h_atalk);
+		wr(GMAC_MAC_BASE + MAC_RXCFG, MAC_RXCFG_ENAB | MAC_RXCFG_SFCS | MAC_RXCFG_HFE);
+		const uint32_t wrong_h = h_atalk ^ 1u;
+		join_hash(wrong_h);
+		CHECK(GmacReceive(&g, pkt_atalk, sizeof(pkt_atalk)) == sizeof(pkt_atalk));
+		CHECK(g.rx_frames == 0 && g.rx_dropped_filter == 4 && !irq_level);
+		leave_hash(wrong_h);
+
+		/* Join AppleTalk + IPv4 group A: both deliver with HPASS, unjoined B drops. */
+		join_hash(h_atalk);
+		join_hash(h_a);
+		CHECK(GmacReceive(&g, pkt_atalk, sizeof(pkt_atalk)) == sizeof(pkt_atalk));
+		CHECK(g.rx_frames == 1 && (get64(0x2000) & GMAC_RXD_HPASS) != 0);
+		CHECK(memcmp(&ram[0x4000 + 2], pkt_atalk, sizeof(pkt_atalk)) == 0);
+		CHECK(irq_level);
+		(void)rd(GREG_STAT);
+		CHECK(!irq_level);
+
+		CHECK(GmacReceive(&g, pkt_a, sizeof(pkt_a)) == sizeof(pkt_a));
+		CHECK(g.rx_frames == 2 && (get64(0x2010) & GMAC_RXD_HPASS) != 0);
+		CHECK(memcmp(&ram[0x4800 + 2], pkt_a, sizeof(pkt_a)) == 0);
+		CHECK(irq_level);
+		(void)rd(GREG_STAT);
+
+		CHECK(GmacReceive(&g, pkt_b, sizeof(pkt_b)) == sizeof(pkt_b));
+		CHECK(g.rx_frames == 2 && g.rx_dropped_filter == 5 && !irq_level);
+
+		/* Leave group A while keeping AppleTalk: A drops, AppleTalk still delivers. */
+		leave_hash(h_a);
+		CHECK(GmacReceive(&g, pkt_a, sizeof(pkt_a)) == sizeof(pkt_a));
+		CHECK(g.rx_frames == 2 && g.rx_dropped_filter == 6 && !irq_level);
+		CHECK(GmacReceive(&g, pkt_atalk, sizeof(pkt_atalk)) == sizeof(pkt_atalk));
+		CHECK(g.rx_frames == 3 && (get64(0x2020) & GMAC_RXD_HPASS) != 0 && irq_level);
+
+		/* Re-join A and leave RXDONE latched right before Special -> Restart so the
+		 * restart path must clear active hash state AND an asserted IRQ. */
+		join_hash(h_a);
+		CHECK(irq_level);
+
+		/* Simulate ns_newworld_reset_machine -> NewWorldMachine::ResetRuntimeForRestart
+		 * -> GmacResetLocked + BindRuntime (full PCI/device reset + RAM wipe). */
+		GmacReset(&g, BASE, MAC);
+		memset(ram, 0x5Au, sizeof(ram));
+		GmacBindMemory(&g, mem_fn, NULL);
+		irq_calls = 0;
+		irq_level = true;
+		GmacBindIRQOutput(&g, irq_fn, NULL);
+		GmacBindTx(&g, tx_fn, NULL);
+		tx_count = 0;
+
+		/* Zero stale state & zero stale callbacks across the restart boundary. */
+		CHECK(!irq_level && irq_calls == 1); /* BindIRQOutput explicitly deasserted */
+		CHECK(!GmacCanReceive(&g));
+		CHECK(rd(GREG_STAT) == 0 && rd(GREG_IMASK) == 0x0FFFFFFFu);
+		CHECK(rd(GMAC_MAC_BASE + MAC_RXCFG) == 0);
+		for (uint32_t i = 0; i < 16u; ++i)
+			CHECK(rd(GMAC_MAC_BASE + MAC_HASH0 + i * 4u) == 0);
+
+		/* Traffic arriving before Gen 1 enables RX must be held (return 0), write zero
+		 * bytes into Gen-1 guest RAM, and invoke zero IRQ callbacks. */
+		const int irq_before_disabled_rx = irq_calls;
+		CHECK(GmacReceive(&g, pkt_atalk, sizeof(pkt_atalk)) == 0);
+		CHECK(GmacReceive(&g, pkt_a, sizeof(pkt_a)) == 0);
+		CHECK(GmacReceive(&g, pkt_b, sizeof(pkt_b)) == 0);
+		CHECK(g.rx_dropped_disabled == 3 && g.rx_frames == 0);
+		CHECK(irq_calls == irq_before_disabled_rx && !irq_level);
+		for (uint32_t off = 0x4000; off < 0x5800; ++off)
+			CHECK(ram[off] == 0x5Au);
+
+		/* Gen 1 brings up rings at a NEW guest address (0x10000/0x11000/0x12000) and
+		 * joins ONLY group B (NOT Gen 0's AppleTalk or group A). */
+		wr(GMAC_TXDMA_BASE + TXDMA_DBLOW, 0x10000);
+		wr(GMAC_TXDMA_BASE + TXDMA_DBHI, 0);
+		wr(GMAC_TXDMA_BASE + TXDMA_CFG, TXDMA_CFG_ENABLE);
+		wr(GMAC_MAC_BASE + MAC_TXCFG, MAC_TXCFG_ENAB);
+		wr(GMAC_RXDMA_BASE + RXDMA_DBLOW, 0x11000);
+		wr(GMAC_RXDMA_BASE + RXDMA_DBHI, 0);
+		wr(GMAC_RXDMA_BASE + RXDMA_CFG, RXDMA_CFG_ENABLE | (2u << 10));
+		wr(GMAC_MAC_BASE + MAC_MAXFSZ, 0x5EE);
+		wr(GMAC_MAC_BASE + MAC_RXCFG, MAC_RXCFG_ENAB | MAC_RXCFG_SFCS | MAC_RXCFG_HFE);
+		for (uint32_t i = 0; i < 32u; ++i)
+			put64(0x11000 + i * 16u + 8u, 0x12000 + i * 0x400u);
+		wr(GMAC_RXDMA_BASE + RXDMA_KICK, 31);
+		wr(GREG_IMASK, ~GREG_STAT_RXDONE);
+		join_hash(h_b);
+
+		/* Gen-0 groups A & AppleTalk are rejected; Gen-1 group B delivers cleanly
+		 * to the Gen-1 buffer while Gen-0's old buffer canary stays untouched. */
+		CHECK(GmacReceive(&g, pkt_atalk, sizeof(pkt_atalk)) == sizeof(pkt_atalk));
+		CHECK(GmacReceive(&g, pkt_a, sizeof(pkt_a)) == sizeof(pkt_a));
+		CHECK(g.rx_frames == 0 && g.rx_dropped_filter == 2 && !irq_level);
+
+		CHECK(GmacReceive(&g, pkt_b, sizeof(pkt_b)) == sizeof(pkt_b));
+		CHECK(g.rx_frames == 1 && (get64(0x11000) & GMAC_RXD_HPASS) != 0 && irq_level);
+		CHECK(memcmp(&ram[0x12000 + 2], pkt_b, sizeof(pkt_b)) == 0);
+		for (uint32_t off = 0x4000; off < 0x5000; ++off)
+			CHECK(ram[off] == 0x5Au);
+		(void)rd(GREG_STAT);
+		CHECK(!irq_level);
+
+		/* Post-restart multicast TX path also works cleanly on Gen 1's ring. */
+		memcpy(&ram[0x18000], pkt_b, sizeof(pkt_b));
+		put64(0x10000, GMAC_TXD_SOF | GMAC_TXD_EOF | sizeof(pkt_b));
+		put64(0x10008, 0x18000);
+		wr(GMAC_TXDMA_BASE + TXDMA_KICK, 1);
+		CHECK(tx_count == 1 && tx_last_len == sizeof(pkt_b));
+		CHECK(memcmp(tx_last, pkt_b, sizeof(pkt_b)) == 0);
+
+		/* Mutant kill 3: re-injecting Gen 0's stale hash bit causes Gen-0 group A
+		 * to falsely pass after restart, proving the clean rejection above kills a
+		 * stale-hash-table regression. */
+		join_hash(h_a);
+		CHECK(GmacReceive(&g, pkt_a, sizeof(pkt_a)) == sizeof(pkt_a));
+		CHECK(g.rx_frames == 2 && (get64(0x11010) & GMAC_RXD_HPASS) != 0);
+	}
+
 	printf("test_dev_gmac: %d checks passed\n", n_pass);
 	return 0;
 }
