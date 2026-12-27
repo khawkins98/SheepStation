@@ -586,6 +586,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks += readiness_mod.check_dylibs(BINARY)
     checks.append(readiness_mod.check_sheepssl(BINARY))
     checks.append(readiness_mod.check_compile_cache())
+    checks.append(readiness_mod.check_rust_compile_cache())
     for ch in checks:
         emit_check(ch)
 
