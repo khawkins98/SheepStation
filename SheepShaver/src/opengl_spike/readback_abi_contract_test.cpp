@@ -7,8 +7,11 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 // --- Controllable SDL3 GPU transfer/fence/render stubs ---
@@ -1019,8 +1022,484 @@ static void contract_abi_early_nonfinite_stop_page_touch_parity()
 	}
 }
 
-int main()
+// ============================================================================
+// CVA + glDrawElements + Per-Draw Page-Cached read_array Contracts (Issue #205)
+// ============================================================================
+
+struct MeshFixture {
+	static constexpr uint32_t kVPageA = 0x00280000u;
+	static constexpr uint32_t kVPageB = 0x00281000u;
+	static constexpr uint32_t kCPageA = 0x00290000u;
+	static constexpr uint32_t kCPageB = 0x00291000u;
+	static constexpr uint32_t kTPageA = 0x002A0000u;
+	static constexpr uint32_t kTPageB = 0x002A1000u;
+	static constexpr uint32_t kIPageA = 0x002B0000u;
+	static constexpr uint32_t kIPageB = 0x002B1000u;
+
+	// Separate host buffers with guard pages so host-linear reads across
+	// guest page boundaries always fail.
+	std::array<uint8_t, 4096> vA{}, guard0{}, vB{}, guard1{}, vB_alt{};
+	std::array<uint8_t, 4096> cA{}, guard2{}, cB{};
+	std::array<uint8_t, 4096> tA{}, guard3{}, tB{};
+	std::array<uint8_t, 4096> iA{}, guard4{}, iB{};
+
+	// Vertex 0 straddles vPageA+4092 -> vPageB+0 (12 bytes/vertex, 6 vertices).
+	static constexpr uint32_t kVertBase = kVPageA + 4092u;
+	// Color 0 straddles cPageA+4094 -> cPageB+0 (4 bytes/color, 6 colors).
+	static constexpr uint32_t kColBase = kCPageA + 4094u;
+	// TexCoord 0 straddles tPageA+4092 -> tPageB+0 (8 bytes/texcoord, 6 texcoords).
+	static constexpr uint32_t kTexBase = kTPageA + 4092u;
+	// Index 0 sits at iPageA+4092, indices 1..17 on iPageB+0 (18 uint32 indices = 6 triangles).
+	static constexpr uint32_t kIdxBase = kIPageA + 4092u;
+
+	static constexpr float kPos[6][3] = {
+		{-0.8f, -0.8f,  0.0f},
+		{-0.4f, -0.6f,  0.1f},
+		{ 0.4f, -0.6f, -0.1f},
+		{ 0.5f,  0.5f,  0.2f},
+		{-0.5f,  0.6f, -0.2f},
+		{ 0.8f,  0.8f,  0.0f},
+	};
+	static constexpr uint8_t kCol[6][4] = {
+		{255,   0,   0, 255},
+		{  0, 255,   0, 255},
+		{  0,   0, 255, 255},
+		{255, 255,   0, 255},
+		{  0, 255, 255, 255},
+		{255,   0, 255, 255},
+	};
+	static constexpr float kTex[6][2] = {
+		{0.0f, 0.0f}, {0.25f, 0.0f}, {0.75f, 0.25f},
+		{1.0f, 0.5f}, {0.5f, 0.75f}, {1.0f, 1.0f},
+	};
+	// Heavy vertex reuse across 6 triangles (18 indices referencing 6 vertices).
+	static constexpr uint32_t kIndices[18] = {
+		1, 2, 3,  1, 3, 4,  1, 2, 4,  2, 3, 4,  0, 1, 2,  3, 4, 5,
+	};
+
+	static void write_split(std::array<uint8_t, 4096> &a, std::array<uint8_t, 4096> &b,
+	                        uint32_t offset_in_a, const uint8_t *src, size_t len)
+	{
+		for (size_t i = 0; i < len; ++i) {
+			const uint32_t pos = offset_in_a + uint32_t(i);
+			if (pos < 4096u)
+				a[pos] = src[i];
+			else
+				b[pos - 4096u] = src[i];
+		}
+	}
+
+	void populate_and_map(bool alt_vb = false)
+	{
+		vA.fill(0xCC); guard0.fill(0xDD); vB.fill(0xEE); guard1.fill(0xDD); vB_alt.fill(0xEE);
+		cA.fill(0xCC); guard2.fill(0xDD); cB.fill(0xEE);
+		tA.fill(0xCC); guard3.fill(0xDD); tB.fill(0xEE);
+		iA.fill(0xCC); guard4.fill(0xDD); iB.fill(0xEE);
+
+		for (size_t v = 0; v < 6; ++v) {
+			uint8_t vbuf[12];
+			for (size_t k = 0; k < 3; ++k)
+				write_be_f32(vbuf + k * 4, kPos[v][k]);
+			write_split(vA, vB, 4092u + uint32_t(v * 12), vbuf, sizeof(vbuf));
+
+			uint8_t vbuf_alt[12];
+			for (size_t k = 0; k < 3; ++k)
+				write_be_f32(vbuf_alt + k * 4, kPos[v][k] * 0.5f);
+			write_split(vA, vB_alt, 4092u + uint32_t(v * 12), vbuf_alt, sizeof(vbuf_alt));
+			// Restore vA[4092..4095] to original x0 so only vPageB differs between vB and vB_alt.
+			write_be_f32(vA.data() + 4092, kPos[0][0]);
+
+			write_split(cA, cB, 4094u + uint32_t(v * 4), kCol[v], 4);
+
+			uint8_t tbuf[8];
+			write_be_f32(tbuf + 0, kTex[v][0]);
+			write_be_f32(tbuf + 4, kTex[v][1]);
+			write_split(tA, tB, 4092u + uint32_t(v * 8), tbuf, sizeof(tbuf));
+		}
+		for (size_t i = 0; i < 18; ++i) {
+			uint8_t ibuf[4];
+			write_be32(ibuf, kIndices[i]);
+			write_split(iA, iB, 4092u + uint32_t(i * 4), ibuf, sizeof(ibuf));
+		}
+
+		map_guest_page(kVPageA, vA.data(), false, GUEST_XLATE_OK);
+		map_guest_page(kVPageB, alt_vb ? vB_alt.data() : vB.data(), false, GUEST_XLATE_OK);
+		map_guest_page(kCPageA, cA.data(), false, GUEST_XLATE_OK);
+		map_guest_page(kCPageB, cB.data(), false, GUEST_XLATE_OK);
+		map_guest_page(kTPageA, tA.data(), false, GUEST_XLATE_OK);
+		map_guest_page(kTPageB, tB.data(), false, GUEST_XLATE_OK);
+		map_guest_page(kIPageA, iA.data(), false, GUEST_XLATE_OK);
+		map_guest_page(kIPageB, iB.data(), false, GUEST_XLATE_OK);
+	}
+
+	void bind_arrays() const
+	{
+		OpenGLSpikeDispatch(make_call(gl::F_glEnableClientState, gl::GL_VERTEX_ARRAY));
+		OpenGLSpikeDispatch(make_call(gl::F_glEnableClientState, gl::GL_COLOR_ARRAY));
+		OpenGLSpikeDispatch(make_call(gl::F_glEnableClientState, gl::GL_TEXTURE_COORD_ARRAY));
+		OpenGLSpikeDispatch(make_call(gl::F_glVertexPointer, 3, gl::GL_FLOAT, 0, kVertBase));
+		OpenGLSpikeDispatch(make_call(gl::F_glColorPointer, 4, gl::GL_UNSIGNED_BYTE, 0, kColBase));
+		OpenGLSpikeDispatch(make_call(gl::F_glTexCoordPointer, 2, gl::GL_FLOAT, 0, kTexBase));
+	}
+};
+
+constexpr float MeshFixture::kPos[6][3];
+constexpr uint8_t MeshFixture::kCol[6][4];
+constexpr float MeshFixture::kTex[6][2];
+constexpr uint32_t MeshFixture::kIndices[18];
+
+static std::vector<rave_gpu::Vertex> render_mesh_scalar_reference()
 {
+	setup_gl_scalar_vs_vector_context();
+	OpenGLSpikeDispatch(make_call(gl::F_glBegin, gl::GL_TRIANGLES));
+	for (uint32_t idx : MeshFixture::kIndices) {
+		OpenGLSpikeCall cf = make_call(gl::F_glColor4f);
+		for (int k = 0; k < 4; ++k)
+			cf.fpr[k] = MeshFixture::kCol[idx][k] / 255.0f;
+		OpenGLSpikeDispatch(cf);
+		OpenGLSpikeCall tf = make_call(gl::F_glTexCoord2f);
+		tf.fpr[0] = MeshFixture::kTex[idx][0];
+		tf.fpr[1] = MeshFixture::kTex[idx][1];
+		OpenGLSpikeDispatch(tf);
+		OpenGLSpikeCall vf = make_call(gl::F_glVertex3f);
+		vf.fpr[0] = MeshFixture::kPos[idx][0];
+		vf.fpr[1] = MeshFixture::kPos[idx][1];
+		vf.fpr[2] = MeshFixture::kPos[idx][2];
+		OpenGLSpikeDispatch(vf);
+	}
+	OpenGLSpikeDispatch(make_call(gl::F_glEnd));
+	return static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts;
+}
+
+static void assert_verts_equal(const std::vector<rave_gpu::Vertex> &a,
+                               const std::vector<rave_gpu::Vertex> &b)
+{
+	assert(a.size() == b.size() && !a.empty());
+	for (size_t i = 0; i < a.size(); ++i)
+		assert(std::memcmp(&a[i], &b[i], sizeof(rave_gpu::Vertex)) == 0);
+}
+
+static void contract_cva_extensions_and_lock_validation()
+{
+	setup_gl_scalar_vs_vector_context();
+	OpenGLSpikeInitialize();
+
+	// GL_EXTENSIONS advertises GL_EXT_compiled_vertex_array when NS_OPENGL_SPIKE_CVA=1.
+	const uint32_t ext_ea = OpenGLSpikeDispatch(make_call(gl::F_glGetString, kExtensions));
+	assert(ext_ea != 0);
+	assert(std::strcmp(reinterpret_cast<const char *>(test_mac2host(ext_ea)),
+	                   "GL_EXT_compiled_vertex_array") == 0);
+
+	gl::Context *ctx = processes[kToc].context;
+	assert(ctx && ctx->cva_enabled);
+
+	// Out-of-range lock arguments are rejected at dispatch without mutating lock state.
+	const std::pair<uint32_t, uint32_t> bad_locks[] = {
+		{uint32_t(-1), 4u},
+		{uint32_t(INT32_MIN), 1u},
+		{0u, uint32_t(-1)},
+		{0u, uint32_t(INT32_MIN)},
+		{0u, kMaxVertices + 1u},
+		{0u, 0x7FFFFFFFu},
+		{uint32_t(INT32_MAX), 1u},
+		{uint32_t(INT32_MAX - 5), 10u},
+	};
+	for (const auto &bad : bad_locks) {
+		OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, bad.first, bad.second));
+		assert(ctx->lock_count == 0 && ctx->lock_cache.empty());
+	}
+
+	// Valid lock works; lock/unlock inside glBegin..glEnd is refused.
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 0u, 6u));
+	assert(ctx->lock_first == 0 && ctx->lock_count == 6);
+	OpenGLSpikeDispatch(make_call(gl::F_glBegin, gl::GL_TRIANGLES));
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 1u, 3u));
+	assert(ctx->lock_first == 0 && ctx->lock_count == 6);
+	OpenGLSpikeDispatch(make_call(gl::F_glUnlockArraysEXT));
+	assert(ctx->lock_first == 0 && ctx->lock_count == 6);
+	OpenGLSpikeDispatch(make_call(gl::F_glEnd));
+
+	// count == 0 clears lock cleanly.
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 0u, 0u));
+	assert(ctx->lock_first == 0 && ctx->lock_count == 0);
+
+	// Destroy context & reset cleanly release lock state.
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 0u, 6u));
+	assert(ctx->lock_count == 6);
+	assert(OpenGLSpikeDispatch(make_call(gl::F_aglDestroyContext, kContext)) == 1);
+	assert(processes[kToc].context == nullptr);
+	OpenGLSpikeReset();
+	assert(processes.empty());
+}
+
+static void contract_cva_discontiguous_pages_and_per_draw_cache()
+{
+	const auto expected_verts = render_mesh_scalar_reference();
+
+	setup_gl_scalar_vs_vector_context();
+	MeshFixture mesh;
+	mesh.populate_and_map(false);
+	mesh.bind_arrays();
+
+	// 1) Unlocked glDrawElements across discontiguous vertex/color/texcoord/index pages:
+	// bit-exact match with scalar reference AND at most 1 xlate touch per distinct page!
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 18u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	const auto draw1_verts = static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts;
+	assert_verts_equal(draw1_verts, expected_verts);
+	for (uint32_t page : {MeshFixture::kVPageA, MeshFixture::kVPageB,
+	                      MeshFixture::kCPageA, MeshFixture::kCPageB,
+	                      MeshFixture::kTPageA, MeshFixture::kTPageB,
+	                      MeshFixture::kIPageA, MeshFixture::kIPageB}) {
+		assert(count_xlate_touches_on_page(page) == 1);
+	}
+
+	// 2) Negative control: per-draw page cache NEVER persists across draws/traps!
+	// Remap vPageB to host vB_alt between draws; draw 2 must re-translate vPageB
+	// and observe the remapped host page.
+	static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.clear();
+	map_guest_page(MeshFixture::kVPageB, mesh.vB_alt.data(), false, GUEST_XLATE_OK);
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 18u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageB) == 1);
+	const auto draw2_verts = static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts;
+	assert(draw2_verts.size() == draw1_verts.size());
+	bool any_diff = false;
+	for (size_t i = 0; i < draw1_verts.size(); ++i)
+		if (std::memcmp(&draw1_verts[i], &draw2_verts[i], sizeof(rave_gpu::Vertex)) != 0)
+			any_diff = true;
+	assert(any_diff);
+
+	// 3) glDrawArrays across discontiguous pages also caches at most 1 touch per page.
+	setup_gl_scalar_vs_vector_context();
+	mesh.populate_and_map(false);
+	mesh.bind_arrays();
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawArrays, gl::GL_TRIANGLES, 0u, 6u));
+	assert(static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.size() == 6);
+	for (uint32_t page : {MeshFixture::kVPageA, MeshFixture::kVPageB,
+	                      MeshFixture::kCPageA, MeshFixture::kCPageB,
+	                      MeshFixture::kTPageA, MeshFixture::kTPageB}) {
+		assert(count_xlate_touches_on_page(page) == 1);
+	}
+}
+
+static void contract_cva_refused_second_page_and_touch_order()
+{
+	// 1) Refused 2nd page on straddling vertex array: vPageA OK, vPageB FAULT.
+	// Must abort entire draw (zero emitted vertices), touch vPageA then vPageB once,
+	// and leave lock_serial unpoisoned.
+	setup_gl_scalar_vs_vector_context();
+	MeshFixture mesh;
+	mesh.populate_and_map(false);
+	map_guest_page(MeshFixture::kVPageB, mesh.vB.data(), false, GUEST_XLATE_FAULT);
+	mesh.bind_arrays();
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 0u, 6u));
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 18u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert(static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.empty());
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageB) == 1);
+	for (uint32_t s : processes[kToc].context->lock_serial)
+		assert(s == 0);
+
+	// 2) Vertex 0 straddles vPageA+4092 -> vPageB with vPageA FAULT and vPageB FAULT:
+	// ascending page-touch order must stop on vPageA with ZERO vPageB touches.
+	setup_gl_scalar_vs_vector_context();
+	mesh.populate_and_map(false);
+	map_guest_page(MeshFixture::kVPageA, mesh.vA.data(), false, GUEST_XLATE_FAULT);
+	map_guest_page(MeshFixture::kVPageB, mesh.vB.data(), false, GUEST_XLATE_FAULT);
+	mesh.bind_arrays();
+	// Write an index array starting at index 0 so vertex 0 is fetched first.
+	uint8_t idx0[12];
+	write_be32(idx0 + 0, 0);
+	write_be32(idx0 + 4, 1);
+	write_be32(idx0 + 8, 2);
+	MeshFixture::write_split(mesh.iA, mesh.iB, 4092u, idx0, sizeof(idx0));
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 3u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert(static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.empty());
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageA) == 1);
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageB) == 0);
+
+	// 3) Refused 2nd page on index array: iPageA OK, iPageB FAULT -> zero touches on vertex/color/texcoord pages.
+	setup_gl_scalar_vs_vector_context();
+	mesh.populate_and_map(false);
+	map_guest_page(MeshFixture::kIPageB, mesh.iB.data(), false, GUEST_XLATE_FAULT);
+	mesh.bind_arrays();
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 18u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert(static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.empty());
+	assert(count_xlate_touches_on_page(MeshFixture::kIPageA) == 1);
+	assert(count_xlate_touches_on_page(MeshFixture::kIPageB) == 1);
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageA) == 0);
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageB) == 0);
+	assert(count_xlate_touches_on_page(MeshFixture::kCPageA) == 0);
+	assert(count_xlate_touches_on_page(MeshFixture::kTPageA) == 0);
+}
+
+static void contract_cva_locking_multipass_and_invalidation()
+{
+	const auto expected_verts = render_mesh_scalar_reference();
+
+	setup_gl_scalar_vs_vector_context();
+	MeshFixture mesh;
+	mesh.populate_and_map(false);
+	mesh.bind_arrays();
+
+	// Lock subrange [1, 5) (first=1, count=4) so index 0 and index 5 remain unlocked.
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 1u, 4u));
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 18u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	const auto pass1_verts = static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts;
+	assert_verts_equal(pass1_verts, expected_verts);
+	gl::Context *ctx = processes[kToc].context;
+	for (uint32_t s : ctx->lock_serial)
+		assert(s == ctx->mvp_serial);
+
+	// Multi-pass CVA: mutate vertex RAM for locked indices [1..4] and rebind texcoord/color
+	// pointers WITHOUT unlocking. Draw only the locked triangles (first 12 indices = 1..4):
+	// vertex positions must stay cached (ZERO vertex page touches!) while new colors take effect.
+	std::array<uint8_t, 4096> c2{};
+	for (size_t v = 0; v < 6; ++v) {
+		c2[v * 4 + 0] = 64; c2[v * 4 + 1] = 128; c2[v * 4 + 2] = 192; c2[v * 4 + 3] = 255;
+	}
+	const uint32_t kCol2Page = 0x002C0000u;
+	map_guest_page(kCol2Page, c2.data(), false, GUEST_XLATE_OK);
+	// Overwrite locked vertices in guest RAM; must NOT be seen until invalidated/unlocked.
+	for (size_t v = 1; v <= 4; ++v) {
+		uint8_t moved[12];
+		write_be_f32(moved + 0, MeshFixture::kPos[v][0] * 0.25f);
+		write_be_f32(moved + 4, MeshFixture::kPos[v][1] * 0.25f);
+		write_be_f32(moved + 8, MeshFixture::kPos[v][2]);
+		MeshFixture::write_split(mesh.vA, mesh.vB, 4092u + uint32_t(v * 12), moved, sizeof(moved));
+	}
+	OpenGLSpikeDispatch(make_call(gl::F_glColorPointer, 4, gl::GL_UNSIGNED_BYTE, 0, kCol2Page));
+	static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.clear();
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 12u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageA) == 0);
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageB) == 0);
+	const auto pass2_verts = static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts;
+	assert(pass2_verts.size() == 12);
+	for (size_t i = 0; i < 12; ++i) {
+		// Positions match pass1 (cached), colors reflect new kCol2Page.
+		assert(pass2_verts[i].x == pass1_verts[i].x && pass2_verts[i].y == pass1_verts[i].y);
+		assert(std::fabs(pass2_verts[i].r - (64.0f / 255.0f)) < 1e-5f);
+	}
+
+	// Mid-frame glVertexPointer update while locked invalidates lock_cache.
+	OpenGLSpikeDispatch(make_call(gl::F_glVertexPointer, 3, gl::GL_FLOAT, 0, MeshFixture::kVertBase));
+	for (uint32_t s : ctx->lock_serial)
+		assert(s == 0);
+	static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.clear();
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 12u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageB) == 1);
+	const auto moved_verts = static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts;
+	assert(moved_verts.size() == 12);
+	assert(moved_verts[0].x != pass1_verts[0].x);
+
+	// Mid-frame glDisableClientState / glEnableClientState(GL_VERTEX_ARRAY) invalidates lock_cache.
+	OpenGLSpikeDispatch(make_call(gl::F_glDisableClientState, gl::GL_VERTEX_ARRAY));
+	for (uint32_t s : ctx->lock_serial)
+		assert(s == 0);
+	OpenGLSpikeDispatch(make_call(gl::F_glEnableClientState, gl::GL_VERTEX_ARRAY));
+
+	// Re-fill lock_cache, then verify mvp_serial change (glTranslatef) re-transforms.
+	static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 12u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	const uint32_t serial_before = ctx->mvp_serial;
+	OpenGLSpikeCall tr = make_call(gl::F_glTranslatef);
+	tr.fpr[0] = 0.25; tr.fpr[1] = 0.0; tr.fpr[2] = 0.0;
+	OpenGLSpikeDispatch(tr);
+	assert(ctx->mvp_serial != serial_before);
+	static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 12u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	const auto shifted_verts = static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts;
+	assert(shifted_verts.size() == 12 && shifted_verts[0].x != moved_verts[0].x);
+
+	// Re-lock without intervening unlock clears lock_serial and picks up restored RAM.
+	OpenGLSpikeDispatch(make_call(gl::F_glLoadIdentity));
+	mesh.populate_and_map(false);
+	OpenGLSpikeDispatch(make_call(gl::F_glColorPointer, 4, gl::GL_UNSIGNED_BYTE, 0, MeshFixture::kColBase));
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 0u, 6u));
+	for (uint32_t s : ctx->lock_serial)
+		assert(s == 0);
+	static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 18u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert_verts_equal(static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts, expected_verts);
+
+	// glUnlockArraysEXT clears lock_count and resumes uncached vertex reads.
+	OpenGLSpikeDispatch(make_call(gl::F_glUnlockArraysEXT));
+	assert(ctx->lock_count == 0 && ctx->lock_first == 0);
+}
+
+static void contract_cva_off_fallback_child()
+{
+	// Runs in a fresh process with NS_OPENGL_SPIKE_CVA=0 so the latched switch is genuinely OFF.
+	setup_gl_scalar_vs_vector_context();
+	OpenGLSpikeInitialize();
+	const uint32_t ext_ea = OpenGLSpikeDispatch(make_call(gl::F_glGetString, kExtensions));
+	assert(ext_ea != 0);
+	assert(std::strcmp(reinterpret_cast<const char *>(test_mac2host(ext_ea)), "") == 0);
+
+	gl::Context *ctx = processes[kToc].context;
+	assert(ctx && !ctx->cva_enabled);
+
+	// glLockArraysEXT and glUnlockArraysEXT are NOT allowlisted when NS_OPENGL_SPIKE_CVA=0.
+	OpenGLSpikeDispatch(make_call(gl::F_glLockArraysEXT, 0u, 6u));
+	assert(ctx->lock_count == 0 && ctx->lock_cache.empty());
+	OpenGLSpikeDispatch(make_call(gl::F_glUnlockArraysEXT));
+	assert(ctx->lock_count == 0);
+
+	// Uncached read_array produces bit-exact output and touches pages per-element (>1 per page).
+	const auto expected_verts = render_mesh_scalar_reference();
+	setup_gl_scalar_vs_vector_context();
+	MeshFixture mesh;
+	mesh.populate_and_map(false);
+	mesh.bind_arrays();
+	g_xlate_log.clear();
+	OpenGLSpikeDispatch(make_call(gl::F_glDrawElements, gl::GL_TRIANGLES, 18u,
+	                              gl::GL_UNSIGNED_INT, MeshFixture::kIdxBase));
+	assert_verts_equal(static_cast<rave_gpu::Target *>(rave_gpu::targets[0])->verts, expected_verts);
+	assert(count_xlate_touches_on_page(MeshFixture::kVPageB) > 1);
+	assert(count_xlate_touches_on_page(MeshFixture::kCPageB) > 1);
+	assert(count_xlate_touches_on_page(MeshFixture::kTPageB) > 1);
+}
+
+static void contract_cva_off_fallback_parity(const char *argv0)
+{
+	const pid_t pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		setenv("NS_OPENGL_SPIKE_CVA", "0", 1);
+		char flag[] = "--cva-off-only";
+		char *args[] = {const_cast<char *>(argv0), flag, nullptr};
+		execv(argv0, args);
+		_exit(127);
+	}
+	int status = 0;
+	assert(waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc == 2 && std::strcmp(argv[1], "--cva-off-only") == 0) {
+		contract_cva_off_fallback_child();
+		return 0;
+	}
 	contract_readback_stale_frame_rejection();
 	contract_readback_window_clip_and_coverage();
 	contract_readback_untouched_row_padding();
@@ -1032,6 +1511,12 @@ int main()
 	contract_abi_discontiguous_pages_and_refused_second_page();
 	contract_abi_early_nonfinite_stop_page_touch_parity();
 
-	fprintf(stderr, "[READBACK-ABI-CONTRACTS] PASS (5 readback + 5 OpenGL ABI contracts)\n");
+	contract_cva_extensions_and_lock_validation();
+	contract_cva_discontiguous_pages_and_per_draw_cache();
+	contract_cva_refused_second_page_and_touch_order();
+	contract_cva_locking_multipass_and_invalidation();
+	contract_cva_off_fallback_parity(argv[0]);
+
+	fprintf(stderr, "[READBACK-ABI-CONTRACTS] PASS (5 readback + 5 OpenGL ABI + 5 CVA/page-cache contracts)\n");
 	return 0;
 }
