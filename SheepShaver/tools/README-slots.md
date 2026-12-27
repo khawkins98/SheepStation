@@ -670,7 +670,7 @@ has two classes on one `flock` file:
 | Class | Tiers | Concurrency |
 | --- | --- | --- |
 | lock-free | `docs`, `observer-fast`, `host-cpp`, `tools`, `golden` | no `/tmp/ns-gates-lock` (`golden` uses `/tmp/ns-boot-flock` shared + `/tmp/ns-gui-lock` per WebView stage) |
-| shared | `e2e-offline`, `observer`, `observer-full`, `inner`, `task`, `task-observer`, `nvram`, `full`, `full-observer`, `product-smoke` offline | up to `NS_GATES_SHARED_MAX` runs (default **3**), via `LOCK_SH` plus per-slot flocks in `shared/` (`BUILD_JOBS=6`, `NS_E2E_PYTEST_JOBS=4`) |
+| shared | `e2e-offline`, `observer`, `observer-full`, `inner`, `task`, `task-observer`, `nvram`, `full`, `full-observer`, `product-smoke` offline | up to `NS_GATES_SHARED_MAX` runs (default **2**), via `LOCK_SH` plus per-slot flocks in `shared/` (`BUILD_JOBS=6`, `NS_E2E_PYTEST_JOBS=4`) |
 | gui-focus | `product-smoke` tour, `full*` tour, `run_golden_path.py` WebView stages | serialized on `/tmp/ns-gui-lock` (`ns-host-lease gui`), independent of headless builds and boots |
 | exclusive | `NS_GATES_LOCK_MODE=exclusive` or unclassified tier | alone (`LOCK_EX`); waits for every shared holder |
 
@@ -699,7 +699,12 @@ five whole runs **plus** boot matrices. A replay of the measured arrivals in `hi
 fan-out below), with golden-path waits also falling
 (12.3 h to 8.2 h at cap 2), because shared runs drain the line faster. Cap 3 buys about 2 h more
 and was not chosen as the default. That leaves headroom for boots and builds, which never take
-this lock. `NS_GATES_SHARED_MAX=3` is measured-safe for the steps above.
+this lock. `NS_GATES_SHARED_MAX=3` was measured-safe for the un-clamped steps above,
+but post-`#244` leaf offline gates run under `taskpolicy -c utility` on M5's 6 Efficiency
+cores; live `/tmp/ns-gates-lock/history.log` telemetry showed 3 concurrent gates stretched
+`test-jit` 4.5x (`437s -> 1,938s-2,456s`) and lowered aggregate throughput (~3.8 completed
+gates/hr at cap 3 vs ~6.5 gates/hr at cap 2), so the default is `2` (`NS_GATES_SHARED_MAX`
+remains overridable via env).
 
 **What a shared run does not guarantee.** It does not guarantee a quiet host: up to cap-1 other gate
 runs may overlap it, and boots never took this lock. A step that scores wall time must not be read

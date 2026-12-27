@@ -29,6 +29,7 @@ class HostLeaseTests(unittest.TestCase):
         }
         self.env.pop("NS_BOOT_ADMITTED", None)
         self.env.pop("NS_GUI_ADMITTED", None)
+        self.env.pop("NS_GATES_SHARED_MAX", None)
 
     def run_lease(self, *args: str, env_extra: dict[str, str] | None = None, timeout: int = 30):
         env = {**self.env, **(env_extra or {})}
@@ -137,6 +138,17 @@ class HostLeaseTests(unittest.TestCase):
         self.assertIn("gate lock", r.stdout)
         self.assertIn("gui focus lock", r.stdout)
 
+    def test_status_uses_default_gates_cap_2_and_honors_env_override(self):
+        gates_root = self.root / "gates-lock"
+        gates_root.mkdir()
+        r_default = self.run_lease("status")
+        self.assertEqual(r_default.returncode, 0, r_default.stderr)
+        self.assertIn(f"pool {gates_root}: FREE (shared cap 2)", r_default.stdout)
+
+        r_override = self.run_lease("status", env_extra={"NS_GATES_SHARED_MAX": "3"})
+        self.assertEqual(r_override.returncode, 0, r_override.stderr)
+        self.assertIn(f"pool {gates_root}: FREE (shared cap 3)", r_override.stdout)
+
     def test_retired_gate_hold_subcommand_is_rejected(self):
         r = self.run_lease("gate-hold")
         self.assertEqual(r.returncode, 2)
@@ -193,6 +205,7 @@ class LaunchFdRelayTests(unittest.TestCase):
         }
         self.env.pop("NS_BOOT_ADMITTED", None)
         self.env.pop("NS_GUI_ADMITTED", None)
+        self.env.pop("NS_GATES_SHARED_MAX", None)
         lock = self.root / ".storage.lock"
         lock.write_bytes(b"")
         opened = os.open(lock, os.O_RDWR | os.O_CLOEXEC)
