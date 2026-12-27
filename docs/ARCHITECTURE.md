@@ -30,22 +30,25 @@ records admission, lifetime obligations and the remaining S3 binding blocker.
 
 ```mermaid
 flowchart TB
-    APP["SheepStation app<br/><i>optional macOS VM manager</i>"]
+    APP["SheepStation app (macOS VM manager)"]
 
     subgraph PROC["SheepShaver process"]
-        SHARED["<b>Shared substrate</b><br/>PPC interpreter + PPC→ARM64 JIT<br/>direct-addressed memory · Mac-side services"]
-        PROFILE{"machine profile"}
-        OW["<b>paravirtual / OldWorld</b><br/>patched ROM · HLE shims<br/>classic SheepShaver machine contract"]
-        NW["<b>newworld</b><br/>Trampoline + NanoKernel<br/>thin MMU layer · OF client interface · MMIO devices"]
+        CPU["CPU execution (PPC interpreter, PPC-to-ARM64 JIT, direct-addressed memory)"]
+        SVC["SheepStation Native Services (selective host-native ops; separate seams, no shared dispatcher)"]
+        PROFILE{"Machine emulation profile"}
+        OW["paravirtual / OldWorld (patched ROM, HLE shims, classic SheepShaver contract)"]
+        NW["newworld (Trampoline, NanoKernel, Coherent Memory, OF CI, bounded Core99 devices)"]
 
-        SHARED --> PROFILE
+        CPU --> PROFILE
+        SVC --> PROFILE
         PROFILE --> OW
         PROFILE --> NW
     end
 
-    APP -.-> SHARED
-    OW --> OWOS["Legacy compatibility<br/>softly deprecated · best effort"]
-    NW --> NWOS["Mac OS 9.2.2<br/>product and optimization target"]
+    APP -.-> CPU
+    APP -.-> SVC
+    OW --> OWOS["Legacy compatibility (softly deprecated, best effort)"]
+    NW --> NWOS["Mac OS 9.2.2 (product and optimization target)"]
 ```
 
 SheepStation manages VM lifecycle; both profiles use the same SheepShaver executable, CPU engine,
