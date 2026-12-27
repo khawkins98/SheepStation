@@ -315,10 +315,11 @@ pub fn set_newworld_rom_override(
     state: State<AppState>,
 ) -> Result<VmProfile, crate::error::CommandError> {
     let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Shut down this Mac before changing its ROM selection.".into());
-        }
+        let _running = state.ensure_vm_idle(
+            &id,
+            "Shut down this Mac before changing its ROM selection.",
+            "Wait for startup to finish before changing this Mac's ROM selection.",
+        )?;
         set_newworld_rom_override_stopped(&id, path.as_deref())
     })();
     result.map_err(crate::error::CommandError::from)
@@ -514,10 +515,11 @@ pub(crate) fn apply_graphics_adapter(
     state: &AppState,
 ) -> Result<(), String> {
     let adapter = vm::GraphicsAdapter::parse(value)?;
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(id) {
-        return Err("Shut down this Mac before changing its graphics adapter.".to_string());
-    }
+    let _running = state.ensure_vm_idle(
+        id,
+        "Shut down this Mac before changing its graphics adapter.",
+        "Wait for startup to finish before changing this Mac's graphics adapter.",
+    )?;
     let storage = vm::lock_storage(id)?;
     set_graphics_adapter_stopped_with_lock(id, adapter, remember, &storage)?;
     Ok(())
@@ -626,10 +628,11 @@ pub(crate) fn update_vm_setting_for_state(
             "false" => false,
             _ => return Err("Hosted OpenGL must be true or false.".into()),
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing Hosted OpenGL.".into());
-        }
+        let running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing Hosted OpenGL.",
+            "Wait for startup to finish before changing Hosted OpenGL.",
+        )?;
         let _storage = vm::lock_storage(id)?;
         let profile = vm::get_profile(id)?;
         if profile.hosted_opengl == enabled {
@@ -638,7 +641,7 @@ pub(crate) fn update_vm_setting_for_state(
         if enabled {
             require_hosted_opengl_profile(&profile)?;
         }
-        let other_running_ids = running.keys().cloned().collect::<Vec<_>>();
+        let other_running_ids = collect_active_vm_ids(&*running, &state.launches_in_flight, id)?;
         check_disk_not_in_use_by_ids(id, &profile, &other_running_ids)?;
         let binding = resolve_profile_rom(&profile, None)?;
         verify_hosted_opengl_setting(&profile, Some(&binding), enabled)?;
@@ -650,10 +653,11 @@ pub(crate) fn update_vm_setting_for_state(
             "false" => false,
             _ => return Err("Remember graphics choice must be true or false.".into()),
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing its startup graphics choice.".into());
-        }
+        let _running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing its startup graphics choice.",
+            "Wait for startup to finish before changing its startup graphics choice.",
+        )?;
         let _storage = vm::lock_storage(id)?;
         return vm::update_metadata(id, |vm| vm.graphics_choice_remembered = remember);
     }
@@ -665,10 +669,11 @@ pub(crate) fn update_vm_setting_for_state(
         };
         // Hold the running map for the whole transition so no launch can start between the
         // stopped check and the manifest/store change (lock_storage also refuses a live lease).
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing Remember PRAM settings.".to_string());
-        }
+        let running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing Remember PRAM settings.",
+            "Wait for startup to finish before changing Remember PRAM settings.",
+        )?;
         vm::set_native_nvram(id, on)?;
         drop(running);
         return Ok(());
@@ -679,10 +684,11 @@ pub(crate) fn update_vm_setting_for_state(
     }
     if key == "system_architecture" {
         // #2871: manifest-owned like Virtual Memory; read at launch, so locked while running.
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing its system architecture.".to_string());
-        }
+        let running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing its system architecture.",
+            "Wait for startup to finish before changing its system architecture.",
+        )?;
         let parsed = system_architecture::parse_setting(value)?;
         if parsed.as_deref() == Some(system_architecture::NEWCLASSIC)
             && vm::get_profile(id)?.hosted_opengl
@@ -699,18 +705,11 @@ pub(crate) fn update_vm_setting_for_state(
             "off" => false,
             _ => return Err("Choose On or Off for UnClassic.".into()),
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing UnClassic.".into());
-        }
-        {
-            let in_flight = state.launches_in_flight.lock().map_err(|e| e.to_string())?;
-            if in_flight.contains(id) {
-                return Err(
-                    "Wait for this Mac to finish starting before changing UnClassic.".into(),
-                );
-            }
-        }
+        let _running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing UnClassic.",
+            "Wait for this Mac to finish starting before changing UnClassic.",
+        )?;
         let _storage = vm::lock_storage(id)?;
         let profile = vm::get_profile(id)?;
         if !enabled {
@@ -750,10 +749,11 @@ pub(crate) fn update_vm_setting_for_state(
         });
     }
     if key == "guest_virtual_memory" {
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing Virtual Memory.".to_string());
-        }
+        let running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing Virtual Memory.",
+            "Wait for startup to finish before changing Virtual Memory.",
+        )?;
         let result = set_guest_virtual_memory(id, value);
         drop(running);
         return result;
@@ -764,10 +764,11 @@ pub(crate) fn update_vm_setting_for_state(
             "cpu" => Some("cpu".to_string()),
             _ => return Err("Host 3D renderer must be 'auto' or 'cpu'.".to_string()),
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing its host 3D renderer.".to_string());
-        }
+        let _running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing its host 3D renderer.",
+            "Wait for startup to finish before changing its host 3D renderer.",
+        )?;
         let _storage = vm::lock_storage(id)?;
         let profile = vm::get_profile(id)?;
         let resolved_adapter = vm::resolve_graphics_adapter(&profile)?;
@@ -790,10 +791,11 @@ pub(crate) fn update_vm_setting_for_state(
                 )
             }
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing its disk transfer mode.".to_string());
-        }
+        let _running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing its disk transfer mode.",
+            "Wait for startup to finish before changing its disk transfer mode.",
+        )?;
         let _storage = vm::lock_storage(id)?;
         let profile = vm::get_profile(id)?;
         if profile.machine_target != "newworld" {
@@ -810,10 +812,11 @@ pub(crate) fn update_vm_setting_for_state(
             "false" => false,
             _ => return Err("ATI graphics must be 'true' or 'false'.".to_string()),
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing ATI graphics.".to_string());
-        }
+        let _running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing ATI graphics.",
+            "Wait for startup to finish before changing ATI graphics.",
+        )?;
         let storage = vm::lock_storage(id)?;
         let profile = vm::get_profile(id)?;
         if profile.machine_target != "newworld" {
@@ -836,10 +839,11 @@ pub(crate) fn update_vm_setting_for_state(
             "false" => false,
             _ => return Err("Auto-confirm disk repair must be 'true' or 'false'.".to_string()),
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing disk repair confirmation.".to_string());
-        }
+        let _running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing disk repair confirmation.",
+            "Wait for startup to finish before changing disk repair confirmation.",
+        )?;
         let _storage = vm::lock_storage(id)?;
         // Manifest-owned like ati_graphics, not a prefs key: the emulator reads this from its
         // own launch env (NS_AUTO_CONFIRM_REPAIR), not from the prefs file, and only at launch.
@@ -882,6 +886,29 @@ pub(crate) fn update_vm_setting_for_state(
         let is_running = running.contains_key(id);
         if key != "frameskip" && key != "ramsize" && key != "cpuspeed" && is_running {
             return Err(format!("Shut down this Mac before changing {}.", key));
+        }
+        if !is_running {
+            if state
+                .launches_in_flight
+                .lock()
+                .map_err(|e| e.to_string())?
+                .contains(id)
+            {
+                return Err(format!(
+                    "Wait for startup to finish before changing {}.",
+                    key
+                ));
+            }
+            if state
+                .stopped_ops_in_flight
+                .lock()
+                .map_err(|e| e.to_string())?
+                .contains(id)
+            {
+                return Err(
+                    "Wait for the current disk operation on this Mac to finish.".to_string(),
+                );
+            }
         }
         // A live frameskip or next-start ramsize edit is already covered by the retained
         // running lease; every stopped prefs write acquires custody before touching its first byte.
@@ -949,14 +976,14 @@ pub fn set_startup_sound(
     path: Option<String>,
     state: State<AppState>,
 ) -> Result<VmProfile, crate::error::CommandError> {
-    let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|error| error.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Shut down this Mac before changing its startup sound.".to_string());
-        }
-        drop(running);
-        vm::set_startup_sound(&id, path.as_deref())
-    })();
+    let result: Result<_, String> = with_stopped_vm_op(
+        &state,
+        &id,
+        "Shut down this Mac before changing its startup sound.",
+        "Wait for startup to finish before changing its startup sound.",
+        "Wait for the current disk operation on this Mac to finish before changing its startup sound.",
+        |vm_id| vm::set_startup_sound(vm_id, path.as_deref()),
+    );
     result.map_err(crate::error::CommandError::from)
 }
 
@@ -965,14 +992,14 @@ pub fn use_default_startup_sound(
     id: String,
     state: State<AppState>,
 ) -> Result<VmProfile, crate::error::CommandError> {
-    let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|error| error.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Shut down this Mac before changing its startup sound.".to_string());
-        }
-        drop(running);
-        vm::use_default_startup_sound(&id)
-    })();
+    let result: Result<_, String> = with_stopped_vm_op(
+        &state,
+        &id,
+        "Shut down this Mac before changing its startup sound.",
+        "Wait for startup to finish before changing its startup sound.",
+        "Wait for the current disk operation on this Mac to finish before changing its startup sound.",
+        vm::use_default_startup_sound,
+    );
     result.map_err(crate::error::CommandError::from)
 }
 
@@ -1028,7 +1055,7 @@ pub async fn launch_vm(
         {
             return Err("Another Mac is already using the UnClassic Linux Runtime. Shut down that Mac before starting a second UnClassic Mac.".into());
         }
-        running.keys().cloned().collect::<Vec<_>>()
+        collect_active_vm_ids(&*running, &state.launches_in_flight, &id)?
     };
 
     let inspector = Arc::clone(&state.inspector);
@@ -1085,7 +1112,14 @@ pub async fn launch_vm(
         stop_uninserted_running_vm(Some(&id), rv);
         return Err("Another Mac is already using the UnClassic Linux Runtime. Shut down that Mac before starting a second UnClassic Mac.".into());
     }
-    let current_running_ids: Vec<String> = running.keys().cloned().collect();
+    let current_running_ids = match collect_active_vm_ids(&*running, &state.launches_in_flight, &id) {
+        Ok(ids) => ids,
+        Err(err) => {
+            drop(running);
+            stop_uninserted_running_vm(Some(&id), rv);
+            return Err(err);
+        }
+    };
     if let Ok(current_profile) = vm::get_profile(&id) {
         if let Err(conflict) = check_disk_not_in_use_by_ids(&id, &current_profile, &current_running_ids) {
             drop(running);
@@ -1461,21 +1495,35 @@ pub async fn get_vm_seamless_impl(
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn read_vm_screenshot_for_id(id: &str) -> Result<Option<String>, String> {
+    vm::require_plain_vm_id(id)?;
+    let vm_dir = vm::vm_dir_for(id);
+    let screenshot_path = vm_dir.join("screenshot.png");
+    let meta = match std::fs::symlink_metadata(&screenshot_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("Refusing non-regular screenshot file.".to_string());
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = opts.open(&screenshot_path).map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).map_err(|e| e.to_string())?;
+    let b64 = base64_encode(&data);
+    Ok(Some(format!("data:image/png;base64,{}", b64)))
+}
+
 #[tauri::command]
 pub fn get_vm_screenshot(id: String) -> Result<Option<String>, crate::error::CommandError> {
-    let result: Result<_, String> = (|| {
-        let vm_dir = vm::vm_dir_for(&id);
-        let screenshot_path = vm_dir.join("screenshot.png");
-        if screenshot_path.exists() {
-            use std::fs;
-            let data = fs::read(&screenshot_path).map_err(|e| e.to_string())?;
-            let b64 = base64_encode(&data);
-            Ok(Some(format!("data:image/png;base64,{}", b64)))
-        } else {
-            Ok(None)
-        }
-    })();
-    result.map_err(crate::error::CommandError::from)
+    read_vm_screenshot_for_id(&id).map_err(crate::error::CommandError::from)
 }
 
 #[tauri::command]

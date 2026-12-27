@@ -739,6 +739,7 @@ pub fn generate_bug_report(
     state: State<AppState>,
 ) -> Result<String, crate::error::CommandError> {
     let result: Result<_, String> = (|| {
+        vm::require_plain_vm_id(&id)?;
         let vm_dir = vm::vm_dir_for(&id);
         // Capture a fresh live SDL3 console screenshot before packaging when running in SDL3 mode,
         // so the report includes the current guest screen without depending on the 10s thumbnail timer.

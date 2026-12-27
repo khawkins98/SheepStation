@@ -143,6 +143,76 @@ pub(crate) struct Session {
     live_token: Option<LiveCompanionToken>,
 }
 
+const REAP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(3);
+const REAP_SIGTERM_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReapOutcome {
+    Graceful,
+    Terminated,
+    Killed,
+}
+
+#[cfg(unix)]
+fn signal_child_group(pid: u32, sig: libc::c_int) {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    // Guard strictly against 0 / -1 so we can never signal our own process group or all processes.
+    if raw_pid <= 1 {
+        return;
+    }
+    let rc = unsafe { libc::kill(-raw_pid, sig) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            let _ = unsafe { libc::kill(raw_pid, sig) };
+        }
+    }
+}
+
+fn poll_child_exit(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return false;
+                };
+                if remaining.is_zero() {
+                    return false;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(25)));
+            }
+            Err(_) => return true,
+        }
+    }
+}
+
+/// Reap a companion supervisor process with bounded escalation:
+/// wait up to `graceful_timeout` after stdin EOF, escalate to SIGTERM on its
+/// process group for up to `sigterm_timeout`, then SIGKILL and `wait()`.
+pub(crate) fn reap_child_with_escalation(
+    mut child: Child,
+    graceful_timeout: Duration,
+    sigterm_timeout: Duration,
+) -> ReapOutcome {
+    if poll_child_exit(&mut child, graceful_timeout) {
+        return ReapOutcome::Graceful;
+    }
+    #[cfg(unix)]
+    signal_child_group(child.id(), libc::SIGTERM);
+    if poll_child_exit(&mut child, sigterm_timeout) {
+        return ReapOutcome::Terminated;
+    }
+    #[cfg(unix)]
+    signal_child_group(child.id(), libc::SIGKILL);
+    let _ = child.kill();
+    let _ = child.wait();
+    ReapOutcome::Killed
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
@@ -152,11 +222,15 @@ impl Drop for Session {
             drop(guard.take());
         }
         let live_token = self.live_token.take();
-        if let Some(mut child) = self.child.take() {
+        if let Some(child) = self.child.take() {
             let _ = std::thread::Builder::new()
                 .name("unclassic-reap".into())
                 .spawn(move || {
-                    let _ = child.wait();
+                    let _ = reap_child_with_escalation(
+                        child,
+                        REAP_GRACEFUL_TIMEOUT,
+                        REAP_SIGTERM_TIMEOUT,
+                    );
                     drop(live_token);
                 });
         }
@@ -609,6 +683,13 @@ mod runtime {
             }
         }
         let stderr_log = open_supervisor_stderr_log(runtime_dir).map_err(|_| FAILURE)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Place uc-supervisor in its own process group so Session::drop can
+            // escalate SIGTERM/SIGKILL across the companion and its descendants.
+            cmd.process_group(0);
+        }
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1007,5 +1088,67 @@ mod tests {
             releaser.join().unwrap();
             assert!(!has_live_companions());
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_child_with_escalation_handles_graceful_sigterm_and_sigkill() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+
+        // 1. Graceful exit within graceful_timeout requires no signals.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "exit 0"]).process_group(0);
+        let child = cmd.spawn().unwrap();
+        assert_eq!(
+            reap_child_with_escalation(child, Duration::from_secs(2), Duration::from_secs(1)),
+            ReapOutcome::Graceful
+        );
+
+        // 2. Process that blocks until SIGTERM exits cleanly during SIGTERM window.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "trap 'exit 0' TERM; echo ready; while true; do sleep 1; done",
+        ])
+        .stdout(Stdio::piped())
+        .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        assert_eq!(
+            reap_child_with_escalation(child, Duration::from_millis(60), Duration::from_secs(2)),
+            ReapOutcome::Terminated
+        );
+
+        // 3. Process that ignores SIGTERM is escalated to SIGKILL and reaped cleanly.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "trap '' TERM; echo ready; while true; do sleep 1; done",
+        ])
+        .stdout(Stdio::piped())
+        .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        let pid = child.id() as libc::pid_t;
+        assert_eq!(
+            reap_child_with_escalation(
+                child,
+                Duration::from_millis(60),
+                Duration::from_millis(120)
+            ),
+            ReapOutcome::Killed
+        );
+        // After SIGKILL + wait(), PID must no longer exist in our process table.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
 }
