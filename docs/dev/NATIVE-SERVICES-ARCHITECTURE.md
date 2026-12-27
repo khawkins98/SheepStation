@@ -385,6 +385,49 @@ driven by [`run_sound_live_922.py`](../../SheepShaver/tools/api-compat/run_sound
   `guest_to_guest=UNMEASURED hardware_ppc_922=UNMEASURED overall=INCOMPLETE` and never falsely
   `PASS`).
 
+### Section 9A File Manager Pilot: Dual-Fork & Resource Manager compatibility probe (`filemgr-dual-fork-rsrc-v1`)
+
+To cover classic Mac OS 9 File Manager and Resource Manager semantics cleanly (with zero runtime
+C++ changes), Section 9A adds a trap-free Retro68 guest probe
+([`api_compat_filemgr_probe.c`](../../SheepShaver/tools/api-compat-filemgr-probe/api_compat_filemgr_probe.c))
+validated by [`filemgr_compat.py`](../../SheepShaver/tools/api-compat/filemgr_compat.py) via
+[`api_compat.py`](../../SheepShaver/tools/api-compat/api_compat.py) and driven by
+[`run_filemgr_live_922.py`](../../SheepShaver/tools/api-compat/run_filemgr_live_922.py):
+
+- **Coverage and determinism:** Operates strictly inside a fresh disposable subdirectory
+  (`ApiCompatFM_Tmp`) on the guest startup volume and deletes all created files and folders before
+  exiting (`cleanup.dir_gone_err=-43`). Verifies: (1) dual-fork read/write and cross-fork isolation
+  (`FSpCreate`, `FSpOpenDF`, `FSpOpenRF`, `1536` B data fork + `768` B resource fork, overwrite and
+  `SetEOF` truncation of the data fork to `1024` B leaving the resource fork byte-for-byte
+  unchanged, guarded with 64-byte sentinels and raw hex dumps); (2) catalog/Finder metadata and
+  directory lifecycle (`FSpGetFInfo` / `FSpSetFInfo` updating `fdType`/`fdCreator`/`fdFlags`,
+  `PBGetCatInfoSync` logical/physical fork lengths `data_lg_len=1024`, `rsrc_lg_len=768`,
+  `data_py_len=4096`, `rsrc_py_len=4096`, plus `FSpDirCreate`/`FSpRename`/`FSpDelete`;
+  `case.*.cr_dat` and `case.*.md_dat` allowlisted as `timestamp` with zero exact wall-clock
+  assertions); (3) Resource Manager type+ID identity (`FSpCreateResFile`, `FSpOpenResFile`,
+  `AddResource`/`WriteResource`/`Get1Resource` with two distinct types `'FMA1'` 512 B and `'FMB2'`
+  384 B sharing ID `128`, `Count1Resources`, `RemoveResource` removing only `'FMA1'` while `'FMB2'`
+  remains intact); and (4) deterministic `OSErr` codes (`fnfErr=-43`, `dupFNErr=-48`, `eofErr=-39`,
+  `resNotFound=-192` via `HomeResFile` on a non-resource `Handle` alongside `Get1Resource`
+  returning `NULL` + `noErr` for an absent ID, `bdNamErr=-37`, `rfNumErr=-51`).
+- **Live Mac OS 9.2.2 `v02.28` repeatability receipt (`VERIFIED`):** Two independent boots on
+  `newworld-native-product-v0228` (private APFS clones, shared `/tmp/ns-boot-flock`,
+  `NS_RTC_EPOCH=3879103029`, `vm_state=on` guest-controlled, `binary_sha256=a887803b7f3f1102...`,
+  `build_id=macho-loaded-v1:9bb2d73e4e34dea3...`, `probe_sha256=c13feb8162945011...`,
+  `dserr=clean`, `ss-fastpath.py=LIVE`, `shutdown=exit_code=0 powerdown=True clean=True`) ran
+  stock guest Mac OS 9.2.2 File Manager and Resource Manager on the local HFS+ startup volume over
+  Core99 ATA (`dev_ata.cpp`). Staged via `stage-run` and verified via `check-repeats`:
+  `REPEATABLE profile=sheepstation-guest-fallback runs=2 probe_id=filemgr-dual-fork-rsrc-v1` (zero
+  non-allowlisted drift; only allowlisted `ticks_*` and `cr_dat`/`md_dat` varied), ingested into
+  [`observations/sheepstation-guest-fallback/filemgr-dual-fork-rsrc-v1.json`](../../SheepShaver/tools/api-compat/observations/sheepstation-guest-fallback/filemgr-dual-fork-rsrc-v1.json).
+- **Explicit `UNMEASURED` boundaries:** `hardware_ppc_922=UNMEASURED` (no attested physical PowerPC
+  Mac OS 9.2.2 capture exists yet in `references/hardware-ppc-922/`) and
+  `sheepstation-accelerated=UNMEASURED` (ExtFS shared folders are opt-in host-path volumes rather
+  than a drop-in acceleration switch on the local HFS+ startup volume, so
+  `api_compat.py report --probe-id filemgr-dual-fork-rsrc-v1` reports
+  `guest_to_guest=UNMEASURED hardware_ppc_922=UNMEASURED overall=INCOMPLETE` and
+  `--require-hardware` exits `2`).
+
 ---
 
 ## 4. Website visibility review notes (applied on `docs/205-native-services-visibility`)

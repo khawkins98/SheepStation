@@ -5,6 +5,8 @@
   {"field": "ticks_start", "class": "timestamp", "reason": "TickCount() at probe start depends on boot time and launch latency."},
   {"field": "ticks_end", "class": "timestamp", "reason": "TickCount() at probe end depends on boot time and launch latency."},
   {"field": "case.*.elapsed_ticks", "class": "timestamp", "reason": "Sound Manager playback wait elapsed ticks depend on host/guest audio timing; never assert exact duration."},
+  {"field": "case.*.cr_dat", "class": "timestamp", "reason": "HFS/HFS+ catalog creation timestamp (ioFlCrDat) reflects wall clock when the disposable test file was created; never assert exact wall-clock timestamps."},
+  {"field": "case.*.md_dat", "class": "timestamp", "reason": "HFS/HFS+ catalog modification timestamp (ioFlMdDat) reflects wall clock when the disposable test file was modified; never assert exact wall-clock timestamps."},
   {"field": "src_base_addr", "class": "heap_pointer", "reason": "Source GWorld pixel base is wherever the Memory Manager placed it."},
   {"field": "case.*.dst_base_addr", "class": "heap_pointer", "reason": "Destination GWorld pixel base is wherever the Memory Manager placed it."},
   {"field": "case.*.chan_addr", "class": "heap_pointer", "reason": "SndChannel allocation address is wherever the Memory Manager placed it."},

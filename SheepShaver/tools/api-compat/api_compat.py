@@ -40,6 +40,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import filemgr_compat  # noqa: E402
+
 DEFAULT_ROOT = HERE
 
 CAPTURE_SCHEMA = "api-compat-capture-v1"
@@ -49,6 +53,7 @@ NORMALIZATION_SCHEMA = "api-compat-normalization-v1"
 
 QD_PROBE_ID = "qd-srccopy-clipped-padded-v1"
 SOUND_PROBE_ID = "snd-mgr-channel-callback-v1"
+FILEMGR_PROBE_ID = filemgr_compat.FILEMGR_PROBE_ID
 
 HARDWARE = "hardware-ppc-922"
 FALLBACK = "sheepstation-guest-fallback"
@@ -107,7 +112,7 @@ PROTECTED_PATTERNS = (
     "input_seed",
     "probe_status",
     "self_check",
-)
+) + filemgr_compat.FILEMGR_PROTECTED_PATTERNS
 
 # The comparison axis itself: these name which route ran, so they differ between stores
 # by construction. They are validated against the store instead of being compared.
@@ -291,7 +296,10 @@ SOUND_PROBE_SPECS: dict[str, SoundProbeSpec] = {
     )
 }
 
-ALL_PROBE_IDS: tuple[str, ...] = tuple(PROBE_SPECS) + tuple(SOUND_PROBE_SPECS)
+FILEMGR_PROBE_SPECS = filemgr_compat.FILEMGR_PROBE_SPECS
+ALL_PROBE_IDS: tuple[str, ...] = (
+    tuple(PROBE_SPECS) + tuple(SOUND_PROBE_SPECS) + tuple(FILEMGR_PROBE_SPECS)
+)
 
 REQUIRED_SOUND_FIELDS = (
     "snd_mgr_version",
@@ -566,6 +574,10 @@ def synthesize_capture(
     """A capture whose observations equal the analytic model (unit-test fixture)."""
     if probe_id in SOUND_PROBE_SPECS:
         return _synthesize_sound_capture(profile, SOUND_PROBE_SPECS[probe_id], environment=environment)
+    if probe_id in FILEMGR_PROBE_SPECS:
+        return filemgr_compat.synthesize_filemgr_capture(
+            profile, FILEMGR_PROBE_SPECS[probe_id], environment=environment
+        )
     spec = PROBE_SPECS[probe_id]
     probe: dict[str, str] = {
         "schema": PROBE_SCHEMA,
@@ -751,6 +763,15 @@ def mutate_capture_byte(
         if not keep_probe_digests:
             _write_sound_buffer_fields(out["probe"], spec, bspec, bytes(buf))
         return out
+    if pid in FILEMGR_PROBE_SPECS:
+        return filemgr_compat.mutate_filemgr_capture_byte(
+            out,
+            case_name,
+            region,
+            index,
+            keep_probe_digests=keep_probe_digests,
+            dump_bytes_fn=dump_bytes,
+        )
     spec = PROBE_SPECS[pid]
     case = next(c for c in spec.cases if c.name == case_name)
     buf = bytearray(dump_bytes(out, case_name))
@@ -817,10 +838,15 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
     pid = probe.get("probe_id", "")
     qd_spec = PROBE_SPECS.get(pid)
     snd_spec = SOUND_PROBE_SPECS.get(pid)
-    if qd_spec is None and snd_spec is None:
+    fm_spec = FILEMGR_PROBE_SPECS.get(pid)
+    if qd_spec is None and snd_spec is None and fm_spec is None:
         bad("UNKNOWN_PROBE", "probe_id", f"value={pid!r}")
         return out
-    expected_seed = qd_spec.input_seed if qd_spec is not None else snd_spec.input_seed
+    expected_seed = (
+        qd_spec.input_seed
+        if qd_spec is not None
+        else (snd_spec.input_seed if snd_spec is not None else fm_spec.input_seed)
+    )
     if probe.get("input_seed") != f"0x{expected_seed:08x}":
         bad("LAYOUT_MISMATCH", "input_seed", f"value={probe.get('input_seed')!r}")
 
@@ -840,6 +866,18 @@ def check_capture(capture: dict[str, Any], *, store_profile: str | None = None) 
 
     if snd_spec is not None:
         _check_sound_capture(capture, snd_spec, profile=profile, bad=bad)
+        return out
+    if fm_spec is not None:
+        filemgr_compat.check_filemgr_capture(
+            capture,
+            fm_spec,
+            profile=profile,
+            hardware_profile=HARDWARE,
+            bad=bad,
+            dump_bytes_fn=dump_bytes,
+            first_difference_fn=first_difference,
+            capture_error_cls=CaptureError,
+        )
         return out
     assert qd_spec is not None
     spec = qd_spec
