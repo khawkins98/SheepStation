@@ -144,18 +144,19 @@ fi
 # for the aarch64 JIT codegen. It does not affect the default Linux usage.
 NS_HARNESS_MODE="${NS_HARNESS_MODE:-interp}"
 
-# NS_HARNESS_BATCH=1 runs ALL vectors in ONE emulator process per mode (via the
-# binary's NS_TEST_HEX_FILE batch path) instead of spawning a fresh process per
-# vector per mode (~700 launches -> 2). The default (unset/0) is byte-identical to
-# the historical per-vector path. The scoring/diff logic and METRIC output are the
-# same in both; only HOW the REGDUMPs are produced differs.
+# NS_HARNESS_BATCH=1 (default) runs ALL vectors in ONE emulator process per mode
+# (via the binary's NS_TEST_HEX_FILE batch path) instead of spawning a fresh
+# process per vector per mode. Set NS_HARNESS_BATCH=0 to restore the
+# process-per-vector path (pooled via run_vectors_pool.py unless
+# NS_JIT_TEST_JOBS=1). The scoring/diff logic and METRIC output are the same in
+# both; only HOW the REGDUMPs are produced differs.
 #
 # Per-vector isolation: the batch path reuses one RAM mapping, CPU and JIT
 # session. It zeros RAM, resets registers and interpreter caches per vector,
 # and flushes the explicitly driven JIT cache. Runtime JIT dispatch is pinned
 # off below so the reference cannot retain native blocks at reused test PCs.
 # Compare per-vector REGDUMP content, not merely suite scores (see README).
-NS_HARNESS_BATCH="${NS_HARNESS_BATCH:-0}"
+NS_HARNESS_BATCH="${NS_HARNESS_BATCH:-1}"
 
 # Generous batch timeout: ONE process runs all vectors, so the per-vector 15s
 # ss_timeout above would kill it partway through. Mirror ss_timeout's portable
