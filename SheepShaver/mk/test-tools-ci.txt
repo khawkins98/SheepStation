@@ -247,4 +247,5 @@ test_storage_volume_checks
 test_resource_identity_roundtrip
 test_rez_depfile_contract
 test_api_compat
+test_api_compat_filemgr
 test_mixedmode_live_probe
