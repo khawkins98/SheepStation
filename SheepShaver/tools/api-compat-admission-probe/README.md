@@ -1,6 +1,6 @@
 # `AnchorBContractProbe`: live 9.2.2 Anchor B admission and fallback probe
 
-Issue [#205](https://github.com/khawkins98/NewSheep/issues/205) Section 9 Anchor B live
+Issue [#205](https://github.com/khawkins98/SheepStation/issues/205) Section 9 Anchor B live
 verification probe. Uses only documented Mac OS 9 QuickDraw and Toolbox calls (`Multiverse.h`),
 with zero testbench headers, zero emulator opcodes, and zero host-signature probes.
 

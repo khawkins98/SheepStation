@@ -13,11 +13,13 @@
 #include "sysdeps.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if NS_ENABLE_DIAGNOSTICS
+#include <mutex>
+#endif
 #include <strings.h>
 
 #include "cpu_emulation.h"
@@ -159,9 +161,14 @@ static uint64_t s_pending_fill_mode_gen = 0;
 static uint64_t s_pending_bitblt_mode_gen = 0;
 static NqdAccelStats s_stats = {};
 #if NS_ENABLE_DIAGNOSTICS
-// Seqlock protecting cross-thread read-only snapshots from NQDOnProfilePhase()
-// (RPC server thread) while the CPU thread updates pattern_profile counters.
-static std::atomic<uint64_t> s_pattern_seq{0};
+// Mutex protecting cross-thread snapshots in NQDOnProfilePhase() (RPC server
+// thread) against concurrent CPU-thread counter updates. Every field read by
+// NQDOnProfilePhase() is mutated under this lock so snapshots are consistent
+// and free of C++ data races. Compiled out completely when NS_ENABLE_DIAGNOSTICS=0.
+static std::mutex s_profile_mutex;
+#define NQD_PROFILE_LOCK() std::lock_guard<std::mutex> nqd_profile_lock_(s_profile_mutex)
+#else
+#define NQD_PROFILE_LOCK() ((void)0)
 #endif
 static bool s_exit_dump_registered = false;
 static unsigned char s_exit_reported = 0;
@@ -302,59 +309,87 @@ static void nqd_2d_exit_report(void)
 	        (unsigned long long)s_stats.shape_declines.other.pixels,
 	        (unsigned long long)s_stats.shape_declines.other.time_ns);
 #if NS_ENABLE_DIAGNOSTICS
-	if (s_stats.attempts_fillrect > 0 || s_stats.shape_declines.fillrect.count > 0) {
-		const NQDPatternFillProfile &pp = s_stats.pattern_profile;
-		fprintf(stderr,
-		        "[SHEEPSTATION-QD2D] pattern_snapshot phase=exit epoch=0 "
-		        "attempts_fillrect=%llu admitted_fillrect=%llu completed_fillrect=%llu "
-		        "pixels_fillrect=%llu attempts_bitblt=%llu completed_bitblt=%llu "
-		        "pixels_bitblt=%llu shape_fill_count=%llu shape_fill_pixels=%llu "
-		        "shape_fill_ns=%llu "
-		        "solid_admitted={%llu,%llu,%llu,%llu} "
-		        "solid_admitted_px={%llu,%llu,%llu,%llu} "
-		        "solid_declined={%llu,%llu,%llu,%llu} "
-		        "solid_declined_px={%llu,%llu,%llu,%llu}\n",
-		        (unsigned long long)s_stats.attempts_fillrect,
-		        (unsigned long long)s_stats.admitted_fillrect,
-		        (unsigned long long)s_stats.completed_fillrect,
-		        (unsigned long long)s_stats.pixels_fillrect,
-		        (unsigned long long)s_stats.attempts_bitblt,
-		        (unsigned long long)s_stats.completed_bitblt,
-		        (unsigned long long)s_stats.pixels_bitblt,
-		        (unsigned long long)s_stats.shape_declines.fillrect.count,
-		        (unsigned long long)s_stats.shape_declines.fillrect.pixels,
-		        (unsigned long long)s_stats.shape_declines.fillrect.time_ns,
-		        (unsigned long long)pp.solid_admitted[0],
-		        (unsigned long long)pp.solid_admitted[1],
-		        (unsigned long long)pp.solid_admitted[2],
-		        (unsigned long long)pp.solid_admitted[3],
-		        (unsigned long long)pp.solid_admitted_pixels[0],
-		        (unsigned long long)pp.solid_admitted_pixels[1],
-		        (unsigned long long)pp.solid_admitted_pixels[2],
-		        (unsigned long long)pp.solid_admitted_pixels[3],
-		        (unsigned long long)pp.solid_declined[0],
-		        (unsigned long long)pp.solid_declined[1],
-		        (unsigned long long)pp.solid_declined[2],
-		        (unsigned long long)pp.solid_declined[3],
-		        (unsigned long long)pp.solid_declined_pixels[0],
-		        (unsigned long long)pp.solid_declined_pixels[1],
-		        (unsigned long long)pp.solid_declined_pixels[2],
-		        (unsigned long long)pp.solid_declined_pixels[3]);
-		for (unsigned pk = 0; pk < NQD_PAT_KIND_COUNT; ++pk) {
-			for (unsigned tm = 0; tm < NQD_TMODE_BUCKET_COUNT; ++tm) {
-				for (unsigned sb = 0; sb < NQD_SIZE_BUCKET_COUNT; ++sb) {
-					const NQDPatternFillCell &c = pp.cells[pk][tm][sb];
-					if (c.count == 0)
-						continue;
-					fprintf(stderr,
-					        "[SHEEPSTATION-QD2D] pattern_bucket phase=exit epoch=0 "
-					        "pat=%s mode=%s size=%s count=%llu pixels=%llu reject_ns=%llu\n",
-					        NQDPatternKindName(static_cast<NQDPatternKind>(pk)),
-					        NQDTransferModeBucketName(static_cast<NQDTransferModeBucket>(tm)),
-					        NQDSizeBucketName(static_cast<NQDSizeBucket>(sb)),
-					        (unsigned long long)c.count,
-					        (unsigned long long)c.pixels,
-					        (unsigned long long)c.reject_ns);
+	{
+		NQDPatternFillProfile pp = {};
+		NQDShapeDeclineProfile sd = {};
+		uint64_t att_fill = 0, adm_fill = 0, cmp_fill = 0, px_fill = 0;
+		uint64_t att_blit = 0, cmp_blit = 0, px_blit = 0;
+		bool have_snapshot = false;
+		{
+			// Non-blocking try_lock: exit dumps may run from NS_TERM_DUMP
+			// teardown paths where waiting on a paused CPU thread could stall.
+			// Never read the fields if try_to_lock fails (avoids a data race
+			// and torn exit snapshots).
+			std::unique_lock<std::mutex> lock(s_profile_mutex, std::try_to_lock);
+			if (lock.owns_lock()) {
+				pp = s_stats.pattern_profile;
+				sd = s_stats.shape_declines;
+				att_fill = s_stats.attempts_fillrect;
+				adm_fill = s_stats.admitted_fillrect;
+				cmp_fill = s_stats.completed_fillrect;
+				px_fill = s_stats.pixels_fillrect;
+				att_blit = s_stats.attempts_bitblt;
+				cmp_blit = s_stats.completed_bitblt;
+				px_blit = s_stats.pixels_bitblt;
+				have_snapshot = true;
+			}
+		}
+		if (!have_snapshot) {
+			fprintf(stderr,
+			        "[SHEEPSTATION-QD2D] pattern_snapshot_skipped phase=exit epoch=0 reason=locked\n");
+		} else if (att_fill > 0 || sd.fillrect.count > 0) {
+			fprintf(stderr,
+			        "[SHEEPSTATION-QD2D] pattern_snapshot phase=exit epoch=0 "
+			        "attempts_fillrect=%llu admitted_fillrect=%llu completed_fillrect=%llu "
+			        "pixels_fillrect=%llu attempts_bitblt=%llu completed_bitblt=%llu "
+			        "pixels_bitblt=%llu shape_fill_count=%llu shape_fill_pixels=%llu "
+			        "shape_fill_ns=%llu "
+			        "solid_admitted={%llu,%llu,%llu,%llu} "
+			        "solid_admitted_px={%llu,%llu,%llu,%llu} "
+			        "solid_declined={%llu,%llu,%llu,%llu} "
+			        "solid_declined_px={%llu,%llu,%llu,%llu}\n",
+			        (unsigned long long)att_fill,
+			        (unsigned long long)adm_fill,
+			        (unsigned long long)cmp_fill,
+			        (unsigned long long)px_fill,
+			        (unsigned long long)att_blit,
+			        (unsigned long long)cmp_blit,
+			        (unsigned long long)px_blit,
+			        (unsigned long long)sd.fillrect.count,
+			        (unsigned long long)sd.fillrect.pixels,
+			        (unsigned long long)sd.fillrect.time_ns,
+			        (unsigned long long)pp.solid_admitted[0],
+			        (unsigned long long)pp.solid_admitted[1],
+			        (unsigned long long)pp.solid_admitted[2],
+			        (unsigned long long)pp.solid_admitted[3],
+			        (unsigned long long)pp.solid_admitted_pixels[0],
+			        (unsigned long long)pp.solid_admitted_pixels[1],
+			        (unsigned long long)pp.solid_admitted_pixels[2],
+			        (unsigned long long)pp.solid_admitted_pixels[3],
+			        (unsigned long long)pp.solid_declined[0],
+			        (unsigned long long)pp.solid_declined[1],
+			        (unsigned long long)pp.solid_declined[2],
+			        (unsigned long long)pp.solid_declined[3],
+			        (unsigned long long)pp.solid_declined_pixels[0],
+			        (unsigned long long)pp.solid_declined_pixels[1],
+			        (unsigned long long)pp.solid_declined_pixels[2],
+			        (unsigned long long)pp.solid_declined_pixels[3]);
+			for (unsigned pk = 0; pk < NQD_PAT_KIND_COUNT; ++pk) {
+				for (unsigned tm = 0; tm < NQD_TMODE_BUCKET_COUNT; ++tm) {
+					for (unsigned sb = 0; sb < NQD_SIZE_BUCKET_COUNT; ++sb) {
+						const NQDPatternFillCell &c = pp.cells[pk][tm][sb];
+						if (c.count == 0)
+							continue;
+						fprintf(stderr,
+						        "[SHEEPSTATION-QD2D] pattern_bucket phase=exit epoch=0 "
+						        "pat=%s mode=%s size=%s count=%llu pixels=%llu reject_ns=%llu\n",
+						        NQDPatternKindName(static_cast<NQDPatternKind>(pk)),
+						        NQDTransferModeBucketName(static_cast<NQDTransferModeBucket>(tm)),
+						        NQDSizeBucketName(static_cast<NQDSizeBucket>(sb)),
+						        (unsigned long long)c.count,
+						        (unsigned long long)c.pixels,
+						        (unsigned long long)c.reject_ns);
+					}
 				}
 			}
 		}
@@ -1333,19 +1368,17 @@ void NQDResetForRestart(void)
 #if NS_ENABLE_DIAGNOSTICS
 extern "C" void NQDOnProfilePhase(int action, uint64_t epoch)
 {
-	if (!MachineSheepStationDisplayEnabled() &&
-	    s_stats.attempts_total == 0 &&
-	    s_stats.arm_events == 0)
-		return;
 	const char *phase_name = action == 1 ? "start" : (action == 2 ? "stop" : "other");
 	NQDPatternFillProfile pp = {};
 	NQDShapeDeclineProfile sd = {};
 	uint64_t att_fill = 0, adm_fill = 0, cmp_fill = 0, px_fill = 0;
 	uint64_t att_blit = 0, cmp_blit = 0, px_blit = 0;
-	for (unsigned tries = 0; tries < 8; ++tries) {
-		const uint64_t s1 = s_pattern_seq.load(std::memory_order_acquire);
-		if ((s1 & 1u) != 0)
-			continue;
+	{
+		std::lock_guard<std::mutex> lock(s_profile_mutex);
+		if (!MachineSheepStationDisplayEnabled() &&
+		    s_stats.attempts_total == 0 &&
+		    s_stats.arm_events == 0)
+			return;
 		pp = s_stats.pattern_profile;
 		sd = s_stats.shape_declines;
 		att_fill = s_stats.attempts_fillrect;
@@ -1355,10 +1388,6 @@ extern "C" void NQDOnProfilePhase(int action, uint64_t epoch)
 		att_blit = s_stats.attempts_bitblt;
 		cmp_blit = s_stats.completed_bitblt;
 		px_blit = s_stats.pixels_bitblt;
-		std::atomic_thread_fence(std::memory_order_acquire);
-		const uint64_t s2 = s_pattern_seq.load(std::memory_order_acquire);
-		if (s1 == s2)
-			break;
 	}
 	fprintf(stderr,
 	        "[SHEEPSTATION-QD2D] pattern_snapshot phase=%s epoch=%llu "
@@ -1477,7 +1506,10 @@ void NQDOnSnapshotRestore(uint32 import_table)
 	s_driver_armed = true;
 	s_armed_import_table = import_table;
 	s_armed_generation = current_boot_generation();
-	++s_stats.arm_events;
+	{
+		NQD_PROFILE_LOCK();
+		++s_stats.arm_events;
+	}
 }
 
 void NQDOnNativeDriverIO(uint32 import_table, uint32 command_code,
@@ -1553,7 +1585,10 @@ void NQDOnNativeDriverIO(uint32 import_table, uint32 command_code,
 		s_driver_armed = true;
 		s_armed_import_table = import_table;
 		s_armed_generation = current_boot_generation();
-		++s_stats.arm_events;
+		{
+			NQD_PROFILE_LOCK();
+			++s_stats.arm_events;
+		}
 		if (ReadMacInt32(armed_addr) == 0)
 			WriteMacInt32(armed_addr, 1u);
 		fprintf(stderr,
@@ -1588,20 +1623,26 @@ bool NQD_sync_hook_ctx(uint32, uint32)
 bool NQD_unknown_hook_ctx(uint32, uint32)
 {
 	const auto t0 = std::chrono::steady_clock::now();
-	++s_stats.attempts_total;
-	++s_stats.attempts_other;
-	++s_stats.fb_complex_shape;
 	const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
 		std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
-	NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_OTHER, 0u, elapsed_ns);
+	{
+		NQD_PROFILE_LOCK();
+		++s_stats.attempts_total;
+		++s_stats.attempts_other;
+		++s_stats.fb_complex_shape;
+		NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_OTHER, 0u, elapsed_ns);
+	}
 	return false;
 }
 
 bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 {
 	const auto t0 = std::chrono::steady_clock::now();
-	++s_stats.attempts_total;
-	++s_stats.attempts_fillrect;
+	{
+		NQD_PROFILE_LOCK();
+		++s_stats.attempts_total;
+		++s_stats.attempts_fillrect;
+	}
 	snapshot_resident_counters();
 
 	if (!nqd_driver_ready_for_2d()) {
@@ -1617,23 +1658,21 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 		if (why == NQD_REJECT_SHAPE) {
 			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
 				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+			{
+				NQD_PROFILE_LOCK();
+				NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_FILLRECT,
+				                      op.pixels, elapsed_ns);
 #if NS_ENABLE_DIAGNOSTICS
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
+				NQDRecordPatternFillDecline(&s_stats.pattern_profile,
+				                            op.pat_type_raw, op.transfer_mode, op.pen_mode,
+				                            op.pixels, elapsed_ns);
 #endif
-			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_FILLRECT,
-			                      op.pixels, elapsed_ns);
-#if NS_ENABLE_DIAGNOSTICS
-			NQDRecordPatternFillDecline(&s_stats.pattern_profile,
-			                            op.pat_type_raw, op.transfer_mode, op.pen_mode,
-			                            op.pixels, elapsed_ns);
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
-#endif
+			}
 		}
 #if NS_ENABLE_DIAGNOSTICS
 		else if (op.solid_pat != 0u) {
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
+			NQD_PROFILE_LOCK();
 			NQDRecordSolidFillSample(&s_stats.pattern_profile, false, op.pixels);
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
 		}
 #endif
 		return false;
@@ -1642,9 +1681,8 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 		record_reject(NQD_REJECT_FORCED);
 #if NS_ENABLE_DIAGNOSTICS
 		if (op.solid_pat != 0u) {
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
+			NQD_PROFILE_LOCK();
 			NQDRecordSolidFillSample(&s_stats.pattern_profile, false, op.pixels);
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
 		}
 #endif
 		return false;
@@ -1655,13 +1693,14 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 		return false;
 	}
 	s_pending_fill_mode_gen = op.fb.mode_generation;
-	++s_stats.admitted_total;
-	++s_stats.admitted_fillrect;
+	{
+		NQD_PROFILE_LOCK();
+		++s_stats.admitted_total;
+		++s_stats.admitted_fillrect;
 #if NS_ENABLE_DIAGNOSTICS
-	s_pattern_seq.fetch_add(1, std::memory_order_release);
-	NQDRecordSolidFillSample(&s_stats.pattern_profile, true, op.pixels);
-	s_pattern_seq.fetch_add(1, std::memory_order_release);
+		NQDRecordSolidFillSample(&s_stats.pattern_profile, true, op.pixels);
 #endif
+	}
 	return true;
 }
 
@@ -1678,17 +1717,16 @@ bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 		if (parse_why == NQD_REJECT_SHAPE) {
 			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
 				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+			{
+				NQD_PROFILE_LOCK();
+				NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_FILLRECT,
+				                      op.pixels, elapsed_ns);
 #if NS_ENABLE_DIAGNOSTICS
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
+				NQDRecordPatternFillDecline(&s_stats.pattern_profile,
+				                            op.pat_type_raw, op.transfer_mode, op.pen_mode,
+				                            op.pixels, elapsed_ns);
 #endif
-			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_FILLRECT,
-			                      op.pixels, elapsed_ns);
-#if NS_ENABLE_DIAGNOSTICS
-			NQDRecordPatternFillDecline(&s_stats.pattern_profile,
-			                            op.pat_type_raw, op.transfer_mode, op.pen_mode,
-			                            op.pixels, elapsed_ns);
-			s_pattern_seq.fetch_add(1, std::memory_order_release);
-#endif
+			}
 		}
 		++s_stats.draw_fallbacks;
 		return false;
@@ -1737,10 +1775,13 @@ bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 		fill_32bpp_ram_plan(msr, op.dst_plan, op.color_be);
 	}
 
-	++s_stats.completed_total;
-	++s_stats.completed_fillrect;
-	s_stats.pixels_total += op.pixels;
-	s_stats.pixels_fillrect += op.pixels;
+	{
+		NQD_PROFILE_LOCK();
+		++s_stats.completed_total;
+		++s_stats.completed_fillrect;
+		s_stats.pixels_total += op.pixels;
+		s_stats.pixels_fillrect += op.pixels;
+	}
 	return false;
 }
 
@@ -1754,8 +1795,11 @@ bool NQD_invrect_ctx(uint32, uint32)
 bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 {
 	const auto t0 = std::chrono::steady_clock::now();
-	++s_stats.attempts_total;
-	++s_stats.attempts_bitblt;
+	{
+		NQD_PROFILE_LOCK();
+		++s_stats.attempts_total;
+		++s_stats.attempts_bitblt;
+	}
 	snapshot_resident_counters();
 
 	if (!nqd_driver_ready_for_2d()) {
@@ -1771,8 +1815,11 @@ bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 		if (why == NQD_REJECT_SHAPE) {
 			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
 				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
-			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_BITBLT,
-			                      op.pixels, elapsed_ns);
+			{
+				NQD_PROFILE_LOCK();
+				NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_BITBLT,
+				                      op.pixels, elapsed_ns);
+			}
 		}
 		return false;
 	}
@@ -1804,8 +1851,11 @@ bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 		if (parse_why == NQD_REJECT_SHAPE) {
 			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
 				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
-			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_BITBLT,
-			                      op.pixels, elapsed_ns);
+			{
+				NQD_PROFILE_LOCK();
+				NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_BITBLT,
+				                      op.pixels, elapsed_ns);
+			}
 		}
 		++s_stats.draw_fallbacks;
 		return false;
@@ -1848,10 +1898,13 @@ bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 	if (op.dst_cls == NQD_SURFACE_BAR0_FB)
 		mark_screen_dirty(op.fb, op.dst_plan);
 
-	++s_stats.completed_total;
-	++s_stats.completed_bitblt;
-	s_stats.pixels_total += op.pixels;
-	s_stats.pixels_bitblt += op.pixels;
+	{
+		NQD_PROFILE_LOCK();
+		++s_stats.completed_total;
+		++s_stats.completed_bitblt;
+		s_stats.pixels_total += op.pixels;
+		s_stats.pixels_bitblt += op.pixels;
+	}
 	return false;
 }
 
