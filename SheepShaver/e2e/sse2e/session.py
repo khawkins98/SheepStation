@@ -39,6 +39,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import ns_flock  # noqa: E402
+from sheeplib import host_load  # noqa: E402
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (  # noqa: E402
@@ -59,6 +60,7 @@ SHEEP = TOOLS_DIR / "sheep"
 APM_TOOL = TOOLS_DIR / "apm-tool"
 EMULATOR = SHEEPSHAVER / "src" / "Unix" / "SheepShaver"
 _REAL_POPEN = subprocess.Popen
+_REAL_PERF_COUNTER = time.perf_counter
 LEGACY_BENCH = Path("/Users/Shared/macemu/e2e-macos9-mini-boot.dsk")
 BENCHMARK_PROFILE = "newworld-e2e"
 
@@ -302,6 +304,23 @@ def _is_descendant(
     return False
 
 
+_DEFAULT_HOST_PROCESSES = _host_processes
+
+
+def _sample_pcore_snapshot() -> host_load.CpuLoadSnapshot | None:
+    try:
+        return host_load.sample_processor_load()
+    except host_load.HostLoadError:
+        return None
+
+
+def _sample_rusage_snapshot(pid: int) -> host_load.PidRusageSnapshot | None:
+    try:
+        return host_load.sample_pid_rusage(pid)
+    except host_load.HostLoadError:
+        return None
+
+
 def _thermal_snapshot() -> str:
     try:
         proc = subprocess.run(
@@ -436,6 +455,9 @@ class HostExclusiveLease:
         admit_busy: bool = False,
         calibrated_load: bool = False,
         record_load_only: bool = False,
+        max_pcore_non_self_busy: float = host_load.PCORE_NON_SELF_CONFOUND_MIN,
+        pcore_sampler: Callable[[float, float], dict[str, object] | None] | None = None,
+        rusage_sampler: Callable[[int], host_load.PidRusageSnapshot | None] | None = None,
     ):
         self.root = (
             root
@@ -444,6 +466,9 @@ class HostExclusiveLease:
         self.lock = self.root / "lock"
         self.idle_seconds = idle_seconds
         self.max_other_cpu = max_other_cpu
+        self.max_pcore_non_self_busy = max_pcore_non_self_busy
+        self._pcore_sampler = pcore_sampler
+        self._rusage_sampler = rusage_sampler
         self.wait_seconds = wait_seconds
         self.admit_busy = admit_busy
         self.calibrated_load = calibrated_load
@@ -473,7 +498,13 @@ class HostExclusiveLease:
             "max_other_cpu_percent": (
                 None if calibrated_load or record_load_only else max_other_cpu
             ),
-            "cpu_observable": "per-process ps cumulative CPU-time delta over each wall interval",
+            "max_pcore_non_self_busy": (
+                None if calibrated_load or record_load_only else max_pcore_non_self_busy
+            ),
+            "cpu_observable": (
+                "dynamic IODeviceTree P-core Mach host_processor_info + "
+                "XNU RUSAGE_INFO_V4 + per-process ps CPU delta"
+            ),
             "admission_samples": [],
             "runtime_samples": [],
             "runtime_sample_count": 0,
@@ -512,17 +543,130 @@ class HostExclusiveLease:
             if _is_emulator_process(process) and not _is_descendant(pid, self.owner_pid, processes)
         ]
 
+    def _own_emulators(
+        self, processes: dict[int, dict[str, object]],
+    ) -> list[int]:
+        return [
+            int(pid)
+            for pid, process in processes.items()
+            if _is_emulator_process(process) and _is_descendant(pid, self.owner_pid, processes)
+        ]
+
+    def _use_live_mach_pcore(self) -> bool:
+        return self._pcore_sampler is not None or _host_processes is _DEFAULT_HOST_PROCESSES
+
+    def _sample_rusage_for_own(self, pid: int) -> host_load.PidRusageSnapshot | None:
+        if self._rusage_sampler is not None:
+            return self._rusage_sampler(pid)
+        if _host_processes is not _DEFAULT_HOST_PROCESSES:
+            return None
+        return _sample_rusage_snapshot(pid)
+
+    def _evaluate_pcore_and_rusage(
+        self,
+        *,
+        processes: dict[int, dict[str, object]],
+        interval_cpu: dict[int, float],
+        interval_s: float,
+        real_dt: float,
+        prev_cpu_snap: host_load.CpuLoadSnapshot | None,
+        prev_rusage: dict[int, host_load.PidRusageSnapshot],
+    ) -> tuple[dict[str, object], host_load.CpuLoadSnapshot | None, dict[int, host_load.PidRusageSnapshot]]:
+        self_cpu_s = sum(
+            interval_cpu.get(pid, 0.0) / 100.0 * interval_s
+            for pid in processes
+            if _is_descendant(pid, self.owner_pid, processes)
+        )
+        pcore_info: dict[str, object] = {}
+        next_cpu_snap = prev_cpu_snap
+        if self._pcore_sampler is not None:
+            sampled = self._pcore_sampler(interval_s, self_cpu_s)
+            if sampled is not None:
+                pcore_info.update(sampled)
+        elif self._use_live_mach_pcore() and prev_cpu_snap is not None and real_dt >= 0.05:
+            curr_cpu_snap = _sample_pcore_snapshot()
+            if curr_cpu_snap is not None:
+                next_cpu_snap = curr_cpu_snap
+                try:
+                    topo = host_load.resolve_cpu_topology()
+                    occ = host_load.compute_pcore_occupancy(
+                        prev_cpu_snap,
+                        curr_cpu_snap,
+                        topo.p_cores,
+                        self_cpu_s=self_cpu_s,
+                        d_wall_s=real_dt,
+                    )
+                    pcore_info.update({
+                        "p_cores": list(occ.p_cores),
+                        "pcore_busy_pct": occ.pcore_busy_pct,
+                        "pcore_non_self_busy": occ.pcore_non_self_busy,
+                        "overall_idle_pct": occ.overall_idle_pct,
+                    })
+                except host_load.HostLoadError:
+                    pass
+
+        next_rusage: dict[int, host_load.PidRusageSnapshot] = {}
+        emu_confounded = False
+        worst_starvation: float | None = None
+        worst_cpu_share: float | None = None
+        d_instructions_total = 0
+        sampled_emu_pids: list[int] = []
+        pcore_non_self = pcore_info.get("pcore_non_self_busy")
+        pcore_non_self_val = float(pcore_non_self) if isinstance(pcore_non_self, (int, float)) else None
+        for emu_pid in self._own_emulators(processes):
+            curr_ru = self._sample_rusage_for_own(emu_pid)
+            if curr_ru is None:
+                continue
+            next_rusage[emu_pid] = curr_ru
+            prev_ru = prev_rusage.get(emu_pid)
+            if prev_ru is None:
+                continue
+            try:
+                delta = host_load.compute_rusage_delta(prev_ru, curr_ru)
+            except host_load.HostLoadError:
+                continue
+            sampled_emu_pids.append(emu_pid)
+            d_instructions_total += delta.d_instructions
+            if worst_starvation is None or delta.starvation > worst_starvation:
+                worst_starvation = delta.starvation
+            if worst_cpu_share is None or delta.cpu_share < worst_cpu_share:
+                worst_cpu_share = delta.cpu_share
+            assessment = host_load.assess_load_confound(
+                d_wall=delta.d_wall,
+                d_cpu=delta.d_cpu,
+                d_runnable=delta.d_runnable,
+                pcore_non_self_busy=pcore_non_self_val,
+                pcore_threshold=self.max_pcore_non_self_busy,
+            )
+            if assessment.confounded:
+                emu_confounded = True
+
+        if sampled_emu_pids:
+            pcore_info["emu_pids"] = sampled_emu_pids
+            pcore_info["emu_cpu_share"] = round(worst_cpu_share, 4) if worst_cpu_share is not None else None
+            pcore_info["emu_starvation"] = round(worst_starvation, 4) if worst_starvation is not None else None
+            pcore_info["emu_d_instructions"] = d_instructions_total
+            pcore_info["emu_confounded"] = emu_confounded
+
+        return pcore_info, next_cpu_snap, next_rusage
+
     def _wait_for_idle(self, deadline: float) -> None:
         idle_since: float | None = None
         previous = _host_processes()
         previous_at = time.monotonic()
+        prev_perf = _REAL_PERF_COUNTER()
+        prev_cpu_snap = _sample_pcore_snapshot() if (self._pcore_sampler is None and self._use_live_mach_pcore()) else None
+        prev_rusage: dict[int, host_load.PidRusageSnapshot] = {}
         other_cpu = -1.0
+        pcore_non_self: float | None = None
         consumers: list[dict[str, object]] = []
         while time.monotonic() < deadline:
             time.sleep(1.0)
             processes = _host_processes()
             sampled_at = time.monotonic()
-            interval_cpu = _interval_process_cpu(previous, processes, sampled_at - previous_at)
+            curr_perf = _REAL_PERF_COUNTER()
+            interval_s = sampled_at - previous_at
+            interval_cpu = _interval_process_cpu(previous, processes, interval_s)
             foreign = self._foreign_emulators(processes)
             other_cpu = round(
                 sum(
@@ -533,12 +677,24 @@ class HostExclusiveLease:
                 1,
             )
             consumers = _top_other_consumers(processes, interval_cpu, self.owner_pid)
-            sample = {
+            pcore_info, prev_cpu_snap, prev_rusage = self._evaluate_pcore_and_rusage(
+                processes=processes,
+                interval_cpu=interval_cpu,
+                interval_s=interval_s,
+                real_dt=curr_perf - prev_perf,
+                prev_cpu_snap=prev_cpu_snap,
+                prev_rusage=prev_rusage,
+            )
+            raw_pcore = pcore_info.get("pcore_non_self_busy")
+            pcore_non_self = float(raw_pcore) if isinstance(raw_pcore, (int, float)) else None
+            emu_confounded = bool(pcore_info.get("emu_confounded", False))
+            sample: dict[str, object] = {
                 "at": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "other_cpu_percent": other_cpu,
-                "sample_interval_seconds": round(sampled_at - previous_at, 3),
+                "sample_interval_seconds": round(interval_s, 3),
                 "foreign_emulator_pids": [process["pid"] for process in foreign],
                 "top_other_consumers": consumers,
+                **pcore_info,
             }
             samples = self.evidence["admission_samples"]
             assert isinstance(samples, list)
@@ -546,26 +702,37 @@ class HostExclusiveLease:
             if len(samples) > 120:
                 del samples[:-120]
             self._write_evidence()
+            quiet_host = (
+                (pcore_non_self <= self.max_pcore_non_self_busy and not emu_confounded)
+                if pcore_non_self is not None
+                else (other_cpu <= self.max_other_cpu)
+            )
             if not foreign and (
-                self.calibrated_load or self.record_load_only or other_cpu <= self.max_other_cpu
+                self.calibrated_load or self.record_load_only or quiet_host
             ):
                 idle_since = idle_since or time.monotonic()
                 if time.monotonic() - idle_since >= self.idle_seconds:
                     self.evidence["admitted_at"] = sample["at"]
                     self.evidence["admitted_other_cpu_percent"] = other_cpu
+                    if pcore_non_self is not None:
+                        self.evidence["admitted_pcore_non_self_busy"] = pcore_non_self
                     self._write_evidence()
                     return
             else:
                 idle_since = None
-            previous, previous_at = processes, sampled_at
-        requirement = (
-            "no foreign emulator"
-            if self.calibrated_load or self.record_load_only
-            else f"other CPU <= {self.max_other_cpu}%"
-        )
+            previous, previous_at, prev_perf = processes, sampled_at, curr_perf
+        if self.calibrated_load or self.record_load_only:
+            requirement = "no foreign emulator"
+            detail = f"last sample other={other_cpu}%"
+        elif pcore_non_self is not None:
+            requirement = f"P-core non-self busy <= {self.max_pcore_non_self_busy:g}%"
+            detail = f"last sample pcore_non_self_busy={pcore_non_self:.1f}%, other={other_cpu}% from {_describe_consumers(consumers)}"
+        else:
+            requirement = f"other CPU <= {self.max_other_cpu}%"
+            detail = f"last sample {other_cpu}% from {_describe_consumers(consumers)}"
         raise TimeoutError(
             "host did not reach the required exclusive admission window "
-            f"(needed {requirement}; last sample {other_cpu}% from {_describe_consumers(consumers)})"
+            f"(needed {requirement}; {detail})"
         )
 
     def _monitor_host(self) -> None:
@@ -578,6 +745,9 @@ class HostExclusiveLease:
             self._write_evidence()
             return
         previous_at = time.monotonic()
+        prev_perf = _REAL_PERF_COUNTER()
+        prev_cpu_snap = _sample_pcore_snapshot() if (self._pcore_sampler is None and self._use_live_mach_pcore()) else None
+        prev_rusage: dict[int, host_load.PidRusageSnapshot] = {}
         while not self._stop.wait(1.0):
             try:
                 processes = _host_processes()
@@ -586,9 +756,11 @@ class HostExclusiveLease:
                 self._write_evidence()
                 return
             sampled_at = time.monotonic()
+            curr_perf = _REAL_PERF_COUNTER()
+            interval_s = sampled_at - previous_at
             try:
                 interval_cpu = _interval_process_cpu(
-                    previous, processes, sampled_at - previous_at
+                    previous, processes, interval_s
                 )
             except HostExclusiveError as exc:
                 self.evidence["evidence_error"] = str(exc)
@@ -604,13 +776,25 @@ class HostExclusiveLease:
                 1,
             )
             consumers = _top_other_consumers(processes, interval_cpu, self.owner_pid)
-            sample = {
+            pcore_info, prev_cpu_snap, prev_rusage = self._evaluate_pcore_and_rusage(
+                processes=processes,
+                interval_cpu=interval_cpu,
+                interval_s=interval_s,
+                real_dt=curr_perf - prev_perf,
+                prev_cpu_snap=prev_cpu_snap,
+                prev_rusage=prev_rusage,
+            )
+            raw_pcore = pcore_info.get("pcore_non_self_busy")
+            pcore_non_self = float(raw_pcore) if isinstance(raw_pcore, (int, float)) else None
+            emu_confounded = bool(pcore_info.get("emu_confounded", False))
+            sample: dict[str, object] = {
                 "ordinal": int(self.evidence.get("runtime_sample_count", 0)) + 1,
                 "at": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "other_cpu_percent": other_cpu,
-                "sample_interval_seconds": round(sampled_at - previous_at, 3),
+                "sample_interval_seconds": round(interval_s, 3),
                 "foreign_emulator_pids": [process["pid"] for process in foreign],
                 "top_other_consumers": consumers,
+                **pcore_info,
             }
             samples = self.evidence["runtime_samples"]
             assert isinstance(samples, list)
@@ -618,16 +802,22 @@ class HostExclusiveLease:
             samples.append(sample)
             if len(samples) > 600:
                 del samples[:-600]
-            if (
-                not self.calibrated_load
-                and not self.record_load_only
-                and other_cpu > self.max_other_cpu
-            ):
+            over_limit = False
+            if not self.calibrated_load and not self.record_load_only:
+                if pcore_non_self is not None:
+                    over_limit = (pcore_non_self > self.max_pcore_non_self_busy) or emu_confounded
+                else:
+                    over_limit = other_cpu > self.max_other_cpu
+            if over_limit:
                 over_limit_streak += 1
                 if over_limit_streak >= 5:
                     self.evidence["sustained_other_cpu"] = True
                     self.evidence.setdefault("sustained_other_cpu_first_seen", sample["at"])
                     self.evidence.setdefault("sustained_other_cpu_consumers", consumers)
+                    if pcore_non_self is not None:
+                        self.evidence.setdefault("sustained_pcore_non_self_busy", pcore_non_self)
+                    if emu_confounded:
+                        self.evidence.setdefault("sustained_emu_starvation", True)
             else:
                 over_limit_streak = 0
             rows = self.evidence["foreign_emulators"]
@@ -642,7 +832,7 @@ class HostExclusiveLease:
                     "first_seen": dt.datetime.now(dt.timezone.utc).isoformat(),
                 })
             self._write_evidence()
-            previous, previous_at = processes, sampled_at
+            previous, previous_at, prev_perf = processes, sampled_at, curr_perf
 
     def __enter__(self) -> "HostExclusiveLease":
         deadline = time.monotonic() + self.wait_seconds
@@ -3200,6 +3390,7 @@ class GuestSession:
             poll=shutdown_wait.popen_poll(self.runner.proc),
             read_log=shutdown_wait.LogTail(log_path).read,
             policy=policy,
+            emu_pid=self.lease_identity.emulator_pid,
         )
         exit_code = self.runner.wait(wait_timeout if wait_timeout is not None else max(30.0, timeout))
         self._invalidate_console_client("exit", "guest shutdown completed")

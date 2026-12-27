@@ -168,6 +168,7 @@ test_wp3_rfi_notify_parity
 test_nk_kdp_identity_wiring
 test_boot_signature_provenance
 test_build_identity
+test_host_load
 test_ns_loadgate
 test_ss_measurement_lease
 test_ns_flock

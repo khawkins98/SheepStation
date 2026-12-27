@@ -268,6 +268,104 @@ def test_host_exclusive_lease_refuses_when_boot_lock_active(tmp_path, monkeypatc
     assert not (lease_root / "holders" / f"{os.getpid()}.token").exists()
 
 
+def test_host_exclusive_lease_pcore_instant_admission_despite_high_ecore_or_load5(
+    tmp_path, monkeypatch, virtual_time
+):
+    from sheeplib import host_load
+
+    clock = virtual_time(session)
+    # Simulate E-core background builds pushing ps other_cpu=450% and load5=18.0,
+    # while dynamic P-core occupancy is quiet (12.0% <= 75.0%).
+    monkeypatch.setattr(os, "getloadavg", lambda: (16.0, 18.0, 14.0))
+    monkeypatch.setattr(
+        session,
+        "_host_processes",
+        lambda: {900: {"pid": 900, "ppid": 1, "cpu_seconds": 4.5, "stat": "R", "command": "clang"}},
+    )
+    monkeypatch.setattr(session, "_interval_process_cpu", lambda *_a: {900: 450.0})
+    monkeypatch.setattr(session, "_top_other_consumers", lambda *_a: [])
+
+    lease = session.HostExclusiveLease(
+        idle_seconds=0.0,
+        max_other_cpu=100.0,
+        wait_seconds=2.0,
+        root=tmp_path / "hx",
+        pcore_sampler=lambda _dt, _self_s: {
+            "p_cores": [6, 7, 8, 9],
+            "pcore_busy_pct": 12.0,
+            "pcore_non_self_busy": 12.0,
+            "overall_idle_pct": 55.0,
+        },
+    )
+    lease.lock.mkdir(parents=True)
+    lease._wait_for_idle(2.0)
+    assert clock.sleeps == [1.0]
+    assert lease.evidence["admitted_pcore_non_self_busy"] == 12.0
+
+    # When P-core non-self busy > 75%, _wait_for_idle refuses without waiting on load5.
+    busy_lease = session.HostExclusiveLease(
+        idle_seconds=0.0,
+        max_other_cpu=100.0,
+        wait_seconds=2.0,
+        root=tmp_path / "hx-busy",
+        pcore_sampler=lambda _dt, _self_s: {
+            "p_cores": [6, 7, 8, 9],
+            "pcore_busy_pct": 88.0,
+            "pcore_non_self_busy": 88.0,
+            "overall_idle_pct": 20.0,
+        },
+    )
+    busy_lease.lock.mkdir(parents=True)
+    with pytest.raises(TimeoutError, match="P-core non-self busy <= 75%"):
+        busy_lease._wait_for_idle(session.time.monotonic() + 2.0)
+
+    # _monitor_host marks sustained_other_cpu when descendant emulator suffers
+    # RUSAGE_INFO_V4 scheduler starvation even if overall P-core busy is moderate.
+    emu_pid = 4242
+    procs = {
+        os.getpid(): {"pid": os.getpid(), "ppid": 1, "cpu_seconds": 0.0, "stat": "S", "command": "pytest"},
+        emu_pid: {"pid": emu_pid, "ppid": os.getpid(), "cpu_seconds": 0.0, "stat": "R", "command": "/tmp/SheepShaver"},
+    }
+    monkeypatch.setattr(session, "_host_processes", lambda: procs)
+    monkeypatch.setattr(session, "_interval_process_cpu", lambda *_a: {emu_pid: 20.0})
+    step = {"t": 0.0}
+
+    def fake_rusage(pid: int):
+        assert pid == emu_pid
+        idx = step["t"]
+        step["t"] += 1.0
+        # d_wall=1.0, d_cpu=0.20 (< 0.40), d_runnable=0.80 -> starvation=0.60 (> 0.30).
+        return host_load.PidRusageSnapshot(
+            pid=pid,
+            monotonic_s=idx,
+            user_s=idx * 0.20,
+            system_s=0.0,
+            cpu_s=idx * 0.20,
+            runnable_s=idx * 0.80,
+            instructions=int(idx * 1000),
+        )
+
+    mon_lease = session.HostExclusiveLease(
+        idle_seconds=0.0,
+        max_other_cpu=100.0,
+        wait_seconds=2.0,
+        root=tmp_path / "hx-starved",
+        pcore_sampler=lambda _dt, _self_s: {
+            "p_cores": [6, 7, 8, 9],
+            "pcore_busy_pct": 40.0,
+            "pcore_non_self_busy": 35.0,
+            "overall_idle_pct": 60.0,
+        },
+        rusage_sampler=fake_rusage,
+    )
+    monkeypatch.setattr(mon_lease, "_write_evidence", lambda: None)
+    waits = iter([False] * 6 + [True])
+    monkeypatch.setattr(mon_lease._stop, "wait", lambda _s: next(waits))
+    mon_lease._monitor_host()
+    assert mon_lease.evidence["sustained_other_cpu"] is True
+    assert mon_lease.evidence["sustained_emu_starvation"] is True
+
+
 def test_snapshot_transports_and_lease_bound_client(tmp_path, monkeypatch):
     dump_dir = tmp_path / "ui"
     dump_dir.mkdir()
