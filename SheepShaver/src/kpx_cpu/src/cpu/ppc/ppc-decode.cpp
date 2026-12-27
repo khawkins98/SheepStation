@@ -1871,6 +1871,11 @@ void powerpc_cpu::init_decoder()
 	D(bug("PowerPC decode table has %d entries\n", ii_count));
 	assert(ii_count < (1 << (8 * sizeof(ii_index_t))));
 	ii_table.reserve(ii_count);
+#ifdef SHEEPSHAVER
+	vec_gate_decoder_vec = ns_vec_gate::enabled();
+	vec_gate_decoder_fp = ns_vec_gate::fp_enabled();
+	s_vec_gate_wrapped = 0;
+#endif
 
 	for (int i = 0; i < ii_count; i++) {
 		const instr_info_t * ii = &powerpc_ii_table[i];

@@ -6863,11 +6863,29 @@ bool ns_run_opcode_test(void)
 			return true;
 		}
 		s_in_batch = true;
+		bool batch_oversized = false;
 		/* 64 KiB line buffer accommodates long vector sequences + per-vector metadata. */
 		static char line[65536];
 		while (fgets(line, sizeof(line), f)) {
-			/* Strip trailing newline / CR */
+			/* Fail closed if a line fills the buffer without reaching '\n' or EOF,
+			 * and drain up to '\n' so the tail is never parsed as a second vector. */
 			size_t len = strlen(line);
+			if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
+				int next_ch = fgetc(f);
+				if (next_ch != EOF && next_ch != '\n') {
+					char *tab = strchr(line, '\t');
+					if (tab) *tab = '\0';
+					fprintf(stderr,
+					        "NS_TEST_HEX_FILE: FATAL line exceeds %zu bytes for '%s'\n",
+					        sizeof(line) - 1, tab ? line : "<unknown>");
+					fflush(stderr);
+					while (next_ch != EOF && next_ch != '\n')
+						next_ch = fgetc(f);
+					batch_oversized = true;
+					continue;
+				}
+			}
+			/* Strip trailing newline / CR */
 			while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r'))
 				line[--len] = '\0';
 			if (len == 0) continue;
@@ -6946,12 +6964,15 @@ bool ns_run_opcode_test(void)
 		ppc_jit_aarch64_reset_debug_pc_for_test();
 		ppc_jit_aarch64_reset_dump_arm64_for_test();
 		ppc_jit_aarch64_reset_skips_for_test();
+		ppc_jit_aarch64_reset_batch_flags_for_test();
 #endif
 		ns_unavail_gate_reset_for_test(-1, -1);
 		s_batch_msr_override_set = 0;
 		s_batch_msr_override = 0;
 		ns_test_session_end();
 		s_in_batch = false;
+		if (batch_oversized)
+			exit(2);
 		return true;
 	}
 

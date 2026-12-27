@@ -18,7 +18,9 @@ os.chdir(ROOT)
 GENERATOR = ROOT / "SheepShaver/jit-test/gen-altivec-vectors.py"
 if not GENERATOR.is_file():
     raise SystemExit("ADDSUB-NAN ROOT INVALID: generator missing at %s" % GENERATOR)
-sys.path.insert(0, str(ROOT / "SheepShaver/tools"))
+JIT_TEST_DIR = str(Path(__file__).resolve().parent)
+if JIT_TEST_DIR not in sys.path:
+    sys.path.insert(0, JIT_TEST_DIR)
 import conformance_pool
 m = runpy.run_path(str(GENERATOR))
 

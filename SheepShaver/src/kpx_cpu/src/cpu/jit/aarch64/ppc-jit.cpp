@@ -7337,7 +7337,9 @@ void ppc_jit_aarch64_reset_batch_flags_for_test(void)
 	s_jit_ov_fp_vr_unified = -1;
 	s_jit_ov_fp_vr_24reg = -1;
 	s_jit_ov_exit_census = -1;
-	s_jit_same_page_ebb = -1;
+	/* Do not reset s_jit_same_page_ebb = -1 here: jit_same_page_ebb_enabled()
+	 * re-evaluates via g_jit_test_env_epoch on the next vector while
+	 * atexit(jit_same_page_ebb_report_atexit) reads s_jit_same_page_ebb >= 0. */
 	s_jit_altivec_fp_fast = -1;
 	s_jit_altivec_fp_spec = -1;
 	s_jit_altivec_sat_qc = -1;

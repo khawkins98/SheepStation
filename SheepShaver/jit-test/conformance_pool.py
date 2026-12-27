@@ -276,6 +276,12 @@ def run_hex_batch(
         env = dict(base_env)
         hex_words = env.get("NS_TEST_HEX", "")
         directives, used_skip, used_gate = _encode_directives(env)
+        max_tsv_bytes = None
+        if directives is not None and isinstance(hex_words, str):
+            line_text = f"v{chunk_size}\t{hex_words}"
+            if directives:
+                line_text += "\t" + "\t".join(directives)
+            max_tsv_bytes = len(line_text.encode("utf-8")) + 1
         batchable = (
             tuple(cmd) == target_cmd
             and bool(hex_words)
@@ -284,6 +290,8 @@ def run_hex_batch(
             and "\n" not in hex_words
             and "\r" not in hex_words
             and directives is not None
+            and max_tsv_bytes is not None
+            and max_tsv_bytes < 65535
         )
         if not batchable:
             chunks.append(("single", [(idx, item, cmd, env, None, False, False)]))

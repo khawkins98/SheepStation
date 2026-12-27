@@ -2144,7 +2144,9 @@ extern size_t s_ebb_compile_reserve;
 extern void jit_same_page_ebb_report_atexit(void);
 extern bool jit_ebb_test_content_reuse_isolation(const uint8_t *ram, size_t size);
 static inline bool jit_same_page_ebb_enabled(void) {
-	if (__builtin_expect(s_jit_same_page_ebb < 0, 0)) {
+	static uint32_t s_ebb_epoch = 0;
+	if (__builtin_expect(s_jit_same_page_ebb < 0 || s_ebb_epoch != g_jit_test_env_epoch, 0)) {
+		s_ebb_epoch = g_jit_test_env_epoch;
 		const bool has_ov = (s_jit_ov_same_page_ebb >= 0);
 		const char *e = has_ov ? nullptr : getenv("NS_JIT_SAME_PAGE_EBB");
 		const bool from_env = has_ov || (e && *e);

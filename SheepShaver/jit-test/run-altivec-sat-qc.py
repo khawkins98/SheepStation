@@ -11,8 +11,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 import conformance_pool
 GEN = runpy.run_path(str(ROOT / "jit-test/gen-altivec-vectors.py"))
 BIN = ROOT / "src/Unix/SheepShaver"

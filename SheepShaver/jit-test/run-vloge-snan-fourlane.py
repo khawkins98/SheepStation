@@ -18,7 +18,9 @@ GENERATOR = ROOT / "SheepShaver/jit-test/gen-altivec-vectors.py"
 BIN = ROOT / "SheepShaver/src/Unix/SheepShaver"
 if not GENERATOR.is_file() or not BIN.is_file():
     raise SystemExit("VLOGE-SNAN ROOT INVALID: generator or binary missing at %s" % ROOT)
-sys.path.insert(0, str(ROOT / "SheepShaver/tools"))
+JIT_TEST_DIR = str(Path(__file__).resolve().parent)
+if JIT_TEST_DIR not in sys.path:
+    sys.path.insert(0, JIT_TEST_DIR)
 import conformance_pool
 m = runpy.run_path(str(GENERATOR))
 

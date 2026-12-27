@@ -845,6 +845,116 @@ sys.stderr.write(f"REGDUMP: GPR3={hx}\\n")
                 )]
             self.assertEqual(got, [True, False, False])
 
+    def test_oversized_tsv_line_diverted_to_single_process_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "FakeSheepShaver"
+            self._write_fake_binary(fake_bin)
+            prefs = root / "prefs"
+            prefs.write_text("rom /fake\n", encoding="utf-8")
+            spawn_log = root / "spawns.log"
+            pool = conformance_pool.WorkerHomePool(root / "homes", jobs=1)
+
+            # 7290 words * 9 bytes - 1 = 65609 bytes (>= 65535): must bypass batch TSV.
+            huge_hex = " ".join(["60000000"] * 7290)
+            items = [
+                ("small1", "10000001"),
+                ("huge", huge_hex),
+                ("small2", "10000002"),
+            ]
+
+            def prepare(item):
+                _, hx = item
+                return [str(fake_bin), "--config", str(prefs)], {
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "FAKE_SPAWN_LOG": str(spawn_log),
+                    "NS_TEST_HEX": hx,
+                    "NS_TEST_JIT": "1",
+                }
+
+            def score(item, _env, proc, exc):
+                self.assertIsNone(exc)
+                self.assertIsNotNone(proc)
+                self.assertEqual(proc.returncode, 0)
+                return item[0], ("SINGLE=1" in proc.stderr)
+
+            with mock.patch.dict(os.environ, {"NS_JIT_TEST_BATCH": "1"}):
+                got = [outcome for _, outcome in conformance_pool.run_hex_batch(
+                    items, prepare, score,
+                    binary=fake_bin, prefs=prefs, home_pool=pool, jobs=1, chunk_size=16,
+                )]
+
+            self.assertEqual(got, [("small1", False), ("huge", True), ("small2", False)])
+            spawns = spawn_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len([s for s in spawns if s.startswith("batch|")]), 1)
+            self.assertEqual(len([s for s in spawns if s.startswith("single|")]), 1)
+
+    def test_real_sheepshaver_oversized_batch_line_fails_closed_and_gate_switch(self):
+        real_bin = ROOT / "SheepShaver/src/Unix/SheepShaver"
+        if not real_bin.is_file():
+            self.skipTest("SheepShaver binary not built")
+        prefs = ROOT / "SheepShaver/e2e/config/test.prefs.template"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tsv = root / "oversized.tsv"
+            # Construct an oversized line whose tail contains a decoy tab+hex payload;
+            # SheepShaver must drain the entire oversized line and fail closed (rc != 0).
+            huge_hex = " ".join(["60000000"] * 7300)
+            tsv.write_text(
+                f"ok1\t38600007\n"
+                f"too_long\t{huge_hex}\tdecoy_tail\t38600099\n"
+                f"ok2\t38600008\n",
+                encoding="utf-8",
+            )
+            env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
+            env.update(
+                HOME=str(root),
+                NS_USE_JIT="0",
+                NS_TEST_DUMP="1",
+                NS_TEST_HEX_FILE=str(tsv),
+            )
+            proc = subprocess.run(
+                [str(real_bin), "--config", str(prefs)],
+                env=env, capture_output=True, text=True, timeout=30,
+            )
+            out = (proc.stdout or "") + (proc.stderr or "")
+            self.assertNotEqual(proc.returncode, 0, out)
+            self.assertIn("NS_TEST_HEX_FILE: FATAL line exceeds 65535 bytes for 'too_long'", out)
+            self.assertIn("=== VECTOR ok1 ===", out)
+            self.assertNotIn("=== VECTOR too_long ===", out)
+            self.assertNotIn("GPR3=00000099", out)
+            self.assertIn("=== VECTOR ok2 ===", out)
+
+            # Gate switch within one batch: vec_gate=1,fp_gate=0 -> vec_gate=0,fp_gate=1 -> vec_gate=1,fp_gate=0.
+            # With MSR=0 (VEC=0, FP=0), gated AltiVec/FP ops take Vector/FP Unavailable (SRR0=10004000)
+            # instead of executing the instruction (since SPRG3=0 stops at NoTable/execute permissive?
+            # Wait: check vec_gate_decoder_ready rebuilds cleanly with zero crashes).
+            gate_tsv = root / "gate_switch.tsv"
+            # vspltisw v1, 1 (1021038c) + fmr f1, f1 (fc200890)
+            gate_tsv.write_text(
+                "v_only\t1021038c\tmsr=0\tvec_gate=1\tfp_gate=0\n"
+                "f_only\tfc200890\tmsr=0\tvec_gate=0\tfp_gate=1\n"
+                "v_again\t1021038c\tmsr=0\tvec_gate=1\tfp_gate=0\n",
+                encoding="utf-8",
+            )
+            env_gate = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
+            env_gate.update(
+                HOME=str(root),
+                NS_USE_JIT="0",
+                NS_TEST_DUMP="1",
+                NS_LAZY_GATE_SPLIT="1",
+                NS_TEST_HEX_FILE=str(gate_tsv),
+            )
+            gproc = subprocess.run(
+                [str(real_bin), "--config", str(prefs)],
+                env=env_gate, capture_output=True, text=True, timeout=30,
+            )
+            gout = (gproc.stdout or "") + (gproc.stderr or "")
+            self.assertEqual(gproc.returncode, 0, gout)
+            self.assertIn("=== VECTOR v_only ===", gout)
+            self.assertIn("=== VECTOR f_only ===", gout)
+            self.assertIn("=== VECTOR v_again ===", gout)
+
 
 if __name__ == "__main__":
     unittest.main()

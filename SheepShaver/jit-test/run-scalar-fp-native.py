@@ -12,7 +12,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path.insert(0, str(ROOT / "tools"))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 import conformance_pool
 BIN = ROOT / "src/Unix/SheepShaver"
 MOVES = runpy.run_path(str(HERE / "run-scalar-fp-moves.py"))

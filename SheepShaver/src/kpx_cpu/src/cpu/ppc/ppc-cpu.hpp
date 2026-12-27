@@ -404,7 +404,11 @@ public:
 	// gated words natively behind one MSR test per block; when the unit is off
 	// that test sends the word here through the inline interpreter bridge.
 	void execute_vec_gated(uint32 opcode);
-	bool vec_gate_decoder_ready() const { return !vec_gate_real.empty(); }
+	bool vec_gate_decoder_ready() const {
+		return !vec_gate_real.empty() &&
+		       (!ns_vec_gate::enabled() || vec_gate_decoder_vec) &&
+		       (!ns_vec_gate::fp_enabled() || vec_gate_decoder_fp);
+	}
 	// MSR[LE]=1 interpreter model (NS_PPC_LE_MODEL=munge; ppc-le-mode.inc,
 	// docs/PPC-LE-MODE.md). do_interpret offers every LE-fetched instruction to
 	// execute_le_memory() before its decoded handler; true = retired or excepted here.
@@ -420,6 +424,8 @@ private:
 	void le_alignment_interrupt(uint32 opcode, uint32 ea, const char *why);
 	// Aligned with ii_table (one entry per decode entry) and empty unless armed.
 	std::vector<execute_fn> vec_gate_real;
+	bool vec_gate_decoder_vec = false;
+	bool vec_gate_decoder_fp = false;
 public:
 #endif
 
