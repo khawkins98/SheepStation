@@ -162,7 +162,7 @@ in git); agents must ask before uploading. See [`docs/dev/MAINTAINER-RUNBOOK.md`
 
 ### Host gate lock
 
-Heavy `tools/gates.sh` tiers share `/tmp/ns-gates-lock` (up to `NS_GATES_SHARED_MAX=3`) via kernel
+Heavy `tools/gates.sh` tiers share `/tmp/ns-gates-lock` (up to `NS_GATES_SHARED_MAX=2`) via kernel
 `flock` (`ns_flock.py`), while `docs`, `tools`, `host-cpp`, `observer-fast`, and `golden` run
 lock-free and GUI WebView tours serialize on `/tmp/ns-gui-lock`. **Never set
 `NS_GATES_SKIP_HOST_LOCK=1` to jump the queue.** See [`docs/dev/MAINTAINER-RUNBOOK.md`](docs/dev/MAINTAINER-RUNBOOK.md#host-gate-lock-internals).

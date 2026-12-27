@@ -115,7 +115,7 @@ def status() -> int:
     print("== boot pool (ns-boot-lock.sh)")
     subprocess.call(["bash", str(BOOT_LOCK), "status"])
     gates = os.environ.get("NS_GATES_LOCK_ROOT", GATES_LOCK_DEFAULT)
-    gates_cap = os.environ.get("NS_GATES_SHARED_MAX", "3")
+    gates_cap = os.environ.get("NS_GATES_SHARED_MAX", "2")
     print(f"== gate lock ({gates})")
     subprocess.call(
         [sys.executable, "-I", "-S", str(NS_FLOCK), "status", "--root", gates, "--cap", gates_cap]

@@ -2944,7 +2944,10 @@ class ObserverToolsHostLeaseWitness(unittest.TestCase):
 
 
 def lock_env(root, **extra):
-    return {**os.environ, "GATES_LIB_ONLY": "1", "NS_GATES_LOCK_ROOT": str(root), **extra}
+    env = {**os.environ, "GATES_LIB_ONLY": "1", "NS_GATES_LOCK_ROOT": str(root)}
+    env.pop("NS_GATES_SHARED_MAX", None)
+    env.update(extra)
+    return env
 
 
 ACQUIRE = 'source "$1"; TIER="$2"; REASON="$3"; gates_host_lock_acquire; rc=$?; echo "rc=$rc"; '
@@ -2971,11 +2974,11 @@ class HostGateLock(unittest.TestCase):
             proc.stdout.close()
         self.tmp.cleanup()
 
-    def hold(self, seconds=60, tier="holder-tier", reason="holding for a unit"):
+    def hold(self, seconds=60, tier="holder-tier", reason="holding for a unit", **extra):
         """Start a runner that takes the lock and keeps it; return once it is held."""
         script = ACQUIRE + 'read -r -t "$4" _ || true; gates_host_lock_release'
         proc = subprocess.Popen(["bash", "-c", script, "fixture", str(GATES), tier, reason, str(seconds)],
-                                env=lock_env(self.root), text=True, stdin=subprocess.PIPE,
+                                env=lock_env(self.root, **extra), text=True, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.holders.append(proc)
         line = proc.stdout.readline()
@@ -3219,6 +3222,18 @@ class HostGateLock(unittest.TestCase):
         result = self.acquire(tier="task", NS_GATES_LOCK_WAIT="3", NS_GATES_SHARED_MAX="1")
         self.assertIn("rc=3", result.stdout, result.stdout + result.stderr)
         self.assertIn("mode=shared", result.stdout)
+
+    def test_default_shared_cap_is_two_and_env_override_admits_three(self):
+        self.hold(tier="tools", seconds=600, reason="slot-0")
+        self.hold(tier="task", seconds=600, reason="slot-1")
+        blocked = self.acquire(tier="e2e-offline", NS_GATES_LOCK_WAIT="2")
+        self.assertIn("rc=3", blocked.stdout, blocked.stdout + blocked.stderr)
+        self.assertIn("mode=shared", blocked.stdout)
+
+        admitted = self.acquire(tier="e2e-offline", NS_GATES_LOCK_WAIT="30", NS_GATES_SHARED_MAX="3")
+        self.assertIn("rc=0", admitted.stdout, admitted.stdout + admitted.stderr)
+        self.assertNotIn("QUEUED", admitted.stdout)
+        self.assertIn("held SHARED (tier e2e-offline; up to 3 shared gate runs overlap)", admitted.stdout)
 
     def test_exclusive_tier_waits_for_a_shared_holder(self):
         self.hold(tier="tools", seconds=600)

@@ -83,7 +83,7 @@
 #     do not acquire `/tmp/ns-gates-lock`.
 #   - Shared gate tiers (`e2e-offline`, `observer`, `observer-full`, `inner`,
 #     `task`, `task-observer`, `full`, `full-observer`, `nvram`, and the offline
-#     phase of `product-smoke`) overlap up to `NS_GATES_SHARED_MAX` (default 3)
+#     phase of `product-smoke`) overlap up to `NS_GATES_SHARED_MAX` (default 2)
 #     with `BUILD_JOBS=6` and `NS_E2E_PYTEST_JOBS=4` (scoped to `e2e-test` only).
 #   - macOS desktop-focus tours (`e2e-smoke-tour`, `golden` WebView stages) take
 #     dedicated `/tmp/ns-gui-lock` (`NS_GUI_LOCK_ROOT`), never blocking headless gates.
@@ -810,11 +810,13 @@ gates_measurement_lease_wait() { return 0; }
 
 # ---- host gate lock (#39: #3021-hardened kernel flock via ns_flock.py) --------
 # Default cap for SHARED gate runs (NS_GATES_SHARED_MAX overrides).
-# Measured-safe at cap 3 in README-slots (2.2x throughput; keeps headroom for
-# boots and macOS syspolicyd). Fast offline tiers (docs, observer-fast, host-cpp,
-# tools) run lock-free; macOS GUI focus journeys (e2e-smoke-tour, golden WebView
-# stages) take dedicated /tmp/ns-gui-lock instead of stalling headless gates.
-GATES_SHARED_MAX_DEFAULT=3
+# Post-#244, leaf offline gates run under `taskpolicy -c utility` on M5's 6 Efficiency
+# cores; live /tmp/ns-gates-lock/history.log telemetry showed 3 concurrent gates
+# stretched test-jit 4.5x (437s -> 1,938s-2,456s) and lowered aggregate throughput
+# (~3.8 vs ~6.5 completed gates/hr at cap 2). Fast offline tiers (docs, observer-fast,
+# host-cpp, tools) run lock-free; macOS GUI focus journeys (e2e-smoke-tour, golden
+# WebView stages) take dedicated /tmp/ns-gui-lock instead of stalling headless gates.
+GATES_SHARED_MAX_DEFAULT=2
 GATES_TOOL_JOBS_DEFAULT=4
 GATES_TOOL_SERIAL_MODULES=test_boot_signature_provenance
 GATES_TOOL_SHARD_SPEC="test_ns_boot_lock:4,test_qemu_rig_probe_policy:4,test_gates_task_portable:4,test_slot_boot_dry_run:2,test_slot_crash_report_retention:2"
@@ -830,7 +832,7 @@ gates_tier_needs_host_lock() {
 }
 
 # gates_host_lock_mode <tier> -- prints `shared` or `exclusive`.
-# Under #39 all /tmp/ns-gates-lock tiers run SHARED (up to NS_GATES_SHARED_MAX=3);
+# Under #39 all /tmp/ns-gates-lock tiers run SHARED (up to NS_GATES_SHARED_MAX=2 by default);
 # macOS desktop-focus steps use dedicated /tmp/ns-gui-lock instead. Unclassified
 # tiers default to exclusive, and NS_GATES_LOCK_MODE=exclusive opts in explicitly.
 gates_host_lock_mode() {
@@ -902,7 +904,7 @@ gates_host_lock_acquire() {
             if [[ "$GATES_LOCK_MODE" == shared ]]; then
                 echo "gates.sh: host gate lock held SHARED (tier $TIER; up to $cap shared gate runs overlap)"
                 # Bound per-gate build and pytest workers under shared gates so
-                # 3 concurrent runs do not spawn 30+ compiler/test workers (#39).
+                # concurrent runs do not oversubscribe E-core/memory headroom (#39).
                 # Keep GATES_E2E_PYTEST_JOBS non-exported so make e2e's release
                 # baseline validator (baseline.py) never sees an ambient NS_* var.
                 : "${BUILD_JOBS:=6}"
