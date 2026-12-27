@@ -82,7 +82,8 @@ def stage(dest: Path, mutation=None):
 
 def build_and_run(src: Path, work: Path, env_extra=None):
     exe = work / 'sigsegv-fault-path-test'
-    cmd = ['c++', '-std=c++11', '-O1', '-I', str(src), '-o', str(exe), str(FIXTURE)]
+    cmd = ['c++', '-std=c++11', '-O1', '-I', str(src), '-I', str(ROOT / 'src' / 'include'),
+           '-o', str(exe), str(FIXTURE)]
     if LIVE:
         cmd[1:1] = LIVE_DEFINES
         cmd.append(str(src / 'sigsegv.cpp'))
@@ -91,6 +92,7 @@ def build_and_run(src: Path, work: Path, env_extra=None):
         return 'compile', cc.stderr
     env = dict(os.environ)
     env.pop('SIGSEGV_MACH_FAULT', None)
+    env.pop('NS_THREAD_QOS', None)
     env.update(env_extra or {})
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env)
     return run.returncode, run.stdout + run.stderr
@@ -121,6 +123,16 @@ class SigsegvFaultPathTest(unittest.TestCase):
         self.assertTrue(receipts[0].startswith('[MACH-FAULT-LATCH] REFUSED env=fast: 32-bit'), out)
         self.assertIn('path=slow', receipts[1])
         self.assertIn('reason=env-fast-refused', receipts[1])
+
+    @unittest.skipUnless(LIVE, 'live Mach fault path needs a macOS arm64 host')
+    def test_exc_thread_qos_interactive_live(self):
+        rc, out = self.run_real({'NS_THREAD_QOS': 'interactive'})
+        self.assertEqual(rc, 0, out)
+        qos = [ln for ln in out.splitlines() if ln.startswith('[QOS] thread=exc ')]
+        self.assertEqual(len(qos), 1, out)
+        self.assertIn('mode=interactive', qos[0])
+        self.assertIn('want=USER_INTERACTIVE', qos[0])
+        self.assertIn('readback=USER_INTERACTIVE', qos[0])
 
     def test_every_mutation_is_killed(self):
         cases = dict(MUTATIONS)

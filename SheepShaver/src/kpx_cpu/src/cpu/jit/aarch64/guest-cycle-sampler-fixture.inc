@@ -9,7 +9,7 @@
  *     and entry spcflags poll diamond, verifying strict monotonicity and zero-overlap coverage of [0, code_bytes)
  * Mode "loop" (paired with NS_GUEST_SAMPLER_DIR=<tmpdir> from jit-test/run-guest-cycle-sampler.py):
  *   - runs tight 0x68xxxxxx arena loops keeping r24 in x21 AND spilling r24 to [x20+96] plus host C++
- *     busy frames (~140 ms) so Mach suspend samples observe all paths cleanly. */
+ *     busy frames (~450 ms, ~15 ms slices per phase) so Mach suspend samples observe all paths cleanly. */
 #if defined(__APPLE__) && defined(__aarch64__) && !defined(PPC_JIT_STANDALONE_HARNESS)
 #include <sys/mman.h>
 extern "C" uint64_t ns_test_dispatch_observe_settle(void);
@@ -314,8 +314,9 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 		put(pc_reg_a + 8u, (16u << 26) | (4u << 21) | (2u << 16) |
 		    (((uint32_t)((int32_t)pc_reg_b - (int32_t)(pc_reg_a + 8u))) & 0xFFFCu)); /* bne B */
 		put(pc_reg_a + 12u, 0x4E800020u);
-		put(pc_reg_b + 0u, ori(6, 6, 1));
-		put(pc_reg_b + 4u, b_imm(pc_reg_b + 4u, pc_reg_a));
+		for (uint32_t k = 0; k < 32u; ++k)
+			put(pc_reg_b + k * 4u, ori(6, 6, 1)); /* keep r24 in x21 across body vs epilogue */
+		put(pc_reg_b + 32u * 4u, b_imm(pc_reg_b + 32u * 4u, pc_reg_a));
 
 		const uint32_t pc_mem_a = 0x68060900u, pc_mem_b = 0x68060940u;
 		for (uint32_t r = 3; r <= 11; ++r)
@@ -325,8 +326,9 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 		put(pc_mem_a + 44u, (16u << 26) | (4u << 21) | (2u << 16) |
 		    (((uint32_t)((int32_t)pc_mem_b - (int32_t)(pc_mem_a + 44u))) & 0xFFFCu)); /* bne B */
 		put(pc_mem_a + 48u, 0x4E800020u);
-		put(pc_mem_b + 0u, ori(13, 13, 1));
-		put(pc_mem_b + 4u, b_imm(pc_mem_b + 4u, pc_mem_a));
+		for (uint32_t k = 0; k < 12u; ++k)
+			put(pc_mem_b + k * 4u, ori(13, 13, 1));
+		put(pc_mem_b + 12u * 4u, b_imm(pc_mem_b + 12u * 4u, pc_mem_a));
 
 		ppc_jit_aarch64_flush();
 		ppc_jit_block ra = {}, rb = {}, ma = {}, mb = {};
@@ -342,36 +344,51 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 
 		volatile uint32_t cpp_sink = 0;
 		const uint64_t t0 = ns_uptime_nsec();
-		while (ns_uptime_nsec() - t0 < 250000000ull) {
-			raw[PPCR_GPR(24) / 4] = 0x68123400u;
-			raw[PPCR_GPR(5) / 4] = 350000u;
-			raw[PPCR_LR / 4] = 0x68060880u;
-			raw[PPCR_PC / 4] = pc_reg_a;
-			/* #1952 forbids direct backward chaining among skip-poll arena blocks
-			 * (rb -> ra returns via standard epilogue), so re-dispatch at pc_reg_a. */
-			while (raw[PPCR_GPR(5) / 4] != 0u && raw[PPCR_PC / 4] == pc_reg_a)
-				ppc_jit_invoke((ppc_jit_entry_fn)(void *)ra.code, regs);
-			if (raw[PPCR_GPR(5) / 4] != 0u) {
-				fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] reg loop exit early r5=%u pc=%08x\n",
-				        raw[PPCR_GPR(5) / 4], raw[PPCR_PC / 4]);
-				ok = false;
+		/* Run 450 ms total with >=15 ms wall-time slices per phase so timer-coalesced
+		 * utility QoS (~15 ms Mach sample intervals) still observes all three paths. */
+		while (ns_uptime_nsec() - t0 < 450000000ull) {
+			const uint64_t reg_t0 = ns_uptime_nsec();
+			do {
+				raw[PPCR_GPR(24) / 4] = 0x68123400u;
+				raw[PPCR_GPR(5) / 4] = 350000u;
+				raw[PPCR_LR / 4] = 0x68060880u;
+				raw[PPCR_PC / 4] = pc_reg_a;
+				/* #1952 forbids direct backward chaining among skip-poll arena blocks
+				 * (rb -> ra returns via standard epilogue), so re-dispatch at pc_reg_a. */
+				while (raw[PPCR_GPR(5) / 4] != 0u && raw[PPCR_PC / 4] == pc_reg_a)
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)ra.code, regs);
+				if (raw[PPCR_GPR(5) / 4] != 0u) {
+					fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] reg loop exit early r5=%u pc=%08x\n",
+					        raw[PPCR_GPR(5) / 4], raw[PPCR_PC / 4]);
+					ok = false;
+					break;
+				}
+			} while (ns_uptime_nsec() - reg_t0 < 15000000ull);
+			if (!ok)
 				break;
-			}
 
-			raw[PPCR_GPR(24) / 4] = 0x68abcdefu;
-			raw[PPCR_GPR(12) / 4] = 350000u;
-			raw[PPCR_LR / 4] = 0x68060980u;
-			raw[PPCR_PC / 4] = pc_mem_a;
-			while (raw[PPCR_GPR(12) / 4] != 0u && raw[PPCR_PC / 4] == pc_mem_a)
-				ppc_jit_invoke((ppc_jit_entry_fn)(void *)ma.code, regs);
-			if (raw[PPCR_GPR(12) / 4] != 0u) {
-				fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] mem loop exit early r12=%u pc=%08x\n",
-				        raw[PPCR_GPR(12) / 4], raw[PPCR_PC / 4]);
-				ok = false;
+			const uint64_t mem_t0 = ns_uptime_nsec();
+			do {
+				raw[PPCR_GPR(24) / 4] = 0x68abcdefu;
+				raw[PPCR_GPR(12) / 4] = 350000u;
+				raw[PPCR_LR / 4] = 0x68060980u;
+				raw[PPCR_PC / 4] = pc_mem_a;
+				while (raw[PPCR_GPR(12) / 4] != 0u && raw[PPCR_PC / 4] == pc_mem_a)
+					ppc_jit_invoke((ppc_jit_entry_fn)(void *)ma.code, regs);
+				if (raw[PPCR_GPR(12) / 4] != 0u) {
+					fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] mem loop exit early r12=%u pc=%08x\n",
+					        raw[PPCR_GPR(12) / 4], raw[PPCR_PC / 4]);
+					ok = false;
+					break;
+				}
+			} while (ns_uptime_nsec() - mem_t0 < 15000000ull);
+			if (!ok)
 				break;
-			}
 
-			gs_fx_cpp_busy(raw, &cpp_sink);
+			const uint64_t cpp_t0 = ns_uptime_nsec();
+			do {
+				gs_fx_cpp_busy(raw, &cpp_sink);
+			} while (ns_uptime_nsec() - cpp_t0 < 10000000ull);
 		}
 		check(gs_bad_spans == 0 && gs_nr_spans > 0, "loop-spans-published");
 	}

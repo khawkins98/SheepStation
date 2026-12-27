@@ -29,11 +29,15 @@
  *           VirtClockReadDEC), so a late pump wake is bounded by the guest's own reads.  With
  *           NS_ESCHED_PROMPT it can spin on near-zero slices; one class down keeps that spin
  *           from competing with the CPU thread at the top class.
+ *    exc    USER_INTERACTIVE (#219).  handleExceptions (CrossPlatform/sigsegv.cpp) serves
+ *           Mach EXC_BAD_ACCESS messages for guest/MMIO traps while the CPU thread sits
+ *           suspended waiting for its reply.  Leaving exc at pthread's DEFAULT class allows
+ *           priority inversion against USER_INTERACTIVE CPU execution on a loaded host.
  *    Not touched: the NVRAM watchdog (wakes once a minute), SDL video/redraw, SDL audio and
- *    its interrupt thread, the Mach exception thread, the HLE timer thread, disk/ether
- *    threads.  Widening the set is a separate, measured change.
+ *    its interrupt thread, the HLE timer thread, disk/ether threads.  Widening the set is a
+ *    separate, measured change.
  *
- *  THE SWITCH (default OFF, resolved once per process):
+ *  THE SWITCH (default OFF in the bare binary; live boots default interactive via ss-slot-boot.sh):
  *    unset | off | 0   no QoS call and no line at all (default-run output unchanged).
  *    observe           read-only: each covered thread prints its launched class, so the
  *                      Q-off cell of a 2x2 can prove what it ran at (the CPU thread inherits
@@ -43,8 +47,8 @@
  *    anything else     [QOS] FATAL, exit 2 (a typo must not run as the off arm).
  *
  *  THE RECEIPT, one line per covered thread (the pump line is absent when the event scheduler
- *  is not started, i.e. the paravirtual profile):
- *    [QOS] thread=<cpu|tick|pump> mode=<observe|interactive> before=<CLASS> want=<CLASS|->
+ *  is not started, i.e. the paravirtual profile; exc is present on Mach-exception Darwin):
+ *    [QOS] thread=<cpu|tick|pump|exc> mode=<observe|interactive> before=<CLASS> want=<CLASS|->
  *          set_rc=<errno|-> readback=<CLASS> rel=<n> base_pri=<n> cur_pri=<n>
  *  readback is pthread_get_qos_class_np(): the class this thread REQUESTED.  It is NOT the
  *  effective class.  A process-wide clamp (taskpolicy -c utility, which the host-hygiene rule
@@ -100,7 +104,7 @@
 enum ns_thread_qos_mode_t { NS_THREAD_QOS_OFF = 0, NS_THREAD_QOS_OBSERVE, NS_THREAD_QOS_INTERACTIVE };
 
 /* One process-wide mode.  Function-local statics in an inline function are shared across
- * translation units, and main_unix.cpp is the only includer today. */
+ * translation units (main_unix.cpp, unix_lifecycle.cpp, CrossPlatform/sigsegv.cpp, etc.). */
 inline int &ns_thread_qos_mode_storage(void)
 {
 	static int mode = NS_THREAD_QOS_OFF;

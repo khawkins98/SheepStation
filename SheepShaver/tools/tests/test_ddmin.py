@@ -56,7 +56,7 @@ class DefaultMatrixSelectorContract(unittest.TestCase):
         base = fb.read_slot_base_env(os.path.join(HERE, "core/ss-slot-boot.sh"))
         self.assertEqual(
             base,
-            "NS_TERM_DUMP=1 NS_NW_TRAMPOLINE=1 NS_ROM_LENIENT=1 NS_TIME_SCALE=1",
+            "NS_TERM_DUMP=1 NS_NW_TRAMPOLINE=1 NS_ROM_LENIENT=1 NS_TIME_SCALE=1 NS_THREAD_QOS=interactive",
         )
 
     def test_round_one_plan_declares_delta_semantics(self):

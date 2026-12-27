@@ -42,6 +42,9 @@
 #include <string.h>
 #include "sigsegv.h"
 #include "sigsegv_fault_path.h"
+#if defined(HAVE_MACH_EXCEPTIONS) && defined(__APPLE__) && defined(__MACH__) && !defined(CONFIGURE_TEST_SIGSEGV_RECOVERY)
+#include "ns_thread_qos.h" /* #219 NS_THREAD_QOS: keep Mach fault server interactive */
+#endif
 
 #ifndef NO_STD_NAMESPACE
 using std::list;
@@ -728,6 +731,12 @@ static char replybuf[MSG_SIZE];
 static void *
 handleExceptions(void *priv)
 {
+#if !defined(CONFIGURE_TEST_SIGSEGV_RECOVERY)
+	/* PR B1 (#219): keep the Mach exception server at USER_INTERACTIVE so
+	 * guest/MMIO page-fault replies never priority-invert on E-cores while
+	 * concurrent utility-clamped builds/tests run on the host. */
+	ns_thread_qos_apply("exc", NS_QOS_USER_INTERACTIVE);
+#endif
 	mach_msg_header_t *msg, *reply;
 	kern_return_t krc;
 

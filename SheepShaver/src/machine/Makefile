@@ -48,7 +48,7 @@ TESTS += test_ns_cpu_model
 TESTS += test_ns_term_route
 TESTS += test_ns_term_dump_drain
 TESTS += test_ns_architecture
-TESTS += test_nw_vm_page_coord_recipe test_ns_instrument_guard test_ns_tick_health test_ns_tick_live test_ns_ata_hb test_ns_arena_work test_ns_dwell_work test_ns_vector_hist test_ns_vm_cs_bracket test_ns_post_sweep_caller
+TESTS += test_nw_vm_page_coord_recipe test_ns_instrument_guard test_ns_cost_verdict test_ns_tick_health test_ns_tick_live test_ns_ata_hb test_ns_arena_work test_ns_dwell_work test_ns_vector_hist test_ns_vm_cs_bracket test_ns_post_sweep_caller
 TESTS += test_ns_selector12_normalize
 TESTS += test_ns_fault_handoff test_ns_dsi_band test_ns_nk_memretry_q7
 TESTS += test_mmio_span_scan test_mmio_span_hull test_gdm_span_once test_ns_exit_dumps
@@ -298,6 +298,7 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_nw_vm_page_coord_recipe
 	./test_nw_vm_provider_page_policy
 	./test_ns_instrument_guard
+	./test_ns_cost_verdict
 	./test_ns_tick_health
 	./test_ns_tick_live
 	./test_ns_ata_hb
@@ -438,6 +439,9 @@ check-portable: check-portable-build check-rsrc-search check-rsrc-patch-bounds c
 # range-completeness). Header-only, no .cpp to link.
 test_ns_instrument_guard: tests/test_ns_instrument_guard.cpp ../include/ns_instrument_guard.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ tests/test_ns_instrument_guard.cpp
+
+test_ns_cost_verdict: tests/test_ns_cost_verdict.cpp tests/test_ns_cost_verdict.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ tests/test_ns_cost_verdict.cpp
 
 test_ns_tick_health: tests/test_ns_tick_health.cpp ../include/ns_tick_health.h ../include/ns_instrument_guard.h tests/test_ns_cost_verdict.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -O2 -o $@ tests/test_ns_tick_health.cpp

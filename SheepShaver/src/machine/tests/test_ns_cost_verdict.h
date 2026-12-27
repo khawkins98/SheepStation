@@ -49,6 +49,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/policy.h>
+#include <mach/thread_info.h>
+#endif
+
 namespace ns_cost {
 
 /* A round-to-round spread above this means the baseline itself was perturbed
@@ -87,6 +93,33 @@ inline HostLoad host_load(void)
     return h;
 }
 
+struct ThreadQos {
+    bool clamped;       /* true on Darwin when Mach base_priority <= 20 */
+    int  base_priority; /* Mach base_priority, or -1 if unavailable */
+};
+
+/* On macOS, a taskpolicy -c utility (base_priority=20) or background (pri=4) clamp
+ * steers work to E-cores and throttles scheduling even when host load1 is low.
+ * Over-budget wall-clock numbers on a clamped thread cannot distinguish a code
+ * regression from QoS throttling, so judge() scores them UNMEASURED (#219). */
+inline ThreadQos thread_qos(void)
+{
+    ThreadQos q;
+    q.clamped = false;
+    q.base_priority = -1;
+#if defined(__APPLE__)
+    struct policy_timeshare_info ti;
+    mach_msg_type_number_t n = POLICY_TIMESHARE_INFO_COUNT;
+    mach_port_t th = mach_thread_self();
+    if (thread_info(th, THREAD_SCHED_TIMESHARE_INFO, (thread_info_t)&ti, &n) == KERN_SUCCESS) {
+        q.base_priority = ti.base_priority;
+        q.clamped = (ti.base_priority <= 20);
+    }
+    mach_port_deallocate(mach_task_self(), th);
+#endif
+    return q;
+}
+
 inline double min_of(const double *v, int n)
 {
     double m = v[0];
@@ -123,14 +156,19 @@ inline Verdict judge(const char *test, const char *what, bool within,
         return COST_PASS;
     }
     HostLoad h = host_load();
+    ThreadQos q = thread_qos();
     const bool steady = spread <= NOISE_SPREAD_MAX;
-    if (h.quiet && steady) {
+    if (h.quiet && steady && !q.clamped) {
         printf("  cost budget %s: OVER BUDGET on a quiet host (%s; load1=%.2f <= %.2f, "
                "baseline spread=%.2fx)\n", what, measured, h.load1, h.limit, spread);
         return COST_FAIL;
     }
-    char why[160];
-    if (!h.known)
+    char why[192];
+    if (q.clamped)
+        snprintf(why, sizeof why,
+                 "thread QoS clamped (base_priority=%d <= 20); load1=%.2f, baseline spread=%.2fx",
+                 q.base_priority, h.load1, spread);
+    else if (!h.known)
         snprintf(why, sizeof why, "host load unknown: getloadavg failed; baseline spread=%.2fx", spread);
     else if (!h.quiet)
         snprintf(why, sizeof why, "host too loaded: load1=%.2f > %.2f; baseline spread=%.2fx",

@@ -344,7 +344,8 @@ class TaskCoverage(unittest.TestCase):
                  oldworld_assets=None, omit_auxiliary_runner=False, auxiliary_status=0, ci_steps=True,
                  machine_ci=False, machine_ci_path="SheepShaver/src/machine/ci_trigger_note.txt",
                  stale_configure=False, extra_env=None, platform=None,
-                 e2e_host_status=0, e2e_host_output="3 passed in 0.05s\n"):
+                 e2e_host_status=0, e2e_host_output="3 passed in 0.05s\n",
+                 capture_taskpolicy=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tools").mkdir()
@@ -442,6 +443,16 @@ esac
                 uname.write_text(f'#!/bin/sh\nif [ "$*" = "-s" ]; then echo {platform}; '
                                  'else exec /usr/bin/uname "$@"; fi\n')
                 uname.chmod(0o755)
+            taskpolicy_log = root / "taskpolicy_calls"
+            if capture_taskpolicy:
+                tp = bindir / "taskpolicy"
+                tp.write_text(
+                    '#!/bin/sh\n'
+                    'printf "%s\\n" "$*" >> "$TASKPOLICY_CALLS"\n'
+                    'if [ "$1" = "-c" ]; then shift 2; fi\n'
+                    'exec "$@"\n'
+                )
+                tp.chmod(0o755)
             # product-smoke needs pnpm on PATH and an installed SheepStation; stub pnpm so the
             # fixture does not depend on the host toolchain (the Linux CI runner has none).
             (bindir / "pnpm").write_text("#!/bin/sh\nexit 0\n")
@@ -498,7 +509,8 @@ esac
                    "NS_BOOT_FLOCK_ROOT": str(root / "boot-flock"),
                    "NS_BOOT_SHARED_ROOT": str(root / "boot-flock"),
                    "NS_GUI_LOCK_ROOT": str(root / "gui-lock"),
-                   "NS_HOST_WAIT": "1"}
+                   "NS_HOST_WAIT": "1",
+                   "TASKPOLICY_CALLS": str(taskpolicy_log)}
             if oldworld_assets is not None:
                 # #2527: the full tier asks the e2e harness's own resolver whether the
                 # OldWorld slots exist, so the fixture carries the real modules.
@@ -544,6 +556,8 @@ esac
                                       if (boot_lock / "owner").is_file() else None)
             e2e_env_path = Path(str(calls) + ".e2e_env")
             result.e2e_env = e2e_env_path.read_text() if e2e_env_path.exists() else ""
+            result.taskpolicy_calls = (taskpolicy_log.read_text().splitlines()
+                                       if taskpolicy_log.exists() else [])
             return result, calls.read_text() if calls.exists() else ""
 
     def test_product_smoke_runs_only_e2e_smoke(self):
@@ -2430,6 +2444,8 @@ class ObserverRoute(unittest.TestCase):
                 "tools/test_observer_registry.py", "tools/observer-tier-surfaces.txt",
                 "SheepShaver/tools/core/ns_flock.py",
                 "SheepShaver/tools/ns_flock.py",
+                # #200: test_tool_test_runner_inventory imports check_format_versions from core/.
+                "SheepShaver/tools/core/check_format_versions.py",
             }:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -3974,6 +3990,214 @@ class AutoTierSelection(unittest.TestCase):
             self.assertIn("GATES docs: PASS", got.stdout)
         finally:
             tmp.cleanup()
+
+
+class LeafQosClampTests(unittest.TestCase):
+    """PR B1 (#219): clamp leaf offline steps to utility, never whole gates.sh or live boots."""
+
+    def run_tier(self, **kwargs):
+        return TaskCoverage("run_tier").run_tier(**kwargs)
+
+    def test_background_and_invalid_qos_values_refused_before_running_gates(self):
+        for bad in ("background", "-b", "realtime", "bogus"):
+            with self.subTest(qos=bad):
+                res, calls = self.run_tier(
+                    tier="docs",
+                    platform="Darwin",
+                    capture_taskpolicy=True,
+                    extra_env={"NS_GATES_QOS": bad},
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertEqual(calls, "")
+                self.assertEqual(res.taskpolicy_calls, [])
+
+    def test_leaf_utility_default_and_opt_out_on_task_and_inner(self):
+        for tier in ("inner", "task"):
+            with self.subTest(tier=tier, mode="default"):
+                res, _calls = self.run_tier(
+                    tier=tier,
+                    e2e_venv=True,
+                    platform="Darwin",
+                    capture_taskpolicy=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                tp = res.taskpolicy_calls
+                self.assertTrue(tp, "expected leaf offline commands to run under taskpolicy")
+                self.assertTrue(all(line.startswith("-c utility ") for line in tp), tp)
+                self.assertFalse(any("gates.sh" in line for line in tp), tp)
+                self.assertTrue(any(" build-ss" in line for line in tp), tp)
+                self.assertTrue(any("src/machine test" in line for line in tp), tp)
+                self.assertTrue(any(" test-jit" in line for line in tp), tp)
+                if tier == "task":
+                    self.assertTrue(any("check-portable" in line for line in tp), tp)
+                    self.assertTrue(any("test-rom-compat-plan" in line for line in tp), tp)
+                    self.assertTrue(any("build-rom-harness" in line for line in tp), tp)
+                    self.assertTrue(any("e2e-test" in line for line in tp), tp)
+                    self.assertTrue(any("check_doc_links.py" in line for line in tp), tp)
+
+        for opt_out in ("off", "0", "none"):
+            with self.subTest(opt_out=opt_out):
+                res, _calls = self.run_tier(
+                    tier="inner",
+                    platform="Darwin",
+                    capture_taskpolicy=True,
+                    extra_env={"NS_GATES_QOS": opt_out},
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(res.taskpolicy_calls, [])
+
+    def test_live_boots_are_never_clamped_while_offline_leaves_are(self):
+        # product-smoke: e2e-smoke-offline is clamped, e2e-smoke-tour is NOT.
+        smoke, _ = self.run_tier(
+            tier="product-smoke",
+            node_modules=True,
+            platform="Darwin",
+            capture_taskpolicy=True,
+        )
+        self.assertEqual(smoke.returncode, 0, smoke.stdout + smoke.stderr)
+        self.assertTrue(any("e2e-smoke-offline" in line for line in smoke.taskpolicy_calls),
+                        smoke.taskpolicy_calls)
+        self.assertFalse(any("e2e-smoke-tour" in line for line in smoke.taskpolicy_calls),
+                         smoke.taskpolicy_calls)
+
+        # full: offline build/machine/test-jit/e2e-test/e2e-smoke-offline are clamped,
+        # while live guest boots (e2e, e2e-oldworld) and e2e-smoke-tour are NEVER clamped.
+        full, calls = self.run_tier(
+            tier="full",
+            node_modules=True,
+            e2e_venv=True,
+            oldworld_assets="present",
+            platform="Darwin",
+            capture_taskpolicy=True,
+        )
+        self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
+        self.assertIn(" e2e\n", calls)
+        self.assertIn(" e2e-oldworld\n", calls)
+        self.assertIn(" e2e-smoke-tour\n", calls)
+        for live in ("e2e-oldworld", "e2e-smoke-tour", "e2e-golden-path", "e2e-nvram"):
+            self.assertFalse(any(live in line for line in full.taskpolicy_calls),
+                             f"{live} must not be clamped: {full.taskpolicy_calls}")
+        self.assertFalse(any(line.endswith(" e2e") or " e2e " in line for line in full.taskpolicy_calls),
+                         full.taskpolicy_calls)
+        self.assertTrue(any("e2e-smoke-offline" in line for line in full.taskpolicy_calls),
+                        full.taskpolicy_calls)
+
+        # golden: live guest journey is never clamped.
+        golden, _ = self.run_tier(
+            tier="golden",
+            platform="Darwin",
+            capture_taskpolicy=True,
+        )
+        self.assertEqual(golden.returncode, 0, golden.stdout + golden.stderr)
+        self.assertEqual(golden.taskpolicy_calls, [])
+
+    def test_non_darwin_skips_taskpolicy_even_when_utility_default_active(self):
+        res, _ = self.run_tier(
+            tier="inner",
+            platform="Linux",
+            capture_taskpolicy=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.taskpolicy_calls, [])
+
+    def test_tools_host_cpp_and_observer_leaves_are_clamped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            shutil.copy2(GATES, root / "tools/gates.sh")
+            shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
+            shutil.copy2(ROOT / "tools/observer-tier-surfaces.txt",
+                         root / "tools/observer-tier-surfaces.txt")
+            materialize_observer_registry(root)
+            for doc in ("check_doc_links.py", "check_no_conflict_markers.py",
+                        "check_claim_references.py", "check_handoff_freshness.py",
+                        "check_recipes.py", "check_test_references.py"):
+                (root / "tools" / doc).write_text("print('ok')\n")
+            (root / "tools/test_root_dummy.py").write_text(
+                "import unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self): pass\n"
+            )
+            ns_tools = root / "SheepShaver/tools"
+            (ns_tools / "tests").mkdir(parents=True, exist_ok=True)
+            (ns_tools / "diagnostics").mkdir(parents=True, exist_ok=True)
+            (ns_tools / "tests/lane-visibility-audit-test.py").write_text(
+                "print('mutation harness: 1 cases against ppc-cpu.cpp')\n"
+                "print('  SURVIVED OK control-no-mutation')\n"
+                "print('all 1 mutation cases behaved as declared')\n"
+            )
+            (ns_tools / "tests/test_lane_visibility_audit.py").write_text(
+                "print('test_dummy (test_lane_visibility_audit.T) ... ok\\nRan 1 test in 0.001s\\nOK')\n"
+            )
+            (ns_tools / "diagnostics/lane-visibility-audit.py").write_text(
+                "print('lane-visibility-audit: all 1 declared instruments match their derived call sites, hosts and gating')\n"
+            )
+            for mod in ("test_env_catalogue_parity.py", "test_make_guest_tools_disc.py",
+                        "test_guest_tools_host_guard.py"):
+                (ns_tools / "tests" / mod).write_text(
+                    "import unittest\n"
+                    "class T(unittest.TestCase):\n"
+                    "    def test_ok(self): pass\n"
+                )
+            bindir = root / "bin"
+            bindir.mkdir()
+            tp_log = root / ".git/tp_calls"
+            (bindir / "taskpolicy").write_text(
+                '#!/bin/sh\n'
+                'printf "%s\\n" "$*" >> "$TASKPOLICY_CALLS"\n'
+                'if [ "$1" = "-c" ]; then shift 2; fi\n'
+                'exec "$@"\n'
+            )
+            (bindir / "taskpolicy").chmod(0o755)
+            (bindir / "uname").write_text(
+                '#!/bin/sh\nif [ "$*" = "-s" ]; then echo Darwin; else exec /usr/bin/uname "$@"; fi\n'
+            )
+            (bindir / "uname").chmod(0o755)
+            (bindir / "make").write_text('''#!/bin/bash
+case " $* " in
+  *' -n test-tool-runner-inventory '*) echo "test_tool_test_runner_inventory" ;;
+  *' test-tool-runner-inventory '*)
+    echo "test_ok (test_tool_test_runner_inventory.T.test_ok) ... ok"
+    echo "Ran 1 test in 0.001s"
+    echo "OK"
+    echo "RUNNER-INVENTORY automatic=1 manual_only=0 (CI gap) other_only=0" ;;
+  *' -n test-tools-ci '*) echo "test_dummy_ci" ;;
+  *' test-tools-ci '*)
+    echo "test_ok (test_dummy_ci.T.test_ok) ... ok"
+    echo "Ran 1 test in 0.001s"
+    echo "OK" ;;
+  *) echo "ok $*" ;;
+esac
+''')
+            (bindir / "make").chmod(0o755)
+            init_fixture_repo(root)
+            (root / ".git/info/exclude").write_text("**/__pycache__/\n*.pyc\n")
+            for tier, expected_markers in (
+                ("observer-fast", ("lane-visibility-audit-test.py", "test_lane_visibility_audit.py",
+                                   "lane-visibility-audit.py", "test-tool-runner-inventory")),
+                ("tools", ("check_doc_links.py", "unittest discover", "gate-poke-lint",
+                           "test-tool-runner-inventory", "test-tools-ci")),
+                ("host-cpp", ("check_test_references.py", "gate-poke-lint",
+                              "test_env_catalogue_parity", "sheepssl-unit-test",
+                              "vde-reconnect-policy-test", "build-vde-guest-peer",
+                              "test_make_guest_tools_disc")),
+            ):
+                tp_log.unlink(missing_ok=True)
+                env = {**os.environ,
+                       "PATH": f"{bindir}:{os.environ['PATH']}",
+                       "TASKPOLICY_CALLS": str(tp_log),
+                       "GATES_TMPDIR": str(root / f".git/logs-{tier}"),
+                       "NS_GATES_TOOL_JOBS": "1"}
+                env.pop("GATES_LIB_ONLY", None)
+                env.pop("NS_GATES_QOS", None)
+                res = subprocess.run(["bash", str(root / "tools/gates.sh"), tier],
+                                     cwd=root, env=env, text=True, capture_output=True, timeout=120)
+                self.assertEqual(res.returncode, 0, f"{tier}:\n{res.stdout}\n{res.stderr}")
+                tp = tp_log.read_text().splitlines() if tp_log.exists() else []
+                self.assertTrue(all(line.startswith("-c utility ") for line in tp), tp)
+                for marker in expected_markers:
+                    self.assertTrue(any(marker in line for line in tp),
+                                    f"{tier} missing clamped {marker}: {tp}")
 
 
 if __name__ == "__main__":

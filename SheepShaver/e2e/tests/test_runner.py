@@ -218,9 +218,26 @@ def test_runner_preserves_a_caller_supplied_env_otherwise(monkeypatch):
 def test_runner_wires_the_title_into_the_launched_process(monkeypatch):
     # The helper is only useful if Runner actually applies it to the child env.
     monkeypatch.delenv("NS_WINDOW_TITLE", raising=False)
+    monkeypatch.delenv("NS_THREAD_QOS", raising=False)
     monkeypatch.setattr(sys, "argv", ["/x/y/run_smoke.py"])
     r = Runner(argv=["/path/SheepShaver", "--config", "p"])
     assert r.env is not None and r.env["NS_WINDOW_TITLE"] == "e2e · #? · run_smoke"
+    assert r.env["NS_THREAD_QOS"] == "interactive"
+
+
+def test_runner_preserves_explicit_thread_qos_and_skips_slot_wrapper(monkeypatch):
+    monkeypatch.delenv("NS_WINDOW_TITLE", raising=False)
+    monkeypatch.setenv("NS_THREAD_QOS", "off")
+    r_amb = Runner(argv=["/path/SheepShaver", "--config", "p"])
+    assert r_amb.env is not None and r_amb.env["NS_THREAD_QOS"] == "off"
+
+    r_explicit = Runner(argv=["/path/SheepShaver", "--config", "p"],
+                        env={"NS_THREAD_QOS": "observe"})
+    assert r_explicit.env is not None and r_explicit.env["NS_THREAD_QOS"] == "observe"
+
+    monkeypatch.delenv("NS_THREAD_QOS", raising=False)
+    assert runner_mod.thread_qos_env(
+        ["/repo/SheepShaver/tools/ss-slot-boot.sh", "--label", "heavy"], None) is None
 
 
 def test_bounded_log_keeps_small_logs_whole(tmp_path):
