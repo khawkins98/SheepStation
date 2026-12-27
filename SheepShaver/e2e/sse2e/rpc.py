@@ -52,6 +52,7 @@ from ._rpc_schema import (
     METHOD_HOST_AUDIO_QUIET,
     METHOD_INPUT_BUTTON,
     METHOD_INPUT_CURSOR_POINT,
+    METHOD_INPUT_GESTURE,
     METHOD_INPUT_KEY,
     METHOD_INPUT_LOCKOUT,
     METHOD_INPUT_POINTER,
@@ -456,6 +457,21 @@ class RpcClient:
             )
         return sleeping
 
+    def set_vm_sleep(self, sleeping: bool, reason: str = "") -> bool:
+        """Pause or resume VM execution via ``METHOD_SET_VM_SLEEP`` (``host_control``)."""
+        reason_bytes = reason.encode("utf-8")
+        frame = (
+            struct.pack("!4i", RPC_MESSAGE_START, METHOD_SET_VM_SLEEP, RPC_TYPE_INT32, 1 if sleeping else 0)
+            + struct.pack("!2i", RPC_TYPE_STRING, len(reason_bytes))
+            + reason_bytes
+            + struct.pack("!i", RPC_MESSAGE_END)
+        )
+        payload = self._invoke_string_frame(METHOD_SET_VM_SLEEP, frame)
+        data = self._parse_json_object(METHOD_SET_VM_SLEEP, payload)
+        if not data.get("ok"):
+            raise RpcRefusalError(f"RPC method {METHOD_SET_VM_SLEEP} failed: {payload!r}")
+        return bool(data.get("sleeping"))
+
     def get_snapshot_status(self) -> dict[str, bool]:
         """Typed read wrapper for ``METHOD_GET_SNAPSHOT_STATUS`` (``host_observed_readonly``)."""
         payload = self.invoke_get_string(METHOD_GET_SNAPSHOT_STATUS)
@@ -597,6 +613,47 @@ class RpcClient:
         if not (0 <= code <= 0x7F):
             raise ValueError(f"input_key expected Mac ADB keycode 0..0x7f, got {mac_keycode!r}")
         self.invoke_int32_pair(METHOD_INPUT_KEY, code, 1 if down else 0)
+
+    def input_gesture(
+        self,
+        plan: Mapping[str, Any] | str,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Execute or query a bounded guest-timed native pointer gesture (METHOD_INPUT_GESTURE = 76).
+
+        Tier: host_control. Invalid or oversized plans are rejected by the emulator
+        before pressing any button. Returns the structured emulator JSON object.
+        """
+        if isinstance(plan, str):
+            raw_json = plan
+            try:
+                parsed = json.loads(raw_json)
+            except ValueError:
+                parsed = {}
+        elif isinstance(plan, Mapping):
+            parsed = dict(plan)
+            raw_json = json.dumps(parsed, separators=(",", ":"))
+        else:
+            raise TypeError(f"input_gesture plan must be a mapping or JSON string, got {type(plan).__name__}")
+        wall_ms = 15000
+        if isinstance(parsed, dict) and isinstance(parsed.get("wall_timeout_ms"), int):
+            wall_ms = max(100, min(30000, int(parsed["wall_timeout_ms"])))
+        needed_s = float(timeout) if timeout is not None else (wall_ms / 1000.0 + 3.0)
+        prev_timeout = self._stream.gettimeout()
+        raised_timeout = False
+        if prev_timeout is not None and 0.5 <= prev_timeout < needed_s:
+            self._stream.settimeout(needed_s)
+            raised_timeout = True
+        try:
+            payload = self.invoke_optional_string_get_string(
+                METHOD_INPUT_GESTURE,
+                raw_json,
+            )
+        finally:
+            if raised_timeout:
+                self._stream.settimeout(prev_timeout)
+        return self._parse_json_object(METHOD_INPUT_GESTURE, payload)
 
     def _recv_reply_string(self, method: int) -> str:
         try:

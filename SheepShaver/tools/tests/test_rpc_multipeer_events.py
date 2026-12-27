@@ -372,6 +372,7 @@ bool SDLVideoEnsureMouseUngrabbedSync(void) {
     HostMouseSetRelMode(false);
     return true;
 }
+bool SDLVideoGetPublishedHostExtent(int *, int *) { return false; }
 void SDLVideoConvertHostPointToGuest(int *, int *) {}
 void SDLVideoRecordAbsoluteMotionTrace(int, int) {}
 uint64_t ns_sdl3_present_frame_count(void) { return g_test_present_frames; }
@@ -1255,6 +1256,7 @@ class RpcMultipeerEventsTest(unittest.TestCase):
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
             shutil.copy2(SHAVER_UNIX.parent / "include" / "vm_sleep.h", sub / "vm_sleep.h")
             shutil.copy2(SHAVER_UNIX.parent / "include" / "cpu_pace.h", sub / "cpu_pace.h")
+            shutil.copy2(SHAVER_UNIX.parent / "include" / "input_gesture.h", sub / "input_gesture.h")
 
             driver = sub / "driver.cpp"
             driver.write_text(TEST_DRIVER_CPP)

@@ -506,8 +506,9 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Pit Förster**, [AppleBridge](https://github.com/LoetLuemmel/AppleBridge),
   [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu), and
   [PocketBasilisk](https://github.com/LoetLuemmel/PocketBasilisk): timing mouse clicks inside Mac
-  OS, separating keyboard layout mapping from key-hold duration (with discussion from Carl
-  Björkman) for our keyboard tests
+  OS, inspiring our bounded guest-timed native pointer gesture RPC, clean-room Retro68 probe, and
+  consent-gated MCP tool without guest software, separating keyboard layout mapping from key-hold
+  duration (with discussion from Carl Björkman) for our keyboard tests
   ([our tests](https://github.com/khawkins98/SheepStation/pull/207),
   [live 9.2.2 German KCHR tests](https://github.com/khawkins98/SheepStation/pull/262)), splitting or coalescing
   binary RPC replies across byte boundaries

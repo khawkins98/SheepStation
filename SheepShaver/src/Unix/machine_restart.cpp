@@ -1538,6 +1538,7 @@ bool ns_newworld_reset_machine(void)
 	SheepResetDRBootLatches();
 	/* The next Trampoline runs before the next Mac OS OP_RESET, so clear every
 	 * guest-facing host service cache at this earlier machine boundary too. */
+	ns_rpc_gesture_notify_restart();
 	EmulOpResetGuestServices();
 	ADBResetForRestart();
 	ExtFSResetForRestart();

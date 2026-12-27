@@ -234,6 +234,13 @@ pub fn input_key_for_dir(vm_dir: &Path, mac_keycode: i32, down: bool) -> Result<
     rpc.input_key(mac_keycode, down).map_err(ToolError::internal)
 }
 
+pub fn input_gesture_for_dir(vm_dir: &Path, plan: &Value) -> Result<Value, ToolError> {
+    let plan_json = serde_json::to_string(plan)
+        .map_err(|e| ToolError::invalid_params(format!("Invalid gesture JSON: {e}")))?;
+    let mut rpc = connect_vm_rpc(vm_dir)?;
+    rpc.input_gesture(&plan_json).map_err(ToolError::internal)
+}
+
 pub fn input_cursor_point_for_dir(vm_dir: &Path) -> Result<(i32, i32), ToolError> {
     let mut rpc = connect_vm_rpc(vm_dir)?;
     rpc.input_cursor_point().map_err(map_rpc_read_err)

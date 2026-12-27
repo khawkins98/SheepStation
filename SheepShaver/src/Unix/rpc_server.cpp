@@ -45,6 +45,7 @@
 #include "rpc.h"
 #include "rpc_server.h"
 #include "cpu_pace.h"
+#include "input_gesture.h"
 #include "guest_settings_bridge.h"
 #include "../guest_agent_bridge.h"
 #include "rpc_mem_guard.h"
@@ -110,15 +111,36 @@ struct NsRpcPendingAgentHandoff {
 	rpc_connection_t *conn = nullptr;
 	std::string req_json;
 };
+struct NsRpcPendingGestureHandoff {
+	rpc_connection_t *conn = nullptr;
+	InputGesturePlan plan;
+	bool active = false;
+};
 struct NsRpcAgentWorker {
 	std::thread thread;
 	std::shared_ptr<std::atomic<bool>> done;
 };
 static NsRpcPendingAgentHandoff ns_rpc_pending_agent_handoff;
+static NsRpcPendingGestureHandoff ns_rpc_pending_gesture_handoff;
 static std::mutex ns_rpc_agent_workers_mu;
 static std::vector<NsRpcAgentWorker> ns_rpc_agent_workers;
 static std::vector<NsRpcPeer> ns_rpc_reattach_peers;
 static std::atomic<int> ns_rpc_agent_inflight{0};
+
+static std::atomic<uint64_t> ns_gesture_session_epoch{1};
+static std::atomic<uint64_t> ns_gesture_takeover_seq{0};
+static std::atomic<bool> ns_gesture_cancel_requested{false};
+static std::atomic<bool> ns_gesture_active{false};
+static std::atomic<ns_rpc_usb_gesture_obs_fn> ns_gesture_usb_obs_hook{nullptr};
+
+extern "C" void ns_rpc_gesture_notify_restart(void) {
+	ns_gesture_session_epoch.fetch_add(1, std::memory_order_acq_rel);
+	ns_gesture_cancel_requested.store(true, std::memory_order_release);
+}
+
+extern "C" void ns_rpc_register_usb_gesture_obs_hook(ns_rpc_usb_gesture_obs_fn fn) {
+	ns_gesture_usb_obs_hook.store(fn, std::memory_order_release);
+}
 
 static std::atomic<uint64_t> ns_rpc_hibernate_due_ms{0};
 static std::atomic<bool> ns_rpc_guest_ready{false};
@@ -180,6 +202,7 @@ extern bool SDLVideoRequestMouseGrab(bool want);
 extern bool SDLVideoIsMouseGrabbed(void);
 extern bool SDLVideoIsWindowFocused(void);
 extern bool SDLVideoEnsureMouseUngrabbedSync(void);
+extern bool SDLVideoGetPublishedHostExtent(int *out_width, int *out_height);
 extern void SDLVideoConvertHostPointToGuest(int *x, int *y);
 extern void SDLVideoRecordAbsoluteMotionTrace(int target_x, int target_y);
 extern uint64_t ns_sdl3_present_frame_count(void);
@@ -2083,6 +2106,9 @@ void ns_rpc_emit_menu_action(const char *action) {
 }
 
 void ns_rpc_emit_user_input_observed(const char *kind) {
+	// Physical user input cancels any active native gesture immediately (#228),
+	// even when no event subscriber is attached and without the 75 ms event coalesce.
+	ns_gesture_takeover_seq.fetch_add(1, std::memory_order_acq_rel);
 	if (!ns_rpc_has_event_subscriber())
 		return;
 	// Coalesce high-rate mouse-motion bursts (75 ms monotonic window) so the
@@ -2374,6 +2400,285 @@ static bool ns_guest_agent_wake_cpu_cb(void *) {
 	return ns_ui_snapshot_wake_cpu();
 }
 
+struct NsRpcGestureExecCtx {
+	rpc_connection_t *conn = nullptr;
+};
+
+static uint64_t ns_rpc_gesture_now_ms(void *) {
+	return ns_rpc_monotonic_ms();
+}
+
+static void ns_rpc_gesture_sleep_ms(void *, uint32_t ms) {
+	struct timespec ts = {};
+	ts.tv_sec = static_cast<time_t>(ms / 1000u);
+	ts.tv_nsec = static_cast<long>((ms % 1000u) * 1000000u);
+	nanosleep(&ts, nullptr);
+}
+
+static bool ns_rpc_gesture_peer_disconnected(rpc_connection_t *conn) {
+	if (!conn)
+		return false;
+	const int fd = rpc_connection_fd(conn);
+	if (fd < 0)
+		return true;
+	char peek = 0;
+	const ssize_t n = recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+	if (n == 0)
+		return true;
+	if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+		return true;
+	return false;
+}
+
+static bool ns_rpc_gesture_read_obs(void *opaque, InputGestureGuestObs *out) {
+	if (!out)
+		return false;
+	*out = InputGestureGuestObs{};
+	const NsRpcGestureExecCtx *ctx = static_cast<const NsRpcGestureExecCtx *>(opaque);
+	out->session_epoch = ns_gesture_session_epoch.load(std::memory_order_acquire);
+	out->takeover_seq = ns_gesture_takeover_seq.load(std::memory_order_acquire);
+	out->vm_sleeping = ns_vm_sleep_is_active();
+	out->stop_requested = ns_rpc_stop_requested.load(std::memory_order_acquire);
+	out->cancel_requested = ns_gesture_cancel_requested.load(std::memory_order_acquire);
+	out->peer_disconnected = ctx ? ns_rpc_gesture_peer_disconnected(ctx->conn) : false;
+
+	if (auto *usb_hook = ns_gesture_usb_obs_hook.load(std::memory_order_acquire)) {
+		usb_hook(&out->usb_configured, &out->usb_reports_sent,
+		         &out->usb_has_pending, &out->direct_pointer_active);
+	}
+
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	const uint32_t mtemp = ns_m18_bootstate_read32(0x0828u);
+	const uint32_t raw   = ns_m18_bootstate_read32(0x082cu);
+	const uint32_t mouse = ns_m18_bootstate_read32(0x0830u);
+	const uint32_t ticks = ns_m18_bootstate_read32(0x016au);
+	if (mtemp != 0xffffffffu && raw != 0xffffffffu && mouse != 0xffffffffu && ticks != 0xffffffffu) {
+		const int32_t mt_y = static_cast<int32_t>(static_cast<int16_t>(mtemp >> 16));
+		const int32_t mt_x = static_cast<int32_t>(static_cast<int16_t>(mtemp & 0xffffu));
+		const int32_t rm_y = static_cast<int32_t>(static_cast<int16_t>(raw >> 16));
+		const int32_t rm_x = static_cast<int32_t>(static_cast<int16_t>(raw & 0xffffu));
+		const int32_t mo_y = static_cast<int32_t>(static_cast<int16_t>(mouse >> 16));
+		const int32_t mo_x = static_cast<int32_t>(static_cast<int16_t>(mouse & 0xffffu));
+		static constexpr int32_t kLo = -64, kHi = 4096;
+		if (mt_x >= kLo && mt_x <= kHi && mt_y >= kLo && mt_y <= kHi &&
+		    rm_x >= kLo && rm_x <= kHi && rm_y >= kLo && rm_y <= kHi &&
+		    mo_x >= kLo && mo_x <= kHi && mo_y >= kLo && mo_y <= kHi) {
+			out->guest_readable = true;
+			out->mtemp_x = mt_x;
+			out->mtemp_y = mt_y;
+			out->raw_mouse_x = rm_x;
+			out->raw_mouse_y = rm_y;
+			out->mouse_x = mo_x;
+			out->mouse_y = mo_y;
+			out->guest_ticks = ticks;
+		}
+	}
+	const uint32_t mb_word = ns_m18_bootstate_read32(0x0170u);
+	if (mb_word != 0xffffffffu) {
+		out->mb_readable = true;
+		out->mb_down = (((mb_word >> 8) & 0xffu) == 0u);
+	}
+#endif
+	return true;
+}
+
+static void ns_rpc_gesture_move_pointer(void *, int32_t x, int32_t y) {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	HostMouseMoved(static_cast<int>(x), static_cast<int>(y));
+	SDLVideoRecordAbsoluteMotionTrace(static_cast<int>(x), static_cast<int>(y));
+#else
+	(void)x;
+	(void)y;
+#endif
+}
+
+static void ns_rpc_gesture_set_button(void *, int32_t button, bool down) {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	NSATIRepaintLedgerMarkAction(down ? "mouse-down" : "mouse-up",
+	                             static_cast<uint32>(button));
+	(down ? HostMouseDown : HostMouseUp)(static_cast<int>(button));
+#else
+	(void)button;
+	(void)down;
+#endif
+}
+
+static void ns_rpc_gesture_set_rel_mode(void *, bool relative) {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	ns_rpc_mouse_rel_mode.store(relative, std::memory_order_release);
+	HostMouseSetRelMode(relative);
+#else
+	(void)relative;
+#endif
+}
+
+static void ns_rpc_gesture_move_rel(void *, int32_t dx, int32_t dy) {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	HostMouseMoved(static_cast<int>(dx), static_cast<int>(dy));
+#else
+	(void)dx;
+	(void)dy;
+#endif
+}
+
+static void ns_rpc_gesture_convert_host_point(void *, int32_t *x, int32_t *y) {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	int tx = static_cast<int>(*x);
+	int ty = static_cast<int>(*y);
+	SDLVideoConvertHostPointToGuest(&tx, &ty);
+	*x = static_cast<int32_t>(tx);
+	*y = static_cast<int32_t>(ty);
+#else
+	(void)x;
+	(void)y;
+#endif
+}
+
+static std::string ns_rpc_run_input_gesture(rpc_connection_t *conn, const InputGesturePlan &guest_plan) {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	bool leave_rel = ns_rpc_mouse_rel_mode.exchange(false, std::memory_order_acq_rel);
+	if (SDLVideoIsMouseGrabbed()) {
+		if (!SDLVideoEnsureMouseUngrabbedSync())
+			leave_rel = true;
+	}
+	if (leave_rel)
+		HostMouseSetRelMode(false);
+#endif
+	NsRpcGestureExecCtx ctx{conn};
+	InputGestureOps ops{};
+	ops.opaque = &ctx;
+	ops.now_ms = ns_rpc_gesture_now_ms;
+	ops.sleep_ms = ns_rpc_gesture_sleep_ms;
+	ops.read_obs = ns_rpc_gesture_read_obs;
+	ops.move_pointer = ns_rpc_gesture_move_pointer;
+	ops.set_button = ns_rpc_gesture_set_button;
+	ops.set_rel_mode = ns_rpc_gesture_set_rel_mode;
+	ops.move_rel = ns_rpc_gesture_move_rel;
+
+	InputGestureResult result{};
+	input_gesture_execute(guest_plan, ops, result);
+	return input_gesture_result_to_json(result);
+}
+
+// #228: Bounded guest-timed native pointer gesture RPC (shipping in both
+// NS_ENABLE_DIAGNOSTICS=1 and =0; zero guest software; usb_hid_mouse.h unchanged).
+static int ns_rpc_handle_input_gesture(rpc_connection_t *conn) {
+	char *plan_str = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &plan_str, RPC_TYPE_INVALID) < 0) {
+		free(plan_str);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(plan_str);
+		return RPC_ERROR_GENERIC;
+	}
+	const std::string raw_json = plan_str ? plan_str : "";
+	free(plan_str);
+
+	int32_t guest_w = 0, guest_h = 0;
+#if defined(EMULATED_PPC) && EMULATED_PPC
+	{
+		// Read live guest CrsrPin bottom/right ($0838) so out-of-screen coordinates
+		// are rejected before pressing even in headless managed console runs.
+		const uint32_t pin_br = ns_m18_bootstate_read32(0x0838u);
+		if (pin_br != 0xffffffffu) {
+			const int32_t pb = static_cast<int32_t>(static_cast<int16_t>(pin_br >> 16));
+			const int32_t pr = static_cast<int32_t>(static_cast<int16_t>(pin_br & 0xffffu));
+			if (pr >= 320 && pr <= INPUT_GESTURE_MAX_COORD &&
+			    pb >= 240 && pb <= INPUT_GESTURE_MAX_COORD) {
+				guest_w = pr;
+				guest_h = pb;
+			}
+		}
+	}
+#endif
+	int32_t host_w = 0, host_h = 0;
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	{
+		int hw = 0, hh = 0;
+		if (SDLVideoGetPublishedHostExtent(&hw, &hh) && hw > 0 && hh > 0) {
+			host_w = static_cast<int32_t>(hw);
+			host_h = static_cast<int32_t>(hh);
+		}
+	}
+	if (guest_w == 0 || guest_h == 0) {
+		int wx = 0, wy = 0, ww = 0, wh = 0, dw = 0, dh = 0;
+		bool pos_valid = false, fs = false;
+		if (SDLVideoGetWindowFrame(&wx, &wy, &ww, &wh, &pos_valid, &fs, &dw, &dh) &&
+		    ww > 0 && wh > 0) {
+			guest_w = static_cast<int32_t>(ww);
+			guest_h = static_cast<int32_t>(wh);
+		}
+	}
+#endif
+
+	InputGesturePlan plan{};
+	std::string parse_err;
+	if (!input_gesture_prepare_guest_plan(
+	        raw_json, host_w, host_h, guest_w, guest_h,
+	        ns_rpc_gesture_convert_host_point, nullptr, plan, parse_err)) {
+		InputGestureResult rej{};
+		rej.ok = false;
+		rej.status = "rejected";
+		rej.reason = parse_err;
+		rej.session_epoch = ns_gesture_session_epoch.load(std::memory_order_acquire);
+		const std::string reply = input_gesture_result_to_json(rej);
+		return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+	}
+
+	if (plan.action == INPUT_GESTURE_ACTION_CAPABILITIES) {
+		InputGestureResult cap{};
+		cap.ok = true;
+		cap.status = "completed";
+		cap.reason = "capabilities";
+#if defined(EMULATED_PPC) && EMULATED_PPC
+		cap.supported = true;
+#else
+		cap.supported = false;
+#endif
+		cap.session_epoch = ns_gesture_session_epoch.load(std::memory_order_acquire);
+		const std::string reply = input_gesture_result_to_json(cap);
+		return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+	}
+
+	if (plan.action == INPUT_GESTURE_ACTION_CANCEL) {
+		const bool was_active = ns_gesture_active.load(std::memory_order_acquire);
+		ns_gesture_cancel_requested.store(true, std::memory_order_release);
+		InputGestureResult can{};
+		can.ok = true;
+		can.status = "cancelled";
+		can.reason = was_active ? "cancel_requested" : "no_active_gesture";
+		can.session_epoch = ns_gesture_session_epoch.load(std::memory_order_acquire);
+		const std::string reply = input_gesture_result_to_json(can);
+		return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+	}
+
+	bool expected = false;
+	if (!ns_gesture_active.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+		InputGestureResult busy{};
+		busy.ok = false;
+		busy.status = "busy";
+		busy.reason = "gesture_already_active";
+		busy.steps_requested = static_cast<int32_t>(plan.steps.size());
+		busy.session_epoch = ns_gesture_session_epoch.load(std::memory_order_acquire);
+		const std::string reply = input_gesture_result_to_json(busy);
+		return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+	}
+	ns_gesture_cancel_requested.store(false, std::memory_order_release);
+
+	if (ns_rpc_dispatch_peer && ns_rpc_dispatch_peer->conn == conn) {
+		ns_rpc_pending_gesture_handoff.conn = conn;
+		ns_rpc_pending_gesture_handoff.plan = std::move(plan);
+		ns_rpc_pending_gesture_handoff.active = true;
+		return RPC_DEFERRED_REPLY;
+	}
+
+	const std::string reply = ns_rpc_run_input_gesture(conn, plan);
+	ns_gesture_active.store(false, std::memory_order_release);
+	ns_gesture_cancel_requested.store(false, std::memory_order_release);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+}
+
 // #159 C2: Cooperative Guest Agent RPC (active in both NS_ENABLE_DIAGNOSTICS=1 and =0).
 // Replies always carry "trust":"guest-cooperative" and are never a gate verdict.
 static int ns_rpc_handle_guest_agent_request(rpc_connection_t *conn) {
@@ -2508,6 +2813,7 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_SYNC_GUEST_NAME, ns_rpc_handle_sync_guest_name },
 	{ RPC_METHOD_SET_CPU_SPEED,  ns_rpc_handle_set_cpu_speed },
 	{ RPC_METHOD_GUEST_AGENT_REQUEST, ns_rpc_handle_guest_agent_request },
+	{ RPC_METHOD_INPUT_GESTURE,  ns_rpc_handle_input_gesture },
 };
 
 static void ns_rpc_close_peer_entry(NsRpcPeer &peer) {
@@ -2627,6 +2933,43 @@ static void ns_rpc_spawn_agent_worker(rpc_connection_t *conn, std::string req_js
 	}
 }
 
+static void ns_rpc_spawn_gesture_worker(rpc_connection_t *conn, InputGesturePlan plan) {
+	auto done = std::make_shared<std::atomic<bool>>(false);
+	try {
+		std::thread worker([conn, plan = std::move(plan), done]() {
+			const std::string reply = ns_rpc_run_input_gesture(conn, plan);
+			ns_gesture_active.store(false, std::memory_order_release);
+			ns_gesture_cancel_requested.store(false, std::memory_order_release);
+			const bool ok = !ns_rpc_stop_requested.load(std::memory_order_acquire) &&
+			                rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR &&
+			                rpc_method_send_ack(conn) == RPC_ERROR_NO_ERROR;
+			if (ok && !ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+				{
+					std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+					ns_rpc_reattach_peers.push_back(NsRpcPeer{conn, NsRpcPeerRole::Control});
+				}
+				std::lock_guard<std::mutex> elock(ns_rpc_event_mutex);
+				ns_rpc_wake_poll_locked();
+			} else {
+				rpc_close_peer(conn);
+			}
+			done->store(true, std::memory_order_release);
+		});
+		try {
+			std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+			ns_rpc_agent_workers.push_back(NsRpcAgentWorker{std::move(worker), std::move(done)});
+		} catch (...) {
+			if (worker.joinable())
+				worker.join();
+			return;
+		}
+	} catch (...) {
+		ns_gesture_active.store(false, std::memory_order_release);
+		ns_gesture_cancel_requested.store(false, std::memory_order_release);
+		rpc_close_peer(conn);
+	}
+}
+
 static void *ns_rpc_poll_main(void *) {
 	std::vector<NsRpcPeer> peers;
 	peers.reserve(NS_RPC_MAX_PEERS);
@@ -2726,6 +3069,8 @@ static void *ns_rpc_poll_main(void *) {
 				}
 				ns_rpc_pending_agent_handoff.conn = nullptr;
 				ns_rpc_pending_agent_handoff.req_json.clear();
+				ns_rpc_pending_gesture_handoff.conn = nullptr;
+				ns_rpc_pending_gesture_handoff.active = false;
 				ns_rpc_dispatch_peer = &peers[i];
 				const int ret = rpc_dispatch(peers[i].conn);
 				ns_rpc_dispatch_peer = nullptr;
@@ -2740,6 +3085,21 @@ static void *ns_rpc_poll_main(void *) {
 						rpc_close_peer(handed_conn);
 					} else {
 						ns_rpc_spawn_agent_worker(handed_conn, std::move(req_json));
+					}
+				} else if (ns_rpc_pending_gesture_handoff.active &&
+				           ns_rpc_pending_gesture_handoff.conn == peers[i].conn) {
+					rpc_connection_t *handed_conn = peers[i].conn;
+					InputGesturePlan plan = std::move(ns_rpc_pending_gesture_handoff.plan);
+					ns_rpc_pending_gesture_handoff.conn = nullptr;
+					ns_rpc_pending_gesture_handoff.active = false;
+					peers[i].conn = nullptr;
+					drop_peer[i] = true;
+					if (ret < 0 || ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+						ns_gesture_active.store(false, std::memory_order_release);
+						ns_gesture_cancel_requested.store(false, std::memory_order_release);
+						rpc_close_peer(handed_conn);
+					} else {
+						ns_rpc_spawn_gesture_worker(handed_conn, std::move(plan));
 					}
 				} else if (ret < 0) {
 					drop_peer[i] = true;
@@ -2891,6 +3251,7 @@ void ns_rpc_exit_server(void) {
 	if (!ns_rpc_server)
 		return;
 	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
+	ns_gesture_cancel_requested.store(true, std::memory_order_release);
 	ns_rpc_stop_requested.store(true, std::memory_order_release);
 	// Wake any guest-agent worker blocked inside ns_guest_agent_rpc_request() before joining.
 	ns_guest_agent_reset_guest_session();

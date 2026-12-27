@@ -240,6 +240,10 @@ impl McpBackend for AppMcpBackend {
         rpc_backend::input_cursor_point_for_dir(&vm::vm_dir_for(vm_id))
     }
 
+    fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+        rpc_backend::input_gesture_for_dir(&vm::vm_dir_for(vm_id), plan)
+    }
+
     fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError> {
         rpc_backend::set_vm_sleep_for_dir(&vm::vm_dir_for(vm_id), paused)
     }

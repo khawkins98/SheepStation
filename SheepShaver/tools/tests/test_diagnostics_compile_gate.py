@@ -109,6 +109,7 @@ class DiagnosticsCompileGateTests(unittest.TestCase):
             "RPC_METHOD_INPUT_POINTER",
             "RPC_METHOD_INPUT_BUTTON",
             "RPC_METHOD_INPUT_KEY",
+            "RPC_METHOD_INPUT_GESTURE",
             "RPC_METHOD_SET_CPU_SPEED",
             "RPC_METHOD_OPTICAL_INSERT",
             "RPC_METHOD_OPTICAL_EJECT",

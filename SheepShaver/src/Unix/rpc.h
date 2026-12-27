@@ -195,6 +195,7 @@ enum {
   RPC_METHOD_EXTFS_REMOVE_ROOT = 73,  // [host_control] (string path) -> JSON {"ok":bool,...}
   RPC_METHOD_SET_CPU_SPEED = 74,  // [host_control] (int32 percent [1..100]) -> ACK
   RPC_METHOD_GUEST_AGENT_REQUEST = 75,  // [guest_cooperative] Reserved for #159 C2 guest agent verbs (cooperative; never a gate verdict)
+  RPC_METHOD_INPUT_GESTURE = 76,  // [host_control] (string plan_json) -> result JSON; bounded guest-timed native pointer gesture (#228)
 };
 
 // C2.0: server-side connection for receiving launcher commands

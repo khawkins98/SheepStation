@@ -77,6 +77,9 @@ mod tests {
         button_call_count: usize,
         fail_button_on_call: Option<usize>,
         bump_epoch_after_button_down: bool,
+        gesture_supported: bool,
+        gesture_plans: Vec<Value>,
+        gesture_reply_override: Option<Value>,
     }
 
     struct FakeBackend {
@@ -132,6 +135,9 @@ mod tests {
                     button_call_count: 0,
                     fail_button_on_call: None,
                     bump_epoch_after_button_down: false,
+                    gesture_supported: true,
+                    gesture_plans: Vec::new(),
+                    gesture_reply_override: None,
                 },
             );
             vms.insert(
@@ -180,6 +186,9 @@ mod tests {
                     button_call_count: 0,
                     fail_button_on_call: None,
                     bump_epoch_after_button_down: false,
+                    gesture_supported: true,
+                    gesture_plans: Vec::new(),
+                    gesture_reply_override: None,
                 },
             );
             Self {
@@ -430,6 +439,70 @@ mod tests {
                 peer.shutdown(std::net::Shutdown::Write).unwrap();
             }
             Ok(vm.cursor)
+        }
+
+        fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+            let mut guard = self.vms.lock().unwrap();
+            let vm = guard.get_mut(vm_id).unwrap();
+            vm.gesture_plans.push(plan.clone());
+            if !vm.gesture_supported {
+                return Ok(json!({
+                    "ok": false,
+                    "status": "unsupported",
+                    "reason": "input_gesture_not_supported",
+                    "capabilities": { "supported": false }
+                }));
+            }
+            if let Some(override_val) = vm.gesture_reply_override.take() {
+                return Ok(override_val);
+            }
+            let action = plan.get("action").and_then(|v| v.as_str()).unwrap_or("run");
+            if action == "capabilities" {
+                return Ok(json!({
+                    "ok": true,
+                    "status": "completed",
+                    "reason": "capabilities",
+                    "capabilities": {
+                        "supported": true,
+                        "max_steps": 128,
+                        "max_coord": 4096
+                    }
+                }));
+            }
+            if action == "cancel" {
+                return Ok(json!({
+                    "ok": true,
+                    "status": "cancelled",
+                    "reason": "cancel_requested"
+                }));
+            }
+            let steps = plan
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(last) = steps.last() {
+                if let (Some(x), Some(y)) = (
+                    last.get("x").and_then(|v| v.as_i64()),
+                    last.get("y").and_then(|v| v.as_i64()),
+                ) {
+                    vm.cursor = (x as i32, y as i32);
+                }
+            }
+            Ok(json!({
+                "ok": true,
+                "status": "completed",
+                "reason": "ok",
+                "steps_requested": steps.len(),
+                "steps_completed": steps.len(),
+                "elapsed_ticks": 45,
+                "release_confirmed": true,
+                "unconfirmed_release": false,
+                "direct_pointer_active": false,
+                "final_cursor": { "x": vm.cursor.0, "y": vm.cursor.1 },
+                "final_buttons_mask": 0,
+                "capabilities": { "supported": true, "max_steps": 128 }
+            }))
         }
 
         fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError> {
@@ -2365,5 +2438,188 @@ mod tests {
         let n = crate::mcp::server::read_limited_line_for_test(&mut reader, &mut out).unwrap();
         assert_eq!(n, sample.len());
         assert_eq!(out, sample);
+    }
+
+    #[test]
+    fn input_gesture_consent_validation_capabilities_and_takeover() {
+        let dir = temp_mcp_dir("input-gesture");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("GestureClient").unwrap();
+
+        // 1. Explicitly deny control_input consent -> MUST be denied with 0 backend calls!
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ControlInput,
+                ConsentDecision::Deny,
+            )
+            .unwrap();
+        let mut conn = connect_and_authenticate(&dir, &token).unwrap();
+        let denied = rpc_exchange(
+            &mut conn,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "input_gesture",
+                    "arguments": {
+                        "vm_id": "mac-1",
+                        "steps": [
+                            {"x": 150, "y": 210, "buttons": 1, "dwell_ticks": 4},
+                            {"x": 450, "y": 210, "buttons": 0, "dwell_ticks": 0}
+                        ]
+                    }
+                }
+            }),
+        );
+        assert!(denied.get("error").is_some(), "expected consent denial: {denied}");
+        assert!(
+            backend.vms.lock().unwrap().get("mac-1").unwrap().gesture_plans.is_empty(),
+            "denied gesture must not reach backend"
+        );
+
+        // Grant observe_ui + control_input consent.
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ObserveUi,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ControlInput,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+        // Bind session with get_vm_status first.
+        let _ = rpc_exchange(
+            &mut conn,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "get_vm_status", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+
+        // 2. Reject invalid / oversized plans BEFORE calling backend or pressing!
+        let over_steps: Vec<Value> = (0..129)
+            .map(|_| json!({"x": 100, "y": 100, "buttons": 0}))
+            .collect();
+        let invalid_cases = vec![
+            json!({"vm_id": "mac-1", "steps": []}),
+            json!({"vm_id": "mac-1", "steps": over_steps}),
+            json!({"vm_id": "mac-1", "steps": [{"x": -1, "y": 10, "buttons": 0}]}),
+            json!({"vm_id": "mac-1", "steps": [{"x": 100, "y": 100, "buttons": 1}]}),
+            json!({"vm_id": "mac-1", "steps": [{"x": 100, "y": 100, "buttons": 8}]}),
+            json!({"vm_id": "mac-1", "steps": [
+                {"x": 100, "y": 100, "buttons": 1, "dwell_ticks": 600},
+                {"x": 110, "y": 100, "buttons": 1, "dwell_ticks": 600},
+                {"x": 120, "y": 100, "buttons": 1, "dwell_ticks": 600},
+                {"x": 120, "y": 100, "buttons": 0, "dwell_ticks": 1}
+            ]}),
+        ];
+        for (i, args) in invalid_cases.into_iter().enumerate() {
+            let resp = rpc_exchange(
+                &mut conn,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 20 + i,
+                    "method": "tools/call",
+                    "params": { "name": "input_gesture", "arguments": args }
+                }),
+            );
+            assert!(resp.get("error").is_some(), "case {i} must be rejected: {resp}");
+        }
+        assert!(
+            backend.vms.lock().unwrap().get("mac-1").unwrap().gesture_plans.is_empty(),
+            "invalid plans must be rejected before pressing/calling backend"
+        );
+
+        // 3. Valid 5-point stroke executes and returns structured receipt.
+        let ok_resp = rpc_exchange(
+            &mut conn,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {
+                    "name": "input_gesture",
+                    "arguments": {
+                        "vm_id": "mac-1",
+                        "steps": [
+                            {"x": 150, "y": 210, "buttons": 1, "dwell_ticks": 4},
+                            {"x": 225, "y": 275, "buttons": 1, "dwell_ticks": 2},
+                            {"x": 300, "y": 200, "buttons": 1, "dwell_ticks": 2},
+                            {"x": 375, "y": 275, "buttons": 1, "dwell_ticks": 2},
+                            {"x": 450, "y": 210, "buttons": 1, "dwell_ticks": 4},
+                            {"x": 450, "y": 210, "buttons": 0, "dwell_ticks": 0}
+                        ]
+                    }
+                }
+            }),
+        );
+        let text = ok_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let body: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["ok"], json!(true));
+        assert_eq!(body["status"], json!("completed"));
+        assert_eq!(body["release_confirmed"], json!(true));
+        assert_eq!(body["final_cursor"], json!({"x": 450, "y": 210}));
+
+        // 4. Unsupported backend explicitly reports capabilities.supported=false.
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().gesture_supported = false;
+        let cap_resp = rpc_exchange(
+            &mut conn,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {
+                    "name": "input_gesture",
+                    "arguments": { "vm_id": "mac-1", "action": "capabilities" }
+                }
+            }),
+        );
+        let cap_body: Value = serde_json::from_str(
+            cap_resp["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cap_body["status"], json!("unsupported"));
+        assert_eq!(cap_body["capabilities"]["supported"], json!(false));
+
+        // 5. User takeover pauses automation -> input_gesture rejected!
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().gesture_supported = true;
+        rt.on_user_input("mac-1", Some("mouse"));
+        let paused = rpc_exchange(
+            &mut conn,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 32,
+                "method": "tools/call",
+                "params": {
+                    "name": "input_gesture",
+                    "arguments": {
+                        "vm_id": "mac-1",
+                        "steps": [
+                            {"x": 150, "y": 210, "buttons": 1, "dwell_ticks": 2},
+                            {"x": 150, "y": 210, "buttons": 0, "dwell_ticks": 0}
+                        ]
+                    }
+                }
+            }),
+        );
+        assert!(paused.get("error").is_some(), "paused takeover must block input_gesture: {paused}");
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

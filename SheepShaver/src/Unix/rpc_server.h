@@ -37,6 +37,12 @@ bool ns_rpc_emit_guest_settings_action(const char *kind, const char *target, int
 extern "C" {
 #endif
 void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms);
+void ns_rpc_gesture_notify_restart(void);
+typedef void (*ns_rpc_usb_gesture_obs_fn)(bool *usb_configured,
+                                          uint64_t *reports_sent,
+                                          bool *has_pending,
+                                          bool *direct_pointer_active);
+void ns_rpc_register_usb_gesture_obs_hook(ns_rpc_usb_gesture_obs_fn fn);
 #ifdef __cplusplus
 }
 #endif
