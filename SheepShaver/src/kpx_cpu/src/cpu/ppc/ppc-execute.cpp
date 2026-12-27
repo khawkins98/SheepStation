@@ -19,6 +19,14 @@
  */
 
 #include "sysdeps.h"
+#ifdef __has_include
+#if __has_include("ns_diagnostics_gate.h")
+#include "ns_diagnostics_gate.h"
+#endif
+#endif
+#ifndef NS_ENABLE_DIAGNOSTICS
+#define NS_ENABLE_DIAGNOSTICS 1
+#endif
 #include "ns_copy_call_observer.h"
 #include "ns_dispatch_observe.h"   /* #2927 WP5 C1 */
 #include "ns_jit_flush_latch.h"    /* #2967 */
@@ -7070,6 +7078,17 @@ extern "C" uint32_t ns_fl_fetch_armed_flag(void) { return ns_fl_on(FLG_FETCH) ? 
 /* ---- arming ---------------------------------------------------------------- */
 static void ns_fl_arm(const char *spec)
 {
+#if !NS_ENABLE_DIAGNOSTICS
+	/* Dispatcher flatmap-census tick/flush consumption is compiled out in
+	 * release builds (ppc-cpu.cpp ns_m18_vm_shadow_consume_jit_flush); refuse
+	 * arming here so ns_fl_tick_on, ns_fl_jit_armed, and ns_fl_jit_flush_pending
+	 * stay 0 and never strand SPCFLAG_JIT_FLUSH_REQUEST. */
+	if (spec && *spec) {
+		fprintf(stderr, "[FLATMAP-CENSUS] LANES refused (release build; NS_ENABLE_DIAGNOSTICS=0) spec='%s'\n", spec);
+		fflush(stderr);
+	}
+	return;
+#else
 	unsigned g = 0;
 	if (spec && *spec) {
 		const char *p = spec;
@@ -7141,6 +7160,7 @@ static void ns_fl_arm(const char *spec)
 	        g ? "" : "none", (g & FLG_IJIT) ? "ijit," : "", (g & FLG_JIT) ? "jit," : "",
 	        (g & FLG_HLE) ? "hle," : "", (g & FLG_FETCH) ? "fetch," : "",
 	        (g & FLG_SPLIT) ? "split," : "", (unsigned long long)s_fmc_eff_epoch_ms);
+#endif /* NS_ENABLE_DIAGNOSTICS */
 }
 
 /* ---- the report -------------------------------------------------------------- */

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+OBSERVERS_HPP = Path(__file__).resolve().parents[2] / "src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.hpp"
 OBSERVERS = Path(__file__).resolve().parents[2] / "src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
 
 
@@ -207,7 +208,7 @@ class AppExceptionTrail(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
         root = Path(cls.temp.name)
-        source = SOURCE.read_text() + "\n" + OBSERVERS.read_text()
+        source = SOURCE.read_text() + "\n" + OBSERVERS_HPP.read_text() + "\n" + OBSERVERS.read_text()
         globals_ = source[source.index("static int s_exit_shell_trace_state"):
                           source.index("enum { NS_M18_MIXEDMODE_RESUME_TRAIL_LOCAL")]
         macros = "\n".join(line for line in source.splitlines() if line.startswith("#define NS_DR_ARENA_"))
