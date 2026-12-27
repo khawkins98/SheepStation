@@ -41,6 +41,9 @@
 #include "debug.h"
 
 extern "C" volatile uint32_t g_ns_boot_generation;
+#if NS_ENABLE_DIAGNOSTICS
+extern void ns_rpc_register_qd_profile_phase_hook(void (*fn)(int, uint64_t));
+#endif
 
 namespace {
 
@@ -1306,6 +1309,9 @@ static NqdRejectReason check_bitblt_host_eligibility(uint32_t msr,
 bool NQDInitResidentBridge(void)
 {
 	ensure_exit_dump_registered();
+#if NS_ENABLE_DIAGNOSTICS
+	ns_rpc_register_qd_profile_phase_hook(NQDOnProfilePhase);
+#endif
 	return ensure_resident_bridge_built();
 }
 
