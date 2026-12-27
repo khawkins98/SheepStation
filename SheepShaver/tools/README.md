@@ -738,6 +738,8 @@ stale-binary warning applies.
 | `gen_video_ndrv.py` | Generate SheepShaver's native display NDRV stub (policy and rendering stay in the host `VideoDoDriverIO`). |
 | `extract-trampoline-elf.py` | Offline, reproducible twin of the emulator's own extractor (`src/machine/trampoline_loader.cpp`) — pull the PowerPC MacOS/Trampoline ELF payload out of a NewWorld ROM. |
 | `guest-file-mapping-probe/` | In-guest File Mapping probe (C source, CMake, prefs, `receipt.py`) — see its own `README.md`. |
+| `api-compat-probe/` | Trap-free portable Retro68 QuickDraw `srcCopy` compatibility probe (#205 Section 9 Workstream A pilot). The same binary runs on physical PowerPC Mac OS 9.2.2 and in SheepStation; see its `README.md`. |
+| `api-compat/` | Versioned comparator for `api-compat-probe` captures: separated hardware-reference and SheepStation observation stores, a normalization allowlist, a `(probe_id, profile, field)` difference catalogue, and `UNEXPLAINED_DIFF` / `STALE_EXCEPTION` / `UNMEASURED` verdicts; see its `README.md`. |
 | `vm-shadow-alias-poc/` | Host-side aliasing proofs-of-concept for the VM shadow (`01-full-cover-alias.c`, `02-interior-alias-clean.c`). |
 
 ## QEMU oracle plugins and observer patches

@@ -243,3 +243,4 @@ test_sony_floppy_geometry
 test_storage_volume_checks
 test_resource_identity_roundtrip
 test_rez_depfile_contract
+test_api_compat
