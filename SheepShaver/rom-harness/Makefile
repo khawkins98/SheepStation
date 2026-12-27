@@ -3,7 +3,10 @@
 # Compiles the rom-harness standalone against the JIT backend,
 # without any SheepShaver runtime dependencies.
 
-CXX      = g++
+NS_CCACHE := $(wildcard ../tools/core/ns-ccache)
+ifeq ($(origin CXX),default)
+CXX      = $(if $(NS_CCACHE),$(NS_CCACHE) g++,g++)
+endif
 CXXFLAGS = -g -O2 -std=c++11 -Wall -Wno-unused-function
 LDFLAGS  =
 

@@ -4,7 +4,10 @@
 # launching the emulator. Shares the decode + type-detection code with the
 # emulator via src/include/rom_decode.hpp.
 
-CXX      = g++
+NS_CCACHE := $(wildcard ../tools/core/ns-ccache)
+ifeq ($(origin CXX),default)
+CXX      = $(if $(NS_CCACHE),$(NS_CCACHE) g++,g++)
+endif
 CXXFLAGS = -g -O2 -std=c++11 -Wall -Wno-unused-function -DTRAMPOLINE_LOADER_STANDALONE_TEST
 INCLUDES = -I../src/include
 

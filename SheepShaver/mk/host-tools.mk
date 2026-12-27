@@ -219,24 +219,24 @@ $(FUZZ_BUILD_DIR)/fuzz_slirp_input: tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_SLIRP
 	@mkdir -p $(FUZZ_BUILD_DIR)/slirp_objs
 	@for src in $(FUZZ_SLIRP_SRCS); do \
 		obj="$(FUZZ_BUILD_DIR)/slirp_objs/$$(basename "$$src" .c).o"; \
-		"$(FUZZ_CC)" $(FUZZ_FLAGS) -Itools/fuzz/slirp_inc -Isrc/slirp -Isrc/printer \
+		$(FUZZ_CC) $(FUZZ_FLAGS) -Itools/fuzz/slirp_inc -Isrc/slirp -Isrc/printer \
 			-Wno-deprecated-non-prototype -Wno-pointer-sign -Wno-deprecated-declarations -c "$$src" -o "$$obj"; \
 	done
-	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Wno-deprecated-register -Itools/fuzz/slirp_inc -Isrc/slirp \
+	$(FUZZ_CXX) -std=c++14 $(FUZZ_FLAGS) -Wno-deprecated-register -Itools/fuzz/slirp_inc -Isrc/slirp \
 		tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_BUILD_DIR)/slirp_objs/*.o -o $@
 
 fuzz-lpd-control: $(FUZZ_BUILD_DIR)/fuzz_lpd_control
 
 $(FUZZ_BUILD_DIR)/fuzz_lpd_control: tools/fuzz/fuzz_lpd_control.cpp src/printer/printer_policy.cpp src/printer/printer_policy.h src/printer/printer.h
 	@mkdir -p $(FUZZ_BUILD_DIR)
-	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Isrc/printer \
+	$(FUZZ_CXX) -std=c++14 $(FUZZ_FLAGS) -Isrc/printer \
 		tools/fuzz/fuzz_lpd_control.cpp src/printer/printer_policy.cpp -o $@
 
 fuzz-sheepssl-html: $(FUZZ_BUILD_DIR)/fuzz_sheepssl_html
 
 $(FUZZ_BUILD_DIR)/fuzz_sheepssl_html: tools/fuzz/fuzz_sheepssl_html.cpp src/sheepssl/sheepssl_html.cpp src/sheepssl/sheepssl_html.h src/sheepssl/sheepssl_css.cpp src/sheepssl/sheepssl_css.h src/sheepssl/sheepssl_policy.cpp src/sheepssl/sheepssl_http.cpp
 	@mkdir -p $(FUZZ_BUILD_DIR)
-	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Isrc/sheepssl \
+	$(FUZZ_CXX) -std=c++14 $(FUZZ_FLAGS) -Isrc/sheepssl \
 		tools/fuzz/fuzz_sheepssl_html.cpp src/sheepssl/sheepssl_html.cpp \
 		src/sheepssl/sheepssl_css.cpp src/sheepssl/sheepssl_policy.cpp \
 		src/sheepssl/sheepssl_http.cpp -o $@
@@ -262,5 +262,5 @@ fuzz-smoke: build-fuzzers
 .PHONY: station-disk-unit-test
 station-disk-unit-test:
 	@set -e; temp=$$(mktemp -d); trap 'rm -f "$$temp/test"; rmdir "$$temp"' EXIT; \
-	c++ -std=c++11 -Wall -Wextra -Werror -Isrc/include src/station_disk_test.cpp -o "$$temp/test"; \
+	$(CXX) -std=c++11 -Wall -Wextra -Werror -Isrc/include src/station_disk_test.cpp -o "$$temp/test"; \
 	"$$temp/test"

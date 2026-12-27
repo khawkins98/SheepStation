@@ -24,7 +24,14 @@ VNC_PORT    := 5999
 TMUX_SESSION ?= ss-repro
 TMUX_LOG     ?= /tmp/$(TMUX_SESSION).log
 
-JIT_CXX     := g++
+NS_CCACHE   := $(wildcard tools/core/ns-ccache)
+ifeq ($(origin CC),default)
+CC          := $(if $(NS_CCACHE),$(NS_CCACHE) cc,cc)
+endif
+ifeq ($(origin CXX),default)
+CXX         := $(if $(NS_CCACHE),$(NS_CCACHE) c++,c++)
+endif
+JIT_CXX     ?= $(if $(NS_CCACHE),$(NS_CCACHE) g++,g++)
 JIT_CXXFLAGS := -g -O2 -std=c++11 -DHAVE_CONFIG_H
 JIT_INCLUDES := -I$(JIT_DIR)
 HEARTBEAT_TEST := tools/hb-test
@@ -464,7 +471,7 @@ build-ss:
 
 build-rom-harness:
 	@echo "=== Building ROM harness ==="
-	@cd rom-harness && $(MAKE)
+	@cd rom-harness && $(MAKE) $(if $(filter -j% --jobserver%,$(MAKEFLAGS)),,-j$(BUILD_JOBS))
 
 build-rom-inspect:
 	@echo "=== Building ROM inspector ==="
