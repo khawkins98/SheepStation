@@ -651,4 +651,60 @@ mod tests {
             .acquire_for_tool("mac1", "c1", "Claude", true)
             .unwrap();
     }
+
+    #[test]
+    fn command_period_releases_on_physical_takeover_mid_chord() {
+        const MAC_KEY_COMMAND: i32 = 0x37;
+        const MAC_KEY_PERIOD: i32 = 0x2f;
+
+        let coord = ControlCoordinator::new(Duration::from_millis(40));
+        coord
+            .acquire_for_tool("mac1", "c1", "Automation", true)
+            .unwrap();
+        let epoch = coord.lease_epoch("mac1", "c1").unwrap();
+
+        // Case 1: Physical user takeover occurs while Command (0x37) key-down is in flight.
+        let tok = coord
+            .begin_key_down("mac1", "c1", epoch, MAC_KEY_COMMAND)
+            .expect("Command key-down should be admitted before takeover");
+        let drained = coord.on_user_input("mac1", Some("physical user takeover"));
+        assert!(coord.is_paused_by_user("mac1"));
+        // In-flight Command key-down must NOT emit a premature key-up before the RPC returns;
+        // instead its token is marked interrupted so finish_key_down emits the single
+        // compensating key-up once the RPC completes.
+        assert!(
+            !drained.keys.contains(&MAC_KEY_COMMAND),
+            "in-flight Command key-down must defer to compensating release in finish_key_down"
+        );
+        assert!(
+            coord.finish_key_down("mac1", "c1", epoch, tok, MAC_KEY_COMMAND, true),
+            "interrupted in-flight Command key-down must trigger compensating key-up"
+        );
+        assert!(
+            coord
+                .begin_key_down("mac1", "c1", epoch, MAC_KEY_PERIOD)
+                .is_none(),
+            "Period key-down must be aborted after physical takeover"
+        );
+
+        // Case 2: Both Command and Period are already held when takeover fires; both must drain.
+        std::thread::sleep(Duration::from_millis(50));
+        coord
+            .acquire_for_tool("mac1", "c1", "Automation", true)
+            .unwrap();
+        let epoch2 = coord.lease_epoch("mac1", "c1").unwrap();
+        let t_cmd = coord
+            .begin_key_down("mac1", "c1", epoch2, MAC_KEY_COMMAND)
+            .unwrap();
+        assert!(!coord.finish_key_down("mac1", "c1", epoch2, t_cmd, MAC_KEY_COMMAND, true));
+        let t_per = coord
+            .begin_key_down("mac1", "c1", epoch2, MAC_KEY_PERIOD)
+            .unwrap();
+        assert!(!coord.finish_key_down("mac1", "c1", epoch2, t_per, MAC_KEY_PERIOD, true));
+
+        let drained2 = coord.on_user_input("mac1", Some("physical takeover during chord"));
+        assert!(drained2.keys.contains(&MAC_KEY_COMMAND));
+        assert!(drained2.keys.contains(&MAC_KEY_PERIOD));
+        assert!(coord.is_paused_by_user("mac1"));
+    }
 }
