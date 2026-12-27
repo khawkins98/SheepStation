@@ -193,7 +193,7 @@ LAYERS = {
         "siliconsheep system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
     ).split(),
     2: (
-        "failure_bundle guards hilite install_evidence waits "
+        "failure_bundle guards hilite install_evidence waits work_count "
     ).split(),
     3: (
         "app_ui drive driver file_dialog finder inspect_ui install_lifecycle menus ocr "
