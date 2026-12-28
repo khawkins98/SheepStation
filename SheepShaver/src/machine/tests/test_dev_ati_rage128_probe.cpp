@@ -9186,7 +9186,8 @@ CHECK(strstr(ring_stats,
 	AtiRage128ProbeSetCoherentApertures(&a, true);
 	CHECK(a.coherent_apertures);
 	/* Neither selector alone changes the register contract. With both active,
-	 * the device exposes only the three R100 topology inputs below. */
+	 * the device exposes only the topology inputs below. CONFIG_APER_0_BASE
+	 * (0x100) needs just the apertures; see #275 further down. */
 	CHECK(AtiRage128ProbeRead(&a, a.base + 0x104, 4) == 0x00000084u);
 	CHECK(AtiRage128ProbeRead(&a, a.base + 0x104, 2) == 0xffffu);
 	CHECK(AtiRage128ProbeRead(&a, a.base + 0x10c, 4) == 0x00200088u);

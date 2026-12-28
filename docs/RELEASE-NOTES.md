@@ -40,6 +40,7 @@ for the previous package.
 - **UnClassic recovery ([#201](https://github.com/khawkins98/SheepStation/pull/201)).** If the UnClassic helper stops unexpectedly, its Linux system is shut down too, so its disk can be used again. Restarting Mac OS also resets the emulated hardware more completely.
 - **Automation stops when you expect it to ([#189](https://github.com/khawkins98/SheepStation/pull/189), [#199](https://github.com/khawkins98/SheepStation/pull/199), [#269](https://github.com/khawkins98/SheepStation/pull/269)).** Typing and pointer actions stop when the client disconnects, and a request still waiting for your approval is cancelled. **Pause** and **Stop Control** stay in effect if the client reconnects. Clients with **Control keyboard and mouse** permission can also draw precise pointer paths with `input_gesture`; your own mouse or keyboard input interrupts them.
 - **When something goes wrong.** **Force Stop** ends a Mac that has stopped responding after about 15 seconds. If SheepStation itself crashes, running Macs keep going so you can save your work and shut down. If mounting a disk on macOS is interrupted, SheepStation releases the leftover mount the next time you import to, export from or attach that disk. A Mac with an interrupted Exchange Disk will not start until you do. If SheepStation cannot tell who is using the disk, it leaves the disk alone.
+- **iMovie on ATI Rage 128 Pro ([#275](https://github.com/khawkins98/SheepStation/issues/275)).** iMovie 2.0.1 opens projects and exports movies on Macs that use the deprecated ATI Rage 128 Pro adapter. Before, it stopped with a system error as soon as it opened a project.
 - **Tighter limits ([#190](https://github.com/khawkins98/SheepStation/pull/190), [#198](https://github.com/khawkins98/SheepStation/pull/198)).** Port forwards into a Mac accept connections only from the same computer. Graphics requests from Mac OS have fixed size and memory limits, and the app passes only supported diagnostic settings to the emulator.
 - **Resume, storage and boundary hardening ([#174](https://github.com/khawkins98/SheepStation/pull/174), [#176](https://github.com/khawkins98/SheepStation/pull/176), [#178](https://github.com/khawkins98/SheepStation/pull/178), [#183](https://github.com/khawkins98/SheepStation/pull/183)).** Verifies saved sessions before consuming them, restores Work Disks and Shared Folder delete authority cleanly across resume, keeps live Shared Folder catalog IDs intact after failed leaf creates, and adds bounds and error checks across the engine, app, MCP bridge, and tooling.
 - **Unified credits and cleaner audio reporting ([#166](https://github.com/khawkins98/SheepStation/pull/166)).** Consolidates attributions into [`CREDITS.md`](../CREDITS.md) (shown in **Help → Third-Party Acknowledgements…**) and reports Mac OS 9's single emulated speaker without dummy microphone, line-in, or modem inputs (the opt-in macOS microphone bridge is unchanged).
@@ -241,6 +242,9 @@ Other limits:
   for unaccelerated 2D compatibility choose **Standard Display**. The experimental deprecated **ATI
   Radeon R100** option is 2D only and fixed at 640×480
   ([details](../SheepStation/README.md#graphics-adapters-and-input)).
+- **iMovie preview on ATI Rage 128 Pro.** The preview pane in iMovie 2.0.1 stays black on this
+  adapter; export is unaffected. Use **SheepStation Display** to see the video
+  ([#275](https://github.com/khawkins98/SheepStation/issues/275)).
 
 ### Reported, not yet tested
 
