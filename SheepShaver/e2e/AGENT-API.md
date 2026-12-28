@@ -329,6 +329,36 @@ A plain snapshot cannot identify the foreground process.
   cannot establish unchanged content or delivery of later input. Keep raw
   records and captures private because they can contain guest text.
 
+## Compare a passive Finder read with independent evidence
+
+On a diagnostic build, add `--finder-shadow` to an existing
+`run_mixedmode_live_922.py` or `run_net_vde_922.py` invocation. Each eligible
+Finder dispatch can print a redacted `FINDER-SHADOW` record. A `candidate`
+describes one 9.2.2 window. `exact_name` compares the single selected child
+with the requested name. It cannot establish the volume, input recipient or
+successful launch. Other statuses leave the selection unknown. A failed
+identity check or loss of focus stops the action.
+
+This optional path uses existing developer RPC method 15 over a separate
+peer-checked local connection. It never asks Finder to handle an Apple event.
+Ordinary runs perform no memory reads for selection. The inspector's
+`--selection` remains a separate cooperative experiment.
+
+For a reproducible [highlight comparison](../../docs/dev/FINDER-PASSIVE-INSPECTION-SPIKE.md),
+run from SheepShaver with hfsutils and the E2E environment installed.
+
+```sh
+PYTHONPATH=e2e:tools/tests:tools/core tools/ns-boot-lock.sh shared --purpose finder-check -- \
+  e2e/.venv/bin/python tools/diagnostics/finder-observation.py \
+  "$(tools/sheep resolve disk-apps-922)" --pairs 1 --passive
+```
+
+Add `--list-view --vm-off` for the other arm. Substitute `--visual-only`
+for `--passive` to omit the memory read. Inspect the private
+`observations.jsonl` in the printed directory. A null `memory_matches`
+means no comparison was possible. Exit zero alone says nothing about agreement.
+The pixel reference is specific to this fixture, view and screen geometry.
+
 ## Open an item from a known parent
 
 Use an existing owned UiDriver. This example assumes Zprobe is open in

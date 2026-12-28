@@ -10,6 +10,39 @@ This is diagnostic evidence only. Do not authorize Open or infer
 keyboard focus from it. The [cooperative query](FINDER-SELECTION-SPIKE.md)
 was never issued. No guest patch or Agent executable was needed.
 
+## Follow-up stress tests and scope of use
+
+Two additional private boots on the same ROM, profile and system medium
+tested a relocated object array. Run 183852.79818 started VM and
+184306.1554 declined VM. Both powered down cleanly. The private probe
+compared child names, parent IDs and catalog IDs with the stopped HFS
+fixture. The 12 usable VM-on frames contained 72 child observations and
+the 11 VM-off frames contained 67. All 139 matched. A post-close read
+on the first arm failed and supplied no selection evidence.
+
+* Alpha/Twin and Beta/Twin had child IDs 17 and 19 under parents 16 and
+  18. The two ordinary files had IDs 41 and 42 under parent 40. Finder
+  reused the window and refCon addresses across directories. Never cache
+  identity by window address.
+* The two size fields agreed for 0, 1, 2, 5 and 18 items. In Many the
+  highlight count moved from zero to one to 18. Only nine icons were
+  visible for independent pixel verification. Catalog checks cannot
+  validate invisible highlights.
+* The [decoder](../../SheepShaver/e2e/sse2e/finder_memory.py) accepts
+  1 to 32 entries with consistent sizes, backlinks, identities, names
+  and highlight evidence. It rejects empty arrays. A complete nonempty
+  array with zero highlighted children is different from an unreadable
+  directory. Two passes use at most 140 reads of at most 388 bytes each.
+  Equality cannot detect a change that reverted between samples.
+* The [two E2E pilots](../../SheepShaver/e2e/AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
+  retain physical input and independent outcomes. Memory neither causes
+  a retry nor substitutes for missing evidence. The alternative visual
+  control compares exact changed-pixel counts within known fixture regions
+  before and after each observation. It cannot identify arbitrary icons.
+  The two-second read budget is also capped at half the remaining action
+  budget. Lease verification can overrun it. A fresh focus check and the
+  original action deadline still apply.
+
 ## Method and scope
 
 Reproduce the setup on `b3e7d437c` with a fresh diagnostics build,
@@ -179,8 +212,8 @@ identified by the independent fixture catalog, not by a decoded name.
 | Three list rows | 12 | 44 | 24 |
 | Four icons | 16 | 12 | 28 |
 
-T+12 and L+4 fit 4n and 12+4n on two sizes. Do not derive a read
-length from these fields yet. The safe bound here came from the
+At this stage T+12 and L+4 fit 4n and 12+4n on only two sizes.
+These two samples alone could not justify a read length. The safe bound here came from the
 fixture. Before any automation use, test a relocated L, varying counts
 including empty and scrolling views, files and aliases, duplicate
 names under different parents, other volumes, VM-off, focus changes,
@@ -190,7 +223,7 @@ partial array or changed pointer must leave selection unknown.
 No input delivery, query cost or general Finder compatibility is
 established by these observations.
 
-All six private runs used loaded build
+The original six private runs used loaded build
 `macho-loaded-v1:a268a23c1127009e857f8e15400fd870c4a47517babf222e41c7732b09ed1297`
 and ended with acknowledged powerdown and exit 0. No production code,
 RPC authority or gate verdict changed.
