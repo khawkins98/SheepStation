@@ -263,7 +263,11 @@ impl ConnectionRegistry {
             return Vec::new();
         };
         guard.remove(&id);
-        let still_connected = guard.values().any(|c| c.client_id == client_id);
+        // A connection already shut down does not count: its worker can stay registered while a
+        // call into a hung engine finishes, and must not keep a departed client's lease alive.
+        let still_connected = guard
+            .values()
+            .any(|c| c.client_id == client_id && !input_disconnected(&c.stream));
         if still_connected {
             return Vec::new();
         }
@@ -338,7 +342,13 @@ impl McpServerHandle {
         &self.paths.endpoint_file
     }
 
-    pub fn start(mcp_dir: &Path, services: Arc<ToolServices>) -> Result<Self, String> {
+    /// `registry` outlives the listener. A worker detached by an earlier `stop` unregisters
+    /// late, and has to see that its client has since reconnected before releasing the lease.
+    fn start(
+        mcp_dir: &Path,
+        services: Arc<ToolServices>,
+        registry: Arc<ConnectionRegistry>,
+    ) -> Result<Self, String> {
         let paths = resolve_socket_paths(mcp_dir)?;
         let _ = fs::remove_file(&paths.endpoint_file);
         let _ = fs::remove_file(&paths.socket_path);
@@ -352,7 +362,6 @@ impl McpServerHandle {
         write_endpoint_file(&paths.endpoint_file, &paths.socket_path)?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let registry = Arc::new(ConnectionRegistry::default());
         let stop_bg = Arc::clone(&stop);
         let reg_bg = Arc::clone(&registry);
         let sock_for_wake = paths.socket_path.clone();
@@ -397,7 +406,8 @@ impl McpServerHandle {
                         }
                     }
                 }
-                reg_bg.close_all();
+                // `stop` has closed every registered connection, and a handshake that finishes
+                // later sees the stop flag. Closing again here could hit the next listener's.
                 let deadline = Instant::now() + WORKER_STOP_TIMEOUT;
                 for w in workers {
                     join_by(w, deadline);
@@ -988,6 +998,7 @@ pub struct McpRuntime {
     // Serialize socket removal/rebind without holding server across worker joins.
     listener_transition: Mutex<()>,
     server: Mutex<Option<McpServerHandle>>,
+    registry: Arc<ConnectionRegistry>,
 }
 
 impl McpRuntime {
@@ -1016,6 +1027,7 @@ impl McpRuntime {
             backend: Mutex::new(None),
             listener_transition: Mutex::new(()),
             server: Mutex::new(None),
+            registry: Arc::default(),
         })
     }
 
@@ -1079,7 +1091,7 @@ impl McpRuntime {
             control: Arc::clone(&self.control),
             audit: Arc::clone(&self.audit),
         });
-        let handle = McpServerHandle::start(&self.mcp_dir, services)?;
+        let handle = McpServerHandle::start(&self.mcp_dir, services, Arc::clone(&self.registry))?;
         *srv_guard = Some(handle);
         Ok(())
     }

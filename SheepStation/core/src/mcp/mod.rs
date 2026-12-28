@@ -87,6 +87,9 @@ mod tests {
         on_gesture_run: Option<Arc<dyn Fn() + Send + Sync>>,
         on_capture: Option<Arc<dyn Fn() + Send + Sync>>,
         ignore_cancels: u32,
+        /// Runs once, during the session read that precedes an action.
+        on_session_read: Option<Arc<dyn Fn() + Send + Sync>>,
+        snapshot_calls: u32,
         control: Option<Arc<ControlCoordinator>>,
     }
 
@@ -153,6 +156,8 @@ mod tests {
                     on_gesture_run: None,
                     on_capture: None,
                     ignore_cancels: 0,
+                    on_session_read: None,
+                    snapshot_calls: 0,
                     control: None,
                 },
             );
@@ -212,6 +217,8 @@ mod tests {
                     on_gesture_run: None,
                     on_capture: None,
                     ignore_cancels: 0,
+                    on_session_read: None,
+                    snapshot_calls: 0,
                     control: None,
                 },
             );
@@ -236,6 +243,11 @@ mod tests {
         }
 
         fn read_session_snapshot(&self, vm_id: &str) -> Result<(SessionSnapshot, bool), ToolError> {
+            let callback =
+                self.vms.lock().unwrap().get_mut(vm_id).and_then(|vm| vm.on_session_read.take());
+            if let Some(callback) = callback {
+                callback();
+            }
             let guard = self.vms.lock().unwrap();
             let vm = guard
                 .get(vm_id)
@@ -609,7 +621,8 @@ mod tests {
             Ok(vm.sleeping)
         }
 
-        fn save_snapshot(&self, _vm_id: &str, _label: Option<&str>) -> Result<Value, ToolError> {
+        fn save_snapshot(&self, vm_id: &str, _label: Option<&str>) -> Result<Value, ToolError> {
+            self.vms.lock().unwrap().get_mut(vm_id).unwrap().snapshot_calls += 1;
             Ok(json!({
                 "path": "/Users/alice/Library/Application Support/SheepStation/VMs/mac-1/snapshots/snap-1",
                 "snapshot_uuid": "snap-uuid-123",
@@ -3599,5 +3612,71 @@ mod tests {
         rt.pause_vm_control("mac-1");
         assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_keys, vec![(0x38, false)]);
         rt.shutdown();
+    }
+
+    #[test]
+    fn detached_worker_leaves_the_reconnected_clients_lease_alone() {
+        let dir = temp_mcp_dir("detached");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Back").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let worker_gate = gate.clone();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_pointer =
+            Some(Arc::new(move || {
+                let (lock, cv) = &*worker_gate;
+                let mut state = lock.lock().unwrap();
+                state.0 = true;
+                cv.notify_all();
+                let _ = cv.wait_timeout_while(state, Duration::from_secs(60), |s| !s.1).unwrap();
+            }));
+        let call = |stream: &mut UnixStream, name: &str, args: Value| {
+            writeln!(stream, "{}", json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            })).unwrap();
+        };
+        let mut old = connect_and_authenticate(&dir, &token).unwrap();
+        call(&mut old, "input_pointer", json!({ "vm_id": "mac-1", "x": 1, "y": 1 }));
+        let (lock, cv) = &*gate;
+        drop(cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(20), |s| !s.0).unwrap());
+
+        // The call outlives the bounded stop, and the client comes back while it is stuck.
+        rt.on_vm_disabled("mac-1", false);
+        rt.sync_listener(true).unwrap();
+        let hold = json!({ "vm_id": "mac-1", "button": 0, "down": true });
+        let mut new = connect_and_authenticate(&dir, &token).unwrap();
+        call(&mut new, "input_button", hold.clone());
+        let mut line = String::new();
+        BufReader::new(new.try_clone().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.contains("\"result\""), "{line}");
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+        // The old worker drops its services last, once it has finished unwinding.
+        let audited = |tool: &str| {
+            rt.audit.query(&AuditQuery::default()).unwrap().iter().any(|r| r.tool == tool)
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !audited("input_pointer") {
+            assert!(std::time::Instant::now() < deadline, "old call never returned");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert!(rt.control.client_holds_control("mac-1", &rec.client_id), "lease was taken");
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_buttons, vec![(0, true)]);
+
+        // The live connection's own departure still releases everything.
+        drop(new);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while rt.control.client_holds_control("mac-1", &rec.client_id) {
+            assert!(std::time::Instant::now() < deadline, "lease outlived its client");
+            thread::sleep(Duration::from_millis(10));
+        }
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
