@@ -11,8 +11,10 @@
 #     runtime rather than bare org.freedesktop.Platform.
 #   - Offline Flathub / `flatpak-builder` runs require:
 #       1) A Node.js >= 26 toolchain + `pnpm` matching `SheepStation/package.json`
-#          (`engines.node` `>=26`, `packageManager` `pnpm@10.12.1`), supplied via a
+#          (`engines.node` `>=26`, `packageManager` `pnpm@10.34.10`), supplied via a
 #          pinned Node >= 26 module or freedesktop SDK Node 26+ extension on PATH.
+#          Stage pnpm itself and populate its store for the target platform before
+#          the offline build. A lockfile alone cannot supply missing packages.
 #       2) A generated `generated-sources.json` added to the `sheepstation` module
 #          `sources:` list, produced from `SheepStation/src-tauri/Cargo.lock` via
 #          `flatpak-cargo-generator.py` and from `SheepStation/pnpm-lock.yaml` via

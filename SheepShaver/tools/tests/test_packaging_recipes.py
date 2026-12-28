@@ -167,6 +167,25 @@ class LinuxPackagingRecipeTests(unittest.TestCase):
         self.assertIn("flatpak-builder", text)
         self.assertIn("un-built", text.lower())
 
+    def test_flatpak_offline_pnpm(self) -> None:
+        # Flatpak builders must provision the package manager before network access ends.
+        # The Corepack digest belongs in package.json, not in the displayed version.
+        pkg = json.loads(PACKAGE_JSON.read_text(encoding="utf8"))
+        pin = pkg["packageManager"]
+        self.assertRegex(pin, r"^pnpm@\d+\.\d+\.\d+\+sha512\.[0-9a-f]{128}$")
+        text = FLATPAK_MANIFEST.read_text(encoding="utf8")
+        self.assertIn(f"`packageManager` `{pin.split('+')[0]}`", text)
+        modules = parse_top_level_yaml_keys(text)["modules"]
+        # This recipe uses a single literal command. Only a separate shell word
+        # can start a comment, so --offline#typo must fail the flag check.
+        installs = [
+            re.split(r"\s+#", line, maxsplit=1)[0].split() for line in modules
+            if re.match(r"^\s*pnpm\s+install\b", line)
+        ]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(installs[0][:2], ["pnpm", "install"])
+        self.assertCountEqual(installs[0][2:], ["--frozen-lockfile", "--offline"])
+
     def test_desktop_entry_keys(self) -> None:
         self.assertTrue(DESKTOP_ENTRY.is_file(), f"Missing {DESKTOP_ENTRY}")
         lines = [ln.strip() for ln in DESKTOP_ENTRY.read_text(encoding="utf8").splitlines() if ln.strip()]
