@@ -1024,10 +1024,7 @@ def run_testout_app_boot(
                     timeout=35,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                driver.key("esc")
-                driver.type_text(app_name, delay=0.06)
-                time.sleep(0.7)
-                driver.key("super-o")
+                finder.dispatch_open(driver, app_name, parent_title="TestOut")
                 if wait_modal:
                     modal_snap = driver.wait_for(
                         lambda s: s.modal_active or s.front_window_is_dialog_record,
@@ -1152,10 +1149,7 @@ def run_disc_opengl_setup_boot(
                     timeout=35,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                driver.key("esc")
-                driver.type_text(app_name, delay=0.06)
-                time.sleep(0.7)
-                driver.key("super-o")
+                finder.dispatch_open(driver, app_name, parent_title="Hosted OpenGL")
                 modal_snap = driver.wait_for(
                     lambda s: s.modal_active or s.front_window_is_dialog_record,
                     timeout=25,
@@ -1279,10 +1273,7 @@ def run_routine_guest_tools_update_boot(
                     timeout=35,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                driver.key("esc")
-                driver.type_text("Setup Guest Tools", delay=0.06)
-                time.sleep(0.7)
-                driver.key("super-o")
+                finder.dispatch_open(driver, "Setup Guest Tools", parent_title="SheepStation Guest Tools")
 
                 # 1. Dismiss advisory alerts ("Guest Tools update available (v12 -> v13)."
                 # and optional display/ATI notes) until modeless "Setup Guest Tools" window opens.
@@ -1521,11 +1512,8 @@ def run_mode_probe_arm(
                 timeout=35,
                 settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
             )
-            driver.key("esc")
-            driver.type_text("OpenGLModeProbe", delay=0.06)
-            time.sleep(0.7)
-            log_offset = len(guest.log_text())
-            driver.key("super-o")
+            log_offset = finder.dispatch_open(driver, "OpenGLModeProbe", parent_title="TestOut",
+                cursor=lambda: len(guest.log_text()))
 
             # Drive the 4 live resolution handshakes requested by OpenGLModeProbe.
             handshakes = [
@@ -1672,11 +1660,8 @@ def run_gltron_arm(
                 timeout=35,
                 settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
             )
-            driver.key("esc")
-            driver.type_text("GLTron", delay=0.07)
-            time.sleep(0.7)
-            log_offset = len(guest.log_text())
-            driver.key("super-o")
+            log_offset = finder.dispatch_open(driver, "GLTron", parent_title="GLTron", key_delay=0.07,
+                cursor=lambda: len(guest.log_text()))
             t0 = time.monotonic()
 
             def at(sec: float) -> None:
@@ -1832,11 +1817,8 @@ def run_cinebench_arm(
                 timeout=35,
                 settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
             )
-            driver.key("esc")
-            driver.type_text("CINEBENCH 2003", delay=0.07)
-            time.sleep(0.7)
-            log_offset = len(guest.log_text())
-            driver.key("super-o")
+            log_offset = finder.dispatch_open(driver, "CINEBENCH 2003", parent_title="CINEBENCH 2003", key_delay=0.07,
+                cursor=lambda: len(guest.log_text()))
 
             cb_snap = driver.wait_for(
                 lambda s: s.raw.get("frontApp") == "CINEBENCH 2003"

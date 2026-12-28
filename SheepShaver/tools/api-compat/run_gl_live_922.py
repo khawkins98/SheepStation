@@ -160,17 +160,8 @@ def _drive_probe(guest: Any, driver: Any) -> dict[str, Any]:
         driver, ("TestOut",), focus_desktop=True, timeout=35.0, settle_restore=waits.DEFAULT_RESTORE_SETTLE_S
     )
     launch_offset = len(guest.log_text())
-    for attempt in range(2):
-        try:
-            finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="API GL", timeout=45.0)
-            break
-        except finder.FinderOpenError:
-            if attempt == 1:
-                raise
-            driver.key("ret")
-            time.sleep(0.5)
-            driver.key("esc")
-            time.sleep(0.4)
+    # An unidentified dialog must never receive Return on a launch timeout.
+    finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="API GL", timeout=45.0)
     deadline = time.monotonic() + 45.0
     match = None
     while time.monotonic() < deadline:
@@ -268,10 +259,7 @@ def prepare_hosted_opengl_disk(source_disk: Path, dest_disk: Path, setup_iso: Pa
                     timeout=35.0,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                driver.key("esc")
-                driver.type_text("Install Hosted OpenGL", delay=0.06)
-                time.sleep(0.7)
-                driver.key("super-o")
+                finder.dispatch_open(driver, "Install Hosted OpenGL", parent_title="Hosted OpenGL")
                 modal_snap = driver.wait_for(
                     lambda s: s.modal_active or s.front_window_is_dialog_record,
                     timeout=30.0,

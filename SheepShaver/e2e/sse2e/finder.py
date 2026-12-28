@@ -1202,13 +1202,15 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
 
 def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float = 0.7,
                   timeout: float = 10.0, cursor: Callable[[], int] | None = None,
-                  key_delay: float = 0.06, clear: bool = True) -> int | None:
+                  key_delay: float = 0.06, clear: bool = True,
+                  vnc: Any = None, dump_dir: Path | str | None = None,
+                  alive: Callable[[], bool] | None = None) -> int | None:
     """Dispatch only, for probes with their own modal, disk or log witness.
 
     Return the caller's optional pre-Open log cursor. This does not establish
     launch or selection. Use open_app/open_item for ordinary journeys.
     """
-    ctx = _resolve_context(driver)
+    ctx = _resolve_context(driver, vnc=vnc, dump_dir=dump_dir, alive=alive)
     deadline = ctx.clock() + timeout
     step = "finder_dispatch_" + failure_bundle.sanitize_step_slug(name)
     before = _await_finder_focus(ctx, parent_title=parent_title, step=step,
@@ -1282,6 +1284,14 @@ def open_item(
         poll=poll,
         snapshot_timeout=snapshot_timeout,
     )
+    # Reopening an already front target cannot be witnessed by a matching title.
+    original = effective_front_window(before)
+
+    def transitioned(snap):
+        front = effective_front_window(snap)
+        return bool(front and original and front._d.get("ptr") and
+                    (front._d["ptr"], front.title) != (original._d.get("ptr"), original.title))
+
     if not reopen and front_window_matches(
         before,
         title=expected_title,
@@ -1382,7 +1392,7 @@ def open_item(
                     poll=poll,
                     snapshot_timeout=snapshot_timeout,
                 )
-            if front_window_matches(
+            if transitioned(current) and front_window_matches(
                 current,
                 title=expected_title,
                 title_contains=title_contains,
@@ -1407,7 +1417,7 @@ def open_item(
         def _opened(snap: uidump.Snapshot) -> bool:
             if is_control_strip_owner(snap):
                 return False
-            return front_window_matches(
+            return transitioned(snap) and front_window_matches(
                 snap,
                 title=expected_title,
                 title_contains=title_contains,
