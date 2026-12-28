@@ -141,7 +141,7 @@ checkout. The original call-site table above lists each launch, wait or shortcut
 | Product | isa_conformance, newworld_922_coexistence, newworld_persistence, sse2e/hilite | **Inherited**. ISA and coexistence call Finder helpers. Persistence and Appearance depend on UIDump. Coexistence:339 observes desktop menu state after typing without identifying selection. | `persistence`, `hilite_persistence`. Check wrong volume, actual document readback and the selected colour after reboot. |
 | Network | net_fetch_922 | **Changed**. Use literal slash on the native transport. [launch_ie5](../../SheepShaver/e2e/run_net_fetch_922.py) already compares qualified owners, window pointers, ticks and nonces around selection and takes the log cursor at Cmd-O. Its folder helper inherits the shared change. | `net_fetch_922` exercises qualified navigation, launch and persistent snapshot refusal. Verify the fetch and exclude a stale browser event. |
 | Network | net_vde_recovery_922, printer_922, sheepssl_922, vde_guest_ui | **Changed**. OtNet, Setup, Netscape and VDE launches use guarded dispatch. Printer identifies the live Print Test Page button and result dialog. | `net_vde_recovery_922`, `printer_922`, `sheepssl_922`. Check wrong controls and retain recovery, spool and network receipts. |
-| Devices | input_ux_922, native_gestures_922, guest_layout_fidelity | **Changed** TestOut launch in the first two. **Inherited** UIDump waits in layout fidelity. Keep physical gestures and actual keyboard output as the subjects of the tests. | `input_ux_922`, `success_shutdown`. Exercise lost input and check the guest-written filenames on the layout arm. |
+| Devices | input_ux_922, native_gestures_922, guest_layout_fidelity | **Changed** TestOut launch in the first two. **Changed** guest layout uses native ADB, guarded Desktop and UIDump waits. Keep physical gestures and actual keyboard output as the subjects of the tests. | `input_ux_922`, `success_shutdown`. Exercise lost input and check the guest-written filenames on the layout arm. |
 | Graphics | display_baseline, display_mode_matrix, host_opengl_pixel, qd_accel_suite, qd_dispatch_probe, qd_pattern_measure_922, sheepstation_hosted_opengl, sheepstation_w3_qualification | **Changed**. Six hosted launches, W3, Memory setup and short-lived probes now use guarded dispatch or named app readiness. **Inherited** for ati_pixel_witness. | `display_mode_dispatch` checks delivery and stale log rejection. `qd_accel_contracts` covers QD contracts. Still require a fresh per-probe receipt, exact installer UI and independent pixel evidence. |
 | Workloads | bench_suite, cinebench_ab, fc_discover, newworld_benchmark, quake3_demo, sse2e/scenario | **Changed**. Shared CINEBENCH setup, iMovie same-title reopen, exact E2E Apps volume and guarded application dispatch. CINEBENCH binds the launch lease. **Inherited** for audion_workload and fractal_carbon_workload. | `bench_suite`, `cinebench_lease`, `success_shutdown`, `workload_front_window`, `quake3_demo`. Verify render and audio results separately. Measure any extra host lease-check cost during frame polling. |
 | Workloads | newworld_workload, photoshop_smoke, sse2e/photoshop_finder, sse2e/photoshop_workload | **Changed**. Legacy and journey paths check Finder before timed typing and set cursors at Open. Photoshop checks the folder before profiling. **Retained** dispatch within measured intervals, private Unix and VM-on guards, and document Open inside Photoshop. | `newworld_workload`, `workload_pinball_snapshot_retry`, `photoshop_finder_open`. Check dropped input without shifting the audio pre-play interval or first-modal boundary. The VM-on evidence dictionary also contains a shortcut literal. |
@@ -179,6 +179,61 @@ The observation does not replace the per-workflow witnesses below.
 | Guest API compatibility capture sessions | Disabled to keep the independent reference path unchanged. |
 | Finder observation fixture | Automatic sampling disabled. Only an explicit passive trial reads memory, keeping visual-only and Apple event controls separate. |
 
+### Live follow-up after the benchmark display change, 2026-12-29
+
+These runs used private clones and the same rebuilt emulator. They are
+functional evidence. The host did not qualify for performance claims.
+
+* On 9.2.2, v02.28, disk-apps-922, isolated multicast passed across Restart
+  with the revised 20-second Finder dispatch budget. The first selection
+  matched. The next boot lacked fresh VM evidence and returned unknown.
+  Neither generation could pass on a memory comparison. Keyboard restart
+  passed. The German KCHR test first reported repeated keycode 1c in the
+  30 ms burst. An unchanged retry passed. Keep the failed burst in the record.
+* The native 9.2.2 ATAPI install on a new 2 GiB target reached Finder but
+  exited 226 during shutdown. The product boot now binds its launcher to
+  the leased emulator and signals that emulator. A second fresh install
+  passed the full lifecycle, including the ISO-free v02.28 target boot
+  and shutdown. This covers the native runner, not the packaged installer.
+* Finder Copy on disk-bench-clean, VM started, produced 1,855 items in
+  each folder but failed display verification when the saved log was
+  missing. The runner now archives the lease-checked text used for scoring.
+  The repeat passed with SheepStation Display and both catalog counts.
+  All nine benchmark configurations explicitly disable the reader.
+* The 8.6 layout runner initially failed to connect to the removed RFB
+  service. Native ADB input on a private macos86_fresh clone produced
+  y then z at the same physical position. The x and composed é controls
+  also appeared as fresh folder names on the stopped clone. The observed
+  change cannot identify the precise active KCHR. The separate historical
+  RFB wire test has no server in this engine and remains unmeasured.
+
+#### Paired Mixed Mode observations
+
+Run `run_mixedmode_live_922.py` with a fresh private directory per boot,
+the same probe, native console and disk-apps-922. Use
+`--no-finder-shadow` for C and no observation flag for T. All four runs
+used the same binary, 9.2.2, v02.28, guest-controlled VM started, and
+exclusive boot admission. Each journal and shutdown passed. The interval
+runs from the first Finder TestOut window event to the first MixedMode
+Done event. It includes setup and guest execution. Reader times exclude
+the surrounding focus checks.
+
+| Order | Guest ticks | Automatic observation |
+|---|---:|---|
+| C | 437 | None |
+| T | 551 | Exact name, 180.68 ms |
+| T | 667 | Exact name, 487.95 ms |
+| C | 506 | None |
+
+Both treatment intervals were longer. Host load and two pairs prevent
+attributing the difference or estimating normal overhead. The independent
+Finder Copy measurement refused admission before boot.
+
+```text
+[LOADGATE] verdict=INVADED phase=during metric=load5 threshold=4 samples=48 min=14.94 mean=17.91 max=20.15 last=20.15 accept_high=0
+[LOADGATE] verdict=REFUSED phase=pre metric=load5 threshold=4.0 observed=16.65 samples=11 min=16.65 mean=17.82 max=18.71 waited_s=312 wait_cap_s=300 poll_s=30 accept_high=0
+```
+
 ### Live evidence on the integration series, 2026-12-28
 
 * Automatic default on private 9.2.2, v02.28 disk-apps-922 clones.
@@ -198,8 +253,8 @@ The observation does not replace the per-workflow witnesses below.
     inside unchanged peer deadlines. On `fc5f1443c` TCP recovery passed
     independently when the read exceeded two seconds and stayed unknown.
     A second run on the same revision matched the full name in 1,441 ms
-    and passed the independent network checks. The multicast path was
-    not rerun with the revised budget.
+    and passed the independent network checks. The multicast repeat on 29 December
+    passed with the revised budget.
 * [Larger directory trials](FINDER-PASSIVE-INSPECTION-SPIKE.md#larger-directories-and-vm-receipts)
   supersede the earlier 32-child pilot limit. On `9106aa0b5` the isolated
   VDE journey matched four of four selections (4, 35, 33 and 33 entries),
@@ -324,7 +379,7 @@ control or delegates responsibility at the specified boundary.
 | Lifecycle | disk_repair, installed_target_check, siliconsheep_import | Repair confirmation, post-READY health and import/restart verification. installed_target_check:664 is an observation interval. Injected observers such as nvram have separate rows. |
 | Lifecycle | pram_roundtrip, smoke, uidump_smoke | scenario.run_lifecycle or boot snapshot. Keep shutdown and persistence witnesses. |
 | Storage | extfs_restore, work_disk_restore, newclassic_volumes, writable_volumes, volume_rust_client, hle_disk | Snapshot, file/volume RPC or disk driver probes. Inspect guest I/O, volume enumeration and restore receipts. Importing runner helpers does not execute their launches. |
-| Input | input_at_failure, pointer_transport, layout_fidelity, modifier_fidelity | Delivery itself is measured. Preserve pointer sweep, paired KeyY/keysym traces and Cmd-N modifier test. modifier_fidelity:69 checks Finder menu ownership. |
+| Input | input_at_failure, pointer_transport, layout_fidelity, modifier_fidelity | Delivery itself is measured. Preserve pointer sweep and Cmd-N modifier test. The removed RFB server prevents the separate KeyY/keysym wire test. modifier_fidelity:69 checks Finder menu ownership. |
 | Reference | qemu_922_visual_route, qemu_memory_persistence, qemu_q1a_feasibility | Independent QEMU visual and injected navigator routes. Retain operator frame acceptance and persistence witnesses. No SheepStation RPC. |
 | Shared | phase_attempt | Executes supplied command through phase_attempt.run_phase. Evaluate the child workflow, preserve attempt receipts. |
 | Shared | newworld_restart | _finder_restart checks the enabled Special menu and geometry before guest input. Keep same-PID restart witness. |
