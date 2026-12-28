@@ -1,0 +1,40 @@
+;; Seatbelt profile for sheepstation-hybrid-worker.
+;; Verified empirically on macOS arm64 with hardened runtime + com.apple.security.cs.allow-jit
+;; and also with JSC_useJIT=false interpreter mode.
+;; Launch via: sandbox-exec -D WORKER_BIN=<realpath> -f hybrid_worker.sb <worker_bin>
+(version 1)
+(deny default)
+
+;; Explicitly deny network, all file writes, and user home/Documents/Desktop reads.
+(deny network*)
+(deny file-write*)
+(deny file-read-data (subpath "/Users"))
+
+;; Allow executing and reading ONLY the worker binary itself (placed after the /Users
+;; deny so dev/build worktrees under /Users still work without exposing user data).
+(allow process-exec (literal (param "WORKER_BIN")))
+(allow file-read-data (literal (param "WORKER_BIN")))
+
+;; Minimal metadata/sysctl reads needed by dyld and JavaScriptCore startup.
+(allow file-read-metadata)
+(allow sysctl-read)
+
+;; Minimal read-only system/framework/dyld/ICU/tzdata paths for JavaScriptCore.
+;; Note: omitting /usr/share/icu, /usr/share/zoneinfo, or /private/var/db/timezone
+;; causes JSC::VM::VM() to abort inside intlAvailableTimeZoneEntries().
+(allow file-read-data
+    (literal "/")
+    (subpath "/System/Library/Frameworks")
+    (subpath "/System/Library/PrivateFrameworks")
+    (subpath "/System/Library/SubFrameworks")
+    (subpath "/System/Library/CoreServices")
+    (subpath "/usr/lib")
+    (subpath "/usr/share/icu")
+    (subpath "/usr/share/zoneinfo")
+    (subpath "/private/var/db/timezone")
+    (subpath "/System/Cryptexes")
+    (subpath "/private/var/db/dyld")
+    (literal "/dev/urandom")
+    (literal "/dev/random")
+    (literal "/dev/null")
+    (literal "/dev/zero"))

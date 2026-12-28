@@ -253,3 +253,4 @@ test_api_compat_filemgr
 test_api_compat_gl
 test_api_compat_eventmgr
 test_mixedmode_live_probe
+test_hybrid_contracts_v10

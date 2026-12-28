@@ -826,6 +826,7 @@ static inline void ns_cpu_pace_idle_begin(){}
 static inline void ns_cpu_pace_idle_end(){}
 extern "C" unsigned ns_m18_cpu_execute_depth(){return depth;}
 static void force_altivec_idle_service(){++idle_calls;}
+static void hybrid_gestalt_idle_service(void) {}
 static void ns_m18_memsize_legacy_idle_rebase(){}
 static void e2e_emit_idle_signals(){}
 static void ns_nm_queue_idle(){}

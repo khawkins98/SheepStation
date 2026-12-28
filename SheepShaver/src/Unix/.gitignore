@@ -1,6 +1,8 @@
 # Object files
 obj/*
 SheepShaver
+sheepstation-hybrid-worker
+hybrid_worker.sb
 sheepstation-web-helper
 test-powerpc
 

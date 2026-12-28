@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-agent-unit-test host-service-unit-test host-shm-surface-unit-test webview-bridge-unit-test webview-helper webview-broker-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
+.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-agent-unit-test host-service-unit-test host-shm-surface-unit-test hybrid-bridge-unit-test hybrid-worker hybrid-broker-unit-test hybrid-e2e-bridge-broker-unit-test webview-bridge-unit-test webview-helper webview-broker-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -38,6 +38,39 @@ host-shm-surface-unit-test:
 	$(CXX) -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/host_shm_surface_test \
 	    src/host_shm_surface.cpp src/host_helper_supervisor.cpp src/host_shm_surface_test.cpp
 	$(HOST_TEST_BIN_DIR)/host_shm_surface_test
+
+hybrid-bridge-unit-test:
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/hybrid_bridge_test \
+	    src/host_service.cpp src/hybrid_bridge.cpp src/hybrid_bridge_test.cpp
+	$(HOST_TEST_BIN_DIR)/hybrid_bridge_test
+
+HYBRID_WORKER_DIR ?= build/hybrid
+hybrid-worker:
+	@mkdir -p $(HYBRID_WORKER_DIR)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc/include \
+	    -framework JavaScriptCore -o $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker src/hybrid_worker.cpp
+	cp src/hybrid_worker.sb $(HYBRID_WORKER_DIR)/hybrid_worker.sb
+	codesign --force --sign - --options runtime --entitlements src/hybrid_worker.entitlements \
+	    $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker
+
+hybrid-broker-unit-test: hybrid-worker
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/hybrid_broker_test \
+	    -framework Security -framework CoreFoundation \
+	    src/host_helper_supervisor.cpp src/hybrid_approval.cpp src/hybrid_broker.cpp src/hybrid_broker_test.cpp
+	NS_HYBRID_WORKER_BIN=$(abspath $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker) \
+	    NS_HYBRID_WORKER_SB=$(abspath $(HYBRID_WORKER_DIR)/hybrid_worker.sb) \
+	    $(HOST_TEST_BIN_DIR)/hybrid_broker_test
+
+hybrid-e2e-bridge-broker-unit-test: hybrid-worker
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/hybrid_e2e_bridge_broker_test \
+	    -framework Security -framework CoreFoundation \
+	    src/host_service.cpp src/hybrid_bridge.cpp src/host_helper_supervisor.cpp src/hybrid_approval.cpp src/hybrid_broker.cpp src/hybrid_e2e_bridge_broker_test.cpp
+	NS_HYBRID_WORKER_BIN=$(abspath $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker) \
+	    NS_HYBRID_WORKER_SB=$(abspath $(HYBRID_WORKER_DIR)/hybrid_worker.sb) \
+	    $(HOST_TEST_BIN_DIR)/hybrid_e2e_bridge_broker_test
 
 webview-bridge-unit-test:
 	@mkdir -p $(HOST_TEST_BIN_DIR)
