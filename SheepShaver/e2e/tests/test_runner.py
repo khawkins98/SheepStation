@@ -286,6 +286,17 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def _read_pid_file(path, timeout=30.0):
+    """Wait for the child's PID: the file exists, empty, before its content is written."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        text = path.read_text() if path.exists() else ""
+        if text:
+            return int(text)
+        time.sleep(0.05)
+    raise AssertionError(f"no PID in {path} after {timeout}s")
+
+
 def test_runner_terminate_reaps_process_group_grandchild(tmp_path):
     grandchild_pid_file = tmp_path / "grandchild.pid"
     prog = (
@@ -296,11 +307,7 @@ def test_runner_terminate_reaps_process_group_grandchild(tmp_path):
     )
     r = Runner(argv=[sys.executable, "-c", prog])
     r.start()
-    deadline = time.monotonic() + 5.0
-    while not grandchild_pid_file.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert grandchild_pid_file.exists()
-    gc_pid = int(grandchild_pid_file.read_text())
+    gc_pid = _read_pid_file(grandchild_pid_file)
     assert r._pgid == r._proc.pid
     assert _pid_alive(gc_pid)
     r.terminate()
@@ -322,10 +329,7 @@ def test_runner_context_manager_cleans_up_group_on_exception(tmp_path):
     try:
         with Runner(argv=[sys.executable, "-c", prog]) as r:
             r.start()
-            deadline = time.monotonic() + 5.0
-            while not grandchild_pid_file.exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            gc_pid = int(grandchild_pid_file.read_text())
+            gc_pid = _read_pid_file(grandchild_pid_file)
             raise RuntimeError("abort mid-run")
     except RuntimeError:
         pass

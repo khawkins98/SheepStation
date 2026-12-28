@@ -13,6 +13,7 @@
 #include "../../SDL/sdl3_restart_rel_mode.h"
 
 #include <atomic>
+#include <chrono>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -789,7 +790,11 @@ static void test_monotonic_cancel_seq_race_regression() {
 			}
 		});
 
-		for (int iter = 0; iter < 64; ++iter) {
+		/* At least 64 rounds, then until one cancel lands: a loaded host may not
+		 * schedule the canceller during 64 fast rounds. */
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+		for (int iter = 0; iter < 64 || (cancelled_count.load() == 0 &&
+		         std::chrono::steady_clock::now() < deadline); ++iter) {
 			SimGuest g;
 			g.external_cancel_seq = &shared_cancel_seq;
 			InputGesturePlan plan = make_five_point_plan();
