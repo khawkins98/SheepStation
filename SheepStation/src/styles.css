@@ -3419,3 +3419,11 @@ textarea.input { resize: vertical; min-height: 50px; }
 .mcp-audit-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .mcp-audit-table th, .mcp-audit-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--ss-border); vertical-align: top; }
 .mcp-audit-table th { position: sticky; top: 0; background: var(--ss-surface); font-weight: 600; }
+.hybrid-approval-dialog { display: grid; gap: 12px; }
+.hybrid-approval-dialog__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hybrid-approval-dialog__identity { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--ss-radius); background: var(--ss-surface-alt); border: 1px solid var(--ss-border); font-size: 13px; }
+.hybrid-approval-dialog__details summary { cursor: pointer; }
+.hybrid-approval-dialog__digest { display: block; margin-top: 4px; padding: 6px 8px; border-radius: var(--ss-radius-sm); background: var(--ss-surface); border: 1px solid var(--ss-border); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
+.hybrid-approval-dialog__boundary { margin: 0; font-size: 13px; }
+.hybrid-approval-dialog__actions { flex-wrap: wrap; }
+.hybrid-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }

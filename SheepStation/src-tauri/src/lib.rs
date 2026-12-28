@@ -20,6 +20,7 @@ pub mod vm {
 pub mod dock_emblem;
 pub mod acknowledgements;
 pub mod host_services;
+pub mod hybrid_approvals;
 pub mod ipc_codegen;
 pub mod supervisor;
 pub use supervisor::AppState;

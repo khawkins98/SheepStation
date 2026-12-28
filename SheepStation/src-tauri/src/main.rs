@@ -282,7 +282,15 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::mcp::mcp_export_audit,
             commands::host_services::get_host_webview_settings,
             commands::host_services::set_host_webview_settings,
-            commands::host_services::clear_host_webview_profile
+            commands::host_services::clear_host_webview_profile,
+            commands::hybrid::get_hybrid_policy,
+            commands::hybrid::approve_hybrid_package,
+            commands::hybrid::trust_hybrid_publisher,
+            commands::hybrid::revoke_hybrid_entry,
+            commands::hybrid::remove_hybrid_entry,
+            commands::hybrid::revoke_hybrid_publisher,
+            commands::hybrid::unrevoke_hybrid_publisher,
+            commands::hybrid::set_hybrid_kill_switch
             $(, $extra)*
         ]
     };

@@ -635,6 +635,7 @@ static void test_dispatch_all_ops_and_mem_validation()
 	assert(d0 == WV_ERR_FORBIDDEN_MEM);
 	gm.force_flat_no_mmu = false;
 
+#ifdef __APPLE__
 	/* UnClassic active peer physical page alias rejected on read and write */
 	Uc3PeerPageFilter peers;
 	peers.sorted_pframes.push_back(gm.va_to_pa_page[va_fb + 5u * 0x1000u] >> 12);
@@ -649,6 +650,7 @@ static void test_dispatch_all_ops_and_mem_validation()
 	assert(dispatch(pack_env(make_hdr(WV_OP_NAVIGATE, epoch, 1u, va_url, (uint32_t)pub_url.size())),
 	                &ops, &peers, &d0, &d1, &d2, &d3) == 1);
 	assert(d0 == WV_ERR_FORBIDDEN_MEM);
+#endif
 
 	/* Close tab unblocks snapshot */
 	assert(dispatch(pack_env(make_hdr(WV_OP_CLOSE_TAB, epoch, 1u)),

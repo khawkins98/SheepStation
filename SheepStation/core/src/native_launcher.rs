@@ -576,9 +576,16 @@ pub fn build_direct_managed_command(
         for (k, v) in vars {
             if v.is_empty() {
                 merged.remove(k);
-                // Empty NS_WEBVIEW="" is treated as unset (matching ns_host_parse_bool_env);
-                // forwarding it via cmd.env("NS_WEBVIEW", "") would shadow ambient NS_WEBVIEW=0.
-                if k != "NS_WEBVIEW" {
+                // Empty NS_WEBVIEW="" and NS_HYBRID*="" are treated as unset by the
+                // C++ parsers; forwarding them via cmd.env(..., "") would shadow
+                // ambient overrides such as NS_WEBVIEW=0, NS_HYBRID=0, or NS_HYBRID_KILL_SWITCH=1.
+                if !matches!(
+                    k.as_str(),
+                    "NS_WEBVIEW"
+                        | "NS_HYBRID"
+                        | "NS_HYBRID_APPROVAL_STORE"
+                        | "NS_HYBRID_KILL_SWITCH"
+                ) {
                     explicit_empty_keys.push(k.clone());
                 }
             } else {
@@ -882,6 +889,9 @@ mod tests {
         let vars = HashMap::from([
             ("NS_WEBVIEW_PROFILE_ID".to_string(), String::new()),
             ("NS_WEBVIEW".to_string(), String::new()),
+            ("NS_HYBRID".to_string(), String::new()),
+            ("NS_HYBRID_APPROVAL_STORE".to_string(), String::new()),
+            ("NS_HYBRID_KILL_SWITCH".to_string(), String::new()),
         ]);
         let cmd = build_direct_managed_command(
             std::process::id(),
@@ -915,6 +925,9 @@ mod tests {
             Some("")
         );
         assert_eq!(envs.get("NS_WEBVIEW"), None);
+        assert_eq!(envs.get("NS_HYBRID"), None);
+        assert_eq!(envs.get("NS_HYBRID_APPROVAL_STORE"), None);
+        assert_eq!(envs.get("NS_HYBRID_KILL_SWITCH"), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

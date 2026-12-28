@@ -2815,6 +2815,114 @@ class HostServiceHelperStagingTests(unittest.TestCase):
                 f"expected entitlement_problems to reject {forbidden}",
             )
 
+    def test_discover_stage_sign_and_verify_hybrid_worker_with_sandbox_profile(self):
+        emu_dir = self.tmp / "engine"
+        emulator = self._write_exec(emu_dir / "SheepShaver")
+        hybrid_worker = self._write_exec(emu_dir / pr.HYBRID_WORKER_NAME)
+        hybrid_sb = emu_dir / pr.HYBRID_WORKER_SB_NAME
+
+        # Missing hybrid_worker.sb alongside sheepstation-hybrid-worker is refused.
+        with self.assertRaises(pr.PackagingError):
+            pr.discover_host_service_helpers(emulator)
+
+        hybrid_sb.write_text("(version 1)\n(deny default)\n")
+        web_helper = self._write_exec(emu_dir / pr.WEBVIEW_HELPER_NAME)
+
+        exes, files = pr.discover_host_service_helpers(emulator)
+        self.assertEqual(exes, {
+            pr.WEBVIEW_HELPER_REL: web_helper,
+            pr.HYBRID_WORKER_REL: hybrid_worker,
+        })
+        self.assertEqual(files, {
+            pr.HYBRID_WORKER_SB_REL: hybrid_sb,
+        })
+
+        stage_dir = self.tmp / "stage"
+        with patch.object(pr, "run", return_value=""):
+            staged = pr.stage(
+                pr.Plan(executable=emulator),
+                stage_dir,
+                helper_extra_executables={
+                    pr.WEBVIEW_HELPER_REL: pr.Plan(executable=web_helper),
+                    pr.HYBRID_WORKER_REL: pr.Plan(executable=hybrid_worker),
+                },
+                helper_extra_files={pr.HYBRID_WORKER_SB_REL: hybrid_sb},
+            )
+        self.assertIn(pr.WEBVIEW_HELPER_REL, staged)
+        self.assertIn(pr.HYBRID_WORKER_REL, staged)
+        self.assertIn(pr.HYBRID_WORKER_SB_REL, staged)
+        self.assertEqual(staged[pr.HYBRID_WORKER_SB_REL].stat().st_mode & 0o777, 0o644)
+
+        app = self.tmp / "SheepStation.app"
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
+        self._write_exec(contents / "MacOS" / "SheepStation")
+        self._write_exec(contents / pr.HELPER_BINARY_REL)
+        self._write_exec(contents / pr.WEBVIEW_HELPER_REL)
+        self._write_exec(contents / pr.HYBRID_WORKER_REL)
+        (contents / pr.HELPER_RESOURCES_REL / "icon.icns").write_bytes(b"icns")
+        (contents / pr.HELPER_PLIST_REL).write_bytes(pr.helper_info_plist(version="1.0.0"))
+
+        self.assertTrue(any("hybrid_worker.sb" in p for p in pr.helper_bundle_problems(app)))
+        (contents / pr.HYBRID_WORKER_SB_REL).write_text("(version 1)\n(deny default)\n")
+        self.assertEqual(pr.helper_bundle_problems(app), [])
+
+        calls: list[list[str]] = []
+        pr.sign_app_bottom_up(app, identity="-", runner=lambda argv: calls.append(argv) or "")
+        for argv in calls:
+            self.assertNotIn("--deep", argv)
+        signed = [
+            (Path(c[-1]).relative_to(app).as_posix() if Path(c[-1]) != app else ".", c)
+            for c in calls
+        ]
+        self.assertEqual([t for t, _ in signed], [
+            f"Contents/{pr.WEBVIEW_HELPER_REL}",
+            f"Contents/{pr.HYBRID_WORKER_REL}",
+            f"Contents/{pr.HELPER_BINARY_REL}",
+            f"Contents/{pr.HELPER_BUNDLE_REL}",
+            ".",
+        ])
+        self.assertIn(str(pr.HYBRID_WORKER_ENTITLEMENTS), signed[1][1])
+
+        # Verify actual hybrid_worker.entitlements file carries allow-jit only.
+        hw_ents = plistlib.loads(pr.HYBRID_WORKER_ENTITLEMENTS.read_bytes())
+        self.assertEqual(hw_ents, {pr.JIT_ENTITLEMENT_KEY: True})
+
+        helper_xml = plistlib.dumps(plistlib.loads(pr.HELPER_ENTITLEMENTS.read_bytes()), fmt=plistlib.FMT_XML).decode()
+        outer_xml = plistlib.dumps(plistlib.loads(pr.OUTER_ENTITLEMENTS.read_bytes()), fmt=plistlib.FMT_XML).decode()
+        ok_hw_xml = plistlib.dumps(hw_ents, fmt=plistlib.FMT_XML).decode()
+        empty_xml = plistlib.dumps({}, fmt=plistlib.FMT_XML).decode()
+
+        def make_runner(mapping):
+            def runner(argv, **_kw):
+                target = Path(argv[-1])
+                key = "." if target == app else target.relative_to(app).as_posix()
+                return subprocess.CompletedProcess(argv, 0, stdout=mapping.get(key, empty_xml), stderr="")
+            return runner
+
+        ok_map = {
+            ".": outer_xml,
+            "Contents/MacOS/SheepStation": outer_xml,
+            f"Contents/{pr.HELPER_BINARY_REL}": helper_xml,
+            f"Contents/{pr.HELPER_BUNDLE_REL}": helper_xml,
+            f"Contents/{pr.WEBVIEW_HELPER_REL}": ok_hw_xml,
+            f"Contents/{pr.HYBRID_WORKER_REL}": ok_hw_xml,
+        }
+        self.assertEqual(pr.entitlement_problems(app, runner=make_runner(ok_map)), [])
+
+        for forbidden in (
+            pr.DISALLOWED_JIT_ENTITLEMENT_KEY,
+            pr.HYPERVISOR_ENTITLEMENT_KEY,
+            *pr.MEDIA_ENTITLEMENT_KEYS,
+        ):
+            bad_xml = plistlib.dumps({pr.JIT_ENTITLEMENT_KEY: True, forbidden: True}, fmt=plistlib.FMT_XML).decode()
+            bad_map = dict(ok_map, **{f"Contents/{pr.HYBRID_WORKER_REL}": bad_xml})
+            self.assertTrue(
+                any(forbidden in p for p in pr.entitlement_problems(app, runner=make_runner(bad_map))),
+                f"expected entitlement_problems to reject {forbidden} on hybrid worker",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

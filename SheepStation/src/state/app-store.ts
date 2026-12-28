@@ -15,6 +15,8 @@ import {
   type EmulatorStatus,
   type HostMediaDevicesSnapshot,
   type HostWebViewSettingsView,
+  type HybridPendingApproval,
+  type HybridPolicyView,
   type ImportPlan,
   type MachineTypeStatus,
   type McpAuditEntry,
@@ -325,6 +327,10 @@ export class AppStore {
   hostWebViewStatusMessage: string | null = null;
   hostWebViewStatusKind: "success" | "error" | null = null;
   hostWebViewProfileDraft: string | null = null;
+  hybridPolicy: HybridPolicyView | null = null;
+  hybridPolicyError: string | null = null;
+  hybridApprovalQueue: HybridPendingApproval[] = [];
+  hybridApprovalModalActive = false;
 
   hooks: AppHooks = {
     render: () => {},

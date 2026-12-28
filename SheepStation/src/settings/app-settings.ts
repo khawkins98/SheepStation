@@ -17,10 +17,12 @@ import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { engineWarning, QUARANTINE_EXPLANATION } from "../shared/engine-warning.ts";
 import type {
   HostWebViewSettingsView,
+  HybridPolicyView,
   McpAuditEntry,
   McpEndpointInfo,
   McpPairedClientView,
 } from "../shared/ipc-types.ts";
+import { formatDigestShort } from "../shared/hybrid-approval-ui.ts";
 
 export interface EmulatorEngineStatus {
   found: boolean;
@@ -63,6 +65,11 @@ export interface AppHostWebViewSettingsView {
   profileDraft?: string | null;
 }
 
+export interface AppHybridSettingsView {
+  policy: HybridPolicyView | null;
+  error: string | null;
+}
+
 export interface AppSettingsContext {
   unclassic: UnclassicView;
   engine: EmulatorEngineStatus | null;
@@ -75,6 +82,7 @@ export interface AppSettingsContext {
   clearingCache: boolean;
   mcp?: AppMcpSettingsView;
   hostWebView?: AppHostWebViewSettingsView;
+  hybrid?: AppHybridSettingsView;
 }
 
 /** Bytes as something a person reads, rounded the way a disk size is usually quoted. */
@@ -105,6 +113,7 @@ export function renderAppSettings(context: AppSettingsContext): string {
           ${renderUnclassic(context.unclassic)}
           ${renderMcpAutomationGroup(context)}
           ${renderHostWebViewGroup(context)}
+          ${renderHybridApplicationsGroup(context)}
           ${renderEngineGroup(context)}
           ${renderExpertGroup(context)}
           ${renderLibraryGroup(context)}
@@ -533,6 +542,158 @@ function renderHostWebViewGroup(context: AppSettingsContext): string {
               ? "Install or configure sheepstation-web-helper to clear saved browser data."
               : "Deletes saved cookies, cache, and website data for the selected profile ID."
         }</p>
+      </div>
+    </section>`;
+}
+
+function renderHybridApplicationsGroup(context: AppSettingsContext): string {
+  const hybrid = context.hybrid;
+  if (!hybrid) return "";
+  const policy = hybrid.policy;
+  const badge = hybrid.error
+    ? "Error"
+    : policy === null
+      ? "Checking..."
+      : policy.killSwitchEffective
+        ? "Kill-Switch On"
+        : "Active";
+
+  const killSwitchOn = Boolean(policy?.killSwitchJson);
+  const envOverrideHtml = policy?.killSwitchEnvActive
+    ? '<p class="ss-text-muted"><strong>Environment override:</strong> <code>NS_HYBRID_KILL_SWITCH</code> is active and blocks all launches.</p>'
+    : "";
+  const errorHtml = hybrid.error
+    ? `<p class="ss-text-error">Could not read hybrid approval store: ${escapeHtml(hybrid.error)}</p>`
+    : "";
+
+  const entriesHtml = !policy || policy.entries.length === 0
+    ? '<p class="ss-text-muted">No approved, revoked, or pending Hybrid Applications recorded yet.</p>'
+    : `<div class="mcp-audit-scroll" role="region" aria-label="Hybrid Application packages" tabindex="0">
+        <table class="mcp-audit-table">
+          <thead>
+            <tr>
+              <th scope="col">Package ID</th>
+              <th scope="col">SHA-256 Digest</th>
+              <th scope="col">Status</th>
+              <th scope="col">Tier</th>
+              <th scope="col">Limits</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${policy.entries.map((entry) => `
+              <tr>
+                <td><code>${escapeHtml(entry.packageId)}</code></td>
+                <td title="${escapeAttr(entry.packageDigest)}"><code>${escapeHtml(formatDigestShort(entry.packageDigest))}</code></td>
+                <td>${escapeHtml(entry.status)}</td>
+                <td>${escapeHtml(entry.trustTier)}</td>
+                <td>${escapeHtml(String(entry.maxMemMib))} MiB, ${escapeHtml(String(entry.maxTimeoutMs))} ms${entry.allowTiles ? ", tiles" : ""}</td>
+                <td>
+                  <div class="hybrid-row-actions">
+                    ${entry.status !== "revoked"
+                      ? `<button type="button" class="btn btn-secondary btn-sm" data-action="hybrid-revoke-entry" data-digest="${escapeAttr(entry.packageDigest)}">Revoke</button>`
+                      : ""}
+                    <button type="button" class="btn btn-danger btn-sm" data-action="hybrid-remove-entry" data-digest="${escapeAttr(entry.packageDigest)}">Remove</button>
+                  </div>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+
+  const trustedPubsHtml = !policy || policy.trustedPublishers.length === 0
+    ? '<p class="ss-text-muted">No trusted publishers configured.</p>'
+    : `<div class="mcp-audit-scroll" role="region" aria-label="Trusted Hybrid Application publishers" tabindex="0">
+        <table class="mcp-audit-table">
+          <thead>
+            <tr>
+              <th scope="col">Publisher ID</th>
+              <th scope="col">Key SHA-256</th>
+              <th scope="col">Tier</th>
+              <th scope="col">Limits</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${policy.trustedPublishers.map((pub) => `
+              <tr>
+                <td><code>${escapeHtml(pub.publisherId)}</code></td>
+                <td title="${escapeAttr(pub.pubkeySha256)}"><code>${escapeHtml(formatDigestShort(pub.pubkeySha256))}</code></td>
+                <td>${escapeHtml(pub.trustTier)}</td>
+                <td>${escapeHtml(String(pub.maxMemMib))} MiB, ${escapeHtml(String(pub.maxTimeoutMs))} ms${pub.allowTiles ? ", tiles" : ""}</td>
+                <td>
+                  <div class="hybrid-row-actions">
+                    <button type="button" class="btn btn-danger btn-sm" data-action="hybrid-revoke-publisher" data-target="${escapeAttr(pub.pubkeySha256)}">Revoke Key</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="hybrid-revoke-publisher" data-target="${escapeAttr(pub.publisherId)}">Revoke ID</button>
+                  </div>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+
+  const revokedPubsHtml = !policy || policy.revokedPublishers.length === 0
+    ? '<p class="ss-text-muted">No revoked publishers or keys.</p>'
+    : `<div class="mcp-audit-scroll" role="region" aria-label="Revoked Hybrid Application publishers" tabindex="0">
+        <table class="mcp-audit-table">
+          <thead>
+            <tr>
+              <th scope="col">Publisher ID or Key SHA-256</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${policy.revokedPublishers.map((target) => `
+              <tr>
+                <td title="${escapeAttr(target)}"><code>${escapeHtml(target.length === 64 ? formatDigestShort(target) : target)}</code></td>
+                <td>
+                  <button type="button" class="btn btn-secondary btn-sm" data-action="hybrid-unrevoke-publisher" data-target="${escapeAttr(target)}">Unrevoke</button>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+
+  return `
+    <section class="overview-section" aria-labelledby="app-settings-hybrid">
+      <div class="overview-section__heading">
+        <div>
+          <h3 id="app-settings-hybrid">Hybrid Applications</h3>
+          <p>Sandboxed compute only: no host file, clipboard, or network access. Approvals apply on the next launch without restarting.</p>
+        </div>
+        <span class="managed-badge" data-hybrid-policy-badge>${escapeHtml(badge)}</span>
+      </div>
+      ${errorHtml}
+      <div class="form-group">
+        <div class="mcp-section-bar">
+          <div>
+            <span class="form-label">Kill-Switch</span>
+            <p class="ss-text-muted">Blocks all new Hybrid Application launches immediately without rebuilding or restarting.</p>
+            ${envOverrideHtml}
+          </div>
+          <div class="mcp-section-bar__actions">
+            <button type="button"
+                    class="btn ${killSwitchOn ? "btn-secondary" : "btn-danger"} btn-sm"
+                    data-action="hybrid-toggle-kill-switch"
+                    data-next-state="${killSwitchOn ? "off" : "on"}"
+                    ${policy === null ? "disabled" : ""}>
+              ${killSwitchOn ? "Turn Off Kill-Switch" : "Turn On Kill-Switch"}
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="hybrid-refresh-policy">Refresh</button>
+          </div>
+        </div>
+      </div>
+      <div class="form-group">
+        <span class="form-label">Approved, Revoked, and Pending Packages</span>
+        ${entriesHtml}
+      </div>
+      <div class="form-group">
+        <span class="form-label">Trusted Publishers</span>
+        ${trustedPubsHtml}
+      </div>
+      <div class="form-group">
+        <span class="form-label">Revoked Publishers</span>
+        ${revokedPubsHtml}
       </div>
     </section>`;
 }

@@ -77,6 +77,11 @@ HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "SheepShave
 WEBVIEW_HELPER_NAME = "sheepstation-web-helper"
 WEBVIEW_HELPER_REL = f"{HELPER_CONTENTS_REL}/MacOS/{WEBVIEW_HELPER_NAME}"
 WEBVIEW_HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "webview_helper.entitlements"
+HYBRID_WORKER_NAME = "sheepstation-hybrid-worker"
+HYBRID_WORKER_REL = f"{HELPER_CONTENTS_REL}/MacOS/{HYBRID_WORKER_NAME}"
+HYBRID_WORKER_SB_NAME = "hybrid_worker.sb"
+HYBRID_WORKER_SB_REL = f"{HELPER_CONTENTS_REL}/MacOS/{HYBRID_WORKER_SB_NAME}"
+HYBRID_WORKER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "hybrid_worker.entitlements"
 OUTER_ENTITLEMENTS = TAURI_DIR / "SheepStation.entitlements"
 JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-jit"
 HYPERVISOR_ENTITLEMENT_KEY = "com.apple.security.hypervisor"
@@ -107,6 +112,13 @@ HOST_SERVICE_HELPERS: tuple[HostServiceHelperSpec, ...] = (
         bundle_rel=WEBVIEW_HELPER_REL,
         verify_label="webview-helper",
         entitlements=WEBVIEW_HELPER_ENTITLEMENTS,
+    ),
+    HostServiceHelperSpec(
+        binary_name=HYBRID_WORKER_NAME,
+        bundle_rel=HYBRID_WORKER_REL,
+        verify_label="hybrid-worker",
+        entitlements=HYBRID_WORKER_ENTITLEMENTS,
+        required_sibling_files=(HYBRID_WORKER_SB_NAME,),
     ),
 )
 MICROPHONE_USAGE_DESCRIPTION = "SheepStation uses your microphone when you enable microphone capture for a classic Mac."

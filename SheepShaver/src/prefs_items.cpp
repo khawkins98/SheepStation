@@ -75,6 +75,7 @@ prefs_desc common_prefs_items[] = {
 	{"jitcachesize", TYPE_INT32, false, "JIT code cache size in KiB (1024-byte KB) or with a K/M/G suffix, e.g. 262144 or 256M. "
 		"Prefs-file numbers are bytes and also accept KB/MB/GB suffixes. Zero selects the 256 MiB default. Positive sizes are clamped to 1 MiB–1 GiB."},
 	{"altivec", TYPE_BOOLEAN, false,    "advertise AltiVec to the guest ('ppcf' gestalt) so apps use the vector unit (default on since #1272; aarch64 JIT compiles AltiVec->NEON). See USER-HANDBOOK."},
+	{"hybrid", TYPE_BOOLEAN, false,     "enable experimental Hybrid Applications 1.0 discovery and 0xfe67 bridge (default false; NS_HYBRID=1/0 overrides)."},
 	{"webview", TYPE_BOOLEAN, false,    "enable experimental SHEEP-WEBVIEW v1.0 Host Web Service bridge over 0xfe67 (default false; NS_WEBVIEW=1/0 overrides)."},
 	{"webview_profile", TYPE_STRING, false, "optional SHEEP-WEBVIEW helper profile ID (unset = ephemeral; NS_WEBVIEW_PROFILE_ID overrides)."},
 	{"keyboardtype", TYPE_INT32, false, "hardware keyboard type"},
@@ -171,6 +172,8 @@ void AddPrefsDefaults(void)
 	// Enabled by default for guests missing the ppcf Gestalt selector. The
 	// fallback registers the selector without changing the emulated CPU model.
 	PrefsAddBool("altivec", true);
+	// Experimental Hybrid Applications 1.0 bridge stays off by default.
+	PrefsAddBool("hybrid", false);
 	// Experimental Host Web Service bridge stays off by default.
 	// Deliberately leave "webview_profile" unset so default sessions stay ephemeral.
 	PrefsAddBool("webview", false);

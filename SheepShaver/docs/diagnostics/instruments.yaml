@@ -13751,3 +13751,101 @@ records:
     added: "2026-12-28"
     superseded_by: null
     receipt: "webview-broker-unit-test"
+  - name: "NS_HYBRID"
+    source_anchor: "SheepShaver/src/emul_op.cpp"
+    purpose: "Enables or disables the opt-in Hybrid Applications 1.0 Gestalt discovery ('ShHb', 'ShHc', 'ShHk') and OP_DEBUG_STR (0xfe67) guest bridge; non-empty env value overrides the hybrid pref, and unrecognized non-empty values fail closed."
+    default: "off (unset; falls back to hybrid pref, default false)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[HYBRID-GESTALT]"
+    output_marker_source_file: "SheepShaver/src/emul_op.cpp"
+    lane_visibility: "HostServiceRegistry HybridHostService::sync_enabled and hybrid_gestalt_idle_service"
+    blind_to: "Does not approve packages or override NS_HYBRID_KILL_SWITCH"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "hybrid-bridge-unit-test / hybrid-e2e-bridge-broker-unit-test"
+  - name: "NS_HYBRID_APPROVAL_STORE"
+    source_anchor: "SheepShaver/src/hybrid_approval.cpp"
+    purpose: "Overrides the path to the host-owned JSON approval and publisher revocation store reloaded live on file stat change by HybridApprovalStore."
+    default: "unset (~/Library/Application Support/SheepStation/hybrid-approvals.json)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HybridApprovalStore::resolve_default_path when no explicit path is passed"
+    blind_to: "Ignored when HybridBrokerConfig::approval_store_path is set; missing or malformed stores fail closed"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "hybrid-broker-unit-test / hybrid-e2e-bridge-broker-unit-test"
+  - name: "NS_HYBRID_KILL_SWITCH"
+    source_anchor: "SheepShaver/src/hybrid_approval.cpp"
+    purpose: "Emergency kill switch for Hybrid Applications 1.0 launches: 0/false/no (case-insensitive) or empty leaves launches permitted; 1/true/yes or any unrecognized non-empty value blocks both open_begin() and OPEN_COMMIT launches with HYBRID_ERR_DISABLED."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HybridApprovalStore::is_kill_switch_active on open_begin() and OPEN_COMMIT evaluation"
+    blind_to: "Does not terminate already-running Hybrid sessions; JSON kill_switch true also blocks launches"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "hybrid-broker-unit-test"
+  - name: "NS_HYBRID_MAX_UPLOAD_BYTES"
+    source_anchor: "SheepShaver/src/hybrid_broker.cpp"
+    purpose: "Overrides the maximum Hybrid 1.0 package upload size in decimal bytes (clamped to 134217728 / 128 MiB; non-digit, zero, negative, or malformed values fall back to 33554432 / 32 MiB)."
+    default: "unset (33554432 bytes / 32 MiB)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HybridBroker::resolve_upload_cap at broker construction"
+    blind_to: "Ignored when HybridBrokerConfig::max_upload_bytes is non-zero"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "hybrid-broker-unit-test"
+  - name: "NS_HYBRID_WORKER_BIN"
+    source_anchor: "SheepShaver/src/hybrid_broker.cpp"
+    purpose: "Overrides the path to the signed sheepstation-hybrid-worker executable spawned by HybridBroker."
+    default: "unset (sibling sheepstation-hybrid-worker next to the host executable)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HybridBroker::resolve_worker_bin when spawning a session worker"
+    blind_to: "Ignored when HybridBrokerConfig::worker_bin_path is set; non-Apple builds fail closed with HYBRID_ERR_CODE_DISABLED"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "hybrid-broker-unit-test / hybrid-e2e-bridge-broker-unit-test"
+  - name: "NS_HYBRID_WORKER_INTERP"
+    source_anchor: "SheepShaver/src/hybrid_broker.cpp"
+    purpose: "Forces JavaScriptCore interpreter mode (JSC_useJIT=false) when spawning sheepstation-hybrid-worker if set to 1/true/yes (case-insensitive)."
+    default: "off (unset; worker uses JSC default JIT mode)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HybridBroker constructor and worker spawn environment"
+    blind_to: "Unrecognized non-empty values are treated as off (only 1/true/yes enable it)"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "hybrid-broker-unit-test"
+  - name: "NS_HYBRID_WORKER_SB"
+    source_anchor: "SheepShaver/src/hybrid_broker.cpp"
+    purpose: "Overrides the path to the hybrid_worker.sb Seatbelt sandbox profile passed to sandbox-exec when spawning sheepstation-hybrid-worker."
+    default: "unset (sibling hybrid_worker.sb next to the host executable)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HybridBroker::resolve_worker_sb when spawning a session worker"
+    blind_to: "Ignored when HybridBrokerConfig::worker_sb_path is set; non-Apple builds fail closed with HYBRID_ERR_CODE_DISABLED"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "hybrid-broker-unit-test / hybrid-e2e-bridge-broker-unit-test"

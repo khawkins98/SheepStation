@@ -90,9 +90,11 @@ extern uint64_t ns_station_ata_capacity(bool *);
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "guest_agent_bridge.h"	// Issue #159: cooperative Guest Agent bridge over 0xfe67
 #include "host_service.h"	// Shared BootEpoch and OP_DEBUG_STR (0xfe67) host service registry
+#include "hybrid_bridge.h"	// Frozen 1.0 opt-in Hybrid Applications discovery and 0xfe67 bridge
 #include "webview_bridge.h"	// SHEEP-WEBVIEW v1.0 opt-in Host Web Service 0xfe67 bridge
 #ifdef __APPLE__
 #include <cstdlib>
+#include "hybrid_broker.h"	// Frozen 1.0 macOS sandboxed HybridBroker backend
 #include "webview_broker.h"	// SHEEP-WEBVIEW v1.0 macOS WKWebView helper broker
 #endif
 #include "newworld_ram_capacity.h"	// SheepShaverParseRamSizePref()
@@ -379,6 +381,7 @@ enum ExtfsIdleState {
 };
 static int g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 static bool g_force_altivec_done = false;
+static bool g_hybrid_gestalt_done = false;
 
 extern "C" uint32 ns_sheepmem_data_base __attribute__((weak));
 extern "C" uint32 ns_sheepmem_data_size __attribute__((weak));
@@ -487,6 +490,7 @@ extern "C" void EmulOpResetGuestServices(void)
 	unclassic.set_mem_ops(uc3_make_mem_ops());
 	uc3_mem_ops_wired = true;
 	unclassic.reset();
+	g_hybrid_gestalt_done = false;
 	ensure_host_services_registered();
 	ns_host_services().reset_on_guest_restart();
 	ns_guest_agent_sync_config_once();
@@ -1158,6 +1162,40 @@ static void force_altivec_idle_service(void)
 	        (unsigned)(rb.d[0] & 0xffff), (unsigned)rb.a[0], (rb.a[0] & 0x10) ? "SET" : "clear");
 }
 
+// ---- Hybrid Applications 1.0 Gestalt discovery (opt-in: NS_HYBRID=1 / `hybrid true`) ----
+// Registers 'ShHb', 'ShHc', and 'ShHk' via _NewGestalt ($A3AD) using the same 68k
+// SelectorFunction pattern as force_altivec_idle_service(). Default OFF; never overwrites
+// an existing selector so a conflict fails closed on the guest.
+#ifdef __APPLE__
+static HybridBroker *g_hybrid_broker = nullptr;
+
+static void hybrid_shutdown_backend_atexit(void)
+{
+	ns_hybrid_set_backend(nullptr);
+	if (g_hybrid_broker) {
+		g_hybrid_broker->reset_all_sessions(ns_hybrid_current_boot_epoch());
+		g_hybrid_broker = nullptr;
+	}
+}
+
+static void hybrid_ensure_backend_registered(void)
+{
+	static std::once_flag once;
+	std::call_once(once, []() {
+		HybridBrokerConfig cfg;
+		cfg.initial_boot_epoch = ns_hybrid_current_boot_epoch();
+		static HybridBroker broker(cfg);
+		g_hybrid_broker = &broker;
+		/* Register atexit after broker construction so LIFO teardown clears the
+		 * dispatch hook and reaps workers before ~HybridBroker runs. */
+		std::atexit(hybrid_shutdown_backend_atexit);
+		ns_hybrid_set_backend(&broker);
+	});
+}
+#else
+static void hybrid_ensure_backend_registered(void) {}
+#endif
+
 // ---- SHEEP-WEBVIEW v1.0 lazy backend registration (opt-in: NS_WEBVIEW=1 / `webview true`) ----
 #ifdef __APPLE__
 static WebViewBroker *g_webview_broker = nullptr;
@@ -1192,7 +1230,37 @@ static void webview_ensure_backend_registered(void)
 static void webview_ensure_backend_registered(void) {}
 #endif
 
-// ---- HostServiceRegistry adapter for WebView ----
+// ---- HostServiceRegistry adapters for Hybrid and WebView ----
+class HybridHostService final : public IHostService {
+public:
+	const char *name() const override { return "hybrid"; }
+	const char *wire_prefix() const override { return NS_HYBRID_WIRE_PREFIX; }
+	size_t wire_prefix_len() const override { return NS_HYBRID_WIRE_PREFIX_LEN; }
+	bool sync_enabled() override {
+		const int enabled =
+		    ns_hybrid_configure_enabled(getenv("NS_HYBRID"), PrefsFindBool("hybrid"));
+		if (enabled)
+			hybrid_ensure_backend_registered();
+		return enabled != 0;
+	}
+	void dispatch(const char *buf, size_t len,
+	              const HostServiceDispatchCtx &ctx, uint32_t out_d[4]) override {
+		ns_hybrid_dispatch_0xfe67_ex(
+		    buf, len, ctx.mem_ops, ctx.unclassic_pages,
+		    &out_d[0], &out_d[1], &out_d[2], &out_d[3]);
+	}
+	void on_guest_restart(uint32_t new_epoch) override {
+		ns_hybrid_reset_backend_only(new_epoch);
+	}
+	const char *snapshot_block_reason(bool is_restore) const override {
+		if (!ns_hybrid_snapshot_blocked())
+			return nullptr;
+		return is_restore
+		    ? "Close active Hybrid applications before restoring a session."
+		    : "Close active Hybrid applications before saving a session.";
+	}
+};
+
 class WebViewHostService final : public IHostService {
 public:
 	const char *name() const override { return "webview"; }
@@ -1230,9 +1298,98 @@ static void ensure_host_services_registered(void)
 	std::call_once(once, []() {
 		/* Construct services before ns_host_services() so LIFO static teardown
 		 * destroys the registry before the service objects it points to. */
+		static HybridHostService hybrid_svc;
 		static WebViewHostService webview_svc;
+		ns_host_services().register_service(&hybrid_svc);
 		ns_host_services().register_service(&webview_svc);
 	});
+}
+
+static void hybrid_register_one_gestalt(uint32 selector, uint32 value,
+                                        uint32 *out_pre_err, uint32 *out_reg_err,
+                                        uint32 *out_rb_err, uint32 *out_rb_val,
+                                        uint32 *out_proc)
+{
+	M68kRegisters q = {};
+	q.d[0] = selector;
+	Execute68kTrap(0xa1ad, &q);		// Gestalt()
+	const uint32 pre_err = q.d[0] & 0xffff;
+	uint32 reg_err = 0xffff;
+	uint32 proc = 0;
+	if (pre_err != 0) {
+		M68kRegisters m = {};
+		m.d[0] = 32;
+		Execute68kTrap(0xa71e, &m);	// NewPtrSysClear()
+		proc = m.a[0];
+		if (proc) {
+			const uint16 sel_code[] = {
+				0x206F, 0x0004,			// movea.l 4(a7),a0      ; a0 = response
+				0x20BC,				// move.l  #value,(a0)
+				(uint16)((value >> 16) & 0xffffu),
+				(uint16)(value & 0xffffu),
+				0x426F, 0x000C,			// clr.w   12(a7)        ; result = noErr
+				0x205F,				// movea.l (a7)+,a0      ; pop return addr
+				0x4FEF, 0x0008,			// lea     8(a7),a7      ; drop 2 params (8B)
+				0x4ED0				// jmp     (a0)
+			};
+			for (unsigned i = 0; i < sizeof(sel_code) / sizeof(sel_code[0]); ++i)
+				WriteMacInt16(proc + i * 2, sel_code[i]);
+			M68kRegisters n = {};
+			n.d[0] = selector;
+			n.a[0] = proc;
+			Execute68kTrap(0xa3ad, &n);	// NewGestalt()
+			reg_err = n.d[0] & 0xffff;
+		}
+	}
+	M68kRegisters rb = {};
+	rb.d[0] = selector;
+	Execute68kTrap(0xa1ad, &rb);		// Gestalt()
+	*out_pre_err = pre_err;
+	*out_reg_err = reg_err;
+	*out_rb_err = rb.d[0] & 0xffff;
+	*out_rb_val = rb.a[0];
+	*out_proc = proc;
+}
+
+static void hybrid_gestalt_idle_service(void)
+{
+	const int enabled = ns_hybrid_configure_enabled(getenv("NS_HYBRID"), PrefsFindBool("hybrid"));
+	if (!enabled || g_hybrid_gestalt_done)
+		return;
+	M68kRegisters sv = {};
+	sv.d[0] = 0x73797376;			// 'sysv'
+	Execute68kTrap(0xa1ad, &sv);		// Gestalt()
+	if ((sv.d[0] & 0xffff) == 0xea51)	// System gestalt not up yet; retry next idle
+		return;
+	g_hybrid_gestalt_done = true;
+
+	const uint32 v_proto = ns_hybrid_gestalt_proto_value(
+	    NS_HYBRID_PROTO_MAJOR, NS_HYBRID_PROTO_MINOR);
+	const uint32 v_caps = ns_hybrid_gestalt_caps_value(HYBRID_CAPS_STAGE1);
+	const uint32 v_check = ns_hybrid_gestalt_check_value(v_proto, v_caps);
+
+	uint32 pre[3] = {}, reg[3] = {}, rb_err[3] = {}, rb_val[3] = {}, proc[3] = {};
+	hybrid_register_one_gestalt(NS_HYBRID_GESTALT_PROTO, v_proto,
+	                            &pre[0], &reg[0], &rb_err[0], &rb_val[0], &proc[0]);
+	hybrid_register_one_gestalt(NS_HYBRID_GESTALT_CAPS, v_caps,
+	                            &pre[1], &reg[1], &rb_err[1], &rb_val[1], &proc[1]);
+	hybrid_register_one_gestalt(NS_HYBRID_GESTALT_CHECK, v_check,
+	                            &pre[2], &reg[2], &rb_err[2], &rb_val[2], &proc[2]);
+
+	const int ok = ns_hybrid_verify_gestalt_triplet(
+	    (int32_t)(int16_t)rb_err[0], rb_val[0],
+	    (int32_t)(int16_t)rb_err[1], rb_val[1],
+	    (int32_t)(int16_t)rb_err[2], rb_val[2],
+	    nullptr, nullptr, nullptr);
+	fprintf(stderr, "[HYBRID-GESTALT] sysv=0x%08x epoch=%u | "
+	        "ShHb(pre=%u reg=%u rb=%u val=0x%08x proc=%08x) | "
+	        "ShHc(pre=%u reg=%u rb=%u val=0x%08x proc=%08x) | "
+	        "ShHk(pre=%u reg=%u rb=%u val=0x%08x proc=%08x) | triplet=%s\n",
+	        (unsigned)sv.a[0], (unsigned)ns_hybrid_current_boot_epoch(),
+	        (unsigned)pre[0], (unsigned)reg[0], (unsigned)rb_err[0], (unsigned)rb_val[0], (unsigned)proc[0],
+	        (unsigned)pre[1], (unsigned)reg[1], (unsigned)rb_err[1], (unsigned)rb_val[1], (unsigned)proc[1],
+	        (unsigned)pre[2], (unsigned)reg[2], (unsigned)rb_err[2], (unsigned)rb_val[2], (unsigned)proc[2],
+	        ok ? "OK" : "CONFLICT");
 }
 
 // Set once the guest reaches Process-Manager idle ([BOOT] emitted). The boot-stall probe
@@ -3038,6 +3195,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 #endif
 
 	force_altivec_idle_service();
+	hybrid_gestalt_idle_service();
 	ns_m18_memsize_legacy_idle_rebase();
 	e2e_emit_idle_signals();
 	ns_nm_queue_idle();	// #3175: NS_NM_QUEUE poll (default off; reads only)
@@ -3905,7 +4063,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				r->d[3] = 0x50545231u; /* 'PTR1' */
 				break;
 			}
-			/* Registered opt-in host services on OP_DEBUG_STR (0xfe67).
+			/* Registered opt-in host services (Hybrid, WebView) on OP_DEBUG_STR (0xfe67).
 			 * Consumes any matching wire prefix cleanly and never leaks to WarningAlert. */
 			ensure_host_services_registered();
 			{

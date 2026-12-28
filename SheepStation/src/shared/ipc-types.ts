@@ -927,6 +927,47 @@ export interface HostWebViewSettingsView {
   helperPath?: string | null;
 }
 
+export interface HybridApprovalEntryView {
+  packageDigest: string;
+  packageId: string;
+  status: string;
+  trustTier: string;
+  maxMemMib: number;
+  maxTimeoutMs: number;
+  allowTiles: boolean;
+}
+
+export interface HybridPublisherPolicyView {
+  publisherId: string;
+  pubkeySha256: string;
+  trustTier: string;
+  maxMemMib: number;
+  maxTimeoutMs: number;
+  allowTiles: boolean;
+}
+
+export interface HybridPolicyView {
+  storePath: string;
+  exists: boolean;
+  killSwitchJson: boolean;
+  killSwitchEnvActive: boolean;
+  killSwitchEffective: boolean;
+  entries: HybridApprovalEntryView[];
+  trustedPublishers: HybridPublisherPolicyView[];
+  revokedPublishers: string[];
+}
+
+export interface HybridPendingApproval {
+  vmId: string;
+  packageDigest: string;
+  packageId: string;
+  hasValidSig: boolean;
+  publisherId: string;
+  pubkeySha256: string;
+  requestedMemMib: number;
+  allowTiles: boolean;
+}
+
 export interface IpcCommandMap {
   list_vms: { args: void; result: VmProfile[] };
   get_vm_media_health: { args: { id: string }; result: MediaHealthSummary };
@@ -1132,6 +1173,14 @@ export interface IpcCommandMap {
   get_host_webview_settings: { args: void; result: HostWebViewSettingsView };
   set_host_webview_settings: { args: { enabled: boolean; profileId?: string | null }; result: HostWebViewSettingsView };
   clear_host_webview_profile: { args: { profileId: string }; result: HostWebViewSettingsView };
+  get_hybrid_policy: { args: void; result: HybridPolicyView };
+  approve_hybrid_package: { args: { packageDigest: string; packageId: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }; result: HybridPolicyView };
+  trust_hybrid_publisher: { args: { publisherId: string; pubkeySha256: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }; result: HybridPolicyView };
+  revoke_hybrid_entry: { args: { packageDigest: string }; result: HybridPolicyView };
+  remove_hybrid_entry: { args: { packageDigest: string }; result: HybridPolicyView };
+  revoke_hybrid_publisher: { args: { target: string }; result: HybridPolicyView };
+  unrevoke_hybrid_publisher: { args: { target: string }; result: HybridPolicyView };
+  set_hybrid_kill_switch: { args: { active: boolean }; result: HybridPolicyView };
   ui_acceptance_identity: { args: void; result: UiAcceptanceIdentity };
   ui_test_send_sdl3_pointer: { args: { id: string; x: number; y: number }; result: void };
   ui_test_send_sdl3_button: { args: { id: string; button: number; down: boolean }; result: void };
