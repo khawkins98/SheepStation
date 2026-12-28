@@ -62,8 +62,13 @@ static inline void ns_host_guest_copy_to_chunks(
 		if (copied >= len)
 			break;
 		const HostGuestChunk &c = chunks[i];
+		if (!c.host_ptr || c.offset > len)
+			break;
 		const uint32_t rem = len - copied;
-		const uint32_t n = c.len < rem ? c.len : rem;
+		const uint32_t max_off = len - c.offset;
+		uint32_t n = c.len < rem ? c.len : rem;
+		if (n > max_off)
+			n = max_off;
 		memcpy(c.host_ptr, src + c.offset, n);
 		copied += n;
 	}
@@ -189,10 +194,15 @@ static inline bool ns_host_guest_read(
 			return false;
 	}
 
-	out->assign(len, 0u);
+	/* Validate and resolve every 4 KiB page before allocating `out` so an
+	 * unmapped or oversized guest len cannot trigger a pre-validation DoS. */
+	struct ReadChunk {
+		const uint8_t *ptr;
+		uint32_t len;
+	};
+	std::vector<ReadChunk> chunks;
 	uint32_t cur = guest_addr;
 	uint32_t rem = len;
-	uint32_t off = 0u;
 	while (rem > 0u) {
 		const uint32_t page_rem =
 		    (uint32_t)Uc3GuestMem::kPageSize - (cur & (uint32_t)(Uc3GuestMem::kPageSize - 1u));
@@ -213,10 +223,23 @@ static inline bool ns_host_guest_read(
 			out->clear();
 			return false;
 		}
-		memcpy(out->data() + off, src, chunk);
+		if (!chunks.empty() && chunks.back().ptr + chunks.back().len == src) {
+			chunks.back().len += chunk;
+		} else {
+			ReadChunk rc;
+			rc.ptr = src;
+			rc.len = chunk;
+			chunks.push_back(rc);
+		}
 		cur += chunk;
-		off += chunk;
 		rem -= chunk;
+	}
+
+	out->resize(len);
+	uint32_t off = 0u;
+	for (size_t i = 0; i < chunks.size(); ++i) {
+		memcpy(out->data() + off, chunks[i].ptr, chunks[i].len);
+		off += chunks[i].len;
 	}
 	return true;
 #else

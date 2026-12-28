@@ -154,6 +154,11 @@ bool ns_host_recv_all_scm_deadline(int fd, uint8_t *buf, size_t len, int *out_fd
 	if (out_fd) *out_fd = -1;
 	size_t got = 0;
 	bool got_fd = false;
+#if defined(MSG_CMSG_CLOEXEC)
+	const int recv_flags = MSG_CMSG_CLOEXEC;
+#else
+	const int recv_flags = 0;
+#endif
 	auto close_captured = [&]() {
 		if (got_fd && out_fd && *out_fd >= 0) {
 			::close(*out_fd);
@@ -190,7 +195,7 @@ bool ns_host_recv_all_scm_deadline(int fd, uint8_t *buf, size_t len, int *out_fd
 		msg.msg_control = cmsg_buf;
 		msg.msg_controllen = sizeof(cmsg_buf);
 
-		const ssize_t r = ::recvmsg(fd, &msg, 0);
+		const ssize_t r = ::recvmsg(fd, &msg, recv_flags);
 		if (r < 0) {
 			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
 			close_captured();
@@ -201,6 +206,7 @@ bool ns_host_recv_all_scm_deadline(int fd, uint8_t *buf, size_t len, int *out_fd
 			return false;
 		}
 
+		bool cloexec_failed = false;
 		for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm != nullptr; cm = CMSG_NXTHDR(&msg, cm)) {
 			if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
 				if (cm->cmsg_len < CMSG_LEN(0)) continue;
@@ -210,7 +216,12 @@ bool ns_host_recv_all_scm_deadline(int fd, uint8_t *buf, size_t len, int *out_fd
 					int rx_fd = -1;
 					std::memcpy(&rx_fd, data + i * sizeof(int), sizeof(int));
 					if (rx_fd < 0) continue;
-					if (out_fd && !got_fd && !(msg.msg_flags & MSG_CTRUNC)) {
+					if (out_fd && !got_fd && !cloexec_failed && !(msg.msg_flags & MSG_CTRUNC)) {
+						if (!ns_host_set_cloexec(rx_fd)) {
+							::close(rx_fd);
+							cloexec_failed = true;
+							continue;
+						}
 						*out_fd = rx_fd;
 						got_fd = true;
 					} else {
@@ -219,7 +230,7 @@ bool ns_host_recv_all_scm_deadline(int fd, uint8_t *buf, size_t len, int *out_fd
 				}
 			}
 		}
-		if (msg.msg_flags & MSG_CTRUNC) {
+		if (cloexec_failed || (msg.msg_flags & MSG_CTRUNC)) {
 			close_captured();
 			return false;
 		}
@@ -449,11 +460,11 @@ bool HostUnixHelperSession::ensure_running(const HostUnixHelperConfig &cfg, bool
 				pid_t peer_pid = -1;
 				socklen_t plen = sizeof(peer_pid);
 				if (::getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer_pid, &plen) != 0 ||
-				    peer_pid != child) {
+				    plen != sizeof(peer_pid) || peer_pid != child) {
 					::close(fd);
 					continue;
 				}
-#elif defined(SO_PEERCRED)
+#elif defined(__linux__) && defined(SO_PEERCRED)
 				struct ucred cred {};
 				socklen_t clen = sizeof(cred);
 				if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0 ||
@@ -508,6 +519,8 @@ bool HostUnixHelperSession::send_req_recv_rsp(uint32_t msg_type, const void *req
 
 	const uint32_t eff_max = max_payload_bytes > 0u ? max_payload_bytes : max_payload_bytes_;
 	if (req_len > eff_max) return false;
+	if (req_len > 0u && !req) return false;
+	if (rsp_cap > 0u && !rsp_buf) return false;
 
 	const int eff_timeout_ms = timeout_ms > 0 ? timeout_ms : ipc_timeout_ms_;
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout_ms);
@@ -556,8 +569,10 @@ void HostUnixHelperSession::shutdown(bool try_graceful) {
 	if (try_graceful && sock_fd_ >= 0 && shutdown_msg_type_ != 0u) {
 		uint32_t rsp_type = 0u, rsp_len = 0u;
 		uint8_t rsp[16] = {};
+		const int graceful_timeout_ms = graceful_reap_ms_ > 0 ? graceful_reap_ms_ : 1500;
 		(void)send_req_recv_rsp(shutdown_msg_type_, nullptr, 0u,
-		                        rsp_type, rsp, sizeof(rsp), rsp_len, nullptr);
+		                        rsp_type, rsp, sizeof(rsp), rsp_len, nullptr,
+		                        0u, graceful_timeout_ms);
 	}
 	if (sock_fd_ >= 0) {
 		::close(sock_fd_);

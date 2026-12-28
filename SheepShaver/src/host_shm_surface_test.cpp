@@ -65,6 +65,8 @@ int test_shm_sizing_and_validate() {
 	size_t total = 0u;
 	CHECK(ns_shm_create_and_map(name, magic, w, h, &fd, &map, &total), "create_and_map valid");
 	CHECK(fd >= 0 && map != nullptr && total == ns_shm_total_bytes(w, h), "outputs valid");
+	const int shm_fd_flags = ::fcntl(fd, F_GETFD, 0);
+	CHECK(shm_fd_flags >= 0 && (shm_fd_flags & FD_CLOEXEC) != 0, "shm fd has FD_CLOEXEC");
 
 	/* Name must already be unlinked. */
 	errno = 0;
@@ -92,10 +94,18 @@ int test_shm_sizing_and_validate() {
 	 * object sized one full page short and confirm validate_fd rejects it. */
 	char short_name[64];
 	std::snprintf(short_name, sizeof(short_name), "/sstst-%ld-short", static_cast<long>(::getpid()));
+	struct ShmUnlinkGuard {
+		const char *name;
+		bool active = true;
+		~ShmUnlinkGuard() {
+			if (active) ::shm_unlink(name);
+		}
+	} short_guard{short_name, true};
 	int short_fd = ::shm_open(short_name, O_CREAT | O_EXCL | O_RDWR, 0600);
 	CHECK(short_fd >= 0, "shm_open short");
 	CHECK(total > 16384u && ::ftruncate(short_fd, static_cast<off_t>(total - 16384u)) == 0, "ftruncate short");
 	::shm_unlink(short_name);
+	short_guard.active = false;
 	CHECK(!ns_shm_validate_fd(short_fd, w, h, max_w, max_h, claimed), "truncated fd rejected");
 	::close(short_fd);
 
@@ -371,6 +381,12 @@ int test_helper_spawn_isolation_and_cleanup() {
 		HostUnixHelperSession session;
 		CHECK(session.ensure_running(cfg, nullptr), "helper script ensure_running");
 		CHECK(list_tmp_sshlp_dirs() == baseline_dirs, "mkdtemp socket dir cleaned up after connect");
+		uint32_t rsp_type = 0u, rsp_len = 0u;
+		uint8_t rsp_buf[16] = {};
+		CHECK(!session.send_req_recv_rsp(1u, nullptr, 4u, rsp_type, rsp_buf, sizeof(rsp_buf), rsp_len, nullptr),
+		      "send_req_recv_rsp rejects null req with nonzero len");
+		CHECK(!session.send_req_recv_rsp(1u, nullptr, 0u, rsp_type, nullptr, sizeof(rsp_buf), rsp_len, nullptr),
+		      "send_req_recv_rsp rejects null rsp_buf with nonzero cap");
 		session.shutdown(false);
 	}
 

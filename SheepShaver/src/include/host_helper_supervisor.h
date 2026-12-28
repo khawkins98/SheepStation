@@ -4,8 +4,15 @@
  *
  * Manages a lazily spawned child over a private 0700 Unix domain socket with
  * LOCAL_PEERPID (macOS) or SO_PEERCRED (Linux) verification, SIGTERM unmasked
- * via POSIX_SPAWN_SETSIGMASK (matching ns_term_route.h), bounded reaping, and
- * framed [u32 len_le][u32 type_le] IPC with optional SCM_RIGHTS fd passing.
+ * via POSIX_SPAWN_SETSIGMASK (matching ns_term_route.h), FD_CLOEXEC enforced
+ * on received SCM_RIGHTS FDs (via MSG_CMSG_CLOEXEC when defined plus fcntl),
+ * bounded reaping, and framed [u32 len_le][u32 type_le] IPC with optional
+ * SCM_RIGHTS fd passing.
+ *
+ * Platform note: default close-on-exec isolation of inherited parent FDs uses
+ * POSIX_SPAWN_CLOEXEC_DEFAULT + posix_spawn_file_actions_addinherit_np, which
+ * is macOS/BSD-only. If Linux helpers are added later, they will need
+ * close_range() or /proc/self/fd closing in a follow-up.
  *
  * Stateless process/socket helpers may also be reused by sandboxed workers
  * that keep their own per-session socketpair + exec isolation.

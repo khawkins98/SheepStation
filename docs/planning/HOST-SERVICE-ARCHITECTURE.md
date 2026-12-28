@@ -91,7 +91,7 @@ Provides:
 - `HostShmSurfaceHeader`: canonical 64-byte (`static_assert` verified) double-buffered header with `magic`, atomic `seq`, `active_idx`, `width`, `height`, `rowbytes`, `buf_bytes`, and `reserved[9]`.
 - Overflow-safe sizing: `ns_shm_round_page()` rounds to 16 KiB (safe on 4 KiB Linux and 16 KiB Apple Silicon pages), and `ns_shm_total_bytes()` uses 64-bit arithmetic, returning `0` on zero dimensions or overflow.
 - `ns_shm_validate_fd()`: `fstat`-before-`mmap` guard verifying backing size and file type (accepts macOS `shm_open()` `(st_mode & S_IFMT) == 0` and Linux `S_ISREG`), preventing `SIGBUS` from a truncated fd.
-- `ns_shm_create_and_map()`: creates SHM with `O_CREAT | O_EXCL | O_RDWR` (`0600`), `ftruncate`s, `mmap`s, zeroes and initializes header, and immediately unlinks the name so the backing object lives only via open fds.
+- `ns_shm_create_and_map()`: creates SHM with `O_CREAT | O_EXCL | O_RDWR` (`0600`), sets `FD_CLOEXEC`, `ftruncate`s, `mmap`s, zeroes and initializes header, and immediately unlinks the name so the backing object lives only via open fds.
 - `ns_shm_scatter_bgra_to_beargb()`: converts BGRA32-LE (`[B,G,R,A]`) into BE ARGB32 (`[A,R,G,B]`) across validated `HostGuestChunk` spans (handles arbitrary mid-row and mid-pixel splits, rejects gaps, overflow, and `>65536` chunks). On ARM64, the fast path uses NEON acceleration.
 
 ### 4. Helper Process Supervision (`host_helper_supervisor.{h,cpp}`)
@@ -103,12 +103,12 @@ Files:
 
 Provides:
 
-- Stateless utilities: `ns_host_executable_dir()`, `ns_host_set_cloexec()`, `ns_host_set_nonblock()`, `ns_host_set_nosigpipe()`, `ns_host_wait_pid_reap_bounded()` (EINTR-safe bounded wait with optional immediate `SIGKILL`), `ns_host_send_all_deadline()`, and `ns_host_recv_all_scm_deadline()` (single `SCM_RIGHTS` fd capture, closes extra fds, cleans up on `MSG_CTRUNC`).
+- Stateless utilities: `ns_host_executable_dir()`, `ns_host_set_cloexec()`, `ns_host_set_nonblock()`, `ns_host_set_nosigpipe()`, `ns_host_wait_pid_reap_bounded()` (EINTR-safe bounded wait with optional immediate `SIGKILL`), `ns_host_send_all_deadline()`, and `ns_host_recv_all_scm_deadline()` (single `SCM_RIGHTS` fd capture with `MSG_CMSG_CLOEXEC` when available plus `FD_CLOEXEC` via `fcntl`, closes extra fds, cleans up on `MSG_CTRUNC`).
 - `HostUnixHelperSession` + `HostUnixHelperConfig`: manages a lazily spawned helper over a Unix domain socket created inside a private `0700` `mkdtemp` directory (avoiding process-global `umask` mutation), spawned via `posix_spawn` with:
-  - `POSIX_SPAWN_CLOEXEC_DEFAULT` (when available) plus explicit `STDOUT_FILENO`/`STDERR_FILENO` inheritance and minimal environment scrubbing.
+  - `POSIX_SPAWN_CLOEXEC_DEFAULT` plus explicit `STDOUT_FILENO`/`STDERR_FILENO` inheritance (macOS/BSD-only; Linux would need `close_range()` or `/proc/self/fd` closing in a follow-up if Linux helpers are added) and minimal environment scrubbing.
   - `POSIX_SPAWN_SETSIGMASK` (on all POSIX platforms where defined, including macOS and Linux) copying the calling thread's mask via `pthread_sigmask` and clearing `SIGTERM` with `sigdelset`. This matches `ns_term_route.h`: on macOS the emulator blocks `SIGTERM` process-wide and `posix_spawn` does not run `pthread_atfork` handlers, so unmasking ensures spawned helpers still respond to process-group `SIGTERM`.
-  - Peer-PID verification on `accept()` using `LOCAL_PEERPID` on macOS and `SO_PEERCRED` on Linux (`cred.pid == child`).
-  - Framed `[u32 len_le][u32 type_le]` requests with optional `SCM_RIGHTS` fd passing, unexpected child restart detection (`out_restarted`), and bounded graceful-then-kill reaping on shutdown.
+  - Peer-PID verification on `accept()` using `LOCAL_PEERPID` (checking `plen == sizeof(peer_pid)`) on macOS and `SO_PEERCRED` (`__linux__`) on Linux (`cred.pid == child`).
+  - Framed `[u32 len_le][u32 type_le]` requests with optional `SCM_RIGHTS` fd passing (setting `FD_CLOEXEC` on received fds), unexpected child restart detection (`out_restarted`), and bounded graceful-then-kill reaping on shutdown (using `graceful_reap_ms_` as the graceful shutdown frame timeout).
 
 ## Adding a New Host Service
 

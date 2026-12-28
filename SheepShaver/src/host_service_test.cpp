@@ -255,6 +255,12 @@ static void test_host_guest_mem(void)
 	assert(!ns_host_guest_read(&ops, nullptr, 0x4000u, 0u, range_pol, &readback));
 	assert(!ns_host_guest_collect_write_chunks(&ops, nullptr, 0x4000u, 0u, guarded_pol, &chunks));
 
+	/* Huge unmapped read must fail validation without allocating 2 GiB upfront. */
+	assert(!ns_host_guest_read(&ops, nullptr, 0x4000u, 0x80000000u, guarded_pol, &readback));
+	assert(readback.empty());
+	assert(!ns_host_guest_read(&ops, nullptr, 0x4000u, 0x80000000u, range_pol, &readback));
+	assert(readback.empty());
+
 	/* UnClassic peer page rejection. */
 	Uc3PeerPageFilter peer;
 	peer.ranges.push_back({0x6u, 0x6u}); /* 0x6000..0x6fff */

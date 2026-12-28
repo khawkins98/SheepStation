@@ -78,6 +78,13 @@ bool ns_shm_create_and_map(const char *shm_name, uint32_t magic,
 	const int fd = ::shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, 0600);
 	if (fd < 0) return false;
 
+	const int fd_flags = ::fcntl(fd, F_GETFD, 0);
+	if (fd_flags < 0 || ::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) != 0) {
+		::close(fd);
+		::shm_unlink(shm_name);
+		return false;
+	}
+
 	if (::ftruncate(fd, static_cast<off_t>(total)) != 0) {
 		::close(fd);
 		::shm_unlink(shm_name);
@@ -189,7 +196,7 @@ HostShmScatterStatus ns_shm_scatter_bgra_to_beargb(
 					dst += adv;
 					rem -= adv;
 				} else {
-					const uint64_t px_base = rel & ~3u;
+					const uint64_t px_base = rel & ~uint64_t(3u);
 					const uint8_t *s = src_row + px_base;
 					const uint8_t be_px[4] = {s[3], s[2], s[1], s[0]};
 					const uint64_t take = std::min<uint64_t>(rem, 4u - misalign);
