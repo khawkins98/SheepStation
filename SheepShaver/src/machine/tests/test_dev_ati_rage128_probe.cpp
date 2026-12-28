@@ -9215,6 +9215,23 @@ CHECK(strstr(ring_stats,
 	CHECK(AtiRage128ProbeRead(&a, a.base + 0x10c, 4) == 0x00200088u);
 	CHECK(AtiRage128ProbeRead(&a, a.base + 0x110, 4) == 0x00200000u);
 
+	/* #275: the Rage 128 itself must report CONFIG_APER_0_BASE. ATI's QuickTime
+	 * codec adds a VRAM offset to it; all-ones wrapped 0x00338000 to guest
+	 * address 0x00337fff and iMovie's opening clip overwrote the system heap. */
+	static AtiRage128ProbeDevice r128 = {};
+	AtiRage128ProbeInit(&r128);
+	CHECK(AtiRage128ProbeRead(&r128, r128.base + 0x100, 4) == 0xffffffffu);
+	AtiRage128ProbeSetCoherentApertures(&r128, true);
+	CHECK(!r128.r100_identity);
+	CHECK(AtiRage128ProbeRead(&r128, r128.base + 0x100, 4) == 0x00000080u);
+	CHECK(AtiRage128ProbeRead(&r128, r128.base + 0x104, 4) == 0x00000082u);
+	CHECK(AtiRage128ProbeRead(&r128, r128.base + 0x100, 2) == 0xffffu);
+	/* The other R100 topology inputs were not measured on Rage 128. */
+	CHECK(AtiRage128ProbeRead(&r128, r128.base + 0x0f8, 4) == 0xffffffffu);
+	CHECK(AtiRage128ProbeRead(&r128, r128.base + 0x108, 4) == 0xffffffffu);
+	AtiRage128ProbeReset(&r128);
+	CHECK(AtiRage128ProbeRead(&r128, r128.base + 0x100, 4) == 0x00000080u);
+
 	/* CNTL_PAINT's destination-control bit inserts a packed pitch/address word
 	 * before the duplicated ARGB1555 color. Exercise it only after the fixed
 	 * launch-ledger checks above: adding a test submission to that history would

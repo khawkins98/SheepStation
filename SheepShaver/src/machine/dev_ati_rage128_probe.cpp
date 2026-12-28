@@ -8942,14 +8942,22 @@ uint64_t AtiRage128ProbeRead(void *opaque, uint32_t addr, unsigned size)
 	if (d->mem_cntl_low_byte_valid &&
 	    offset == 0x0140u && size == 1)
 		value = d->mem_cntl_low_byte_value;
-	/* CONFIG_APER_1_BASE is the only scalar register result authorized by the
-	 * coherent resource graph. Physical 0x00000082 becomes logical
-	 * 0x82000000 through the measured Apple dword helper. */
+	/* CONFIG_APER_0_BASE and CONFIG_APER_1_BASE name the two VRAM views that
+	 * the coherent resource graph maps. Physical 0x00000082 becomes logical
+	 * 0x82000000 through the measured Apple dword helper.
+	 *
+	 * APER_0 must not fall through to census all-ones (#275). ATI's QuickTime
+	 * YUV codec adds a VRAM offset to it without checking, so 0xffffffff +
+	 * 0x00338000 wrapped to guest address 0x00337fff and iMovie 2's opening
+	 * clip overwrote the system heap. Dword access only, like APER_1; this does
+	 * not model CONFIG_MEMSIZE or CONFIG_APER_SIZE on Rage 128. */
+	if (d->coherent_apertures && offset == 0x0100u && size == 4)
+		value = little_endian_reg_read(PCI_ATI_DISPLAY_BAR0_BASE, 0, size);
 	if (d->coherent_apertures && offset == 0x0104u && size == 4)
 		value = little_endian_reg_read(
 		    d->r100_identity ? PCI_ATI_R100_APER1_BASE
 		                     : PCI_ATI_DISPLAY_APER1_BASE, 0, size);
-	/* X.Org's frozen R100 path consumes these three registers as firmware/PCI
+	/* X.Org's frozen R100 path consumes these registers and APER_0 as firmware/PCI
 	 * resource inputs before it derives MC_FB_LOCATION. For the experimental
 	 * R100 identity, report the measured QD aperture geometry and this Apple
 	 * board's 32 MiB installed VRAM in
@@ -8960,8 +8968,6 @@ uint64_t AtiRage128ProbeRead(void *opaque, uint32_t addr, unsigned size)
 	if (d->r100_identity && d->coherent_apertures && size == 4) {
 		if (offset == 0x00f8u)       /* CONFIG_MEMSIZE: logical 0x02000000 */
 			value = little_endian_reg_read(PCI_ATI_R100_VRAM_SIZE, 0, size);
-		else if (offset == 0x0100u)  /* CONFIG_APER_0_BASE: logical 0x80000000 */
-			value = little_endian_reg_read(PCI_ATI_DISPLAY_BAR0_BASE, 0, size);
 		else if (offset == 0x0108u)  /* CONFIG_APER_SIZE: logical 0x04000000 */
 			value = little_endian_reg_read(PCI_ATI_R100_APER_SIZE, 0, size);
 		/* The exact NDRV reads MC_AGP_LOCATION once before programming it,
