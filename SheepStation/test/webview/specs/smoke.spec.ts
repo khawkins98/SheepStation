@@ -41,7 +41,7 @@ import { manualResizeSize, offeredManualResizeChoice } from "../manual-resize-ch
 import { nativeGoldenGuest } from "../native-guest-contract.ts";
 import { nativeServiceWitness } from "../native-nvram-witness.ts";
 import { defaultProductVmFailures } from "../vm-policy.ts";
-import { waitForGuestUiSnapshot } from "../guest-ui-snapshot.ts";
+import { finderContext, waitForGuestUiSnapshot } from "../guest-ui-snapshot.ts";
 import {
   freshAttr, freshClick, freshEnabled, freshSetValue, freshText, freshValue, waitForFreshDisplayed, waitForFreshEnabled,
 } from "../fresh-element.ts";
@@ -484,6 +484,10 @@ interface GuestUiItem {
 }
 
 interface GuestUiWindow {
+  ptr?: string;
+  active?: boolean;
+  collapsed?: boolean;
+  isDialog?: boolean;
   index: number;
   title?: string;
   items?: GuestUiItem[];
@@ -494,6 +498,7 @@ interface GuestUiWindow {
 }
 
 interface GuestUiSnapshot {
+  ticks?: number;
   nonce?: string;
   modalActive?: boolean;
   frontWindowIsDialogRecord?: boolean;
@@ -521,14 +526,14 @@ async function requestGuestUiSnapshot(dumpDir: string, timeoutMs = 3_000, foregr
 // Reuse the fail-closed Python consumer rather than implementing a weaker
 // second Process Manager validator in this WebDriver client. Run it only before
 // the workload: synchronous guest observations must not charge the pacing clock.
-function qualifiedOwner(snapshot: GuestUiSnapshot, name: string, type: string, signature: string): boolean {
+function qualifiedOwner(snapshot: GuestUiSnapshot, name: string, type: string, signature = ""): boolean {
   const e2e = path.resolve("../SheepShaver/e2e");
   const result = spawnSync(path.join(e2e, ".venv/bin/python"), ["-c", [
     "import json,sys",
     "from sse2e.uidump import validate_foreground",
     "d=json.load(sys.stdin)",
     "p=validate_foreground(d,d['nonce'])",
-    "print(json.dumps(p.named(sys.argv[1]) and p.type_hex==sys.argv[2] and p.signature_hex==sys.argv[3]))",
+    "print(json.dumps(p.named(sys.argv[1]) and p.type_hex==sys.argv[2] and (not sys.argv[3] or p.signature_hex==sys.argv[3])))",
   ].join("\n"), name, type, signature], { cwd: e2e, input: JSON.stringify(snapshot), encoding: "utf8", timeout: 5_000 });
   if (result.status !== 0) throw new Error(`Foreground UI qualification refused: ${result.stderr || result.error}`);
   return JSON.parse(result.stdout) === true && snapshot.modalActive === false
@@ -538,6 +543,20 @@ function qualifiedOwner(snapshot: GuestUiSnapshot, name: string, type: string, s
 function qualifiedFinderOwnsGuest(snapshot: GuestUiSnapshot): boolean {
   return qualifiedOwner(snapshot, "Finder", "464e4452", "4d414353")
     && ["File", "Special"].every((title) => snapshot.menuBar?.menus?.some((menu) => menu.title === title));
+}
+
+async function openFromFinder(
+  vmId: string, dump: string, parent: string, select: () => Promise<unknown>, log?: string,
+): Promise<number> {
+  const before = await requestGuestUiSnapshot(dump, 10_000, true);
+  const context = finderContext(before, qualifiedFinderOwnsGuest(before), parent);
+  await select();
+  const after = await requestGuestUiSnapshot(dump, 10_000, true);
+  finderContext(after, qualifiedFinderOwnsGuest(after), parent, context);
+  // Only APP and paired key evidence from this dispatch may witness a successful Open.
+  const cursor = log ? fs.readFileSync(log, "utf8").length : 0;
+  await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+  return cursor;
 }
 
 async function runSdl3FrameProbe(
@@ -1404,7 +1423,9 @@ describe("SheepStation packaged WebView", () => {
           // a key or click that never reached the selected guest transport.
           // This default-off producer trace records delivery without changing
           // input routing or locking out normal host input.
-          localStorage.setItem(`siliconsheep.debug-env.${id}`, JSON.stringify({ NS_VNC_INPUT_TRACE: "1" }));
+          localStorage.setItem(`siliconsheep.debug-env.${id}`, JSON.stringify({
+            NS_VNC_INPUT_TRACE: "1", NS_UI_DUMP_DIR: nativeDumpDir, NS_UI_FOREGROUND_SNAPSHOT: "1",
+          }));
         } else if (nativeDumpDir) {
           // Passive, nonce-paired service reads on both sides of authentic
           // same-PID Restart (#3360).
@@ -1417,7 +1438,7 @@ describe("SheepStation packaged WebView", () => {
           localStorage.removeItem(`siliconsheep.debug-env.${id}`);
         }
       }, vmId, ["console-optical", "console-exchange"].includes(phase),
-      phase === "console-lifecycle" ? nativeDump : "");
+      nativeDump);
       await browser.refresh();
       await browser.waitUntil(async () => (await $(`.vm-row[data-id="${vmId}"]`)).isDisplayed(), {
         timeout: 10_000,
@@ -1839,13 +1860,15 @@ describe("SheepStation packaged WebView", () => {
       const exchangeWindowBox: [number, number, number, number] = [0, 0, 430, 300];
       const desktopWindowRegion = await sampleGuestRegion(vmId, exchangeWindowBox);
       let finderOpenedExchange = false;
+      let openStart = 0;
       for (let attempt = 0; attempt < 3 && !finderOpenedExchange; attempt += 1) {
-        await typeGuestText(vmId, "NewSheep Exchange");
-        await browser.pause(2_000);
-        await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+        openStart = await openFromFinder(vmId, nativeDump, "Desktop", async () => {
+          await typeGuestText(vmId, "NewSheep Exchange");
+          await browser.pause(2_000); // Finder type-to-select pacing, no selection acknowledgement
+        }, activeLog);
         try {
           await browser.waitUntil(async () => /\[APP\] frontApp='Finder'.*title='NewSheep Exchange'/
-            .test(fs.readFileSync(activeLog, "utf8").slice(interactionLogStart)), {
+            .test(fs.readFileSync(activeLog, "utf8").slice(openStart)), {
             timeout: 10_000,
             interval: 100,
             timeoutMsg: "Finder has not yet published NewSheep Exchange",
@@ -1855,6 +1878,9 @@ describe("SheepStation packaged WebView", () => {
           // Match the dedicated packaged Exchange driver: while automount is
           // still settling, clear only Finder's partial selection and retry the
           // same semantic name. Do not click a guessed/persisted desktop slot.
+          if (attempt === 2) break;
+          const retry = await requestGuestUiSnapshot(nativeDump, 10_000, true);
+          finderContext(retry, qualifiedFinderOwnsGuest(retry), "Desktop");
           await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.escape]);
           await browser.pause(1_000);
         }
@@ -1862,7 +1888,7 @@ describe("SheepStation packaged WebView", () => {
       if (!finderOpenedExchange) {
         throw new Error("Finder did not publish NewSheep Exchange after three semantic attempts");
       }
-      const openTrace = fs.readFileSync(activeLog, "utf8").slice(interactionLogStart);
+      const openTrace = fs.readFileSync(activeLog, "utf8").slice(openStart);
       if (!translatedKeyWasPaired(openTrace, "37") || !translatedKeyWasPaired(openTrace, "1f")) {
         throw new Error("Finder volume Open did not reach the selected guest input transport");
       }
@@ -2226,13 +2252,13 @@ describe("SheepStation packaged WebView", () => {
       // guest-owned persistent state and differ across equally valid installed disks. A coordinate
       // click made this named runner fail before Command-O even though the disc was mounted and
       // readable.
-      await typeGuestText(vmId, "Mac OS 9.2.2");
-      await browser.pause(750);
-      const openGuestLogStart = fs.readFileSync(activeLog, "utf8").length;
-      await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+      const openGuestLogStart = await openFromFinder(vmId, nativeDump, "Desktop", async () => {
+        await typeGuestText(vmId, "Mac OS 9.2.2");
+        await browser.pause(750); // Finder type-to-select pacing
+      }, activeLog);
       await browser.waitUntil(async () => {
-        const trace = fs.readFileSync(activeLog, "utf8").slice(interactionTraceStart);
-        const guestAfterOpen = fs.readFileSync(activeLog, "utf8").slice(openGuestLogStart);
+        const trace = fs.readFileSync(activeLog, "utf8").slice(openGuestLogStart);
+        const guestAfterOpen = trace;
         return translatedKeyWasPaired(trace, "37")
           && translatedKeyWasPaired(trace, "1f")
           && /\[APP\] frontApp='Finder'.*title='Mac OS 9\.2\.2'/.test(guestAfterOpen);
@@ -4505,15 +4531,14 @@ describe("SheepStation packaged WebView", () => {
         if (window.title !== "Software Center" ||
             !qualifiedOwner(snapshot, "Software Center", "4150504c", "55635363")) return undefined;
       } else if (app === "Firefox") {
-        const titleOk = window.title === "Firefox" || window.title.startsWith("Firefox ");
-        const procOk = snapshot.frontProcess?.name === "Firefox" && snapshot.frontProcess?.type === "4150504c";
+        const titleOk = window.title === "Firefox" || window.title?.startsWith("Firefox ");
+        const procOk = qualifiedOwner(snapshot, "Firefox", "4150504c");
         if (!titleOk || !procOk) return undefined;
       } else if (window.title !== "UnClassic" || !qualifiedFinderOwnsGuest(snapshot)) return undefined;
       return window.contentBounds;
     };
     await browser.waitUntil(async () => !!await front(), { timeout: 45_000, timeoutMsg: "UnClassic volume window did not open" });
-    await typeSdl3Text(vmId, "s", 200);
-    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+    await openFromFinder(vmId, dump, "UnClassic", () => typeSdl3Text(vmId, "s", 200));
     const scBounds = await browser.waitUntil(() => front("Software Center"), { timeout: 45_000, timeoutMsg: "Software Center did not open" });
     const frame = await captureSdl3FramePixels(vmId, { targetWidth: 8, targetHeight: 8 });
     const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
@@ -4530,8 +4555,7 @@ describe("SheepStation packaged WebView", () => {
     await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
     await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Software Center did not return to Finder" });
 
-    await typeSdl3Text(vmId, "f", 200);
-    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+    await openFromFinder(vmId, dump, "UnClassic", () => typeSdl3Text(vmId, "f", 200));
     const ffBounds = await browser.waitUntil(() => front("Firefox"), { timeout: 60_000, timeoutMsg: "Firefox shortcut did not open" });
     const ffContent = box(ffBounds.left + 8, ffBounds.top + 8, ffBounds.right - 8, ffBounds.bottom - 24);
     await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, ffContent)).hasPixels,
