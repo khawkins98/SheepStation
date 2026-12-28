@@ -1611,6 +1611,176 @@ fn detach_exact_device(device: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What macOS reports about the image and private mountpoint named by a mount record.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+enum HostAttachment {
+    /// Proven: neither the image nor the mountpoint is attached.
+    Absent,
+    /// Exactly one attachment has both; this is its whole-disk device.
+    Exact(String),
+    /// Not provable either way, with the reason. Callers must fail closed.
+    Uncertain(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+const UNCERTAIN_OWNERSHIP: &str =
+    "ownership is uncertain and the image must not be returned to the guest";
+
+/// Read `hdiutil info -plist` output against `record`. Pure, so fixtures can cover it.
+#[cfg(any(target_os = "macos", test))]
+fn attachment_from_info(record: &serde_json::Value, info: Result<&[u8], String>) -> HostAttachment {
+    use HostAttachment::{Absent, Exact, Uncertain};
+    // hdiutil reports the path it was given, so compare resolved paths; a file that is gone can
+    // only be compared as written.
+    let resolve = |path: &str| Path::new(path).canonicalize().unwrap_or_else(|_| path.into());
+    let named = |key: &str| record[key].as_str().filter(|p| !p.is_empty()).map(resolve);
+    let (Some(image), Some(mountpoint)) = (named("image"), named("mountpoint")) else {
+        return Uncertain("the mount record does not name its image and mountpoint".into());
+    };
+    let info = match info.map(plist::from_bytes::<plist::Value>) {
+        Ok(Ok(info)) => info,
+        Ok(Err(e)) => return Uncertain(format!("hdiutil info was unreadable: {e}")),
+        Err(e) => return Uncertain(e),
+    };
+    let Some(images) = info
+        .as_dictionary()
+        .and_then(|d| d.get("images"))
+        .and_then(|v| v.as_array())
+    else {
+        return Uncertain("hdiutil info listed no images".into());
+    };
+    let mut related = 0;
+    let mut exact = None;
+    for attached in images {
+        let field = |key: &str| attached.as_dictionary().and_then(|d| d.get(key));
+        // A plain string, never a list: the RC3 helper iterated it and compared characters.
+        let Some(path) = field("image-path").and_then(|v| v.as_string()) else {
+            // It could be ours, so it rules out proof of absence and of a single owner.
+            return Uncertain("hdiutil info listed an attachment without its image".into());
+        };
+        let entities = field("system-entities").and_then(|v| v.as_array());
+        let values = |key: &'static str| {
+            entities
+                .into_iter()
+                .flatten()
+                .filter_map(move |e| e.as_dictionary()?.get(key)?.as_string())
+        };
+        let is_image = resolve(path) == image;
+        let mounts = values("mount-point").filter(|m| resolve(m) == mountpoint).count();
+        if !is_image && mounts == 0 {
+            continue;
+        }
+        related += 1;
+        // The whole disk is the detach identity; its mounted slice only proves ownership.
+        let mut disks = values("dev-entry").filter(|dev| {
+            dev.strip_prefix("/dev/disk")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if let (true, 1, Some(disk), None) = (is_image, mounts, disks.next(), disks.next()) {
+            exact = Some(disk.to_string());
+        }
+    }
+    match (related, exact) {
+        (0, _) => Absent,
+        (1, Some(disk)) => Exact(disk),
+        _ => Uncertain("could not resolve one exact device for the image and mountpoint".into()),
+    }
+}
+
+/// Whether a `ps` command listing shows an `hdiutil attach` that has not finished.
+#[cfg(any(target_os = "macos", test))]
+fn attach_in_progress(processes: &str) -> bool {
+    processes.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next().is_some_and(|w| w.rsplit('/').next() == Some("hdiutil"))
+            && words.any(|w| w == "attach")
+    })
+}
+
+/// Detach what `record` names and retire it, or keep it and fail closed.
+#[cfg(any(target_os = "macos", test))]
+fn detach_recorded(
+    state_path: &Path,
+    record: &serde_json::Value,
+    probe: impl Fn() -> HostAttachment,
+    detach: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let recorded = record["device"].as_str().unwrap_or("");
+    let detached = if recorded.starts_with("/dev/disk") {
+        // A device that is already gone (ejected in Finder, or the host restarted) makes detach
+        // fail forever, so let proof of absence retire the record.
+        detach(recorded).or_else(|e| match probe() {
+            HostAttachment::Absent => Ok(()),
+            _ => Err(e),
+        })
+    } else {
+        match probe() {
+            HostAttachment::Absent => Ok(()),
+            HostAttachment::Exact(device) => detach(&device),
+            HostAttachment::Uncertain(why) => Err(format!(
+                "private mount state has no safe exact device identity ({why})"
+            )),
+        }
+    };
+    detached.map_err(|e| format!("{e}; {UNCERTAIN_OWNERSHIP}"))?;
+    std::fs::remove_file(state_path).map_err(|e| e.to_string())
+}
+
+/// Settle the record of an attach that failed, and return the error to report.
+#[cfg(any(target_os = "macos", test))]
+fn settle_failed_attach(state_path: &Path, attachment: HostAttachment, detail: String) -> String {
+    if attachment == HostAttachment::Absent {
+        // Nothing is attached, so a leftover record would only quarantine a free image.
+        let _ = std::fs::remove_file(state_path);
+        return detail;
+    }
+    format!("{detail}; macOS may still have the image attached, so {UNCERTAIN_OWNERSHIP}")
+}
+
+/// Ask macOS who owns the image and mountpoint in `record`.
+#[cfg(target_os = "macos")]
+fn probe_host_attachment(record: &serde_json::Value) -> HostAttachment {
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+    let run = |program: &str, args: &[&str]| -> Result<Vec<u8>, String> {
+        let out = Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{program} failed: {e}"))?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(format!("{program} failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    };
+    // An app that died during attach leaves its hdiutil child running, and `hdiutil info` does not
+    // list that image until the child finishes. Look for the child FIRST: in the other order it
+    // could finish between the two checks and be missed by both. Any attach counts, because `ps`
+    // cannot tie one to this record reliably; an unrelated one only delays the answer.
+    match run("/bin/ps", &["-axo", "command="]) {
+        Ok(list) if attach_in_progress(&String::from_utf8_lossy(&list)) => {
+            return HostAttachment::Uncertain("an hdiutil attach is still running".into())
+        }
+        Ok(_) => {}
+        Err(e) => return HostAttachment::Uncertain(e),
+    }
+    let info = run("/usr/bin/hdiutil", &["info", "-plist"]);
+    let attachment = attachment_from_info(record, info.as_deref().map_err(Clone::clone));
+    if attachment != HostAttachment::Absent {
+        return attachment;
+    }
+    // Callers delete the mountpoint's folder once the record is gone. Never let that reach a live
+    // volume that hdiutil did not list.
+    let mountpoint = Path::new(record["mountpoint"].as_str().unwrap_or(""));
+    let device = |path: &Path| std::fs::symlink_metadata(path).map(|m| m.dev());
+    match (device(mountpoint), mountpoint.parent().map(device)) {
+        (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => HostAttachment::Absent,
+        (Ok(own), Some(Ok(parent))) if own == parent => HostAttachment::Absent,
+        _ => HostAttachment::Uncertain("the private mountpoint may still be mounted".into()),
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn attach_native_hfsplus(image: &Path, state_path: &Path) -> Result<(), String> {
     use std::process::Command;
@@ -1652,18 +1822,26 @@ pub fn attach_native_hfsplus(image: &Path, state_path: &Path) -> Result<(), Stri
         ])
         .arg(&mountpoint)
         .arg(image)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let _ = std::fs::remove_file(state_path);
-        return Err(format!(
-            "hdiutil attach failed: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .trim()
-        .to_string());
-    }
+        .output();
+    let out = match out {
+        Ok(out) if out.status.success() => out,
+        // hdiutil can fail, or be killed, after macOS attached the image.
+        failed => {
+            let detail = match failed {
+                Ok(out) => format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+                Err(e) => e.to_string(),
+            };
+            return Err(settle_failed_attach(
+                state_path,
+                probe_host_attachment(&record),
+                format!("hdiutil attach failed: {}", detail.trim()),
+            ));
+        }
+    };
     let stdout = String::from_utf8_lossy(&out.stdout);
     let device = stdout
         .split_whitespace()
@@ -1677,7 +1855,13 @@ pub fn attach_native_hfsplus(image: &Path, state_path: &Path) -> Result<(), Stri
     record["device"] = serde_json::Value::String(device.clone());
     record["phase"] = serde_json::Value::String("mounted".into());
     if let Err(err) = write_mount_state(state_path, &record) {
-        let _ = detach_exact_device(&device);
+        // The pre-attach record is still on disk. Keep it if the detach fails: it is the only
+        // evidence that macOS owns the image.
+        if let Err(detach) = detach_exact_device(&device) {
+            return Err(format!(
+                "could not record private mount state ({err}); {detach}; {UNCERTAIN_OWNERSHIP}"
+            ));
+        }
         let _ = std::fs::remove_file(state_path);
         return Err(format!("could not record private mount state: {err}"));
     }
@@ -1697,19 +1881,12 @@ pub fn detach_native_hfsplus(state_path: &Path) -> Result<(), String> {
     }
     let text = std::fs::read_to_string(state_path).map_err(|e| e.to_string())?;
     let record: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let device = record["device"].as_str().unwrap_or("");
-    if !device.starts_with("/dev/disk") {
-        return Err("private mount state has no safe exact device identity; ownership is uncertain and the image must not be returned to the guest".into());
-    }
     // The shell recovery test links core as a dependency, without its cfg(test).
     #[cfg(any(test, feature = "test-support"))]
     if std::env::var("NS_NATIVE_HFSPLUS_FAULT").as_deref() == Ok("detach") {
         return Err("simulated detach failure".into());
     }
-    detach_exact_device(device)
-        .map_err(|e| format!("{e}; ownership is uncertain and the image must not be returned to the guest"))?;
-    std::fs::remove_file(state_path).map_err(|e| e.to_string())?;
-    Ok(())
+    detach_recorded(state_path, &record, || probe_host_attachment(&record), detach_exact_device)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1851,6 +2028,180 @@ mod tests {
         assert_eq!(info.partition_index, Some(2));
         assert_eq!(info.partition_locked, Some(false));
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const INFO_IMAGE: &str = "/ss-no-such-dir/x.dsk";
+    const INFO_MOUNT: &str = "/ss-no-such-dir/volume";
+
+    fn mount_record(device: &str) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1, "image": INFO_IMAGE, "mountpoint": INFO_MOUNT,
+            "device": device, "phase": if device.is_empty() { "attaching" } else { "mounted" },
+        })
+    }
+
+    /// One `images` entry shaped like macOS 27 output for our own attach flags.
+    fn info_entry(image: &str, disk: &str, mount: Option<&str>) -> String {
+        let mount = mount
+            .map(|m| format!("<key>mount-point</key><string>{m}</string>"))
+            .unwrap_or_default();
+        format!(
+            "<dict><key>diskimages2</key><false/><key>hdid-pid</key><integer>10746</integer>\
+             <key>image-path</key><string>{image}</string><key>system-entities</key><array>\
+             <dict><key>content-hint</key><string>Apple_partition_scheme</string>\
+             <key>dev-entry</key><string>{disk}</string></dict>\
+             <dict><key>dev-entry</key><string>{disk}s1</string></dict>\
+             <dict><key>dev-entry</key><string>{disk}s2</string>{mount}</dict></array></dict>"
+        )
+    }
+
+    fn info_plist(entries: &[String]) -> Vec<u8> {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>framework</key><string>704</string><key>images</key><array>{}</array>\
+             </dict></plist>",
+            entries.concat()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn hdiutil_info_proves_absent_exact_or_uncertain_ownership() {
+        let read = |entries: &[String]| {
+            attachment_from_info(&mount_record(""), Ok(&info_plist(entries)))
+        };
+        let other = info_entry("/ss-other/y.dmg", "/dev/disk9", Some("/Volumes/Y"));
+        let ours = info_entry(INFO_IMAGE, "/dev/disk13", Some(INFO_MOUNT));
+
+        assert_eq!(read(&[]), HostAttachment::Absent);
+        assert_eq!(read(&[other.clone()]), HostAttachment::Absent);
+        assert_eq!(
+            read(&[other.clone(), ours.clone()]),
+            HostAttachment::Exact("/dev/disk13".into())
+        );
+
+        let pathless = "<dict><key>system-entities</key><array/></dict>".to_string();
+        for (why, entries) in [
+            ("attached but not mounted", vec![info_entry(INFO_IMAGE, "/dev/disk13", None)]),
+            (
+                "attached and mounted elsewhere",
+                vec![info_entry(INFO_IMAGE, "/dev/disk13", Some("/Volumes/X"))],
+            ),
+            (
+                "another image at our mountpoint",
+                vec![info_entry("/ss-other/y.dmg", "/dev/disk9", Some(INFO_MOUNT))],
+            ),
+            ("attached twice", vec![ours.clone(), info_entry(INFO_IMAGE, "/dev/disk14", None)]),
+            ("an attachment without a path", vec![other, pathless]),
+        ] {
+            assert!(matches!(read(&entries), HostAttachment::Uncertain(_)), "{why}");
+        }
+
+        for (why, info) in [
+            ("hdiutil failed", Err("hdiutil info failed".to_string())),
+            ("not a plist", Ok(&b"hdiutil: Resource temporarily unavailable"[..])),
+            ("no images list", Ok(&b"<plist version=\"1.0\"><dict/></plist>"[..])),
+        ] {
+            let read = attachment_from_info(&mount_record(""), info);
+            assert!(matches!(read, HostAttachment::Uncertain(_)), "{why}");
+        }
+        let nameless = serde_json::json!({"device": ""});
+        assert!(matches!(
+            attachment_from_info(&nameless, Ok(&info_plist(&[]))),
+            HostAttachment::Uncertain(_)
+        ));
+    }
+
+    #[test]
+    fn an_orphaned_hdiutil_attach_is_seen_in_the_process_list() {
+        assert!(attach_in_progress("/sbin/launchd\n/usr/bin/hdiutil attach -readwrite /x.dsk\n"));
+        assert!(!attach_in_progress("/usr/bin/hdiutil info -plist\nvim hdiutil attach\n"));
+    }
+
+    #[test]
+    fn detach_recovers_clears_or_fails_closed_from_the_mount_record() {
+        let dir = temp_dir("detach-recorded");
+        let state = dir.join("mount.json");
+        let run = |device: &str, attachment: fn() -> HostAttachment, detach_ok: bool| {
+            let record = mount_record(device);
+            write_mount_state(&state, &record).unwrap();
+            let detached = std::cell::RefCell::new(Vec::new());
+            let result = detach_recorded(&state, &record, attachment, |dev| {
+                detached.borrow_mut().push(dev.to_string());
+                if detach_ok { Ok(()) } else { Err("detach failed".into()) }
+            });
+            (result, detached.into_inner(), state.exists())
+        };
+        let absent = || HostAttachment::Absent;
+        let exact = || HostAttachment::Exact("/dev/disk13".into());
+        let unknown = || HostAttachment::Uncertain("hdiutil info failed".into());
+
+        assert_eq!(run("", exact, true), (Ok(()), vec!["/dev/disk13".into()], false));
+        assert_eq!(run("", absent, true), (Ok(()), vec![], false));
+        let (result, detached, kept) = run("", unknown, true);
+        assert!(result.unwrap_err().contains("ownership is uncertain"));
+        assert!(detached.is_empty() && kept);
+        let (result, _, kept) = run("", exact, false);
+        assert!(result.unwrap_err().contains("ownership is uncertain") && kept);
+
+        // A recorded device is detached as before. Only when that fails does proof of absence
+        // (an eject in Finder, a host restart) retire the record.
+        assert_eq!(run("/dev/disk4", unknown, true), (Ok(()), vec!["/dev/disk4".into()], false));
+        assert_eq!(run("/dev/disk4", absent, false), (Ok(()), vec!["/dev/disk4".into()], false));
+        for attachment in [exact as fn() -> HostAttachment, unknown] {
+            let (result, detached, kept) = run("/dev/disk4", attachment, false);
+            assert!(result.unwrap_err().contains("ownership is uncertain") && kept);
+            assert_eq!(detached, ["/dev/disk4"]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_attach_keeps_its_record_unless_nothing_is_attached() {
+        let dir = temp_dir("failed-attach");
+        let state = dir.join("mount.json");
+        for (attachment, keep) in [
+            (HostAttachment::Absent, false),
+            (HostAttachment::Exact("/dev/disk13".into()), true),
+            (HostAttachment::Uncertain("hdiutil info failed".into()), true),
+        ] {
+            write_mount_state(&state, &mount_record("")).unwrap();
+            let error = settle_failed_attach(&state, attachment, "hdiutil attach failed".into());
+            assert!(error.starts_with("hdiutil attach failed"));
+            assert_eq!(state.exists(), keep);
+            // `hfs_mount` keys its recovery on this phrase.
+            assert_eq!(error.contains("ownership is uncertain"), keep, "{error}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_hdiutil_detach_recovers_a_record_interrupted_before_its_device_was_saved() {
+        let dir = temp_dir("interrupted-attach");
+        let image = dir.join("work.dsk");
+        let state = dir.join("home").join("mount.json");
+        create_native_hfsplus(&image, 33_554_432, "Interrupted").unwrap();
+
+        attach_native_hfsplus(&image, &state).unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        let device = record["device"].as_str().unwrap().to_string();
+        record["device"] = "".into();
+        record["phase"] = "attaching".into();
+        write_mount_state(&state, &record).unwrap();
+        let recovered = detach_native_hfsplus(&state);
+        if recovered.is_err() {
+            detach_exact_device(&device).unwrap();
+        }
+        recovered.unwrap();
+        assert!(!state.exists());
+
+        // Nothing is attached any more, so the same record must not block the Mac.
+        write_mount_state(&state, &record).unwrap();
+        detach_native_hfsplus(&state).unwrap();
+        assert!(!state.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

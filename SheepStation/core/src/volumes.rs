@@ -1968,7 +1968,7 @@ mod tests {
                 serde_json::to_vec(&serde_json::json!({
                     "version": 1,
                     "image": image.canonicalize().unwrap(),
-                    "mountpoint": dir.join("volume"),
+                    "mountpoint": "",
                     "device": "",
                     "phase": "attaching"
                 }))
@@ -1976,8 +1976,9 @@ mod tests {
             )
             .unwrap();
             dir
-            // `home` drops here; `hfs_unmount` fails because no macOS device is attached,
-            // so `HfsHome::Drop` must keep `.exchange-hfs-home-*` and `mount.json` intact.
+            // `home` drops here; `hfs_unmount` fails because a record without its mountpoint
+            // cannot prove whether macOS still has the image, so `HfsHome::Drop` must keep
+            // `.exchange-hfs-home-*` and `mount.json` intact.
         };
         assert!(home_dir.join("mount.json").is_file());
         assert!(has_native_recovery_state(&root, &image));
