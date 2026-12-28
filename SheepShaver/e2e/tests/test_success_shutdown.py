@@ -115,9 +115,18 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
         client.close = lambda **kw: close_client("vnc-close")
         return client
 
-    guest._open_vnc = lambda **kw: runner.Vnc(**kw)
     monkeypatch.setattr(guest, "terminate", terminate)
-    monkeypatch.setattr(runner, "Vnc", open_vnc)
+    if runner is layout:
+        monkeypatch.setenv("NS_E2E_CONSOLE_TRANSPORT", "shm")
+
+        def native_console(*, console_transport):
+            assert console_transport == "shm"
+            return open_vnc()
+
+        monkeypatch.setattr(guest, "attach_console", native_console)
+    else:
+        guest._open_vnc = lambda **kw: runner.Vnc(**kw)
+        monkeypatch.setattr(runner, "Vnc", open_vnc)
     receipts = []
     monkeypatch.setattr(runner.fast_path, "receipts",
                         lambda text, **kw: receipts.append(text) or {"captured": True})
@@ -136,23 +145,24 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
             kchr_ids=[0]))
         monkeypatch.setattr(layout.drive, "_await_boot_ready", lambda *a: True)
         monkeypatch.setattr(layout.drive, "_await_ready", lambda *a: True)
-        monkeypatch.setattr(layout.modifier_gate, "_activate_finder",
-                            lambda *a: outcome not in ("failure", "cleanup-verdict"))
-        monkeypatch.setattr(layout.modifier_gate, "_close_finder_windows", lambda *a: None)
-        monkeypatch.setattr(layout, "QemuKeyClient", lambda **kw: SimpleNamespace(
-            request_qemu_extension=lambda: None, close=lambda: close_client("qemu-close")))
+
+        def prepare(*args):
+            if outcome in ("failure", "cleanup-verdict"):
+                raise TimeoutError("no Finder menu")
+
+        monkeypatch.setattr(layout, "_prepare_desktop", prepare)
         monkeypatch.setattr(layout, "_new_folder", lambda *a: None)
         monkeypatch.setattr(layout, "_enable_swiss_german", lambda *a: fail_or({}))
         monkeypatch.setattr(layout.secrets, "randbelow", lambda n: 0)
 
-        def names(path, scratch):
-            if scratch.name == "source-hfs-state":
+        def names(path):
+            if not guest.events:
                 return set()
             assert guest.poll() == 0
             guest.events.append("stopped-hfs-read")
             return set(layout.layout_fidelity.expected_names("100000").values())
 
-        monkeypatch.setattr(layout.modifier_gate, "hfs_names", names)
+        monkeypatch.setattr(layout.layout_fidelity, "folder_names", names)
     else:
         monkeypatch.setattr(runner.harness, "check_preconditions", lambda **kw: assets)
         monkeypatch.setattr(runner.scenario, "_await_boot_ready", lambda *a: True)
@@ -243,12 +253,11 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
         assert "secondary cleanup failure" in output
         if outcome == "cleanup-verdict":
             failure = {fractal: "did not become frontmost", finder: "nonexistent item did not raise",
-                       layout: "Finder never owned the menu bar"}
+                       layout: "Finder desktop not confirmed"}
             assert failure[runner] in output
     if runner is finder and (outcome.startswith("cleanup-") or outcome == "client-exception"):
         assert (tmp_path / "boot.log").read_text() == guest.log_text()
     if runner is layout:
-        assert guest.events.count("qemu-close") == 1
         report = json.loads((tmp_path / "artifacts/guest-layout-fidelity.json").read_text())
         assert report["ok"] is (outcome == "success")
         assert report["bootLogReceipts"] == {"captured": True}
@@ -259,7 +268,7 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
         if outcome.startswith("cleanup-"):
             assert report["cleanup_errors"]["process teardown"] == "secondary cleanup failure"
         if outcome == "client-exception":
-            assert set(report["cleanup_errors"]) == {"QEMU client teardown", "VNC teardown"}
+            assert set(report["cleanup_errors"]) == {"native console teardown"}
 
 
 BOOT = ("[SYSV] osVersion=0x0922\n[READY] desktop settled\n"

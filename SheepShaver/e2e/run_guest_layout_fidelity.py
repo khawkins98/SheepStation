@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Prove non-US positions, dead keys, and guest KCHR ownership end to end (#789).
 
-The QEMU Extended Key Event wire test proves which ADB position SheepShaver emits,
-but that trace cannot prove what Mac OS does with it. This scenario crosses the
-consumer boundary: Mac OS names four Finder folders, the guest shuts down cleanly,
-and the host reads the names from the stopped per-run HFS clone.
-
-The two layout arms send the *identical* German-style event (keysym ``z`` at the
-physical US-``y``/KeyY position). U.S. KCHR must write ``y``; after the Keyboard
-control panel enables Swiss German and its real keyboard menu selects it, the same
-position must write ``z``. That difference can only be owned by the guest layout.
+Native RPC sends the identical ADB position 0x10 before and after the real
+Keyboard control panel and menu switch from U.S. to Swiss German. Mac OS
+must name four Finder folders and shut down cleanly. The stopped HFS clone
+proves guest interpretation. This does not exercise any RFB wire encoding.
 """
 from __future__ import annotations
 
@@ -24,21 +19,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import run_modifier_fidelity as modifier_gate  # noqa: E402
 from sse2e import (config, disk, drive, fast_path, harness, layout_fidelity,  # noqa: E402
-                   runner, uidump)
-from sse2e.vnc import Vnc
-from sse2e.qemu_key_client import QemuKeyClient, XT  # noqa: E402
+                   finder, runner, session, uidump, waits)
+from sse2e.console_frame import RpcConsole  # noqa: E402
 from sse2e.runner import Runner  # noqa: E402
 
 EMULATOR = HERE.parent / "src" / "Unix" / "SheepShaver"
-from sse2e import ports  # noqa: E402 -- per-run port (parallel e2e)
-VNCPORT = ports.vnc_port(5955)
-
-KEYSYM_Z = ord("z")
-KEYSYM_X = ord("x")
-KEYSYM_E = ord("e")
-KEYSYM_ALT_L = 0xFFE9
 
 # The Mac OS 8.6 Keyboard control panel uses a custom list, so UI introspection
 # cannot enumerate its rows. These offsets are relative to the measured dialog
@@ -49,17 +35,61 @@ KEYSYM_ALT_L = 0xFFE9
 SWISS_GERMAN_CHECKBOX = (35, 132)
 
 
-def _new_folder(vnc: Vnc, prefix: str, send_suffix) -> None:
+def _prepare_desktop(console: RpcConsole, dump_dir: str, emulator: Runner) -> None:
+    # Plain 8.6 snapshots lack Process Manager ownership. Keep the three-sample
+    # Finder menu witness from the modifier test before sending any shortcuts.
+    stable = 0
+
+    def owns_menu(snap):
+        nonlocal stable
+        titles = {m.title for m in snap.menu_bar.menus} if snap.menu_bar else set()
+        stable = stable + 1 if finder.is_finder_owner(snap) and {"File", "Special"} <= titles else 0
+        return stable >= 3
+
+    waits.wait_for_snapshot(
+        lambda timeout: uidump.snapshot(dump_dir, timeout=timeout), owns_menu,
+        timeout=40, poll=0.5, alive=emulator.is_running, step="guest_layout_finder",
+    )
+    finder.close_to_desktop(None, vnc=console, dump_dir=dump_dir, alive=emulator.is_running)
+
+
+def _tap(console: RpcConsole, position: str) -> None:
+    # Preserve the measured key dwell and separation across the native ADB edges.
+    console.key_down(position)
+    try:
+        time.sleep(0.35)
+    finally:
+        console.key_up(position)
+    time.sleep(0.35)
+
+
+def _compose_e_acute(console: RpcConsole) -> None:
+    console.key_down("loption")
+    try:
+        _tap(console, "e")
+    finally:
+        console.key_up("loption")
+    _tap(console, "e")
+
+
+def _new_folder(console: RpcConsole, prefix: str, send_suffix) -> None:
     """Create one Finder folder whose final character is sent by the arm under test."""
-    modifier_gate._hold_command(vnc, "n")
-    time.sleep(1.5)
-    vnc.type_text(prefix, delay=0.12)
+    # Retain the Command hold across the N tap used by this 8.6 fixture.
+    console.key_down("lmeta")
+    try:
+        time.sleep(0.15)
+        console.key("n")
+        time.sleep(0.15)
+    finally:
+        console.key_up("lmeta")
+    time.sleep(2.0)
+    console.type_text(prefix, delay=0.12)
     send_suffix()
-    vnc.key("enter")
+    console.key("enter")
     time.sleep(1.0)
 
 
-def _enable_swiss_german(vnc: Vnc, dump_dir: str, emulator: Runner) -> dict[str, int]:
+def _enable_swiss_german(console: RpcConsole, dump_dir: str, emulator: Runner) -> dict[str, int]:
     """Use the real Finder and Keyboard control panel to add Swiss German."""
     for name, parent in (
         ("emu  mac", None),
@@ -67,11 +97,11 @@ def _enable_swiss_german(vnc: Vnc, dump_dir: str, emulator: Runner) -> dict[str,
         ("Control Panels", "System Folder"),
     ):
         uidump.finder_open_and_wait(
-            vnc, dump_dir, name, window_title=name, parent_title=parent,
+            console, dump_dir, name, window_title=name, parent_title=parent,
             alive=emulator.is_running,
         )
     snap = uidump.finder_open_and_wait(
-        vnc, dump_dir, "Keyboard", title_contains="Keyboard",
+        console, dump_dir, "Keyboard", title_contains="Keyboard",
         parent_title="Control Panels", alive=emulator.is_running, timeout=25.0,
     )
     panel = snap.front_window()
@@ -79,14 +109,13 @@ def _enable_swiss_german(vnc: Vnc, dump_dir: str, emulator: Runner) -> dict[str,
         raise RuntimeError("Keyboard control panel did not become the front window")
     x = panel.content_bounds.left + SWISS_GERMAN_CHECKBOX[0]
     y = panel.content_bounds.top + SWISS_GERMAN_CHECKBOX[1]
-    vnc.click(x, y, settle=1.2)
-    vnc.key("super-w")
-    time.sleep(0.8)
+    console.click(x, y, settle=1.2)
+    console.key("super-w")
 
     # Return to the desktop before using the global layout menu. Leaving Control
     # Panels frontmost would make Command-N target that window, reproducing the
     # false-consumer failure the modifier gate originally caught.
-    modifier_gate._close_finder_windows(vnc)
+    _prepare_desktop(console, dump_dir, emulator)
 
     # Selecting the menu is more deterministic than historical shortcuts:
     # Command-Space switches scripts, while Command-Option-Space varies by System.
@@ -96,16 +125,16 @@ def _enable_swiss_german(vnc: Vnc, dump_dir: str, emulator: Runner) -> dict[str,
         raise RuntimeError(
             f"layout-menu coordinate is qualified only at 800px; got {screen_width}")
     menu_x = screen_width - 105
-    vnc.open_menu_and_capture(
+    console.open_menu_and_capture(
         menu_x, str(HERE / "artifacts" / "guest-layout-menu.png"), settle=1.0)
     # This system's extra keyboard menu uses sticky click selection; unlike the
     # application pull-downs, a held drag returns to U.S. without changing KCHR.
     # Open and choose with two complete clicks, matching the measured user action.
-    vnc.click(menu_x, 10, settle=0.8)
+    console.click(menu_x, 10, settle=0.8)
     time.sleep(0.8)
-    vnc.click(menu_x - 35, 29, settle=0.8)
+    console.click(menu_x - 35, 29, settle=0.8)
     time.sleep(1.0)
-    vnc.capture(str(HERE / "artifacts" / "guest-layout-selected.png"))
+    console.capture(str(HERE / "artifacts" / "guest-layout-selected.png"))
     return {"checkbox_x": x, "checkbox_y": y, "layout_menu_x": menu_x}
 
 
@@ -128,13 +157,17 @@ def main() -> int:
               f"got {fixture_evidence!r}. The custom-list coordinate must not be "
               "generalized to another System release.")
         return 4
+    transport = session.resolve_console_transport()
+    if transport == "vnc":
+        print("UNMEASURED: guest layout requires the native ADB console (shm or rpc)")
+        return 4
     config.require_asset(assets.rom, "rom")
 
     work = Path(tempfile.mkdtemp(prefix="ss-guest-layout-"))
     # A fresh numeric nonce makes each consumer result unique while typing the
     # same under U.S. and Swiss German. Proving the names absent on the pristine
     # source closes the otherwise-valid false pass where an old run left them.
-    source_names = modifier_gate.hfs_names(fixture, work / "source-hfs-state")
+    source_names = layout_fidelity.folder_names(fixture)
     for _attempt in range(10):
         nonce = str(secrets.randbelow(900000) + 100000)
         expected = layout_fidelity.expected_names(nonce)
@@ -146,7 +179,7 @@ def main() -> int:
     run_disk = disk.copy_pristine(fixture, work)
     prefs = disk.render_prefs(
         HERE / "config" / "test.prefs.template", work / "test.prefs",
-        rom=assets.rom, disk=str(run_disk), appsdisk_line="", vncport=VNCPORT,
+        rom=assets.rom, disk=str(run_disk), appsdisk_line="", vncport=0,
     )
     problem = runner.preflight(str(run_disk))
     if problem:
@@ -156,12 +189,13 @@ def main() -> int:
     artifacts = HERE / "artifacts"
     artifacts.mkdir(exist_ok=True)
     dump_dir = tempfile.mkdtemp(prefix="ss-ui-layout-")
-    os.environ["NS_UI_DUMP_DIR"] = dump_dir
-    os.environ["NS_VNC_INPUT_TRACE"] = "1"
-
-    emulator = Runner(argv=[str(EMULATOR), "--config", str(prefs)])
+    emulator = Runner(argv=[str(EMULATOR), "--config", str(prefs)],
+                      env={**os.environ, "NS_UI_DUMP_DIR": dump_dir, "NS_ADB_KEY_TRACE": "1",
+                           "NS_INPUT_LOCKOUT": "1"})
     report: dict[str, object] = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "console_transport": transport,
+        "input": "RPC INPUT_KEY (ADB)",
         "fixture": fixture.name,
         "source_disk_size": fixture.stat().st_size,
         "fixture_evidence": {
@@ -186,54 +220,31 @@ def main() -> int:
             report["failure_reason"] = "boot timed out (no [BOOT] idle)"
             print(f"FAIL: {report['failure_reason']}")
             return 1
-        ready_marker = drive._await_ready(emulator, drive.READY_TIMEOUT)
-        report["ready_marker"] = ready_marker
-        if not ready_marker:
-            # Some known-good 8.6 boots miss the optional post-boot marker. Finder
-            # activation below remains the authoritative readiness/ownership gate.
-            time.sleep(2.0)
+        # Some 8.6 boots omit READY. The menu dwell and Desktop check still apply.
+        report["ready_marker"] = drive._await_ready(emulator, drive.READY_TIMEOUT)
 
-        vnc = runner.attach_runner_console(emulator, legacy_port=VNCPORT, vnc_factory=Vnc)
+        console = emulator.attach_console(console_transport=transport)
         try:
-            qemu = QemuKeyClient(port=VNCPORT)
             try:
-                if not modifier_gate._activate_finder(vnc, dump_dir):
-                    report["failure_reason"] = "Finder never owned the menu bar; no guest typing is valid"
-                    print(f"INCONCLUSIVE: {report['failure_reason']}")
-                    return 1
-                modifier_gate._close_finder_windows(vnc)
-                qemu.request_qemu_extension()
-
-                # German-host event under initial U.S. KCHR: physical position wins -> y.
-                _new_folder(vnc, f"{nonce}1", lambda: qemu.tap_position("KeyY", KEYSYM_Z))
-
-                # A client that never negotiates the extension remains a working control.
-                _new_folder(vnc, f"{nonce}2", lambda: qemu.tap_keysym(KEYSYM_X))
-
-                # U.S. Option-e is a dead key. The accent must remain pending until
-                # the following e and then commit as one MacRoman character.
-                def compose_e_acute() -> None:
-                    qemu.send_qemu_key(KEYSYM_ALT_L, XT["AltLeft"], True)
-                    qemu.tap_position("KeyE", KEYSYM_E)
-                    qemu.send_qemu_key(KEYSYM_ALT_L, XT["AltLeft"], False)
-                    qemu.tap_position("KeyE", KEYSYM_E)
-
-                _new_folder(vnc, f"{nonce}3", compose_e_acute)
-                report["layout_ui"] = _enable_swiss_german(vnc, dump_dir, emulator)
-
-                # Byte-for-byte the same semantic event as arm 1. Only guest KCHR changed.
-                _new_folder(vnc, f"{nonce}4", lambda: qemu.tap_position("KeyY", KEYSYM_Z))
-                vnc.capture(str(artifacts / "guest-layout-named-folders.png"))
-            finally:
-                try:
-                    qemu.close()
-                except Exception as exc:
-                    cleanup_failed("QEMU client teardown", exc)
+                _prepare_desktop(console, dump_dir, emulator)
+            except TimeoutError as exc:
+                report["failure_reason"] = f"Finder desktop not confirmed: {exc}"
+                print(f"INCONCLUSIVE: {report['failure_reason']}")
+                return 1
+            # RpcConsole resolves positions through its fixed US mapping. In
+            # particular both y taps send 0x10 even when Swiss German is active.
+            _new_folder(console, f"{nonce}1", lambda: _tap(console, "y"))
+            _new_folder(console, f"{nonce}2", lambda: _tap(console, "x"))
+            _new_folder(console, f"{nonce}3", lambda: _compose_e_acute(console))
+            report["layout_ui"] = _enable_swiss_german(console, dump_dir, emulator)
+            _prepare_desktop(console, dump_dir, emulator)
+            _new_folder(console, f"{nonce}4", lambda: _tap(console, "y"))
+            console.capture(str(artifacts / "guest-layout-named-folders.png"))
         finally:
             try:
-                vnc.close(shutdown_reactor=True)
+                console.close()
             except Exception as exc:
-                cleanup_failed("VNC teardown", exc)
+                cleanup_failed("native console teardown", exc)
 
         # All four Finder actions must complete before asking the guest to flush the clone.
         # The HFS consumer witness is read only after the process has stopped.
@@ -252,7 +263,11 @@ def main() -> int:
             print(f"FAIL: {report['failure_reason']}")
             return 1
 
-        names = modifier_gate.hfs_names(run_disk, work / "hfs-state")
+        # Legacy input paths may lack a hardware ADB summary. This diagnostic
+        # never substitutes for the four committed folder names.
+        report["adb_summary"] = next((line for line in emulator.log_text().splitlines()
+                                      if line.startswith("[ADB-KEY] summary ")), None)
+        names = layout_fidelity.folder_names(run_disk)
         verdict = layout_fidelity.classify_names(names, expected)
         report["consumer"] = {
             "ok": verdict.ok,
@@ -293,8 +308,7 @@ def main() -> int:
 
     if not ok or cleanup_errors:
         return 1
-    print("PASS: guest KCHR owns the character — identical KeyY/z events wrote "
-          "U.S. 'y' and Swiss-German 'z'; dead-key 'é' and legacy input also passed")
+    print("PASS: ADB 0x10 wrote U.S. 'y' and Swiss-German 'z'. Dead-key 'é' and KeyX passed.")
     return 0
 
 
