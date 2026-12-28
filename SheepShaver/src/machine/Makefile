@@ -46,6 +46,7 @@ TESTS += test_host_subpage_alias
 TESTS += test_ns_time_mode
 TESTS += test_ns_cpu_model
 TESTS += test_ns_term_route
+TESTS += test_mmio_bus_release
 TESTS += test_ns_term_dump_drain
 TESTS += test_ns_architecture
 TESTS += test_nw_vm_page_coord_recipe test_ns_instrument_guard test_ns_cost_verdict test_ns_tick_health test_ns_tick_live test_ns_ata_hb test_ns_arena_work test_ns_dwell_work test_ns_vector_hist test_ns_vm_cs_bracket test_ns_post_sweep_caller
@@ -179,6 +180,7 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_newworld_machine
 	./test_newworld_timer_identities
 	./test_mmio_bus
+	./test_mmio_bus_release
 	./test_mmio_span_scan
 	NS_MMIO_SPAN_FAST=1 ./test_mmio_span_scan
 	./test_mmio_span_hull cluster
@@ -587,6 +589,11 @@ test_newworld_timer_identities: tests/test_newworld_timer_identities.cpp newworl
 
 test_mmio_bus: tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h
 	$(call link_with_deps,,tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)
+
+# The same suite as shipped (-DNS_ENABLE_DIAGNOSTICS=0): a lock-rank violation is logged
+# once instead of aborting, which only this build can show.
+test_mmio_bus_release: tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h ../include/ns_diagnostics_gate.h
+	$(call link_with_deps,-DNS_ENABLE_DIAGNOSTICS=0,tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_mmio_access_pc: tests/test_mmio_access_pc.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_access_pc.h ../include/mmio_bus.h ../include/machine_profile.h
 	$(call link_with_deps,,tests/test_mmio_access_pc.cpp mmio_bus.cpp machine_profile.cpp)
