@@ -48,10 +48,14 @@ def passive_trials(driver, session, console, work, args, log):
 
     def ready(snap):
         view = snap.menu_bar.menu("View") if snap.menu_bar else None
-        listing = view.item("as List") if view else None
+        requested = "as List" if args.list_view else "as Icons"
+        modes = [view.item(name) for name in ("as Icons", "as Buttons", "as List")] if view else []
         return (uidump.qualified_finder_owner(snap)
                 and finder.front_window_matches(snap, title="Zprobe")
-                and listing is not None and bool(listing.mark_char) == args.list_view)
+                and snap.raw.get("sysVersion") == "9.2.2" and snap.nonce
+                and type(snap.raw.get("ticks")) is int
+                and modes and all(item is not None and item.mark_char ==
+                                  (0x12 if item.text == requested else 0) for item in modes))
 
     initial = driver.wait_for(ready, step="Zprobe view")
     window = initial.front_window()
