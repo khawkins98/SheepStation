@@ -179,6 +179,9 @@ For the VM-on recipe arm, quote the full `RATE` line produced by `SheepShaver/to
 
 ## 7. RC4 release checklist
 
+**RC4 is pending while this list has unticked boxes:** it is not tagged, and every unticked live
+check is open. Tick boxes here as they pass; after the release, reset the list for the next one.
+
 Tagging, publishing and deploying the website each need the maintainer's explicit go-ahead. Agents
 prepare and check, then stop. Run every live check on the final commit; a check that did not run is
 `UNMEASURED`. Record results in the release PR.
@@ -186,6 +189,9 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 **Before the tag, on the final commit**
 
 - [ ] Gates pass for every path in the release PR ([gate selection](../../CONTRIBUTING.md#build-and-gate-selection)), and CI is green.
+- [ ] Full gates on the final commit, whatever the release PR touches: `tools/gates.sh task`, plain
+      `make -C SheepShaver test-jit` and `tools/gates.sh observer-full`. The last recorded full pass
+      was on `28a743057` (28 December 2026, `test-jit` 1520/1520), before later engine merges.
 - [ ] Optimization defaults reviewed ([release review](OPTIMIZATION-STATUS.md#release-review)).
 - [ ] Rehearsal release build: `VERIFY PASS`, then the packaged app opens and boots Mac OS 9.2.2
       ([build steps](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)). Packaging

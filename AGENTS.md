@@ -24,8 +24,9 @@ rejects commits carrying one (session links expire; stripping 204 of them forced
 ## 1. Starting a session
 
 1. **What is current:** there is no status file. Run `git fetch && git log --oneline -20 origin/main`
-   for what just landed, then `gh issue list --label P0-now` and `--label P1-next` for open work. For
-   a release, use the [release checklist](docs/dev/MAINTAINER-RUNBOOK.md#7-rc4-release-checklist).
+   for what just landed, then `gh issue list --label P0-now` and `--label P1-next` for open work. Then
+   open the [release checklist](docs/dev/MAINTAINER-RUNBOOK.md#7-rc4-release-checklist): a release is
+   pending while it has unticked boxes.
    Read process docs from `origin/main` too (`git show origin/main:<path>`): a branch copy may be stale.
 2. [`docs/dev/AGENT-CONTEXT.md`](docs/dev/AGENT-CONTEXT.md) — standing machine facts, probe configs, tool index.
 3. [`docs/dev/HOW-WE-WORK.md`](docs/dev/HOW-WE-WORK.md) — **binding** process (read its first screen;
