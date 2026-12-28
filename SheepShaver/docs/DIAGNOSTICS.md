@@ -1021,6 +1021,7 @@ The census and query-return receipts retain their exact-binary scope.
 | Force interpreter (⚠ gates only the `skip_jit` decode-block lane, not `do_interpret`; aborts with `[GUEST-IJIT] FATAL route requested while NS_USE_JIT=0` on VM-on post-publish, [#1938](https://github.com/khawkins98/NewSheep/issues/1938)) | `NS_USE_JIT=0` | — |
 | Differential interp-vs-JIT verify | `NS_JIT_VERIFY=1` (+ `NS_JIT_VERIFY_PC=LO:HI`) | `[VERIFY]` (EXTREMELY slow) |
 | Disable block chaining / ROM JIT (bug isolation) | `NS_JIT_NO_CHAIN=1` / `NS_JIT_NO_ROM=1` | — |
+| Restore dispatcher exits for links beyond B range (bug isolation) | `NS_JIT_CHAIN_VENEER=0` | `[JIT-CHAIN-VENEER]` |
 | Trace compile decisions and the exact PPC source word for one block | `NS_JIT_DEBUG_PC=<hex>` | `JIT-DBG`, including `source +OFFSET op=WORD (opc=… xo=…)` before codegen |
 | Dump emitted ARM64 for a block | `NS_JIT_DUMP_ARM64=<hex>[,<hex>…]` | `[JIT-DUMP-ARM64]` |
 | Attribute an unhandled generated-code memory fault | automatic when the host PC is inside the JIT cache | `SIGSEGV` plus `a64-insn` and `a64-regs x0/x1/x19/x20`; absent for non-JIT PCs |

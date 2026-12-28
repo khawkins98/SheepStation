@@ -132,6 +132,8 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size,
     powerpc_registers *regs);
 bool ppc_jit_aarch64_test_xl_cross_chain(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2871 perf3, NS_TEST_JIT_XL_CROSS_CHAIN=1 */
+bool ppc_jit_aarch64_test_chain_veneer(uint8_t *ram, size_t size,
+    powerpc_registers *regs);   /* #275, NS_TEST_JIT_CHAIN_VENEER=1 */
 bool ppc_jit_aarch64_test_xl_high_va_handoff(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* NS_TEST_JIT_XL_HIGH_VA_HANDOFF=1 */
 bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram, size_t size,

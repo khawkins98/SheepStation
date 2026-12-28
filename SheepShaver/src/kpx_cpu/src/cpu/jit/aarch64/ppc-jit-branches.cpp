@@ -1968,7 +1968,7 @@ void emit_ras_call_epilogue(JitCompilerState &jit, uint32_t pc, uint32_t target)
 	    !jit_chain_arena_mismatch(chain_site_compile_owner_pc, target) &&
 	    !jit_chain_refuse_skip_poll_cycle(chain_site_compile_owner_pc, target)) {
 		ptrdiff_t off = 0;
-		if (jit_b_imm26_reachable(patch_loc, chain_target->chain_code, &off)) {
+		if (jit_chain_link_offset(patch_loc, chain_target->chain_code, true, &off)) {
 			reg_attempted = true;
 			struct jit_chain_site *site = record_chain_site(target, patch_loc);
 			if (site) {
@@ -1984,8 +1984,6 @@ void emit_ras_call_epilogue(JitCompilerState &jit, uint32_t pc, uint32_t target)
 				emit_direct_call = true;
 				direct_call_word = jit_encode_bl_imm26(off);
 			}
-		} else {
-			++jit_b_imm26_reach_misses;
 		}
 	}
 	if (!emit_direct_call && !reg_attempted) {
@@ -2020,7 +2018,7 @@ void emit_ras_call_epilogue(JitCompilerState &jit, uint32_t pc, uint32_t target)
 	    !jit_chain_arena_mismatch(chain_site_compile_owner_pc, ret_pc) &&
 	    !jit_chain_refuse_skip_poll_cycle(chain_site_compile_owner_pc, ret_pc)) {
 		ptrdiff_t off = 0;
-		if (jit_b_imm26_reachable(cont_patch_loc, cont_target->chain_code, &off)) {
+		if (jit_chain_link_offset(cont_patch_loc, cont_target->chain_code, true, &off)) {
 			cont_reg_attempted = true;
 			struct jit_chain_site *csite = record_chain_site(ret_pc, cont_patch_loc);
 			if (csite) {
@@ -2032,8 +2030,6 @@ void emit_ras_call_epilogue(JitCompilerState &jit, uint32_t pc, uint32_t target)
 				emit_direct_cont = true;
 				direct_cont_word = jit_encode_b_imm26(off);
 			}
-		} else {
-			++jit_b_imm26_reach_misses;
 		}
 	}
 	if (!emit_direct_cont && !cont_reg_attempted)

@@ -1039,7 +1039,8 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 							       p >= s_stub_island_start && p < s_stub_island_end;
 						};
 						s0 = (s_stub_island_start == (uint32_t *)(big_base + JIT_STUB_ISLAND_OFFSET)) &&
-						     (s_stub_island_end == (uint32_t *)(big_base + JIT_STUB_ISLAND_OFFSET + JIT_STUB_ISLAND_SIZE)) &&
+						     (s_stub_island_end == (uint32_t *)(big_base + JIT_STUB_ISLAND_OFFSET + JIT_STUB_ISLAND_SIZE) +
+						      (s_jit_chain_veneer ? JIT_CHAIN_VENEER_SLOTS : 0u)) &&
 						     (jit_cache_wp < s_stub_island_start) &&
 						     in_island(s_xl_legacy_stub) &&
 						     in_island(s_xl_miss_tramp) &&
@@ -1095,26 +1096,30 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						     s0 && memcmp(saved_island, s_stub_island_start, sizeof(saved_island)) == 0;
 
 						/* 3) Upper-half near 255 MiB: still JIT_CR_STUB_NEAR, zero BLR fallback,
-						 * and cross-half compile-time chain to blk_lo (>128 MiB apart) increments reach_misses. */
+						 * and the cross-half compile-time chain to blk_lo (>128 MiB apart) links through a
+						 * veneer (#275), or is refused and counted with NS_JIT_CHAIN_VENEER=0. */
 						jit_cache_wp = (uint32_t *)(big_base + 0x0ff00000u);
 						const uint64_t blr_before_hi = s_xl_ool_legacy_blr;
-						const uint64_t miss_before = jit_b_imm26_reach_misses;
+						const uint64_t miss_before = jit_b_imm26_reach_misses, made_before = chain_veneers_made;
+						const uint64_t far_miss = s_jit_chain_veneer ? 0u : 1u, far_made = 1u - far_miss;
 						ppc_jit_block blk_hi = {};
 						s3 = compile_mid(mid_pc_hi, blk_hi) &&
 						     blk_hi.code >= (uint32_t *)(big_base + 0x0ff00000u) &&
 						     jit_cr_stub_reach(blk_hi.code, blk_hi.code + blk_hi.code_size / 4u) == JIT_CR_STUB_NEAR &&
 						     s_xl_ool_legacy_blr == blr_before_hi &&
-						     jit_b_imm26_reach_misses == miss_before + 1u;
+						     jit_b_imm26_reach_misses == miss_before + far_miss &&
+						     chain_veneers_made == made_before + far_made;
 
-						/* 4) Deferred cross-half chain site: patch_chain_sites() rejects >128 MiB
-						 * and increments jit_b_imm26_reach_misses cleanly. */
+						/* 4) Deferred cross-half chain site: patch_chain_sites() makes the same choice.
+						 * chain-veneer-fixture.inc executes these links; this case only counts them. */
 						ppc_jit_block blk_hi2 = {}, blk_lo2 = {};
 						const bool hi2_ok = compile_mid(mid_pc_hi2, blk_hi2);
 						jit_cache_wp = (uint32_t *)(big_base + 0x00010000u);
-						const uint64_t miss_before_patch = jit_b_imm26_reach_misses;
+						const uint64_t miss_before_patch = jit_b_imm26_reach_misses, made_before_patch = chain_veneers_made;
 						s4 = hi2_ok && compile_mid(mid_pc_lo2, blk_lo2) &&
 						     blk_lo2.code < s_stub_island_start &&
-						     jit_b_imm26_reach_misses == miss_before_patch + 1u;
+						     jit_b_imm26_reach_misses == miss_before_patch + far_miss &&
+						     chain_veneers_made == made_before_patch + far_made;
 
 						/* 5) Full reset re-lays stubs in the island and rewinds wp to cache start. */
 						jit_cache_full_reset(JIT_CACHE_EXPLICIT);

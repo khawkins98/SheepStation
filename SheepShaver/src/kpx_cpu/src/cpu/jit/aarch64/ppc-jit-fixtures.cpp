@@ -8,6 +8,7 @@
 #include "content-reuse-fixture.inc"
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 #include "xl-cross-chain-fixture.inc"   /* #2871 perf3 */
+#include "chain-veneer-fixture.inc"   /* #275 NS_JIT_CHAIN_VENEER */
 #include "xl-high-va-handoff-fixture.inc"   /* NS_TEST_JIT_XL_HIGH_VA_HANDOFF */
 #include "xlate-fast-hit-fixture.inc"   /* #3174 WP6 */
 #include "xlate-stwcx-fixture.inc"      /* Wave 2 2A: stwcx. XLATE slow-exit + RO fault + CR0 */

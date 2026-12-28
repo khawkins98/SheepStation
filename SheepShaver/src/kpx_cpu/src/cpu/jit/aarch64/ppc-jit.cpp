@@ -1547,6 +1547,93 @@ static size_t jit_icache_invalidate_locs(uint32_t **locs, uint32_t count) {
 	return total_bytes;
 }
 
+/* #275 far-link veneers (NS_JIT_CHAIN_VENEER, default on; 0 restores dispatcher exits).
+ * WHY: one B/BL reaches +-128 MiB but the cache is 256 MiB, so a link between its two halves
+ * was refused and the edge paid the C dispatcher on every execution. A refused link now
+ * branches to a pool slot at the cache midpoint, and the slot is ONE word, `B target`.
+ *
+ * Safety rests on four properties; keep all four:
+ *  1. A slot is an immutable alias of one host address. It is keyed by the target's
+ *     chain_code, never by guest PC, and is never retargeted within a cache generation. Host
+ *     addresses are bump-allocated and not reused before a full reset, so a slot means what
+ *     the direct branch would have meant. Unlinking therefore stays where it was: every path
+ *     restores the SITE word, and a slot nobody branches to is unreachable.
+ *  2. B changes no register and no flag, and leaves the X30 set by a BL site alone. There is
+ *     no scratch register to prove free, and guards, polls and charges run as before.
+ *  3. The slot is written and invalidated from the icache BEFORE any site can name it. The
+ *     host's jit_cache_flush() is a no-op on macOS; jit_cache_end_write() does the work.
+ *  4. jit_bc_flush() alone (metadata rollover) keeps the code bytes, so it keeps the slots;
+ *     only emit_jit_shared_stubs(), after a rewind, starts a new pool generation.
+ * The slot cursor is NOT rewound with the cache: a nested execute() can force a reset while
+ * an outer block is still on the host stack, and its old slot should stay intact at least as
+ * long as its old target would. This does not make such a reset safe; it avoids adding to it.
+ *
+ * Bounds: up to 256 MiB, every block entry and every site below +0x0ffe0000 reaches the whole
+ * pool. In a larger cache only pairs that both reach the midpoint link. No slot or no reach
+ * leaves the old dispatcher exit, counted in reach_misses. */
+#define JIT_CHAIN_VENEER_HASH  (2u * JIT_CHAIN_VENEER_SLOTS)
+uint32_t *chain_veneer_pool = NULL;     /* NULL: switched off, or a cache <= 128 MiB */
+uint32_t chain_veneer_cursor = 0;       /* next slot to write; survives a reset */
+uint32_t chain_veneer_used = 0;         /* slots written in this generation */
+static uint16_t chain_veneer_hash[JIT_CHAIN_VENEER_HASH];   /* slot + 1; 0 = empty */
+uint64_t chain_veneers_made = 0, chain_veneers_shared = 0, chain_veneers_exhausted = 0;
+int s_jit_chain_veneer = -1;
+static bool jit_chain_veneer_enabled(void) {
+	if (__builtin_expect(s_jit_chain_veneer < 0, 0)) {
+		const char *e = getenv("NS_JIT_CHAIN_VENEER");
+		const bool from_env = (e && *e);
+		s_jit_chain_veneer = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-CHAIN-VENEER] enabled=%d slots=%u (NS_JIT_CHAIN_VENEER, #275; %s)\n",
+		        s_jit_chain_veneer, JIT_CHAIN_VENEER_SLOTS, from_env ? "env" : "default");
+	}
+	return s_jit_chain_veneer != 0;
+}
+
+/* Byte offset for the B/BL at patch_loc that reaches `target`, directly or through a slot.
+ * false: no link is possible, already counted. write_open says whether the caller holds the
+ * W^X window, which is closed to invalidate a new slot and then given back. */
+bool jit_chain_link_offset(const uint32_t *patch_loc, uint32_t *target, bool write_open,
+                           ptrdiff_t *out_off)
+{
+	if (jit_b_imm26_reachable(patch_loc, target, out_off))
+		return true;
+	if (chain_veneer_pool) {
+		uint32_t h = ((uint32_t)((uintptr_t)target >> 2) * 2654435761u) >> 17;
+		static_assert(JIT_CHAIN_VENEER_HASH == 1u << (32 - 17), "veneer hash width");
+		for (; chain_veneer_hash[h]; h = (h + 1u) & (JIT_CHAIN_VENEER_HASH - 1u)) {
+			uint32_t *slot = chain_veneer_pool + chain_veneer_hash[h] - 1;
+			if (slot + ((int32_t)(*slot << 6) >> 6) != target)
+				continue;
+			if (!jit_b_imm26_reachable(patch_loc, slot, out_off))
+				break;
+			++chain_veneers_shared;
+			return true;
+		}
+		uint32_t *slot = chain_veneer_pool + chain_veneer_cursor;
+		ptrdiff_t slot_off = 0;
+		if (chain_veneer_hash[h]) {
+			/* the target's slot exists but this site cannot reach it */
+		} else if (chain_veneer_used >= JIT_CHAIN_VENEER_SLOTS) {
+			++chain_veneers_exhausted;
+		} else if (jit_b_imm26_reachable(patch_loc, slot, out_off) &&
+		           jit_b_imm26_reachable(slot, target, &slot_off)) {
+			jit_cache_begin_write();
+			*slot = jit_encode_b_imm26(slot_off);
+			jit_cache_flush(slot, sizeof(uint32_t));
+			jit_cache_end_write(slot, sizeof(uint32_t));   /* before any site names it */
+			if (write_open)
+				jit_cache_begin_write();
+			chain_veneer_hash[h] = (uint16_t)(chain_veneer_cursor + 1u);
+			chain_veneer_cursor = (chain_veneer_cursor + 1u) % JIT_CHAIN_VENEER_SLOTS;
+			++chain_veneer_used;
+			++chain_veneers_made;
+			return true;
+		}
+	}
+	++jit_b_imm26_reach_misses;
+	return false;
+}
+
 /* When a new block is inserted at pc with chain_code, back-patch all
  * standard epilogues that were waiting to chain to this PC. */
 void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
@@ -1626,7 +1713,7 @@ void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
 			}
 #endif
 			ptrdiff_t off = 0;
-			const bool reachable = jit_b_imm26_reachable(site->patch_loc, chain_code, &off);
+			const bool reachable = jit_chain_link_offset(site->patch_loc, chain_code, write_open, &off);
 			jit_chain_owner_note_patch(site, owner_live, reachable);
 			if (reachable) {
 				if (exact_icache) {
@@ -1665,8 +1752,6 @@ void patch_chain_sites(uint32_t pc, uint32_t *chain_code) {
 				chain_sites_patched++;
 				jit_chain_note_skip_poll_edge(site->owner_pc, pc);
 				jit_chain_watch_patched(pc);
-			} else {
-				++jit_b_imm26_reach_misses;
 			}
 		}
 		prev = idx;
@@ -3965,7 +4050,7 @@ void emit_epilogue_with_pc(JitCompilerState &jit, uint32_t next_pc,int passive_t
 		    chain_target && chain_target->complete && chain_target->chain_code &&
 		    !jit_chain_refuse_skip_poll_cycle(chain_site_compile_owner_pc, next_pc)) {
 			ptrdiff_t off = 0;
-			if (jit_b_imm26_reachable(patch_loc, chain_target->chain_code, &off)) {
+			if (jit_chain_link_offset(patch_loc, chain_target->chain_code, true, &off)) {
 				/* Record BEFORE making the direct branch live so invalidation can
 				 * always find and revert it. */
 				registration_attempted = true;
@@ -3987,8 +4072,6 @@ void emit_epilogue_with_pc(JitCompilerState &jit, uint32_t next_pc,int passive_t
 					emit_direct_chain = true;
 					direct_chain_word = jit_encode_b_imm26(off);
 				}
-			} else {
-				++jit_b_imm26_reach_misses;
 			}
 		}
 		/* Runtime back-patching: if this is not already a tracked direct chain,
@@ -5495,6 +5578,9 @@ static void emit_jit_shared_stubs(JitCompilerState &jit)
 {
 	s_stub_island_start = NULL;
 	s_stub_island_end = NULL;
+	chain_veneer_pool = NULL;
+	chain_veneer_used = 0;
+	memset(chain_veneer_hash, 0, sizeof(chain_veneer_hash));
 	if (!jit_cache_base || !jit_cache_wp)
 		return;
 	/* When the code cache exceeds ARM64 +/-128 MiB B/BL reach, lay all shared
@@ -5524,6 +5610,15 @@ static void emit_jit_shared_stubs(JitCompilerState &jit)
 		jit_cache_end = saved_end;
 		s_stub_island_start = island_start;
 		s_stub_island_end = island_end;
+		if (jit_chain_veneer_enabled()) {
+			/* #275: the pool follows the stubs, and the block allocator skips both. */
+			static_assert(JIT_STUB_ISLAND_OFFSET + JIT_STUB_ISLAND_SIZE +
+			              JIT_CHAIN_VENEER_SLOTS * 4u <= 0x08000000u,
+			              "every slot must be in B reach of the cache start");
+			chain_veneer_pool = island_end;
+			s_stub_island_end = island_end + JIT_CHAIN_VENEER_SLOTS;
+			guest_probe_note_stub(chain_veneer_pool, s_stub_island_end, 0xFFFFFF0Bu);
+		}
 		return;
 	}
 	emit_ilk_ram_stub(jit);       /* #2927 C4 stage 4: after the thunk, before any block compile */
@@ -6489,6 +6584,11 @@ static void jit_chain_stats_dump(void)
 	        (unsigned long long)chain_owner_sites_stale_recycled,
 	        (unsigned long long)chain_owner_sites_reused,
 	        (unsigned long long)jit_b_imm26_reach_misses);
+	fprintf(stderr, "[JIT-CHAIN-VENEER] exit enabled=%d made=%llu shared=%llu exhausted=%llu "
+	        "reach_misses=%llu used=%u/%u\n", s_jit_chain_veneer,
+	        (unsigned long long)chain_veneers_made, (unsigned long long)chain_veneers_shared,
+	        (unsigned long long)chain_veneers_exhausted,
+	        (unsigned long long)jit_b_imm26_reach_misses, chain_veneer_used, JIT_CHAIN_VENEER_SLOTS);
 	fprintf(stderr,
 	        "[JIT-CHAIN-SKIPPOLL] edges=%llu self_loops=%llu self_refused=%llu "
 	        "cycles_refused=%llu unknown_owner=%llu of patched=%llu (#1952 #2289)\n",
@@ -6992,6 +7092,7 @@ void ppc_jit_aarch64_exit(void)
 #endif
 		s_stub_island_start = NULL;
 		s_stub_island_end = NULL;
+		chain_veneer_pool = NULL;
 		jit_cache_free(jit_cache_base, jit_cache_size);
 		jit_cache_base = NULL;
 	}
@@ -8243,7 +8344,7 @@ static bool jit_content_reuse_try(JitCompilerState &jit, uint32_t pc, const uint
         }
 #endif
         ptrdiff_t off = 0;
-        if (!jit_b_imm26_reachable(s->patch_loc, t->chain_code, &off)) continue;
+        if (!jit_chain_link_offset(s->patch_loc, t->chain_code, lo != NULL, &off)) continue;
         if (!lo) jit_cache_begin_write();
         if (lit_loc) { *lit_loc = lit_val; if (!lo || lit_loc < lo) lo = lit_loc; if (!hi || lit_loc > hi) hi = lit_loc; } // CR-MUTATION:xl-cross-lit
         *s->patch_loc = s->is_call ? jit_encode_bl_imm26(off) : jit_encode_b_imm26(off);
