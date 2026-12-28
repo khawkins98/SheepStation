@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, see the [December 26 Round 3 polish and cumulative quiet-host A/B](#december-26-round-3-polish-and-cumulative-quiet-host-ab),
+For Mac OS 9.2.2, start with the [December 28 RC4 sweep](#december-28-rc4-sweep). Earlier studies are
+the [December 26 Round 3 polish and cumulative quiet-host A/B](#december-26-round-3-polish-and-cumulative-quiet-host-ab),
 the [December 26 Round 3B JIT optimization](#december-26-round-3b-jit-optimization),
 the [December 25 Round 3A JIT optimizations](#december-25-round-3a-jit-optimizations),
 the [December 25 Round 2 JIT optimizations](#december-25-round-2-jit-optimizations),
@@ -298,7 +299,8 @@ extended sequential-base XLATE coalescing (`NS_JIT_SEQ_SPAN_EXT`), self-loop CR 
   CB-CPU`).
   Because Speedometer ran on the 9.2.1 `v02.27` VM-off profile and CINEBENCH 2003 wall time ran
   under `load5=7.8-8.8`, the Mac OS 9.2.2 `v02.28` VM-on December 20 tables below and on
-  `website/compare.html` are preserved until a full quiet-host Mac OS 9.2.2 `v02.28` sweep is run.
+  `website/compare.html` were kept until the [December 28 RC4 sweep](#december-28-rc4-sweep) replaced
+  them.
   Full details live in [DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md).
 
 ## Repeating the suite
@@ -330,7 +332,8 @@ Without `--measure` a run only checks that the workload completes. Its result sa
 runner does not OCR them.
 
 `imovie` boots the `newworld-e2e-v0228` profile. iMovie 2.0.1 hangs at launch with the product
-profile's ATI display settings. `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain
+profile's deprecated ATI Rage 128 Pro display settings. It works on Standard Display and SheepStation
+Display. `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain
 the correctness runners for those two applications.
 
 `disk-bench-apps` holds a prepared state. iTunes is set to 160 kbps MP3, with `Fixture` in its library
@@ -346,6 +349,91 @@ ffmpeg -f lavfi -i 'testsrc2=size=720x480:rate=30000/1001' \
   -pix_fmt yuv411p -c:v dvvideo -threads:v 1 -c:a pcm_s16le -ac 2 -fflags +bitexact 'Clip A.mov'
 ffmpeg -i 'Clip A.mov' -map 0:v:0 -map 0:a:0 -c:v copy -c:a pcm_s16le -f dv Fixture.dv
 ```
+
+## December 28 RC4 sweep
+
+On December 28, 2026, the RC4 engine reached Finder in **13.30 s** and duplicated the System Folder
+in **4.90 s**. We measured
+[c084464cc](https://github.com/khawkins98/SheepStation/commit/c084464cc), the engine fix in
+[PR #273](https://github.com/khawkins98/SheepStation/pull/273). It was not yet on `main`. These are not
+measurements of the packaged app.
+
+We ran Mac OS 9.2.2 with ROM `v02.28`, a G4, 256 MiB and guest VM on, on an Apple M5 with AC power.
+Every run used a private disk copy and the exclusive measurement lease. Five-minute host load was
+below 4 before and after each one. All listed runs shut down cleanly with no system error. RC4 and RC3
+were built with `NS_ENABLE_DIAGNOSTICS=0`, like the shipping engine. [Repeating the
+suite](#repeating-the-suite) describes the runner.
+
+Startup rows are medians and the rest are means. Lower times and higher scores are better.
+
+| Workload | Individual results | Summary |
+|---|---:|---:|
+| Finder startup | 13.486, 13.301, 13.259 | 13.30 s |
+| Control Strip | 15.197, 15.028, 15.205 | 15.20 s |
+| Host CPU to Control Strip | 9.35, 9.19, 9.21 | 9.21 s |
+| Finder duplicate | 4.883, 4.941, 4.870 | 4.90 s |
+| Fractal Carbon | 13,964.4, 13,727.7, 13,727.7 | 13,806.6 MFlops |
+| iTunes MP3 encode | 2.926, 2.607 | 2.77 s |
+| iMovie H.263 export | 2.533, 2.569 | 2.55 s |
+| CINEBENCH 2003 | 385, 381 | 383.0 CB-CPU |
+| CINEBENCH render | 72.133, 71.770 | 71.95 s |
+| Photoshop Unsharp Mask | 1.812, 1.808, 2.078 | 1.90 s |
+| Speedometer CPU | 256.227, 252.322, 253.198, 252.843 | 253.6 |
+| Speedometer Disk | 4.883, 4.885, 4.867, 4.924 | 4.890 |
+| Speedometer Math | 23,212.364, 23,325.792, 23,099.235, 23,339.994 | 23,244.3 |
+| Speedometer Mix, first pass | 591.645, 605.508, 628.100, 623.318 | 612.1 |
+| Speedometer FPU, first pass | 406.131, 418.451, 421.549, 413.310 | 414.9 |
+| Speedometer 8-bit QuickDraw | 92.519, 92.858, 92.235, 92.070 | 92.4 |
+| Speedometer 16-bit QuickDraw | 210.714, 211.274, 212.259, 212.326 | 211.6 |
+| Speedometer full suite | 34.755, 34.725, 34.612, 34.691 | 34.70 s |
+| MacBench Processor | 10,717, 10,779 | 10,748.0 |
+| MacBench Disk | 25,286, 25,711 | 25,498.5 |
+| MacBench Graphics | 34,293, 34,217 | 34,255.0 |
+| MacBench CD-ROM | 67,703, 68,682 | 68,192.5 |
+
+### Same-session comparison
+
+These runs used the same script, disks and host on the same night. They are a better guide to what
+changed in the engine than the December 20 figures. `main` is
+[28a743057](https://github.com/khawkins98/SheepStation/commit/28a743057), an ordinary diagnostics
+build made before the fix.
+
+| Workload | RC3 (`v1.0.0-rc.3`) | RC4 (`c084464cc`) | `main` before the fix |
+|---|---:|---:|---:|
+| Finder startup, median of 3 | 13.43 s | 13.30 s | 18.31 s |
+| Finder duplicate | 5.21, 5.17 s | 4.88, 4.94, 4.87 s | 28.54, 29.75 s |
+| Fractal Carbon | 13,727.7, 13,498.9 | 13,964.4, 13,727.7, 13,727.7 | UNMEASURED |
+| CINEBENCH 2003 | 337 (one run) | 385, 381 | UNMEASURED |
+| Speedometer Mix, first pass | 594.5 (one run) | 591.6 to 628.1 | 618.4 (one run) |
+| Speedometer 16-bit QuickDraw | 229.8 (one run) | 210.7 to 212.3 | 203.5 (one run) |
+
+- **The copy slowdown was new after RC3.** [PR #168](https://github.com/khawkins98/SheepStation/pull/168)
+  stopped the JIT from chaining a block that polls in a loop back to itself. One copy went from
+  about 43 million to 1.74 billion dispatched blocks. Startup slowed as well. Turning that one refusal
+  off in the `main` source restored the copy time. The December 26 startup times below come from
+  builds that had the problem.
+- **16-bit QuickDraw may have dropped by about 8%.** RC3 has only one run, and the cause has not been
+  found.
+- RC3 runs of Photoshop, iTunes and iMovie are UNMEASURED. The script failed on that build before
+  timing began.
+
+### Timing and output checks
+
+- **Do not compare the Speedometer Mix with the December 20 value of 870.6.** RC3 scores 594.5 with
+  this script, so the change is in the test and not in RC4. We could not reproduce the older figure
+  and do not know how that session differed. In an extra RC4 run, a second pass in the same session
+  raised the Mix from 623.7 to 802.0 and FPU from 418.8 to 472.6. The first pass includes the time
+  spent translating the test code.
+- Startup runs from process launch to the first captured frame with the menu bar and Trash.
+- Every copy held 1,855 of 1,855 items. Both MP3s, both H.263 streams and both CINEBENCH render crops
+  matched their references. All three Photoshop canvases were identical.
+- iTunes, iMovie and Photoshop use the same start and end events as on December 20. The new script
+  samples the screen more often (Photoshop about every 0.26 s; the older media runs about every 0.6 s),
+  so part of each improvement may be measurement.
+- MacBench ran at 800×600×32 and iMovie at 1024×768×32. The rest ran at 640×480×32.
+- iMovie and Fractal Carbon used Standard Display. The other rows used the deprecated ATI Rage 128 Pro
+  adapter. None used SheepStation Display, the default for new Macs.
+- QEMU and Ptolemy were not rerun. Their figures come from the earlier sessions described below.
 
 ## December 21 iMovie retest
 

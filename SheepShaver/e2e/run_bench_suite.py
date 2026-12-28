@@ -49,7 +49,7 @@ from PIL import Image, ImageChops  # noqa: E402
 import run_fractal_carbon_workload as fractal  # noqa: E402
 import run_cinebench_ab as desktop  # noqa: E402  (640x480 desktop detectors)
 from sse2e import app_runner, failure_bundle, fast_path, finder, hfs_extract  # noqa: E402
-from sse2e import journey, ocr, session, uidump, vm_policy  # noqa: E402
+from sse2e import journey, ocr, rpc, session, uidump, vm_policy  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
 # iMovie 2.0.1 stops responding at its welcome panel with the product profile's ATI Rage 128
@@ -165,7 +165,14 @@ def run_startup(out: Path, disk: Path, disc: Path | None, extra: dict[str, Any],
         try:
             pid = sess.start().emulator_pid
             start = process_start_epoch(pid)
-            console = sess.attach_console(timeout=15.0)
+            while True:     # a quiet host gets here before the emulator logs its RPC socket
+                try:
+                    console = sess.attach_console(timeout=15.0)
+                    break
+                except rpc.RpcError:
+                    if time.time() - start > 10:
+                        raise
+                    time.sleep(0.05)
             marks: dict[str, float] = {}
             frame = out / "poll.png"
             while "control_strip_s" not in marks:
