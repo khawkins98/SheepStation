@@ -2229,6 +2229,50 @@ pub(crate) fn apply_host_webview_launch_env_to_command(
     });
 }
 
+fn apply_hybrid_launch_env_to_command_with_ambient(
+    vars: &mut HashMap<String, String>,
+    cmd: &mut Command,
+    ambient_env: impl Fn(&str) -> Option<String>,
+) {
+    // Empty NS_HYBRID="" is treated as unset (matching ns_host_parse_bool_env);
+    // never let an empty caller value shadow an ambient override.
+    let caller_empty_hybrid = vars.get("NS_HYBRID").is_some_and(String::is_empty);
+    if !vars.get("NS_HYBRID").is_some_and(|v| !v.is_empty()) {
+        if let Some(val) = ambient_env("NS_HYBRID").filter(|v| !v.is_empty()) {
+            if caller_empty_hybrid {
+                vars.remove("NS_HYBRID");
+                cmd.env("NS_HYBRID", &val);
+            }
+        } else {
+            // Fail closed against stale `hybrid true` prefs when neither caller nor ambient opts in.
+            vars.insert("NS_HYBRID".to_string(), "0".to_string());
+            cmd.env("NS_HYBRID", "0");
+        }
+    }
+    for key in ["NS_HYBRID_APPROVAL_STORE", "NS_HYBRID_KILL_SWITCH"] {
+        let caller_empty = vars.get(key).is_some_and(String::is_empty);
+        if !vars.get(key).is_some_and(|v| !v.is_empty()) {
+            if let Some(val) = ambient_env(key).filter(|v| !v.is_empty()) {
+                if caller_empty {
+                    vars.remove(key);
+                }
+                cmd.env(key, &val);
+                vars.insert(key.to_string(), val);
+            } else if caller_empty {
+                vars.remove(key);
+                cmd.env_remove(key);
+            }
+        }
+    }
+}
+
+pub(crate) fn apply_hybrid_launch_env_to_command(
+    vars: &mut HashMap<String, String>,
+    cmd: &mut Command,
+) {
+    apply_hybrid_launch_env_to_command_with_ambient(vars, cmd, |k| std::env::var(k).ok());
+}
+
 pub(crate) fn verify_hosted_opengl_setting(
     profile: &VmProfile,
     binding: Option<&vm::MediaRom>,
@@ -3455,6 +3499,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         &mut resolved_env_vars,
         &mut cmd,
     );
+    apply_hybrid_launch_env_to_command(&mut resolved_env_vars, &mut cmd);
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
 
     cmd.env_remove("NS_UNCLASSIC_DIR")
@@ -3678,6 +3723,27 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             if state.signals.len() > 100 {
                                 state.signals.remove(0);
                             }
+                        }
+                    }
+                    if let Some(pending) =
+                        crate::hybrid_approvals::parse_pending_approval_line(&vm_id, &line)
+                    {
+                        if let Ok(mut states) = inspector.lock() {
+                            let state = states.entry(vm_id.clone()).or_default();
+                            state.signals.push(VmSignal {
+                                kind: "HYBRID".into(),
+                                payload: format!(
+                                    "Pending approval: {} ({})",
+                                    pending.package_id,
+                                    &pending.package_digest[..12]
+                                ),
+                            });
+                            if state.signals.len() > 100 {
+                                state.signals.remove(0);
+                            }
+                        }
+                        if let Some(app) = app_handle.as_ref() {
+                            let _ = app.emit("hybrid-pending-approval", &pending);
                         }
                     }
                     if validating_native_target && !native_target_committed {
@@ -6940,6 +7006,71 @@ mod mcp_launch_env_tests {
         assert_eq!(envs_shadow.get("NS_WEBVIEW").map(String::as_str), Some("0"));
         assert!(!envs_shadow.contains_key("NS_WEBVIEW_PROFILE_ID"));
         assert!(!vars_shadow.contains_key("NS_WEBVIEW"));
+    }
+
+    #[test]
+    fn apply_hybrid_launch_env_respects_fail_closed_defaults_and_precedence() {
+        let env_map = |cmd: &Command| -> HashMap<String, String> {
+            cmd.get_envs()
+                .filter_map(|(k, v)| {
+                    Some((k.to_str()?.to_string(), v?.to_str()?.to_string()))
+                })
+                .collect()
+        };
+
+        // Unset caller and ambient fail closed to NS_HYBRID=0 against stale prefs.
+        let mut vars_off = HashMap::new();
+        let mut cmd_off = Command::new("/usr/bin/true");
+        apply_hybrid_launch_env_to_command_with_ambient(&mut vars_off, &mut cmd_off, |_| None);
+        let envs_off = env_map(&cmd_off);
+        assert_eq!(envs_off.get("NS_HYBRID").map(String::as_str), Some("0"));
+        assert_eq!(vars_off.get("NS_HYBRID").map(String::as_str), Some("0"));
+        assert!(!envs_off.contains_key("NS_HYBRID_APPROVAL_STORE"));
+        assert!(!envs_off.contains_key("NS_HYBRID_KILL_SWITCH"));
+
+        // Explicit caller NS_HYBRID=1 wins over ambient NS_HYBRID=0; ambient store/kill-switch forward.
+        let mut vars_on = HashMap::from([("NS_HYBRID".to_string(), "1".to_string())]);
+        let mut cmd_on = Command::new("/usr/bin/true");
+        apply_hybrid_launch_env_to_command_with_ambient(&mut vars_on, &mut cmd_on, |k| match k {
+            "NS_HYBRID" => Some("0".to_string()),
+            "NS_HYBRID_APPROVAL_STORE" => Some("/tmp/store.json".to_string()),
+            "NS_HYBRID_KILL_SWITCH" => Some("1".to_string()),
+            _ => None,
+        });
+        let envs_on = env_map(&cmd_on);
+        assert!(!envs_on.contains_key("NS_HYBRID"));
+        assert_eq!(vars_on.get("NS_HYBRID").map(String::as_str), Some("1"));
+        assert_eq!(
+            envs_on.get("NS_HYBRID_APPROVAL_STORE").map(String::as_str),
+            Some("/tmp/store.json")
+        );
+        assert_eq!(
+            envs_on.get("NS_HYBRID_KILL_SWITCH").map(String::as_str),
+            Some("1")
+        );
+
+        // Empty caller values must never shadow ambient NS_HYBRID=0 or NS_HYBRID_KILL_SWITCH=1.
+        let mut vars_empty = HashMap::from([
+            ("NS_HYBRID".to_string(), String::new()),
+            ("NS_HYBRID_APPROVAL_STORE".to_string(), String::new()),
+            ("NS_HYBRID_KILL_SWITCH".to_string(), String::new()),
+        ]);
+        let mut cmd_empty = Command::new("/usr/bin/true");
+        apply_hybrid_launch_env_to_command_with_ambient(&mut vars_empty, &mut cmd_empty, |k| {
+            match k {
+                "NS_HYBRID" => Some("0".to_string()),
+                "NS_HYBRID_KILL_SWITCH" => Some("1".to_string()),
+                _ => None,
+            }
+        });
+        let envs_empty = env_map(&cmd_empty);
+        assert_eq!(envs_empty.get("NS_HYBRID").map(String::as_str), Some("0"));
+        assert!(!vars_empty.contains_key("NS_HYBRID"));
+        assert!(!vars_empty.contains_key("NS_HYBRID_APPROVAL_STORE"));
+        assert_eq!(
+            envs_empty.get("NS_HYBRID_KILL_SWITCH").map(String::as_str),
+            Some("1")
+        );
     }
 
     #[test]

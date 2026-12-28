@@ -21,6 +21,7 @@ import { escapeHtml } from "../shared/escape.ts";
 import type {
   EmulatorStatus,
   HostWebViewSettingsView,
+  HybridPolicyView,
   McpAuditEntry,
   McpEndpointInfo,
   McpPairResult,
@@ -76,6 +77,10 @@ export function appSettingsContext(): AppSettingsContext {
       statusKind: store.hostWebViewStatusKind,
       profileDraft: store.hostWebViewProfileDraft,
     },
+    hybrid: {
+      policy: store.hybridPolicy,
+      error: store.hybridPolicyError,
+    },
   };
 }
 
@@ -115,6 +120,16 @@ export async function refreshHostWebViewAppSettings(): Promise<void> {
   } catch (err) {
     store.hostWebViewSettings = null;
     store.hostWebViewError = errorMessage(err);
+  }
+}
+
+export async function refreshHybridAppSettings(): Promise<void> {
+  try {
+    store.hybridPolicy = await invoke<HybridPolicyView>("get_hybrid_policy");
+    store.hybridPolicyError = null;
+  } catch (err) {
+    store.hybridPolicy = null;
+    store.hybridPolicyError = errorMessage(err);
   }
 }
 
@@ -195,6 +210,7 @@ export async function refreshAppSettings(): Promise<void> {
   }
   await refreshMcpAppSettings();
   await refreshHostWebViewAppSettings();
+  await refreshHybridAppSettings();
   store.requestRender();
 }
 
@@ -737,6 +753,85 @@ export async function handleAppSettingsAction(
       } finally {
         store.hostWebViewBusy = false;
         store.requestRender();
+      }
+      return true;
+    }
+
+    case "hybrid-refresh-policy":
+      await refreshHybridAppSettings();
+      store.requestRender();
+      return true;
+
+    case "hybrid-toggle-kill-switch": {
+      const active = target.dataset.nextState === "on";
+      try {
+        store.hybridPolicy = await invoke<HybridPolicyView>("set_hybrid_kill_switch", { active });
+        store.hybridPolicyError = null;
+        await emit("hybrid-policy-changed", {});
+        store.requestRender();
+        showToast(active ? "Hybrid kill-switch enabled" : "Hybrid kill-switch disabled", "success", 2500);
+      } catch (err) {
+        showToast(`Could not update kill-switch: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "hybrid-revoke-entry": {
+      const packageDigest = target.dataset.digest;
+      if (!packageDigest) return true;
+      try {
+        store.hybridPolicy = await invoke<HybridPolicyView>("revoke_hybrid_entry", { packageDigest });
+        store.hybridPolicyError = null;
+        await emit("hybrid-policy-changed", {});
+        store.requestRender();
+        showToast("Package revoked", "success", 2500);
+      } catch (err) {
+        showToast(`Could not revoke package: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "hybrid-remove-entry": {
+      const packageDigest = target.dataset.digest;
+      if (!packageDigest) return true;
+      try {
+        store.hybridPolicy = await invoke<HybridPolicyView>("remove_hybrid_entry", { packageDigest });
+        store.hybridPolicyError = null;
+        await emit("hybrid-policy-changed", {});
+        store.requestRender();
+        showToast("Package entry removed", "success", 2500);
+      } catch (err) {
+        showToast(`Could not remove package entry: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "hybrid-revoke-publisher": {
+      const revTarget = target.dataset.target;
+      if (!revTarget) return true;
+      try {
+        store.hybridPolicy = await invoke<HybridPolicyView>("revoke_hybrid_publisher", { target: revTarget });
+        store.hybridPolicyError = null;
+        await emit("hybrid-policy-changed", {});
+        store.requestRender();
+        showToast("Publisher revoked", "success", 2500);
+      } catch (err) {
+        showToast(`Could not revoke publisher: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "hybrid-unrevoke-publisher": {
+      const revTarget = target.dataset.target;
+      if (!revTarget) return true;
+      try {
+        store.hybridPolicy = await invoke<HybridPolicyView>("unrevoke_hybrid_publisher", { target: revTarget });
+        store.hybridPolicyError = null;
+        await emit("hybrid-policy-changed", {});
+        store.requestRender();
+        showToast("Publisher unrevoked", "success", 2500);
+      } catch (err) {
+        showToast(`Could not unrevoke publisher: ${errorMessage(err)}`, "error", 6000);
       }
       return true;
     }

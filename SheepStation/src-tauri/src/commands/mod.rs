@@ -1,4 +1,5 @@
 pub mod host_services;
+pub mod hybrid;
 mod launch_env;
 pub mod lifecycle;
 pub mod mcp;
