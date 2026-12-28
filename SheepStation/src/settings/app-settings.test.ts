@@ -1,5 +1,47 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import { engineBadge, formatCacheSize, offersBuiltInEngine, renderAppSettings, type AppSettingsContext } from "./app-settings.ts";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  engineBadge,
+  formatCacheSize,
+  offersBuiltInEngine,
+  renderAppSettings,
+  validateHostWebViewProfileId,
+  type AppSettingsContext,
+} from "./app-settings.ts";
+
+const invokeMock = vi.fn<(...args: unknown[]) => unknown>();
+const emitMock = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
+const emitToMock = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
+const askConfirmMock = vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true);
+const showToastMock = vi.fn<(...args: unknown[]) => void>();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: (...args: unknown[]) => emitMock(...args),
+  emitTo: (...args: unknown[]) => emitToMock(...args),
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  WebviewWindow: class {
+    static async getByLabel() { return null; }
+  },
+}));
+vi.mock("../shared/ask.ts", () => ({
+  askConfirm: (...args: unknown[]) => askConfirmMock(...args),
+  askText: vi.fn(async () => null),
+}));
+vi.mock("../shared/toast.ts", () => ({
+  showToast: (...args: unknown[]) => showToastMock(...args),
+}));
+
+import {
+  applyHostWebViewSettings,
+  bindAppSettingsEvents,
+  handleAppSettingsAction,
+  refreshHostWebViewAppSettings,
+  saveHostWebViewProfileIdFromInput,
+} from "../settings-window/app-settings.ts";
+import { store } from "../state/app-store.ts";
 
 beforeAll(() => {
   // Same one DOM contract the sections suite stubs: the shared escaper delegates to a text node.
@@ -346,5 +388,321 @@ describe("UnClassic Linux Runtime settings section", () => {
     expect(html).toContain("Download &lt;failed&gt;");
     expect(html).toContain('data-unclassic="status"');
     expect(html).toContain("Check Again");
+  });
+});
+
+describe("Host Web Service settings section", () => {
+  it("renders disabled ephemeral state after MCP automation without em dashes", () => {
+    const html = renderAppSettings(context({
+      mcp: {
+        status: null,
+        clients: [],
+        audit: [],
+        filterClient: "",
+        filterVm: "",
+        vms: [],
+      },
+      hostWebView: {
+        settings: {
+          enabled: false,
+          profileId: null,
+          helperFound: true,
+          helperPath: "/Applications/SheepStation.app/Contents/MacOS/sheepstation-web-helper",
+        },
+        error: null,
+      },
+    }));
+    const mcpIdx = html.indexOf("id=\"app-settings-mcp\"");
+    const webviewIdx = html.indexOf("id=\"app-settings-host-webview\"");
+    const engineIdx = html.indexOf("id=\"app-settings-engine\"");
+    expect(mcpIdx).toBeGreaterThan(-1);
+    expect(webviewIdx).toBeGreaterThan(mcpIdx);
+    expect(engineIdx).toBeGreaterThan(webviewIdx);
+
+    const section = html.slice(webviewIdx, engineIdx);
+    expect(section).toContain("Host Web Service");
+    expect(section).toContain("Disabled");
+    expect(section).toContain("Ephemeral (forget on quit)");
+    expect(section).toContain("Ready");
+    expect(section).toContain("sheepstation-web-helper");
+    expect(section).toMatch(/data-action="host-webview-clear-profile"[^>]*disabled/);
+    expect(section).not.toContain('id="host-webview-profile-id"');
+    expect(section).not.toMatch(/—|&mdash;|&#8212;/);
+    for (const label of section.match(/<label\b[^>]*>/g) ?? []) {
+      expect(label).toMatch(/\bfor="/);
+    }
+  });
+
+  it("renders enabled ephemeral state with clear button disabled", () => {
+    const html = renderAppSettings(context({
+      hostWebView: {
+        settings: {
+          enabled: true,
+          profileId: null,
+          helperFound: true,
+          helperPath: "/opt/bin/sheepstation-web-helper",
+        },
+        error: null,
+      },
+    }));
+    expect(html).toContain('data-host-webview-badge>Enabled<');
+    expect(html).toContain('id="host-webview-enabled"');
+    expect(html).toContain("checked");
+    expect(html).toContain('<option value="ephemeral" selected>Ephemeral (forget on quit)</option>');
+    expect(html).toMatch(/data-action="host-webview-clear-profile"[^>]*disabled/);
+  });
+
+  it("renders enabled persistent state with profile input and enabled clear button", () => {
+    const html = renderAppSettings(context({
+      hostWebView: {
+        settings: {
+          enabled: true,
+          profileId: "work_1-beta",
+          helperFound: true,
+          helperPath: "/opt/bin/sheepstation-web-helper",
+        },
+        error: null,
+      },
+    }));
+    expect(html).toContain('<option value="persistent" selected>Persistent profile</option>');
+    expect(html).toContain('id="host-webview-profile-id"');
+    expect(html).toContain('value="work_1-beta"');
+    expect(html).toContain('data-action="host-webview-save-profile"');
+    expect(html).not.toMatch(/data-action="host-webview-clear-profile"[^>]*disabled/);
+  });
+
+  it("shows Missing badge and disables clear button when helper is missing", () => {
+    const html = renderAppSettings(context({
+      hostWebView: {
+        settings: {
+          enabled: true,
+          profileId: "default",
+          helperFound: false,
+          helperPath: null,
+        },
+        error: null,
+      },
+    }));
+    expect(html).toContain('data-host-webview-helper-badge>Missing<');
+    expect(html).toMatch(/data-action="host-webview-clear-profile"[^>]*disabled/);
+    expect(html).toContain("Install or configure sheepstation-web-helper");
+  });
+
+  it("renders error state and escapes error and status text", () => {
+    const html = renderAppSettings(context({
+      hostWebView: {
+        settings: null,
+        error: "corrupt <json>",
+        statusMessage: 'Profile "x" failed',
+        statusKind: "error",
+      },
+    }));
+    expect(html).toContain('data-host-webview-badge>Error<');
+    expect(html).toContain("corrupt &lt;json&gt;");
+    expect(html).toContain("Profile &quot;x&quot; failed");
+    expect(html).toContain('data-host-webview-status');
+  });
+
+  it("validates profile IDs matching backend rules", () => {
+    expect(validateHostWebViewProfileId("default")).toBeNull();
+    expect(validateHostWebViewProfileId("Work.Profile_01-beta")).toBeNull();
+    expect(validateHostWebViewProfileId("a".repeat(64))).toBeNull();
+
+    expect(validateHostWebViewProfileId("")).not.toBeNull();
+    expect(validateHostWebViewProfileId(".")).not.toBeNull();
+    expect(validateHostWebViewProfileId("..")).not.toBeNull();
+    expect(validateHostWebViewProfileId("../bad")).not.toBeNull();
+    expect(validateHostWebViewProfileId("bad space")).not.toBeNull();
+    expect(validateHostWebViewProfileId("a".repeat(65))).not.toBeNull();
+  });
+
+  it("renders profileDraft instead of reverting to saved profileId", () => {
+    const html = renderAppSettings(context({
+      hostWebView: {
+        settings: {
+          enabled: true,
+          profileId: "default",
+          helperFound: true,
+          helperPath: "/opt/bin/sheepstation-web-helper",
+        },
+        error: null,
+        profileDraft: "../unsaved",
+      },
+    }));
+    expect(html).toContain('value="../unsaved"');
+    expect(html).not.toContain('value="default"');
+
+    const emptyDraft = renderAppSettings(context({
+      hostWebView: {
+        settings: {
+          enabled: true,
+          profileId: "default",
+          helperFound: true,
+          helperPath: "/opt/bin/sheepstation-web-helper",
+        },
+        error: null,
+        profileDraft: "",
+      },
+    }));
+    expect(emptyDraft).toContain('value=""');
+  });
+});
+
+describe("Host Web Service UX race guards", () => {
+  const savedSettings = {
+    enabled: true,
+    profileId: "default",
+    helperFound: true,
+    helperPath: "/opt/bin/sheepstation-web-helper",
+  };
+
+  beforeEach(() => {
+    invokeMock.mockReset();
+    askConfirmMock.mockReset();
+    askConfirmMock.mockResolvedValue(true);
+    showToastMock.mockReset();
+    store.hostWebViewSettings = { ...savedSettings };
+    store.hostWebViewError = null;
+    store.hostWebViewBusy = false;
+    store.hostWebViewStatusMessage = null;
+    store.hostWebViewStatusKind = null;
+    store.hostWebViewProfileDraft = null;
+    store.hooks.render = () => {};
+  });
+
+  function stubProfileInput(value: string) {
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const el = {
+      value,
+      addEventListener(type: string, cb: (ev: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(cb);
+        listeners.set(type, list);
+      },
+      dispatch(type: string, ev: unknown = {}) {
+        for (const cb of listeners.get(type) ?? []) cb(ev);
+      },
+    };
+    vi.stubGlobal("document", {
+      createElement: () => {
+        let text = "";
+        return {
+          set textContent(v: string) { text = v; },
+          get innerHTML() {
+            return text
+              .replaceAll("&", "&amp;")
+              .replaceAll("<", "&lt;")
+              .replaceAll(">", "&gt;")
+              .replaceAll('"', "&quot;");
+          },
+        };
+      },
+      getElementById: (id: string) => (id === "host-webview-profile-id" ? el : null),
+    });
+    return { el, listeners };
+  }
+
+  it("preserves draft on validation error and clears it after valid save", async () => {
+    stubProfileInput("../invalid");
+    await saveHostWebViewProfileIdFromInput();
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(store.hostWebViewProfileDraft).toBe("../invalid");
+    expect(store.hostWebViewStatusKind).toBe("error");
+    expect(store.hostWebViewStatusMessage).toMatch(/Profile ID/);
+
+    const updated = { ...savedSettings, profileId: "work_2" };
+    invokeMock.mockResolvedValueOnce(updated);
+    stubProfileInput("work_2");
+    await saveHostWebViewProfileIdFromInput();
+    expect(invokeMock).toHaveBeenCalledWith("set_host_webview_settings", {
+      enabled: true,
+      profileId: "work_2",
+    });
+    expect(store.hostWebViewProfileDraft).toBeNull();
+    expect(store.hostWebViewSettings?.profileId).toBe("work_2");
+    expect(store.hostWebViewStatusKind).toBe("success");
+  });
+
+  it("guards apply and save when hostWebViewBusy is true", async () => {
+    store.hostWebViewBusy = true;
+    stubProfileInput("work_3");
+    await saveHostWebViewProfileIdFromInput();
+    await applyHostWebViewSettings(false, null, "Disabled");
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(store.hostWebViewProfileDraft).toBeNull();
+  });
+
+  it("clears draft when switching back to ephemeral", async () => {
+    store.hostWebViewProfileDraft = "unsaved_id";
+    invokeMock.mockResolvedValueOnce({ ...savedSettings, profileId: null });
+    await applyHostWebViewSettings(true, null, "Using ephemeral");
+    expect(store.hostWebViewProfileDraft).toBeNull();
+    expect(store.hostWebViewSettings?.profileId).toBeNull();
+  });
+
+  it("clears stale status and draft on refresh", async () => {
+    store.hostWebViewStatusMessage = "Old error";
+    store.hostWebViewStatusKind = "error";
+    store.hostWebViewProfileDraft = "stale";
+    invokeMock.mockResolvedValueOnce(savedSettings);
+    await refreshHostWebViewAppSettings();
+    expect(store.hostWebViewStatusMessage).toBeNull();
+    expect(store.hostWebViewStatusKind).toBeNull();
+    expect(store.hostWebViewProfileDraft).toBeNull();
+    expect(store.hostWebViewSettings).toEqual(savedSettings);
+  });
+
+  it("binds input and Enter keydown instead of blur change", async () => {
+    const { el, listeners } = stubProfileInput("default");
+    bindAppSettingsEvents();
+    expect(listeners.has("change")).toBe(false);
+    expect(listeners.has("input")).toBe(true);
+    expect(listeners.has("keydown")).toBe(true);
+
+    el.value = "typed_id";
+    el.dispatch("input", { target: el });
+    expect(store.hostWebViewProfileDraft).toBe("typed_id");
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    invokeMock.mockResolvedValueOnce({ ...savedSettings, profileId: "typed_id" });
+    el.dispatch("keydown", { key: "Enter", preventDefault: () => {} });
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledWith("set_host_webview_settings", {
+      enabled: true,
+      profileId: "typed_id",
+    });
+  });
+
+  it("keeps unsaved draft intact and warns when clearing saved browser data", async () => {
+    store.hostWebViewProfileDraft = "../bad-draft";
+    invokeMock.mockResolvedValueOnce(savedSettings);
+    await handleAppSettingsAction(
+      "host-webview-clear-profile",
+      {} as HTMLElement,
+      new Event("click"),
+    );
+    expect(askConfirmMock).toHaveBeenCalledTimes(1);
+    const modalArg = askConfirmMock.mock.calls[0]?.[0] as unknown as { body: string };
+    expect(modalArg.body).toContain("default");
+    expect(modalArg.body).toContain("unsaved profile ID draft is preserved");
+    expect(invokeMock).toHaveBeenCalledWith("clear_host_webview_profile", {
+      profileId: "default",
+    });
+    expect(store.hostWebViewProfileDraft).toBe("../bad-draft");
+  });
+
+  it("aborts clear if hostWebViewBusy becomes true while confirmation is pending", async () => {
+    askConfirmMock.mockImplementationOnce(async () => {
+      store.hostWebViewBusy = true;
+      return true;
+    });
+    await handleAppSettingsAction(
+      "host-webview-clear-profile",
+      {} as HTMLElement,
+      new Event("click"),
+    );
+    expect(askConfirmMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(store.hostWebViewBusy).toBe(true);
   });
 });

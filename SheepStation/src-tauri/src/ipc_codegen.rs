@@ -65,6 +65,7 @@ mod codegen {
         commands::mcp::{
             McpAuditEntry, McpClientGrant, McpEndpointInfo, McpPairResult, McpPairedClientView,
         },
+        host_services::HostWebViewSettingsView,
         mcp::{McpCapability, McpControlStatus, PendingConsentPrompt},
     };
 
@@ -161,6 +162,7 @@ mod codegen {
         mcp_cap: McpCapability,
         mcp_prompt: PendingConsentPrompt,
         mcp_ctrl: McpControlStatus,
+        host_webview: HostWebViewSettingsView,
     ) {
         let MediaRom {
             path: _, family: _, asset: _, sha256: _, md5: _, source_path: _, source_size: _,
@@ -497,6 +499,9 @@ mod codegen {
             vm_id: _, active: _, client_id: _, client_name: _, paused_by_user: _,
             manually_paused: _, paused_reason: _,
         } = mcp_ctrl;
+        let HostWebViewSettingsView {
+            enabled: _, profile_id: _, helper_found: _, helper_path: _,
+        } = host_webview;
     }
 
     #[cfg(feature = "ui-test")]
@@ -712,6 +717,9 @@ mod codegen {
         CommandDef { name: "mcp_query_audit", args_ts: "{ clientId?: string | null; vmId?: string | null; limit?: number | null }", result_ts: "McpAuditEntry[]" },
         CommandDef { name: "mcp_clear_audit", args_ts: "void", result_ts: "void" },
         CommandDef { name: "mcp_export_audit", args_ts: "{ clientId?: string | null; vmId?: string | null }", result_ts: "boolean" },
+        CommandDef { name: "get_host_webview_settings", args_ts: "void", result_ts: "HostWebViewSettingsView" },
+        CommandDef { name: "set_host_webview_settings", args_ts: "{ enabled: boolean; profileId?: string | null }", result_ts: "HostWebViewSettingsView" },
+        CommandDef { name: "clear_host_webview_profile", args_ts: "{ profileId: string }", result_ts: "HostWebViewSettingsView" },
         CommandDef { name: "ui_acceptance_identity", args_ts: "void", result_ts: "UiAcceptanceIdentity" },
         CommandDef { name: "ui_test_send_sdl3_pointer", args_ts: "{ id: string; x: number; y: number }", result_ts: "void" },
         CommandDef { name: "ui_test_send_sdl3_button", args_ts: "{ id: string; button: number; down: boolean }", result_ts: "void" },
@@ -1640,6 +1648,13 @@ export interface McpControlStatus {
   pausedByUser: boolean;
   manuallyPaused: boolean;
   pausedReason: string | null;
+}
+
+export interface HostWebViewSettingsView {
+  enabled: boolean;
+  profileId?: string | null;
+  helperFound: boolean;
+  helperPath?: string | null;
 }
 
 export interface IpcCommandMap {

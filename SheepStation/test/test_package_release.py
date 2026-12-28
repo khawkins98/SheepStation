@@ -2671,5 +2671,150 @@ class DocumentTypesAndHelperBanTests(unittest.TestCase):
         self.assertTrue(any("CFBundleDocumentTypes" in p for p in pr.helper_bundle_problems(app)))
 
 
+class HostServiceHelperStagingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ss-host-svc-pkg-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _write_exec(self, path: Path, content: bytes = MACHO_BYTES) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o755)
+        return path
+
+    def test_discover_and_stage_webview_helper_when_absent_and_present(self):
+        emu_dir = self.tmp / "engine"
+        emulator = self._write_exec(emu_dir / "SheepShaver")
+
+        # Absent optional helper returns empty dicts.
+        exes, files = pr.discover_host_service_helpers(emulator)
+        self.assertEqual(exes, {})
+        self.assertEqual(files, {})
+
+        # Non-executable web helper is ignored.
+        web_helper = emu_dir / pr.WEBVIEW_HELPER_NAME
+        web_helper.write_bytes(MACHO_BYTES)
+        web_helper.chmod(0o644)
+        exes, files = pr.discover_host_service_helpers(emulator)
+        self.assertEqual(exes, {})
+        self.assertEqual(files, {})
+
+        # Executable web helper is discovered and staged inside Helper.app/Contents/MacOS/.
+        web_helper.chmod(0o755)
+        exes, files = pr.discover_host_service_helpers(emulator)
+        self.assertEqual(exes, {pr.WEBVIEW_HELPER_REL: web_helper})
+        self.assertEqual(files, {})
+
+        stage_dir = self.tmp / "stage"
+        with patch.object(pr, "run", return_value=""):
+            staged = pr.stage(
+                pr.Plan(executable=emulator),
+                stage_dir,
+                helper_extra_executables={
+                    pr.WEBVIEW_HELPER_REL: pr.Plan(executable=web_helper),
+                },
+            )
+        self.assertIn(pr.WEBVIEW_HELPER_REL, staged)
+        self.assertEqual(staged[pr.WEBVIEW_HELPER_REL].stat().st_mode & 0o777, 0o755)
+
+    def test_discover_refuses_helper_missing_required_sibling_file(self):
+        emu_dir = self.tmp / "engine"
+        emulator = self._write_exec(emu_dir / "SheepShaver")
+        self._write_exec(emu_dir / "example-helper")
+        spec = pr.HostServiceHelperSpec(
+            binary_name="example-helper",
+            bundle_rel=f"{pr.HELPER_CONTENTS_REL}/MacOS/example-helper",
+            verify_label="example-helper",
+            entitlements=self.tmp / "example.entitlements",
+            required_sibling_files=("example.policy",),
+        )
+        with self.assertRaises(pr.PackagingError):
+            pr.discover_host_service_helpers(emulator, specs=(spec,))
+
+        policy = emu_dir / "example.policy"
+        policy.write_text("policy\n")
+        exes, files = pr.discover_host_service_helpers(emulator, specs=(spec,))
+        self.assertEqual(exes, {spec.bundle_rel: emu_dir / "example-helper"})
+        self.assertEqual(files, {f"{pr.HELPER_CONTENTS_REL}/MacOS/example.policy": policy})
+
+    def test_sign_and_entitlement_checks_cover_webview_helper(self):
+        app = self.tmp / "SheepStation.app"
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
+        self._write_exec(contents / "MacOS" / "SheepStation")
+        self._write_exec(contents / pr.HELPER_BINARY_REL)
+        self._write_exec(contents / pr.WEBVIEW_HELPER_REL)
+        (contents / pr.HELPER_RESOURCES_REL / "icon.icns").write_bytes(b"icns")
+        (contents / pr.HELPER_PLIST_REL).write_bytes(pr.helper_info_plist(version="1.0.0"))
+        self.assertEqual(pr.helper_bundle_problems(app), [])
+
+        wv_ents_file = self.tmp / "webview_helper.entitlements"
+        wv_ents_file.write_bytes(plistlib.dumps({pr.JIT_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML))
+
+        calls: list[list[str]] = []
+        pr.sign_app_bottom_up(
+            app,
+            identity="-",
+            host_service_entitlements={pr.WEBVIEW_HELPER_REL: wv_ents_file},
+            runner=lambda argv: calls.append(argv) or "",
+        )
+        signed = [
+            (Path(c[-1]).relative_to(app).as_posix() if Path(c[-1]) != app else ".", c)
+            for c in calls
+        ]
+        targets = [t for t, _ in signed]
+        self.assertEqual(targets, [
+            f"Contents/{pr.WEBVIEW_HELPER_REL}",
+            f"Contents/{pr.HELPER_BINARY_REL}",
+            f"Contents/{pr.HELPER_BUNDLE_REL}",
+            ".",
+        ])
+        self.assertIn(str(wv_ents_file), signed[0][1])
+
+        helper_xml = plistlib.dumps(plistlib.loads(pr.HELPER_ENTITLEMENTS.read_bytes()), fmt=plistlib.FMT_XML).decode()
+        outer_xml = plistlib.dumps(plistlib.loads(pr.OUTER_ENTITLEMENTS.read_bytes()), fmt=plistlib.FMT_XML).decode()
+        wv_ok_xml = plistlib.dumps({pr.JIT_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML).decode()
+        empty_xml = plistlib.dumps({}, fmt=plistlib.FMT_XML).decode()
+
+        def make_runner(mapping):
+            def runner(argv, **_kw):
+                target = Path(argv[-1])
+                key = "." if target == app else target.relative_to(app).as_posix()
+                return subprocess.CompletedProcess(argv, 0, stdout=mapping.get(key, empty_xml), stderr="")
+            return runner
+
+        ok_map = {
+            ".": outer_xml,
+            "Contents/MacOS/SheepStation": outer_xml,
+            f"Contents/{pr.HELPER_BINARY_REL}": helper_xml,
+            f"Contents/{pr.HELPER_BUNDLE_REL}": helper_xml,
+            f"Contents/{pr.WEBVIEW_HELPER_REL}": wv_ok_xml,
+        }
+        self.assertEqual(pr.entitlement_problems(app, runner=make_runner(ok_map)), [])
+
+        # Missing allow-jit is rejected on webview helper.
+        no_jit = dict(ok_map, **{f"Contents/{pr.WEBVIEW_HELPER_REL}": empty_xml})
+        self.assertTrue(
+            any(pr.JIT_ENTITLEMENT_KEY in p for p in pr.entitlement_problems(app, runner=make_runner(no_jit)))
+        )
+
+        # allow-unsigned-executable-memory, hypervisor, and media entitlements remain forbidden.
+        for forbidden in (
+            pr.DISALLOWED_JIT_ENTITLEMENT_KEY,
+            pr.HYPERVISOR_ENTITLEMENT_KEY,
+            *pr.MEDIA_ENTITLEMENT_KEYS,
+        ):
+            bad_xml = plistlib.dumps({
+                pr.JIT_ENTITLEMENT_KEY: True,
+                forbidden: True,
+            }, fmt=plistlib.FMT_XML).decode()
+            bad_map = dict(ok_map, **{f"Contents/{pr.WEBVIEW_HELPER_REL}": bad_xml})
+            self.assertTrue(
+                any(forbidden in p for p in pr.entitlement_problems(app, runner=make_runner(bad_map))),
+                f"expected entitlement_problems to reject {forbidden}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

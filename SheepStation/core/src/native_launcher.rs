@@ -576,7 +576,11 @@ pub fn build_direct_managed_command(
         for (k, v) in vars {
             if v.is_empty() {
                 merged.remove(k);
-                explicit_empty_keys.push(k.clone());
+                // Empty NS_WEBVIEW="" is treated as unset (matching ns_host_parse_bool_env);
+                // forwarding it via cmd.env("NS_WEBVIEW", "") would shadow ambient NS_WEBVIEW=0.
+                if k != "NS_WEBVIEW" {
+                    explicit_empty_keys.push(k.clone());
+                }
             } else {
                 merged.insert(k.clone(), v.clone());
             }
@@ -865,6 +869,52 @@ mod tests {
             installed_envs.get("NS_M18_ATAPI_DEVICE").and_then(|v| v.as_deref()),
             Some("1")
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_empty_webview_profile_is_forwarded_while_empty_ns_webview_is_not() {
+        let dir = std::env::temp_dir().join(format!("ss-wv-empty-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let vars = HashMap::from([
+            ("NS_WEBVIEW_PROFILE_ID".to_string(), String::new()),
+            ("NS_WEBVIEW".to_string(), String::new()),
+        ]);
+        let cmd = build_direct_managed_command(
+            std::process::id(),
+            Path::new("/bin/SheepShaver"),
+            "newworld-native-product-v0228",
+            &dir,
+            Some("/tmp/system.dsk"),
+            None,
+            false,
+            None,
+            None,
+            false,
+            false,
+            vm::ConsoleTransport::Sdl3,
+            "WebViewEnvTest",
+            Some(&vars),
+            None,
+        )
+        .unwrap();
+        let envs: HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("NS_WEBVIEW_PROFILE_ID").and_then(|v| v.as_deref()),
+            Some("")
+        );
+        assert_eq!(envs.get("NS_WEBVIEW"), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

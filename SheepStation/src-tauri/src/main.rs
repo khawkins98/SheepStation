@@ -279,7 +279,10 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::mcp::mcp_resume_control,
             commands::mcp::mcp_query_audit,
             commands::mcp::mcp_clear_audit,
-            commands::mcp::mcp_export_audit
+            commands::mcp::mcp_export_audit,
+            commands::host_services::get_host_webview_settings,
+            commands::host_services::set_host_webview_settings,
+            commands::host_services::clear_host_webview_profile
             $(, $extra)*
         ]
     };
