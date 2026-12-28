@@ -40,6 +40,7 @@ function makeAppSettingsContext(overrides: Partial<AppSettingsContext> = {}): Ap
 
 function makePolicy(overrides: Partial<HybridPolicyView> = {}): HybridPolicyView {
   return {
+    hybridEnabled: false,
     storePath: "/Users/test/Library/Application Support/SheepStation/hybrid-approvals.json",
     exists: true,
     killSwitchJson: false,
@@ -161,6 +162,8 @@ describe("Settings -> Hybrid Applications", () => {
     }));
 
     expect(html).toContain("Hybrid Applications");
+    expect(html).toContain('id="hybrid-enabled"');
+    expect(html).toContain('data-hybrid-policy-badge>Disabled<');
     expect(html).toContain('data-action="hybrid-toggle-kill-switch"');
     expect(html).toContain('data-next-state="on"');
     expect(html).toContain("com.example.calc");
@@ -174,18 +177,43 @@ describe("Settings -> Hybrid Applications", () => {
     expect(html).not.toMatch(/—|&mdash;|&#8212;/);
   });
 
+  it("renders Active badge and checked toggle when hybridEnabled is true", () => {
+    const html = renderAppSettings(makeAppSettingsContext({
+      hybrid: {
+        error: null,
+        policy: makePolicy({ hybridEnabled: true }),
+      },
+    }));
+    expect(html).toContain('data-hybrid-policy-badge>Active<');
+    expect(html).toMatch(/id="hybrid-enabled"[^>]*checked/);
+  });
+
+  it("disables toggle and controls while busy", () => {
+    const html = renderAppSettings(makeAppSettingsContext({
+      hybrid: {
+        error: null,
+        busy: true,
+        policy: makePolicy({ hybridEnabled: true }),
+      },
+    }));
+    expect(html).toMatch(/id="hybrid-enabled"[^>]*disabled/);
+    expect(html).toMatch(/data-action="hybrid-toggle-kill-switch"[^>]*disabled/);
+    expect(html).toMatch(/data-action="hybrid-refresh-policy"[^>]*disabled/);
+  });
+
   it("shows kill-switch active state and env override notice", () => {
     const html = renderAppSettings(makeAppSettingsContext({
       hybrid: {
         error: null,
         policy: makePolicy({
+          hybridEnabled: true,
           killSwitchJson: true,
           killSwitchEnvActive: true,
           killSwitchEffective: true,
         }),
       },
     }));
-    expect(html).toContain("Kill-Switch On");
+    expect(html).toContain('data-hybrid-policy-badge>Kill Switch Active<');
     expect(html).toContain('data-next-state="off"');
     expect(html).toContain("NS_HYBRID_KILL_SWITCH");
   });

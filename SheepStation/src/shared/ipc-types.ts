@@ -947,6 +947,7 @@ export interface HybridPublisherPolicyView {
 }
 
 export interface HybridPolicyView {
+  hybridEnabled: boolean;
   storePath: string;
   exists: boolean;
   killSwitchJson: boolean;
@@ -1174,6 +1175,7 @@ export interface IpcCommandMap {
   set_host_webview_settings: { args: { enabled: boolean; profileId?: string | null }; result: HostWebViewSettingsView };
   clear_host_webview_profile: { args: { profileId: string }; result: HostWebViewSettingsView };
   get_hybrid_policy: { args: void; result: HybridPolicyView };
+  set_hybrid_enabled: { args: { enabled: boolean }; result: HybridPolicyView };
   approve_hybrid_package: { args: { packageDigest: string; packageId: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }; result: HybridPolicyView };
   trust_hybrid_publisher: { args: { publisherId: string; pubkeySha256: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }; result: HybridPolicyView };
   revoke_hybrid_entry: { args: { packageDigest: string }; result: HybridPolicyView };

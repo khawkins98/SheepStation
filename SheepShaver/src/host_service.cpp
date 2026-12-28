@@ -27,6 +27,26 @@ extern "C" uint32_t ns_host_advance_boot_epoch(void)
 	}
 }
 
+void HostServiceRegistry::recompute_first_bytes_locked()
+{
+	uint64_t lo = 0u;
+	uint64_t hi = 0u;
+	bool hi_bit = false;
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		const uint8_t b0 = static_cast<uint8_t>(entries_[i].prefix[0]);
+		if (b0 < 64u)
+			lo |= (uint64_t(1) << b0);
+		else if (b0 < 128u)
+			hi |= (uint64_t(1) << (b0 - 64u));
+		else
+			hi_bit = true;
+	}
+	first_byte_lo_.store(lo, std::memory_order_release);
+	first_byte_hi_.store(hi, std::memory_order_release);
+	first_byte_hi_bit_.store(hi_bit, std::memory_order_release);
+	has_entries_.store(!entries_.empty(), std::memory_order_release);
+}
+
 bool HostServiceRegistry::register_service(IHostService *svc)
 {
 	if (!svc)
@@ -52,7 +72,7 @@ bool HostServiceRegistry::register_service(IHostService *svc)
 	entry.prefix = prefix;
 	entry.prefix_len = prefix_len;
 	entries_.insert(entries_.begin() + (ptrdiff_t)insert_at, entry);
-	has_entries_.store(true, std::memory_order_release);
+	recompute_first_bytes_locked();
 	return true;
 }
 
@@ -64,7 +84,7 @@ bool HostServiceRegistry::unregister_service(IHostService *svc)
 	for (size_t i = 0; i < entries_.size(); ++i) {
 		if (entries_[i].svc == svc) {
 			entries_.erase(entries_.begin() + (ptrdiff_t)i);
-			has_entries_.store(!entries_.empty(), std::memory_order_release);
+			recompute_first_bytes_locked();
 			return true;
 		}
 	}
@@ -77,10 +97,21 @@ bool HostServiceRegistry::dispatch_0xfe67(
 	const std::function<HostServiceDispatchCtx()> &make_ctx,
 	uint32_t out_d[4])
 {
-	if (!buf)
+	if (!buf || len == 0u)
 		return false;
 	if (!has_entries_.load(std::memory_order_acquire))
 		return false;
+	const uint8_t b0 = static_cast<uint8_t>(buf[0]);
+	if (b0 < 64u) {
+		if ((first_byte_lo_.load(std::memory_order_acquire) & (uint64_t(1) << b0)) == 0u)
+			return false;
+	} else if (b0 < 128u) {
+		if ((first_byte_hi_.load(std::memory_order_acquire) & (uint64_t(1) << (b0 - 64u))) == 0u)
+			return false;
+	} else {
+		if (!first_byte_hi_bit_.load(std::memory_order_acquire))
+			return false;
+	}
 
 	struct DispatchGuard {
 		std::mutex &mu;

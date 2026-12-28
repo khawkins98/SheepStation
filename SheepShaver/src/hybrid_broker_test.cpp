@@ -11,6 +11,10 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/proc.h>
+#endif
 #include <cassert>
 #include <cerrno>
 #include <chrono>
@@ -1714,6 +1718,62 @@ void test_review_hardening_guards() {
 	std::printf("PASS hybrid_broker_test: review_hardening_guards\n");
 }
 
+void test_worker_terminates_promptly_on_sigterm() {
+	auto pkg = build_package("test.sigterm", build_wasm(WasmOpts{}));
+	write_store({{pkg.canonical_hex, pkg.package_id, "approved", "local_dev", 64, 5000, false}});
+
+	/* Block SIGTERM in the caller thread (matching ns_term_route.h on macOS)
+	 * so we prove posix_spawn unmasks SIGTERM in the sandboxed worker child. */
+	sigset_t block_term;
+	sigset_t old_mask;
+	sigemptyset(&block_term);
+	sigaddset(&block_term, SIGTERM);
+	assert(::pthread_sigmask(SIG_BLOCK, &block_term, &old_mask) == 0);
+
+	HybridBroker broker(make_cfg());
+	auto [sid, sgen] = open_and_wait_ready(broker, 1, pkg);
+	pid_t pid = broker.worker_pid_for_test(sid, sgen);
+	assert(pid > 0);
+
+	const auto t0 = std::chrono::steady_clock::now();
+	assert(::kill(pid, SIGTERM) == 0);
+
+#if defined(__APPLE__)
+	/* Wait until the worker actually exits (zombie or gone) from SIGTERM alone,
+	 * without reaping it out from under HybridBroker (avoids PID-reuse race). */
+	bool exited_from_sigterm = false;
+	while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500)) {
+		struct proc_bsdinfo bi {};
+		const int n = ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi));
+		if (n <= 0 || bi.pbi_status == SZOMB) {
+			exited_from_sigterm = true;
+			break;
+		}
+		::usleep(5000);
+	}
+	assert(exited_from_sigterm);
+#endif
+	const auto elapsed_ms =
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now() - t0)
+	        .count();
+	assert(elapsed_ms < 500);
+
+	/* Now wake the broker session thread; it must observe EOF/failure rather than
+	 * a live worker reply, and reap the terminated worker cleanly. */
+	const uint8_t req[] = "ping";
+	auto sr = broker.submit(1, sid, sgen, 1, 1, 0, 1, req, 4);
+	assert(sr.d0 == NS_HYBRID_REPLY_OK_BASE);
+	auto ev = wait_poll_event(broker, 1, sid, sgen, 1024);
+	assert(ev.d0 == HYBRID_EVT_JOB_ERROR || ev.d0 == HYBRID_EVT_SESSION_CLOSED);
+	assert(broker.close_session(1, sid, sgen).d0 == NS_HYBRID_REPLY_OK_BASE);
+	assert(wait_pid_dead(pid, 500));
+
+	assert(::pthread_sigmask(SIG_SETMASK, &old_mask, nullptr) == 0);
+	std::printf("PASS hybrid_broker_test: worker_terminates_promptly_on_sigterm (%lld ms)\n",
+	            static_cast<long long>(elapsed_ms));
+}
+
 } // namespace
 
 int main() {
@@ -1743,9 +1803,10 @@ int main() {
 	test_streaming_v04_18mib_upload_download_and_cancel();
 	test_shsg_v1_signing_revocation_and_json_killswitch();
 	test_review_hardening_guards();
+	test_worker_terminates_promptly_on_sigterm();
 
 	::unlink(g_store_path.c_str());
 	::rmdir(g_tmp_dir.c_str());
-	std::printf("PASS hybrid_broker_test: ALL 11 SUITES PASSED\n");
+	std::printf("PASS hybrid_broker_test: ALL 12 SUITES PASSED\n");
 	return 0;
 }

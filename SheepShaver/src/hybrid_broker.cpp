@@ -24,6 +24,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -1018,57 +1019,90 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 	std::string worker_param = std::string("WORKER_BIN=") + real_bin;
 	bool use_interp = use_interpreter_;
 
-	pid_t pid = ::fork();
-	if (pid < 0) {
+	/* Avoid mutating or overwriting sv[1] under POSIX_SPAWN_CLOEXEC_DEFAULT:
+	 * if socketpair landed on 0..HYBRID_WORKER_FD (e.g. a GUI app with closed
+	 * stdio, or fd 3 directly), duplicate it above HYBRID_WORKER_FD first so
+	 * addopen("/dev/null") cannot clobber it and adddup2 has distinct src/dst
+	 * while clearing FD_CLOEXEC on fd 3. */
+	if (sv[1] <= HYBRID_WORKER_FD) {
+		int moved = ::fcntl(sv[1], F_DUPFD_CLOEXEC, HYBRID_WORKER_FD + 1);
+		if (moved < 0) {
+			::close(sv[0]);
+			::close(sv[1]);
+			fail_open(HYBRID_ERR_CODE_INTERNAL);
+			return;
+		}
+		::close(sv[1]);
+		sv[1] = moved;
+	}
+
+	posix_spawn_file_actions_t fa;
+	if (::posix_spawn_file_actions_init(&fa) != 0) {
 		::close(sv[0]);
 		::close(sv[1]);
 		fail_open(HYBRID_ERR_CODE_INTERNAL);
 		return;
 	}
-	if (pid == 0) {
-		/* Child: place socketpair child end on fd 3 (clearing FD_CLOEXEC), close all > 3. */
-		::close(sv[0]);
-		if (sv[1] != HYBRID_WORKER_FD) {
-			if (::dup2(sv[1], HYBRID_WORKER_FD) < 0) _exit(120);
-			::close(sv[1]);
-		}
-		int fd3_flags = ::fcntl(HYBRID_WORKER_FD, F_GETFD, 0);
-		if (fd3_flags < 0 || ::fcntl(HYBRID_WORKER_FD, F_SETFD, fd3_flags & ~FD_CLOEXEC) < 0) {
-			_exit(121);
-		}
-		int devnull = ::open("/dev/null", O_RDWR);
-		if (devnull >= 0) {
-			::dup2(devnull, STDIN_FILENO);
-			::dup2(devnull, STDOUT_FILENO);
-			::dup2(devnull, STDERR_FILENO);
-			if (devnull > HYBRID_WORKER_FD) ::close(devnull);
-		}
-		struct rlimit rl {};
-		long maxfd = 4096;
-		if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 0) {
-			maxfd = static_cast<long>(std::min<rlim_t>(rl.rlim_cur, 65536u));
-		}
-		for (int fd = HYBRID_WORKER_FD + 1; fd < maxfd; ++fd) {
-			::close(fd);
-		}
 
-		char *argv[] = {
-			const_cast<char *>("/usr/bin/sandbox-exec"),
-			const_cast<char *>("-D"),
-			const_cast<char *>(worker_param.c_str()),
-			const_cast<char *>("-f"),
-			real_sb,
-			real_bin,
-			nullptr
-		};
-		char *envp_jit[] = { nullptr };
-		char *envp_interp[] = { const_cast<char *>("JSC_useJIT=false"), nullptr };
-		::execve("/usr/bin/sandbox-exec", argv, use_interp ? envp_interp : envp_jit);
-		_exit(127);
+	posix_spawnattr_t attr;
+	bool attr_inited = (::posix_spawnattr_init(&attr) == 0);
+	bool spawn_setup_ok = attr_inited;
+	if (spawn_setup_ok) {
+		spawn_setup_ok =
+		    (::posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDWR, 0) == 0) &&
+		    (::posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_RDWR, 0) == 0) &&
+		    (::posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_RDWR, 0) == 0) &&
+		    (::posix_spawn_file_actions_adddup2(&fa, sv[1], HYBRID_WORKER_FD) == 0);
+	}
+	if (spawn_setup_ok) {
+		/* ns_term_route.h blocks SIGTERM process-wide on macOS; posix_spawn does
+		 * not run pthread_atfork handlers. Unmask all signals in the child so
+		 * spawned workers terminate promptly on SIGTERM instead of waiting for SIGKILL. */
+		sigset_t empty_mask;
+		sigemptyset(&empty_mask);
+		short spawn_flags = POSIX_SPAWN_SETSIGMASK;
+#if defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+		spawn_flags = static_cast<short>(spawn_flags | POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
+		spawn_setup_ok =
+		    (::posix_spawnattr_setsigmask(&attr, &empty_mask) == 0) &&
+		    (::posix_spawnattr_setflags(&attr, spawn_flags) == 0);
+	}
+
+	char *argv[] = {
+		const_cast<char *>("/usr/bin/sandbox-exec"),
+		const_cast<char *>("-D"),
+		const_cast<char *>(worker_param.c_str()),
+		const_cast<char *>("-f"),
+		real_sb,
+		real_bin,
+		nullptr
+	};
+	char *envp_jit[] = { nullptr };
+	char *envp_interp[] = { const_cast<char *>("JSC_useJIT=false"), nullptr };
+
+	pid_t pid = -1;
+	int sp_rc = EINVAL;
+	if (spawn_setup_ok) {
+		sp_rc = ::posix_spawn(
+		    &pid,
+		    "/usr/bin/sandbox-exec",
+		    &fa,
+		    &attr,
+		    argv,
+		    use_interp ? envp_interp : envp_jit);
+	}
+	if (attr_inited) ::posix_spawnattr_destroy(&attr);
+	::posix_spawn_file_actions_destroy(&fa);
+	::close(sv[1]);
+
+	if (!spawn_setup_ok || sp_rc != 0 || pid <= 0) {
+		::close(sv[0]);
+		fail_open(HYBRID_ERR_CODE_INTERNAL);
+		return;
 	}
 
 	/* Parent */
-	::close(sv[1]);
 	int fd = sv[0];
 	ns_host_set_nonblock(fd);
 	{

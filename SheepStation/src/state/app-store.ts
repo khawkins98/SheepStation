@@ -329,6 +329,7 @@ export class AppStore {
   hostWebViewProfileDraft: string | null = null;
   hybridPolicy: HybridPolicyView | null = null;
   hybridPolicyError: string | null = null;
+  hybridBusy = false;
   hybridApprovalQueue: HybridPendingApproval[] = [];
   hybridApprovalModalActive = false;
 

@@ -2230,12 +2230,13 @@ pub(crate) fn apply_host_webview_launch_env_to_command(
 }
 
 fn apply_hybrid_launch_env_to_command_with_ambient(
+    settings: &crate::host_services::HostServicesConfig,
     vars: &mut HashMap<String, String>,
     cmd: &mut Command,
     ambient_env: impl Fn(&str) -> Option<String>,
 ) {
     // Empty NS_HYBRID="" is treated as unset (matching ns_host_parse_bool_env);
-    // never let an empty caller value shadow an ambient override.
+    // never let an empty caller value shadow an ambient override or host config.
     let caller_empty_hybrid = vars.get("NS_HYBRID").is_some_and(String::is_empty);
     if !vars.get("NS_HYBRID").is_some_and(|v| !v.is_empty()) {
         if let Some(val) = ambient_env("NS_HYBRID").filter(|v| !v.is_empty()) {
@@ -2244,9 +2245,10 @@ fn apply_hybrid_launch_env_to_command_with_ambient(
                 cmd.env("NS_HYBRID", &val);
             }
         } else {
-            // Fail closed against stale `hybrid true` prefs when neither caller nor ambient opts in.
-            vars.insert("NS_HYBRID".to_string(), "0".to_string());
-            cmd.env("NS_HYBRID", "0");
+            // Host toggle enables or fails closed to NS_HYBRID=0 against stale `hybrid true` prefs.
+            let val = if settings.hybrid.enabled { "1" } else { "0" };
+            vars.insert("NS_HYBRID".to_string(), val.to_string());
+            cmd.env("NS_HYBRID", val);
         }
     }
     for key in ["NS_HYBRID_APPROVAL_STORE", "NS_HYBRID_KILL_SWITCH"] {
@@ -2267,10 +2269,13 @@ fn apply_hybrid_launch_env_to_command_with_ambient(
 }
 
 pub(crate) fn apply_hybrid_launch_env_to_command(
+    settings: &crate::host_services::HostServicesConfig,
     vars: &mut HashMap<String, String>,
     cmd: &mut Command,
 ) {
-    apply_hybrid_launch_env_to_command_with_ambient(vars, cmd, |k| std::env::var(k).ok());
+    apply_hybrid_launch_env_to_command_with_ambient(settings, vars, cmd, |k| {
+        std::env::var(k).ok()
+    });
 }
 
 pub(crate) fn verify_hosted_opengl_setting(
@@ -3499,7 +3504,11 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         &mut resolved_env_vars,
         &mut cmd,
     );
-    apply_hybrid_launch_env_to_command(&mut resolved_env_vars, &mut cmd);
+    apply_hybrid_launch_env_to_command(
+        &host_services_cfg,
+        &mut resolved_env_vars,
+        &mut cmd,
+    );
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
 
     cmd.env_remove("NS_UNCLASSIC_DIR")
@@ -6932,6 +6941,7 @@ mod mcp_launch_env_tests {
                 enabled: true,
                 profile_id: None,
             },
+            ..Default::default()
         };
         let mut vars_eph = HashMap::new();
         let mut cmd_eph = Command::new("/usr/bin/true");
@@ -6946,6 +6956,7 @@ mod mcp_launch_env_tests {
                 enabled: true,
                 profile_id: Some("browser-main".to_string()),
             },
+            ..Default::default()
         };
         let mut vars_on = HashMap::new();
         let mut cmd_on = Command::new("/usr/bin/true");
@@ -7010,6 +7021,8 @@ mod mcp_launch_env_tests {
 
     #[test]
     fn apply_hybrid_launch_env_respects_fail_closed_defaults_and_precedence() {
+        use crate::host_services::{HostHybridConfig, HostServicesConfig};
+
         let env_map = |cmd: &Command| -> HashMap<String, String> {
             cmd.get_envs()
                 .filter_map(|(k, v)| {
@@ -7018,20 +7031,59 @@ mod mcp_launch_env_tests {
                 .collect()
         };
 
-        // Unset caller and ambient fail closed to NS_HYBRID=0 against stale prefs.
+        let disabled = HostServicesConfig::default();
+        let enabled = HostServicesConfig {
+            hybrid: HostHybridConfig { enabled: true },
+            ..Default::default()
+        };
+
+        // enabled=false with unset caller and ambient fails closed to NS_HYBRID=0 against stale prefs.
         let mut vars_off = HashMap::new();
         let mut cmd_off = Command::new("/usr/bin/true");
-        apply_hybrid_launch_env_to_command_with_ambient(&mut vars_off, &mut cmd_off, |_| None);
+        apply_hybrid_launch_env_to_command_with_ambient(&disabled, &mut vars_off, &mut cmd_off, |_| None);
         let envs_off = env_map(&cmd_off);
         assert_eq!(envs_off.get("NS_HYBRID").map(String::as_str), Some("0"));
         assert_eq!(vars_off.get("NS_HYBRID").map(String::as_str), Some("0"));
         assert!(!envs_off.contains_key("NS_HYBRID_APPROVAL_STORE"));
         assert!(!envs_off.contains_key("NS_HYBRID_KILL_SWITCH"));
 
+        // enabled=true with unset caller and ambient emits NS_HYBRID=1.
+        let mut vars_cfg_on = HashMap::new();
+        let mut cmd_cfg_on = Command::new("/usr/bin/true");
+        apply_hybrid_launch_env_to_command_with_ambient(&enabled, &mut vars_cfg_on, &mut cmd_cfg_on, |_| None);
+        let envs_cfg_on = env_map(&cmd_cfg_on);
+        assert_eq!(envs_cfg_on.get("NS_HYBRID").map(String::as_str), Some("1"));
+        assert_eq!(vars_cfg_on.get("NS_HYBRID").map(String::as_str), Some("1"));
+
+        // Explicit caller NS_HYBRID=0 overrides enabled=true and ambient NS_HYBRID=1.
+        let mut vars_caller_off = HashMap::from([("NS_HYBRID".to_string(), "0".to_string())]);
+        let mut cmd_caller_off = Command::new("/usr/bin/true");
+        apply_hybrid_launch_env_to_command_with_ambient(
+            &enabled,
+            &mut vars_caller_off,
+            &mut cmd_caller_off,
+            |k| (k == "NS_HYBRID").then(|| "1".to_string()),
+        );
+        let envs_caller_off = env_map(&cmd_caller_off);
+        assert!(!envs_caller_off.contains_key("NS_HYBRID"));
+        assert_eq!(vars_caller_off.get("NS_HYBRID").map(String::as_str), Some("0"));
+
+        // Explicit ambient NS_HYBRID=1 overrides enabled=false.
+        let mut vars_amb_on = HashMap::new();
+        let mut cmd_amb_on = Command::new("/usr/bin/true");
+        apply_hybrid_launch_env_to_command_with_ambient(
+            &disabled,
+            &mut vars_amb_on,
+            &mut cmd_amb_on,
+            |k| (k == "NS_HYBRID").then(|| "1".to_string()),
+        );
+        assert!(!env_map(&cmd_amb_on).contains_key("NS_HYBRID"));
+        assert!(!vars_amb_on.contains_key("NS_HYBRID"));
+
         // Explicit caller NS_HYBRID=1 wins over ambient NS_HYBRID=0; ambient store/kill-switch forward.
         let mut vars_on = HashMap::from([("NS_HYBRID".to_string(), "1".to_string())]);
         let mut cmd_on = Command::new("/usr/bin/true");
-        apply_hybrid_launch_env_to_command_with_ambient(&mut vars_on, &mut cmd_on, |k| match k {
+        apply_hybrid_launch_env_to_command_with_ambient(&disabled, &mut vars_on, &mut cmd_on, |k| match k {
             "NS_HYBRID" => Some("0".to_string()),
             "NS_HYBRID_APPROVAL_STORE" => Some("/tmp/store.json".to_string()),
             "NS_HYBRID_KILL_SWITCH" => Some("1".to_string()),
@@ -7056,7 +7108,7 @@ mod mcp_launch_env_tests {
             ("NS_HYBRID_KILL_SWITCH".to_string(), String::new()),
         ]);
         let mut cmd_empty = Command::new("/usr/bin/true");
-        apply_hybrid_launch_env_to_command_with_ambient(&mut vars_empty, &mut cmd_empty, |k| {
+        apply_hybrid_launch_env_to_command_with_ambient(&enabled, &mut vars_empty, &mut cmd_empty, |k| {
             match k {
                 "NS_HYBRID" => Some("0".to_string()),
                 "NS_HYBRID_KILL_SWITCH" => Some("1".to_string()),
@@ -7071,6 +7123,19 @@ mod mcp_launch_env_tests {
             envs_empty.get("NS_HYBRID_KILL_SWITCH").map(String::as_str),
             Some("1")
         );
+
+        // Empty caller NS_HYBRID="" with no ambient must not shadow enabled=true.
+        let mut vars_empty_cfg = HashMap::from([("NS_HYBRID".to_string(), String::new())]);
+        let mut cmd_empty_cfg = Command::new("/usr/bin/true");
+        apply_hybrid_launch_env_to_command_with_ambient(
+            &enabled,
+            &mut vars_empty_cfg,
+            &mut cmd_empty_cfg,
+            |_| None,
+        );
+        let envs_empty_cfg = env_map(&cmd_empty_cfg);
+        assert_eq!(envs_empty_cfg.get("NS_HYBRID").map(String::as_str), Some("1"));
+        assert_eq!(vars_empty_cfg.get("NS_HYBRID").map(String::as_str), Some("1"));
     }
 
     #[test]

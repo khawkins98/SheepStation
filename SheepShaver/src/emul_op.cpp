@@ -1253,11 +1253,15 @@ public:
 		ns_hybrid_reset_backend_only(new_epoch);
 	}
 	const char *snapshot_block_reason(bool is_restore) const override {
-		if (!ns_hybrid_snapshot_blocked())
-			return nullptr;
-		return is_restore
-		    ? "Close active Hybrid applications before restoring a session."
-		    : "Close active Hybrid applications before saving a session.";
+		if (ns_hybrid_snapshot_blocked()) {
+			return is_restore
+			    ? "Close active Hybrid applications before restoring a session."
+			    : "Close active Hybrid applications before saving a session.";
+		}
+		if (!is_restore && g_hybrid_gestalt_done) {
+			return "Disable Hybrid Applications and restart Mac OS 9 before saving a session.";
+		}
+		return nullptr;
 	}
 };
 

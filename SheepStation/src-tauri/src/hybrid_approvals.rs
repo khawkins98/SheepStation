@@ -4,13 +4,14 @@
 //! validation bounds, kill-switch semantics, and revocation precedence.
 //! ZERO compiled-in allowlist: absent store means nothing is approved.
 
+use crate::secure_json_store;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::fs;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -20,15 +21,12 @@ pub const MAX_ALLOWED_TIMEOUT_MS: u32 = 300_000;
 pub const MAX_PENDING_LINE_BYTES: usize = 2048;
 pub const PENDING_APPROVAL_PREFIX: &str = "[HYBRID-PENDING-APPROVAL] ";
 
+#[cfg(test)]
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static STORE_MUTATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn with_mutation_lock<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let lock = STORE_MUTATION_LOCK.get_or_init(|| Mutex::new(()));
-    let _guard = lock
-        .lock()
-        .map_err(|_| "approval store mutation lock poisoned".to_string())?;
-    f()
+    secure_json_store::with_lock(&STORE_MUTATION_LOCK, "approval store", f)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +113,7 @@ pub struct HybridPublisherPolicyView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HybridPolicyView {
+    pub hybrid_enabled: bool,
     pub store_path: String,
     pub exists: bool,
     pub kill_switch_json: bool,
@@ -389,128 +388,14 @@ pub fn parse_pending_approval_line(vm_id: &str, line: &str) -> Option<HybridPend
     })
 }
 
-fn ensure_safe_parent_dir(path: &Path) -> Result<&Path, String> {
-    if path.as_os_str().is_empty() || !path.is_absolute() {
-        return Err("approval store path must be an absolute path".to_string());
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| "approval store path has no parent directory".to_string())?;
-    if parent.as_os_str().is_empty() {
-        return Err("approval store parent directory is empty".to_string());
-    }
-
-    // Refuse symlinked parent directory; do not walk OS root symlinks like macOS /var -> /private/var.
-    match fs::symlink_metadata(parent) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("approval store parent directory must not be a symlink".to_string());
-            }
-            if !meta.file_type().is_dir() {
-                return Err("approval store parent path is not a directory".to_string());
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            // Walk up to the first existing ancestor, refuse if it is a symlink, then create missing dirs.
-            let mut cur = parent;
-            while !cur.exists() && fs::symlink_metadata(cur).is_err() {
-                match cur.parent() {
-                    Some(p) if !p.as_os_str().is_empty() => cur = p,
-                    _ => break,
-                }
-            }
-            if let Ok(meta) = fs::symlink_metadata(cur) {
-                if meta.file_type().is_symlink() {
-                    return Err("approval store ancestor directory must not be a symlink".to_string());
-                }
-                if !meta.file_type().is_dir() {
-                    return Err("approval store ancestor path is not a directory".to_string());
-                }
-            }
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(|e| format!("failed to create approval store directory: {e}"))?;
-            let meta = fs::symlink_metadata(parent)
-                .map_err(|e| format!("failed to inspect approval store directory: {e}"))?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err("approval store parent directory is unsafe".to_string());
-            }
-        }
-        Err(err) => {
-            return Err(format!("failed to inspect approval store directory: {err}"));
-        }
-    }
-    Ok(parent)
-}
-
-fn check_target_not_symlink(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("approval store path must not be a symlink".to_string());
-            }
-            if !meta.file_type().is_file() {
-                return Err("approval store path must be a regular file".to_string());
-            }
-            Ok(true)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(format!("failed to inspect approval store: {err}")),
-    }
-}
-
 /// Read and strictly parse the approval store from `path`.
 /// Returns `(store, exists)`. Corrupt/unreadable/symlinked files return `Err`.
 pub fn load_store_from_path(path: &Path) -> Result<(HybridApprovalStoreFile, bool), String> {
-    if !path.is_absolute() {
-        return Err("approval store path must be an absolute path".to_string());
-    }
-    if let Some(parent) = path.parent() {
-        if let Ok(meta) = fs::symlink_metadata(parent) {
-            if meta.file_type().is_symlink() {
-                return Err("approval store parent directory must not be a symlink".to_string());
-            }
-            if !meta.file_type().is_dir() {
-                return Err("approval store parent path is not a directory".to_string());
-            }
-        }
-    }
-    if !check_target_not_symlink(path)? {
+    let Some(content) =
+        secure_json_store::read_secure_json_string(path, MAX_STORE_BYTES, "approval store")?
+    else {
         return Ok((HybridApprovalStoreFile::default(), false));
-    }
-
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|e| format!("failed to open approval store: {e}"))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("failed to stat approval store: {e}"))?;
-    if !meta.file_type().is_file() {
-        return Err("approval store is not a regular file".to_string());
-    }
-    let euid = unsafe { libc::geteuid() };
-    if meta.uid() != euid && meta.uid() != 0 {
-        return Err("approval store must be owned by the current user or root".to_string());
-    }
-    if (meta.mode() & 0o022) != 0 {
-        return Err("approval store must not be group- or world-writable".to_string());
-    }
-    if meta.len() > MAX_STORE_BYTES {
-        return Err("approval store exceeds maximum allowed size".to_string());
-    }
-
-    let mut content = String::new();
-    std::io::Read::by_ref(&mut file)
-        .take(MAX_STORE_BYTES + 1)
-        .read_to_string(&mut content)
-        .map_err(|e| format!("failed to read approval store: {e}"))?;
-    if content.len() as u64 > MAX_STORE_BYTES {
-        return Err("approval store grew past maximum allowed size".to_string());
-    }
+    };
 
     let store: HybridApprovalStoreFile = serde_json::from_str(&content)
         .map_err(|e| format!("approval store is corrupt or has invalid schema: {e}"))?;
@@ -521,8 +406,6 @@ pub fn load_store_from_path(path: &Path) -> Result<(HybridApprovalStoreFile, boo
 /// Atomically write `store` to `path` with `0600` permissions, rejecting symlinks.
 pub fn save_store_atomic(path: &Path, store: &HybridApprovalStoreFile) -> Result<(), String> {
     validate_store(store)?;
-    let parent = ensure_safe_parent_dir(path)?;
-    let _ = check_target_not_symlink(path)?;
 
     let mut normalized = store.clone();
     for entry in &mut normalized.entries {
@@ -540,58 +423,13 @@ pub fn save_store_atomic(path: &Path, store: &HybridApprovalStoreFile) -> Result
     let mut json = serde_json::to_vec_pretty(&normalized)
         .map_err(|e| format!("failed to serialize approval store: {e}"))?;
     json.push(b'\n');
-    if json.len() as u64 > MAX_STORE_BYTES {
-        return Err("serialized approval store exceeds maximum allowed size".to_string());
-    }
-
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        ".hybrid-approvals.tmp.{}.{}",
-        std::process::id(),
-        seq
-    );
-    let tmp_path = parent.join(tmp_name);
-
-    let mut tmp_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&tmp_path)
-        .map_err(|e| format!("failed to create temporary approval store file: {e}"))?;
-
-    let write_res = (|| -> Result<(), String> {
-        tmp_file
-            .write_all(&json)
-            .map_err(|e| format!("failed to write temporary approval store file: {e}"))?;
-        tmp_file
-            .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("failed to set permissions on temporary approval store file: {e}"))?;
-        tmp_file
-            .sync_all()
-            .map_err(|e| format!("failed to sync temporary approval store file: {e}"))?;
-        Ok(())
-    })();
-    drop(tmp_file);
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("failed to replace approval store atomically: {err}"));
-    }
-
-    if let Ok(dir_file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(parent)
-    {
-        let _ = dir_file.sync_all();
-    }
-
-    Ok(())
+    secure_json_store::write_secure_json_atomic(
+        path,
+        "hybrid-approvals",
+        &json,
+        MAX_STORE_BYTES,
+        "approval store",
+    )
 }
 
 pub fn to_policy_view(
@@ -601,6 +439,7 @@ pub fn to_policy_view(
 ) -> HybridPolicyView {
     let env_active = is_env_kill_switch_active();
     HybridPolicyView {
+        hybrid_enabled: false,
         store_path: path.display().to_string(),
         exists,
         kill_switch_json: store.kill_switch,

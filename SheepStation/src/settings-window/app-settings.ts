@@ -80,6 +80,7 @@ export function appSettingsContext(): AppSettingsContext {
     hybrid: {
       policy: store.hybridPolicy,
       error: store.hybridPolicyError,
+      busy: store.hybridBusy,
     },
   };
 }
@@ -358,6 +359,29 @@ export function bindAppSettingsEvents(): void {
       profileId,
       enabled ? "Host Web Service enabled for the next launch." : "Host Web Service disabled for the next launch.",
     );
+  });
+  document.getElementById("hybrid-enabled")?.addEventListener("change", async (ev) => {
+    if (store.hybridBusy) return;
+    const enabled = (ev.target as HTMLInputElement).checked;
+    store.hybridBusy = true;
+    store.requestRender();
+    try {
+      store.hybridPolicy = await invoke<HybridPolicyView>("set_hybrid_enabled", { enabled });
+      store.hybridPolicyError = null;
+      await emit("hybrid-policy-changed", {});
+      showToast(
+        enabled
+          ? "Hybrid Applications enabled for the next launch."
+          : "Hybrid Applications disabled for the next launch.",
+        "success",
+        2500,
+      );
+    } catch (err) {
+      showToast(`Could not update Hybrid Applications setting: ${errorMessage(err)}`, "error", 6000);
+    } finally {
+      store.hybridBusy = false;
+      store.requestRender();
+    }
   });
   document.getElementById("host-webview-profile-mode")?.addEventListener("change", async (ev) => {
     const settings = store.hostWebViewSettings;
