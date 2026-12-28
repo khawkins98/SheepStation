@@ -867,19 +867,24 @@ mod tests {
 
     #[test]
     fn user_input_without_a_lease_pauses_for_the_quiet_window() {
-        let coord = ControlCoordinator::new(Duration::from_millis(200));
+        // One window that cannot run out during the test, and one that always does.
+        let coord = ControlCoordinator::new(Duration::from_secs(3600));
         coord.on_user_input("mac1", None);
         assert_paused(&coord);
         // Ordinary use of a Mac nobody automates must not raise a banner.
         assert!(coord.status_for_vm("mac1").is_none());
         assert!(coord.all_statuses().is_empty());
-        std::thread::sleep(Duration::from_millis(250));
+        coord.resume("mac1");
         coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
-        assert!(!coord.is_paused_by_user("mac1"));
-
         coord.on_user_input("mac1", None);
         coord.release_client("c1");
         assert_paused(&coord);
+
+        let coord = ControlCoordinator::new(Duration::from_millis(1));
+        coord.on_user_input("mac1", None);
+        std::thread::sleep(Duration::from_millis(5));
+        coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
+        assert!(!coord.is_paused_by_user("mac1"));
     }
 
     #[test]
