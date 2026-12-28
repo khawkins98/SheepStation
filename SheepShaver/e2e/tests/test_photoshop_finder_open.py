@@ -742,14 +742,34 @@ def test_profile_setup_checks_finder_before_timing(monkeypatch, tmp_path, change
               qualified=True, modal=change == "modal"),
     ])
     sent = []
-    ui = SimpleNamespace(snapshot=lambda: next(snapshots),
+    ui = SimpleNamespace(type_text=lambda text, delay: sent.append(text))
+    runner = SimpleNamespace(extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"}, dump_dir=tmp_path,
+                             action_with_log=lambda callback: callback(""), verify=lambda **kw: None)
+    monkeypatch.setattr(smoke, "_make_driver", lambda *args: ui)
+    monkeypatch.setattr(smoke.uidump, "snapshot", lambda *args, **kw: next(snapshots))
+    now = [0.0]
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(smoke.time, "sleep", lambda delay: now.__setitem__(0, now[0] + 15.0))
+    if change == "stable":
+        smoke._prepare_photoshop_open(runner, ui, tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match="Photoshop launch|fresh actionable Finder"):
+            smoke._prepare_photoshop_open(runner, ui, tmp_path)
+    assert sent == [smoke.PHOTOSHOP.app]
+
+
+def test_profile_setup_refreshes_vetoed_receipt_without_retyping(monkeypatch, tmp_path):
+    title = smoke.PHOTOSHOP.folders[-1]
+    samples = iter(reply(title, tick, LIVE_WINDOW, qualified=True) for tick in (100, 110, 120))
+    sent = []
+    ui = SimpleNamespace(snapshot=lambda **kw: next(samples),
                          type_text=lambda text, delay: sent.append(text))
-    runner = SimpleNamespace(extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"}, log_text=lambda: "")
+    runner = SimpleNamespace(extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"},
+                             dump_dir=tmp_path, verify=lambda **kw: None,
+                             action_with_log=lambda callback: callback(strip(105)))
+    monkeypatch.setattr(smoke.uidump, "snapshot", lambda *args, **kw: next(samples))
     monkeypatch.setattr(smoke, "_make_driver", lambda *args: ui)
     monkeypatch.setattr(smoke.time, "sleep", lambda delay: None)
-    if change == "stable":
-        smoke._prepare_photoshop_open(runner, None, tmp_path)
-    else:
-        with pytest.raises(RuntimeError, match="Photoshop launch"):
-            smoke._prepare_photoshop_open(runner, None, tmp_path)
+    smoke._prepare_photoshop_open(runner, ui, tmp_path)
     assert sent == [smoke.PHOTOSHOP.app]
+    assert next(samples, None) is None
