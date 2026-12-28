@@ -276,7 +276,7 @@ int ns_hybrid_dispatch_0xfe67_ex(
 	}
 
 	if (hdr.proto_major != NS_HYBRID_PROTO_MAJOR ||
-	    hdr.proto_minor != NS_HYBRID_PROTO_MINOR) {
+	    hdr.proto_minor > NS_HYBRID_PROTO_V11_MINOR) {
 		if (out_d0) *out_d0 = HYBRID_ERR_BAD_VERSION;
 		return 1;
 	}
@@ -291,15 +291,19 @@ int ns_hybrid_dispatch_0xfe67_ex(
 			if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
 			return 1;
 		}
-		if (out_d0) *out_d0 = NS_HYBRID_REPLY_OK_BASE | (HYBRID_CAPS_STAGE1 & 0x7FFFu);
-		if (out_d1) *out_d1 = ((uint32_t)NS_HYBRID_PROTO_MAJOR << 16) | NS_HYBRID_PROTO_MINOR;
+		if (out_d0) *out_d0 = NS_HYBRID_REPLY_OK_BASE | (HYBRID_CAPS_V11 & 0x7FFFu);
+		if (out_d1) *out_d1 = ((uint32_t)NS_HYBRID_PROTO_MAJOR << 16) | NS_HYBRID_PROTO_V11_MINOR;
 		if (out_d2) *out_d2 = epoch;
 		if (out_d3) *out_d3 = NS_HYBRID_MAX_CHUNK_BYTES;
 		return 1;
 	}
 
-	if (hdr.op < NS_HYBRID_OP_OPEN_BEGIN || hdr.op > NS_HYBRID_OP_RENDER_TILE) {
+	if (hdr.op < NS_HYBRID_OP_OPEN_BEGIN || hdr.op > NS_HYBRID_OP_GET_LAST_ERROR) {
 		if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
+		return 1;
+	}
+	if (hdr.op >= NS_HYBRID_OP_SURFACE_OPEN && hdr.proto_minor < NS_HYBRID_PROTO_V11_MINOR) {
+		if (out_d0) *out_d0 = HYBRID_ERR_BAD_VERSION;
 		return 1;
 	}
 
@@ -607,6 +611,111 @@ int ns_hybrid_dispatch_0xfe67_ex(
 		        locked_epoch, hdr.session_id, hdr.session_gen, hdr.viewport_gen,
 		        hdr.request_id, hdr.doc_handle, x, y, w, h),
 		    out_d0, out_d1, out_d2, out_d3);
+		return 1;
+	}
+	case NS_HYBRID_OP_SURFACE_OPEN: {
+		if (hdr.flags != 0u || pl_len != NS_HYBRID_PL_SURFACE_OPEN_LEN || !pl) {
+			if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
+			return 1;
+		}
+		uint32_t w = ns_host_read_be32(pl + NS_HYBRID_SO_OFF_WIDTH);
+		uint32_t h = ns_host_read_be32(pl + NS_HYBRID_SO_OFF_HEIGHT);
+		if (w < NS_HYBRID_SURFACE_MIN_W) w = NS_HYBRID_SURFACE_MIN_W;
+		if (w > NS_HYBRID_SURFACE_MAX_W) w = NS_HYBRID_SURFACE_MAX_W;
+		if (h < NS_HYBRID_SURFACE_MIN_H) h = NS_HYBRID_SURFACE_MIN_H;
+		if (h > NS_HYBRID_SURFACE_MAX_H) h = NS_HYBRID_SURFACE_MAX_H;
+		assign_reply(
+		    g_hybrid_backend->surface_open(
+		        locked_epoch, hdr.session_id, hdr.session_gen, w, h),
+		    out_d0, out_d1, out_d2, out_d3);
+		return 1;
+	}
+	case NS_HYBRID_OP_SURFACE_RENDER: {
+		if (hdr.flags != 0u || pl_len != NS_HYBRID_PL_SURFACE_RENDER_LEN || !pl) {
+			if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
+			return 1;
+		}
+		const int32_t arg0 = (int32_t)ns_host_read_be32(pl + NS_HYBRID_SR_OFF_ARG0);
+		const int32_t arg1 = (int32_t)ns_host_read_be32(pl + NS_HYBRID_SR_OFF_ARG1);
+		const uint32_t ts_ms = ns_host_read_be32(pl + NS_HYBRID_SR_OFF_TS_MS);
+		assign_reply(
+		    g_hybrid_backend->surface_render(
+		        locked_epoch, hdr.session_id, hdr.session_gen, hdr.viewport_gen,
+		        hdr.request_id, hdr.doc_handle, arg0, arg1, ts_ms),
+		    out_d0, out_d1, out_d2, out_d3);
+		return 1;
+	}
+	case NS_HYBRID_OP_SURFACE_ACQUIRE: {
+		if (hdr.flags != 0u || pl_len != NS_HYBRID_PL_SURFACE_ACQUIRE_LEN || !pl) {
+			if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
+			return 1;
+		}
+		const uint32_t dst_addr = ns_host_read_be32(pl + NS_HYBRID_SA_OFF_DST_ADDR);
+		const uint32_t dst_rowbytes = ns_host_read_be32(pl + NS_HYBRID_SA_OFF_DST_ROWBYTES);
+		const uint32_t packed_wh = ns_host_read_be32(pl + NS_HYBRID_SA_OFF_PACKED_WH);
+		const uint32_t last_seq = ns_host_read_be32(pl + NS_HYBRID_SA_OFF_LAST_SEQ);
+		const uint32_t req_w = packed_wh >> 16;
+		const uint32_t req_h = packed_wh & 0xFFFFu;
+		if (req_w == 0u || req_h == 0u ||
+		    req_w > NS_HYBRID_SURFACE_MAX_W || req_h > NS_HYBRID_SURFACE_MAX_H) {
+			if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
+			return 1;
+		}
+		const uint64_t row_bytes = (uint64_t)req_w * 4ull;
+		if ((uint64_t)dst_rowbytes < row_bytes) {
+			if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
+			return 1;
+		}
+		const uint64_t total_span = (uint64_t)(req_h - 1u) * (uint64_t)dst_rowbytes + row_bytes;
+		if (total_span == 0u || total_span > UINT32_MAX) {
+			if (out_d0) *out_d0 = HYBRID_ERR_FORBIDDEN_MEM;
+			return 1;
+		}
+		std::vector<HostGuestChunk> chunks;
+		if (!ns_host_guest_collect_write_chunks(
+		        mem_ops, unclassic_pages, dst_addr, (uint32_t)total_span,
+		        hybrid_mem_policy(), &chunks)) {
+			if (out_d0) *out_d0 = HYBRID_ERR_FORBIDDEN_MEM;
+			return 1;
+		}
+		assign_reply(
+		    g_hybrid_backend->surface_acquire(
+		        locked_epoch, hdr.session_id, hdr.session_gen, hdr.viewport_gen,
+		        req_w, req_h, dst_rowbytes, last_seq,
+		        chunks.empty() ? nullptr : chunks.data(), chunks.size()),
+		    out_d0, out_d1, out_d2, out_d3);
+		return 1;
+	}
+	case NS_HYBRID_OP_GET_LAST_ERROR: {
+		if (hdr.flags != 0u || pl_len != NS_HYBRID_PL_GET_LAST_ERROR_LEN || !pl) {
+			if (out_d0) *out_d0 = HYBRID_ERR_MALFORMED;
+			return 1;
+		}
+		const uint32_t out_addr = ns_host_read_be32(pl + NS_HYBRID_GLE_OFF_OUT_ADDR);
+		const uint32_t raw_cap = ns_host_read_be32(pl + NS_HYBRID_GLE_OFF_OUT_CAP);
+		const uint32_t out_cap = raw_cap > NS_HYBRID_DIAG_ERR_MAX_LEN
+		    ? NS_HYBRID_DIAG_ERR_MAX_LEN : raw_cap;
+		const HybridBrokerReply reply =
+		    g_hybrid_backend->get_last_error(
+		        locked_epoch, hdr.session_id, hdr.session_gen, out_cap);
+		if (!reply.guest_write_bytes.empty()) {
+			if ((reply.d0 & NS_HYBRID_REPLY_STATUS_MASK) != NS_HYBRID_REPLY_OK_BASE) {
+				if (out_d0) *out_d0 = HYBRID_ERR_INTERNAL;
+				return 1;
+			}
+			if (reply.guest_write_bytes.size() > (size_t)out_cap) {
+				if (out_d0) *out_d0 = HYBRID_ERR_OVERFLOW;
+				return 1;
+			}
+			if (!hybrid_write_guest(
+			        mem_ops, unclassic_pages, out_addr,
+			        reply.guest_write_bytes.data(),
+			        (uint32_t)reply.guest_write_bytes.size())) {
+				if (out_d0) *out_d0 = HYBRID_ERR_FORBIDDEN_MEM;
+				return 1;
+			}
+		}
+		assign_reply(reply, out_d0, out_d1, out_d2, out_d3);
 		return 1;
 	}
 	default:

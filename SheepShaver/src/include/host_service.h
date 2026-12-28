@@ -58,7 +58,12 @@ public:
 class HostServiceRegistry {
 public:
 	HostServiceRegistry()
-	    : active_dispatches_(0u), resetting_(false), has_entries_(false) {}
+	    : active_dispatches_(0u),
+	      resetting_(false),
+	      has_entries_(false),
+	      first_byte_lo_(0u),
+	      first_byte_hi_(0u),
+	      first_byte_hi_bit_(false) {}
 
 	/* Thread-safe, idempotent by pointer; rejects duplicate prefix from a
 	 * different service pointer, null service, or empty prefix. Entries are
@@ -68,7 +73,8 @@ public:
 	 * Callers must ensure no concurrent call is actively invoking svc. */
 	bool unregister_service(IHostService *svc);
 
-	/* Fast-paths false without locking when no services are registered.
+	/* Fast-paths false without locking when no services are registered or when
+	 * the first byte of buf does not match any registered prefix.
 	 * Otherwise matches longest wire prefix under mu_, releases mu_ before
 	 * invoking callbacks, and participates in the C++11 reader-writer lifecycle
 	 * barrier so concurrent dispatches run in parallel while waiting behind any
@@ -102,6 +108,8 @@ private:
 		size_t prefix_len;
 	};
 
+	void recompute_first_bytes_locked();
+
 	/* Lock ordering: lifecycle_mu_ and mu_ are never nested. */
 	mutable std::mutex lifecycle_mu_;
 	mutable std::condition_variable lifecycle_cv_;
@@ -111,6 +119,10 @@ private:
 	mutable std::mutex mu_;
 	std::vector<Entry> entries_;
 	std::atomic<bool> has_entries_;
+	/* Lock-free first-byte prefix filter updated under mu_ with release ordering. */
+	std::atomic<uint64_t> first_byte_lo_;
+	std::atomic<uint64_t> first_byte_hi_;
+	std::atomic<bool> first_byte_hi_bit_;
 };
 
 HostServiceRegistry &ns_host_services();

@@ -32,7 +32,7 @@ Layer 2: Guards, Evidence & Waits       sse2e/guards.py, failure_bundle.py, wait
 Layer 1: Session, Transport & Observers sse2e/session.py, vnc.py, rpc.py, uidump.py,
                                         ports.py, observe.py, native_nvram.py,
                                         vm_policy.py, shutdown_wait.py, audio_receipt.py,
-                                        altivec_census.py, hfs_extract.py, ...
+                                        altivec_census.py, hfs_extract.py, hfs_replace.py, ...
 ```
 
 ### Hard Import Invariants

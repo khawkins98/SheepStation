@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -337,6 +338,42 @@ def test_console_frame_client_shm_bgra_to_png_hash_and_darwin_page_rounding(tmp_
             assert vnc_mod.frame_rgb_fnv1a64(rgb.width, rgb.height, rgb.tobytes()) == expected_hash
 
     assert not sock_dir.exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Linux keeps SO_PEERCRED after a hangup")
+@pytest.mark.parametrize("hangups", [1, None])
+def test_a_sender_that_hung_up_first_is_asked_again_until_the_deadline(monkeypatch, tmp_path, hangups):
+    """A busy host can delay accept() past the 750 ms the emulator waits before it hangs up."""
+    bgra, _ = _bgra_test_image(2, 2)
+    calls, threads = [], []
+
+    class BusyHostRpc:
+        def invoke_console_frame(self, session: int, socket_path: Path) -> int:
+            calls.append(session)
+            if hangups is None or len(calls) <= hangups:
+                gone = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                gone.connect(str(socket_path))
+                gone.close()
+                time.sleep(0.01)
+                return 1
+            fd = _make_readonly_shm_or_file(tmp_path, bgra, "frame-2x2")
+            header = (CONSOLE_FRAME_VERSION, session, 1, 7, 2, 2, 8, len(bgra))
+            threads.append(threading.Thread(target=_send_frame_over_unix, args=(socket_path, header, [fd])))
+            threads[-1].start()
+            return 1
+
+    monkeypatch.setattr(ConsoleFrameClient, "sender_gone_retries", 0)
+    timeout = 2.0 if hangups else 0.2
+    with ConsoleFrameClient(expected_peer_pid=os.getpid(), timeout=timeout) as frame_client:
+        if hangups:
+            assert frame_client.capture_frame(BusyHostRpc()).header.sequence == 7
+            assert len(calls) == 2 and ConsoleFrameClient.sender_gone_retries == 1
+        else:
+            with pytest.raises((ConsoleFrameError, TimeoutError)):
+                frame_client.capture_frame(BusyHostRpc())
+            assert len(calls) > 2 and ConsoleFrameClient.sender_gone_retries >= len(calls) - 1
+    for thread in threads:
+        thread.join(timeout=2.0)
 
 
 def test_console_frame_client_supports_padded_stride(tmp_path):

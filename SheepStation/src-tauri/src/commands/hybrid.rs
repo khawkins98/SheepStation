@@ -1,17 +1,46 @@
 //! Desktop app Tauri command handlers for Hybrid Applications approvals.
 
 use crate::error::CommandError;
+use crate::host_services;
 use crate::hybrid_approvals::{
     self, ApprovePackageRequest, HybridPolicyView, TrustPublisherRequest,
 };
+
+fn populate_hybrid_enabled(mut view: HybridPolicyView) -> HybridPolicyView {
+    // Keep the approval store (kill-switch and revocations) readable even if
+    // host-services.json is corrupt; VM launch also fails closed via load_config_best_effort.
+    view.hybrid_enabled = host_services::resolve_default_path()
+        .map(|p| host_services::load_config_best_effort(&p).hybrid.enabled)
+        .unwrap_or(false);
+    view
+}
 
 async fn run_blocking<F>(label: &'static str, f: F) -> Result<HybridPolicyView, CommandError>
 where
     F: FnOnce() -> Result<HybridPolicyView, String> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(move || f().map_err(CommandError::from))
-        .await
-        .map_err(|e| CommandError::from(format!("failed to run hybrid {label} task: {e}")))?
+    tauri::async_runtime::spawn_blocking(move || {
+        f().map(populate_hybrid_enabled).map_err(CommandError::from)
+    })
+    .await
+    .map_err(|e| CommandError::from(format!("failed to run hybrid {label} task: {e}")))?
+}
+
+#[tauri::command]
+pub async fn set_hybrid_enabled(enabled: bool) -> Result<HybridPolicyView, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // Validate the approval store before mutating host-services.json so a
+        // corrupt hybrid-approvals.json never leaves hybrid.enabled flipped on error.
+        let policy_path = hybrid_approvals::resolve_default_path().map_err(CommandError::from)?;
+        let mut view = hybrid_approvals::load_policy(&policy_path).map_err(CommandError::from)?;
+        let cfg_path = host_services::resolve_default_path().map_err(CommandError::from)?;
+        let cfg = host_services::set_hybrid_enabled_at_path(&cfg_path, enabled)
+            .map_err(CommandError::from)?;
+        view.hybrid_enabled = cfg.hybrid.enabled;
+        Ok(view)
+    })
+    .await
+    .map_err(|e| CommandError::from(format!("failed to run hybrid enable update task: {e}")))?
 }
 
 #[tauri::command]

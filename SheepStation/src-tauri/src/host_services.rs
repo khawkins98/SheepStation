@@ -7,13 +7,15 @@
 //! Trust boundary: this file is owned strictly by the SheepStation host UI and
 //! is NEVER writable from the guest.
 
+use crate::secure_json_store;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -24,15 +26,12 @@ pub const MAX_PROFILE_ID_LEN: usize = 64;
 pub const CLEAR_PROFILE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const WEBVIEW_HELPER_BINARY_NAME: &str = "sheepstation-web-helper";
 
+#[cfg(test)]
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static CONFIG_MUTATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn with_mutation_lock<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let lock = CONFIG_MUTATION_LOCK.get_or_init(|| Mutex::new(()));
-    let _guard = lock
-        .lock()
-        .map_err(|_| "host services config mutation lock poisoned".to_string())?;
-    f()
+    secure_json_store::with_lock(&CONFIG_MUTATION_LOCK, "host services config", f)
 }
 
 /// Host WebView service settings stored inside `host-services.json`.
@@ -45,6 +44,14 @@ pub struct HostWebViewConfig {
     pub profile_id: Option<String>,
 }
 
+/// Hybrid Applications settings stored inside `host-services.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostHybridConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 /// On-disk root schema for `host-services.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +59,8 @@ pub struct HostServicesConfig {
     pub version: u32,
     #[serde(default)]
     pub webview: HostWebViewConfig,
+    #[serde(default)]
+    pub hybrid: HostHybridConfig,
 }
 
 impl Default for HostServicesConfig {
@@ -59,6 +68,7 @@ impl Default for HostServicesConfig {
         Self {
             version: CONFIG_VERSION,
             webview: HostWebViewConfig::default(),
+            hybrid: HostHybridConfig::default(),
         }
     }
 }
@@ -124,128 +134,15 @@ pub fn validate_config(cfg: &HostServicesConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_safe_parent_dir(path: &Path) -> Result<&Path, String> {
-    if path.as_os_str().is_empty() || !path.is_absolute() {
-        return Err("host services config path must be an absolute path".to_string());
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| "host services config path has no parent directory".to_string())?;
-    if parent.as_os_str().is_empty() {
-        return Err("host services config parent directory is empty".to_string());
-    }
-
-    match fs::symlink_metadata(parent) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(
-                    "host services config parent directory must not be a symlink".to_string(),
-                );
-            }
-            if !meta.file_type().is_dir() {
-                return Err("host services config parent path is not a directory".to_string());
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let mut cur = parent;
-            while !cur.exists() && fs::symlink_metadata(cur).is_err() {
-                match cur.parent() {
-                    Some(p) if !p.as_os_str().is_empty() => cur = p,
-                    _ => break,
-                }
-            }
-            if let Ok(meta) = fs::symlink_metadata(cur) {
-                if meta.file_type().is_symlink() {
-                    return Err(
-                        "host services config ancestor directory must not be a symlink".to_string(),
-                    );
-                }
-                if !meta.file_type().is_dir() {
-                    return Err("host services config ancestor path is not a directory".to_string());
-                }
-            }
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(|e| format!("failed to create host services config directory: {e}"))?;
-            let meta = fs::symlink_metadata(parent)
-                .map_err(|e| format!("failed to inspect host services config directory: {e}"))?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err("host services config parent directory is unsafe".to_string());
-            }
-        }
-        Err(err) => {
-            return Err(format!(
-                "failed to inspect host services config directory: {err}"
-            ));
-        }
-    }
-    Ok(parent)
-}
-
-fn check_target_not_symlink(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("host services config path must not be a symlink".to_string());
-            }
-            if !meta.file_type().is_file() {
-                return Err("host services config path must be a regular file".to_string());
-            }
-            Ok(true)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(format!("failed to inspect host services config: {err}")),
-    }
-}
-
 /// Read and strictly parse `host-services.json` from `path`.
 /// Missing file returns `(HostServicesConfig::default(), false)`.
 /// Corrupt, symlinked, or unsupported files return `Err` without overwriting.
 pub fn load_config_from_path(path: &Path) -> Result<(HostServicesConfig, bool), String> {
-    if !path.is_absolute() {
-        return Err("host services config path must be an absolute path".to_string());
-    }
-    if let Some(parent) = path.parent() {
-        if let Ok(meta) = fs::symlink_metadata(parent) {
-            if meta.file_type().is_symlink() {
-                return Err(
-                    "host services config parent directory must not be a symlink".to_string(),
-                );
-            }
-            if !meta.file_type().is_dir() {
-                return Err("host services config parent path is not a directory".to_string());
-            }
-        }
-    }
-    if !check_target_not_symlink(path)? {
+    let Some(content) =
+        secure_json_store::read_secure_json_string(path, MAX_CONFIG_BYTES, "host services config")?
+    else {
         return Ok((HostServicesConfig::default(), false));
-    }
-
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|e| format!("failed to open host services config: {e}"))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("failed to stat host services config: {e}"))?;
-    if !meta.file_type().is_file() {
-        return Err("host services config is not a regular file".to_string());
-    }
-    if meta.len() > MAX_CONFIG_BYTES {
-        return Err("host services config exceeds maximum allowed size".to_string());
-    }
-
-    let mut content = String::new();
-    std::io::Read::by_ref(&mut file)
-        .take(MAX_CONFIG_BYTES + 1)
-        .read_to_string(&mut content)
-        .map_err(|e| format!("failed to read host services config: {e}"))?;
-    if content.len() as u64 > MAX_CONFIG_BYTES {
-        return Err("host services config grew past maximum allowed size".to_string());
-    }
+    };
 
     let cfg: HostServicesConfig = serde_json::from_str(&content)
         .map_err(|e| format!("host services config is corrupt or has invalid schema: {e}"))?;
@@ -268,64 +165,36 @@ pub fn load_config_best_effort(path: &Path) -> HostServicesConfig {
 /// Atomically write `cfg` to `path` with `0600` permissions, rejecting symlinks.
 pub fn save_config_atomic(path: &Path, cfg: &HostServicesConfig) -> Result<(), String> {
     validate_config(cfg)?;
-    let parent = ensure_safe_parent_dir(path)?;
-    let _ = check_target_not_symlink(path)?;
-
     let mut json = serde_json::to_vec_pretty(cfg)
         .map_err(|e| format!("failed to serialize host services config: {e}"))?;
     json.push(b'\n');
-    if json.len() as u64 > MAX_CONFIG_BYTES {
-        return Err("serialized host services config exceeds maximum allowed size".to_string());
-    }
+    secure_json_store::write_secure_json_atomic(
+        path,
+        "host-services",
+        &json,
+        MAX_CONFIG_BYTES,
+        "host services config",
+    )
+}
 
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".host-services.tmp.{}.{}", std::process::id(), seq);
-    let tmp_path = parent.join(tmp_name);
+/// Read `hybrid.enabled` from `path`. Missing file returns `Ok(false)`.
+pub fn get_hybrid_enabled_from_path(path: &Path) -> Result<bool, String> {
+    let (cfg, _) = load_config_from_path(path)?;
+    Ok(cfg.hybrid.enabled)
+}
 
-    let mut tmp_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&tmp_path)
-        .map_err(|e| format!("failed to create temporary host services config file: {e}"))?;
-
-    let write_res = (|| -> Result<(), String> {
-        tmp_file
-            .write_all(&json)
-            .map_err(|e| format!("failed to write temporary host services config file: {e}"))?;
-        tmp_file
-            .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| {
-                format!("failed to set permissions on temporary host services config file: {e}")
-            })?;
-        tmp_file
-            .sync_all()
-            .map_err(|e| format!("failed to sync temporary host services config file: {e}"))?;
-        Ok(())
-    })();
-    drop(tmp_file);
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!(
-            "failed to replace host services config atomically: {err}"
-        ));
-    }
-
-    if let Ok(dir_file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(parent)
-    {
-        let _ = dir_file.sync_all();
-    }
-
-    Ok(())
+/// Update `hybrid.enabled` atomically, preserving `webview` settings.
+pub fn set_hybrid_enabled_at_path(
+    path: &Path,
+    enabled: bool,
+) -> Result<HostServicesConfig, String> {
+    with_mutation_lock(|| {
+        let (mut cfg, _) = load_config_from_path(path)?;
+        cfg.version = CONFIG_VERSION;
+        cfg.hybrid.enabled = enabled;
+        save_config_atomic(path, &cfg)?;
+        Ok(cfg)
+    })
 }
 
 /// Update `webview` settings atomically, preserving any future config fields.
@@ -813,6 +682,7 @@ mod tests {
                 enabled: true,
                 profile_id: None,
             },
+            hybrid: HostHybridConfig::default(),
         };
         let mut env = Vec::new();
         apply_webview_launch_env(&ephemeral, &mut env);
@@ -831,6 +701,7 @@ mod tests {
                 enabled: true,
                 profile_id: Some("work-1".to_string()),
             },
+            hybrid: HostHybridConfig::default(),
         };
         let mut env = Vec::new();
         apply_webview_launch_env(&persistent, &mut env);
@@ -849,6 +720,7 @@ mod tests {
                 enabled: true,
                 profile_id: Some("../oops".to_string()),
             },
+            hybrid: HostHybridConfig::default(),
         };
         let mut env = Vec::new();
         apply_webview_launch_env(&invalid, &mut env);
@@ -920,5 +792,42 @@ mod tests {
                 "truthy NS_WEBVIEW={truthy:?} should attach NS_WEBVIEW_PROFILE_ID"
             );
         }
+    }
+
+    #[test]
+    fn hybrid_enabled_backwards_compat_and_preserves_webview_settings() {
+        let dir = make_temp_dir("hybrid-toggle");
+        let path = dir.join("host-services.json");
+
+        // Legacy file without "hybrid" key must deserialize cleanly with hybrid.enabled = false.
+        fs::write(
+            &path,
+            r#"{"version":1,"webview":{"enabled":true,"profile_id":"legacy"}}"#,
+        )
+        .unwrap();
+        let (loaded, exists) = load_config_from_path(&path).unwrap();
+        assert!(exists);
+        assert!(loaded.webview.enabled);
+        assert_eq!(loaded.webview.profile_id.as_deref(), Some("legacy"));
+        assert!(!loaded.hybrid.enabled);
+        assert!(!get_hybrid_enabled_from_path(&path).unwrap());
+
+        // Enabling hybrid preserves webview settings.
+        let updated = set_hybrid_enabled_at_path(&path, true).unwrap();
+        assert!(updated.hybrid.enabled);
+        assert!(updated.webview.enabled);
+        assert_eq!(updated.webview.profile_id.as_deref(), Some("legacy"));
+        assert!(get_hybrid_enabled_from_path(&path).unwrap());
+
+        // Updating webview settings preserves hybrid.enabled.
+        let updated_wv = set_webview_settings(&path, false, None).unwrap();
+        assert!(updated_wv.hybrid.enabled);
+        assert!(!updated_wv.webview.enabled);
+
+        // Missing file returns Ok(false).
+        let absent = dir.join("absent.json");
+        assert!(!get_hybrid_enabled_from_path(&absent).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

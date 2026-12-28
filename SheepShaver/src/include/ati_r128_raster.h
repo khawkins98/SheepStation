@@ -34,6 +34,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ati_r128_2d.h"
+
 /* Brush kinds this engine draws (GUI_MASTER_CNTL bits 7:4). */
 #define ATI_R128_BRUSH_MONO_FG_BG 0x0u
 #define ATI_R128_BRUSH_MONO_FG_LA 0x1u
@@ -689,6 +691,144 @@ static inline bool ati_r128_raster_trans_copy(uint8_t *vram, size_t vram_size,
 		}
 	}
 	return true;
+}
+
+/* Source step limit. RRG 3-160/161 gives the scaler's increments bits 19:4, four
+ * integer and twelve fraction bits (documented for the secondary scaler; assumed
+ * the same here), so a step of 16.0 or more has reserved bits set. That register
+ * also reserves bits 3:0, but they are used here: iMovie's X step, 0x11f98, sets
+ * bit 3. Dropping it would move the last of 640 columns by 0.08 source pixel. */
+#define ATI_R128_SCALE_MAX_STEP 0x000fffffu
+
+enum AtiR128ScaleResult {
+	ATI_R128_SCALE_DONE = 0,   /* drawn, or entirely clipped away */
+	ATI_R128_SCALE_GEOMETRY,   /* size, step, coordinate or row overrun */
+	ATI_R128_SCALE_BOUNDS,     /* a surface leaves VRAM */
+	ATI_R128_SCALE_OVERLAP     /* source and destination share bytes */
+};
+
+/* BT.601 video range, 8.8 fixed point: black is Y=16 and white Y=235. RRG 3-174
+ * offers two conversion temperatures but no coefficients, so the card's own
+ * matrix is unknown and this standard one is an assumption. iMovie's test clip
+ * shows red as Y=62, U=90, V=240; BT.601 red is Y=81 with the same U and V, so
+ * its preview is probably dark before it gets here (inferred, not measured). */
+static inline uint32_t ati_r128_yuv_to_rgb888(int32_t y, int32_t u, int32_t v)
+{
+	const int32_t c = 298 * (y - 16) + 128;
+	const int32_t rgb[3] = {
+		c + 409 * (v - 128),
+		c - 100 * (u - 128) - 208 * (v - 128),
+		c + 516 * (u - 128)
+	};
+	uint32_t out = 0u;
+	for (unsigned i = 0u; i < 3u; ++i) {
+		/* Clamp before shifting: a negative value must not wrap to white. */
+		const uint32_t e = rgb[i] <= 0 ? 0u
+		    : rgb[i] >= 0xff00 ? 0xffu : (uint32_t)rgb[i] >> 8;
+		out = (out << 8) | e;
+	}
+	return out;
+}
+
+/* Scale packed YUV 4:2:2 (bytes U Y0 V Y1) to an RGB surface of datatype 3
+ * (xRGB1555) or 6 (xRGB8888, stored 00RRGGBB).
+ *
+ * Every field is guest-supplied. All checks run before the first store, so a
+ * refused operation changes no pixel, and the 2048 x 2048 size limit bounds the
+ * work of one packet even when the scissor hides all of it.
+ *
+ * Sampling is a 2 x 2 linear blend. The packet selects "blend pixels", and its
+ * steps are (source size - 1) / destination size, which keeps the right and
+ * lower neighbours inside the source; a nearest sampler would not need the
+ * minus one. The chip's exact filter is unknown: 8 fraction bits, blending
+ * before colour conversion and one chroma sample held for both pixels of a
+ * pair are choices made here. At 15 bpp the guest asks for dithering; the
+ * pattern is not documented, so this truncates and smooth areas can band. */
+static inline enum AtiR128ScaleResult ati_r128_raster_scale_yuv(
+    uint8_t *vram, size_t vram_size, const struct AtiR128YuvScale *s)
+{
+	const uint32_t bpp = s->dst_type == 6u ? 4u
+	    : s->dst_type == 3u ? 2u : 0u;
+	/* RRG 3-139: coordinates are signed 14-bit; only nonnegative ones are
+	 * drawn, as in the other 2D lanes. */
+	if (vram == NULL || bpp == 0u ||
+	    ((s->dst_x | s->dst_y) & ~0x1fffu) != 0u ||
+	    s->width == 0u || s->height == 0u ||
+	    s->width > ATI_R128_2D_MAX_PITCH_PIXELS ||
+	    s->height > ATI_R128_2D_MAX_HEIGHT ||
+	    s->x_step == 0u || s->x_step > ATI_R128_SCALE_MAX_STEP ||
+	    s->y_step == 0u || s->y_step > ATI_R128_SCALE_MAX_STEP)
+		return ATI_R128_SCALE_GEOMETRY;
+	/* Last source column and row the blend can weight, rounded up to include
+	 * the second tap. These cannot overflow: 2047 * 0xfffff < 2^31. The packet
+	 * carries no source size, so the stride is the only column limit: beyond
+	 * it a read would silently continue on the next row. */
+	const uint32_t last_x = ((s->width - 1u) * s->x_step + 0xffffu) >> 16;
+	const uint32_t last_y = ((s->height - 1u) * s->y_step + 0xffffu) >> 16;
+	const uint32_t src_columns = (last_x | 1u) + 1u; /* whole U Y V Y pairs */
+	if (src_columns > s->src_pitch)
+		return ATI_R128_SCALE_GEOMETRY;
+	if (!ati_r128_raster_extent_ok(vram_size, s->src_offset, s->src_pitch, 2u,
+	                               0u, 0u, src_columns, last_y + 1u))
+		return ATI_R128_SCALE_BOUNDS;
+	const uint32_t left = s->dst_x > s->clip_left ? s->dst_x : s->clip_left;
+	const uint32_t top = s->dst_y > s->clip_top ? s->dst_y : s->clip_top;
+	const uint32_t right = s->dst_x + s->width < s->clip_right
+	    ? s->dst_x + s->width : s->clip_right;
+	const uint32_t bottom = s->dst_y + s->height < s->clip_bottom
+	    ? s->dst_y + s->height : s->clip_bottom;
+	if (left >= right || top >= bottom)
+		return ATI_R128_SCALE_DONE;
+	if (!ati_r128_raster_extent_ok(vram_size, s->dst_offset, s->dst_pitch, bpp,
+	                               left, top, right - left, bottom - top))
+		return ATI_R128_SCALE_BOUNDS;
+	/* A scale has no copy direction that keeps unread source pixels intact.
+	 * Compare whole byte ranges: this also refuses interleaved but disjoint
+	 * rectangles on one surface, which no guest has been seen to use. */
+	const uint64_t src_stride = (uint64_t)s->src_pitch * 2u;
+	const uint64_t dst_stride = (uint64_t)s->dst_pitch * bpp;
+	const uint64_t src_begin = s->src_offset;
+	const uint64_t src_end = src_begin + last_y * src_stride +
+	    (uint64_t)src_columns * 2u;
+	const uint64_t dst_begin = s->dst_offset + top * dst_stride +
+	    (uint64_t)left * bpp;
+	const uint64_t dst_end = s->dst_offset + (bottom - 1u) * dst_stride +
+	    (uint64_t)right * bpp;
+	if (src_begin < dst_end && dst_begin < src_end)
+		return ATI_R128_SCALE_OVERLAP;
+	for (uint32_t y = top; y < bottom; ++y) {
+		/* Steps count from the unclipped origin, so clipping hides pixels
+		 * without moving the picture. */
+		const uint32_t v_pos = (y - s->dst_y) * s->y_step;
+		const uint32_t y0 = v_pos >> 16;
+		const uint32_t y1 = y0 < last_y ? y0 + 1u : last_y;
+		const uint32_t fy = (v_pos >> 8) & 0xffu;
+		const uint8_t *row0 = vram + src_begin + y0 * src_stride;
+		const uint8_t *row1 = vram + src_begin + y1 * src_stride;
+		uint8_t *out = vram + dst_begin + (y - top) * dst_stride;
+		uint32_t u_pos = (left - s->dst_x) * s->x_step;
+		for (uint32_t x = left; x < right; ++x, u_pos += s->x_step, out += bpp) {
+			const uint32_t x0 = u_pos >> 16;
+			const uint32_t x1 = x0 < last_x ? x0 + 1u : last_x;
+			const uint32_t fx = (u_pos >> 8) & 0xffu;
+			/* Byte positions of Y, U and V for each column. */
+			const uint32_t a[3] = {x0 * 2u + 1u, (x0 & ~1u) * 2u,
+			                       (x0 & ~1u) * 2u + 2u};
+			const uint32_t b[3] = {x1 * 2u + 1u, (x1 & ~1u) * 2u,
+			                       (x1 & ~1u) * 2u + 2u};
+			int32_t yuv[3];
+			for (unsigned i = 0u; i < 3u; ++i) {
+				const uint32_t t = row0[a[i]] * (256u - fx) + row0[b[i]] * fx;
+				const uint32_t l = row1[a[i]] * (256u - fx) + row1[b[i]] * fx;
+				yuv[i] = (int32_t)((t * (256u - fy) + l * fy + 0x8000u) >> 16);
+			}
+			const uint32_t rgb = ati_r128_yuv_to_rgb888(yuv[0], yuv[1], yuv[2]);
+			const uint32_t r = rgb >> 16, g = (rgb >> 8) & 0xffu, bl = rgb & 0xffu;
+			ati_r128_store_pixel(out, bpp, s->dst_type == 6u ? rgb
+			    : (r >> 3) << 10 | (g >> 3) << 5 | bl >> 3);
+		}
+	}
+	return ATI_R128_SCALE_DONE;
 }
 
 #endif

@@ -1253,11 +1253,15 @@ public:
 		ns_hybrid_reset_backend_only(new_epoch);
 	}
 	const char *snapshot_block_reason(bool is_restore) const override {
-		if (!ns_hybrid_snapshot_blocked())
-			return nullptr;
-		return is_restore
-		    ? "Close active Hybrid applications before restoring a session."
-		    : "Close active Hybrid applications before saving a session.";
+		if (ns_hybrid_snapshot_blocked()) {
+			return is_restore
+			    ? "Close active Hybrid applications before restoring a session."
+			    : "Close active Hybrid applications before saving a session.";
+		}
+		if (!is_restore && g_hybrid_gestalt_done) {
+			return "Disable Hybrid Applications and restart Mac OS 9 before saving a session.";
+		}
+		return nullptr;
 	}
 };
 
@@ -1364,8 +1368,8 @@ static void hybrid_gestalt_idle_service(void)
 	g_hybrid_gestalt_done = true;
 
 	const uint32 v_proto = ns_hybrid_gestalt_proto_value(
-	    NS_HYBRID_PROTO_MAJOR, NS_HYBRID_PROTO_MINOR);
-	const uint32 v_caps = ns_hybrid_gestalt_caps_value(HYBRID_CAPS_STAGE1);
+	    NS_HYBRID_PROTO_MAJOR, NS_HYBRID_PROTO_V11_MINOR);
+	const uint32 v_caps = ns_hybrid_gestalt_caps_value(HYBRID_CAPS_V11);
 	const uint32 v_check = ns_hybrid_gestalt_check_value(v_proto, v_caps);
 
 	uint32 pre[3] = {}, reg[3] = {}, rb_err[3] = {}, rb_val[3] = {}, proc[3] = {};

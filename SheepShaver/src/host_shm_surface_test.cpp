@@ -192,6 +192,83 @@ int test_shm_scatter() {
 	return 0;
 }
 
+int test_shm_scatter_rgba() {
+	/* Zero-dimension no-op. */
+	CHECK(ns_shm_scatter_rgba_to_beargb(nullptr, 0u, 0u, 10u, 0u, nullptr, 0u) == HostShmScatterStatus::Ok,
+	      "rgba copy_w == 0 is no-op");
+	CHECK(ns_shm_scatter_rgba_to_beargb(nullptr, 0u, 10u, 0u, 0u, nullptr, 0u) == HostShmScatterStatus::Ok,
+	      "rgba copy_h == 0 is no-op");
+
+	/* Build a 17x5 RGBA8 pattern with distinct bytes per channel and pixel. */
+	const uint32_t w = 17u, h = 5u;
+	const uint32_t src_rowbytes = w * 4u + 12u;
+	const uint32_t dst_rowbytes = w * 4u + 8u;
+	std::vector<uint8_t> src(src_rowbytes * h, 0xCCu);
+	std::vector<uint8_t> expected(dst_rowbytes * h, 0x5Au);
+	for (uint32_t y = 0; y < h; ++y) {
+		for (uint32_t x = 0; x < w; ++x) {
+			const uint8_t r = static_cast<uint8_t>((x * 17u + y * 3u + 1u) & 0xFFu);
+			const uint8_t g = static_cast<uint8_t>((x * 11u + y * 5u + 2u) & 0xFFu);
+			const uint8_t b = static_cast<uint8_t>((x * 7u + y * 13u + 3u) & 0xFFu);
+			const uint8_t a = static_cast<uint8_t>(0x80u + ((x + y) & 0x7Fu));
+			uint8_t *sp = src.data() + y * src_rowbytes + x * 4u;
+			sp[0] = r; sp[1] = g; sp[2] = b; sp[3] = a;
+			uint8_t *ep = expected.data() + y * dst_rowbytes + x * 4u;
+			ep[0] = a; ep[1] = r; ep[2] = g; ep[3] = b;
+		}
+	}
+
+	/* 1. Contiguous aligned buffer (exercises NEON vqtbl1q_u8 4-pixel loop + scalar tail). */
+	std::vector<uint8_t> dst1(dst_rowbytes * h, 0x5Au);
+	HostGuestChunk full{dst1.data(), 0u, static_cast<uint32_t>(dst1.size())};
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), src_rowbytes, w, h, dst_rowbytes, &full, 1u) ==
+	      HostShmScatterStatus::Ok, "rgba aligned scatter ok");
+	CHECK(dst1 == expected, "rgba aligned scatter bytes match BE ARGB32");
+
+	/* 2. Mid-row and mid-pixel split chunks, out-of-order. */
+	std::vector<uint8_t> dst2(dst_rowbytes * h, 0x5Au);
+	const uint32_t s1 = dst_rowbytes * 1u + 13u; /* +1 byte into pixel */
+	const uint32_t s2 = dst_rowbytes * 1u + 15u; /* +3 bytes into same pixel */
+	const uint32_t s3 = dst_rowbytes * 3u + 6u;  /* +2 bytes into pixel */
+	const uint32_t total = static_cast<uint32_t>(dst2.size());
+	HostGuestChunk split[4] = {
+		{dst2.data() + s2, s2, s3 - s2},
+		{dst2.data(), 0u, s1},
+		{dst2.data() + s3, s3, total - s3},
+		{dst2.data() + s1, s1, s2 - s1},
+	};
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), src_rowbytes, w, h, dst_rowbytes, split, 4u) ==
+	      HostShmScatterStatus::Ok, "rgba split scatter ok");
+	CHECK(dst2 == expected, "rgba split mid-row/mid-pixel scatter bytes match BE ARGB32");
+
+	/* 3. Gap rejection inside active row pixels. */
+	std::vector<uint8_t> dst3(dst_rowbytes * h, 0x00u);
+	HostGuestChunk gapped[2] = {
+		{dst3.data(), 0u, 10u},
+		{dst3.data() + 11u, 11u, total - 11u},
+	};
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), src_rowbytes, w, h, dst_rowbytes, gapped, 2u) ==
+	      HostShmScatterStatus::ForbiddenMem, "rgba gap rejected with ForbiddenMem");
+
+	/* 4. Integer overflow and bad-arg rejections. */
+	HostGuestChunk overflow_chunk{dst3.data(), UINT32_MAX - 3u, 8u};
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), src_rowbytes, 1u, 1u, 4u, &overflow_chunk, 1u) ==
+	      HostShmScatterStatus::ForbiddenMem, "rgba offset+len overflow rejected");
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), 4u, 2u, 2u, 0x80000001u, &full, 1u) ==
+	      HostShmScatterStatus::BadArg, "rgba src_rowbytes < copy_w*4 rejected");
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), 0x40000000u * 4u, 0x40000001u, 1u, 4u, &full, 1u) ==
+	      HostShmScatterStatus::BadArg, "rgba copy_w*4 uint32 overflow rejected");
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), 4u, 1u, 0x40000000u, 8u, &full, 1u) ==
+	      HostShmScatterStatus::ForbiddenMem, "rgba last_row_end > UINT32_MAX rejected");
+	CHECK(ns_shm_scatter_rgba_to_beargb(nullptr, src_rowbytes, w, h, dst_rowbytes, &full, 1u) ==
+	      HostShmScatterStatus::BadArg, "rgba null src rejected");
+	CHECK(ns_shm_scatter_rgba_to_beargb(src.data(), src_rowbytes, w, h, dst_rowbytes, &full, 65537u) ==
+	      HostShmScatterStatus::BadArg, "rgba excessive chunk count rejected");
+
+	std::printf("[test] PASS: shm scatter RGBA NEON/scalar, mid-pixel splits, gaps, overflow\n");
+	return 0;
+}
+
 int test_wait_pid_reap_bounded() {
 	/* 1. Normal exit child. */
 	pid_t p1 = ::fork();
@@ -420,6 +497,7 @@ int test_helper_spawn_isolation_and_cleanup() {
 int main() {
 	if (test_shm_sizing_and_validate() != 0) return 1;
 	if (test_shm_scatter() != 0) return 1;
+	if (test_shm_scatter_rgba() != 0) return 1;
 	if (test_wait_pid_reap_bounded() != 0) return 1;
 	if (test_helper_spawn_isolation_and_cleanup() != 0) return 1;
 	std::printf("[test] ALL HOST SHM & SUPERVISOR CHECKS PASSED\n");

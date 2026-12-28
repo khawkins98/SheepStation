@@ -1,8 +1,13 @@
 #ifndef HYBRID_BROKER_IFACE_H
 #define HYBRID_BROKER_IFACE_H
 
+#include "hybrid_abi.h"
+
+#include <cstddef>
 #include <cstdint>
 #include <vector>
+
+struct HostGuestChunk;
 
 struct HybridBrokerReply {
 	uint32_t d0 = 0;
@@ -28,6 +33,19 @@ public:
 	virtual HybridBrokerReply render_tile(uint32_t boot_epoch, uint32_t session_id, uint32_t session_gen, uint32_t viewport_gen, uint32_t req_id, uint32_t doc_handle, int32_t x, int32_t y, uint16_t w, uint16_t h) = 0;
 	virtual HybridBrokerReply cancel(uint32_t boot_epoch, uint32_t session_id, uint32_t session_gen, uint32_t target_req_id) = 0;
 	virtual HybridBrokerReply close_session(uint32_t boot_epoch, uint32_t session_id, uint32_t session_gen) = 0;
+	/* Additive 1.1 surface and diagnostics operations. */
+	virtual HybridBrokerReply surface_open(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {
+		return {HYBRID_ERR_BAD_VERSION, 0u, 0u, 0u, {}};
+	}
+	virtual HybridBrokerReply surface_render(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, int32_t, uint32_t) {
+		return {HYBRID_ERR_BAD_VERSION, 0u, 0u, 0u, {}};
+	}
+	virtual HybridBrokerReply surface_acquire(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const HostGuestChunk *, size_t) {
+		return {HYBRID_ERR_BAD_VERSION, 0u, 0u, 0u, {}};
+	}
+	virtual HybridBrokerReply get_last_error(uint32_t, uint32_t, uint32_t, uint32_t) {
+		return {HYBRID_ERR_BAD_VERSION, 0u, 0u, 0u, {}};
+	}
 	virtual void reset_all_sessions(uint32_t new_boot_epoch) = 0;
 	virtual bool has_active_sessions() const = 0;
 };

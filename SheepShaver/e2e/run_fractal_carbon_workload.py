@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-import fcntl
 import hashlib
 import importlib
 import json
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import subprocess
@@ -38,6 +36,7 @@ from sse2e import (  # noqa: E402
     app_runner,
     finder,
     guards,
+    hfs_replace,
     journey,
     menus,
     ocr,
@@ -51,7 +50,8 @@ DEFAULT_DISK_ASSET = "disk-apps-922"
 DEFAULT_FRACTAL_HQX = Path("/Users/Shared/macemu/altivecfractalcarbon.hqx")
 DEFAULT_CARBONLIB_BIN = Path("/Users/Shared/macemu/CarbonLib_1.6_extension.bin")
 CARBONLIB16_SHA256 = "839c4b7a1c0796caf87834e23f880a692ff64c4fcb01fc34f8dace6d407bd7d6"
-HFSPLUS_MOUNT_LOCK = Path("/tmp/newsheep-native-hfsplus-build.lock")
+CARBONLIB16_RSRC_SHA256 = "ef70f7af54773bd4dff3a1736ce7f5e6e01881a960699f7672530e3d4aac2d1a"
+CARBONLIB_PATH = "/System Folder/Extensions/CarbonLib"
 
 APP_NAME = "AltiVec Fractal Carbon"
 APP_SIGNATURE_HEX = "64645046"
@@ -122,10 +122,13 @@ def prepare_carbonlib16_disk(
     dest_disk: Path,
     *,
     run_fn: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
-    lock_path: Path = HFSPLUS_MOUNT_LOCK,
+    replace_fn: Callable[..., None] = hfs_replace.replace_forks,
     verify_hfs: bool = True,
 ) -> dict[str, Any]:
-    """Clone ``source_disk`` and upgrade ``System Folder/Extensions/CarbonLib`` to 1.6."""
+    """Clone ``source_disk`` and upgrade ``System Folder/Extensions/CarbonLib`` to 1.6.
+
+    The clone is edited offline: guest disk images are never mounted on the host.
+    """
     if not source_disk.is_file():
         raise app_runner.MissingWorkloadAsset(f"missing system disk: {source_disk}")
     if not cl16_bin.is_file():
@@ -133,58 +136,7 @@ def prepare_carbonlib16_disk(
 
     dest_disk.parent.mkdir(parents=True, exist_ok=True)
     run_fn(["cp", "-c", str(source_disk), str(dest_disk)], check=True)
-
-    with tempfile.TemporaryDirectory(prefix="ns-cl16-") as td_s:
-        td = Path(td_s)
-        run_fn(["unar", "-q", "-o", str(td), str(cl16_bin)], check=True)
-        matches = list(td.rglob("CarbonLib"))
-        if not matches:
-            raise RuntimeError(f"unar did not extract CarbonLib from {cl16_bin}")
-        cl_src = matches[0]
-        mountpoint = td / "mnt"
-        mountpoint.mkdir()
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path.touch(exist_ok=True)
-        with lock_path.open("r+") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
-                att = run_fn(
-                    [
-                        "/usr/bin/hdiutil",
-                        "attach",
-                        "-imagekey",
-                        "diskimage-class=CRawDiskImage",
-                        "-readwrite",
-                        "-nobrowse",
-                        "-noverify",
-                        "-owners",
-                        "on",
-                        "-mountpoint",
-                        str(mountpoint),
-                        "-plist",
-                        str(dest_disk),
-                    ],
-                    check=True,
-                    capture_output=True,
-                )
-                plist_data = plistlib.loads(att.stdout)
-                devs = [
-                    ent["dev-entry"]
-                    for ent in plist_data.get("system-entities", [])
-                    if ent.get("dev-entry")
-                ]
-                try:
-                    dst_ext = mountpoint / "System Folder" / "Extensions" / "CarbonLib"
-                    dst_ext.unlink(missing_ok=True)
-                    run_fn(
-                        ["/usr/bin/ditto", "--rsrc", "--extattr", str(cl_src), str(dst_ext)],
-                        check=True,
-                    )
-                finally:
-                    if devs:
-                        run_fn(["/usr/bin/hdiutil", "detach", devs[0]], check=True)
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    replace_fn(dest_disk, CARBONLIB_PATH, *hfs_replace.macbinary_forks(cl16_bin.read_bytes()))
 
     receipt: dict[str, Any] = {
         "version": "1.6.0",
@@ -200,30 +152,30 @@ def prepare_carbonlib16_disk(
                 (
                     item
                     for item in vol.catalog_inventory()
-                    if item.get("path") == "/System Folder/Extensions/CarbonLib"
+                    if item.get("path") == CARBONLIB_PATH
                 ),
                 None,
             )
             if info is None:
                 raise RuntimeError("CarbonLib missing on upgraded clone")
-            df = info["dataFork"]
-            fork = hfsplus.Fork(
-                df["size"],
-                df["totalBlocks"],
-                [hfsplus.Extent(a, c) for a, c in df["extents"]],
-            )
-            sha256 = hashlib.sha256(vol.read_fork(fork, "CarbonLib")).hexdigest()
-            if sha256 != CARBONLIB16_SHA256:
-                raise RuntimeError(
-                    f"unexpected CarbonLib sha256 {sha256} (expected {CARBONLIB16_SHA256})"
+            for name, prefix, digest_key, expected in (
+                ("dataFork", "data", "sha256", CARBONLIB16_SHA256),
+                ("resourceFork", "rsrc", "rsrcSha256", CARBONLIB16_RSRC_SHA256),
+            ):
+                fact = info[name]
+                fork = hfsplus.Fork(
+                    fact["size"],
+                    fact["totalBlocks"],
+                    [hfsplus.Extent(a, c) for a, c in fact["extents"]],
                 )
-            receipt.update(
-                {
-                    "dataSize": int(df["size"]),
-                    "rsrcSize": int(info["resourceFork"]["size"]),
-                    "sha256": sha256,
-                }
-            )
+                body = vol.read_fork(fork, f"CarbonLib {name}") if fact["size"] else b""
+                sha256 = hashlib.sha256(body).hexdigest()
+                if sha256 != expected:
+                    raise RuntimeError(
+                        f"unexpected CarbonLib {name} sha256 {sha256} (expected {expected})"
+                    )
+                receipt[f"{prefix}Size"] = int(fact["size"])
+                receipt[digest_key] = sha256
         finally:
             reader.close()
     return receipt

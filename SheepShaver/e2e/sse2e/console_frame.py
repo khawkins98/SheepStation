@@ -20,6 +20,7 @@ from __future__ import annotations
 import array
 import ctypes
 import ctypes.util
+import errno
 import fcntl
 import mmap
 import os
@@ -55,6 +56,10 @@ _LIBC_GETPEEREID: Any = None
 
 class ConsoleFrameError(RuntimeError):
     """SHM console frame handshake, credential, header, or mapping error."""
+
+
+class ConsoleSenderGoneError(ConsoleFrameError):
+    """The sender hung up before its credentials could be read, so its frame is unusable."""
 
 
 class StaleConsoleSessionError(ConsoleFrameError):
@@ -565,7 +570,8 @@ def _verify_peer(sock: socket.socket, expected_peer_pid: int | None) -> int:
     try:
         uid, pid = peer_credentials(sock)
     except OSError as exc:
-        raise ConsoleFrameError(f"failed to query peer credentials: {exc}") from exc
+        kind = ConsoleSenderGoneError if exc.errno == errno.ENOTCONN else ConsoleFrameError
+        raise kind(f"failed to query peer credentials: {exc}") from exc
     if uid != os.geteuid():
         raise ConsoleFrameError(
             f"peer EUID mismatch: got {uid}, expected {os.geteuid()}"
@@ -717,6 +723,8 @@ def _write_png_atomic(image: Any, dest: Path) -> None:
 
 class ConsoleFrameClient:
     """Private ``0700``/``0600`` AF_UNIX + ``SCM_RIGHTS`` receiver for ``METHOD_CONSOLE_FRAME``."""
+
+    sender_gone_retries = 0     # of every client in this process: a session can attach several
 
     def __init__(
         self,
@@ -881,13 +889,36 @@ class ConsoleFrameClient:
         expected_peer_pid: int | None = None,
         timeout: float | None = None,
     ) -> ConsoleFrameSnapshot:
+        """Capture one frame, asking again until ``timeout`` if the sender hung up too soon.
+
+        The emulator holds its end open for 750 ms (``ns_console_peer_deadline``). On a busy host
+        this process can be off the CPU for longer than that. Each repeat is counted in
+        ``sender_gone_retries``, because it lengthens whatever the caller is timing.
+        """
+        effective_timeout = self.timeout if timeout is None else float(timeout)
+        deadline = time.monotonic() + effective_timeout
+        while True:
+            try:
+                return self._capture_frame_once(rpc_client, session, expected_peer_pid, deadline,
+                                                effective_timeout)
+            except ConsoleSenderGoneError:
+                if time.monotonic() >= deadline:
+                    raise
+                ConsoleFrameClient.sender_gone_retries += 1
+
+    def _capture_frame_once(
+        self,
+        rpc_client: Any,
+        session: int,
+        expected_peer_pid: int | None,
+        deadline: float,
+        effective_timeout: float,
+    ) -> ConsoleFrameSnapshot:
         """Negotiate ``METHOD_CONSOLE_FRAME`` (retrying while status == 0) and decode SHM."""
         if self._closed or self._listener is None:
             raise ConsoleFrameError("ConsoleFrameClient is closed")
-        effective_timeout = self.timeout if timeout is None else float(timeout)
         if effective_timeout <= 0:
             raise ValueError("capture_frame timeout must be positive")
-        deadline = time.monotonic() + effective_timeout
         self._drain_pending_connections()
 
         while True:

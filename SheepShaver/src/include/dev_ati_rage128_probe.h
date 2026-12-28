@@ -3454,6 +3454,7 @@ struct AtiRage128ProbeDevice {
 	uint32_t r2d_sc_valid;
 	uint64_t r2d_trigger_accepted, r2d_trigger_rejected;
 	uint64_t pm4_2d_blit_accepted, pm4_2d_blit_rejected;
+	uint64_t pm4_2d_scale_accepted, pm4_2d_scale_rejected; /* CNTL_SCALING */
 	uint64_t pm4_2d_general_hostdata_accepted;
 	/* Presentation is joined to the newest successfully rendered target, never
 	 * to a historical address literal. This prevents a moved allocator surface
