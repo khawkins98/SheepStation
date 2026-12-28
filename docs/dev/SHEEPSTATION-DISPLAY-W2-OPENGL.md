@@ -121,6 +121,10 @@ All 28 runs below executed on `SheepStation Display` (`[M11-FB] aperture mapped:
    - On `ati-disabled-installed.dsk` (saved Memory setting `On`, declined at boot via `NS_M18_GUEST_VM_OFF=1`), 5 of 7 boots reached Finder and passed on the first attempt, while 2 attempts failed **before Finder** (before any OpenGL library load) and passed on immediate identical retry:
      - `aaud-stalls/textured-ati-disabled-vm-off-attempt0/` (`rundir=/tmp/ss-slots/slot6/runs/20261220-080429.49543`, `emu_pid=50091`): pre-Finder `Apple Audio Extension` (`'aaud'`, `a4=0x61617564`) spin at `68kPC(r24)=0x22000407`, identical to the Standard Display control recorded in [SHEEPSTATION-DISPLAY-W1-DISPATCH.md](SHEEPSTATION-DISPLAY-W1-DISPATCH.md#standing-findings-and-boundaries-for-phase-23).
      - `aaud-stalls/cinebench-ati-disabled-vm-off-attempt0/` (`rundir=/tmp/ss-slots/slot7/runs/20261220-082642.42641`): pre-Finder early exit with boot-attached `ClassicBench.cdr`, reproducing the identical Standard Display VM-off observation in [SHEEPRAZOR-OPENGL-SPIKE.md](SHEEPRAZOR-OPENGL-SPIKE.md#title-coverage-on-the-shared-renderer).
+3. **Known `glReadPixels` omission (`VERIFIED` in compatibility pilot `gl-offscreen-compat-v1`):**
+   - `F_glReadPixels` is intentionally omitted from `opengl_spike.cpp`'s dispatch allowlist while its guest memory ABI is unported, leaving RGBA and BGRA `glReadPixels` destination buffers unchanged on Hosted OpenGL Preview.
+   - [`catalogue.json`](../../SheepShaver/tools/api-compat/catalogue.json) tracks this single unsupported operation as six accepted differences (`case.readpixels_rgba.{center_rgba,changed_bytes,pixels_sha256}` and `case.readpixels_bgra.{center_rgba,changed_bytes,pixels_sha256}`).
+   - **Affected applications:** None confirmed beyond `ApiCompatGLProbe` yet (Quake III Arena `demo001`, GLTron 0.70, and CINEBENCH 2003 OpenGL HW-L complete without relying on `glReadPixels` destination writes). Record confirmed affected applications before proposing an implementation.
 
 ## 7. Offline Build and Test Gate Receipts (`VERIFIED`)
 
