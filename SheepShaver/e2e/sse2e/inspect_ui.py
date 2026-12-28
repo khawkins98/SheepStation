@@ -21,6 +21,7 @@ import shlex
 import time
 import sys
 import tempfile
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -659,13 +660,20 @@ def inspect_rpc(client: rpc.RpcClient, *, out: Path | None = None, foreground: b
         finally:
             console.close()
     if selection:
+        # The verdict boundary examines the outer mapping. Keep this envelope
+        # diagnostic-only even when the optional request is unavailable.
+        record["trust"] = rpc.GUEST_AGENT_TRUST
+        if foreground and record["ownership"] != "qualified":
+            record["selection"]["detail"] = "skipped after foreground refusal"
+            return record
+        record["confidence"] = "mixed"
         # Deliberately last. Finder can run while answering even with another app in front.
         started = time.monotonic_ns()
         try:
             result = asdict(client.guest_agent_get_finder_selection())
         except (rpc.RpcError, OSError, ValueError) as exc:
             result = {"status": "unavailable", "items": None, "detail": str(exc)}
-        result.update(source="guest-agent", read_at_ns=time.time_ns(),
+        result.update(source="guest-agent", trust=rpc.GUEST_AGENT_TRUST, read_at_ns=time.time_ns(),
                       elapsed_ns=time.monotonic_ns() - started)
         record["selection"] = result
     return record
@@ -781,59 +789,74 @@ def main(
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    rpc_path, dump_dir = args.rpc, args.dump_dir
-    identity = None
     try:
-        if args.slot is not None:
-            ep = resolve_slot_endpoints(args.slot)
-            if (args.slot / "lease").exists() or ep["run_dir"].parent.name == "runs":
-                identity = _live_slot(ep["run_dir"])
-            rpc_path, dump_dir = ep["rpc_socket"], ep["dump_dir"]
-            if dump_dir and rpc_path and not rpc_path.exists():
-                rpc_path = None
-            if not rpc_path and not dump_dir:
-                raise InspectError("slot announced neither RPC nor NS_UI_DUMP_DIR")
-        if (args.foreground or args.selection) and not rpc_path:
-            raise InspectError("--foreground and --selection require live RPC")
-        native = args.out if not args.screenshot and args.vnc_port is None else None
-        if native and not rpc_path:
-            print("error: --out requires --screenshot, live RPC or --vnc-port", file=sys.stderr)
-            return 2
-        if rpc_path:
-            client = rpc_connect(rpc_path, args.timeout)
-            try:
-                if identity and client.peer_pid() != identity.emulator_pid:
-                    raise InspectError("RPC peer differs from live slot emulator")
-                record = inspect_rpc(client, out=native, foreground=args.foreground,
-                                     selection=args.selection, timeout=args.timeout)
-            finally:
-                client.close()
-        elif args.snapshot_json:
-            raw = json.loads(args.snapshot_json.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                raise InspectError("snapshot JSON root must be a JSON object")
-            record = inspection_record(uidump.Snapshot(raw))
-        elif dump_dir:
-            record = inspection_record(fetch_snapshot_from_dump_dir(dump_dir, timeout=args.timeout),
-                                       source="dump-dir")
-        else:
-            parser.print_usage(sys.stderr)
-            return 2
-
-        if args.out and not native:
-            with tempfile.TemporaryDirectory(prefix="sse2e-inspect-") as tmp:
-                frame = args.screenshot or capture_vnc_frame(
-                    args.vnc_port, Path(tmp) / "frame.png", host=args.vnc_host, vnc_factory=vnc_factory)
-                record["frame"] = {"status": "unverified", "path": str(args.out),
-                                   "source": "offline" if args.screenshot else "vnc",
-                                   "read_at_ns": time.time_ns()}
-                annotate_screenshot(frame, uidump.Snapshot(record["snapshot"]), args.out)
-        if identity and _live_slot(identity.run_dir) != identity:
-            raise InspectError("slot lease changed during inspection")
-        print(json.dumps(record) if args.json else render_record(record))
+        with ExitStack() as stack:
+            return _run(args, parser, rpc_connect, vnc_factory, stack)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+
+def _run(args, parser, rpc_connect, vnc_factory, stack: ExitStack) -> int:
+    rpc_path, dump_dir = args.rpc, args.dump_dir
+    identity = None
+    if args.slot is not None:
+        ep = resolve_slot_endpoints(args.slot)
+        if (args.slot / "lease").exists() or ep["run_dir"].parent.name == "runs":
+            identity = _live_slot(ep["run_dir"])
+        rpc_path, dump_dir = ep["rpc_socket"], ep["dump_dir"]
+        if dump_dir and rpc_path and not rpc_path.exists():
+            rpc_path = None
+        if not rpc_path and not dump_dir:
+            raise InspectError("slot announced neither RPC nor NS_UI_DUMP_DIR")
+    if (args.foreground or args.selection) and not rpc_path:
+        raise InspectError("--foreground and --selection require live RPC")
+    output = args.out
+    if identity and output:
+        # Publish only after revalidating the lease. A sibling private directory
+        # keeps replace atomic and preserves any previous evidence on refusal.
+        output.parent.mkdir(parents=True, exist_ok=True)
+        staging = stack.enter_context(tempfile.TemporaryDirectory(dir=output.parent))
+        output = Path(staging) / "overlay.png"
+    native = output if not args.screenshot and args.vnc_port is None else None
+    if native and not rpc_path:
+        print("error: --out requires --screenshot, live RPC or --vnc-port", file=sys.stderr)
+        return 2
+    if rpc_path:
+        client = rpc_connect(rpc_path, args.timeout)
+        try:
+            if identity and client.peer_pid() != identity.emulator_pid:
+                raise InspectError("RPC peer differs from live slot emulator")
+            record = inspect_rpc(client, out=native, foreground=args.foreground,
+                                 selection=args.selection, timeout=args.timeout)
+        finally:
+            client.close()
+    elif args.snapshot_json:
+        raw = json.loads(args.snapshot_json.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise InspectError("snapshot JSON root must be a JSON object")
+        record = inspection_record(uidump.Snapshot(raw))
+    elif dump_dir:
+        record = inspection_record(fetch_snapshot_from_dump_dir(dump_dir, timeout=args.timeout),
+                                   source="dump-dir")
+    else:
+        parser.print_usage(sys.stderr)
+        return 2
+
+    if args.out and not native:
+        with tempfile.TemporaryDirectory(prefix="sse2e-inspect-") as tmp:
+            frame = args.screenshot or capture_vnc_frame(
+                args.vnc_port, Path(tmp) / "frame.png", host=args.vnc_host, vnc_factory=vnc_factory)
+            record["frame"] = {"status": "unverified", "path": str(args.out),
+                               "source": "offline" if args.screenshot else "vnc",
+                               "read_at_ns": time.time_ns()}
+            annotate_screenshot(frame, uidump.Snapshot(record["snapshot"]), output)
+    if identity and _live_slot(identity.run_dir) != identity:
+        raise InspectError("slot lease changed during inspection")
+    if identity and output:
+        output.replace(args.out)
+        record["frame"]["path"] = str(args.out)
+    print(json.dumps(record) if args.json else render_record(record))
     return 0
 
 

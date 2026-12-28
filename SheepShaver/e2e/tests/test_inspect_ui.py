@@ -306,6 +306,19 @@ def test_live_rpc_and_slot_attachment_are_strictly_read_only(tmp_path, capsys, m
     assert out_png.is_file()
     assert "MenuBar height=20 lastRight=195" in capsys.readouterr().out
 
+    # A lease rollover while capturing cannot publish the overlay, including
+    # when an earlier run left a valid file at the requested destination.
+    out_png.write_bytes(b"previous")
+    owners = iter([owner, SimpleNamespace(emulator_pid=321, run_dir=run_dir)])
+    monkeypatch.setattr(inspect_ui, "_live_slot", lambda _: next(owners))
+    assert inspect_ui.main(
+        ["--slot", str(slot_dir), "--vnc-port", "5903", "--out", str(out_png)],
+        rpc_connect=lambda *_: FakeRpcClient(), vnc_factory=FakeVnc,
+    ) == 1
+    assert "lease changed" in capsys.readouterr().err
+    assert out_png.read_bytes() == b"previous"
+
+    monkeypatch.setattr(inspect_ui, "_live_slot", lambda _: owner)
     owner.emulator_pid = 321
     assert inspect_ui.main(["--slot", str(slot_dir)], rpc_connect=lambda *_: FakeRpcClient()) == 1
     assert "RPC peer differs" in capsys.readouterr().err
@@ -508,6 +521,10 @@ def test_native_overlay_is_bound_and_optional_query_runs_last(tmp_path, monkeypa
     assert image.is_file() and data["frame"]["generation"] == 7
     assert calls == ["frame", "snapshot", "frame", "close", "query"]
     assert data["selection"]["status"] == "partial"
+    assert data["confidence"] == "mixed"
+    for evidence in (data, json.loads(json.dumps(data)), data["selection"]):
+        with pytest.raises(rpc.RpcRefusalError, match="cooperative"):
+            rpc.require_host_observed_verdict(evidence)
     assert data["selection"]["read_at_ns"] >= data["frame"]["read_at_ns"]
     image.unlink()
     calls.clear()
@@ -532,6 +549,7 @@ def test_explicit_foreground_checks_nonce_and_unavailable_agent():
             return reply("wrong" if self.stale else nonce)
 
         def guest_agent_get_finder_selection(self):
+            assert not self.stale, "must not query Finder after refused ownership"
             raise rpc.RpcRefusalError("unavailable")
 
     client = Client()
@@ -539,5 +557,7 @@ def test_explicit_foreground_checks_nonce_and_unavailable_agent():
     assert data["front_app"] == "Finder"
     assert data["selection"]["items"] is None
     client.stale = True
-    data = inspect_ui.inspect_rpc(client, foreground=True)
+    data = inspect_ui.inspect_rpc(client, foreground=True, selection=True)
+    assert data["selection"]["status"] == "unavailable"
+    assert "skipped" in data["selection"]["detail"]
     assert data["front_app"] is None and data["confidence"] == "unqualified"
