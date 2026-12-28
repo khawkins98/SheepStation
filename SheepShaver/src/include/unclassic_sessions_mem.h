@@ -404,6 +404,39 @@ public:
         }
     }
 
+    // Strictly non-mutating live peer page walk for sibling host bridges:
+    // resolves active peer slots via resolveGuestChunk() without touching
+    // other.phys_pages or any other slot field.
+    template<typename SlotArray>
+    void collectLivePeerPagesConst(const SlotArray &slots, uint32_t self_id,
+                                   Uc3PeerPageFilter &out) const {
+        out.clear();
+        out.forced_live = true;
+        if (!ops_.access_ex) return;
+        for (const auto &other : slots) {
+            if (!other.active || other.id == self_id || other.buf_len == 0) continue;
+            uint32_t cur = other.buf_addr;
+            uint32_t rem = other.buf_len;
+            while (rem > 0) {
+                const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
+                const uint32_t chunk = rem < page_rem ? rem : page_rem;
+                uint16_t err = UC3_ERR_NONE;
+                uint32_t pa = 0;
+                if (resolveGuestChunk(cur, chunk, false, &err, &pa, nullptr)) {
+                    out.sorted_pframes.push_back(pa >> 12);
+                }
+                cur += chunk;
+                rem -= chunk;
+            }
+        }
+        if (!out.sorted_pframes.empty()) {
+            std::sort(out.sorted_pframes.begin(), out.sorted_pframes.end());
+            out.sorted_pframes.erase(
+                std::unique(out.sorted_pframes.begin(), out.sorted_pframes.end()),
+                out.sorted_pframes.end());
+        }
+    }
+
     uint16_t validateGuestRange(uint32_t addr, uint32_t len, bool write,
                                 const Uc3PeerPageFilter *peer_pages = nullptr,
                                 Uc3SlotPageSet *out_page_set = nullptr) const {

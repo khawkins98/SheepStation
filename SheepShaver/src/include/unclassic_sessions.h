@@ -1004,6 +1004,15 @@ public:
 #endif
     }
 
+#ifdef __APPLE__
+    // Collect physical 4 KiB page frames belonging to all active UnClassic slots
+    // (self_id = 0) without mutating any slot cache, so sibling host bridges can
+    // refuse physical aliases safely.
+    void collectActivePeerPages(Uc3PeerPageFilter &out) const {
+        mem_.collectLivePeerPagesConst(slots, 0u, out);
+    }
+#endif
+
     size_t total_rx_buffered() const {
 #ifdef __APPLE__
         return transport_.total_rx_buffered_;

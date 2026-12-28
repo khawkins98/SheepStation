@@ -15,6 +15,11 @@ public:
     }
 
     uint32_t active_sessions() const { return sessions.active_sessions(); }
+#ifdef __APPLE__
+    void collectActivePeerPages(Uc3PeerPageFilter &out) const {
+        sessions.collectActivePeerPages(out);
+    }
+#endif
     size_t total_rx_buffered() const { return sessions.total_rx_buffered(); }
     size_t peak_rx_buffered() const { return sessions.peak_rx_buffered(); }
 
