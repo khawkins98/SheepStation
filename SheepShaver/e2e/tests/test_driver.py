@@ -182,7 +182,7 @@ def _desktop_snapshot(*, width: int = 640, height: int = 480, extra_windows=(), 
 LAYERS = {
     1: (
         "__init__ _rpc_schema adb_tail altivec_census app_data_isolation audio_receipt bench_export bootvol classic_ui_visual config console_frame disk "
-        "disk_probe expected_failure fast_path finder_presentation finder_visual flush_wake "
+        "disk_probe expected_failure fast_path finder_memory finder_presentation finder_visual flush_wake "
         "guest_clock guest_ie_homepage guest_software_update harness harness_boot hfs_extract host_pasteboard hfs_catalog hle_disk hle_span imagecmp "
         "input_consumer_evidence install_ownership install_patch_receipt install_stall jit_native_map "
         "launch_custody layout_fidelity library_manifest makefile_text memory_navigation_evidence "
@@ -193,7 +193,7 @@ LAYERS = {
         "siliconsheep system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
     ).split(),
     2: (
-        "failure_bundle guards hilite install_evidence waits work_count "
+        "failure_bundle finder_shadow guards hilite install_evidence waits work_count "
     ).split(),
     3: (
         "app_ui drive driver file_dialog finder inspect_ui install_lifecycle menus ocr "

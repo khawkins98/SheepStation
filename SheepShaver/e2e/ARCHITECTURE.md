@@ -111,6 +111,14 @@ per-run configuration:
 
 ## 4. Layer 2 — Composable Guards, Evidence & Waits
 
+Optional Finder comparisons use the layer 1 `finder_memory.py` decoder
+and the layer 2 `finder_shadow.py` evidence collector. The collector
+operates on the owning session and returns a diagnostic record. It cannot
+send input. Layer 3 Finder dispatch rechecks focus after sampling. The
+runner still owns the independent outcome check. See the
+[passive read controls](AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence).
+
+
 ### `sse2e/guards.py` (Shipped: Wave 1 PR 1b, `#3543`)
 
 Composable guard middleware evaluated around waits, actions, and shutdown judgements:
