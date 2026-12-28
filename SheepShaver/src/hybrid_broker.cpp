@@ -327,6 +327,7 @@ struct HybridBroker::Session {
 		std::condition_variable cv;
 		bool done = false;
 		uint32_t err_code = 0;
+		std::atomic<bool> cancelled {false};
 	};
 
 	struct Event {
@@ -1063,7 +1064,7 @@ void HybridBroker::teardown_session(const std::shared_ptr<Session> &s, bool emit
 			s->work_queue.pop_front();
 			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
 			if (wi.surface_sync) aborted_opens.push_back(std::move(wi.surface_sync));
-			if (wi.req_id != 0) {
+			if (wi.req_id != 0 && wi.kind != Session::JobKind::SurfaceRender) {
 				Session::Event ev;
 				ev.kind = HYBRID_EVT_JOB_ERROR;
 				ev.id = wi.req_id;
@@ -1456,6 +1457,19 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			}
 		}
 
+		/* Skip cancelled SurfaceOpen before sending IPC and release its SHM fd. */
+		if (wi.kind == Session::JobKind::SurfaceOpen && wi.surface_sync &&
+		    wi.surface_sync->cancelled.load(std::memory_order_acquire)) {
+			if (wi.surface_fd >= 0) {
+				::close(wi.surface_fd);
+				wi.surface_fd = -1;
+			}
+			std::lock_guard<std::mutex> sl(s->mu);
+			s->inflight_req_id = 0;
+			s->inflight_stream_id = 0;
+			continue;
+		}
+
 		/* Skip stale-generation SurfaceRender before sending IPC. */
 		if (wi.kind == Session::JobKind::SurfaceRender) {
 			std::lock_guard<std::mutex> sl(s->mu);
@@ -1595,13 +1609,15 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			}
 
 			std::lock_guard<std::mutex> sl(s->mu);
-			uint32_t ev_id = wi.req_id ? wi.req_id : wi.stream_id;
-			Session::Event ev;
-			ev.kind = HYBRID_EVT_JOB_ERROR;
-			ev.id = ev_id;
-			ev.aux = ec;
-			if (wi.req_id) s->finalize_dedup_locked(wi.req_id, ev);
-			s->push_event_locked(std::move(ev));
+			if (wi.kind != Session::JobKind::SurfaceRender) {
+				uint32_t ev_id = wi.req_id ? wi.req_id : wi.stream_id;
+				Session::Event ev;
+				ev.kind = HYBRID_EVT_JOB_ERROR;
+				ev.id = ev_id;
+				ev.aux = ec;
+				if (wi.req_id) s->finalize_dedup_locked(wi.req_id, ev);
+				s->push_event_locked(std::move(ev));
+			}
 			s->inflight_req_id = 0;
 			s->inflight_stream_id = 0;
 			fatal_err = ec;
@@ -1651,6 +1667,14 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			continue;
 		}
 		if (rsp_type != HYBRID_WMSG_RSP_OK) {
+			if (wi.surface_sync) {
+				std::lock_guard<std::mutex> sy(wi.surface_sync->mu);
+				if (!wi.surface_sync->done) {
+					wi.surface_sync->done = true;
+					wi.surface_sync->err_code = HYBRID_ERR_CODE_MALFORMED;
+				}
+				wi.surface_sync->cv.notify_all();
+			}
 			fatal_err = HYBRID_ERR_CODE_MALFORMED;
 			break;
 		}
@@ -1953,7 +1977,7 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			s->work_queue.pop_front();
 			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
 			if (wi.surface_sync) aborted_opens.push_back(std::move(wi.surface_sync));
-			if (wi.req_id != 0) {
+			if (wi.req_id != 0 && wi.kind != Session::JobKind::SurfaceRender) {
 				Session::Event ev;
 				ev.kind = HYBRID_EVT_JOB_ERROR;
 				ev.id = wi.req_id;
@@ -2845,6 +2869,7 @@ HybridBrokerReply HybridBroker::surface_open(uint32_t boot_epoch, uint32_t sessi
 		const bool finished = sync->cv.wait_for(
 		    sy, std::chrono::milliseconds(timeout_ms), [&]() { return sync->done; });
 		if (!finished) {
+			sync->cancelled.store(true, std::memory_order_release);
 			err_code = HYBRID_ERR_CODE_TIMEOUT;
 		} else {
 			err_code = sync->err_code;
