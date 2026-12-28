@@ -2185,6 +2185,7 @@ fn execute_mac_tool(
             let done = AtomicBool::new(false);
             let done_lock = Mutex::new(false);
             let done_cv = Condvar::new();
+            let _active = services.control.begin_gesture(vm_id);
             let raw = thread::scope(|scope| -> Result<Value, ToolError> {
                 let worker = scope.spawn(|| {
                     struct DoneGuard<'a> {

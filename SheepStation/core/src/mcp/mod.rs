@@ -3147,6 +3147,7 @@ mod tests {
         let backend = Arc::new(FakeBackend::new());
         rt.set_backend(backend.clone());
 
+        rt.control.acquire_for_tool("mac-1", "c", "Client", true).unwrap();
         rt.on_vm_stopped_or_restarted("mac-1");
 
         let plans = backend
@@ -3558,5 +3559,45 @@ mod tests {
         drop(vms);
         rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stop_and_pause_skip_gesture_cancel_when_nothing_is_running() {
+        let rt = McpRuntime::open_ephemeral();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        let cancels = || {
+            std::mem::take(
+                &mut backend.vms.lock().unwrap().get_mut("mac-1").unwrap().gesture_plans,
+            )
+            .len()
+        };
+        let actions: [(&str, &dyn Fn()); 4] = [
+            ("pause", &|| rt.pause_vm_control("mac-1")),
+            ("stop", &|| { rt.stop_vm_control("mac-1"); }),
+            ("force stop", &|| rt.on_vm_stopped_or_restarted("mac-1")),
+            ("disable", &|| rt.on_vm_disabled("mac-1", true)),
+        ];
+        for (name, act) in actions {
+            act();
+            assert_eq!(cancels(), 0, "{name} with no client");
+            rt.resume_vm_control("mac-1");
+            rt.control.acquire_for_tool("mac-1", "c", "Client", true).unwrap();
+            act();
+            assert_eq!(cancels(), 1, "{name} with a client");
+            rt.resume_vm_control("mac-1");
+            rt.control.release_client("c");
+            // A gesture can briefly outlive the lease it was started under.
+            let gesture = rt.control.begin_gesture("mac-1");
+            act();
+            assert_eq!(cancels(), 1, "{name} with only a gesture");
+            rt.resume_vm_control("mac-1");
+            drop(gesture);
+        }
+        rt.control.acquire_for_tool("mac-1", "c", "Client", true).unwrap();
+        rt.control.record_key_state("mac-1", "c", 0x38, true);
+        rt.pause_vm_control("mac-1");
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_keys, vec![(0x38, false)]);
+        rt.shutdown();
     }
 }

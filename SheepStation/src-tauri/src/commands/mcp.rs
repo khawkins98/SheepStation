@@ -548,20 +548,8 @@ pub fn mcp_stop_control(
 pub fn mcp_pause_control(
     vm_id: String,
     state: State<'_, AppState>,
-    app: tauri::AppHandle,
 ) -> Result<(), CommandError> {
-    let pressed = state.mcp.control.manual_pause(&vm_id);
-    let vm_dir = vm::vm_dir_for(&vm_id);
-    let _ = rpc_backend::input_gesture_for_dir(&vm_dir, &json!({ "action": "cancel" }));
-    if !pressed.buttons.is_empty() || !pressed.keys.is_empty() {
-        for button in pressed.buttons {
-            let _ = rpc_backend::input_button_for_dir(&vm_dir, button, false);
-        }
-        for keycode in pressed.keys {
-            let _ = rpc_backend::input_key_for_dir(&vm_dir, keycode, false);
-        }
-    }
-    sync_mcp_chrome_for_vm(&app, &state, &vm_id);
+    state.mcp.pause_vm_control(&vm_id);
     Ok(())
 }
 

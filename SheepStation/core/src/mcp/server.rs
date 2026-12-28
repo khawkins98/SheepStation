@@ -1233,9 +1233,14 @@ impl McpRuntime {
         vm_id: &str,
         halt: impl FnOnce(&ControlCoordinator, &str) -> (bool, PressedInputState),
     ) -> bool {
+        // Asked before the lease goes. With nothing to cancel, skip an engine round trip that a
+        // wedged Mac would turn into a wait on the user's own Stop, Pause or Force Stop.
+        let may_have_input = self.control.may_have_input_in_progress(vm_id);
         let (had_lease, pressed) = halt(&self.control, vm_id);
         if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
-            let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
+            if may_have_input {
+                let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
+            }
             release_pressed_inputs(&*backend, vm_id, pressed);
             backend.sync_chrome_indicator(vm_id);
         }
@@ -1257,7 +1262,7 @@ impl McpRuntime {
     pub fn on_user_input(&self, vm_id: &str, reason: Option<&str>) {
         let pressed: PressedInputState = self.control.on_user_input(vm_id, reason);
         let has_pressed = !pressed.buttons.is_empty() || !pressed.keys.is_empty();
-        if has_pressed || self.control.status_for_vm(vm_id).is_some() {
+        if has_pressed || self.control.may_have_input_in_progress(vm_id) {
             if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
                 let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
                 if has_pressed {
@@ -1266,6 +1271,11 @@ impl McpRuntime {
                 backend.sync_chrome_indicator(vm_id);
             }
         }
+    }
+
+    /// The user's Pause. Holds until `resume_vm_control` or the end of the run.
+    pub fn pause_vm_control(&self, vm_id: &str) {
+        self.halt_vm_control(vm_id, |control, id| (false, control.manual_pause(id)));
     }
 
     pub fn resume_vm_control(&self, vm_id: &str) -> bool {

@@ -67,6 +67,8 @@ struct LeaseState {
     pauses: HashMap<String, UserPause>,
     /// Macs whose physical input is being reported to `on_user_input`, by observer token.
     observers: HashMap<String, u64>,
+    /// Gestures the engine may still be running, counted per Mac.
+    active_gestures: HashMap<String, usize>,
     interrupted_tokens: BTreeSet<u64>,
 }
 
@@ -119,6 +121,27 @@ pub struct ControlCoordinator {
     state: Mutex<LeaseState>,
     quiet_window: Duration,
     on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+pub struct ActiveGesture<'a> {
+    control: &'a ControlCoordinator,
+    vm_id: String,
+}
+
+impl Drop for ActiveGesture<'_> {
+    fn drop(&mut self) {
+        let mut st = self
+            .control
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(count) = st.active_gestures.get_mut(&self.vm_id) {
+            *count -= 1;
+            if *count == 0 {
+                st.active_gestures.remove(&self.vm_id);
+            }
+        }
+    }
 }
 
 impl Default for ControlCoordinator {
@@ -265,6 +288,28 @@ impl ControlCoordinator {
         self.state
             .lock()
             .is_ok_and(|st| st.observers.contains_key(vm_id))
+    }
+
+    /// Mark a gesture as running until the returned guard drops, however its worker ends.
+    pub fn begin_gesture(&self, vm_id: &str) -> ActiveGesture<'_> {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .active_gestures
+            .entry(vm_id.to_string())
+            .or_default() += 1;
+        ActiveGesture { control: self, vm_id: vm_id.to_string() }
+    }
+
+    /// Whether input may be in progress on this Mac: a client holds the lease, or a gesture is
+    /// still finishing after losing it.
+    pub fn may_have_input_in_progress(&self, vm_id: &str) -> bool {
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        st.leases.contains_key(vm_id) || st.active_gestures.contains_key(vm_id)
     }
 
     pub fn record_button_state(&self, vm_id: &str, client_id: &str, button: i32, down: bool) {
