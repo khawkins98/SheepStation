@@ -98,12 +98,22 @@ mod tests {
         /// While set, each call blocks this long, and fails if that is long enough to time out.
         hang: Mutex<Option<Duration>>,
         hung_calls: AtomicU64,
+        /// The engine recovers after this many hung calls.
+        hangs_left: AtomicU64,
+        /// The one Mac that hangs, or all of them.
+        hang_only: Mutex<Option<&'static str>>,
     }
 
     impl FakeBackend {
-        fn wait_if_hung(&self) -> Result<(), ToolError> {
+        fn wait_if_hung(&self, vm_id: &str) -> Result<(), ToolError> {
+            if self.hang_only.lock().unwrap().is_some_and(|only| only != vm_id) {
+                return Ok(());
+            }
             let hang = *self.hang.lock().unwrap();
             let Some(hang) = hang else { return Ok(()) };
+            if self.hangs_left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
+                return Ok(());
+            }
             self.hung_calls.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(hang);
             if hang < crate::mcp::tools::ENGINE_HUNG_AFTER {
@@ -240,6 +250,8 @@ mod tests {
                 vms: Mutex::new(vms),
                 hang: Mutex::new(None),
                 hung_calls: AtomicU64::new(0),
+                hangs_left: AtomicU64::new(u64::MAX),
+                hang_only: Mutex::new(None),
             }
         }
     }
@@ -445,6 +457,7 @@ mod tests {
         }
 
         fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError> {
+            self.wait_if_hung(vm_id)?;
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
                 vm.button_call_count += 1;
@@ -464,7 +477,7 @@ mod tests {
         }
 
         fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
-            self.wait_if_hung()?;
+            self.wait_if_hung(vm_id)?;
             let callback = {
                 let mut guard = self.vms.lock().unwrap();
                 let mut cb = None;
@@ -500,7 +513,7 @@ mod tests {
         }
 
         fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
-            self.wait_if_hung()?;
+            self.wait_if_hung(vm_id)?;
             let action = plan.get("action").and_then(|v| v.as_str()).unwrap_or("run");
             let (on_run, started_gate, release_gate) = {
                 let mut guard = self.vms.lock().unwrap();
@@ -710,7 +723,7 @@ mod tests {
         }
 
         fn sync_chrome_indicator(&self, vm_id: &str) {
-            if self.wait_if_hung().is_err() {
+            if self.wait_if_hung(vm_id).is_err() {
                 return;
             }
             if let Ok(mut guard) = self.vms.lock() {
@@ -3894,7 +3907,7 @@ mod tests {
 
     #[test]
     fn hung_engine_does_not_hold_up_taking_control_back() {
-        const HANG: Duration = Duration::from_millis(1500);
+        const HANG: Duration = Duration::from_millis(1100);
         let actions: [(&str, fn(&McpRuntime, &str)); 7] = [
             ("pause", |rt, _| rt.pause_vm_control("mac-1")),
             ("stop", |rt, _| { rt.stop_vm_control("mac-1"); }),
@@ -3915,7 +3928,7 @@ mod tests {
             rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
                 ConsentDecision::AllowAlways).unwrap();
             let mut stream = connect_and_authenticate(&dir, &token).unwrap();
-            for key in ["a", "b", "c"] {
+            for key in ["a", "b"] {
                 let reply = rpc_exchange(&mut stream, &json!({
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": { "name": "input_key",
@@ -3934,8 +3947,8 @@ mod tests {
             assert!(held_back, "{name} took effect at once");
             assert!(!rt.control.wait_for_cleanup("mac-1", Duration::ZERO), "{name} still cleaning");
             assert!(rt.control.wait_for_cleanup("mac-1", Duration::from_secs(20)));
-            assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 1,
-                "{name} gives up on the engine after one timeout");
+            assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 3,
+                "{name} must try the cancel and both key-ups, and only skip the title");
             *backend.hang.lock().unwrap() = None;
             rt.shutdown();
             let _ = std::fs::remove_dir_all(dir);
@@ -3971,5 +3984,102 @@ mod tests {
         assert_eq!(keys, [true, false, true], "a late key-up must not undo the new press");
         rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn engine_that_recovers_after_a_stalled_cancel_sees_every_release() {
+        let dir = temp_mcp_dir("stalled-cancel");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Holder").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        for (tool, args) in [
+            ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": true })),
+            ("input_key", json!({ "vm_id": "mac-1", "key": "b", "down": true })),
+            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
+        ] {
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }));
+            assert!(reply.get("error").is_none(), "{reply}");
+        }
+        backend.hangs_left.store(1, Ordering::SeqCst);
+        *backend.hang.lock().unwrap() = Some(Duration::from_millis(1100));
+        rt.pause_vm_control("mac-1");
+        assert!(rt.control.wait_for_cleanup("mac-1", Duration::from_secs(20)));
+        assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 1, "only the cancel stalled");
+        let (keys, buttons) = {
+            let vms = backend.vms.lock().unwrap();
+            let ups = |all: &[(i32, bool)]| all.iter().filter(|(_, down)| !down).count();
+            (ups(&vms["mac-1"].pressed_keys), ups(&vms["mac-1"].pressed_buttons))
+        };
+        assert_eq!((keys, buttons), (2, 1), "every key and button must come up");
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn losing_a_client_reserves_every_mac_for_its_cleanup() {
+        for revoke in [true, false] {
+            for hung in ["mac-1", "mac-disabled"] {
+                let dir = temp_mcp_dir("two-macs");
+                let mut rt = McpRuntime::open(&dir).unwrap();
+                rt.use_production_cleanup_grace();
+                let backend = Arc::new(FakeBackend::new());
+                rt.set_backend(backend.clone());
+                rt.sync_listener(true).unwrap();
+                backend.vms.lock().unwrap().get_mut("mac-disabled").unwrap().summary.mcp_enabled = true;
+                let (rec, token) = rt.clients.pair_client("Both").unwrap();
+                let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+                for vm in ["mac-1", "mac-disabled"] {
+                    rt.clients.record_decision(&rec.client_id, vm, McpCapability::ControlInput,
+                        ConsentDecision::AllowAlways).unwrap();
+                    let reply = rpc_exchange(&mut stream, &json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": { "name": "input_key",
+                            "arguments": { "vm_id": vm, "key": "a", "down": true } }
+                    }));
+                    assert!(reply.get("error").is_none(), "{reply}");
+                }
+                // The first change after the leases go is announced before any clean-up can end.
+                let reserved = Arc::new(Mutex::new(None));
+                let (seen, control) = (reserved.clone(), Arc::downgrade(&rt.control));
+                rt.control.set_on_change(move || {
+                    let control = control.upgrade().unwrap();
+                    seen.lock().unwrap().get_or_insert_with(|| {
+                        ["mac-1", "mac-disabled"].map(|vm| {
+                            control.status_for_vm(vm).is_none()
+                                && !control.wait_for_cleanup(vm, Duration::ZERO)
+                        })
+                    });
+                });
+                *backend.hang_only.lock().unwrap() = Some(hung);
+                *backend.hang.lock().unwrap() = Some(Duration::from_millis(1500));
+                if revoke {
+                    rt.revoke_client(&rec.client_id).unwrap();
+                } else {
+                    drop(stream);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while reserved.lock().unwrap().is_none() {
+                        assert!(std::time::Instant::now() < deadline, "disconnect not noticed");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                assert_eq!(*reserved.lock().unwrap(), Some([true, true]), "revoke={revoke}");
+                let other = if hung == "mac-1" { "mac-disabled" } else { "mac-1" };
+                assert!(rt.control.wait_for_cleanup(other, Duration::from_secs(10)));
+                assert!(!rt.control.wait_for_cleanup(hung, Duration::ZERO),
+                    "{other} must not wait for {hung}");
+                assert!(rt.control.wait_for_cleanup(hung, Duration::from_secs(20)));
+                *backend.hang.lock().unwrap() = None;
+                rt.shutdown();
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
     }
 }

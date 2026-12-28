@@ -1050,7 +1050,7 @@ fn check_not_paused(
     })
 }
 
-/// Longer than one engine timeout, after which a clean-up gives up.
+/// Long enough for an engine that stalls once. A longer clean-up is refused as retryable.
 const CLEANUP_WAIT: Duration = Duration::from_secs(4);
 
 fn acquire_control_if_needed(
@@ -1181,32 +1181,36 @@ fn verify_bound_after(
 }
 
 /// The engine's RPC timeout is 2 s, while a refusal or a dead connection fails at once. A failure
-/// this slow therefore means a wedged engine, which every further call would wait on again.
+/// this slow therefore means a stalled engine.
 pub const ENGINE_HUNG_AFTER: Duration = Duration::from_secs(1);
 
-/// Bring the engine in line after control was taken away: cancel, release and redraw. Gives up
-/// at the first timeout. A wedged engine cannot act on a key-up either.
+/// Bring the engine in line after control was taken away: cancel, release and redraw.
+///
+/// Every release is attempted, even after a timeout: the lease no longer lists these keys, so
+/// nothing would retry them, and a stalled engine handles queued requests once it recovers. Only
+/// the redraw is skipped, being cosmetic.
 pub fn clean_up_input(
     backend: &dyn McpBackend,
     vm_id: &str,
     cancel: bool,
     pressed: PressedInputState,
 ) {
-    let responsive = |call: &dyn Fn() -> bool| {
+    let mut stalled = false;
+    let mut attempt = |call: &dyn Fn() -> bool| {
         let started = Instant::now();
-        call() || started.elapsed() < ENGINE_HUNG_AFTER
+        stalled |= !call() && started.elapsed() >= ENGINE_HUNG_AFTER;
     };
-    let plan = json!({ "action": "cancel" });
-    if (!cancel || responsive(&|| backend.input_gesture(vm_id, &plan).is_ok()))
-        && pressed
-            .buttons
-            .iter()
-            .all(|b| responsive(&|| backend.input_button(vm_id, *b, false).is_ok()))
-        && pressed
-            .keys
-            .iter()
-            .all(|k| responsive(&|| backend.input_key(vm_id, *k, false).is_ok()))
-    {
+    if cancel {
+        let plan = json!({ "action": "cancel" });
+        attempt(&|| backend.input_gesture(vm_id, &plan).is_ok());
+    }
+    for button in pressed.buttons {
+        attempt(&|| backend.input_button(vm_id, button, false).is_ok());
+    }
+    for keycode in pressed.keys {
+        attempt(&|| backend.input_key(vm_id, keycode, false).is_ok());
+    }
+    if !stalled {
         backend.sync_chrome_indicator(vm_id);
     }
 }

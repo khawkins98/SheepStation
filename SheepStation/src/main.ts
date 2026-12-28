@@ -784,6 +784,8 @@ async function init(): Promise<void> {
         else showToast("Drop files onto a writable disk row, or onto the Mac display to install software.", "info");
       }
     }));
+    // A pause set before this window opened sends no event, and its Resume button must show.
+    await refreshMcpControlStatuses();
     render();
     void refreshWritableVolumesAndRender(settingsVmId);
     void invoke<EmulatorStatus>("check_emulator_status")
