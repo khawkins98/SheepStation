@@ -234,6 +234,8 @@ def run_arm(
             extra_env=env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Keep the guest-only reference independent of memory diagnostics.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=360,

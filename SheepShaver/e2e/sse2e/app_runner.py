@@ -133,6 +133,7 @@ class AppWorkloadSpec:
     vnc_timeout: float = 15.0
     expected_off: str | None = None
     config_summary: dict[str, Any] = field(default_factory=dict)
+    finder_shadow: bool = True
 
 
 @dataclass(frozen=True)
@@ -248,6 +249,8 @@ def run_app_workload(
         allow_exclusive_admission=spec.allow_exclusive_admission,
         clone_dest=clone_media,
         su_mode=spec.su_mode,
+        # Keep legacy factories compatible and let the session honor global opt-out.
+        **({} if spec.finder_shadow else {"finder_shadow": False}),
     )
 
     driver: Any = None

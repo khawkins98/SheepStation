@@ -539,6 +539,8 @@ def run_once(
         name=f"audion-{cfg.encoder}-{mode}",
         profile=PROFILE,
         runner_name=f"audion-{cfg.encoder}-{mode}",
+        # Keep encode timing and AltiVec census runs comparable.
+        finder_shadow=False,
         extra_env=extra_env,
         emulator_args=("--mousebus", "adb", "--noclipboard", "true", "--nosound", "false", "--nocdrom", "true", "--altivec", "true" if cfg.altivec else "false"),
         guard_pipeline_factory=audion_guard_pipeline,

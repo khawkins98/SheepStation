@@ -2049,6 +2049,8 @@ def run(args: argparse.Namespace) -> int:
                     "NS_M18_DISK_CLASSIC_IMAGE": str(exchange),
                 },
                 foreground_qualified=True,
+                # Keep physical-input and latency trials free of observer traffic.
+                finder_shadow=False,
                 native=native_nvram.launch_inputs("off"),
                 timeout=args.boot_timeout or 600,
                 emulator_args=tuple(emu_args),

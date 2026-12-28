@@ -461,6 +461,8 @@ def run(args: argparse.Namespace) -> int:
                     "NS_M18_DISK_CLASSIC_IMAGE": str(exchange),
                 },
                 foreground_qualified=True,
+                # Preserve the keyboard-layout trial's physical input path.
+                finder_shadow=False,
                 native=native_nvram.launch_inputs("off"),
                 timeout=args.boot_timeout or 600,
                 emulator_args=("--fastappletalk", "false", "--noclipboard", "true"),

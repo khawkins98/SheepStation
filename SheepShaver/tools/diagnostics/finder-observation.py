@@ -469,6 +469,8 @@ def main():
         su_mode="off",
         timeout=1500,
         foreground_qualified=True,
+        # Only the explicit trial may sample. Keep no-read controls clean.
+        finder_shadow=False,
         console_transport="shm",
     )
     try:

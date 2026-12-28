@@ -969,6 +969,8 @@ def build_spec(workload: str, disc: Path | None, disc_volume: str,
         profile = fractal.PROFILE       # what the published figures used
     return app_runner.AppWorkloadSpec(
         name=f"bench-{workload}", profile=profile, runner_name="bench_suite",
+        # Finder setup and measured steps share one benchmark session.
+        finder_shadow=False,
         extra_env=env, emulator_args=args,
         journey_builder=lambda: journey.JourneySpec(
             f"bench-{workload}", (journey.JourneyStep("attach_rpc", attach_rpc), *steps()), profile),

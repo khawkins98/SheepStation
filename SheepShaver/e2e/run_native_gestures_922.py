@@ -675,6 +675,8 @@ def run_suite(args: argparse.Namespace) -> int:
                     "NS_M18_DISK_CLASSIC_IMAGE": str(exchange),
                 },
                 foreground_qualified=True,
+                # Keep the native gesture trial free of extra input-path delays.
+                finder_shadow=False,
                 native=native_nvram.launch_inputs("off"),
                 timeout=600,
                 emulator_args=("--fastappletalk", "false", "--noclipboard", "true"),

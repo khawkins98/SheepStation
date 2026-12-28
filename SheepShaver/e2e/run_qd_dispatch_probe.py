@@ -479,6 +479,8 @@ def prepare_no_ati_base_clone(
         native=native_nvram.launch_inputs(native_mode),
         admission_mode="shared",
         foreground_qualified=True,
+        # This shared seed feeds the independent Standard Display control.
+        finder_shadow=False,
         timeout=300,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -635,6 +637,8 @@ def run_single_arm(
                 native=native_nvram.launch_inputs(native_mode),
                 admission_mode="shared",
                 foreground_qualified=True,
+                # Keep probe and control launches identical across dispatch arms.
+                finder_shadow=False,
                 timeout=300,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:

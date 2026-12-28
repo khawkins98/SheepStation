@@ -944,6 +944,8 @@ def prepare_vm_off_seed(source: Path, seed_dest: Path, work_dir: Path) -> dict[s
         extra_env=extra_env,
         native=native_nvram.launch_inputs("off"),
         foreground_qualified=True,
+        # Keep preparation of the matched baseline independent of observation.
+        finder_shadow=False,
         admission_mode="shared",
         timeout=240,
         emulator_args=("--ether", "slirp", "--screen", "win/640/480"),
@@ -1106,6 +1108,8 @@ def run_single_arm(args: argparse.Namespace) -> int:
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # The measured Finder phase includes Open and redraw.
+            finder_shadow=False,
             admission_mode="shared",
             timeout=300,
             emulator_args=("--ether", "slirp", "--screen", f"win/{target_w}/{target_h}"),

@@ -243,6 +243,8 @@ def run_repeat(
             extra_env=env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Keep API compatibility captures independent of Finder diagnostics.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=360,

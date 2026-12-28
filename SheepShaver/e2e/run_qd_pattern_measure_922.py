@@ -224,6 +224,8 @@ def run_drawing_arm(
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Keep the matched drawing measurements free of observer traffic.
+            finder_shadow=False,
             admission_mode="shared",
             timeout=300,
             emulator_args=("--ether", "slirp", "--screen", f"win/{target_w}/{target_h}"),
@@ -434,6 +436,8 @@ def run_finder_arm(
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # The profile includes Finder navigation itself.
+            finder_shadow=False,
             admission_mode="shared",
             timeout=360,
             emulator_args=("--ether", "slirp", "--screen", f"win/{target_w}/{target_h}"),

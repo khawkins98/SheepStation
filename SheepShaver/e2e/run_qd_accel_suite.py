@@ -855,6 +855,8 @@ def run_single_equivalence_case(
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Preserve the same launch path on the reference and accelerated arms.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=360,
@@ -1233,6 +1235,8 @@ def prepare_symmetric_vm_off_seed(
         extra_env=extra_env,
         native=native_nvram.launch_inputs("off"),
         foreground_qualified=True,
+        # This private seed feeds both sides of the comparison.
+        finder_shadow=False,
         admission_mode="shared",
         allow_exclusive_admission=True,
         timeout=240,
@@ -1576,6 +1580,8 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # The benchmark can include Finder navigation inside the timed interval.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=300,

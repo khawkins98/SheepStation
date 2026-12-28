@@ -409,6 +409,8 @@ def run(args, artifacts: Path, report: dict) -> int:
     with GuestSession(
         args.system, artifacts / "ui", profile=report["profile"], clone_dest=private_disk,
         extra_env=extra_env, foreground_qualified=True, console_transport=args.console_transport,
+        # Both shared and exclusive boots record timedemo results.
+        finder_shadow=False,
         emulator_args=("--ether", "slirp") if host_opengl else (),
         admission_mode="exclusive" if args.benchmark else "shared", native=native,
         timeout=int(420 + args.runs * args.demo_timeout), measured=args.benchmark,

@@ -1100,6 +1100,8 @@ def _run_s1_installed_target_leg(
             native=native_nvram.launch_inputs("on"),
             admission_mode="shared",
             foreground_qualified=True,
+            # Match the QdAccelProbe reference launch on both acceleration arms.
+            finder_shadow=False,
             timeout=360,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -1271,6 +1273,8 @@ def _run_s2_mode_reopen_accel_leg(
                 ),
                 admission_mode="shared",
                 foreground_qualified=True,
+                # Preserve the post-recovery QdAccelProbe comparison.
+                finder_shadow=False,
                 timeout=420,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:
@@ -1719,6 +1723,8 @@ def _run_s3_restart_accel_leg(
                 ),
                 admission_mode="shared",
                 foreground_qualified=True,
+                # Keep both generations comparable with the QdAccelProbe reference.
+                finder_shadow=False,
                 timeout=450,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:

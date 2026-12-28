@@ -608,6 +608,8 @@ def build_workload_spec(
         post_run_verifier=_post_verify,
         disk_asset=cfg.disk_asset,
         foreground_qualified=True,
+        # Match the interpreter oracle and JIT census arms.
+        finder_shadow=False,
         extra_env=extra_env,
         restore_settle_s=0.0,
         allow_exclusive_admission=True,
