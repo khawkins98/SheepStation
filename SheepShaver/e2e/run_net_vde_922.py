@@ -293,7 +293,8 @@ def echo_leg(guest, console, private_switch, control, identity, root, result, vo
         check_peer(read_events(events, live=True), label, endpoint)
         from sse2e.finder_shadow import FinderShadow
         panel = panel_open(guest, console, volume, leg,
-                           shadow=FinderShadow(guest) if finder_shadow else None)
+                           shadow=FinderShadow(guest, vm_terminal=parse_file_mapping_terminal)
+                           if finder_shadow else None)
         receipt["dserr_panel"] = dserr(guest.current_log_slice(), panel)
         (leg / "panel.json").write_text(json.dumps(panel.raw, indent=2))
         console.capture(str(leg / "panel.png"))

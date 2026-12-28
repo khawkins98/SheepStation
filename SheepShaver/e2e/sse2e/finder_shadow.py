@@ -6,7 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import finder_memory, rpc, session, uidump
+from . import finder_memory, rpc, session, uidump, vm_policy
 
 
 @dataclass(frozen=True)
@@ -29,7 +29,36 @@ class Observation:
         return record
 
 
-def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: float) -> Observation:
+def _vm_declined(log: str, current: str, epoch: int, vm_terminal) -> bool | None:
+    # Finalization emits policy and architecture once per process. StartVM
+    # emits state per boot. A Restart must never inherit an old decline.
+    launch = vm_policy.read(log)
+    arm = vm_policy.read(current)
+    if (session.reset_ack_count(current) or session.powerdown_ack_count(current)
+            or len(arm.states) != 1 or arm.state != launch.policy
+            or len(re.findall(r"^\[VM-STATE\] policy=", log, re.M)) != 1):
+        return None
+    if launch.policy == vm_policy.HYBRID and launch.architecture_vm == "off":
+        if (not arm.vm_started and re.search(
+                r"^\[VM-STATE\] decision=declined disk-asked-for-VM \(#1897\)$", current, re.M)):
+            return True
+    if (launch.policy == vm_policy.GUEST_CONTROLLED and launch.architecture_vm == "on"
+            and not arm.declined):
+        if any(current.startswith(marker) or "\n" + marker in current for marker in vm_policy.VM_STARTED):
+            return False
+        # The VM shadow line can be emitted only once per process. A lane
+        # already sampling Gestalt can prove VM presence after Restart via
+        # its existing generation-aware parser. Never reuse the first boot.
+        if epoch and vm_terminal is not None:
+            receipt = vm_terminal(current, expected_generation=epoch)
+            if (receipt["status"] == "PASS" and receipt["fields"]["vm_oserr"] == 0
+                    and receipt["fields"]["vm_present"] == 1):
+                return False
+    return None
+
+
+def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: float,
+            vm_terminal=None) -> Observation:
     """Read one candidate. Caller must bracket this with matching fresh UI snapshots."""
     start = time.monotonic()
     epoch = guest.epoch
@@ -40,6 +69,7 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
 
     if (guest.profile != "newworld-native-product-v0228" or snap.raw.get("sysVersion") != "9.2.2"
             or not uidump.qualified_finder_owner(snap) or not snap.nonce or not front
+            or type(snap.front_index) is not int or front.index != snap.front_index
             or not front.visible or not front.active or front.collapsed or front.suspect
             or front.is_dialog or snap.raw.get("modalActive") is not False
             or snap.front_window_is_dialog_record is not False
@@ -49,7 +79,10 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
     if not isinstance(ptr, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", ptr):
         return result("invalid-window")
 
-    def read_bound(log):
+    def read_bound(log, current):
+        declined = _vm_declined(log, current, epoch, vm_terminal)
+        if declined is None:
+            return result("unsupported-context", reason="vm-policy")
         # A separate, peer-checked socket keeps a timeout or partial reply from
         # invalidating the input channel. Never replace GuestSession.attach_rpc().
         endpoint = rpc.socket_path_from_log(log)
@@ -68,10 +101,6 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
                 def read(address, length):
                     return client.diagnostic_read(address, length, deadline=deadline)
 
-                # Select the narrower VM-off range only from the leased
-                # emulator log. A low guest pointer alone is insufficient.
-                declined = re.search(r"^\[VM-STATE\] decision=declined disk-asked-for-VM "
-                                     r"\(#1897\)$", log, re.M) is not None
                 selection = finder_memory.read_selection(read, int(ptr, 16), vm_declined=declined)
         except finder_memory.SelectionUnknown as exc:
             # Only emit fixed categories. Never include a guest value or the
@@ -97,7 +126,7 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
 
     # Lease checks surround the complete read rather than spawning a verifier
     # per word. Refusals of lease or peer identity must escape the fallback.
-    observation = guest.runner.action_with_log(read_bound)
+    observation = guest.action_with_epoch_log(read_bound)
     if guest.epoch != epoch:
         raise session.LifecycleLeaseError("Finder observation crossed Restart")
     if time.monotonic() >= deadline:
@@ -107,7 +136,8 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
 
 class FinderShadow:
     """Compare with the requested name only. The runner owns the outcome."""
-    def __init__(self, guest: session.GuestSession):
+    def __init__(self, guest: session.GuestSession, *, vm_terminal=None):
+        self.vm_terminal = vm_terminal
         self.guest = guest
         self.epoch = guest.epoch
 
@@ -116,7 +146,8 @@ class FinderShadow:
                 or self.guest.epoch != self.epoch):
             raise session.LifecycleLeaseError("Finder observer belongs to another run")
         deadline = time.monotonic() + min(2.0, remaining / 2)
-        return observe(self.guest, snap, deadline=deadline).summary(target)
+        return observe(self.guest, snap, deadline=deadline,
+                       vm_terminal=self.vm_terminal).summary(target)
 
     def report(self, record):
         if self.guest.epoch != self.epoch:

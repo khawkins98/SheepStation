@@ -1168,7 +1168,7 @@ def _focus_token(snap: uidump.Snapshot):
         identity = ("process", owner.psn)
     else:
         return None
-    return identity, ptr, front.title
+    return identity, ptr, front.title, front.window_class
 
 
 def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,

@@ -9,6 +9,16 @@ from sse2e import finder, finder_memory, finder_shadow, rpc, session
 from test_finder import FakeClock, FakeDriver, _owner, _snap, _win
 
 
+ON = ("[VM-STATE] policy=guest-controlled source=default (#1897, #3451)\n"
+      "[ARCHITECTURE] architecture=coherent rom=v02.28 vm=on\n"
+      "[VM-STATE] state=guest-controlled source=default (#1897)\n"
+      "[XLATE] VM-SHADOW DECLINED\n")
+OFF = ("[VM-STATE] policy=hybrid source=default (#1897, #3451)\n"
+       "[ARCHITECTURE] architecture=coherent rom=v02.28 vm=off\n"
+       "[VM-STATE] state=hybrid source=default (#1897)\n")
+DECLINE = "[VM-STATE] decision=declined disk-asked-for-VM (#1897)\n"
+
+
 def frame(ticks=1, title="TestOut", **kwargs):
     snap = _snap([_win(title, ptr="0x00111222")], ticks=ticks, **kwargs)
     snap.raw["sysVersion"] = "9.2.2"
@@ -20,9 +30,11 @@ def guest(monkeypatch):
     client = SimpleNamespace(peer_pid=lambda: 456)
     monkeypatch.setattr(rpc, "socket_path_from_log", lambda _: "local")
     monkeypatch.setattr(rpc.RpcClient, "connect", lambda *a, **k: nullcontext(client))
-    return SimpleNamespace(profile="newworld-native-product-v0228", epoch=0,
-                           runner=SimpleNamespace(action_with_log=lambda f: f("")),
+    guest = SimpleNamespace(profile="newworld-native-product-v0228", epoch=0,
+                           _epoch_offset=0, runner=SimpleNamespace(action_with_log=lambda f: f(ON)),
                            lease_identity=SimpleNamespace(emulator_pid=456))
+    guest.action_with_epoch_log = session.GuestSession.action_with_epoch_log.__get__(guest)
+    return guest
 
 
 def observation(guest, snap):
@@ -127,11 +139,61 @@ def test_failure_reason_is_a_fixed_category(guest, monkeypatch, detail, reason):
     assert detail not in str(result) and "selected" not in result
 
 
-@pytest.mark.parametrize("prefix,expected", [("", True), ("guest: ", False)])
-def test_vm_declined_uses_host_decision(guest, monkeypatch, prefix, expected):
+@pytest.mark.parametrize("log,expected", [(OFF + DECLINE, True), (ON, False)])
+def test_vm_arena_uses_host_decision(guest, monkeypatch, log, expected):
     def decode(read, ptr, *, vm_declined):
         assert vm_declined is expected
         raise finder_memory.SelectionUnknown("unsupported array size")
-    guest.runner.action_with_log = lambda f: f(prefix + "[VM-STATE] decision=declined disk-asked-for-VM (#1897)\n")
+    guest.runner.action_with_log = lambda f: f(log)
     monkeypatch.setattr(finder_memory, "read_selection", decode)
     assert observation(guest, frame()).reason == "size"
+
+
+@pytest.mark.parametrize("log", [
+    "", OFF, OFF + "guest: " + DECLINE, OFF + DECLINE + ON,
+    ON + DECLINE, ON.replace("vm=on", "vm=off"), ON + "[VM-STATE] state=forced-zero\n",
+    ON.split("[XLATE]")[0], OFF + DECLINE + "[XLATE] VM-SHADOW DECLINED\n",
+])
+def test_unqualified_arm_never_reads(guest, monkeypatch, log):
+    guest.runner.action_with_log = lambda f: f(log)
+    monkeypatch.setattr(rpc, "socket_path_from_log", lambda _: pytest.fail("unexpected RPC"))
+    assert observation(guest, frame()).reason == "vm-policy"
+
+
+def test_restart_cannot_inherit_decline(guest):
+    prior = OFF + DECLINE
+    guest.epoch = 1
+    guest._epoch_offset = len(prior)
+    guest.runner.action_with_log = lambda f: f(prior + "[VM-STATE] state=hybrid\n")
+    assert observation(guest, frame()).reason == "vm-policy"
+    guest.runner.action_with_log = lambda f: f("")
+    with pytest.raises(session.LifecycleLeaseError, match="boundary"):
+        observation(guest, frame())
+
+
+@pytest.mark.parametrize("marker", [session.CUDA_UNWIND_MARKER, session.PMU_UNWIND_MARKER])
+def test_reset_in_progress_and_stale_vm_start(guest, marker):
+    previous = ON + marker
+    current = "\n[VM-STATE] state=guest-controlled source=default (#1897)\n"
+    guest.runner.action_with_log = lambda f: f(previous)
+    assert observation(guest, frame()).reason == "vm-policy"
+    guest._epoch_offset = len(previous)
+    guest.epoch = 1
+    guest.runner.action_with_log = lambda f: f(previous + current)
+    assert observation(guest, frame()).reason == "vm-policy"
+
+    def gestalt(log, *, expected_generation):
+        assert log == current and expected_generation == 1
+        return {"status": "PASS", "fields": {"vm_oserr": 0, "vm_present": 1}}
+    assert finder_shadow._vm_declined(previous + current, current, 1, gestalt) is False
+
+
+@pytest.mark.parametrize("kind", ["floating", ""])
+def test_changed_window_class_invalidates_observation(guest, monkeypatch, kind):
+    changed = _snap([_win("TestOut", ptr="0x00111222", window_class=kind)], ticks=3)
+    driver = FakeDriver([frame(), frame(2), changed], clock=FakeClock(), session=guest)
+    shadow = finder_shadow.FinderShadow(guest)
+    monkeypatch.setattr(shadow, "sample", lambda *a, **k: {"exact_name": True})
+    with pytest.raises(finder.FinderOpenError, match="changed focus"):
+        finder.dispatch_open(driver, "App", parent_title="TestOut", shadow=shadow, select_settle=0)
+    assert ("key", "super-o") not in driver.vnc.events

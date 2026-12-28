@@ -3123,6 +3123,20 @@ class GuestSession:
         """Boot-log text belonging to the active lifecycle epoch only."""
         return self.log_text()[self._epoch_offset:]
 
+    def action_with_epoch_log(self, callback):
+        """Pass both launch receipts and current epoch text under one live lease."""
+        epoch, offset = self.epoch, self._epoch_offset
+
+        def bound(log):
+            if self.epoch != epoch or len(log) < offset:
+                raise LifecycleLeaseError("Invalid log boundary for current epoch")
+            return callback(log, log[offset:])
+
+        result = self.runner.action_with_log(bound)
+        if self.epoch != epoch:
+            raise LifecycleLeaseError("Action crossed a guest Restart")
+        return result
+
     def resolve_vnc_port(self, legacy_port: int | None = None) -> int:
         """Resolve VNC port from the bound slot prefs or dynamic ``sse2e.ports``."""
         if self._runner is not None and self._runner.run_dir is not None:

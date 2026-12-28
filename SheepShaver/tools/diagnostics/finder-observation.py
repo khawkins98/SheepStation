@@ -50,7 +50,12 @@ def passive_trials(driver, session, console, work, args, log):
         view = snap.menu_bar.menu("View") if snap.menu_bar else None
         requested = "as List" if args.list_view else "as Icons"
         modes = [view.item(name) for name in ("as Icons", "as Buttons", "as List")] if view else []
+        front = snap.front_window()
         return (uidump.qualified_finder_owner(snap)
+                and front is not None and front.window_class == "document"
+                and type(snap.front_index) is int and front.index == snap.front_index
+                and snap.raw.get("modalActive") is False
+                and snap.front_window_is_dialog_record is False
                 and finder.front_window_matches(snap, title="Zprobe")
                 and snap.raw.get("sysVersion") == "9.2.2" and snap.nonce
                 and type(snap.raw.get("ticks")) is int
@@ -111,17 +116,21 @@ def passive_trials(driver, session, console, work, args, log):
                 console.click(*(points[indices[0]] if indices else (203, 197)))
 
             def drawn():
-                diff = ImageChops.difference(blank, capture(label))
-                return all(sum(diff.crop(box).histogram()[1:]) == (counts[i] if i in indices else 0)
-                           for i, box in enumerate(boxes))
+                frame = capture(label + "-before")
+                diff = ImageChops.difference(blank, frame)
+                if all(sum(diff.crop(box).histogram()[1:]) == (counts[i] if i in indices else 0)
+                       for i, box in enumerate(boxes)):
+                    return frame
 
-            waits.wait_until(drawn, step=label, timeout=10, session=session)
+            prior = waits.wait_until(drawn, step=label, timeout=10, session=session)
             before = context()
             obs = (finder_shadow.observe(session, before, deadline=time.monotonic() + 2.0)
                    if args.passive else None)
             after = context()
+            change = ImageChops.difference(prior, capture(label + "-after"))
             if (not after.nonce or after.nonce == before.nonce
-                    or after.raw["ticks"] < before.raw["ticks"] or not drawn()):
+                    or after.raw["ticks"] < before.raw["ticks"]
+                    or any(change.crop(box).getbbox() for box in boxes)):
                 raise RuntimeError(f"unstable pixels or context during {label}")
             expected = {names[i] for i in indices}
             match = None
