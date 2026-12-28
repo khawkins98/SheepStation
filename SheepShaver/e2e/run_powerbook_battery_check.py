@@ -8,7 +8,7 @@ clone of an installed Mac OS 9.2.2 disk (by default [assets.disk-apps-922]):
      - 65% AC charging -> 25% unplugged discharging -> 5% low-battery -> available=0.
      - Confirms PMU_SMART_BATTERY_STATE (0x6f) re-reads, visual Control Strip hash
        changes, and clean $AF0 state throughout.
-  3. Energy Saver Control Panel & Apple System Profiler inspection via uidump + VNC.
+  3. Energy Saver Control Panel & Apple System Profiler inspection via UIDump and the native console.
   4. Authentic same-PID Finder Special -> Restart ([PMU] authentic guest RESET).
   5. Host SIGUSR1 graceful shutdown -> clean exit 0 ([PMU] authentic guest POWERDOWN).
   6. Optional Desktop (PowerMac3,1 / via-cuda) parity & zero-regression boot/shutdown.
@@ -19,6 +19,7 @@ import argparse
 import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -32,6 +33,7 @@ for p in (str(HERE), str(TOOLS_DIR)):
         sys.path.insert(0, p)
 
 from sse2e import (  # noqa: E402
+    driver,
     fast_path,
     finder,
     hilite,
@@ -94,23 +96,19 @@ def _write_feed(
     tmp.replace(path)
 
 
-def _wait_for_run_dir(proc: runner.Runner, timeout: float = 1800.0) -> Path:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for line in proc.log_text().splitlines():
-            bl = newworld.launch_log_from_line(line)
-            if bl is not None:
-                return bl.parent
-        if proc.wait(0.1) is not None:
-            raise RuntimeError("Emulator exited before publishing boot.log")
-        time.sleep(0.5)
-    raise TimeoutError(f"Timed out after {timeout:.0f}s waiting for boot.log / host lock")
+def _reset_cursor(log: str, since: int) -> int | None:
+    # Same-PID restarts share a log and a lease. Neither a previous RESET
+    # nor READY between dispatch and RESET authenticates the new desktop.
+    marker = "[PMU] authentic guest RESET acknowledged"
+    pos = log.find(marker, since)
+    return None if pos < 0 else pos + len(marker)
 
 
-def _wait_for_ready_count(proc: runner.Runner, count: int, timeout: float = 120.0) -> None:
+def _wait_for_ready_count(proc: runner.Runner, count: int, timeout: float = 120.0,
+                          *, since: int = 0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        hits = proc.log_text().count("[READY] desktop settled")
+        hits = proc.log_text().count("[READY] desktop settled", since)
         if hits >= count:
             return
         if proc.wait(0.1) is not None:
@@ -184,164 +182,82 @@ def _dismiss_modal_if_present(vnc: Vnc, dump_dir: Path, work_dir: Path, tag: str
     return True
 
 
-def _close_finder_windows(vnc: Vnc, dump_dir: Path, timeout: float = 30.0) -> None:
-    deadline = time.monotonic() + timeout
-    cse_streak = 0
-    while time.monotonic() < deadline:
-        snap_timeout = min(12.0, max(1.0, deadline - time.monotonic()))
-        try:
-            snap = uidump.snapshot(dump_dir, timeout=snap_timeout)
-        except TimeoutError:
-            # Brief WaitNextEvent pauses during window close zoom or app exit can exceed 6s.
-            time.sleep(0.5)
-            continue
-        uidump.sync_guest_geometry(vnc, snap)
-        proc = snap.foreground_process
-        front_name = (proc.name if proc is not None else snap.raw.get("frontApp")) or ""
-        if front_name == "Control Strip Extension":
-            cse_streak += 1
-            if cse_streak >= 3:
-                vnc.click(580, 415, settle=0.4)
-                cse_streak = 0
-            else:
-                time.sleep(0.25)
-            continue
-        cse_streak = 0
-        if front_name != "Finder":
-            # Quit Apple System Profiler rather than closing only its window so it never
-            # stalls a subsequent Finder Special -> Restart waiting on an idle app.
-            vnc.key("super-q" if front_name == "Apple System Profiler" else "super-w")
-            time.sleep(0.5)
-            continue
-        visible = [
-            w for w in snap.windows
-            if w.visible and not w.is_dialog and w.title
-            and w.role != "desktop"
-            and w.window_class == "document"
-            and (w.content_bounds.right - w.content_bounds.left) > 10
-            and (w.content_bounds.bottom - w.content_bounds.top) > 10
-        ]
-        if not visible:
-            return
-        active_wins = [w for w in visible if w.active]
-        if not active_wins:
-            target = visible[0]
-            sb_width = target.struct_bounds.right - target.struct_bounds.left
-            click_x = target.struct_bounds.left + min(80, max(20, sb_width // 2))
-            click_y = target.struct_bounds.top + 10
-            vnc.click(click_x, click_y, settle=0.5)
-            continue
-        vnc.key("super-w")
-        time.sleep(0.5)
-    raise TimeoutError("Timed out closing open Finder windows")
+def _owned_window(snap: uidump.Snapshot, app: str, title: str, ptr: str | None = None) -> bool:
+    owner = snap.foreground_process
+    front = snap.front_window()
+    if (owner is None or not owner.named(app) or snap.modal_active is not False
+            or not front or front.index != snap.front_index or not front.visible
+            or not front.active or front.collapsed or front.suspect
+            or not front._d.get("ptr") or (ptr and front._d["ptr"] != ptr)):
+        return False
+    if app == "Finder":
+        return uidump.qualified_finder_owner(snap) and finder.front_window_matches(snap, title=title)
+    # A modeless control panel may itself be a DialogRecord. Only its own
+    # named, active window can be closed. An alert must not receive Cmd-W.
+    if app == "Energy Saver":
+        return front.title == title
+    return (snap.front_window_is_dialog_record is False and not front.is_dialog
+            and front.title.startswith(title))
 
 
-def _inspect_panels(vnc: Vnc, proc: runner.Runner, dump_dir: Path, work_dir: Path, vol_name: str) -> None:
-    alive = lambda: proc.wait(0.01) is None
+def _capture_panel(ui, name: str, path: Path, *, timeout: float, key: str) -> None:
+    def owned(snap):
+        return _owned_window(snap, name, name)
 
-    _close_finder_windows(vnc, dump_dir, timeout=45.0)
+    first = ui.wait_for(owned, step=f"{name} foreground", timeout=timeout)
+    if name == "Apple System Profiler":
+        # The window precedes the synchronous hardware scan. Preserve its
+        # observation interval and recheck focus after the capture.
+        time.sleep(8.0)
+        first = ui.wait_for(owned, step="Profiler after hardware scan", timeout=20.0)
+    ui.vnc.capture(str(path))
+    ptr = first.front_window()._d["ptr"]
+    confirmed = ui.wait_for(
+        lambda snap: _owned_window(snap, name, name, ptr)
+        and snap.foreground_process.psn == first.foreground_process.psn
+        and snap.nonce != first.nonce and snap.raw["ticks"] >= first.raw["ticks"],
+        step=f"{name} before close", timeout=20.0)
+    print(f"[PANELS] {name} windows={[w.title for w in confirmed.windows]}", flush=True)
+    ui.key(key)
+
+
+def _inspect_panels(ui, work_dir: Path, vol_name: str) -> None:
     print(f"[PANELS] Opening Energy Saver from volume {vol_name!r}...", flush=True)
+    panels = finder.open_path(ui, (vol_name, "System Folder", "Control Panels"),
+                              timeout=25.0, reissue=0)
+    ptr = panels.front_window()._d["ptr"]
+    finder.dispatch_open(ui, "Energy Saver", parent_title="Control Panels",
+                         parent_ptr=ptr, select_settle=uidump.FINDER_SELECT_SETTLE)
+    _capture_panel(ui, "Energy Saver", work_dir / "energy-saver.png", timeout=25.0, key="super-w")
 
-    uidump.finder_open_and_wait(vnc, dump_dir, vol_name, alive=alive, timeout=15.0)
-    uidump.finder_open_and_wait(
-        vnc, dump_dir, "System Folder", parent_title=vol_name, alive=alive, timeout=15.0
-    )
-    uidump.finder_open_and_wait(
-        vnc, dump_dir, "Control Panels", parent_title="System Folder", alive=alive, timeout=15.0
-    )
-    es_snap = uidump.finder_open_and_wait(
-        vnc,
-        dump_dir,
-        "Energy Saver",
-        parent_title="Control Panels",
-        window_title="Energy Saver",
-        alive=alive,
-        timeout=20.0,
-    )
-    time.sleep(1.5)
-    vnc.capture(str(work_dir / "energy-saver.png"))
-    es_titles = [w.title for w in es_snap.windows]
-    print(f"[PANELS] Energy Saver windows={es_titles}", flush=True)
+    # The existing System Folder is the parent for both paths. Returning to
+    # the desktop and retyping the volume has opened Trash and then Web.
+    ui.wait_for(lambda snap: _owned_window(snap, "Finder", "Control Panels", ptr),
+                step="Energy Saver returned to Control Panels", timeout=25.0)
+    ui.key("super-w")
+    ui.wait_for(lambda snap: _owned_window(snap, "Finder", "System Folder"),
+                step="Control Panels closed to System Folder", timeout=20.0)
+    print("[PANELS] Opening Apple System Profiler via Apple Menu Items...", flush=True)
+    items = finder.open_folder(ui, "Apple Menu Items", parent_title="System Folder",
+                               timeout=25.0, reissue=0)
+    finder.dispatch_open(ui, "Apple System Profiler", parent_title="Apple Menu Items",
+                         parent_ptr=items.front_window()._d["ptr"], key_delay=0.06,
+                         select_settle=uidump.FINDER_SELECT_SETTLE)
+    _capture_panel(ui, "Apple System Profiler", work_dir / "apple-system-profiler.png",
+                   timeout=45.0, key="super-q")
 
-    # Close Energy Saver (Control Panel quits on Cmd-W) and folders back to Desktop
-    vnc.key("super-w")
-    time.sleep(0.8)
-    _close_finder_windows(vnc, dump_dir, timeout=30.0)
 
-    print(f"[PANELS] Opening Apple System Profiler from {vol_name} -> System Folder -> Apple Menu Items...", flush=True)
-    uidump.finder_open_and_wait(vnc, dump_dir, vol_name, alive=alive, timeout=15.0)
-    uidump.finder_open_and_wait(
-        vnc, dump_dir, "System Folder", parent_title=vol_name, alive=alive, timeout=15.0
-    )
-    uidump.finder_open_and_wait(
-        vnc, dump_dir, "Apple Menu Items", parent_title="System Folder", alive=alive, timeout=15.0
-    )
-    # Type-select and open Apple System Profiler once; ASP performs a synchronous
-    # hardware inventory scan on startup before entering WaitNextEvent, so uidump
-    # requests can briefly time out until ASP's main window settles.
-    finder.dispatch_open(
-        None, "Apple System Profiler", parent_title="Apple Menu Items", vnc=vnc,
-        dump_dir=dump_dir, alive=alive, key_delay=0.04, select_settle=0.5, clear=False,
-    )
-    asp_snap = None
-    asp_started = time.monotonic()
-    asp_dl = asp_started + 45.0
-    while time.monotonic() < asp_dl:
-        if not alive():
-            raise RuntimeError("Emulator exited while waiting for Apple System Profiler")
-        try:
-            s = uidump.snapshot(dump_dir, timeout=5.0)
-        except TimeoutError:
-            time.sleep(0.5)
-            continue
-        if any("Apple System Profiler" in w.title and w.visible for w in s.windows):
-            asp_snap = s
-            break
-        time.sleep(0.5)
-    if asp_snap is None:
-        raise AssertionError("Apple System Profiler window never appeared within 45s")
-    print(f"[PANELS] ASP appeared in {time.monotonic() - asp_started:.1f}s", flush=True)
-    # Give ASP time to complete its Hardware/Network/ATA/ATAPI overview scan cleanly,
-    # ensure ASP itself is frontmost (not a periodic Control Strip Extension poll),
-    # capture its verified screenshot, then quit before closing Finder windows.
-    time.sleep(8.0)
-    asp_quit_dl = time.monotonic() + 25.0
-    asp_captured = False
-    while time.monotonic() < asp_quit_dl:
-        try:
-            asp_snap = uidump.snapshot(dump_dir, timeout=15.0)
-        except TimeoutError:
-            time.sleep(0.5)
-            continue
-        uidump.sync_guest_geometry(vnc, asp_snap)
-        proc_info = asp_snap.foreground_process
-        front_name = (proc_info.name if proc_info is not None else asp_snap.raw.get("frontApp")) or ""
-        asp_win = next((w for w in asp_snap.windows if "Apple System Profiler" in w.title and w.visible), None)
-        if front_name == "Apple System Profiler" and asp_win is not None:
-            if not asp_captured:
-                vnc.capture(str(work_dir / "apple-system-profiler.png"))
-                asp_texts = [
-                    item.text for w in asp_snap.windows for item in getattr(w, "items", ()) if getattr(item, "text", None)
-                ]
-                print(
-                    f"[PANELS] ASP front={front_name!r} "
-                    f"windows={[w.title for w in asp_snap.windows]} items={len(asp_texts)}",
-                    flush=True,
-                )
-                asp_captured = True
-            vnc.key("super-q")
-            time.sleep(1.0)
-        elif asp_win is not None:
-            sb = asp_win.struct_bounds
-            vnc.click(sb.left + min(80, max(20, (sb.right - sb.left) // 2)), sb.top + 10, settle=0.4)
-        elif asp_captured and front_name != "Apple System Profiler":
-            break
-        else:
-            # Wait briefly across transient background polls (e.g. Control Strip Extension)
-            # where ASP's window is omitted from that frame's foreground snapshot.
-            time.sleep(0.4)
-    assert asp_captured, "Apple System Profiler did not become frontmost before quit/capture"
-    _close_finder_windows(vnc, dump_dir, timeout=30.0)
+def _boot_guard(proc: runner.Runner, env: dict, start: int, label: str) -> session.LifecycleLeaseGuard:
+    binary = Path(env.get("NS_SLOT_BINARY") or session.EMULATOR).expanduser().resolve()
+    identity = session.wait_for_lifecycle_lease(
+        proc._proc, invocation_start=start, expected_binary=binary,
+        expected_label=label, timeout=45.0)
+    return session.LifecycleLeaseGuard(identity, proc._proc.pid, start, binary, label)
+
+
+def _shutdown(guard: session.LifecycleLeaseGuard) -> None:
+    # Runner owns the launcher. Only the leased emulator handles the power key.
+    guard.action(lambda: os.kill(guard.identity.emulator_pid, signal.SIGUSR1), allow_clean_exit=True)
 
 
 def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
@@ -371,6 +287,7 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
         "--env", "NS_PMU_TRACE=1",
         "--env", "NS_UI_AUTH=1",
         "--env", f"NS_UI_DUMP_DIR={dump_dir}",
+        "--env", "NS_UI_FOREGROUND_SNAPSHOT=1",
         "--env", f"NS_BATTERY_TEST_FEED={feed}",
     ])
     env = dict(os.environ)
@@ -380,10 +297,14 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
     for k, v in console_env.items():
         cmd += ["--env", f"{k}={v}"]
     proc = runner.Runner(cmd, env=env)
+    start = int(time.time())
     proc.start()
 
     try:
-        run_dir = _wait_for_run_dir(proc)
+        guard = _boot_guard(proc, env, start, "powerbook-922-e2e")
+        identity = guard.identity
+        run_dir = identity.run_dir
+        guard.verify()
         port_text = newworld.pref_value(run_dir / "prefs", "vncport")
         port = int(port_text) if port_text and port_text.isdigit() else 5900
 
@@ -397,8 +318,14 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
             assert parcel in log1, f"Missing ROM parcel extraction: {parcel}"
         _check_af0_clean(log1)
 
-        vnc = session.open_console_for_log(run_dir / "boot.log", legacy_port=port)
+        guard.verify()
+        vnc = session.LeaseBoundClient(guard, session.open_console_for_log(
+            run_dir / "boot.log", legacy_port=port, expected_peer_pid=identity.emulator_pid))
         try:
+            ui = driver.UiDriver(
+                session=guard, vnc=vnc, dump_dir=dump_dir, artifacts_dir=lat_dir,
+                snapshot_transport=session.FilePollSnapshotTransport(dump_dir, qualified=True),
+                log_fn=proc.log_text, alive=proc.is_running)
             # 1. Initial 65% AC charging state
             sha1, w1 = _wait_strip_visible(vnc, lat_dir, timeout=20.0)
             print(f"[FEED 1: 65% AC] strip sha={sha1[:12]} width={w1}", flush=True)
@@ -441,40 +368,47 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
 
             vol_name = hilite.boot_volume_name(disk)
             if not skip_apps:
-                _inspect_panels(vnc, proc, dump_dir, lat_dir, vol_name)
+                _inspect_panels(ui, lat_dir, vol_name)
 
             # 5. Authentic same-PID Finder Special -> Restart
             restart_deadline = time.monotonic() + 90.0
-            reset_acked = False
+            reset_at = None
             while time.monotonic() < restart_deadline:
-                _close_finder_windows(vnc, dump_dir, timeout=30.0)
-                snap_r = uidump.snapshot(dump_dir, timeout=10.0)
-                uidump.sync_guest_geometry(vnc, snap_r)
-                front_r = snap_r.front_window()
-                if snap_r.modal_active or (front_r is not None and front_r.is_dialog):
-                    _dismiss_modal_if_present(vnc, dump_dir, lat_dir, "restart-modal")
-                    continue
-                if not hilite.finder_authenticated(snap_r):
-                    vnc.click(580, 415, settle=0.4)
-                    continue
-                # usb_host_mouse_refresh_absolute damps corrections below ~9 px into a 0 px
-                # deadband under Mac OS 9's ~4.24 units/px scaling: pre-park at y=0 with 2.0s
-                # settle so a long desktop move (y~415 -> 0) lands squarely inside the 20 px
-                # Special title (y=0..9), and aim at the lower half of Restart's 16 px cell
-                # (y~125 in 113..128) after visual review so downward shortfall never drops
-                # into Sleep (<=112).
+                # Profiler can leave Finder busy through several snapshot
+                # requests. Await each close within the existing restart
+                # deadline without sending another key into an unknown window.
+                finder.close_to_desktop(ui, step_timeout=25.0,
+                                        timeout=min(60.0, restart_deadline - time.monotonic()))
+                snap_r = ui.wait_for(
+                    lambda snap: uidump.qualified_finder_owner(snap)
+                    and hilite.finder_authenticated(snap) and finder.is_desktop_front(snap),
+                    step="Finder Special menu", timeout=10.0)
+                # Input scaling can leave a short move several pixels shy.
+                # Confirm the guest cursor reached the title before pressing.
                 special_menu = snap_r.menu_bar.menu("Special")
-                title_x = (
-                    (special_menu.left + special_menu.title_right) // 2
-                    if special_menu is not None and special_menu.title_right > special_menu.left
-                    else 247
-                )
-                vnc.move(title_x, 0, settle=2.0)
+                bounds = snap_r.menu_bar.title_bounds_for(special_menu) if special_menu else None
+                if bounds is None:
+                    raise RuntimeError("Missing live Special title bounds")
+                point = vnc.wait_pointer_converged(*bounds.center, tolerance=8, timeout=8.0)
+                print(f"[RESTART] title={bounds.center} cursor={point}", flush=True)
 
                 def _restart_row_lower(path: str, menu: uidump.Menu, item: uidump.MenuItem) -> tuple[int, int, int, int]:
-                    left, _top, right, bottom = menus.locate_menu_item_bounds(path, menu, item)
-                    return (left, bottom, right, bottom + 2)
+                    # Review the held menu again if the first frame preceded
+                    # drawing. Do not replay a mouse-down or guess a row.
+                    for attempt in range(3):
+                        try:
+                            left, _top, right, bottom = menus.locate_menu_item_bounds(path, menu, item)
+                            if time.monotonic() >= restart_deadline:
+                                raise TimeoutError("Restart review expired")
+                            return (left, bottom - 6, right, bottom)
+                        except menus.MenuReviewError:
+                            print(f"[RESTART] held cursor={vnc.cursor_point()}", flush=True)
+                            (lat_dir / f"restart-menu-{attempt}.png").write_bytes(Path(path).read_bytes())
+                            if attempt == 2 or time.monotonic() >= restart_deadline:
+                                raise
+                            vnc.capture(path)
 
+                dispatch_at = len(proc.log_text())
                 menus.select_menu(
                     None, "Special", "Restart", vnc=vnc, snapshot=snap_r,
                     allow_shortcut=False, settle=2.5, review=_restart_row_lower,
@@ -482,15 +416,15 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
                 print("[RESTART] Issued Special -> Restart; awaiting PMU RESET...", flush=True)
                 ack_dl = min(time.monotonic() + 25.0, restart_deadline)
                 while time.monotonic() < ack_dl:
-                    if "[PMU] authentic guest RESET acknowledged" in proc.log_text():
-                        reset_acked = True
+                    reset_at = _reset_cursor(proc.log_text(), dispatch_at)
+                    if reset_at is not None:
                         break
                     time.sleep(0.25)
-                if reset_acked:
+                if reset_at is not None:
                     break
-            assert reset_acked, "Special -> Restart did not trigger [PMU] authentic guest RESET acknowledged"
+            assert reset_at is not None, "Special -> Restart did not trigger [PMU] authentic guest RESET acknowledged"
             print("[RESTART] Awaiting [READY] #2...", flush=True)
-            _wait_for_ready_count(proc, 2, timeout=120.0)
+            _wait_for_ready_count(proc, 1, timeout=120.0, since=reset_at)
             log2 = proc.log_text()
             assert "[PMU] authentic guest RESET acknowledged" in log2, (
                 "Missing [PMU] authentic guest RESET acknowledgment"
@@ -500,7 +434,7 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
 
             # 6. Host SIGUSR1 clean shutdown on PowerBook3,2
             print("[SHUTDOWN] Sending SIGUSR1...", flush=True)
-            proc.request_shutdown()
+            _shutdown(guard)
             rc = proc.wait(90.0)
             if rc != 0:
                 # Fallback diagnostic note if SIGUSR1 timed out
@@ -574,10 +508,11 @@ def _run_desktop(source_disk: Path, work_dir: Path) -> None:
     for k, v in console_env.items():
         cmd += ["--env", f"{k}={v}"]
     proc = runner.Runner(cmd, env=env)
+    start = int(time.time())
     proc.start()
 
     try:
-        _wait_for_run_dir(proc)
+        guard = _boot_guard(proc, env, start, "desktop-922-parity")
         _wait_for_ready_count(proc, 1, timeout=120.0)
         log = proc.log_text()
         assert "[MACHINE-FORM] form_factor=desktop model=PowerMac3,1 via=cuda" in log, (
@@ -587,7 +522,7 @@ def _run_desktop(source_disk: Path, work_dir: Path) -> None:
         assert "[SYSV] osVersion=0x0922" in log
         _check_af0_clean(log)
 
-        proc.request_shutdown()
+        _shutdown(guard)
         rc = proc.wait(90.0)
         assert rc == 0, f"Desktop SIGUSR1 shutdown exited with {rc}"
         full_log = proc.log_text()

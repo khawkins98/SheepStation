@@ -135,7 +135,7 @@ checkout. The original call-site table above lists each launch, wait or shortcut
 | Shared | [finder](../../SheepShaver/e2e/sse2e/finder.py) | **Changed**. `_dispatch` samples the active parent before and after typing, checks pointer, owner or Finder menu, nonce and ticks, and takes an optional log cursor immediately before Open. `dispatch_open` leaves outcome verification to callers. `open_item(reopen=True)` requires a transition. | [finder tests](../../SheepShaver/e2e/tests/test_finder.py) exercise lost focus, ambiguous context, a temporary utility window, wrong app and an unchanged same-title target. A matching title without `reopen` may intentionally return an existing window. |
 | Shared | [uidump](../../SheepShaver/e2e/sse2e/uidump.py), finder_open_smoke | **Changed**. Qualified waits and container reissues call `_confirm_open_context`. Smoke now checks the clicked pointer before Close and waits for absence, then checks real and missing targets. | `uidump_foreground`, `finder_open_reissue`, `success_shutdown`. Plain waits still lack the qualified recheck. The smoke's missing-item control differs from suppressing Open. |
 | Product | appleworks_smoke, apps_922, mixedmode_live_922 | **Changed**. AppleWorks folder and app plus Sound use dispatch-time cursors. SimpleText keeps pointer-bound input and records the Open boundary. MixedMode now requires its application UI. | `appleworks_smoke`, `apps_922`, `wp3_stage1`. Recheck a missing folder, stale APP event and unrelated modal on each affected journey. |
-| Product | [carbonlib_install](../../SheepShaver/e2e/run_carbonlib_install.py), powerbook_battery_check | **Changed**. CarbonLib verifies volumes, owner and live buttons. Its custom empty non-dialog installer panel still receives Return and a repaint allowance. System Profiler checks Apple Menu Items as parent. | `carbonlib_install` rejects stale panels and wrong buttons. `uidump_foreground` covers sleep recovery. Confirm installer completion and persistence independently. |
+| Product | [carbonlib_install](../../SheepShaver/e2e/run_carbonlib_install.py), powerbook_battery_check | **Changed**. CarbonLib verifies volumes, owner and live buttons. Its custom empty non-dialog installer panel still receives Return and a repaint allowance. PowerBook reuses the observed System Folder for both panels, checks Apple Menu Items as parent and requires a fresh PMU reset before desktop readiness. | `carbonlib_install` rejects stale panels and wrong buttons. `uidump_foreground` covers sleep recovery. Confirm installer completion and persistence independently. |
 | Product | siliconsheep_install, siliconsheep_exchange_disk, siliconsheep_shared_folder, siliconsheep_optical, native_atapi_install | **Inherited**, conditional on `uidump.foreground_snapshots()`. Exchange and shared folder enter that scope explicitly. The installer wrapper forwards to `finder_open_and_wait`. An armed environment alone does not establish a qualified read. | `shared_folder_convergence`, `native_atapi_install`, `installer_canary`. Verify authority for each route, copy, remount and wrong sibling. The installer optical selection fallback at 226 can match a namesake HDD. |
 | Product | isa_conformance, newworld_922_coexistence, newworld_persistence, sse2e/hilite | **Inherited**. ISA and coexistence call Finder helpers. Persistence and Appearance depend on UIDump. Coexistence:339 observes desktop menu state after typing without identifying selection. | `persistence`, `hilite_persistence`. Check wrong volume, actual document readback and the selected colour after reboot. |
 | Network | net_fetch_922 | **Changed**. Use literal slash on the native transport. [launch_ie5](../../SheepShaver/e2e/run_net_fetch_922.py) already compares qualified owners, window pointers, ticks and nonces around selection and takes the log cursor at Cmd-O. Its folder helper inherits the shared change. | `net_fetch_922` exercises qualified navigation, launch and persistent snapshot refusal. Verify the fetch and exclude a stale browser event. |
@@ -177,25 +177,35 @@ needs paired live verification on #289.
   URL was visible, TCP reached the guest fixture port and IE reported a
   connection failure. No nonce GET reached the server. **FAIL**, VM unmeasured.
   Slirp refuses guest access to host loopback by default. Keep this policy.
+  One explicitly authorized private boot with loopback enabled
+  (160107.50644, VM started) fetched the 145-byte nonce response and shut
+  down cleanly. The opt-in also exposes other local services to that guest.
 * AppleWorks and Photoshop retries exposed transient utility windows and
   APP vetoes under load. A refused dispatch is a failure, even with a
   correct folder visible afterward. The v02.28 VM-on disk-apps-922
   AppleWorks run (154826.106) replaced 40,960 matches and saved 1,889,987
   bytes before clean shutdown. All 1,294 attempted keys were delivered.
-  This run preceded the added late-OCR rejection. The coherent VM-on
+  A repeat with the late-OCR guard (161750.6707) reproduced the result.
+  An intervening editor timeout remains a failed attempt. Verify-only
+  launch on the installed AppleWorks medium also passed. Installation
+  from scratch remains unmeasured. The coherent VM-on
   Photoshop comparison with native NVRAM on the same medium passed on
-  origin/main (13.32 s) and the guarded path (13.24 s, 155858.36972).
+  baseline `466bf192e` (13.32 s) and the guarded path (13.24 s, 155858.36972).
   Launch time excludes selection setup. VM-off failed during Desktop
   navigation. Neither comparison establishes a speed or reliability change.
 * The 9.2.2 mixed-mode probe (155202.8470) passed both guest negative
   controls and shut down cleanly. The rebuilt default Guest Tools disc
-  passed printer-on and printer-off runs. Command-period cancellation,
+  passed printer-on, printer-off and no-Ghostscript runs. Private clipboard
+  and Sound passed, the latter after two earlier refusals (unreadable
+  selection and slider pixel mismatch). Command-period cancellation,
   alert capture and two native gesture repetitions with negative controls
   also passed. All used private disk-apps-922 clones on v02.28.
 * API compatibility used independent private output stores. The two
   QuickDraw arms matched 80/80 fields after restoring the checked-in
   catalogue and normalization files to the store. Two Event Manager
-  captures passed the offline repeatability check. Hardware agreement
+  captures passed the offline repeatability check, as did File and Sound
+  Manager. Both GL arms repeated with 71 matches and six explained
+  differences. All five admission arms passed. Hardware agreement
   remains unmeasured, so the overall QuickDraw report fails.
 
 ### Inspection and supporting interfaces
