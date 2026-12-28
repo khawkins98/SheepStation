@@ -93,6 +93,13 @@ class GlProbeSpec:
     read_h: int
     surfaces: tuple[GlSurfaceCaseSpec, ...]
     readpixels: tuple[GlReadPixelsSpec, ...]
+    route_contract_version: int = 1
+    required_routes: tuple[str, ...] = (
+        "hardware-ppc-922",
+        "sheepstation-guest-fallback",
+        "sheepstation-accelerated",
+    )
+    route_contract_note: str = "Hosted OpenGL route exists (NS_OPENGL_SPIKE=1)"
 
 
 # Mirrors api_compat_gl_probe.c constants; test_api_compat_gl.py checks parity.
@@ -116,6 +123,13 @@ GL_PROBE_SPECS: dict[str, GlProbeSpec] = {
             GlReadPixelsSpec("readpixels_rgba", 16, 16, 64, (0xFF, 0xFF, 0x00, 0xFF)),
             GlReadPixelsSpec("readpixels_bgra", 16, 16, 64, (0x00, 0xFF, 0xFF, 0xFF)),
         ),
+        route_contract_version=1,
+        required_routes=(
+            "hardware-ppc-922",
+            "sheepstation-guest-fallback",
+            "sheepstation-accelerated",
+        ),
+        route_contract_note="Hosted OpenGL route exists (NS_OPENGL_SPIKE=1)",
     )
 }
 

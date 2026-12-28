@@ -628,15 +628,49 @@ class StoresAndReport(unittest.TestCase):
                 want_hw = "MEASURED" if has_hw else "UNMEASURED"
                 want_overall = "PASS" if (has_hw and has_fb and has_acc) else "INCOMPLETE"
                 want_verdict = f"VERDICT guest_to_guest={want_g2g} hardware_ppc_922={want_hw} overall={want_overall}"
+                if not has_hw:
+                    want_hw_agree = "UNMEASURED"
+                elif has_fb and has_acc:
+                    want_hw_agree = "PASS"
+                else:
+                    want_hw_agree = "INCOMPLETE"
+                if not has_acc:
+                    want_acc_cov = "UNMEASURED"
+                elif has_hw and has_fb:
+                    want_acc_cov = "PASS"
+                elif has_fb:
+                    want_acc_cov = "GUEST_ONLY"
+                elif has_hw:
+                    want_acc_cov = "PARTIAL"
+                else:
+                    want_acc_cov = "UNMEASURED"
+                missing = [
+                    name
+                    for name, ok in (
+                        (ac.HARDWARE, has_hw),
+                        (ac.FALLBACK, has_fb),
+                        (ac.ACCELERATED, has_acc),
+                    )
+                    if not ok
+                ]
+                want_evidence = (
+                    f"EVIDENCE hardware_agreement={want_hw_agree} "
+                    f"acceleration_coverage={want_acc_cov} "
+                    f"incomplete_evidence={','.join(missing) or 'none'}"
+                )
 
                 rc_ord, out_ord = _quiet(ac.main, ["report", "--root", str(self.tmp)])
                 self.assertEqual(rc_ord, 0, out_ord)
+                self.assertIn(want_evidence, out_ord)
                 self.assertIn(want_verdict, out_ord)
+                self.assertNotIn("NOT_APPLICABLE", out_ord)
 
                 rc_strict, out_strict = _quiet(ac.main, ["report", "--root", str(self.tmp), "--require-hardware"])
                 want_strict_rc = 0 if (has_hw and has_fb and has_acc) else 2
                 self.assertEqual(rc_strict, want_strict_rc, out_strict)
+                self.assertIn(want_evidence, out_strict)
                 self.assertIn(want_verdict, out_strict)
+                self.assertNotIn("NOT_APPLICABLE", out_strict)
 
         # Subprocess CLI spot-check on a previously false-passing subset (hardware + fallback only).
         (self.tmp / ac.STORE_DIRS[ac.ACCELERATED] / f"{PID}.json").unlink()
@@ -1202,21 +1236,62 @@ class SoundStoresAndRequireHardware(unittest.TestCase):
                 if has_acc:
                     self.put(ac.ACCELERATED, by_profile[ac.ACCELERATED])
 
-                want_g2g = "PASS" if (has_fb and has_acc) else "UNMEASURED"
+                want_g2g = "PASS" if (has_fb and has_acc) else ("UNMEASURED" if has_acc else "NOT_APPLICABLE")
                 want_hw = "MEASURED" if has_hw else "UNMEASURED"
-                want_overall = "PASS" if (has_hw and has_fb and has_acc) else "INCOMPLETE"
+                want_overall = "PASS" if (has_hw and has_fb) else "INCOMPLETE"
                 want_verdict = f"VERDICT guest_to_guest={want_g2g} hardware_ppc_922={want_hw} overall={want_overall}"
+                if not has_hw:
+                    want_hw_agree = "UNMEASURED"
+                elif has_fb:
+                    want_hw_agree = "PASS"
+                else:
+                    want_hw_agree = "INCOMPLETE"
+                if not has_acc:
+                    want_acc_cov = "NOT_APPLICABLE"
+                elif has_hw and has_fb:
+                    want_acc_cov = "PASS"
+                elif has_fb:
+                    want_acc_cov = "GUEST_ONLY"
+                elif has_hw:
+                    want_acc_cov = "PARTIAL"
+                else:
+                    want_acc_cov = "UNMEASURED"
+                missing = [name for name, ok in ((ac.HARDWARE, has_hw), (ac.FALLBACK, has_fb)) if not ok]
+                want_evidence = (
+                    f"EVIDENCE hardware_agreement={want_hw_agree} "
+                    f"acceleration_coverage={want_acc_cov} "
+                    f"incomplete_evidence={','.join(missing) or 'none'}"
+                )
 
                 rc_ord, out_ord = _quiet(ac.main, ["report", "--root", str(self.tmp), "--probe-id", SOUND_PID])
                 self.assertEqual(rc_ord, 0, out_ord)
+                self.assertIn(want_evidence, out_ord)
                 self.assertIn(want_verdict, out_ord)
 
                 rc_strict, out_strict = _quiet(
                     ac.main, ["report", "--root", str(self.tmp), "--probe-id", SOUND_PID, "--require-hardware"]
                 )
-                want_strict_rc = 0 if (has_hw and has_fb and has_acc) else 2
+                want_strict_rc = 0 if (has_hw and has_fb) else 2
                 self.assertEqual(rc_strict, want_strict_rc, out_strict)
+                self.assertIn(want_evidence, out_strict)
                 self.assertIn(want_verdict, out_strict)
+
+        # Even on a guest-only pilot, if an optional accelerated capture IS present and
+        # disagrees with hardware/fallback, it must fail loudly (exit 1), never be ignored.
+        marker.unlink(missing_ok=True)
+        self.put(ac.HARDWARE, hw)
+        self.put(ac.FALLBACK, fb)
+        acc_bad = copy.deepcopy(acc)
+        acc_bad["probe"]["case.invalid_calls.unknown_info_err"] = "-205"
+        self.put(ac.ACCELERATED, acc_bad)
+        for strict in (False, True):
+            argv = ["report", "--root", str(self.tmp), "--probe-id", SOUND_PID] + (
+                ["--require-hardware"] if strict else []
+            )
+            rc, out = _quiet(ac.main, argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("EVIDENCE hardware_agreement=FAIL acceleration_coverage=FAIL", out)
+            self.assertIn("overall=FAIL", out)
 
     def test_sound_stage_run_and_check_repeats(self):
         r1 = ac.synthesize_capture(ac.FALLBACK, SOUND_PID)
@@ -1344,13 +1419,18 @@ class SoundLiveRunnerAndCommittedStore(unittest.TestCase):
         }
         self.assertEqual(run(obs, cat + [stale]).verdict(), "FAIL")
 
-    def test_committed_sound_report_marks_hardware_and_accelerated_unmeasured(self):
+    def test_committed_sound_report_marks_hardware_unmeasured_and_accel_not_applicable(self):
         self.assertFalse((STORE / ac.STORE_DIRS[ac.ACCELERATED] / f"{SOUND_PID}.json").exists())
         r = ac.build_report(STORE, probe_id=SOUND_PID)
         text = "\n".join(r.lines)
         self.assertFalse(r.failing, text)
+        self.assertIn("ROUTES contract=v1 required=hardware-ppc-922,sheepstation-guest-fallback not_applicable=sheepstation-accelerated", text)
         self.assertIn("hardware_ppc_922=UNMEASURED", text)
-        self.assertIn("sheepstation-accelerated=UNMEASURED", text)
+        self.assertIn("sheepstation-accelerated=NOT_APPLICABLE", text)
+        self.assertIn(
+            "EVIDENCE hardware_agreement=UNMEASURED acceleration_coverage=NOT_APPLICABLE incomplete_evidence=hardware-ppc-922",
+            text,
+        )
         self.assertIn("overall=INCOMPLETE", text)
 
     def test_committed_sound_capture_matches_current_probe_build(self):
@@ -1366,6 +1446,389 @@ class SoundLiveRunnerAndCommittedStore(unittest.TestCase):
             fork,
             "sound probe source changed since the committed live capture; re-run run_sound_live_922.py",
         )
+
+
+def _fake_macbinary(data_fork: bytes, *, header_tag: int = 0) -> bytes:
+    """Build a minimal 128-byte MacBinary wrapper for synthetic dry-run tests."""
+    hdr = bytearray(128)
+    hdr[0] = 0
+    hdr[1] = 4
+    hdr[2:6] = b"TEST"
+    hdr[74] = 0
+    hdr[83:87] = len(data_fork).to_bytes(4, "big")
+    hdr[100] = header_tag & 0xFF
+    return bytes(hdr) + data_fork
+
+
+class RouteContractsAndHardwareRehearsal(unittest.TestCase):
+    """Issue #279 Section 1: versioned route contracts, #246 parity, and hardware rehearsal."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="api-compat-279-"))
+        for name in ("normalization.json", "catalogue.json"):
+            shutil.copy(STORE / name, self.tmp / name)
+        for rel in ac.STORE_DIRS.values():
+            (self.tmp / rel).mkdir(parents=True)
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").write_text("UNMEASURED\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _put(self, profile: str, probe_id: str, cap: dict) -> Path:
+        path = self.tmp / ac.STORE_DIRS[profile] / f"{probe_id}.json"
+        path.write_text(json.dumps(cap))
+        return path
+
+    def test_all_five_probes_declare_versioned_route_contracts(self):
+        self.assertEqual(
+            set(ac.PROBE_ROUTE_CONTRACTS),
+            {
+                ac.QD_PROBE_ID,
+                ac.GL_PROBE_ID,
+                ac.SOUND_PROBE_ID,
+                ac.FILEMGR_PROBE_ID,
+                ac.EVENTMGR_PROBE_ID,
+            },
+        )
+        for pid in (ac.QD_PROBE_ID, ac.GL_PROBE_ID):
+            c = ac.get_route_contract(pid)
+            self.assertGreaterEqual(c.contract_version, 1)
+            self.assertEqual(c.required_routes, (ac.HARDWARE, ac.FALLBACK, ac.ACCELERATED))
+            self.assertTrue(c.requires_acceleration)
+            self.assertEqual(c.inapplicable_routes, ())
+        for pid in (ac.SOUND_PROBE_ID, ac.FILEMGR_PROBE_ID, ac.EVENTMGR_PROBE_ID):
+            c = ac.get_route_contract(pid)
+            self.assertGreaterEqual(c.contract_version, 1)
+            self.assertEqual(c.required_routes, (ac.HARDWARE, ac.FALLBACK))
+            self.assertFalse(c.requires_acceleration)
+            self.assertEqual(c.inapplicable_routes, (ac.ACCELERATED,))
+
+        # Invalid contract definitions are refused loudly.
+        for bad in (
+            ac.RouteContract(0, (ac.HARDWARE, ac.FALLBACK), "bad version"),
+            ac.RouteContract(1, (ac.HARDWARE, ac.HARDWARE), "duplicate"),
+            ac.RouteContract(1, (ac.HARDWARE, ac.FALLBACK, "bogus"), "unknown"),
+            ac.RouteContract(1, (ac.FALLBACK,), "missing hardware"),
+            ac.RouteContract(1, (ac.HARDWARE,), "missing fallback"),
+            ac.RouteContract(1, (ac.HARDWARE, ac.FALLBACK), "   "),
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    ac.validate_route_contract("test-probe-v1", bad)
+
+    def test_filemgr_and_quickdraw_matching_hw_plus_guest_then_remove_guest(self):
+        # Issue #279 Section 1.2:
+        # 1) Give File Manager and QuickDraw matching synthetic hardware + guest records:
+        #    File Manager completes its declared comparison; QuickDraw stays INCOMPLETE without accel.
+        # 2) Remove the guest record: BOTH remain INCOMPLETE.
+        att = {"operator": "op-test", "machine": "PowerMac3,1", "captured_on": "2026-12-28", "medium": "9.2.2"}
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").unlink()
+
+        for pid in (ac.FILEMGR_PROBE_ID, ac.QD_PROBE_ID):
+            hw = ac.synthesize_capture(ac.HARDWARE, pid)
+            hw["attestation"] = att
+            self._put(ac.HARDWARE, pid, hw)
+            self._put(ac.FALLBACK, pid, ac.synthesize_capture(ac.FALLBACK, pid))
+
+        rc_fm, out_fm = _quiet(
+            ac.main, ["report", "--root", str(self.tmp), "--probe-id", ac.FILEMGR_PROBE_ID, "--require-hardware"]
+        )
+        self.assertEqual(rc_fm, 0, out_fm)
+        self.assertIn(
+            "EVIDENCE hardware_agreement=PASS acceleration_coverage=NOT_APPLICABLE incomplete_evidence=none",
+            out_fm,
+        )
+        self.assertIn("VERDICT guest_to_guest=NOT_APPLICABLE hardware_ppc_922=MEASURED overall=PASS", out_fm)
+
+        rc_qd, out_qd = _quiet(
+            ac.main, ["report", "--root", str(self.tmp), "--probe-id", ac.QD_PROBE_ID, "--require-hardware"]
+        )
+        self.assertEqual(rc_qd, 2, out_qd)
+        self.assertIn(
+            "EVIDENCE hardware_agreement=INCOMPLETE acceleration_coverage=UNMEASURED "
+            "incomplete_evidence=sheepstation-accelerated",
+            out_qd,
+        )
+        self.assertIn("VERDICT guest_to_guest=UNMEASURED hardware_ppc_922=MEASURED overall=INCOMPLETE", out_qd)
+        # Missing file on a required route must NEVER be inferred as NOT_APPLICABLE.
+        self.assertNotIn("NOT_APPLICABLE", out_qd)
+
+        # Remove the guest record: BOTH must remain INCOMPLETE (exit 2 under --require-hardware).
+        for pid in (ac.FILEMGR_PROBE_ID, ac.QD_PROBE_ID):
+            (self.tmp / ac.STORE_DIRS[ac.FALLBACK] / f"{pid}.json").unlink()
+
+        rc_fm2, out_fm2 = _quiet(
+            ac.main, ["report", "--root", str(self.tmp), "--probe-id", ac.FILEMGR_PROBE_ID, "--require-hardware"]
+        )
+        self.assertEqual(rc_fm2, 2, out_fm2)
+        self.assertIn(
+            "EVIDENCE hardware_agreement=INCOMPLETE acceleration_coverage=NOT_APPLICABLE "
+            "incomplete_evidence=sheepstation-guest-fallback",
+            out_fm2,
+        )
+        self.assertIn("overall=INCOMPLETE", out_fm2)
+
+        rc_qd2, out_qd2 = _quiet(
+            ac.main, ["report", "--root", str(self.tmp), "--probe-id", ac.QD_PROBE_ID, "--require-hardware"]
+        )
+        self.assertEqual(rc_qd2, 2, out_qd2)
+        self.assertIn(
+            "EVIDENCE hardware_agreement=INCOMPLETE acceleration_coverage=UNMEASURED "
+            "incomplete_evidence=sheepstation-guest-fallback,sheepstation-accelerated",
+            out_qd2,
+        )
+        self.assertIn("overall=INCOMPLETE", out_qd2)
+
+    def test_unknown_probe_fails_strict_and_ordinary_modes(self):
+        for strict in (False, True):
+            argv = ["report", "--root", str(self.tmp), "--probe-id", "unknown-pilot-v9"] + (
+                ["--require-hardware"] if strict else []
+            )
+            rc, out = _quiet(ac.main, argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("UNKNOWN_PROBE", out)
+            self.assertIn("incomplete_evidence=unknown-probe", out)
+            self.assertIn("VERDICT=FAIL", out)
+
+    def test_hardware_session_dry_run_rehearsal_all_guards(self):
+        # Synthetic dry-run ONLY (temp dirs, never touches references/hardware-ppc-922/).
+        import hashlib
+
+        data_fork = b"Joy!peffpwpcSYNTHETIC-REHEARSAL-DATA-FORK"
+        fork_sha = hashlib.sha256(data_fork).hexdigest()
+        bin_good = self.tmp / "bins" / "ApiCompatProbe.bin"
+        bin_good.parent.mkdir(parents=True)
+        bin_good.write_bytes(_fake_macbinary(data_fork, header_tag=1))
+        bin_same_fork_diff_wrap = self.tmp / "bins" / "ApiCompatProbe-rewrapped.bin"
+        bin_same_fork_diff_wrap.write_bytes(_fake_macbinary(data_fork, header_tag=2))
+        bin_bad_fork = self.tmp / "bins" / "ApiCompatProbe-tampered.bin"
+        bin_bad_fork.write_bytes(_fake_macbinary(b"Joy!peffpwpcTAMPERED-FORK", header_tag=1))
+
+        att = {
+            "operator": "rehearsal-op",
+            "machine": "PowerMac3,1",
+            "captured_on": "2026-12-28",
+            "medium": "internal ATA HFS+ Mac OS 9.2.2 retail",
+            "os_version": "0x0922",
+            "rom_version": "NewWorld 9.2.2 Universal (synthetic rehearsal)",
+            "vm_state": "on",
+            "extensions": "count:1,sha256:" + "1" * 64,
+            "drivers": {
+                "display": "ATI Rage 128 Pro (synthetic)",
+                "opengl": "Apple OpenGL 1.2.1 (synthetic)",
+                "sound": "Sound Manager 3.6.7 (synthetic)",
+                "storage": "ATA 2.0 (synthetic)",
+            },
+            "route": ac.HARDWARE,
+        }
+        att_file = self.tmp / "attestation.json"
+        att_file.write_text(json.dumps(att, indent=2) + "\n")
+
+        # Genuine hardware disagreement with the analytic srcCopy model (preserved, not dropped).
+        r1 = ac.mutate_capture_byte(ac.synthesize_capture(ac.HARDWARE, ac.QD_PROBE_ID), "aligned", "roi", 0)
+        r1["probe"]["probe_sha256"] = fork_sha
+        r2 = copy.deepcopy(r1)
+        r2["probe"]["ticks_start"] = "2000"
+        r2["probe"]["ticks_end"] = "2015"
+        r2["probe"]["case.aligned.dst_base_addr"] = "0x22000000"
+
+        p1 = self.tmp / "raw-in" / "run1.txt"
+        p2 = self.tmp / "raw-in" / "run2.txt"
+        p1.parent.mkdir(parents=True)
+        p1.write_text(ac.render_probe_text(r1["probe"], r1["dumps"]))
+        p2.write_text(ac.render_probe_text(r2["probe"], r2["dumps"]))
+
+        d1 = self.tmp / "staged" / "run-01"
+        d2 = self.tmp / "staged" / "run-02"
+        rc_s1, out_s1 = _quiet(
+            ac.main,
+            [
+                "stage-run",
+                "--run-dir",
+                str(d1),
+                "--profile",
+                ac.HARDWARE,
+                "--probe-output",
+                str(p1),
+                "--probe-bin",
+                str(bin_good),
+                "--attestation",
+                str(att_file),
+            ],
+        )
+        self.assertEqual(rc_s1, 0, out_s1)
+        rc_s2, out_s2 = _quiet(
+            ac.main,
+            [
+                "stage-run",
+                "--run-dir",
+                str(d2),
+                "--profile",
+                ac.HARDWARE,
+                "--probe-output",
+                str(p2),
+                "--probe-bin",
+                str(bin_good),
+                "--attestation",
+                str(att_file),
+            ],
+        )
+        self.assertEqual(rc_s2, 0, out_s2)
+
+        rc_chk, out_chk = _quiet(
+            ac.main,
+            [
+                "check-repeats",
+                "--profile",
+                ac.HARDWARE,
+                "--allowlist",
+                str(self.tmp / "normalization.json"),
+                str(d1),
+                str(d2),
+            ],
+        )
+        self.assertEqual(rc_chk, 0, out_chk)
+        self.assertIn("REPEAT_BINARY_MATCH", out_chk)
+        self.assertIn("ADVISORY MODEL_MISMATCH profile=hardware-ppc-922 field=dump.aligned", out_chk)
+        self.assertIn(f"REPEATABLE profile={ac.HARDWARE} runs=2 probe_id={ac.QD_PROBE_ID}", out_chk)
+
+        # Negative control 1: tampered data fork fails PROBE_IDENTITY_MISMATCH.
+        d_bad_fork = self.tmp / "staged" / "run-bad-fork"
+        _quiet(
+            ac.main,
+            [
+                "stage-run",
+                "--run-dir",
+                str(d_bad_fork),
+                "--profile",
+                ac.HARDWARE,
+                "--probe-output",
+                str(p2),
+                "--probe-bin",
+                str(bin_bad_fork),
+                "--attestation",
+                str(att_file),
+            ],
+        )
+        rc_bf, out_bf = _quiet(
+            ac.main,
+            ["check-repeats", "--profile", ac.HARDWARE, "--allowlist", str(self.tmp / "normalization.json"), str(d1), str(d_bad_fork)],
+        )
+        self.assertEqual(rc_bf, 1, out_bf)
+        self.assertIn("PROBE_IDENTITY_MISMATCH", out_bf)
+
+        # Negative control 2: different MacBinary wrapper fails REPEAT_BINARY_MISMATCH.
+        d_rewrap = self.tmp / "staged" / "run-rewrap"
+        _quiet(
+            ac.main,
+            [
+                "stage-run",
+                "--run-dir",
+                str(d_rewrap),
+                "--profile",
+                ac.HARDWARE,
+                "--probe-output",
+                str(p2),
+                "--probe-bin",
+                str(bin_same_fork_diff_wrap),
+                "--attestation",
+                str(att_file),
+            ],
+        )
+        rc_rw, out_rw = _quiet(
+            ac.main,
+            ["check-repeats", "--profile", ac.HARDWARE, "--allowlist", str(self.tmp / "normalization.json"), str(d1), str(d_rewrap)],
+        )
+        self.assertEqual(rc_rw, 1, out_rw)
+        self.assertIn("REPEAT_BINARY_MISMATCH", out_rw)
+
+        # Negative control 3: missing --probe-bin on one repeat fails REPEAT_BINARY_MISMATCH.
+        d_nobin = self.tmp / "staged" / "run-no-bin"
+        _quiet(
+            ac.main,
+            [
+                "stage-run",
+                "--run-dir",
+                str(d_nobin),
+                "--profile",
+                ac.HARDWARE,
+                "--probe-output",
+                str(p2),
+                "--attestation",
+                str(att_file),
+            ],
+        )
+        rc_nb, out_nb = _quiet(
+            ac.main,
+            ["check-repeats", "--profile", ac.HARDWARE, "--allowlist", str(self.tmp / "normalization.json"), str(d1), str(d_nobin)],
+        )
+        self.assertEqual(rc_nb, 1, out_nb)
+        self.assertIn("REPEAT_BINARY_MISMATCH", out_nb)
+
+        # Negative control 4: driver/vm/extension drift in attestation fails REPEAT_ATTESTATION_DRIFT.
+        att_drift = copy.deepcopy(att)
+        att_drift["drivers"]["display"] = "ATI Radeon 7500 (different card)"
+        att_drift_file = self.tmp / "attestation-drift.json"
+        att_drift_file.write_text(json.dumps(att_drift, indent=2) + "\n")
+        d_drv = self.tmp / "staged" / "run-driver-drift"
+        _quiet(
+            ac.main,
+            [
+                "stage-run",
+                "--run-dir",
+                str(d_drv),
+                "--profile",
+                ac.HARDWARE,
+                "--probe-output",
+                str(p2),
+                "--probe-bin",
+                str(bin_good),
+                "--attestation",
+                str(att_drift_file),
+            ],
+        )
+        rc_drv, out_drv = _quiet(
+            ac.main,
+            ["check-repeats", "--profile", ac.HARDWARE, "--allowlist", str(self.tmp / "normalization.json"), str(d1), str(d_drv)],
+        )
+        self.assertEqual(rc_drv, 1, out_drv)
+        self.assertIn("REPEAT_ATTESTATION_DRIFT run=1 field=drivers", out_drv)
+
+        # Ingest run-01 into temp references/hardware-ppc-922/, preserving the genuine disagreement.
+        (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / "UNMEASURED").unlink()
+        rc_ing, out_ing = _quiet(
+            ac.main,
+            [
+                "ingest",
+                "--root",
+                str(self.tmp),
+                "--profile",
+                ac.HARDWARE,
+                "--probe-output",
+                str(d1 / ac.RAW_PROBE_FILENAME),
+                "--probe-bin",
+                str(bin_good),
+                "--attestation",
+                str(att_file),
+            ],
+        )
+        self.assertEqual(rc_ing, 0, out_ing)
+        self.assertIn("ADVISORY MODEL_MISMATCH", out_ing)
+        self.assertIn("INGESTED profile=hardware-ppc-922 advisories=1", out_ing)
+
+        # Emulator observations that match the analytic model still FAIL against the preserved hardware ref.
+        for emu_profile in (ac.FALLBACK, ac.ACCELERATED):
+            emu = ac.synthesize_capture(emu_profile, ac.QD_PROBE_ID)
+            emu["probe"]["probe_sha256"] = fork_sha
+            self._put(emu_profile, ac.QD_PROBE_ID, emu)
+        rc_rep, out_rep = _quiet(
+            ac.main, ["report", "--root", str(self.tmp), "--probe-id", ac.QD_PROBE_ID, "--require-hardware"]
+        )
+        self.assertEqual(rc_rep, 1, out_rep)
+        self.assertIn("ADVISORY MODEL_MISMATCH profile=hardware-ppc-922 field=dump.aligned", out_rep)
+        self.assertIn("UNEXPLAINED_DIFF (qd-srccopy-clipped-padded-v1, sheepstation-guest-fallback, case.aligned.roi_sha256)", out_rep)
+        self.assertIn("EVIDENCE hardware_agreement=FAIL acceleration_coverage=FAIL incomplete_evidence=none", out_rep)
+        self.assertIn("VERDICT guest_to_guest=PASS hardware_ppc_922=MEASURED overall=FAIL", out_rep)
 
 
 if __name__ == "__main__":

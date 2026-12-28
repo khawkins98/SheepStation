@@ -61,6 +61,15 @@ class FileMgrProbeSpec:
     shared_res_id: int
     finder_flags_mask: int
     buffers: tuple[FileMgrBufferSpec, ...]
+    route_contract_version: int = 1
+    required_routes: tuple[str, ...] = (
+        "hardware-ppc-922",
+        "sheepstation-guest-fallback",
+    )
+    route_contract_note: str = (
+        "guest-only pilot: stock guest File/Resource Manager over emulated Core99 ATA HFS+; "
+        "no host-native accelerated File Manager route"
+    )
 
 
 # Mirrors api_compat_filemgr_probe.c constants; test_api_compat_filemgr.py verifies parity.
@@ -78,6 +87,15 @@ FILEMGR_PROBE_SPECS: dict[str, FileMgrProbeSpec] = {
             FileMgrBufferSpec("dual_df_v2", 0xD2000000, 1024, 64, 256),
             FileMgrBufferSpec("rsrc_alpha", 0xA1000000, 512, 64, 256),
             FileMgrBufferSpec("rsrc_beta", 0xB2000000, 384, 64, 256),
+        ),
+        route_contract_version=1,
+        required_routes=(
+            "hardware-ppc-922",
+            "sheepstation-guest-fallback",
+        ),
+        route_contract_note=(
+            "guest-only pilot: stock guest File/Resource Manager over emulated Core99 ATA HFS+; "
+            "no host-native accelerated File Manager route"
         ),
     )
 }

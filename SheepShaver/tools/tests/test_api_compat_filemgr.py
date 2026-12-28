@@ -368,21 +368,62 @@ class FileMgrStoresAndRequireHardware(unittest.TestCase):
                 if has_acc:
                     self.put(ac.ACCELERATED, by_profile[ac.ACCELERATED])
 
-                want_g2g = "PASS" if (has_fb and has_acc) else "UNMEASURED"
+                want_g2g = "PASS" if (has_fb and has_acc) else ("UNMEASURED" if has_acc else "NOT_APPLICABLE")
                 want_hw = "MEASURED" if has_hw else "UNMEASURED"
-                want_overall = "PASS" if (has_hw and has_fb and has_acc) else "INCOMPLETE"
+                want_overall = "PASS" if (has_hw and has_fb) else "INCOMPLETE"
                 want_verdict = f"VERDICT guest_to_guest={want_g2g} hardware_ppc_922={want_hw} overall={want_overall}"
+                if not has_hw:
+                    want_hw_agree = "UNMEASURED"
+                elif has_fb:
+                    want_hw_agree = "PASS"
+                else:
+                    want_hw_agree = "INCOMPLETE"
+                if not has_acc:
+                    want_acc_cov = "NOT_APPLICABLE"
+                elif has_hw and has_fb:
+                    want_acc_cov = "PASS"
+                elif has_fb:
+                    want_acc_cov = "GUEST_ONLY"
+                elif has_hw:
+                    want_acc_cov = "PARTIAL"
+                else:
+                    want_acc_cov = "UNMEASURED"
+                missing = [name for name, ok in ((ac.HARDWARE, has_hw), (ac.FALLBACK, has_fb)) if not ok]
+                want_evidence = (
+                    f"EVIDENCE hardware_agreement={want_hw_agree} "
+                    f"acceleration_coverage={want_acc_cov} "
+                    f"incomplete_evidence={','.join(missing) or 'none'}"
+                )
 
                 rc_ord, out_ord = _quiet(ac.main, ["report", "--root", str(self.tmp), "--probe-id", PID])
                 self.assertEqual(rc_ord, 0, out_ord)
+                self.assertIn(want_evidence, out_ord)
                 self.assertIn(want_verdict, out_ord)
 
                 rc_strict, out_strict = _quiet(
                     ac.main, ["report", "--root", str(self.tmp), "--probe-id", PID, "--require-hardware"]
                 )
-                want_strict_rc = 0 if (has_hw and has_fb and has_acc) else 2
+                want_strict_rc = 0 if (has_hw and has_fb) else 2
                 self.assertEqual(rc_strict, want_strict_rc, out_strict)
+                self.assertIn(want_evidence, out_strict)
                 self.assertIn(want_verdict, out_strict)
+
+        # Even on a guest-only pilot, if an optional accelerated capture IS present and
+        # disagrees with hardware/fallback, it must fail loudly (exit 1), never be ignored.
+        marker.unlink(missing_ok=True)
+        self.put(ac.HARDWARE, hw)
+        self.put(ac.FALLBACK, fb)
+        acc_bad = copy.deepcopy(acc)
+        acc_bad["probe"]["case.error_codes.bdnam_err"] = "-43"
+        self.put(ac.ACCELERATED, acc_bad)
+        for strict in (False, True):
+            argv = ["report", "--root", str(self.tmp), "--probe-id", PID] + (
+                ["--require-hardware"] if strict else []
+            )
+            rc, out = _quiet(ac.main, argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("EVIDENCE hardware_agreement=FAIL acceleration_coverage=FAIL", out)
+            self.assertIn("overall=FAIL", out)
 
         # Missing accelerated profile + actual hardware-vs-fallback mismatch must FAIL (exit 1).
         (self.tmp / ac.STORE_DIRS[ac.ACCELERATED] / f"{PID}.json").unlink()
@@ -471,13 +512,18 @@ class FileMgrLiveRunnerAndCommittedStore(unittest.TestCase):
         self.assertEqual(rx.search(line.format("API FileMgr Fail")).group(1), "API FileMgr Fail")
         self.assertIsNone(rx.search(line.format("Untitled")))
 
-    def test_committed_filemgr_report_marks_hardware_and_accelerated_unmeasured(self):
+    def test_committed_filemgr_report_marks_hardware_unmeasured_and_accel_not_applicable(self):
         self.assertFalse((STORE / ac.STORE_DIRS[ac.ACCELERATED] / f"{PID}.json").exists())
         r = ac.build_report(STORE, probe_id=PID)
         text = "\n".join(r.lines)
         self.assertFalse(r.failing, text)
+        self.assertIn("ROUTES contract=v1 required=hardware-ppc-922,sheepstation-guest-fallback not_applicable=sheepstation-accelerated", text)
         self.assertIn("hardware_ppc_922=UNMEASURED", text)
-        self.assertIn("sheepstation-accelerated=UNMEASURED", text)
+        self.assertIn("sheepstation-accelerated=NOT_APPLICABLE", text)
+        self.assertIn(
+            "EVIDENCE hardware_agreement=UNMEASURED acceleration_coverage=NOT_APPLICABLE incomplete_evidence=hardware-ppc-922",
+            text,
+        )
         self.assertIn("overall=INCOMPLETE", text)
 
         proc = subprocess.run(
