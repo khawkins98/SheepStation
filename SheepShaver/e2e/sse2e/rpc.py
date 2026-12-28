@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import socket
 import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from . import _rpc_schema
 from ._rpc_schema import (
@@ -900,6 +901,16 @@ class RpcClient:
             args["creator"] = creator
         return self.guest_agent_request("activate", args=args, nonce=nonce, timeout_ms=timeout_ms)
 
+    def guest_agent_get_finder_selection(
+        self, *, timeout_ms: int | None = None,
+    ) -> "FinderSelection":
+        """Explicit diagnostic only. This Apple event can perturb foreground activity."""
+        nonce = secrets.token_hex(16)
+        reply = self.guest_agent_request(
+            "get_finder_selection", nonce=nonce, timeout_ms=timeout_ms
+        )
+        return FinderSelection.from_reply(reply, nonce)
+
     def guest_agent_list_finder_windows(
         self,
         *,
@@ -967,7 +978,7 @@ class GuestAgentReply:
                 f"RPC guest_agent_request unexpected trust tier {trust!r} (expected {GUEST_AGENT_TRUST!r})"
             )
         outcome = data.get("outcome")
-        if outcome not in GUEST_AGENT_OUTCOMES:
+        if not isinstance(outcome, str) or outcome not in GUEST_AGENT_OUTCOMES:
             raise RpcRefusalError(
                 f"RPC guest_agent_request invalid outcome {outcome!r}"
             )
@@ -1006,11 +1017,67 @@ class GuestAgentReply:
         )
 
 
+@dataclass(frozen=True)
+class FinderSelectionItem:
+    """FSSpec identity scoped to this mount. No window or focus implication."""
+
+    v_ref_num: int
+    parent_id: int
+    name: str
+    trust: str = GUEST_AGENT_TRUST
+
+
+@dataclass(frozen=True)
+class FinderSelection:
+    """A cooperative sample. Only status == "empty" means a complete empty list."""
+
+    status: Literal["complete", "empty", "partial", "error", "unavailable"]
+    items: tuple[FinderSelectionItem, ...] | None
+    outcome: str
+    os_err: int | None
+    detail: str
+    trust: str = GUEST_AGENT_TRUST
+
+    @classmethod
+    def from_reply(cls, reply: GuestAgentReply, nonce: str) -> "FinderSelection":
+        if (not nonce or reply.nonce != nonce or reply.trust != GUEST_AGENT_TRUST
+                or reply.ok != (reply.outcome == "ok")):
+            raise RpcRefusalError("invalid or stale Finder selection reply")
+        if not reply.ok:
+            return cls("error" if reply.outcome == "guest-error" else "unavailable",
+                       None, reply.outcome, reply.os_err, reply.detail)
+
+        data = reply.result
+        if (reply.os_err != 0 or data is None
+                or data.keys() != {"selection", "count", "truncated"}
+                or type(data["count"]) is not int or type(data["truncated"]) is not bool
+                or not isinstance(data["selection"], list)
+                or not 0 <= data["count"] == len(data["selection"]) <= 32):
+            raise RpcRefusalError("invalid Finder selection metadata")
+        items = []
+        size = 8
+        for row in data["selection"]:
+            if not isinstance(row, dict) or row.keys() != {"vRefNum", "parID", "name"}:
+                raise RpcRefusalError("invalid Finder selection fields")
+            volume, parent, name = row["vRefNum"], row["parID"], row["name"]
+            if (type(volume) is not int or not -32768 <= volume <= 32767
+                    or type(parent) is not int or not -(2**31) <= parent < 2**31
+                    or not isinstance(name, str) or not 1 <= len(name) <= 63):
+                raise RpcRefusalError("invalid Finder selection identity")
+            # Each MacRoman character occupies one byte in the original GARP packet.
+            size += 7 + len(name)
+            if size > 2048:
+                raise RpcRefusalError("oversized Finder selection")
+            items.append(FinderSelectionItem(volume, parent, name))
+        return cls("partial" if data["truncated"] else "complete" if items else "empty",
+                   tuple(items), reply.outcome, reply.os_err, reply.detail)
+
+
 def require_host_observed_verdict(evidence: Any, *, caller: str = "gate verdict") -> Any:
     """Refuse cooperative guest-agent evidence passed into a host verdict helper."""
-    if isinstance(evidence, GuestAgentReply):
+    if isinstance(evidence, (GuestAgentReply, FinderSelection, FinderSelectionItem)):
         raise RpcRefusalError(
-            f"{caller} refused GuestAgentReply (trust='guest-cooperative')"
+            f"{caller} refused {type(evidence).__name__} (trust='guest-cooperative')"
         )
     if isinstance(evidence, Mapping) and evidence.get("trust") == GUEST_AGENT_TRUST:
         raise RpcRefusalError(
