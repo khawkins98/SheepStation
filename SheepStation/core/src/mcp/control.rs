@@ -126,10 +126,17 @@ pub struct ControlCoordinator {
     cleanup_done: Condvar,
 }
 
-/// Held while input taken from a client is being released in the engine.
+/// Held while input taken from a client is being released in the engine. Ends on drop, so a
+/// panic or a thread that cannot start does not leave the Mac busy for good.
 pub struct PendingCleanup {
     control: Arc<ControlCoordinator>,
     vm_id: String,
+}
+
+impl PendingCleanup {
+    pub fn vm_id(&self) -> &str {
+        &self.vm_id
+    }
 }
 
 impl Drop for PendingCleanup {
@@ -684,7 +691,12 @@ impl ControlCoordinator {
             .unwrap_or(false)
     }
 
-    pub(crate) fn release_client_silent(&self, client_id: &str) -> Vec<(String, PressedInputState)> {
+    /// Every affected Mac is reserved for its clean-up in the same step that frees its lease, so
+    /// no other client can be sent this one's late key-ups.
+    pub(crate) fn release_client_silent(
+        self: &Arc<Self>,
+        client_id: &str,
+    ) -> Vec<(PendingCleanup, PressedInputState)> {
         let mut st = self
             .state
             .lock()
@@ -702,13 +714,17 @@ impl ControlCoordinator {
             .collect();
         for vm_id in matching {
             if let Some(mut entry) = leases.remove(&vm_id) {
-                out.push((vm_id, drain_entry_pressed(&mut entry, interrupted_tokens)));
+                let pending = self.begin_cleanup(&vm_id);
+                out.push((pending, drain_entry_pressed(&mut entry, interrupted_tokens)));
             }
         }
         out
     }
 
-    pub fn release_client(&self, client_id: &str) -> Vec<(String, PressedInputState)> {
+    pub fn release_client(
+        self: &Arc<Self>,
+        client_id: &str,
+    ) -> Vec<(PendingCleanup, PressedInputState)> {
         let released = self.release_client_silent(client_id);
         if !released.is_empty() {
             self.notify_change();
@@ -878,7 +894,7 @@ mod tests {
 
     #[test]
     fn manual_pause_survives_disconnect_and_quiet_window_until_resume() {
-        let coord = ControlCoordinator::new(Duration::from_millis(1));
+        let coord = Arc::new(ControlCoordinator::new(Duration::from_millis(1)));
         coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
         coord.manual_pause("mac1");
         coord.release_client("c1");
@@ -911,7 +927,7 @@ mod tests {
     #[test]
     fn user_input_without_a_lease_pauses_for_the_quiet_window() {
         // One window that cannot run out during the test, and one that always does.
-        let coord = ControlCoordinator::new(Duration::from_secs(3600));
+        let coord = Arc::new(ControlCoordinator::new(Duration::from_secs(3600)));
         coord.on_user_input("mac1", None);
         assert_paused(&coord);
         // Ordinary use of a Mac nobody automates must not raise a banner.
@@ -928,6 +944,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
         assert!(!coord.is_paused_by_user("mac1"));
+    }
+
+    #[test]
+    fn cleanup_ends_even_if_its_thread_panics() {
+        let coord = Arc::new(ControlCoordinator::default());
+        coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
+        let released = coord.release_client("c1");
+        assert!(!coord.wait_for_cleanup("mac1", Duration::ZERO));
+        let worker = std::thread::spawn(move || {
+            let _released = released;
+            panic!("expected by this test");
+        });
+        assert!(worker.join().is_err());
+        assert!(coord.wait_for_cleanup("mac1", Duration::ZERO));
     }
 
     #[test]

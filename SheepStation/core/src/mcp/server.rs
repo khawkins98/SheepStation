@@ -93,6 +93,25 @@ fn join_by(handle: JoinHandle<()>, deadline: Instant) {
     let _ = handle.join();
 }
 
+/// Clean up each Mac on its own thread, so that one with a hung engine does not delay the rest.
+fn start_clean_ups(
+    backend: &Arc<dyn McpBackend>,
+    cancel: bool,
+    released: Vec<(PendingCleanup, PressedInputState)>,
+) -> Vec<JoinHandle<()>> {
+    released
+        .into_iter()
+        .filter_map(|(pending, pressed)| {
+            let backend = Arc::clone(backend);
+            // A thread that cannot start drops `pending`, which ends the clean-up.
+            thread::Builder::new()
+                .spawn(move || clean_up_input(&*backend, pending.vm_id(), cancel, pressed))
+                .map_err(|e| eprintln!("[MCP] Could not release client input: {e}"))
+                .ok()
+        })
+        .collect()
+}
+
 /// One handshake slot, released when the connection authenticates or closes.
 struct PreAuthSlot(Arc<AtomicUsize>);
 
@@ -261,8 +280,8 @@ impl ConnectionRegistry {
         &self,
         id: u64,
         client_id: &str,
-        control: &ControlCoordinator,
-    ) -> Vec<(String, crate::mcp::control::PressedInputState)> {
+        control: &Arc<ControlCoordinator>,
+    ) -> Vec<(PendingCleanup, PressedInputState)> {
         let Ok(mut guard) = self.conns.lock() else {
             return Vec::new();
         };
@@ -979,9 +998,8 @@ fn handle_connection(
     );
     if !released.is_empty() {
         services.control.notify_change();
-        for (vm_id, pressed) in released {
-            let _pending = services.control.begin_cleanup(&vm_id);
-            clean_up_input(&*services.backend, &vm_id, true, pressed);
+        for worker in start_clean_ups(&services.backend, true, released) {
+            let _ = worker.join();
         }
     }
     let _ = stream.shutdown(Shutdown::Both);
@@ -1116,10 +1134,7 @@ impl McpRuntime {
         let removed = self.clients.revoke_client(client_id)?;
         self.consent.cancel_for_client(client_id);
         let released = self.control.release_client(client_id);
-        for (vm_id, pressed) in released {
-            let pending = self.control.begin_cleanup(&vm_id);
-            self.clean_up(pending, &vm_id, true, pressed, self.cleanup_grace);
-        }
+        self.clean_up(true, released, self.cleanup_grace);
         if let Ok(guard) = self.server.lock() {
             if let Some(ref handle) = *guard {
                 handle.close_client(client_id);
@@ -1159,7 +1174,7 @@ impl McpRuntime {
             let pending = self.control.begin_cleanup(vm_id);
             let (had_lease, pressed) = self.control.stop_client_control(vm_id, client_id);
             if had_lease {
-                self.clean_up(pending, vm_id, true, pressed, self.cleanup_grace);
+                self.clean_up(true, vec![(pending, pressed)], self.cleanup_grace);
             }
         }
         saved
@@ -1246,23 +1261,22 @@ impl McpRuntime {
     /// app's own buttons, which must not freeze because the Mac did.
     fn clean_up(
         &self,
-        pending: PendingCleanup,
-        vm_id: &str,
         cancel: bool,
-        pressed: PressedInputState,
+        released: Vec<(PendingCleanup, PressedInputState)>,
         grace: Duration,
     ) {
+        if released.is_empty() {
+            return;
+        }
         let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) else {
             return;
         };
         // The redraw may be skipped or late, so tell the app's own windows now.
         self.control.notify_change();
-        let vm_id = vm_id.to_string();
-        let worker = thread::spawn(move || {
-            let _pending = pending;
-            clean_up_input(&*backend, &vm_id, cancel, pressed);
-        });
-        join_by(worker, Instant::now() + grace);
+        let deadline = Instant::now() + grace;
+        for worker in start_clean_ups(&backend, cancel, released) {
+            join_by(worker, deadline);
+        }
     }
 
     /// Take control with `halt`, which holds from here on, then clean up in the engine.
@@ -1276,7 +1290,7 @@ impl McpRuntime {
         // Asked before the lease goes. With nothing to cancel, skip an engine round trip.
         let may_have_input = self.control.may_have_input_in_progress(vm_id);
         let (had_lease, pressed) = halt(&self.control, vm_id);
-        self.clean_up(pending, vm_id, may_have_input, pressed, grace);
+        self.clean_up(may_have_input, vec![(pending, pressed)], grace);
         had_lease
     }
 
@@ -1297,7 +1311,7 @@ impl McpRuntime {
         let pressed: PressedInputState = self.control.on_user_input(vm_id, reason);
         let has_pressed = !pressed.buttons.is_empty() || !pressed.keys.is_empty();
         if has_pressed || self.control.may_have_input_in_progress(vm_id) {
-            self.clean_up(pending, vm_id, true, pressed, self.cleanup_grace);
+            self.clean_up(true, vec![(pending, pressed)], self.cleanup_grace);
         }
     }
 
@@ -1311,7 +1325,7 @@ impl McpRuntime {
         if resumed {
             let pending = self.control.begin_cleanup(vm_id);
             let nothing = PressedInputState::default();
-            self.clean_up(pending, vm_id, false, nothing, self.cleanup_grace);
+            self.clean_up(false, vec![(pending, nothing)], self.cleanup_grace);
         }
         resumed
     }
