@@ -209,6 +209,13 @@ struct MMIORegion {
 	void *active_opaque;         // protected by lock; passed to handlers when reserved
 };
 
+// Lock-order checker, diagnostics builds only. A violation is a latent deadlock, not
+// one that has happened: those builds abort so tests and developers see the first bad
+// edge. Release builds compile it out. It runs several thread-local lookups on every
+// register access, which cost 16-bit QuickDraw on the ATI Rage 128 measurable speed
+// (#275), and a release build could do no more than log. That does not make a bad
+// edge safe there; it only means the diagnostics gates have to find it.
+#if NS_ENABLE_DIAGNOSTICS
 static constexpr int kMMIOLockStackMax = 16;
 struct MMIOLockStack {
 	const void *regions[kMMIOLockStackMax];
@@ -218,27 +225,13 @@ struct MMIOLockStack {
 };
 static thread_local MMIOLockStack s_mmio_lock_stack = {};
 
-// A violation is a latent deadlock, not one that has happened: diagnostics builds
-// abort so tests and developers see the first bad edge, release builds must not end
-// a user's Mac over it, so they log the first one and carry on. That does not make
-// the access safe: a real deadlock, or the abort os_unfair_lock raises itself on a
-// recursive lock, can still follow.
 // write(2), not stdio: this can run on the Mach exception thread while the thread
 // that faulted is stopped holding the stderr lock.
-#if NS_ENABLE_DIAGNOSTICS
 #define MMIO_LOCK_RANK_TAG "[MMIO-LOCK-RANK] FATAL: "
-#else
-#define MMIO_LOCK_RANK_TAG "[MMIO-LOCK-RANK] WARNING (reported once): "
-#endif
 static void mmio_lock_rank_violation(const char *format, ...)
-	__attribute__((format(printf, 1, 2)));
+	__attribute__((format(printf, 1, 2), noreturn));
 static void mmio_lock_rank_violation(const char *format, ...)
 {
-#if !NS_ENABLE_DIAGNOSTICS
-	static bool reported = false;
-	if (__atomic_exchange_n(&reported, true, __ATOMIC_RELAXED))
-		return;
-#endif
 	char line[256];
 	va_list args;
 	va_start(args, format);
@@ -249,9 +242,7 @@ static void mmio_lock_rank_violation(const char *format, ...)
 		ssize_t ignored = write(STDERR_FILENO, line, len);
 		(void)ignored;
 	}
-#if NS_ENABLE_DIAGNOSTICS
 	abort();
-#endif
 }
 
 static void mmio_lock_rank_check_and_push(const void *region_id,
@@ -263,7 +254,6 @@ static void mmio_lock_rank_check_and_push(const void *region_id,
 			mmio_lock_rank_violation(
 			        MMIO_LOCK_RANK_TAG "recursive lock acquisition on '%s'\n",
 			        name ? name : "?");
-			break;
 		}
 		const MMIORegionLockRank held = s_mmio_lock_stack.ranks[i];
 		if (held != MMIO_LOCK_RANK_UNRANKED && rank != MMIO_LOCK_RANK_UNRANKED &&
@@ -274,14 +264,12 @@ static void mmio_lock_rank_check_and_push(const void *region_id,
 			        MMIO_LOCK_RANK_TAG "lock-rank inversion: holding '%s' "
 			        "(rank=%d), attempted '%s' (rank=%d)\n",
 			        held_name, (int)held, name ? name : "?", (int)rank);
-			break;
 		}
 	}
 	if (s_mmio_lock_stack.depth >= kMMIOLockStackMax) {
 		mmio_lock_rank_violation(
 		        MMIO_LOCK_RANK_TAG "lock nesting depth exceeded (%d)\n",
 		        kMMIOLockStackMax);
-		return;		// Release only: untracked, so the matching pop finds nothing
 	}
 	const int d = s_mmio_lock_stack.depth++;
 	s_mmio_lock_stack.regions[d] = region_id;
@@ -292,17 +280,17 @@ static void mmio_lock_rank_check_and_push(const void *region_id,
 static void mmio_lock_rank_pop(const void *region_id)
 {
 	const int d = s_mmio_lock_stack.depth - 1;
-	if (d < 0 || s_mmio_lock_stack.regions[d] != region_id) {
-#if NS_ENABLE_DIAGNOSTICS
+	if (d < 0 || s_mmio_lock_stack.regions[d] != region_id)
 		mmio_lock_rank_violation(MMIO_LOCK_RANK_TAG "unbalanced lock release\n");
-#endif
-		return;
-	}
 	s_mmio_lock_stack.depth = d;
 	s_mmio_lock_stack.regions[d] = nullptr;
 	s_mmio_lock_stack.ranks[d] = MMIO_LOCK_RANK_UNRANKED;
 	s_mmio_lock_stack.names[d] = nullptr;
 }
+#else
+static inline void mmio_lock_rank_check_and_push(const void *, MMIORegionLockRank, const char *) {}
+static inline void mmio_lock_rank_pop(const void *) {}
+#endif
 
 static inline void mmio_region_lock_ranked(MMIORegion *r)
 {

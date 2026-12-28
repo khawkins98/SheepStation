@@ -624,9 +624,9 @@ int main()
 		assert(waitpid(pin_pid, &pin_status, 0) == pin_pid);
 		CHECK(WIFSIGNALED(pin_status) && WTERMSIG(pin_status) == SIGABRT);
 #else
-		// Release build: a rank violation must not cost the user the session. The
-		// access completes, the lock is released again, and one line is logged
-		// however often it repeats.
+		// Release build: the checker is compiled out because it cost every register
+		// access (#275). Inverted nests must complete, release their locks and
+		// print nothing.
 		int log_pipe[2];
 		assert(pipe(log_pipe) == 0);
 		fflush(nullptr);
@@ -665,9 +665,7 @@ int main()
 		log[logged > 0 ? logged : 0] = '\0';
 		CHECK(pinned);
 		CHECK(inner_runs == 9);
-		const char *first = strstr(log, "[MMIO-LOCK-RANK]");
-		CHECK(first != nullptr);
-		CHECK(strstr(first + 1, "[MMIO-LOCK-RANK]") == nullptr);
+		CHECK(strstr(log, "[MMIO-LOCK-RANK]") == nullptr);
 		// Every lock was released: a correctly ordered nest still works.
 		bool still_ok = false;
 		CHECK(MMIOBusWithRegion(kDbdma, [](void *ok) {
