@@ -545,14 +545,19 @@ function qualifiedFinderOwnsGuest(snapshot: GuestUiSnapshot): boolean {
     && ["File", "Special"].every((title) => snapshot.menuBar?.menus?.some((menu) => menu.title === title));
 }
 
+async function readFinderContext(
+  dump: string, parent: string, previous?: ReturnType<typeof finderContext>,
+) {
+  const snapshot = await requestGuestUiSnapshot(dump, 10_000, true);
+  return finderContext(snapshot, qualifiedFinderOwnsGuest(snapshot), parent, previous);
+}
+
 async function openFromFinder(
   vmId: string, dump: string, parent: string, select: () => Promise<unknown>, log?: string,
 ): Promise<number> {
-  const before = await requestGuestUiSnapshot(dump, 10_000, true);
-  const context = finderContext(before, qualifiedFinderOwnsGuest(before), parent);
+  const context = await readFinderContext(dump, parent);
   await select();
-  const after = await requestGuestUiSnapshot(dump, 10_000, true);
-  finderContext(after, qualifiedFinderOwnsGuest(after), parent, context);
+  await readFinderContext(dump, parent, context);
   // Only APP and paired key evidence from this dispatch may witness a successful Open.
   const cursor = log ? fs.readFileSync(log, "utf8").length : 0;
   await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
@@ -1879,8 +1884,7 @@ describe("SheepStation packaged WebView", () => {
           // still settling, clear only Finder's partial selection and retry the
           // same semantic name. Do not click a guessed/persisted desktop slot.
           if (attempt === 2) break;
-          const retry = await requestGuestUiSnapshot(nativeDump, 10_000, true);
-          finderContext(retry, qualifiedFinderOwnsGuest(retry), "Desktop");
+          await readFinderContext(nativeDump, "Desktop");
           await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.escape]);
           await browser.pause(1_000);
         }
@@ -1910,6 +1914,7 @@ describe("SheepStation packaged WebView", () => {
       // volume and ask Finder to Duplicate. Unlike the short mount/cache bursts,
       // this bounded guest copy performs enough real slave reads and writes for
       // the success-counter sampler and visible snap-to-accent pulse to observe.
+      const copyContext = await readFinderContext(nativeDump, "NewSheep Exchange");
       await typeGuestText(vmId, "ns570-exchange-activity.bin");
       await browser.pause(2_000);
       await browser.saveScreenshot(path.join(artifacts, "webview-console-exchange-before-copy.png"));
@@ -1940,6 +1945,8 @@ describe("SheepStation packaged WebView", () => {
       ).__TAURI_INTERNALS__.invoke("rpc_get_stats", { id })), vmId);
       const exchangeStat = (stats: string, key: "exchange_reads" | "exchange_writes") =>
         Number(stats.match(new RegExp(`(?:^| )${key}=(\\d+)`))?.[1]);
+      // Finish both owner reads before taking the counter and timing baselines.
+      await readFinderContext(nativeDump, "NewSheep Exchange", copyContext);
       const exchangeStatsBeforeCopy = await readConsoleStats();
       const duplicateCommandStartedAt = Date.now();
       await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x02]);
@@ -2298,9 +2305,10 @@ describe("SheepStation packaged WebView", () => {
       // guest-first removal is the semantic proof; a remembered icon coordinate is not.
       const blankPoint = await moveGuestPointer(vmId, 450, 450);
       await clickGuestCoordinate(vmId, blankPoint.x, blankPoint.y);
-      await browser.pause(250);
+      const ejectContext = await readFinderContext(nativeDump, "Desktop");
       await typeGuestText(vmId, "Mac OS 9.2.2");
       await browser.pause(750);
+      await readFinderContext(nativeDump, "Desktop", ejectContext);
       const ejectMarkersBefore = (fs.readFileSync(activeLog, "utf8").match(/\[ATAPI-MEDIA\] ejected/g) || []).length;
       let guestEjectToastSeen = "";
       await latchToasts();
