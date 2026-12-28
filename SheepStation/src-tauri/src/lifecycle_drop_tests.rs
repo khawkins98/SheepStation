@@ -26,7 +26,7 @@ use crate::commands::volumes::{
 use crate::nvram_ownership::TransitionLease;
 use crate::rpc_client;
 use crate::supervisor::{
-    stop_running_vms_for_quit, try_begin_app_quit_if_idle, AppState, GuestVmRuntimeStatus,
+    refresh_running_vms, stop_running_vms_for_quit, try_begin_app_quit_if_idle, AppState, GuestVmRuntimeStatus,
     LaunchReservationGuard, RunningVm, ThumbnailStopSignal,
 };
 use crate::vm::{self, VmProfile, WritableVolume};
@@ -1627,5 +1627,30 @@ fn force_stop_escalation_never_reaches_a_replaced_run() {
             exit_within(state, vm_id, Duration::from_millis(200)).is_none(),
             "a different child must survive even under the same run id"
         );
+    });
+}
+
+#[test]
+fn an_engine_killed_by_a_signal_before_admission_is_reported_but_a_force_stop_is_not() {
+    with_force_stop_state(|_, state, vm_id| {
+        let mut die = |run_id: u64, force_stopped: bool| {
+            let mut child = Command::new("/bin/sh").args(["-c", "kill -KILL $$"]).spawn().unwrap();
+            child.wait().unwrap();
+            let mut rv = make_running_vm(child, vm::lock_storage(vm_id).unwrap(), run_id);
+            rv.managed_by_sheep = true;
+            state.running.lock().unwrap().insert(vm_id.into(), rv);
+            if force_stopped {
+                state.inspector.lock().unwrap().entry(vm_id.into()).or_default().force_stop_run =
+                    Some(run_id);
+            }
+            let events = refresh_running_vms(&mut state.running.lock().unwrap(), &state.inspector);
+            assert_eq!(events.len(), 1);
+            state.inspector.lock().unwrap()[vm_id].admission_timeout.clone()
+        };
+        let report = die(1, false).expect("a signal death before admission must be explained");
+        assert!(report.failed);
+        assert_eq!(report.exit_signal.as_deref(), Some("signal 9 (SIGKILL)"));
+        assert_eq!(die(2, true), None, "Force Stop is an ordinary stop");
+        assert!(die(3, false).is_some(), "a stale Force Stop must not hide a later crash");
     });
 }

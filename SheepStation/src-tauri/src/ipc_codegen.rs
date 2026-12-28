@@ -405,7 +405,7 @@ mod codegen {
         } = sw_watch;
         let LaunchQueueState {
             waiting: _, purpose: _, reason: _, bound_s: _, max: _, timed_out: _,
-            waiting_since_ms: _, failed: _, runtime_failed: _, restart_failed: _,
+            waiting_since_ms: _, failed: _, runtime_failed: _, restart_failed: _, exit_signal: _,
             exit_code: _, last_line: _, admitted: _,
         } = lq_state;
         let ExchangeTransfer {
@@ -1366,6 +1366,7 @@ export interface LaunchQueueState {
   runtimeFailed: boolean;
   restartFailed: boolean;
   exitCode: number | null;
+  exitSignal: string | null;
   lastLine: string | null;
 }
 

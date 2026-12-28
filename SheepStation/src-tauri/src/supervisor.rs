@@ -5758,12 +5758,20 @@ pub fn refresh_running_vms_collecting(
                 if let Some(thumb) = r.thumbnail_thread.take() {
                     reaped_threads.push(thumb);
                 }
+                #[cfg(unix)]
+                let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+                #[cfg(not(unix))]
+                let signal: Option<i32> = None;
                 let detail = format!(
-                    "Target validation stopped before {} reached a settled Finder desktop (exit {:?}).",
+                    "Target validation stopped before {} reached a settled Finder desktop ({}).",
                     vm::get_profile(id).ok().and_then(|profile|
                         native_target::NativeTarget::declared(profile.os_target.as_deref()).ok())
                         .map(|target| target.name()).unwrap_or("the declared Mac OS target"),
-                    status.code()
+                    match (status.code(), signal) {
+                        (Some(code), _) => format!("exit {code}"),
+                        (None, Some(signal)) => boot_admission::describe_signal(signal),
+                        (None, None) => "unknown exit status".into(),
+                    }
                 );
                 record_background_manifest_result(
                     id,
@@ -5775,13 +5783,26 @@ pub fn refresh_running_vms_collecting(
                 // #2979 / #3512: a launch that ended before admission never started a guest, and
                 // a post-admission exit 70 (`EX_SOFTWARE`) means the emulator stopped fail-closed
                 // (e.g. StartRuntime failure during Restart). Record it for Library and Console.
-                let log_tail = inspector
+                let (log_tail, force_stop_run) = inspector
                     .lock()
                     .ok()
-                    .and_then(|states| states.get(id).map(|s| s.log_tail.clone()))
+                    .and_then(|states| {
+                        states.get(id).map(|s| (s.log_tail.clone(), s.force_stop_run))
+                    })
                     .unwrap_or_default();
+                let force_stopped = force_stop_run == Some(r.run_id.load(Ordering::Acquire));
                 let admission_timeout = r.launch_queue.lock().ok().and_then(|q| {
                     boot_admission::exit_report(&q, status.code(), r.managed_by_sheep, &log_tail)
+                        .or_else(|| {
+                            // A signal leaves no exit code, so `exit_report` cannot judge it.
+                            boot_admission::signal_exit_report(
+                                &q,
+                                signal?,
+                                r.managed_by_sheep,
+                                force_stopped,
+                                &log_tail,
+                            )
+                        })
                 });
                 let admission_timed_out = admission_timeout.as_ref().is_some_and(|q| q.timed_out);
                 if let Ok(mut states) = inspector.lock() {
