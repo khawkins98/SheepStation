@@ -164,6 +164,33 @@ needs paired live verification on #289.
 
 ### Live evidence on the integration series, 2026-12-28
 
+* [Passive Finder trials](FINDER-PASSIVE-INSPECTION-SPIKE.md) on private
+  disk-apps-922 clones (9.2.2, v02.28). The observation workstream added
+  opt-in `--finder-shadow` comparisons to `run_mixedmode_live_922.py`
+  and `run_net_vde_922.py`. Neither pilot changes the default path.
+  Keep the original witnesses. A complete candidate does not prove which
+  app will receive the next key.
+  * Mixed Mode passed without and with the reader. A preliminary attempt
+    exhausted the launch budget during repeated lease checks. The integrated
+    reader verifies the whole read under one guarded log operation.
+  * Isolated VDE Echo passed across Restart with the reader off and on.
+    With it on, System Folder matched. Reads inside System Folder and
+    Control Panels (including the post-Restart panel) refused the array
+    size. No selection was inferred. The successful restart replies were
+    TX 63 and 60 of 64 respectively. Earlier trials timed out closing a
+    window and exhausted the TX trace before recording the reply. Those
+    runs supply no passing evidence. Keep the existing trace cap.
+  * The alternative `--visual-only` control completed six icon states
+    without a memory request. The first VM-off list trial refused all
+    six reads because the private records occupied a different range.
+    The fixed reader uses a separate range only on a logged VM decline.
+    On `2b2f8c30c`, six VM-off list and six VM-on icon checks matched
+    the fixture names, parent and child IDs and visible highlights. Each
+    arm exercised single selection, Shift-click, Select All, clear, a
+    different child and reset. The median of these 12 reads was 117 ms
+    (73 to 162 ms), excluding the surrounding snapshots. The same code
+    took 68 ms for Mixed Mode and 447 to 1160 ms per VDE observation.
+    Host load varied. These are sample costs, not throughput estimates.
 * Finder Open smoke on the legacy Mac OS 8.6 Internal Edition ISO, ROM v1.1,
   converged in 3.9 s before and 3.7 s after. The nonexistent target failed
   with screen context in 10.0 and 9.9 s. One comparison cannot establish speed.
