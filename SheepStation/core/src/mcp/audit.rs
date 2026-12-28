@@ -250,6 +250,27 @@ fn holds_typed_input(lowercase_name: &str) -> bool {
         .any(|part| lowercase_name.contains(part))
 }
 
+/// Summarize the arguments of a tool call. `known_tool` is `None` for a name we do not have.
+///
+/// A client that gets a typing tool's shape wrong still sends the text, under any name or none.
+/// Those tools, and names that may be a misspelling of one, therefore log an allowlist only.
+pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
+    let Value::Object(map) = args else {
+        return "<redacted: not an object>".to_string();
+    };
+    if !matches!(known_tool, None | Some("type_text" | "input_key")) {
+        return summarize_args(args);
+    }
+    let mut kept = serde_json::Map::new();
+    if let Some(vm_id @ Value::String(_)) = map.get("vm_id") {
+        kept.insert("vm_id".to_string(), vm_id.clone());
+    }
+    if let Some(down @ Value::Bool(_)) = map.get("down") {
+        kept.insert("down".to_string(), down.clone());
+    }
+    summarize_args(&Value::Object(kept))
+}
+
 pub fn summarize_args(args: &Value) -> String {
     let sanitized = redact_value(args, 0);
     let raw = serde_json::to_string(&sanitized).unwrap_or_else(|_| "{}".to_string());

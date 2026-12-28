@@ -185,6 +185,7 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
    - Automation resumes only after a configurable quiet window (e.g., 5 s after last user input) or an explicit **"Resume"** click by the user in the indicator banner.
    - **State outlives the client.** Pause and last-input state belong to the Mac, not to the client's control lease, so disconnecting and reconnecting does not clear them. A manual pause ends only on **Resume** or when the run ends; it survives an in-place guest Restart.
    - **Stop Control** ends the lease and leaves the Mac manually paused until the user clicks **Resume**.
+   - **Manual pause covers more.** While **Pause** or **Stop Control** is in force, `share_screen` and `lifecycle` calls are also refused with `-32005 paused-by-user`, and no client can take the control lease. `observe_ui` tools and `list_macs` stay available. The automatic pause after physical input holds back only `control_input` and `agent_verbs`.
    - **No input without an observer.** If the app is not receiving console events for the Mac, it cannot see the user's input, so `control_input` and `agent_verbs` calls are refused with the retryable reason `input-observer-unavailable`. The app resubscribes until the run ends.
    - `RPC_METHOD_INPUT_LOCKOUT` (11) must **never** be used by MCP to lock out the local physical user.
 

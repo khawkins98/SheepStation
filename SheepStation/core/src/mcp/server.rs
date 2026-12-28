@@ -3,10 +3,10 @@
 use crate::mcp::audit::{ensure_private_dir, summarize_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore};
 use crate::mcp::consent::{ConsentBroker, McpCapability};
-use crate::mcp::control::{ControlCoordinator, PressedInputState};
+use crate::mcp::control::{ControlCoordinator, PendingCleanup, PressedInputState};
 use crate::mcp::redact::{scrub_host_paths, scrub_host_paths_bounded};
 use crate::mcp::tools::{
-    dispatch_tool_call, list_tools_payload, release_pressed_inputs, ClientSessionState, McpBackend,
+    dispatch_tool_call, list_tools_payload, clean_up_input, ClientSessionState, McpBackend,
     ToolServices, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, MAX_ERROR_MESSAGE_BYTES,
     MCP_ERR_INTERNAL,
     MCP_ERR_UNAUTHORIZED,
@@ -77,6 +77,10 @@ const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 16;
 /// `stop` runs on the Quit path. A thread that overruns is detached: its socket is closed and
 /// the stop flag refuses any further tool step, so it can only finish the call it is in.
 const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long Stop, Pause and the like wait for the engine to release input. A healthy engine
+/// answers well within this, so the buttons normally return with the keys already up.
+const CLEANUP_GRACE: Duration = Duration::from_millis(200);
 
 /// Join `handle` if it finishes by `deadline`; otherwise detach it.
 fn join_by(handle: JoinHandle<()>, deadline: Instant) {
@@ -263,7 +267,11 @@ impl ConnectionRegistry {
             return Vec::new();
         };
         guard.remove(&id);
-        let still_connected = guard.values().any(|c| c.client_id == client_id);
+        // A connection already shut down does not count: its worker can stay registered while a
+        // call into a hung engine finishes, and must not keep a departed client's lease alive.
+        let still_connected = guard
+            .values()
+            .any(|c| c.client_id == client_id && !input_disconnected(&c.stream));
         if still_connected {
             return Vec::new();
         }
@@ -338,7 +346,13 @@ impl McpServerHandle {
         &self.paths.endpoint_file
     }
 
-    pub fn start(mcp_dir: &Path, services: Arc<ToolServices>) -> Result<Self, String> {
+    /// `registry` outlives the listener. A worker detached by an earlier `stop` unregisters
+    /// late, and has to see that its client has since reconnected before releasing the lease.
+    fn start(
+        mcp_dir: &Path,
+        services: Arc<ToolServices>,
+        registry: Arc<ConnectionRegistry>,
+    ) -> Result<Self, String> {
         let paths = resolve_socket_paths(mcp_dir)?;
         let _ = fs::remove_file(&paths.endpoint_file);
         let _ = fs::remove_file(&paths.socket_path);
@@ -352,7 +366,6 @@ impl McpServerHandle {
         write_endpoint_file(&paths.endpoint_file, &paths.socket_path)?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let registry = Arc::new(ConnectionRegistry::default());
         let stop_bg = Arc::clone(&stop);
         let reg_bg = Arc::clone(&registry);
         let sock_for_wake = paths.socket_path.clone();
@@ -397,7 +410,8 @@ impl McpServerHandle {
                         }
                     }
                 }
-                reg_bg.close_all();
+                // `stop` has closed every registered connection, and a handshake that finishes
+                // later sees the stop flag. Closing again here could hit the next listener's.
                 let deadline = Instant::now() + WORKER_STOP_TIMEOUT;
                 for w in workers {
                     join_by(w, deadline);
@@ -966,11 +980,8 @@ fn handle_connection(
     if !released.is_empty() {
         services.control.notify_change();
         for (vm_id, pressed) in released {
-            let _ = services
-                .backend
-                .input_gesture(&vm_id, &json!({ "action": "cancel" }));
-            release_pressed_inputs(&*services.backend, &vm_id, pressed);
-            services.backend.sync_chrome_indicator(&vm_id);
+            let _pending = services.control.begin_cleanup(&vm_id);
+            clean_up_input(&*services.backend, &vm_id, true, pressed);
         }
     }
     let _ = stream.shutdown(Shutdown::Both);
@@ -988,6 +999,8 @@ pub struct McpRuntime {
     // Serialize socket removal/rebind without holding server across worker joins.
     listener_transition: Mutex<()>,
     server: Mutex<Option<McpServerHandle>>,
+    registry: Arc<ConnectionRegistry>,
+    cleanup_grace: Duration,
 }
 
 impl McpRuntime {
@@ -1016,7 +1029,15 @@ impl McpRuntime {
             backend: Mutex::new(None),
             listener_transition: Mutex::new(()),
             server: Mutex::new(None),
+            registry: Arc::default(),
+            // Core's tests look at the engine right afterwards, however busy the machine is.
+            cleanup_grace: if cfg!(test) { Duration::from_secs(10) } else { CLEANUP_GRACE },
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_production_cleanup_grace(&mut self) {
+        self.cleanup_grace = CLEANUP_GRACE;
     }
 
     pub fn set_backend(&self, backend: Arc<dyn McpBackend>) {
@@ -1079,7 +1100,7 @@ impl McpRuntime {
             control: Arc::clone(&self.control),
             audit: Arc::clone(&self.audit),
         });
-        let handle = McpServerHandle::start(&self.mcp_dir, services)?;
+        let handle = McpServerHandle::start(&self.mcp_dir, services, Arc::clone(&self.registry))?;
         *srv_guard = Some(handle);
         Ok(())
     }
@@ -1095,13 +1116,9 @@ impl McpRuntime {
         let removed = self.clients.revoke_client(client_id)?;
         self.consent.cancel_for_client(client_id);
         let released = self.control.release_client(client_id);
-        let backend_opt = self.backend.lock().ok().and_then(|g| g.clone());
         for (vm_id, pressed) in released {
-            if let Some(ref backend) = backend_opt {
-                let _ = backend.input_gesture(&vm_id, &json!({ "action": "cancel" }));
-                release_pressed_inputs(&**backend, &vm_id, pressed);
-                backend.sync_chrome_indicator(&vm_id);
-            }
+            let pending = self.control.begin_cleanup(&vm_id);
+            self.clean_up(pending, &vm_id, true, pressed, self.cleanup_grace);
         }
         if let Ok(guard) = self.server.lock() {
             if let Some(ref handle) = *guard {
@@ -1139,12 +1156,10 @@ impl McpRuntime {
         // Only input leaves something behind, such as a held button. The other capabilities
         // share the lease, so taking it for them would stop typing the client may still do.
         if capability == McpCapability::ControlInput {
+            let pending = self.control.begin_cleanup(vm_id);
             let (had_lease, pressed) = self.control.stop_client_control(vm_id, client_id);
-            let backend = self.backend.lock().ok().and_then(|g| g.clone());
-            if let Some(backend) = backend.filter(|_| had_lease) {
-                let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
-                release_pressed_inputs(&*backend, vm_id, pressed);
-                backend.sync_chrome_indicator(vm_id);
+            if had_lease {
+                self.clean_up(pending, vm_id, true, pressed, self.cleanup_grace);
             }
         }
         saved
@@ -1180,7 +1195,7 @@ impl McpRuntime {
         self.clients.revoke_all()?;
         self.consent.cancel_all();
         for status in self.control.all_statuses() {
-            self.halt_vm_control(&status.vm_id, ControlCoordinator::stop_vm_control);
+            self.halt_vm_control(&status.vm_id, self.cleanup_grace, ControlCoordinator::stop_vm_control);
         }
         self.control.clear_all();
         if let Ok(guard) = self.server.lock() {
@@ -1206,7 +1221,7 @@ impl McpRuntime {
 
     pub fn on_vm_disabled(&self, vm_id: &str, any_other_enabled: bool) {
         self.consent.cancel_for_vm(vm_id);
-        self.halt_vm_control(vm_id, ControlCoordinator::stop_vm_control);
+        self.halt_vm_control(vm_id, self.cleanup_grace, ControlCoordinator::stop_vm_control);
         if let Ok(guard) = self.server.lock() {
             if let Some(ref handle) = *guard {
                 handle.close_vm(vm_id);
@@ -1224,33 +1239,51 @@ impl McpRuntime {
     pub fn on_vm_stopped_or_restarted(&self, vm_id: &str) {
         self.consent.cancel_for_vm(vm_id);
         self.clients.clear_session_grants_for_vm(vm_id);
-        self.halt_vm_control(vm_id, ControlCoordinator::stop_vm_control);
+        self.halt_vm_control(vm_id, self.cleanup_grace, ControlCoordinator::stop_vm_control);
     }
 
-    /// Take control with `halt`, then cancel, release and redraw to match.
+    /// Cancel, release and redraw on another thread, waiting at most `grace`. Callers include the
+    /// app's own buttons, which must not freeze because the Mac did.
+    fn clean_up(
+        &self,
+        pending: PendingCleanup,
+        vm_id: &str,
+        cancel: bool,
+        pressed: PressedInputState,
+        grace: Duration,
+    ) {
+        let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        // The redraw may be skipped or late, so tell the app's own windows now.
+        self.control.notify_change();
+        let vm_id = vm_id.to_string();
+        let worker = thread::spawn(move || {
+            let _pending = pending;
+            clean_up_input(&*backend, &vm_id, cancel, pressed);
+        });
+        join_by(worker, Instant::now() + grace);
+    }
+
+    /// Take control with `halt`, which holds from here on, then clean up in the engine.
     fn halt_vm_control(
         &self,
         vm_id: &str,
+        grace: Duration,
         halt: impl FnOnce(&ControlCoordinator, &str) -> (bool, PressedInputState),
     ) -> bool {
-        // Asked before the lease goes. With nothing to cancel, skip an engine round trip that a
-        // wedged Mac would turn into a wait on the user's own Stop, Pause or Force Stop.
+        let pending = self.control.begin_cleanup(vm_id);
+        // Asked before the lease goes. With nothing to cancel, skip an engine round trip.
         let may_have_input = self.control.may_have_input_in_progress(vm_id);
         let (had_lease, pressed) = halt(&self.control, vm_id);
-        if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
-            if may_have_input {
-                let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
-            }
-            release_pressed_inputs(&*backend, vm_id, pressed);
-            backend.sync_chrome_indicator(vm_id);
-        }
+        self.clean_up(pending, vm_id, may_have_input, pressed, grace);
         had_lease
     }
 
     /// The user's Stop Control. Leaves the Mac paused until `resume_vm_control` or the end of
     /// the run, so a client that still holds a grant cannot resume by reconnecting.
     pub fn stop_vm_control(&self, vm_id: &str) -> bool {
-        let stopped = self.halt_vm_control(vm_id, ControlCoordinator::stop_and_pause);
+        let stopped = self.halt_vm_control(vm_id, self.cleanup_grace, ControlCoordinator::stop_and_pause);
         if let Ok(guard) = self.server.lock() {
             if let Some(ref handle) = *guard {
                 handle.close_vm(vm_id);
@@ -1260,30 +1293,25 @@ impl McpRuntime {
     }
 
     pub fn on_user_input(&self, vm_id: &str, reason: Option<&str>) {
+        let pending = self.control.begin_cleanup(vm_id);
         let pressed: PressedInputState = self.control.on_user_input(vm_id, reason);
         let has_pressed = !pressed.buttons.is_empty() || !pressed.keys.is_empty();
         if has_pressed || self.control.may_have_input_in_progress(vm_id) {
-            if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
-                let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
-                if has_pressed {
-                    release_pressed_inputs(&*backend, vm_id, pressed);
-                }
-                backend.sync_chrome_indicator(vm_id);
-            }
+            self.clean_up(pending, vm_id, true, pressed, self.cleanup_grace);
         }
     }
 
     /// The user's Pause. Holds until `resume_vm_control` or the end of the run.
     pub fn pause_vm_control(&self, vm_id: &str) {
-        self.halt_vm_control(vm_id, |control, id| (false, control.manual_pause(id)));
+        self.halt_vm_control(vm_id, self.cleanup_grace, |control, id| (false, control.manual_pause(id)));
     }
 
     pub fn resume_vm_control(&self, vm_id: &str) -> bool {
         let resumed = self.control.resume(vm_id);
         if resumed {
-            if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
-                backend.sync_chrome_indicator(vm_id);
-            }
+            let pending = self.control.begin_cleanup(vm_id);
+            let nothing = PressedInputState::default();
+            self.clean_up(pending, vm_id, false, nothing, self.cleanup_grace);
         }
         resumed
     }
@@ -1293,7 +1321,8 @@ impl McpRuntime {
         // Socket workers release on unregister. Drain any remaining leases
         // (including headless stdio) before discarding pressed input state.
         for status in self.control.all_statuses() {
-            self.halt_vm_control(&status.vm_id, ControlCoordinator::stop_vm_control);
+            // The app is about to exit, so give the releases time to arrive.
+            self.halt_vm_control(&status.vm_id, WORKER_STOP_TIMEOUT, ControlCoordinator::stop_vm_control);
         }
         self.control.clear_all();
     }

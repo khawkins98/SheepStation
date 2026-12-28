@@ -10231,6 +10231,7 @@ mod tests {
                 .expect("force_stop_vm_for_state deadlocked on state.running.lock()");
             res.unwrap();
             handle.join().unwrap();
+            assert!(state.mcp.control.wait_for_cleanup(vm_id, Duration::from_secs(10)));
             assert!(synced.load(Ordering::Acquire));
             assert_eq!(
                 start_rx.recv().unwrap(),

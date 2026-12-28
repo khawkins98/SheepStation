@@ -375,13 +375,20 @@ pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, v
         Some(ref st) => format!("{} [Remote Control: {}]", base_title, st.client_name),
         None => base_title,
     };
-    for attempt in 0..3 {
-        let res = with_borrowed_rpc(state, vm_id, |client| client.set_window_title(&title));
-        match res {
-            Ok(_) => break,
-            Err(_) if attempt < 2 => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(_) => break,
+    retry_unless_hung(|| {
+        with_borrowed_rpc(state, vm_id, |client| client.set_window_title(&title)).is_ok()
+    });
+}
+
+/// Up to three attempts, for a connection that is busy or needs replacing. A slow failure is a
+/// timeout, and waiting for that again would only double it.
+fn retry_unless_hung(mut call: impl FnMut() -> bool) {
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        if call() || started.elapsed() >= crate::mcp::tools::ENGINE_HUNG_AFTER {
+            return;
         }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -792,6 +799,23 @@ mod tests {
     use super::*;
     use crate::mcp::redact::sanitize_save_snapshot;
     use crate::snapshots::SnapshotSummary;
+
+    #[test]
+    fn title_update_is_retried_only_after_a_fast_failure() {
+        let attempts = |results: &[(u64, bool)]| {
+            let mut made = 0;
+            retry_unless_hung(|| {
+                let (secs, ok) = results[made];
+                made += 1;
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                ok
+            });
+            made
+        };
+        assert_eq!(attempts(&[(0, false), (0, true)]), 2);
+        assert_eq!(attempts(&[(0, false), (0, false), (0, false)]), 3);
+        assert_eq!(attempts(&[(2, false)]), 1);
+    }
 
     #[test]
     fn snapshot_summary_to_mcp_value_preserves_uuid_digest_and_timestamp() {

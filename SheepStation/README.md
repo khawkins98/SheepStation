@@ -798,8 +798,10 @@ explicit consent.
 - **Visible indicator and user priority:** When a client holds control or screen sharing, the Mac
   shows **Remote Control active** with a **Stop Control** button and a `[Remote Control: <Client>]`
   window-title indicator. Moving the mouse or pressing keys in the running Mac window immediately
-  pauses client control. After **Stop Control**, automation stays paused until you click **Resume**,
-  even if the client reconnects.
+  pauses client control. After **Pause** or **Stop Control**, clients cannot type, click, run Guest
+  Agent actions, capture the screen or change the Mac's state (snapshot, restart, shut down) until
+  you click **Resume**, even if they reconnect. They can still read window and menu structure if you
+  allowed that.
 - **Audit log and revocation:** **SheepStation → Settings… → Automation (MCP)** logs every tool
   call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
   Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation

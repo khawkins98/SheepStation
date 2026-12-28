@@ -1,6 +1,6 @@
 //! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
 
-use crate::mcp::audit::{summarize_args, AuditSink};
+use crate::mcp::audit::{summarize_tool_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState};
@@ -863,7 +863,7 @@ pub fn dispatch_tool_call(
             tool_name,
             "host-observed",
             None,
-            summarize_args(arguments),
+            summarize_tool_args(None, arguments),
             "refused",
             Some(&err.reason),
             started.elapsed().as_millis() as u64,
@@ -921,6 +921,9 @@ pub fn dispatch_tool_call(
             if let Some(cap) = meta.capability.filter(|cap| *cap != McpCapability::Lifecycle) {
                 check_still_granted(services, client, vm_id, cap)?;
             }
+            if meta.capability == Some(McpCapability::ShareScreen) {
+                check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
+            }
             Ok(reply)
         } else {
             execute_list_macs(services)
@@ -940,7 +943,7 @@ pub fn dispatch_tool_call(
         meta.name,
         effective_tier.as_str(),
         meta.capability.map(|c| c.as_str()),
-        summarize_args(arguments),
+        summarize_tool_args(Some(meta.name), arguments),
         outcome,
         reason.as_deref(),
         duration_ms,
@@ -1021,6 +1024,35 @@ fn ensure_consent(
     }
 }
 
+/// Capabilities that send input or act through the guest, and so give way to the user's own.
+fn yields_to_user_input(capability: McpCapability) -> bool {
+    matches!(capability, McpCapability::ControlInput | McpCapability::AgentVerbs)
+}
+
+/// The user's own input holds back input and agent tools. Pause and Stop Control hold back
+/// everything except observation.
+fn check_not_paused(
+    services: &ToolServices,
+    vm_id: &str,
+    capability: McpCapability,
+) -> Result<(), ToolError> {
+    let reason = match capability {
+        McpCapability::ControlInput | McpCapability::AgentVerbs => {
+            services.control.pause_reason(vm_id)
+        }
+        McpCapability::ShareScreen | McpCapability::Lifecycle => {
+            services.control.manual_pause_reason(vm_id)
+        }
+        McpCapability::ObserveUi => None,
+    };
+    reason.map_or(Ok(()), |reason| {
+        Err(ToolError::new(MCP_ERR_PAUSED_BY_USER, "paused-by-user", reason))
+    })
+}
+
+/// Longer than one engine timeout, after which a clean-up gives up.
+const CLEANUP_WAIT: Duration = Duration::from_secs(4);
+
 fn acquire_control_if_needed(
     services: &ToolServices,
     client: &AuthenticatedClient,
@@ -1028,9 +1060,10 @@ fn acquire_control_if_needed(
     cap: McpCapability,
 ) -> Result<(), ToolError> {
     if !cap.shows_control_indicator() {
-        return Ok(());
+        // Takes no lease, so `acquire_for_tool` below would not see the pause.
+        return check_not_paused(services, &summary.vm_id, cap);
     }
-    let enforce_user_pause = matches!(cap, McpCapability::ControlInput | McpCapability::AgentVerbs);
+    let enforce_user_pause = yields_to_user_input(cap);
     if enforce_user_pause {
         services.backend.input_observer_ready(&summary.vm_id)?;
     }
@@ -1041,6 +1074,14 @@ fn acquire_control_if_needed(
         enforce_user_pause,
     ) {
         Ok(()) => {
+            // A key-up or cancel still on its way from an earlier pause would hit this client.
+            if !services.control.wait_for_cleanup(&summary.vm_id, CLEANUP_WAIT) {
+                return Err(ToolError::new(
+                    MCP_ERR_CONTROL_BUSY,
+                    "control-busy",
+                    "Earlier input is still being released; try again shortly",
+                ));
+            }
             services.backend.sync_chrome_indicator(&summary.vm_id);
             Ok(())
         }
@@ -1137,6 +1178,37 @@ fn verify_bound_after(
         ));
     }
     Ok(after)
+}
+
+/// The engine's RPC timeout is 2 s, while a refusal or a dead connection fails at once. A failure
+/// this slow therefore means a wedged engine, which every further call would wait on again.
+pub const ENGINE_HUNG_AFTER: Duration = Duration::from_secs(1);
+
+/// Bring the engine in line after control was taken away: cancel, release and redraw. Gives up
+/// at the first timeout. A wedged engine cannot act on a key-up either.
+pub fn clean_up_input(
+    backend: &dyn McpBackend,
+    vm_id: &str,
+    cancel: bool,
+    pressed: PressedInputState,
+) {
+    let responsive = |call: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        call() || started.elapsed() < ENGINE_HUNG_AFTER
+    };
+    let plan = json!({ "action": "cancel" });
+    if (!cancel || responsive(&|| backend.input_gesture(vm_id, &plan).is_ok()))
+        && pressed
+            .buttons
+            .iter()
+            .all(|b| responsive(&|| backend.input_button(vm_id, *b, false).is_ok()))
+        && pressed
+            .keys
+            .iter()
+            .all(|k| responsive(&|| backend.input_key(vm_id, *k, false).is_ok()))
+    {
+        backend.sync_chrome_indicator(vm_id);
+    }
 }
 
 pub fn release_pressed_inputs(backend: &dyn McpBackend, vm_id: &str, pressed: PressedInputState) {
@@ -1306,13 +1378,13 @@ fn check_still_granted(
     ))
 }
 
-/// Run between the steps of `control_input` tools, and only those: it checks that grant.
-fn abort_if_paused_or_stale(
+/// Whether the client still has the user's permission to use `capability`: token, pauses, grant
+/// and, where the capability needs one, the control lease.
+fn check_authority(
     services: &ToolServices,
     client: &AuthenticatedClient,
     vm_id: &str,
-    before: &SessionSnapshot,
-    pin_generation: bool,
+    capability: McpCapability,
 ) -> Result<(), ToolError> {
     if !services
         .clients
@@ -1324,20 +1396,43 @@ fn abort_if_paused_or_stale(
             "Client pairing has been revoked",
         ));
     }
-    if let Some(reason) = services.control.pause_reason(vm_id) {
-        return Err(ToolError::new(MCP_ERR_PAUSED_BY_USER, "paused-by-user", reason));
-    }
-    check_still_granted(services, client, vm_id, McpCapability::ControlInput)?;
-    if !services
-        .control
-        .client_holds_control(vm_id, &client.client_id)
-    {
+    check_not_paused(services, vm_id, capability)?;
+    check_still_granted(services, client, vm_id, capability)?;
+    if yields_to_user_input(capability) && !services.control.client_holds_control(vm_id, &client.client_id) {
         return Err(ToolError::new(
             MCP_ERR_CONTROL_BUSY,
             "control-stopped",
             "Automation control was stopped",
         ));
     }
+    Ok(())
+}
+
+/// The last thing to do before a backend call that acts on the Mac. The checks made when the
+/// tool started are stale by then: reading the session takes several engine round trips, long
+/// enough for the user to press Stop, revoke the client or turn automation off. Nothing that
+/// can block may come between this and the action.
+fn check_may_act(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    vm_id: &str,
+    capability: McpCapability,
+    disconnected: &dyn Fn() -> bool,
+) -> Result<(), ToolError> {
+    // Also true once the listener stopped, so a worker it had to detach cannot act.
+    check_connection(disconnected)?;
+    check_authority(services, client, vm_id, capability)
+}
+
+/// Run between the steps of `control_input` tools, and only those: it checks that grant.
+fn abort_if_paused_or_stale(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    vm_id: &str,
+    before: &SessionSnapshot,
+    pin_generation: bool,
+) -> Result<(), ToolError> {
+    check_authority(services, client, vm_id, McpCapability::ControlInput)?;
     verify_bound_after(&*services.backend, before, vm_id, pin_generation)?;
     Ok(())
 }
@@ -1380,10 +1475,15 @@ fn execute_mac_tool(
     if let Some(cap) = meta.capability {
         acquire_control_if_needed(services, client, summary, cap)?;
     }
+    let may_act = || match meta.capability {
+        Some(cap) => check_may_act(services, client, vm_id, cap, disconnected),
+        None => check_connection(disconnected),
+    };
 
     match meta.name {
         "restart_vm" => {
             let _before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
             let outcome = services.backend.restart_vm(vm_id)?;
             let (_, pressed) = services.control.stop_vm_control(vm_id);
             release_pressed_inputs(&*services.backend, vm_id, pressed);
@@ -1403,6 +1503,7 @@ fn execute_mac_tool(
         }
         "shutdown_vm" => {
             let _before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
             let outcome = services.backend.shutdown_vm(vm_id)?;
             let (_, pressed) = services.control.stop_vm_control(vm_id);
             release_pressed_inputs(&*services.backend, vm_id, pressed);
@@ -1635,6 +1736,7 @@ fn execute_mac_tool(
             let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             let (tx, ty) = resolve_guest_to_host(services, vm_id, x, y)?;
+            may_act()?;
             services.backend.input_pointer(vm_id, tx, ty)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             Ok(text_tool_result(&json!({
@@ -1656,10 +1758,12 @@ fn execute_mac_tool(
                     vm_id,
                     &client.client_id,
                 );
+                may_act()?;
                 input_guard.press_button(button, disconnected)?;
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 input_guard.disarm();
             } else {
+                may_act()?;
                 services.backend.input_button(vm_id, button, false)?;
                 services
                     .control
@@ -1705,10 +1809,12 @@ fn execute_mac_tool(
                     vm_id,
                     &client.client_id,
                 );
+                may_act()?;
                 input_guard.press_key(keycode)?;
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 input_guard.disarm();
             } else {
+                may_act()?;
                 services.backend.input_key(vm_id, keycode, false)?;
                 services
                     .control
@@ -1797,6 +1903,7 @@ fn execute_mac_tool(
                 // Re-send target inside the convergence loop (matching RpcConsole::wait_pointer_converged):
                 // USB HID mouse drops the first motion to establish a valid origin (`!was_valid`), and
                 // Mac OS 9 pointer feedback converges across OHCI/ADB ticks.
+                may_act()?;
                 services.backend.input_pointer(vm_id, tx, ty)?;
                 let cur = services.backend.input_cursor_point(vm_id)?;
                 samples.push(cur);
@@ -1822,6 +1929,7 @@ fn execute_mac_tool(
                 vm_id,
                 &client.client_id,
             );
+            may_act()?;
             input_guard.press_button(button, disconnected)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             input_guard.release_button(button)?;
@@ -1880,6 +1988,7 @@ fn execute_mac_tool(
                         loop {
                             check_connection(disconnected)?;
                             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                            may_act()?;
                             services.backend.input_pointer(vm_id, hx, hy)?;
                             if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
                                 if (cur.0 - *px).abs() <= DEFAULT_POINTER_TOLERANCE_PX
@@ -2165,6 +2274,7 @@ fn execute_mac_tool(
             check_connection(disconnected)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
 
+            may_act()?;
             let mut plan = json!({
                 "action": "run",
                 "path": path_mode,
@@ -2290,6 +2400,7 @@ fn execute_mac_tool(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
             let sleeping = services.backend.set_vm_sleep(vm_id, paused)?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             Ok(text_tool_result(&json!({
@@ -2301,6 +2412,7 @@ fn execute_mac_tool(
         }
         "resume_vm" => {
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
             let sleeping = services.backend.set_vm_sleep(vm_id, false)?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             Ok(text_tool_result(&json!({
@@ -2313,6 +2425,7 @@ fn execute_mac_tool(
         "save_snapshot" => {
             let label = arguments.get("label").and_then(|v| v.as_str());
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
             let raw = services.backend.save_snapshot(vm_id, label)?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let uuid = raw
@@ -2356,6 +2469,7 @@ fn execute_mac_tool(
                 .with_agent_outcome("refused", None));
             }
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
             let raw_reply = match services.backend.agent_request(vm_id, &req) {
                 Ok(r) => r,
                 Err(err) => {
@@ -2445,6 +2559,7 @@ fn execute_mac_tool(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ToolError::invalid_params("Missing 'value'"))?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
             let res = services.backend.dev_set_pref(vm_id, key, value)?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             Ok(text_tool_result(&json!({
@@ -2788,8 +2903,8 @@ fn run_gesture_steps(
 ) -> Result<(), ToolError> {
     let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
     for (idx, step) in steps.iter().enumerate() {
-        check_connection(disconnected)?;
         abort_if_paused_or_stale(services, client, vm_id, before, true)?;
+        check_may_act(services, client, vm_id, McpCapability::ControlInput, disconnected)?;
         match step {
             GestureStep::Pointer(x, y) => {
                 let (hx, hy) = map_guest_to_canvas(guest_dims, canvas_dims, (*x, *y))
@@ -2801,8 +2916,8 @@ fn run_gesture_steps(
                 if before_release {
                     let deadline = Instant::now() + Duration::from_millis(1500);
                     loop {
-                        check_connection(disconnected)?;
                         abort_if_paused_or_stale(services, client, vm_id, before, true)?;
+                        check_may_act(services, client, vm_id, McpCapability::ControlInput, disconnected)?;
                         services.backend.input_pointer(vm_id, hx, hy)?;
                         if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
                             if (cur.0 - *x).abs() <= DEFAULT_POINTER_TOLERANCE_PX
