@@ -608,8 +608,8 @@ test_newworld_timer_identities: tests/test_newworld_timer_identities.cpp newworl
 test_mmio_bus: tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h
 	$(call link_with_deps,,tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)
 
-# The same suite as shipped (-DNS_ENABLE_DIAGNOSTICS=0): a lock-rank violation is logged
-# once instead of aborting, which only this build can show.
+# The same suite as shipped (-DNS_ENABLE_DIAGNOSTICS=0): the lock-rank checker is compiled
+# out, so inverted nests must complete silently, which only this build can show.
 test_mmio_bus_release: tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h ../include/ns_diagnostics_gate.h
 	$(call link_with_deps,-DNS_ENABLE_DIAGNOSTICS=0,tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)
 

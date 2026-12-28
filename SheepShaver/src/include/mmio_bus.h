@@ -25,9 +25,10 @@ enum MMIORegionKind {
 // nested on a thread, rank must strictly increase:
 //   ALIAS (10) < DBDMA/VIA (20) < ATA/GPIO/DEVICE (30) < OPENPIC (40)
 // Checking DBDMA < ATA < OPENPIC and VIA < GPIO < OPENPIC finds a possible
-// deadlock at the first inverted nesting edge. Every build checks: diagnostics
-// builds (NS_ENABLE_DIAGNOSTICS=1, the default) abort there, and release builds
-// (=0) log the first violation and continue.
+// deadlock at the first inverted nesting edge. Only diagnostics builds
+// (NS_ENABLE_DIAGNOSTICS=1, the default) check, and they abort there. Release
+// builds (=0) compile the check out because it cost every access (#275), so a
+// bad edge can hang there without a trace: reproduce it in a diagnostics build.
 enum MMIORegionLockRank {
 	MMIO_LOCK_RANK_UNRANKED = 0,
 	MMIO_LOCK_RANK_ALIAS    = 10,
