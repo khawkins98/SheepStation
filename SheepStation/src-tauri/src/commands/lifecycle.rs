@@ -1661,7 +1661,7 @@ pub(crate) fn request_guest_restart_for_state(id: &str, state: &AppState) -> Res
 /// teardown (`nvram_native_wire.cpp`), so an engine that cannot unwind never exits by itself.
 /// WHY 15 s: it is the window RC3's `ss-slot-boot.sh` gave the same teardown (`DUMP_GRACE`) before
 /// its own KILL. Shorter would cut off the NVRAM drain of an engine that is still stopping.
-const FORCE_STOP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const FORCE_STOP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The one run a Force Stop may still have to kill. Naming the run, not just a PID, is what keeps
 /// a late SIGKILL away from a Mac that was started again in the meantime.
