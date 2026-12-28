@@ -556,6 +556,7 @@ extern bool s_arena_disp_opt_active;
 #define RSHADOW_ARENA_MASK 7
 #define RSHADOW_ARENA_TBL  8
 extern uint64_t chain_skip_poll_cycle_refused;
+extern int s_skip_poll_cycle_refuse;
 extern int s_jit_exact_icache_flush;
 extern int s_jit_complete_split_blocks;
 extern bool s_rev_cancel_test_split;

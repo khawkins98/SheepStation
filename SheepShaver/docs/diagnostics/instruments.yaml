@@ -3060,19 +3060,19 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE"
-    source_anchor: null
-    purpose: "[#2289](https://github.com/khawkins98/NewSheep/issues/2289) option 2 A/B gate, default-off (only the literal 1 arms). Refuses a direct chain from a block that skips the entry spcflags poll (DR/arena emulator ranges) straight back to ITSELF, at both live-edge points (compile-time chain and back-patch); the refused site keeps its standard epilogue, so each iteration returns to the C dispatcher, which polls. Straight-line skip-poll chains and longer cycles (A->B->A) are untouched. The [JIT-CHAIN-SKIPPOLL] exit line counts self_loops (live skip-poll self-chains) and self_refused. Behaviour-coupling: it changes chaining, so any READY claim needs the pre-registered A/B on [#2289](https://github.com/khawkins98/NewSheep/issues/2289)."
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_chain_refuse_skip_poll_cycle"
+    purpose: "[#2289](https://github.com/khawkins98/NewSheep/issues/2289) control, default-off (only the literal 1 arms). Refuses direct chains that could close a loop of blocks which skip the entry spcflags poll (DR/arena emulator ranges): self edges, backward edges, and unknown-owner edges into those ranges, at every live-edge point. A refused site keeps its standard epilogue and returns to the C dispatcher, which polls. Forward skip-poll chains and polled blocks are untouched. By default all of these edges chain, the risk accepted in [#2289](https://github.com/khawkins98/NewSheep/issues/2289). The name predates the wider rule: before #168 it covered self-loops only. The [JIT-CHAIN-SKIPPOLL] exit line counts self_loops, self_refused and cycles_refused. Behaviour-coupling: arming it changes chaining and makes 68k-emulator loops much slower, so never compare timings across the two states."
     default: "off (unset; literal 1 arms)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed="
-    output_marker_source_file: null
-    lane_visibility: "AArch64 JIT direct chains whose source and target are the same skip-poll block"
-    blind_to: "multi-block cycles; interpreter lanes; whether any loop actually delayed an interrupt"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 JIT direct chains whose target skips the entry poll"
+    blind_to: "interpreter lanes; whether any loop actually delayed an interrupt"
     issue: "[#2289](https://github.com/khawkins98/NewSheep/issues/2289)"
     added: "2026-10-02"
-    superseded_by: "#1952 structural cycle-safe skip-poll chaining (jit_chain_allow_skip_poll_edge)"
-    receipt: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=N at first chain attempt; exit line self_loops= self_refused="
+    superseded_by: null
+    receipt: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=N at first chain attempt; exit line self_loops= self_refused= cycles_refused="
   - name: "NS_JIT_SKIP_OPC"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "Skip-list a JIT opcode (force fallback)"
@@ -13419,14 +13419,14 @@ records:
     receipt: "jit-test/run-xl-high-va-handoff.py"
   - name: "NS_TEST_JIT_SKIP_POLL_CYCLE"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
-    purpose: "Test-only: inside NS_TEST_HEX/NS_TEST_JIT (single mode), runs the #1952 cycle-safe skip-poll chaining selftest verifying skip-poll blocks in DR ROM emulator and [0x68000000, 0x68100000) never form direct unpolled self-loops, backward edges, or unknown-owner chains."
+    purpose: "Test-only: inside NS_TEST_HEX/NS_TEST_JIT (single mode), runs the skip-poll chaining selftest in both states of NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE: by default self, backward and unknown-owner edges into the DR and arena skip-poll ranges chain (#2289); armed, exactly those are refused (#1952). Also checks that range invalidation reverts live self and backward edges between DR blocks."
     default: "off (literal 1 enables in NS_TEST_HEX single mode)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-SKIP-POLL-CYCLE-SELFTEST]"
     output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness only; never set in a guest boot"
-    blind_to: "Guest ROMs, disk images, and multi-block interpreter dispatch"
+    blind_to: "Interrupt latency (no block is executed), compiled arena blocks, guest ROMs and disk images"
     issue: 1952
     added: "2026-12-22"
     superseded_by: null

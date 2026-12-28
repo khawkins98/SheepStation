@@ -1205,10 +1205,9 @@ int s_pk_arena_jit = -1;
 
 /* Blocks in these two ranges skip emit_entry_spcflags_poll (the prologue below
  * explains why: a mid-68k-instruction poll lets HandleInterrupt clobber the cr
- * field the handlers carry across blocks).  Their interrupt safety rests on an
- * unenforced invariant -- every boundary between them returns to the C
- * dispatcher through an indirect branch -- so a DIRECT chain from one skip-poll
- * block to another could form a loop that never polls (#1952).  The prologue
+ * field the handlers carry across blocks).  They DO chain directly to one
+ * another, so a loop of them can run without polling until it exits (#1952);
+ * NewSheep#2289 accepted that risk, see the refusal control below.  The prologue
  * and the census below share these definitions so they cannot drift. */
 /* #3493 Track 1 Step 2 (NS_JIT_ARENA_PIN_GPRS): fixture-only mutant hook (0 in production)
  * and hard arena chain isolation so non-arena blocks never enter arena chain_code (which
@@ -1267,16 +1266,24 @@ static uint64_t chain_skip_poll_self_loops = 0;
 static uint64_t chain_skip_poll_self_refused = 0;
 uint64_t chain_skip_poll_cycle_refused = 0;
 
-/* #1952 cycle-safe skip-poll chaining invariant (always enforced):
- * Blocks in DR emulator (ROM+0x460000..0x500000) and arena emulator
- * ([0x68000000, 0x68100000) unless armed for wp4 arena poll) omit the
- * entry spcflags poll.  Any direct chain subgraph among skip-poll blocks
- * remains cycle-free if every permitted direct edge between skip-poll
- * blocks strictly advances guest PC (owner_pc != 0 && target_pc > owner_pc),
- * forming a strict DAG ordered by PC.  Self-loops (target_pc == owner_pc),
- * backward edges (target_pc < owner_pc), and unknown-owner edges into a
- * skip-poll target (owner_pc == 0) are ALWAYS refused so the site keeps its
- * standard epilogue and returns to the C dispatcher, which polls spcflags. */
+/* Skip-poll chain refusal: a default-OFF control (NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE=1).
+ *
+ * Accepted risk, https://github.com/khawkins98/NewSheep/issues/2289: blocks in the DR emulator
+ * (ROM+0x460000..0x500000) and the arena emulator ([0x68000000, 0x68100000) unless armed for
+ * the wp4 arena poll) omit the entry spcflags poll, and by default they chain to each other in
+ * any direction. A chained loop of them therefore delivers no interrupt until it leaves through
+ * an indirect branch or an unchained epilogue. No starvation was ever observed, but none of the
+ * measurements bounds the delay; reopen #2289 on any evidence of it.
+ *
+ * Why the refusal is not the default: these ranges hold the 68k emulator, so its loops ARE the
+ * hot path. Refusing the edges sends every iteration through the C dispatcher (a Finder copy on
+ * 9.2.2 ran about four times slower with about forty times the dispatched blocks).
+ *
+ * Armed, every permitted edge between skip-poll blocks strictly advances the guest PC
+ * (owner_pc != 0 && target_pc > owner_pc), so those edges form a DAG and any loop must return
+ * to the dispatcher, which polls. Self, backward and unknown-owner (owner_pc == 0) edges into a
+ * skip-poll target keep their standard epilogue. The name says SELF because the control began
+ * with self-loops only; it now covers longer cycles too. */
 static constexpr bool jit_skip_poll_edge_cycle_safe(bool owner_known,
                                                    bool owner_skips,
                                                    uint32_t owner_pc,
@@ -1296,8 +1303,18 @@ static_assert(!jit_skip_poll_edge_cycle_safe(false, false, 0u, true, 0x68001000u
 static_assert(jit_skip_poll_edge_cycle_safe(true, false, 0x50100000u, false, 0x50100000u),
               "polled blocks may self-chain");
 
+int s_skip_poll_cycle_refuse = -1; /* -1 = environment not read yet; the fixture sets it */
+
 bool jit_chain_refuse_skip_poll_cycle(uint32_t owner_pc, uint32_t target_pc)
 {
+	if (__builtin_expect(s_skip_poll_cycle_refuse < 0, 0)) {
+		const char *v = getenv("NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE");
+		s_skip_poll_cycle_refuse = (v && strcmp(v, "1") == 0) ? 1 : 0;
+		fprintf(stderr, "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=%d (#2289)\n",
+		        s_skip_poll_cycle_refuse);
+	}
+	if (!s_skip_poll_cycle_refuse)
+		return false;
 	const bool target_skips = jit_pc_skips_entry_poll(target_pc);
 	const bool owner_known = (owner_pc != 0);
 	const bool owner_skips = owner_known && jit_pc_skips_entry_poll(owner_pc);
@@ -8198,8 +8215,8 @@ static bool jit_content_reuse_try(JitCompilerState &jit, uint32_t pc, const uint
         return jit_content_reuse_miss(JIT_CR_MISS_OUTGOING);
     }
     /* Patch now only where the compile-time emitter would have chained:
-     * a live complete target with a chain entry, in B range, not a refused
-     * skip-poll self loop, and satisfying XLATE same-key / cross-guard rules.
+     * a live complete target with a chain entry, in B range, not refused by
+     * the opt-in skip-poll control, and satisfying XLATE same-key / cross-guard rules.
      * Others relink lazily via patch_chain_sites. */
     uint32_t *lo = NULL, *hi = NULL;
     for (unsigned i = 0; i < r->nsites; ++i) {
@@ -12191,13 +12208,12 @@ bool ppc_jit_aarch64_compile_body(
 	 * on ROM 9.0.1 v02.27 x guest-default VM on x Photoshop (READY reached), including blocks that
 	 * chain straight back to themselves (e.g. 6806dc1c -> 6806dc1c).  So these blocks can run long
 	 * native chains, and self-loops, with no interrupt poll; delivery then waits until a chain exits
-	 * through an indirect branch or the standard epilogue.  To prevent unbounded interrupt-poll
-	 * starvation on self-loops or backward branches, #1952 enforces the cycle-safe skip-poll
-	 * chaining invariant (`jit_chain_refuse_skip_poll_cycle` / `jit_skip_poll_edge_cycle_safe`):
-	 * self-loops, backward edges, and unknown-owner edges into skip-poll targets are always
-	 * refused so the site keeps its standard epilogue and returns to the C dispatcher, leaving
-	 * only a bounded forward-PC DAG of skip-poll chains; do not assume the poll skip is
-	 * interrupt-safe because of the indirect-dispatch shape. */
+	 * through an indirect branch or the standard epilogue.  That delay is an accepted risk (NewSheep
+	 * #2289): no starvation was observed, and refusing the edges by default made the 68k emulator's
+	 * own loops go through the C dispatcher.  NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE=1 refuses self,
+	 * backward and unknown-owner edges (`jit_chain_refuse_skip_poll_cycle`) if starvation is ever
+	 * suspected.  Do not assume the poll skip is interrupt-safe because of the indirect-dispatch
+	 * shape. */
 	/* #3117 bounded arena-poll trial: an armed, listed arena block start polls like any
 	 * other block (jit_pc_wp4_arena_poll_site; false for every PC unless armed). */
 	const bool wp4_arena_poll_site = in_arena_emulator && jit_pc_wp4_arena_poll_site(pc);
