@@ -920,6 +920,13 @@ export interface McpControlStatus {
   pausedReason: string | null;
 }
 
+export interface HostWebViewSettingsView {
+  enabled: boolean;
+  profileId?: string | null;
+  helperFound: boolean;
+  helperPath?: string | null;
+}
+
 export interface IpcCommandMap {
   list_vms: { args: void; result: VmProfile[] };
   get_vm_media_health: { args: { id: string }; result: MediaHealthSummary };
@@ -1122,6 +1129,9 @@ export interface IpcCommandMap {
   mcp_query_audit: { args: { clientId?: string | null; vmId?: string | null; limit?: number | null }; result: McpAuditEntry[] };
   mcp_clear_audit: { args: void; result: void };
   mcp_export_audit: { args: { clientId?: string | null; vmId?: string | null }; result: boolean };
+  get_host_webview_settings: { args: void; result: HostWebViewSettingsView };
+  set_host_webview_settings: { args: { enabled: boolean; profileId?: string | null }; result: HostWebViewSettingsView };
+  clear_host_webview_profile: { args: { profileId: string }; result: HostWebViewSettingsView };
   ui_acceptance_identity: { args: void; result: UiAcceptanceIdentity };
   ui_test_send_sdl3_pointer: { args: { id: string; x: number; y: number }; result: void };
   ui_test_send_sdl3_button: { args: { id: string; button: number; down: boolean }; result: void };

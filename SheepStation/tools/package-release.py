@@ -74,6 +74,9 @@ HELPER_BUNDLE_ID = "com.allaboutken.sheepstation.machine"
 HELPER_DISPLAY_NAME = "SheepStation Machine"
 HELPER_ICON_SOURCE = TAURI_DIR / "icons" / "icon.icns"
 HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "SheepShaver.entitlements"
+WEBVIEW_HELPER_NAME = "sheepstation-web-helper"
+WEBVIEW_HELPER_REL = f"{HELPER_CONTENTS_REL}/MacOS/{WEBVIEW_HELPER_NAME}"
+WEBVIEW_HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "webview_helper.entitlements"
 OUTER_ENTITLEMENTS = TAURI_DIR / "SheepStation.entitlements"
 JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-jit"
 HYPERVISOR_ENTITLEMENT_KEY = "com.apple.security.hypervisor"
@@ -81,6 +84,31 @@ DISALLOWED_JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-unsigned-executabl
 AUDIO_INPUT_ENTITLEMENT_KEY = "com.apple.security.device.audio-input"
 CAMERA_ENTITLEMENT_KEY = "com.apple.security.device.camera"
 MEDIA_ENTITLEMENT_KEYS = (AUDIO_INPUT_ENTITLEMENT_KEY, CAMERA_ENTITLEMENT_KEY)
+
+
+@dataclass(frozen=True)
+class HostServiceHelperSpec:
+    binary_name: str
+    bundle_rel: str
+    verify_label: str
+    entitlements: Path
+    required_entitlements: tuple[str, ...] = (JIT_ENTITLEMENT_KEY,)
+    forbidden_entitlements: tuple[str, ...] = (
+        DISALLOWED_JIT_ENTITLEMENT_KEY,
+        HYPERVISOR_ENTITLEMENT_KEY,
+        *MEDIA_ENTITLEMENT_KEYS,
+    )
+    required_sibling_files: tuple[str, ...] = ()
+
+
+HOST_SERVICE_HELPERS: tuple[HostServiceHelperSpec, ...] = (
+    HostServiceHelperSpec(
+        binary_name=WEBVIEW_HELPER_NAME,
+        bundle_rel=WEBVIEW_HELPER_REL,
+        verify_label="webview-helper",
+        entitlements=WEBVIEW_HELPER_ENTITLEMENTS,
+    ),
+)
 MICROPHONE_USAGE_DESCRIPTION = "SheepStation uses your microphone when you enable microphone capture for a classic Mac."
 CAMERA_USAGE_DESCRIPTION = "SheepStation uses your camera when you enable camera capture for a classic Mac."
 FRAMEWORK_REF = "@executable_path/../Frameworks/"
@@ -440,8 +468,38 @@ def helper_info_plist(version: str | None = None, minos: str = RELEASE_MACOS_TAR
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML)
 
 
+def discover_host_service_helpers(
+    emulator: Path,
+    specs: tuple[HostServiceHelperSpec, ...] = HOST_SERVICE_HELPERS,
+) -> tuple[dict[str, Path], dict[str, Path]]:
+    """Locate optional sibling host-service helper binaries and data files beside `emulator`.
+
+    Returns `(helper_executables, helper_files)` keyed by bundle-relative path under `Contents/`.
+    """
+    parent = emulator.parent
+    executables: dict[str, Path] = {}
+    files: dict[str, Path] = {}
+
+    for spec in specs:
+        helper = parent / spec.binary_name
+        if not (helper.is_file() and os.access(helper, os.X_OK)):
+            continue
+        for sibling_name in spec.required_sibling_files:
+            sibling = parent / sibling_name
+            if not sibling.is_file():
+                raise PackagingError(
+                    f"found {helper} without required sibling file {sibling}"
+                )
+            files[f"{HELPER_CONTENTS_REL}/MacOS/{sibling_name}"] = sibling
+        executables[spec.bundle_rel] = helper
+
+    return executables, files
+
+
 def stage(plan: Plan, stage_dir: Path,
           extra_executables: dict[str, Plan] | None = None,
+          helper_extra_executables: dict[str, Plan] | None = None,
+          helper_extra_files: dict[str, Path] | None = None,
           helper_icon: Path = HELPER_ICON_SOURCE,
           helper_version: str | None = None) -> dict[str, Path]:
     """Copy and rewrite the helper `.app` and outer extra-executable closures into `stage_dir`."""
@@ -454,16 +512,41 @@ def stage(plan: Plan, stage_dir: Path,
     (stage_dir / "Frameworks").mkdir()
     staged: dict[str, Path] = {}
     helper_origin: dict[Path, Path] = {}
+    helper_dylibs: dict[str, Path] = dict(plan.dylibs)
+    helper_rewrites: dict[Path, list[tuple[str, str]]] = dict(plan.rewrites)
+    non_macho_rels: set[str] = {f"{HELPER_RESOURCES_REL}/icon.icns", HELPER_PLIST_REL}
 
     binary = stage_dir / HELPER_BINARY_REL
     shutil.copy2(plan.executable, binary)
     staged[HELPER_BINARY_REL] = binary
     helper_origin[plan.executable] = binary
-    for name, source in sorted(plan.dylibs.items()):
+    for rel, helper_plan in sorted((helper_extra_executables or {}).items()):
+        for name, source in helper_plan.dylibs.items():
+            known = helper_dylibs.get(name)
+            if known is not None and known != source:
+                raise PackagingError(
+                    f"two different libraries would both ship as {HELPER_FRAMEWORKS_REL}/{name}: "
+                    f"{known} and {source}")
+            helper_dylibs[name] = source
+        for src, edits in helper_plan.rewrites.items():
+            helper_rewrites.setdefault(src, edits)
+        target = stage_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(helper_plan.executable, target)
+        staged[rel] = target
+        helper_origin[helper_plan.executable] = target
+    for name, source in sorted(helper_dylibs.items()):
         target = stage_dir / HELPER_FRAMEWORKS_REL / name
         shutil.copy2(source, target)
         staged[f"{HELPER_FRAMEWORKS_REL}/{name}"] = target
         helper_origin[source] = target
+    for rel, src in sorted((helper_extra_files or {}).items()):
+        target = stage_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target)
+        target.chmod(0o644)
+        staged[rel] = target
+        non_macho_rels.add(rel)
 
     if not helper_icon.is_file():
         raise PackagingError(f"helper app icon is missing: {helper_icon}")
@@ -506,12 +589,12 @@ def stage(plan: Plan, stage_dir: Path,
 
     machos: list[Path] = []
     for rel, path in staged.items():
-        if rel in (f"{HELPER_RESOURCES_REL}/icon.icns", HELPER_PLIST_REL):
+        if rel in non_macho_rels:
             continue
         path.chmod(0o755)
         machos.append(path)
 
-    for origin_map, rewrites in ((helper_origin, plan.rewrites), (outer_origin, outer_rewrites)):
+    for origin_map, rewrites in ((helper_origin, helper_rewrites), (outer_origin, outer_rewrites)):
         for source, edits in rewrites.items():
             target = origin_map[source]
             argv = ["install_name_tool"]
@@ -1370,7 +1453,12 @@ def bundle_macho_problems(app: Path, inspector: Callable[[Path], MachO] = inspec
                 elif not (frameworks / ref[len(FRAMEWORK_REF):]).is_file():
                     problems.append(f"{path.relative_to(app)} links {ref}, which is not bundled")
 
-    check_closure([binary], contents / HELPER_FRAMEWORKS_REL)
+    helper_execs = [binary]
+    for spec in HOST_SERVICE_HELPERS:
+        candidate = contents / spec.bundle_rel
+        if candidate.is_file():
+            helper_execs.append(candidate)
+    check_closure(helper_execs, contents / HELPER_FRAMEWORKS_REL)
     check_closure([], contents / "Frameworks")
     unar_path = (contents / "MacOS" / UNAR_NAME).resolve()
     checked.add(unar_path)
@@ -2086,6 +2174,14 @@ def helper_bundle_problems(app: Path) -> list[str]:
         val = plist.get(usage_key)
         if not isinstance(val, str) or not val.strip():
             problems.append(f"helper Info.plist must declare non-empty {usage_key}")
+    for spec in HOST_SERVICE_HELPERS:
+        if (contents / spec.bundle_rel).is_file():
+            for sibling_name in spec.required_sibling_files:
+                sibling_rel = f"{HELPER_CONTENTS_REL}/MacOS/{sibling_name}"
+                if not (contents / sibling_rel).is_file():
+                    problems.append(
+                        f"missing required file Contents/{sibling_rel} alongside Contents/{spec.bundle_rel}"
+                    )
     return problems
 
 
@@ -2182,12 +2278,28 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
             ):
                 if bool(ents.get(forbidden, False)):
                     problems.append(f"{label} must not carry {forbidden}")
+    for spec in HOST_SERVICE_HELPERS:
+        helper_target = contents / spec.bundle_rel
+        if not helper_target.exists():
+            continue
+        ents, err = _read_entitlements(helper_target, runner=runner)
+        if err:
+            problems.append(err)
+            continue
+        label = str(helper_target.relative_to(app))
+        for required in spec.required_entitlements:
+            if not bool(ents.get(required, False)):
+                problems.append(f"{label} lacks {required}")
+        for forbidden in spec.forbidden_entitlements:
+            if bool(ents.get(forbidden, False)):
+                problems.append(f"{label} must not carry {forbidden}")
     return problems
 
 
 def sign_app_bottom_up(app: Path, identity: str = "-",
                        entitlements: Path = HELPER_ENTITLEMENTS,
                        outer_entitlements: Path = OUTER_ENTITLEMENTS,
+                       host_service_entitlements: dict[str, Path] | None = None,
                        runner: Callable[[list[str]], str] = run) -> None:
     """Notarization-safe bottom-up signing: JIT+media on helper, media-only on outer."""
     if not entitlements.is_file():
@@ -2225,6 +2337,17 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     if helper_fw.is_dir():
         for dylib in sorted(helper_fw.glob("*.dylib")):
             sign(dylib)
+
+    # 3b. Optional sibling host-service helper executables inside Helper.app/Contents/MacOS/.
+    ent_overrides = host_service_entitlements or {}
+    for spec in HOST_SERVICE_HELPERS:
+        helper_target = contents / spec.bundle_rel
+        if not helper_target.is_file():
+            continue
+        helper_ents = ent_overrides.get(spec.bundle_rel, spec.entitlements)
+        if not helper_ents.is_file():
+            raise PackagingError(f"{spec.verify_label} entitlements file missing: {helper_ents}")
+        sign(helper_target, helper_ents)
 
     # 4. Helper Mach-O binary WITH JIT + media entitlements.
     helper_bin = contents / HELPER_BINARY_REL
@@ -2363,6 +2486,10 @@ def verify_app(app: Path) -> list[str]:
     mcp_bridge = contents / "MacOS" / MCP_BRIDGE_NAME
     if mcp_bridge.is_file():
         verify_targets.append(("mcp-bridge", ["codesign", "--verify", "--strict", str(mcp_bridge)]))
+    for spec in HOST_SERVICE_HELPERS:
+        helper_target = contents / spec.bundle_rel
+        if helper_target.is_file():
+            verify_targets.append((spec.verify_label, ["codesign", "--verify", "--strict", str(helper_target)]))
     for label, args in verify_targets:
         proc = subprocess.run(args, capture_output=True, text=True)
         if proc.returncode != 0:
@@ -3058,7 +3185,13 @@ def main(argv: list[str]) -> int:
 
         plan = plan_closure(emulator, cellar_override=cellar_override)
         unar_plan = plan_closure(unar, cellar_override=cellar_override)
-        for p in (plan, unar_plan):
+        helper_extra_bins, helper_extra_files = discover_host_service_helpers(emulator)
+        helper_extra_plans = {
+            rel: plan_closure(path, cellar_override=cellar_override)
+            for rel, path in sorted(helper_extra_bins.items())
+        }
+        all_plans = [plan, unar_plan, *helper_extra_plans.values()]
+        for p in all_plans:
             for name in sorted(p.dylibs):
                 if FORBIDDEN_GPLV2_DYLIB_RE.search(name):
                     raise PackagingError(
@@ -3070,7 +3203,9 @@ def main(argv: list[str]) -> int:
                         raise PackagingError(
                             f"refusing to stage {src} linking {ref}: forbidden under #3740 GPLv2 release policy"
                         )
-        all_minos = {**plan.minos, **unar_plan.minos}
+        all_minos: dict[Path, str] = {}
+        for p in all_plans:
+            all_minos.update(p.minos)
         minos = RELEASE_MACOS_TARGET
         newer = [(str(path), value) for path, value in all_minos.items()
                  if version_key(value) > version_key(RELEASE_MACOS_TARGET)]
@@ -3080,8 +3215,19 @@ def main(argv: list[str]) -> int:
                 "rebuild with pnpm build:release, replace incompatible dependencies, "
                 f"or pass --cellar-override / set {CELLAR_OVERRIDE_ENV} to a macOS {RELEASE_MACOS_TARGET} Cellar"
             )
-        staged = stage(plan, args.stage_dir, extra_executables={f"MacOS/{UNAR_NAME}": unar_plan})
-        all_dylibs = {**plan.dylibs, **unar_plan.dylibs}
+        staged = stage(
+            plan,
+            args.stage_dir,
+            extra_executables={f"MacOS/{UNAR_NAME}": unar_plan},
+            helper_extra_executables=helper_extra_plans,
+            helper_extra_files=helper_extra_files,
+        )
+        all_dylibs = dict(plan.dylibs)
+        all_dylibs.update(unar_plan.dylibs)
+        for p in helper_extra_plans.values():
+            all_dylibs.update(p.dylibs)
+        if helper_extra_plans:
+            print(f"staged host-service helpers: {', '.join(sorted(helper_extra_plans))}")
         licences = stage_licences(all_dylibs, args.stage_dir,
                                   executables={f"MacOS/{UNAR_NAME}": unar},
                                   source_url=source_url, release_tag=release_tag, offer=offer)

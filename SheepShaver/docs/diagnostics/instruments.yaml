@@ -13695,3 +13695,59 @@ records:
     added: "2026-12-27"
     superseded_by: null
     receipt: "tools/gates.sh leaf invocation via GATES_LEAF_QOS_CMD; exit 2 on 'background' / '-b' / unrecognized values"
+  - name: "NS_WEBVIEW"
+    source_anchor: "SheepShaver/src/emul_op.cpp"
+    purpose: "Enables or disables the opt-in Host Web Service (SHEEP-WEBVIEW v1.0) guest bridge; non-empty env value overrides the webview pref."
+    default: "off (unset; falls back to webview pref)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HostServiceRegistry WebViewHostService::sync_enabled on emul_op dispatch"
+    blind_to: "Does not grant loopback access on its own (requires NS_WEBVIEW_ALLOW_LOOPBACK)"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "webview-bridge-unit-test / webview-broker-unit-test"
+  - name: "NS_WEBVIEW_ALLOW_LOOPBACK"
+    source_anchor: "SheepShaver/src/emul_op.cpp"
+    purpose: "Allows the opt-in Host Web Service URL policy to navigate to loopback addresses during local testing."
+    default: "off (unset; loopback URLs blocked)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "HostServiceRegistry WebViewHostService::sync_enabled and WebViewBroker URL policy"
+    blind_to: "Does not enable the WebView service when NS_WEBVIEW / webview pref is off"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "webview-bridge-unit-test / webview-broker-unit-test"
+  - name: "NS_WEBVIEW_HELPER_BIN"
+    source_anchor: "SheepShaver/src/webview_broker.cpp"
+    purpose: "Overrides the path to the sheepstation-web-helper executable spawned by WebViewBroker."
+    default: "unset (sibling sheepstation-web-helper binary)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "WebViewBroker::resolve_helper_bin when spawning helper"
+    blind_to: "Ignored when an explicit in-process helper override is configured"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "webview-broker-unit-test"
+  - name: "NS_WEBVIEW_PROFILE_ID"
+    source_anchor: "SheepShaver/src/webview_broker.cpp"
+    purpose: "Selects the persistent WKWebView profile ID (1..64 ASCII [A-Za-z0-9._-]); explicit empty string forces ephemeral storage instead of the webview_profile_id pref."
+    default: "unset (falls back to webview_profile_id pref, else ephemeral)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "WebViewBroker::profile_id_effective"
+    blind_to: "Invalid profile IDs warn once and fall back to ephemeral storage"
+    issue: 278
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "webview-broker-unit-test"

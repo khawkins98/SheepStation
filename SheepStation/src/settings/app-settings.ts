@@ -16,6 +16,7 @@ import { renderUnclassic, type UnclassicView } from "./unclassic.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { engineWarning, QUARANTINE_EXPLANATION } from "../shared/engine-warning.ts";
 import type {
+  HostWebViewSettingsView,
   McpAuditEntry,
   McpEndpointInfo,
   McpPairedClientView,
@@ -53,6 +54,15 @@ export interface AppMcpSettingsView {
   vms: Array<{ id: string; name: string }>;
 }
 
+export interface AppHostWebViewSettingsView {
+  settings: HostWebViewSettingsView | null;
+  error: string | null;
+  busy?: boolean;
+  statusMessage?: string | null;
+  statusKind?: "success" | "error" | null;
+  profileDraft?: string | null;
+}
+
 export interface AppSettingsContext {
   unclassic: UnclassicView;
   engine: EmulatorEngineStatus | null;
@@ -64,6 +74,7 @@ export interface AppSettingsContext {
   stagedCache: StagedCacheStatus | null;
   clearingCache: boolean;
   mcp?: AppMcpSettingsView;
+  hostWebView?: AppHostWebViewSettingsView;
 }
 
 /** Bytes as something a person reads, rounded the way a disk size is usually quoted. */
@@ -93,6 +104,7 @@ export function renderAppSettings(context: AppSettingsContext): string {
         <main class="settings-content">
           ${renderUnclassic(context.unclassic)}
           ${renderMcpAutomationGroup(context)}
+          ${renderHostWebViewGroup(context)}
           ${renderEngineGroup(context)}
           ${renderExpertGroup(context)}
           ${renderLibraryGroup(context)}
@@ -388,6 +400,139 @@ function renderMcpAutomationGroup(context: AppSettingsContext): string {
           </div>
         </div>
         ${auditRows}
+      </div>
+    </section>`;
+}
+
+/**
+ * Validate a Host Web Service profile ID, matching the Rust and C++ rules:
+ * 1 to 64 ASCII [A-Za-z0-9._-], and neither "." nor "..".
+ */
+export function validateHostWebViewProfileId(id: string): string | null {
+  if (id.length === 0 || id.length > 64) {
+    return "Profile ID must be 1 to 64 ASCII characters (A-Z, a-z, 0-9, ., _, -).";
+  }
+  if (id === "." || id === "..") {
+    return 'Profile ID must not be "." or "..".';
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+    return "Profile ID may contain only ASCII letters, digits, '.', '_', or '-'.";
+  }
+  return null;
+}
+
+function renderHostWebViewGroup(context: AppSettingsContext): string {
+  const hostWebView = context.hostWebView;
+  if (!hostWebView) return "";
+  const settings = hostWebView.settings;
+  const busy = Boolean(hostWebView.busy);
+  const badge = hostWebView.error
+    ? "Error"
+    : settings === null
+      ? "Checking…"
+      : settings.enabled
+        ? "Enabled"
+        : "Disabled";
+  const helperBadge = settings === null
+    ? "Checking…"
+    : settings.helperFound
+      ? "Ready"
+      : "Missing";
+  const profileId = settings?.profileId ?? null;
+  const isPersistent = profileId !== null && profileId.length > 0;
+  const profileInputValue = hostWebView.profileDraft ?? profileId ?? "";
+  const controlsDisabled = settings === null || busy;
+  const canClear = Boolean(settings && settings.helperFound && isPersistent && !busy);
+  const errorHtml = hostWebView.error
+    ? `<p class="ss-text-error" role="alert">Could not read Host Web Service settings: ${escapeHtml(hostWebView.error)}</p>`
+    : "";
+  const statusHtml = hostWebView.statusMessage
+    ? `<p class="${hostWebView.statusKind === "error" ? "ss-text-error" : "ss-text-muted"}" role="status" data-host-webview-status>${escapeHtml(hostWebView.statusMessage)}</p>`
+    : "";
+  const helperPathText = settings === null
+    ? "Checking…"
+    : settings.helperFound
+      ? settings.helperPath || "Found"
+      : "Not found (expected sheepstation-web-helper next to SheepShaver or via NS_WEBVIEW_HELPER_BIN)";
+
+  return `
+    <section class="overview-section" aria-labelledby="app-settings-host-webview">
+      <div class="overview-section__heading">
+        <div>
+          <h3 id="app-settings-host-webview">Host Web Service</h3>
+          <p>Host-trusted WebView helper for opt-in web rendering. Changes apply on the next Mac launch.</p>
+        </div>
+        <span class="managed-badge" data-host-webview-badge>${escapeHtml(badge)}</span>
+      </div>
+      ${errorHtml}
+      ${statusHtml}
+      <div class="form-group">
+        <div class="mcp-section-bar">
+          <label for="host-webview-enabled">
+            <input type="checkbox"
+                   id="host-webview-enabled"
+                   ${settings?.enabled ? "checked" : ""}
+                   ${controlsDisabled ? "disabled" : ""}>
+            Enable Host Web Service
+          </label>
+          <div class="mcp-section-bar__actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="host-webview-refresh" ${busy ? "disabled" : ""}>Refresh</button>
+          </div>
+        </div>
+        <p class="ss-text-muted">Off by default. Enables the opt-in SHEEP-WEBVIEW bridge over a separate host helper process.</p>
+      </div>
+      <div class="form-group">
+        <label for="host-webview-profile-mode">Browser data</label>
+        <select class="input" id="host-webview-profile-mode" ${controlsDisabled ? "disabled" : ""}>
+          <option value="ephemeral" ${isPersistent ? "" : "selected"}>Ephemeral (forget on quit)</option>
+          <option value="persistent" ${isPersistent ? "selected" : ""}>Persistent profile</option>
+        </select>
+        <p class="ss-text-muted">${
+          isPersistent
+            ? "Cookies and site storage are saved under this profile ID across launches."
+            : "All cookies, cache, and website data are discarded when the helper quits."
+        }</p>
+      </div>
+      ${isPersistent
+        ? `<div class="form-group">
+            <label for="host-webview-profile-id">Profile ID</label>
+            <div class="mcp-section-bar">
+              <input type="text"
+                     class="input"
+                     id="host-webview-profile-id"
+                     value="${escapeAttr(profileInputValue)}"
+                     maxlength="64"
+                     pattern="[A-Za-z0-9._-]+"
+                     autocomplete="off"
+                     spellcheck="false"
+                     ${controlsDisabled ? "disabled" : ""}>
+              <button type="button"
+                      class="btn btn-secondary btn-sm"
+                      data-action="host-webview-save-profile"
+                      ${controlsDisabled ? "disabled" : ""}>Save Profile ID</button>
+            </div>
+            <p class="ss-text-muted">1 to 64 ASCII characters (A-Z, a-z, 0-9, ., _, -); not "." or "..".</p>
+          </div>`
+        : ""}
+      <div class="form-group">
+        <span class="form-label">WebView helper</span>
+        <div class="file-input">
+          <span class="file-path" title="${escapeAttr(settings?.helperPath || "")}">${escapeHtml(helperPathText)}</span>
+          <span class="managed-badge" data-host-webview-helper-badge>${escapeHtml(helperBadge)}</span>
+        </div>
+        <div style="display: flex; gap: 8px; margin-top: 8px;">
+          <button type="button"
+                  class="btn btn-danger btn-sm"
+                  data-action="host-webview-clear-profile"
+                  ${canClear ? "" : "disabled"}>Clear Saved Browser Data</button>
+        </div>
+        <p class="ss-text-muted">${
+          !isPersistent
+            ? "Select a persistent profile to manage or clear saved browser data."
+            : !settings?.helperFound
+              ? "Install or configure sheepstation-web-helper to clear saved browser data."
+              : "Deletes saved cookies, cache, and website data for the selected profile ID."
+        }</p>
       </div>
     </section>`;
 }

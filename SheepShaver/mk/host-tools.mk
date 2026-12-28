@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-agent-unit-test host-service-unit-test host-shm-surface-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
+.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-agent-unit-test host-service-unit-test host-shm-surface-unit-test webview-bridge-unit-test webview-helper webview-broker-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -38,6 +38,28 @@ host-shm-surface-unit-test:
 	$(CXX) -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/host_shm_surface_test \
 	    src/host_shm_surface.cpp src/host_helper_supervisor.cpp src/host_shm_surface_test.cpp
 	$(HOST_TEST_BIN_DIR)/host_shm_surface_test
+
+webview-bridge-unit-test:
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/webview_bridge_test \
+	    src/host_service.cpp src/webview_bridge.cpp src/webview_bridge_test.cpp
+	$(HOST_TEST_BIN_DIR)/webview_bridge_test
+
+WEBVIEW_HELPER_DIR ?= build/webview
+webview-helper:
+	@mkdir -p $(WEBVIEW_HELPER_DIR)
+	$(CXX) -std=c++17 -O2 -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -Isrc/include \
+	    -framework AppKit -framework WebKit -framework CoreGraphics \
+	    -o $(WEBVIEW_HELPER_DIR)/sheepstation-web-helper src/webview_helper.mm src/host_shm_surface.cpp
+	codesign --force --sign - --options runtime --entitlements src/webview_helper.entitlements \
+	    $(WEBVIEW_HELPER_DIR)/sheepstation-web-helper
+
+webview-broker-unit-test: webview-helper
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/webview_broker_test \
+	    src/host_shm_surface.cpp src/host_helper_supervisor.cpp src/webview_broker.cpp src/webview_broker_test.cpp
+	NS_WEBVIEW_HELPER_BIN=$(abspath $(WEBVIEW_HELPER_DIR)/sheepstation-web-helper) \
+	    $(HOST_TEST_BIN_DIR)/webview_broker_test
 
 # SheepStation Guest Tools disc (#3719): an APM-wrapped HFS CD image (hfsutils, never mounted) with
 # the Install Certificate program and per-browser documents that open Navigator's and IE5's

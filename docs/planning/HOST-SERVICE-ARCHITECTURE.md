@@ -2,26 +2,22 @@
 
 This document is the durable reference for SheepStation's app-agnostic `OP_DEBUG_STR` (`0xfe67`) host service substrate: shared dispatch registry, boot epoch, policy helpers, guest memory isolation, double-buffered SHM surface helpers, and helper process supervision.
 
-> **Status (PR 1A, substrate only):** `main` currently carries only the app-agnostic substrate with zero services registered. Concrete opt-in services (Hybrid Applications in Lane A and Host Web Service in Lane B), along with their brokers, helpers, Settings UI, config stores, and release `.app` helper bundling, follow in PR 1B and Wave 2.
+> **Status (PR 1B, Host Web Service):** `main` carries the shared host-service substrate (PR 1A) plus the opt-in Host Web Service (`SHEEP-WEBVIEW v1.0`), its host-owned `host-services.json` store, desktop Settings UI, dual-config launch-env precedence, and optional `sheepstation-web-helper` bundling in `package-release.py`. Sandboxed `Hybrid 1.0` compute remains planned for Wave 2.
 
 ## Overview
 
-Opt-in host services will route through one shared registry instead of duplicating dispatch, restart teardown, snapshot gating, guest memory validation, SHM handling, and helper supervision inside `emul_op.cpp` and `vm_snapshot_runtime.cpp`.
+Opt-in host services route through one shared registry instead of duplicating dispatch, restart teardown, snapshot gating, guest memory validation, SHM handling, and helper supervision inside `emul_op.cpp` and `vm_snapshot_runtime.cpp`.
 
-With zero services registered on `main`, the emulator hooks are zero-behavior-change:
+All services keep their existing guest ABI and wire contracts untouched (`SHEEP-WEBVIEW v1.0`, and planned `Hybrid 1.0`).
 
-- `dispatch_0xfe67()` returns `false` via a lock-free atomic flag (`has_entries_`) without invoking the dispatch context builder or taking any mutex.
-- `reset_on_guest_restart()` advances the shared `BootEpoch` under the lifecycle barrier and broadcasts to zero registered services.
-- `snapshot_block_reason(is_restore)` returns `nullptr` immediately via `has_entries_`.
+## Capability Lanes (Shared Plumbing, Separate Trust Boundaries)
 
-## Planned Capability Lanes (PR 1B and Wave 2)
-
-When concrete services land, SheepStation will keep two distinct trust lanes separate while sharing low-level plumbing:
+SheepStation keeps two distinct trust lanes separate while sharing low-level plumbing:
 
 | Lane | Service | Code origin | Trust model | Host policy store |
 | --- | --- | --- | --- | --- |
-| **Lane A: Hybrid 1.0** | `HybridHostService` (PR 1B / Wave 2) | Untrusted, guest-supplied Wasm/compute packages | Sandboxed compute only: Seatbelt-isolated worker over a private `socketpair` + `execve`, no host file, clipboard, or network access; explicit per-digest or publisher approval and kill-switch | `hybrid-approvals.json` |
-| **Lane B: Host Capabilities** | `WebViewHostService` (Wave 2) | Host-trusted OS service code (macOS `WKWebView`) | Separate helper process over a Unix domain socket in a private `0700` `mkdtemp` directory (no process-global `umask` mutation), peer-PID verified via `LOCAL_PEERPID` (macOS) or `SO_PEERCRED` (Linux); opt-in by host user setting, ephemeral browser data by default | `host-services.json` |
+| **Lane A: Hybrid 1.0 (planned, Wave 2)** | `HybridHostService` (Wave 2) | Untrusted, guest-supplied Wasm/compute packages | Sandboxed compute only: Seatbelt-isolated worker over a private `socketpair` + `execve`, no host file, clipboard, or network access; explicit per-digest or publisher approval and kill-switch | `hybrid-approvals.json` (planned) |
+| **Lane B: Host Capabilities (PR 1B)** | `WebViewHostService` (`SHEEP-WEBVIEW v1.0`) | Host-trusted OS service code (macOS `WKWebView`) | Separate `sheepstation-web-helper` process over a Unix domain socket in a private `0700` `mkdtemp` directory (no process-global `umask` mutation), peer-PID verified via `LOCAL_PEERPID` (macOS) or `SO_PEERCRED` (Linux); opt-in by host user setting, ephemeral browser data by default | `~/Library/Application Support/SheepStation/host-services.json` |
 
 Sharing low-level plumbing (prefix dispatch, guest memory guards, SHM scatter, and bounded reaping) must never merge those trust boundaries.
 
@@ -125,7 +121,52 @@ To add an opt-in host service in PR 1B, Wave 2, or later without bloating `emul_
 5. Keep trust boundaries separate between untrusted guest-supplied code (Lane A) and host-trusted OS capabilities (Lane B).
 6. Add unit tests for prefix dispatch, guest memory bounds, restart teardown, snapshot blocking, and (if applicable) host config validation.
 
+## Host Web Service Settings UI, Launch Policy, and Bundling (PR 1B)
+
+The Host Web Service (Lane B) is managed in **SheepStation Settings** (`SheepStation/src/settings/app-settings.ts` and `SheepStation/src/settings-window/app-settings.ts`), persisting `~/Library/Application Support/SheepStation/host-services.json` via `SheepStation/src-tauri/src/host_services.rs` and `SheepStation/src-tauri/src/commands/host_services.rs`.
+
+`host-services.json` schema (`version: 1`):
+
+```json
+{
+  "version": 1,
+  "webview": {
+    "enabled": false,
+    "profile_id": null
+  }
+}
+```
+
+Security and lifecycle properties:
+
+- Written atomically (same-directory temp file, `0600` mode, `fsync`, rename, parent dir `fsync`), refusing symlinked files or parent directories and creating missing parent directories with `0700`.
+- Rejects unknown fields, unsupported `version`, corrupt JSON, and invalid `profile_id` values (`1..64` ASCII `[A-Za-z0-9._-]`, not `"."` or `".."`). Missing or corrupt files fail closed to disabled and ephemeral when launching `SheepShaver`.
+- Dual-config precedence: `supervisor.rs` calls `host_services::apply_webview_launch_env()` (via `apply_host_webview_launch_env_to_command()`) so `host-services.json` overrides stale VM `prefs` entries whenever neither caller `vars` nor ambient environment explicitly overrides them:
+  - When `webview.enabled` is `false`: emits `NS_WEBVIEW=0` so a stale `webview true` in a VM's `prefs` file cannot silently enable Host Web Service.
+  - When `webview.enabled` is `true` with a valid `profile_id`: emits `NS_WEBVIEW=1` and `NS_WEBVIEW_PROFILE_ID=<id>`.
+  - When `webview.enabled` is `true` in ephemeral mode (`profile_id: null` or invalid): emits `NS_WEBVIEW=1` and `NS_WEBVIEW_PROFILE_ID=""` so it overrides any stale `webview_profile` in `prefs`.
+  - `native_launcher.rs` forwards explicit empty `NS_WEBVIEW_PROFILE_ID=""` via `cmd.env("NS_WEBVIEW_PROFILE_ID", "")` while omitting empty `NS_WEBVIEW=""` so an empty caller entry never shadows ambient `NS_WEBVIEW="0"`. Empty `NS_WEBVIEW=""` is treated as unset (matching `host_policy.h::ns_host_parse_bool_env`).
+  - Explicit falsy non-empty `NS_WEBVIEW` values (such as `"0"`, `"false"`, `"no"`) skip attaching `NS_WEBVIEW_PROFILE_ID`.
+- Helper resolution checks `NS_WEBVIEW_HELPER_BIN` first (authoritative when non-empty; no silent fallback), then sibling `sheepstation-web-helper` next to `SheepShaver`, requiring an executable regular file.
+- **Clear Saved Browser Data** invokes `sheepstation-web-helper --delete-profile-id <profile_id>` directly (no shell) with a 10-second bounded `try_wait` timeout and `kill` + `wait` cleanup on timeout. In the desktop app, `clear_host_webview_profile` executes this work asynchronously via `tauri::async_runtime::spawn_blocking` so the main UI thread never stalls.
+- The Settings UI keeps an explicit `hostWebViewProfileDraft` in `AppStore`: typing updates the draft without firing blur saves, validation errors keep the typed draft intact, saves occur only on **Save Profile ID** click or `Enter`, busy guards prevent overlapping mutations (including re-checking `hostWebViewBusy` after confirmation before clearing), and clearing saved browser data targets the saved profile while preserving any unsaved draft.
+
+IPC commands registered in `SheepStation/src-tauri/src/main.rs` and mirrored in `ipc_codegen.rs` and `src/shared/ipc-types.ts`:
+
+- `get_host_webview_settings`: returns `HostWebViewSettingsView { enabled, profileId, helperFound, helperPath }`.
+- `set_host_webview_settings({ enabled, profileId })`: atomically updates `host-services.json` and returns `HostWebViewSettingsView`.
+- `clear_host_webview_profile({ profileId })`: async command that validates `profileId`, runs `sheepstation-web-helper --delete-profile-id <profileId>` on a blocking worker, and returns `HostWebViewSettingsView`.
+
+### Release `.app` Helper Bundling
+
+`SheepStation/tools/package-release.py` parameterizes optional sibling host-service helper discovery, staging, Mach-O rewriting, bottom-up signing, and verification via `HOST_SERVICE_HELPERS`. In PR 1B, it stages optional `sheepstation-web-helper` into `Contents/Helpers/SheepStation Machine.app/Contents/MacOS/`:
+
+- Signed bottom-up with `SheepShaver/src/webview_helper.entitlements` (must carry `com.apple.security.cs.allow-jit` and must not carry `com.apple.security.cs.allow-unsigned-executable-memory`, `com.apple.security.hypervisor`, or media entitlements).
+- Participates in closure, `minos`, GPLv2 dylib, and strict `codesign --verify` checks with no `--deep` signing.
+
 ## Offline Tests
 
 - `make -C SheepShaver host-service-unit-test`: tests `host_policy.h`, `host_guest_mem.h`, `HostServiceRegistry` (including empty-registry fast path, longest-prefix-first matching, restart fallback, and snapshot blocking), and the concurrent reader-writer lifecycle barrier.
 - `make -C SheepShaver host-shm-surface-unit-test`: tests `host_shm_surface.{h,cpp}` (sizing overflow guards, immediate unlink, truncated-fd rejection, NEON/scalar scatter with mid-pixel splits and gap/overflow checks) and `host_helper_supervisor.{h,cpp}` (bounded reaping, FD isolation, env scrubbing, `SIGTERM` unmasking under blocked parent mask, and `0700` `mkdtemp` cleanup).
+- `make -C SheepShaver webview-bridge-unit-test`: tests `webview_bridge.cpp` (`SHEEP-WEBVIEW v1.0` `0xfe67` dispatch, URL scheme/loopback validation, guest memory LowMem and peer-page isolation, and restart teardown).
+- `make -C SheepShaver webview-broker-unit-test`: builds `sheepstation-web-helper` and tests `WebViewBroker` end-to-end against the real `WKWebView` helper (URL blocking, SHM BE ARGB32 frame delivery, input/hover/resize/mute, tab ID reuse within `NS_WEBVIEW_MAX_TABS`, cookie persistence/ephemeral isolation, and zero orphan helpers).
