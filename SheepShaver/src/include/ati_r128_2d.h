@@ -53,6 +53,83 @@ static inline uint32_t ati_r128_gui_bytes_per_pixel(uint32_t gui)
 	}
 }
 
+/* Bytes per pixel for a BITBLT_MULTI between two surfaces of one datatype.
+ * RRG 3-173 datatype 12 is packed YUV 4:2:2, two bytes per pixel, and a
+ * same-type SRCCOPY moves those bytes without looking at them. It is kept out
+ * of ati_r128_gui_bytes_per_pixel() because paints, host data and colour
+ * compares would read an RGB or indexed value into it. Type 11 (the other
+ * 4:2:2 order) has not been seen from a guest, so it stays refused. */
+#define ATI_R128_TYPE_YUV422_YVYU 12u
+static inline uint32_t ati_r128_gui_copy_bytes_per_pixel(uint32_t gui)
+{
+	return ati_r128_gui_dst_type(gui) == ATI_R128_TYPE_YUV422_YVYU
+	    ? 2u : ati_r128_gui_bytes_per_pixel(gui);
+}
+
+/* CNTL_SCALING (0x96) SETTINGS this engine draws: explicit source and
+ * destination pitch/offset plus an explicit scissor (flags 0xb), no brush,
+ * colour source from memory, SRCCOPY, conversion temperature 0 (RRG 3-174: red
+ * at 6500 K, green and blue at 9300 K), and the write-time resets of compare
+ * and write mask (bits 28 and 30). Every bit except the destination datatype is
+ * compared, so another ROP, brush, set of optional
+ * words or conversion temperature is refused instead of drawn as this one.
+ * Destinations are the two seen from a guest: 3 (xRGB1555, "Thousands") and
+ * 6 (xRGB8888, "Millions"). */
+static inline bool ati_r128_gui_yuv_scale_supported(uint32_t gui)
+{
+	const uint32_t type = ati_r128_gui_dst_type(gui);
+	return (gui & ~0x00000f00u) == 0x52cc30fbu && (type == 3u || type == 6u);
+}
+
+/* The eleven CNTL_SCALING body words after SETTINGS. No public document found
+ * describes this packet. The fields come from iMovie 2.0.1's packets, matched
+ * to registers that are documented. From word 4 on, the known ones follow the
+ * address order RRG appendix B.3 gives for SCALE_OFFSET_0, SCALE_PITCH,
+ * SCALE_X_INC, SCALE_Y_INC, SCALE_DST_X_Y and SCALE_DST_HEIGHT_WIDTH, whose
+ * names also give the halves of words 9 and 10. Words marked "exact" are
+ * compared, and any other value is refused:
+ *   0  exact 0x100. In the MISC_3D_STATE_CNTL layout (RRG 3-256) that is
+ *      SCALE_3D_FN = scaling with SCALE_PIX_REP = 0, "blend pixels".
+ *   1  TEX_CNTL: iMovie sends 0 in Millions and 0x100 in Thousands, which is
+ *      DITHER_ENABLE in X.Org's r128_reg.h. Allowed only at 15 bpp.
+ *   2  exact 0, meaning unknown
+ *   3  source datatype, exact 12
+ *   4  source byte offset; 5 source pitch in units of eight pixels
+ *   6  exact 0, meaning unknown
+ *   7,8 source step per destination pixel and row, 16.16
+ *   9  destination X (high half) and Y (low half)
+ *   10 destination height (high half) and width (low half); BITBLT_MULTI has
+ *      these two the other way round */
+#define ATI_R128_SCALE_BODY_WORDS 11u
+struct AtiR128YuvScale {
+	uint32_t src_offset, src_pitch;             /* bytes, pixels */
+	uint32_t dst_offset, dst_pitch, dst_type;   /* bytes, pixels, datatype */
+	uint32_t clip_left, clip_top, clip_right, clip_bottom; /* half-open */
+	uint32_t x_step, y_step;                    /* 16.16 */
+	uint32_t dst_x, dst_y, width, height;
+};
+
+/* Fill the fields a scaling body carries. The caller has already set the source,
+ * destination and destination datatype from SETTINGS. The body names the source a second time and
+ * which copy the chip obeys is unknown, so a disagreement is refused. */
+static inline bool ati_r128_decode_yuv_scale_body(
+    const uint32_t body[ATI_R128_SCALE_BODY_WORDS], struct AtiR128YuvScale *s)
+{
+	if (body[0] != 0x100u || body[2] != 0u ||
+	    (body[1] != 0u && !(body[1] == 0x100u && s->dst_type == 3u)) ||
+	    body[3] != ATI_R128_TYPE_YUV422_YVYU || body[6] != 0u ||
+	    body[4] != s->src_offset || body[5] > 0x3ffu ||
+	    body[5] * 8u != s->src_pitch)
+		return false;
+	s->x_step = body[7];
+	s->y_step = body[8];
+	s->dst_x = body[9] >> 16u;
+	s->dst_y = body[9] & 0xffffu;
+	s->width = body[10] & 0xffffu;
+	s->height = body[10] >> 16u;
+	return true;
+}
+
 /* DEFAULT_OFFSET/DEFAULT_PITCH admission for the generalised engine: the
  * visible-screen base the NDRV always authors (0x8000) and any stride inside
  * the bounds above. Returns the stride in pixels, or 0 to refuse. */

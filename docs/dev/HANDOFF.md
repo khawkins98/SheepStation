@@ -1,15 +1,15 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: a687fb497f13ecbbaf86d67acfee5822b9f091cf -->
+<!-- RIGHT-NOW-VERIFIED-AT: 84eeeadfea5290301bca41a01196a5409d29f5d0 -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC3 was published on 21 December 2026 and is the current public release. RC4 is
-> not tagged or published, and `main` is not frozen. At `a687fb497` (`origin/main`), live guest
+> not tagged or published, and `main` is not frozen. At `84eeeadfe` (`origin/main`), live guest
 > checks in the RC4 release checklist remain `UNMEASURED`.
 > Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline a687fb497f13ecbbaf86d67acfee5822b9f091cf..origin/main
+> git fetch && git log --oneline 84eeeadfea5290301bca41a01196a5409d29f5d0..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -27,10 +27,13 @@
     Speedometer QuickDraw tests).
   - Speedometer 16-bit QuickDraw on the deprecated ATI Rage 128 Pro adapter is ~7% slower than RC3;
     how much the `#273` register-access debug-check removal recovers in Mac OS is `UNMEASURED`.
-  - iMovie 2.0.1 preview pane stays black on the deprecated ATI Rage 128 Pro adapter (known limit;
-    export works and SheepStation Display shows the preview).
+  - iMovie 2.0.1 preview on the deprecated ATI Rage 128 Pro adapter: drawn since the CNTL_SCALING
+    (`0x96`) and packed YUV copy support in the 2D engine. The card's own filter and color matrix are
+    not documented, so exact pixels are `UNMEASURED` against a real Rage 128 Pro.
   - Post-`c084464cc` engine delta (`#273`'s later ATI/MMIO fixes, `#272`, and `#280`) is
     `UNMEASURED` against the published `c084464cc` benchmark rows.
+- **Landed since `a687fb497` (`a687fb497..84eeeadfe`):** RC4 docs refresh (`#291`), the opt-in Host Web
+  Service, and the opt-in Hybrid 1.0 runtime with its approval UI and host worker.
 - **Landed since `28a743057` (`28a743057..a687fb497`, 10 commits):**
   - `#272` (`b0ce23680`): USB 16-bit relative HID mouse axes at 10 ms (`usbmouse16bit=true` default,
     3-byte Boot Protocol preserved, per-Mac 8-bit compatibility toggle, snapshot width check).

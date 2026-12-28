@@ -114,7 +114,7 @@ No runtime optimizations are implemented in this PR. Each item records verified 
 - **Live PR/issue snapshot (2026-12-28):**
   - `#273` (`fix: harden app, MCP and engine ahead of RC4`): **OPEN (`draft=true`)**.
   - `#274` (`docs(bench): publish the RC4 benchmark sweep`): **OPEN (ready for review; waits for `#273`)**.
-  - `#275` (`RC4 benchmark follow-ups`): **OPEN** (tracks iMovie 2.0.1 hang on deprecated ATI Rage 128 Pro, Speedometer 16-bit ~8% gap vs RC3, and default-display timed sweep).
+  - `#275` (`RC4 benchmark follow-ups`): **OPEN** (iMovie 2.0.1 on the deprecated ATI Rage 128 Pro no longer hangs since `#273`, and its preview pane is drawn since `#297`; still tracks Speedometer 16-bit ~8% gap vs RC3, and default-display timed sweep).
 - **`#234` attribution caveat (`VERIFIED`):** `#234` (`b0f0d84c3`) gated three release-hot CPU observers behind `#if NS_ENABLE_DIAGNOSTICS` and inlined dispatch checks. A **release-vs-diagnostics** comparison cannot isolate `#234` because it confounds `#234` with other `NS_ENABLE_DIAGNOSTICS=0` differences. If attribution matters, compare parent and treatment commits in the **same build mode** under `ns-host-lease exclusive`.
 - **Recommended single additional workload:** **CINEBENCH 2003 (OpenGL HW-L)** (already registered/staged as `ClassicBench.cdr`, avoiding duplication of `#274`/`#275` sweeps). Unlike Quake III `demo001`, it exercises fixed-function lighting, matrix round-trips, and four currently unhandled GL selectors (`glHint` 132, `glLightf` 154, `glLineStipple` 158, `glPolygonStipple` 239; [`SHEEPSTATION-DISPLAY-W2-OPENGL.md`](SHEEPSTATION-DISPLAY-W2-OPENGL.md) section 6).
 - **Concrete measurement plan:**
