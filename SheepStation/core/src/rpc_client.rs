@@ -525,6 +525,15 @@ impl GuestAgentRequest {
         Self::target_verb("activate", name, creator)
     }
 
+    pub fn get_finder_selection(nonce: &str) -> Self {
+        Self {
+            verb: "get_finder_selection".to_string(),
+            nonce: Some(nonce.to_string()),
+            timeout_ms: None,
+            args: None,
+        }
+    }
+
     pub fn list_finder_windows(max_windows: Option<u8>) -> Self {
         let args = max_windows.map(|m| {
             let mut map = serde_json::Map::new();
@@ -582,8 +591,69 @@ pub struct GuestAgentReply {
     pub detail: String,
 }
 
+/// Cooperative diagnostics scoped to a single mounted volume and sample.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinderSelectionItem {
+    #[serde(rename = "vRefNum")]
+    pub v_ref_num: i16,
+    #[serde(rename = "parID")]
+    pub parent_id: i32,
+    pub name: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CooperativeSelection {
+    Complete(Vec<FinderSelectionItem>),
+    Empty,
+    Partial(Vec<FinderSelectionItem>),
+    Unavailable,
+    Error,
+}
+
 #[allow(dead_code)]
 impl GuestAgentReply {
+    /// Keep the envelope for outcome, detail and raw OS error. Never a gate witness.
+    pub fn finder_selection(&self, nonce: &str) -> Result<CooperativeSelection, RpcReadError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Payload {
+            selection: Vec<FinderSelectionItem>,
+            count: u8,
+            truncated: bool,
+        }
+
+        let invalid = || RpcReadError::InvalidPayload("invalid Finder selection".into());
+        if !self.is_cooperative_only() || nonce.is_empty() || self.nonce != nonce
+            || self.ok != (self.outcome == GuestAgentOutcome::Ok)
+        {
+            return Err(invalid());
+        }
+        if !self.ok {
+            return Ok(if self.outcome == GuestAgentOutcome::GuestError {
+                CooperativeSelection::Error
+            } else {
+                CooperativeSelection::Unavailable
+            });
+        }
+        let data: Payload = serde_json::from_value(self.result.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if self.os_err != Some(0) || data.count > 32 || data.count as usize != data.selection.len()
+            || data.selection.iter().any(|item| !(1..=63).contains(&item.name.chars().count()))
+            || 8 + data.selection.iter().map(|item| 7 + item.name.chars().count()).sum::<usize>() > 2048
+        {
+            return Err(invalid());
+        }
+        Ok(if data.truncated {
+            CooperativeSelection::Partial(data.selection)
+        } else if data.count == 0 {
+            CooperativeSelection::Empty
+        } else {
+            CooperativeSelection::Complete(data.selection)
+        })
+    }
+
+
     pub fn is_cooperative_only(&self) -> bool {
         self.trust == "guest-cooperative"
     }
@@ -3732,6 +3802,23 @@ mod tests {
             assert!(client.get_vm_sleep().is_err());
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn guest_agent_selection_requires_a_complete_matching_reply() {
+        let request = GuestAgentRequest::get_finder_selection("trial");
+        assert_eq!(request.verb, "get_finder_selection");
+        assert!(request.args.is_none());
+        let mut reply: GuestAgentReply = serde_json::from_str(
+            r#"{"trust":"guest-cooperative","nonce":"trial","outcome":"ok","ok":true,"os_err":0,"result":{"count":0,"truncated":false,"selection":[]}}"#
+        ).unwrap();
+        assert_eq!(reply.finder_selection("trial").unwrap(), CooperativeSelection::Empty);
+        assert!(reply.finder_selection("old").is_err());
+        let result = reply.result.as_mut().unwrap();
+        result["truncated"] = true.into();
+        assert_eq!(reply.finder_selection("trial").unwrap(), CooperativeSelection::Partial(vec![]));
+        reply.result.as_mut().unwrap()["count"] = 1.into();
+        assert!(reply.finder_selection("trial").is_err());
     }
 
     #[test]
