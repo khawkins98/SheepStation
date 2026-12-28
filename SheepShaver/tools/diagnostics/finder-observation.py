@@ -15,7 +15,7 @@ import tempfile
 import time
 
 import apm
-from sse2e import finder, inspect_ui, menus
+from sse2e import finder, guards, inspect_ui, menus, waits
 from sse2e.driver import UiDriver
 from sse2e.session import GuestSession
 
@@ -145,7 +145,15 @@ def observe(session, work, args):
     read("agent")
     if args.list_view:
         menus.select_menu(driver, "View", "as List")
-        sample("list")
+        view = sample("list")["snapshot"]["menuBar"]["menus"]
+        if not any(
+            item.get("markChar")
+            for m in view
+            if m["title"] == "View"
+            for item in m["items"]
+            if item.get("text") == "as List"
+        ):
+            raise RuntimeError("list view not observed")
     console.key("super-a")
     time.sleep(0.6)
     read("all")
@@ -166,7 +174,12 @@ def observe(session, work, args):
             timeout=3,
             capture_bundle_on_failure=False,
         )
-    except TimeoutError:
+    except waits.WaitTimeoutError:
+        still = driver.snapshot()
+        if not finder.front_window_matches(still, title="Zprobe") or still.find(
+            title="Alpha", visible=True
+        ):
+            raise RuntimeError("suppressed Open inconclusive")
         read("still-closed")
     else:
         raise RuntimeError("suppressed Open produced a target")
@@ -194,18 +207,50 @@ def observe(session, work, args):
     console.key("x")
     time.sleep(1)
     console.key("super-s")
-    driver.wait_for(lambda snap: snap.front_window_is_dialog_record)
+
+    def dialog_with(snap, label):
+        win = snap.front_dialog()
+        return (
+            snap.foreground_process
+            and snap.foreground_process.named("SimpleText")
+            and win
+            and win.active
+            and any(it.text == label and it.actionable for it in win.items)
+        )
+
+    # Save and discard dialogs are the intended subjects. Keep health guards
+    # active and identify the expected SimpleText dialog before addressing it.
+    expected_dialog = guards.GuardPipeline(
+        [guards.DSErrGuard(), guards.DiskRepairGuard()]
+    )
+    driver.wait_for(
+        lambda snap: dialog_with(snap, "Save"), guards_pipeline=expected_dialog
+    )
     pairs("dialog", "z")
     console.key("esc")
-    time.sleep(1)
+    driver.wait_for(
+        lambda snap: (
+            snap.foreground_process
+            and snap.foreground_process.named("SimpleText")
+            and snap.front_window()
+            and snap.front_window().title == "untitled"
+        ),
+        guards_pipeline=expected_dialog,
+    )
     console.key("super-q")
-    time.sleep(1)
+    driver.wait_for(
+        lambda snap: dialog_with(snap, "Don’t Save") or dialog_with(snap, "Don't Save"),
+        guards_pipeline=expected_dialog,
+    )
     console.key("super-d")
     driver.wait_for(
-        lambda snap: snap.foreground_process and snap.foreground_process.named("Finder")
+        lambda snap: (
+            snap.foreground_process and snap.foreground_process.named("Finder")
+        ),
+        guards_pipeline=expected_dialog,
     )
     console.key("super-alt-w")
-    driver.wait_for(finder.is_desktop_front)
+    driver.wait_for(finder.is_desktop_front, guards_pipeline=expected_dialog)
     read("desktop")
 
 
