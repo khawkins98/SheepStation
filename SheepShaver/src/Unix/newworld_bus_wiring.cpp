@@ -6242,7 +6242,7 @@ void ns_newworld_bringup_bus(bool display_device_on,
 		if (usb_on && usb_hid_mouse_on) {
 			// Prime the process latch before publishing OHCI. Transfer callbacks
 			// run under the region lock and must never initialize it or log.
-			const bool wide = usb_hid_mouse_wide();
+			const bool wide = usb_hid_mouse_wide(PrefsFindBool("usbmouse16bit"));
 			fprintf(stderr, "[USB-HID] hid16=%d (NS_USB_HID_16BIT)\n", wide);
 			usb_hid_apply_diagnostic_identity();
 		}

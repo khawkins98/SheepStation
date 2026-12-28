@@ -542,6 +542,7 @@ export function bindSettingsInputEvents(): void {
         "setting-mousewheellines": ["mousewheellines", (v) => v],
         "setting-mousegrabscale": ["mousegrabscale", (v) => String(normalizeMouseGrabScale(v))],
         "setting-mousegrabramp": ["mousegrabramp", (v) => v],
+        "setting-usbmouse16bit": ["usbmouse16bit", (v) => (v === "false" ? "false" : "true")],
         "setting-mousebus": ["mousebus", (v) => (v === "adb" || v === "usb" ? v : "auto")],
         "setting-adbpollhz": ["adbpollhz", (v) => String(normalizeAdbPollHz(v))],
         "setting-swap_opt_cmd": ["swap_opt_cmd", (v) => v],

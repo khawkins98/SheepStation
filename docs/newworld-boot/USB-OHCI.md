@@ -35,7 +35,9 @@ HcCommandStatus write-to-set behavior, CurrentED/CLF resumption, the full three-
 DelayInterrupt counter, and ACKed short-packet toggle carry.
 
 Mac OS 9.2.2 uses signed 16-bit relative axes at the same 10 ms interval (#270).
-Set `NS_USB_HID_16BIT=0` before launch for the legacy three-byte descriptor layout.
+Choose **8-bit (compatibility)** in Mouse & Keyboard (`usbmouse16bit false`) for
+the legacy three-byte layout. An explicit `NS_USB_HID_16BIT` overrides that
+preference at launch. Only the literal value `0` selects 8-bit reports.
 Snapshot restore requires matching descriptor widths, including in Boot Protocol.
 Use the rollback setting for legacy UHM0 v1 snapshots.
 

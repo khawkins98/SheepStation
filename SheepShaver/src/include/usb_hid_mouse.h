@@ -153,11 +153,13 @@ enum { UHM_AXIS_OFFSET = 38, UHM_WIDE_DESC_LEN = UHM_AXIS_OFFSET + sizeof(uhm_wi
 
 /* External inline linkage shares one latch across OHCI and snapshot translation
  * units. A reset or SET_PROTOCOL must never change the enumerated endpoint. */
-inline bool usb_hid_mouse_wide()
+inline bool usb_hid_mouse_wide(bool guest_preference = true)
 {
-	static const bool enabled = [] {
+	// Startup supplies the per-Mac choice before publishing OHCI. Explicit
+	// diagnostic overrides win for same-binary comparisons.
+	static const bool enabled = [guest_preference] {
 		const char *value = getenv("NS_USB_HID_16BIT");
-		return !value || strcmp(value, "0") != 0;
+		return value ? strcmp(value, "0") != 0 : guest_preference;
 	}();
 	return enabled;
 }
