@@ -20,6 +20,7 @@
 #include "rom_patches.h"
 #include "thunks.h"
 #include "emul_op.h"
+#include "host_service.h"
 
 #include "machine_profile.h"
 #include "newworld_machine.h"
@@ -1258,6 +1259,8 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	// GPU context and drawable state live in the host process, outside the snapshot.
 	if (ns_unclassic_snapshot_blocked())
 		return fail("Turn off UnClassic before saving a session.");
+	if (const char *reason = ns_host_services().snapshot_block_reason(false))
+		return fail(reason);
 	if (OpenGLSpikeEnabled())
 		return fail("Hosted OpenGL is enabled. Turn it off before saving a session.");
 #endif
@@ -1685,6 +1688,11 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 #if EMULATED_PPC
 	if (ns_unclassic_snapshot_blocked()) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Turn off UnClassic before restoring a session.\n");
+		return false;
+	}
+	if (const char *reason = ns_host_services().snapshot_block_reason(true)) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=%s\n", reason);
+		fflush(stderr);
 		return false;
 	}
 	if (OpenGLSpikeEnabled()) {

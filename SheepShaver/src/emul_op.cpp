@@ -89,6 +89,7 @@ extern uint64_t ns_station_ata_capacity(bool *);
 #endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "guest_agent_bridge.h"	// Issue #159: cooperative Guest Agent bridge over 0xfe67
+#include "host_service.h"	// Shared BootEpoch and OP_DEBUG_STR (0xfe67) host service registry
 #include "newworld_ram_capacity.h"	// SheepShaverParseRamSizePref()
 #include "ns_diagnostics_gate.h"
 #if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
@@ -479,6 +480,7 @@ extern "C" void EmulOpResetGuestServices(void)
 	unclassic.set_mem_ops(uc3_make_mem_ops());
 	uc3_mem_ops_wired = true;
 	unclassic.reset();
+	ns_host_services().reset_on_guest_restart();
 	ns_guest_agent_sync_config_once();
 	ns_guest_agent_reset_guest_session();
 #if defined(__APPLE__)
@@ -3817,6 +3819,36 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				r->d[2] = (uint32_t)py;
 				r->d[3] = 0x50545231u; /* 'PTR1' */
 				break;
+			}
+			/* Registered opt-in host services on OP_DEBUG_STR (0xfe67).
+			 * With zero services registered, dispatch_0xfe67 returns false via an
+			 * atomic fast path without invoking the context lambda or locking. */
+			{
+				Uc3GuestMemOps host_svc_mem_ops{};
+#ifdef __APPLE__
+				Uc3PeerPageFilter host_svc_uc_pages;
+#endif
+				uint32_t host_svc_d[4] = {};
+				if (ns_host_services().dispatch_0xfe67(
+				        str, pstr_len,
+				        [&]() -> HostServiceDispatchCtx {
+					        host_svc_mem_ops = uc3_make_mem_ops();
+					        if (!uc3_mem_ops_wired) {
+						        unclassic.set_mem_ops(host_svc_mem_ops);
+						        uc3_mem_ops_wired = true;
+					        }
+#ifdef __APPLE__
+					        unclassic.collectActivePeerPages(host_svc_uc_pages);
+					        return HostServiceDispatchCtx(&host_svc_mem_ops, &host_svc_uc_pages);
+#else
+					        return HostServiceDispatchCtx(&host_svc_mem_ops, nullptr);
+#endif
+				        },
+				        host_svc_d)) {
+					for (int i = 0; i < 4; ++i)
+						r->d[i] = host_svc_d[i];
+					break;
+				}
 			}
 			if (PrefsFindBool("nogui"))
 				WarningAlert(str);
