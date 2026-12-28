@@ -38,6 +38,98 @@ def fixture(work, agent):
     return disc
 
 
+def passive_trials(driver, session, console, work, args, log):
+    """Fixed Zprobe layout only. No Finder Apple events, no activation from a read."""
+    from PIL import Image, ImageChops
+    from sse2e import finder_shadow, uidump
+
+    if args.list_view:
+        menus.select_menu(driver, "View", "as List")
+
+    def ready(snap):
+        view = snap.menu_bar.menu("View") if snap.menu_bar else None
+        listing = view.item("as List") if view else None
+        return (uidump.qualified_finder_owner(snap)
+                and finder.front_window_matches(snap, title="Zprobe")
+                and listing is not None and bool(listing.mark_char) == args.list_view)
+
+    initial = driver.wait_for(ready, step="Zprobe view")
+    window = initial.front_window()
+    bounds = window.content_bounds
+    if (bounds.left, bounds.top, bounds.right, bounds.bottom) != (13, 47, 417, 265):
+        raise RuntimeError("unqualified Zprobe geometry")
+
+    def context():
+        snap = driver.snapshot()
+        front = snap.front_window()
+        if (not ready(snap) or front._d["ptr"] != window._d["ptr"]
+                or front.content_bounds != bounds
+                or snap.foreground_process.psn != initial.foreground_process.psn):
+            raise RuntimeError("Zprobe focus or geometry changed")
+        return snap
+
+    def capture(label):
+        path = work / (label + ".png")
+        console.capture(str(path))
+        with Image.open(path) as image:
+            if image.size != (640, 480):
+                raise RuntimeError("unqualified Zprobe screen")
+            return image.convert("L")
+
+    # Measured regions and changed-pixel counts on the stock 9.2.2 fixture.
+    # Reject other views, themes and partial highlights instead of guessing.
+    if args.list_view:
+        boxes = [(33, y, 100, y + 19) for y in (88, 107, 126)]
+        counts = (566, 618, 488)
+        points = [(55, y) for y in (97, 117, 136)]
+    else:
+        boxes = [(x - 25, 72, x + 25, 121) for x in (44, 173, 301)]
+        counts = (1072, 1124, 994)
+        points = [(x, 86) for x in (44, 173, 301)]
+    names = ("Alpha", "Alpine", "Beta")
+    context()
+    console.click(203, 197)
+    blank = capture("blank")
+    for trial in range(args.pairs):
+        for step, indices in (("alpha", (0,)), ("shift", (0, 1)), ("all", (0, 1, 2)),
+                              ("clear", ()), ("beta", (2,)), ("reset", ())):
+            label = f"{trial}-{step}"
+            context()
+            if step == "all":
+                console.key("super-a")
+            elif step == "shift":
+                console.key_down("shift")
+                try:
+                    console.click(*points[1])
+                finally:
+                    console.key_up("shift")
+            else:
+                console.click(*(points[indices[0]] if indices else (203, 197)))
+
+            def drawn():
+                diff = ImageChops.difference(blank, capture(label))
+                return all(sum(diff.crop(box).histogram()[1:]) == (counts[i] if i in indices else 0)
+                           for i, box in enumerate(boxes))
+
+            waits.wait_until(drawn, step=label, timeout=10, session=session)
+            before = context()
+            obs = (finder_shadow.observe(session, before, deadline=time.monotonic() + 2.0)
+                   if args.passive else None)
+            after = context()
+            if (not after.nonce or after.nonce == before.nonce
+                    or after.raw["ticks"] < before.raw["ticks"] or not drawn()):
+                raise RuntimeError(f"unstable pixels or context during {label}")
+            expected = {names[i] for i in indices}
+            match = None
+            if obs and obs.selection is not None:
+                items = obs.selection.items
+                match = (obs.selection.parent_id == 2
+                         and {i.name: i.catalog_id for i in items} == dict(zip(names, (16, 18, 20)))
+                         and {i.name for i in items if i.selected} == expected)
+            log(label=label, visible=sorted(expected), memory_matches=match,
+                status=obs.status if obs else "visual-only", elapsed_ms=obs.elapsed_ms if obs else None)
+
+
 def observe(session, work, args):
     session.start()
     deadline = time.monotonic() + 150
@@ -47,10 +139,11 @@ def observe(session, work, args):
             raise TimeoutError("desktop")
         time.sleep(0.5)
     rpc = session.attach_rpc()
-    rec = inspect_ui.inspect_rpc(
-        rpc, out=work / "absent.png", foreground=True, selection=True
-    )
-    (work / "absent.json").write_text(json.dumps(rec))
+    if not (args.passive or args.visual_only):
+        rec = inspect_ui.inspect_rpc(
+            rpc, out=work / "absent.png", foreground=True, selection=True
+        )
+        (work / "absent.json").write_text(json.dumps(rec))
     console = session.attach_console()
     driver = UiDriver(
         session=session,
@@ -137,6 +230,8 @@ def observe(session, work, args):
 
     finder.close_to_desktop(driver)
     finder.open_item(driver, "Zprobe", parent_title="Desktop", timeout=30)
+    if args.passive or args.visual_only:
+        return passive_trials(driver, session, console, work, args, log)
     sample("root")
     if args.disabled or args.agent is None:
         return
@@ -272,7 +367,12 @@ def main():
     parser.add_argument("--vm-off", action="store_true")
     parser.add_argument("--list-view", action="store_true")
     parser.add_argument("--disabled", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--passive", action="store_true", help="compare memory with fixture highlights")
+    modes.add_argument("--visual-only", action="store_true", help="run just the fixture pixel controls")
     args = parser.parse_args()
+    if args.agent and (args.passive or args.visual_only):
+        parser.error("passive and visual trials require the three-folder fixture without an agent")
     work = Path(tempfile.mkdtemp(prefix="finder-observation-")).resolve()
     print(work)
     disc = fixture(work, args.agent.resolve() if args.agent else None)
@@ -283,7 +383,7 @@ def main():
         NS_SDL_HIDE_WINDOW="1",
         NS_M18_GUEST_VM_OFF=str(int(args.vm_off)),
     )
-    if not args.disabled:
+    if not (args.disabled or args.passive or args.visual_only):
         env.update(NS_GUEST_AGENT_ARM="1", NS_GUEST_AGENT_NONCE=secrets.token_hex(16))
     (work / "ui").mkdir()
     session = GuestSession(
