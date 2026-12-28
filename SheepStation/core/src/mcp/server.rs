@@ -2,7 +2,7 @@
 
 use crate::mcp::audit::{ensure_private_dir, summarize_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore};
-use crate::mcp::consent::ConsentBroker;
+use crate::mcp::consent::{ConsentBroker, McpCapability};
 use crate::mcp::control::{ControlCoordinator, PressedInputState};
 use crate::mcp::redact::{scrub_host_paths, scrub_host_paths_bounded};
 use crate::mcp::tools::{
@@ -1124,6 +1124,30 @@ impl McpRuntime {
             );
         }
         Ok(removed)
+    }
+
+    /// Take back one capability on one Mac. The client stays paired and connected; work in
+    /// progress that relies on the grant stops at its next step.
+    pub fn revoke_client_grant(
+        &self,
+        client_id: &str,
+        vm_id: &str,
+        capability: McpCapability,
+    ) -> Result<(), String> {
+        // Saving can fail after the grant is already gone from memory, so clean up first.
+        let saved = self.clients.revoke_client_grant(client_id, vm_id, capability);
+        // Only input leaves something behind, such as a held button. The other capabilities
+        // share the lease, so taking it for them would stop typing the client may still do.
+        if capability == McpCapability::ControlInput {
+            let (had_lease, pressed) = self.control.stop_client_control(vm_id, client_id);
+            let backend = self.backend.lock().ok().and_then(|g| g.clone());
+            if let Some(backend) = backend.filter(|_| had_lease) {
+                let _ = backend.input_gesture(vm_id, &json!({ "action": "cancel" }));
+                release_pressed_inputs(&*backend, vm_id, pressed);
+                backend.sync_chrome_indicator(vm_id);
+            }
+        }
+        saved
     }
 
     pub fn rotate_client_token(

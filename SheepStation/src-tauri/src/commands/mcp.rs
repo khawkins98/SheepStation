@@ -503,10 +503,7 @@ pub fn mcp_revoke_client_grant(
     let result: Result<_, String> = (|| {
         let cap = McpCapability::parse(&capability)
             .ok_or_else(|| format!("Unknown capability '{capability}'"))?;
-        state
-            .mcp
-            .clients
-            .revoke_client_grant(&client_id, &vm_id, cap)
+        state.mcp.revoke_client_grant(&client_id, &vm_id, cap)
     })();
     result.map_err(CommandError::from)
 }

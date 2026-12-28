@@ -913,7 +913,15 @@ pub fn dispatch_tool_call(
                 ensure_consent(services, client, &summary, cap, disconnected)?;
             }
             check_connection(disconnected)?;
-            execute_mac_tool(services, client, session, &meta, &summary, arguments, disconnected)
+            let reply =
+                execute_mac_tool(services, client, session, &meta, &summary, arguments, disconnected)?;
+            // Do not hand over what was read if the user withdrew permission meanwhile.
+            // Lifecycle is exempt: restart and shutdown themselves clear session grants, and the
+            // client should still learn that they were done.
+            if let Some(cap) = meta.capability.filter(|cap| *cap != McpCapability::Lifecycle) {
+                check_still_granted(services, client, vm_id, cap)?;
+            }
+            Ok(reply)
         } else {
             execute_list_macs(services)
         }
@@ -1282,6 +1290,23 @@ impl Drop for PressedInputGuard<'_> {
     }
 }
 
+fn check_still_granted(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    vm_id: &str,
+    capability: McpCapability,
+) -> Result<(), ToolError> {
+    if services.clients.check_grant(&client.client_id, vm_id, capability) == GrantStatus::Allowed {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        MCP_ERR_CONSENT,
+        "consent-revoked",
+        format!("Permission '{}' was withdrawn", capability.display_name()),
+    ))
+}
+
+/// Run between the steps of `control_input` tools, and only those: it checks that grant.
 fn abort_if_paused_or_stale(
     services: &ToolServices,
     client: &AuthenticatedClient,
@@ -1302,6 +1327,7 @@ fn abort_if_paused_or_stale(
     if let Some(reason) = services.control.pause_reason(vm_id) {
         return Err(ToolError::new(MCP_ERR_PAUSED_BY_USER, "paused-by-user", reason));
     }
+    check_still_granted(services, client, vm_id, McpCapability::ControlInput)?;
     if !services
         .control
         .client_holds_control(vm_id, &client.client_id)
@@ -2191,7 +2217,9 @@ fn execute_mac_tool(
                         || services.control.is_paused_by_user(vm_id)
                         || !services
                             .clients
-                            .is_client_token_current(&client.client_id, &client.token_sha256);
+                            .is_client_token_current(&client.client_id, &client.token_sha256)
+                        || check_still_granted(services, client, vm_id, McpCapability::ControlInput)
+                            .is_err();
                     if should_cancel && !cancel_sent {
                         cancel_sent = true;
                         drop(finished);

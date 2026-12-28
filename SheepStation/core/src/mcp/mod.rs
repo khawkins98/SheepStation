@@ -84,6 +84,8 @@ mod tests {
         gesture_run_started: Option<Arc<(Mutex<bool>, Condvar)>>,
         gesture_run_release: Option<Arc<(Mutex<bool>, Condvar)>>,
         gesture_cancel_seen: bool,
+        on_gesture_run: Option<Arc<dyn Fn() + Send + Sync>>,
+        on_capture: Option<Arc<dyn Fn() + Send + Sync>>,
         control: Option<Arc<ControlCoordinator>>,
     }
 
@@ -147,6 +149,8 @@ mod tests {
                     gesture_run_started: None,
                     gesture_run_release: None,
                     gesture_cancel_seen: false,
+                    on_gesture_run: None,
+                    on_capture: None,
                     control: None,
                 },
             );
@@ -203,6 +207,8 @@ mod tests {
                     gesture_run_started: None,
                     gesture_run_release: None,
                     gesture_cancel_seen: false,
+                    on_gesture_run: None,
+                    on_capture: None,
                     control: None,
                 },
             );
@@ -359,6 +365,10 @@ mod tests {
         }
 
         fn capture_frame(&self, vm_id: &str) -> Result<CapturedFrame, ToolError> {
+            let callback = self.vms.lock().unwrap().get_mut(vm_id).unwrap().on_capture.take();
+            if let Some(callback) = callback {
+                callback();
+            }
             let mut guard = self.vms.lock().unwrap();
             let vm = guard.get_mut(vm_id).unwrap();
             let w = vm.session.canvas_size.0 as u32;
@@ -459,7 +469,7 @@ mod tests {
 
         fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
             let action = plan.get("action").and_then(|v| v.as_str()).unwrap_or("run");
-            let (started_gate, release_gate) = {
+            let (on_run, started_gate, release_gate) = {
                 let mut guard = self.vms.lock().unwrap();
                 let Some(vm) = guard.get_mut(vm_id) else {
                     return Err(ToolError::stale("stale-session", "Unknown Mac"));
@@ -501,12 +511,17 @@ mod tests {
                     }));
                 }
                 vm.gesture_cancel_seen = false;
+                let on_run = vm.on_gesture_run.take();
                 (
+                    on_run,
                     vm.gesture_run_started.clone(),
                     vm.gesture_run_release.clone(),
                 )
             };
 
+            if let Some(callback) = on_run {
+                callback();
+            }
             if let Some(gate) = started_gate {
                 let (lock, cv) = &*gate;
                 *lock.lock().unwrap() = true;
@@ -3419,5 +3434,84 @@ mod tests {
         assert_eq!(call("input_pointer", input)["error"]["data"]["reason"], "input-observer-unavailable");
         rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn revoking_one_grant_stops_the_work_using_it() {
+        for case in ["type_text", "input_gesture", "capture_frame"] {
+            let dir = temp_mcp_dir("revoke-grant");
+            let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            for cap in McpCapability::ALL {
+                rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                    ConsentDecision::AllowAlways).unwrap();
+            }
+            let (hook_rt, hook_id) = (rt.clone(), rec.client_id.clone());
+            let revoke = move |cap| {
+                hook_rt.revoke_client_grant(&hook_id, "mac-1", cap).unwrap();
+            };
+            let args = {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                match case {
+                    "type_text" => {
+                        vm.on_key_down = Some(Arc::new(move || revoke(McpCapability::ControlInput)));
+                        json!({ "vm_id": "mac-1", "text": "ABCDEFGH" })
+                    }
+                    "input_gesture" => {
+                        // The run blocks until the cancel arrives.
+                        vm.gesture_run_release = Some(Arc::new((Mutex::new(false), Condvar::new())));
+                        vm.on_gesture_run = Some(Arc::new(move || revoke(McpCapability::ControlInput)));
+                        json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })
+                    }
+                    _ => {
+                        vm.on_capture = Some(Arc::new(move || revoke(McpCapability::ShareScreen)));
+                        json!({ "vm_id": "mac-1" })
+                    }
+                }
+            };
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let started = std::time::Instant::now();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": case, "arguments": args }
+            }));
+            assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{case}: {reply}");
+            assert!(started.elapsed() < Duration::from_secs(3), "{case}");
+            {
+                let vms = backend.vms.lock().unwrap();
+                assert_balanced_key_edges(&vms["mac-1"].pressed_keys);
+                assert!(vms["mac-1"].pressed_keys.len() <= 2, "typing went on after the revoke");
+            }
+            // Only the one grant went: the client stays paired and connected.
+            let status = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "get_vm_status", "arguments": { "vm_id": "mac-1" } }
+            }));
+            assert!(status.get("result").is_some(), "{status}");
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn revoking_control_releases_a_button_the_client_left_down() {
+        let rt = McpRuntime::open_ephemeral();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        let (rec, _) = rt.clients.pair_client("Holder").unwrap();
+        rt.control.acquire_for_tool("mac-1", &rec.client_id, "Holder", true).unwrap();
+        rt.control.record_button_state("mac-1", &rec.client_id, 0, true);
+        rt.revoke_client_grant(&rec.client_id, "mac-1", McpCapability::ObserveUi).unwrap();
+        assert!(backend.vms.lock().unwrap()["mac-1"].pressed_buttons.is_empty());
+        rt.revoke_client_grant("someone-else", "mac-1", McpCapability::ControlInput).unwrap();
+        assert!(rt.control.client_holds_control("mac-1", &rec.client_id));
+        rt.revoke_client_grant(&rec.client_id, "mac-1", McpCapability::ControlInput).unwrap();
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_buttons, vec![(0, false)]);
+        assert!(!rt.control.client_holds_control("mac-1", &rec.client_id));
+        rt.shutdown();
     }
 }

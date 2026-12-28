@@ -535,21 +535,34 @@ impl ControlCoordinator {
 
     /// Take the lease away. Any user pause stays in force.
     pub fn stop_vm_control(&self, vm_id: &str) -> (bool, PressedInputState) {
-        self.remove_lease(vm_id, false)
+        self.remove_lease(vm_id, None, false)
     }
 
     /// The user's Stop Control: take the lease away and leave the Mac paused in one step, so
     /// a client that still has its grant cannot slip back in by reconnecting.
     pub fn stop_and_pause(&self, vm_id: &str) -> (bool, PressedInputState) {
-        self.remove_lease(vm_id, true)
+        self.remove_lease(vm_id, None, true)
     }
 
-    fn remove_lease(&self, vm_id: &str, pause: bool) -> (bool, PressedInputState) {
+    /// Take the lease away only if `client_id` holds it, paused or not.
+    pub fn stop_client_control(&self, vm_id: &str, client_id: &str) -> (bool, PressedInputState) {
+        self.remove_lease(vm_id, Some(client_id), false)
+    }
+
+    fn remove_lease(
+        &self,
+        vm_id: &str,
+        only_client: Option<&str>,
+        pause: bool,
+    ) -> (bool, PressedInputState) {
         let (removed, changed, pressed) = {
             let mut st = self
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
+            if only_client.is_some_and(|id| st.leases.get(vm_id).is_none_or(|e| e.client_id != id)) {
+                return (false, PressedInputState::default());
+            }
             let paused = pause && st.pause_manually(vm_id, STOP_PAUSE_REASON);
             let pressed = Self::drain_vm(&mut st, vm_id);
             let removed = st.leases.remove(vm_id).is_some();
