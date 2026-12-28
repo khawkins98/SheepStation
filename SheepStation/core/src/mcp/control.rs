@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_USER_PAUSE_QUIET_WINDOW: Duration = Duration::from_secs(5);
@@ -121,6 +121,28 @@ pub struct ControlCoordinator {
     state: Mutex<LeaseState>,
     quiet_window: Duration,
     on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Mac id to the number of clean-ups still talking to its engine.
+    cleanups: Mutex<HashMap<String, usize>>,
+    cleanup_done: Condvar,
+}
+
+/// Held while input taken from a client is being released in the engine.
+pub struct PendingCleanup {
+    control: Arc<ControlCoordinator>,
+    vm_id: String,
+}
+
+impl Drop for PendingCleanup {
+    fn drop(&mut self) {
+        let mut cleanups = self.control.lock_cleanups();
+        if let Some(count) = cleanups.get_mut(&self.vm_id) {
+            *count -= 1;
+            if *count == 0 {
+                cleanups.remove(&self.vm_id);
+            }
+        }
+        self.control.cleanup_done.notify_all();
+    }
 }
 
 pub struct ActiveGesture<'a> {
@@ -156,7 +178,28 @@ impl ControlCoordinator {
             state: Mutex::new(LeaseState::default()),
             quiet_window,
             on_change: Mutex::new(None),
+            cleanups: Mutex::new(HashMap::new()),
+            cleanup_done: Condvar::new(),
         }
+    }
+
+    fn lock_cleanups(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.cleanups.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Begin before taking control away, so that whoever gets it next sees the clean-up.
+    pub fn begin_cleanup(self: &Arc<Self>, vm_id: &str) -> PendingCleanup {
+        *self.lock_cleanups().entry(vm_id.to_string()).or_default() += 1;
+        PendingCleanup { control: Arc::clone(self), vm_id: vm_id.to_string() }
+    }
+
+    /// Whether every clean-up for `vm_id` finished within `timeout`.
+    pub fn wait_for_cleanup(&self, vm_id: &str, timeout: Duration) -> bool {
+        let (_guard, result) = self
+            .cleanup_done
+            .wait_timeout_while(self.lock_cleanups(), timeout, |c| c.contains_key(vm_id))
+            .unwrap_or_else(|poison| poison.into_inner());
+        !result.timed_out()
     }
 
     pub fn set_on_change(&self, cb: impl Fn() + Send + Sync + 'static) {

@@ -95,9 +95,23 @@ mod tests {
 
     struct FakeBackend {
         vms: Mutex<HashMap<String, FakeVmState>>,
+        /// While set, each call blocks this long, and fails if that is long enough to time out.
+        hang: Mutex<Option<Duration>>,
+        hung_calls: AtomicU64,
     }
 
     impl FakeBackend {
+        fn wait_if_hung(&self) -> Result<(), ToolError> {
+            let hang = *self.hang.lock().unwrap();
+            let Some(hang) = hang else { return Ok(()) };
+            self.hung_calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(hang);
+            if hang < crate::mcp::tools::ENGINE_HUNG_AFTER {
+                return Ok(());
+            }
+            Err(ToolError::internal("engine timed out"))
+        }
+
         fn new() -> Self {
             let mut vms = HashMap::new();
             vms.insert(
@@ -224,6 +238,8 @@ mod tests {
             );
             Self {
                 vms: Mutex::new(vms),
+                hang: Mutex::new(None),
+                hung_calls: AtomicU64::new(0),
             }
         }
     }
@@ -448,6 +464,7 @@ mod tests {
         }
 
         fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
+            self.wait_if_hung()?;
             let callback = {
                 let mut guard = self.vms.lock().unwrap();
                 let mut cb = None;
@@ -483,6 +500,7 @@ mod tests {
         }
 
         fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+            self.wait_if_hung()?;
             let action = plan.get("action").and_then(|v| v.as_str()).unwrap_or("run");
             let (on_run, started_gate, release_gate) = {
                 let mut guard = self.vms.lock().unwrap();
@@ -692,6 +710,9 @@ mod tests {
         }
 
         fn sync_chrome_indicator(&self, vm_id: &str) {
+            if self.wait_if_hung().is_err() {
+                return;
+            }
             if let Ok(mut guard) = self.vms.lock() {
                 if let Some(vm) = guard.get_mut(vm_id) {
                     vm.chrome_syncs += 1;
@@ -3868,6 +3889,87 @@ mod tests {
         assert!(leaks.is_empty(), "typed text logged: {leaks:#?}");
         assert!(log.lines().count() >= 3 * shapes.len(), "the calls themselves are logged");
         assert!(log.contains(r#"{\"vm_id\":\"mac-1\"}"#), "the Mac stays visible: {log}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hung_engine_does_not_hold_up_taking_control_back() {
+        const HANG: Duration = Duration::from_millis(1500);
+        let actions: [(&str, fn(&McpRuntime, &str)); 7] = [
+            ("pause", |rt, _| rt.pause_vm_control("mac-1")),
+            ("stop", |rt, _| { rt.stop_vm_control("mac-1"); }),
+            ("force stop", |rt, _| rt.on_vm_stopped_or_restarted("mac-1")),
+            ("disable", |rt, _| rt.on_vm_disabled("mac-1", true)),
+            ("revoke", |rt, id| { rt.revoke_client(id).unwrap(); }),
+            ("revoke all", |rt, _| rt.revoke_all_clients().unwrap()),
+            ("user input", |rt, _| rt.on_user_input("mac-1", None)),
+        ];
+        for (name, act) in actions {
+            let dir = temp_mcp_dir("hung");
+            let mut rt = McpRuntime::open(&dir).unwrap();
+            rt.use_production_cleanup_grace();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Holder").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowAlways).unwrap();
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            for key in ["a", "b", "c"] {
+                let reply = rpc_exchange(&mut stream, &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "input_key",
+                        "arguments": { "vm_id": "mac-1", "key": key, "down": true } }
+                }));
+                assert!(reply.get("error").is_none(), "{reply}");
+            }
+            assert!(rt.control.may_have_input_in_progress("mac-1"));
+            *backend.hang.lock().unwrap() = Some(HANG);
+            let started = std::time::Instant::now();
+            act(&rt, &rec.client_id);
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(1), "{name} waited {took:?} for the engine");
+            let held_back = rt.control.pause_reason("mac-1").is_some()
+                || rt.control.status_for_vm("mac-1").is_none();
+            assert!(held_back, "{name} took effect at once");
+            assert!(!rt.control.wait_for_cleanup("mac-1", Duration::ZERO), "{name} still cleaning");
+            assert!(rt.control.wait_for_cleanup("mac-1", Duration::from_secs(20)));
+            assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 1,
+                "{name} gives up on the engine after one timeout");
+            *backend.hang.lock().unwrap() = None;
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn next_input_waits_for_earlier_keys_to_be_released() {
+        let dir = temp_mcp_dir("late-keyup");
+        let mut rt = McpRuntime::open(&dir).unwrap();
+        rt.use_production_cleanup_grace();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Resumed").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut press = || rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "input_key",
+                "arguments": { "vm_id": "mac-1", "key": "a", "down": true } }
+        }));
+        assert!(press().get("error").is_none());
+        // Slow, but not slow enough to be given up on, so the key-up arrives late.
+        *backend.hang.lock().unwrap() = Some(Duration::from_millis(400));
+        rt.pause_vm_control("mac-1");
+        *backend.hang.lock().unwrap() = None;
+        rt.resume_vm_control("mac-1");
+        assert!(press().get("error").is_none());
+        let keys: Vec<bool> = backend.vms.lock().unwrap()["mac-1"]
+            .pressed_keys.iter().map(|(_, down)| *down).collect();
+        assert_eq!(keys, [true, false, true], "a late key-up must not undo the new press");
+        rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

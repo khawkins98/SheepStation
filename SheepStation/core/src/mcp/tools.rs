@@ -1050,6 +1050,9 @@ fn check_not_paused(
     })
 }
 
+/// Longer than one engine timeout, after which a clean-up gives up.
+const CLEANUP_WAIT: Duration = Duration::from_secs(4);
+
 fn acquire_control_if_needed(
     services: &ToolServices,
     client: &AuthenticatedClient,
@@ -1071,6 +1074,14 @@ fn acquire_control_if_needed(
         enforce_user_pause,
     ) {
         Ok(()) => {
+            // A key-up or cancel still on its way from an earlier pause would hit this client.
+            if !services.control.wait_for_cleanup(&summary.vm_id, CLEANUP_WAIT) {
+                return Err(ToolError::new(
+                    MCP_ERR_CONTROL_BUSY,
+                    "control-busy",
+                    "Earlier input is still being released; try again shortly",
+                ));
+            }
             services.backend.sync_chrome_indicator(&summary.vm_id);
             Ok(())
         }
@@ -1167,6 +1178,37 @@ fn verify_bound_after(
         ));
     }
     Ok(after)
+}
+
+/// The engine's RPC timeout is 2 s, while a refusal or a dead connection fails at once. A failure
+/// this slow therefore means a wedged engine, which every further call would wait on again.
+pub const ENGINE_HUNG_AFTER: Duration = Duration::from_secs(1);
+
+/// Bring the engine in line after control was taken away: cancel, release and redraw. Gives up
+/// at the first timeout. A wedged engine cannot act on a key-up either.
+pub fn clean_up_input(
+    backend: &dyn McpBackend,
+    vm_id: &str,
+    cancel: bool,
+    pressed: PressedInputState,
+) {
+    let responsive = |call: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        call() || started.elapsed() < ENGINE_HUNG_AFTER
+    };
+    let plan = json!({ "action": "cancel" });
+    if (!cancel || responsive(&|| backend.input_gesture(vm_id, &plan).is_ok()))
+        && pressed
+            .buttons
+            .iter()
+            .all(|b| responsive(&|| backend.input_button(vm_id, *b, false).is_ok()))
+        && pressed
+            .keys
+            .iter()
+            .all(|k| responsive(&|| backend.input_key(vm_id, *k, false).is_ok()))
+    {
+        backend.sync_chrome_indicator(vm_id);
+    }
 }
 
 pub fn release_pressed_inputs(backend: &dyn McpBackend, vm_id: &str, pressed: PressedInputState) {
