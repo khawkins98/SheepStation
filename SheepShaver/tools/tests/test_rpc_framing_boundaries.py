@@ -17,10 +17,12 @@ Exercises the real ``sse2e.rpc.RpcClient`` over Unix-domain ``socketpair`` strea
 from __future__ import annotations
 
 import json
+import select
 import socket
 import struct
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -71,6 +73,21 @@ def make_pair() -> tuple[socket.socket, socket.socket]:
     return client_sock, server_sock
 
 
+def wait_until_drained(sock: socket.socket, timeout: float = 2.0) -> None:
+    """Wait until ``sock`` has no unread bytes, i.e. its owner consumed every one sent so far.
+
+    A fixed delay between two sends does not guarantee two reads: on a loaded
+    runner both halves can be queued before the client reads, the split
+    disappears, and the single-recv mutant passes. Only the client reads
+    ``sock``; ``select`` here just observes the queue.
+    """
+    deadline = time.monotonic() + timeout
+    while select.select([sock], [], [], 0)[0]:
+        if time.monotonic() > deadline:
+            raise TimeoutError("client did not read the bytes already sent")
+        time.sleep(0.0001)
+
+
 class TestRpcFramingBoundaries(unittest.TestCase):
     def _run_split_case(self, client_cls: type[RpcClient], frame: bytes, split: int) -> str:
         c_sock, s_sock = make_pair()
@@ -81,7 +98,7 @@ class TestRpcFramingBoundaries(unittest.TestCase):
                 req = drain_get_string_request(s_sock)
                 self.assertEqual(req, (RPC_MESSAGE_START, METHOD_GET_STATS, RPC_MESSAGE_END))
                 s_sock.sendall(frame[:split])
-                threading.Event().wait(0.002)
+                wait_until_drained(c_sock)
                 s_sock.sendall(frame[split:])
             except BaseException as exc:  # pragma: no cover - surfaced by assert
                 errors.append(exc)
@@ -106,8 +123,11 @@ class TestRpcFramingBoundaries(unittest.TestCase):
             try:
                 drain_get_string_request(s_sock)
                 for idx in range(len(frame)):
+                    if idx:
+                        # Before each send, not after the last one: the client
+                        # may close its socket once it has the whole frame.
+                        wait_until_drained(c_sock)
                     s_sock.sendall(frame[idx : idx + 1])
-                    threading.Event().wait(0.0005)
             except BaseException as exc:
                 errors.append(exc)
             finally:

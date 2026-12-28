@@ -37,9 +37,28 @@ E2E_DIR = Path(__file__).resolve().parents[1]
 GESTURE_CONTRACT_PATH = Path(__file__).resolve().parent / "fixtures" / "console-gesture-contract-v1.json"
 
 
-def _open_fd_snapshot() -> set[str]:
+def _open_fd_snapshot() -> set[tuple[int, int, int]]:
+    """Return ``(fd, device, inode)`` for every descriptor open in this process."""
     fd_dir = Path("/dev/fd") if Path("/dev/fd").is_dir() else Path("/proc/self/fd")
-    return set(os.listdir(fd_dir))
+    snapshot = set()
+    for name in os.listdir(fd_dir):
+        try:
+            info = os.fstat(int(name))
+        except OSError:
+            continue  # Closed since the listing, such as the listing's own descriptor.
+        snapshot.add((int(name), info.st_dev, info.st_ino))
+    return snapshot
+
+
+def _assert_no_new_fds(baseline: set[tuple[int, int, int]]) -> None:
+    """Fail on descriptors opened since ``baseline`` and still open.
+
+    Descriptors that disappeared are not a leak: the snapshot covers the whole
+    process, so leftovers of an earlier test may be closed while this one runs.
+    The device and inode keep a leak visible if it reuses such a freed number.
+    """
+    leaked = _open_fd_snapshot() - baseline
+    assert not leaked, f"descriptors left open: {sorted(leaked)}"
 
 
 def _make_readonly_shm_or_file(tmp_path: Path, payload: bytes, name_tag: str) -> int:
@@ -390,7 +409,7 @@ def test_console_frame_rejects_invalid_headers_and_closes_fds(tmp_path, bad_head
                 os.close(fd)
             recv_sock.close()
             send_sock.close()
-        assert _open_fd_snapshot() == baseline_fds
+        _assert_no_new_fds(baseline_fds)
 
 
 def test_console_frame_rejects_rw_fd_extra_fds_pipe_and_wrong_size(tmp_path):
@@ -414,7 +433,7 @@ def test_console_frame_rejects_rw_fd_extra_fds_pipe_and_wrong_size(tmp_path):
             os.close(rw_fd)
             recv_sock.close()
             send_sock.close()
-        assert _open_fd_snapshot() == baseline_fds
+        _assert_no_new_fds(baseline_fds)
 
         # 2. Multiple SCM_RIGHTS descriptors must be rejected and all closed.
         recv_sock, send_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -432,7 +451,7 @@ def test_console_frame_rejects_rw_fd_extra_fds_pipe_and_wrong_size(tmp_path):
             os.close(fd2)
             recv_sock.close()
             send_sock.close()
-        assert _open_fd_snapshot() == baseline_fds
+        _assert_no_new_fds(baseline_fds)
 
         # 3. Pipe FD must be rejected (invalid st_mode).
         recv_sock, send_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -449,7 +468,7 @@ def test_console_frame_rejects_rw_fd_extra_fds_pipe_and_wrong_size(tmp_path):
             os.close(w_pipe)
             recv_sock.close()
             send_sock.close()
-        assert _open_fd_snapshot() == baseline_fds
+        _assert_no_new_fds(baseline_fds)
 
         # 4. Backing file size mismatch must be rejected.
         short_path = tmp_path / "short.bin"
@@ -467,7 +486,7 @@ def test_console_frame_rejects_rw_fd_extra_fds_pipe_and_wrong_size(tmp_path):
             os.close(s_fd)
             recv_sock.close()
             send_sock.close()
-        assert _open_fd_snapshot() == baseline_fds
+        _assert_no_new_fds(baseline_fds)
 
 
 def test_console_frame_rejects_peer_pid_mismatch_from_real_child(tmp_path):
