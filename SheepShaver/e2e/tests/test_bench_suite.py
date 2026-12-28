@@ -350,6 +350,7 @@ def test_every_workload_launches_with_its_published_settings(workload):
     disc = bench.Path("d.img") if "NS_M18_ATAPI_IMAGE" in LAUNCH[workload][1] else None
     spec = bench.build_spec(workload, disc, "")
     assert (spec.emulator_args, spec.extra_env) == LAUNCH[workload]
+    assert spec.finder_shadow is False
 
 
 @pytest.mark.parametrize("choice", ["sheepstation", "published", "standard"])
