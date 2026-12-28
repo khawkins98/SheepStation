@@ -36,7 +36,7 @@ from workload_ab import apply_host_exclusive_evidence, summarize
 
 HERE = Path(__file__).resolve().parent
 SHEEPSHAVER = HERE.parent
-CENSUS = SHEEPSHAVER / "tools" / "ss-rage128ps-game-census.py"
+CENSUS = SHEEPSHAVER / "tools" / "diagnostics" / "ss-rage128ps-game-census.py"
 BINARY = SHEEPSHAVER / "src" / "Unix" / "SheepShaver"
 RESOURCE_PREFIX = "[ATI-HOST-3D-RESOURCE] "
 DEFER_PREFIX = "[ATI-HOST-3D-DEFER] "

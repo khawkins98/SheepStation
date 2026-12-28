@@ -452,3 +452,7 @@ def test_normalize_busy_claim_class_preserves_narrow_claim_only():
     assert normalized["end_to_end_claim"] is False
     assert normalized["contended_viewport_pacing_claim"] is True
     assert normalized["mechanism_claim"] is True
+
+
+def test_metal_uses_existing_census_driver():
+    assert metal_ab.CENSUS.is_file()
