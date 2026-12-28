@@ -1,0 +1,116 @@
+"""Diagnostic-only Finder 9.2.2 hypothesis from FINDER-PASSIVE-INSPECTION-SPIKE.md.
+
+The caller supplies a lease-bound, deadline-limited logical memory reader and
+qualifies Finder foreground and window ownership before and after the sample.
+These private records establish neither input focus nor a safe Open target.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+
+class SelectionUnknown(ValueError):
+    """The entire sample is unusable, including any items read so far."""
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    catalog_id: int
+    selected: bool
+
+
+@dataclass(frozen=True)
+class Selection:
+    parent_id: int
+    items: tuple[Item, ...]
+
+
+def _word(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset:offset + 4], "big")
+
+
+def _identity(record: bytes) -> int:
+    catalog_id = _word(record, 0x44)
+    if catalog_id != _word(record, 0x180) or catalog_id in (0, 0xFFFFFFFF):
+        raise SelectionUnknown("catalog identity")
+    return catalog_id
+
+
+def read_selection(read: Callable[[int, int], bytes], window_ptr: int) -> Selection:
+    """Return all children in observed array order. Transport errors propagate."""
+    samples: dict[int, bytes] = {}
+
+    def fetch(ptr: int, length: int, *, window: bool = False) -> bytes:
+        # The WindowRecord can be low. Only follow the observed high logical
+        # address range for Finder-private structures, without masking VM bits.
+        lower = 0x10000 if window else 0x38000000
+        if type(ptr) is not int or ptr <= lower or ptr % 2 or ptr + length > 0x40000000:
+            raise SelectionUnknown("pointer range")
+        if ptr in samples:
+            raise SelectionUnknown("repeated pointer")
+        data = read(ptr, length)
+        if type(data) is not bytes or len(data) != length:
+            raise SelectionUnknown("incomplete record")
+        samples[ptr] = data
+        return data
+
+    window = fetch(window_ptr, 0x9C, window=True)
+    if window[0x6C:0x70] != b"\x00\x14\x01\x01":
+        raise SelectionUnknown("window kind or activation")
+    ref = fetch(_word(window, 0x98), 0x90)
+    if _word(ref, 0x8C) != window_ptr:
+        raise SelectionUnknown("window backlink")
+    parent_ptr = _word(ref, 0x40)
+    parent = fetch(parent_ptr, 0x184)
+    parent_id = _identity(parent)
+    if parent_id != 2 and parent_id < 16:
+        raise SelectionUnknown("reserved parent ID")
+
+    # The two size fields must agree before reading even one child pointer.
+    # Neither the allocation size nor T+32 (view dependent) is a count.
+    table = fetch(_word(parent, 0x2C), 16)
+    size = _word(table, 12)
+    if not 4 <= size <= 32 * 4 or size % 4:
+        raise SelectionUnknown("unsupported array size")
+    array_ptr = _word(table, 8)
+    header = fetch(array_ptr, 12)
+    capacity = _word(header, 0)
+    if (_word(header, 4) != 12 + size or _word(header, 8) != 0
+            or not 12 + size <= capacity <= 4096 or array_ptr + capacity > 0x40000000):
+        raise SelectionUnknown("array header")
+    pointers = fetch(array_ptr + 12, size)
+
+    items: list[Item] = []
+    ids = {parent_id}
+    names: set[str] = set()
+    for offset in range(0, size, 4):
+        child = fetch(_word(pointers, offset), 0x184)
+        if _word(child, 0x28) != parent_ptr:
+            raise SelectionUnknown("parent backlink")
+        catalog_id = _identity(child)
+        if catalog_id < 16 or catalog_id in ids:
+            raise SelectionUnknown("reserved or repeated child ID")
+        ids.add(catalog_id)
+        pascal = fetch(_word(child, 0x24), 32)
+        length = pascal[0]
+        if not 1 <= length <= 31:
+            raise SelectionUnknown("name length")
+        name = pascal[1:length + 1].decode("mac_roman")
+        if ":" in name or not name.isprintable() or name.casefold() in names:
+            raise SelectionUnknown("unsupported or repeated name")
+        names.add(name.casefold())
+        items.append(Item(name, catalog_id, bool(child[0x164] & 8)))
+
+    if bool(parent[0x164] & 8) == any(item.selected for item in items):
+        raise SelectionUnknown("parent highlight disagreement")
+
+    # Revisit leaves before their anchors. This detects drift in the sampled
+    # bytes, including names and highlight flags, but cannot exclude ABA.
+    for ptr, original in reversed(samples.items()):
+        current = read(ptr, len(original))
+        if type(current) is not bytes or current != original:
+            raise SelectionUnknown("record changed")
+    return Selection(parent_id, tuple(items))
