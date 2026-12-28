@@ -470,6 +470,7 @@ struct SDL_Event {{
 }};
 #include "sdl3_input_state.h"
 #include "motion_accumulator.h"
+#include "sdl3_restart_rel_mode.h"
 
 struct SDL_Surface {{ int w, h; uint32_t format; }};
 struct SDL_Texture {{ int w, h; }};
@@ -507,6 +508,9 @@ static std::atomic<int> s_ati_host_width{{0}};
 static std::atomic<int> s_ati_host_height{{0}};
 static bool last_cursor_visible = false;
 static MotionAccumulator motion_accum_x, motion_accum_y;
+static std::atomic<bool> s_sdl3_mouse_grabbed{{false}};
+static bool host_relative = false;
+static void HostMouseSetRelMode(bool relative) {{ host_relative = relative; }}
 static void reset_motion_accumulators(void) {{
     motion_accum_x.reset();
     motion_accum_y.reset();
@@ -630,9 +634,11 @@ int main() {{
     edge_release_vnc_buttons = 2u;
     edge_release_pending = true;
     edge_release.set_buttons_down(true);
+    host_relative = true;  // left on by a gesture that Restart cancelled
 
     VideoPlatformResetForRestart();
 
+    assert(!host_relative);
     assert(motion_accum_x.accumulate(0.5f) == 0);
     assert(motion_accum_y.accumulate(-0.5f) == 0);
     assert(!guest_keys.held(0x38));
@@ -676,7 +682,9 @@ int main() {{
 
     assert(frame_invalidations == 0);
     frame_enabled = true;
+    s_sdl3_mouse_grabbed.store(true);  // a captured pointer must stay relative
     VideoPlatformResetForRestart();
+    assert(host_relative);
     assert(frame_invalidations == 1);
     assert(g_mutex.locked == 0);
 
