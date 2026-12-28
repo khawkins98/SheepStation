@@ -2378,9 +2378,11 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 #else
 			const bool keep_host_window = false;
 #endif
+			const bool want_fullscreen = (window_flags & SDL_WINDOW_FULLSCREEN) != 0;
 			if (ns_should_recreate_sdl_window(
 			        old_window_width, old_window_height,
-			        window_width, window_height,
+			        ns_window_extent_for_guest(window_width, mag_rate, want_fullscreen),
+			        ns_window_extent_for_guest(window_height, mag_rate, want_fullscreen),
 			        static_cast<unsigned>(old_window_flags & window_flags_to_monitor),
 			        static_cast<unsigned>(window_flags & window_flags_to_monitor),
 			        keep_host_window))
