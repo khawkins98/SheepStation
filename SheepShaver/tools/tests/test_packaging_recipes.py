@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -177,8 +176,10 @@ class LinuxPackagingRecipeTests(unittest.TestCase):
         text = FLATPAK_MANIFEST.read_text(encoding="utf8")
         self.assertIn(f"`packageManager` `{pin.split('+')[0]}`", text)
         modules = parse_top_level_yaml_keys(text)["modules"]
+        # This recipe uses a single literal command. Only a separate shell word
+        # can start a comment, so --offline#typo must fail the flag check.
         installs = [
-            shlex.split(line, comments=True) for line in modules
+            re.split(r"\s+#", line, maxsplit=1)[0].split() for line in modules
             if re.match(r"^\s*pnpm\s+install\b", line)
         ]
         self.assertEqual(len(installs), 1)
