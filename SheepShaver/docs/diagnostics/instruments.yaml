@@ -13781,13 +13781,13 @@ records:
     receipt: "hybrid-broker-unit-test / hybrid-e2e-bridge-broker-unit-test"
   - name: "NS_HYBRID_KILL_SWITCH"
     source_anchor: "SheepShaver/src/hybrid_approval.cpp"
-    purpose: "Emergency kill switch for Hybrid Applications 1.0 launches: 0/false/no (case-insensitive) or empty leaves launches permitted; 1/true/yes or any unrecognized non-empty value blocks all new OPEN_COMMIT launches with HYBRID_ERR_DISABLED."
+    purpose: "Emergency kill switch for Hybrid Applications 1.0 launches: 0/false/no (case-insensitive) or empty leaves launches permitted; 1/true/yes or any unrecognized non-empty value blocks both open_begin() and OPEN_COMMIT launches with HYBRID_ERR_DISABLED."
     default: "off (unset)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "HybridApprovalStore::is_kill_switch_active on OPEN_COMMIT evaluation"
+    lane_visibility: "HybridApprovalStore::is_kill_switch_active on open_begin() and OPEN_COMMIT evaluation"
     blind_to: "Does not terminate already-running Hybrid sessions; JSON kill_switch true also blocks launches"
     issue: 278
     added: "2026-12-28"

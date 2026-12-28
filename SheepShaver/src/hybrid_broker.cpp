@@ -1370,6 +1370,13 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 					s->push_event_locked(std::move(ev));
 					break;
 				}
+				auto rit = s->doc_revs.find(wi.doc_handle);
+				if (rit == s->doc_revs.end() && s->doc_revs.size() >= kHybridMaxDocRevs) {
+					Session::Event ev{HYBRID_EVT_JOB_ERROR, wi.req_id, HYBRID_ERR_CODE_BUSY, {}};
+					s->finalize_dedup_locked(wi.req_id, ev);
+					s->push_event_locked(std::move(ev));
+					break;
+				}
 				uint32_t new_rev = ++s->doc_revs[wi.doc_handle];
 				Session::Event ev;
 				ev.kind = HYBRID_EVT_JOB_REPLY;
@@ -1437,8 +1444,9 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 					break;
 				}
 				uint32_t total = rd_u32_be(rsp_body.data() + 4);
-				const uint64_t max_download_bytes =
-				    static_cast<uint64_t>(s->effective_mem_mib) * 1024ull * 1024ull;
+				const uint64_t max_download_bytes = std::min<uint64_t>(
+				    static_cast<uint64_t>(s->effective_mem_mib) * 1024ull * 1024ull,
+				    kHybridMaxDownloadBytes);
 				if (total > max_download_bytes) {
 					s->abort_stream_locked(wi.stream_id, true);
 					s->push_event_locked({HYBRID_EVT_JOB_ERROR, wi.stream_id, HYBRID_ERR_CODE_QUOTA_EXCEEDED, {}});
@@ -1956,7 +1964,13 @@ HybridBrokerReply HybridBroker::submit(uint32_t boot_epoch, uint32_t session_id,
 		if (expected_rev != cur_rev) return make_err(HYBRID_ERR_STALE_REV, cur_rev);
 	}
 
-	if (s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH) {
+	if (s->doc_revs.find(doc_handle) == s->doc_revs.end() &&
+	    s->doc_revs.size() >= kHybridMaxDocRevs) {
+		return make_err(HYBRID_ERR_BUSY);
+	}
+	if (s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH ||
+	    s->event_queue.size() + s->work_queue.size() >= kHybridMaxEventQueueDepth ||
+	    s->event_queue_bytes >= kHybridMaxEventQueueBytes) {
 		return make_err(HYBRID_ERR_BUSY);
 	}
 
@@ -1999,7 +2013,11 @@ HybridBrokerReply HybridBroker::render_tile(uint32_t boot_epoch, uint32_t sessio
 	if (s->viewport_max_inflight > 0 && s->tile_inflight >= s->viewport_max_inflight) {
 		return make_err(HYBRID_ERR_BUSY);
 	}
-	if (s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH) return make_err(HYBRID_ERR_BUSY);
+	if (s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH ||
+	    s->event_queue.size() + s->work_queue.size() >= kHybridMaxEventQueueDepth ||
+	    s->event_queue_bytes >= kHybridMaxEventQueueBytes) {
+		return make_err(HYBRID_ERR_BUSY);
+	}
 
 	++s->tile_inflight;
 	Session::WorkItem wi;
@@ -2088,7 +2106,9 @@ HybridBrokerReply HybridBroker::stream_begin(uint32_t boot_epoch, uint32_t sessi
 	if (s->state != Session::State::Ready) return make_err(HYBRID_ERR_STALE_SESSION);
 	if (is_download && !s->allow_streams) return make_err(HYBRID_ERR_UNAPPROVED);
 	if (s->streams.size() >= NS_HYBRID_S1_MAX_STREAMS ||
-	    s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH) {
+	    s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH ||
+	    s->event_queue.size() + s->work_queue.size() >= kHybridMaxEventQueueDepth ||
+	    s->event_queue_bytes >= kHybridMaxEventQueueBytes) {
 		return make_err(HYBRID_ERR_BUSY);
 	}
 
@@ -2155,10 +2175,16 @@ HybridBrokerReply HybridBroker::stream_chunk(uint32_t boot_epoch, uint32_t sessi
 		if (grant > bs.polled_unacked) {
 			return make_err(HYBRID_ERR_BUSY);
 		}
-		const uint32_t rem_bytes = bs.total_bytes - bs.requested;
-		const uint32_t rem_chunks = (rem_bytes + NS_HYBRID_MAX_CHUNK_BYTES - 1u) / NS_HYBRID_MAX_CHUNK_BYTES;
-		const uint32_t need_reads = std::min<uint32_t>(rem_chunks, grant);
-		if (s->work_queue.size() + need_reads > NS_HYBRID_S1_MAX_QUEUE_DEPTH) {
+		const uint64_t rem_bytes = bs.total_bytes >= bs.requested
+		    ? static_cast<uint64_t>(bs.total_bytes - bs.requested)
+		    : 0ull;
+		const uint64_t rem_chunks =
+		    (rem_bytes + NS_HYBRID_MAX_CHUNK_BYTES - 1ull) / NS_HYBRID_MAX_CHUNK_BYTES;
+		const uint32_t need_reads = static_cast<uint32_t>(
+		    std::min<uint64_t>(rem_chunks, grant));
+		if (s->work_queue.size() + need_reads > NS_HYBRID_S1_MAX_QUEUE_DEPTH ||
+		    s->event_queue.size() >= kHybridMaxEventQueueDepth ||
+		    s->event_queue_bytes >= kHybridMaxEventQueueBytes) {
 			return make_err(HYBRID_ERR_BUSY);
 		}
 		bs.polled_unacked -= grant;
@@ -2174,7 +2200,9 @@ HybridBrokerReply HybridBroker::stream_chunk(uint32_t boot_epoch, uint32_t sessi
 	if (bs.is_download) return make_err(HYBRID_ERR_MALFORMED);
 	if (seq != bs.next_seq) return make_err(HYBRID_ERR_MALFORMED);
 	if (len > bs.total_bytes - bs.received) return make_err(HYBRID_ERR_OVERFLOW);
-	if (bs.credit == 0 || s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH) {
+	if (bs.credit == 0 || s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH ||
+	    s->event_queue.size() >= kHybridMaxEventQueueDepth ||
+	    s->event_queue_bytes >= kHybridMaxEventQueueBytes) {
 		return make_err(HYBRID_ERR_BUSY);
 	}
 
@@ -2234,7 +2262,11 @@ HybridBrokerReply HybridBroker::stream_commit(uint32_t boot_epoch, uint32_t sess
 	} else {
 		if (bs.received != bs.total_bytes) return make_err(HYBRID_ERR_MALFORMED);
 	}
-	if (s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH) return make_err(HYBRID_ERR_BUSY);
+	if (s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH ||
+	    s->event_queue.size() >= kHybridMaxEventQueueDepth ||
+	    s->event_queue_bytes >= kHybridMaxEventQueueBytes) {
+		return make_err(HYBRID_ERR_BUSY);
+	}
 
 	bs.commit_sent = true;
 	Session::WorkItem wi;
@@ -2337,6 +2369,11 @@ HybridBrokerReply HybridBroker::cancel(uint32_t boot_epoch, uint32_t session_id,
 	/* 1. Remove pending job from work_queue if present. */
 	for (auto it = s->work_queue.begin(); it != s->work_queue.end(); ) {
 		if (it->req_id == target_req_id && target_req_id != 0) {
+			if (it->kind == Session::JobKind::RenderTile &&
+			    it->viewport_gen == s->viewport_gen &&
+			    s->tile_inflight > 0) {
+				--s->tile_inflight;
+			}
 			it = s->work_queue.erase(it);
 			Session::Event ev{HYBRID_EVT_JOB_ERROR, target_req_id, HYBRID_ERR_CODE_CANCELLED, {}};
 			s->finalize_dedup_locked(target_req_id, ev);

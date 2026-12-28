@@ -460,6 +460,15 @@ bool HybridApprovalStore::reload_if_needed_locked(std::string *out_err) {
 		if (out_err) *out_err = last_error_;
 		return false;
 	}
+	if ((st.st_uid != ::geteuid() && st.st_uid != 0) || (st.st_mode & 0022) != 0) {
+		::close(fd);
+		clear_state();
+		last_stamp_ = FileStamp{};
+		last_parse_ok_ = false;
+		last_error_ = "approval store must be owned by current user or root and not group/world-writable";
+		if (out_err) *out_err = last_error_;
+		return false;
+	}
 
 	FileStamp cur;
 	cur.valid = true;

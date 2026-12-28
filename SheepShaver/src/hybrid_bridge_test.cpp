@@ -773,7 +773,9 @@ static void test_forbidden_ranges_and_unclassic_alias_and_flat_no_mmu(void)
 	uint32_t d[4] = {};
 
 	const uint32_t forbidden_addrs[] = {
-		0x00001000u, /* LowMem */
+		0x00001000u, /* LowMem (< 0x3000) */
+		0x00002000u, /* LowMem guard boundary */
+		0x00002F80u, /* LowMem spanning 0x3000 */
 		FakeGuestMem::kRomBase,
 		FakeGuestMem::kMmioBase,
 		FakeGuestMem::kSheepMemBase,

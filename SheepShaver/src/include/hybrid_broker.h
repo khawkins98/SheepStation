@@ -109,6 +109,8 @@ static constexpr uint32_t kHybridMaxStreamMetaBytes          = NS_HYBRID_MAX_STR
 static constexpr uint32_t kHybridMaxPefBytes                 = 64u * 1024u * 1024u;
 static constexpr size_t   kHybridMaxEventQueueDepth          = 64u;
 static constexpr size_t   kHybridMaxEventQueueBytes          = 2u * 1024u * 1024u;
+static constexpr size_t   kHybridMaxDocRevs                  = 1024u;
+static constexpr uint64_t kHybridMaxDownloadBytes            = 256ull * 1024ull * 1024ull;
 
 /* Canonical manifest parser result. */
 struct HybridParsedManifest {

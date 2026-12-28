@@ -1658,6 +1658,62 @@ void test_pending_approval_event_format_and_ratelimit() {
 	std::printf("PASS hybrid_broker_test: pending_approval_event_format_and_ratelimit\n");
 }
 
+void test_review_hardening_guards() {
+	WasmOpts tile_opts;
+	tile_opts.include_render_tile = true;
+	auto pkg = build_package("test.hardening", build_wasm(tile_opts), NS_HYBRID_MANIFEST_OPT_TILES);
+	write_store({{pkg.canonical_hex, pkg.package_id, "approved", "local_dev", 64, 5000, true}});
+
+	/* 1. Approval store rejects group/world-writable permissions (fail closed). */
+	{
+		assert(::chmod(g_store_path.c_str(), 0666) == 0);
+		HybridApprovalStore bad_store(g_store_path);
+		auto dec = bad_store.evaluate_package(pkg.canonical_hex, pkg.package_id, false, "", "");
+		assert(dec.state == HybridApprovalLookupState::StoreError);
+		assert(dec.detail.find("writable") != std::string::npos);
+		assert(::chmod(g_store_path.c_str(), 0644) == 0);
+		auto ok_dec = bad_store.evaluate_package(pkg.canonical_hex, pkg.package_id, false, "", "");
+		assert(ok_dec.state == HybridApprovalLookupState::Approved);
+	}
+
+	/* 2. event_queue backpressure: 64 queued/completed events blocks 65th submit until poll(). */
+	HybridBroker broker(make_cfg());
+	{
+		auto [sid, sgen] = open_and_wait_ready(broker, 1, pkg);
+		const uint8_t req[] = "ok";
+		for (uint32_t i = 0; i < static_cast<uint32_t>(kHybridMaxEventQueueDepth); ++i) {
+			auto sr = broker.submit(1, sid, sgen, 500u + i, 1, 0, 1, req, 2);
+			assert(sr.d0 == NS_HYBRID_REPLY_OK_BASE);
+			/* Let worker drain every batch so event_queue (not work_queue) hits the cap. */
+			if ((i + 1u) % 8u == 0u) usleep(30000);
+		}
+		assert(broker.submit(1, sid, sgen, 999, 1, 0, 1, req, 2).d0 == HYBRID_ERR_BUSY);
+		auto ev = wait_poll_event(broker, 1, sid, sgen, 1024);
+		assert(ev.d0 == HYBRID_EVT_JOB_REPLY);
+		assert(broker.submit(1, sid, sgen, 1000, 1, 0, 1, req, 2).d0 == NS_HYBRID_REPLY_OK_BASE);
+		assert(broker.close_session(1, sid, sgen).d0 == NS_HYBRID_REPLY_OK_BASE);
+	}
+
+	/* 3. Cancelling a queued RenderTile reclaims its tile_inflight credit immediately. */
+	{
+		auto [sid, sgen] = open_and_wait_ready(broker, 1, pkg);
+		auto vp = broker.viewport_open(1, sid, sgen, 512, 512, 256, 2);
+		assert(vp.d0 == NS_HYBRID_REPLY_OK_BASE);
+		const uint32_t vp_gen = vp.d1;
+		assert(broker.submit(1, sid, sgen, 700, 1, 0, 3, nullptr, 0).d0 == NS_HYBRID_REPLY_OK_BASE);
+		usleep(20000);
+		assert(broker.render_tile(1, sid, sgen, vp_gen, 701, 1, 0, 0, 256, 256).d0 == NS_HYBRID_REPLY_OK_BASE);
+		assert(broker.render_tile(1, sid, sgen, vp_gen, 702, 1, 256, 0, 256, 256).d0 == NS_HYBRID_REPLY_OK_BASE);
+		assert(broker.render_tile(1, sid, sgen, vp_gen, 703, 1, 0, 256, 256, 256).d0 == HYBRID_ERR_BUSY);
+		auto cr = broker.cancel(1, sid, sgen, 702);
+		assert(cr.d0 == NS_HYBRID_REPLY_OK_BASE && cr.d2 == 1u);
+		assert(broker.render_tile(1, sid, sgen, vp_gen, 704, 1, 0, 256, 256, 256).d0 == NS_HYBRID_REPLY_OK_BASE);
+		assert(broker.close_session(1, sid, sgen).d0 == NS_HYBRID_REPLY_OK_BASE);
+	}
+
+	std::printf("PASS hybrid_broker_test: review_hardening_guards\n");
+}
+
 } // namespace
 
 int main() {
@@ -1686,9 +1742,10 @@ int main() {
 	test_streams_dedup_queue_killswitch_reset();
 	test_streaming_v04_18mib_upload_download_and_cancel();
 	test_shsg_v1_signing_revocation_and_json_killswitch();
+	test_review_hardening_guards();
 
 	::unlink(g_store_path.c_str());
 	::rmdir(g_tmp_dir.c_str());
-	std::printf("PASS hybrid_broker_test: ALL 10 SUITES PASSED\n");
+	std::printf("PASS hybrid_broker_test: ALL 11 SUITES PASSED\n");
 	return 0;
 }

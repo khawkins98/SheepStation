@@ -25,9 +25,13 @@ static std::atomic<int> g_hybrid_enabled(0);
 static std::mutex g_hybrid_backend_mu;
 static HybridBrokerBackend *g_hybrid_backend = nullptr;
 
+static constexpr uint32_t kHybridLowMemGuard = 0x3000u;
+
 static inline HostGuestMemPolicy hybrid_mem_policy(void)
 {
-	return HostGuestMemPolicy(0u, 0u, true);
+	/* Match webview_bridge.cpp LowMem guard (0x3000) on both virtual and
+	 * backing physical addresses while keeping UnClassic peer-page isolation. */
+	return HostGuestMemPolicy(kHybridLowMemGuard, kHybridLowMemGuard, true);
 }
 
 static bool hybrid_read_guest(

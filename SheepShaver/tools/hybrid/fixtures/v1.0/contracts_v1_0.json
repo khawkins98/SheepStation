@@ -12,19 +12,19 @@
   },
   "documents": [
     {
-      "bytes": 16019,
+      "bytes": 15903,
       "path": "docs/hybrid/contracts/v1.0/guest-protocol.md",
-      "sha256": "3822d834d000f9a805fa66672b7c52a8efbfeae096c64a3571435b723bbf25ab"
+      "sha256": "2f473e6177e72f2f0c4b6764b867feb0c757efa00d20ff26b88d0eaf027c8155"
     },
     {
-      "bytes": 6337,
+      "bytes": 6225,
       "path": "docs/hybrid/contracts/v1.0/module-abi.md",
-      "sha256": "5cb7169b5d4647bb1863e5d945671ee55588bc03af010e57b1aff95f8e29e50a"
+      "sha256": "74d55dae063e686c621fac4c2db4309c24fcf3035ff3f42e8c1768c695cf5d97"
     },
     {
-      "bytes": 11497,
+      "bytes": 11381,
       "path": "docs/hybrid/contracts/v1.0/package-format.md",
-      "sha256": "08b64fd16474e37e97109f527f09cd6af113820556658ed6c875b343778b8b0e"
+      "sha256": "6c642357861792952d8c35497e38304c916912827b5b3a3d7d677563b8617e9a"
     }
   ],
   "fixtures": [
@@ -622,5 +622,5 @@
     "wire_prefix": "[SHEEP-HYBRID]"
   },
   "schema": "sheepstation.hybrid.contracts.v1.0",
-  "snapshot_sha256": "dc6ac87417c23fe7e4750b610d4ad5022cffb24c27196f394673da5a86d14ee5"
+  "snapshot_sha256": "1186d5d84d712d6cbf6326678661f9c457df9451a22aff445c4ec7f11de1bf78"
 }

@@ -504,7 +504,8 @@ bool validate_wasm_04(const uint8_t *data, size_t len, uint32_t negotiated_max_p
 		}
 		case 5: { /* Memory */
 			uint32_t count = 0;
-			if (!read_uleb32(data, sec_end, p, count) || count > 16u) {
+			/* Reject multi-memory modules so an unexported memory 0 cannot bypass max_pages. */
+			if (!read_uleb32(data, sec_end, p, count) || count > 1u) {
 				err_msg = "invalid memory section count";
 				return false;
 			}
