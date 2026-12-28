@@ -67,7 +67,8 @@ def _run(module, runner, at_launch, source, artifacts, monkeypatch):
         monkeypatch.setattr(appleworks, "_validate_provenance",
                             lambda *_: at_launch() or (Path("fixture"), {}, {}))
         monkeypatch.setattr(appleworks, "UiDriver", lambda **_: Mock())
-        for name in ("_clone_disk", "_capture", "_open_finder_path", "_open_selected",
+        monkeypatch.setattr(appleworks.finder_mod, "dispatch_open", lambda *a, **k: 0)
+        for name in ("_clone_disk", "_capture", "_open_finder_path",
                      "_await_region_transition", "_await_save_dialog", "_quit_appleworks_to_finder"):
             monkeypatch.setattr(appleworks, name, _noop)
         for name in ("restore_settle", "wait_for_app_event", "wait_until"):

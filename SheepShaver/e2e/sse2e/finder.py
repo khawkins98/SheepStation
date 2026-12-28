@@ -1150,12 +1150,14 @@ def _focus_token(snap: uidump.Snapshot):
     Plain snapshots have no process identity. Require positive Finder menu
     evidence there, and never downgrade a qualified sample to that fallback.
     """
-    front = effective_front_window(snap)
-    if (not is_finder_owner(snap) or front is None or front.is_dialog
-            or front.collapsed or not (front.active or front.role == "desktop")):
+    front = snap.front_window()
+    if (not is_finder_owner(snap) or front is None or front.is_dialog or front.suspect
+            or not snap.nonce or type(snap.front_index) is not int or front.index != snap.front_index
+            or snap.raw.get("modalActive") is not False or snap.front_window_is_dialog_record is not False
+            or front.collapsed or not front.active or not front.visible or is_degenerate_window(front)):
         return None
     ptr = front._d.get("ptr")
-    if not ptr:
+    if not isinstance(ptr, str) or not ptr.removeprefix("0x").strip("0"):
         return None
     owner = snap.foreground_process
     if owner is None:
@@ -1187,7 +1189,21 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
     remaining = deadline - ctx.clock()
     if remaining <= 0:
         refuse("selection exhausted the deadline")
-    after = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
+    while True:
+        after = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
+        # Control Strip / Folder Actions can temporarily expose only a blank
+        # zero-area utility. Never look through it or retry a conflicting window.
+        front = after.front_window()
+        if not (front and not front.title and is_transient_utility_window(front)
+                and len(after.windows) == 1 and after.raw.get("modalActive") is False
+                and after.front_window_is_dialog_record is False
+                and (after.foreground_process is None or is_control_strip_owner(after)
+                     or after.foreground_process.named("Folder Actions"))):
+            break
+        ctx.sleep(min(0.1, max(0, deadline - ctx.clock())))
+        remaining = deadline - ctx.clock()
+        if remaining <= 0:
+            refuse("no foreground window before deadline")
     if (_focus_token(after) != token or not after.nonce or after.nonce == before.nonce
             or type(after.raw.get("ticks")) is not int or type(before.raw.get("ticks")) is not int
             or after.raw["ticks"] < before.raw["ticks"]):
@@ -1662,7 +1678,9 @@ def open_app(
         poll=poll,
         snapshot_timeout=snapshot_timeout,
     )
-    before_titles = {w.title for w in nondegenerate_windows(before)}
+    # SimpleText's new "untitled" document can share the boot volume title.
+    # Require a different WindowPtr even when the titles happen to match.
+    before_ptrs = {w._d.get("ptr") for w in nondegenerate_windows(before)}
     selected_text = selection_name if selection_name is not None else (app_name.split(" (", 1)[0] or app_name)
     proc_target = app_process_name or app_name.removesuffix(".app")
     since_line = _dispatch(
@@ -1701,30 +1719,26 @@ def open_app(
             ):
                 return False
             owner = getattr(snap, "foreground_process", None)
-            if owner is not None and owner.named("Finder"):
-                return False
-            return True
+            if owner is not None:
+                return owner.named(proc_target)
+            front = effective_front_window(snap)
+            return bool(front._d.get("ptr") and front._d["ptr"] not in before_ptrs)
 
         owner = getattr(snap, "foreground_process", None)
         if owner is not None:
-            return _process_matches(snap, proc_target)
+            return owner.named(proc_target)
 
-        # Backend A without foreground_process: require either a new non-Finder
-        # non-degenerate window or Finder's Special menu to disappear, plus optional
-        # [APP] frontApp corroboration when log_fn is available.
+        # A menu change alone could be any other launch. Require a fresh
+        # target process event when no specific window was requested.
         front = effective_front_window(snap)
-        if front is None or front.is_dialog or front.role == "desktop" or front.title == "Desktop":
+        if (not front or not front.active or front.is_dialog or front.role == "desktop"
+                or not front._d.get("ptr") or front._d["ptr"] in before_ptrs or ctx.log_fn is None):
             return False
-        menu_titles = {m.title for m in snap.menu_bar.menus} if snap.menu_bar else set()
-        left_finder_menus = bool(menu_titles) and "Special" not in menu_titles
-        new_window = front.title not in before_titles and front.title != parent_title
-        app_seen_in_log = False
-        if ctx.log_fn is not None:
-            for ln in ctx.log_fn().splitlines()[since_line:]:
-                ev = observe.parse_app(ln)
-                if ev is not None and proc_target.casefold() in ev.app.casefold():
-                    app_seen_in_log = True
-        return left_finder_menus or (new_window and (ctx.log_fn is None or app_seen_in_log))
+        for line in reversed(ctx.log_fn().splitlines()[since_line:]):
+            event = observe.parse_app(line)
+            if event is not None and event.app not in ("Control Strip Extension", "Folder Actions"):
+                return proc_target.casefold() == event.app.casefold()
+        return False
 
     try:
         return _wait_for_snapshot(

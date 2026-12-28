@@ -7,6 +7,7 @@ import json
 import socket
 import struct
 import threading
+from typing import Any
 import pytest
 
 from sse2e import rpc

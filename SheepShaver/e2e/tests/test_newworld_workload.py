@@ -783,6 +783,7 @@ def _make_uidump_snap(
             "nonce": nonce,
             "ticks": 100,
             "frontWindowIndex": 0,
+            "frontWindowIsDialogRecord": False,
             "screen": {"width": 640, "height": 480},
             "modalActive": modal_active,
             "foregroundProcess": {
@@ -791,7 +792,7 @@ def _make_uidump_snap(
                 "signatureHex": sig_hex,
             },
             "menuBar": {"menus": [{"title": t} for t in menu_titles]},
-            "windows": windows,
+            "windows": [dict(w, index=i) for i, w in enumerate(windows)],
         }
     )
 
@@ -805,7 +806,7 @@ def _doc_win(title, *, role="folder", active=True, is_dialog=False, items=()):
     return {
         "index": 0,
         "title": title,
-        "ptr": 1200,
+        "ptr": "0x1200",
         "windowClass": "dialog" if is_dialog else "document",
         "role": role,
         "visible": True,
@@ -821,7 +822,7 @@ def _desktop_win(*, active=True):
     return {
         "index": 1,
         "title": "Desktop",
-        "ptr": 1100,
+        "ptr": "0x1100",
         "windowClass": "document",
         "role": "desktop",
         "visible": True,

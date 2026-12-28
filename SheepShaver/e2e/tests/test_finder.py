@@ -1262,3 +1262,69 @@ def test_open_stops_if_typing_context_changes(change, tmp_path):
                          clock=clock, sleep=clock.sleep, timeout=1,
                          select_settle=2 if change == "late" else 0)
     assert vnc.events == [("type", "Child", 0.06)]
+
+
+def test_reopen_cannot_score_unchanged_front(tmp_path):
+    clock = FakeClock()
+    parent = _win("Same", index=0, ptr="0x1")
+    driver = FakeDriver([_snap([parent], ticks=i) for i in range(5)], clock=clock)
+    with pytest.raises(finder.FinderOpenError):
+        finder.open_item(driver, "Same", reopen=True, select_settle=0, reissue=0,
+                         artifacts_dir=tmp_path, timeout=1, clock=clock, sleep=clock.sleep)
+    assert ("key", "super-o") in driver.vnc.events
+
+
+def test_wrong_owner_with_matching_title_is_not_launch(tmp_path):
+    clock = FakeClock()
+    desk = _desktop_win()
+    wrong = _snap([_win("untitled", index=0)], owner=_owner("Wrong"), ticks=3)
+    driver = FakeDriver([_snap([desk], ticks=1), _snap([desk], ticks=2), wrong], clock=clock)
+    with pytest.raises(finder.FinderOpenError):
+        finder.open_app(driver, "SimpleText", window_title="untitled", select_settle=0,
+                        artifacts_dir=tmp_path, timeout=1, clock=clock, sleep=clock.sleep)
+
+
+def test_refuse_missing_or_ambiguous_dispatch_context():
+    assert finder._focus_token(_snap([_desktop_win(active=False)])) is None
+    assert finder._focus_token(_snap([_desktop_win()], front=-1)) is None
+    assert finder._focus_token(_snap([dict(_desktop_win(), ptr="0x0000")])) is None
+    snap = _snap([_desktop_win()])
+    del snap.raw["modalActive"]
+    assert finder._focus_token(snap) is None
+
+
+def test_blank_utility_needs_fresh_original_parent_before_open(tmp_path):
+    clock = FakeClock()
+    parent = _win("Apps", index=0, ptr="0x1")
+    transient = _win("", index=0, bounds=(0, 0, 0, 0))
+    driver = FakeDriver([
+        _snap([parent], ticks=1),
+        _snap([transient], ticks=2, owner=_owner("Control Strip Extension")),
+        _snap([parent], ticks=3),
+        _snap([_win("Folder", index=0, ptr="0x2")], ticks=4),
+    ], clock=clock)
+    finder.open_item(driver, "Folder", parent_title="Apps", select_settle=0, reissue=0,
+                     artifacts_dir=tmp_path, timeout=1, clock=clock, sleep=clock.sleep)
+    assert driver.vnc.events == [("type", "Folder", 0.06), ("key", "super-o")]
+
+
+def test_new_document_can_share_boot_volume_title(tmp_path):
+    clock = FakeClock()
+    parent = _win("Applications", ptr="0x1")
+    volume = _win("untitled", index=1, active=False, ptr="0x2")
+    document = _win("untitled", ptr="0x3")
+    log = []
+    driver = FakeDriver([
+        _snap([parent, volume], ticks=1), _snap([parent, volume], ticks=2),
+        _snap([document], ticks=3, menus=["File", "Edit"]),
+    ], clock=clock, log_fn=lambda: "\n".join(log))
+    for sample in driver._snaps:
+        sample.foreground_process = None
+    def key(name):
+        assert name == "super-o"
+        log.append("[APP] frontApp='SimpleText' modal=0 win=0x3 title='untitled' ticks=3")
+    driver.vnc.key = key
+    result = finder.open_app(driver, "SimpleText", parent_title="Applications",
+                             select_settle=0, artifacts_dir=tmp_path, timeout=1,
+                             clock=clock, sleep=clock.sleep)
+    assert result.front_window()._d["ptr"] == "0x3"

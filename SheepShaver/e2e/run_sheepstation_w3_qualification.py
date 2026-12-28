@@ -567,23 +567,13 @@ def drive_qd_accel_probe_with_journal_flush(
         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
     )
     launch_offset = len(guest.log_text())
-    for launch_try in range(2):
-        try:
-            finder.open_app(
-                driver,
-                "QdAccelProbe",
-                parent_title="TestOut",
-                window_title="QD Accel Ready",
-                timeout=35.0,
-            )
-            break
-        except finder.FinderOpenError:
-            if launch_try == 1:
-                raise
-            driver.key("ret")
-            time.sleep(0.5)
-            driver.key("esc")
-            time.sleep(0.4)
+    finder.open_app(
+        driver,
+        "QdAccelProbe",
+        parent_title="TestOut",
+        window_title="QD Accel Ready",
+        timeout=35.0,
+    )
 
     ready_deadline = time.monotonic() + 15.0
     ready_match = None

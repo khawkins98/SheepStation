@@ -107,6 +107,7 @@ def test_finder_open_app_forwards_focus_desktop_and_settle_restore(monkeypatch):
     def folder(nonce):
         return uidump.Snapshot({
             "nonce": nonce, "ticks": 42, "frontWindowIndex": 0, "modalActive": False,
+            "frontWindowIsDialogRecord": False,
             "menuBar": {"menus": [{"id": 128, "title": "Special", "items": []}]},
             "windows": [{
                 "index": 0, "title": "Quake3", "ptr": "0x1234", "visible": True,

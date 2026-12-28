@@ -273,23 +273,13 @@ def run_drawing_arm(
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
                 launch_off = len(guest.log_text())
-                for attempt in range(2):
-                    try:
-                        finder.open_app(
-                            driver,
-                            "QdPatternMeasure",
-                            parent_title="TestOut",
-                            window_title="QD Pattern Ready",
-                            timeout=40.0,
-                        )
-                        break
-                    except finder.FinderOpenError:
-                        if attempt == 1:
-                            raise
-                        driver.key("ret")
-                        time.sleep(0.5)
-                        driver.key("esc")
-                        time.sleep(0.4)
+                finder.open_app(
+                    driver,
+                    "QdPatternMeasure",
+                    parent_title="TestOut",
+                    window_title="QD Pattern Ready",
+                    timeout=40.0,
+                )
 
                 ready_m = None
                 dl = time.monotonic() + 20.0
