@@ -298,11 +298,14 @@ def test_open_path_uses_restore_settle_closes_windows_and_converges_without_post
         _snap([util, restored, desk_bg], front=0, ticks=10),          # close_to_desktop sees SavedFolder
         _snap([desktop_only], front=0, ticks=20),                     # after Cmd-W: Desktop front
         _snap([desktop_only], front=0, ticks=30),                     # open_volume precheck
+        _snap([desktop_only], front=0, nonce="dispatch300", ticks=30),
         _snap([desktop_only], front=0, ticks=35, owner=_owner("Control Strip Extension")),  # transient CS
         _snap([vol_win, _desktop_win(index=1, active=False)], ticks=40),                    # untitled open!
         _snap([vol_win, _desktop_win(index=1, active=False)], ticks=50),                    # open_folder precheck
+        _snap([vol_win, _desktop_win(index=1, active=False)], nonce="dispatch303", ticks=50),
         _snap([util, apps_win, _desktop_win(index=2, active=False)], front=0, ticks=60),    # Apps open (through util!)
         _snap([apps_win, _desktop_win(index=1, active=False)], ticks=70),                   # open_app precheck
+        _snap([apps_win, _desktop_win(index=1, active=False)], nonce="dispatch305", ticks=70),
         _snap([app_win], owner=_owner("SimpleText", type_hex="4150504c", sig_hex="74747874"),
               menus=["File", "Edit"], ticks=80),                                            # SimpleText launched!
     ]
@@ -355,10 +358,12 @@ def test_open_item_works_with_session_and_vnc_and_reissues_once_on_timeout(tmp_p
     # Issue 0: precheck -> Desktop, then 2 polls miss, reissue_check -> Desktop, issue 1 -> E2E Apps!
     snaps = [
         _snap([desk], ticks=10),
+        _snap([desk], nonce="dispatch357", ticks=10),
         _snap([desk], ticks=12),
         _snap([desk], ticks=14),
         _snap([desk], ticks=16),
         _snap([desk], ticks=18),
+        _snap([desk], nonce="dispatch361", ticks=18),
         _snap([vol, _desktop_win(index=1, active=False)], ticks=25),
     ]
 
@@ -593,6 +598,7 @@ def test_finder_class_facade_and_quit_reissue_on_dropped_cmd_q(tmp_path):
     desk_snap = _snap([desk], owner=_owner("Finder"), ticks=20)
     snaps = [
         _snap([desk], ticks=1),
+        _snap([desk], nonce="dispatch595", ticks=1),
         _snap([_win("MacHD", index=0)], ticks=2),
         app_snap,
         app_snap,
@@ -867,9 +873,11 @@ def test_open_item_skips_failure_bundle_on_non_final_retry(tmp_path):
     vol = _win("WorkVol", index=0, ptr="0xvol")
     snaps = [
         _snap([desk], ticks=1),   # precheck
+        _snap([desk], nonce="dispatch869", ticks=1),
         _snap([desk], ticks=2),   # attempt 0 poll
         _snap([desk], ticks=3),   # attempt 0 poll -> times out
         _snap([desk], ticks=4),   # reissue_check
+        _snap([desk], nonce="dispatch872", ticks=4),
         _snap([vol, _desktop_win(index=1, active=False)], ticks=5),  # attempt 1 succeeds
     ]
     driver = StrictUiDriverFake(snaps, clock=clock, vnc=vnc, artifacts_dir=tmp_path)
@@ -1056,11 +1064,13 @@ def test_open_item_recovers_from_late_spatial_restore_before_reissue(tmp_path):
 
     snaps = [
         _snap([desk], ticks=1),                # precheck -> Desktop
+        _snap([desk], nonce="dispatch1058", ticks=1),
         _snap([desk], ticks=2),                # attempt 0 poll
         _snap([restore_doc, desk_bg], ticks=3),  # late spatial RESTORE blocks attempt 0 -> timeout
         _snap([restore_doc, desk_bg], ticks=4),  # reissue_check sees Finder document -> close_to_desktop
         _snap([restore_doc, desk_bg], ticks=5),  # close_to_desktop initial snapshot -> sends Cmd-W
         _snap([desk], ticks=6),                # close_to_desktop converged to Desktop
+        _snap([desk], nonce="dispatch1063", ticks=6),
         _snap([target_vol, desk_bg], ticks=7),   # reissue Cmd-O succeeds
     ]
     drv = FakeDriver(snaps, clock=clock, vnc=vnc)
@@ -1230,3 +1240,25 @@ def test_quit_to_finder_qualified_enforces_foreground_scope_and_gate(tmp_path):
         sleep=drv_fg._clock.sleep,
     )
     assert settled_fg.front_window().title == "Desktop"
+
+
+@pytest.mark.parametrize("change", ["process", "window", "dialog", "replay", "late"])
+def test_open_stops_if_typing_context_changes(change, tmp_path):
+    clock = FakeClock()
+    vnc = FakeVnc()
+    parent = _win("Parent", index=0, ptr="a")
+    after = _snap([parent], ticks=2)
+    if change == "process":
+        after.foreground_process = _owner("SimpleText")
+    if change == "window":
+        after = _snap([dict(parent, ptr="b")], ticks=2)
+    if change == "dialog":
+        after = _snap([parent], ticks=2, front_dialog_record=True)
+    if change == "replay":
+        after = _snap([parent], ticks=1)
+    driver = FakeDriver([_snap([parent], ticks=1), after], clock=clock, vnc=vnc)
+    with pytest.raises(finder.FinderOpenError, match="refused"):
+        finder.open_item(driver, "Child", parent_title="Parent", artifacts_dir=tmp_path,
+                         clock=clock, sleep=clock.sleep, timeout=1,
+                         select_settle=2 if change == "late" else 0)
+    assert vnc.events == [("type", "Child", 0.06)]

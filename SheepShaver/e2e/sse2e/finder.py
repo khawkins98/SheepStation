@@ -1144,6 +1144,81 @@ def _await_finder_focus(
     )
 
 
+def _focus_token(snap: uidump.Snapshot):
+    """Identify a Finder input context, never a selected item.
+
+    Plain snapshots have no process identity. Require positive Finder menu
+    evidence there, and never downgrade a qualified sample to that fallback.
+    """
+    front = effective_front_window(snap)
+    if (not is_finder_owner(snap) or front is None or front.is_dialog
+            or front.collapsed or not (front.active or front.role == "desktop")):
+        return None
+    ptr = front._d.get("ptr")
+    if not ptr:
+        return None
+    owner = snap.foreground_process
+    if owner is None:
+        if not snap.menu_bar or not any(m.title == "Special" for m in snap.menu_bar.menus):
+            return None
+        identity = ("menu",)
+    elif uidump.qualified_finder_owner(snap):
+        identity = ("process", owner.psn)
+    else:
+        return None
+    return identity, ptr, front.title
+
+
+def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
+              snapshot_timeout, cursor=None):
+    """Check for focus loss during type-to-select. Callers verify the effect."""
+    def refuse(reason):
+        message = f"Finder Open refused for {text!r}: {reason}"
+        raise FinderOpenError(message, step=step, attempts=1, timeout=snapshot_timeout,
+                              bundle=_capture_failure(ctx, step=step, reason=message))
+
+    token = _focus_token(before)
+    if token is None or not text or ctx.clock() >= deadline:
+        refuse("invalid input context or expired deadline")
+    _send_type_text(ctx, text, delay=key_delay)
+    # This is pacing. No cross-view acknowledgement of selection is qualified.
+    if select_settle > 0:
+        ctx.sleep(min(select_settle, max(0, deadline - ctx.clock())))
+    remaining = deadline - ctx.clock()
+    if remaining <= 0:
+        refuse("selection exhausted the deadline")
+    after = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
+    if (_focus_token(after) != token or not after.nonce or after.nonce == before.nonce
+            or type(after.raw.get("ticks")) is not int or type(before.raw.get("ticks")) is not int
+            or after.raw["ticks"] < before.raw["ticks"]):
+        refuse(f"stale or changed focus {token!r} -> {_focus_token(after)!r}")
+    # APP transitions during selection cannot witness launch.
+    offset = cursor() if cursor else None
+    if ctx.clock() >= deadline:
+        refuse("focus observation exhausted the deadline")
+    _send_key(ctx, "super-o")
+    return offset
+
+
+def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float = 0.7,
+                  timeout: float = 10.0, cursor: Callable[[], int] | None = None,
+                  key_delay: float = 0.06, clear: bool = True) -> int | None:
+    """Dispatch only, for probes with their own modal, disk or log witness.
+
+    Return the caller's optional pre-Open log cursor. This does not establish
+    launch or selection. Use open_app/open_item for ordinary journeys.
+    """
+    ctx = _resolve_context(driver)
+    deadline = ctx.clock() + timeout
+    step = "finder_dispatch_" + failure_bundle.sanitize_step_slug(name)
+    before = _await_finder_focus(ctx, parent_title=parent_title, step=step,
+                                 timeout=timeout, poll=0.25, snapshot_timeout=5.0)
+    if clear and _focus_token(before) is not None:
+        _send_key(ctx, "esc")
+    return _dispatch(ctx, before, name, step=step, deadline=deadline, key_delay=key_delay,
+                     select_settle=select_settle, snapshot_timeout=5.0, cursor=cursor)
+
+
 def open_item(
     target: Any,
     name: str,
@@ -1320,12 +1395,9 @@ def open_item(
                 ctx.sleep(min(0.5, select_settle))
 
         attempts += 1
-        _send_type_text(ctx, selected_text, delay=key_delay)
-        if select_settle > 0:
-            # PRIM gap before Cmd-O (READINESS-WAITS.md §3): Finder selection is unobservable
-            # across all folder views before Cmd-O; no sleep occurs after Cmd-O.
-            ctx.sleep(select_settle)
-        _send_key(ctx, "super-o")
+        _dispatch(ctx, current if issue else before, selected_text, step=step,
+                  deadline=deadline, key_delay=key_delay, select_settle=select_settle,
+                  snapshot_timeout=snapshot_timeout)
 
         rem_wait = deadline - ctx.clock()
         if rem_wait <= 0:
@@ -1583,12 +1655,11 @@ def open_app(
     before_titles = {w.title for w in nondegenerate_windows(before)}
     selected_text = selection_name if selection_name is not None else (app_name.split(" (", 1)[0] or app_name)
     proc_target = app_process_name or app_name.removesuffix(".app")
-    since_line = len(ctx.log_fn().splitlines()) if ctx.log_fn is not None else 0
-
-    _send_type_text(ctx, selected_text, delay=key_delay)
-    if select_settle > 0:
-        ctx.sleep(select_settle)
-    _send_key(ctx, "super-o")
+    since_line = _dispatch(
+        ctx, before, selected_text, step=step, deadline=deadline, key_delay=key_delay,
+        select_settle=select_settle, snapshot_timeout=snapshot_timeout,
+        cursor=lambda: len(ctx.log_fn().splitlines()) if ctx.log_fn else 0,
+    )
 
     rem = deadline - ctx.clock()
     if rem <= 0:
