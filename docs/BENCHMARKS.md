@@ -336,6 +336,11 @@ for new Macs. `--display standard` selects Standard Display. Without the option,
 use Standard Display and the rest use the deprecated ATI Rage 128 Pro adapter. The result records the
 adapter that booted, and a run on the wrong one fails.
 
+`speedometer` watches the screen while the tests run. The December 28 sweep polled the guest about four
+times a second instead. In four side-by-side pairs on a busy host, polling lowered 16-bit QuickDraw by
+2 to 8%. On SheepStation Display the suite also runs three color tests that the ATI adapter skips, so
+compare full suite times only on the same display.
+
 `imovie` boots the `newworld-e2e-v0228` profile. With `c084464cc` and the ATI adapter, iMovie 2.0.1
 opens but its New Project window ignores clicks and keys. It works on Standard Display and SheepStation
 Display. `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain

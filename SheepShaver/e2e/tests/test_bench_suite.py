@@ -151,3 +151,12 @@ def test_sheepstation_display_turns_every_ati_setting_off():
 
     for env in bench.DISPLAY_ENV.values():
         assert {k: env[k] for k in STANDARD_DISPLAY_ENV} == STANDARD_DISPLAY_ENV
+
+
+@pytest.mark.parametrize("text, dialog", [     # Tesseract output from real frames
+    ("2 Hol u er Name:\n\n2 The tests are done!\n\n> q\n1", "done"),
+    ("This machine does not support\nmonochrome graphics. Graf Test\nwill be skipped.\nOK", "alert"),
+    ("a Tia.o3T q er Name:\n\n2 339381 1 . uter:", None),
+])
+def test_speedometer_dialogs_are_told_apart(text, dialog):
+    assert bench.speedometer_dialog(text) == dialog

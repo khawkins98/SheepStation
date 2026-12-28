@@ -342,8 +342,27 @@ def verify_finder_copy(pctx: app_runner.PostRunContext) -> dict[str, Any]:
 
 # --- Speedometer ----------------------------------------------------------------------------
 
-def _suite_done(snap: uidump.Snapshot) -> bool:
-    return any("All Done" in (w.title or "") for w in snap.windows)
+SPEEDOMETER_DIALOG = (200, 90, 440, 200)      # both dialogs sit here at 640x480
+
+
+def speedometer_dialog(text: str) -> str | None:
+    """Which dialog a host frame shows: the end of the suite, or a skipped-test alert."""
+    text = text.lower()
+    if "tests are done" in text:
+        return "done"
+    return "alert" if "will be skipped" in text else None
+
+
+def wait_speedometer_dialog(ctx: journey.JourneyContext, name: str, timeout: float) -> str:
+    """Host frames only: a guest snapshot during the suite takes time from the test it lands in."""
+    deadline = ctx.clock() + timeout
+    while ctx.clock() < deadline:
+        frame = capture(ctx, name)
+        dialog = speedometer_dialog(desktop.ocr_text(frame, crop=SPEEDOMETER_DIALOG, psm=6))
+        if dialog:
+            return dialog
+        ctx.sleep(0.5)
+    raise ocr.OcrUnmeasured(f"no Speedometer dialog was read in {timeout:.0f} s")
 
 
 def _has_buttons(snap: uidump.Snapshot, *names: str) -> bool:
@@ -381,10 +400,7 @@ def speedometer_steps(volume: str, passes: int = 1) -> tuple[journey.JourneyStep
         t0 = ctx.clock()
         ctx.driver.key("enter")
         for _ in range(4):      # an alert ("no monochrome graphics") stops the suite until OK
-            snap = ctx.driver.wait_for(
-                lambda s: _suite_done(s) or _has_buttons(s, "OK"),
-                step="suite_done", timeout=180.0, poll=0.25, enforce_guards=False)
-            if _suite_done(snap):
+            if wait_speedometer_dialog(ctx, "04-progress.png", 180.0) == "done":
                 break
             capture(ctx, "04-alert.png")
             ctx.driver.key("enter")
