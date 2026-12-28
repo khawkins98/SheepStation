@@ -164,6 +164,24 @@ needs paired live verification on #289.
 
 ### Live evidence on the integration series, 2026-12-28
 
+* [Larger directory trials](FINDER-PASSIVE-INSPECTION-SPIKE.md#larger-directories-and-vm-receipts)
+  supersede the earlier 32-child pilot limit. On `9106aa0b5` the isolated
+  VDE journey matched four of four selections (4, 35, 33 and 33 entries),
+  including AppleTalk after Restart. Echo passed both challenges, with
+  replies at TX 33 and 60 of 64. Mixed Mode matched its one selection
+  and passed. These comparisons took 466 to 759 ms on VDE and 158 ms
+  on Mixed Mode, excluding the surrounding snapshots.
+  * In the new 96-child fixture the last, first and middle folders opened
+    in VM-on list view (`45f57d9e0`, three matches) and VM-off icon view
+    (`9106aa0b5`, two matches and one refused 388-byte read). A fresh
+    VM-off clone (`7b1dda178`) matched all six over two cycles. All 12
+    active window checks passed. The one unavailable read remains unknown.
+    No automatic retry or change to the emulator's memory guards.
+  * Independent review exposed stale VM receipts after Restart and a
+    focus token that omitted the window class. Both now have regression
+    tests. Sampling remains opt-in because a later selection change can
+    escape the second pass and neither a name nor a window proves mount
+    identity.
 * [Passive Finder trials](FINDER-PASSIVE-INSPECTION-SPIKE.md) on private
   disk-apps-922 clones (9.2.2, v02.28). The observation workstream added
   opt-in `--finder-shadow` comparisons to `run_mixedmode_live_922.py`
