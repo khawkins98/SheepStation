@@ -1,6 +1,7 @@
 # Object files
 obj/*
 SheepShaver
+sheepstation-web-helper
 test-powerpc
 
 # Autotools generated files

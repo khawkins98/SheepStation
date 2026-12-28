@@ -90,6 +90,11 @@ extern uint64_t ns_station_ata_capacity(bool *);
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "guest_agent_bridge.h"	// Issue #159: cooperative Guest Agent bridge over 0xfe67
 #include "host_service.h"	// Shared BootEpoch and OP_DEBUG_STR (0xfe67) host service registry
+#include "webview_bridge.h"	// SHEEP-WEBVIEW v1.0 opt-in Host Web Service 0xfe67 bridge
+#ifdef __APPLE__
+#include <cstdlib>
+#include "webview_broker.h"	// SHEEP-WEBVIEW v1.0 macOS WKWebView helper broker
+#endif
 #include "newworld_ram_capacity.h"	// SheepShaverParseRamSizePref()
 #include "ns_diagnostics_gate.h"
 #if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
@@ -475,11 +480,14 @@ static uint8_t *ga_resolve_span(uint32_t addr, uint32_t len, int access, void *)
 	return ns_hle_guest_span_access(NS_HLE_SITE_GUEST_AGENT_BUF, addr, len, access);
 }
 
+static void ensure_host_services_registered(void);
+
 extern "C" void EmulOpResetGuestServices(void)
 {
 	unclassic.set_mem_ops(uc3_make_mem_ops());
 	uc3_mem_ops_wired = true;
 	unclassic.reset();
+	ensure_host_services_registered();
 	ns_host_services().reset_on_guest_restart();
 	ns_guest_agent_sync_config_once();
 	ns_guest_agent_reset_guest_session();
@@ -1148,6 +1156,83 @@ static void force_altivec_idle_service(void)
 	        "readback:err=%u features=0x%08x vectorBit(0x10)=%s\n",
 	        (unsigned)sv.a[0], (unsigned)pre_err, (unsigned)proc, (unsigned)reg_err,
 	        (unsigned)(rb.d[0] & 0xffff), (unsigned)rb.a[0], (rb.a[0] & 0x10) ? "SET" : "clear");
+}
+
+// ---- SHEEP-WEBVIEW v1.0 lazy backend registration (opt-in: NS_WEBVIEW=1 / `webview true`) ----
+#ifdef __APPLE__
+static WebViewBroker *g_webview_broker = nullptr;
+
+static void webview_shutdown_backend_atexit(void)
+{
+	ns_webview_set_backend(nullptr);
+	if (g_webview_broker) {
+		g_webview_broker->reset_on_guest_restart();
+		g_webview_broker = nullptr;
+	}
+}
+
+static void webview_ensure_backend_registered(void)
+{
+	static std::once_flag once;
+	std::call_once(once, []() {
+		WebViewBrokerConfig cfg;
+		cfg.profile_id_fallback = []() -> std::string {
+			const char *p = PrefsFindString("webview_profile");
+			return p ? std::string(p) : std::string();
+		};
+		static WebViewBroker broker(cfg);
+		g_webview_broker = &broker;
+		/* Register atexit after broker construction so LIFO teardown clears the
+		 * dispatch hook and stops the helper before ~WebViewBroker runs. */
+		std::atexit(webview_shutdown_backend_atexit);
+		ns_webview_set_backend(&broker);
+	});
+}
+#else
+static void webview_ensure_backend_registered(void) {}
+#endif
+
+// ---- HostServiceRegistry adapter for WebView ----
+class WebViewHostService final : public IHostService {
+public:
+	const char *name() const override { return "webview"; }
+	const char *wire_prefix() const override { return NS_WEBVIEW_WIRE_PREFIX; }
+	size_t wire_prefix_len() const override { return NS_WEBVIEW_WIRE_PREFIX_LEN; }
+	bool sync_enabled() override {
+		const int enabled =
+		    ns_webview_configure_enabled(getenv("NS_WEBVIEW"), PrefsFindBool("webview"));
+		ns_webview_configure_allow_loopback(getenv("NS_WEBVIEW_ALLOW_LOOPBACK"));
+		if (enabled)
+			webview_ensure_backend_registered();
+		return enabled != 0;
+	}
+	void dispatch(const char *buf, size_t len,
+	              const HostServiceDispatchCtx &ctx, uint32_t out_d[4]) override {
+		ns_webview_dispatch_0xfe67_ex(
+		    buf, len, ctx.mem_ops, ctx.unclassic_pages,
+		    &out_d[0], &out_d[1], &out_d[2], &out_d[3]);
+	}
+	void on_guest_restart(uint32_t /*new_epoch*/) override {
+		ns_webview_reset_backend_only();
+	}
+	const char *snapshot_block_reason(bool is_restore) const override {
+		if (!ns_webview_snapshot_blocked())
+			return nullptr;
+		return is_restore
+		    ? "Close active WebView tabs before restoring a session."
+		    : "Close active WebView tabs before saving a session.";
+	}
+};
+
+static void ensure_host_services_registered(void)
+{
+	static std::once_flag once;
+	std::call_once(once, []() {
+		/* Construct services before ns_host_services() so LIFO static teardown
+		 * destroys the registry before the service objects it points to. */
+		static WebViewHostService webview_svc;
+		ns_host_services().register_service(&webview_svc);
+	});
 }
 
 // Set once the guest reaches Process-Manager idle ([BOOT] emitted). The boot-stall probe
@@ -3821,8 +3906,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				break;
 			}
 			/* Registered opt-in host services on OP_DEBUG_STR (0xfe67).
-			 * With zero services registered, dispatch_0xfe67 returns false via an
-			 * atomic fast path without invoking the context lambda or locking. */
+			 * Consumes any matching wire prefix cleanly and never leaks to WarningAlert. */
+			ensure_host_services_registered();
 			{
 				Uc3GuestMemOps host_svc_mem_ops{};
 #ifdef __APPLE__
