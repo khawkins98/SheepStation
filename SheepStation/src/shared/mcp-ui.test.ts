@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderAppSettings, type AppSettingsContext } from "../settings/app-settings.ts";
 import { renderMacAutomationPage } from "../settings/automation-page.ts";
+import mainTs from "../main.ts?raw";
 import type { McpControlStatus, PendingConsentPrompt, VmProfile } from "./ipc-types.ts";
 import {
   MCP_CONSENT_CAPABILITY_LABELS,
@@ -223,5 +224,17 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
       createdAtMs: 0,
     };
     await expect(promptUserForConsent(prompt, controller.signal)).resolves.toBeNull();
+  });
+});
+
+describe("Mac Settings opened during a pause", () => {
+  it("loads control statuses, after listening for changes, before its first render", () => {
+    const branch = mainTs.slice(mainTs.indexOf('if (params.get("settings")) {'));
+    const firstRender = branch.indexOf("\n    render();");
+    const load = branch.indexOf("\n    await refreshMcpControlStatuses();");
+    const listening = branch.indexOf('listen("mcp-control-changed"');
+    expect(listening).toBeGreaterThan(-1);
+    expect(load).toBeGreaterThan(listening);
+    expect(firstRender).toBeGreaterThan(load);
   });
 });
