@@ -254,10 +254,11 @@ def _await_finder_front(runner: SlotRunner, dump_dir: Path, title: str,
 def _open_finder_window(runner: SlotRunner, vnc: Vnc, dump_dir: Path, artifacts: Path,
                         name: str, navigation: list[dict[str, object]]) -> None:
     """Open ``name`` by type-to-select and wait for its front window."""
-    vnc.type_text(name, delay=0.06)
-    # PRIM type-to-select settle before Cmd-O (READINESS-WAITS.md §3).
-    time.sleep(0.5)
-    vnc.key("super-o")
+    ui = UiDriver(session=runner, vnc=vnc, dump_dir=dump_dir, artifacts_dir=artifacts,
+                  snapshot_transport=session.FilePollSnapshotTransport(dump_dir),
+                  clock=time.monotonic, sleep=time.sleep)
+    parent = str(navigation[-1]["title"]) if navigation else "Desktop"
+    finder_mod.dispatch_open(ui, name, parent_title=parent, select_settle=0.5, clear=False)
     evidence = _await_finder_front(runner, dump_dir, name)
     navigation.append(evidence)
     (artifacts / "finder-navigation.json").write_text(
@@ -331,7 +332,10 @@ def _legacy_launch(runner: SlotRunner, vnc: Vnc, dump_dir: Path, artifacts: Path
     _capture_state(vnc, dump_dir, artifacts, "01-apps-volume", runner)
     for folder in workload.folders:
         _open_finder_window(runner, vnc, dump_dir, artifacts, folder, navigation)
-    _capture_state(vnc, dump_dir, artifacts, "02-app-folder", runner)
+    final = _capture_state(vnc, dump_dir, artifacts, "02-app-folder", runner)
+    if final is None or not finder_mod.front_window_matches(final, title=str(navigation[-1]["title"])):
+        raise RuntimeError("Finder lost the launch folder before the audio workload")
+    # Keep the scored launch interval free of further snapshot traffic.
     started = time.monotonic()
     since = scenario._nlines(runner)
     _open_selected(vnc, workload.app, delay=0.2)
@@ -438,12 +442,14 @@ def _launch_via_journey(ctx: JourneyContext, workload: Workload) -> float:
         )
         parent = folder
     ctx.capture("02-app-folder")
-
+    if not finder_mod.front_window_matches(ctx.driver.snapshot(), title=parent):
+        raise RuntimeError(f"Finder lost the launch folder {parent!r}")
+    # Typing is part of the launch time. Only move the log cursor to dispatch.
     started = ctx.clock()
-    since = ctx.log_cursor()
     ctx.driver.type_text(workload.app, delay=0.06)
     # PRIM type-to-select settle before Cmd-O (READINESS-WAITS.md §3).
     ctx.sleep(0.5)
+    since = ctx.log_cursor()
     ctx.driver.key("super-o")
     launch_guards = guards.GuardPipeline(
         [guards.DSErrGuard(), guards.DiskRepairGuard(), guards.SoftwareUpdateGuard()]

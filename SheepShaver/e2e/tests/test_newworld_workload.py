@@ -273,12 +273,21 @@ class NavigationVnc:
         self.inputs.append(("key", value))
 
 
+def _setup_focus(monkeypatch, *titles):
+    # Pre-Open transport is independent of the scripted post-Open observation.
+    frames = iter(_make_uidump_snap([_desktop_win() if title == "Desktop" else _doc_win(title)],
+                                    nonce=f"focus-{n}") for n, title in enumerate(titles))
+    monkeypatch.setattr(workload.session.FilePollSnapshotTransport, "snapshot",
+                        lambda self, timeout: next(frames))
+
+
 def test_open_finder_window_keeps_input_sequence_and_retains_attempts(
         monkeypatch, pinball_wait):
     clock, runner, _vnc, _inputs, path = pinball_wait
     inputs = []
     monkeypatch.setattr(workload.uidump, "snapshot",
                         lambda *_a, **_k: finder_snapshot("E2E Apps"))
+    _setup_focus(monkeypatch, "Desktop", "Desktop")
     navigation = []
     workload._open_finder_window(runner, NavigationVnc(inputs), path, path,
                                  "E2E Apps", navigation)
@@ -296,6 +305,7 @@ def test_launch_refuses_to_type_the_app_into_an_unconfirmed_window(
     inputs = []
     monkeypatch.setattr(workload.uidump, "snapshot",
                         lambda *_a, **_k: finder_snapshot("E2E Apps"))
+    _setup_focus(monkeypatch, "Desktop", "Desktop", "E2E Apps", "E2E Apps")
     captures = []
     monkeypatch.setattr(workload, "_capture_state",
                         lambda _vnc, _dump, _art, stem, _runner=None: captures.append(stem))
@@ -771,6 +781,7 @@ def _make_uidump_snap(
     return uidump.Snapshot(
         {
             "nonce": nonce,
+            "ticks": 100,
             "frontWindowIndex": 0,
             "screen": {"width": 640, "height": 480},
             "modalActive": modal_active,
@@ -785,11 +796,16 @@ def _make_uidump_snap(
     )
 
 
+def _pre_dispatch(snap):
+    return workload.uidump.Snapshot({**snap.raw, "nonce": snap.nonce + "-selected"})
+
+
 def _doc_win(title, *, role="folder", active=True, is_dialog=False, items=()):
     bounds = {"left": 20, "top": 40, "right": 500, "bottom": 360}
     return {
         "index": 0,
         "title": title,
+        "ptr": 1200,
         "windowClass": "dialog" if is_dialog else "document",
         "role": role,
         "visible": True,
@@ -805,6 +821,7 @@ def _desktop_win(*, active=True):
     return {
         "index": 1,
         "title": "Desktop",
+        "ptr": 1100,
         "windowClass": "document",
         "role": "desktop",
         "visible": True,
@@ -919,11 +936,14 @@ def test_workload_journey_runs_offline_with_fakes(tmp_path, monkeypatch, wl_name
             _make_uidump_snap([_doc_win("Stale"), _desktop_win(active=False)], nonce="s0"),
             desktop_snap,  # after close_to_desktop super-w
             desktop_snap,  # open_path("E2E Apps") precheck
+            _pre_dispatch(desktop_snap),
             apps_snap,     # E2E Apps opened
             apps_snap,     # 01-apps-volume capture
             apps_snap,     # open_path(folder) precheck
+            _pre_dispatch(apps_snap),
             folder_snap,   # folder opened
             folder_snap,   # 02-app-folder capture
+            _pre_dispatch(folder_snap),  # pre-timing focus
             pinball_dialog_snap,  # pinball Sierra dialog
             pinball_game_snap,    # Ultra Pinball visible
             pinball_game_snap,    # 03-launched capture
@@ -943,11 +963,14 @@ def test_workload_journey_runs_offline_with_fakes(tmp_path, monkeypatch, wl_name
         scripted = [
             desktop_snap,  # close_to_desktop (already desktop)
             desktop_snap,  # open_path("E2E Apps") precheck
+            _pre_dispatch(desktop_snap),
             apps_snap,
             apps_snap,     # 01-apps-volume capture
             apps_snap,     # open_path(folder) precheck
+            _pre_dispatch(apps_snap),
             folder_snap,
             folder_snap,   # 02-app-folder capture
+            _pre_dispatch(folder_snap),  # pre-timing focus
             classilla_snap,  # 03-launched capture
             classilla_snap,  # 04-activity capture
             *quit_snaps,
@@ -977,7 +1000,7 @@ def test_workload_journey_runs_offline_with_fakes(tmp_path, monkeypatch, wl_name
         def log_text(self):
             lines = ["[UI-AUTH] AF0-LIVE to=0000\n"]
             needed = 2 if wl.app in wl.folders else 1
-            if events.count(("type", wl.app)) >= needed:
+            if events.count(("type", wl.app)) >= needed and events.count(("key", "super-o")) >= 3:
                 lines.append(f"[APP] frontApp='{wl.app_signal}' modal=0 ticks=100\n")
             if any(ev == ("key", "super-q") for ev in events):
                 lines.append("[APP] frontApp='Finder' modal=0 ticks=200\n")
@@ -1342,7 +1365,7 @@ def test_wait_for_app_event_captures_failure_bundle_on_dserr_guard_trip(tmp_path
             return True
 
         def log_text(self):
-            if ("key", "super-o") in events and ("type", wl.app) in events:
+            if events.count(("key", "super-o")) >= 3 and ("type", wl.app) in events:
                 return "[UI-AUTH] AF0-LIVE to=000a\n"
             return "[UI-AUTH] AF0-LIVE to=0000\n"
 
@@ -1355,11 +1378,14 @@ def test_wait_for_app_event_captures_failure_bundle_on_dserr_guard_trip(tmp_path
     snaps = iter([
         desktop_snap,  # close_to_desktop
         desktop_snap,  # open_path("E2E Apps") precheck
+        _pre_dispatch(desktop_snap),
         apps_snap,     # E2E Apps opened
         apps_snap,     # 01-apps-volume capture
         apps_snap,     # open_folder precheck
+        _pre_dispatch(apps_snap),
         folder_snap,   # folder opened
         folder_snap,   # 02-app-folder capture
+        _pre_dispatch(folder_snap),  # pre-timing focus
     ])
 
     class ScriptedTransport:
@@ -1459,13 +1485,17 @@ def test_launch_via_journey_chains_parent_title_across_nested_folders(tmp_path, 
     snaps = iter([
         desktop_snap,  # close_to_desktop
         desktop_snap,  # open_path("E2E Apps") precheck
+        _pre_dispatch(desktop_snap),
         apps_snap,     # E2E Apps opened
         apps_snap,     # 01-apps-volume capture
         apps_snap,     # open_folder("Outer") precheck (expects parent_title="E2E Apps")
+        _pre_dispatch(apps_snap),
         outer_snap,    # Outer opened
         outer_snap,    # open_folder("Inner") precheck (expects parent_title="Outer")
+        _pre_dispatch(outer_snap),
         inner_snap,    # Inner opened
         inner_snap,    # 02-app-folder capture
+        _pre_dispatch(inner_snap),  # pre-timing focus
         app_snap,      # 03-launched capture
     ])
 
@@ -1486,7 +1516,7 @@ def test_launch_via_journey_chains_parent_title_across_nested_folders(tmp_path, 
 
         def log_text(self):
             lines = ["[UI-AUTH] AF0-LIVE to=0000\n"]
-            if ("type", "NestedApp") in events and ("key", "super-o") in events:
+            if ("type", "NestedApp") in events and events.count(("key", "super-o")) >= 4:
                 lines.append("[APP] frontApp='NestedApp' modal=0 ticks=100\n")
             return "".join(lines)
 
@@ -1654,11 +1684,12 @@ def test_audio_finder_title_stops_navigation(monkeypatch, pinball_wait, terminal
             raise error  # Post-read check supersedes the pending refused observation.
         return observation
 
-    runner.action = action
+    _setup_focus(monkeypatch, "Desktop", "Desktop")
+    runner.action = lambda callback: action(callback) if ("key", "super-o") in inputs else callback()
     monkeypatch.setattr(workload.uidump, "snapshot", snapshot)
     with pytest.raises(RuntimeError) as failure:
         audio._launch(runner, NavigationVnc(inputs), path, path, workload.WORKLOADS["pinball-smoke"])
-    # These inputs predate the first snapshot. No subsequent folder or app is selected.
+    # These inputs predate the first post-Open snapshot. No subsequent folder or app is selected.
     assert inputs == [("key", "super-w"), ("key", "super-w"), ("type", "E2E Apps"),
                       ("key", "super-o")]
     if terminal == "silence":
