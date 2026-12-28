@@ -306,5 +306,8 @@ owner recheck. Layer 3 combines separately sampled observations in
 `inspect_ui.inspect_rpc`. A mixed record inherits cooperative trust.
 `finder.open_item` and `open_app` retain independent outcome checks.
 `dispatch_open` serves short-lived probes whose caller owns the completion
-witness. No scored runner queries selection. See the [API](AGENT-API.md)
+witness. Eligible developer sessions sample Finder memory during guarded
+Opens by default. Timed and reference sessions opt out. The inspector's
+`--selection` uses the separate experimental Guest Agent. Neither source
+can establish success. See the [automatic read policy](AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
 and [diagnostic protocol](../../docs/dev/GUEST-AGENT-DESIGN.md).

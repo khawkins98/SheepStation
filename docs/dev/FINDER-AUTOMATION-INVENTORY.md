@@ -1,6 +1,7 @@
 # Finder automation migration inventory
 
 [Tracker #289](https://github.com/khawkins98/SheepStation/issues/289) ·
+[Current defaults and exclusions](#automatic-finder-evidence) ·
 [Implementation ledger](#migration-ledger-for-289) ·
 [Follow-up dispatch review](#follow-up-dispatch-review)
 
@@ -220,7 +221,8 @@ The observation does not replace the per-workflow witnesses below.
 * [Passive Finder trials](FINDER-PASSIVE-INSPECTION-SPIKE.md) on private
   disk-apps-922 clones (9.2.2, v02.28). The observation workstream added
   opt-in `--finder-shadow` comparisons to `run_mixedmode_live_922.py`
-  and `run_net_vde_922.py`. These were the first two pilots.
+  and `run_net_vde_922.py`. These were the first two pilots. Both now follow the
+  [automatic policy](#automatic-finder-evidence).
   Keep the original witnesses. A complete candidate does not prove which
   app will receive the next key.
   * Mixed Mode passed without and with the reader. A preliminary attempt

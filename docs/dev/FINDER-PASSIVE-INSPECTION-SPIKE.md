@@ -1,5 +1,14 @@
 # Passive Finder selection experiment (#289)
 
+**Current use.** Passive Finder inspection and the memory reader are the
+same feature. [Guarded Finder Opens](../../SheepShaver/e2e/AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
+sample the highlighted items by default in eligible developer sessions.
+Set `NS_E2E_FINDER_SHADOW=0` to skip automatic reads. The explicit
+`--passive` flag below belongs to the controlled experiment. A matching
+name cannot prove the intended item opened.
+
+## Original experiment
+
 **A passive, per-item highlight signal is feasible on this fixture.**
 On Mac OS 9.2.2, v02.28, guest VM started, private clones of
 `disk-apps-922`, a Finder-private object carried both a catalog ID

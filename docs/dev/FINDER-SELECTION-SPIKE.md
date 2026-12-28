@@ -1,5 +1,11 @@
 # Finder selection via local Apple events
 
+**Current use.** The inspector's `--selection` option asks an experimental
+Guest Agent to contact Finder. It remains opt-in because asking Finder can
+disturb the UI being observed. Eligible developer automation instead
+[reads Finder memory](../../SheepShaver/e2e/AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence) by default
+during guarded Opens, without contacting the agent.
+
 On 28 December 2026, a spike based on `a687fb497` read Finder selection over
 the existing [guest agent](GUEST-AGENT-DESIGN.md). No AppleTalk setup was needed.
 This is cooperative information for exploration. Never use it alone for a gate
