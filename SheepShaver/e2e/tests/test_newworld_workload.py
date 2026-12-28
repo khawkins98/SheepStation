@@ -305,7 +305,7 @@ def test_launch_refuses_to_type_the_app_into_an_unconfirmed_window(
     inputs = []
     monkeypatch.setattr(workload.uidump, "snapshot",
                         lambda *_a, **_k: finder_snapshot("E2E Apps"))
-    _setup_focus(monkeypatch, "Desktop", "Desktop", "E2E Apps", "E2E Apps")
+    _setup_focus(monkeypatch, "Desktop", "Desktop", "Desktop", "E2E Apps", "E2E Apps")
     captures = []
     monkeypatch.setattr(workload, "_capture_state",
                         lambda _vnc, _dump, _art, stem, _runner=None: captures.append(stem))
@@ -1684,14 +1684,13 @@ def test_audio_finder_title_stops_navigation(monkeypatch, pinball_wait, terminal
             raise error  # Post-read check supersedes the pending refused observation.
         return observation
 
-    _setup_focus(monkeypatch, "Desktop", "Desktop")
+    _setup_focus(monkeypatch, "Desktop", "Desktop", "Desktop")
     runner.action = lambda callback: action(callback) if ("key", "super-o") in inputs else callback()
     monkeypatch.setattr(workload.uidump, "snapshot", snapshot)
     with pytest.raises(RuntimeError) as failure:
         audio._launch(runner, NavigationVnc(inputs), path, path, workload.WORKLOADS["pinball-smoke"])
     # These inputs predate the first post-Open snapshot. No subsequent folder or app is selected.
-    assert inputs == [("key", "super-w"), ("key", "super-w"), ("type", "E2E Apps"),
-                      ("key", "super-o")]
+    assert inputs == [("type", "E2E Apps"), ("key", "super-o")]
     if terminal == "silence":
         assert "guest-read-refused" in str(failure.value) and "no fresh nonce" in str(failure.value)
         evidence, = json.loads((path / "finder-navigation.json").read_text())
@@ -1734,3 +1733,12 @@ def test_quit_via_finder_uses_foreground_snapshots_and_qualified_guard(monkeypat
         workload._quit_via_finder(
             object(), MissingGateRunner(), object(), workload.WORKLOADS["pinball-smoke"]
         )
+
+
+def test_audio_cursor_excludes_selection_events(pinball_wait):
+    clock, runner, _, inputs, path = pinball_wait
+    cursor = workload._open_selected(NavigationVnc(inputs), "Demo", delay=0.2,
+                                     cursor=lambda: len(inputs))
+    assert inputs[:cursor] == [("type", "Demo")]
+    assert inputs[cursor:] == [("key", "super-o")]
+    assert clock.now == pytest.approx(0.7)

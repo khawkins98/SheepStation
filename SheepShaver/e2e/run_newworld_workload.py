@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 from sse2e import (
     bench_export,
@@ -181,13 +181,16 @@ def _capture_state(vnc: Vnc, dump_dir: Path, artifacts: Path, stem: str,
     return journey.capture_state(vnc, dump_dir, artifacts, stem, runner=runner)
 
 
-def _open_selected(vnc: Vnc, name: str, delay: float = 2.0) -> None:
+def _open_selected(vnc: Vnc, name: str, delay: float = 2.0, *,
+                   cursor: Callable[[], int] | None = None) -> int | None:
     vnc.type_text(name, delay=0.06)
     # PRIM type-to-select settle before Cmd-O (READINESS-WAITS.md §3).
     time.sleep(0.5)
+    since = cursor() if cursor else None
     vnc.key("super-o")
     if delay > 0:
         time.sleep(delay)
+    return since
 
 
 def _await_finder_front(runner: SlotRunner, dump_dir: Path, title: str,
@@ -324,9 +327,10 @@ def _wait_for_pinball_window(runner: SlotRunner, vnc: Vnc, dump_dir: Path) -> No
 
 def _legacy_launch(runner: SlotRunner, vnc: Vnc, dump_dir: Path, artifacts: Path,
                    workload: Workload) -> float:
-    for _ in range(2):
-        vnc.key("super-w")
-        time.sleep(0.4)
+    ui = UiDriver(session=runner, vnc=vnc, dump_dir=dump_dir, artifacts_dir=artifacts,
+                  snapshot_transport=session.FilePollSnapshotTransport(dump_dir),
+                  clock=time.monotonic, sleep=time.sleep)
+    finder_mod.close_to_desktop(ui)
     navigation: list[dict[str, object]] = []
     _open_finder_window(runner, vnc, dump_dir, artifacts, "E2E Apps", navigation)
     _capture_state(vnc, dump_dir, artifacts, "01-apps-volume", runner)
@@ -337,8 +341,7 @@ def _legacy_launch(runner: SlotRunner, vnc: Vnc, dump_dir: Path, artifacts: Path
         raise RuntimeError("Finder lost the launch folder before the audio workload")
     # Keep the scored launch interval free of further snapshot traffic.
     started = time.monotonic()
-    since = scenario._nlines(runner)
-    _open_selected(vnc, workload.app, delay=0.2)
+    since = _open_selected(vnc, workload.app, delay=0.2, cursor=lambda: scenario._nlines(runner))
     elapsed = scenario._await_since(
         runner, since,
         lambda event: workload.app_signal.lower() in event.app.lower(),
