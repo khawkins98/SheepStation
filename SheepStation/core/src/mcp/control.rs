@@ -11,6 +11,8 @@ pub const DEFAULT_USER_PAUSE_QUIET_WINDOW: Duration = Duration::from_secs(5);
 #[serde(rename_all = "camelCase")]
 pub struct McpControlStatus {
     pub vm_id: String,
+    /// A client holds the lease. False with `manually_paused` set when the user's pause has
+    /// outlived the client; the client fields are then empty.
     pub active: bool,
     pub client_id: String,
     pub client_name: String,
@@ -35,13 +37,24 @@ struct LeaseEntry {
     lease_epoch: u64,
     client_id: String,
     client_name: String,
-    paused_by_user: bool,
-    manually_paused: bool,
-    paused_reason: Option<String>,
-    last_user_input_at: Option<Instant>,
     pressed: PressedInputState,
     in_flight_keys: HashMap<u64, i32>,
     in_flight_buttons: HashMap<u64, i32>,
+}
+
+const USER_INPUT_PAUSE_REASON: &str = "User is interacting with the Mac; automation paused";
+const MANUAL_PAUSE_REASON: &str = "Automation paused by user";
+const STOP_PAUSE_REASON: &str = "Automation stopped by user; click Resume in SheepStation to allow it";
+
+/// The user's claim on one Mac. Kept apart from the lease because a client can drop its lease
+/// at will by reconnecting, and that must never undo what the user did.
+#[derive(Default)]
+struct UserPause {
+    /// Set by Pause or Stop Control. Outlasts the quiet window: only `resume` or the end of
+    /// the Mac's run clears it.
+    manual: bool,
+    last_user_input_at: Option<Instant>,
+    reason: String,
 }
 
 #[derive(Default)]
@@ -49,7 +62,43 @@ struct LeaseState {
     next_epoch: u64,
     next_token: u64,
     leases: HashMap<String, LeaseEntry>,
+    /// An entry means paused. An expired input pause stays until the next `acquire_for_tool`,
+    /// so a tool already running when the user stepped in cannot carry on by outwaiting it.
+    pauses: HashMap<String, UserPause>,
+    /// Macs whose physical input is being reported to `on_user_input`, by observer token.
+    observers: HashMap<String, u64>,
+    /// Gestures the engine may still be running, counted per Mac.
+    active_gestures: HashMap<String, usize>,
     interrupted_tokens: BTreeSet<u64>,
+}
+
+impl LeaseState {
+    fn pause_manually(&mut self, vm_id: &str, reason: &str) -> bool {
+        let pause = self.pauses.entry(vm_id.to_string()).or_default();
+        let changed = !pause.manual;
+        pause.manual = true;
+        pause.reason = reason.to_string();
+        changed
+    }
+
+    fn status(&self, vm_id: &str) -> Option<McpControlStatus> {
+        let lease = self.leases.get(vm_id);
+        let pause = self.pauses.get(vm_id);
+        // Without a client only a manual pause is worth showing. Input pauses happen on every
+        // Mac anyone types in, automated or not, and lapse by themselves.
+        if lease.is_none() && !pause.is_some_and(|p| p.manual) {
+            return None;
+        }
+        Some(McpControlStatus {
+            vm_id: vm_id.to_string(),
+            active: lease.is_some(),
+            client_id: lease.map(|e| e.client_id.clone()).unwrap_or_default(),
+            client_name: lease.map(|e| e.client_name.clone()).unwrap_or_default(),
+            paused_by_user: pause.is_some(),
+            manually_paused: pause.is_some_and(|p| p.manual),
+            paused_reason: pause.map(|p| p.reason.clone()),
+        })
+    }
 }
 
 fn drain_entry_pressed(
@@ -72,6 +121,27 @@ pub struct ControlCoordinator {
     state: Mutex<LeaseState>,
     quiet_window: Duration,
     on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+pub struct ActiveGesture<'a> {
+    control: &'a ControlCoordinator,
+    vm_id: String,
+}
+
+impl Drop for ActiveGesture<'_> {
+    fn drop(&mut self) {
+        let mut st = self
+            .control
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(count) = st.active_gestures.get_mut(&self.vm_id) {
+            *count -= 1;
+            if *count == 0 {
+                st.active_gestures.remove(&self.vm_id);
+            }
+        }
+    }
 }
 
 impl Default for ControlCoordinator {
@@ -122,28 +192,27 @@ impl ControlCoordinator {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             let now = Instant::now();
-            if let Some(entry) = st.leases.get_mut(vm_id) {
+            if let Some(entry) = st.leases.get(vm_id) {
                 if entry.client_id != client_id {
                     return Err(ControlConflict::Busy {
                         holder_client_name: entry.client_name.clone(),
                     });
                 }
-                if entry.paused_by_user {
-                    let quiet_elapsed = entry
-                        .last_user_input_at
-                        .is_some_and(|ts| now.duration_since(ts) >= self.quiet_window);
-                    if !entry.manually_paused && quiet_elapsed {
-                        entry.paused_by_user = false;
-                        entry.paused_reason = None;
-                        changed = true;
-                    } else if enforce_user_pause {
-                        return Err(ControlConflict::PausedByUser {
-                            reason: entry.paused_reason.clone().unwrap_or_else(|| {
-                                "User is interacting with the Mac; automation paused".to_string()
-                            }),
-                        });
-                    }
+            }
+            if let Some(pause) = st.pauses.get(vm_id) {
+                let quiet_elapsed = pause
+                    .last_user_input_at
+                    .is_some_and(|ts| now.duration_since(ts) >= self.quiet_window);
+                if !pause.manual && quiet_elapsed {
+                    st.pauses.remove(vm_id);
+                    changed = true;
+                } else if enforce_user_pause {
+                    return Err(ControlConflict::PausedByUser {
+                        reason: pause.reason.clone(),
+                    });
                 }
+            }
+            if st.leases.contains_key(vm_id) {
                 Ok(())
             } else {
                 st.next_epoch += 1;
@@ -154,10 +223,6 @@ impl ControlCoordinator {
                         lease_epoch,
                         client_id: client_id.to_string(),
                         client_name: client_name.to_string(),
-                        paused_by_user: false,
-                        manually_paused: false,
-                        paused_reason: None,
-                        last_user_input_at: None,
                         pressed: PressedInputState::default(),
                         in_flight_keys: HashMap::new(),
                         in_flight_buttons: HashMap::new(),
@@ -177,18 +242,74 @@ impl ControlCoordinator {
         let st = self.state.lock().ok()?;
         st.leases
             .get(vm_id)
-            .filter(|e| e.client_id == client_id && !e.paused_by_user)
+            .filter(|e| e.client_id == client_id && !st.pauses.contains_key(vm_id))
             .map(|e| e.lease_epoch)
     }
 
     pub fn is_paused_by_user(&self, vm_id: &str) -> bool {
-        // Fail closed: this answer gates agent input, and a poisoned lock means the lease
+        self.pause_reason(vm_id).is_some()
+    }
+
+    /// Why automation is paused, or `None` when it is not.
+    pub fn pause_reason(&self, vm_id: &str) -> Option<String> {
+        // Fail closed: this answer gates agent input, and a poisoned lock means the pause
         // table can no longer be read. Reporting "not paused" would let an agent keep
         // driving a Mac the user had taken back.
         let Ok(st) = self.state.lock() else {
-            return true;
+            return Some(USER_INPUT_PAUSE_REASON.to_string());
         };
-        st.leases.get(vm_id).is_some_and(|e| e.paused_by_user)
+        st.pauses.get(vm_id).map(|p| p.reason.clone())
+    }
+
+    /// Record that physical input on this Mac now reaches `on_user_input`. The token lets a
+    /// finished run's observer sign off without cancelling its successor.
+    pub fn begin_observing(&self, vm_id: &str) -> u64 {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        st.next_token += 1;
+        let token = st.next_token;
+        st.observers.insert(vm_id.to_string(), token);
+        token
+    }
+
+    pub fn end_observing(&self, vm_id: &str, token: u64) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if st.observers.get(vm_id) == Some(&token) {
+            st.observers.remove(vm_id);
+        }
+    }
+
+    pub fn is_observed(&self, vm_id: &str) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|st| st.observers.contains_key(vm_id))
+    }
+
+    /// Mark a gesture as running until the returned guard drops, however its worker ends.
+    pub fn begin_gesture(&self, vm_id: &str) -> ActiveGesture<'_> {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .active_gestures
+            .entry(vm_id.to_string())
+            .or_default() += 1;
+        ActiveGesture { control: self, vm_id: vm_id.to_string() }
+    }
+
+    /// Whether input may be in progress on this Mac: a client holds the lease, or a gesture is
+    /// still finishing after losing it.
+    pub fn may_have_input_in_progress(&self, vm_id: &str) -> bool {
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        st.leases.contains_key(vm_id) || st.active_gestures.contains_key(vm_id)
     }
 
     pub fn record_button_state(&self, vm_id: &str, client_id: &str, button: i32, down: bool) {
@@ -221,8 +342,11 @@ impl ControlCoordinator {
             .state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let entry = st.leases.get_mut(vm_id)?;
-        if entry.client_id != client_id || entry.lease_epoch != epoch || entry.paused_by_user {
+        let entry = st.leases.get(vm_id)?;
+        if entry.client_id != client_id
+            || entry.lease_epoch != epoch
+            || st.pauses.contains_key(vm_id)
+        {
             return None;
         }
         st.next_token += 1;
@@ -298,8 +422,11 @@ impl ControlCoordinator {
             .state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let entry = st.leases.get_mut(vm_id)?;
-        if entry.client_id != client_id || entry.lease_epoch != epoch || entry.paused_by_user {
+        let entry = st.leases.get(vm_id)?;
+        if entry.client_id != client_id
+            || entry.lease_epoch != epoch
+            || st.pauses.contains_key(vm_id)
+        {
             return None;
         }
         st.next_token += 1;
@@ -390,31 +517,29 @@ impl ControlCoordinator {
             .unwrap_or_default()
     }
 
-    /// Physical user input pauses any active MCP control immediately and returns pressed
-    /// buttons/keys that must be released cleanly (`#160` D1 §7).
+    fn drain_vm(st: &mut LeaseState, vm_id: &str) -> PressedInputState {
+        st.leases
+            .get_mut(vm_id)
+            .map(|entry| drain_entry_pressed(entry, &mut st.interrupted_tokens))
+            .unwrap_or_default()
+    }
+
+    /// Physical user input pauses MCP control of the Mac immediately, whether or not a client
+    /// is connected, and returns pressed buttons/keys that must be released cleanly
+    /// (`#160` D1 §7).
     pub fn on_user_input(&self, vm_id: &str, reason: Option<&str>) -> PressedInputState {
         let (changed, pressed) = {
             let mut st = self
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let LeaseState {
-                leases,
-                interrupted_tokens,
-                ..
-            } = &mut *st;
-            let Some(entry) = leases.get_mut(vm_id) else {
-                return PressedInputState::default();
-            };
-            let was_paused = entry.paused_by_user;
-            entry.paused_by_user = true;
-            entry.last_user_input_at = Some(Instant::now());
-            entry.paused_reason = Some(
-                reason
-                    .unwrap_or("User is interacting with the Mac; automation paused")
-                    .to_string(),
-            );
-            (!was_paused, drain_entry_pressed(entry, interrupted_tokens))
+            let changed = !st.pauses.contains_key(vm_id) && st.leases.contains_key(vm_id);
+            let pause = st.pauses.entry(vm_id.to_string()).or_default();
+            pause.last_user_input_at = Some(Instant::now());
+            if !pause.manual {
+                pause.reason = reason.unwrap_or(USER_INPUT_PAUSE_REASON).to_string();
+            }
+            (changed, Self::drain_vm(&mut st, vm_id))
         };
         if changed {
             self.notify_change();
@@ -428,20 +553,8 @@ impl ControlCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let LeaseState {
-                leases,
-                interrupted_tokens,
-                ..
-            } = &mut *st;
-            let Some(entry) = leases.get_mut(vm_id) else {
-                return PressedInputState::default();
-            };
-            let changed = !entry.paused_by_user || !entry.manually_paused;
-            entry.paused_by_user = true;
-            entry.manually_paused = true;
-            entry.last_user_input_at = Some(Instant::now());
-            entry.paused_reason = Some("Automation paused by user".to_string());
-            (changed, drain_entry_pressed(entry, interrupted_tokens))
+            let changed = st.pause_manually(vm_id, MANUAL_PAUSE_REASON);
+            (changed, Self::drain_vm(&mut st, vm_id))
         };
         if changed {
             self.notify_change();
@@ -449,46 +562,58 @@ impl ControlCoordinator {
         pressed
     }
 
+    /// The user's explicit Resume. Also called when the Mac's run ends, because a pause
+    /// belongs to the run it was made in.
     pub fn resume(&self, vm_id: &str) -> bool {
-        let changed = {
-            let mut st = self
-                .state
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if let Some(entry) = st.leases.get_mut(vm_id) {
-                let changed = entry.paused_by_user || entry.manually_paused;
-                entry.paused_by_user = false;
-                entry.manually_paused = false;
-                entry.paused_reason = None;
-                entry.last_user_input_at = None;
-                changed
-            } else {
-                false
-            }
-        };
+        let changed = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pauses
+            .remove(vm_id)
+            .is_some();
         if changed {
             self.notify_change();
         }
         changed
     }
 
+    /// Take the lease away. Any user pause stays in force.
     pub fn stop_vm_control(&self, vm_id: &str) -> (bool, PressedInputState) {
-        let (removed, pressed) = {
+        self.remove_lease(vm_id, None, false)
+    }
+
+    /// The user's Stop Control: take the lease away and leave the Mac paused in one step, so
+    /// a client that still has its grant cannot slip back in by reconnecting.
+    pub fn stop_and_pause(&self, vm_id: &str) -> (bool, PressedInputState) {
+        self.remove_lease(vm_id, None, true)
+    }
+
+    /// Take the lease away only if `client_id` holds it, paused or not.
+    pub fn stop_client_control(&self, vm_id: &str, client_id: &str) -> (bool, PressedInputState) {
+        self.remove_lease(vm_id, Some(client_id), false)
+    }
+
+    fn remove_lease(
+        &self,
+        vm_id: &str,
+        only_client: Option<&str>,
+        pause: bool,
+    ) -> (bool, PressedInputState) {
+        let (removed, changed, pressed) = {
             let mut st = self
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let LeaseState {
-                leases,
-                interrupted_tokens,
-                ..
-            } = &mut *st;
-            match leases.remove(vm_id) {
-                Some(mut entry) => (true, drain_entry_pressed(&mut entry, interrupted_tokens)),
-                None => (false, PressedInputState::default()),
+            if only_client.is_some_and(|id| st.leases.get(vm_id).is_none_or(|e| e.client_id != id)) {
+                return (false, PressedInputState::default());
             }
+            let paused = pause && st.pause_manually(vm_id, STOP_PAUSE_REASON);
+            let pressed = Self::drain_vm(&mut st, vm_id);
+            let removed = st.leases.remove(vm_id).is_some();
+            (removed, removed || paused, pressed)
         };
-        if removed {
+        if changed {
             self.notify_change();
         }
         (removed, pressed)
@@ -500,7 +625,8 @@ impl ControlCoordinator {
             .map(|st| {
                 st.leases
                     .get(vm_id)
-                    .is_some_and(|entry| entry.client_id == client_id && !entry.paused_by_user)
+                    .is_some_and(|entry| entry.client_id == client_id)
+                    && !st.pauses.contains_key(vm_id)
             })
             .unwrap_or(false)
     }
@@ -537,6 +663,7 @@ impl ControlCoordinator {
         released
     }
 
+    /// Drop every lease. User pauses stay in force.
     pub fn clear_all(&self) {
         let had = {
             let mut st = self
@@ -562,36 +689,15 @@ impl ControlCoordinator {
 
     pub fn status_for_vm(&self, vm_id: &str) -> Option<McpControlStatus> {
         let st = self.state.lock().ok()?;
-        st.leases.get(vm_id).map(|entry| McpControlStatus {
-            vm_id: vm_id.to_string(),
-            active: true,
-            client_id: entry.client_id.clone(),
-            client_name: entry.client_name.clone(),
-            paused_by_user: entry.paused_by_user,
-            manually_paused: entry.manually_paused,
-            paused_reason: entry.paused_reason.clone(),
-        })
+        st.status(vm_id)
     }
 
     pub fn all_statuses(&self) -> Vec<McpControlStatus> {
         let Ok(st) = self.state.lock() else {
             return Vec::new();
         };
-        let mut out: Vec<McpControlStatus> = st
-            .leases
-            .iter()
-            .map(|(vm_id, entry)| McpControlStatus {
-                vm_id: vm_id.clone(),
-                active: true,
-                client_id: entry.client_id.clone(),
-                client_name: entry.client_name.clone(),
-                paused_by_user: entry.paused_by_user,
-                manually_paused: entry.manually_paused,
-                paused_reason: entry.paused_reason.clone(),
-            })
-            .collect();
-        out.sort_by(|a, b| a.vm_id.cmp(&b.vm_id));
-        out
+        let vm_ids: BTreeSet<&String> = st.leases.keys().chain(st.pauses.keys()).collect();
+        vm_ids.into_iter().filter_map(|vm_id| st.status(vm_id)).collect()
     }
 }
 
@@ -706,5 +812,75 @@ mod tests {
         assert!(drained2.keys.contains(&MAC_KEY_COMMAND));
         assert!(drained2.keys.contains(&MAC_KEY_PERIOD));
         assert!(coord.is_paused_by_user("mac1"));
+    }
+
+    fn assert_paused(coord: &ControlCoordinator) {
+        assert!(matches!(
+            coord.acquire_for_tool("mac1", "c1", "Claude", true),
+            Err(ControlConflict::PausedByUser { .. })
+        ));
+        assert!(coord.is_paused_by_user("mac1"));
+        assert!(!coord.client_holds_control("mac1", "c1"));
+    }
+
+    #[test]
+    fn manual_pause_survives_disconnect_and_quiet_window_until_resume() {
+        let coord = ControlCoordinator::new(Duration::from_millis(1));
+        coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
+        coord.manual_pause("mac1");
+        coord.release_client("c1");
+        std::thread::sleep(Duration::from_millis(5));
+        assert_paused(&coord);
+
+        // The user can still see the pause, and lift it, with no client attached.
+        let status = coord.status_for_vm("mac1").expect("pause stays visible");
+        assert!(!status.active && status.manually_paused && status.paused_by_user);
+        assert_eq!(coord.all_statuses(), vec![status]);
+        assert!(coord.resume("mac1"));
+        assert!(coord.status_for_vm("mac1").is_none());
+        coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
+    }
+
+    #[test]
+    fn manual_pause_without_a_lease_blocks_the_next_client() {
+        let coord = ControlCoordinator::new(Duration::from_millis(1));
+        coord.manual_pause("mac1");
+        // Physical input during a manual pause must not turn it into one that times out.
+        coord.on_user_input("mac1", None);
+        std::thread::sleep(Duration::from_millis(5));
+        assert_paused(&coord);
+        // Screen sharing is not input, so it may hold the lease, but the pause stays.
+        coord.acquire_for_tool("mac1", "c1", "Claude", false).unwrap();
+        assert_paused(&coord);
+        coord.acquire_for_tool("mac2", "c1", "Claude", true).unwrap();
+    }
+
+    #[test]
+    fn user_input_without_a_lease_pauses_for_the_quiet_window() {
+        let coord = ControlCoordinator::new(Duration::from_millis(200));
+        coord.on_user_input("mac1", None);
+        assert_paused(&coord);
+        // Ordinary use of a Mac nobody automates must not raise a banner.
+        assert!(coord.status_for_vm("mac1").is_none());
+        assert!(coord.all_statuses().is_empty());
+        std::thread::sleep(Duration::from_millis(250));
+        coord.acquire_for_tool("mac1", "c1", "Claude", true).unwrap();
+        assert!(!coord.is_paused_by_user("mac1"));
+
+        coord.on_user_input("mac1", None);
+        coord.release_client("c1");
+        assert_paused(&coord);
+    }
+
+    #[test]
+    fn old_observer_cannot_end_its_successor() {
+        let coord = ControlCoordinator::default();
+        assert!(!coord.is_observed("mac1"));
+        let old = coord.begin_observing("mac1");
+        let new = coord.begin_observing("mac1");
+        coord.end_observing("mac1", old);
+        assert!(coord.is_observed("mac1"));
+        coord.end_observing("mac1", new);
+        assert!(!coord.is_observed("mac1"));
     }
 }

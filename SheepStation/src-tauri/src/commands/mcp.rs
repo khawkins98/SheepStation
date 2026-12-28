@@ -10,7 +10,9 @@ use crate::mcp::consent::{ConsentDecision, McpCapability, PendingConsentPrompt};
 use crate::mcp::control::McpControlStatus;
 use crate::mcp::gestures::SessionSnapshot;
 use crate::mcp::rpc_backend;
-use crate::mcp::tools::{CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError};
+use crate::mcp::tools::{
+    require_input_observer, CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError,
+};
 use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
 use crate::supervisor::{with_borrowed_rpc, AppState};
 use crate::vm;
@@ -225,14 +227,22 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn input_pointer(&self, vm_id: &str, x: i32, y: i32) -> Result<(), ToolError> {
+        self.input_observer_ready(vm_id)?;
         rpc_backend::input_pointer_for_dir(&vm::vm_dir_for(vm_id), x, y)
     }
 
     fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError> {
+        // Releases always go through: they are how a held button is let go after a takeover.
+        if down {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_button_for_dir(&vm::vm_dir_for(vm_id), button, down)
     }
 
     fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
+        if down {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_key_for_dir(&vm::vm_dir_for(vm_id), mac_keycode, down)
     }
 
@@ -241,6 +251,9 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+        if plan.get("action").and_then(Value::as_str).unwrap_or("run") == "run" {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_gesture_for_dir(&vm::vm_dir_for(vm_id), plan)
     }
 
@@ -284,7 +297,12 @@ impl McpBackend for AppMcpBackend {
         vm_id: &str,
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError> {
+        self.input_observer_ready(vm_id)?;
         rpc_backend::agent_request_for_dir(&vm::vm_dir_for(vm_id), request)
+    }
+
+    fn input_observer_ready(&self, vm_id: &str) -> Result<(), ToolError> {
+        require_input_observer(&self.app.state::<AppState>().mcp.control, vm_id)
     }
 
     fn sync_chrome_indicator(&self, vm_id: &str) {
@@ -339,6 +357,10 @@ pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, v
         profile.name.clone()
     };
     let title = match status {
+        // The user's pause can outlast the client that was attached.
+        Some(ref st) if st.paused_by_user && st.client_name.is_empty() => {
+            format!("{} [Remote Control Paused]", base_title)
+        }
         Some(ref st) if st.paused_by_user => {
             format!("{} [Remote Control Paused: {}]", base_title, st.client_name)
         }
@@ -481,10 +503,7 @@ pub fn mcp_revoke_client_grant(
     let result: Result<_, String> = (|| {
         let cap = McpCapability::parse(&capability)
             .ok_or_else(|| format!("Unknown capability '{capability}'"))?;
-        state
-            .mcp
-            .clients
-            .revoke_client_grant(&client_id, &vm_id, cap)
+        state.mcp.revoke_client_grant(&client_id, &vm_id, cap)
     })();
     result.map_err(CommandError::from)
 }
@@ -529,20 +548,8 @@ pub fn mcp_stop_control(
 pub fn mcp_pause_control(
     vm_id: String,
     state: State<'_, AppState>,
-    app: tauri::AppHandle,
 ) -> Result<(), CommandError> {
-    let pressed = state.mcp.control.manual_pause(&vm_id);
-    let vm_dir = vm::vm_dir_for(&vm_id);
-    let _ = rpc_backend::input_gesture_for_dir(&vm_dir, &json!({ "action": "cancel" }));
-    if !pressed.buttons.is_empty() || !pressed.keys.is_empty() {
-        for button in pressed.buttons {
-            let _ = rpc_backend::input_button_for_dir(&vm_dir, button, false);
-        }
-        for keycode in pressed.keys {
-            let _ = rpc_backend::input_key_for_dir(&vm_dir, keycode, false);
-        }
-    }
-    sync_mcp_chrome_for_vm(&app, &state, &vm_id);
+    state.mcp.pause_vm_control(&vm_id);
     Ok(())
 }
 

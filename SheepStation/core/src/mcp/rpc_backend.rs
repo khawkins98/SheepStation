@@ -703,4 +703,20 @@ mod tests {
         assert_eq!(label.as_deref(), Some("checkpoint 1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn gesture_cancel_gives_up_quickly_on_a_silent_engine() {
+        let dir = std::env::temp_dir().join(format!("ss-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s");
+        // Never accepted: the connect queues in the backlog and no reply ever comes.
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::fs::write(dir.join("rpc_socket"), sock.to_str().unwrap()).unwrap();
+        let started = Instant::now();
+        assert!(input_gesture_for_dir(&dir, &json!({ "action": "cancel" })).is_err());
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(4), "cancel blocked for {elapsed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

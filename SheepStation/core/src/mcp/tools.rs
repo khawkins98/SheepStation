@@ -13,7 +13,7 @@ use crate::mcp::gestures::{
 };
 use crate::mcp::redact::{
     looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
-    sanitize_volume_list, scrub_host_paths,
+    sanitize_volume_list, scrub_host_paths, scrub_host_paths_bounded,
 };
 use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
@@ -34,6 +34,9 @@ pub const MCP_ERR_PAUSED_BY_USER: i64 = -32005;
 pub const MCP_ERR_CONTROL_BUSY: i64 = -32006;
 pub const MCP_ERR_AGENT: i64 = -32007;
 pub const MCP_ERR_INTERNAL: i64 = -32000;
+
+/// Messages can quote client text such as an unknown tool name, and a request may be 4 MiB.
+pub(crate) const MAX_ERROR_MESSAGE_BYTES: usize = 4096;
 
 #[cfg(feature = "mcp-dev-tools")]
 pub const DEV_TOOLS_FEATURE_MARKER: &str = "NS_MCP_DEV_TOOLS";
@@ -83,7 +86,7 @@ impl ToolError {
         Self {
             code,
             reason: reason.into(),
-            message: scrub_host_paths(&message.into()),
+            message: scrub_host_paths_bounded(&message.into(), MAX_ERROR_MESSAGE_BYTES),
             data: None,
         }
     }
@@ -125,6 +128,21 @@ impl ToolError {
     }
 }
 
+/// Refuse input while nobody is watching for the user's own, since automation could not yield.
+/// Deliberately not `stale-session`: the Mac is fine, the client only has to try again, and
+/// agent tools drop the whole session on that code.
+pub fn require_input_observer(control: &ControlCoordinator, vm_id: &str) -> Result<(), ToolError> {
+    if control.is_observed(vm_id) {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        MCP_ERR_INTERNAL,
+        "input-observer-unavailable",
+        "SheepStation is not watching this Mac for keyboard and mouse input yet, so automation could not pause for the user. Try again in a few seconds.",
+    )
+    .with_data_field("retryable", json!(true)))
+}
+
 pub trait McpBackend: Send + Sync {
     fn list_macs(&self) -> Result<Vec<MacSummary>, ToolError>;
     fn get_mac_summary(&self, vm_id: &str) -> Result<MacSummary, ToolError>;
@@ -161,6 +179,11 @@ pub trait McpBackend: Send + Sync {
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError>;
     fn sync_chrome_indicator(&self, vm_id: &str);
+    /// Checked before `control_input` and `agent_verbs` tools start. Backends must also check it
+    /// in the calls that send input, because the observer can be lost part way through a tool.
+    fn input_observer_ready(&self, _vm_id: &str) -> Result<(), ToolError> {
+        Ok(())
+    }
 
     #[cfg(feature = "mcp-dev-tools")]
     fn dev_read_memory(&self, vm_id: &str, addr: u32, len: u32) -> Result<Vec<u8>, ToolError>;
@@ -890,7 +913,15 @@ pub fn dispatch_tool_call(
                 ensure_consent(services, client, &summary, cap, disconnected)?;
             }
             check_connection(disconnected)?;
-            execute_mac_tool(services, client, session, &meta, &summary, arguments, disconnected)
+            let reply =
+                execute_mac_tool(services, client, session, &meta, &summary, arguments, disconnected)?;
+            // Do not hand over what was read if the user withdrew permission meanwhile.
+            // Lifecycle is exempt: restart and shutdown themselves clear session grants, and the
+            // client should still learn that they were done.
+            if let Some(cap) = meta.capability.filter(|cap| *cap != McpCapability::Lifecycle) {
+                check_still_granted(services, client, vm_id, cap)?;
+            }
+            Ok(reply)
         } else {
             execute_list_macs(services)
         }
@@ -1000,6 +1031,9 @@ fn acquire_control_if_needed(
         return Ok(());
     }
     let enforce_user_pause = matches!(cap, McpCapability::ControlInput | McpCapability::AgentVerbs);
+    if enforce_user_pause {
+        services.backend.input_observer_ready(&summary.vm_id)?;
+    }
     match services.control.acquire_for_tool(
         &summary.vm_id,
         &client.client_id,
@@ -1256,6 +1290,23 @@ impl Drop for PressedInputGuard<'_> {
     }
 }
 
+fn check_still_granted(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    vm_id: &str,
+    capability: McpCapability,
+) -> Result<(), ToolError> {
+    if services.clients.check_grant(&client.client_id, vm_id, capability) == GrantStatus::Allowed {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        MCP_ERR_CONSENT,
+        "consent-revoked",
+        format!("Permission '{}' was withdrawn", capability.display_name()),
+    ))
+}
+
+/// Run between the steps of `control_input` tools, and only those: it checks that grant.
 fn abort_if_paused_or_stale(
     services: &ToolServices,
     client: &AuthenticatedClient,
@@ -1273,13 +1324,10 @@ fn abort_if_paused_or_stale(
             "Client pairing has been revoked",
         ));
     }
-    if services.control.is_paused_by_user(vm_id) {
-        return Err(ToolError::new(
-            MCP_ERR_PAUSED_BY_USER,
-            "paused-by-user",
-            "User is interacting with the Mac; automation paused",
-        ));
+    if let Some(reason) = services.control.pause_reason(vm_id) {
+        return Err(ToolError::new(MCP_ERR_PAUSED_BY_USER, "paused-by-user", reason));
     }
+    check_still_granted(services, client, vm_id, McpCapability::ControlInput)?;
     if !services
         .control
         .client_holds_control(vm_id, &client.client_id)
@@ -2131,10 +2179,13 @@ fn execute_mac_tool(
             }
             // Run the blocking gesture RPC on a scoped worker thread while the caller thread
             // watches every ~50 ms for client disconnect, stop, pause, or token revocation and
-            // propagates a best-effort cancel to the emulator mid-gesture.
+            // cancels the gesture. The cancel travels on its own connection and can reach the
+            // emulator before the run request does, where it stops nothing, so it is repeated on
+            // every tick until the run returns.
             let done = AtomicBool::new(false);
             let done_lock = Mutex::new(false);
             let done_cv = Condvar::new();
+            let _active = services.control.begin_gesture(vm_id);
             let raw = thread::scope(|scope| -> Result<Value, ToolError> {
                 let worker = scope.spawn(|| {
                     struct DoneGuard<'a> {
@@ -2159,19 +2210,22 @@ fn execute_mac_tool(
                     services.backend.input_gesture(vm_id, &plan)
                 });
 
-                let mut cancel_sent = false;
+                let mut cancelling = false;
                 let mut finished = done_lock
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
                 while !*finished && !done.load(Ordering::Acquire) {
-                    let should_cancel = disconnected()
+                    // Sticky: a Resume must not let a half-cancelled gesture carry on.
+                    cancelling = cancelling
+                        || disconnected()
                         || !services.control.client_holds_control(vm_id, &client.client_id)
                         || services.control.is_paused_by_user(vm_id)
                         || !services
                             .clients
-                            .is_client_token_current(&client.client_id, &client.token_sha256);
-                    if should_cancel && !cancel_sent {
-                        cancel_sent = true;
+                            .is_client_token_current(&client.client_id, &client.token_sha256)
+                        || check_still_granted(services, client, vm_id, McpCapability::ControlInput)
+                            .is_err();
+                    if cancelling {
                         drop(finished);
                         let _ = services
                             .backend
@@ -2179,7 +2233,9 @@ fn execute_mac_tool(
                         finished = done_lock
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner());
-                        continue;
+                        if *finished {
+                            break;
+                        }
                     }
                     let (next_guard, _) = done_cv
                         .wait_timeout(finished, Duration::from_millis(50))

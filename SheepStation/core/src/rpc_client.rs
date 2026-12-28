@@ -952,15 +952,21 @@ impl RpcClient {
         if plan_json.trim().is_empty() {
             return Err("INPUT_GESTURE JSON must not be empty".to_string());
         }
-        let wall_ms = serde_json::from_str::<serde_json::Value>(plan_json)
-            .ok()
+        let plan = serde_json::from_str::<serde_json::Value>(plan_json).ok();
+        // The engine answers a cancel at once, and callers send it from the user's Stop and
+        // Pause, so it keeps the connection's short timeout instead of a gesture's.
+        let is_cancel = plan
+            .as_ref()
+            .is_some_and(|v| v.get("action").and_then(|a| a.as_str()) == Some("cancel"));
+        let wall_ms = plan
             .and_then(|v| v.get("wall_timeout_ms").and_then(|t| t.as_u64()))
             .unwrap_or(15_000)
             .clamp(100, 30_000);
         let needed_timeout = Duration::from_millis(wall_ms + 3000);
         let previous_timeout = self.stream.read_timeout().ok().flatten();
-        let raised_timeout = previous_timeout
-            .is_some_and(|prev| prev >= Duration::from_millis(500) && prev < needed_timeout);
+        let raised_timeout = !is_cancel
+            && previous_timeout
+                .is_some_and(|prev| prev >= Duration::from_millis(500) && prev < needed_timeout);
         if raised_timeout {
             let _ = self.stream.set_read_timeout(Some(needed_timeout));
         }
