@@ -337,12 +337,14 @@ use Standard Display and the rest use the deprecated ATI Rage 128 Pro adapter. T
 adapter that booted, and a run on the wrong one fails.
 
 `speedometer` watches the screen while the tests run. The December 28 sweep polled the guest about four
-times a second instead. In four side-by-side pairs on a busy host, polling lowered 16-bit QuickDraw by
-2 to 8%. On SheepStation Display the suite also runs three color tests that the ATI adapter skips, so
+times a second instead. In four side-by-side pairs, 16-bit QuickDraw was 2 to 7% lower with polling
+every time, but 8-bit QuickDraw was higher with polling in three. The host was too busy to size the
+effect. On SheepStation Display the suite also runs three color tests that the ATI adapter skips, so
 compare full suite times only on the same display.
 
-`imovie` boots the `newworld-e2e-v0228` profile. With `c084464cc` and the ATI adapter, iMovie 2.0.1
-opens but its New Project window ignores clicks and keys. It works on Standard Display and SheepStation
+`imovie` boots the `newworld-e2e-v0228` profile. With the ATI adapter, iMovie 2.0.1
+opens but its New Project window ignores clicks and keys. We saw this on `28a743057` and on the
+December 19 engine. It works on Standard Display and SheepStation
 Display. `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain
 the correctness runners for those two applications.
 
@@ -422,8 +424,9 @@ build made before the fix.
   went from about 44 million to 1.74 billion dispatched blocks. Startup slowed as well. Turning that one refusal
   off in the `main` source restored the copy time. The December 26 startup times below come from
   builds that had the problem.
-- **16-bit QuickDraw dropped by about 7%.** RC3 scored 229.8 here and 225.6 to 229.6 in four runs on
-  December 20. The cause has not been found.
+- **16-bit QuickDraw is probably about 8% slower.** RC3 scored 229.8 in one run with this script, and
+  RC4 averaged 211.6 in four. An earlier RC3 candidate (`cad959d06`) scored 225.6 to 229.6 on
+  December 20 with a script that did not poll the guest. The cause has not been found.
 - **RC3 and RC4 are level on startup and copy.** RC3 returns each screenshot one capture late. Those
   rows end on a screenshot, so RC3 reads high by roughly one sample (an estimated 0.1 to 0.25 s). The
   gaps here are 0.13 s and 0.29 s. The gap to `main` is far larger than this error.
@@ -437,15 +440,16 @@ build made before the fix.
 ### Timing and output checks
 
 - **The Speedometer Mix is not a reliable comparison, so the website no longer lists it.** It is the
-  plain average of ten processor tests that each run once. Most finish in 1 to 3 ms, and the result
-  includes the time spent translating the test code. In the first RC4 run, Whetstones rated 2,213.8
-  and made up 37% of the total. In a December 20 run it rated 5,431.9 and made up 62%.
-- **The December 20 Mix of 870.6 has not been reproduced.** RC3 scores 594.5 with this script, so the
-  change is in the test and not in RC4. In an extra RC4 run, a second pass in the same session
-  (`--passes 2`) raised the Mix from 623.7 to 802.0 and FPU from 418.8 to 472.6. Speedometer itself is
-  byte-identical to the December 20 copy. Two busy-host checks did not restore the old score: booting
-  the old disc image, and watching the screen instead of polling the guest. In four side-by-side pairs,
-  polling scored higher on Whetstones in three. The old system disk no longer exists, so it is untested.
+  plain average of ten processor tests that each run once, and most finish in 1 to 3 ms. Whetstones
+  dominates it: 2,213.8 and 37% of the total in the first RC4 run, 5,431.9 and 62% in a December 20 run.
+- **The fall from the December 20 Mix of 870.6 comes from Whetstones, and its cause is unknown.** The
+  other nine tests averaged 411 in that RC4 run and 376 in that December 20 run. RC3 scores 594.5 in the
+  new setup, so the fall is not new in RC4. Whetstones also varies within one session. In an extra RC4
+  run, a second pass raised it from 2,478 to 4,293 and the Mix from 623.7 to 802.0, while the other nine
+  stayed about level. That run used a modified script that waited 28 s before it polled the guest.
+- The Speedometer application is byte-identical to the December 20 copy. Trying the old disc image, and
+  watching the screen instead of polling the guest, did not restore the old score. The host was busy, so
+  neither check is conclusive. The old system disk no longer exists and is untested.
 - Startup runs from process launch to the first captured frame with the menu bar and Trash.
 - Every copy held 1,855 of 1,855 items. Both MP3s, both H.263 streams and both CINEBENCH render crops
   matched their references. All three Photoshop canvases were identical.
@@ -1317,7 +1321,8 @@ The earlier Speedometer CPU score of **234.5** comes from one full-suite run bef
 Running Bubble Sort or Sieve alone measures one part of Benchmark Mix and cannot
 update the full-suite CPU score.
 
-Note on Benchmark Mix: `KWhetstones/sec` jumped **`+47.5%`** (`3,303 → 4,872`) and FPU Whetstones
+Note on Benchmark Mix: Whetstones dominates this average, so it is
+[not a reliable comparison](#timing-and-output-checks). `KWhetstones/sec` jumped **`+47.5%`** (`3,303 → 4,872`) and FPU Whetstones
 jumped **`+59.2%`** (`230.0 → 366.2`) from `27e047f8` to `be08f383`; Host RAS logged `1.07B` native
 hits (`97.5%` hit rate), cutting `ilookup_ram_hits` `-91.9%` and JIT TLB fills `-43.4%`.
 

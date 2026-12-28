@@ -53,8 +53,8 @@ from sse2e import app_runner, failure_bundle, fast_path, finder, hfs_extract  # 
 from sse2e import journey, ocr, rpc, session, uidump, vm_policy  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
-# iMovie 2.0.1 stops responding at its welcome panel with the product profile's ATI Rage 128
-# devices, on the 19 Dec 2026 engine as well as later ones. The published exports used this
+# iMovie 2.0.1 stops responding at its New Project window with the product profile's ATI Rage 128
+# devices, on the 19 Dec 2026 engine and on 28a743057. The published exports used this
 # profile, whose environment differs from the product profile only in those devices.
 IMOVIE_PROFILE = "newworld-e2e-v0228"
 LOADGATE = TOOLS_DIR / "diagnostics" / "ns-loadgate.sh"
@@ -109,8 +109,12 @@ def booted_display(log: str) -> str:
     """The adapter the guest really got: a refused request falls back without failing the boot."""
     if re.search(r"^\[SHEEPSTATION-DISPLAY\] authored OF identity .*\baccel=on\b", log, re.M):
         # Published but never armed means every drawing call stayed on the guest path.
+        # A clean exit reports the counts; every arm undone means it fell back part way.
         armed = re.search(r"^\[SHEEPSTATION-QD2D\] ndrv_armed ", log, re.M)
-        return "sheepstation" if armed else "sheepstation-unarmed"
+        undone = re.search(r"^\[SHEEPSTATION-QD2D\] summary .*\barms=(\d+) disarms=(\d+)", log, re.M)
+        if not armed or (undone and int(undone[2]) >= int(undone[1])):
+            return "sheepstation-unarmed"
+        return "sheepstation"
     if re.search(r"^\[M11-FB\] aperture mapped: .*\(ATI shared", log, re.M):
         return "rage128"
     if re.search(r"^\[M11-FB\] aperture mapped: .*\(NewSheep display", log, re.M):
@@ -370,6 +374,17 @@ def _has_buttons(snap: uidump.Snapshot, *names: str) -> bool:
     return front is not None and set(names) <= {i.text for i in front.items}
 
 
+def wait_alert_gone(ctx: journey.JourneyContext, name: str, timeout: float = 5.0) -> None:
+    """Outlast a stale frame: RC3 returns each capture one late, and a second Return meant for the
+    old alert would land in the running tests or dismiss the final dialog unseen."""
+    deadline = ctx.clock() + timeout
+    while ctx.clock() < deadline:
+        ctx.sleep(0.5)
+        frame = capture(ctx, name)
+        if speedometer_dialog(desktop.ocr_text(frame, crop=SPEEDOMETER_DIALOG, psm=6)) != "alert":
+            return
+
+
 def speedometer_steps(volume: str, passes: int = 1) -> tuple[journey.JourneyStep, ...]:
     def launch(ctx: journey.JourneyContext) -> str:
         ctx.finder.open_volume(volume, timeout=45.0)
@@ -404,7 +419,7 @@ def speedometer_steps(volume: str, passes: int = 1) -> tuple[journey.JourneyStep
                 break
             capture(ctx, "04-alert.png")
             ctx.driver.key("enter")
-            ctx.sleep(0.5)
+            wait_alert_gone(ctx, "04-progress.png")
         else:
             raise RuntimeError("Speedometer raised more alerts than expected")
         ctx.state["suite_wall_s"] = round(ctx.clock() - t0, 3)

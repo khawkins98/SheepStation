@@ -1,6 +1,7 @@
 """Offline checks for run_bench_suite.py: completion detectors, parity gates and admission."""
 import contextlib
 import hashlib
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -135,6 +136,10 @@ ATI_LOG = "[M11-FB] aperture mapped: BAR0=0x80000000 (ATI shared APER0/APER1, qu
 @pytest.mark.parametrize("log, wanted, got, verdict", [
     (ARMED_LOG, "sheepstation", "sheepstation", "PASS"),
     (SHEEP_LOG, "sheepstation", "sheepstation-unarmed", "FAIL"),
+    (ARMED_LOG + "[SHEEPSTATION-QD2D] summary accel=on arms=1 disarms=0(guest=0)\n",
+     "sheepstation", "sheepstation", "PASS"),
+    (ARMED_LOG + "[SHEEPSTATION-QD2D] summary accel=on arms=1 disarms=1(guest=1)\n",
+     "sheepstation", "sheepstation-unarmed", "FAIL"),
     (STANDARD_LOG, "standard", "standard", "PASS"),
     (ATI_LOG, "sheepstation", "rage128", "FAIL"),
     (ATI_LOG, None, "rage128", "PASS"),
@@ -160,3 +165,76 @@ def test_sheepstation_display_turns_every_ati_setting_off():
 ])
 def test_speedometer_dialogs_are_told_apart(text, dialog):
     assert bench.speedometer_dialog(text) == dialog
+
+
+def _run_main(monkeypatch, tmp_path, log, *args, post="load5=1.00", admitted="shared"):
+    """bench.main() with the boot replaced: returns the env it asked for and the saved result."""
+    seen = {}
+
+    def fake_run(spec, out, **kw):
+        seen.update(spec.extra_env)
+        (out / "boot.log").write_text(log)
+        return {"verdict": "PASS", "exit_code": 0, **kw["extra_result_fields"]}
+
+    monkeypatch.setenv("NS_BOOT_ADMITTED", admitted)
+    monkeypatch.setattr(bench.app_runner, "run_app_workload", fake_run)
+    monkeypatch.setattr(bench, "loadgate", lambda *a, log: post)
+    code = bench.main(["macbench", "--disk", "x.dsk", "--disc", "y.img", "--out", str(tmp_path), *args])
+    return code, seen, json.loads((tmp_path / "macbench-01" / "result.json").read_text())
+
+
+def test_main_boots_the_requested_display_and_records_it(monkeypatch, tmp_path):
+    code, env, result = _run_main(monkeypatch, tmp_path, ARMED_LOG, "--display", "sheepstation")
+    assert (env["NS_SHEEPSTATION_DISPLAY"], env["NS_SHEEPSTATION_DISPLAY_ACCEL"],
+            env["NS_M18_DEV_ATI"]) == ("1", "on", "0")
+    assert (code, result["display"], result["timing"]) == (0, "sheepstation", "UNQUALIFIED")
+
+
+def test_main_fails_a_run_on_the_wrong_display(monkeypatch, tmp_path):
+    code, _, result = _run_main(monkeypatch, tmp_path, ATI_LOG, "--display", "sheepstation",
+                                "--measure", admitted="exclusive")
+    assert (code, result["verdict"], result["timing"]) == (1, "FAIL", "UNQUALIFIED")
+
+
+@pytest.mark.parametrize("post, timing", [("load5=1.00", "MEASURED"), ("load5=6.01", "UNQUALIFIED")])
+def test_main_labels_timing_from_the_load_after_the_run(monkeypatch, tmp_path, post, timing):
+    result = _run_main(monkeypatch, tmp_path, ATI_LOG, "--measure", post=post,
+                       admitted="exclusive")[2]
+    assert result["timing"] == timing
+
+
+def test_an_explicit_env_wins_over_the_display_preset(monkeypatch, tmp_path):
+    env = _run_main(monkeypatch, tmp_path, SHEEP_LOG, "--display", "sheepstation",
+                    "--env", "NS_SHEEPSTATION_DISPLAY_ACCEL=off")[1]
+    assert env["NS_SHEEPSTATION_DISPLAY_ACCEL"] == "off"
+
+
+def _speedometer_run(monkeypatch, tmp_path, frames):
+    """Run the suite step against a list of OCR readings; returns the keys it pressed."""
+    keys, now, frames = [], [0.0], iter(frames)
+    monkeypatch.setattr(bench, "capture", lambda ctx, name: tmp_path / name)
+    monkeypatch.setattr(bench.desktop, "ocr_text", lambda *a, **k: next(frames, ""))
+    ctx = SimpleNamespace(
+        clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), state={},
+        driver=SimpleNamespace(key=keys.append, wait_for=lambda *a, **k: None,
+                               vnc=SimpleNamespace(click=lambda *a: None)))
+    dict((s.name, s.action) for s in bench.speedometer_steps("v"))["run_suite"](ctx)
+    return keys
+
+
+ALERT, DONE = "Graf Test\nwill be skipped.", "The tests are done!"
+START = ["super-a", "super-d", "enter"]
+
+
+@pytest.mark.parametrize("frames, returns", [
+    (["", DONE], 1),
+    (["", ALERT, "", "", DONE], 2),
+    ([ALERT, ALERT, "", DONE], 2),      # a stale frame must not earn a second Return
+])
+def test_speedometer_presses_return_once_per_dialog(monkeypatch, tmp_path, frames, returns):
+    assert _speedometer_run(monkeypatch, tmp_path, frames) == START + ["enter"] * returns
+
+
+def test_speedometer_without_a_final_dialog_is_unmeasured(monkeypatch, tmp_path):
+    with pytest.raises(bench.ocr.OcrUnmeasured):
+        _speedometer_run(monkeypatch, tmp_path, ["", ALERT, ""])
