@@ -2186,6 +2186,49 @@ pub(crate) fn apply_mcp_launch_env_to_command(
     Ok(())
 }
 
+fn apply_host_webview_launch_env_to_command_with_ambient(
+    settings: &crate::host_services::HostServicesConfig,
+    vars: &mut HashMap<String, String>,
+    cmd: &mut Command,
+    ambient_env: impl Fn(&str) -> Option<String>,
+) {
+    let mut env: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    // Empty NS_WEBVIEW="" is treated as unset (matching ns_host_parse_bool_env),
+    // while explicit empty NS_WEBVIEW_PROFILE_ID="" is a meaningful ephemeral override.
+    let caller_empty_webview = vars.get("NS_WEBVIEW").is_some_and(String::is_empty);
+    if !vars.get("NS_WEBVIEW").is_some_and(|v| !v.is_empty()) {
+        if let Some(val) = ambient_env("NS_WEBVIEW").filter(|v| !v.is_empty()) {
+            if caller_empty_webview {
+                // Ensure an empty caller entry never shadows a non-empty ambient override.
+                vars.remove("NS_WEBVIEW");
+                cmd.env("NS_WEBVIEW", &val);
+            }
+            env.push(("NS_WEBVIEW".to_string(), val));
+        }
+    }
+    if !vars.contains_key("NS_WEBVIEW_PROFILE_ID") {
+        if let Some(val) = ambient_env("NS_WEBVIEW_PROFILE_ID") {
+            env.push(("NS_WEBVIEW_PROFILE_ID".to_string(), val));
+        }
+    }
+    let before_len = env.len();
+    crate::host_services::apply_webview_launch_env(settings, &mut env);
+    for (k, v) in env.into_iter().skip(before_len) {
+        cmd.env(&k, &v);
+        vars.insert(k, v);
+    }
+}
+
+pub(crate) fn apply_host_webview_launch_env_to_command(
+    settings: &crate::host_services::HostServicesConfig,
+    vars: &mut HashMap<String, String>,
+    cmd: &mut Command,
+) {
+    apply_host_webview_launch_env_to_command_with_ambient(settings, vars, cmd, |k| {
+        std::env::var(k).ok()
+    });
+}
+
 pub(crate) fn verify_hosted_opengl_setting(
     profile: &VmProfile,
     binding: Option<&vm::MediaRom>,
@@ -3364,7 +3407,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         cmd.env_remove(printer::PRINTER_DIR_ENV);
         if let Some(ref vars) = env_vars {
             for (k, v) in vars {
-                if !v.is_empty() && k != "NS_CONSOLE_OWNER_PID" {
+                if (!v.is_empty() || k == "NS_WEBVIEW_PROFILE_ID") && k != "NS_CONSOLE_OWNER_PID" {
                     cmd.env(k, v);
                 }
             }
@@ -3404,6 +3447,14 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         &mut resolved_env_vars,
         &mut cmd,
     )?;
+    let host_services_cfg = crate::host_services::resolve_default_path()
+        .map(|p| crate::host_services::load_config_best_effort(&p))
+        .unwrap_or_default();
+    apply_host_webview_launch_env_to_command(
+        &host_services_cfg,
+        &mut resolved_env_vars,
+        &mut cmd,
+    );
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
 
     cmd.env_remove("NS_UNCLASSIC_DIR")
@@ -6780,6 +6831,115 @@ mod mcp_launch_env_tests {
         assert_eq!(envs_debug.get("NS_UI_FOREGROUND_SNAPSHOT").map(String::as_str), Some("1"));
         assert!(!envs_debug.contains_key("NS_UI_PROCESS_CENSUS"));
         assert!(!envs_debug.contains_key("NS_UI_PROCESS_CENSUS_GUEST_FULL"));
+    }
+
+    #[test]
+    fn apply_host_webview_launch_env_respects_defaults_and_explicit_overrides() {
+        use crate::host_services::{HostServicesConfig, HostWebViewConfig, CONFIG_VERSION};
+
+        let env_map = |cmd: &Command| -> HashMap<String, String> {
+            cmd.get_envs()
+                .filter_map(|(k, v)| {
+                    Some((
+                        k.to_string_lossy().into_owned(),
+                        v?.to_string_lossy().into_owned(),
+                    ))
+                })
+                .collect()
+        };
+
+        // Disabled config explicitly emits NS_WEBVIEW=0 to override stale prefs.
+        let disabled = HostServicesConfig::default();
+        let mut vars = HashMap::new();
+        let mut cmd = Command::new("/usr/bin/true");
+        apply_host_webview_launch_env_to_command_with_ambient(&disabled, &mut vars, &mut cmd, |_| None);
+        assert_eq!(vars.get("NS_WEBVIEW").map(String::as_str), Some("0"));
+        assert!(!vars.contains_key("NS_WEBVIEW_PROFILE_ID"));
+        let envs_off = env_map(&cmd);
+        assert_eq!(envs_off.get("NS_WEBVIEW").map(String::as_str), Some("0"));
+        assert!(!envs_off.contains_key("NS_WEBVIEW_PROFILE_ID"));
+
+        // Enabled ephemeral emits NS_WEBVIEW=1 and explicit empty NS_WEBVIEW_PROFILE_ID="".
+        let ephemeral = HostServicesConfig {
+            version: CONFIG_VERSION,
+            webview: HostWebViewConfig {
+                enabled: true,
+                profile_id: None,
+            },
+        };
+        let mut vars_eph = HashMap::new();
+        let mut cmd_eph = Command::new("/usr/bin/true");
+        apply_host_webview_launch_env_to_command_with_ambient(&ephemeral, &mut vars_eph, &mut cmd_eph, |_| None);
+        let envs_eph = env_map(&cmd_eph);
+        assert_eq!(envs_eph.get("NS_WEBVIEW").map(String::as_str), Some("1"));
+        assert_eq!(envs_eph.get("NS_WEBVIEW_PROFILE_ID").map(String::as_str), Some(""));
+
+        let persistent = HostServicesConfig {
+            version: CONFIG_VERSION,
+            webview: HostWebViewConfig {
+                enabled: true,
+                profile_id: Some("browser-main".to_string()),
+            },
+        };
+        let mut vars_on = HashMap::new();
+        let mut cmd_on = Command::new("/usr/bin/true");
+        apply_host_webview_launch_env_to_command_with_ambient(&persistent, &mut vars_on, &mut cmd_on, |_| None);
+        let envs_on = env_map(&cmd_on);
+        assert_eq!(envs_on.get("NS_WEBVIEW").map(String::as_str), Some("1"));
+        assert_eq!(envs_on.get("NS_WEBVIEW_PROFILE_ID").map(String::as_str), Some("browser-main"));
+
+        // Explicit caller var and ambient env override must not be overwritten.
+        let mut vars_ovr = HashMap::from([("NS_WEBVIEW_PROFILE_ID".to_string(), "caller".to_string())]);
+        let mut cmd_ovr = Command::new("/usr/bin/true");
+        apply_host_webview_launch_env_to_command_with_ambient(
+            &persistent,
+            &mut vars_ovr,
+            &mut cmd_ovr,
+            |k| (k == "NS_WEBVIEW").then(|| "0".to_string()),
+        );
+        assert_eq!(cmd_ovr.get_envs().count(), 0);
+        assert_eq!(vars_ovr.get("NS_WEBVIEW_PROFILE_ID").map(String::as_str), Some("caller"));
+        assert!(!vars_ovr.contains_key("NS_WEBVIEW"));
+
+        // Explicit empty NS_WEBVIEW_PROFILE_ID="" from caller or ambient is preserved as ephemeral.
+        let mut vars_empty_prof = HashMap::new();
+        let mut cmd_empty_prof = Command::new("/usr/bin/true");
+        apply_host_webview_launch_env_to_command_with_ambient(
+            &persistent,
+            &mut vars_empty_prof,
+            &mut cmd_empty_prof,
+            |k| (k == "NS_WEBVIEW_PROFILE_ID").then(String::new),
+        );
+        let envs_empty_prof = env_map(&cmd_empty_prof);
+        assert_eq!(envs_empty_prof.get("NS_WEBVIEW").map(String::as_str), Some("1"));
+        assert!(!envs_empty_prof.contains_key("NS_WEBVIEW_PROFILE_ID"));
+
+        // Empty caller NS_WEBVIEW="" is treated as unset so enabled config emits NS_WEBVIEW=1.
+        let mut vars_empty_wv = HashMap::from([("NS_WEBVIEW".to_string(), String::new())]);
+        let mut cmd_empty_wv = Command::new("/usr/bin/true");
+        apply_host_webview_launch_env_to_command_with_ambient(
+            &persistent,
+            &mut vars_empty_wv,
+            &mut cmd_empty_wv,
+            |_| None,
+        );
+        let envs_empty_wv = env_map(&cmd_empty_wv);
+        assert_eq!(envs_empty_wv.get("NS_WEBVIEW").map(String::as_str), Some("1"));
+        assert_eq!(envs_empty_wv.get("NS_WEBVIEW_PROFILE_ID").map(String::as_str), Some("browser-main"));
+
+        // Empty caller NS_WEBVIEW="" must never shadow ambient NS_WEBVIEW="0".
+        let mut vars_shadow = HashMap::from([("NS_WEBVIEW".to_string(), String::new())]);
+        let mut cmd_shadow = Command::new("/usr/bin/true");
+        apply_host_webview_launch_env_to_command_with_ambient(
+            &persistent,
+            &mut vars_shadow,
+            &mut cmd_shadow,
+            |k| (k == "NS_WEBVIEW").then(|| "0".to_string()),
+        );
+        let envs_shadow = env_map(&cmd_shadow);
+        assert_eq!(envs_shadow.get("NS_WEBVIEW").map(String::as_str), Some("0"));
+        assert!(!envs_shadow.contains_key("NS_WEBVIEW_PROFILE_ID"));
+        assert!(!vars_shadow.contains_key("NS_WEBVIEW"));
     }
 
     #[test]

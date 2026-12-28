@@ -3,6 +3,7 @@ import { emit, emitTo } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   renderAppSettings,
+  validateHostWebViewProfileId,
   type AppSettingsContext,
   type EmulatorEngineStatus,
   type StagedCacheStatus,
@@ -19,6 +20,7 @@ import { engineWarning } from "../shared/engine-warning.ts";
 import { escapeHtml } from "../shared/escape.ts";
 import type {
   EmulatorStatus,
+  HostWebViewSettingsView,
   McpAuditEntry,
   McpEndpointInfo,
   McpPairResult,
@@ -66,6 +68,14 @@ export function appSettingsContext(): AppSettingsContext {
       filterVm: store.mcpAuditFilterVm,
       vms: store.vms.map((v) => ({ id: v.id, name: v.name })),
     },
+    hostWebView: {
+      settings: store.hostWebViewSettings,
+      error: store.hostWebViewError,
+      busy: store.hostWebViewBusy,
+      statusMessage: store.hostWebViewStatusMessage,
+      statusKind: store.hostWebViewStatusKind,
+      profileDraft: store.hostWebViewProfileDraft,
+    },
   };
 }
 
@@ -95,6 +105,78 @@ export async function refreshMcpAppSettings(): Promise<void> {
   }
 }
 
+export async function refreshHostWebViewAppSettings(): Promise<void> {
+  store.hostWebViewStatusMessage = null;
+  store.hostWebViewStatusKind = null;
+  store.hostWebViewProfileDraft = null;
+  try {
+    store.hostWebViewSettings = await invoke<HostWebViewSettingsView>("get_host_webview_settings");
+    store.hostWebViewError = null;
+  } catch (err) {
+    store.hostWebViewSettings = null;
+    store.hostWebViewError = errorMessage(err);
+  }
+}
+
+export async function applyHostWebViewSettings(
+  enabled: boolean,
+  profileId: string | null,
+  successMessage: string,
+  options: { clearDraft?: boolean } = {},
+): Promise<void> {
+  if (store.hostWebViewBusy) return;
+  store.hostWebViewBusy = true;
+  store.hostWebViewStatusMessage = null;
+  store.hostWebViewStatusKind = null;
+  store.requestRender();
+  try {
+    store.hostWebViewSettings = await invoke<HostWebViewSettingsView>("set_host_webview_settings", {
+      enabled,
+      profileId,
+    });
+    if (options.clearDraft || profileId === null) {
+      store.hostWebViewProfileDraft = null;
+    }
+    store.hostWebViewError = null;
+    store.hostWebViewStatusMessage = successMessage;
+    store.hostWebViewStatusKind = "success";
+  } catch (err) {
+    const msg = errorMessage(err);
+    store.hostWebViewStatusMessage = msg;
+    store.hostWebViewStatusKind = "error";
+    showToast(`Could not update Host Web Service settings: ${msg}`, "error", 6000);
+  } finally {
+    store.hostWebViewBusy = false;
+    store.requestRender();
+  }
+}
+
+export async function saveHostWebViewProfileIdFromInput(): Promise<void> {
+  if (store.hostWebViewBusy) return;
+  const settings = store.hostWebViewSettings;
+  if (!settings) return;
+  const input = document.getElementById("host-webview-profile-id") as HTMLInputElement | null;
+  if (input) {
+    store.hostWebViewProfileDraft = input.value;
+  }
+  const rawValue = store.hostWebViewProfileDraft ?? "";
+  const nextProfileId = rawValue.trim();
+  const validationError = validateHostWebViewProfileId(nextProfileId);
+  if (validationError) {
+    store.hostWebViewProfileDraft = rawValue;
+    store.hostWebViewStatusMessage = validationError;
+    store.hostWebViewStatusKind = "error";
+    store.requestRender();
+    return;
+  }
+  await applyHostWebViewSettings(
+    settings.enabled,
+    nextProfileId,
+    `Saved profile ID "${nextProfileId}".`,
+    { clearDraft: true },
+  );
+}
+
 export async function refreshAppSettings(): Promise<void> {
   try {
     store.appSettingsEngine = await invoke<EmulatorEngineStatus>("check_emulator_status");
@@ -112,6 +194,7 @@ export async function refreshAppSettings(): Promise<void> {
     store.appSettingsCache = null;
   }
   await refreshMcpAppSettings();
+  await refreshHostWebViewAppSettings();
   store.requestRender();
 }
 
@@ -250,6 +333,38 @@ export function bindAppSettingsEvents(): void {
     store.mcpAuditFilterVm = (ev.target as HTMLSelectElement).value;
     await refreshMcpAppSettings();
     store.requestRender();
+  });
+  document.getElementById("host-webview-enabled")?.addEventListener("change", async (ev) => {
+    const enabled = (ev.target as HTMLInputElement).checked;
+    const profileId = store.hostWebViewSettings?.profileId ?? null;
+    await applyHostWebViewSettings(
+      enabled,
+      profileId,
+      enabled ? "Host Web Service enabled for the next launch." : "Host Web Service disabled for the next launch.",
+    );
+  });
+  document.getElementById("host-webview-profile-mode")?.addEventListener("change", async (ev) => {
+    const settings = store.hostWebViewSettings;
+    if (!settings) return;
+    const mode = (ev.target as HTMLSelectElement).value;
+    const nextProfileId = mode === "persistent" ? (settings.profileId || "default") : null;
+    await applyHostWebViewSettings(
+      settings.enabled,
+      nextProfileId,
+      nextProfileId
+        ? `Using persistent profile "${nextProfileId}".`
+        : "Using ephemeral browser data (forget on quit).",
+    );
+  });
+  const profileInput = document.getElementById("host-webview-profile-id") as HTMLInputElement | null;
+  profileInput?.addEventListener("input", (ev) => {
+    store.hostWebViewProfileDraft = (ev.target as HTMLInputElement).value;
+  });
+  profileInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void saveHostWebViewProfileIdFromInput();
+    }
   });
 }
 
@@ -567,6 +682,60 @@ export async function handleAppSettingsAction(
         if (exported) showToast("Audit log exported", "success", 2500);
       } catch (err) {
         showToast(`Could not export audit log: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "host-webview-refresh":
+      await refreshHostWebViewAppSettings();
+      store.requestRender();
+      return true;
+
+    case "host-webview-save-profile":
+      await saveHostWebViewProfileIdFromInput();
+      return true;
+
+    case "host-webview-clear-profile": {
+      const settings = store.hostWebViewSettings;
+      const profileId = settings?.profileId ?? null;
+      if (!settings || !settings.helperFound || !profileId || store.hostWebViewBusy) return true;
+      const draft = store.hostWebViewProfileDraft;
+      const draftDiffers = draft !== null && draft.trim() !== profileId;
+      const confirmed = await askConfirm({
+        id: "host-webview-clear-profile-modal",
+        title: "Clear Saved Browser Data?",
+        body: `<p>Deletes all saved cookies, cache, and website data for profile <code>${escapeHtml(profileId)}</code>.</p>${
+          draftDiffers
+            ? '<p class="ss-text-muted">Note: your unsaved profile ID draft is preserved; this clears the saved profile above.</p>'
+            : ""
+        }`,
+        confirmLabel: "Clear Browser Data",
+        destructive: true,
+        opener: target,
+        busy: () => null,
+      });
+      if (!confirmed) return true;
+      if (store.hostWebViewBusy) return true;
+      store.hostWebViewBusy = true;
+      store.hostWebViewStatusMessage = null;
+      store.hostWebViewStatusKind = null;
+      store.requestRender();
+      try {
+        store.hostWebViewSettings = await invoke<HostWebViewSettingsView>("clear_host_webview_profile", {
+          profileId,
+        });
+        store.hostWebViewError = null;
+        store.hostWebViewStatusMessage = `Cleared saved browser data for profile "${profileId}".`;
+        store.hostWebViewStatusKind = "success";
+        showToast("Saved browser data cleared", "success", 2500);
+      } catch (err) {
+        const msg = errorMessage(err);
+        store.hostWebViewStatusMessage = msg;
+        store.hostWebViewStatusKind = "error";
+        showToast(`Could not clear saved browser data: ${msg}`, "error", 6000);
+      } finally {
+        store.hostWebViewBusy = false;
+        store.requestRender();
       }
       return true;
     }

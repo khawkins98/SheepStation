@@ -14,6 +14,7 @@ import {
   type DiskBackup,
   type EmulatorStatus,
   type HostMediaDevicesSnapshot,
+  type HostWebViewSettingsView,
   type ImportPlan,
   type MachineTypeStatus,
   type McpAuditEntry,
@@ -318,6 +319,12 @@ export class AppStore {
   mcpAuditEntries: McpAuditEntry[] = [];
   mcpAuditFilterClient = "";
   mcpAuditFilterVm = "";
+  hostWebViewSettings: HostWebViewSettingsView | null = null;
+  hostWebViewError: string | null = null;
+  hostWebViewBusy = false;
+  hostWebViewStatusMessage: string | null = null;
+  hostWebViewStatusKind: "success" | "error" | null = null;
+  hostWebViewProfileDraft: string | null = null;
 
   hooks: AppHooks = {
     render: () => {},
