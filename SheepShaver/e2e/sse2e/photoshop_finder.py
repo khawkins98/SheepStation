@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 import json
 import math
@@ -413,6 +413,35 @@ def _dispatch_finder_input(runner: SlotRunner, vnc: Vnc, snap: uidump.Snapshot,
         return log
 
     return runner.action_with_log(dispatch)
+
+
+def _prepare_photoshop_open(runner: SlotRunner, vnc: Vnc, artifacts: Path) -> None:
+    """Verify selection context before starting the Cmd-O profile and timer."""
+    ui = _s()._make_driver(runner, vnc, artifacts)
+    title = _s().PHOTOSHOP.folders[-1]
+    # The legacy routed VM-on profile has no foreground-v1 provider. Keep
+    # its menu witness and never downgrade a failed qualified request.
+    qualified = runner.extra_env.get("NS_UI_FOREGROUND_SNAPSHOT") == "1"
+
+    def context():
+        snap = ui.snapshot()
+        if not finder_mod.front_window_matches(snap, title=title):
+            raise RuntimeError(f"Photoshop launch requires the active Finder folder {title!r}")
+        if qualified:
+            ptr = _s()._actionable_finder_window(runner.log_text(), snap)
+        else:
+            ptr = snap.front_window()._d.get("ptr") if _s()._vmon_finder_front(snap, title) else None
+        if not ptr or not snap.nonce or type(snap.raw.get("ticks")) is not int:
+            raise RuntimeError("Photoshop launch lacks fresh Finder window identity")
+        return snap, ptr
+
+    with _s().uidump.foreground_snapshots() if qualified else nullcontext():
+        before, ptr = context()
+        ui.type_text(_s().PHOTOSHOP.app, delay=0.06)
+        _s().time.sleep(_s().uidump.FINDER_SELECT_SETTLE)
+        selected, current = context()
+        if ptr != current or not _s()._finder_reply_advanced(selected, before):
+            raise RuntimeError("Photoshop launch lost the Finder window during selection")
 
 
 def _open_app_from_finder(runner: SlotRunner, vnc: Vnc, window: tuple[str, int],

@@ -1747,11 +1747,10 @@ def _relaunch_to_first_ui(runner: SlotRunner, vnc: Vnc, artifacts: Path,
     client = None
     profile_active = False
     evidence: dict[str, object] = {}
-    since = _s().scenario._nlines(runner)
     # Select first so Finder input wakes the emulation thread and the scored
     # interval begins at the actual Open command, not filename typing.
-    vnc.type_text(_s().PHOTOSHOP.app, delay=0.06)
-    _s().time.sleep(_s().uidump.FINDER_SELECT_SETTLE)
+    _s()._prepare_photoshop_open(runner, vnc, artifacts)
+    since = _s().scenario._nlines(runner)
     if ledger:
         if existing_client is None:
             client, start_stats = _start_profile(

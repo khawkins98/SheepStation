@@ -730,3 +730,26 @@ def test_default_navigation_still_accepts_921_window_without_qualified_menus(mon
     assert smoke._open_finder_path(runner, vnc, tmp_path, (TARGET,)) is None
     assert keys == ["Applications", "super-o"]
     assert not (tmp_path / "startup-close.json").exists()
+
+
+@pytest.mark.parametrize("change", ["stable", "stale", "replaced", "modal"])
+def test_profile_setup_checks_finder_before_timing(monkeypatch, tmp_path, change):
+    title = smoke.PHOTOSHOP.folders[-1]
+    snapshots = iter([
+        reply(title, 100, LIVE_WINDOW, qualified=True),
+        reply(title, 100 if change == "stale" else 110,
+              LIVE_PARENT if change == "replaced" else LIVE_WINDOW,
+              qualified=True, modal=change == "modal"),
+    ])
+    sent = []
+    ui = SimpleNamespace(snapshot=lambda: next(snapshots),
+                         type_text=lambda text, delay: sent.append(text))
+    runner = SimpleNamespace(extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"}, log_text=lambda: "")
+    monkeypatch.setattr(smoke, "_make_driver", lambda *args: ui)
+    monkeypatch.setattr(smoke.time, "sleep", lambda delay: None)
+    if change == "stable":
+        smoke._prepare_photoshop_open(runner, None, tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match="Photoshop launch"):
+            smoke._prepare_photoshop_open(runner, None, tmp_path)
+    assert sent == [smoke.PHOTOSHOP.app]
