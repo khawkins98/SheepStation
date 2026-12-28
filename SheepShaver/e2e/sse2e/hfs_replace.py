@@ -3,8 +3,13 @@ from __future__ import annotations
 
 from pathlib import Path
 import struct
+import sys
 
-from .hfs_extract import hfsplus
+TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import ns_hfs_disk_receipt as hfsplus  # noqa: E402
 
 HEADER_FREE_BLOCKS = 48         # HFSPlusVolumeHeader.freeBlocks
 RECORD_FORKS = (88, 168)        # HFSPlusCatalogFile.dataFork, .resourceFork
