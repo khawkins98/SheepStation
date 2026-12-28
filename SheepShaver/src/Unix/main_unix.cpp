@@ -110,6 +110,7 @@
 #include "main.h"
 #include "host_force_quit.h"
 #include "ns_term_route.h"
+#include "ns_sigpipe.h"
 #include "ns_term_dump_drain.h"
 #include "version.h"
 #include "prefs.h"
@@ -4890,6 +4891,7 @@ static void *ppc_cpu_thread_entry(void *arg)
 
 int main(int argc, char **argv)
 {
+	ns_sigpipe_ignore_install();	// a lost log reader must not end the guest
 	const char *cli_restore_snapshot = NULL;
 	g_main_thread = pthread_self();
 	g_main_thread_set.store(true, std::memory_order_release);

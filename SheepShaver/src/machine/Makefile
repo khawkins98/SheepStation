@@ -45,7 +45,7 @@ TESTS += test_disk_prime_boundary test_disk_prime_transaction
 TESTS += test_host_subpage_alias
 TESTS += test_ns_time_mode
 TESTS += test_ns_cpu_model
-TESTS += test_ns_term_route
+TESTS += test_ns_term_route test_ns_sigpipe
 TESTS += test_mmio_bus_release
 TESTS += test_ns_term_dump_drain
 TESTS += test_ns_architecture
@@ -309,6 +309,7 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_ns_vector_hist
 	./test_host_force_quit
 	./test_ns_term_route
+	./test_ns_sigpipe
 	./test_ns_term_dump_drain
 	./test_namespace_admission
 	./test_namespace_admission_budget
@@ -530,6 +531,10 @@ test_host_force_quit: tests/test_host_force_quit.cpp ../include/host_force_quit.
 # #2958: SIGTERM route switch parse + exit-status contract (forks children; no emulator).
 test_ns_term_route: tests/test_ns_term_route.cpp ../include/ns_term_route.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ tests/test_ns_term_route.cpp
+
+# A lost log reader must not kill the engine; exec'd children keep the default SIGPIPE.
+test_ns_sigpipe: tests/test_ns_sigpipe.cpp ../include/ns_sigpipe.h ../Unix/main_unix.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ tests/test_ns_sigpipe.cpp
 
 # #2974: NS_TERM_DUMP bounded CPU-quiesce protocol (header-only, portable C++11).
 test_ns_term_dump_drain: tests/test_ns_term_dump_drain.cpp ../include/ns_term_dump_drain.h
