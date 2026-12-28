@@ -275,9 +275,14 @@ echo '{"nonce":"abc1","backends":["A"],"screenshot":false}' > "$ns_ui_dir/ns_ui.
 # Wait for ns_ui.done (nonce="abc1"), then read:
 cat "$ns_ui_dir/ns_ui.A.json"
 
-# Or inspect any live slot via C2.0 RPC (RPC_METHOD_UI_SNAPSHOT, id=17) with PNG overlay:
-cd SheepShaver/e2e && .venv/bin/python inspect_ui.py --slot <N> --out /tmp/ui-overlay
+# Inspect a live slot via C2.0 RPC (RPC_METHOD_UI_SNAPSHOT, id=17).
+cd SheepShaver/e2e && .venv/bin/python inspect_ui.py --slot /tmp/ss-slots/slot0 --json
 ```
+
+See the [inspection API](../e2e/AGENT-API.md#inspect-a-live-or-recorded-session)
+for native frame overlays from the console owner, optional foreground and
+Finder diagnostics, and offline use. A separate CLI process can read a plain
+snapshot where authorized but cannot inherit the launching process's control.
 
 **Python quick start** — run the included smoke (or drive via `sse2e.driver.UiDriver` / `inspect_ui.py`):
 

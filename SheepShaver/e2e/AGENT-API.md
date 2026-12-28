@@ -279,7 +279,50 @@ For the supported Mac OS 9.2.2 (`v02.28`) product path, use `make e2e` (`run_new
 - **Supported arm only:** Mac OS 9.2.2 with the `v02.28` ROM.
 - **Public safety:** never commit ROM bytes, disassemblies, or guest disk contents.
 
-## CLI
+## Inspect a live or recorded session
 
-`make -C SheepShaver ui-dump` (with `NS_UI_DUMP_DIR`) or `cd SheepShaver/e2e && .venv/bin/python
-inspect_ui.py --slot <N> --out /tmp/ui-overlay` (over live C2.0 RPC + SHM).
+After READY, from `SheepShaver/e2e`, pass the slot **directory**, RPC socket,
+dump directory or recorded UI JSON. No Guest Tools or VNC server is required.
+
+```sh
+.venv/bin/python inspect_ui.py --slot /tmp/ss-slots/slot0 --json
+.venv/bin/python inspect_ui.py --snapshot-json ns_ui.A.json --screenshot frame.png --out overlay.png
+```
+
+For a native overlay, run in the console owner's Python process with its
+existing lease-bound RPC client. The CLI equivalent is `--rpc PATH --out overlay.png`,
+but a separate process normally lacks console ownership. A refused capture fails
+without taking control or switching to VNC. Legacy VNC requires an explicit
+`--vnc-port`. An offline or VNC image has no verified session binding.
+
+```python
+from pathlib import Path
+from sse2e.inspect_ui import inspect_rpc, render_record
+
+report = inspect_rpc(client, out=Path("overlay.png"))
+print(render_record(report))
+for menu in report["snapshot"].get("menuBar", {}).get("menus", []):
+    for command in menu.get("items", []):
+        print(menu["title"], command.get("text"), command.get("cmdKey"), command.get("enabled"))
+```
+
+The `inspection-v1` JSON record retains the [snapshot](../docs/UI-INTROSPECTION.md)
+with controls, menu items, shortcuts, bounds and guest ticks. Missing keys and
+null values mean unknown. Disabled commands have explicit false enabled flags.
+The host's `read_at_ns` is Unix time at readback, including when reading an
+offline file. Observed lists can be incomplete. The front window, active flag,
+dialog record, inferred modality and live focused item are separate observations.
+A plain snapshot cannot identify the foreground process.
+
+- `foreground=True` (`--foreground`) requests a Process Manager witness with
+  `NS_UI_FOREGROUND_SNAPSHOT=1` armed at launch. Only a validated reply sets
+  `front_app`. A refused witness grants no ownership.
+- `selection=True` (`--selection`) requests a separate optional Guest Agent
+  diagnostic **last**. It may cause Finder activity. Compare the volume, parent
+  ID and name within one mount. A container can itself appear selected. Errors,
+  partial results and unavailable replies give no authority to open anything.
+  Never derive a verdict from the cooperative reply.
+- Frames and UI walks are sequential. Native capture checks the same peer,
+  session, display generation and size around the walk. A stable display
+  cannot establish unchanged content or delivery of later input. Keep raw
+  records and captures private because they can contain guest text.
