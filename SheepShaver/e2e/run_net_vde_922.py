@@ -429,6 +429,8 @@ def run(args, switch):
                 if bind_launch(guest, binary_sha, endpoint, medium) != (
                         result["provenance"], result["launch"]):
                     raise CustodyError("launch changed across Restart")
+                # A same-PID reset invalidates the first generation's console.
+                console = guest.attach_console()
                 echo_leg(guest, console, switch_proc, control, identity, root, result, volume)
                 if result["generations"][0]["nonce"] == result["generations"][1]["nonce"]:
                     raise CustodyError("Echo challenge was reused")
