@@ -163,3 +163,29 @@ def test_transport_errors_propagate():
 
     with pytest.raises(TimeoutError):
         read_selection(failed, W)
+
+
+def test_name_pointer_into_child_rejected_before_read():
+    memory = Memory()
+    memory.put(J, 0x24, J + 2)
+    with pytest.raises(SelectionUnknown, match="aliased"):
+        read_selection(memory, W)
+    assert J + 2 not in dict(memory.calls)
+
+
+@pytest.mark.parametrize("distance", [6, 8])
+def test_name_must_fit_before_neighboring_child(distance):
+    memory = Memory()
+    memory.blocks[J - distance] = memory.blocks.pop(N)
+    memory.put(J, 0x24, J - distance)
+    if distance == 6:
+        with pytest.raises(SelectionUnknown, match="overlapping"):
+            read_selection(memory, W)
+    else:
+        assert read_selection(memory, W).items[0].name == "Café 0"
+
+
+@pytest.mark.parametrize("bad", [None, b"", bytearray(156), bytes(157)])
+def test_bad_transport_payload(bad):
+    with pytest.raises(SelectionUnknown):
+        read_selection(lambda addr, size: bad, W)

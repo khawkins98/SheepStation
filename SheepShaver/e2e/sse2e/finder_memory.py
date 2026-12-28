@@ -42,18 +42,25 @@ def _identity(record: bytes) -> int:
 def read_selection(read: Callable[[int, int], bytes], window_ptr: int) -> Selection:
     """Return all children in observed array order. Transport errors propagate."""
     samples: dict[int, bytes] = {}
+    spans: list[tuple[int, int]] = []
 
-    def fetch(ptr: int, length: int, *, window: bool = False) -> bytes:
+    def fetch(ptr: int, length: int, *, window: bool = False, name: bool = False) -> bytes:
         # The WindowRecord can be low. Only follow the observed high logical
         # address range for Finder-private structures, without masking VM bits.
         lower = 0x10000 if window else 0x38000000
         if type(ptr) is not int or ptr <= lower or ptr % 2 or ptr + length > 0x40000000:
             raise SelectionUnknown("pointer range")
-        if ptr in samples:
-            raise SelectionUnknown("repeated pointer")
+        if any(start <= ptr < end for start, end in spans):
+            raise SelectionUnknown("aliased pointer")
         data = read(ptr, length)
         if type(data) is not bytes or len(data) != length:
             raise SelectionUnknown("incomplete record")
+        # A Pascal name may be allocated immediately before another record.
+        # Only the length byte and its payload belong to the name.
+        end = ptr + (1 + data[0] if name else length)
+        if any(ptr < start < end for start, _ in spans):
+            raise SelectionUnknown("overlapping records")
+        spans.append((ptr, end))
         samples[ptr] = data
         return data
 
@@ -94,7 +101,7 @@ def read_selection(read: Callable[[int, int], bytes], window_ptr: int) -> Select
         if catalog_id < 16 or catalog_id in ids:
             raise SelectionUnknown("reserved or repeated child ID")
         ids.add(catalog_id)
-        pascal = fetch(_word(child, 0x24), 32)
+        pascal = fetch(_word(child, 0x24), 32, name=True)
         length = pascal[0]
         if not 1 <= length <= 31:
             raise SelectionUnknown("name length")
