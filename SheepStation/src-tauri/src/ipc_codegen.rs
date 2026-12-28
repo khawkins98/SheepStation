@@ -405,7 +405,7 @@ mod codegen {
         } = sw_watch;
         let LaunchQueueState {
             waiting: _, purpose: _, reason: _, bound_s: _, max: _, timed_out: _,
-            waiting_since_ms: _, failed: _, runtime_failed: _, restart_failed: _,
+            waiting_since_ms: _, failed: _, runtime_failed: _, restart_failed: _, exit_signal: _,
             exit_code: _, last_line: _, admitted: _,
         } = lq_state;
         let ExchangeTransfer {
@@ -454,7 +454,7 @@ mod codegen {
         let VmSignal { kind: _, payload: _ } = vm_signal;
         let VmInspectorState {
             stats: _, signals: _, log_tail: _, vde_launch: _,
-            admission_timeout: _, snapshot_restore_refusal: _,
+            admission_timeout: _, snapshot_restore_refusal: _, force_stop_run: _,
         } = vm_inspector;
         let VmLaunchInfo { launched_at_ms: _, run_id: _, unclassic_disk_attached: _ } = vm_launch_info;
         let VdeHostStatus { helper_found: _, socket_found: _ } = vde_host;
@@ -1366,6 +1366,7 @@ export interface LaunchQueueState {
   runtimeFailed: boolean;
   restartFailed: boolean;
   exitCode: number | null;
+  exitSignal: string | null;
   lastLine: string | null;
 }
 

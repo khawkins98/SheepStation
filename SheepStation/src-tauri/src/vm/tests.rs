@@ -164,7 +164,8 @@ fn exchange_detach_failure_retains_recovery_blocks_launch_and_reconciles_isolate
                 serde_json::to_vec(&serde_json::json!({
                     "version": 1,
                     "image": staged.canonicalize().unwrap(),
-                    "mountpoint": stale_home.join("volume"),
+                    // Without its mountpoint the record cannot prove that nothing is attached.
+                    "mountpoint": "",
                     "device": "",
                     "phase": "attaching"
                 }))

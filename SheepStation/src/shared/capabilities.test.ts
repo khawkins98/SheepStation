@@ -31,6 +31,20 @@ const FORBIDDEN_UNUSED_PERMISSIONS = [
   "core:window:allow-set-size",
 ] as const;
 
+// Every place that registers onCloseRequested, keyed by the text that opens its window's branch.
+const CLOSE_HANDLER_WINDOWS: ReadonlyArray<[anchor: string, capability: string]> = [
+  ["async function guardLibraryCloseWhileMacsRun()", "main"],
+  ['if (params.get("appsettings")) {', "app-settings"],
+  ['if (params.get("settings")) {', "configuration"],
+  ["if (store.isAssistantWindow) {\n    await getCurrentWindow()", "setup-assistant"],
+];
+
+const productionSources = import.meta.glob<string>(["../**/*.ts", "!../**/*.test.ts"], {
+  eager: true,
+  query: "?raw",
+  import: "default",
+});
+
 interface CapabilityFile {
   identifier: string;
   windows: string[];
@@ -107,6 +121,30 @@ describe("Tauri CSP, split least-privilege capabilities, and window event hygien
     expect(Object.keys(generated).sort()).toEqual([...EXPECTED_CAPABILITY_IDS]);
     expect(generated["ui-test-webdriver"]).toBeUndefined();
     expect(generated.default).toBeUndefined();
+  });
+
+  it("lets every window that registers onCloseRequested destroy itself", () => {
+    // Tauri's onCloseRequested wrapper ends an unprevented close with destroy(), so registering a
+    // handler without this permission leaves a window whose close button does nothing.
+    const registrations: string[] = [];
+    for (const [modulePath, source] of Object.entries(productionSources)) {
+      for (const match of source.matchAll(/\.onCloseRequested\(/g)) {
+        const nearest = CLOSE_HANDLER_WINDOWS
+          .map(([anchor, capability]) => ({ at: source.lastIndexOf(anchor, match.index), capability }))
+          .filter(({ at }) => at >= 0)
+          .sort((a, b) => b.at - a.at)[0];
+        registrations.push(nearest?.capability ?? `unmapped: ${modulePath}`);
+      }
+    }
+    // A new registration must be mapped above, not silently attributed to a neighbouring window.
+    expect(registrations.sort()).toEqual(CLOSE_HANDLER_WINDOWS.map(([, capability]) => capability).sort());
+
+    const caps = loadCapabilities();
+    const generated = JSON.parse(generatedCapabilitiesRaw) as Record<string, CapabilityFile>;
+    const lacking = registrations.filter((name) =>
+      [caps.get(name), generated[name]].some((cap) => !cap?.permissions.includes("core:window:allow-destroy")),
+    );
+    expect(lacking).toEqual([]);
   });
 
   it("guards drainPendingMcpConsents in assistant windows and avoids duplicate developer-tools-changed listeners", () => {

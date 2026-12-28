@@ -349,7 +349,7 @@ pub(crate) fn suspend_vm_to_disk_impl(
         state,
         app,
     )?;
-    if let Err(stop_err) = force_stop_vm_for_state(id, state) {
+    if let Err(stop_err) = force_stop_vm_escalating(id, app, state) {
         let still_running = state
             .running
             .lock()
