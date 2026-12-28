@@ -361,6 +361,7 @@ def test_appleworks_open_finder_path_delegates_to_sse2e_finder(monkeypatch, tmp_
     seen = {}
 
     def fake_open_path(driver, components, **kwargs):
+        assert smoke.uidump._foreground_requests.get()
         seen["driver"] = driver
         seen["components"] = components
         seen["kwargs"] = kwargs

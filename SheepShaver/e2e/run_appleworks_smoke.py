@@ -191,7 +191,10 @@ def _open_finder_path(
         sleep=time.sleep,
     )
     try:
-        finder_mod.open_path(driver, components, timeout=60.0)
+        # A plain sample may repeatedly expose only the Control Strip's
+        # empty utility during restoration. Bind navigation to Process Manager.
+        with uidump.foreground_snapshots():
+            finder_mod.open_path(driver, components, timeout=60.0)
     except (finder_mod.FinderError, finder_mod.FinderOpenError) as exc:
         raise RuntimeError(str(exc)) from exc
 
@@ -693,8 +696,8 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
         # NS_ADB_KEY_TRACE arms the exit-time [ADB-KEY] summary that the lost-key
         # check below reads. Its per-edge output is capped at 64+64+64 lines, so
         # it costs a few hundred stderr lines, not per-key work for the whole run.
-        # NS_UI_FOREGROUND_SNAPSHOT=1 arms the guest foreground-v1 provider solely
-        # for _quit_appleworks_to_finder(); launch/edit keep plain snapshots (#3753).
+        # NS_UI_FOREGROUND_SNAPSHOT=1 arms the guest foreground-v1 provider for
+        # Finder navigation and quit. Editor snapshots stay plain (#3753).
         extra_env: dict[str, str] = {
             "NS_ADB_KEY_TRACE": "1",
             "NS_UI_FOREGROUND_SNAPSHOT": "1",
@@ -756,11 +759,12 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
             ("untitled", "Applications (Mac OS 9)"))
         # This disk sometimes publishes degenerate folder geometry. Allow the
         # APP event to be missed, but require a usable folder before typing again.
-        folder_cursor = finder_mod.dispatch_open(
-            driver, "AppleWorks 6", parent_title="Applications (Mac OS 9)",
-            select_settle=uidump.FINDER_SELECT_SETTLE,
-            cursor=lambda: len(runner.log_text().splitlines()),
-        )
+        with uidump.foreground_snapshots():
+            folder_cursor = finder_mod.dispatch_open(
+                driver, "AppleWorks 6", parent_title="Applications (Mac OS 9)", timeout=30.0,
+                select_settle=uidump.FINDER_SELECT_SETTLE,
+                cursor=lambda: len(runner.log_text().splitlines()),
+            )
         with suppress(waits.WaitTimeoutError):
             waits.wait_for_app_event(
                 runner.log_text,
@@ -784,11 +788,14 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
             enforce_guards=False,
         )
         _capture(vnc, artifacts, "00-appleworks-folder")
-        since = finder_mod.dispatch_open(
-            driver, "AppleWorks 6.app", parent_title="AppleWorks 6",
-            select_settle=uidump.FINDER_SELECT_SETTLE,
-            cursor=lambda: len(runner.log_text().splitlines()),
-        )
+        with uidump.foreground_snapshots():
+            since = finder_mod.dispatch_open(
+                # Folder Actions can temporarily publish only its zero-area
+                # window. Budget for a fresh parent without retyping the name.
+                driver, "AppleWorks 6.app", parent_title="AppleWorks 6", timeout=30.0,
+                select_settle=uidump.FINDER_SELECT_SETTLE,
+                cursor=lambda: len(runner.log_text().splitlines()),
+            )
         try:
             waits.wait_for_app_event(
                 runner.log_text,
@@ -830,7 +837,10 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
             artifacts / "01-starting-points.png",
             (20, 80, 620, 420),
             rms_min=10.0,
+            # Slow native captures can exhaust six seconds in three
+            # frames. Still require the same two stable comparisons.
             step="appleworks_word_processing_open",
+            settle_timeout=15.0,
             timeout=15.0,
             guards_pipeline=non_modal_guards,
         )
