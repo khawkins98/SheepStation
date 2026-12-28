@@ -665,7 +665,8 @@ static void test_newworld_machine_roundtrip_and_timers()
 	UsbOhciSetPortConnected(&m1.usb_ohci(), 0, true, false);
 	m1.usb_hid_mouse().address = 2;
 	m1.usb_hid_mouse().configured = 1;
-	usb_hid_mouse_motion(&m1.usb_hid_mouse(), 15, -7);
+	m1.usb_hid_mouse().protocol = 0;
+	usb_hid_mouse_motion(&m1.usb_hid_mouse(), 300, -250);
 	usb_hid_mouse_buttons(&m1.usb_hid_mouse(), 1);
 	m1.usb_hid_gamepad().address = 40;
 	m1.usb_hid_gamepad().configured = 1;
@@ -723,6 +724,8 @@ static void test_newworld_machine_roundtrip_and_timers()
 
 	DeviceStateReader r1(w_blackout_off.Data());
 	assert(m2.LoadState(r1, clk2.now_ns) && r1.AtEnd());
+
+	assert(m2.usb_hid_mouse().protocol == 0 && m2.usb_hid_mouse().dx == 300);
 
 	/* Immediate re-save at same fresh_now_ns must be BYTE-FOR-BYTE IDENTICAL! */
 	assert(m2.awacs().frame_count == 0x2468ACE0u && m2.awacs().byteswap == 1u);
@@ -1002,6 +1005,19 @@ static void test_corrupt_streams_fail_closed()
 	const size_t cut_points[] = { 0, 1, 4, 11, 12, 32, good.size() / 2, good.size() - 1 };
 	for (size_t i = 0; i < sizeof(cut_points) / sizeof(cut_points[0]); ++i) {
 		DeviceStateReader r(good.empty() ? NULL : &good[0], cut_points[i]);
+		assert(!m.LoadState(r, clk.now_ns));
+	}
+
+	/* Legacy UHM0 v1 is valid only under rollback. A different descriptor
+	 * version or malformed protocol must never reach live TD processing. */
+	size_t pos = 0;
+	while (pos + 15 <= good.size() && memcmp(&good[pos], "UHM0", 4)) ++pos;
+	assert(pos + 15 <= good.size());
+	assert(good[pos + 4] == (usb_hid_mouse_wide() ? 2 : 1));
+	for (int field : {4, 14}) {
+		std::vector<uint8_t> bad = good;
+		bad[pos + field] = field == 4 ? 3 - good[pos + 4] : 2;
+		DeviceStateReader r(bad);
 		assert(!m.LoadState(r, clk.now_ns));
 	}
 

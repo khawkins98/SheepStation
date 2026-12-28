@@ -2359,7 +2359,7 @@ pub(crate) fn apply_vm_setting_policy(
         }
         return;
     }
-    if key == "ramsize" {
+    if matches!(key, "ramsize" | "mousebus" | "usbmouse16bit") {
         pf.remove_all(key);
     }
     if key == "cpuclock" {
@@ -2438,6 +2438,14 @@ pub(crate) fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), St
         "ethernet_adapter" => match value {
             "gmac" | "host-call" => Ok(()),
             _ => Err("Unknown Ethernet adapter.".into()),
+        },
+        "mousebus" => match value {
+            "auto" | "usb" | "adb" => Ok(()),
+            _ => Err("Unknown mouse connection.".into()),
+        },
+        "usbmouse16bit" => match value {
+            "true" | "false" => Ok(()),
+            _ => Err("Choose 16-bit or 8-bit USB mouse movement.".into()),
         },
         "mousegrabscale" => {
             let percent = value.parse::<u16>().map_err(|_| {

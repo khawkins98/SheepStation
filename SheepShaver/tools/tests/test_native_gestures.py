@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -105,9 +106,11 @@ class NativeGesturesOfflineTest(unittest.TestCase):
             ]
             comp = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
-            run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=30)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn("ALL test_input_gesture CHECKS PASSED", run.stdout)
+            for mode in ("1", "0"):
+                run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=30,
+                                     env={**os.environ, "NS_USB_HID_16BIT": mode})
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn("ALL test_input_gesture CHECKS PASSED", run.stdout)
 
     def test_usb_hid_mouse_unchanged_no_fixed_34ms_hold(self) -> None:
         # Binding #228 design rule: usb_hid_mouse.h must NOT carry a 34 ms button hold.

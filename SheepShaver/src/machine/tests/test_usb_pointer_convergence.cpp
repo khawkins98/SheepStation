@@ -168,10 +168,10 @@ static void test_trials_m_p_drag_sequence_commits_down_held_motion_then_up(void)
 		if (emit_motion)
 			usb_hid_mouse_replace_motion(&m, dx, dy);
 
-		uint8_t rep[UHM_REPORT_LEN] = {};
-		if (usb_hid_mouse_report(&m, rep, sizeof(rep)) == UHM_REPORT_LEN) {
-			const int8_t rdx = (int8_t)rep[1];
-			const int8_t rdy = (int8_t)rep[2];
+		uint8_t rep[UHM_WIDE_REPORT_LEN] = {};
+		if (usb_hid_mouse_report(&m, rep, sizeof(rep)) == usb_hid_mouse_report_length(&m)) {
+			const int rdx = m.last_report_dx;
+			const int rdy = m.last_report_dy;
 			usb_ptr_conv_on_report_sent(&m.conv, rdx, rdy, t);
 			usb_hid_mouse_replace_motion(&m, 0, 0);
 
@@ -264,10 +264,10 @@ static void test_trials_m_p_drag_sequence_commits_down_held_motion_then_up(void)
 		}
 
 		if ((tick % 10) == 9) {
-			uint8_t rep[UHM_REPORT_LEN] = {};
-			if (usb_hid_mouse_report(&m, rep, sizeof(rep)) == UHM_REPORT_LEN) {
-				const int8_t rdx = (int8_t)rep[1];
-				const int8_t rdy = (int8_t)rep[2];
+			uint8_t rep[UHM_WIDE_REPORT_LEN] = {};
+			if (usb_hid_mouse_report(&m, rep, sizeof(rep)) == usb_hid_mouse_report_length(&m)) {
+				const int rdx = m.last_report_dx;
+				const int rdy = m.last_report_dy;
 				usb_ptr_conv_on_report_sent(&m.conv, rdx, rdy, t);
 				usb_hid_mouse_replace_motion(&m, 0, 0);
 

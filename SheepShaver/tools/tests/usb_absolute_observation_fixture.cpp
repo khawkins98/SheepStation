@@ -78,8 +78,9 @@ static void check_case(bool relative, bool target, uint32_t value,
     const bool old_result = original_refresh(&original);
     const unsigned old_reads = reads, old_samples = samples;
     const UsbHidMouse old_hid = usb_hid_mouse;
-    uint8_t old_report[3] = {};
-    const int old_len = usb_hid_mouse_report(&usb_hid_mouse, old_report, 3);
+    uint8_t old_report[5] = {};
+    const int old_len = usb_hid_mouse_report(&usb_hid_mouse, old_report, sizeof old_report);
+    assert(old_len == usb_hid_mouse_report_length(&hid));
     const UsbHidMouse old_drained = usb_hid_mouse;
 
     UsbHostMouseRoute candidate = initial;
@@ -97,9 +98,9 @@ static void check_case(bool relative, bool target, uint32_t value,
     assert(raw == value);
     assert(memcmp(&candidate, &original, sizeof(candidate)) == 0);
     assert(memcmp(&usb_hid_mouse, &old_hid, sizeof(old_hid)) == 0);
-    uint8_t report[3] = {};
-    assert(usb_hid_mouse_report(&usb_hid_mouse, report, 3) == old_len);
-    assert(memcmp(report, old_report, 3) == 0);
+    uint8_t report[5] = {};
+    assert(usb_hid_mouse_report(&usb_hid_mouse, report, sizeof report) == old_len);
+    assert(memcmp(report, old_report, sizeof report) == 0);
     assert(memcmp(&usb_hid_mouse, &old_drained, sizeof(old_drained)) == 0);
     const bool valid = !relative && target && value != 0xffffffffu && lock_ready;
     assert(locks == (valid ? 1u : 0u));

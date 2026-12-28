@@ -120,16 +120,16 @@ struct SimGuest {
 				const bool in_gap = (poll_gap_start_ms && now_ms >= poll_gap_start_ms && now_ms < poll_gap_end_ms);
 				const bool stalled = stall_polls_after_down && mb_down;
 				if (!vm_sleeping && !in_gap && !stalled && usb_configured) {
-					uint8_t rep[UHM_REPORT_LEN] = {};
-					if (usb_hid_mouse_report(&mouse, rep, sizeof(rep)) == UHM_REPORT_LEN) {
-						const int8_t dx = (int8_t)rep[1];
-						const int8_t dy = (int8_t)rep[2];
+					uint8_t rep[UHM_WIDE_REPORT_LEN] = {};
+					if (usb_hid_mouse_report(&mouse, rep, sizeof(rep)) == usb_hid_mouse_report_length(&mouse)) {
+						const int dx = mouse.last_report_dx;
+						const int dy = mouse.last_report_dy;
 						usb_ptr_conv_on_report_sent(&mouse.conv, dx, dy, now_ms * UINT64_C(1000000));
 						if (dx != 0 || dy != 0) {
 							int32_t px_dx = dx;
 							int32_t px_dy = dy;
 							if (macos9_gain_curve) {
-								auto apply_axis = [](int8_t d, int32_t &sub) -> int32_t {
+								auto apply_axis = [](int d, int32_t &sub) -> int32_t {
 									int32_t ad = d < 0 ? -d : d;
 									int32_t s = d < 0 ? -1 : 1;
 									if (ad == 0) return 0;

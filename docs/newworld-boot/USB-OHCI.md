@@ -20,7 +20,7 @@ fallback. This is a narrow compatibility model, not general USB emulation.
 | Registers | one 4 KiB BAR at guest aperture `0xF3030000`; OHCI little-endian semantics |
 | Interrupt | PCI INTA / OpenPIC source `0x1d`, shared with display through DriverServices delegation |
 | Guest owner | Mac OS ROM OHCI UIM reached through `GetDriverForDevice` and `USBAddBus` |
-| Emulated device | one full-speed, three-byte boot-compatible HID mouse |
+| Emulated device | one full-speed HID mouse, five-byte Report Protocol and three-byte Boot Protocol |
 
 The `compatible` value `pciclass,0c0310` and coherent PCI `assigned-addresses` are both
 load-bearing. A mac-io child or the earlier bare `ohci` identity does not satisfy the guest's driver
@@ -33,6 +33,13 @@ The bounded engine supports the control and periodic ED/TD work required for enu
 reports. It implements HCCA FrameNumber and DoneHead writeback, WDH/RHSC/SF delivery,
 HcCommandStatus write-to-set behavior, CurrentED/CLF resumption, the full three-bit
 DelayInterrupt counter, and ACKed short-packet toggle carry.
+
+Mac OS 9.2.2 uses signed 16-bit relative axes at the same 10 ms interval (#270).
+Choose **8-bit (compatibility)** in Mouse & Keyboard (`usbmouse16bit false`) for
+the legacy three-byte layout. An explicit `NS_USB_HID_16BIT` overrides that
+preference at launch. Only the literal value `0` selects 8-bit reports.
+Snapshot restore requires matching descriptor widths, including in Boot Protocol.
+Use the rollback setting for legacy UHM0 v1 snapshots.
 
 The verified enumeration reaches device, configuration, HID report, and `SET_PROTOCOL` requests.
 VNC-driven motion and button reports reach the Mac cursor, including opening the Apple menu. The

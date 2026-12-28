@@ -1111,6 +1111,29 @@ export function renderSettingsSectionContent(
     input: `
       <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="input-lock-note"' : ""}>
       ${isRunning ? '<p class="configuration-lock-note" id="input-lock-note">Shut down this Mac to change its startup input behavior.</p>' : ""}
+      ${isNewWorld && !isNewClassic ? `
+      <div class="form-group">
+        <label for="setting-mousebus">Mouse Connection</label>
+        <select class="input" id="setting-mousebus" aria-describedby="mousebus-help">
+          <option value="auto" ${getPref("mousebus") !== "adb" && getPref("mousebus") !== "usb" ? "selected" : ""}>Standard (automatic)</option>
+          <option value="usb" ${getPref("mousebus") === "usb" ? "selected" : ""}>USB only</option>
+          <option value="adb" ${getPref("mousebus") === "adb" ? "selected" : ""}>ADB only</option>
+        </select>
+        <p class="ss-text-muted" id="mousebus-help">Standard uses USB when Mac OS is ready and falls back to ADB if needed.</p>
+      </div>
+      ${getPref("mousebus") !== "adb" ? `
+      <div class="form-group">
+        <label for="setting-usbmouse16bit">USB Mouse Movement</label>
+        <select class="input" id="setting-usbmouse16bit" aria-describedby="usbmouse16bit-help">
+          <option value="true" ${getPref("usbmouse16bit") !== "false" ? "selected" : ""}>16-bit (standard)</option>
+          <option value="false" ${getPref("usbmouse16bit") === "false" ? "selected" : ""}>8-bit (compatibility)</option>
+        </select>
+        <p class="ss-text-muted" id="usbmouse16bit-help">16-bit lets Mac OS receive fast movements in one report. Try 8-bit if the pointer behaves unexpectedly. To resume a saved state, use the same setting as when you saved it.</p>
+      </div>` : ""}` : `
+      <div class="form-group">
+        <strong>Mouse Connection</strong>
+        <p class="ss-text-muted">Standard (ADB). This Mac uses the Apple Desktop Bus for mouse input.</p>
+      </div>`}
       <div class="form-group">
         <label for="setting-mousewheelmode">Mouse Wheel Mode</label>
         <select class="input" id="setting-mousewheelmode">
@@ -1328,15 +1351,6 @@ export function renderSettingsSectionContent(
             <p class="ss-text-muted">Some ROM code contains instructions not supported by the emulator. Ignoring them keeps the system running.</p>
           </div>
           ${isNewWorld ? `
-          <div class="form-group">
-            <label for="setting-mousebus">Mouse Transport </label>
-            <select class="input" id="setting-mousebus" ${isRunning ? "disabled" : ""}>
-              <option value="auto" ${getPref("mousebus") !== "adb" && getPref("mousebus") !== "usb" ? "selected" : ""}>USB when guest-ready, otherwise ADB (recommended)</option>
-              <option value="usb" ${getPref("mousebus") === "usb" ? "selected" : ""}>USB</option>
-              <option value="adb" ${getPref("mousebus") === "adb" ? "selected" : ""}>ADB (legacy)</option>
-            </select>
-            <p class="ss-text-muted">New World Macs use the native USB HID mouse by default. Choose ADB only for compatibility or diagnostics; the change takes effect on the next launch.</p>
-          </div>
           <div class="form-group">
             <label for="setting-adbpollhz">ADB Input Poll Rate </label>
             <select class="input" id="setting-adbpollhz" ${isRunning ? "disabled" : ""}>
