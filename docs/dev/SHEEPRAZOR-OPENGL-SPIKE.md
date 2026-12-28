@@ -803,6 +803,28 @@ against the original renderer and matched performance measurements are
 still open. Private captures and results for this pass use the `Projection`
 and `projection-` names under the existing Quake workload directory.
 
+### Known `glReadPixels` limitation
+
+`F_glReadPixels` is intentionally omitted from
+[`opengl_spike.cpp`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)'s
+dispatch allowlist while its guest memory ABI remains unported (although
+`gl_context.cpp` contains the upstream `read_pixels` body and
+`gl_functions.inc` lists selector 274). As a result, RGBA and BGRA
+`glReadPixels` calls on Hosted OpenGL Preview leave the caller's destination
+buffer unchanged. The compatibility suite records this single unsupported
+operation as six accepted pilot differences (`center_rgba`, `changed_bytes`,
+and `pixels_sha256` for both `readpixels_rgba` and `readpixels_bgra`) in
+[`catalogue.json`](../../SheepShaver/tools/api-compat/catalogue.json).
+
+- **Affected applications:** None confirmed beyond the `ApiCompatGLProbe`
+  compatibility pilot yet. Quake III Arena `demo001`, GLTron 0.70, and
+  CINEBENCH 2003 OpenGL HW-L complete without relying on `glReadPixels`
+  destination writes.
+- **Next step:** Record confirmed affected applications before proposing a
+  guest-ABI implementation; `catalogue.json`'s `review_trigger` fires
+  `STALE_EXCEPTION` automatically once `F_glReadPixels` is ported and
+  admitted.
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed

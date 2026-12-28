@@ -83,6 +83,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/SHEEPSTATION-DISPLAY-W2-MODES.md`](dev/SHEEPSTATION-DISPLAY-W2-MODES.md) | Wave 2 BAR0/14-bit pitch mode filtering, transactional SDL3 reopen recovery, and 11-boot mode matrix. |
 | [`dev/SHEEPSTATION-DISPLAY-W2-2D.md`](dev/SHEEPSTATION-DISPLAY-W2-2D.md) | Wave 2 bounded 2D QuickDraw acceleration, equivalence suite, and work-count benchmarks. |
 | [`dev/QD-PATTERN-FILL-MEASUREMENT.md`](dev/QD-PATTERN-FILL-MEASUREMENT.md) | Issue #205 Section 4 QuickDraw patterned-fill startup-vs-interaction breakdown, host reject vs. guest fallback cost, and `RECORD_AND_DEFER` evidence. |
+| [`dev/RC4-279-TRIAGE-AND-CHECKLIST.md`](dev/RC4-279-TRIAGE-AND-CHECKLIST.md) | RC4 `#279` physical-mouse test checklist (`#272`), static `#272` settings verification, and Section 4 read-only triage packet (4.1-4.4) with reopening conditions. |
 | [`dev/SHEEPSTATION-DISPLAY-W2-OPENGL.md`](dev/SHEEPSTATION-DISPLAY-W2-OPENGL.md) | Wave 2 Hosted OpenGL on SheepStation Display, Guest Tools v13 setup, and title matrix. |
 | [`dev/SHEEPSTATION-DISPLAY-W3-QUALIFICATION.md`](dev/SHEEPSTATION-DISPLAY-W3-QUALIFICATION.md) | Wave 3 integrated end-to-end qualification (install, reopen recovery, Restart/Shutdown, snapshots, rollback) and Wave 4 post-RAM-restore re-arming receipts. |
 | [`dev/EXPLORATORY-APP-TESTING.md`](dev/EXPLORATORY-APP-TESTING.md) | Repeatable free-form app testing playbook with phase separation, isolation, preflight and participant prompt. |

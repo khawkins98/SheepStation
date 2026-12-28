@@ -13,6 +13,32 @@ compare against the guest implementation (and original PowerPC Mac OS 9.2.2 hard
 available; labeled `UNMEASURED` until recorded), and justify expansion with a measured workload
 benefit.
 
+**Provenance, credits, and terminology boundary:**
+
+- **Bridge-boundary and compatibility-comparison references:** Jackson Dam's
+  [32Silicon](https://github.com/JacksonDam/32Silicon) (MIT root licence) informed the bridge
+  boundary analysis and recorded-reference compatibility method; see the acknowledgement in
+  [`CREDITS.md`](../../CREDITS.md) (lines 539-558: `Jackson Dam, 32Silicon`).
+- **Hosted OpenGL implementation credit:** The Hosted OpenGL Preview renderer, shaders, and
+  guest CFM library derive from **Isaac Braud's [SheepRazor](https://github.com/ibraud/SheepRazor)**
+  `v0.2.2` (`781c3606810c3a98819b356e72b8605e73cb8994`, `GPL-2.0-or-later`), adapted for VM-on
+  guest memory translation and hardened compiled vertex arrays (`#248`) by SheepStation (see
+  [`CREDITS.md`](../../CREDITS.md) lines 47-57).
+- **Motion-draining research leads:** The mouse motion-draining leads from
+  `alollini/ShapeShiftShaver`
+  ([`230fbe6871`](https://github.com/alollini/ShapeShiftShaver/commit/230fbe6871e2d0f4733c943828999fff6818dad2))
+  and `asvitkine/macemu`
+  ([`4f23f94e8f`](https://github.com/asvitkine/macemu/commit/4f23f94e8fd768742971e3ac2f6f19a049c05f8e))
+  remain **research leads** unless explicitly adopted; they are distinct from the 16-bit relative
+  USB HID report-width change shipped in `#272`.
+- **Classic API acceleration vs. new opt-in Host Services (`#278`):** This document specifies
+  acceleration and host delegation of **existing Classic Mac OS APIs** (QuickDraw 2D `NQDMisc(6)`,
+  opt-in Hosted OpenGL `OpenGLLibrary`, Clipboard, ExtFS). It is distinct from the **new opt-in
+  Host Services platform** proposed in
+  [#278](https://github.com/khawkins98/SheepStation/issues/278) (a shared `0xfe67` registry,
+  Lane A Hybrid 1.0 sandboxed `.wasm` compute, and Lane B host-trusted native services starting
+  with `SHEEP-WEBVIEW v1.0` / `SheepWeb`).
+
 ---
 
 ## 1. Inventory of existing host-delegated paths (`origin/main`)

@@ -28,6 +28,7 @@ for the previous package.
 - **Faster ARM64 JIT ([#167](https://github.com/khawkins98/SheepStation/pull/167)).** Enables seven Round 1 AArch64 JIT optimizations by default (including out-of-line cold tails for coalesced memory spans, loop condition-register sinking, fused 32-bit immediates, and multiply strength reduction). In paired Speedometer 4.02 runs on NewWorld 9.2.1 (Virtual Memory off), median Benchmark Average rose 10.3% (Integer Matrix Multiply +12.2%, FPU Matrix Multiply +8.2%); on Mac OS 9.2.2 (Virtual Memory on), JIT compile time fell 7.6% in Photoshop 7.0.1 and Quake III Arena median frame rate rose 1.4% (125.75 vs. 124.05 FPS). See [BENCHMARKS.md](BENCHMARKS.md#december-22-round-1-jit-optimizations).
 - **Engine cleanup and UI polish ([#168](https://github.com/khawkins98/SheepStation/pull/168), [#173](https://github.com/khawkins98/SheepStation/pull/173)).** Removes the retired engine-side VNC server completely in favor of the native SDL3/SHM console, prunes ~65k lines of dead legacy platform code (`dyngen`, x86, MIPS, Windows, X11, GTK, SDL1/2), polishes Settings, Snapshots, Wizard, and MCP dialogs, and preserves seamless drag and resize outlines.
 - **Resume, storage and boundary hardening ([#174](https://github.com/khawkins98/SheepStation/pull/174), [#176](https://github.com/khawkins98/SheepStation/pull/176), [#178](https://github.com/khawkins98/SheepStation/pull/178), [#183](https://github.com/khawkins98/SheepStation/pull/183)).** Verifies saved sessions before consuming them, restores Work Disks and Shared Folder delete authority cleanly across resume, keeps live Shared Folder catalog IDs intact after failed leaf creates, and adds bounds and error checks across the engine, app, MCP bridge, and tooling.
+- **USB 16-bit relative mouse axes at 10 ms ([#272](https://github.com/khawkins98/SheepStation/pull/272)).** New World Macs now default to signed 16-bit relative HID mouse axes in Report Protocol at 10 ms polling (`usbmouse16bit=true`), while preserving three-byte Boot Protocol reports. A per-Mac **8-bit (compatibility)** toggle (`usbmouse16bit=false`) is available in **Mac Settings → Mouse & Keyboard** (shut down the Mac first; saved-state restore requires matching report widths). Physical-mouse validation in a visible game is tracked in [#279](https://github.com/khawkins98/SheepStation/issues/279).
 - **Unified credits and cleaner audio reporting ([#166](https://github.com/khawkins98/SheepStation/pull/166)).** Consolidates attributions into [`CREDITS.md`](../CREDITS.md) (shown in **Help → Third-Party Acknowledgements…**) and reports Mac OS 9's single emulated speaker without dummy microphone, line-in, or modem inputs (the opt-in macOS microphone bridge is unchanged).
 
 ## What's new in v1.0.0-rc.3
@@ -222,7 +223,12 @@ Other limits:
   provides `vde_switch` if you want to run your own ([networking FAQ](FAQ.md#does-networking-work)).
 - **Display & 3D.** **SheepStation Display** is the default adapter (accelerated 2D QuickDraw,
   **Follow Window Size**, and experimental opt-in **Hosted OpenGL Preview** on Metal, which pauses
-  live snapshots while enabled). Deprecated **ATI Rage 128 Pro** 3D rendering is experimental and
+  live snapshots while enabled). **Known Hosted OpenGL Preview limitation:** `glReadPixels` is not
+  currently dispatched on Hosted OpenGL, so RGBA and BGRA `glReadPixels` calls leave the caller's
+  destination buffer unchanged (6 accepted pilot differences in
+  [`catalogue.json`](../SheepShaver/tools/api-compat/catalogue.json)); no affected commercial
+  applications are confirmed beyond `ApiCompatGLProbe` yet, and affected titles should be recorded
+  before proposing an implementation. Deprecated **ATI Rage 128 Pro** 3D rendering is experimental and
   varies by title, and its **Follow Window Size** mode uses the modes Mac OS's ATI driver offers;
   for unaccelerated 2D compatibility choose **Standard Display**. The experimental deprecated **ATI
   Radeon R100** option is 2D only and fixed at 640×480
@@ -257,6 +263,7 @@ if you needed to.
 | Virtual Memory | **Mac Settings → Mac Memory**, choose **Off** (or **On** / **Follow Mac OS**) |
 | Networking (the Ethernet card) | **Mac Settings → Networking**, choose **None** |
 | Graphics adapter (Follow Window Size, SheepStation Display, or deprecated ATI) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Standard Display** |
+| 16-bit USB mouse axes | **Mac Settings → Mouse & Keyboard**, set **USB Mouse Movement** to **8-bit (compatibility)** (shut down first; match the saved width when resuming a snapshot) |
 | Automation (MCP) | **Mac Settings → Automation (MCP)**, toggle **Allow automation (MCP)** off (or revoke clients in **SheepStation → Settings… → Automation (MCP)**) |
 | Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
 | Simplified secure pages | **Mac Settings → Networking**, set **Simplify modern web pages** to **Off** |
