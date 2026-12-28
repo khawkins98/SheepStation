@@ -3818,4 +3818,56 @@ mod tests {
             assert!(!acts_despite(tool, &args, |rt, _| rt.pause_vm_control("mac-1")), "{tool}");
         }
     }
+
+    #[test]
+    fn malformed_calls_leave_no_typed_text_in_the_audit_log() {
+        let dir = temp_mcp_dir("audit-shapes");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        rt.set_backend(Arc::new(FakeBackend::new()));
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Typist").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let shapes = [
+            json!("hunter2"),
+            json!(["hunter2"]),
+            json!({ "vm_id": "mac-1", "value": "hunter2" }),
+            json!({ "vm_id": "mac-1", "input": "hunter2" }),
+            json!({ "vm_id": "mac-1", "hunter2": 1 }),
+            json!({ "vm_id": "mac-1", "down": "hunter2" }),
+            json!({ "vm_id": ["hunter2"] }),
+        ];
+        // The last name is a misspelling, which may hold the same secret.
+        for tool in ["type_text", "input_key", "typetext"] {
+            for args in &shapes {
+                rpc_exchange(&mut stream, &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }));
+            }
+        }
+        for params in [
+            json!("hunter2"),
+            json!(["type_text", { "text": "hunter2" }]),
+            json!({ "name": ["type_text"], "arguments": { "text": "hunter2" } }),
+            json!({ "name": "type_text", "params": { "text": "hunter2" } }),
+        ] {
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params
+            }));
+        }
+        // Other tools lose their arguments only when these are not an object.
+        rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "capture_frame", "arguments": "hunter2" }
+        }));
+        rt.shutdown();
+        let log = std::fs::read_to_string(dir.join("audit.jsonl")).unwrap();
+        let leaks: Vec<&str> = log.lines().filter(|l| l.contains("hunter2")).collect();
+        assert!(leaks.is_empty(), "typed text logged: {leaks:#?}");
+        assert!(log.lines().count() >= 3 * shapes.len(), "the calls themselves are logged");
+        assert!(log.contains(r#"{\"vm_id\":\"mac-1\"}"#), "the Mac stays visible: {log}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

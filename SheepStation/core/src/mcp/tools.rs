@@ -1,6 +1,6 @@
 //! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
 
-use crate::mcp::audit::{summarize_args, AuditSink};
+use crate::mcp::audit::{summarize_tool_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState};
@@ -863,7 +863,7 @@ pub fn dispatch_tool_call(
             tool_name,
             "host-observed",
             None,
-            summarize_args(arguments),
+            summarize_tool_args(None, arguments),
             "refused",
             Some(&err.reason),
             started.elapsed().as_millis() as u64,
@@ -943,7 +943,7 @@ pub fn dispatch_tool_call(
         meta.name,
         effective_tier.as_str(),
         meta.capability.map(|c| c.as_str()),
-        summarize_args(arguments),
+        summarize_tool_args(Some(meta.name), arguments),
         outcome,
         reason.as_deref(),
         duration_ms,
