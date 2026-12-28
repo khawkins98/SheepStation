@@ -105,5 +105,7 @@ jobs:
         run: make -C SheepShaver guest-settings-unit-test audio-awacs-dispatch-test
       - name: station disk and guest agent unit tests
         run: make -C SheepShaver station-disk-unit-test guest-agent-unit-test
+      - name: host service, SHM surface, webview bridge, and hybrid bridge unit tests
+        run: make -C SheepShaver host-service-unit-test host-shm-surface-unit-test webview-bridge-unit-test hybrid-bridge-unit-test
       - name: guest tools host guard unit test
         run: python3 SheepShaver/tools/tests/test_guest_tools_host_guard.py
