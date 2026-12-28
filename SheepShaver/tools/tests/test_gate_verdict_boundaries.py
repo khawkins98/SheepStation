@@ -50,7 +50,7 @@ GUEST_AGENT_SYMBOLS = frozenset({
 # Diagnostic clients only. Keep the inspector read-only and restrict
 # the paired trial to the existing SimpleText setup verb and read.
 DIAGNOSTIC_VERBS = {
-    "SheepShaver/e2e/sse2e/inspect_ui.py": {"guest_agent_get_finder_selection"},
+    "SheepShaver/e2e/sse2e/inspect_ui.py": {"guest_agent_get_finder_selection", "GUEST_AGENT_TRUST"},
     "SheepShaver/tools/diagnostics/finder-observation.py": {
         "guest_agent_get_finder_selection", "guest_agent_open_app",
     },
