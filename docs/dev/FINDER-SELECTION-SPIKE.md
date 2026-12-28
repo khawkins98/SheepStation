@@ -12,6 +12,12 @@ from error -50, identify the contents of a newly opened folder from a selected
 container, or infer input delivery from a cooperative response. No product
 journey polls selection. Listing directory contents would expand access to
 guest filenames without resolving focus or which view received the input.
+Omit the MacBinary argument to run without Agent software on the fixture.
+On disk-apps-922, v02.28 (154505.95510), the native overlay and JSON showed
+Finder, the AppleWorks 6 folder, enabled Open and disabled Duplicate.
+Selection returned agent-absent, unavailable and no items array. The same
+session opened Zprobe and powered down with exit 0.
+
 The default Retro68 build matched the release manifest's agent fork hashes.
 The opt-in build differed, as required for a separate diagnostic disc.
 
