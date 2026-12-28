@@ -50,6 +50,15 @@ class EventMgrProbeSpec:
     # Canonical 21 transcript slots: (case_id, step_id, what, modifiers, message, err, flags)
     expected_slots: tuple[tuple[int, int, int, int, int, int, int], ...]
     expected_exact: tuple[tuple[str, str], ...]
+    route_contract_version: int = 1
+    required_routes: tuple[str, ...] = (
+        "hardware-ppc-922",
+        "sheepstation-guest-fallback",
+    )
+    route_contract_note: str = (
+        "guest-only pilot: stock guest Event Manager; "
+        "no host-native accelerated Event Manager route"
+    )
 
     @property
     def payload_bytes(self) -> int:
@@ -136,6 +145,15 @@ EVENTMGR_PROBE_SPECS: dict[str, EventMgrProbeSpec] = {
         dump_row_bytes=112,
         expected_slots=_EXPECTED_SLOTS,
         expected_exact=_EXPECTED_EXACT,
+        route_contract_version=1,
+        required_routes=(
+            "hardware-ppc-922",
+            "sheepstation-guest-fallback",
+        ),
+        route_contract_note=(
+            "guest-only pilot: stock guest Event Manager; "
+            "no host-native accelerated Event Manager route"
+        ),
     )
 }
 

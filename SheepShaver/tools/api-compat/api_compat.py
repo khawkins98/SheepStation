@@ -64,6 +64,11 @@ HARDWARE = "hardware-ppc-922"
 FALLBACK = "sheepstation-guest-fallback"
 ACCELERATED = "sheepstation-accelerated"
 PROFILES = (HARDWARE, FALLBACK, ACCELERATED)
+ALL_PAIRS = (
+    (HARDWARE, FALLBACK),
+    (HARDWARE, ACCELERATED),
+    (FALLBACK, ACCELERATED),
+)
 STORE_DIRS = {
     HARDWARE: Path("references") / HARDWARE,
     FALLBACK: Path("observations") / FALLBACK,
@@ -77,6 +82,10 @@ OPEN_DIFF = "OPEN_DIFF"
 UNEXPLAINED_DIFF = "UNEXPLAINED_DIFF"
 STALE_EXCEPTION = "STALE_EXCEPTION"
 UNMEASURED = "UNMEASURED"
+INCOMPLETE = "INCOMPLETE"
+NOT_APPLICABLE = "NOT_APPLICABLE"
+GUEST_ONLY = "GUEST_ONLY"
+PARTIAL = "PARTIAL"
 FAILING_VERDICTS = frozenset({UNEXPLAINED_DIFF, STALE_EXCEPTION, OPEN_DIFF})
 
 CATALOGUE_REQUIRED = (
@@ -189,6 +198,49 @@ class CaseSpec:
 
 
 @dataclass(frozen=True)
+class RouteContract:
+    """Explicit, versioned declaration of which routes apply to a probe.
+
+    Inapplicability is never inferred from a missing file: a route is marked
+    ``NOT_APPLICABLE`` only when omitted from ``required_routes`` by the probe's
+    own versioned contract.
+    """
+
+    contract_version: int
+    required_routes: tuple[str, ...]
+    note: str
+
+    @property
+    def requires_acceleration(self) -> bool:
+        return ACCELERATED in self.required_routes
+
+    @property
+    def inapplicable_routes(self) -> tuple[str, ...]:
+        return tuple(p for p in PROFILES if p not in self.required_routes)
+
+    @property
+    def required_pairs(self) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            pair for pair in ALL_PAIRS if pair[0] in self.required_routes and pair[1] in self.required_routes
+        )
+
+
+def validate_route_contract(probe_id: str, contract: RouteContract) -> None:
+    if contract.contract_version < 1:
+        raise ValueError(f"{probe_id}: route contract version must be >= 1, got {contract.contract_version}")
+    if len(set(contract.required_routes)) != len(contract.required_routes):
+        raise ValueError(f"{probe_id}: duplicate routes in required_routes={contract.required_routes}")
+    unknown = [p for p in contract.required_routes if p not in PROFILES]
+    if unknown:
+        raise ValueError(f"{probe_id}: unknown routes in required_routes={unknown}")
+    for mandatory in (HARDWARE, FALLBACK):
+        if mandatory not in contract.required_routes:
+            raise ValueError(f"{probe_id}: required_routes must include {mandatory!r}")
+    if not contract.note or not contract.note.strip():
+        raise ValueError(f"{probe_id}: route contract note must be non-empty")
+
+
+@dataclass(frozen=True)
 class ProbeSpec:
     probe_id: str
     input_seed: int
@@ -196,6 +248,11 @@ class ProbeSpec:
     src_h: int
     tail_guard: int
     cases: tuple[CaseSpec, ...]
+    route_contract_version: int = 1
+    required_routes: tuple[str, ...] = (HARDWARE, FALLBACK, ACCELERATED)
+    route_contract_note: str = (
+        "QuickDraw display acceleration route exists (NS_SHEEPSTATION_DISPLAY_ACCEL=on)"
+    )
 
 
 # Mirrors kCases in api_compat_probe.c; test_api_compat.py parses the C table to keep
@@ -211,6 +268,11 @@ PROBE_SPECS: dict[str, ProbeSpec] = {
             CaseSpec("aligned", 80, 40, 336, (8, 8, 32, 72), (4, 4, 36, 76), 5, 3),
             CaseSpec("unaligned", 77, 41, 314, (5, 3, 37, 71), (1, 1, 40, 76), 13, 7),
             CaseSpec("clip_edge", 96, 48, 400, (7, 13, 41, 85), (0, 0, 48, 96), 9, 11),
+        ),
+        route_contract_version=1,
+        required_routes=(HARDWARE, FALLBACK, ACCELERATED),
+        route_contract_note=(
+            "QuickDraw display acceleration route exists (NS_SHEEPSTATION_DISPLAY_ACCEL=on)"
         ),
     )
 }
@@ -242,6 +304,12 @@ class SoundProbeSpec:
     seq_expected_count: int
     flush_expected_callbacks: str
     flush_expected_count: int
+    route_contract_version: int = 1
+    required_routes: tuple[str, ...] = (HARDWARE, FALLBACK)
+    route_contract_note: str = (
+        "guest-only pilot: stock guest Sound Manager over emulated Core99 AWACS; "
+        "no host-native accelerated Sound Manager route"
+    )
 
 
 # Mirrors api_compat_sound_probe.c constants; test_api_compat.py verifies parity.
@@ -299,6 +367,12 @@ SOUND_PROBE_SPECS: dict[str, SoundProbeSpec] = {
         seq_expected_count=4,
         flush_expected_callbacks="13:0x2002:0x51554954:1",
         flush_expected_count=1,
+        route_contract_version=1,
+        required_routes=(HARDWARE, FALLBACK),
+        route_contract_note=(
+            "guest-only pilot: stock guest Sound Manager over emulated Core99 AWACS; "
+            "no host-native accelerated Sound Manager route"
+        ),
     )
 }
 
@@ -311,6 +385,34 @@ ALL_PROBE_IDS: tuple[str, ...] = (
     + tuple(GL_PROBE_SPECS)
     + tuple(EVENTMGR_PROBE_SPECS)
 )
+
+
+def _build_route_contracts() -> dict[str, RouteContract]:
+    contracts: dict[str, RouteContract] = {}
+    for mapping in (
+        PROBE_SPECS,
+        SOUND_PROBE_SPECS,
+        FILEMGR_PROBE_SPECS,
+        GL_PROBE_SPECS,
+        EVENTMGR_PROBE_SPECS,
+    ):
+        for pid, spec in mapping.items():
+            contract = RouteContract(
+                contract_version=spec.route_contract_version,
+                required_routes=spec.required_routes,
+                note=spec.route_contract_note,
+            )
+            validate_route_contract(pid, contract)
+            contracts[pid] = contract
+    return contracts
+
+
+PROBE_ROUTE_CONTRACTS: dict[str, RouteContract] = _build_route_contracts()
+
+
+def get_route_contract(probe_id: str) -> RouteContract:
+    """Return the versioned route contract declared for ``probe_id``."""
+    return PROBE_ROUTE_CONTRACTS[probe_id]
 
 REQUIRED_SOUND_FIELDS = (
     "snd_mgr_version",
@@ -1225,8 +1327,8 @@ class Comparison:
         return any(c[v] for v in FAILING_VERDICTS)
 
     def verdict(self) -> str:
-        if self.status == UNMEASURED:
-            return UNMEASURED
+        if self.status in (UNMEASURED, NOT_APPLICABLE):
+            return self.status
         return "FAIL" if self.failing else "PASS"
 
 
@@ -1381,6 +1483,11 @@ class Report:
     hardware_measured: bool
     guest_to_guest: str
     complete: bool = False
+    hardware_agreement: str = UNMEASURED
+    acceleration_coverage: str = UNMEASURED
+    incomplete_evidence: tuple[str, ...] = ()
+    route_contract_version: int = 0
+    required_routes: tuple[str, ...] = ()
 
 
 def build_report(
@@ -1394,16 +1501,43 @@ def build_report(
     lines: list[str] = [f"API-COMPAT probe_id={probe_id} root={root}"]
     if probe_id not in ALL_PROBE_IDS:
         lines.append(f"UNKNOWN_PROBE probe_id={probe_id!r} known={list(ALL_PROBE_IDS)}")
+        lines.append(
+            f"EVIDENCE hardware_agreement={UNMEASURED} acceleration_coverage={UNMEASURED} "
+            "incomplete_evidence=unknown-probe"
+        )
         lines.append("VERDICT=FAIL")
-        return Report(probe_id, lines, True, False, "FAIL", False)
+        return Report(probe_id, lines, True, False, "FAIL", False, UNMEASURED, UNMEASURED, ("unknown-probe",))
+    contract = get_route_contract(probe_id)
+    not_app = ",".join(contract.inapplicable_routes) or "none"
+    lines.append(
+        f"ROUTES contract=v{contract.contract_version} "
+        f"required={','.join(contract.required_routes)} "
+        f"not_applicable={not_app} ({contract.note})"
+    )
     failing = False
     try:
         allowlist = load_allowlist(allowlist_path or root / "normalization.json")
         catalogue = load_catalogue(catalogue_path or root / "catalogue.json")
     except (CaptureError, OSError, json.JSONDecodeError) as exc:
         lines.append(f"CONFIG_INVALID {exc}")
+        lines.append(
+            f"EVIDENCE hardware_agreement={UNMEASURED} acceleration_coverage={UNMEASURED} "
+            "incomplete_evidence=config-invalid"
+        )
         lines.append("VERDICT=FAIL")
-        return Report(probe_id, lines, True, False, "FAIL", False)
+        return Report(
+            probe_id,
+            lines,
+            True,
+            False,
+            "FAIL",
+            False,
+            UNMEASURED,
+            UNMEASURED,
+            ("config-invalid",),
+            contract.contract_version,
+            contract.required_routes,
+        )
     store = load_store(root)
     for err in store.errors:
         lines.append(err.line())
@@ -1418,11 +1552,32 @@ def build_report(
         lines.append(f"hardware_ppc_922={UNMEASURED} (no attested capture in {STORE_DIRS[HARDWARE]})")
     for p in (FALLBACK, ACCELERATED):
         if caps[p] is None:
-            lines.append(f"{p}={UNMEASURED} (no capture in {STORE_DIRS[p]})")
+            if p in contract.required_routes:
+                lines.append(f"{p}={UNMEASURED} (no capture in {STORE_DIRS[p]})")
+            else:
+                lines.append(f"{p}={NOT_APPLICABLE} (contract=v{contract.contract_version}: {contract.note})")
 
+    required_pair_set = set(contract.required_pairs)
     comparisons: list[Comparison] = []
-    pairs = [(HARDWARE, FALLBACK), (HARDWARE, ACCELERATED), (FALLBACK, ACCELERATED)]
-    for base_p, obs_p in pairs:
+    pair_scopes: list[str] = []
+    for base_p, obs_p in ALL_PAIRS:
+        is_required = (base_p, obs_p) in required_pair_set
+        scope = "required" if is_required else "optional"
+        pair_scopes.append(scope)
+        # Inapplicability comes solely from the probe's versioned contract, never from
+        # a missing file on a route declared required. If an optional route capture IS
+        # present on disk, it is still compared so mismatches can never hide.
+        if not is_required and ACCELERATED in (base_p, obs_p) and caps[ACCELERATED] is None:
+            comparisons.append(
+                Comparison(
+                    base_p,
+                    obs_p,
+                    probe_id,
+                    NOT_APPLICABLE,
+                    detail=f"contract=v{contract.contract_version}: {contract.note}",
+                )
+            )
+            continue
         if caps[base_p] is None or caps[obs_p] is None:
             missing = base_p if caps[base_p] is None else obs_p
             comparisons.append(
@@ -1439,15 +1594,19 @@ def build_report(
                 allowlist=allowlist,
             )
         )
-    for c in comparisons:
-        if c.status == UNMEASURED:
-            lines.append(f"COMPARE baseline={c.baseline} profile={c.profile} verdict={UNMEASURED} ({c.detail})")
+    for c, scope in zip(comparisons, pair_scopes):
+        if c.status in (UNMEASURED, NOT_APPLICABLE):
+            lines.append(
+                f"COMPARE baseline={c.baseline} profile={c.profile} verdict={c.status} "
+                f"({c.detail}) scope={scope}"
+            )
             continue
         n = c.counts()
         lines.append(
             f"COMPARE baseline={c.baseline} profile={c.profile} fields={len(c.fields)} "
             f"match={n[MATCH]} explained={n[EXPLAINED_DIFF]} open={n[OPEN_DIFF]} "
-            f"unexplained={n[UNEXPLAINED_DIFF]} stale={n[STALE_EXCEPTION]} verdict={c.verdict()}"
+            f"unexplained={n[UNEXPLAINED_DIFF]} stale={n[STALE_EXCEPTION]} "
+            f"verdict={c.verdict()} scope={scope}"
         )
         for verdict, key, bv, ov in c.fields:
             if verdict != MATCH:
@@ -1456,17 +1615,80 @@ def build_report(
         for s in c.stale:
             lines.append(f"  {STALE_EXCEPTION} ({probe_id}, {c.profile}) {s}")
         failing = failing or c.failing
-    g2g = next(c for c in comparisons if c.baseline == FALLBACK)
-    # All three pairwise comparisons must be measured before overall can report PASS;
-    # a present hardware capture with a missing guest observation stays INCOMPLETE.
-    complete = hardware_measured and all(c.status == "MEASURED" for c in comparisons)
-    overall = "FAIL" if failing else ("PASS" if complete else "INCOMPLETE")
+
+    required_comparisons = [c for c, scope in zip(comparisons, pair_scopes) if scope == "required"]
+    g2g = next(c for c in comparisons if c.baseline == FALLBACK and c.profile == ACCELERATED)
+
+    missing_required = [p for p in contract.required_routes if caps[p] is None]
+    invalid_required = [
+        p for p in contract.required_routes if caps[p] is not None and any(e.profile == p for e in store.errors)
+    ]
+    incomplete_evidence = tuple(missing_required + [f"{p}(invalid)" for p in invalid_required])
+
+    hw_pairs_measured = [c for c in comparisons if c.baseline == HARDWARE and c.status == "MEASURED"]
+    hw_pairs_required = [c for c in required_comparisons if c.baseline == HARDWARE]
+    if not hardware_measured:
+        hardware_agreement = UNMEASURED
+    elif any(c.failing for c in hw_pairs_measured):
+        hardware_agreement = "FAIL"
+    elif any(c.status != "MEASURED" for c in hw_pairs_required):
+        hardware_agreement = INCOMPLETE
+    else:
+        hardware_agreement = "PASS"
+
+    acc_pairs_measured = [
+        c for c in comparisons if ACCELERATED in (c.baseline, c.profile) and c.status == "MEASURED"
+    ]
+    acc_pairs_required = [c for c in required_comparisons if ACCELERATED in (c.baseline, c.profile)]
+    if not contract.requires_acceleration and caps[ACCELERATED] is None:
+        acceleration_coverage = NOT_APPLICABLE
+    elif any(c.failing for c in acc_pairs_measured):
+        acceleration_coverage = "FAIL"
+    elif caps[ACCELERATED] is None:
+        acceleration_coverage = UNMEASURED
+    elif acc_pairs_required and all(c.status == "MEASURED" for c in acc_pairs_required):
+        acceleration_coverage = "PASS"
+    elif (not acc_pairs_required) and len(acc_pairs_measured) == 2:
+        acceleration_coverage = "PASS"
+    elif any(c.baseline == FALLBACK and c.profile == ACCELERATED and c.status == "MEASURED" for c in comparisons):
+        acceleration_coverage = GUEST_ONLY
+    elif any(c.baseline == HARDWARE and c.profile == ACCELERATED and c.status == "MEASURED" for c in comparisons):
+        acceleration_coverage = PARTIAL
+    else:
+        acceleration_coverage = UNMEASURED
+
+    # All contract-required routes and pairwise comparisons must be measured before
+    # overall can report PASS; any missing required route stays INCOMPLETE.
+    complete = (
+        hardware_measured
+        and not missing_required
+        and not invalid_required
+        and all(c.status == "MEASURED" for c in required_comparisons)
+    )
+    overall = "FAIL" if failing else ("PASS" if complete else INCOMPLETE)
+    lines.append(
+        f"EVIDENCE hardware_agreement={hardware_agreement} "
+        f"acceleration_coverage={acceleration_coverage} "
+        f"incomplete_evidence={','.join(incomplete_evidence) or 'none'}"
+    )
     lines.append(
         f"VERDICT guest_to_guest={g2g.verdict()} "
         f"hardware_ppc_922={'MEASURED' if hardware_measured else UNMEASURED} "
         f"overall={overall}"
     )
-    return Report(probe_id, lines, failing, hardware_measured, g2g.verdict(), complete)
+    return Report(
+        probe_id,
+        lines,
+        failing,
+        hardware_measured,
+        g2g.verdict(),
+        complete,
+        hardware_agreement,
+        acceleration_coverage,
+        incomplete_evidence,
+        contract.contract_version,
+        contract.required_routes,
+    )
 
 
 # ----------------------------------------------------------------------- ingest
@@ -1582,6 +1804,7 @@ def check_repeatability(
 
     lines: list[str] = [f"API-COMPAT-REPEATS profile={profile} runs={len(dirs)}"]
     captures: list[dict[str, Any]] = []
+    metas: list[dict[str, Any]] = []
     failing = False
     for idx, d in enumerate(dirs):
         probe_path = d / RAW_PROBE_FILENAME
@@ -1616,10 +1839,55 @@ def check_repeatability(
             if not f.advisory:
                 failing = True
         captures.append(cap)
+        metas.append(meta)
 
     if failing or len(captures) != len(dirs):
         lines.append(f"REPEAT_FAILED profile={profile} runs={len(dirs)}")
         return False, lines, None
+
+    # Enforce exact probe binary hash agreement across repeats whenever any run
+    # staged a --probe-bin hash; mixed hashed/unhashed repeats fail loudly.
+    base_host = metas[0].get("host") or {}
+    for key in ("probe_bin_sha256", "probe_data_fork_sha256"):
+        vals = [(m.get("host") or {}).get(key) for m in metas]
+        if any(v is not None for v in vals):
+            v0 = vals[0]
+            for idx, vi in enumerate(vals[1:], start=1):
+                if vi != v0:
+                    failing = True
+                    lines.append(f"REPEAT_BINARY_MISMATCH run={idx} field={key} run0={v0!r} run{idx}={vi!r}")
+    if not failing and base_host.get("probe_bin_sha256") and base_host.get("probe_data_fork_sha256"):
+        lines.append(
+            f"REPEAT_BINARY_MATCH probe_bin_sha256={base_host['probe_bin_sha256']} "
+            f"probe_data_fork_sha256={base_host['probe_data_fork_sha256']}"
+        )
+
+    # Hardware session repeats must keep non-volatile attestation context consistent
+    # so drivers, machine, medium, OS, ROM, VM, extensions, route, or operator cannot
+    # silently drift between paired runs.
+    if profile == HARDWARE:
+        session_keys = (
+            "operator",
+            "machine",
+            "medium",
+            "os_version",
+            "rom_version",
+            "vm_state",
+            "extensions",
+            "drivers",
+            "route",
+        )
+        base_att = metas[0].get("attestation") or {}
+        for idx, meta in enumerate(metas[1:], start=1):
+            other_att = meta.get("attestation") or {}
+            for key in session_keys:
+                if key in base_att or key in other_att:
+                    v0, vi = base_att.get(key), other_att.get(key)
+                    if v0 != vi:
+                        failing = True
+                        lines.append(
+                            f"REPEAT_ATTESTATION_DRIFT run={idx} field={key} run0={v0!r} run{idx}={vi!r}"
+                        )
 
     base = captures[0]
     for idx, other in enumerate(captures[1:], start=1):

@@ -419,17 +419,51 @@ class GlStoresAndRequireHardware(unittest.TestCase):
                 want_hw = "MEASURED" if has_hw else "UNMEASURED"
                 want_overall = "PASS" if (has_hw and has_fb and has_acc) else "INCOMPLETE"
                 want_verdict = f"VERDICT guest_to_guest={want_g2g} hardware_ppc_922={want_hw} overall={want_overall}"
+                if not has_hw:
+                    want_hw_agree = "UNMEASURED"
+                elif has_fb and has_acc:
+                    want_hw_agree = "PASS"
+                else:
+                    want_hw_agree = "INCOMPLETE"
+                if not has_acc:
+                    want_acc_cov = "UNMEASURED"
+                elif has_hw and has_fb:
+                    want_acc_cov = "PASS"
+                elif has_fb:
+                    want_acc_cov = "GUEST_ONLY"
+                elif has_hw:
+                    want_acc_cov = "PARTIAL"
+                else:
+                    want_acc_cov = "UNMEASURED"
+                missing = [
+                    name
+                    for name, ok in (
+                        (ac.HARDWARE, has_hw),
+                        (ac.FALLBACK, has_fb),
+                        (ac.ACCELERATED, has_acc),
+                    )
+                    if not ok
+                ]
+                want_evidence = (
+                    f"EVIDENCE hardware_agreement={want_hw_agree} "
+                    f"acceleration_coverage={want_acc_cov} "
+                    f"incomplete_evidence={','.join(missing) or 'none'}"
+                )
 
                 rc_ord, out_ord = _quiet(ac.main, ["report", "--root", str(self.tmp), "--probe-id", GL_PID])
                 self.assertEqual(rc_ord, 0, out_ord)
+                self.assertIn(want_evidence, out_ord)
                 self.assertIn(want_verdict, out_ord)
+                self.assertNotIn("NOT_APPLICABLE", out_ord)
 
                 rc_strict, out_strict = _quiet(
                     ac.main, ["report", "--root", str(self.tmp), "--probe-id", GL_PID, "--require-hardware"]
                 )
                 want_strict_rc = 0 if (has_hw and has_fb and has_acc) else 2
                 self.assertEqual(rc_strict, want_strict_rc, out_strict)
+                self.assertIn(want_evidence, out_strict)
                 self.assertIn(want_verdict, out_strict)
+                self.assertNotIn("NOT_APPLICABLE", out_strict)
 
         # Missing-profile mismatch control: hardware absent, fallback vs accelerated disagree.
         (self.tmp / ac.STORE_DIRS[ac.HARDWARE] / f"{GL_PID}.json").unlink()
@@ -567,6 +601,10 @@ class GlLiveRunnerAndCommittedStore(unittest.TestCase):
         r = ac.build_report(STORE, probe_id=GL_PID)
         text = "\n".join(r.lines)
         self.assertFalse(r.failing, text)
+        self.assertIn(
+            "EVIDENCE hardware_agreement=UNMEASURED acceleration_coverage=GUEST_ONLY incomplete_evidence=hardware-ppc-922",
+            text,
+        )
         self.assertIn("VERDICT guest_to_guest=PASS hardware_ppc_922=UNMEASURED overall=INCOMPLETE", text)
 
         # CLI --require-hardware must exit 2 while hardware_ppc_922 is UNMEASURED.

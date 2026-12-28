@@ -30,9 +30,9 @@ Each remaining difference must either be explained in a catalogue or fail. The s
 | `api_compat.py` | Parser, analytic QuickDraw `srcCopy`, Sound Manager, File Manager (`filemgr_compat.py`), OpenGL (`gl_compat.py`), and Event Manager (`eventmgr_compat.py`) models, per-capture checks, comparator, `stage-run`/`check-repeats`, report and `ingest` CLI |
 | `gl_compat.py` | OpenGL compatibility pilot (`gl-offscreen-compat-v1`) pixel/error models and renderer-identity separation |
 | `eventmgr_compat.py` | Event Manager compatibility pilot (`evt-mgr-ordering-mask-v1`) transcript model and queue/mask/OSErr checks |
-| `references/hardware-ppc-922/` | Physical PowerPC Mac OS 9.2.2 captures only, each with an operator attestation. Currently an `UNMEASURED` marker |
-| `observations/sheepstation-guest-fallback/` | SheepStation guest fallback (`NS_SHEEPSTATION_DISPLAY_ACCEL=off` for QuickDraw; stock guest Mac OS 9.2.2 Sound Manager over emulated Core99 AWACS for Sound Manager) |
-| `observations/sheepstation-accelerated/` | SheepStation host-native accelerated path (`NS_SHEEPSTATION_DISPLAY_ACCEL=on` for QuickDraw; `UNMEASURED` for Sound Manager since native Sound Manager mixing is not implemented) |
+| `references/hardware-ppc-922/` | Physical PowerPC Mac OS 9.2.2 captures only, each with an operator attestation. Currently an `UNMEASURED` marker for all five probes |
+| `observations/sheepstation-guest-fallback/` | SheepStation guest fallback (`NS_SHEEPSTATION_DISPLAY_ACCEL=off` for QuickDraw; Apple SW OpenGL for GL; stock guest Sound, File, and Event Managers) |
+| `observations/sheepstation-accelerated/` | SheepStation host-native accelerated path (`NS_SHEEPSTATION_DISPLAY_ACCEL=on` for QuickDraw; Hosted OpenGL for GL; declared `NOT_APPLICABLE` by `contract=v1` for Sound, File, and Event Manager pilots) |
 | `normalization.json` | Explicit allowlist of fields that may differ: timestamps, heap base pointers, and lease or boot IDs |
 | `catalogue.json` | Difference catalogue |
 
@@ -72,13 +72,33 @@ padding and guard digests, `qd_error`, self-check counts, dumps, `probe_id`, `in
 `review_trigger` and `status`. Status is `accepted` (`EXPLAINED_DIFF`) or `open` (`OPEN_DIFF`,
 which fails).
 
+**Required routes are versioned per probe (`RouteContract`).** Inapplicability is never inferred
+from a missing capture file: `sheepstation-accelerated` is declared `NOT_APPLICABLE` only for the
+three guest-only `contract=v1` pilots (`snd-mgr-channel-callback-v1`, `filemgr-dual-fork-rsrc-v1`,
+`evt-mgr-ordering-mask-v1`). `qd-srccopy-clipped-padded-v1` and `gl-offscreen-compat-v1` require all
+three routes (`hardware-ppc-922`, `sheepstation-guest-fallback`, `sheepstation-accelerated`). If an
+optional capture file is nonetheless present for a guest-only pilot, it is still compared so any
+mismatch fails loudly.
+
+Each report prints three distinct evidence dimensions before `VERDICT`:
+
+- `hardware_agreement`: `PASS`, `FAIL`, `INCOMPLETE`, or `UNMEASURED` (never `PASS` without an
+  attested physical hardware capture);
+- `acceleration_coverage`: `PASS`, `GUEST_ONLY`, `PARTIAL`, `FAIL`, `UNMEASURED`, or
+  `NOT_APPLICABLE` (from the versioned contract, never inferred from absence);
+- `incomplete_evidence`: `none`, or the comma-separated list of missing/invalid required routes.
+
+Synthetic fixtures in unit tests never certify physical hardware parity; unavailable hardware stays
+explicitly `UNMEASURED`.
+
 | Outcome | Verdict |
 |---|---|
 | Values equal, no entry | `MATCH` |
 | Values differ, matching `accepted` entry | `EXPLAINED_DIFF` |
-| Values differ, no entry or an entry for a different difference | `UNEXPLAINED_DIFF` (fails) |
-| Entry whose difference no longer reproduces, or whose field is gone | `STALE_EXCEPTION` (fails) |
-| Any profile capture absent | `UNMEASURED` and `overall=INCOMPLETE` (`--require-hardware` exits `2`), never `PASS` |
+| Values differ, no entry or an entry for a different difference | `UNEXPLAINED_DIFF` (fails, exit `1`) |
+| Entry whose difference no longer reproduces, or whose field is gone | `STALE_EXCEPTION` (fails, exit `1`) |
+| Any contract-required route capture absent | `UNMEASURED` and `overall=INCOMPLETE` (`--require-hardware` exits `2`), never `PASS` |
+| `sheepstation-accelerated` omitted by a guest-only pilot's `contract=v1` (and absent on disk) | `NOT_APPLICABLE` (does not block `overall=PASS` once `hardware-ppc-922` and `sheepstation-guest-fallback` match) |
 
 ## Use
 

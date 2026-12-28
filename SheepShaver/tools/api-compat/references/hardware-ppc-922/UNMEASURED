@@ -1,2 +1,3 @@
-UNMEASURED: no physical PowerPC Mac OS 9.2.2 capture of qd-srccopy-clipped-padded-v1 exists yet.
-Remove this marker in the same change that adds an attested capture; api_compat.py fails while both are present.
+UNMEASURED: no physical PowerPC Mac OS 9.2.2 capture exists yet for any of the five API compatibility probes
+(qd-srccopy-clipped-padded-v1, gl-offscreen-compat-v1, snd-mgr-channel-callback-v1, filemgr-dual-fork-rsrc-v1, evt-mgr-ordering-mask-v1).
+Synthetic fixtures cannot certify hardware parity. Remove this marker in the same change that adds an attested capture; api_compat.py fails while both are present.
