@@ -76,7 +76,9 @@ def _fake_session_factory(calls: dict[str, int], log_text: str):
             self.admission_mode = kw["admission_mode"]
             self._runner = _Runner()
             self.runner = self._runner
-            self.boot_log = self.clone_dest.parent / "missing.log"
+            # A second lookup after scoring could find a different boot.
+            self.boot_log = self.clone_dest.parent / "reused.log"
+            self.boot_log.write_text("foreign boot")
 
         def start(self):
             self.clone_dest.parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +155,7 @@ def test_run_app_workload_pass_fail_crash_keep_workdir_and_json_out(tmp_path):
     assert Path(res_ok["workdir"]).is_dir()
     assert json_out.is_file()
     assert json.loads(json_out.read_text())["verdict"] == "PASS"
-    assert (art_ok / "boot.log").is_file()
+    assert (art_ok / "boot.log").read_text() == _healthy_log()
 
     # 2. Failed journey: conditional shutdown skipped, receipts still recorded, workdir cleaned
     calls_fail = {"shutdown": 0, "close": 0}
