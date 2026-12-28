@@ -14,11 +14,14 @@ class Observation:
     status: str
     selection: finder_memory.Selection | None
     elapsed_ms: float
+    reason: str | None = None
 
     def summary(self, target: str) -> dict:
         # Keep guest filenames, IDs, memory and addresses out of runner output.
         record = {"source": "finder-memory", "status": self.status,
                   "elapsed_ms": self.elapsed_ms}
+        if self.reason is not None:
+            record["reason"] = self.reason
         if self.selection is not None:
             selected = [item for item in self.selection.items if item.selected]
             record.update(items=len(self.selection.items), selected=len(selected),
@@ -32,8 +35,8 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
     epoch = guest.epoch
     front = snap.front_window()
 
-    def result(status, selection=None):
-        return Observation(status, selection, round((time.monotonic() - start) * 1000, 2))
+    def result(status, selection=None, reason=None):
+        return Observation(status, selection, round((time.monotonic() - start) * 1000, 2), reason)
 
     if (guest.profile != "newworld-native-product-v0228" or snap.raw.get("sysVersion") != "9.2.2"
             or not uidump.qualified_finder_owner(snap) or not snap.nonce or not front
@@ -66,8 +69,22 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
                     return client.diagnostic_read(address, length, deadline=deadline)
 
                 selection = finder_memory.read_selection(read, int(ptr, 16))
-        except finder_memory.SelectionUnknown:
-            return result("unrecognized-layout")
+        except finder_memory.SelectionUnknown as exc:
+            # Only emit fixed categories. Never include a guest value or the
+            # text of a transport or decoder exception in a CI transcript.
+            reason = {
+                "unsupported array size": "size",
+                "array header": "header",
+                "record changed": "unstable",
+                "parent highlight disagreement": "highlight",
+                "unsupported or repeated name": "name",
+                "name length": "name",
+                "catalog identity": "identity",
+                "reserved or repeated child ID": "identity",
+                "parent backlink": "parent",
+                "pointer range": "pointer",
+            }.get(str(exc), "structure")
+            return result("unrecognized-layout", reason=reason)
         except TimeoutError:
             return result("timeout")
         except (OSError, rpc.RpcError):
@@ -81,7 +98,7 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
         raise session.LifecycleLeaseError("Finder observation crossed Restart")
     if time.monotonic() >= deadline:
         return result("timeout")
-    return result(observation.status, observation.selection)
+    return result(observation.status, observation.selection, observation.reason)
 
 
 class FinderShadow:

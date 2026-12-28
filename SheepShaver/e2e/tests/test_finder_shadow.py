@@ -112,3 +112,16 @@ def test_direct_session_is_its_own_owner(guest, monkeypatch):
     finder.dispatch_open(guest, "App", parent_title="TestOut",
                          shadow=finder_shadow.FinderShadow(guest), select_settle=0)
     assert driver.vnc.events.count(("key", "super-o")) == 1
+
+
+@pytest.mark.parametrize("detail,reason", [
+    ("unsupported array size", "size"), ("record changed", "unstable"),
+    ("unknown filename", "structure"),
+])
+def test_failure_reason_is_a_fixed_category(guest, monkeypatch, detail, reason):
+    def fail(*args):
+        raise finder_memory.SelectionUnknown(detail)
+    monkeypatch.setattr(finder_memory, "read_selection", fail)
+    result = observation(guest, frame()).summary("App")
+    assert result["reason"] == reason
+    assert detail not in str(result) and "selected" not in result
