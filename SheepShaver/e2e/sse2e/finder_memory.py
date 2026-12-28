@@ -41,18 +41,25 @@ def _identity(record: bytes) -> int:
 
 def read_selection(read: Callable[[int, int], bytes], window_ptr: int, *,
                    vm_declined: bool = False) -> Selection:
-    """Return all children in observed array order. Transport errors propagate."""
+    """Return all children in observed array order. Transport errors propagate.
+
+    For n children both passes together cost 12 + 4n reads and 1432 + 848n
+    payload bytes. The pointer block must fit in one child-sized read.
+    """
     samples: dict[int, bytes] = {}
     spans: list[tuple[int, int]] = []
     # The VM-declined fixture used 0x0e9c... through 0x0eec... . Keep a
     # separate bounded arena for that arm. Never retry a failed lookup in
     # another arena or follow a chain that crosses between the two.
+    if type(vm_declined) is not bool:
+        raise SelectionUnknown("unknown VM state")
     low, high = (0x0E900000, 0x0EF00000) if vm_declined else (0x38000000, 0x40000000)
 
     def fetch(ptr: int, length: int, *, window: bool = False, name: bool = False) -> bytes:
         # The WindowRecord itself can be outside the private arena.
         lower, upper = (0x10000, 0x40000000) if window else (low, high)
-        if type(ptr) is not int or ptr <= lower or ptr % 2 or ptr + length > upper:
+        if (type(ptr) is not int or ptr <= lower or ptr % 2 or ptr + length > upper
+                or not 1 <= length <= 0x184):
             raise SelectionUnknown("pointer range")
         if any(start <= ptr < end for start, end in spans):
             raise SelectionUnknown("aliased pointer")
@@ -84,15 +91,25 @@ def read_selection(read: Callable[[int, int], bytes], window_ptr: int, *,
     # Neither the allocation size nor T+32 (view dependent) is a count.
     table = fetch(_word(parent, 0x2C), 16)
     size = _word(table, 12)
-    if not 4 <= size <= 32 * 4 or size % 4:
+    # Only the VM-on arm has been sampled with 33, 64 and 96 children.
+    # At 96 the two passes total 396 reads and 82,840 payload bytes.
+    limit = 32 if vm_declined else 96
+    if not 4 <= size <= limit * 4 or size % 4:
         raise SelectionUnknown("unsupported array size")
     array_ptr = _word(table, 8)
     header = fetch(array_ptr, 12)
     capacity = _word(header, 0)
     if (_word(header, 4) != 12 + size or _word(header, 8) != 0
-            or not 12 + size <= capacity <= 4096 or array_ptr + capacity > high):
+            or capacity % 4 or not 12 + size <= capacity <= 4096
+            or array_ptr + capacity > high):
         raise SelectionUnknown("array header")
+    # Reserve allocation slack without using it to size the pointer read.
+    # The array header itself already passed the overlap checks in fetch.
+    if any(array_ptr < start < array_ptr + capacity for start, _ in spans):
+        raise SelectionUnknown("overlapping array")
     pointers = fetch(array_ptr + 12, size)
+    if capacity > 12 + size:
+        spans.append((array_ptr + 12 + size, array_ptr + capacity))
 
     items: list[Item] = []
     ids = {parent_id}

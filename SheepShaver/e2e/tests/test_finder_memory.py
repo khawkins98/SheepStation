@@ -30,7 +30,7 @@ class Memory:
         self.put(T, 8, L)
         self.put(T, 12, 4 * count)
         self.put(T, 32, 44)
-        self.put(L, 0, 192)
+        self.put(L, 0, 192 if 12 + count * 4 <= 192 else 448)
         self.put(L, 4, 12 + count * 4)
         for i in range(count):
             child = J + 512 * i
@@ -58,14 +58,18 @@ def test_all_items_retained_with_exact_names_and_ids():
     )
 
 
-@pytest.mark.parametrize("count,selected", [(1, ()), (2, (1,)), (18, (0, 17)), (32, range(32))])
+@pytest.mark.parametrize("count,selected", [
+    (1, ()), (2, (1,)), (18, (0, 17)), (32, range(32)),
+    (33, ()), (64, (63,)), (96, range(96)),
+])
 def test_bounded_and_reread(count, selected):
     memory = Memory(count, selected)
     state = read_selection(memory, W)
     assert len(state.items) == count
     assert [i for i, item in enumerate(state.items) if item.selected] == list(selected)
     assert len(memory.calls) == 12 + count * 4
-    assert max(n for _, n in memory.calls) <= 400
+    assert max(n for _, n in memory.calls) == 388
+    assert sum(n for _, n in memory.calls) == 1432 + 848 * count
     assert memory.calls == memory.calls[::-1]
 
 
@@ -94,7 +98,8 @@ def test_inconsistent_route(addr, offset, value):
 
 @pytest.mark.parametrize("addr,offset,value", [
     (T, 12, 0), (T, 12, 5), (T, 12, 132), (T, 12, 0xFFFFFFFC),
-    (L, 4, 16), (L, 4, 24), (L, 8, 1), (L, 0, 16), (L, 0, 0xFFFFFFFF),
+    (L, 4, 16), (L, 4, 24), (L, 8, 1),
+    (L, 0, 16), (L, 0, 21), (L, 0, 4100), (L, 0, 0xFFFFFFFF),
 ])
 def test_never_follow_bad_array(addr, offset, value):
     memory = Memory()
@@ -144,9 +149,10 @@ def test_no_partial_result_on_any_failed_read(call):
 @pytest.mark.parametrize("target,offset", [
     (W, 0x98), (R, 0x40), (P, 0x2C), (T, 8), (L, 4), (L + 12, 4),
     (J, 0x164), (J + 512, 0x44), (N, 1), (N + 32, 1),
+    (L + 12, 95 * 4), (J + 95 * 512, 0x164), (N + 95 * 32, 1),
 ])
 def test_mutation_on_second_read(target, offset):
-    memory = Memory()
+    memory = Memory(96, selected=(95,))
 
     def changed(addr, n):
         if addr == target and (addr, n) in memory.calls:
@@ -200,8 +206,60 @@ def test_vm_declined_requires_its_own_arena(monkeypatch):
     with pytest.raises(SelectionUnknown, match="pointer range"):
         read_selection(memory, W)
     assert read_selection(memory, W, vm_declined=True).items[0].selected
+    large = Memory(33)
+    with pytest.raises(SelectionUnknown, match="unsupported array size"):
+        read_selection(large, W, vm_declined=True)
+    assert large.calls[-1] == (T, 16)
     for invalid in (0x0E8FFFFE, 0x0EEFFFF0, 0x39000000):
         memory.put(J, 0x24, invalid)
         with pytest.raises(SelectionUnknown, match="pointer range"):
             read_selection(memory, W, vm_declined=True)
         assert all(address != invalid for address, _ in memory.calls)
+
+
+@pytest.mark.parametrize("declined", [None, 0, 1, "False"])
+def test_vm_arena_must_be_explicit_boolean(declined):
+    memory = Memory()
+    with pytest.raises(SelectionUnknown):
+        read_selection(memory, W, vm_declined=declined)
+    assert memory.calls == []
+
+
+def test_child_inside_array_slack_never_read():
+    memory = Memory()
+    memory.put(L + 12, 4, L + 20)
+    with pytest.raises(SelectionUnknown, match="aliased"):
+        read_selection(memory, W)
+    assert L + 20 not in dict(memory.calls)
+
+
+@pytest.mark.parametrize("base", [T - 64, 0x40000000 - 64])
+def test_capacity_crossing_table_or_arena_stops_before_pointer_block(base):
+    memory = Memory()
+    memory.put(T, 8, base)
+    memory.blocks[base] = memory.blocks.pop(L)
+    with pytest.raises(SelectionUnknown):
+        read_selection(memory, W)
+    assert memory.calls[-1] == (base, 12)
+
+
+def test_over_budget_even_if_size_fields_agree():
+    memory = Memory(97)
+    with pytest.raises(SelectionUnknown, match="unsupported array size"):
+        read_selection(memory, W)
+    assert memory.calls[-1] == (T, 16)
+
+
+def test_late_cross_arena_name_never_read():
+    memory = Memory(96)
+    memory.put(J + 95 * 512, 0x24, 0x0EA00000)
+    with pytest.raises(SelectionUnknown, match="pointer range"):
+        read_selection(memory, W)
+    assert 0x0EA00000 not in dict(memory.calls)
+
+
+def test_incomplete_select_all_discards_entire_sample():
+    memory = Memory(96, selected=range(96))
+    memory.blocks[J + 95 * 512].clear()
+    with pytest.raises(SelectionUnknown, match="incomplete record"):
+        read_selection(memory, W)
