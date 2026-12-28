@@ -20,7 +20,7 @@ from sse2e.driver import UiDriver
 from sse2e.session import GuestSession
 
 
-def fixture(work, agent):
+def fixture(work, agent, children=None):
     # hfsutils uses a per-HOME volume registry. Never touch the host's default.
     def run(*args):
         subprocess.run(args, check=True, env=dict(os.environ, HOME=str(work)))
@@ -30,12 +30,66 @@ def fixture(work, agent):
     run("hformat", "-l", "Zprobe", str(disc))
     if agent is not None:
         run("hcopy", "-m", str(agent), ":ProbeAgent")
-    for folder in ("Alpha", "Alpine", "Beta"):
-        run("hmkdir", ":" + folder)
-        run("hmkdir", ":" + folder + ":Twin")
+    if children:
+        for i in range(children):
+            run("hmkdir", f":Box{i:02}")
+    else:
+        for folder in ("Alpha", "Alpine", "Beta"):
+            run("hmkdir", ":" + folder)
+            run("hmkdir", ":" + folder + ":Twin")
     run("humount")
     disc.write_bytes(apm.wrap_hfs_data_only(disc.read_bytes(), name=b"Zprobe"))
     return disc
+
+
+def directory_trials(driver, session, console, work, args, log):
+    """Stress type-to-select across a scrolling folder without guessing icon positions."""
+    from sse2e import finder_shadow, uidump
+
+    class Trial(finder_shadow.FinderShadow):
+        record = None
+
+        def report(self, record):
+            super().report(record)
+            self.record = record
+
+    def active(title):
+        def match(snap):
+            front = snap.front_window()
+            return (uidump.qualified_finder_owner(snap) and front is not None
+                    and front.title == title and front.window_class == "document"
+                    and snap.raw.get("modalActive") is False
+                    and snap.front_window_is_dialog_record is False
+                    and finder.front_window_matches(snap, title=title))
+        return match
+
+    if args.list_view:
+        menus.select_menu(driver, "View", "as List")
+        driver.wait_for(lambda s: active("Zprobe")(s) and s.menu_bar
+                        and (view := s.menu_bar.menu("View"))
+                        and (item := view.item("as List")) and item.is_checked,
+                        step="Zprobe list")
+    for trial in range(args.pairs):
+        for index in (args.children - 1, 0, args.children // 2):
+            label = f"{trial}-Box{index:02}"
+            name = f"Box{index:02}"
+            shadow = Trial(session)
+            driver.wait_for(active("Zprobe"), step="directory parent")
+            # No reissue. One comparison must correspond to one dispatch.
+            finder.open_item(driver, name, parent_title="Zprobe", timeout=30,
+                             reissue=0, shadow=shadow)
+            driver.wait_for(active(name), step="directory child")
+            console.capture(str(work / (label + ".png")))
+            record = shadow.record
+            if record is None:
+                raise RuntimeError("missing directory comparison")
+            match = None
+            if record["status"] == "candidate":
+                match = record["items"] == args.children and record["exact_name"]
+            log(label=label, opened=True, memory_matches=match, **record)
+            driver.wait_for(active(name), step="close directory child")
+            console.key("super-w")
+            driver.wait_for(active("Zprobe"), step="return to directory parent")
 
 
 def passive_trials(driver, session, console, work, args, log):
@@ -244,6 +298,8 @@ def observe(session, work, args):
 
     finder.close_to_desktop(driver)
     finder.open_item(driver, "Zprobe", parent_title="Desktop", timeout=30)
+    if args.children:
+        return directory_trials(driver, session, console, work, args, log)
     if args.passive or args.visual_only:
         return passive_trials(driver, session, console, work, args, log)
     sample("root")
@@ -384,12 +440,16 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--passive", action="store_true", help="compare memory with fixture highlights")
     modes.add_argument("--visual-only", action="store_true", help="run just the fixture pixel controls")
+    parser.add_argument("--children", type=int, choices=(33, 64, 96),
+                        help="exercise first, middle and last folder Opens with --passive")
     args = parser.parse_args()
+    if args.children and not args.passive:
+        parser.error("--children requires --passive")
     if args.agent and (args.passive or args.visual_only):
-        parser.error("passive and visual trials require the three-folder fixture without an agent")
+        parser.error("passive and visual trials require a fixture without an agent")
     work = Path(tempfile.mkdtemp(prefix="finder-observation-")).resolve()
     print(work)
-    disc = fixture(work, args.agent.resolve() if args.agent else None)
+    disc = fixture(work, args.agent.resolve() if args.agent else None, args.children)
     env = dict(
         NS_M18_ATAPI_DEVICE="1",
         NS_M18_ATAPI_IMAGE=str(disc),
