@@ -105,5 +105,8 @@ jobs:
         run: make -C SheepShaver guest-settings-unit-test audio-awacs-dispatch-test
       - name: station disk and guest agent unit tests
         run: make -C SheepShaver station-disk-unit-test guest-agent-unit-test
+      # host_guest_mem.h fails closed on non-__APPLE__, so webview/hybrid bridge and broker suites remain macOS-only.
+      - name: host service and SHM surface unit tests
+        run: make -C SheepShaver host-service-unit-test host-shm-surface-unit-test
       - name: guest tools host guard unit test
         run: python3 SheepShaver/tools/tests/test_guest_tools_host_guard.py

@@ -66,6 +66,10 @@ mod codegen {
             McpAuditEntry, McpClientGrant, McpEndpointInfo, McpPairResult, McpPairedClientView,
         },
         host_services::HostWebViewSettingsView,
+        hybrid_approvals::{
+            HybridApprovalEntryView, HybridPendingApproval, HybridPolicyView,
+            HybridPublisherPolicyView,
+        },
         mcp::{McpCapability, McpControlStatus, PendingConsentPrompt},
     };
 
@@ -163,6 +167,10 @@ mod codegen {
         mcp_prompt: PendingConsentPrompt,
         mcp_ctrl: McpControlStatus,
         host_webview: HostWebViewSettingsView,
+        hybrid_entry: HybridApprovalEntryView,
+        hybrid_pub: HybridPublisherPolicyView,
+        hybrid_policy: HybridPolicyView,
+        hybrid_pending: HybridPendingApproval,
     ) {
         let MediaRom {
             path: _, family: _, asset: _, sha256: _, md5: _, source_path: _, source_size: _,
@@ -502,6 +510,22 @@ mod codegen {
         let HostWebViewSettingsView {
             enabled: _, profile_id: _, helper_found: _, helper_path: _,
         } = host_webview;
+        let HybridApprovalEntryView {
+            package_digest: _, package_id: _, status: _, trust_tier: _,
+            max_mem_mib: _, max_timeout_ms: _, allow_tiles: _,
+        } = hybrid_entry;
+        let HybridPublisherPolicyView {
+            publisher_id: _, pubkey_sha256: _, trust_tier: _,
+            max_mem_mib: _, max_timeout_ms: _, allow_tiles: _,
+        } = hybrid_pub;
+        let HybridPolicyView {
+            store_path: _, exists: _, kill_switch_json: _, kill_switch_env_active: _,
+            kill_switch_effective: _, entries: _, trusted_publishers: _, revoked_publishers: _,
+        } = hybrid_policy;
+        let HybridPendingApproval {
+            vm_id: _, package_digest: _, package_id: _, has_valid_sig: _,
+            publisher_id: _, pubkey_sha256: _, requested_mem_mib: _, allow_tiles: _,
+        } = hybrid_pending;
     }
 
     #[cfg(feature = "ui-test")]
@@ -720,6 +744,14 @@ mod codegen {
         CommandDef { name: "get_host_webview_settings", args_ts: "void", result_ts: "HostWebViewSettingsView" },
         CommandDef { name: "set_host_webview_settings", args_ts: "{ enabled: boolean; profileId?: string | null }", result_ts: "HostWebViewSettingsView" },
         CommandDef { name: "clear_host_webview_profile", args_ts: "{ profileId: string }", result_ts: "HostWebViewSettingsView" },
+        CommandDef { name: "get_hybrid_policy", args_ts: "void", result_ts: "HybridPolicyView" },
+        CommandDef { name: "approve_hybrid_package", args_ts: "{ packageDigest: string; packageId: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }", result_ts: "HybridPolicyView" },
+        CommandDef { name: "trust_hybrid_publisher", args_ts: "{ publisherId: string; pubkeySha256: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }", result_ts: "HybridPolicyView" },
+        CommandDef { name: "revoke_hybrid_entry", args_ts: "{ packageDigest: string }", result_ts: "HybridPolicyView" },
+        CommandDef { name: "remove_hybrid_entry", args_ts: "{ packageDigest: string }", result_ts: "HybridPolicyView" },
+        CommandDef { name: "revoke_hybrid_publisher", args_ts: "{ target: string }", result_ts: "HybridPolicyView" },
+        CommandDef { name: "unrevoke_hybrid_publisher", args_ts: "{ target: string }", result_ts: "HybridPolicyView" },
+        CommandDef { name: "set_hybrid_kill_switch", args_ts: "{ active: boolean }", result_ts: "HybridPolicyView" },
         CommandDef { name: "ui_acceptance_identity", args_ts: "void", result_ts: "UiAcceptanceIdentity" },
         CommandDef { name: "ui_test_send_sdl3_pointer", args_ts: "{ id: string; x: number; y: number }", result_ts: "void" },
         CommandDef { name: "ui_test_send_sdl3_button", args_ts: "{ id: string; button: number; down: boolean }", result_ts: "void" },
@@ -1655,6 +1687,47 @@ export interface HostWebViewSettingsView {
   profileId?: string | null;
   helperFound: boolean;
   helperPath?: string | null;
+}
+
+export interface HybridApprovalEntryView {
+  packageDigest: string;
+  packageId: string;
+  status: string;
+  trustTier: string;
+  maxMemMib: number;
+  maxTimeoutMs: number;
+  allowTiles: boolean;
+}
+
+export interface HybridPublisherPolicyView {
+  publisherId: string;
+  pubkeySha256: string;
+  trustTier: string;
+  maxMemMib: number;
+  maxTimeoutMs: number;
+  allowTiles: boolean;
+}
+
+export interface HybridPolicyView {
+  storePath: string;
+  exists: boolean;
+  killSwitchJson: boolean;
+  killSwitchEnvActive: boolean;
+  killSwitchEffective: boolean;
+  entries: HybridApprovalEntryView[];
+  trustedPublishers: HybridPublisherPolicyView[];
+  revokedPublishers: string[];
+}
+
+export interface HybridPendingApproval {
+  vmId: string;
+  packageDigest: string;
+  packageId: string;
+  hasValidSig: boolean;
+  publisherId: string;
+  pubkeySha256: string;
+  requestedMemMib: number;
+  allowTiles: boolean;
 }
 
 export interface IpcCommandMap {

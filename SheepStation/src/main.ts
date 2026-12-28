@@ -54,7 +54,8 @@ import {
 } from "./sdl3-console/console-controller.ts";
 import { loadVmPrefs } from "./settings/prefs-cache.ts";
 import { handleLibrarySamePidRestart, handleSettingsSamePidRestart } from "./shared/console-resources.ts";
-import type { McpControlStatus, PendingConsentPrompt } from "./shared/ipc-types.ts";
+import type { HybridPendingApproval, McpControlStatus, PendingConsentPrompt } from "./shared/ipc-types.ts";
+import { canTrustPublisher, promptUserForHybridApproval } from "./shared/hybrid-approval-ui.ts";
 import { isMcpControlVisible, promptUserForConsent } from "./shared/mcp-consent.ts";
 import {
   bindAppSettingsEvents,
@@ -64,6 +65,7 @@ import {
   openAppSettingsWindow,
   promptPrintToHostPrinter,
   refreshAppSettings,
+  refreshHybridAppSettings,
   refreshMcpAppSettings,
   renderAppSettingsView,
   runInstallPdfConverter,
@@ -461,6 +463,72 @@ async function refreshMcpControlStatuses(): Promise<void> {
 const pollRunningStatusTick = skipWhileRunning(pollRunningStatus);
 
 let activeConsentPrompt: { requestId: string; controller: AbortController } | null = null;
+let activeHybridApprovalDigest: string | null = null;
+const MAX_HYBRID_APPROVAL_QUEUE = 16;
+
+function isHybridDigestDecided(packageDigest: string): boolean {
+  return Boolean(
+    store.hybridPolicy?.entries.some(
+      (e) =>
+        e.packageDigest === packageDigest &&
+        (e.status === "approved" || e.status === "revoked"),
+    ),
+  );
+}
+
+async function drainHybridApprovalQueue(): Promise<void> {
+  if (store.isAssistantWindow || store.isSettingsWindow || store.currentView === "app-settings") return;
+  if (store.hybridApprovalModalActive) return;
+  store.hybridApprovalModalActive = true;
+  try {
+    while (store.hybridApprovalQueue.length > 0) {
+      const pending = store.hybridApprovalQueue.shift()!;
+      if (isHybridDigestDecided(pending.packageDigest)) continue;
+      activeHybridApprovalDigest = pending.packageDigest;
+      let choice;
+      try {
+        choice = await promptUserForHybridApproval(pending);
+      } finally {
+        activeHybridApprovalDigest = null;
+      }
+      if (choice === "deny") continue;
+      const maxMemMib = Math.min(Math.max(pending.requestedMemMib, 1), 4096);
+      const maxTimeoutMs = 30_000;
+      try {
+        if (choice === "trust_publisher" && canTrustPublisher(pending)) {
+          store.hybridPolicy = await invoke("trust_hybrid_publisher", {
+            publisherId: pending.publisherId,
+            pubkeySha256: pending.pubkeySha256,
+            trustTier: "third_party",
+            maxMemMib,
+            maxTimeoutMs,
+            allowTiles: pending.allowTiles,
+          });
+          store.hybridPolicyError = null;
+          await emit("hybrid-policy-changed", {});
+          showToast(`Trusted publisher ${pending.publisherId}. Retry launching the app.`, "success", 5000);
+        } else if (choice === "allow_version") {
+          store.hybridPolicy = await invoke("approve_hybrid_package", {
+            packageDigest: pending.packageDigest,
+            packageId: pending.packageId,
+            trustTier: pending.hasValidSig ? "third_party" : "local_dev",
+            maxMemMib,
+            maxTimeoutMs,
+            allowTiles: pending.allowTiles,
+          });
+          store.hybridPolicyError = null;
+          await emit("hybrid-policy-changed", {});
+          showToast(`Approved ${pending.packageId}. Retry launching the app.`, "success", 5000);
+        }
+      } catch (err) {
+        showToast(`Could not save Hybrid Application approval: ${String(err ?? "unknown error")}`, "error", 6000);
+      }
+    }
+  } finally {
+    activeHybridApprovalDigest = null;
+    store.hybridApprovalModalActive = false;
+  }
+}
 
 async function drainPendingMcpConsents(): Promise<void> {
   if (store.isAssistantWindow || store.isSettingsWindow || store.currentView === "app-settings") return;
@@ -1105,6 +1173,23 @@ async function init(): Promise<void> {
 
   void listen("mcp-consent-changed", () => {
     void drainPendingMcpConsents();
+  });
+
+  void listen<HybridPendingApproval>("hybrid-pending-approval", (event) => {
+    const pending = event.payload;
+    if (!pending || typeof pending.packageDigest !== "string") return;
+    if (activeHybridApprovalDigest === pending.packageDigest) return;
+    if (isHybridDigestDecided(pending.packageDigest)) return;
+    if (store.hybridApprovalQueue.some((p) => p.packageDigest === pending.packageDigest)) return;
+    if (store.hybridApprovalQueue.length >= MAX_HYBRID_APPROVAL_QUEUE) return;
+    store.hybridApprovalQueue.push(pending);
+    void drainHybridApprovalQueue();
+  });
+
+  void listen("hybrid-policy-changed", () => {
+    if (store.currentView === "app-settings") {
+      void refreshHybridAppSettings().then(() => store.requestRender());
+    }
   });
 
   void listen("mcp-settings-changed", async () => {
