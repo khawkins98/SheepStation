@@ -98,12 +98,8 @@ def test_measure_refuses_without_the_exclusive_lease(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("workload", bench.WORKLOADS)
-def test_every_workload_is_vm_on_on_its_published_profile(workload):
-    spec = bench.build_spec(workload, None, "")
-    # iMovie keeps the profile of its published numbers (see IMOVIE_PROFILE); Fractal its own runner's.
-    assert spec.profile == ("newworld-e2e-v0228" if workload in ("imovie", "fractal")
-                            else "newworld-native-product-v0228")
-    assert spec.extra_env["NS_M18_GUEST_VM_OFF"] == "0"
+def test_every_workload_is_vm_on(workload):
+    assert bench.build_spec(workload, None, "").extra_env["NS_M18_GUEST_VM_OFF"] == "0"
 
 
 def test_media_this_suite_added_are_optional_assets():
@@ -142,7 +138,8 @@ ATI_LOG = "[M11-FB] aperture mapped: BAR0=0x80000000 (ATI shared APER0/APER1, qu
      "sheepstation", "sheepstation-unarmed", "FAIL"),
     (STANDARD_LOG, "standard", "standard", "PASS"),
     (ATI_LOG, "sheepstation", "rage128", "FAIL"),
-    (ATI_LOG, None, "rage128", "PASS"),
+    (ATI_LOG, "rage128", "rage128", "PASS"),
+    (ARMED_LOG, "rage128", "sheepstation", "FAIL"),
     ("", "standard", "unknown", "FAIL"),
 ])
 def test_a_run_on_another_display_is_not_scored(log, wanted, got, verdict):
@@ -154,7 +151,7 @@ def test_a_run_on_another_display_is_not_scored(log, wanted, got, verdict):
 def test_sheepstation_display_turns_every_ati_setting_off():
     from run_display_baseline import STANDARD_DISPLAY_ENV
 
-    for env in bench.DISPLAY_ENV.values():
+    for env in (bench.DISPLAY_ENV["sheepstation"], bench.DISPLAY_ENV["standard"]):
         assert {k: env[k] for k in STANDARD_DISPLAY_ENV} == STANDARD_DISPLAY_ENV
 
 
@@ -167,44 +164,84 @@ def test_speedometer_dialogs_are_told_apart(text, dialog):
     assert bench.speedometer_dialog(text) == dialog
 
 
-def _run_main(monkeypatch, tmp_path, log, *args, post="load5=1.00", admitted="shared"):
+DISPLAY_LOGS = {"sheepstation": ARMED_LOG, "standard": STANDARD_LOG, "rage128": ATI_LOG}
+# What the December 28 figures booted, read back from their logs. Not to follow the default.
+PUBLISHED_ADAPTER = dict.fromkeys(bench.WORKLOADS, "rage128") | {
+    "imovie": "standard", "fractal": "standard"}
+
+
+def _run_main(monkeypatch, tmp_path, log, *args, workload="macbench", post="load5=1.00",
+              admitted="shared"):
     """bench.main() with the boot replaced: returns the env it asked for and the saved result."""
     seen = {}
 
     def fake_run(spec, out, **kw):
-        seen.update(spec.extra_env)
+        seen.update(spec.extra_env, profile=spec.profile)
         (out / "boot.log").write_text(log)
         return {"verdict": "PASS", "exit_code": 0, **kw["extra_result_fields"]}
 
+    def fake_startup(out, disk, disc, extra, timeout):
+        return fake_run(bench.build_spec("startup", disc, "", extra["env"], profile=extra["profile"]),
+                        out, extra_result_fields=extra)
+
     monkeypatch.setenv("NS_BOOT_ADMITTED", admitted)
     monkeypatch.setattr(bench.app_runner, "run_app_workload", fake_run)
+    monkeypatch.setattr(bench, "run_startup", fake_startup)
+    monkeypatch.setattr(bench, "fractal_media",
+                        lambda disk: contextlib.nullcontext((disk, tmp_path / "disc.img")))
     monkeypatch.setattr(bench, "loadgate", lambda *a, log: post)
-    code = bench.main(["macbench", "--disk", "x.dsk", "--disc", "y.img", "--out", str(tmp_path), *args])
-    return code, seen, json.loads((tmp_path / "macbench-01" / "result.json").read_text())
+    code = bench.main([workload, "--disk", "x.dsk", "--disc", "y.img", "--out", str(tmp_path), *args])
+    (saved,) = tmp_path.glob("*/result.json")
+    return code, seen, json.loads(saved.read_text()) | {"dir": saved.parent.name}
 
 
-def test_main_boots_the_requested_display_and_records_it(monkeypatch, tmp_path):
-    code, env, result = _run_main(monkeypatch, tmp_path, ARMED_LOG, "--display", "sheepstation")
+@pytest.mark.parametrize("workload", bench.WORKLOADS)
+def test_every_workload_defaults_to_sheepstation_display(monkeypatch, tmp_path, workload):
+    code, env, result = _run_main(monkeypatch, tmp_path, ARMED_LOG, workload=workload)
     assert (env["NS_SHEEPSTATION_DISPLAY"], env["NS_SHEEPSTATION_DISPLAY_ACCEL"],
             env["NS_M18_DEV_ATI"]) == ("1", "on", "0")
+    assert env["profile"] == result["profile"] == "newworld-native-product-v0228"
     assert (code, result["display"], result["timing"]) == (0, "sheepstation", "UNQUALIFIED")
+    assert result["dir"] == f"{workload}-sheepstation-01"
 
 
-def test_main_fails_a_run_on_the_wrong_display(monkeypatch, tmp_path):
-    code, _, result = _run_main(monkeypatch, tmp_path, ATI_LOG, "--display", "sheepstation",
-                                "--measure", admitted="exclusive")
+@pytest.mark.parametrize("workload", bench.WORKLOADS)
+@pytest.mark.parametrize("booted", ["rage128", "standard"])
+def test_the_default_fails_on_any_other_adapter(monkeypatch, tmp_path, workload, booted):
+    code, _, result = _run_main(monkeypatch, tmp_path, DISPLAY_LOGS[booted], "--measure",
+                                workload=workload, admitted="exclusive")
     assert (code, result["verdict"], result["timing"]) == (1, "FAIL", "UNQUALIFIED")
+    assert (result["display_wanted"], result["display"]) == ("sheepstation", booted)
+
+
+@pytest.mark.parametrize("workload", bench.WORKLOADS)
+def test_published_runs_keep_their_profile_and_adapter(monkeypatch, tmp_path, workload):
+    adapter = PUBLISHED_ADAPTER[workload]
+    code, env, result = _run_main(monkeypatch, tmp_path, DISPLAY_LOGS[adapter],
+                                  "--display", "published", workload=workload)
+    assert env["profile"] == result["profile"] == (
+        "newworld-e2e-v0228" if adapter == "standard" else "newworld-native-product-v0228")
+    assert result["env"] == {}          # the profile alone, as measured
+    assert (code, result["display_option"], result["display"]) == (0, "published", adapter)
+    assert result["dir"] == f"{workload}-{adapter}-01"
+
+
+@pytest.mark.parametrize("workload", bench.WORKLOADS)
+def test_a_published_run_fails_on_the_new_default(monkeypatch, tmp_path, workload):
+    code, _, result = _run_main(monkeypatch, tmp_path, ARMED_LOG, "--display", "published",
+                                workload=workload)
+    assert (code, result["verdict"]) == (1, "FAIL")
 
 
 @pytest.mark.parametrize("post, timing", [("load5=1.00", "MEASURED"), ("load5=6.01", "UNQUALIFIED")])
 def test_main_labels_timing_from_the_load_after_the_run(monkeypatch, tmp_path, post, timing):
-    result = _run_main(monkeypatch, tmp_path, ATI_LOG, "--measure", post=post,
+    result = _run_main(monkeypatch, tmp_path, ARMED_LOG, "--measure", post=post,
                        admitted="exclusive")[2]
     assert result["timing"] == timing
 
 
 def test_an_explicit_env_wins_over_the_display_preset(monkeypatch, tmp_path):
-    env = _run_main(monkeypatch, tmp_path, SHEEP_LOG, "--display", "sheepstation",
+    env = _run_main(monkeypatch, tmp_path, SHEEP_LOG,
                     "--env", "NS_SHEEPSTATION_DISPLAY_ACCEL=off")[1]
     assert env["NS_SHEEPSTATION_DISPLAY_ACCEL"] == "off"
 

@@ -15,6 +15,10 @@ One entry point for the rows in docs/BENCHMARKS.md that had no tracked driver:
 
 run_photoshop_smoke.py and run_fractal_carbon_workload.py remain the correctness runners.
 
+Every workload boots SheepStation Display, the default for new Macs. ``--display published`` boots
+the profile and adapter behind the December 28 RC4 figures instead. The adapter the guest really got
+is checked, recorded in result.json and part of the run directory's name.
+
 A run is timing-qualified only with ``--measure``, which refuses to start unless it is under
 ``ns-host-lease exclusive``, waits on ns-loadgate and samples host load during the run. Without
 it a run only proves the driver works: the result says ``timing: UNQUALIFIED``.
@@ -53,11 +57,7 @@ from sse2e import app_runner, failure_bundle, fast_path, finder, hfs_extract  # 
 from sse2e import journey, ocr, rpc, session, uidump, vm_policy  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
-# iMovie 2.0.1 stops responding at its New Project window with the product profile's ATI Rage 128
-# devices, on the 19 Dec 2026 engine and on 28a743057. #273 fixes that, and the #275 preview fix draws
-# the pane the export check watches. The published exports used this profile, whose environment differs
-# from the product profile only in those devices, so it stays the default for comparable numbers.
-IMOVIE_PROFILE = "newworld-e2e-v0228"
+STANDARD_PROFILE = "newworld-e2e-v0228"     # no ATI devices
 LOADGATE = TOOLS_DIR / "diagnostics" / "ns-loadgate.sh"
 MAX_LOAD5 = 4.0
 RPC_REPLY_TIMEOUT_S = 60.0
@@ -93,17 +93,29 @@ MACBENCH_SCORES = {
 }
 
 
-# --display overrides the profile's adapter, as the app does for a Mac set to that display.
+# Laid over PROFILE, whose own adapter is the ATI card, as the app does for a Mac set to that display.
 STANDARD_DISPLAY_ENV = dict.fromkeys((
     "NS_M18_DEV_ATI", "NS_M18_ATI_APERTURES", "NS_M18_ATI_AGP_TOPOLOGY", "NS_M18_ATI_PM4_2D",
     "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY", "NS_M18_RAGE128PS_FINDER_HOSTDATA",
     "NS_EXPERIMENTAL_ATI_R100_IDENTITY"), "0")
+DEFAULT_DISPLAY = "sheepstation"
 DISPLAY_ENV = {
+    "rage128": {},
     "standard": {**STANDARD_DISPLAY_ENV, "NS_SHEEPSTATION_DISPLAY": "0",
                  "NS_SHEEPSTATION_DISPLAY_ACCEL": "off"},
     "sheepstation": {**STANDARD_DISPLAY_ENV, "NS_SHEEPSTATION_DISPLAY": "1",
                      "NS_SHEEPSTATION_DISPLAY_ACCEL": "on"},     # the default for new Macs
 }
+# (profile, adapter) of the December 28 RC4 figures, which predate the SheepStation Display default.
+PUBLISHED = {"imovie": (STANDARD_PROFILE, "standard"), "fractal": (STANDARD_PROFILE, "standard")}
+PUBLISHED_REST = (PROFILE, "rage128")
+
+
+def display_setup(workload: str, choice: str) -> tuple[str, str, dict[str, str]]:
+    """The profile, the adapter that must boot, and the environment that selects it."""
+    if choice == "published":
+        return (*PUBLISHED.get(workload, PUBLISHED_REST), {})
+    return PROFILE, choice, DISPLAY_ENV[choice]
 
 
 def booted_display(log: str) -> str:
@@ -123,10 +135,10 @@ def booted_display(log: str) -> str:
     return "unknown"
 
 
-def check_display(result: dict[str, Any], log: str, wanted: str | None) -> None:
+def check_display(result: dict[str, Any], log: str, wanted: str) -> None:
     """Record the adapter, and fail a run that asked for another one."""
     result["display"] = booted_display(log)
-    if wanted and result["verdict"] == "PASS" and result["display"] != wanted:
+    if result["verdict"] == "PASS" and result["display"] != wanted:
         result.update(verdict="FAIL", exit_code=1,
                       error=f"asked for the {wanted} display, booted {result['display']}")
 
@@ -206,12 +218,12 @@ def run_startup(out: Path, disk: Path, disc: Path | None, extra: dict[str, Any],
     """
     result: dict[str, Any] = {"schema_version": 1, "verdict": "UNMEASURED", "exit_code": 4,
                               **extra}
-    spec = build_spec("startup", disc, "", extra["env"])
+    spec = build_spec("startup", disc, "", extra["env"], profile=extra["profile"])
     dump = out / "ui"
     dump.mkdir()
     with tempfile.TemporaryDirectory(prefix="ns-bench-startup-") as work:
         sess = session.GuestSession(
-            disk, dump, profile=PROFILE, extra_env=spec.extra_env,
+            disk, dump, profile=spec.profile, extra_env=spec.extra_env,
             emulator_args=spec.emulator_args, timeout=timeout,
             allow_exclusive_admission=True, clone_dest=Path(work) / "system.dsk", su_mode="off")
         try:
@@ -952,7 +964,8 @@ WORKLOADS = tuple(MEDIA)
 
 
 def build_spec(workload: str, disc: Path | None, disc_volume: str,
-               env_extra: dict[str, str] | None = None, passes: int = 1) -> app_runner.AppWorkloadSpec:
+               env_extra: dict[str, str] | None = None, passes: int = 1,
+               profile: str = PROFILE) -> app_runner.AppWorkloadSpec:
     env = {"NS_M18_GUEST_VM_OFF": "0", "NS_UI_AUTH": "1", "NS_SDL_HIDE_WINDOW": "1"}
     if disc is not None:
         env.update(NS_M18_ATAPI_DEVICE="1", NS_M18_ATAPI_IMAGE=str(disc))
@@ -971,11 +984,9 @@ def build_spec(workload: str, disc: Path | None, disc_volume: str,
         "photoshop": photoshop_steps,
         "fractal": fractal_steps,
     }[workload]
-    profile, args = PROFILE, ("--screen", screen)
+    args = ("--screen", screen)
     if workload == "imovie":
-        profile, args = IMOVIE_PROFILE, (*args, "--mousebus", "adb")
-    elif workload == "fractal":
-        profile = fractal.PROFILE       # what the published figures used
+        args = (*args, "--mousebus", "adb")
     return app_runner.AppWorkloadSpec(
         name=f"bench-{workload}", profile=profile, runner_name="bench_suite",
         extra_env=env, emulator_args=args,
@@ -1000,14 +1011,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--measure", action="store_true")
     ap.add_argument("--env", action="append", default=[], metavar="K=V",
                     type=lambda v: tuple(v.split("=", 1)), help="extra emulator environment")
-    ap.add_argument("--display", choices=sorted(DISPLAY_ENV),
-                    help="display adapter (default: the workload's profile, see BENCHMARKS.md)")
+    ap.add_argument("--display", choices=(*sorted(DISPLAY_ENV), "published"), default=DEFAULT_DISPLAY,
+                    help="display adapter (default: %(default)s); 'published' is the profile and "
+                    "adapter of the workload's December 28 RC4 figures")
     ap.add_argument("--timeout", type=int, default=600)
     args = ap.parse_args(argv)
     if args.measure and os.environ.get("NS_BOOT_ADMITTED") != "exclusive":
         ap.error("--measure must run under tools/ns-host-lease exclusive --measurement")
 
-    env = {**DISPLAY_ENV.get(args.display, {}), **dict(args.env)}
+    profile, wanted, display_env = display_setup(args.workload, args.display)
+    env = {**display_env, **dict(args.env)}
     disk_asset, disc_asset = MEDIA[args.workload]
     args.disk = args.disk or app_runner.resolve_disk_asset(disk_asset)
     if args.disc is None and disc_asset:
@@ -1015,9 +1028,10 @@ def main(argv: list[str] | None = None) -> int:
 
     worst = 0
     for n in range(1, args.runs + 1):
-        out = args.out / f"{args.workload}-{n:02d}"
+        out = args.out / f"{args.workload}-{wanted}-{n:02d}"
         out.mkdir(parents=True, exist_ok=False)
-        extra: dict[str, Any] = {"workload": args.workload, "run": n,
+        extra: dict[str, Any] = {"workload": args.workload, "run": n, "profile": profile,
+                                 "display_option": args.display, "display_wanted": wanted,
                                  "timing": "UNQUALIFIED", "disk": str(args.disk), "env": env}
         gate_log = out / "loadgate.log"
         if args.measure:
@@ -1031,11 +1045,12 @@ def main(argv: list[str] | None = None) -> int:
                      else contextlib.nullcontext((args.disk, args.disc)))
             with media as (disk, disc):
                 result = app_runner.run_app_workload(
-                    build_spec(args.workload, disc, args.disc_volume, extra["env"], args.passes),
+                    build_spec(args.workload, disc, args.disc_volume, extra["env"], args.passes,
+                               profile),
                     out,
                     source_disk=disk, timeout=args.timeout, extra_result_fields=extra)
         log = out / "boot.log"
-        check_display(result, log.read_text(errors="replace") if log.is_file() else "", args.display)
+        check_display(result, log.read_text(errors="replace") if log.is_file() else "", wanted)
         result["session_wall_s"] = round(time.monotonic() - started, 1)
         if args.measure:
             journey.write_result(out, result)       # the sample below can abort the process
@@ -1043,7 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
             result["timing"] = timing_label(result)
         journey.write_result(out, result)
         print(json.dumps({k: result.get(k) for k in
-                          ("workload", "run", "verdict", "timing", "display", "state", "error",
+                          ("workload", "run", "verdict", "timing", "display_option", "display", "state", "error",
                            "load_pre", "load_post", "item_counts")}, indent=2), flush=True)
         worst = max(worst, int(result["exit_code"]))
     return worst

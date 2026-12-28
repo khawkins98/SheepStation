@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -336,24 +337,19 @@ def test_prepare_carbonlib16_and_stage_fractal_disc_and_missing_assets(tmp_path)
         fc.stage_fractal_disc(tmp_path / "no.hqx", tmp_path / "out.img")
 
     cl_bin = tmp_path / "CarbonLib_1.6_extension.bin"
-    cl_bin.write_bytes(b"macbin")
+    header = bytearray(128)
+    header[1:11] = b"\x09CarbonLib"
+    header[83:91] = struct.pack(">II", 4, 3)
+    cl_bin.write_bytes(bytes(header) + b"cl16".ljust(128, b"\0") + b"rsr")
     hqx = tmp_path / "altivecfractalcarbon.hqx"
     hqx.write_bytes(b"hqx")
 
-    invoked: list[list[str]] = []
+    replaced: list[tuple] = []
 
     def fake_run(cmd, **kwargs):
         del kwargs
-        invoked.append(list(cmd))
-        if cmd[0] == "cp":
-            Path(cmd[3]).write_bytes(Path(cmd[2]).read_bytes())
-        elif cmd[0] == "unar":
-            out_dir = Path(cmd[3])
-            (out_dir / "CarbonLib").write_bytes(b"cl16")
-        elif cmd[0] == "/usr/bin/hdiutil" and cmd[1] == "attach":
-            import plistlib
-
-            return SimpleNamespace(stdout=plistlib.dumps({"system-entities": [{"dev-entry": "/dev/disk99"}]}))
+        assert cmd[0] == "cp", "guest disk images are never mounted on the host"
+        Path(cmd[3]).write_bytes(Path(cmd[2]).read_bytes())
         return SimpleNamespace(stdout=b"")
 
     prep_res = fc.prepare_carbonlib16_disk(
@@ -361,13 +357,12 @@ def test_prepare_carbonlib16_and_stage_fractal_disc_and_missing_assets(tmp_path)
         cl_bin,
         tmp_path / "prep.dsk",
         run_fn=fake_run,
-        lock_path=tmp_path / "mnt.lock",
+        replace_fn=lambda *call: replaced.append(call),
         verify_hfs=False,
     )
     assert prep_res["version"] == "1.6.0"
     assert (tmp_path / "prep.dsk").is_file()
-    assert any(c[0] == "/usr/bin/ditto" for c in invoked)
-    assert any(c[:2] == ["/usr/bin/hdiutil", "detach"] for c in invoked)
+    assert replaced == [(tmp_path / "prep.dsk", fc.CARBONLIB_PATH, b"cl16", b"rsr")]
 
     staged_src = tmp_path / "cached with spaces.img"
     staged_src.write_bytes(b"apm-hfs")

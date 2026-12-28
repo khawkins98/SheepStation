@@ -331,10 +331,37 @@ Without `--measure` a run only checks that the workload completes. Its result sa
 `timing: UNQUALIFIED`, and its times must not be published. Read scores from the screenshots: the
 runner does not OCR them.
 
-`--display sheepstation` runs any workload on SheepStation Display with 2D acceleration, the default
-for new Macs. `--display standard` selects Standard Display. Without the option, `imovie` and `fractal`
-use Standard Display and the rest use the deprecated ATI Rage 128 Pro adapter. The result records the
-adapter that booted, and a run on the wrong one fails.
+### Which display a run uses
+
+Every workload boots **SheepStation Display** with 2D acceleration, the default for new Macs. The
+figures published so far predate this default. They used older, deprecated adapters:
+
+| Published figures | Adapter |
+|---|---|
+| December 28: startup, Finder duplicate, Speedometer, MacBench, CINEBENCH, iTunes, Photoshop | ATI Rage 128 Pro |
+| December 28: iMovie, Fractal Carbon | Standard Display |
+| December 20 and 21 | Not recorded with the figures |
+
+To repeat a run both ways:
+
+```sh
+# Current default: SheepStation Display
+e2e/.venv/bin/python e2e/run_bench_suite.py macbench --runs 2 --measure --out /tmp/bench
+# The profile and adapter of that workload's December 28 figures
+e2e/.venv/bin/python e2e/run_bench_suite.py macbench --display published --runs 2 --measure --out /tmp/bench
+```
+
+Run each under the exclusive lease, as above. `--display published` restores the adapter, not the
+engine. The December 28 figures came from `c084464cc`: build that commit in its own checkout with
+`CPPFLAGS="-I/opt/homebrew/include -DNS_ENABLE_DIAGNOSTICS=0"` and set `NS_SLOT_BINARY` to its
+`SheepShaver` to repeat them. `--display rage128` and `--display standard` select one adapter for any
+workload.
+
+Do not put scores from different adapters in one average or trend. Each result records the adapter
+that was asked for (`display_wanted`), the one that booted (`display`) and the `profile`. A run on the
+wrong adapter fails and cannot be labelled `MEASURED`. The adapter is also in the directory name, such
+as `macbench-sheepstation-01`. A result without `display_wanted` was made before the default changed;
+its `boot.log` still shows which adapter booted.
 
 `speedometer` watches the screen while the tests run. The December 28 sweep polled the guest about four
 times a second instead. In four side-by-side pairs, 16-bit QuickDraw was 2 to 7% lower with polling
@@ -342,11 +369,10 @@ every time, but 8-bit QuickDraw was higher with polling in three. The host was t
 effect. On SheepStation Display the suite also runs three color tests that the ATI adapter skips, so
 compare full suite times only on the same display.
 
-`imovie` boots the `newworld-e2e-v0228` profile. On the ATI adapter, iMovie 2.0.1 stopped responding
-before [PR #273](https://github.com/khawkins98/SheepStation/pull/273), and until the fix for
-[#275](https://github.com/khawkins98/SheepStation/issues/275) its preview pane stayed black. The
-runner watches that pane to see the export finish, so it could not time an export there. Published
-iMovie rows still use Standard Display.
+`imovie` needs an engine with the fixes in [PR #273](https://github.com/khawkins98/SheepStation/pull/273)
+and [PR #297](https://github.com/khawkins98/SheepStation/pull/297) to run with `--display rage128`.
+Without them iMovie 2.0.1 stops or leaves its preview pane black, and the runner watches that pane to
+see the export finish.
 `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain the correctness runners for those
 two applications.
 
@@ -378,7 +404,8 @@ packaged app.
 
 We ran Mac OS 9.2.2 with ROM `v02.28`, a G4, 256 MiB and guest VM on, on an Apple M5 with AC power.
 Every run used a private disk copy and the exclusive measurement lease. Five-minute host load was
-below 4 before and after each one. All listed runs shut down cleanly with no system error. RC4 and RC3
+below 4 before and after each one. All listed runs shut down cleanly with no system error. No run used
+SheepStation Display, which the suite now [boots by default](#which-display-a-run-uses). RC4 and RC3
 were built with `NS_ENABLE_DIAGNOSTICS=0`, like the shipping engine. [Repeating the
 suite](#repeating-the-suite) describes the runner.
 
@@ -468,7 +495,8 @@ build made before the fix.
   isolated the cause.
 - MacBench ran at 800×600×32 and iMovie at 1024×768×32. The rest ran at 640×480×32.
 - iMovie and Fractal Carbon used Standard Display. The other rows used the deprecated ATI Rage 128 Pro
-  adapter. None used SheepStation Display, the default for new Macs.
+  adapter, in both tables above. None used SheepStation Display, the default for new Macs and now for
+  the suite. Timed results on it are UNMEASURED ([how to repeat both ways](#which-display-a-run-uses)).
 - QEMU and Ptolemy were not rerun. Their figures come from the earlier sessions described below.
 
 ## December 21 iMovie retest
