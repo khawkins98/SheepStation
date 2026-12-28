@@ -15,6 +15,7 @@ ON = ("[VM-STATE] policy=guest-controlled source=default (#1897, #3451)\n"
       "[XLATE] VM-SHADOW DECLINED\n")
 OFF = ("[VM-STATE] policy=hybrid source=default (#1897, #3451)\n"
        "[ARCHITECTURE] architecture=coherent rom=v02.28 vm=off\n"
+       "[NW-TRAMP] NKSystemInfo@68ff4000: PhysMem=10000000 Bank0=[00000000..+0fa23000)\n"
        "[VM-STATE] state=hybrid source=default (#1897)\n")
 DECLINE = "[VM-STATE] decision=declined disk-asked-for-VM (#1897)\n"
 
@@ -151,6 +152,7 @@ def test_vm_arena_uses_host_decision(guest, monkeypatch, log, expected):
 
 @pytest.mark.parametrize("log", [
     "", OFF, OFF + "guest: " + DECLINE, OFF + DECLINE + ON,
+    OFF.replace("10000000", "20000000") + DECLINE, OFF.replace("PhysMem", "missing") + DECLINE,
     ON + DECLINE, ON.replace("vm=on", "vm=off"), ON + "[VM-STATE] state=forced-zero\n",
     ON.split("[XLATE]")[0], OFF + DECLINE + "[XLATE] VM-SHADOW DECLINED\n",
 ])

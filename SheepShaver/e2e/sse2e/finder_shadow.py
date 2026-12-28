@@ -39,7 +39,11 @@ def _vm_declined(log: str, current: str, epoch: int, vm_terminal) -> bool | None
             or len(re.findall(r"^\[VM-STATE\] policy=", log, re.M)) != 1):
         return None
     if launch.policy == vm_policy.HYBRID and launch.architecture_vm == "off":
-        if (not arm.vm_started and re.search(
+        # VM-off pointers are specific to the measured 256 MiB layout.
+        # The profile alone does not bind guest RAM. Never infer the size
+        # from a private pointer or extrapolate to another memory setting.
+        sizes = re.findall(r"^\[NW-TRAMP\] NKSystemInfo@[0-9a-fA-F]+: PhysMem=(\S+)", log, re.M)
+        if (set(sizes) == {"10000000"} and not arm.vm_started and re.search(
                 r"^\[VM-STATE\] decision=declined disk-asked-for-VM \(#1897\)$", current, re.M)):
             return True
     if (launch.policy == vm_policy.GUEST_CONTROLLED and launch.architecture_vm == "on"
