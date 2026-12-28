@@ -10,7 +10,9 @@ use crate::mcp::consent::{ConsentDecision, McpCapability, PendingConsentPrompt};
 use crate::mcp::control::McpControlStatus;
 use crate::mcp::gestures::SessionSnapshot;
 use crate::mcp::rpc_backend;
-use crate::mcp::tools::{CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError};
+use crate::mcp::tools::{
+    require_input_observer, CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError,
+};
 use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
 use crate::supervisor::{with_borrowed_rpc, AppState};
 use crate::vm;
@@ -225,14 +227,22 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn input_pointer(&self, vm_id: &str, x: i32, y: i32) -> Result<(), ToolError> {
+        self.input_observer_ready(vm_id)?;
         rpc_backend::input_pointer_for_dir(&vm::vm_dir_for(vm_id), x, y)
     }
 
     fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError> {
+        // Releases always go through: they are how a held button is let go after a takeover.
+        if down {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_button_for_dir(&vm::vm_dir_for(vm_id), button, down)
     }
 
     fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
+        if down {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_key_for_dir(&vm::vm_dir_for(vm_id), mac_keycode, down)
     }
 
@@ -241,6 +251,9 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+        if plan.get("action").and_then(Value::as_str).unwrap_or("run") == "run" {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_gesture_for_dir(&vm::vm_dir_for(vm_id), plan)
     }
 
@@ -284,7 +297,12 @@ impl McpBackend for AppMcpBackend {
         vm_id: &str,
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError> {
+        self.input_observer_ready(vm_id)?;
         rpc_backend::agent_request_for_dir(&vm::vm_dir_for(vm_id), request)
+    }
+
+    fn input_observer_ready(&self, vm_id: &str) -> Result<(), ToolError> {
+        require_input_observer(&self.app.state::<AppState>().mcp.control, vm_id)
     }
 
     fn sync_chrome_indicator(&self, vm_id: &str) {

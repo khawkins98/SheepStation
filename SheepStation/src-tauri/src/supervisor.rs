@@ -4957,6 +4957,86 @@ pub(crate) fn refresh_guest_status_for_all_running_vms(app: &tauri::AppHandle) {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Sdl3StreamItem {
+    /// Subscribed: every event from here until `Lost` will be delivered.
+    Connected,
+    /// The subscription ended. The next call starts trying to replace it.
+    Lost,
+    Event(rpc_client::ConsoleEvent),
+    /// Nothing arrived within one short wait.
+    Idle,
+}
+
+const SDL3_EVENT_RETRY_MIN: std::time::Duration = std::time::Duration::from_millis(100);
+const SDL3_EVENT_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The SDL3 console's event subscription, re-established for as long as the run lasts.
+///
+/// It must never give up: this is the only way SheepStation learns of physical input, so
+/// without it MCP automation could not yield to the user.
+pub(crate) struct Sdl3EventStream {
+    vm_dir: std::path::PathBuf,
+    stop: ThumbnailStopSignal,
+    client: Option<rpc_client::RpcClient>,
+    retry_after: std::time::Duration,
+    /// Wait before the next attempt. Set on loss, so that `Lost` itself is reported at once.
+    wait_first: bool,
+}
+
+impl Sdl3EventStream {
+    pub(crate) fn new(vm_dir: std::path::PathBuf, stop: ThumbnailStopSignal) -> Self {
+        Self {
+            vm_dir,
+            stop,
+            client: None,
+            retry_after: SDL3_EVENT_RETRY_MIN,
+            wait_first: false,
+        }
+    }
+
+    fn subscribe(&self) -> Result<rpc_client::RpcClient, String> {
+        let mut client = rpc_client::RpcClient::connect_from_vm(&self.vm_dir)?;
+        client.subscribe_events()?;
+        client.set_read_timeout(Some(std::time::Duration::from_millis(250)));
+        Ok(client)
+    }
+
+    /// Waits at most about one retry delay or read timeout, so the caller can check for stop.
+    pub(crate) fn next(&mut self) -> Sdl3StreamItem {
+        let Some(client) = self.client.as_mut() else {
+            if std::mem::take(&mut self.wait_first) {
+                self.back_off();
+                return Sdl3StreamItem::Idle;
+            }
+            if let Ok(client) = self.subscribe() {
+                self.client = Some(client);
+                return Sdl3StreamItem::Connected;
+            }
+            self.back_off();
+            return Sdl3StreamItem::Idle;
+        };
+        match client.read_event_or_timeout() {
+            Ok(event) => {
+                // Only a subscription that has proved usable resets the delay; an engine that
+                // accepts and then drops us must not be retried in a tight loop.
+                self.retry_after = SDL3_EVENT_RETRY_MIN;
+                event.map_or(Sdl3StreamItem::Idle, Sdl3StreamItem::Event)
+            }
+            Err(_) => {
+                self.client = None;
+                self.wait_first = true;
+                Sdl3StreamItem::Lost
+            }
+        }
+    }
+
+    fn back_off(&mut self) {
+        self.stop.wait_timeout(self.retry_after);
+        self.retry_after = (self.retry_after * 2).min(SDL3_EVENT_RETRY_MAX);
+    }
+}
+
 pub(crate) fn spawn_sdl3_event_thread(
     vm_id: String,
     vm_dir: std::path::PathBuf,
@@ -4965,36 +5045,37 @@ pub(crate) fn spawn_sdl3_event_thread(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use tauri::{Emitter, Manager};
-        let mut client = None;
-        for _ in 0..600 {
-            if stop_signal.is_stopped() {
-                return;
-            }
-            if let Ok(c) = rpc_client::RpcClient::connect_from_vm(&vm_dir) {
-                client = Some(c);
-                break;
-            }
-            if stop_signal.wait_timeout(std::time::Duration::from_millis(100)) {
-                return;
-            }
-        }
-        let Some(mut client) = client else {
-            return;
-        };
-        if client.subscribe_events().is_err() {
-            return;
-        }
-        // Push initial guest status snapshot and VM display name as soon as the event stream connects.
-        if let Some(app_state) = app.try_state::<AppState>() {
-            push_guest_status_snapshot_for_vm(&app_state, &vm_id);
-            if let Ok(profile) = vm::get_profile(&vm_id) {
-                push_guest_name_for_vm(&app_state, &vm_id, &profile.name);
-            }
-        }
-        client.set_read_timeout(Some(std::time::Duration::from_millis(250)));
+        let mut stream = Sdl3EventStream::new(vm_dir, stop_signal.clone());
+        let mut observing = None;
+        let mut ever_connected = false;
         while !stop_signal.is_stopped() {
-            match client.read_event_or_timeout() {
-                Ok(Some(event)) => {
+            match stream.next() {
+                Sdl3StreamItem::Connected => {
+                    ever_connected = true;
+                    if let Some(app_state) = app.try_state::<AppState>() {
+                        observing = Some(app_state.mcp.control.begin_observing(&vm_id));
+                        // Push initial guest status snapshot and VM display name as soon as the event stream connects.
+                        push_guest_status_snapshot_for_vm(&app_state, &vm_id);
+                        if let Ok(profile) = vm::get_profile(&vm_id) {
+                            push_guest_name_for_vm(&app_state, &vm_id, &profile.name);
+                        }
+                    }
+                }
+                Sdl3StreamItem::Lost => {
+                    if let Some(app_state) = app.try_state::<AppState>() {
+                        if let Some(token) = observing.take() {
+                            app_state.mcp.control.end_observing(&vm_id, token);
+                        }
+                        // Physical input is invisible from here on, so stop anything in progress.
+                        if !stop_signal.is_stopped() {
+                            app_state.mcp.on_user_input(
+                                &vm_id,
+                                Some("Lost sight of keyboard and mouse input; automation paused"),
+                            );
+                        }
+                    }
+                }
+                Sdl3StreamItem::Event(event) => {
                     match &event {
                         rpc_client::ConsoleEvent::FocusChanged { focused, .. } => {
                             if let Some(app_state) = app.try_state::<AppState>() {
@@ -5201,17 +5282,24 @@ pub(crate) fn spawn_sdl3_event_thread(
                         let _ = app.emit("sdl3-console-event", payload);
                     }
                 }
-                Ok(None) => continue,
-                Err(_) => break,
+                Sdl3StreamItem::Idle => continue,
             }
         }
         if let Some(app_state) = app.try_state::<AppState>() {
+            if let Some(token) = observing.take() {
+                app_state.mcp.control.end_observing(&vm_id, token);
+            }
+            // The run is over, so the user's Pause or Stop Control ends with it.
+            app_state.mcp.control.resume(&vm_id);
+            // Nothing else was set up for a run that never connected, and the chrome sync below
+            // takes `state.running`, which a failed launch may hold while joining this thread.
+            if !ever_connected {
+                return;
+            }
             if let Ok(mut gs) = app_state.guest_settings_state.lock() {
                 gs.remove_vm(&vm_id);
             }
             app_state.mcp.on_vm_stopped_or_restarted(&vm_id);
-            // The run is over, so the user's Pause or Stop Control ends with it.
-            app_state.mcp.control.resume(&vm_id);
             app_state.mcp_frame_tracker.clear(&vm_id);
         }
     })
@@ -6861,5 +6949,75 @@ mod mcp_launch_env_tests {
         });
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod sdl3_event_stream_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::{Duration, Instant};
+
+    // START, SUBSCRIBE_EVENTS, END; then ACK. Values from `rpc_client`.
+    fn accept_subscribe(listener: &UnixListener, ack: bool) -> UnixStream {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.read_exact(&mut [0u8; 12]).unwrap();
+        if ack {
+            peer.write_all(&rpc_client::RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        }
+        peer
+    }
+
+    fn next_change(stream: &mut Sdl3EventStream) -> Sdl3StreamItem {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match stream.next() {
+                Sdl3StreamItem::Idle => {}
+                item => return item,
+            }
+        }
+        panic!("event stream gave up");
+    }
+
+    #[test]
+    fn event_stream_resubscribes_after_every_kind_of_failure() {
+        let dir = std::env::temp_dir().join(format!("ss-evs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s");
+        let mut stream = Sdl3EventStream::new(dir.clone(), ThumbnailStopSignal::new());
+        // No socket yet, as during startup.
+        assert!(matches!(stream.next(), Sdl3StreamItem::Idle));
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::fs::write(dir.join("rpc_socket"), sock.to_str().unwrap()).unwrap();
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let engine = std::thread::spawn(move || {
+            drop(accept_subscribe(&listener, false)); // failed subscribe
+            drop(accept_subscribe(&listener, true)); // read error
+            let _held = accept_subscribe(&listener, true);
+            let _ = finished.recv_timeout(Duration::from_secs(20));
+        });
+        assert!(matches!(next_change(&mut stream), Sdl3StreamItem::Connected));
+        assert!(matches!(next_change(&mut stream), Sdl3StreamItem::Lost));
+        assert!(matches!(stream.next(), Sdl3StreamItem::Idle), "must back off before retrying");
+        assert!(matches!(next_change(&mut stream), Sdl3StreamItem::Connected));
+        done.send(()).unwrap();
+        engine.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn event_stream_backs_off_and_wakes_on_stop() {
+        let stop = ThumbnailStopSignal::new();
+        let mut stream = Sdl3EventStream::new("/nonexistent".into(), stop.clone());
+        for _ in 0..5 {
+            assert!(matches!(stream.next(), Sdl3StreamItem::Idle));
+        }
+        assert_eq!(stream.retry_after, SDL3_EVENT_RETRY_MAX);
+        stop.stop();
+        let started = Instant::now();
+        let _ = stream.next();
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }

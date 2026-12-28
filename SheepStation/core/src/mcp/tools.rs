@@ -128,6 +128,21 @@ impl ToolError {
     }
 }
 
+/// Refuse input while nobody is watching for the user's own, since automation could not yield.
+/// Deliberately not `stale-session`: the Mac is fine, the client only has to try again, and
+/// agent tools drop the whole session on that code.
+pub fn require_input_observer(control: &ControlCoordinator, vm_id: &str) -> Result<(), ToolError> {
+    if control.is_observed(vm_id) {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        MCP_ERR_INTERNAL,
+        "input-observer-unavailable",
+        "SheepStation is not watching this Mac for keyboard and mouse input yet, so automation could not pause for the user. Try again in a few seconds.",
+    )
+    .with_data_field("retryable", json!(true)))
+}
+
 pub trait McpBackend: Send + Sync {
     fn list_macs(&self) -> Result<Vec<MacSummary>, ToolError>;
     fn get_mac_summary(&self, vm_id: &str) -> Result<MacSummary, ToolError>;
@@ -164,6 +179,11 @@ pub trait McpBackend: Send + Sync {
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError>;
     fn sync_chrome_indicator(&self, vm_id: &str);
+    /// Checked before `control_input` and `agent_verbs` tools start. Backends must also check it
+    /// in the calls that send input, because the observer can be lost part way through a tool.
+    fn input_observer_ready(&self, _vm_id: &str) -> Result<(), ToolError> {
+        Ok(())
+    }
 
     #[cfg(feature = "mcp-dev-tools")]
     fn dev_read_memory(&self, vm_id: &str, addr: u32, len: u32) -> Result<Vec<u8>, ToolError>;
@@ -1003,6 +1023,9 @@ fn acquire_control_if_needed(
         return Ok(());
     }
     let enforce_user_pause = matches!(cap, McpCapability::ControlInput | McpCapability::AgentVerbs);
+    if enforce_user_pause {
+        services.backend.input_observer_ready(&summary.vm_id)?;
+    }
     match services.control.acquire_for_tool(
         &summary.vm_id,
         &client.client_id,

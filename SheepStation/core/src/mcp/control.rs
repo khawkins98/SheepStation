@@ -65,6 +65,8 @@ struct LeaseState {
     /// An entry means paused. An expired input pause stays until the next `acquire_for_tool`,
     /// so a tool already running when the user stepped in cannot carry on by outwaiting it.
     pauses: HashMap<String, UserPause>,
+    /// Macs whose physical input is being reported to `on_user_input`, by observer token.
+    observers: HashMap<String, u64>,
     interrupted_tokens: BTreeSet<u64>,
 }
 
@@ -234,6 +236,35 @@ impl ControlCoordinator {
             return Some(USER_INPUT_PAUSE_REASON.to_string());
         };
         st.pauses.get(vm_id).map(|p| p.reason.clone())
+    }
+
+    /// Record that physical input on this Mac now reaches `on_user_input`. The token lets a
+    /// finished run's observer sign off without cancelling its successor.
+    pub fn begin_observing(&self, vm_id: &str) -> u64 {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        st.next_token += 1;
+        let token = st.next_token;
+        st.observers.insert(vm_id.to_string(), token);
+        token
+    }
+
+    pub fn end_observing(&self, vm_id: &str, token: u64) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if st.observers.get(vm_id) == Some(&token) {
+            st.observers.remove(vm_id);
+        }
+    }
+
+    pub fn is_observed(&self, vm_id: &str) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|st| st.observers.contains_key(vm_id))
     }
 
     pub fn record_button_state(&self, vm_id: &str, client_id: &str, button: i32, down: bool) {
@@ -781,5 +812,17 @@ mod tests {
         coord.on_user_input("mac1", None);
         coord.release_client("c1");
         assert_paused(&coord);
+    }
+
+    #[test]
+    fn old_observer_cannot_end_its_successor() {
+        let coord = ControlCoordinator::default();
+        assert!(!coord.is_observed("mac1"));
+        let old = coord.begin_observing("mac1");
+        let new = coord.begin_observing("mac1");
+        coord.end_observing("mac1", old);
+        assert!(coord.is_observed("mac1"));
+        coord.end_observing("mac1", new);
+        assert!(!coord.is_observed("mac1"));
     }
 }

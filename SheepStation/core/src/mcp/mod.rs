@@ -84,6 +84,7 @@ mod tests {
         gesture_run_started: Option<Arc<(Mutex<bool>, Condvar)>>,
         gesture_run_release: Option<Arc<(Mutex<bool>, Condvar)>>,
         gesture_cancel_seen: bool,
+        control: Option<Arc<ControlCoordinator>>,
     }
 
     struct FakeBackend {
@@ -146,6 +147,7 @@ mod tests {
                     gesture_run_started: None,
                     gesture_run_release: None,
                     gesture_cancel_seen: false,
+                    control: None,
                 },
             );
             vms.insert(
@@ -201,6 +203,7 @@ mod tests {
                     gesture_run_started: None,
                     gesture_run_release: None,
                     gesture_cancel_seen: false,
+                    control: None,
                 },
             );
             Self {
@@ -646,6 +649,11 @@ mod tests {
                 result,
                 detail: "ok".to_string(),
             })
+        }
+
+        fn input_observer_ready(&self, vm_id: &str) -> Result<(), ToolError> {
+            let control = self.vms.lock().unwrap().get(vm_id).and_then(|vm| vm.control.clone());
+            control.map_or(Ok(()), |c| crate::mcp::tools::require_input_observer(&c, vm_id))
         }
 
         fn sync_chrome_indicator(&self, vm_id: &str) {
@@ -3362,6 +3370,53 @@ mod tests {
             assert!(rt.resume_vm_control("mac-1"));
         }
         assert!(point().get("result").is_some());
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn input_and_agent_tools_are_refused_until_physical_input_is_observed() {
+        let dir = temp_mcp_dir("observer");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.control = Some(rt.control.clone());
+            vm.summary.guest_agent_armed = true;
+        }
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Early").unwrap();
+        for cap in McpCapability::ALL {
+            rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                ConsentDecision::AllowSession).unwrap();
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut call = |name: &str, args: Value| {
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            }))
+        };
+        let input = json!({ "vm_id": "mac-1", "x": 1, "y": 1 });
+        let agent = json!({ "vm_id": "mac-1", "name": "SimpleText" });
+        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent)] {
+            let refused = call(name, args.clone());
+            assert_eq!(refused["error"]["data"]["reason"], "input-observer-unavailable", "{refused}");
+            assert_eq!(refused["error"]["data"]["retryable"], true);
+            assert!(rt.control.status_for_vm("mac-1").is_none(), "no lease for a refused call");
+        }
+        assert!(call("capture_frame", json!({ "vm_id": "mac-1" })).get("result").is_some());
+
+        // Retrying on the same session works once the observer is up.
+        let observer = rt.control.begin_observing("mac-1");
+        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent)] {
+            let reply = call(name, args.clone());
+            assert!(reply.get("result").is_some(), "{reply}");
+        }
+        rt.control.end_observing("mac-1", observer);
+        assert_eq!(call("input_pointer", input)["error"]["data"]["reason"], "input-observer-unavailable");
         rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
