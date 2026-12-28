@@ -2179,7 +2179,9 @@ fn execute_mac_tool(
             }
             // Run the blocking gesture RPC on a scoped worker thread while the caller thread
             // watches every ~50 ms for client disconnect, stop, pause, or token revocation and
-            // propagates a best-effort cancel to the emulator mid-gesture.
+            // cancels the gesture. The cancel travels on its own connection and can reach the
+            // emulator before the run request does, where it stops nothing, so it is repeated on
+            // every tick until the run returns.
             let done = AtomicBool::new(false);
             let done_lock = Mutex::new(false);
             let done_cv = Condvar::new();
@@ -2207,12 +2209,14 @@ fn execute_mac_tool(
                     services.backend.input_gesture(vm_id, &plan)
                 });
 
-                let mut cancel_sent = false;
+                let mut cancelling = false;
                 let mut finished = done_lock
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
                 while !*finished && !done.load(Ordering::Acquire) {
-                    let should_cancel = disconnected()
+                    // Sticky: a Resume must not let a half-cancelled gesture carry on.
+                    cancelling = cancelling
+                        || disconnected()
                         || !services.control.client_holds_control(vm_id, &client.client_id)
                         || services.control.is_paused_by_user(vm_id)
                         || !services
@@ -2220,8 +2224,7 @@ fn execute_mac_tool(
                             .is_client_token_current(&client.client_id, &client.token_sha256)
                         || check_still_granted(services, client, vm_id, McpCapability::ControlInput)
                             .is_err();
-                    if should_cancel && !cancel_sent {
-                        cancel_sent = true;
+                    if cancelling {
                         drop(finished);
                         let _ = services
                             .backend
@@ -2229,7 +2232,9 @@ fn execute_mac_tool(
                         finished = done_lock
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner());
-                        continue;
+                        if *finished {
+                            break;
+                        }
                     }
                     let (next_guard, _) = done_cv
                         .wait_timeout(finished, Duration::from_millis(50))

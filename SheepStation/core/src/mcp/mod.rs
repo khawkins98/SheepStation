@@ -86,6 +86,7 @@ mod tests {
         gesture_cancel_seen: bool,
         on_gesture_run: Option<Arc<dyn Fn() + Send + Sync>>,
         on_capture: Option<Arc<dyn Fn() + Send + Sync>>,
+        ignore_cancels: u32,
         control: Option<Arc<ControlCoordinator>>,
     }
 
@@ -151,6 +152,7 @@ mod tests {
                     gesture_cancel_seen: false,
                     on_gesture_run: None,
                     on_capture: None,
+                    ignore_cancels: 0,
                     control: None,
                 },
             );
@@ -209,6 +211,7 @@ mod tests {
                     gesture_cancel_seen: false,
                     on_gesture_run: None,
                     on_capture: None,
+                    ignore_cancels: 0,
                     control: None,
                 },
             );
@@ -494,6 +497,10 @@ mod tests {
                             "max_coord": 4096
                         }
                     }));
+                }
+                if action == "cancel" && vm.ignore_cancels > 0 {
+                    vm.ignore_cancels -= 1;
+                    return Ok(json!({ "ok": true, "status": "completed", "reason": "no_active_gesture" }));
                 }
                 if action == "cancel" {
                     vm.gesture_cancel_seen = true;
@@ -3513,5 +3520,43 @@ mod tests {
         assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_buttons, vec![(0, false)]);
         assert!(!rt.control.client_holds_control("mac-1", &rec.client_id));
         rt.shutdown();
+    }
+
+    #[test]
+    fn gesture_cancel_is_resent_until_the_gesture_ends() {
+        let dir = temp_mcp_dir("cancel-resend");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Racer").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        {
+            // The engine sees the first cancels before the run request, so they stop nothing.
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.ignore_cancels = 3;
+            vm.gesture_run_release = Some(Arc::new((Mutex::new(false), Condvar::new())));
+            let hook = rt.clone();
+            vm.on_gesture_run = Some(Arc::new(move || { hook.control.manual_pause("mac-1"); }));
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let started = std::time::Instant::now();
+        let reply = rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "input_gesture", "arguments": {
+                "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }]
+            } }
+        }));
+        assert_eq!(reply["error"]["code"], MCP_ERR_PAUSED_BY_USER, "{reply}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        let vms = backend.vms.lock().unwrap();
+        let cancels = vms["mac-1"].gesture_plans.iter().filter(|p| p["action"] == "cancel").count();
+        // Paced by the poll tick, not sent in a busy loop.
+        assert!((4..=20).contains(&cancels), "{cancels} cancels");
+        drop(vms);
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
