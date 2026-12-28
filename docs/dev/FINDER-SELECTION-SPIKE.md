@@ -5,6 +5,57 @@ the existing [guest agent](GUEST-AGENT-DESIGN.md). No AppleTalk setup was needed
 This is cooperative information for exploration. Never use it alone for a gate
 verdict or as proof of focus, rendering, or input delivery.
 
+## Qualification checkpoint for [#289](https://github.com/khawkins98/SheepStation/issues/289)
+
+Keep the query opt-in and diagnostic. A caller cannot infer an empty selection
+from error -50, identify the contents of a newly opened folder from a selected
+container, or infer input delivery from a cooperative response. No product
+journey polls selection. Listing directory contents would expand access to
+guest filenames without resolving focus or which view received the input.
+The default Retro68 build matched the release manifest's agent fork hashes.
+The opt-in build differed, as required for a separate diagnostic disc.
+
+Run from SheepShaver after the opt-in build below. Use a private clone per
+run (the diagnostic clones its input). Repeat with --vm-off in place of
+--list-view for the icon arm, or --disabled for the unarmed control.
+
+```sh
+PYTHONPATH=e2e:tools/core tools/ns-boot-lock.sh shared --purpose finder-observation -- \
+  e2e/.venv/bin/python tools/diagnostics/finder-observation.py \
+  "$(tools/sheep resolve disk-apps-922)" build/qualification/agent/SheepStationAgent.bin \
+  --pairs 2 --list-view
+```
+
+On 2026-12-28 with newworld-native-product-v0228, Mac OS 9.2.2,
+disk-apps-922, native console and no VNC, the guest reported VM started
+(list, run 152559.33269) and declined (icon, 152906.38565). Both shut down
+with exit 0. Keep observations.jsonl, frames, snapshots and shutdown.json
+private. The baseline spike and original acceptance plan follow this update.
+
+| Context | List VM-on query / control ms | Icon VM-off query / control ms |
+|---|---|---|
+| Finder | 388 / 392, 240 / 397 | 423 / 425, 772 / 429 |
+| SimpleText | 507 / 508, 419 / 511 | 622 / 629, 478 / 627 |
+| Save dialog | 871 / 878, 483 / 875 | 737 / 747, 521 / 741 |
+
+The first pair queried first. The second delayed first using the preceding
+latency. These are elapsed intervals, with unequal exposure and only two
+pairs per context. In list view the highlight moved from Beta to Alpha and
+SimpleText rendered x in all four trials. In both arms the focused Save
+field (item 10) changed from b to z in every trial. Finder appeared in the
+SimpleText APP trace in both conditions (list query counts 1, 1 and control
+counts 2, 0). Neither a causal focus change nor its absence is established.
+
+The shortened prefix Alp still selected Alpha. Four simultaneous selections
+and identically named Twin items with different parent IDs (17 and 21)
+were distinguishable. Opening the containers could leave the parent
+selection visible. After closing windows the desktop could report Zprobe.
+Clicking blank desktop in the icon run gave guest error -50. Suppressing
+Open despite a matching selection timed out with Zprobe still frontmost.
+The subsequent real Open succeeded. In the unarmed VM-on trial (152008.12413)
+the query was unavailable and the native overlay and Finder journey still
+worked. Legacy refusal and malformed replies have synthetic coverage.
+
 ## Reproduce
 
 Build the emulator with the bridge changes. In a separate Retro68 build of

@@ -1,21 +1,19 @@
 # Finder automation migration inventory
 
-Baseline [a687fb497](https://github.com/khawkins98/SheepStation/tree/a687fb497), 28 December 2026. **Static review for #289.** No migration or live qualification is claimed. Use the rows below as the starting checklist. Record the replacement or exception, PR, configuration, successful control and negative control per workflow.
+[Tracker #289](https://github.com/khawkins98/SheepStation/issues/289) ·
+[Implementation ledger](#migration-ledger-for-289) ·
+[Open follow-ups](#remaining-dispatch-gaps)
 
-## Coverage
+## Original review scope
 
-Of 84 tracked Python E2E runners, **43** contain direct markers. Twenty use only helper calls in this scan, 18 mix helpers with literal Cmd-O arguments, and five contain only the literal form. Another **12** delegate to relevant code, sometimes conditionally. That leaves **29** to triage, including reference runs and workflows that may never open a Finder item. Outside those runners the scan found seven helper or support files and nine Python tools. The packaged WebView suite has four more raw keycode sites.
-
-These are review candidates. A marker does not establish that the call is blind or even runs in Finder. For instance, [bench suite lines 761 and 768](https://github.com/khawkins98/SheepStation/blob/a687fb497/SheepShaver/e2e/run_bench_suite.py#L758-L774) open Photoshop from Finder and then invoke Open inside Photoshop. Use this pair to test the proposed regression check.
-
-## Suggested landing order and checks
-
-- [ ] **Separate the two shared paths.** Exercise both `sse2e/finder.py` (folder and app) and `sse2e/uidump.py` (fire-and-forget and retry). [The existing smoke](https://github.com/khawkins98/SheepStation/blob/a687fb497/SheepShaver/e2e/run_finder_open_smoke.py#L99-L124) closes a window, opens it and rejects a nonexistent name. Reuse those controls and add a same-title window already open, a suppressed Open and focus lost before dispatch. Verify the fresh target independently. Keep the optional agent out of verdicts.
-- [ ] **Start with one direct and one mixed runner.** Review CarbonLib's four typed opens and network fetch's browser launch. Preserve the latter's log cursor immediately before dispatch. Require a new matching window or process and stop on an unexpected modal. Audit the legacy scenario driver even if the modern journey passes.
-- [ ] **Consolidate repeated setup.** Six hosted OpenGL sites, the API GL installer and the OpenGL correctness tool each have a 0.7 s wait before Cmd-O. Share the readiness and failure checks while retaining different end conditions for installers, short-lived probes and persistent apps. All six API compatibility runners also catch FinderOpenError and send Return then Escape. Inject an unrelated dialog and require no confirmation without identifying the intended dialog.
-- [ ] **Preserve stronger local checks.** Keep game census parent WindowPtr checks and modifier cleanup. The file mapping probe has no window by design, so keep its stopped-disk receipt. Preserve Photoshop's Cmd-O measurement boundary, audio pre-play interval and input fidelity tests. Compare before and after without adding instrumentation to timed intervals.
-- [ ] **Include packaged and ad hoc paths.** [WebView smoke](https://github.com/khawkins98/SheepStation/blob/a687fb497/SheepStation/test/webview/specs/smoke.spec.ts) sends command plus 0x1f at 1845 (Exchange), 2232 (optical), 4516 (Software Center) and 4534 (Firefox). Preserve SDL input, paired key and foreground checks where present. Test wrong ownership and stale log entries. For the inspector, reconcile `AGENT-API.md` line 285 with `sse2e/inspect_ui.py` lines 721-742. Test authorized native overlays without VNC, offline input and explicit refusal for an unowned session.
-- [ ] **Finish classification before retirement.** Trace remaining entry points and conditional branches. Audit dynamic chords, menu shortcuts, coordinate interactions, shell wrappers and application-specific waits separately. Recheck direct and inherited paths after each migration. Keep the inventory open until every workflow has a disposition and relevant evidence.
+The [initial inventory](https://github.com/khawkins98/SheepStation/issues/289#issuecomment-8151902847)
+at [a687fb497](https://github.com/khawkins98/SheepStation/tree/a687fb497) found
+43 direct runners (20 helper-only, 18 mixed and five literal-only), 12 delegates
+and 29 to trace. Two of the 29 also delegate. The original Python line numbers
+below are for finding old behaviour, including retired code. A literal shortcut
+can also operate inside an app, as in [Photoshop launch and document Open](https://github.com/khawkins98/SheepStation/blob/a687fb497/SheepShaver/e2e/run_bench_suite.py#L758-L774).
+The four original [WebView calls](https://github.com/khawkins98/SheepStation/blob/a687fb497/SheepStation/test/webview/specs/smoke.spec.ts)
+were at 1845, 2232, 4516 and 4534.
 
 <details><summary>Python call sites by file and line (59 files)</summary>
 
@@ -87,7 +85,7 @@ Paths relative to SheepShaver. Scan tracked Python under e2e and tools, excludin
 
 <details><summary>Delegated paths and remaining E2E runners</summary>
 
-| Caller | Line and route to verify |
+| Caller | Line and conditional route |
 |---|---|
 | `e2e/run_appleworks_ab.py` | 135 to appleworks_smoke |
 | `e2e/run_german_kchr_922.py` | 366 to input_ux_922 launch from TestOut |
@@ -108,35 +106,87 @@ Paths relative to SheepShaver. Scan tracked Python under e2e and tools, excludin
 
 ## Migration ledger for [#289](https://github.com/khawkins98/SheepStation/issues/289)
 
-The inventory workstream rechecked the baseline against `466bf192e`. **43 direct,
+This is a source review against `466bf192e`. **43 direct,
 14 delegated, 27 without a Finder Open of their own** account for all 84 tracked
-`SheepShaver/e2e/run_*.py` files. The tables above preserve the original source
-locations. The rows below supply dispositions, owners and controls for those
-locations. All batches belong to the single guest-observability PR. Until a
-row links a live result, its status is **static review only, live UNMEASURED**.
-Each delegated entry follows its named callee's batch, including negative
-controls. An inherited change is pending verification until exercised by that
-caller.
+`SheepShaver/e2e/run_*.py` files. The baseline AST scan matched all 59 original
+Python files, including seven support modules and nine tools. The integrated
+diff edits 31 of the 43 direct runners and one delegate (Metal A/B). Code
+changes alone cannot verify the other 13 delegates or the 12 unchanged direct
+runners. The new observation probe is an additional diagnostic.
+
+Each row names the responsible workstream. **Changed** means the caller changed.
+**Inherited** means the caller still uses a shared helper. **Retained** identifies
+a local check or protected measurement boundary. **Pending** identifies work
+still open on #289. Delegates follow the corresponding callee's row. Unless a
+separate live receipt identifies the caller and arm, both the positive and
+negative live comparisons remain **UNMEASURED**. Test references identify
+offline cases to run, without claiming their results on this integration tip.
+Use the same medium, profile, VM policy, actual VM state and input transport for
+each comparison. Keep the final PR and evidence links together on #289.
 
 ### Workflows with Open
 
-Names omit `run_` and `.py`. The two shared APIs apply to every named helper
-call above. Mixed workflows also need review of their local dispatches.
+Names omit `run_` and `.py`. Test names omit `SheepShaver/e2e/tests/test_`
+and `.py` unless another directory is given. Source links point into the same
+checkout. The original call-site table above lists each launch, wait or shortcut.
 
-| Workstream | Workflow or module | Mechanism and intended replacement | Required evidence or protected boundary |
+| Workstream | Workflow | Implementation and controls | Offline evidence and outstanding checks |
 |---|---|---|---|
-| Shared | sse2e/finder, uidump, finder_open_smoke | Type-to-select and settle, then Open. Recheck Finder focus and front parent where observable, reject blockers and require a fresh transition for waits. | Closed target opens. Same-title stale window, wrong parent, dropped Open and modal must fail independently. |
-| Product | appleworks_install, appleworks_smoke, apps_922, mixedmode_live_922, isa_conformance | Shared helpers and pointer-checked typing. Preserve exact window checks and wait for app or expected installer UI. | Wrong foreground must stop dispatch. Require each app's own result or readback. |
-| Product | carbonlib_install, native_atapi_install, siliconsheep_install, siliconsheep_exchange_disk, siliconsheep_optical, siliconsheep_shared_folder, software_stage | Replace timed folder navigation with observed transitions. Reuse installer wrapper. | Check installer identity before accepting controls. Copy and remount need independent data witnesses. Optical selection fallback at siliconsheep_install:226 remains ambiguous and needs its own visual check. |
-| Product | powerbook_battery_check, newworld_persistence, newworld_virtual_memory, newworld_922_coexistence, sse2e/hilite | Check panel, volume or Appearance before input. Retain menu verification for selection-only at coexistence:339. | Exercise wrong volume and verify panel state after reboot where applicable. A desktop menu alone cannot identify selection. |
-| Network | net_fetch_922, net_vde_922, net_vde_recovery_922, printer_922, sheepssl_922, vde_guest_ui | Typed browser, utility or probe launch. Check Finder before dispatch and preserve fresh log cursor immediately before input. | Reject stale APP lines and unexpected dialogs. Keep fetch, recovery and spool receipts. |
-| Devices | guest_layout_fidelity, input_ux_922, native_gestures_922 | Harden TestOut launch only. | Keep physical keys, gestures and their delivery witnesses intact. |
-| Graphics | ati_pixel_witness, display_baseline, display_mode_matrix, host_opengl_pixel, qd_accel_suite, qd_dispatch_probe, qd_pattern_measure_922, sheepstation_hosted_opengl, sheepstation_w3_qualification | Shared navigation plus raw installer and probe starts. Consolidate common pre-dispatch checks across the six hosted launches. | Require new per-probe output for short-lived apps. Check installer UI separately. Keep pixel tests and VM seed parity. |
-| Workloads | audion_workload, bench_suite, cinebench_ab, fc_discover, fractal_carbon_workload, newworld_benchmark, newworld_workload, quake3_demo, sse2e/scenario | Check setup before timing. Include legacy VNC launch and modern journey. | Preserve audio pre-play interval, launch timers and external render checks. bench_suite:761 launches Photoshop, 768 is Photoshop's own Open and needs its dialog. |
-| Workloads | photoshop_smoke, sse2e/photoshop_finder, sse2e/photoshop_workload | Check restored Finder parent before launching. Preserve WindowPtr binding. | No added probes between open_started and first modal. photoshop_workload:1828 opens an image inside Photoshop. Verify its Open dialog. photoshop_finder:951 records evidence only. |
-| Tooling | All six tools/api-compat entries above, tools/guest-testbench/run_opengl_correctness_922 | Share tested setup for GL and application starts. Refuse generic Return/Escape recovery on unidentified UI. | Inject unrelated dialog, retain per-suite independent reports. |
-| Tooling | tools/diagnostics/ss-rage128ps-game-census, tools/guest-file-mapping-probe/run_acceptance | Keep stronger parent and modifier guards, reuse shared checks for navigation. | Reject wrong parent. No visible window for mapping probe, require stopped-disk receipt. |
-| WebView | SheepStation/test/webview/specs/smoke.spec.ts at the four lines above | Preserve paired SDL input and check guest ownership on Exchange, optical and UnClassic. | Reject stale logs, check mounted-volume window or copy, Software Center catalog and Firefox pixels. |
+| Shared | [finder](../../SheepShaver/e2e/sse2e/finder.py) | **Changed**. `_dispatch` samples the active parent before and after typing, checks pointer, owner or Finder menu, nonce and ticks, and takes an optional log cursor immediately before Open. `dispatch_open` leaves outcome verification to callers. `open_item(reopen=True)` requires a transition. | [finder tests](../../SheepShaver/e2e/tests/test_finder.py) exercise lost focus, ambiguous context, a temporary utility window, wrong app and an unchanged same-title target. A matching title without `reopen` may intentionally return an existing window. |
+| Shared | [uidump](../../SheepShaver/e2e/sse2e/uidump.py), finder_open_smoke | **Changed**. Qualified waits and container reissues call `_confirm_open_context`. Smoke now checks the clicked pointer before Close and waits for absence, then checks real and missing targets. | `uidump_foreground`, `finder_open_reissue`, `success_shutdown`. Plain waits still lack the qualified recheck. The smoke's missing-item control differs from suppressing Open. |
+| Product | appleworks_smoke, apps_922, mixedmode_live_922 | **Changed**. AppleWorks folder and app plus Sound use dispatch-time cursors. SimpleText keeps pointer-bound input and records the Open boundary. MixedMode now requires its application UI. | `appleworks_smoke`, `apps_922`, `wp3_stage1`. Recheck a missing folder, stale APP event and unrelated modal on each affected journey. |
+| Product | [carbonlib_install](../../SheepShaver/e2e/run_carbonlib_install.py), powerbook_battery_check | **Changed**. CarbonLib verifies volumes, owner and live buttons. Its custom empty non-dialog installer panel still receives Return and a repaint allowance. System Profiler checks Apple Menu Items as parent. | `carbonlib_install` rejects stale panels and wrong buttons. `uidump_foreground` covers sleep recovery. Confirm installer completion and persistence independently. |
+| Product | siliconsheep_install, siliconsheep_exchange_disk, siliconsheep_shared_folder, siliconsheep_optical, native_atapi_install | **Inherited**, conditional on `uidump.foreground_snapshots()`. Exchange and shared folder enter that scope explicitly. The installer wrapper forwards to `finder_open_and_wait`. An armed environment alone does not establish a qualified read. | `shared_folder_convergence`, `native_atapi_install`, `installer_canary`. Verify authority for each route, copy, remount and wrong sibling. The installer optical selection fallback at 226 can match a namesake HDD. |
+| Product | isa_conformance, newworld_922_coexistence, newworld_persistence, sse2e/hilite | **Inherited**. ISA and coexistence call Finder helpers. Persistence and Appearance depend on UIDump. Coexistence:339 observes desktop menu state after typing without identifying selection. | `persistence`, `hilite_persistence`. Check wrong volume, actual document readback and the selected colour after reboot. |
+| Network | net_fetch_922 | **Changed**. Use literal slash on the native transport. [launch_ie5](../../SheepShaver/e2e/run_net_fetch_922.py#L701) already compares qualified owners, window pointers, ticks and nonces around selection and takes the log cursor at Cmd-O. Its folder helper inherits the shared change. | `net_fetch_922` exercises qualified navigation, launch and persistent snapshot refusal. Verify the fetch and exclude a stale browser event. |
+| Network | net_vde_recovery_922, printer_922, sheepssl_922, vde_guest_ui | **Changed**. OtNet, Setup, Netscape and VDE launches use guarded dispatch. Printer identifies the live Print Test Page button and result dialog. | `net_vde_recovery_922`, `printer_922`, `sheepssl_922`. Check wrong controls and retain recovery, spool and network receipts. |
+| Devices | input_ux_922, native_gestures_922, guest_layout_fidelity | **Changed** TestOut launch in the first two. **Inherited** UIDump waits in layout fidelity. Keep physical gestures and actual keyboard output as the subjects of the tests. | `input_ux_922`, `success_shutdown`. Exercise lost input and check the guest-written filenames on the layout arm. |
+| Graphics | display_baseline, display_mode_matrix, host_opengl_pixel, qd_accel_suite, qd_dispatch_probe, qd_pattern_measure_922, sheepstation_hosted_opengl, sheepstation_w3_qualification | **Changed**. Six hosted launches, W3, Memory setup and short-lived probes now use guarded dispatch or named app readiness. **Inherited** for ati_pixel_witness. | `display_mode_dispatch` checks delivery and stale log rejection. `qd_accel_contracts` covers QD contracts. Still require a fresh per-probe receipt, exact installer UI and independent pixel evidence. |
+| Workloads | bench_suite, cinebench_ab, fc_discover, newworld_benchmark, quake3_demo, sse2e/scenario | **Changed**. Shared CINEBENCH setup, iMovie same-title reopen, exact E2E Apps volume and guarded application dispatch. CINEBENCH binds the launch lease. **Inherited** for audion_workload and fractal_carbon_workload. | `bench_suite`, `cinebench_lease`, `success_shutdown`, `workload_front_window`, `quake3_demo`. Verify render and audio results separately. Measure any extra host lease-check cost during frame polling. |
+| Workloads | newworld_workload, photoshop_smoke, sse2e/photoshop_finder, sse2e/photoshop_workload | **Changed**. Legacy and journey paths check Finder before timed typing and set cursors at Open. Photoshop checks the folder before profiling. **Retained** dispatch within measured intervals, private Unix and VM-on guards, and document Open inside Photoshop. | `newworld_workload`, `workload_pinball_snapshot_retry`, `photoshop_finder_open`. Check dropped input without shifting the audio pre-play interval or first-modal boundary. The VM-on evidence dictionary also contains a shortcut literal. |
+| Tooling | [API compatibility](../../SheepShaver/tools/api-compat/) (all six), guest-testbench/run_opengl_correctness_922 | **Changed**. Removed blanket Return/Escape after launch failures. GL installation and correctness launches use guarded dispatch. | `SheepShaver/tools/tests/test_api_compat*.py` and `test_opengl_correctness.py` cover result parsing and correctness. Exercise unrelated dialogs on each runner. |
+| Tooling | diagnostics/ss-rage128ps-game-census, rage128ps_metal_ab | **Retained** parent WindowPtr verification, scaled pacing and modifier release. **Changed** Metal's stale census script path. | `run_rage128ps_metal_ab` and `SheepShaver/tools/tests/test_rage128ps_census_guest_exit.py`. Check optical namesake and displaced parent. Census still takes its folder event cursor before typing. |
+| WebView | [smoke.spec.ts](../../SheepStation/test/webview/specs/smoke.spec.ts) | **Changed**. Exchange, optical, Software Center and Firefox share `openFromFinder`. `finderContext` checks parent, pointer, qualified ownership, nonce and ticks. Exchange and optical slice logs at dispatch. Duplicate and Eject recheck context. | [guest-ui-snapshot.test.ts](../../SheepStation/test/webview/guest-ui-snapshot.test.ts) tests the guard. Verify paired SDL keys, wrong ownership, stale logs, copy, mount and application pixels in packaged runs. |
+
+### Follow-up dispatch review
+
+Nine baseline calls used bare `uidump.finder_open`. Eight moved to guarded
+dispatch. The remaining call supports legacy configurations. Each batch still
+needs paired live verification on #289.
+
+| Workstream | Baseline source under SheepShaver | Implementation and evidence |
+|---|---|---|
+| Product | e2e/run_appleworks_install.py:46, e2e/run_software_stage.py:214 | **Changed**. Require the active parent. Reset optical and launch cursors for staged software. See test_finder_dispatch_consumers and test_appleworks_install. |
+| Network | e2e/run_net_vde_922.py:243 | **Changed**. Guard AppleTalk and retain the modeless Connect via witness. See test_net_vde_922. |
+| Product | e2e/run_newworld_virtual_memory.py:479,557 | **Changed**. Bind to the System Folder or Control Panels pointer under the existing deadline. See test_newworld_virtual_memory. |
+| Workloads | e2e/sse2e/photoshop_finder.py:1366 | **Changed**. Guard the VM-on and foreground-enabled paths. Legacy navigation without qualified menus retains leased keys and the subsequent front-window wait. See the 9.2.1 case in test_photoshop_finder_open. |
+| Tooling | tools/guest-file-mapping-probe/run_acceptance.py:639,891,1286 | **Changed**. Share guarded Memory navigation and verify setup for the windowless probe. Preserve the stopped-disk receipt. See adjacent test_acceptance and test_receipt. |
+
+### Live evidence on the integration series, 2026-12-28
+
+* Finder Open smoke on the legacy Mac OS 8.6 Internal Edition ISO, ROM v1.1,
+  converged in 3.9 s before and 3.7 s after. The nonexistent target failed
+  with screen context in 10.0 and 9.9 s. One comparison cannot establish speed.
+* SimpleText on disk-apps-922, v02.28, native NVRAM, VM started, agent
+  unarmed (152647.34637) saved the expected 35 bytes, quit to Finder and
+  shut down cleanly. The stopped disk supplied the content witness.
+* [Paired Finder trials](FINDER-SELECTION-SPIKE.md) include VM-on and
+  VM-off, a suppressed Open and a disabled-agent control.
+* Network fetch on the same 9.2.2 medium reached IE5. The native transport
+  rejected the old slash alias. After correction (153109.52516) the expected
+  URL was visible, TCP reached the guest fixture port and IE reported a
+  connection failure. No nonce GET reached the server. **FAIL**, VM unmeasured.
+  Slirp refuses guest access to host loopback by default. Keep this policy.
+* AppleWorks and Photoshop retries exposed transient utility windows and
+  APP vetoes under load. A refused dispatch is a failure, even with a
+  correct folder visible afterward. Both paths retain independent checks.
+
+### Inspection and supporting interfaces
+
+* [The inspector](../../SheepShaver/e2e/sse2e/inspect_ui.py) exposes a shared record, readable output, JSON and native overlays. `inspect_ui` covers refused attachments, absent state and frame binding. [Agent examples](../../SheepShaver/e2e/AGENT-API.md) describe the separate cooperative read.
+* The Python and Rust RPC clients expose the diagnostic selection read. `guest_agent_rpc`, `SheepShaver/src/guest_agent_bridge_test.cpp` and `SheepShaver/tools/tests/test_gate_verdict_boundaries.py` cover wire and trust limits. No MCP authority is added.
+* [The diagnostic probe](../../SheepShaver/tools/diagnostics/finder-observation.py) exercises paired observations, ambiguous input and a deliberately suppressed Open. Its timing and test keystrokes are experimental controls. Its presence does not establish recipient reliability.
+* `sse2e/driver.py`, `menus.py` and `file_dialog.py` retain their existing semantic controls. See `menus` and `file_dialog` tests. This Open audit does not certify every coordinate or readiness wait in ad hoc scripts, CI wrappers or dialog journeys.
 
 ### Other runner dispositions
 
@@ -158,7 +208,7 @@ control or delegates responsibility at the specified boundary.
 ### Regression check and limits
 
 Run `python3 -m pytest tests/test_finder_open_inventory.py` from
-`SheepShaver/e2e` with the harness environment. The inventory test compares
+`SheepShaver/e2e` with the harness environment. At the reviewed revision the guard lists 18 literals across 17 entries, including one evidence field. It also checks the three remaining calls to the low-level helper, including both internal UIDump calls with conditional or required context checks. The inventory test compares
 raw shortcut counts per Python function and WebView file, including assignments
 and keyword arguments. Remove retired entries and document each addition
 here. Fixtures separate Finder launch from in-app Open and intentional input.
