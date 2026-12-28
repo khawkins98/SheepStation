@@ -1750,10 +1750,10 @@ pub(crate) fn force_stop_vm_for_state(
             start(escalation);
         }
     });
-    // WHY: drop `state.running` before notifying MCP, because `on_vm_stopped_or_restarted`
-    // invokes `backend.sync_chrome_indicator` -> `with_borrowed_rpc`, which re-locks
-    // `state.running` on the same thread and permanently self-deadlocks (caught in RC4 J2
-    // `Suspend & Close`). Signaling before dropping keeps `vm.child` pinned against PID reuse.
+    // WHY: drop `state.running` before notifying MCP. Its cleanup thread re-locks `state.running`
+    // (`backend.sync_chrome_indicator` -> `with_borrowed_rpc`), so holding it here would make this
+    // call sit out the cleanup's bounded wait. Signaling before dropping keeps `vm.child` pinned
+    // against PID reuse.
     state.mcp.on_vm_stopped_or_restarted(id);
     state.mcp_frame_tracker.clear(id);
     signal_result
