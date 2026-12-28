@@ -19,9 +19,11 @@
 #include "webview_broker.h"
 
 #include <atomic>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,7 +52,6 @@ static std::atomic<int> g_sock_fd{-1};
 static std::atomic<int> g_wake_pipe_w{-1};
 static pid_t g_parent_pid = -1;
 static bool g_allow_loopback = false;
-static uint32_t g_next_tab_id = 1;
 static uint32_t g_next_shm_gen = 1;
 
 static NSUUID *profile_uuid_from_id(const std::string &profileId) {
@@ -469,9 +470,15 @@ static double MonotonicMs() {
 }
 
 - (BOOL)allocAndMapShmWidth:(uint32_t)w height:(uint32_t)h outFd:(int *)outFd outSize:(size_t *)outSize {
-	char name[64];
-	std::snprintf(name, sizeof(name), "/sswv-%ld-%u-%u",
-	              static_cast<long>(::getpid()), _tabId, g_next_shm_gen++);
+	char name[32];
+	int n = std::snprintf(name, sizeof(name), "/sw%x-%x-%x",
+	                      static_cast<unsigned>(::getpid()),
+	                      static_cast<unsigned>(_tabId),
+	                      static_cast<unsigned>(g_next_shm_gen++));
+	assert(n > 0 && static_cast<size_t>(n) < 32u);
+	if (n <= 0 || static_cast<size_t>(n) >= sizeof(name)) {
+		return NO;
+	}
 	int fd = -1;
 	void *map = nullptr;
 	size_t total = 0u;
@@ -670,7 +677,6 @@ static double MonotonicMs() {
 @property (nonatomic, assign) BOOL terminating;
 @property (nonatomic, assign) BOOL finishedTerminate;
 @property (nonatomic, strong) NSTimer *pumpTimer;
-@property (nonatomic, strong) NSTimer *mediaPollTimer;
 @property (nonatomic, assign) double lastMediaCheckMs;
 - (instancetype)initWithDataStore:(WKWebsiteDataStore *)dataStore persistent:(BOOL)persistent;
 - (void)startTimers;
@@ -792,9 +798,14 @@ static double MonotonicMs() {
 			}
 			uint32_t vrc = wv_validate_url(p + 12, ulen, g_allow_loopback);
 			if (vrc != WV_OK) { send_simple_status(fd, type, vrc); return; }
-			if (_tabs.count >= NS_WEBVIEW_MAX_TABS) { send_simple_status(fd, type, WV_ERR_LIMIT); return; }
-
-			uint32_t tabId = g_next_tab_id++;
+			uint32_t tabId = 0;
+			for (uint32_t cand = 1; cand <= NS_WEBVIEW_MAX_TABS; ++cand) {
+				if (_tabs[@(cand)] == nil) {
+					tabId = cand;
+					break;
+				}
+			}
+			if (tabId == 0) { send_simple_status(fd, type, WV_ERR_LIMIT); return; }
 			WVTab *tab = [[WVTab alloc] initWithId:tabId width:w height:h dataStore:_websiteDataStore];
 			int shmFd = -1;
 			size_t shmSize = 0;
@@ -1213,8 +1224,19 @@ int main(int argc, char **argv) {
 		for (int i = 1; i < argc; ++i) {
 			if (std::strcmp(argv[i], "--sock") == 0 && i + 1 < argc) {
 				sockPath = argv[++i];
-			} else if (std::strcmp(argv[i], "--parent-pid") == 0 && i + 1 < argc) {
-				g_parent_pid = static_cast<pid_t>(std::strtol(argv[++i], nullptr, 10));
+			} else if (std::strcmp(argv[i], "--parent-pid") == 0) {
+				if (i + 1 >= argc) {
+					std::fprintf(stderr, "sheepstation-web-helper: --parent-pid requires a value\n");
+					return 2;
+				}
+				errno = 0;
+				char *end = nullptr;
+				long v = std::strtol(argv[++i], &end, 10);
+				if (errno != 0 || !end || *end != '\0' || v <= 1 || v > INT32_MAX) {
+					std::fprintf(stderr, "sheepstation-web-helper: invalid --parent-pid\n");
+					return 2;
+				}
+				g_parent_pid = static_cast<pid_t>(v);
 			} else if (std::strcmp(argv[i], "--profile-id") == 0) {
 				if (i + 1 >= argc) {
 					std::fprintf(stderr, "sheepstation-web-helper: --profile-id requires a value\n");

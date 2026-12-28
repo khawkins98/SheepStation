@@ -687,6 +687,7 @@ export async function handleAppSettingsAction(
     }
 
     case "host-webview-refresh":
+      if (store.hostWebViewBusy) return true;
       await refreshHostWebViewAppSettings();
       store.requestRender();
       return true;

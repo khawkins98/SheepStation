@@ -275,7 +275,7 @@ WebViewReply WebViewBroker::open_tab(uint16_t w, uint16_t h, const char *url, ui
 	uint32_t out_h = rd_u32_le(rsp + 12);
 	uint32_t shm_size = rd_u32_le(rsp + 16);
 	/* Validate dimensions BEFORE computing ns_shm_total_bytes(), then fstat before mmap. */
-	if (tab_id == 0 || !valid_dims(out_w, out_h) ||
+	if (tab_id == 0 || tab_id > NS_WEBVIEW_MAX_TABS || !valid_dims(out_w, out_h) ||
 	    !ns_shm_validate_fd(shm_fd, out_w, out_h, NS_WEBVIEW_MAX_W, NS_WEBVIEW_MAX_H, shm_size)) {
 		::close(shm_fd);
 		best_effort_close_tab_locked(tab_id);
@@ -440,6 +440,7 @@ WebViewReply WebViewBroker::resize(uint16_t tab_id, uint16_t w, uint16_t h) {
 		unmap_tab_locked(*slot);
 		*slot = TabSlot{};
 		best_effort_close_tab_locked(tab_id);
+		if (!has_active_tabs_locked()) shutdown_helper_locked(true);
 		return make_err(WV_ERR_INTERNAL);
 	}
 	void *map = ::mmap(nullptr, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
@@ -448,6 +449,7 @@ WebViewReply WebViewBroker::resize(uint16_t tab_id, uint16_t w, uint16_t h) {
 		unmap_tab_locked(*slot);
 		*slot = TabSlot{};
 		best_effort_close_tab_locked(tab_id);
+		if (!has_active_tabs_locked()) shutdown_helper_locked(true);
 		return make_err(WV_ERR_INTERNAL);
 	}
 

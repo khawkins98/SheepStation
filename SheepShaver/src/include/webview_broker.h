@@ -119,12 +119,12 @@ inline bool wv_is_loopback_host(const std::string &raw_host) {
 	if (::inet_aton(h.c_str(), &a4) == 1) {
 		uint32_t ip = ntohl(a4.s_addr);
 		uint32_t first = (ip >> 24) & 0xFFu;
-		return first == 127u || ip == 0u;
+		return first == 127u || first == 0u;
 	}
 	if (::inet_pton(AF_INET, h.c_str(), &a4) == 1) {
 		uint32_t ip = ntohl(a4.s_addr);
 		uint32_t first = (ip >> 24) & 0xFFu;
-		return first == 127u || ip == 0u;
+		return first == 127u || first == 0u;
 	}
 	return false;
 }

@@ -612,6 +612,32 @@ int main() {
 		WV_CHECK(wait_for_pid_gone(second_pid, 3000), "helper exited after reset");
 		std::printf("[test] PASS: lazy respawn + multi-tab close + reset_on_guest_restart reaped helper pid=%d\n",
 		            static_cast<int>(second_pid));
+
+		/* Regression: keep Tab 1 open and open/close 12 additional tabs in a row;
+		 * every returned tab_id must be reused within [1..NS_WEBVIEW_MAX_TABS]. */
+		WebViewReply keep_open = broker.open_tab(320, 240, url.c_str(), static_cast<uint32_t>(url.size()));
+		WV_CHECK(keep_open.d0 == WV_OK && keep_open.d1 >= 1 && keep_open.d1 <= NS_WEBVIEW_MAX_TABS,
+		         "tab reuse anchor tab_id in [1..NS_WEBVIEW_MAX_TABS]");
+		uint16_t anchor_id = static_cast<uint16_t>(keep_open.d1);
+		pid_t reuse_pid = broker.helper_pid_for_test();
+		WV_CHECK(reuse_pid > 0, "tab reuse helper running");
+		for (int iter = 0; iter < 12; ++iter) {
+			WebViewReply extra = broker.open_tab(320, 240, url.c_str(), static_cast<uint32_t>(url.size()));
+			WV_CHECK(extra.d0 == WV_OK && extra.d1 >= 1 && extra.d1 <= NS_WEBVIEW_MAX_TABS &&
+			         extra.d1 != anchor_id,
+			         "reused tab_id in [1..NS_WEBVIEW_MAX_TABS] and distinct from anchor");
+			uint16_t extra_id = static_cast<uint16_t>(extra.d1);
+			uint32_t st_flags = 0, st_seq = 0;
+			std::string st_json = get_state_json(broker, extra_id, st_flags, st_seq);
+			WV_CHECK(!st_json.empty() && st_json.find("\"w\":320") != std::string::npos,
+			         "reused tab get_state succeeds");
+			WV_CHECK(broker.close_tab(extra_id).d0 == WV_OK, "reused tab close_tab succeeds");
+		}
+		WV_CHECK(broker.close_tab(anchor_id).d0 == WV_OK, "anchor tab close_tab succeeds");
+		WV_CHECK(broker.helper_pid_for_test() == -1, "tab reuse helper cleared after anchor close");
+		WV_CHECK(wait_for_pid_gone(reuse_pid, 3000), "tab reuse helper exited after anchor close");
+		std::printf("[test] PASS: tabId reuse across 12 open/close cycles within [1..%u]\n",
+		            static_cast<unsigned>(NS_WEBVIEW_MAX_TABS));
 	}
 
 	/* 3. End-to-end cookie persistence: ephemeral (default) vs opt-in persistent profile. */
