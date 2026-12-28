@@ -772,8 +772,7 @@ describe("SheepStation surface tour", () => {
       await switchToSurface(".app-settings-shell", "App Settings");
       await waitShown(".app-settings-shell", 20_000);
       // Asserted before it is photographed: a blank capture must fail the run, not pose as
-      // evidence. All three groups have to be present, because the whole point of the window
-      // is that it is where these three now live.
+      // evidence. Check the complete ordered list of app-global settings.
       await $("#app-setting-expert-mode").waitForExist({ timeout: 10_000 });
       const appSettingsHeadings = await browser.execute(() =>
         Array.from(document.querySelectorAll(".app-settings-shell h3"))
@@ -782,6 +781,7 @@ describe("SheepStation surface tour", () => {
       expect(appSettingsHeadings).toEqual([
         "UnClassic Linux Runtime",
         "Automation (MCP)",
+        "Host Web Service",
         "Emulator engine",
         "Expert mode",
         "Where your Macs are kept",
