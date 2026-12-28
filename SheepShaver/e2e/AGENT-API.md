@@ -359,6 +359,21 @@ for `--passive` to omit the memory read. Inspect the private
 means no comparison was possible. Exit zero alone says nothing about agreement.
 The pixel reference is specific to this fixture, view and screen geometry.
 
+To stress a scrolling folder, add `--children 96` to the passive command.
+Sizes 33, 64 and 96 exercise the larger array layouts. Each repetition
+opens the last, first and middle numbered folder by name and checks the
+active child window independently. The runner closes that child and waits
+for the original volume before the next dispatch. `memory_matches` compares
+the observed count and single selected name with the fixture. The three-item
+highlight trial also compares IDs. A match does not establish an atomic
+selection or volume identity.
+
+The reader needs current-boot VM receipts. On the VM-declined arm it
+also requires the measured 256 MiB RAM layout. The VDE runner already
+checks generation-specific VM Gestalt after Restart. Other runners lacking
+a current VM witness report `unsupported-context` with reason `vm-policy`.
+Never substitute a prior boot's selection or switch memory ranges on failure.
+
 ## Open an item from a known parent
 
 Use an existing owned UiDriver. This example assumes Zprobe is open in

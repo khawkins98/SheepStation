@@ -29,10 +29,10 @@ on the first arm failed and supplied no selection evidence.
   visible for independent pixel verification. Catalog checks cannot
   validate invisible highlights.
 * The [decoder](../../SheepShaver/e2e/sse2e/finder_memory.py) accepts
-  1 to 32 entries with consistent sizes, backlinks, identities, names
+  1 to 96 entries with consistent sizes, backlinks, identities, names
   and highlight evidence. It rejects empty arrays. A complete nonempty
   array with zero highlighted children is different from an unreadable
-  directory. Two passes use at most 140 reads of at most 388 bytes each.
+  directory. Two passes use at most 396 reads of at most 388 bytes each.
   Equality cannot detect a change that reverted between samples.
 * The [two E2E pilots](../../SheepShaver/e2e/AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
   retain physical input and independent outcomes. Memory neither causes
@@ -42,6 +42,45 @@ on the first arm failed and supplied no selection evidence.
   The two-second read budget is also capped at half the remaining action
   budget. Lease verification can overrun it. A fresh focus check and the
   original action deadline still apply.
+
+## Larger directories and VM receipts
+
+The next two 9.2.2, v02.28 boots used private disk-apps-922 clones and
+an optical fixture with Amber, Blue and Coral containing 33, 64 and
+96 numbered folders. The private probe captured initial state, Box01
+and Select All in each directory. It compared identities against the
+stopped catalog. Only nine icons per directory were visible. Their
+highlight regions changed by 1,137 grayscale pixels per selected icon.
+The remaining selection bits lack independent visual confirmation.
+
+| Children | T+12 | L capacity | L+4 | VM started (195920.56609) | VM declined (200219.74728) |
+|---|---|---|---|---|---|
+| 33 | 132 | 192 | 144 | 0, 1, 33 | 0, 1, 33 |
+| 64 | 256 | 448 | 268 | 0, 1, 64 | 0, 1, 64 |
+| 96 | 384 | 448 | 396 | 0, 1, unknown | 0, 1, 96 |
+
+Eight complete VM-on samples matched 483 child identities. All nine
+VM-off samples matched 579. The private probe reread the anchors and
+highlight flags, not every byte. Both guests shut down cleanly. One RPC
+refused a 400-byte child read during Coral Select All. Discarding all
+95 other records was essential. Replaying a static capture tests decoding
+only. Live dispatch rereads every record, with a shared deadline and
+a maximum of 82,840 payload bytes across both passes. The deadline and
+the rejection of partial arrays apply at every size.
+
+On VM-off the original low address band missed large arrays. The additional
+observed bands have 64 KiB boundaries. No read can span an unsampled gap.
+They apply only after a hybrid state, an explicit VM decline and a 256 MiB
+physical-memory receipt. On VM-on the reader requires current StartVM
+evidence. The VDE pilot can also use its existing matching-generation
+Gestalt parser after Restart. A reset in progress or inconsistent receipts
+leave selection unknown. No configuration is chosen by trying pointers.
+
+The opposite view pairings on `9cd6482c8` also matched 12/12 VM-on list
+and 12/12 VM-off icon comparisons over two cycles each. Before and after
+frames are now retained separately and compared pixel by pixel within
+the regions. The median observation times were 206 and 328 ms respectively,
+excluding the bracketing UI snapshots. Timing varied with host contention.
 
 ## Method and scope
 
