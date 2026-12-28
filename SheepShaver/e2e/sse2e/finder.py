@@ -1172,7 +1172,7 @@ def _focus_token(snap: uidump.Snapshot):
 
 
 def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
-              snapshot_timeout, cursor=None):
+              snapshot_timeout, cursor=None, shadow=None):
     """Check for focus loss during type-to-select. Callers verify the effect."""
     def refuse(reason):
         message = f"Finder Open refused for {text!r}: {reason}"
@@ -1208,6 +1208,21 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
             or type(after.raw.get("ticks")) is not int or type(before.raw.get("ticks")) is not int
             or after.raw["ticks"] < before.raw["ticks"]):
         refuse(f"stale or changed focus {token!r} -> {_focus_token(after)!r}")
+    if shadow is not None:
+        # The diagnostic cannot authorize an Open. Keep the existing action
+        # and outcome checks, and re-qualify focus after the extra delay.
+        remaining = deadline - ctx.clock()
+        if remaining <= 0:
+            refuse("no time for Finder observation")
+        record = shadow.sample(ctx.session, after, text, remaining=remaining)
+        remaining = deadline - ctx.clock()
+        if remaining <= 0:
+            refuse("Finder observation exhausted the deadline")
+        fresh = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
+        if (_focus_token(fresh) != token or fresh.nonce in (before.nonce, after.nonce)
+                or type(fresh.raw.get("ticks")) is not int or fresh.raw["ticks"] < after.raw["ticks"]):
+            refuse("stale or changed focus after Finder observation")
+        shadow.report(record)
     # APP transitions during selection cannot witness launch.
     offset = cursor() if cursor else None
     if ctx.clock() >= deadline:
@@ -1222,7 +1237,7 @@ def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float 
                   vnc: Any = None, dump_dir: Path | str | None = None,
                   alive: Callable[[], bool] | None = None,
                   log_fn: Callable[[], str] | None = None,
-                  parent_ptr: str | None = None) -> int | None:
+                  parent_ptr: str | None = None, shadow=None) -> int | None:
     """Dispatch only, for probes with their own modal, disk or log witness.
 
     Return the caller's optional pre-Open log cursor. This does not establish
@@ -1243,7 +1258,7 @@ def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float 
     if clear and token is not None:
         _send_key(ctx, "esc")
     return _dispatch(ctx, before, name, step=step, deadline=deadline, key_delay=key_delay,
-                     select_settle=select_settle, snapshot_timeout=5.0, cursor=cursor)
+                     select_settle=select_settle, snapshot_timeout=5.0, cursor=cursor, shadow=shadow)
 
 
 def open_item(
@@ -1274,6 +1289,7 @@ def open_item(
     guards_pipeline: guards.GuardPipeline | None = None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
+    shadow=None,
 ) -> uidump.Snapshot:
     """Open a volume or folder by type-to-select + ``Cmd-O`` and converge on ``Snapshot``.
 
@@ -1432,7 +1448,7 @@ def open_item(
         attempts += 1
         _dispatch(ctx, current if issue else before, selected_text, step=step,
                   deadline=deadline, key_delay=key_delay, select_settle=select_settle,
-                  snapshot_timeout=snapshot_timeout)
+                  snapshot_timeout=snapshot_timeout, shadow=shadow)
 
         rem_wait = deadline - ctx.clock()
         if rem_wait <= 0:
@@ -1635,6 +1651,7 @@ def open_app(
     guards_pipeline: guards.GuardPipeline | None = None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
+    shadow=None,
 ) -> uidump.Snapshot:
     """Launch an application from Finder and converge on a live ``Snapshot`` predicate.
 
@@ -1695,7 +1712,7 @@ def open_app(
     since_line = _dispatch(
         ctx, before, selected_text, step=step, deadline=deadline, key_delay=key_delay,
         select_settle=select_settle, snapshot_timeout=snapshot_timeout,
-        cursor=lambda: len(ctx.log_fn().splitlines()) if ctx.log_fn else 0,
+        cursor=lambda: len(ctx.log_fn().splitlines()) if ctx.log_fn else 0, shadow=shadow,
     )
 
     rem = deadline - ctx.clock()

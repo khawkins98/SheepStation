@@ -1,0 +1,99 @@
+"""Opt-in Finder memory observation. No input, Apple events or gate verdicts."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass
+
+from . import finder_memory, rpc, session, uidump
+
+
+@dataclass(frozen=True)
+class Observation:
+    status: str
+    selection: finder_memory.Selection | None
+    elapsed_ms: float
+
+    def summary(self, target: str) -> dict:
+        # Keep guest filenames, IDs, memory and addresses out of runner output.
+        record = {"source": "finder-memory", "status": self.status,
+                  "elapsed_ms": self.elapsed_ms}
+        if self.selection is not None:
+            selected = [item for item in self.selection.items if item.selected]
+            record.update(items=len(self.selection.items), selected=len(selected),
+                          exact_name=len(selected) == 1 and selected[0].name == target)
+        return record
+
+
+def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: float) -> Observation:
+    """Read one candidate. Caller must bracket this with matching fresh UI snapshots."""
+    start = time.monotonic()
+    epoch = guest.epoch
+    front = snap.front_window()
+
+    def result(status, selection=None):
+        return Observation(status, selection, round((time.monotonic() - start) * 1000, 2))
+
+    if (guest.profile != "newworld-native-product-v0228" or snap.raw.get("sysVersion") != "9.2.2"
+            or not uidump.qualified_finder_owner(snap) or not snap.nonce or not front
+            or not front.visible or not front.active or front.collapsed or front.suspect
+            or front.is_dialog or snap.raw.get("modalActive") is not False
+            or snap.front_window_is_dialog_record is not False
+            or front.title == "Desktop" or front.window_class != "document"):
+        return result("unsupported-context")
+    ptr = front._d.get("ptr")
+    if not isinstance(ptr, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", ptr):
+        return result("invalid-window")
+
+    def read_bound():
+        # A separate, peer-checked socket keeps a timeout or partial reply from
+        # invalidating the input channel. Never replace GuestSession.attach_rpc().
+        endpoint = rpc.socket_path_from_log(guest.log_text())
+        remaining = deadline - time.monotonic()
+        if endpoint is None or remaining <= 0:
+            return result("unavailable")
+        try:
+            with rpc.RpcClient.connect(endpoint, timeout=remaining) as client:
+                if client.peer_pid() != guest.lease_identity.emulator_pid:
+                    raise session.LifecycleLeaseError("Finder diagnostic RPC peer changed")
+
+                def read(address, length):
+                    return client.diagnostic_read(address, length, deadline=deadline)
+
+                selection = finder_memory.read_selection(read, int(ptr, 16))
+        except finder_memory.SelectionUnknown:
+            return result("unrecognized-layout")
+        except (TimeoutError, rpc.RpcTimeoutError):
+            return result("timeout")
+        except (OSError, rpc.RpcError):
+            return result("unavailable")
+        return result("candidate", selection)
+
+    # Lease checks surround the complete read rather than spawning a verifier
+    # per word. Refusals of lease or peer identity must escape the fallback.
+    observation = guest.action(read_bound)
+    if guest.epoch != epoch:
+        raise session.LifecycleLeaseError("Finder observation crossed Restart")
+    if time.monotonic() >= deadline:
+        return result("timeout")
+    return result(observation.status, observation.selection)
+
+
+class FinderShadow:
+    """Compare with the requested name only. The runner owns the outcome."""
+    def __init__(self, guest: session.GuestSession):
+        self.guest = guest
+        self.epoch = guest.epoch
+
+    def sample(self, owner, snap, target: str, *, remaining: float) -> dict:
+        if ((owner is not self.guest and owner is not self.guest.runner)
+                or self.guest.epoch != self.epoch):
+            raise session.LifecycleLeaseError("Finder observer belongs to another run")
+        deadline = time.monotonic() + min(2.0, remaining / 2)
+        return observe(self.guest, snap, deadline=deadline).summary(target)
+
+    def report(self, record):
+        if self.guest.epoch != self.epoch:
+            raise session.LifecycleLeaseError("Finder observer belongs to another epoch")
+        print("FINDER-SHADOW", json.dumps(dict(record, epoch=self.epoch)), flush=True)

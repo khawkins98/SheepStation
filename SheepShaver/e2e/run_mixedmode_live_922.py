@@ -263,7 +263,7 @@ def run_host_mutant_kills(fields: dict[str, str], *, require_os_922: bool = True
     return killed
 
 
-def _drive_probe(guest: Any, driver: Any) -> dict[str, Any]:
+def _drive_probe(guest: Any, driver: Any, *, shadow=None) -> dict[str, Any]:
     import run_display_baseline as base
     from sse2e import finder, waits
 
@@ -271,7 +271,8 @@ def _drive_probe(guest: Any, driver: Any) -> dict[str, Any]:
         driver, ("TestOut",), focus_desktop=True, timeout=35.0, settle_restore=waits.DEFAULT_RESTORE_SETTLE_S
     )
     launch_offset = len(guest.log_text())
-    finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="MixedMode", timeout=45.0)
+    finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="MixedMode", timeout=45.0,
+                    shadow=shadow)
     deadline = time.monotonic() + 30.0
     match = None
     while time.monotonic() < deadline:
@@ -305,6 +306,7 @@ def run_live(
     probe_bin: Path,
     run_dir: Path,
     keep_clones: bool = False,
+    finder_shadow: bool = False,
 ) -> dict[str, Any]:
     import run_display_baseline as base
     import run_qd_accel_suite as qd
@@ -366,7 +368,10 @@ def run_live(
                     artifacts_dir=run_dir,
                     guard_pipeline=guards.GuardPipeline([guards.DSErrGuard(), guards.DiskRepairGuard()]),
                 )
-                record["probe_focus"] = _drive_probe(guest, driver)
+                from sse2e.finder_shadow import FinderShadow
+                record["probe_focus"] = _drive_probe(
+                    guest, driver, shadow=FinderShadow(guest) if finder_shadow else None
+                )
                 base.exact_lease_identity(slot_run_dir, min_start=invocation_start, require_live=True)
                 shutdown = guest.shutdown(timeout=90.0)
                 record["shutdown"] = shutdown
@@ -446,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--probe-bin", type=Path, default=DEFAULT_PROBE_BIN)
     ap.add_argument("--run-dir", type=Path, required=True)
     ap.add_argument("--keep-clones", action="store_true")
+    ap.add_argument("--finder-shadow", action="store_true",
+                    help="Compare experimental Finder memory before launch (diagnostic only)")
     args = ap.parse_args(argv)
     if not args.probe_bin.is_file():
         print(f"UNMEASURED: probe binary missing at {args.probe_bin}", file=sys.stderr)
@@ -458,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
         probe_bin=args.probe_bin,
         run_dir=args.run_dir,
         keep_clones=args.keep_clones,
+        finder_shadow=args.finder_shadow,
     )
     return 0
 

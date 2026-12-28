@@ -223,7 +223,7 @@ def finder(guest):
     return snapshot(guest, hilite.finder_authenticated, "authenticated Finder")
 
 
-def panel_open(guest, console, volume, artifacts):
+def panel_open(guest, console, volume, artifacts, *, shadow=None):
     # The Apple menu's dynamically populated Control Panels submenu does not
     # appear in the authenticated menu inventory. Open the actual control panel
     # from its Finder folder, qualifying each parent window.
@@ -237,11 +237,12 @@ def panel_open(guest, console, volume, artifacts):
         finder_ui.close_to_desktop(guest, timeout=30, **context)
         for name, parent in ((volume, "Desktop"), ("System Folder", volume),
                              ("Control Panels", "System Folder")):
-            finder_ui.open_item(guest, name, parent_title=parent, timeout=20, **context)
+            finder_ui.open_item(guest, name, parent_title=parent, timeout=20, shadow=shadow if parent != "Desktop" else None,
+                                **context)
     # AppleTalk is a modeless DialogRecord. The generic document waiter rejects
     # dialog records, so authenticate the exact panel and its Connect via control.
     finder_ui.dispatch_open(
-        guest, "AppleTalk", vnc=console, parent_title="Control Panels",
+        guest, "AppleTalk", vnc=console, parent_title="Control Panels", shadow=shadow,
         select_settle=uidump.FINDER_SELECT_SETTLE, log_fn=guest.current_log_slice,
         alive=guest.runner.is_running,
     )
@@ -266,7 +267,7 @@ def check_vm(guest):
     return {"boot": state.to_dict(), "gestalt": evidence, "effective": "on"}
 
 
-def echo_leg(guest, console, private_switch, control, identity, root, result, volume):
+def echo_leg(guest, console, private_switch, control, identity, root, result, volume, *, finder_shadow=False):
     epoch = guest.epoch
     endpoint = control.parent
     label = f"{guest.lease_identity.label}-g{epoch}"
@@ -290,7 +291,9 @@ def echo_leg(guest, console, private_switch, control, identity, root, result, vo
 
         wait_for(attached, 6, "VDE peer did not attach", error=Unavailable)
         check_peer(read_events(events, live=True), label, endpoint)
-        panel = panel_open(guest, console, volume, leg)
+        from sse2e.finder_shadow import FinderShadow
+        panel = panel_open(guest, console, volume, leg,
+                           shadow=FinderShadow(guest) if finder_shadow else None)
         receipt["dserr_panel"] = dserr(guest.current_log_slice(), panel)
         (leg / "panel.json").write_text(json.dumps(panel.raw, indent=2))
         console.capture(str(leg / "panel.png"))
@@ -421,7 +424,8 @@ def run(args, switch):
                 )):
                     raise Unavailable("boot lacked the admitted v02.28 Coherent GMAC/VDE arm")
                 console = guest.attach_console()
-                echo_leg(guest, console, switch_proc, control, identity, root, result, volume)
+                echo_leg(guest, console, switch_proc, control, identity, root, result, volume,
+                         finder_shadow=args.finder_shadow)
                 restarted = restart_from_finder(guest, console)
                 if RESET not in guest.log_text()[:restarted.end_offset] or guest.epoch != 1:
                     raise RuntimeError("restart lacked authentic Cuda RESET")
@@ -431,7 +435,8 @@ def run(args, switch):
                     raise CustodyError("launch changed across Restart")
                 # A same-PID reset invalidates the first generation's console.
                 console = guest.attach_console()
-                echo_leg(guest, console, switch_proc, control, identity, root, result, volume)
+                echo_leg(guest, console, switch_proc, control, identity, root, result, volume,
+                         finder_shadow=args.finder_shadow)
                 if result["generations"][0]["nonce"] == result["generations"][1]["nonce"]:
                     raise CustodyError("Echo challenge was reused")
                 final, result["shutdown"] = shutdown_from_finder(guest, console)
@@ -488,6 +493,8 @@ def main():
     parser.add_argument("--system", type=Path)
     parser.add_argument("--artifact-dir", type=Path, default=session.E2E_DIR / "artifacts" /
                         f"net-vde-922-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}")
+    parser.add_argument("--finder-shadow", action="store_true",
+                        help="Compare experimental Finder memory in each generation (diagnostic only)")
     args = parser.parse_args()
     try:
         switch = prerequisites(args.system)
