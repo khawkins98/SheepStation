@@ -3085,7 +3085,7 @@ records:
     issue: "[#2289](https://github.com/khawkins98/NewSheep/issues/2289)"
     added: "2026-10-02"
     superseded_by: null
-    receipt: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=N at first chain attempt; exit line self_loops= self_refused= cycles_refused="
+    receipt: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=N at first chain attempt; exit line edges= far_edges= (through a #275 far-link slot) self_loops= self_refused= cycles_refused="
   - name: "NS_JIT_SKIP_OPC"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "Skip-list a JIT opcode (force fallback)"

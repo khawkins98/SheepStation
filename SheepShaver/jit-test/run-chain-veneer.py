@@ -20,14 +20,14 @@ prefs.write_text('nogui true\nnosound true\nnocdrom true\nnoclipconversion true\
 env = {k: v for k, v in os.environ.items() if not k.startswith('NS_')}
 env.update(HOME=str(out / 'home'), NS_TEST_HEX='60000000', NS_TEST_DUMP='1', NS_TEST_JIT='1',
            NS_TEST_JIT_CHAIN_VENEER='1')
-ON = ['direct', 'share', 'invalidate', 'backpatch', 'reuse-slot', 'reset', 'call', 'revive',
-      'xl-guard', 'exhausted', 'large', 'small']
+ON = ['direct', 'share', 'invalidate', 'backpatch', 'mixed-batch', 'reuse-slot', 'reset', 'call', 'revive',
+      'revive-two', 'xl-guard', 'exhausted', 'large', 'small']
 arms = (
     ('default', {}, ON),
     ('explicit-on', {'NS_JIT_CHAIN_VENEER': '1'}, ON),
     ('exhaustive-walk', {'NS_JIT_INVALIDATION_INDEXED': '0'}, ON),
     ('legacy-icache', {'NS_JIT_EXACT_ICACHE_FLUSH': '0'}, ON),
-    ('reuse-off', {'NS_JIT_CONTENT_REUSE': '0'}, [c for c in ON if c != 'revive']),
+    ('reuse-off', {'NS_JIT_CONTENT_REUSE': '0'}, [c for c in ON if not c.startswith('revive')]),
     ('ras-off', {'NS_JIT_HOST_RAS': '0'}, [c for c in ON if c != 'call']),
     ('off', {'NS_JIT_CHAIN_VENEER': '0'}, ['off']),
 )
@@ -44,4 +44,10 @@ for name, extra, cases in arms:
     source = 'env' if 'NS_JIT_CHAIN_VENEER' in extra else 'default'
     assert f'[JIT-CHAIN-VENEER] enabled={want} slots=16384 (NS_JIT_CHAIN_VENEER, #275; {source})' in text, name
     print(f'chain-veneer {name}: PASS ({len(cases)} cases)')
+# A cache within B range has no pool and never reads the switch; the exit line must say so.
+q = subprocess.run([str(a.binary.resolve()), '--config', str(prefs)],
+                   env={**{k: v for k, v in env.items() if k != 'NS_TEST_JIT_CHAIN_VENEER'}, 'NS_JIT_CACHE_KB': '65536'},
+                   capture_output=True, text=True, timeout=120)
+(out / 'small-exit.log').write_text(q.stdout + q.stderr)
+assert '[JIT-CHAIN-VENEER] exit enabled=unread(no-pool) made=0 ' in q.stdout + q.stderr, 'small-exit'
 print(f'JIT far-link veneer fixture: PASS (logs {out})')

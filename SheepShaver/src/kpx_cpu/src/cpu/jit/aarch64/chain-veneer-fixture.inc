@@ -3,12 +3,14 @@
  * apart, and runs the real compiler, chain registry, invalidation and generated code.
  *   direct      source compiled after its target             -> linked through one B slot
  *   backpatch   target compiled after its source             -> linked by patch_chain_sites
+ *   mixed-batch one back-patch batch, near site then far site -> write window handed back
  *   share       a second source for the same target          -> same slot
  *   invalidate  target rewritten                             -> both sites restored, new code runs
  *   reuse-slot  a slot already executed gets a new target     -> new target runs (icache)
  *   reset       full cache reset                             -> no slot is shared across it
  *   call        Host RAS bl and its return site              -> BL/B through slots, RAS hit
  *   revive      content-reuse revival of a far source        -> relinked
+ *   revive-two  revived source with two far exits, two new slots -> write window handed back
  *   xl-guard    guarded cross-page edge                      -> chained; stale epoch refused
  *   exhausted   no slot left                                 -> dispatcher exit, counted
  *   large       512 MiB cache                                -> only midpoint-reachable pairs link
@@ -181,6 +183,19 @@ bool ppc_jit_aarch64_test_chain_veneer(uint8_t *ram, size_t size, powerpc_regist
 	require(linked(src2, OTHER, other) && state(2, 9, OUT), "low-to-high");
 	passed("backpatch");
 
+	/* One batch, near site first (the list is last-in first-out). The far site then needs a new
+	 * slot while patch_chain_sites holds the write window, so the window must be handed back. */
+	seed(); reset();
+	compile(SRC, true, src); compile(SRC2, false, src2);
+	const uint64_t made1 = chain_veneers_made;
+	compile(TGT, false, tgt);
+	run(src, SRC);
+	require(linked(src, TGT, tgt) && chain_veneers_made == made1 + 1 && state(1, 7, OUT), "mixed-batch-far");
+	run(src2, SRC2);
+	require(site_of(src2, TGT) && site_of(src2, TGT)->patched && !linked(src2, TGT, tgt) &&
+	        state(2, 7, OUT), "mixed-batch-near");
+	passed("mixed-batch");
+
 	/* Rewind the cursor to a slot this CPU has just executed, as a wrapped pool would. */
 	for (int i = 0; ok && i < 64; ++i) {
 		const uint32_t want = (i & 1) ? 9 : 7, to = (i & 1) ? OTHER : TGT;
@@ -251,6 +266,28 @@ bool ppc_jit_aarch64_test_chain_veneer(uint8_t *ram, size_t size, powerpc_regist
 		require(src.code == body && jit_cr.hits == cr_hits + 1 && linked(src, TGT, tgt) &&
 		        state(1, 7, OUT), "revive");
 		passed("revive");
+
+		/* Two far exits, both targets rebuilt at new addresses while the source was dormant: the
+		 * second exit makes a slot after the first exit opened the write window. */
+		seed(); reset();
+		put(SRC + 4, 0x42000000u | ((TGT - SRC - 4u) & 0xfffcu));   /* bdnz TGT */
+		put(SRC + 8, branch(SRC + 8, OTHER));
+		compile(TGT, false, tgt); compile(OTHER, false, other); compile(SRC, true, src);
+		const uint32_t *const body2 = src.code;
+		ppc_jit_aarch64_invalidate_range(SRC, SRC + 12u);
+		put(TGT, addi(4, 8)); put(OTHER, addi(4, 10));
+		ppc_jit_aarch64_invalidate_range(TGT, TGT + 8u);
+		ppc_jit_aarch64_invalidate_range(OTHER, OTHER + 8u);
+		compile(TGT, false, tgt); compile(OTHER, false, other);
+		const uint64_t made2 = chain_veneers_made;
+		compile(SRC, true, src);
+		require(src.code == body2 && chain_veneers_made == made2 + 2 && linked(src, TGT, tgt) &&
+		        linked(src, OTHER, other), "revive-two");
+		raw[PPCR_CTR / 4] = 2; run(src, SRC);
+		require(state(1, 8, OUT), "revive-two-first");
+		raw[PPCR_CTR / 4] = 1; run(src, SRC);
+		require(state(1, 10, OUT), "revive-two-second");
+		passed("revive-two");
 	}
 
 	{

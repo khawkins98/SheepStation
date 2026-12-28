@@ -408,6 +408,11 @@ contract:
 - With no free slot, or when either end cannot reach the pool (possible only above 256 MiB, or for
   the tail of a block in the last 128 KiB), the site keeps its dispatcher exit and
   `reach_misses` counts it. Caches of 128 MiB or less have no pool.
+- Far links also chain blocks that skip the entry poll (68k emulator ranges). Those edges used to
+  exit to the dispatcher, which polls, so a loop spanning both cache halves can lose its only
+  poll: the same accepted risk as near links
+  ([#2289](https://github.com/khawkins98/NewSheep/issues/2289)). `far_edges=` in the
+  `[JIT-CHAIN-SKIPPOLL]` exit line counts them.
 
 `make test-jit-chain-veneer` owns this behavior.
 

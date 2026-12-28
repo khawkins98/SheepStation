@@ -1263,6 +1263,8 @@ static uint32_t *s_arena_disp_flush_stub = NULL;
 static uint64_t chain_skip_poll_edges = 0;
 static uint64_t chain_skip_poll_unknown_owner = 0;
 static uint64_t chain_skip_poll_self_loops = 0;
+static uint64_t chain_skip_poll_far_edges = 0;   /* of the edges above, those through a #275 slot */
+static bool chain_link_was_far = false;          /* set by jit_chain_link_offset, read by the note */
 static uint64_t chain_skip_poll_self_refused = 0;
 uint64_t chain_skip_poll_cycle_refused = 0;
 
@@ -1274,6 +1276,11 @@ uint64_t chain_skip_poll_cycle_refused = 0;
  * any direction. A chained loop of them therefore delivers no interrupt until it leaves through
  * an indirect branch or an unchained epilogue. No starvation was ever observed, but none of the
  * measurements bounds the delay; reopen #2289 on any evidence of it.
+ *
+ * #275 widened this: an edge beyond B range used to be an unchained epilogue, so it polled.
+ * It now chains through a far-link slot like any near edge, and a loop that spans both cache
+ * halves can lose its only poll. far_edges= in the exit line counts such links; it does not
+ * say whether any of them closes a loop.
  *
  * Why the refusal is not the default: these ranges hold the 68k emulator, so its loops ARE the
  * hot path. Refusing the edges sends every iteration through the C dispatcher (a Finder copy on
@@ -1339,6 +1346,8 @@ void jit_chain_note_skip_poll_edge(uint32_t owner_pc, uint32_t target_pc)
 		return;
 	if (owner_pc == target_pc)
 		chain_skip_poll_self_loops++;
+	if (chain_link_was_far)
+		chain_skip_poll_far_edges++;
 	if (chain_skip_poll_edges++ < 8)
 		fprintf(stderr, "[JIT-CHAIN-SKIPPOLL] edge src=%08x dst=%08x (#1952)\n",
 		        owner_pc, target_pc);
@@ -1595,9 +1604,11 @@ static bool jit_chain_veneer_enabled(void) {
 bool jit_chain_link_offset(const uint32_t *patch_loc, uint32_t *target, bool write_open,
                            ptrdiff_t *out_off)
 {
+	chain_link_was_far = false;
 	if (jit_b_imm26_reachable(patch_loc, target, out_off))
 		return true;
 	if (chain_veneer_pool) {
+		chain_link_was_far = true;
 		uint32_t h = ((uint32_t)((uintptr_t)target >> 2) * 2654435761u) >> 17;
 		static_assert(JIT_CHAIN_VENEER_HASH == 1u << (32 - 17), "veneer hash width");
 		for (; chain_veneer_hash[h]; h = (h + 1u) & (JIT_CHAIN_VENEER_HASH - 1u)) {
@@ -6584,15 +6595,18 @@ static void jit_chain_stats_dump(void)
 	        (unsigned long long)chain_owner_sites_stale_recycled,
 	        (unsigned long long)chain_owner_sites_reused,
 	        (unsigned long long)jit_b_imm26_reach_misses);
-	fprintf(stderr, "[JIT-CHAIN-VENEER] exit enabled=%d made=%llu shared=%llu exhausted=%llu "
-	        "reach_misses=%llu used=%u/%u\n", s_jit_chain_veneer,
+	fprintf(stderr, "[JIT-CHAIN-VENEER] exit enabled=%s made=%llu shared=%llu exhausted=%llu "
+	        "reach_misses=%llu used=%u/%u\n",
+	        /* a cache <= 128 MiB never reads the switch */
+	        s_jit_chain_veneer < 0 ? "unread(no-pool)" : s_jit_chain_veneer ? "1" : "0",
 	        (unsigned long long)chain_veneers_made, (unsigned long long)chain_veneers_shared,
 	        (unsigned long long)chain_veneers_exhausted,
 	        (unsigned long long)jit_b_imm26_reach_misses, chain_veneer_used, JIT_CHAIN_VENEER_SLOTS);
 	fprintf(stderr,
-	        "[JIT-CHAIN-SKIPPOLL] edges=%llu self_loops=%llu self_refused=%llu "
+	        "[JIT-CHAIN-SKIPPOLL] edges=%llu far_edges=%llu self_loops=%llu self_refused=%llu "
 	        "cycles_refused=%llu unknown_owner=%llu of patched=%llu (#1952 #2289)\n",
 	        (unsigned long long)chain_skip_poll_edges,
+	        (unsigned long long)chain_skip_poll_far_edges,
 	        (unsigned long long)chain_skip_poll_self_loops,
 	        (unsigned long long)chain_skip_poll_self_refused,
 	        (unsigned long long)chain_skip_poll_cycle_refused,
