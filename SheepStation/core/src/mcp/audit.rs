@@ -1,6 +1,6 @@
 //! Persistent JSONL audit log for MCP tool calls and refusals (#160 D1 §8).
 
-use crate::mcp::redact::scrub_host_paths;
+use crate::mcp::redact::{scrub_host_paths, scrub_host_paths_bounded};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -126,7 +126,7 @@ impl AuditSink {
             tool: tool.to_string(),
             tier: tier.to_string(),
             capability: capability.map(str::to_string),
-            args_summary: truncate_utf8(&scrub_host_paths(&args_summary), MAX_ARGS_SUMMARY_BYTES),
+            args_summary: scrub_host_paths_bounded(&args_summary, MAX_ARGS_SUMMARY_BYTES),
             outcome: outcome.to_string(),
             reason: reason.map(scrub_host_paths),
             duration_ms,
@@ -229,7 +229,7 @@ impl AuditSink {
 pub fn summarize_args(args: &Value) -> String {
     let sanitized = redact_value(args, 0);
     let raw = serde_json::to_string(&sanitized).unwrap_or_else(|_| "{}".to_string());
-    truncate_utf8(&scrub_host_paths(&raw), MAX_ARGS_SUMMARY_BYTES)
+    scrub_host_paths_bounded(&raw, MAX_ARGS_SUMMARY_BYTES)
 }
 
 fn redact_value(val: &Value, depth: usize) -> Value {
@@ -265,24 +265,13 @@ fn redact_value(val: &Value, depth: usize) -> Value {
         }
         Value::String(s) => {
             if s.len() > 128 {
-                Value::String(truncate_utf8(&scrub_host_paths(s), 128))
+                Value::String(scrub_host_paths_bounded(s, 128))
             } else {
                 Value::String(scrub_host_paths(s))
             }
         }
         other => other.clone(),
     }
-}
-
-fn truncate_utf8(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
 }
 
 pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {

@@ -4,10 +4,11 @@ use crate::mcp::audit::{ensure_private_dir, summarize_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore};
 use crate::mcp::consent::ConsentBroker;
 use crate::mcp::control::{ControlCoordinator, PressedInputState};
-use crate::mcp::redact::scrub_host_paths;
+use crate::mcp::redact::{scrub_host_paths, scrub_host_paths_bounded};
 use crate::mcp::tools::{
     dispatch_tool_call, list_tools_payload, release_pressed_inputs, ClientSessionState, McpBackend,
-    ToolServices, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
+    ToolServices, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, MAX_ERROR_MESSAGE_BYTES,
+    MCP_ERR_INTERNAL,
     MCP_ERR_UNAUTHORIZED,
 };
 use serde_json::{json, Value};
@@ -70,6 +71,23 @@ const AUTH_READ_SLICE: Duration = Duration::from_millis(500);
 /// authenticate in milliseconds, so this only bounds a same-user process that opens
 /// connections and never authenticates. Authenticated connections are not counted.
 const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 16;
+
+/// How long stopping the listener waits for connection threads. Each one polls the stop flag
+/// between backend calls, but a call into a wedged engine can block for many seconds and
+/// `stop` runs on the Quit path. A thread that overruns is detached: its socket is closed and
+/// the stop flag refuses any further tool step, so it can only finish the call it is in.
+const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Join `handle` if it finishes by `deadline`; otherwise detach it.
+fn join_by(handle: JoinHandle<()>, deadline: Instant) {
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = handle.join();
+}
 
 /// One handshake slot, released when the connection authenticates or closes.
 struct PreAuthSlot(Arc<AtomicUsize>);
@@ -380,8 +398,9 @@ impl McpServerHandle {
                     }
                 }
                 reg_bg.close_all();
+                let deadline = Instant::now() + WORKER_STOP_TIMEOUT;
                 for w in workers {
-                    let _ = w.join();
+                    join_by(w, deadline);
                 }
                 let _ = sock_for_wake;
             })
@@ -407,7 +426,8 @@ impl McpServerHandle {
         self.stop.store(true, Ordering::SeqCst);
         self.registry.close_all();
         if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+            // The listener needs its own margin past the workers' deadline to return.
+            join_by(handle, Instant::now() + WORKER_STOP_TIMEOUT + Duration::from_secs(1));
         }
         remove_socket_artifacts(&self.paths);
     }
@@ -435,7 +455,7 @@ fn send_jsonrpc_error_data(
 ) -> io::Result<()> {
     let mut err_obj = json!({
         "code": code,
-        "message": scrub_host_paths(message),
+        "message": scrub_host_paths_bounded(message, MAX_ERROR_MESSAGE_BYTES),
     });
     if let Some(d) = data {
         err_obj["data"] = d;

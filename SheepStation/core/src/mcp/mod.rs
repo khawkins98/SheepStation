@@ -3286,4 +3286,42 @@ mod tests {
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn listener_stop_does_not_wait_for_a_stuck_worker() {
+        let dir = temp_mcp_dir("stop-bound");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Stuck").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowSession).unwrap();
+        // The backend call outlives any reasonable Quit, as a wedged engine RPC would.
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let worker_gate = gate.clone();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_pointer =
+            Some(Arc::new(move || {
+                let (lock, cv) = &*worker_gate;
+                let mut state = lock.lock().unwrap();
+                state.0 = true;
+                cv.notify_all();
+                let _ = cv.wait_timeout_while(state, Duration::from_secs(20), |s| !s.1).unwrap();
+            }));
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        writeln!(stream, "{}", json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "input_pointer", "arguments": { "vm_id": "mac-1", "x": 1, "y": 1 } }
+        })).unwrap();
+        let (lock, cv) = &*gate;
+        drop(cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |s| !s.0).unwrap());
+        let started = std::time::Instant::now();
+        rt.shutdown();
+        let elapsed = started.elapsed();
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+        assert!(elapsed < Duration::from_secs(10), "shutdown took {elapsed:?}");
+        assert!(!rt.is_listening());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

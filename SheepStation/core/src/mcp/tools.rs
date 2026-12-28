@@ -13,7 +13,7 @@ use crate::mcp::gestures::{
 };
 use crate::mcp::redact::{
     looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
-    sanitize_volume_list, scrub_host_paths,
+    sanitize_volume_list, scrub_host_paths, scrub_host_paths_bounded,
 };
 use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
@@ -34,6 +34,9 @@ pub const MCP_ERR_PAUSED_BY_USER: i64 = -32005;
 pub const MCP_ERR_CONTROL_BUSY: i64 = -32006;
 pub const MCP_ERR_AGENT: i64 = -32007;
 pub const MCP_ERR_INTERNAL: i64 = -32000;
+
+/// Messages can quote client text such as an unknown tool name, and a request may be 4 MiB.
+pub(crate) const MAX_ERROR_MESSAGE_BYTES: usize = 4096;
 
 #[cfg(feature = "mcp-dev-tools")]
 pub const DEV_TOOLS_FEATURE_MARKER: &str = "NS_MCP_DEV_TOOLS";
@@ -83,7 +86,7 @@ impl ToolError {
         Self {
             code,
             reason: reason.into(),
-            message: scrub_host_paths(&message.into()),
+            message: scrub_host_paths_bounded(&message.into(), MAX_ERROR_MESSAGE_BYTES),
             data: None,
         }
     }
