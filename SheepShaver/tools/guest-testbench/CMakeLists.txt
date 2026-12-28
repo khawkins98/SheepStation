@@ -43,6 +43,10 @@ add_testbench_app(MixedModeContractProbe
     mixedmode_contract_probe.c
     testbench_common.r)
 
+add_testbench_app(OpenGLIndexedProbe
+    opengl_indexed_probe.c
+    testbench_common.r)
+
 # A local release input keeps the authentic library out of the source tree.
 set(SHEEPRAZOR_OPENGL_MACBINARY "" CACHE FILEPATH "SheepRazor 0.2.2 OpenGL MacBinary")
 if(SHEEPRAZOR_OPENGL_MACBINARY)
@@ -80,6 +84,10 @@ if(SHEEPRAZOR_OPENGL_MACBINARY)
     add_testbench_app(OpenGLPairProbe opengl_abi_probe.c testbench_common.r)
     target_compile_definitions(OpenGLPairProbe PRIVATE OPENGL_TRIANGLE_PROBE OPENGL_DIRECT_PROBE OPENGL_PAIR_PROBE)
     target_include_directories(OpenGLPairProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    add_testbench_app(OpenGLPairInterleavedProbe opengl_abi_probe.c testbench_common.r)
+    target_compile_definitions(OpenGLPairInterleavedProbe PRIVATE
+        OPENGL_TRIANGLE_PROBE OPENGL_DIRECT_PROBE OPENGL_PAIR_PROBE OPENGL_PAIR_INTERLEAVED_PROBE)
+    target_include_directories(OpenGLPairInterleavedProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     add_testbench_app(OpenGLGridProbe opengl_abi_probe.c testbench_common.r)
     target_compile_definitions(OpenGLGridProbe PRIVATE OPENGL_TRIANGLE_PROBE OPENGL_GRID_PROBE)
     target_include_directories(OpenGLGridProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

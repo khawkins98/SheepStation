@@ -7,6 +7,7 @@
 test_ss_screen_verdict
 test_qd_pattern_measure
 test_host_opengl_contracts
+test_opengl_correctness
 test_gate_verdict_boundaries
 test_ss_visual_capture_region
 test_input_phase

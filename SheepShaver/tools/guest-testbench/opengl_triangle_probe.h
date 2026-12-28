@@ -308,9 +308,16 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
         GetPort(&saved);
         window = NewCWindow(NULL, &placement, "\pLeft", true, 0, (WindowPtr)-1L, false, 0);
         cover = NewCWindow(NULL, &right, "\pRight", true, 0, (WindowPtr)-1L, false, 0);
-        if (window && cover)
+        if (window && cover) {
             result = probe_window_pair(journal, window, cover, context, set_drawable, swap,
                                        clear_color, clear);
+#ifdef OPENGL_PAIR_INTERLEAVED_PROBE
+            if (result) {
+                result = probe_window_pair_interleaved(journal, window, cover, context,
+                                                       set_drawable, swap, clear_color, clear);
+            }
+#endif
+        }
         SetPort(saved);
         goto done;
     }
