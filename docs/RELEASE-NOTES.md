@@ -249,7 +249,7 @@ Other limits:
   Radeon R100** option is 2D only and fixed at 640×480
   ([details](../SheepStation/README.md#graphics-adapters-and-input)).
 - **iMovie preview colors on ATI Rage 128 Pro.** Bright colors in the iMovie 2.0.1 preview pane are
-  4 to 9% darker on this adapter than on **Standard Display**. Which one matches a real card is not
+  4 to 9% darker in Millions of colors, and 3 to 6% in Thousands, than on **Standard Display**. Which one matches a real card is not
   known. The exported video and audio are identical
   ([#275](https://github.com/khawkins98/SheepStation/issues/275)).
 

@@ -68,9 +68,10 @@ static inline uint32_t ati_r128_gui_copy_bytes_per_pixel(uint32_t gui)
 
 /* CNTL_SCALING (0x96) SETTINGS this engine draws: explicit source and
  * destination pitch/offset plus an explicit scissor (flags 0xb), no brush,
- * colour source from memory, SRCCOPY, 6500 K conversion, and the write-time
- * resets of compare and write mask (bits 28 and 30). Every bit except the
- * destination datatype is compared, so another ROP, brush, set of optional
+ * colour source from memory, SRCCOPY, conversion temperature 0 (RRG 3-174: red
+ * at 6500 K, green and blue at 9300 K), and the write-time resets of compare
+ * and write mask (bits 28 and 30). Every bit except the destination datatype is
+ * compared, so another ROP, brush, set of optional
  * words or conversion temperature is refused instead of drawn as this one.
  * Destinations are the two seen from a guest: 3 (xRGB1555, "Thousands") and
  * 6 (xRGB8888, "Millions"). */
@@ -82,8 +83,11 @@ static inline bool ati_r128_gui_yuv_scale_supported(uint32_t gui)
 
 /* The eleven CNTL_SCALING body words after SETTINGS. No public document found
  * describes this packet. The fields come from iMovie 2.0.1's packets, matched
- * to registers that are documented. Words marked "exact" are compared, and any
- * other value is refused:
+ * to registers that are documented. From word 4 on, the known ones follow the
+ * address order RRG appendix B.3 gives for SCALE_OFFSET_0, SCALE_PITCH,
+ * SCALE_X_INC, SCALE_Y_INC, SCALE_DST_X_Y and SCALE_DST_HEIGHT_WIDTH, whose
+ * names also give the halves of words 9 and 10. Words marked "exact" are
+ * compared, and any other value is refused:
  *   0  exact 0x100. In the MISC_3D_STATE_CNTL layout (RRG 3-256) that is
  *      SCALE_3D_FN = scaling with SCALE_PIX_REP = 0, "blend pixels".
  *   1  TEX_CNTL: iMovie sends 0 in Millions and 0x100 in Thousands, which is

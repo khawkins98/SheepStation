@@ -695,7 +695,9 @@ static inline bool ati_r128_raster_trans_copy(uint8_t *vram, size_t vram_size,
 
 /* Source step limit. RRG 3-160/161 gives the scaler's increments bits 19:4, four
  * integer and twelve fraction bits (documented for the secondary scaler; assumed
- * the same here), so a step of 16.0 or more has reserved bits set. */
+ * the same here), so a step of 16.0 or more has reserved bits set. That register
+ * also reserves bits 3:0, but they are used here: iMovie's X step, 0x11f98, sets
+ * bit 3. Dropping it would move the last of 640 columns by 0.08 source pixel. */
 #define ATI_R128_SCALE_MAX_STEP 0x000fffffu
 
 enum AtiR128ScaleResult {
@@ -707,7 +709,9 @@ enum AtiR128ScaleResult {
 
 /* BT.601 video range, 8.8 fixed point: black is Y=16 and white Y=235. RRG 3-174
  * offers two conversion temperatures but no coefficients, so the card's own
- * matrix is unknown and this standard one is an assumption. */
+ * matrix is unknown and this standard one is an assumption. iMovie's test clip
+ * shows red as Y=62, U=90, V=240; BT.601 red is Y=81 with the same U and V, so
+ * its preview is probably dark before it gets here (inferred, not measured). */
 static inline uint32_t ati_r128_yuv_to_rgb888(int32_t y, int32_t u, int32_t v)
 {
 	const int32_t c = 298 * (y - 16) + 128;

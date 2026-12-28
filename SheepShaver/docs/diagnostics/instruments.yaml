@@ -3790,7 +3790,7 @@ records:
     output_marker: "[ATI-2D] generalised engine"
     output_marker_source_file: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     lane_visibility: "Every Rage 128 PM4 2D packet the device model sees while NS_M18_ATI_PM4_2D and the Ps identity are on: Type-3 0x91/0x92/0x94/0x96/0x9a/0x9b/0x9c and Type-0 writes to the 2D register block."
-    blind_to: "Direct-MMIO 2D drawing (counted in mmio2d=, never executed); explicit pitch/offset or scissor settings words, 8x8 mono fg/bg brushes (payload unmeasured), byte-aligned host data and ROPs that read an absent operand stay named rejects; Active source/combined/HILITE compare modes and masked SRCCOPY remain named rejects; 24 bpp is not drawn."
+    blind_to: "Direct-MMIO 2D drawing (counted in mmio2d=, never executed); explicit pitch/offset or scissor settings words on BITBLT (0x92), PAINT (0x91) and Type-0 rectangles (0x96 requires them, 0x9b and 0x9c accept them, 0x9a accepts them for its measured forms), byte-aligned host data and ROPs that read an absent operand stay named rejects; Active source/combined/HILITE compare modes and masked SRCCOPY remain named rejects; 24 bpp is not drawn."
     issue: 2660
     added: "2026-10-26"
     superseded_by: null

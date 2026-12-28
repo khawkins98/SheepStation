@@ -3524,10 +3524,13 @@ static void pm4_note_2d_reject(AtiRage128ProbeDevice *d, uint8_t opcode,
 	r.pitch = pitch;
 	r.words = words;
 	r.count = 1u;
-	char raw[160];
+	/* Seventeen words hold all of CNTL_SCALING (0x96), whose
+	 * steps and rectangle come last. Each word prints as at most ",%08x". */
+	const uint32_t raw_words = 17u;
+	char raw[raw_words * 9u + 1u];
 	size_t raw_used = 0;
 	raw[0] = 0;
-	for (uint32_t i = 0; i < words && i < 12u; ++i) {
+	for (uint32_t i = 0; i < words && i < raw_words; ++i) {
 		uint32_t w = 0u;
 		if (!pm4_read_word(d, d->pm4_indoff + (d->pm4_2d_reject_cursor + i) * 4u, &w))
 			break;
@@ -3832,6 +3835,11 @@ static bool pm4_default_clip(const AtiRage128ProbeDevice *d, uint32_t pitch,
 	return true;
 }
 
+/* RRG 3-172: GUI bit 2 clear loads the default scissor into the SOURCE scissor;
+ * only bit 3 governs the destination. The copy packets intersect it with an
+ * explicit destination scissor anyway, and keep doing so here because they were
+ * accepted that way. CNTL_SCALING passes false for default_sc_clips_explicit_dst
+ * so that a destination with its own scissor is clipped by that alone. */
 static bool pm4_decode_2d_opt_settings(
     AtiRage128ProbeDevice *d, uint32_t cursor, uint32_t gui,
     uint32_t *setting_words_out,
@@ -3839,7 +3847,7 @@ static bool pm4_decode_2d_opt_settings(
     uint32_t *dst_offset_out, uint32_t *dst_pitch_out,
     uint32_t *clip_left_out, uint32_t *clip_top_out,
     uint32_t *clip_right_out, uint32_t *clip_bottom_out,
-    int *reject_reason_out)
+    int *reject_reason_out, bool default_sc_clips_explicit_dst = true)
 {
 	const uint32_t flags = ati_r128_gui_flags(gui);
 	uint32_t idx = 2u;
@@ -3909,7 +3917,8 @@ static bool pm4_decode_2d_opt_settings(
 		const uint32_t b = ((def_sc >> 16u) & 0x1fffu) + 1u;
 		if (r < clip_right) clip_right = r;
 		if (b < clip_bottom) clip_bottom = b;
-	} else if (!pm4_default_clip(d, dst_pitch, &clip_right, &clip_bottom)) {
+	} else if (((flags & 8u) == 0u || default_sc_clips_explicit_dst) &&
+	           !pm4_default_clip(d, dst_pitch, &clip_right, &clip_bottom)) {
 		*reject_reason_out = ATI_RAGE128_2D_REJECT_STATE;
 		return true;
 	}
@@ -4036,11 +4045,7 @@ static bool pm4_execute_2d_copy_general(AtiRage128ProbeDevice *d, uint32_t curso
 		const uint32_t dx = dst_yx & 0xffffu, dy = dst_yx >> 16u;
 		const uint32_t w = wh >> 16u, h = wh & 0xffffu;
 		if (w == 0u || h == 0u || h > ATI_R128_2D_MAX_HEIGHT ||
-		    (uint64_t)sx + w > src_pitch || (uint64_t)dx + w > dst_pitch ||
-		    /* Two 4:2:2 pixels share one chroma pair. An odd edge would split
-		     * it, and what the chip does then is not known. */
-		    (ati_r128_gui_dst_type(gui) == ATI_R128_TYPE_YUV422_YVYU &&
-		     ((sx | dx | w) & 1u) != 0u)) {
+		    (uint64_t)sx + w > src_pitch || (uint64_t)dx + w > dst_pitch) {
 			d->pm4_2d_copy_rejected++;
 			pm4_note_2d_reject(d, 0x9bu, ATI_RAGE128_2D_REJECT_RECT, gui, dst_pitch, packet_words);
 			return true;
@@ -4053,6 +4058,15 @@ static bool pm4_execute_2d_copy_general(AtiRage128ProbeDevice *d, uint32_t curso
 			continue;
 		const uint32_t cw = cr - cl, ch = cb - ct;
 		const uint32_t csx = sx + (cl - dx), csy = sy + (ct - dy);
+		/* Two 4:2:2 pixels share one chroma pair. Test the edges left after
+		 * clipping, since a scissor can split a pair too; what the chip does
+		 * then is not known. */
+		if (ati_r128_gui_dst_type(gui) == ATI_R128_TYPE_YUV422_YVYU &&
+		    ((csx | cl | cw) & 1u) != 0u) {
+			d->pm4_2d_copy_rejected++;
+			pm4_note_2d_reject(d, 0x9bu, ATI_RAGE128_2D_REJECT_RECT, gui, dst_pitch, packet_words);
+			return true;
+		}
 		if (have_vram &&
 		    (!ati_r128_raster_extent_ok(vram_size, src_offset, src_pitch, bpp, csx, csy, cw, ch) ||
 		     !ati_r128_raster_extent_ok(vram_size, dst_offset, dst_pitch, bpp, cl, ct, cw, ch))) {
@@ -4095,7 +4109,9 @@ static bool pm4_execute_2d_copy_general(AtiRage128ProbeDevice *d, uint32_t curso
  *
  * On the chip this also leaves 3D/scaler registers changed. Which ones is not
  * known, so the 3D state modelled here is left alone, as for the other 2D
- * packets. Returns false only when the packet itself cannot be read. */
+ * packets. The default scissor these GUI bits load into the source scissor is
+ * ignored: whether it limits a scaler's reads is not known, and iMovie's covers
+ * the whole screen. Returns false only when the packet cannot be read. */
 static bool pm4_execute_2d_scale(AtiRage128ProbeDevice *d, uint32_t cursor,
                                  uint32_t packet_words, uint32_t gui)
 {
@@ -4115,7 +4131,8 @@ static bool pm4_execute_2d_scale(AtiRage128ProbeDevice *d, uint32_t cursor,
 	int reason = -1;
 	if (!pm4_decode_2d_opt_settings(d, cursor, gui, &setting_end,
 	        &s.src_offset, &s.src_pitch, &s.dst_offset, &s.dst_pitch,
-	        &s.clip_left, &s.clip_top, &s.clip_right, &s.clip_bottom, &reason))
+	        &s.clip_left, &s.clip_top, &s.clip_right, &s.clip_bottom, &reason,
+	        false))
 		return false;
 	if (reason >= 0)
 		return refuse((uint8_t)reason, s.dst_pitch);

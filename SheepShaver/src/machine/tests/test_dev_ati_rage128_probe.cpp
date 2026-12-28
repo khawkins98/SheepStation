@@ -15,6 +15,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int n_pass;
 #define CHECK(cond) do { assert(cond); n_pass++; } while (0)
@@ -2713,8 +2714,9 @@ static void yuv_refused(const uint32_t *packet, uint32_t words, uint32_t index,
 {
 	static AtiRage128ProbeDevice d = {};
 	static MockGuestMemory m;
-	uint32_t changed[17];
-	memcpy(changed, packet, words * sizeof(uint32_t));
+	uint32_t changed[18] = {};
+	memcpy(changed, packet, std::min(words, (uint32_t)(packet[0] >> 16 & 0xffu) + 2u) *
+	       sizeof(uint32_t));
 	changed[index] = value;
 	yuv_device(&d, &m, true);
 	memcpy(yuv_before, yuv_vram, sizeof(yuv_vram));
@@ -2831,18 +2833,25 @@ static void test_yuv_preview_packets(void)
 	      yuv_screen(0u, 28u) == 0x11111111u && yuv_screen(999u, 27u) == 0x11111111u);
 
 	/* Thousands: iMovie changes the datatype and sets word 7 to 0x100 (dither).
-	 * U 54 / Y 145 / V 34 = RGB 0,255,1. */
-	yuv_device(&d, &m, true);
-	yuv_fill(0x396000u, 54u, 145u, 34u);
-	memcpy(clipped, kYuvScale, sizeof(clipped));
-	clipped[1] = 0x52cc33fbu;
-	clipped[7] = 0x00000100u;
-	g2d_launch(&d, &m, clipped, 17u);
-	CHECK(d.pm4_2d_scale_accepted == 1u);
-	for (uint32_t y = 0u; y < 768u; ++y)
-		for (uint32_t x = 0u; x < 1024u; ++x)
-			CHECK(ati_r128_load_pixel(yuv_vram + 0x8000u + (y * 1024u + x) * 2u, 2u) ==
-			      (x >= 8u && x < 648u && y >= 27u && y < 507u ? 0x03e0u : 0x1111u));
+	 * BT.601 red, green and blue, so no two channels can trade places. The last
+	 * case leaves dithering off, which this engine draws the same way. */
+	const struct { uint32_t u, y, v, dither, pixel; } thousands[] = {
+		{90u, 81u, 240u, 0x100u, 0x7c00u}, {54u, 145u, 34u, 0x100u, 0x03e0u},
+		{240u, 41u, 110u, 0x100u, 0x001fu}, {90u, 81u, 240u, 0u, 0x7c00u},
+	};
+	for (const auto &c : thousands) {
+		yuv_device(&d, &m, true);
+		yuv_fill(0x396000u, c.u, c.y, c.v);
+		memcpy(clipped, kYuvScale, sizeof(clipped));
+		clipped[1] = 0x52cc33fbu;
+		clipped[7] = c.dither;
+		g2d_launch(&d, &m, clipped, 17u);
+		CHECK(d.pm4_2d_scale_accepted == 1u);
+		for (uint32_t y = 0u; y < 768u; ++y)
+			for (uint32_t x = 0u; x < 1024u; ++x)
+				CHECK(ati_r128_load_pixel(yuv_vram + 0x8000u + (y * 1024u + x) * 2u, 2u) ==
+				      (x >= 8u && x < 648u && y >= 27u && y < 507u ? c.pixel : 0x1111u));
+	}
 
 	/* Without the generalised engine the packet is named and not drawn. */
 	yuv_device(&d, &m, false);
@@ -2852,6 +2861,151 @@ static void test_yuv_preview_packets(void)
 	      d.pm4_2d_reject_ledger[0].opcode == 0x96u &&
 	      d.pm4_2d_reject_ledger[0].reason == ATI_RAGE128_2D_REJECT_UNIMPLEMENTED &&
 	      memcmp(yuv_before, yuv_vram, sizeof(yuv_vram)) == 0);
+}
+
+/* Launch one packet, with one or two words changed, that must be accepted. */
+static void yuv_accepted(const uint32_t *packet, uint32_t words, uint32_t i0,
+                         uint32_t v0, uint32_t i1, uint32_t v1)
+{
+	static AtiRage128ProbeDevice d = {};
+	static MockGuestMemory m;
+	uint32_t changed[17];
+	memcpy(changed, packet, words * sizeof(uint32_t));
+	changed[i0] = v0;
+	changed[i1] = v1;
+	yuv_device(&d, &m, true);
+	g2d_launch(&d, &m, changed, words);
+	CHECK(d.pm4_2d_reject_ledger_used == 0u &&
+	      d.pm4_2d_scale_accepted + d.pm4_2d_copy_accepted == 1u);
+}
+
+static uint32_t yuv_fail_addr;
+static bool yuv_read_le32(void *opaque, uint32_t addr, uint32_t *value)
+{
+	return addr != yuv_fail_addr && mock_read_le32(opaque, addr, value);
+}
+
+/* The limits themselves: the last accepted and the first refused value, with
+ * every other field well inside its own limit so that no other check answers. */
+static void test_yuv_preview_limits(void)
+{
+	static AtiRage128ProbeDevice d = {};
+	static MockGuestMemory m;
+	const uint8_t rect = ATI_RAGE128_2D_REJECT_RECT;
+	uint32_t p[18] = {};
+
+	/* Steps, on a 2 x 2 destination: 15.99998 and 16. */
+	memcpy(p, kYuvScale, sizeof(kYuvScale));
+	p[16] = 0x00020002u;
+	yuv_accepted(p, 17u, 13u, 0x000fffffu, 14u, 0x000fffffu);
+	yuv_refused(p, 17u, 13u, 0x00100000u, rect);
+	yuv_refused(p, 17u, 14u, 0x00100000u, rect);
+	/* Size, with steps that keep the source small. */
+	memcpy(p, kYuvScale, sizeof(kYuvScale));
+	p[13] = 0x4000u;
+	p[14] = 0x1000u;
+	yuv_accepted(p, 17u, 16u, (2048u << 16) | 2048u, 16u, (2048u << 16) | 2048u);
+	yuv_refused(p, 17u, 16u, (2048u << 16) | 2049u, rect);
+	yuv_refused(p, 17u, 16u, (2049u << 16) | 2048u, rect);
+	/* Coordinates: 8191 is off screen, so accepted and drawn nowhere. */
+	yuv_accepted(kYuvScale, 17u, 15u, (0x1fffu << 16) | 27u, 15u, (0x1fffu << 16) | 27u);
+	yuv_accepted(kYuvScale, 17u, 15u, (8u << 16) | 0x1fffu, 15u, (8u << 16) | 0x1fffu);
+	yuv_refused(kYuvScale, 17u, 15u, (0x2000u << 16) | 27u, rect);
+	yuv_refused(kYuvScale, 17u, 15u, (8u << 16) | 0x2000u, rect);
+	/* Source column 767 is the last in the stride; 768 is the next row. */
+	yuv_accepted(kYuvScale, 17u, 13u, 78663u, 13u, 78663u);
+	yuv_refused(kYuvScale, 17u, 13u, 78664u, rect);
+	/* One word more than the captured length. */
+	memcpy(p, kYuvScale, sizeof(kYuvScale));
+	p[17] = 0u;
+	yuv_refused(p, 18u, 0u, 0xc0109600u, ATI_RAGE128_2D_REJECT_LAYOUT);
+
+	/* The default scissor belongs to the source here, not to a destination
+	 * that carries its own: neither a small nor an invalid one changes it. */
+	const uint32_t scissors[2] = {(40u << 16) | 40u, 0xffffffffu};
+	for (unsigned k = 0u; k < 2u; ++k) {
+		uint32_t stream[19] = {0x000005bau, scissors[k]};
+		memcpy(stream + 2, kYuvScale, sizeof(kYuvScale));
+		yuv_device(&d, &m, true);
+		g2d_launch(&d, &m, stream, 19u);
+		CHECK(d.pm4_default_sc_valid && d.pm4_2d_scale_accepted == 1u);
+		CHECK(yuv_screen(8u, 27u) != 0x11111111u && yuv_screen(647u, 506u) != 0x11111111u);
+	}
+
+	/* Copies still intersect the two, as before: 41 x 41 of 64 x 64 drawn. */
+	const uint32_t both[] = {
+	    0x000005bau, (40u << 16) | 40u,
+	    0xc0079b00u, 0x52cc36fbu, 0x0c019c00u, 0x0c01cb00u,
+	    0u, (63u << 16) | 63u, 0u, 0u, (64u << 16) | 64u};
+	yuv_device(&d, &m, true);
+	memset(yuv_vram + 0x338000u, 0x22, 768u * 4u * 64u);
+	g2d_launch(&d, &m, both, 11u);
+	CHECK(d.pm4_2d_copy_accepted == 1u);
+	for (uint32_t y = 0u; y < 64u; ++y)
+		for (uint32_t x = 0u; x < 64u; ++x)
+			CHECK(ati_r128_load_pixel(yuv_vram + 0x396000u + (y * 768u + x) * 4u, 4u) ==
+			      (x < 41u && y < 41u ? 0x22222222u : 0x11111111u));
+
+	/* A scissor that splits a chroma pair of the copy, on either side. */
+	yuv_refused(kYuvCopy, 10u, 5u, 0x00000001u, rect);
+	yuv_refused(kYuvCopy, 10u, 6u, 0x00ef0064u, rect);
+	yuv_accepted(kYuvCopy, 10u, 5u, 0x00000002u, 6u, 0x00ef0063u);
+	/* An even width at an odd destination, so only the destination is odd. */
+	memcpy(p, kYuvCopy, sizeof(kYuvCopy));
+	p[9] = 0x02ce00f0u;
+	yuv_refused(p, 10u, 8u, 0x00000001u, rect);
+	/* Odd edges that the scissor hides split nothing. */
+	yuv_accepted(kYuvCopy, 10u, 6u, 0x00ef0063u, 9u, 0x02cf00f0u);
+
+	/* The refusal log must show the last words, the steps and rectangle. */
+	FILE *log = tmpfile();
+	CHECK(log != NULL);
+	fflush(stderr);
+	const int saved = dup(2);
+	CHECK(saved >= 0 && dup2(fileno(log), 2) == 2);
+	yuv_refused(kYuvScale, 17u, 12u, 1u, ATI_RAGE128_2D_REJECT_SHAPE);
+	fflush(stderr);
+	dup2(saved, 2);
+	close(saved);
+	char text[1024] = {};
+	rewind(log);
+	CHECK(fread(text, 1u, sizeof(text) - 1u, log) > 0u);
+	fclose(log);
+	CHECK(strstr(text, ",00000001,00011f98,00007f76,0008001b,01e00280] (first") != NULL);
+}
+
+/* A packet that crosses a page and cannot be read must stop the parser: one
+ * failure, nothing drawn, and the good packet behind it not reached. */
+static void test_yuv_preview_read_failure(void)
+{
+	static AtiRage128ProbeDevice d = {};
+	static MockGuestMemory m;
+	const uint32_t page = 0x000ca000u;
+	for (uint32_t failing = 0u; failing <= 17u; ++failing) {
+		/* The failing word is the first of the second page. The header (0)
+		 * and "nothing fails" (17) are the controls at either end. */
+		const uint32_t first = 1024u - (failing == 17u ? 8u : failing);
+		yuv_device(&d, &m, true);
+		AtiRage128ProbeBindPM4Observer(&d, true, yuv_read_le32, &m, NULL, NULL);
+		const uint32_t phys = m.base + 0x2000u;
+		mock_write_le32(&m, m.base + (page >> 12) * 4u, phys | 1u);
+		mock_write_le32(&m, m.base + ((page >> 12) + 1u) * 4u, (phys + 0x1000u) | 1u);
+		for (uint32_t i = 0u; i < 34u; ++i)
+			mock_write_le32(&m, phys + (first + i) * 4u, kYuvScale[i % 17u]);
+		yuv_fail_addr = failing == 17u ? 0u : phys + 0x1000u;
+		memcpy(yuv_before, yuv_vram, sizeof(yuv_vram));
+		AtiRage128ProbeWrite(&d, d.base + ATI_RAGE128_PCI_GART_PAGE, 4, pci_bus32(m.base));
+		AtiRage128ProbeWrite(&d, d.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&d, d.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(page + first * 4u));
+		AtiRage128ProbeWrite(&d, d.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(34u));
+		if (failing == 17u) {
+			CHECK(d.pm4_gart_failures == 0u && d.pm4_2d_scale_accepted == 2u);
+			continue;
+		}
+		CHECK(d.pm4_gart_failures == 1u && d.pm4_2d_scale_accepted == 0u &&
+		      d.pm4_2d_scale_rejected == 0u && d.pm4_2d_reject_ledger_used == 0u);
+		CHECK(memcmp(yuv_before, yuv_vram, sizeof(yuv_vram)) == 0);
+	}
 }
 
 static void test_yuv_preview_refusals(void)
@@ -2937,6 +3091,11 @@ static void test_yuv_scale_raster(void)
 	s.src_offset = 160u; s.dst_offset = 0u;
 	CHECK(ati_r128_raster_scale_yuv(v, 164u, &s) == ATI_R128_SCALE_DONE);
 	CHECK(ati_r128_raster_scale_yuv(v, 163u, &s) == ATI_R128_SCALE_BOUNDS);
+	/* One pixel still needs its whole pair: V lies past the pixel's own bytes. */
+	s.width = 1u;
+	CHECK(ati_r128_raster_scale_yuv(v, 164u, &s) == ATI_R128_SCALE_DONE);
+	CHECK(ati_r128_raster_scale_yuv(v, 163u, &s) == ATI_R128_SCALE_BOUNDS);
+	s.width = 3u;
 	/* Touching ranges are fine, one shared pixel is not. */
 	s.dst_offset = 164u;
 	CHECK(ati_r128_raster_scale_yuv(v, sizeof(v), &s) == ATI_R128_SCALE_DONE);
@@ -2977,6 +3136,8 @@ int main(void)
 {
 	test_yuv_preview_packets();
 	test_yuv_preview_refusals();
+	test_yuv_preview_limits();
+	test_yuv_preview_read_failure();
 	test_yuv_scale_raster();
 	test_paint_stride_is_not_visible_geometry();
 	test_hostdata_signed_scissor_admission();

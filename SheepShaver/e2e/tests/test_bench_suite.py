@@ -100,7 +100,7 @@ def test_measure_refuses_without_the_exclusive_lease(monkeypatch, tmp_path):
 @pytest.mark.parametrize("workload", bench.WORKLOADS)
 def test_every_workload_is_vm_on_on_its_published_profile(workload):
     spec = bench.build_spec(workload, None, "")
-    # iMovie hangs on the product profile (see IMOVIE_PROFILE); Fractal keeps its own runner's.
+    # iMovie keeps the profile of its published numbers (see IMOVIE_PROFILE); Fractal its own runner's.
     assert spec.profile == ("newworld-e2e-v0228" if workload in ("imovie", "fractal")
                             else "newworld-native-product-v0228")
     assert spec.extra_env["NS_M18_GUEST_VM_OFF"] == "0"
