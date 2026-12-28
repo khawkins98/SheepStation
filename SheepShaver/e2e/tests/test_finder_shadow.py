@@ -362,3 +362,17 @@ def test_runner_cli_defaults(tmp_path, monkeypatch, args, enabled):
     monkeypatch.setattr(vde, "run", lambda parsed, _: calls.append(parsed.finder_shadow))
     vde.main()
     assert calls == [enabled, enabled]
+
+
+def test_dispatch_compares_full_name_but_types_prefix(guest, monkeypatch):
+    driver = FakeDriver([frame(), frame(2), frame(3)], clock=FakeClock(), session=guest)
+    shadow = finder_shadow.FinderShadow(guest)
+    expected = []
+    def sample(owner, snap, target, **kwargs):
+        expected.append(target)
+        return {"exact_name": True}
+    monkeypatch.setattr(shadow, "sample", sample)
+    finder.dispatch_open(driver, "OtNetRecoveryProbe", selection_name="OtNet",
+                         parent_title="TestOut", shadow=shadow, select_settle=0)
+    assert expected == ["OtNetRecoveryProbe"]
+    assert driver.vnc.events == [("key", "esc"), ("type", "OtNet", 0.06), ("key", "super-o")]

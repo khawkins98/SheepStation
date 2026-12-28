@@ -347,7 +347,9 @@ trials below are separate from automatic observation.
 
 The automatic path requires the v02.28 product profile, a qualified 9.2.2
 Finder document window, a session-bound file snapshot and the same leased
-console. Desktop, arbitrary dump folders, detached clients and unqualified
+console. Use a private `dump_dir` for each live guest. The slot identity
+check detects replacement but cannot exclude two producers writing to one
+directory. Desktop, arbitrary dump folders, detached clients and unqualified
 snapshots skip it. Measured sessions and the sensitive comparisons listed
 in the [ledger](../../docs/dev/FINDER-AUTOMATION-INVENTORY.md) opt out.
 The reader checks the peer PID on a separate local socket and sends a
@@ -357,8 +359,10 @@ A release refusal leaves the input connection intact.
 
 A redacted `FINDER-SHADOW` record goes to stderr. Keep the underlying
 boot log private because emulator refusals can include guest addresses. A `candidate` describes
-one window. `exact_name` compares the single selected child with the typed
-name. Abbreviated type-to-select prefixes can differ from the full name.
+one window. `exact_name` compares the single selected child with the requested
+name. Pass `selection_name` separately to type a prefix, as in
+`finder.dispatch_open(driver, "OtNetRecoveryProbe", selection_name="OtNet",
+parent_title="TestOut")`.
 The result cannot establish volume identity, input recipient or successful
 launch. A mismatch or unavailable read neither retries input nor satisfies
 a gate. A failed identity check, expired deadline or changed focus stops

@@ -1200,7 +1200,7 @@ def _default_shadow(ctx, snap):
     return finder_shadow.FinderShadow(guest, vm_terminal=guest.finder_vm_terminal)
 
 
-def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
+def _dispatch(ctx, before, text, *, expected_name, step, deadline, key_delay, select_settle,
               snapshot_timeout, cursor=None, shadow=None):
     """Check for focus loss during type-to-select. Callers verify the effect."""
     def refuse(reason):
@@ -1251,7 +1251,7 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
             refuse("no time for Finder observation")
         # GuestSession can itself satisfy the driver protocol.
         owner = ctx.session if ctx.session is not None else ctx.driver
-        record = shadow.sample(owner, after, text, remaining=remaining)
+        record = shadow.sample(owner, after, expected_name, remaining=remaining)
         remaining = deadline - ctx.clock()
         if remaining <= 0:
             refuse("Finder observation exhausted the deadline")
@@ -1274,11 +1274,13 @@ def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float 
                   vnc: Any = None, dump_dir: Path | str | None = None,
                   alive: Callable[[], bool] | None = None,
                   log_fn: Callable[[], str] | None = None,
-                  parent_ptr: str | None = None, shadow=None) -> int | None:
+                  parent_ptr: str | None = None, selection_name: str | None = None, shadow=None) -> int | None:
     """Dispatch only, for probes with their own modal, disk or log witness.
 
     Return the caller's optional pre-Open log cursor. This does not establish
     launch or selection. Use open_app/open_item for ordinary journeys.
+    As in open_item, selection_name may be a shorter physical typing prefix.
+    The advisory comparison always uses the intended full name.
     """
     ctx = _resolve_context(driver, vnc=vnc, dump_dir=dump_dir, alive=alive, log_fn=log_fn)
     deadline = ctx.clock() + timeout
@@ -1294,7 +1296,8 @@ def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float 
                               step=step, attempts=1, timeout=timeout)
     if clear and token is not None:
         _send_key(ctx, "esc")
-    return _dispatch(ctx, before, name, step=step, deadline=deadline, key_delay=key_delay,
+    text = selection_name if selection_name is not None else name
+    return _dispatch(ctx, before, text, expected_name=name, step=step, deadline=deadline, key_delay=key_delay,
                      select_settle=select_settle, snapshot_timeout=5.0, cursor=cursor, shadow=shadow)
 
 
@@ -1483,7 +1486,7 @@ def open_item(
                 ctx.sleep(min(0.5, select_settle))
 
         attempts += 1
-        _dispatch(ctx, current if issue else before, selected_text, step=step,
+        _dispatch(ctx, current if issue else before, selected_text, expected_name=name, step=step,
                   deadline=deadline, key_delay=key_delay, select_settle=select_settle,
                   snapshot_timeout=snapshot_timeout, shadow=shadow)
 
@@ -1747,7 +1750,7 @@ def open_app(
     selected_text = selection_name if selection_name is not None else (app_name.split(" (", 1)[0] or app_name)
     proc_target = app_process_name or app_name.removesuffix(".app")
     since_line = _dispatch(
-        ctx, before, selected_text, step=step, deadline=deadline, key_delay=key_delay,
+        ctx, before, selected_text, expected_name=app_name, step=step, deadline=deadline, key_delay=key_delay,
         select_settle=select_settle, snapshot_timeout=snapshot_timeout,
         cursor=lambda: len(ctx.log_fn().splitlines()) if ctx.log_fn else 0, shadow=shadow,
     )

@@ -340,7 +340,7 @@ def _launch_probe_from_finder(guest, console, artifacts: Path, step_label: str) 
         driver, ("TestOut",), close_to_desktop_first=False, focus_desktop=True,
         timeout=90, snapshot_timeout=15.0, settle_restore=None,
     )
-    finder_ui.dispatch_open(driver, "OtNet", parent_title="TestOut", key_delay=0.07)
+    finder_ui.dispatch_open(driver, APP_NAME, selection_name="OtNet", parent_title="TestOut", key_delay=0.07)
     # Sample for unexpected alerts while the peer independently observes
     # network traffic. Do not treat a still-visible Finder as launch success.
     time.sleep(2.5)
