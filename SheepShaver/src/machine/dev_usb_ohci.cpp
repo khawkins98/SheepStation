@@ -292,6 +292,7 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 			return TD_NAK;
 		}
 		if (!td_buffer_access(u, cbp, be, buf, (size_t)n, 1)) return TD_BAD;
+		staged.last_td_len = (uint32_t)len;
 		const int32_t pending_x = m->dx, pending_y = m->dy;
 		*m = staged;
 		// Capture only the bytes whose complete report-buffer DMA succeeded.

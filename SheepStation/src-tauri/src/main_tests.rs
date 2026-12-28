@@ -5872,6 +5872,31 @@ fn altivec_validation_accepts_true_or_false_only() {
 }
 
 #[test]
+fn mouse_connection_and_usb_width_round_trip_independently() {
+    let mut pf = crate::prefs::PrefsFile::parse(
+        "mousebus usb\nmousebus adb\nusbmouse16bit true\nusbmouse16bit false\n",
+    );
+    for (key, value) in [
+        ("usbmouse16bit", "false"),
+        ("mousebus", "adb"),
+        ("mousebus", "auto"),
+    ] {
+        validate_vm_setting_value(key, value).unwrap();
+        apply_vm_setting_policy(&mut pf, "newworld", key, value);
+    }
+    let saved = pf.serialize();
+    assert_eq!(saved.matches("mousebus ").count(), 1);
+    assert_eq!(saved.matches("usbmouse16bit ").count(), 1);
+    let restored = crate::prefs::PrefsFile::parse(&saved);
+    assert_eq!(restored.get("mousebus"), Some("auto"));
+    assert_eq!(restored.get_bool("usbmouse16bit"), Some(false));
+    assert!(validate_vm_setting_value("mousebus", "usb").is_ok());
+    assert!(validate_vm_setting_value("usbmouse16bit", "true").is_ok());
+    assert!(validate_vm_setting_value("mousebus", "16").is_err());
+    assert!(validate_vm_setting_value("usbmouse16bit", "adb").is_err());
+}
+
+#[test]
 fn cpuclock_validation_and_policy_match_emulator_range() {
     assert!(validate_vm_setting_value("cpuclock", "").is_ok());
     assert!(validate_vm_setting_value("cpuclock", "0").is_ok());

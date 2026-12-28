@@ -754,6 +754,11 @@ best effort and not a safety filter; see
   Rage 128 Pro selects the largest valid mode from its live catalogue, lowering colour depth if
   required). Turning Follow off keeps the guest mode fixed and preserves aspect-ratio scaling inside
   the resizable native SDL3 guest window.
+- **Mouse connection:** In **Mac Settings → Mouse & Keyboard**, **Standard** uses ADB on
+  older Macs and USB when available on New World Macs. To keep automatic fallback but
+  disable 16-bit movement, shut down the Mac and select **USB Mouse Movement → 8-bit
+  (compatibility)**. Restore the original width before resuming a saved state. Legacy
+  states use 8-bit. Each Mac remembers its own choice.
 - **Input & Mouse speed:** **Mac Settings → Mouse & Keyboard** sets captured pointer speed
   (`mousegrabscale`, 25–400%, default 150%; applies only while captured, takes effect next start).
   With the software cursor, the first click inside a released guest window captures relative input

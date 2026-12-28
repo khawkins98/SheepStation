@@ -59,7 +59,7 @@ struct NsPointerTraceRecord {
 	int32_t target_x, target_y, raw_x, raw_y, pending_x, pending_y;
 	int32_t remaining_x, remaining_y;
 	uint32_t dropped_commits, dropped_samples, duplicates, dropped_motion, dropped_other;
-	uint8_t kind, reason, buttons, dx_byte, dy_byte, report_length;
+	uint8_t kind, reason, buttons, dx_byte, dy_byte, report_length, dx_hi, dy_hi;
 	bool raw_valid, post_commit, post_motion;
 };
 
@@ -202,9 +202,9 @@ static inline void ns_pointer_trace_commit(NsPointerTrace *t, const uint8_t *byt
 	unsigned length, uint64_t report, int32_t pending_x, int32_t pending_y,
 	int32_t remaining_x, int32_t remaining_y, uint16_t frame)
 {
-	if (!ns_pointer_trace_live(t, frame) || length != 3) return;
+	if (!ns_pointer_trace_live(t, frame) || (length != 3 && length != 5)) return;
 	t->committed_report = report; t->awaiting_sample = true;
-	const bool motion = (int8_t)bytes[1] != 0 || (int8_t)bytes[2] != 0;
+	const bool motion = bytes[1] || bytes[2] || (length == 5 && (bytes[3] || bytes[4]));
 	if (motion) { t->last_motion_report = report; t->awaiting_motion = true; }
 	// Zero/button-only traffic cannot spend the motion or post-motion reserves.
 	unsigned *count = motion ? &t->commits : &t->other_commits;
@@ -217,7 +217,8 @@ static inline void ns_pointer_trace_commit(NsPointerTrace *t, const uint8_t *byt
 	++*count;
 	NsPointerTraceRecord *r = ns_pointer_trace_append(t, NS_PTR_COMMIT, frame);
 	if (r) {
-		r->buttons = bytes[0]; r->dx_byte = bytes[1]; r->dy_byte = bytes[2];
+		r->buttons = bytes[0]; r->dx_byte = bytes[1]; r->dy_byte = bytes[length == 5 ? 3 : 2];
+		if (length == 5) { r->dx_hi = bytes[2]; r->dy_hi = bytes[4]; }
 		r->report_length = (uint8_t)length;
 		r->pending_x = pending_x; r->pending_y = pending_y;
 		r->remaining_x = remaining_x; r->remaining_y = remaining_y;

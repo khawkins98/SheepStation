@@ -24,7 +24,7 @@ cannot erase that pending motion observation.
 `[NATIVE-POINTER]` rows include native/target sequence, window/device, event time,
 `transport_generation` (OHCI/port reset, not guest boot or disk-owner generation),
 architectural USB frame and elapsed frames, observation
-ordinal, RawMouse validity/coordinates, pending/remainder motion, the three actual
+ordinal, RawMouse validity/coordinates, pending/remainder motion, the three or five actual
 report bytes and their signed dx/dy, latest report ordinal and last motion-bearing
 report ordinal. Row order is a monotonic capture ordinal; the 16-bit frame counter
 may wrap. A reset is explicit, rather than inferred from a frame-number decrease.

@@ -70,7 +70,7 @@ static void test_enumeration_sequence(void)
 	CHECK(buf[ep + 1] == UHM_DESC_ENDPOINT);
 	CHECK(buf[ep + 2] == UHM_EP_IN);
 	CHECK((buf[ep + 3] & 3) == 0x03);        /* interrupt */
-	CHECK(buf[ep + 4] == UHM_EP_MAXPKT);     /* wMaxPacketSize */
+	CHECK(buf[ep + 4] == (usb_hid_mouse_wide() ? 5 : 3));     /* wMaxPacketSize */
 	CHECK(buf[ep + 6] == UHM_EP_INTERVAL_MS);
 
 	/* SET_CONFIGURATION, then confirm via GET_CONFIGURATION. */
@@ -170,7 +170,7 @@ static void test_idle_produces_no_report(void)
 {
 	UsbHidMouse m;
 	usb_hid_mouse_reset(&m);
-	uint8_t r[UHM_REPORT_LEN];
+	uint8_t r[UHM_WIDE_REPORT_LEN];
 	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == 0);
 	CHECK(m.reports_sent == 0);
 }
@@ -180,13 +180,13 @@ static void test_button_only_change_reports(void)
 {
 	UsbHidMouse m;
 	usb_hid_mouse_reset(&m);
-	uint8_t r[UHM_REPORT_LEN];
+	uint8_t r[UHM_WIDE_REPORT_LEN];
 	usb_hid_mouse_buttons(&m, 1);
-	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == UHM_REPORT_LEN);
+	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == usb_hid_mouse_report_length(&m));
 	CHECK(r[0] == 1);
 	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == 0);   /* no further change */
 	usb_hid_mouse_buttons(&m, 0);
-	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == UHM_REPORT_LEN);  /* release */
+	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == usb_hid_mouse_report_length(&m));  /* release */
 	CHECK(r[0] == 0);
 }
 
@@ -197,12 +197,12 @@ static void test_burst_button_edges_are_ordered(void)
 {
 	UsbHidMouse m;
 	usb_hid_mouse_reset(&m);
-	uint8_t r[UHM_REPORT_LEN];
+	uint8_t r[UHM_WIDE_REPORT_LEN];
 	usb_hid_mouse_buttons(&m, 1);
 	usb_hid_mouse_buttons(&m, 0);
-	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == UHM_REPORT_LEN);
+	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == usb_hid_mouse_report_length(&m));
 	CHECK(r[0] == 1);
-	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == UHM_REPORT_LEN);
+	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == usb_hid_mouse_report_length(&m));
 	CHECK(r[0] == 0);
 	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == 0);
 }
@@ -211,12 +211,12 @@ static void test_button_queue_is_bounded_and_converges(void)
 {
 	UsbHidMouse m;
 	usb_hid_mouse_reset(&m);
-	uint8_t r[UHM_REPORT_LEN];
+	uint8_t r[UHM_WIDE_REPORT_LEN];
 	usb_hid_mouse_buttons(&m, 1);
 	usb_hid_mouse_buttons(&m, 1); // duplicate producer update is not another edge
 	CHECK(m.button_queue.count == 1);
 	CHECK(m.button_queue.duplicates_coalesced == 1);
-	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == UHM_REPORT_LEN && r[0] == 1);
+	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == usb_hid_mouse_report_length(&m) && r[0] == 1);
 
 	usb_hid_mouse_reset(&m);
 	for (int i = 0; i < MOUSE_BUTTON_QUEUE_CAPACITY + 1; i++)
@@ -224,10 +224,10 @@ static void test_button_queue_is_bounded_and_converges(void)
 	CHECK(m.button_queue.count == MOUSE_BUTTON_QUEUE_CAPACITY);
 	CHECK(m.button_queue.overflow_dropped == 1);
 	for (int i = 0; i < MOUSE_BUTTON_QUEUE_CAPACITY; i++) {
-		CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == UHM_REPORT_LEN);
+		CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == usb_hid_mouse_report_length(&m));
 		CHECK(r[0] == ((i & 1) ? 0 : 1));
 	}
-	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == UHM_REPORT_LEN);
+	CHECK(usb_hid_mouse_report(&m, r, sizeof(r)) == usb_hid_mouse_report_length(&m));
 	CHECK(r[0] == 1); // authoritative final state after the preserved prefix
 	CHECK(m.button_queue.transitions_in == MOUSE_BUTTON_QUEUE_CAPACITY + 1);
 	CHECK(m.button_queue.transitions_out == MOUSE_BUTTON_QUEUE_CAPACITY + 1);
@@ -404,24 +404,73 @@ static void test_remote_wakeup_permission(void)
 	CHECK(!m.remote_wakeup);
 }
 
+static void test_report_width(bool wide)
+{
+	UsbHidMouse m;
+	usb_hid_mouse_reset(&m);
+	uint8_t b[64];
+	CHECK(usb_hid_mouse_control(&m, 0x80, 6, 0x200, 0, 64, b, 64) == 34);
+	CHECK(b[14] == 3 && b[15] == 1 && b[16] == 2);
+	CHECK(b[25] == (wide ? 52 : 50) && !b[26] && b[31] == (wide ? 5 : 3) && !b[32] && b[33] == 10);
+	if (!wide) CHECK(!memcmp(b, uhm_config_descriptor, 34));
+	CHECK(usb_hid_mouse_control(&m, 0x81, 6, 0x2200, 0, 64, b, 64) == (wide ? 52 : 50));
+	const uint8_t axes[] = {0x16,0,0x80,0x26,0xff,0x7f,0x75,16,0x95,2,0x81,6,0xc0,0xc0};
+	CHECK(!memcmp(b, uhm_report_descriptor, wide ? 38 : 50));
+	if (wide) CHECK(!memcmp(b + 38, axes, sizeof axes));
+
+	const int values[] = {-40000, -32768, -32767, -250, 10, 250, 300, 32767, 40000};
+	for (int protocol = 0; protocol <= 1; ++protocol) {
+		CHECK(usb_hid_mouse_control(&m, 0x21, 11, protocol, 0, 0, b, 64) == 0);
+		const int len = wide && protocol ? 5 : 3;
+		const int lo = len == 5 ? -32768 : -127, hi = len == 5 ? 32767 : 127;
+		for (int x : values) {
+			usb_hid_mouse_buttons(&m, m.buttons ^ 5);
+			usb_hid_mouse_motion(&m, x, -x);
+			for (int n = 1; n <= len; ++n) {
+				memset(b, 0xaa, sizeof b);
+				CHECK(usb_hid_mouse_control(&m, 0xa1, 1, 0x100, 0, n, b, 64) == n);
+				CHECK(b[0] == m.buttons && b[n] == 0xaa && (n == 1 || !b[n-1]));
+				CHECK(usb_hid_mouse_control(&m, 0xa1, 1, 0x100, 0, 64, b, n) == n && b[n] == 0xaa);
+				memset(b, 0xaa, sizeof b);
+				if (n < len) CHECK(!usb_hid_mouse_report(&m, b, n) && b[0] == 0xaa && m.dx == x);
+			}
+			const int dx = x < lo ? lo : x > hi ? hi : x;
+			const int dy = -x < lo ? lo : -x > hi ? hi : -x;
+			CHECK(usb_hid_mouse_report(&m, b, len) == len && b[len] == 0xaa);
+			CHECK(b[0] == m.buttons && b[1] == (uint8_t)dx && b[len == 5 ? 3 : 2] == (uint8_t)dy);
+			if (len == 5) CHECK(b[2] == ((uint16_t)dx >> 8) && b[4] == ((uint16_t)dy >> 8));
+			CHECK(m.dx == x - dx && m.dy == -x - dy);
+			while (usb_hid_mouse_report(&m, b, len)) {}
+			CHECK(m.units_in == m.units_out);
+		}
+	}
+}
+
 int main(void)
 {
+	const char *value = getenv("NS_USB_HID_16BIT");
+	const bool wide = !value || strcmp(value, "0") != 0;
+	CHECK(usb_hid_mouse_wide() == wide);
+	setenv("NS_USB_HID_16BIT", wide ? "0" : "1", 1);
+	test_report_width(wide);
+	test_boot_protocol_report_layout_and_carry();
 	test_remote_wakeup_permission();
 	test_enumeration_sequence();
-	test_hid_report_descriptor_declares_mouse_axes();
 	test_hid_class_requests();
-	test_boot_protocol_report_layout_and_carry();
 	test_unsupported_requests_stall();
+	test_absolute_correction_is_damped_with_deadband();
+	test_auto_fallback_requires_unconfigured_guest_and_auto_mode();
+	if (!wide) {
+		test_hid_report_descriptor_declares_mouse_axes();
+		test_the_delta_adb_could_not_carry();
+		test_overflow_is_carried_not_dropped();
+		test_target_correction_supersedes_pending_motion();
+		test_stream_conserves_all_motion();
+	}
 	test_idle_produces_no_report();
 	test_button_only_change_reports();
 	test_burst_button_edges_are_ordered();
 	test_button_queue_is_bounded_and_converges();
-	test_the_delta_adb_could_not_carry();
-	test_overflow_is_carried_not_dropped();
-	test_target_correction_supersedes_pending_motion();
-	test_absolute_correction_is_damped_with_deadband();
-	test_auto_fallback_requires_unconfigured_guest_and_auto_mode();
-	test_stream_conserves_all_motion();
 	test_declared_throughput_beats_adb();
 	printf("test_usb_hid_mouse: %d checks passed\n", n_pass);
 	return 0;
