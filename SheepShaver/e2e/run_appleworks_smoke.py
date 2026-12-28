@@ -428,6 +428,21 @@ def _await_finder_answers(runner: SlotRunner, timeout: float = 90.0) -> float:
     return time.monotonic() - started
 
 
+def _save_panel_labels(path: Path) -> bool:
+    # On this fixed 640x480 profile, document text can dominate page OCR.
+    # Require the Save title, both format choices and the Save button on
+    # the same capture. A missing label must never authorize filename input.
+    for box, expected in (
+        ((302, 71, 338, 89), "save"),
+        ((325, 359, 465, 376), "document template"),
+        ((440, 395, 519, 414), "save"),
+    ):
+        result = ocr.read_region(path, box, psm=7)
+        if " ".join(result.text.casefold().split()) != expected:
+            return False
+    return True
+
+
 def _await_save_dialog(vnc: Vnc, path: Path, timeout: float = 20.0) -> str:
     """Wait for the Save dialog, OCR-proved by its title/button and format radio.
 
@@ -439,13 +454,13 @@ def _await_save_dialog(vnc: Vnc, path: Path, timeout: float = 20.0) -> str:
     deadline = time.monotonic() + timeout
     text = ""
     while time.monotonic() < deadline:
-        time.sleep(1.0)
         vnc.capture(str(path))
         text = _ocr(path)
         folded = text.casefold()
-        if "save" in folded and "template" in folded:
+        if ("save" in folded and "template" in folded) or _save_panel_labels(path):
             path.with_suffix(".ocr.txt").write_text(text)
             return text
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     raise RuntimeError(f"AppleWorks Save dialog did not appear: {text!r}")
 
 

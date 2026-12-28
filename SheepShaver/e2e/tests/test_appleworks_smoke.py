@@ -562,3 +562,16 @@ def test_quit_appleworks_to_finder_uses_foreground_snapshots_and_qualified_guard
             tmp_path,
             guards_pipeline=non_modal,
         )
+
+
+def test_save_panel_requires_all_three_regions(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import run_appleworks_smoke as smoke
+
+    for missing in (None, 0, 1, 2):
+        labels = ["Save", "Document Template", "Save"]
+        if missing is not None:
+            labels[missing] = ""
+        monkeypatch.setattr(smoke.ocr, "read_region",
+                            lambda *args, **kwargs: SimpleNamespace(text=labels.pop(0)))
+        assert smoke._save_panel_labels(tmp_path / "panel.png") is (missing is None)
