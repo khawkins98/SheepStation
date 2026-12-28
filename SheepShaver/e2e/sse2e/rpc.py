@@ -306,6 +306,18 @@ class RpcClient:
         if (type(address) is not int or type(length) is not int or not 1 <= length <= 1024
                 or address < 0 or address + length > 1 << 32):
             raise ValueError("diagnostic read requires a nonwrapping uint32 span of 1..1024 bytes")
+        return self._diagnostic_exchange(address, length, deadline=deadline)
+
+    def require_diagnostic_memory(self, *, deadline: float) -> None:
+        """Check method 15 on a dedicated, lease-verified peer without reading guest bytes.
+
+        The diagnostic handler returns a typed zero-length CHAR array before
+        consulting guest memory. An untyped empty reply is a refusal. Release
+        builds can close this connection, so never use the input stream.
+        """
+        self._diagnostic_exchange(0, 0, deadline=deadline)
+
+    def _diagnostic_exchange(self, address: int, length: int, *, deadline: float) -> bytes:
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             raise ValueError("diagnostic read requires a finite monotonic deadline")
 

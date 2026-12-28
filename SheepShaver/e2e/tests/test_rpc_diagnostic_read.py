@@ -136,3 +136,39 @@ def test_transport_error_never_echoes_payload(failure):
     with pytest.raises(rpc.RpcTimeoutError if failure is TimeoutError else rpc.RpcError) as exc:
         rpc.RpcClient(sock).diagnostic_read(0, 1, deadline=2)
     assert sock.closed and "SECRET" not in str(exc.value)
+
+
+def test_capability_requires_typed_zero_and_preserves_next_read():
+    sock = Stream(reply(b"") + reply(b"X"))
+    client = rpc.RpcClient(sock)
+    assert client.require_diagnostic_memory(deadline=2) is None
+    assert sock.sent == [words(-3000, 15, -2003, 0, -2003, 0, -3001)]
+    assert not sock.closed and sock.timeout == 2
+    assert client.diagnostic_read(1, 1, deadline=2) == b"X"
+    assert not sock.response
+
+
+@pytest.mark.parametrize("response", [
+    b"", words(-3004), words(-3002), words(-3003, -3001, -3002),
+    words(-3003, -2005, -2003, 0, -3001, -3002),
+    words(-3003, -2005, -2000, -1), reply(b"SECRET"),
+    reply(b"")[:-8] + words(-3002), reply(b"")[:-1], reply(b"")[:-4] + words(-3004),
+])
+def test_capability_cannot_accept_refusal_or_malformed_frame(response):
+    sock = Stream(response)
+    with pytest.raises(rpc.RpcError) as exc:
+        rpc.RpcClient(sock).require_diagnostic_memory(deadline=2)
+    assert "SECRET" not in str(exc.value)
+    assert len(sock.sent) == 1
+    if isinstance(exc.value, rpc.RpcUnavailableError):
+        assert exc.value.method == 15 and not sock.response
+    else:
+        assert sock.closed
+
+
+def test_capability_deadline_includes_ack(monkeypatch):
+    sock = Stream(reply(b""))
+    monkeypatch.setattr(rpc.time, "monotonic", lambda: 1.0 if sock.response else 2.0)
+    with pytest.raises(rpc.RpcTimeoutError):
+        rpc.RpcClient(sock).require_diagnostic_memory(deadline=2)
+    assert not sock.closed and sock.timeout == 2
