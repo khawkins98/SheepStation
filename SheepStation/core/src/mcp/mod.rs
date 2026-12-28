@@ -3679,4 +3679,89 @@ mod tests {
         rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Every tool that acts in one step, with valid arguments.
+    fn single_step_tools() -> Vec<(&'static str, Value)> {
+        vec![
+            ("restart_vm", json!({ "vm_id": "mac-1" })),
+            ("shutdown_vm", json!({ "vm_id": "mac-1" })),
+            ("save_snapshot", json!({ "vm_id": "mac-1" })),
+            ("pause_vm", json!({ "vm_id": "mac-1" })),
+            ("resume_vm", json!({ "vm_id": "mac-1" })),
+            ("input_pointer", json!({ "vm_id": "mac-1", "x": 1, "y": 1 })),
+            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
+            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": false })),
+            ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": true })),
+            ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": false })),
+            ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
+            ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
+        ]
+    }
+
+    /// Call one tool, run `interrupt` during the session read just before it acts, and report
+    /// whether the Mac was touched.
+    fn acts_despite(tool: &str, args: &Value, interrupt: fn(&McpRuntime, &str)) -> bool {
+        let dir = temp_mcp_dir("late-check");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Late").unwrap();
+        for cap in McpCapability::ALL {
+            rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                ConsentDecision::AllowAlways).unwrap();
+        }
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.summary.guest_agent_armed = true;
+            vm.sleeping = tool == "resume_vm";
+            let (hook, id) = (Arc::downgrade(&rt), rec.client_id.clone());
+            vm.on_session_read = Some(Arc::new(move || interrupt(&hook.upgrade().unwrap(), &id)));
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let _ = rpc_exchange_maybe_eof(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": args }
+        }));
+        // The socket may close first; the audit record is written when the call is over.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !rt.audit.query(&AuditQuery::default()).unwrap().iter().any(|r| r.tool == tool) {
+            assert!(std::time::Instant::now() < deadline, "{tool} never finished");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let acted = {
+            let vms = backend.vms.lock().unwrap();
+            let vm = &vms["mac-1"];
+            vm.restart_calls + vm.shutdown_calls + vm.snapshot_calls > 0
+                || vm.sleeping != (tool == "resume_vm")
+                || vm.cursor != (100, 100)
+                || !vm.pressed_buttons.is_empty()
+                || !vm.pressed_keys.is_empty()
+                || !vm.agent_requests.is_empty()
+                || vm.gesture_plans.iter().any(|p| p["action"] == "run")
+        };
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+        acted
+    }
+
+    #[test]
+    fn single_step_tools_do_not_act_after_stop_disable_or_revoke() {
+        let interrupts: [(&str, fn(&McpRuntime, &str)); 3] = [
+            ("stop", |rt, _| { rt.stop_vm_control("mac-1"); }),
+            ("disable", |rt, _| rt.on_vm_disabled("mac-1", true)),
+            ("revoke", |rt, id| { rt.revoke_client(id).unwrap(); }),
+        ];
+        let mut late = Vec::new();
+        for (tool, args) in single_step_tools() {
+            assert!(acts_despite(tool, &args, |_, _| {}), "control: {tool} works uninterrupted");
+            for (name, interrupt) in interrupts {
+                if acts_despite(tool, &args, interrupt) {
+                    late.push(format!("{tool} {args} after {name}"));
+                }
+            }
+        }
+        assert!(late.is_empty(), "acted late: {late:#?}");
+    }
 }
