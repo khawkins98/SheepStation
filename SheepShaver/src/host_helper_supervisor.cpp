@@ -301,7 +301,7 @@ bool HostUnixHelperSession::ensure_running(const HostUnixHelperConfig &cfg, bool
 		return false;
 	}
 
-	std::strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1u);
+	std::memcpy(addr.sun_path, sock_path, static_cast<size_t>(path_len) + 1u);
 
 	const int bind_rc = ::bind(listen_fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr));
 	if (bind_rc != 0 || ::listen(listen_fd, 1) != 0) {
