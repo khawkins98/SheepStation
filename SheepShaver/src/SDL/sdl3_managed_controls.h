@@ -32,6 +32,14 @@ inline bool ns_should_emit_resize_request(bool managed, bool resolution_locked) 
 	return !(managed && resolution_locked);
 }
 
+// Extent a window made by init_sdl_video() should have: the guest extent magnified
+// by mag_rate, or in fullscreen the display's own extent, which SDL uses whatever
+// size was requested. Comparing an existing window with the unscaled guest size
+// recreated every magnified window on each mode switch.
+inline int ns_window_extent_for_guest(int extent, float mag_rate, bool fullscreen) {
+	return fullscreen ? extent : static_cast<int>(mag_rate * extent);
+}
+
 // Return true when init_sdl_video() must tear down and recreate the existing
 // SDL window before reinitializing surfaces and logical presentation.
 // Managed SDL3 Console manual size picks ("Choose another size") preserve the

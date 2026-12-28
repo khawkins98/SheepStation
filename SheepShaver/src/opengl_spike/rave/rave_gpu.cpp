@@ -64,6 +64,14 @@ std::map<uint32, SDL_GPUSampler *> samplers;
 SDL_GPUTexture *white = NULL;
 std::map<uint32, SDL_GPUGraphicsPipeline *> pipelines;
 
+// Flushes to retry when a pipeline or sampler cannot be made. After that the
+// batches that need it are dropped: the driver may never accept the state, and
+// holding it would stop everything else its target draws. Counted by state,
+// not by target, so good flushes in between do not renew the retries; making
+// the object is still tried each time, and success forgets the count.
+constexpr int kMaxStateFailures = 3;
+std::map<uint32, int> pipeline_failures, sampler_failures;
+
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
 const SDL_GPUTextureFormat DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
 
@@ -212,7 +220,8 @@ bool init()
 	return true;
 }
 
-SDL_GPUSampler *sampler_for(const State &s)
+// Sets give_up when it cannot be made and is not worth another retry
+SDL_GPUSampler *sampler_for(const State &s, bool &give_up)
 {
 	const uint32 sample = (s.sample & SAMPLE_GIVEN) ? s.sample : s.filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
 	const bool mip = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) != 0;
@@ -233,10 +242,13 @@ SDL_GPUSampler *sampler_for(const State &s)
 	si.min_lod = 0;
 	si.max_lod = (float)max_level;
 	SDL_GPUSampler *p = SDL_CreateGPUSampler(device, &si);
-	if (!p)
+	if (!p) {
 		fprintf(stderr, "RAVE: sampler %#x failed: %s\n", key, SDL_GetError());
-	else
+		give_up |= ++sampler_failures[key] > kMaxStateFailures;
+	} else {
+		sampler_failures.erase(key);
 		samplers[key] = p;
+	}
 	return p;
 }
 
@@ -263,7 +275,8 @@ Blend blend_for(const State &s)
 	return b;
 }
 
-SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
+// Sets give_up as sampler_for() does
+SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool &give_up)
 {
 	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
 	const Blend bl = blend_for(s);
@@ -343,10 +356,13 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	ci.target_info.has_depth_stencil_target = true;
 
 	SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(device, &ci);
-	if (!p)
+	if (!p) {
 		fprintf(stderr, "RAVE: pipeline %#x failed: %s\n", key, SDL_GetError());
-	else
+		give_up |= ++pipeline_failures[key] > kMaxStateFailures;
+	} else {
+		pipeline_failures.erase(key);
 		pipelines[key] = p;
+	}
 	return p;
 }
 
@@ -498,9 +514,12 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 						continue;
 					r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
 				}
-				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state);
-				SDL_GPUSampler *smp = sampler_for(b.state);
+				bool give_up = false;
+				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, give_up);
+				SDL_GPUSampler *smp = sampler_for(b.state, give_up);
 				if (!p || !smp) {
+					if (give_up)
+						continue;
 					SDL_EndGPURenderPass(pass);
 					SDL_CancelGPUCommandBuffer(cmd);
 					return false;

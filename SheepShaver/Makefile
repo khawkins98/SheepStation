@@ -1541,11 +1541,11 @@ e2e-smoke:
 # build:ui-test:app phase and EXCLUSIVE only around the ~25s WebKit tour.
 # Keep pnpm check and build:ui-test:app in one serial recipe here too so `make -j`
 # cannot race two Vite writers over SheepStation/dist.
-# Keep SheepStation/package.json at `cargo test -- --test-threads=1` on macOS:
-# concurrent unsigned/copied-Universal child spawns (`producer`, renamed `/bin/sleep`)
-# crashed `/usr/libexec/syspolicyd` in `Security::Universal::architecture()` under
-# `--test-threads=2`, causing a 1200s launchd throttle (2026-12-05); sharing the
-# offline lock avoids queueing without parallelizing those child launches on macOS.
+# `pnpm check` runs the Rust workspace at NS_CARGO_TEST_THREADS threads (default 4, #224).
+# NS_CARGO_TEST_THREADS=1 restores serial execution: concurrent unsigned/copied-Universal
+# child spawns (`producer`, renamed `/bin/sleep`) once crashed `/usr/libexec/syspolicyd` in
+# `Security::Universal::architecture()` under `--test-threads=2`, causing a 1200s launchd
+# throttle (2026-12-05), so try 1 first if those launches start failing on macOS.
 .PHONY: e2e-smoke-offline e2e-smoke-tour
 e2e-smoke-offline:
 	@cd $(SILICONSHEEP_DIR) && pnpm check \
