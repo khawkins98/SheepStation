@@ -6,6 +6,7 @@
  */
 #include "hybrid_broker.h"
 #include "host_helper_supervisor.h"
+#include "host_shm_surface.h"
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
@@ -25,6 +26,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -32,6 +34,8 @@
 #include <unordered_set>
 
 namespace {
+
+std::atomic<uint32_t> g_shm_name_seq{1u};
 
 uint16_t rd_u16_be(const uint8_t *p) {
 	return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
@@ -173,6 +177,64 @@ bool send_frame_deadline(int fd, uint16_t type, const uint8_t *payload, uint32_t
 	return true;
 }
 
+bool send_frame_with_fd_deadline(int fd, uint16_t type, const uint8_t *payload, uint32_t len,
+                                 int send_fd,
+                                 std::chrono::steady_clock::time_point deadline,
+                                 std::atomic<bool> &abort_flag) {
+	std::vector<uint8_t> frame(6u + len);
+	wr_u16_be(frame.data(), type);
+	wr_u32_be(frame.data() + 2, len);
+	if (len > 0 && payload) std::memcpy(frame.data() + 6, payload, len);
+
+	size_t sent = 0;
+	bool fd_sent = false;
+	while (sent < frame.size()) {
+		if (abort_flag.load()) return false;
+		auto now = std::chrono::steady_clock::now();
+		if (now >= deadline) return false;
+		auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+		int wait_ms = static_cast<int>(std::min<int64_t>(std::max<int64_t>(rem_ms, 1), 25));
+		struct pollfd pfd {};
+		pfd.fd = fd;
+		pfd.events = POLLOUT;
+		int pr = ::poll(&pfd, 1, wait_ms);
+		if (pr < 0) {
+			if (errno == EINTR) continue;
+			return false;
+		}
+		if (pr == 0) continue;
+
+		ssize_t w = -1;
+		if (!fd_sent && send_fd >= 0) {
+			struct iovec iov {};
+			iov.iov_base = frame.data() + sent;
+			iov.iov_len = frame.size() - sent;
+			alignas(struct cmsghdr) char cmsg_buf[CMSG_SPACE(sizeof(int))] = {};
+			struct msghdr msg {};
+			msg.msg_iov = &iov;
+			msg.msg_iovlen = 1;
+			msg.msg_control = cmsg_buf;
+			msg.msg_controllen = sizeof(cmsg_buf);
+			struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+			cm->cmsg_level = SOL_SOCKET;
+			cm->cmsg_type = SCM_RIGHTS;
+			cm->cmsg_len = CMSG_LEN(sizeof(int));
+			std::memcpy(CMSG_DATA(cm), &send_fd, sizeof(int));
+			w = ::sendmsg(fd, &msg, 0);
+			if (w > 0) fd_sent = true;
+		} else {
+			w = ::write(fd, frame.data() + sent, frame.size() - sent);
+		}
+		if (w < 0) {
+			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+			return false;
+		}
+		if (w == 0) return false;
+		sent += static_cast<size_t>(w);
+	}
+	return true;
+}
+
 enum class RecvStatus { Ok, Eof, Timeout, Aborted, Malformed };
 
 RecvStatus recv_frame_deadline(int fd, uint16_t &out_type, std::vector<uint8_t> &out_payload,
@@ -221,7 +283,9 @@ RecvStatus recv_frame_deadline(int fd, uint16_t &out_type, std::vector<uint8_t> 
 	return RecvStatus::Ok;
 }
 
-bool parse_worker_err(const std::vector<uint8_t> &body, uint32_t &out_code) {
+bool parse_worker_err(const std::vector<uint8_t> &body, uint32_t &out_code,
+                      std::string *out_detail = nullptr) {
+	if (out_detail) out_detail->clear();
 	if (body.size() < 6) {
 		out_code = HYBRID_ERR_CODE_INTERNAL;
 		return false;
@@ -234,6 +298,9 @@ bool parse_worker_err(const std::vector<uint8_t> &body, uint32_t &out_code) {
 	}
 	if (code == 0 || code > 19u) code = HYBRID_ERR_CODE_INTERNAL;
 	out_code = code;
+	if (out_detail && dlen > 0) {
+		*out_detail = HybridBroker::sanitize_diag_msg(body.data() + 6, dlen);
+	}
 	return true;
 }
 
@@ -251,6 +318,16 @@ struct HybridBroker::Session {
 		StreamRead,
 		StreamCommit,
 		StreamCancel,
+		SurfaceOpen,
+		SurfaceRender,
+	};
+
+	struct SurfaceOpenSync {
+		std::mutex mu;
+		std::condition_variable cv;
+		bool done = false;
+		uint32_t err_code = 0;
+		std::atomic<bool> cancelled {false};
 	};
 
 	struct Event {
@@ -288,6 +365,15 @@ struct HybridBroker::Session {
 		uint16_t flags = 0;
 		bool has_sha = false;
 		uint8_t sha256[32] = {};
+		uint32_t surface_gen = 0;
+		uint32_t surface_w = 0;
+		uint32_t surface_h = 0;
+		uint32_t surface_shm_size = 0;
+		int surface_fd = -1;
+		int32_t surface_arg0 = 0;
+		int32_t surface_arg1 = 0;
+		uint32_t surface_ts_ms = 0;
+		std::shared_ptr<SurfaceOpenSync> surface_sync;
 		std::vector<uint8_t> data;
 	};
 
@@ -328,6 +414,7 @@ struct HybridBroker::Session {
 	uint32_t effective_timeout_ms = 5000;
 	bool allow_tiles = false;
 	bool allow_streams = false;
+	bool allow_surface = false;
 	uint32_t viewport_gen = 0;
 	uint16_t viewport_w = 0;
 	uint16_t viewport_h = 0;
@@ -337,6 +424,58 @@ struct HybridBroker::Session {
 	std::unordered_set<uint32_t> unacked_tile_seqs;
 	uint32_t next_tile_seq = 1;
 	uint32_t next_stream_id = 1;
+	uint32_t next_surface_gen = 1;
+	uint32_t surface_gen = 0; /* latest committed gen, mirrored under surface_mu */
+
+	/* Leaf mutex guarding SHM surface mapping so synchronous surface_acquire()
+	 * never contends with s->mu or waits on the worker thread. */
+	mutable std::mutex surface_mu;
+	void *shm_map = nullptr;
+	size_t shm_size = 0;
+	uint32_t shm_w = 0;
+	uint32_t shm_h = 0;
+	uint32_t shm_gen = 0;
+
+	/* Last sanitized worker diagnostic error (guarded by s->mu). */
+	uint32_t last_err_code = 0;
+	std::string last_err_msg;
+	std::chrono::steady_clock::time_point last_err_log_at{};
+	bool last_err_logged = false;
+
+	~Session() {
+		for (auto &wi : control_queue) {
+			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
+		}
+		for (auto &wi : work_queue) {
+			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
+		}
+		if (shm_map && shm_size > 0) {
+			::munmap(shm_map, shm_size);
+			shm_map = nullptr;
+			shm_size = 0;
+		}
+	}
+
+	void record_err_locked(uint32_t op, uint32_t code, const std::vector<uint8_t> &rsp_body) {
+		std::string detail;
+		uint32_t parsed_code = code;
+		parse_worker_err(rsp_body, parsed_code, &detail);
+		if (code == 0u) code = parsed_code;
+		last_err_code = code;
+		last_err_msg = detail;
+
+		auto now = std::chrono::steady_clock::now();
+		if (!last_err_logged || now - last_err_log_at >= std::chrono::seconds(1)) {
+			last_err_logged = true;
+			last_err_log_at = now;
+			std::fprintf(stderr, "[HYBRID-ERR] session=%u op=0x%04x code=%u msg=%s\n",
+			             static_cast<unsigned>(session_id),
+			             static_cast<unsigned>(op),
+			             static_cast<unsigned>(code),
+			             last_err_msg.c_str());
+			std::fflush(stderr);
+		}
+	}
 
 	std::atomic<bool> stop_requested {false};
 	std::atomic<bool> cancel_inflight {false};
@@ -520,6 +659,18 @@ std::string HybridBroker::escape_json_string(const std::string &in) {
 	return out;
 }
 
+std::string HybridBroker::sanitize_diag_msg(const uint8_t *raw, size_t len) {
+	if (!raw || len == 0u) return std::string();
+	const size_t n = std::min<size_t>(len, NS_HYBRID_DIAG_ERR_MAX_LEN);
+	std::string out;
+	out.resize(n);
+	for (size_t i = 0; i < n; ++i) {
+		const unsigned char c = raw[i];
+		out[i] = (c < 0x20u || c >= 0x7Fu) ? ' ' : static_cast<char>(c);
+	}
+	return out;
+}
+
 std::string HybridBroker::format_pending_approval_event(const std::string &package_digest,
                                                         const std::string &package_id,
                                                         bool has_valid_sig,
@@ -621,7 +772,7 @@ uint32_t HybridBroker::parse_manifest_02(const uint8_t manifest[220], HybridPars
 	out.format_major = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_FORMAT_MAJOR);
 	out.format_minor = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_FORMAT_MINOR);
 	if (out.format_major != NS_HYBRID_S1_PROTO_MAJOR ||
-	    out.format_minor != NS_HYBRID_S1_PROTO_MINOR) {
+	    out.format_minor > NS_HYBRID_PROTO_V11_MINOR) {
 		return HYBRID_ERR_BAD_VERSION;
 	}
 	out.header_len = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_HEADER_LEN);
@@ -631,11 +782,19 @@ uint32_t HybridBroker::parse_manifest_02(const uint8_t manifest[220], HybridPars
 	if (out.flags != 0) return HYBRID_ERR_MALFORMED;
 
 	out.required_features = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_REQ_FEATURES);
-	if (out.required_features != 0) return HYBRID_ERR_MALFORMED;
-
 	out.optional_features = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_OPT_FEATURES);
-	if ((out.optional_features & ~HYBRID_FEAT_KNOWN_MASK) != 0) {
-		return HYBRID_ERR_MALFORMED;
+	if (out.format_minor == 0u) {
+		if (out.required_features != 0u) return HYBRID_ERR_MALFORMED;
+		if ((out.optional_features & ~HYBRID_FEAT_KNOWN_MASK) != 0u) {
+			return HYBRID_ERR_MALFORMED;
+		}
+	} else {
+		if ((out.required_features & ~HYBRID_FEAT_KNOWN_MASK_V11) != 0u) {
+			return HYBRID_ERR_MALFORMED;
+		}
+		if ((out.optional_features & ~HYBRID_FEAT_KNOWN_MASK_V11) != 0u) {
+			return HYBRID_ERR_MALFORMED;
+		}
 	}
 
 	out.min_sdk_major = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_MIN_SDK_MAJ);
@@ -645,7 +804,7 @@ uint32_t HybridBroker::parse_manifest_02(const uint8_t manifest[220], HybridPars
 	out.mod_abi_major = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_MOD_ABI_MAJ);
 	out.mod_abi_minor = rd_u16_be(manifest + NS_HYBRID_MAN_OFF_MOD_ABI_MIN);
 	if (out.mod_abi_major != NS_HYBRID_S1_MODULE_ABI_MAJOR ||
-	    out.mod_abi_minor != NS_HYBRID_S1_MODULE_ABI_MINOR) {
+	    out.mod_abi_minor > NS_HYBRID_MODULE_ABI_V11_MINOR) {
 		return HYBRID_ERR_BAD_VERSION;
 	}
 
@@ -884,6 +1043,7 @@ int32_t HybridBroker::worker_pid_for_test(uint32_t session_id, uint32_t session_
 void HybridBroker::teardown_session(const std::shared_ptr<Session> &s, bool emit_closed_evt) {
 	if (!s) return;
 	std::thread to_join;
+	std::vector<std::shared_ptr<Session::SurfaceOpenSync>> aborted_opens;
 	{
 		std::lock_guard<std::mutex> sl(s->mu);
 		s->stop_requested.store(true);
@@ -891,11 +1051,20 @@ void HybridBroker::teardown_session(const std::shared_ptr<Session> &s, bool emit
 		if (s->state != Session::State::Closed) {
 			s->state = Session::State::Closing;
 		}
+		/* Abort any pending SurfaceOpen control items immediately. */
+		while (!s->control_queue.empty()) {
+			Session::WorkItem wi = std::move(s->control_queue.front());
+			s->control_queue.pop_front();
+			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
+			if (wi.surface_sync) aborted_opens.push_back(std::move(wi.surface_sync));
+		}
 		/* Cancel any queued jobs immediately. */
 		while (!s->work_queue.empty()) {
 			Session::WorkItem wi = std::move(s->work_queue.front());
 			s->work_queue.pop_front();
-			if (wi.req_id != 0) {
+			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
+			if (wi.surface_sync) aborted_opens.push_back(std::move(wi.surface_sync));
+			if (wi.req_id != 0 && wi.kind != Session::JobKind::SurfaceRender) {
 				Session::Event ev;
 				ev.kind = HYBRID_EVT_JOB_ERROR;
 				ev.id = wi.req_id;
@@ -909,6 +1078,14 @@ void HybridBroker::teardown_session(const std::shared_ptr<Session> &s, bool emit
 			to_join = std::move(s->worker_thread);
 			s->thread_started = false;
 		}
+	}
+	for (auto &sync : aborted_opens) {
+		std::lock_guard<std::mutex> sy(sync->mu);
+		if (!sync->done) {
+			sync->done = true;
+			sync->err_code = HYBRID_ERR_CODE_CANCELLED;
+		}
+		sync->cv.notify_all();
 	}
 
 	/* Hold reap_mu around kill so PID cannot be reused between check and kill. */
@@ -930,12 +1107,28 @@ void HybridBroker::teardown_session(const std::shared_ptr<Session> &s, bool emit
 			s->worker_pid = -1;
 		}
 	}
+	void *old_map = nullptr;
+	size_t old_size = 0;
+	{
+		std::lock_guard<std::mutex> sf(s->surface_mu);
+		old_map = s->shm_map;
+		old_size = s->shm_size;
+		s->shm_map = nullptr;
+		s->shm_size = 0;
+		s->shm_w = 0;
+		s->shm_h = 0;
+		s->shm_gen = 0;
+	}
+	if (old_map && old_size > 0) {
+		::munmap(old_map, old_size);
+	}
 	{
 		std::lock_guard<std::mutex> sl(s->mu);
 		if (s->sock_fd >= 0) {
 			::close(s->sock_fd);
 			s->sock_fd = -1;
 		}
+		s->surface_gen = 0;
 		std::vector<uint8_t>().swap(s->pef_buf);
 		std::vector<uint8_t>().swap(s->payload_buf);
 		s->streams.clear();
@@ -1133,7 +1326,8 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 	/* Send INIT frame. */
 	const uint16_t init_feats =
 	    (s->allow_tiles ? HYBRID_FEAT_VIEWPORT_TILES : 0u) |
-	    (s->allow_streams ? HYBRID_FEAT_STREAMS : 0u);
+	    (s->allow_streams ? HYBRID_FEAT_STREAMS : 0u) |
+	    (s->allow_surface ? NS_HYBRID_FEAT_SURFACE : 0u);
 	std::vector<uint8_t> init_payload;
 	init_payload.reserve(10 + wasm_bytes.size());
 	init_payload.push_back(static_cast<uint8_t>((init_feats >> 8) & 0xFFu));
@@ -1171,6 +1365,10 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 	if (rsp_type == HYBRID_WMSG_RSP_ERR) {
 		uint32_t ec = HYBRID_ERR_CODE_INTERNAL;
 		parse_worker_err(rsp_body, ec);
+		{
+			std::lock_guard<std::mutex> sl(s->mu);
+			s->record_err_locked(HYBRID_WMSG_REQ_INIT, ec, rsp_body);
+		}
 		kill_and_reap(false);
 		fail_open(ec);
 		return;
@@ -1184,7 +1382,9 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 	uint32_t cur_pages = rd_u32_be(rsp_body.data() + 4);
 	uint32_t max_pages = rd_u32_be(rsp_body.data() + 8);
 	uint8_t has_feats = rsp_body[12];
-	if (abi_ver != NS_HYBRID_S1_MODULE_ABI_VER ||
+	const bool abi_ok = (abi_ver == NS_HYBRID_MODULE_ABI_VERSION ||
+	                     abi_ver == NS_HYBRID_MODULE_ABI_V11_VERSION);
+	if (!abi_ok ||
 	    max_pages == 0 || cur_pages > max_pages || max_pages > s->effective_mem_mib * 16u ||
 	    has_feats != static_cast<uint8_t>(init_feats)) {
 		kill_and_reap(true);
@@ -1257,6 +1457,29 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			}
 		}
 
+		/* Skip cancelled SurfaceOpen before sending IPC and release its SHM fd. */
+		if (wi.kind == Session::JobKind::SurfaceOpen && wi.surface_sync &&
+		    wi.surface_sync->cancelled.load(std::memory_order_acquire)) {
+			if (wi.surface_fd >= 0) {
+				::close(wi.surface_fd);
+				wi.surface_fd = -1;
+			}
+			std::lock_guard<std::mutex> sl(s->mu);
+			s->inflight_req_id = 0;
+			s->inflight_stream_id = 0;
+			continue;
+		}
+
+		/* Skip stale-generation SurfaceRender before sending IPC. */
+		if (wi.kind == Session::JobKind::SurfaceRender) {
+			std::lock_guard<std::mutex> sl(s->mu);
+			if (wi.surface_gen == 0u || wi.surface_gen != s->surface_gen) {
+				s->inflight_req_id = 0;
+				s->inflight_stream_id = 0;
+				continue;
+			}
+		}
+
 		uint16_t wtype = 0;
 		std::vector<uint8_t> req_body;
 		switch (wi.kind) {
@@ -1317,14 +1540,40 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			wtype = HYBRID_WMSG_REQ_STREAM_CNL;
 			append_u32_be(req_body, wi.stream_id);
 			break;
+		case Session::JobKind::SurfaceOpen:
+			wtype = HYBRID_WMSG_REQ_SURFACE_OPEN;
+			append_u32_be(req_body, wi.surface_gen);
+			append_u32_be(req_body, wi.surface_w);
+			append_u32_be(req_body, wi.surface_h);
+			append_u32_be(req_body, wi.surface_shm_size);
+			break;
+		case Session::JobKind::SurfaceRender:
+			wtype = HYBRID_WMSG_REQ_SURFACE_RNDR;
+			append_u32_be(req_body, wi.surface_gen);
+			append_u32_be(req_body, wi.doc_handle);
+			append_u32_be(req_body, static_cast<uint32_t>(wi.surface_arg0));
+			append_u32_be(req_body, static_cast<uint32_t>(wi.surface_arg1));
+			append_u32_be(req_body, wi.surface_ts_ms);
+			break;
 		}
 		(void)is_control;
 
 		auto deadline = std::chrono::steady_clock::now() +
 		                std::chrono::milliseconds(s->effective_timeout_ms);
-		bool sent = send_frame_deadline(fd, wtype, req_body.data(),
-		                                static_cast<uint32_t>(req_body.size()),
-		                                deadline, s->cancel_inflight);
+		bool sent = false;
+		if (wi.kind == Session::JobKind::SurfaceOpen) {
+			sent = send_frame_with_fd_deadline(fd, wtype, req_body.data(),
+			                                   static_cast<uint32_t>(req_body.size()),
+			                                   wi.surface_fd, deadline, s->cancel_inflight);
+			if (wi.surface_fd >= 0) {
+				::close(wi.surface_fd);
+				wi.surface_fd = -1;
+			}
+		} else {
+			sent = send_frame_deadline(fd, wtype, req_body.data(),
+			                           static_cast<uint32_t>(req_body.size()),
+			                           deadline, s->cancel_inflight);
+		}
 		RecvStatus rst2 = RecvStatus::Eof;
 		if (sent) {
 			rst2 = recv_frame_deadline(fd, rsp_type, rsp_body,
@@ -1332,7 +1581,17 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 		}
 
 		bool aborted = s->cancel_inflight.load() && !s->stop_requested.load();
-		if (s->stop_requested.load()) break;
+		if (s->stop_requested.load()) {
+			if (wi.surface_sync) {
+				std::lock_guard<std::mutex> sy(wi.surface_sync->mu);
+				if (!wi.surface_sync->done) {
+					wi.surface_sync->done = true;
+					wi.surface_sync->err_code = HYBRID_ERR_CODE_CANCELLED;
+				}
+				wi.surface_sync->cv.notify_all();
+			}
+			break;
+		}
 
 		if (!sent || rst2 != RecvStatus::Ok) {
 			uint32_t ec = HYBRID_ERR_CODE_WORKER_EXITED;
@@ -1340,14 +1599,25 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			else if (aborted || rst2 == RecvStatus::Aborted) ec = HYBRID_ERR_CODE_CANCELLED;
 			else if (rst2 == RecvStatus::Malformed) ec = HYBRID_ERR_CODE_MALFORMED;
 
+			if (wi.surface_sync) {
+				std::lock_guard<std::mutex> sy(wi.surface_sync->mu);
+				if (!wi.surface_sync->done) {
+					wi.surface_sync->done = true;
+					wi.surface_sync->err_code = ec;
+				}
+				wi.surface_sync->cv.notify_all();
+			}
+
 			std::lock_guard<std::mutex> sl(s->mu);
-			uint32_t ev_id = wi.req_id ? wi.req_id : wi.stream_id;
-			Session::Event ev;
-			ev.kind = HYBRID_EVT_JOB_ERROR;
-			ev.id = ev_id;
-			ev.aux = ec;
-			if (wi.req_id) s->finalize_dedup_locked(wi.req_id, ev);
-			s->push_event_locked(std::move(ev));
+			if (wi.kind != Session::JobKind::SurfaceRender) {
+				uint32_t ev_id = wi.req_id ? wi.req_id : wi.stream_id;
+				Session::Event ev;
+				ev.kind = HYBRID_EVT_JOB_ERROR;
+				ev.id = ev_id;
+				ev.aux = ec;
+				if (wi.req_id) s->finalize_dedup_locked(wi.req_id, ev);
+				s->push_event_locked(std::move(ev));
+			}
 			s->inflight_req_id = 0;
 			s->inflight_stream_id = 0;
 			fatal_err = ec;
@@ -1362,6 +1632,20 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 		if (rsp_type == HYBRID_WMSG_RSP_ERR) {
 			uint32_t ec = HYBRID_ERR_CODE_INTERNAL;
 			parse_worker_err(rsp_body, ec);
+			s->record_err_locked(wtype, ec, rsp_body);
+			if (wi.kind == Session::JobKind::SurfaceOpen) {
+				if (wi.surface_sync) {
+					std::lock_guard<std::mutex> sy(wi.surface_sync->mu);
+					wi.surface_sync->done = true;
+					wi.surface_sync->err_code = ec;
+					wi.surface_sync->cv.notify_all();
+				}
+				continue;
+			}
+			if (wi.kind == Session::JobKind::SurfaceRender) {
+				/* Recorded in last_err_msg + rate-limited stderr; do not flood event_queue. */
+				continue;
+			}
 			Session::Event ev;
 			ev.kind = HYBRID_EVT_JOB_ERROR;
 			ev.id = wi.req_id ? wi.req_id : wi.stream_id;
@@ -1383,6 +1667,14 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			continue;
 		}
 		if (rsp_type != HYBRID_WMSG_RSP_OK) {
+			if (wi.surface_sync) {
+				std::lock_guard<std::mutex> sy(wi.surface_sync->mu);
+				if (!wi.surface_sync->done) {
+					wi.surface_sync->done = true;
+					wi.surface_sync->err_code = HYBRID_ERR_CODE_MALFORMED;
+				}
+				wi.surface_sync->cv.notify_all();
+			}
 			fatal_err = HYBRID_ERR_CODE_MALFORMED;
 			break;
 		}
@@ -1638,6 +1930,26 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 			s->streams.erase(wi.stream_id);
 			break;
 		}
+		case Session::JobKind::SurfaceOpen: {
+			uint32_t err = 0u;
+			if (rsp_body.size() != 12u ||
+			    rd_u32_be(rsp_body.data()) != wi.surface_gen ||
+			    rd_u32_be(rsp_body.data() + 4) != wi.surface_w ||
+			    rd_u32_be(rsp_body.data() + 8) != wi.surface_h) {
+				err = HYBRID_ERR_CODE_MALFORMED;
+			}
+			if (wi.surface_sync) {
+				std::lock_guard<std::mutex> sy(wi.surface_sync->mu);
+				wi.surface_sync->done = true;
+				wi.surface_sync->err_code = err;
+				wi.surface_sync->cv.notify_all();
+			}
+			break;
+		}
+		case Session::JobKind::SurfaceRender: {
+			/* Worker published frame directly to SHM; nothing queued on event_queue. */
+			break;
+		}
 		}
 	}
 
@@ -1651,21 +1963,40 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 		kill_and_reap(true);
 	}
 
-	std::lock_guard<std::mutex> sl(s->mu);
-	while (!s->work_queue.empty()) {
-		Session::WorkItem wi = std::move(s->work_queue.front());
-		s->work_queue.pop_front();
-		if (wi.req_id != 0) {
-			Session::Event ev;
-			ev.kind = HYBRID_EVT_JOB_ERROR;
-			ev.id = wi.req_id;
-			ev.aux = fatal_err ? fatal_err : HYBRID_ERR_CODE_CANCELLED;
-			s->finalize_dedup_locked(wi.req_id, ev);
-			s->push_event_locked(std::move(ev));
+	std::vector<std::shared_ptr<Session::SurfaceOpenSync>> aborted_opens;
+	{
+		std::lock_guard<std::mutex> sl(s->mu);
+		while (!s->control_queue.empty()) {
+			Session::WorkItem wi = std::move(s->control_queue.front());
+			s->control_queue.pop_front();
+			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
+			if (wi.surface_sync) aborted_opens.push_back(std::move(wi.surface_sync));
 		}
+		while (!s->work_queue.empty()) {
+			Session::WorkItem wi = std::move(s->work_queue.front());
+			s->work_queue.pop_front();
+			if (wi.surface_fd >= 0) { ::close(wi.surface_fd); wi.surface_fd = -1; }
+			if (wi.surface_sync) aborted_opens.push_back(std::move(wi.surface_sync));
+			if (wi.req_id != 0 && wi.kind != Session::JobKind::SurfaceRender) {
+				Session::Event ev;
+				ev.kind = HYBRID_EVT_JOB_ERROR;
+				ev.id = wi.req_id;
+				ev.aux = fatal_err ? fatal_err : HYBRID_ERR_CODE_CANCELLED;
+				s->finalize_dedup_locked(wi.req_id, ev);
+				s->push_event_locked(std::move(ev));
+			}
+		}
+		s->state = fatal_err ? Session::State::Failed : Session::State::Closed;
+		s->emit_closed_once_locked(fatal_err);
 	}
-	s->state = fatal_err ? Session::State::Failed : Session::State::Closed;
-	s->emit_closed_once_locked(fatal_err);
+	for (auto &sync : aborted_opens) {
+		std::lock_guard<std::mutex> sy(sync->mu);
+		if (!sync->done) {
+			sync->done = true;
+			sync->err_code = fatal_err ? fatal_err : HYBRID_ERR_CODE_CANCELLED;
+		}
+		sync->cv.notify_all();
+	}
 #endif
 }
 
@@ -1887,7 +2218,11 @@ HybridBrokerReply HybridBroker::open_commit(uint32_t boot_epoch, uint32_t sessio
 			sig_pub_id = std::move(parsed_sig.publisher_id);
 		}
 
-		bool wants_tiles = (s->manifest.optional_features & NS_HYBRID_MANIFEST_OPT_TILES) != 0;
+		const uint16_t eff_feats = static_cast<uint16_t>(
+		    s->manifest.required_features | s->manifest.optional_features);
+		bool wants_tiles = (eff_feats & NS_HYBRID_MANIFEST_OPT_TILES) != 0;
+		bool wants_streams = (eff_feats & HYBRID_FEAT_STREAMS) != 0;
+		bool wants_surface = (eff_feats & NS_HYBRID_FEAT_SURFACE) != 0;
 		HybridApprovalDecision dec = approval_store_.evaluate_package(
 		    digest_hex, s->manifest.package_id, has_valid_sig, sig_pub_id, sig_pubkey_sha256_hex);
 		switch (dec.state) {
@@ -1920,7 +2255,8 @@ HybridBrokerReply HybridBroker::open_commit(uint32_t boot_epoch, uint32_t sessio
 				break;
 			}
 			s->allow_tiles = wants_tiles;
-			s->allow_streams = (s->manifest.optional_features & HYBRID_FEAT_STREAMS) != 0;
+			s->allow_streams = wants_streams;
+			s->allow_surface = wants_surface;
 			s->effective_mem_mib = std::min(s->manifest.requested_mem_mib, dec.max_mem_mib);
 			s->effective_timeout_ms = std::min(s->manifest.requested_timeout_ms, dec.max_timeout_ms);
 			break;
@@ -2463,4 +2799,239 @@ HybridBrokerReply HybridBroker::close_session(uint32_t boot_epoch, uint32_t sess
 	}
 	teardown_session(s, true);
 	return {NS_HYBRID_REPLY_OK_BASE, session_id, 0u, 0u, {}};
+}
+
+HybridBrokerReply HybridBroker::surface_open(uint32_t boot_epoch, uint32_t session_id,
+                                             uint32_t session_gen, uint32_t width,
+                                             uint32_t height) {
+	std::shared_ptr<Session> s;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		if (boot_epoch != current_boot_epoch_) return make_err(HYBRID_ERR_STALE_EPOCH);
+		s = find_session_locked(session_id, session_gen);
+	}
+	if (!s) return make_err(HYBRID_ERR_STALE_SESSION);
+
+	if (width < NS_HYBRID_SURFACE_MIN_W) width = NS_HYBRID_SURFACE_MIN_W;
+	if (width > NS_HYBRID_SURFACE_MAX_W) width = NS_HYBRID_SURFACE_MAX_W;
+	if (height < NS_HYBRID_SURFACE_MIN_H) height = NS_HYBRID_SURFACE_MIN_H;
+	if (height > NS_HYBRID_SURFACE_MAX_H) height = NS_HYBRID_SURFACE_MAX_H;
+
+	uint32_t new_gen = 0u;
+	uint32_t timeout_ms = 5000u;
+	{
+		std::lock_guard<std::mutex> sl(s->mu);
+		if (s->state != Session::State::Ready) return make_err(HYBRID_ERR_STALE_SESSION);
+		if (!s->allow_surface) return make_err(HYBRID_ERR_UNAPPROVED);
+		new_gen = s->next_surface_gen++;
+		if (s->next_surface_gen == 0u) s->next_surface_gen = 1u;
+		timeout_ms = std::max<uint32_t>(1000u, std::min<uint32_t>(s->effective_timeout_ms, 5000u));
+	}
+
+	const uint32_t shm_seq = g_shm_name_seq.fetch_add(1u, std::memory_order_relaxed);
+	char shm_name[32];
+	std::snprintf(shm_name, sizeof(shm_name), "/sh%x-%x-%x",
+	              static_cast<unsigned>(::getpid() & 0xFFFFu),
+	              static_cast<unsigned>(shm_seq & 0xFFFFFu),
+	              static_cast<unsigned>(new_gen & 0xFFFFu));
+
+	int shm_fd = -1;
+	void *shm_map = nullptr;
+	size_t shm_size = 0u;
+	if (!ns_shm_create_and_map(shm_name, NS_HYBRID_SHM_SURFACE_MAGIC,
+	                           width, height, &shm_fd, &shm_map, &shm_size)) {
+		return make_err(HYBRID_ERR_INTERNAL);
+	}
+
+	auto sync = std::make_shared<Session::SurfaceOpenSync>();
+	{
+		std::lock_guard<std::mutex> sl(s->mu);
+		if (s->state != Session::State::Ready) {
+			::close(shm_fd);
+			::munmap(shm_map, shm_size);
+			return make_err(HYBRID_ERR_STALE_SESSION);
+		}
+		Session::WorkItem wi;
+		wi.kind = Session::JobKind::SurfaceOpen;
+		wi.surface_gen = new_gen;
+		wi.surface_w = width;
+		wi.surface_h = height;
+		wi.surface_shm_size = static_cast<uint32_t>(shm_size);
+		wi.surface_fd = shm_fd;
+		wi.surface_sync = sync;
+		s->control_queue.push_back(std::move(wi));
+		s->cv.notify_one();
+	}
+
+	uint32_t err_code = 0u;
+	{
+		std::unique_lock<std::mutex> sy(sync->mu);
+		const bool finished = sync->cv.wait_for(
+		    sy, std::chrono::milliseconds(timeout_ms), [&]() { return sync->done; });
+		if (!finished) {
+			sync->cancelled.store(true, std::memory_order_release);
+			err_code = HYBRID_ERR_CODE_TIMEOUT;
+		} else {
+			err_code = sync->err_code;
+		}
+	}
+	if (err_code != 0u) {
+		::munmap(shm_map, shm_size);
+		return make_err(NS_HYBRID_REPLY_ERR_BASE | err_code);
+	}
+
+	void *old_map = nullptr;
+	size_t old_size = 0u;
+	{
+		std::lock_guard<std::mutex> sl(s->mu);
+		if (s->state != Session::State::Ready) {
+			::munmap(shm_map, shm_size);
+			return make_err(HYBRID_ERR_STALE_SESSION);
+		}
+		s->surface_gen = new_gen;
+		std::lock_guard<std::mutex> sf(s->surface_mu);
+		old_map = s->shm_map;
+		old_size = s->shm_size;
+		s->shm_map = shm_map;
+		s->shm_size = shm_size;
+		s->shm_w = width;
+		s->shm_h = height;
+		s->shm_gen = new_gen;
+	}
+	if (old_map && old_size > 0u) {
+		::munmap(old_map, old_size);
+	}
+
+	return {NS_HYBRID_REPLY_OK_BASE, new_gen, width, height, {}};
+}
+
+HybridBrokerReply HybridBroker::surface_render(uint32_t boot_epoch, uint32_t session_id,
+                                               uint32_t session_gen, uint32_t surface_gen,
+                                               uint32_t req_id, uint32_t doc_handle,
+                                               int32_t arg0, int32_t arg1,
+                                               uint32_t ts_ms) {
+	std::shared_ptr<Session> s;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		if (boot_epoch != current_boot_epoch_) return make_err(HYBRID_ERR_STALE_EPOCH);
+		s = find_session_locked(session_id, session_gen);
+	}
+	if (!s) return make_err(HYBRID_ERR_STALE_SESSION);
+
+	std::lock_guard<std::mutex> sl(s->mu);
+	if (s->state != Session::State::Ready) return make_err(HYBRID_ERR_STALE_SESSION);
+	if (!s->allow_surface) return make_err(HYBRID_ERR_UNAPPROVED);
+	if (s->surface_gen == 0u || surface_gen != s->surface_gen) {
+		return make_err(HYBRID_ERR_STALE_SESSION);
+	}
+
+	/* Latest-frame coalescing: replace any pending SurfaceRender for the same
+	 * surface_gen in place so 60+ Hz callers never build a queue backlog. */
+	for (auto &wi : s->work_queue) {
+		if (wi.kind == Session::JobKind::SurfaceRender && wi.surface_gen == surface_gen) {
+			wi.req_id = req_id;
+			wi.doc_handle = doc_handle;
+			wi.surface_arg0 = arg0;
+			wi.surface_arg1 = arg1;
+			wi.surface_ts_ms = ts_ms;
+			return {NS_HYBRID_REPLY_OK_BASE, req_id, surface_gen, 1u, {}};
+		}
+	}
+
+	if (s->work_queue.size() >= NS_HYBRID_S1_MAX_QUEUE_DEPTH) {
+		return make_err(HYBRID_ERR_BUSY);
+	}
+	Session::WorkItem wi;
+	wi.kind = Session::JobKind::SurfaceRender;
+	wi.req_id = req_id;
+	wi.doc_handle = doc_handle;
+	wi.surface_gen = surface_gen;
+	wi.surface_arg0 = arg0;
+	wi.surface_arg1 = arg1;
+	wi.surface_ts_ms = ts_ms;
+	s->work_queue.push_back(std::move(wi));
+	s->cv.notify_one();
+	return {NS_HYBRID_REPLY_OK_BASE, req_id, surface_gen, 0u, {}};
+}
+
+HybridBrokerReply HybridBroker::surface_acquire(uint32_t boot_epoch, uint32_t session_id,
+                                                uint32_t session_gen, uint32_t surface_gen,
+                                                uint32_t req_w, uint32_t req_h,
+                                                uint32_t dst_rowbytes, uint32_t last_seq,
+                                                const HostGuestChunk *chunks,
+                                                size_t chunk_count) {
+	/* Synchronous, zero-IPC fast path: never blocks on s->mu or worker thread. */
+	std::shared_ptr<Session> s;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		if (boot_epoch != current_boot_epoch_) return make_err(HYBRID_ERR_STALE_EPOCH);
+		s = find_session_locked(session_id, session_gen);
+	}
+	if (!s) return make_err(HYBRID_ERR_STALE_SESSION);
+
+	std::lock_guard<std::mutex> sf(s->surface_mu);
+	if (!s->shm_map || s->shm_gen == 0u || surface_gen != s->shm_gen) {
+		return make_err(HYBRID_ERR_STALE_SESSION);
+	}
+	const auto *hdr = static_cast<const HostShmSurfaceHeader *>(s->shm_map);
+	const uint32_t seq = __atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE);
+	if (seq == 0u || seq == last_seq) {
+		return {NS_HYBRID_REPLY_OK_BASE, seq, 0u, 0u, {}};
+	}
+	const uint32_t active_idx = __atomic_load_n(&hdr->active_idx, __ATOMIC_ACQUIRE);
+	if (active_idx >= 2u) {
+		return make_err(HYBRID_ERR_INTERNAL);
+	}
+	const uint32_t surf_w = s->shm_w;
+	const uint32_t surf_h = s->shm_h;
+	const uint32_t copy_w = std::min(surf_w, req_w);
+	const uint32_t copy_h = std::min(surf_h, req_h);
+	if (copy_w == 0u || copy_h == 0u) {
+		return {NS_HYBRID_REPLY_OK_BASE, seq, 0u, 0u, {}};
+	}
+	if (static_cast<uint64_t>(dst_rowbytes) < static_cast<uint64_t>(copy_w) * 4ull) {
+		return make_err(HYBRID_ERR_MALFORMED);
+	}
+
+	/* Use broker-private geometry (never trust worker-writable header stride fields). */
+	const uint32_t src_rowbytes = surf_w * 4u;
+	const size_t src_buf_bytes = static_cast<size_t>(src_rowbytes) * static_cast<size_t>(surf_h);
+	const uint8_t *src = static_cast<const uint8_t *>(s->shm_map) +
+	                     sizeof(HostShmSurfaceHeader) +
+	                     static_cast<size_t>(active_idx) * src_buf_bytes;
+	const HostShmScatterStatus st = ns_shm_scatter_rgba_to_beargb(
+	    src, src_rowbytes, copy_w, copy_h, dst_rowbytes, chunks, chunk_count);
+	if (st == HostShmScatterStatus::ForbiddenMem) {
+		return make_err(HYBRID_ERR_FORBIDDEN_MEM);
+	}
+	if (st != HostShmScatterStatus::Ok) {
+		return make_err(HYBRID_ERR_MALFORMED);
+	}
+	return {NS_HYBRID_REPLY_OK_BASE, seq, (copy_w << 16) | copy_h, 1u, {}};
+}
+
+HybridBrokerReply HybridBroker::get_last_error(uint32_t boot_epoch, uint32_t session_id,
+                                               uint32_t session_gen,
+                                               uint32_t out_cap) {
+	std::shared_ptr<Session> s;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		if (boot_epoch != current_boot_epoch_) return make_err(HYBRID_ERR_STALE_EPOCH);
+		s = find_session_locked(session_id, session_gen);
+	}
+	if (!s) return make_err(HYBRID_ERR_STALE_SESSION);
+
+	const uint32_t clamped_cap = std::min<uint32_t>(out_cap, NS_HYBRID_DIAG_ERR_MAX_LEN);
+	std::lock_guard<std::mutex> sl(s->mu);
+	const size_t n = std::min<size_t>(s->last_err_msg.size(), clamped_cap);
+	HybridBrokerReply r;
+	r.d0 = NS_HYBRID_REPLY_OK_BASE;
+	r.d1 = static_cast<uint32_t>(n);
+	r.d2 = s->last_err_code;
+	r.d3 = 0u;
+	if (n > 0u) {
+		r.guest_write_bytes.assign(
+		    s->last_err_msg.data(), s->last_err_msg.data() + n);
+	}
+	return r;
 }

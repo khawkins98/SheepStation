@@ -49,7 +49,7 @@ HYBRID_WORKER_DIR ?= build/hybrid
 hybrid-worker:
 	@mkdir -p $(HYBRID_WORKER_DIR)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc/include \
-	    -framework JavaScriptCore -o $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker src/hybrid_worker.cpp
+	    -framework JavaScriptCore -o $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker src/hybrid_worker.cpp src/host_shm_surface.cpp
 	cp src/hybrid_worker.sb $(HYBRID_WORKER_DIR)/hybrid_worker.sb
 	codesign --force --sign - --options runtime --entitlements src/hybrid_worker.entitlements \
 	    $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker
@@ -58,7 +58,7 @@ hybrid-broker-unit-test: hybrid-worker
 	@mkdir -p $(HOST_TEST_BIN_DIR)
 	$(CXX) -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/hybrid_broker_test \
 	    -framework Security -framework CoreFoundation \
-	    src/host_helper_supervisor.cpp src/hybrid_approval.cpp src/hybrid_broker.cpp src/hybrid_broker_test.cpp
+	    src/host_shm_surface.cpp src/host_helper_supervisor.cpp src/hybrid_approval.cpp src/hybrid_broker.cpp src/hybrid_broker_test.cpp
 	NS_HYBRID_WORKER_BIN=$(abspath $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker) \
 	    NS_HYBRID_WORKER_SB=$(abspath $(HYBRID_WORKER_DIR)/hybrid_worker.sb) \
 	    $(HOST_TEST_BIN_DIR)/hybrid_broker_test
@@ -67,7 +67,7 @@ hybrid-e2e-bridge-broker-unit-test: hybrid-worker
 	@mkdir -p $(HOST_TEST_BIN_DIR)
 	$(CXX) -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/hybrid_e2e_bridge_broker_test \
 	    -framework Security -framework CoreFoundation \
-	    src/host_service.cpp src/hybrid_bridge.cpp src/host_helper_supervisor.cpp src/hybrid_approval.cpp src/hybrid_broker.cpp src/hybrid_e2e_bridge_broker_test.cpp
+	    src/host_service.cpp src/hybrid_bridge.cpp src/host_shm_surface.cpp src/host_helper_supervisor.cpp src/hybrid_approval.cpp src/hybrid_broker.cpp src/hybrid_e2e_bridge_broker_test.cpp
 	NS_HYBRID_WORKER_BIN=$(abspath $(HYBRID_WORKER_DIR)/sheepstation-hybrid-worker) \
 	    NS_HYBRID_WORKER_SB=$(abspath $(HYBRID_WORKER_DIR)/hybrid_worker.sb) \
 	    $(HOST_TEST_BIN_DIR)/hybrid_e2e_bridge_broker_test

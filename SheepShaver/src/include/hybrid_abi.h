@@ -23,6 +23,11 @@ extern "C" {
 #define NS_HYBRID_PROTO_MAJOR 1u
 #define NS_HYBRID_PROTO_MINOR 0u
 
+/* ---- Additive Hybrid 1.1 protocol and module ABI extensions ---- */
+#define NS_HYBRID_PROTO_V11_MINOR        1u
+#define NS_HYBRID_MODULE_ABI_V11_MINOR   1u
+#define NS_HYBRID_MODULE_ABI_V11_VERSION 0x00010001u
+
 /* ---- 3-selector Gestalt discovery gate ----
  * Guest MUST verify all three selectors (noErr, exact high 16-bit magics,
  * and exact XOR invariant) BEFORE ever invoking OP_DEBUG_STR (0xfe67).
@@ -40,10 +45,14 @@ extern "C" {
 #define HYBRID_CAP_PKG_STREAM     0x0002u
 #define HYBRID_CAP_DOC_STREAM     0x0004u
 #define HYBRID_CAP_VIEWPORT_TILES 0x0008u
+#define HYBRID_CAP_SHM_SURFACE    0x0010u
+#define HYBRID_CAP_DIAG_ERR       0x0020u
 #define HYBRID_CAPS_STAGE0        HYBRID_CAP_DISCOVERY
 #define HYBRID_CAPS_STAGE1 \
 	(HYBRID_CAP_DISCOVERY | HYBRID_CAP_PKG_STREAM | \
 	 HYBRID_CAP_DOC_STREAM | HYBRID_CAP_VIEWPORT_TILES)
+#define HYBRID_CAPS_V11 \
+	(HYBRID_CAPS_STAGE1 | HYBRID_CAP_SHM_SURFACE | HYBRID_CAP_DIAG_ERR)
 
 /* ---- Wire envelope (1.0) on OP_DEBUG_STR (0xfe67) ---- */
 #define NS_HYBRID_WIRE_PREFIX     "[SHEEP-HYBRID]"
@@ -82,9 +91,14 @@ enum {
 	NS_HYBRID_OP_STREAM_COMMIT = 0x0009u,
 	NS_HYBRID_OP_VIEWPORT_OPEN = 0x000Au,
 	NS_HYBRID_OP_TILE_ACK      = 0x000Bu,
-	NS_HYBRID_OP_CANCEL        = 0x000Cu,
-	NS_HYBRID_OP_CLOSE         = 0x000Du,
-	NS_HYBRID_OP_RENDER_TILE   = 0x000Eu
+	NS_HYBRID_OP_CANCEL          = 0x000Cu,
+	NS_HYBRID_OP_CLOSE           = 0x000Du,
+	NS_HYBRID_OP_RENDER_TILE     = 0x000Eu,
+	/* Additive 1.1 opcodes (require envelope proto_minor >= 1). */
+	NS_HYBRID_OP_SURFACE_OPEN    = 0x000Fu,
+	NS_HYBRID_OP_SURFACE_RENDER  = 0x0010u,
+	NS_HYBRID_OP_SURFACE_ACQUIRE = 0x0011u,
+	NS_HYBRID_OP_GET_LAST_ERROR  = 0x0012u
 };
 
 /* Header flag bits for opcodes that define flags. */
@@ -92,21 +106,25 @@ enum {
 #define NS_HYBRID_FLAG_STREAM_DOWNLOAD    0x0001u /* 0=upload, 1=download */
 
 /* Exact inline payload lengths (big-endian bytes following the 40-byte header). */
-#define NS_HYBRID_PL_HELLO_LEN         0u
-#define NS_HYBRID_PL_OPEN_BEGIN_LEN    16u
-#define NS_HYBRID_PL_OPEN_CHUNK_LEN    12u
-#define NS_HYBRID_PL_OPEN_COMMIT_LEN   0u
-#define NS_HYBRID_PL_SUBMIT_LEN        12u
-#define NS_HYBRID_PL_POLL_LEN          8u
-#define NS_HYBRID_PL_STREAM_BEGIN_LEN  16u
-#define NS_HYBRID_PL_STREAM_CHUNK_LEN  16u
-#define NS_HYBRID_PL_STREAM_COMMIT_LEN 8u
-#define NS_HYBRID_PL_VIEWPORT_OPEN_LEN 8u
-#define NS_HYBRID_PL_TILE_ACK_LEN      8u
-#define NS_HYBRID_PL_CANCEL_LEN        4u
-#define NS_HYBRID_PL_CLOSE_LEN         0u
-#define NS_HYBRID_PL_RENDER_TILE_LEN   12u
-#define NS_HYBRID_SHA256_LEN           32u
+#define NS_HYBRID_PL_HELLO_LEN           0u
+#define NS_HYBRID_PL_OPEN_BEGIN_LEN      16u
+#define NS_HYBRID_PL_OPEN_CHUNK_LEN      12u
+#define NS_HYBRID_PL_OPEN_COMMIT_LEN     0u
+#define NS_HYBRID_PL_SUBMIT_LEN          12u
+#define NS_HYBRID_PL_POLL_LEN            8u
+#define NS_HYBRID_PL_STREAM_BEGIN_LEN    16u
+#define NS_HYBRID_PL_STREAM_CHUNK_LEN    16u
+#define NS_HYBRID_PL_STREAM_COMMIT_LEN   8u
+#define NS_HYBRID_PL_VIEWPORT_OPEN_LEN   8u
+#define NS_HYBRID_PL_TILE_ACK_LEN        8u
+#define NS_HYBRID_PL_CANCEL_LEN          4u
+#define NS_HYBRID_PL_CLOSE_LEN           0u
+#define NS_HYBRID_PL_RENDER_TILE_LEN     12u
+#define NS_HYBRID_PL_SURFACE_OPEN_LEN    8u
+#define NS_HYBRID_PL_SURFACE_RENDER_LEN  12u
+#define NS_HYBRID_PL_SURFACE_ACQUIRE_LEN 16u
+#define NS_HYBRID_PL_GET_LAST_ERROR_LEN  8u
+#define NS_HYBRID_SHA256_LEN             32u
 
 /* Inline payload field offsets (relative to start of inline payload at frame offset 54). */
 #define NS_HYBRID_OB_OFF_MANIFEST_ADDR 0u
@@ -152,6 +170,30 @@ enum {
 #define NS_HYBRID_RT_OFF_Y             4u
 #define NS_HYBRID_RT_OFF_WIDTH         8u
 #define NS_HYBRID_RT_OFF_HEIGHT        10u
+
+/* Additive 1.1 inline payload field offsets. */
+#define NS_HYBRID_SO_OFF_WIDTH         0u
+#define NS_HYBRID_SO_OFF_HEIGHT        4u
+
+#define NS_HYBRID_SR_OFF_ARG0          0u
+#define NS_HYBRID_SR_OFF_ARG1          4u
+#define NS_HYBRID_SR_OFF_TS_MS         8u
+
+#define NS_HYBRID_SA_OFF_DST_ADDR      0u
+#define NS_HYBRID_SA_OFF_DST_ROWBYTES  4u
+#define NS_HYBRID_SA_OFF_PACKED_WH     8u
+#define NS_HYBRID_SA_OFF_LAST_SEQ      12u
+
+#define NS_HYBRID_GLE_OFF_OUT_ADDR     0u
+#define NS_HYBRID_GLE_OFF_OUT_CAP      4u
+
+/* Additive 1.1 SHM surface and diagnostics bounds. */
+#define NS_HYBRID_SHM_SURFACE_MAGIC    0x53485346u /* 'SHSF' */
+#define NS_HYBRID_SURFACE_MIN_W        16u
+#define NS_HYBRID_SURFACE_MIN_H        16u
+#define NS_HYBRID_SURFACE_MAX_W        1600u
+#define NS_HYBRID_SURFACE_MAX_H        1200u
+#define NS_HYBRID_DIAG_ERR_MAX_LEN     256u
 
 /* Reply D0 status masks, POLL event kinds, and error codes (0 means absent). */
 #define NS_HYBRID_REPLY_STATUS_MASK 0xFFFF8000u
@@ -246,9 +288,13 @@ enum {
 #define NS_HYBRID_MANIFEST_DIGEST_LEN  212u /* manifest[0..212] before sig_offset/sig_length */
 #define NS_HYBRID_MANIFEST_OPT_TILES   0x0001u
 #define NS_HYBRID_MANIFEST_OPT_STREAMS 0x0002u
+#define NS_HYBRID_MANIFEST_OPT_SURFACE 0x0004u
 #define HYBRID_FEAT_VIEWPORT_TILES     NS_HYBRID_MANIFEST_OPT_TILES
 #define HYBRID_FEAT_STREAMS            NS_HYBRID_MANIFEST_OPT_STREAMS
+#define NS_HYBRID_FEAT_SURFACE         (1u << 2)
+#define HYBRID_FEAT_SURFACE            NS_HYBRID_FEAT_SURFACE
 #define HYBRID_FEAT_KNOWN_MASK         (HYBRID_FEAT_VIEWPORT_TILES | HYBRID_FEAT_STREAMS)
+#define HYBRID_FEAT_KNOWN_MASK_V11     (HYBRID_FEAT_KNOWN_MASK | HYBRID_FEAT_SURFACE)
 #define NS_HYBRID_MANIFEST_PKG_ID_LEN  64u
 #define NS_HYBRID_MANIFEST_APP_VER_LEN 32u
 #define NS_HYBRID_PAYLOAD_ALIGN        8u
@@ -310,8 +356,9 @@ enum {
 #define NS_HYBRID_WASM_EXPORT_DISPATCH      "sh_dispatch"
 #define NS_HYBRID_WASM_EXPORT_CLOSE         "sh_close"
 #define NS_HYBRID_WASM_EXPORT_RENDER_TILE   "sh_render_tile"
-#define NS_HYBRID_WASM_EXPORT_STREAM_COMMIT "sh_stream_commit"
-#define NS_HYBRID_WASM_EXPORT_STREAM_EXPORT "sh_stream_export"
+#define NS_HYBRID_WASM_EXPORT_STREAM_COMMIT  "sh_stream_commit"
+#define NS_HYBRID_WASM_EXPORT_STREAM_EXPORT  "sh_stream_export"
+#define NS_HYBRID_WASM_EXPORT_RENDER_SURFACE "sh_render_surface"
 
 /* Host-endian decoded representation of the 40-byte big-endian wire header. */
 typedef struct NsHybridWireHeader {
@@ -347,6 +394,7 @@ static_assert((NS_HYBRID_REPLY_ERR_BASE & NS_HYBRID_REPLY_STATUS_MASK) == NS_HYB
 static_assert(NS_HYBRID_REPLY_OK_BASE != NS_HYBRID_REPLY_ERR_BASE,
               "OK and ERR status spaces must be disjoint");
 static_assert(HYBRID_CAPS_STAGE1 == 0x000Fu, "HYBRID_CAPS_STAGE1 mismatch");
+static_assert(HYBRID_CAPS_V11 == 0x003Fu, "HYBRID_CAPS_V11 mismatch");
 static_assert(HYBRID_ERR_DISABLED == 0x53488001u, "HYBRID_ERR_DISABLED mismatch");
 static_assert(HYBRID_ERR_INTERNAL == 0x5348800Cu, "HYBRID_ERR_INTERNAL mismatch");
 static_assert(HYBRID_ERR_REVOKED == 0x5348800Du, "HYBRID_ERR_REVOKED mismatch");
@@ -366,6 +414,18 @@ static_assert(NS_HYBRID_GESTALT_CHECK_SALT == NS_HYBRID_GESTALT_PROTO,
 static_assert((0x53480100u ^ 0x4859000Fu ^ 0x53684862u) == 0x4879496Du,
               "v1.0 'ShHk' check invariant mismatch");
 static_assert(HYBRID_FEAT_KNOWN_MASK == 0x0003u, "known optional feature mask mismatch");
+static_assert(HYBRID_FEAT_KNOWN_MASK_V11 == 0x0007u, "v1.1 known feature mask mismatch");
+static_assert(NS_HYBRID_MODULE_ABI_V11_VERSION == 0x00010001u, "v1.1 module ABI version mismatch");
+static_assert(NS_HYBRID_SO_OFF_HEIGHT + 4u == NS_HYBRID_PL_SURFACE_OPEN_LEN,
+              "SURFACE_OPEN inline payload must be 8 bytes");
+static_assert(NS_HYBRID_SR_OFF_TS_MS + 4u == NS_HYBRID_PL_SURFACE_RENDER_LEN,
+              "SURFACE_RENDER inline payload must be 12 bytes");
+static_assert(NS_HYBRID_SA_OFF_LAST_SEQ + 4u == NS_HYBRID_PL_SURFACE_ACQUIRE_LEN,
+              "SURFACE_ACQUIRE inline payload must be 16 bytes");
+static_assert(NS_HYBRID_GLE_OFF_OUT_CAP + 4u == NS_HYBRID_PL_GET_LAST_ERROR_LEN,
+              "GET_LAST_ERROR inline payload must be 8 bytes");
+static_assert((0x53480101u ^ 0x4859003Fu ^ 0x53684862u) == 0x4879495Cu,
+              "v1.1 'ShHk' check invariant mismatch");
 static_assert(NS_HYBRID_MAX_STREAM_META_BYTES == 4096u, "stream meta cap must be 4096 bytes");
 static_assert(NS_HYBRID_TILE_WIDTH * NS_HYBRID_TILE_HEIGHT * NS_HYBRID_TILE_BYTES_PER_PIXEL ==
               NS_HYBRID_TILE_RGBA8_BYTES, "tile byte count mismatch");

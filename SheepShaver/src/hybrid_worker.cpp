@@ -16,6 +16,7 @@
  *   - Streams are staged purely in worker memory (never touches host filesystem).
  */
 #include "hybrid_broker.h"
+#include "host_shm_surface.h"
 
 #include <JavaScriptCore/JavaScriptCore.h>
 #if defined(__APPLE__)
@@ -34,6 +35,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <string>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -41,9 +43,13 @@
 
 namespace {
 
-constexpr uint32_t kExpectedAbiVersion = NS_HYBRID_S1_MODULE_ABI_VER;
 constexpr uint32_t kMaxWasmPagesHard   = 65536u;
 constexpr uint32_t kMaxStreamCount     = 4u;
+
+bool is_supported_abi_version(uint32_t abi_u32) {
+	return abi_u32 == NS_HYBRID_MODULE_ABI_VERSION ||
+	       abi_u32 == NS_HYBRID_MODULE_ABI_V11_VERSION;
+}
 
 uint16_t rd_u16_be(const uint8_t *p) {
 	return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
@@ -92,6 +98,66 @@ bool read_exact(int fd, void *buf, size_t n) {
 		}
 		if (r == 0) return false;
 		got += static_cast<size_t>(r);
+	}
+	return true;
+}
+
+bool read_header_with_optional_fd(int fd, uint8_t hdr[6], int &out_fd, bool &out_cmsg_err) {
+	out_fd = -1;
+	out_cmsg_err = false;
+	size_t got = 0;
+	int recv_flags = 0;
+#ifdef MSG_CMSG_CLOEXEC
+	recv_flags = MSG_CMSG_CLOEXEC;
+#endif
+	while (got < 6u) {
+		struct iovec iov {};
+		iov.iov_base = hdr + got;
+		iov.iov_len = 6u - got;
+		alignas(struct cmsghdr) char cmsg_buf[CMSG_SPACE(sizeof(int) * 4)] = {};
+		struct msghdr msg {};
+		msg.msg_iov = &iov;
+		msg.msg_iovlen = 1;
+		msg.msg_control = cmsg_buf;
+		msg.msg_controllen = sizeof(cmsg_buf);
+		ssize_t r = ::recvmsg(fd, &msg, recv_flags);
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			if (out_fd >= 0) { ::close(out_fd); out_fd = -1; }
+			return false;
+		}
+		if (r == 0) {
+			if (out_fd >= 0) { ::close(out_fd); out_fd = -1; }
+			return false;
+		}
+		if ((msg.msg_flags & MSG_CTRUNC) != 0) {
+			out_cmsg_err = true;
+		}
+		for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm != nullptr; cm = CMSG_NXTHDR(&msg, cm)) {
+			if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+				size_t data_len = cm->cmsg_len > CMSG_LEN(0) ? (cm->cmsg_len - CMSG_LEN(0)) : 0u;
+				size_t n_fds = data_len / sizeof(int);
+				const uint8_t *raw = reinterpret_cast<const uint8_t *>(CMSG_DATA(cm));
+				for (size_t i = 0; i < n_fds; ++i) {
+					int rfd = -1;
+					std::memcpy(&rfd, raw + i * sizeof(int), sizeof(int));
+					if (rfd < 0) continue;
+					if (out_fd < 0 && !out_cmsg_err) {
+						int flags = ::fcntl(rfd, F_GETFD, 0);
+						if (flags >= 0) ::fcntl(rfd, F_SETFD, flags | FD_CLOEXEC);
+						out_fd = rfd;
+					} else {
+						::close(rfd);
+						out_cmsg_err = true;
+					}
+				}
+			}
+		}
+		got += static_cast<size_t>(r);
+	}
+	if (out_cmsg_err && out_fd >= 0) {
+		::close(out_fd);
+		out_fd = -1;
 	}
 	return true;
 }
@@ -296,6 +362,7 @@ struct ValidatedWasmInfo {
 	uint32_t mem_max_pages = 0;
 	bool has_render_tile = false;
 	bool has_streams = false;
+	bool has_surface = false;
 };
 
 /* Section order in Wasm 1.0 (+ DataCount section 12 before Code section 10). */
@@ -321,12 +388,13 @@ bool validate_wasm_04(const uint8_t *data, size_t len, uint32_t negotiated_max_p
                       uint16_t opt_features, ValidatedWasmInfo &info, uint32_t &err_code,
                       std::string &err_msg) {
 	err_code = HYBRID_ERR_CODE_MALFORMED;
-	if ((opt_features & ~HYBRID_FEAT_KNOWN_MASK) != 0) {
+	if ((opt_features & ~HYBRID_FEAT_KNOWN_MASK_V11) != 0) {
 		err_msg = "unknown optional_features bit";
 		return false;
 	}
 	const bool allow_tiles = (opt_features & HYBRID_FEAT_VIEWPORT_TILES) != 0;
 	const bool allow_streams = (opt_features & HYBRID_FEAT_STREAMS) != 0;
+	const bool allow_surface = (opt_features & NS_HYBRID_FEAT_SURFACE) != 0;
 	if (len < 8 ||
 	    data[0] != 0x00 || data[1] != 0x61 || data[2] != 0x73 || data[3] != 0x6D ||
 	    data[4] != 0x01 || data[5] != 0x00 || data[6] != 0x00 || data[7] != 0x00) {
@@ -341,6 +409,8 @@ bool validate_wasm_04(const uint8_t *data, size_t len, uint32_t negotiated_max_p
 	std::vector<MemLimit> mems;
 	std::vector<WasmExport> exports;
 	std::unordered_set<std::string> export_names;
+	uint32_t table_count = 0;
+	uint32_t global_count = 0;
 	bool has_data_count = false;
 	uint32_t data_count = 0;
 	uint32_t code_count = 0;
@@ -469,6 +539,7 @@ bool validate_wasm_04(const uint8_t *data, size_t len, uint32_t negotiated_max_p
 				err_msg = "invalid table count";
 				return false;
 			}
+			table_count = count;
 			for (uint32_t i = 0; i < count; ++i) {
 				if (p >= sec_end) {
 					err_msg = "truncated table entry";
@@ -545,6 +616,7 @@ bool validate_wasm_04(const uint8_t *data, size_t len, uint32_t negotiated_max_p
 				err_msg = "invalid global count";
 				return false;
 			}
+			global_count = count;
 			for (uint32_t i = 0; i < count; ++i) {
 				if (sec_end - p < 2 || !is_valid_valtype(data[p++])) {
 					err_msg = "invalid global valtype";
@@ -703,7 +775,26 @@ bool validate_wasm_04(const uint8_t *data, size_t len, uint32_t negotiated_max_p
 		return nullptr;
 	};
 
-	const size_t expected_count = 6u + (allow_tiles ? 1u : 0u) + (allow_streams ? 2u : 0u);
+	/* Allow ONLY the 3 benign LLVM/lld linker exports with exact kind and valid index. */
+	size_t benign_count = 0u;
+	for (const auto &ex : exports) {
+		if (ex.name == "__data_end" || ex.name == "__heap_base") {
+			if (ex.kind != 0x03u || ex.idx >= global_count) {
+				err_msg = std::string("benign linker export must be a valid global: ") + ex.name;
+				return false;
+			}
+			++benign_count;
+		} else if (ex.name == "__indirect_function_table") {
+			if (ex.kind != 0x01u || ex.idx >= table_count) {
+				err_msg = "__indirect_function_table must be a valid table";
+				return false;
+			}
+			++benign_count;
+		}
+	}
+
+	const size_t expected_count = 6u + (allow_tiles ? 1u : 0u) + (allow_streams ? 2u : 0u) +
+	                              (allow_surface ? 1u : 0u) + benign_count;
 	if (exports.size() != expected_count) {
 		err_msg = "export count mismatch for declared optional_features";
 		return false;
@@ -770,10 +861,19 @@ bool validate_wasm_04(const uint8_t *data, size_t len, uint32_t negotiated_max_p
 		}
 	}
 
+	if (allow_surface) {
+		if (!check_func_sig(NS_HYBRID_WASM_EXPORT_RENDER_SURFACE,
+		                    {I32, I32, I32, I32, I32, I32}, {I32})) return false;
+	} else if (find_export(NS_HYBRID_WASM_EXPORT_RENDER_SURFACE) != nullptr) {
+		err_msg = "unexpected sh_render_surface export when NS_HYBRID_FEAT_SURFACE is clear";
+		return false;
+	}
+
 	info.mem_min_pages = ml.min_pages;
 	info.mem_max_pages = ml.max_pages;
 	info.has_render_tile = allow_tiles;
 	info.has_streams = allow_streams;
+	info.has_surface = allow_surface;
 	return true;
 }
 
@@ -816,6 +916,7 @@ public:
 	bool is_initialized() const { return initialized_; }
 
 	void shutdown() {
+		unmap_surface();
 		if (ctx_) {
 			if (exports_) { JSValueUnprotect(ctx_, exports_); exports_ = nullptr; }
 			if (mem_obj_) { JSValueUnprotect(ctx_, mem_obj_); mem_obj_ = nullptr; }
@@ -826,6 +927,7 @@ public:
 			if (fn_render_tile_) { JSValueUnprotect(ctx_, fn_render_tile_); fn_render_tile_ = nullptr; }
 			if (fn_stream_commit_) { JSValueUnprotect(ctx_, fn_stream_commit_); fn_stream_commit_ = nullptr; }
 			if (fn_stream_export_) { JSValueUnprotect(ctx_, fn_stream_export_); fn_stream_export_ = nullptr; }
+			if (fn_render_surface_) { JSValueUnprotect(ctx_, fn_render_surface_); fn_render_surface_ = nullptr; }
 			JSGlobalContextRelease(ctx_);
 			ctx_ = nullptr;
 		}
@@ -833,6 +935,7 @@ public:
 		initialized_ = false;
 		has_tiles_ = false;
 		has_streams_ = false;
+		has_surface_ = false;
 		max_stream_quota_bytes_ = 0;
 	}
 
@@ -849,13 +952,14 @@ public:
 			return false;
 		}
 		const uint16_t opt_features = rd_u16_be(payload);
-		if ((opt_features & ~HYBRID_FEAT_KNOWN_MASK) != 0) {
+		if ((opt_features & ~HYBRID_FEAT_KNOWN_MASK_V11) != 0) {
 			err_code = HYBRID_ERR_CODE_MALFORMED;
 			err_msg = "INIT unknown optional_features bit";
 			return false;
 		}
 		const bool allow_tiles = (opt_features & HYBRID_FEAT_VIEWPORT_TILES) != 0;
 		const bool allow_streams = (opt_features & HYBRID_FEAT_STREAMS) != 0;
+		const bool allow_surface = (opt_features & NS_HYBRID_FEAT_SURFACE) != 0;
 		uint32_t max_mem_mib = rd_u32_be(payload + 2);
 		uint32_t wasm_len = rd_u32_be(payload + 6);
 		if (wasm_len == 0 || wasm_len != len - 10) {
@@ -959,10 +1063,14 @@ public:
 			fn_stream_commit_ = get_obj_prop(NS_HYBRID_WASM_EXPORT_STREAM_COMMIT);
 			fn_stream_export_ = get_obj_prop(NS_HYBRID_WASM_EXPORT_STREAM_EXPORT);
 		}
+		if (allow_surface) {
+			fn_render_surface_ = get_obj_prop(NS_HYBRID_WASM_EXPORT_RENDER_SURFACE);
+		}
 
 		if (!mem_obj_ || !fn_abi || !fn_alloc_ || !fn_free_ || !fn_dispatch_ || !fn_close_ ||
 		    (allow_tiles && !fn_render_tile_) ||
-		    (allow_streams && (!fn_stream_commit_ || !fn_stream_export_))) {
+		    (allow_streams && (!fn_stream_commit_ || !fn_stream_export_)) ||
+		    (allow_surface && !fn_render_surface_)) {
 			err_code = HYBRID_ERR_CODE_MALFORMED;
 			err_msg = "failed to resolve required wasm exports";
 			shutdown();
@@ -977,8 +1085,9 @@ public:
 		if (fn_render_tile_) JSValueProtect(ctx_, fn_render_tile_);
 		if (fn_stream_commit_) JSValueProtect(ctx_, fn_stream_commit_);
 		if (fn_stream_export_) JSValueProtect(ctx_, fn_stream_export_);
+		if (fn_render_surface_) JSValueProtect(ctx_, fn_render_surface_);
 
-		/* Immediately verify sh_abi_version() == 0x00010000. */
+		/* Immediately verify sh_abi_version() is 0x00010000 (1.0) or 0x00010001 (1.1). */
 		JSValueRef abi_val = JSObjectCallAsFunction(ctx_, fn_abi, nullptr, 0, nullptr, &exc);
 		if (exc || !abi_val || !JSValueIsNumber(ctx_, abi_val)) {
 			err_code = HYBRID_ERR_CODE_WORKER_TRAP;
@@ -988,7 +1097,7 @@ public:
 		}
 		int32_t abi_i32 = static_cast<int32_t>(JSValueToNumber(ctx_, abi_val, &exc));
 		uint32_t abi_u32 = static_cast<uint32_t>(abi_i32);
-		if (abi_u32 != kExpectedAbiVersion) {
+		if (!is_supported_abi_version(abi_u32)) {
 			err_code = HYBRID_ERR_CODE_BAD_VERSION;
 			err_msg = "sh_abi_version mismatch";
 			shutdown();
@@ -1001,6 +1110,7 @@ public:
 		initialized_ = true;
 		has_tiles_ = allow_tiles;
 		has_streams_ = allow_streams;
+		has_surface_ = allow_surface;
 		max_stream_quota_bytes_ = static_cast<uint64_t>(std::min(max_mem_mib, 256u)) * 1024ull * 1024ull;
 
 		size_t cur_bytes = 0;
@@ -1672,6 +1782,157 @@ public:
 		return true;
 	}
 
+	bool handle_surface_open(const uint8_t *payload, uint32_t len, int shm_fd,
+	                         std::vector<uint8_t> &ok_out, uint32_t &err_code, std::string &err_msg) {
+		struct FdCloser {
+			int fd;
+			~FdCloser() {
+				if (fd >= 0) ::close(fd);
+			}
+		} closer{shm_fd};
+
+		if (!initialized_ || !has_surface_ || !fn_render_surface_) {
+			err_code = HYBRID_ERR_CODE_UNAPPROVED;
+			err_msg = "SHM surface rendering not enabled for this module";
+			return false;
+		}
+		if (len != 16u || shm_fd < 0) {
+			err_code = HYBRID_ERR_CODE_MALFORMED;
+			err_msg = "invalid SURFACE_OPEN payload or missing SHM fd";
+			return false;
+		}
+		const uint32_t surface_gen = rd_u32_be(payload);
+		const uint32_t w = rd_u32_be(payload + 4);
+		const uint32_t h = rd_u32_be(payload + 8);
+		const uint32_t shm_size = rd_u32_be(payload + 12);
+		if (surface_gen == 0u ||
+		    w < NS_HYBRID_SURFACE_MIN_W || w > NS_HYBRID_SURFACE_MAX_W ||
+		    h < NS_HYBRID_SURFACE_MIN_H || h > NS_HYBRID_SURFACE_MAX_H) {
+			err_code = HYBRID_ERR_CODE_MALFORMED;
+			err_msg = "SURFACE_OPEN invalid surface_gen or dimensions";
+			return false;
+		}
+		if (!ns_shm_validate_fd(shm_fd, w, h, NS_HYBRID_SURFACE_MAX_W,
+		                        NS_HYBRID_SURFACE_MAX_H, shm_size)) {
+			err_code = HYBRID_ERR_CODE_MALFORMED;
+			err_msg = "SURFACE_OPEN SHM fd validation failed";
+			return false;
+		}
+		void *map = ::mmap(nullptr, shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+		::close(closer.fd);
+		closer.fd = -1;
+		if (map == MAP_FAILED) {
+			err_code = HYBRID_ERR_CODE_INTERNAL;
+			err_msg = "SURFACE_OPEN mmap failed";
+			return false;
+		}
+		const auto *hdr = static_cast<const HostShmSurfaceHeader *>(map);
+		const uint32_t rowbytes = w * 4u;
+		const uint32_t buf_bytes = rowbytes * h;
+		if (hdr->magic != NS_HYBRID_SHM_SURFACE_MAGIC ||
+		    hdr->width != w || hdr->height != h ||
+		    hdr->rowbytes != rowbytes || hdr->buf_bytes != buf_bytes) {
+			::munmap(map, shm_size);
+			err_code = HYBRID_ERR_CODE_MALFORMED;
+			err_msg = "SURFACE_OPEN header mismatch";
+			return false;
+		}
+
+		unmap_surface();
+		surf_map_ = map;
+		surf_size_ = shm_size;
+		surf_gen_ = surface_gen;
+		surf_w_ = w;
+		surf_h_ = h;
+
+		ok_out.clear();
+		append_u32_be(ok_out, surf_gen_);
+		append_u32_be(ok_out, surf_w_);
+		append_u32_be(ok_out, surf_h_);
+		return true;
+	}
+
+	bool handle_surface_render(const uint8_t *payload, uint32_t len,
+	                           std::vector<uint8_t> &ok_out, uint32_t &err_code, std::string &err_msg) {
+		if (!initialized_ || !has_surface_ || !fn_render_surface_) {
+			err_code = HYBRID_ERR_CODE_UNAPPROVED;
+			err_msg = "SHM surface rendering not enabled for this module";
+			return false;
+		}
+		if (len != 20u) {
+			err_code = HYBRID_ERR_CODE_MALFORMED;
+			err_msg = "invalid SURFACE_RENDER payload length";
+			return false;
+		}
+		const uint32_t surface_gen = rd_u32_be(payload);
+		const uint32_t doc_handle = rd_u32_be(payload + 4);
+		const int32_t arg0 = static_cast<int32_t>(rd_u32_be(payload + 8));
+		const int32_t arg1 = static_cast<int32_t>(rd_u32_be(payload + 12));
+		const uint32_t ts_ms = rd_u32_be(payload + 16);
+		if (!surf_map_ || surface_gen != surf_gen_) {
+			err_code = HYBRID_ERR_CODE_STALE_SESSION;
+			err_msg = "SURFACE_RENDER stale or missing surface";
+			return false;
+		}
+
+		JSValueRef args[6] = {
+			JSValueMakeNumber(ctx_, static_cast<double>(static_cast<int32_t>(doc_handle))),
+			JSValueMakeNumber(ctx_, static_cast<double>(surf_w_)),
+			JSValueMakeNumber(ctx_, static_cast<double>(surf_h_)),
+			JSValueMakeNumber(ctx_, static_cast<double>(arg0)),
+			JSValueMakeNumber(ctx_, static_cast<double>(arg1)),
+			JSValueMakeNumber(ctx_, static_cast<double>(static_cast<int32_t>(ts_ms))),
+		};
+		JSValueRef exc = nullptr;
+		JSValueRef ret = JSObjectCallAsFunction(ctx_, fn_render_surface_, nullptr, 6, args, &exc);
+		if (exc || !ret || !JSValueIsNumber(ctx_, ret)) {
+			err_code = HYBRID_ERR_CODE_WORKER_TRAP;
+			err_msg = exc ? js_value_to_utf8(ctx_, exc) : "sh_render_surface trapped";
+			return false;
+		}
+		const int32_t rc = static_cast<int32_t>(JSValueToNumber(ctx_, ret, &exc));
+		auto *hdr = static_cast<HostShmSurfaceHeader *>(surf_map_);
+		const uint32_t cur_seq = __atomic_load_n(&hdr->seq, __ATOMIC_RELAXED);
+		if (rc < 0) {
+			err_code = HYBRID_ERR_CODE_INTERNAL;
+			err_msg = std::string("sh_render_surface returned error ") + std::to_string(rc);
+			return false;
+		}
+		if (rc == 0) {
+			ok_out.clear();
+			append_u32_be(ok_out, cur_seq);
+			append_u32_be(ok_out, 0u);
+			return true;
+		}
+
+		const uint32_t ptr = static_cast<uint32_t>(rc);
+		const uint32_t buf_bytes = surf_w_ * 4u * surf_h_;
+		uint8_t *mem = check_mem_range(ptr, buf_bytes);
+		if (!mem) {
+			err_code = HYBRID_ERR_CODE_FORBIDDEN_MEM;
+			err_msg = "sh_render_surface returned out-of-bounds pointer";
+			return false;
+		}
+
+		uint32_t cur_active = __atomic_load_n(&hdr->active_idx, __ATOMIC_RELAXED);
+		if (cur_active >= 2u) cur_active = 0u;
+		const uint32_t dst_idx = 1u - cur_active;
+		uint8_t *dst_ptr = static_cast<uint8_t *>(surf_map_) +
+		                   sizeof(HostShmSurfaceHeader) +
+		                   static_cast<size_t>(dst_idx) * static_cast<size_t>(buf_bytes);
+		std::memcpy(dst_ptr, mem + ptr, buf_bytes);
+
+		uint32_t next_seq = cur_seq + 1u;
+		if (next_seq == 0u) next_seq = 1u;
+		__atomic_store_n(&hdr->active_idx, dst_idx, __ATOMIC_RELEASE);
+		__atomic_store_n(&hdr->seq, next_seq, __ATOMIC_RELEASE);
+
+		ok_out.clear();
+		append_u32_be(ok_out, next_seq);
+		append_u32_be(ok_out, 1u);
+		return true;
+	}
+
 	bool handle_close_handle(const uint8_t *payload, uint32_t len,
 	                         std::vector<uint8_t> &ok_out, uint32_t &err_code, std::string &err_msg) {
 		if (!initialized_ || len != 4) {
@@ -1769,6 +2030,17 @@ private:
 		return exc == nullptr;
 	}
 
+	void unmap_surface() {
+		if (surf_map_ && surf_size_ > 0u) {
+			::munmap(surf_map_, surf_size_);
+		}
+		surf_map_ = nullptr;
+		surf_size_ = 0u;
+		surf_gen_ = 0u;
+		surf_w_ = 0u;
+		surf_h_ = 0u;
+	}
+
 	JSGlobalContextRef ctx_ = nullptr;
 	JSObjectRef exports_ = nullptr;
 	JSObjectRef mem_obj_ = nullptr;
@@ -1779,10 +2051,17 @@ private:
 	JSObjectRef fn_render_tile_ = nullptr;
 	JSObjectRef fn_stream_commit_ = nullptr;
 	JSObjectRef fn_stream_export_ = nullptr;
+	JSObjectRef fn_render_surface_ = nullptr;
 	bool initialized_ = false;
 	bool has_tiles_ = false;
 	bool has_streams_ = false;
+	bool has_surface_ = false;
 	uint64_t max_stream_quota_bytes_ = 0;
+	void *surf_map_ = nullptr;
+	size_t surf_size_ = 0u;
+	uint32_t surf_gen_ = 0u;
+	uint32_t surf_w_ = 0u;
+	uint32_t surf_h_ = 0u;
 	std::unordered_map<uint32_t, StreamState> streams_;
 };
 
@@ -1877,8 +2156,14 @@ int main(int argc, char **argv) {
 
 	while (true) {
 		uint8_t hdr[6];
-		if (!read_exact(HYBRID_WORKER_FD, hdr, sizeof(hdr))) {
+		int pending_fd = -1;
+		bool cmsg_err = false;
+		if (!read_header_with_optional_fd(HYBRID_WORKER_FD, hdr, pending_fd, cmsg_err)) {
 			return 0; /* Broker closed socketpair cleanly or exited. */
+		}
+		if (cmsg_err) {
+			send_err(HYBRID_WORKER_FD, HYBRID_ERR_CODE_MALFORMED, "invalid SCM_RIGHTS control data");
+			return 3;
 		}
 		uint16_t type = rd_u16_be(hdr);
 		uint32_t len = rd_u32_be(hdr + 2);
@@ -1886,12 +2171,19 @@ int main(int argc, char **argv) {
 			? kHybridWorkerMaxPostInitFrameBytes
 			: kHybridWorkerMaxFrameBytes;
 		if (len > max_frame) {
+			if (pending_fd >= 0) ::close(pending_fd);
 			send_err(HYBRID_WORKER_FD, HYBRID_ERR_CODE_OVERFLOW, "IPC frame too large");
 			return 3;
 		}
 		payload.resize(len);
 		if (len > 0 && !read_exact(HYBRID_WORKER_FD, payload.data(), len)) {
+			if (pending_fd >= 0) ::close(pending_fd);
 			return 4;
+		}
+		if (pending_fd >= 0 && type != HYBRID_WMSG_REQ_SURFACE_OPEN) {
+			::close(pending_fd);
+			send_err(HYBRID_WORKER_FD, HYBRID_ERR_CODE_MALFORMED, "unexpected SCM_RIGHTS fd");
+			continue;
 		}
 
 		uint32_t err_code = HYBRID_ERR_CODE_INTERNAL;
@@ -1907,6 +2199,13 @@ int main(int argc, char **argv) {
 			break;
 		case HYBRID_WMSG_REQ_RENDER_TILE:
 			ok = rt.handle_render_tile(payload.data(), len, ok_out, err_code, err_msg);
+			break;
+		case HYBRID_WMSG_REQ_SURFACE_OPEN:
+			ok = rt.handle_surface_open(payload.data(), len, pending_fd, ok_out, err_code, err_msg);
+			pending_fd = -1; /* Ownership transferred to handle_surface_open */
+			break;
+		case HYBRID_WMSG_REQ_SURFACE_RNDR:
+			ok = rt.handle_surface_render(payload.data(), len, ok_out, err_code, err_msg);
 			break;
 		case HYBRID_WMSG_REQ_STREAM_BEG:
 			ok = rt.handle_stream_begin(payload.data(), len, ok_out, err_code, err_msg);

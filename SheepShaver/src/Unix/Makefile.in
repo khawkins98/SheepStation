@@ -244,9 +244,9 @@ ifeq ($(shell uname -s),Darwin)
 # Copy hybrid_worker.sb as part of building sheepstation-hybrid-worker instead of
 # listing it as a standalone target: VPATH includes '..', which would resolve a
 # bare hybrid_worker.sb target to ../hybrid_worker.sb and drop the copy rule.
-$(HYBRID_WORKER_EXE): ../hybrid_worker.cpp ../include/hybrid_abi.h ../include/hybrid_broker.h ../hybrid_worker.entitlements ../hybrid_worker.sb | hybrid-worker-sb
+$(HYBRID_WORKER_EXE): ../hybrid_worker.cpp ../host_shm_surface.cpp ../include/host_shm_surface.h ../include/host_guest_mem.h ../include/hybrid_abi.h ../include/hybrid_broker.h ../hybrid_worker.entitlements ../hybrid_worker.sb | hybrid-worker-sb
 	$(REPRO_LINK_ENV) $(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -I../include \
-	    -framework JavaScriptCore -o $@ $<
+	    -framework JavaScriptCore -o $@ ../hybrid_worker.cpp ../host_shm_surface.cpp
 	codesign --force --sign - --options runtime --entitlements ../hybrid_worker.entitlements $@
 
 $(WEBVIEW_HELPER_EXE): ../webview_helper.mm ../host_shm_surface.cpp ../include/host_shm_surface.h ../include/host_helper_supervisor.h ../include/host_guest_mem.h ../include/webview_abi.h ../include/webview_broker_iface.h ../include/webview_broker.h ../webview_helper.entitlements
@@ -560,7 +560,7 @@ $(OBJ_DIR)/guest_agent_bridge.o: ../guest_agent_bridge.cpp ../guest_agent_bridge
 $(OBJ_DIR)/host_service.o: ../host_service.cpp ../include/host_service.h
 $(OBJ_DIR)/hybrid_bridge.o: ../hybrid_bridge.cpp ../include/hybrid_bridge.h ../include/hybrid_abi.h ../include/hybrid_broker_iface.h ../include/host_policy.h ../include/host_guest_mem.h ../include/host_service.h ../include/unclassic_sessions_mem.h
 $(OBJ_DIR)/hybrid_approval.o: ../hybrid_approval.cpp ../include/hybrid_approval.h
-$(OBJ_DIR)/hybrid_broker.o: ../hybrid_broker.cpp ../include/hybrid_broker.h ../include/hybrid_approval.h ../include/hybrid_abi.h ../include/hybrid_broker_iface.h ../include/host_helper_supervisor.h
+$(OBJ_DIR)/hybrid_broker.o: ../hybrid_broker.cpp ../include/hybrid_broker.h ../include/hybrid_approval.h ../include/hybrid_abi.h ../include/hybrid_broker_iface.h ../include/host_helper_supervisor.h ../include/host_shm_surface.h ../include/host_guest_mem.h
 $(OBJ_DIR)/host_shm_surface.o: ../host_shm_surface.cpp ../include/host_shm_surface.h ../include/host_guest_mem.h
 $(OBJ_DIR)/host_helper_supervisor.o: ../host_helper_supervisor.cpp ../include/host_helper_supervisor.h
 # Compile shared host-supervisor, Hybrid broker/approval, and WebView broker units
