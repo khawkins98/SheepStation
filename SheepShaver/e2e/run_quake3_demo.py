@@ -438,11 +438,10 @@ def run(args, artifacts: Path, report: dict) -> int:
                 )
                 # Fullscreen Quake can keep Finder's last window in UI snapshots.
                 # The hosted swaps are the launch witness after the Finder command.
-                driver.key("esc")
-                driver.type_text(args.app, delay=0.06)
-                time.sleep(0.6)
-                report["workload_log_offset"] = len(guest.log_text())
-                driver.key("super-o")
+                report["workload_log_offset"] = finder.dispatch_open(
+                    driver, args.app, parent_title=(args.folder[-1] if args.folder else args.volume),
+                    select_settle=0.6, cursor=lambda: len(guest.log_text()),
+                )
                 report["samples"] = run_host_timedemo(
                     console, guest, artifacts, args.runs, args.demo_timeout, report["workload_log_offset"],
                 )

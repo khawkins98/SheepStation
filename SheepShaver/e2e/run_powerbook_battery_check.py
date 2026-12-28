@@ -33,6 +33,7 @@ for p in (str(HERE), str(TOOLS_DIR)):
 
 from sse2e import (  # noqa: E402
     fast_path,
+    finder,
     hilite,
     menus,
     newworld,
@@ -278,9 +279,10 @@ def _inspect_panels(vnc: Vnc, proc: runner.Runner, dump_dir: Path, work_dir: Pat
     # Type-select and open Apple System Profiler once; ASP performs a synchronous
     # hardware inventory scan on startup before entering WaitNextEvent, so uidump
     # requests can briefly time out until ASP's main window settles.
-    vnc.type_text("Apple System Profiler", delay=0.04)
-    time.sleep(0.5)
-    vnc.key("super-o")
+    finder.dispatch_open(
+        None, "Apple System Profiler", parent_title="Apple Menu Items", vnc=vnc,
+        dump_dir=dump_dir, alive=alive, key_delay=0.04, select_settle=0.5, clear=False,
+    )
     asp_snap = None
     asp_started = time.monotonic()
     asp_dl = asp_started + 45.0

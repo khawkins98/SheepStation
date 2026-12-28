@@ -903,11 +903,7 @@ def _launch_app_from_testout(guest, console, artifacts: Path, type_prefix: str, 
         driver, ("TestOut",), close_to_desktop_first=False, focus_desktop=True,
         timeout=90, snapshot_timeout=15.0, settle_restore=None,
     )
-    driver.key("esc")
-    driver.type_text(type_prefix, delay=0.07)
-    time.sleep(0.7)
-    driver.key("super-o")
-    time.sleep(2.0)
+    finder_ui.dispatch_open(driver, type_prefix, parent_title="TestOut", key_delay=0.07)
 
 
 def _rpc_snapshot(console, *, ownership: str | None = None, processes: str | None = None) -> uidump.Snapshot:

@@ -650,10 +650,12 @@ def _launch_browser(runner, vnc, driver, artifacts: Path, browser: str, pipeline
             finder_mod.open_item(finder, component, selection_name=selection,
                                  parent_title="Desktop" if index == 0 else components[index - 1],
                                  key_delay=0.1, timeout=20.0)
-    since = len(runner.log_text().splitlines())
-    vnc.type_text("Netscape Communicator", delay=0.08)
-    time.sleep(uidump.FINDER_SELECT_SETTLE)
-    nf.chord(vnc, "super-o")
+        since = finder_mod.dispatch_open(
+            finder, "Netscape Communicator", parent_title=components[-1],
+            key_delay=0.08, select_settle=uidump.FINDER_SELECT_SETTLE, clear=False,
+            cursor=lambda: len(runner.log_text().splitlines()),
+        )
+        vnc.key_up("super")
     try:
         waits.wait_for_app_event(runner.log_text, lambda e: e.app.startswith(app_prefix), cursor=since,
                                  step="navigator_launch", timeout=60.0, guards_pipeline=pipeline,

@@ -1270,10 +1270,10 @@ def prepare_symmetric_vm_off_seed(
                 timeout=45.0,
                 settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
             )
-            driver.key("esc")
-            driver.type_text("Memory", delay=0.06)
-            time.sleep(0.6)
-            driver.key("super-o")
+            finder.dispatch_open(
+                driver, "Memory", parent_title="Control Panels",
+                select_settle=0.6,
+            )
 
             def _controls(snap):
                 try:

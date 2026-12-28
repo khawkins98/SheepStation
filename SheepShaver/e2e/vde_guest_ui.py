@@ -6,7 +6,7 @@ import argparse
 import time
 from pathlib import Path
 
-from sse2e import session, uidump
+from sse2e import finder, session, uidump
 
 
 def wait_for_file(path: Path, timeout: float) -> None:
@@ -72,9 +72,10 @@ def main() -> int:
         # This fixture's Finder type-select is more reliable than a visual icon
         # coordinate, but opening is kept explicit: a delayed double-click can
         # leave AppleTalk merely selected and make later popup clicks hit Finder.
-        vnc.type_text("AppleTalk")
-        time.sleep(1.0)
-        vnc.key("super-o")
+        finder.dispatch_open(
+            None, "AppleTalk", parent_title="Control Panels", vnc=vnc,
+            dump_dir=args.dump_dir, select_settle=1.0, clear=False,
+        )
         snapshot = uidump.wait_for_window(
             args.dump_dir, title="AppleTalk", timeout=25.0)
         panel = snapshot.front_window()

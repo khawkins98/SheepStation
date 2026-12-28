@@ -173,11 +173,10 @@ def run(
             )
             finder.open_path(driver, ("TestOut",), focus_desktop=True, timeout=30,
                              settle_restore=waits.DEFAULT_RESTORE_SETTLE_S)
-            driver.key("esc")
-            driver.type_text(app, delay=0.07)
-            time.sleep(0.7)
-            offset = len(guest.log_text())
-            driver.key("super-o")
+            offset = finder.dispatch_open(
+                driver, app, parent_title="TestOut",
+                key_delay=0.07, cursor=lambda: len(guest.log_text()),
+            )
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline and "[OPENGL-SPIKE] selector=408 " not in guest.log_text()[offset:]:
                 time.sleep(0.4)

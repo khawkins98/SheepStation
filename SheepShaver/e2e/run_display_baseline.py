@@ -969,10 +969,10 @@ def prepare_vm_off_seed(source: Path, seed_dest: Path, work_dir: Path) -> dict[s
                 timeout=45.0,
                 settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
             )
-            driver.key("esc")
-            driver.type_text("Memory", delay=0.06)
-            time.sleep(0.6)
-            driver.key("super-o")
+            finder.dispatch_open(
+                driver, "Memory", parent_title="Control Panels",
+                select_settle=0.6,
+            )
 
             def _controls(snap):
                 try:
