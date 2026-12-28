@@ -368,9 +368,11 @@ On December 28, 2026, the RC4 engine reached Finder in **13.30 s** and duplicate
 in **4.90 s**. We measured
 [c084464cc](https://github.com/khawkins98/SheepStation/commit/c084464cc), the engine fix in
 [PR #273](https://github.com/khawkins98/SheepStation/pull/273). The merged engine
-also has that PR's later ATI adapter fix and cheaper device register access, and the USB mouse change
-in [#272](https://github.com/khawkins98/SheepStation/pull/272). Their effect on these scores is
-UNMEASURED. These are not measurements of the packaged app.
+also has that PR's later ATI adapter fix and cheaper device register access, the USB mouse change
+in [#272](https://github.com/khawkins98/SheepStation/pull/272), and the zero-registered-service
+host-service substrate in [#280](https://github.com/khawkins98/SheepStation/pull/280)
+(`3742c3ba0`). Their effect on these scores is UNMEASURED. These are not measurements of the
+packaged app.
 
 We ran Mac OS 9.2.2 with ROM `v02.28`, a G4, 256 MiB and guest VM on, on an Apple M5 with AC power.
 Every run used a private disk copy and the exclusive measurement lease. Five-minute host load was

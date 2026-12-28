@@ -1,30 +1,65 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 28a743057a0b523ec7c8b26812d06c143979b2a2 -->
+<!-- RIGHT-NOW-VERIFIED-AT: a687fb497f13ecbbaf86d67acfee5822b9f091cf -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC3 was published on 21 December 2026 and is the current public release. RC4 is
-> not tagged or published. At `28a743057` (`origin/main`), the `task` gate (`test-jit` 1520/1520)
-> and `observer-full` passed on 28 December. Live guest checks for the RC4 tag are still to do.
+> not tagged or published, and `main` is not frozen. At `a687fb497` (`origin/main`), live guest
+> checks in the RC4 release checklist remain `UNMEASURED`.
 > Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 28a743057a0b523ec7c8b26812d06c143979b2a2..origin/main
+> git fetch && git log --oneline a687fb497f13ecbbaf86d67acfee5822b9f091cf..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
 ## RIGHT NOW
 
-- **Next: the RC4 tag.** Remaining, in order:
-  1. Gate the final commit. The RC4 hardening PR that carries this update lands after the stamp, so the
-     results above do not cover it. It adds Force Stop escalation, survival of an app crash,
-     interrupted disk-mount recovery, MCP pause across reconnects, and closing the Settings window.
-  2. Run the live checks in the [RC4 release checklist](MAINTAINER-RUNBOOK.md#7-rc4-release-checklist)
-     on that commit. All are `UNMEASURED` there until run.
-  3. The maintainer tags, publishes and deploys the website.
+- **Next: the RC4 tag.** Earlier full gates (`task`, `test-jit` 1520/1520, and `observer-full`)
+  passed on 28 December at `28a743057`, before the 10 commits listed below. Remaining, in order:
+  1. Run the live candidate checks in the [RC4 release checklist](MAINTAINER-RUNBOOK.md#7-rc4-release-checklist)
+     on the candidate commit (all are `UNMEASURED` on `a687fb497` until run).
+  2. The maintainer closes `#279` when satisfied, tags, publishes and deploys the website.
 
-  A fresh full benchmark sweep is also pending; only CINEBENCH 2003 and cold boot have quiet-host
-  cumulative Round 2 and 3 results ([BENCHMARKS](../BENCHMARKS.md#december-26-round-3-polish-and-cumulative-quiet-host-ab)).
+  **Non-blocking `#275` open items (December 28 sweep published on `c084464cc` in
+  [BENCHMARKS](../BENCHMARKS.md#december-28-rc4-sweep)):**
+  - Default-display (`--display sheepstation`) timed runs pending (MacBench Graphics and both
+    Speedometer QuickDraw tests).
+  - Speedometer 16-bit QuickDraw on the deprecated ATI Rage 128 Pro adapter is ~7% slower than RC3;
+    how much the `#273` register-access debug-check removal recovers in Mac OS is `UNMEASURED`.
+  - iMovie 2.0.1 preview pane stays black on the deprecated ATI Rage 128 Pro adapter (known limit;
+    export works and SheepStation Display shows the preview).
+  - Post-`c084464cc` engine delta (`#273`'s later ATI/MMIO fixes, `#272`, and `#280`) is
+    `UNMEASURED` against the published `c084464cc` benchmark rows.
+- **Landed since `28a743057` (`28a743057..a687fb497`, 10 commits):**
+  - `#272` (`b0ce23680`): USB 16-bit relative HID mouse axes at 10 ms (`usbmouse16bit=true` default,
+    3-byte Boot Protocol preserved, per-Mac 8-bit compatibility toggle, snapshot width check).
+    Maintainer signed off on physical-mouse validation for RC4 on `a687fb497`
+    ([`#279#issuecomment-8151505275`](https://github.com/khawkins98/SheepStation/issues/279#issuecomment-8151505275));
+    3D mouse-look games such as Quake III Arena need captured relative mouse mode (`Ctrl+F5` to
+    toggle capture/release), with Game Mode toggle and 3D warp auto-detect tracked post-RC4 in
+    `#288`.
+  - `#276` (`5841a7a86`): CI moved Node 20 actions to pinned Node 24 releases.
+  - `#273` (`2e8af1aeb`): RC4 hardening across app, MCP, and engine (Finder copy/startup regression
+    fix, ATI Rage 128 Pro iMovie 2.0.1 crash fix, release-hot MMIO debug check removed, Force Stop
+    escalation, app-crash survival, interrupted disk-mount recovery, MCP pause across reconnects,
+    and closing the Settings window).
+  - `#277` (`000887704`): Aligned `SheepStation` and CI on `pnpm 10.34.10`.
+  - `#281` (`e75580a03`): RC4 docs follow-up (`glReadPixels` 6 accepted diffs documented, provenance
+    and terminology checks, static `#272` checklist, and Section 4 triage recorded in `#285`,
+    `#286`, and the CINEBENCH 2003 OpenGL HW-L plan on `#275`).
+  - `#274` (`71843dcb9`): December 28 RC4 benchmark sweep published on `c084464cc` (with
+    `run_fractal_carbon_workload.py` fix `054480cb4` and `--display sheepstation`).
+  - `#280` (`3742c3ba0`): Zero-registered-service `HostService`, SHM, and helper substrate (PR
+    `#287` open for opt-in Host Web Service).
+  - `#283` (`f5bfff92d`): Live indexed/CVA and interleaved two-window OpenGL correctness probes on
+    Mac OS 9.2.2 `v02.28`, with `#147` clause-by-clause reconciliation
+    ([`#147#issuecomment-8150037518`](https://github.com/khawkins98/SheepStation/issues/147#issuecomment-8150037518)).
+  - `#282` (`e994a77ba`): Versioned `RouteContract` (`contract=v1`) on all five API compatibility
+    pilots plus 5-probe capture guide and dry-run rehearsal; physical PowerPC Mac OS 9.2.2 parity
+    remains explicitly `UNMEASURED` for RC4 by maintainer decision and is tracked post-RC4 in
+    `#290`.
+  - `#284` (`a687fb497`): Removed two timing races from the RPC E2E tests.
 - **Landed since `92fb5a154`:**
   - **CPU and JIT:** AltiVec rounding fix for Round 3B (`#206`), instruction-cache, alignment and
     page-straddle fixes (`#241`), and diagnostic observers compiled out of the release dispatcher (`#234`).
