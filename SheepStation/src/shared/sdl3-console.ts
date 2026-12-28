@@ -200,9 +200,9 @@ export function formatSdl3WindowTitle(
 ): string {
   const base = vm.os_version ? `${vm.os_version} — ${vm.name}` : vm.name;
   const titled = formatConsoleWindowTitle(base, frontApp, running);
-  if (!running || !mcpControl?.active) return titled;
+  if (!running || !mcpControl || !(mcpControl.active || mcpControl.pausedByUser)) return titled;
   const tag = mcpControl.pausedByUser
-    ? `[Remote Control Paused: ${mcpControl.clientName}]`
+    ? `[Remote Control Paused${mcpControl.clientName ? `: ${mcpControl.clientName}` : ""}]`
     : `[Remote Control: ${mcpControl.clientName}]`;
   return `${titled} ${tag}`;
 }

@@ -339,6 +339,10 @@ pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, v
         profile.name.clone()
     };
     let title = match status {
+        // The user's pause can outlast the client that was attached.
+        Some(ref st) if st.paused_by_user && st.client_name.is_empty() => {
+            format!("{} [Remote Control Paused]", base_title)
+        }
         Some(ref st) if st.paused_by_user => {
             format!("{} [Remote Control Paused: {}]", base_title, st.client_name)
         }

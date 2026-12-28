@@ -13,9 +13,15 @@ export const MCP_CONSENT_CAPABILITY_LABELS: Record<string, string> = {
   lifecycle: "Control Mac lifecycle",
 };
 
+/** Show control state while a client is attached, and while a user's pause outlives its client. */
+export function isMcpControlVisible(status: McpControlStatus): boolean {
+  return status.active || status.manuallyPaused;
+}
+
 export function formatMcpControlStatusText(status: McpControlStatus): string {
   if (status.pausedByUser) {
     const reason = status.pausedReason?.trim();
+    if (!status.clientName) return reason || "Automation paused by user";
     return reason
       ? `${status.clientName} paused: ${reason}`
       : `${status.clientName} paused by user interaction`;
@@ -27,7 +33,7 @@ export function renderMcpControlBanner(
   status: McpControlStatus | null,
   vmId: string,
 ): string {
-  if (!status || !status.active) return "";
+  if (!status || !isMcpControlVisible(status)) return "";
   const id = escapeAttr(vmId);
   const client = escapeHtml(status.clientName);
   const stateCopy = formatMcpControlStatusText(status);
@@ -35,7 +41,7 @@ export function renderMcpControlBanner(
     <div class="mcp-control-banner ${status.pausedByUser ? "mcp-control-banner--paused" : ""}"
          role="status"
          aria-live="polite"
-         aria-label="Automation control status for ${client}"
+         aria-label="Automation control status${client ? ` for ${client}` : ""}"
          data-mcp-control-banner="${id}">
       <div class="mcp-control-banner__copy">
         <strong>${status.pausedByUser ? "Automation paused" : "Remote Control active"}</strong>
@@ -45,7 +51,9 @@ export function renderMcpControlBanner(
         ${status.pausedByUser
           ? `<button type="button" class="btn btn-secondary btn-sm" data-action="mcp-resume-control" data-id="${id}">Resume</button>`
           : `<button type="button" class="btn btn-secondary btn-sm" data-action="mcp-pause-control" data-id="${id}">Pause</button>`}
-        <button type="button" class="btn btn-danger btn-sm" data-action="mcp-stop-control" data-id="${id}">Stop Control</button>
+        ${status.active
+          ? `<button type="button" class="btn btn-danger btn-sm" data-action="mcp-stop-control" data-id="${id}">Stop Control</button>`
+          : ""}
       </div>
     </div>`;
 }

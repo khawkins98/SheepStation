@@ -1276,12 +1276,8 @@ fn abort_if_paused_or_stale(
             "Client pairing has been revoked",
         ));
     }
-    if services.control.is_paused_by_user(vm_id) {
-        return Err(ToolError::new(
-            MCP_ERR_PAUSED_BY_USER,
-            "paused-by-user",
-            "User is interacting with the Mac; automation paused",
-        ));
+    if let Some(reason) = services.control.pause_reason(vm_id) {
+        return Err(ToolError::new(MCP_ERR_PAUSED_BY_USER, "paused-by-user", reason));
     }
     if !services
         .control

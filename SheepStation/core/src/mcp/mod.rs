@@ -2789,6 +2789,8 @@ mod tests {
             vm.pressed_buttons.clear();
         }
 
+        assert!(rt.resume_vm_control("mac-1"));
+
         // 3. Reconnect, hold button 0 -> client disconnect releases it automatically.
         let mut conn2 = connect_and_authenticate(&dir, &token).unwrap();
         let _ = rpc_exchange(
@@ -3101,6 +3103,7 @@ mod tests {
 
             // Clean up lease between subcases.
             rt.stop_vm_control("mac-1");
+            rt.resume_vm_control("mac-1");
         }
 
         rt.shutdown();
@@ -3322,6 +3325,44 @@ mod tests {
         cv.notify_all();
         assert!(elapsed < Duration::from_secs(10), "shutdown took {elapsed:?}");
         assert!(!rt.is_listening());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stop_and_pause_hold_across_reconnect_until_resume() {
+        let dir = temp_mcp_dir("latch");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Latched").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let point = || {
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "input_pointer", "arguments": { "vm_id": "mac-1", "x": 1, "y": 1 } }
+            }))
+        };
+        for stop in [true, false] {
+            assert!(point().get("result").is_some());
+            if stop {
+                rt.stop_vm_control("mac-1");
+            } else {
+                rt.control.manual_pause("mac-1");
+            }
+            let refused = point();
+            assert_eq!(refused["error"]["code"], MCP_ERR_PAUSED_BY_USER, "stop={stop}: {refused}");
+            // A client allowed to restart the Mac must not clear the user's pause that way.
+            rt.on_vm_stopped_or_restarted("mac-1");
+            assert_eq!(point()["error"]["code"], MCP_ERR_PAUSED_BY_USER);
+            let statuses = rt.control.all_statuses();
+            assert!(statuses.iter().any(|s| s.vm_id == "mac-1" && s.manually_paused));
+            assert!(rt.resume_vm_control("mac-1"));
+        }
+        assert!(point().get("result").is_some());
+        rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

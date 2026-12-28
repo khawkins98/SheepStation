@@ -5210,6 +5210,8 @@ pub(crate) fn spawn_sdl3_event_thread(
                 gs.remove_vm(&vm_id);
             }
             app_state.mcp.on_vm_stopped_or_restarted(&vm_id);
+            // The run is over, so the user's Pause or Stop Control ends with it.
+            app_state.mcp.control.resume(&vm_id);
             app_state.mcp_frame_tracker.clear(&vm_id);
         }
     })
