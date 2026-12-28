@@ -124,6 +124,11 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
             return result("unrecognized-layout", reason=reason)
         except TimeoutError:
             return result("timeout")
+        except rpc.RpcUnavailableError as exc:
+            # Method 15 explicitly returned no bytes. The server does not
+            # distinguish an unmapped span from a VM guard refusal.
+            reason = "memory-refused" if exc.method == rpc.METHOD_READ_MEMORY else None
+            return result("unavailable", reason=reason)
         except (OSError, rpc.RpcError):
             return result("unavailable")
         return result("candidate", selection)

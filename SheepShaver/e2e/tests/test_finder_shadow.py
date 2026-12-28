@@ -199,3 +199,13 @@ def test_changed_window_class_invalidates_observation(guest, monkeypatch, kind):
     with pytest.raises(finder.FinderOpenError, match="changed focus"):
         finder.dispatch_open(driver, "App", parent_title="TestOut", shadow=shadow, select_settle=0)
     assert ("key", "super-o") not in driver.vnc.events
+
+
+def test_explicit_memory_refusal_discards_sample(guest, monkeypatch):
+    def fail(*args, **kwargs):
+        raise rpc.RpcUnavailableError("sensitive address", method=rpc.METHOD_READ_MEMORY)
+    monkeypatch.setattr(finder_memory, "read_selection", fail)
+    result = observation(guest, frame()).summary("App")
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "memory-refused"
+    assert "sensitive" not in str(result) and "selected" not in result
