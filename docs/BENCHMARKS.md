@@ -417,8 +417,8 @@ build made before the fix.
   went from about 44 million to 1.74 billion dispatched blocks. Startup slowed as well. Turning that one refusal
   off in the `main` source restored the copy time. The December 26 startup times below come from
   builds that had the problem.
-- **16-bit QuickDraw may have dropped by about 8%.** RC3 has only one run, and the cause has not been
-  found.
+- **16-bit QuickDraw dropped by about 7%.** RC3 scored 229.8 here and 225.6 to 229.6 in four runs on
+  December 20. The cause has not been found.
 - **RC3 and RC4 are level on startup and copy.** RC3 returns each screenshot one capture late. Those
   rows end on a screenshot, so RC3 reads high by roughly one sample (an estimated 0.1 to 0.25 s). The
   gaps here are 0.13 s and 0.29 s. The gap to `main` is far larger than this error.
@@ -431,11 +431,16 @@ build made before the fix.
 
 ### Timing and output checks
 
-- **Do not compare the Speedometer Mix with the December 20 value of 870.6.** RC3 scores 594.5 with
-  this script, so the change is in the test and not in RC4. We could not reproduce the older figure
-  and do not know how that session differed. In an extra RC4 run, a second pass in the same session (`--passes 2`)
-  raised the Mix from 623.7 to 802.0 and FPU from 418.8 to 472.6. The first pass includes the time
-  spent translating the test code. That run also waited 28 s before it started polling the guest.
+- **The Speedometer Mix is not a reliable comparison, so the website no longer lists it.** It is the
+  plain average of ten processor tests that each run once. Most finish in 1 to 3 ms, and the result
+  includes the time spent translating the test code. In the first RC4 run, Whetstones rated 2,213.8
+  and made up 37% of the total. In a December 20 run it rated 5,431.9 and made up 62%.
+- **The December 20 Mix of 870.6 has not been reproduced.** RC3 scores 594.5 with this script, so the
+  change is in the test and not in RC4. In an extra RC4 run, a second pass in the same session
+  (`--passes 2`) raised the Mix from 623.7 to 802.0 and FPU from 418.8 to 472.6. Speedometer itself is
+  byte-identical to the December 20 copy. Two busy-host checks did not restore the old score: booting
+  the old disc image, and watching the screen instead of polling the guest. In four side-by-side pairs,
+  polling scored higher on Whetstones in three. The old system disk no longer exists, so it is untested.
 - Startup runs from process launch to the first captured frame with the menu bar and Trash.
 - Every copy held 1,855 of 1,855 items. Both MP3s, both H.263 streams and both CINEBENCH render crops
   matched their references. All three Photoshop canvases were identical.
