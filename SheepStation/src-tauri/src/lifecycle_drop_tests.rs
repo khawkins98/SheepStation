@@ -31,6 +31,14 @@ use crate::supervisor::{
 };
 use crate::vm::{self, VmProfile, WritableVolume};
 
+/// Makes temp names unique: the clock ticks in microseconds, so parallel tests can read the same
+/// value, share a directory and delete each other's files.
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn temp_seq() -> u64 {
+    TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -41,7 +49,7 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{}", std::process::id(), temp_seq()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -64,7 +72,7 @@ impl TempSocket {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = PathBuf::from(format!("/tmp/{prefix}-{}-{nanos}.sock", std::process::id()));
+        let path = PathBuf::from(format!("/tmp/{prefix}-{}-{nanos}-{}.sock", std::process::id(), temp_seq()));
         let _ = fs::remove_file(&path);
         Self { path }
     }
