@@ -252,6 +252,11 @@ def observe(session, work, args):
     console.key("super-alt-w")
     driver.wait_for(finder.is_desktop_front, guards_pipeline=expected_dialog)
     read("desktop")
+    # Closing all windows can leave the disc selected. Contrast that with
+    # a separate background click on this disposable fixture.
+    desktop = driver.wait_for(finder.is_desktop_front, guards_pipeline=expected_dialog)
+    finder.click_window(driver, desktop, desktop.front_window())
+    read("desktop-click")
 
 
 def main():

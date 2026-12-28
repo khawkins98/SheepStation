@@ -33,7 +33,7 @@ Keep capability tiers distinct across code, docs, and tool descriptions:
 |---|---|---|
 | **Host-observed, read-only** | Plain `UI_SNAPSHOT` (`17`), `VOLUME_LIST` (`37`), `INPUT_CURSOR_POINT` (`41`), `CONSOLE_FRAME` (`46`) SHM, `SUBSCRIBE_EVENTS` (`48`), `GET_WINDOW_FRAME` (`51`), `GET_VM_SLEEP` (`61`), `GET_SNAPSHOT_STATUS` (`66`), `GET_SEAMLESS` (`68`), `GET_MEDIA_CAPTURE` (`70`), `EXTFS_LIST_ROOTS` (`71`), `GET_STATS` (`14`) | **Witness-grade.** Reads host state or bounded guest memory without running guest Toolbox traps. |
 | **Host-initiated guest queries** | `UI_SNAPSHOT` with `ownership:"foreground-v1"` or `processes:"census-v1"` (and optional `dialogText:"static-v1"`) | **Witness-grade only** with nonce binding, guest-owned buffer guards/disposal receipts, clear `DSErrCode [$AF0]`, and named-arm qualification (`9.2.2 x v02.28`). |
-| **Guest-cooperative** | `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`: `open`, `quit`, `activate`, `list_finder_windows`) | **Setup and convenience only; never a gate verdict.** Confirm effects with host-observed witnesses. |
+| **Guest-cooperative** | `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`: `open`, `quit`, `activate`, `list_finder_windows`, opt-in `get_finder_selection`) | **Setup and convenience only; never a gate verdict.** Confirm effects with host-observed witnesses. |
 | **Dev-only (compiled out of releases)** | `READ_MEMORY` (`15`), `DUMP_REGISTERS` (`16`), `MEM_SEARCH` (`23`), `MEM_READ_JSON` (`24`), `RUNTIME_PC_PROBE` (`43`), `CPU_STATE_SNAPSHOT` (`44`), `SET_PREF` (`10`) | Excluded from release MCP builds (`mcp-dev-tools` cargo feature off) and release engine builds (`NS_ENABLE_DIAGNOSTICS=0`). |
 
 ## Sensors and actuators (`sse2e`)
@@ -194,6 +194,8 @@ assert reply["ok"] and reply["release_confirmed"]
   `guest_agent_open_app()`, `guest_agent_open_doc()`, `guest_agent_quit()`,
   `guest_agent_activate()`, and `guest_agent_list_finder_windows()`. Every reply is a
   `GuestAgentReply` tagged `trust="guest-cooperative"` and `cooperative_only=True`.
+  The experimental agent also supports `guest_agent_get_finder_selection()`,
+  which returns a typed `FinderSelection` diagnostic with the same trust boundary.
 - **Gate-verdict boundary:** `GuestAgentReply.as_host_verdict()` and
   `rpc.require_host_observed_verdict()` always refuse cooperative replies. Confirm every agent
   action using host-observed witnesses (`UI_SNAPSHOT`, `processes:"census-v1"`, `CONSOLE_FRAME`,
@@ -241,7 +243,7 @@ For the supported Mac OS 9.2.2 (`v02.28`) product path, use `make e2e` (`run_new
 - **Two snapshot transports (`NS_UI_DUMP_DIR` vs. live `RPC_METHOD_UI_SNAPSHOT`):** Set
   `NS_UI_DUMP_DIR` before launch for file-polled snapshots (`ns_ui.req` / `ns_ui.done`), or attach
   to any running emulator over C2.0 RPC (`RPC_METHOD_UI_SNAPSHOT`, `id=17`, `RpcClient.ui_snapshot()`
-  or `inspect_ui.py --slot <N>`). Optioned RPC calls (`ownership:"foreground-v1"`,
+  or `inspect_ui.py --slot /tmp/ss-slots/slot0`). Optioned RPC calls (`ownership:"foreground-v1"`,
   `processes:"census-v1"`) service on `OP_IDLE_TIME` post-`[READY]` with a `3500 ms` mailbox
   timeout; raise `RpcClient` socket timeouts above `3.5 s`.
 - **Never kill emulators by process name.** Use slot leases (`ss-slot-boot.sh`,
@@ -326,3 +328,24 @@ A plain snapshot cannot identify the foreground process.
   session, display generation and size around the walk. A stable display
   cannot establish unchanged content or delivery of later input. Keep raw
   records and captures private because they can contain guest text.
+
+## Open an item from a known parent
+
+Use an existing owned UiDriver. This example assumes Zprobe is open in
+the [diagnostic fixture](../../docs/dev/FINDER-SELECTION-SPIKE.md).
+
+```python
+from sse2e import finder
+
+folder = finder.open_item(driver, "Alpha", parent_title="Zprobe", timeout=30)
+print(finder.effective_front_window(folder).title)
+```
+
+The driver checks the parent, types the physical selection, verifies the
+input context again and waits for a new active target. A matching title
+already in front may satisfy the default idempotent request. Pass
+`reopen=True` to require a transition. A same-name folder in another
+directory cannot be distinguished by title alone. For a one-shot tool
+without a persistent window, use `finder.dispatch_open` and supply a
+`cursor` callback to record the log position just before Open. The returned
+position marks where to start looking for an independent completion event.

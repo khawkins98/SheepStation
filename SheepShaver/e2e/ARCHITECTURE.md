@@ -290,3 +290,13 @@ Reusable `StandardFile` and Navigation Services Open & Save helper:
   `if jres.ok: sess.shutdown()`, and records `dserr`, `vm_policy`, and `fast_path.receipts(..., runner=...)`
   on both PASS and FAIL. OldWorld `run_workload.py` and `run_native_atapi_install.py`'s ~4,210 LOC
   of 9.2.1 single-step inspection modes stay intact behind thin backwards-compatible shims.
+
+## Inspection and input boundaries (#289)
+
+Layer 1 exposes the typed optional selection read and the qualified UIDump
+owner recheck. Layer 3 combines separately sampled observations in
+`inspect_ui.inspect_rpc`. A mixed record inherits cooperative trust.
+`finder.open_item` and `open_app` retain independent outcome checks.
+`dispatch_open` serves short-lived probes whose caller owns the completion
+witness. No scored runner queries selection. See the [API](AGENT-API.md)
+and [diagnostic protocol](../../docs/dev/GUEST-AGENT-DESIGN.md).

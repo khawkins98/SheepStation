@@ -222,3 +222,21 @@ is the measurement), `RESTORE` (section 5), and `EVID`/`POSTREADY` (no verdict d
   by [#1877](https://github.com/khawkins98/NewSheep/issues/1877)/[#1900](https://github.com/khawkins98/NewSheep/issues/1900)/[#1940](https://github.com/khawkins98/NewSheep/issues/1940)).
 - Do not transplant a Finder pixel predicate to another application's window.
 - Workload acceptance, boot defaults and other runners' budgets stay unchanged.
+
+## 8. Finder migration (#289)
+
+The historical counts above describe the original survey. Track current
+dispatch sites in the [migration ledger](../../docs/dev/FINDER-AUTOMATION-INVENTORY.md).
+The type-to-select interval is still input pacing. The cooperative read
+cannot acknowledge selection across views. The extra pre-Open observation
+checks the parent WindowPtr, foreground process when qualified, freshness
+and absence of blockers. A blank zero-area utility turn can consume the
+remaining budget waiting for the original parent. No conflicting parent
+or dialog authorizes a retry. The ordinary driver checks the same deadline
+after observation and cursor capture. Host transport calls can outlast the
+budget, in which case Open is refused.
+
+Preserve Finder spatial restoration, key pacing, timed document Open,
+playback intervals and reference-system controls. A process, active new
+window, live control, frame or stopped-disk receipt must still show the
+effect. A matching selection never establishes success.
