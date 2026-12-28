@@ -1,20 +1,40 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 92fb5a154023420e8803dd52b80b179435b0bbbd -->
+<!-- RIGHT-NOW-VERIFIED-AT: 28a743057a0b523ec7c8b26812d06c143979b2a2 -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
-> **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`),
-> Round 2 AArch64 JIT optimizations, Round 3A (`#196`), follow-up fixes (`#197`..`#202`), and
-> Round 3B (`#204`, `NS_JIT_SAME_PAGE_EBB`) are verified through `92fb5a154` (`origin/main`).
+> **Public baseline.** RC3 was published on 21 December 2026 and is the current public release. RC4 is
+> not tagged or published. At `28a743057` (`origin/main`), the `task` gate (`test-jit` 1520/1520),
+> `observer-full` and `tools` passed on 28 December. Live guest checks for the RC4 tag are still to do.
 > Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 92fb5a154023420e8803dd52b80b179435b0bbbd..origin/main
+> git fetch && git log --oneline 28a743057a0b523ec7c8b26812d06c143979b2a2..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
 ## RIGHT NOW
 
+- **Next: the RC4 tag.** Remaining, in order:
+  1. Gate the final commit. The RC4 hardening PR that carries this update lands after the stamp, so the
+     results above do not cover it. It adds Force Stop escalation, survival of an app crash,
+     interrupted disk-mount recovery, MCP pause across reconnects, and closing the Settings window.
+  2. Run the live checks in the [RC4 release checklist](MAINTAINER-RUNBOOK.md#7-rc4-release-checklist)
+     on that commit. All are `UNMEASURED` there until run.
+  3. The maintainer tags, publishes and deploys the website.
+
+  A fresh full benchmark sweep is also pending; only CINEBENCH 2003 and cold boot have quiet-host
+  cumulative Round 2 and 3 results ([BENCHMARKS](../BENCHMARKS.md#december-26-round-3-polish-and-cumulative-quiet-host-ab)).
+- **Landed since `92fb5a154`:**
+  - **CPU and JIT:** AltiVec rounding fix for Round 3B (`#206`), instruction-cache, alignment and
+    page-straddle fixes (`#241`), and diagnostic observers compiled out of the release dispatcher (`#234`).
+  - **Hardening:** engine, snapshot and virtual-hardware bounds (`#232`, `#240`), app IPC and storage
+    leases (`#229`), and web view sinks and capabilities (`#237`).
+  - **Features:** hosted OpenGL compiled vertex arrays (`#248`), guest-timed pointer gestures with MCP
+    `input_gesture` (`#269`), and input release on focus loss and Restart (`#207`).
+  - **Tests and tooling:** the `#205` regression and API-compatibility series (`#208`..`#268`), faster
+    `test-jit` (`#238`, `#259`), shared compiler caches (`#236`, `#239`), and `NS_GATES_SHARED_MAX`
+    now 2 (`#258`).
 - **Supported product path:** Universal **Mac OS 9.2.2** (`v02.28` ROM read from the user's own
   installer ISO) on Apple silicon macOS (`arm64`). Coherent Memory is the sole NewWorld memory
   model; Virtual Memory follows Mac OS's Memory control panel by default on `128`/`256`/`512`/

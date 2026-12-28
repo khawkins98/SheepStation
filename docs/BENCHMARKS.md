@@ -326,7 +326,7 @@ On December 20, 2026, SheepStation reached Finder in **12.91 s** and duplicated 
 System Folder in **5.30 s**. iMovie was slower than the earlier QEMU runs. Both exports
 matched the reference video and audio. The figures below are from the
 [RC3 source candidate](https://github.com/khawkins98/SheepStation/commit/cad959d06361f107ec63345acbc089cfb4138c68).
-The packaged RC2 download predates these changes.
+RC3 is the first packaged release with these changes; RC2 predates them.
 
 We ran Mac OS 9.2.2 with ROM `v02.28`, a G4, 256 MiB and guest VM on an Apple M5
 on AC power. Each launch had a private disk copy and exclusive measurement access.

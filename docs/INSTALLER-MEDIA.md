@@ -60,7 +60,7 @@ To check a candidate image yourself, from `SheepShaver/`:
 
 ```sh
 md5 /path/to/candidate.iso                      # expect 2cfb856b1678336493301bec0a0ecdfa
-tools/rom-from-media.py --media /path/to/candidate.iso --info   # reports the ROM's identity
+tools/core/rom-from-media.py --media /path/to/candidate.iso --info   # reports the ROM's identity
 ```
 
 ## Where to get it
