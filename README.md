@@ -75,6 +75,7 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 
 We tested Mac OS 9.2.2 on an Apple M5 with a G4 guest, 256 MiB of RAM and Virtual Memory on.
 The SheepStation results come from the [December 28 RC4 sweep](docs/BENCHMARKS.md#december-28-rc4-sweep).
+They were measured on engine commit `c084464cc`, before the last RC4 fixes.
 QEMU 11.0.2 and Ptolemy ran in earlier sessions on the same host. [Ptolemy 1.0](docs/BENCHMARKS.md#ptolemy-10-benchmarks) used a G4 7455 with 512 MiB.
 
 | Workload | SheepStation | Ptolemy 1.0 | QEMU 11.0.2 | SheepStation vs. QEMU |

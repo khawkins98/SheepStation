@@ -55,7 +55,7 @@ import {
 import { loadVmPrefs } from "./settings/prefs-cache.ts";
 import { handleLibrarySamePidRestart, handleSettingsSamePidRestart } from "./shared/console-resources.ts";
 import type { McpControlStatus, PendingConsentPrompt } from "./shared/ipc-types.ts";
-import { promptUserForConsent } from "./shared/mcp-consent.ts";
+import { isMcpControlVisible, promptUserForConsent } from "./shared/mcp-consent.ts";
 import {
   bindAppSettingsEvents,
   handleAppSettingsAction,
@@ -450,7 +450,7 @@ async function refreshMcpControlStatuses(): Promise<void> {
     const list = await invoke<McpControlStatus[]>("mcp_list_control_statuses");
     store.mcpControlByVm.clear();
     for (const item of list) {
-      if (item.active) store.mcpControlByVm.set(item.vmId, item);
+      if (isMcpControlVisible(item)) store.mcpControlByVm.set(item.vmId, item);
     }
   } catch {
     // Non-fatal if backend has no control statuses.
@@ -784,6 +784,8 @@ async function init(): Promise<void> {
         else showToast("Drop files onto a writable disk row, or onto the Mac display to install software.", "info");
       }
     }));
+    // A pause set before this window opened sends no event, and its Resume button must show.
+    await refreshMcpControlStatuses();
     render();
     void refreshWritableVolumesAndRender(settingsVmId);
     void invoke<EmulatorStatus>("check_emulator_status")

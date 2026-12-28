@@ -276,6 +276,20 @@ static void test_managed_mode_and_emerg_quit_gating() {
     // same-dimension depth changes preserve the window.
     assert(ns_should_recreate_sdl_window(900, 800, 800, 600, 0u, 0u, false));
     assert(!ns_should_recreate_sdl_window(800, 600, 800, 600, 0u, 0u, false));
+
+    // A magnified window is created at mag * guest size, so a depth change at the
+    // same guest size must keep it and a guest size change must still recreate it.
+    const int mag_w = ns_window_extent_for_guest(800, 1.5f, false);
+    const int mag_h = ns_window_extent_for_guest(600, 1.5f, false);
+    assert(mag_w == 1200 && mag_h == 900);
+    assert(!ns_should_recreate_sdl_window(1200, 900, mag_w, mag_h, 0u, 0u, false));
+    assert(ns_should_recreate_sdl_window(1200, 900,
+        ns_window_extent_for_guest(1024, 1.5f, false),
+        ns_window_extent_for_guest(768, 1.5f, false), 0u, 0u, false));
+    // Fractional extents truncate exactly as the window creation call does.
+    assert(ns_window_extent_for_guest(833, 1.3f, false) == static_cast<int>(1.3f * 833));
+    // Fullscreen extents are the display's own size; magnification never applies.
+    assert(ns_window_extent_for_guest(1920, 2.0f, true) == 1920);
 }
 
 static void test_chrome_json_resolution_lock_parsing() {
@@ -467,6 +481,10 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
         self.assertIn("ns_should_recreate_sdl_window(", init_fn)
         self.assertLess(init_fn.index("ns_should_recreate_sdl_window("),
                         init_fn.index("delete_sdl_video_window()"))
+        # The comparison must use the size the window is created at, mag_rate included.
+        for axis in ("width", "height"):
+            self.assertIn(f"ns_window_extent_for_guest(window_{axis}, mag_rate, want_fullscreen)",
+                          init_fn[:init_fn.index("delete_sdl_video_window()")])
         self.assertLess(init_fn.index("delete_sdl_video_window()"),
                         init_fn.index("apply_logical_presentation(width, height)"))
         self.assertLess(init_fn.index("apply_logical_presentation(width, height)"),

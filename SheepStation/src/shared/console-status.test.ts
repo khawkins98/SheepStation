@@ -202,6 +202,22 @@ describe("unexpected launcher exit before admission (#2979 third review)", () =>
   });
 });
 
+describe("engine ended by a signal before admission", () => {
+  it("names the signal instead of saying nothing about the cause", () => {
+    const view = admissionTimeoutView("Work Mac", {
+      waiting: false,
+      failed: true,
+      exitCode: null,
+      exitSignal: "signal 9 (SIGKILL)",
+      lastLine: "/private/tmp/x pid=4242",
+    });
+    expect(view.heading).toBe("Work Mac did not start");
+    expect(view.copy).toContain("The emulator was ended by signal 9 (SIGKILL) before this Mac started.");
+    expect(view.copy).toMatch(/log has the details/);
+    expect(view.copy).not.toContain("/private/tmp");
+  });
+});
+
 describe("post-admission fail-closed exit 70 (#3512)", () => {
   it("names a failed same-PID restart cleanly without raw paths or pids", () => {
     const raw = "[RESTART] FATAL: NewWorld producers failed to restart pid=9182 /private/tmp/x";

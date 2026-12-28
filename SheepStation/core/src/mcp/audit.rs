@@ -1,6 +1,6 @@
 //! Persistent JSONL audit log for MCP tool calls and refusals (#160 D1 §8).
 
-use crate::mcp::redact::scrub_host_paths;
+use crate::mcp::redact::scrub_host_paths_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -14,6 +14,12 @@ pub const AUDIT_ARCHIVE_NAME: &str = "audit.1.jsonl";
 pub const MAX_AUDIT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const AUDIT_RETENTION_DAYS: u64 = 30;
 pub const MAX_ARGS_SUMMARY_BYTES: usize = 256;
+/// A Mac's id is its bundle's file name, which the filesystem limits to 255 bytes, so a real id
+/// is never cut and still matches the per-Mac filter.
+const MAX_NAME_BYTES: usize = 256;
+const MAX_LABEL_BYTES: usize = 64;
+/// Object members summarised per level. The summary itself keeps only 256 bytes.
+const MAX_ARGS_MEMBERS: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuditRecord {
@@ -119,16 +125,16 @@ impl AuditSink {
         let entry = AuditRecord {
             seq,
             timestamp_utc: format_utc_now(),
-            client_id: client_id.to_string(),
-            client_name: client_name.to_string(),
-            vm_id: vm_id.to_string(),
-            vm_name: vm_name.to_string(),
-            tool: tool.to_string(),
-            tier: tier.to_string(),
-            capability: capability.map(str::to_string),
-            args_summary: truncate_utf8(&scrub_host_paths(&args_summary), MAX_ARGS_SUMMARY_BYTES),
-            outcome: outcome.to_string(),
-            reason: reason.map(scrub_host_paths),
+            client_id: bounded_field(client_id, MAX_NAME_BYTES),
+            client_name: bounded_field(client_name, MAX_NAME_BYTES),
+            vm_id: bounded_field(vm_id, MAX_NAME_BYTES),
+            vm_name: bounded_field(vm_name, MAX_NAME_BYTES),
+            tool: bounded_field(tool, MAX_LABEL_BYTES),
+            tier: bounded_field(tier, MAX_LABEL_BYTES),
+            capability: capability.map(|c| bounded_field(c, MAX_LABEL_BYTES)),
+            args_summary: bounded_field(&args_summary, MAX_ARGS_SUMMARY_BYTES),
+            outcome: bounded_field(outcome, MAX_LABEL_BYTES),
+            reason: reason.map(|r| bounded_field(r, MAX_NAME_BYTES)),
             duration_ms,
         };
 
@@ -226,10 +232,49 @@ impl AuditSink {
     }
 }
 
+/// Bound and scrub one recorded field. Clients choose tool names and Mac ids freely, so an
+/// unbounded field would let a few refused calls rotate the whole log away, and a control
+/// character would let one forge extra lines in the text export.
+fn bounded_field(value: &str, max_bytes: usize) -> String {
+    scrub_host_paths_bounded(value, max_bytes)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Whether an argument can carry keystrokes. Matched loosely, because a refused call is logged
+/// too and a client's misspelt parameter holds the same secret.
+fn holds_typed_input(lowercase_name: &str) -> bool {
+    ["key", "text", "char"]
+        .iter()
+        .any(|part| lowercase_name.contains(part))
+}
+
+/// Summarize the arguments of a tool call. `known_tool` is `None` for a name we do not have.
+///
+/// A client that gets a typing tool's shape wrong still sends the text, under any name or none.
+/// Those tools, and names that may be a misspelling of one, therefore log an allowlist only.
+pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
+    let Value::Object(map) = args else {
+        return "<redacted: not an object>".to_string();
+    };
+    if !matches!(known_tool, None | Some("type_text" | "input_key")) {
+        return summarize_args(args);
+    }
+    let mut kept = serde_json::Map::new();
+    if let Some(vm_id @ Value::String(_)) = map.get("vm_id") {
+        kept.insert("vm_id".to_string(), vm_id.clone());
+    }
+    if let Some(down @ Value::Bool(_)) = map.get("down") {
+        kept.insert("down".to_string(), down.clone());
+    }
+    summarize_args(&Value::Object(kept))
+}
+
 pub fn summarize_args(args: &Value) -> String {
     let sanitized = redact_value(args, 0);
     let raw = serde_json::to_string(&sanitized).unwrap_or_else(|_| "{}".to_string());
-    truncate_utf8(&scrub_host_paths(&raw), MAX_ARGS_SUMMARY_BYTES)
+    scrub_host_paths_bounded(&raw, MAX_ARGS_SUMMARY_BYTES)
 }
 
 fn redact_value(val: &Value, depth: usize) -> Value {
@@ -239,23 +284,27 @@ fn redact_value(val: &Value, depth: usize) -> Value {
     match val {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
-            for (k, v) in map {
+            for (k, v) in map.iter().take(MAX_ARGS_MEMBERS) {
                 let lower = k.to_ascii_lowercase();
+                let name = scrub_host_paths_bounded(k, MAX_LABEL_BYTES);
                 if lower.contains("token")
                     || lower.contains("secret")
                     || lower.contains("password")
                     || lower.contains("nonce")
                 {
-                    out.insert(k.clone(), Value::String("<redacted>".to_string()));
+                    out.insert(name, Value::String("<redacted>".to_string()));
                 } else if lower == "text" {
                     // Never persist typed guest text (e.g. passwords entered via type_text).
                     let summary = match v {
                         Value::String(s) => format!("<redacted {} chars>", s.chars().count()),
                         _ => "<redacted>".to_string(),
                     };
-                    out.insert(k.clone(), Value::String(summary));
+                    out.insert(name, Value::String(summary));
+                } else if holds_typed_input(&lower) {
+                    // One key per call spells out the same text as type_text.
+                    out.insert(name, Value::String("<redacted>".to_string()));
                 } else {
-                    out.insert(k.clone(), redact_value(v, depth + 1));
+                    out.insert(name, redact_value(v, depth + 1));
                 }
             }
             Value::Object(out)
@@ -264,25 +313,10 @@ fn redact_value(val: &Value, depth: usize) -> Value {
             Value::Array(items.iter().take(16).map(|v| redact_value(v, depth + 1)).collect())
         }
         Value::String(s) => {
-            if s.len() > 128 {
-                Value::String(truncate_utf8(&scrub_host_paths(s), 128))
-            } else {
-                Value::String(scrub_host_paths(s))
-            }
+            Value::String(scrub_host_paths_bounded(s, 128))
         }
         other => other.clone(),
     }
-}
-
-fn truncate_utf8(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
 }
 
 pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
@@ -592,5 +626,56 @@ mod tests {
         }));
         assert!(!summary.contains("SuperSecret"), "{summary}");
         assert!(summary.contains("<redacted 20 chars>"), "{summary}");
+    }
+
+    #[test]
+    fn summarize_args_never_records_which_key_was_pressed() {
+        for args in [
+            serde_json::json!({ "vm_id": "mac-1", "key": "q", "down": true }),
+            serde_json::json!({ "vm_id": "mac-1", "mac_keycode": 113, "down": true }),
+            serde_json::json!({ "vm_id": "mac-1", "Key": "q", "MAC_KEYCODE": "113", "down": true }),
+            serde_json::json!({ "vm_id": "mac-1", "keyCode": 113, "keys": ["q"], "down": true }),
+            serde_json::json!({ "vm_id": "mac-1", "chars": "q", "typed_text": "q", "down": true }),
+        ] {
+            let summary = summarize_args(&args);
+            assert!(!summary.contains("113") && !summary.contains("\"q\""), "{summary}");
+            assert!(summary.contains("\"vm_id\":\"mac-1\""), "{summary}");
+            assert!(summary.contains("\"down\":true"), "{summary}");
+        }
+        // Not keyboard input: still useful in the log.
+        let menu = summarize_args(&serde_json::json!({ "item_title": "Open", "button": 1 }));
+        assert!(menu.contains("Open") && menu.contains("\"button\":1"), "{menu}");
+    }
+
+    #[test]
+    fn huge_or_path_bearing_fields_cannot_flood_the_log() {
+        let dir = std::env::temp_dir().join(format!("ss-mcp-audit-bound-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sink = AuditSink::open(&dir).unwrap();
+        let huge = format!("/Users/alice/{}\n[#9] forged | outcome=ok", "\u{1}/".repeat(1 << 20));
+        let started = std::time::Instant::now();
+        let args = serde_json::json!({ "vm_id": huge, &huge: { "x": [huge, huge] } });
+        let rec = sink
+            .record(
+                &huge, &huge, &huge, &huge, &huge, &huge, Some(&huge),
+                summarize_args(&args), &huge, Some(&huge), 1,
+            )
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let line = fs::read_to_string(dir.join(AUDIT_FILE_NAME)).unwrap();
+        assert!(line.len() < 4096, "one record took {} bytes", line.len());
+        assert!(!line.contains("alice"), "{line}");
+        assert!(rec.tool.contains("<redacted-path>"));
+        // Exported text is one record per line, so a field must not be able to start a line.
+        let forged = sink
+            .record("c", "n", "v", "v", "x\n[#9] forged", "t", None, "{}".into(), "ok", None, 1)
+            .unwrap();
+        assert!(!forged.tool.contains('\n'));
+        // Ordinary identifiers keep matching the per-Mac filter.
+        let id = "Mac OS 9.2.2 (2).sheepvm";
+        sink.record("c", "n", id, id, "list_macs", "t", None, "{}".into(), "ok", None, 1).unwrap();
+        let query = AuditQuery { vm_id: Some(id.into()), ..Default::default() };
+        assert_eq!(sink.query(&query).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

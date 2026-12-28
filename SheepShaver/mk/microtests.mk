@@ -374,6 +374,17 @@ test-readback-abi-contracts:
 		echo "METRIC readback_abi_contracts=skipped (requires configured macOS SDL3 build)"; \
 	fi
 
+# GPU batch retry/drop, texture budget and guest-buffer bounds with a recording SDL
+# (no GPU device, no guest). Same configured-SDL3 requirement as the target above.
+.PHONY: test-gl-bounds
+test-jit: test-gl-bounds
+test-gl-bounds:
+	@if [ "$$(uname -s)" = Darwin ] && [ -f src/Unix/Makefile ] && grep -q '^#define USE_SDL3 1' src/Unix/config.h 2>/dev/null; then \
+		$(MAKE) -C src/Unix -f ../opengl_spike/bounds_test.mk check-gl-bounds; \
+	else \
+		echo "METRIC gl_bounds=skipped (requires configured macOS SDL3 build)"; \
+	fi
+
 # Issue #205 Wave 1: Mixed-Mode thunks/RoutineDescriptor & execute_macos_code
 # nonzero-TOC 2-arg callback contract (interpreter + AArch64 JIT + negative controls).
 .PHONY: test-mixedmode-contract

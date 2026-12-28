@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { renderAppSettings, type AppSettingsContext } from "../settings/app-settings.ts";
 import { renderMacAutomationPage } from "../settings/automation-page.ts";
+import mainTs from "../main.ts?raw";
 import type { McpControlStatus, PendingConsentPrompt, VmProfile } from "./ipc-types.ts";
 import {
   MCP_CONSENT_CAPABILITY_LABELS,
   buildMcpClientConfigSnippet,
   formatMcpControlStatusText,
+  isMcpControlVisible,
   promptUserForConsent,
   renderConsentPromptBody,
   renderMcpControlBanner,
@@ -97,6 +99,23 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(pausedHtml).toContain("Automation paused");
     expect(pausedHtml).toContain('data-action="mcp-resume-control"');
     expect(formatMcpControlStatusText(pausedStatus)).toContain("paused");
+
+    // The user's pause outlives the client, so it must stay visible and resumable without one.
+    const orphanedPause: McpControlStatus = {
+      ...activeStatus,
+      active: false,
+      clientId: "",
+      clientName: "",
+      pausedByUser: true,
+      manuallyPaused: true,
+      pausedReason: "Automation paused by user",
+    };
+    const orphanedHtml = renderMcpControlBanner(orphanedPause, "mac-922");
+    expect(orphanedHtml).toContain('data-action="mcp-resume-control"');
+    expect(orphanedHtml).not.toContain('data-action="mcp-stop-control"');
+    expect(formatMcpControlStatusText(orphanedPause)).toBe("Automation paused by user");
+    expect(isMcpControlVisible(orphanedPause)).toBe(true);
+    expect(isMcpControlVisible({ ...orphanedPause, manuallyPaused: false })).toBe(false);
   });
 
   it("renders App Settings pairing list, token redaction snippet, and audit log filters", () => {
@@ -169,6 +188,9 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
 
   it("preserves Remote Control window-title indicator across frontApp refreshes", () => {
     const vm = { name: "My Mac", os_version: "Mac OS 9.2.2" };
+    expect(
+      formatSdl3WindowTitle(vm, "Finder", true, { active: false, clientName: "", pausedByUser: true }),
+    ).toBe("Mac OS 9.2.2 — My Mac — Finder [Remote Control Paused]");
     expect(formatSdl3WindowTitle(vm, "SimpleText", true, null)).toBe("Mac OS 9.2.2 — My Mac — SimpleText");
     expect(
       formatSdl3WindowTitle(vm, "SimpleText", true, {
@@ -202,5 +224,17 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
       createdAtMs: 0,
     };
     await expect(promptUserForConsent(prompt, controller.signal)).resolves.toBeNull();
+  });
+});
+
+describe("Mac Settings opened during a pause", () => {
+  it("loads control statuses, after listening for changes, before its first render", () => {
+    const branch = mainTs.slice(mainTs.indexOf('if (params.get("settings")) {'));
+    const firstRender = branch.indexOf("\n    render();");
+    const load = branch.indexOf("\n    await refreshMcpControlStatuses();");
+    const listening = branch.indexOf('listen("mcp-control-changed"');
+    expect(listening).toBeGreaterThan(-1);
+    expect(load).toBeGreaterThan(listening);
+    expect(firstRender).toBeGreaterThan(load);
   });
 });

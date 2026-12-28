@@ -10,7 +10,9 @@ use crate::mcp::consent::{ConsentDecision, McpCapability, PendingConsentPrompt};
 use crate::mcp::control::McpControlStatus;
 use crate::mcp::gestures::SessionSnapshot;
 use crate::mcp::rpc_backend;
-use crate::mcp::tools::{CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError};
+use crate::mcp::tools::{
+    require_input_observer, CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError,
+};
 use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
 use crate::supervisor::{with_borrowed_rpc, AppState};
 use crate::vm;
@@ -225,14 +227,22 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn input_pointer(&self, vm_id: &str, x: i32, y: i32) -> Result<(), ToolError> {
+        self.input_observer_ready(vm_id)?;
         rpc_backend::input_pointer_for_dir(&vm::vm_dir_for(vm_id), x, y)
     }
 
     fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError> {
+        // Releases always go through: they are how a held button is let go after a takeover.
+        if down {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_button_for_dir(&vm::vm_dir_for(vm_id), button, down)
     }
 
     fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
+        if down {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_key_for_dir(&vm::vm_dir_for(vm_id), mac_keycode, down)
     }
 
@@ -241,6 +251,9 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+        if plan.get("action").and_then(Value::as_str).unwrap_or("run") == "run" {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::input_gesture_for_dir(&vm::vm_dir_for(vm_id), plan)
     }
 
@@ -284,7 +297,20 @@ impl McpBackend for AppMcpBackend {
         vm_id: &str,
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError> {
+        self.input_observer_ready(vm_id)?;
         rpc_backend::agent_request_for_dir(&vm::vm_dir_for(vm_id), request)
+    }
+
+    fn input_observer_ready(&self, vm_id: &str) -> Result<(), ToolError> {
+        let state = self.app.state::<AppState>();
+        require_input_observer(&state.mcp.control, vm_id).map_err(|err| {
+            // A stopped Mac has no observer either, and waiting will not bring one.
+            if self.running_info(vm_id).is_none() {
+                ToolError::stale("stale-session", "Mac is not running")
+            } else {
+                err
+            }
+        })
     }
 
     fn sync_chrome_indicator(&self, vm_id: &str) {
@@ -339,19 +365,30 @@ pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, v
         profile.name.clone()
     };
     let title = match status {
+        // The user's pause can outlast the client that was attached.
+        Some(ref st) if st.paused_by_user && st.client_name.is_empty() => {
+            format!("{} [Remote Control Paused]", base_title)
+        }
         Some(ref st) if st.paused_by_user => {
             format!("{} [Remote Control Paused: {}]", base_title, st.client_name)
         }
         Some(ref st) => format!("{} [Remote Control: {}]", base_title, st.client_name),
         None => base_title,
     };
-    for attempt in 0..3 {
-        let res = with_borrowed_rpc(state, vm_id, |client| client.set_window_title(&title));
-        match res {
-            Ok(_) => break,
-            Err(_) if attempt < 2 => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(_) => break,
+    retry_unless_hung(|| {
+        with_borrowed_rpc(state, vm_id, |client| client.set_window_title(&title)).is_ok()
+    });
+}
+
+/// Up to three attempts, for a connection that is busy or needs replacing. A slow failure is a
+/// timeout, and waiting for that again would only double it.
+fn retry_unless_hung(mut call: impl FnMut() -> bool) {
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        if call() || started.elapsed() >= crate::mcp::tools::ENGINE_HUNG_AFTER {
+            return;
         }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -481,10 +518,7 @@ pub fn mcp_revoke_client_grant(
     let result: Result<_, String> = (|| {
         let cap = McpCapability::parse(&capability)
             .ok_or_else(|| format!("Unknown capability '{capability}'"))?;
-        state
-            .mcp
-            .clients
-            .revoke_client_grant(&client_id, &vm_id, cap)
+        state.mcp.revoke_client_grant(&client_id, &vm_id, cap)
     })();
     result.map_err(CommandError::from)
 }
@@ -529,20 +563,8 @@ pub fn mcp_stop_control(
 pub fn mcp_pause_control(
     vm_id: String,
     state: State<'_, AppState>,
-    app: tauri::AppHandle,
 ) -> Result<(), CommandError> {
-    let pressed = state.mcp.control.manual_pause(&vm_id);
-    let vm_dir = vm::vm_dir_for(&vm_id);
-    let _ = rpc_backend::input_gesture_for_dir(&vm_dir, &json!({ "action": "cancel" }));
-    if !pressed.buttons.is_empty() || !pressed.keys.is_empty() {
-        for button in pressed.buttons {
-            let _ = rpc_backend::input_button_for_dir(&vm_dir, button, false);
-        }
-        for keycode in pressed.keys {
-            let _ = rpc_backend::input_key_for_dir(&vm_dir, keycode, false);
-        }
-    }
-    sync_mcp_chrome_for_vm(&app, &state, &vm_id);
+    state.mcp.pause_vm_control(&vm_id);
     Ok(())
 }
 
@@ -777,6 +799,23 @@ mod tests {
     use super::*;
     use crate::mcp::redact::sanitize_save_snapshot;
     use crate::snapshots::SnapshotSummary;
+
+    #[test]
+    fn title_update_is_retried_only_after_a_fast_failure() {
+        let attempts = |results: &[(u64, bool)]| {
+            let mut made = 0;
+            retry_unless_hung(|| {
+                let (secs, ok) = results[made];
+                made += 1;
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                ok
+            });
+            made
+        };
+        assert_eq!(attempts(&[(0, false), (0, true)]), 2);
+        assert_eq!(attempts(&[(0, false), (0, false), (0, false)]), 3);
+        assert_eq!(attempts(&[(2, false)]), 1);
+    }
 
     #[test]
     fn snapshot_summary_to_mcp_value_preserves_uuid_digest_and_timestamp() {

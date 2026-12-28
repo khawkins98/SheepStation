@@ -45,7 +45,8 @@ TESTS += test_disk_prime_boundary test_disk_prime_transaction
 TESTS += test_host_subpage_alias
 TESTS += test_ns_time_mode
 TESTS += test_ns_cpu_model
-TESTS += test_ns_term_route
+TESTS += test_ns_term_route test_ns_sigpipe
+TESTS += test_mmio_bus_release
 TESTS += test_ns_term_dump_drain
 TESTS += test_ns_architecture
 TESTS += test_nw_vm_page_coord_recipe test_ns_instrument_guard test_ns_cost_verdict test_ns_tick_health test_ns_tick_live test_ns_ata_hb test_ns_arena_work test_ns_dwell_work test_ns_vector_hist test_ns_vm_cs_bracket test_ns_post_sweep_caller
@@ -179,6 +180,7 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_newworld_machine
 	./test_newworld_timer_identities
 	./test_mmio_bus
+	./test_mmio_bus_release
 	./test_mmio_span_scan
 	NS_MMIO_SPAN_FAST=1 ./test_mmio_span_scan
 	./test_mmio_span_hull cluster
@@ -225,7 +227,8 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_dev_ata_dbdma_bridge
 	./test_dev_atapi_dma
 	./test_dev_ata_disk_dma
-	./test_dev_usb_ohci
+	NS_USB_HID_16BIT=1 ./test_dev_usb_ohci
+	NS_USB_HID_16BIT=0 ./test_dev_usb_ohci
 	./test_usb_mass_storage
 	./test_dev_gmac
 	./test_dev_pci_config
@@ -283,10 +286,13 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_edge_release
 	./test_edge_release_over_adb
 	./test_overcap_policy
-	./test_usb_hid_mouse
-	./test_usb_hid_gamepad
+	NS_USB_HID_16BIT=1 ./test_usb_hid_mouse
+	NS_USB_HID_16BIT=0 ./test_usb_hid_mouse
+	NS_USB_HID_16BIT=1 ./test_usb_hid_gamepad
+	NS_USB_HID_16BIT=0 ./test_usb_hid_gamepad
 	./test_mouse_button_queue
-	./test_usb_pointer_convergence
+	NS_USB_HID_16BIT=1 ./test_usb_pointer_convergence
+	NS_USB_HID_16BIT=0 ./test_usb_pointer_convergence
 	./test_adb_modifier_keycodes
 	./test_adb_hle_key_ring
 	./test_host_page_prot
@@ -307,6 +313,7 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_ns_vector_hist
 	./test_host_force_quit
 	./test_ns_term_route
+	./test_ns_sigpipe
 	./test_ns_term_dump_drain
 	./test_namespace_admission
 	./test_namespace_admission_budget
@@ -323,9 +330,11 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_guest_vec_route
 	./test_host_battery
 	./test_dev_pmu
-	./test_vm_snapshot
+	NS_USB_HID_16BIT=1 ./test_vm_snapshot
+	NS_USB_HID_16BIT=0 ./test_vm_snapshot
 	./test_ram_cow_alias
-	./test_newworld_device_save_restore
+	NS_USB_HID_16BIT=1 ./test_newworld_device_save_restore
+	NS_USB_HID_16BIT=0 ./test_newworld_device_save_restore
 	./test_cpu_mmu_snapshot
 	./test_cpu_pace
 	./test_classic_watch
@@ -418,10 +427,17 @@ check-portable: check-portable-build check-rsrc-search check-rsrc-patch-bounds c
 	fi; \
 	test_log=$$(mktemp "$${TMPDIR:-/tmp}/ss-machine-test.XXXXXX") || exit 2; \
 	trap 'rm -f "$$test_log"' EXIT HUP INT TERM; \
+	run_portable() { \
+	  case "$$1" in \
+	    test_dev_usb_ohci|test_usb_hid_mouse|test_usb_hid_gamepad|test_usb_pointer_convergence|test_vm_snapshot|test_newworld_device_save_restore) \
+	      NS_USB_HID_16BIT=1 ./$$1 && NS_USB_HID_16BIT=0 ./$$1 ;; \
+	    *) ./$$1 ;; \
+	  esac; \
+	}; \
 	fail=0; ran=0; \
 	for t in $(TESTS_PORTABLE); do \
 	  ran=`expr $$ran + 1`; \
-	  if ./$$t >"$$test_log" 2>&1; then echo "  PASS $$t"; \
+	  if run_portable "$$t" >"$$test_log" 2>&1; then echo "  PASS $$t"; \
 	    grep '^ADVISORY UNMEASURED:' "$$test_log" | sed 's/^/    /' || :; \
 	  else echo "  FAIL $$t"; cat "$$test_log"; fail=1; fi; \
 	done; \
@@ -529,6 +545,10 @@ test_host_force_quit: tests/test_host_force_quit.cpp ../include/host_force_quit.
 test_ns_term_route: tests/test_ns_term_route.cpp ../include/ns_term_route.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ tests/test_ns_term_route.cpp
 
+# A lost log reader must not kill the engine; exec'd children keep the default SIGPIPE.
+test_ns_sigpipe: tests/test_ns_sigpipe.cpp ../include/ns_sigpipe.h ../Unix/main_unix.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ tests/test_ns_sigpipe.cpp
+
 # #2974: NS_TERM_DUMP bounded CPU-quiesce protocol (header-only, portable C++11).
 test_ns_term_dump_drain: tests/test_ns_term_dump_drain.cpp ../include/ns_term_dump_drain.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ tests/test_ns_term_dump_drain.cpp
@@ -587,6 +607,11 @@ test_newworld_timer_identities: tests/test_newworld_timer_identities.cpp newworl
 
 test_mmio_bus: tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h
 	$(call link_with_deps,,tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)
+
+# The same suite as shipped (-DNS_ENABLE_DIAGNOSTICS=0): the lock-rank checker is compiled
+# out, so inverted nests must complete silently, which only this build can show.
+test_mmio_bus_release: tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h ../include/ns_diagnostics_gate.h
+	$(call link_with_deps,-DNS_ENABLE_DIAGNOSTICS=0,tests/test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_mmio_access_pc: tests/test_mmio_access_pc.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_access_pc.h ../include/mmio_bus.h ../include/machine_profile.h
 	$(call link_with_deps,,tests/test_mmio_access_pc.cpp mmio_bus.cpp machine_profile.cpp)

@@ -5872,6 +5872,31 @@ fn altivec_validation_accepts_true_or_false_only() {
 }
 
 #[test]
+fn mouse_connection_and_usb_width_round_trip_independently() {
+    let mut pf = crate::prefs::PrefsFile::parse(
+        "mousebus usb\nmousebus adb\nusbmouse16bit true\nusbmouse16bit false\n",
+    );
+    for (key, value) in [
+        ("usbmouse16bit", "false"),
+        ("mousebus", "adb"),
+        ("mousebus", "auto"),
+    ] {
+        validate_vm_setting_value(key, value).unwrap();
+        apply_vm_setting_policy(&mut pf, "newworld", key, value);
+    }
+    let saved = pf.serialize();
+    assert_eq!(saved.matches("mousebus ").count(), 1);
+    assert_eq!(saved.matches("usbmouse16bit ").count(), 1);
+    let restored = crate::prefs::PrefsFile::parse(&saved);
+    assert_eq!(restored.get("mousebus"), Some("auto"));
+    assert_eq!(restored.get_bool("usbmouse16bit"), Some(false));
+    assert!(validate_vm_setting_value("mousebus", "usb").is_ok());
+    assert!(validate_vm_setting_value("usbmouse16bit", "true").is_ok());
+    assert!(validate_vm_setting_value("mousebus", "16").is_err());
+    assert!(validate_vm_setting_value("usbmouse16bit", "adb").is_err());
+}
+
+#[test]
 fn cpuclock_validation_and_policy_match_emulator_range() {
     assert!(validate_vm_setting_value("cpuclock", "").is_ok());
     assert!(validate_vm_setting_value("cpuclock", "0").is_ok());
@@ -6646,7 +6671,7 @@ fn gui_launch_arms_writable_volumes_child() {
     };
 
     let stop_child = |id: &str| {
-        force_stop_vm_for_state(id, &state).unwrap();
+        force_stop_vm_for_state(id, &state, |_| {}).unwrap();
         let mut rv = state.running.lock().unwrap().remove(id).unwrap();
         let status = rv.child.wait().unwrap();
         #[cfg(unix)]
@@ -6829,7 +6854,7 @@ fn gui_launch_arms_writable_volumes_child() {
         .expect("session_only volume attached while RunningVm holds storage lock");
     assert!(live_vol.session_only);
     assert!(Path::new(&live_vol.path).exists());
-    force_stop_vm_for_state("unarmed.sheepvm", &state).unwrap();
+    force_stop_vm_for_state("unarmed.sheepvm", &state, |_| {}).unwrap();
     let mut reaped = false;
     for _ in 0..100 {
         let events = {
@@ -10213,8 +10238,17 @@ mod tests {
             );
             let (tx, rx) = mpsc::channel();
             let state_bg = Arc::clone(&state);
+            let synced_bg = Arc::clone(&synced);
+            let (started, start_rx) = mpsc::channel();
             let handle = std::thread::spawn(move || {
-                let res = force_stop_vm_for_state(vm_id, &state_bg);
+                let res = force_stop_vm_for_state(vm_id, &state_bg, |_| {
+                    // The MCP cleanup can block on a hung engine, so the kill timer must already
+                    // be running by then, and it must not wait for `state.running` either.
+                    let _ = started.send((
+                        synced_bg.load(Ordering::Acquire),
+                        state_bg.running.try_lock().is_ok(),
+                    ));
+                });
                 let _ = tx.send(res);
             });
             let res = rx
@@ -10222,7 +10256,13 @@ mod tests {
                 .expect("force_stop_vm_for_state deadlocked on state.running.lock()");
             res.unwrap();
             handle.join().unwrap();
+            assert!(state.mcp.control.wait_for_cleanup(vm_id, Duration::from_secs(10)));
             assert!(synced.load(Ordering::Acquire));
+            assert_eq!(
+                start_rx.recv().unwrap(),
+                (false, true),
+                "the escalation must start after `running` is released and before MCP cleanup"
+            );
             let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
             let _ = rv.child.wait();
         });

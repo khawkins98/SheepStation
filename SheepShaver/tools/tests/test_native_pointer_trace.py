@@ -86,11 +86,12 @@ int main(){
  assert(reads==1&&observations==1&&usb_hid_mouse.dx==1&&usb_hid_mouse.dy==3);
  assert(ns_native_pointer_trace.targets==1&&ns_native_pointer_trace.rows[1].raw_valid);
  assert(ns_native_pointer_trace.rows[1].raw_x==42&&ns_native_pointer_trace.rows[1].raw_y==81);
- UsbHidMouse staged=usb_hid_mouse;uint8_t bytes[3];
- assert(usb_hid_mouse_report(&staged,bytes,3)==3&&bytes[1]==1&&bytes[2]==3);
+ UsbHidMouse staged=usb_hid_mouse;uint8_t bytes[5];
+ const int length=usb_hid_mouse_report(&staged,bytes,sizeof bytes);
+ assert(length==(usb_hid_mouse_wide()?5:3)&&bytes[1]==1&&bytes[length==5?3:2]==3);
  assert(ns_native_pointer_trace.commits==0); // merely generating a report cannot certify DMA
  usb_hid_mouse=staged;
- ns_pointer_trace_commit(&ns_native_pointer_trace,bytes,3,staged.reports_sent,1,3,0,0,frame);
+ ns_pointer_trace_commit(&ns_native_pointer_trace,bytes,length,staged.reports_sent,1,3,0,0,frame);
  usb_frame_complete(NULL,true);
  unsigned before=ns_native_pointer_trace.used;
  assert(usb_host_mouse_refresh_absolute(&usb_host_mouse_route));
@@ -156,11 +157,13 @@ class NativePointerTrace(unittest.TestCase):
                                      "-o", str(path / "fixture")],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([str(path / "fixture")], capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("kind=commit", result.stderr)
-            self.assertIn("bytes=00,01,03 dx=1 dy=3", result.stderr)
-            self.assertIn("post_commit=1 post_motion=1", result.stderr)
+            for mode, payload in (("0", "00,01,03"), ("1", "00,01,00,03,00")):
+                result = subprocess.run([str(path / "fixture")], capture_output=True, text=True,
+                                        timeout=10, env={"NS_USB_HID_16BIT": mode})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("kind=commit", result.stderr)
+                self.assertIn(f"bytes={payload} dx=1 dy=3", result.stderr)
+                self.assertIn("post_commit=1 post_motion=1", result.stderr)
 
 
 if __name__ == "__main__":

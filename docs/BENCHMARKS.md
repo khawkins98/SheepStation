@@ -342,11 +342,11 @@ every time, but 8-bit QuickDraw was higher with polling in three. The host was t
 effect. On SheepStation Display the suite also runs three color tests that the ATI adapter skips, so
 compare full suite times only on the same display.
 
-`imovie` boots the `newworld-e2e-v0228` profile. With the ATI adapter, iMovie 2.0.1
-opens but its New Project window ignores clicks and keys. We saw this on `28a743057` and on the
-December 19 engine. It works on Standard Display and SheepStation
-Display. `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain
-the correctness runners for those two applications.
+`imovie` boots the `newworld-e2e-v0228` profile. On the ATI adapter, iMovie 2.0.1 stopped responding
+before [PR #273](https://github.com/khawkins98/SheepStation/pull/273). It now exports there, but its
+preview pane stays black, and the runner watches that pane to see the export finish.
+`run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain the correctness runners for those
+two applications.
 
 `disk-bench-apps` holds a prepared state. iTunes is set to 160 kbps MP3, with `Fixture` in its library
 and "Play songs while importing" off. The iMovie project `Synthetic DV` has the clip on its timeline.
@@ -367,8 +367,10 @@ ffmpeg -i 'Clip A.mov' -map 0:v:0 -map 0:a:0 -c:v copy -c:a pcm_s16le -f dv Fixt
 On December 28, 2026, the RC4 engine reached Finder in **13.30 s** and duplicated the System Folder
 in **4.90 s**. We measured
 [c084464cc](https://github.com/khawkins98/SheepStation/commit/c084464cc), the engine fix in
-[PR #273](https://github.com/khawkins98/SheepStation/pull/273). It was not yet on `main`. These are not
-measurements of the packaged app.
+[PR #273](https://github.com/khawkins98/SheepStation/pull/273). The merged engine
+also has that PR's later ATI adapter fix and cheaper device register access, and the USB mouse change
+in [#272](https://github.com/khawkins98/SheepStation/pull/272). Their effect on these scores is
+UNMEASURED. These are not measurements of the packaged app.
 
 We ran Mac OS 9.2.2 with ROM `v02.28`, a G4, 256 MiB and guest VM on, on an Apple M5 with AC power.
 Every run used a private disk copy and the exclusive measurement lease. Five-minute host load was
@@ -424,9 +426,11 @@ build made before the fix.
   went from about 44 million to 1.74 billion dispatched blocks. Startup slowed as well. Turning that one refusal
   off in the `main` source restored the copy time. The December 26 startup times below come from
   builds that had the problem.
-- **16-bit QuickDraw is probably about 8% slower.** RC3 scored 229.8 in one run with this script, and
-  RC4 averaged 211.6 in four. An earlier RC3 candidate (`cad959d06`) scored 225.6 to 229.6 on
-  December 20 with a script that did not poll the guest. The cause has not been found.
+- **16-bit QuickDraw is about 7% slower.** The table has one RC3 run, so we repeated it in three
+  alternating pairs on a quiet host with the same script: RC3 scored 223.3, 230.0 and 228.5, and RC4
+  scored 209.7, 213.4 and 211.4. A debug check on every graphics register access is one likely cause.
+  PR #273 removes it from release builds. How much of the score that recovers is UNMEASURED
+  ([#275](https://github.com/khawkins98/SheepStation/issues/275)).
 - **RC3 and RC4 are level on startup and copy.** RC3 returns each screenshot one capture late. Those
   rows end on a screenshot, so RC3 reads high by roughly one sample (an estimated 0.1 to 0.25 s). The
   gaps here are 0.13 s and 0.29 s. The gap to `main` is far larger than this error.
@@ -488,7 +492,7 @@ On December 20, 2026, SheepStation reached Finder in **12.91 s** and duplicated 
 System Folder in **5.30 s**. iMovie was slower than the earlier QEMU runs. Both exports
 matched the reference video and audio. The figures below are from the
 [RC3 source candidate](https://github.com/khawkins98/SheepStation/commit/cad959d06361f107ec63345acbc089cfb4138c68).
-The packaged RC2 download predates these changes.
+RC3 is the first packaged release with these changes; RC2 predates them.
 
 We ran Mac OS 9.2.2 with ROM `v02.28`, a G4, 256 MiB and guest VM on an Apple M5
 on AC power. Each launch had a private disk copy and exclusive measurement access.

@@ -136,7 +136,7 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
 `python3 tools/package-release.py --verify PATH/TO/SheepStation.app`):
 
 - **Engine, `unar`, & dylibs:** `build-release.sh` pins `MACOSX_DEPLOYMENT_TARGET=26.2`, configures with
-  `--without-vnc` (`#3813`, `#3815`) and the canonical shared-cache flags, cleans/rebuilds `SheepShaver`
+  the canonical shared-cache flags, cleans/rebuilds `SheepShaver`
   (host Rust proc-macros keep debug data to avoid the macOS 27 linker's stripped-dylib `LINKEDIT`
   alignment failure without altering the shipped release profile), and verifies with `otool -L` that
   `SheepShaver` links zero `libvncserver`, `libssl`, or `libcrypto` before packaging.
@@ -180,8 +180,8 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `off` (release builds ship the simplifier on by default), and
   `--verify` also fails if the engine links any GnuTLS/nettle/gmp/libtasn1 dylib, links
   `libssl`/`libcrypto` itself, defines an OpenSSL symbol, or defines no `gnutls_*` symbol. Release
-  builds configure `--without-vnc` so neither `libvncserver` nor OpenSSL enters
-  the bundle; SheepSSL adds none.
+  engines have no VNC server, so neither `libvncserver` nor OpenSSL enters the bundle;
+  SheepSSL adds none.
 - **Guest Tools:** `build-release.sh` first builds the Guest Tools PowerPC helper
   and wizard programs ([`guest-tools-launcher`](../SheepShaver/tools/guest-tools-launcher/)) in the
   pinned Retro68 image (`make -C SheepShaver guest-tools-launcher`; **Docker must be running**), or
@@ -205,8 +205,8 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   Acknowledgements…** (or inspect **Show Package Contents → Contents → Resources → Licenses**).
   SheepStation and SheepShaver are GPL-2.0-or-later; bundled Homebrew
   packages are unmodified upstream builds whose matching source lives at each upstream URL (with
-  SheepStation's source in this repo). Release builds ship `--without-vnc` (`#3813`, `#3815`),
-  dropping `libvncserver` and `openssl@4` (`Apache-2.0`) from the engine closure (`#3740`), and
+  SheepStation's source in this repo). The engine VNC server was removed in
+  #173, so `libvncserver` and `openssl@4` (`Apache-2.0`) are not in the engine closure (`#3740`), and
   both `stage_licences` and `--verify` fail closed if any bundled Homebrew package carries a
   GPLv2-incompatible or unknown SPDX expression or if any bundled Mach-O carries or links
   `libvncserver`, `libssl`, or `libcrypto`.
@@ -272,8 +272,8 @@ texts and package metadata, not legal advice.**
 
 **Summary — engine vs. Tauri app boundary (aggregation vs. combined work):**
 
-- **Engine (`SheepShaver`) GPLv2 compatibility:** Release builds configure `--without-vnc`
-  (`#3813`, `#3815`), so `libvncserver`, `libjpeg-turbo`, `libpng`, and `openssl@4` (`Apache-2.0`)
+- **Engine (`SheepShaver`) GPLv2 compatibility:** The engine VNC server was
+  removed in #173, so `libvncserver`, `libjpeg-turbo`, `libpng`, and `openssl@4` (`Apache-2.0`)
   are absent from `SheepStation.app`. Every library linked into the shipped `SheepShaver` engine
   (`SDL3`, `libvdeplug`, and the statically linked SheepSSL GnuTLS/libtasn1/Nettle/GMP/libunistring
   stack) is GPLv2-compatible, keeping `SheepShaver` in the same `GPL-2.0-or-later` position as
@@ -281,7 +281,7 @@ texts and package metadata, not legal advice.**
   `--verify`) enforces this fail-closed by checking every bundled Mach-O and `otool -L` reference for
   zero `libvncserver`/`libssl`/`libcrypto` and auditing every bundled Homebrew package's SPDX
   expression against `is_gplv2_compatible_spdx`. `configure` no longer has a
-  `--with-vnc` option (the engine VNC server was removed in #173).
+  VNC option.
 - **Tauri `SheepStation` executable (`#2549`) — process boundary and crate/npm audit:**
   `SheepStation` is a separate macOS executable that launches `SheepShaver` and `unar` as child
   processes and communicates across OS/IPC boundaries
@@ -307,7 +307,7 @@ texts and package metadata, not legal advice.**
   under `Apache-2.0 AND MIT`). Because `Apache-2.0` is generally read as GPLv3-compatible rather
   than GPLv2-compatible, distributing the compiled Tauri `SheepStation` binary itself relies on the
   `"or later"` (**GPLv3**) option of `GPL-2.0-or-later`, while `SheepShaver` itself remains
-  GPLv2-compatible (`--without-vnc`, `#3815`, `#3740`). Per-release notices and SPDX declarations for
+  GPLv2-compatible (`#3740`). Per-release notices and SPDX declarations for
   all Rust and npm dependencies are enforced and indexed in
   `Contents/Resources/Licenses/third-party.json` (`#2549`).
 
@@ -422,7 +422,8 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
   `libvdeplug`) alongside `Contents/MacOS/unar` and `Contents/MacOS/mcp-stdio-bridge`; dev builds
   (`pnpm build`) resolve `SheepShaver` via [Engine selection](#engine-selection-and-the-engine-marker).
   Logs stream to `.sheepvm/last_run.log` and Inspector. **Force Stop** sends `SIGTERM` to the owned
-  process and holds VM registration until dump-aware teardown exits; use guest **Special →
+  process group, then `SIGKILL` if the same run is still alive after 15 seconds, and holds VM
+  registration until the process exits; use guest **Special →
   Shut Down** for clean NewWorld power down. OldWorld sends `SIGUSR1` directly. Active runtime
   noVNC/VNC port reservation is retired with the Native SDL3 Console cutover (`#3815`).
 

@@ -58,6 +58,8 @@ pub struct LaunchQueueState {
     /// can hold paths and pids): the front end never puts it in the Console copy or the
     /// Library banner; it stays in the Activity log and the Mac's log (fourth review).
     pub exit_code: Option<i32>,
+    /// Set instead of `exit_code` when a signal ended the run, e.g. `signal 9 (SIGKILL)`.
+    pub exit_signal: Option<String>,
     pub last_line: Option<String>,
     /// Set by the `state=admitted` line. After it, `[BOOT-ADMISSION]` lines are ignored (they can
     /// only come from a nested launcher or from guest output), and an exit with
@@ -274,9 +276,91 @@ pub fn exit_report(
     Some(report)
 }
 
+/// `signal 9 (SIGKILL)`, or just the number for one without a name here.
+pub fn describe_signal(signal: i32) -> String {
+    let name = match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGSYS => "SIGSYS",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGTERM => "SIGTERM",
+        _ => return format!("signal {signal}"),
+    };
+    format!("signal {signal} ({name})")
+}
+
+/// Signals that ask the engine to do something, so none of them is a crash: Cancel and Force Stop
+/// (TERM, INT, as in [`CANCEL_EXIT_CODES`]), Shut Down (USR1) and Restart (HUP). The app can send
+/// them before the engine has installed its handlers, and their default action then ends it.
+const REQUEST_SIGNALS: [i32; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGUSR1, libc::SIGHUP];
+
+/// The [`exit_report`] for a run that a signal ended, which has no exit code to judge.
+///
+/// A wrapper used to turn such a death into exit `128 + n`; a directly launched engine does not.
+/// [`REQUEST_SIGNALS`] end a run on request, and `force_stopped` covers the SIGKILL that Force
+/// Stop itself sends. Bounded to a run that was never admitted, like every other
+/// "did not start": this says nothing about a crash after the guest started.
+pub fn signal_exit_report(
+    state: &LaunchQueueState,
+    signal: i32,
+    managed_by_sheep: bool,
+    force_stopped: bool,
+    log_tail: &[String],
+) -> Option<LaunchQueueState> {
+    if !managed_by_sheep
+        || state.admitted
+        || force_stopped
+        || REQUEST_SIGNALS.contains(&signal)
+    {
+        return None;
+    }
+    let last_line = log_tail.iter().rev().find(|l| !l.trim().is_empty());
+    Some(LaunchQueueState {
+        failed: true,
+        exit_signal: Some(describe_signal(signal)),
+        last_line: last_line.map(|l| l.trim().chars().take(300).collect()),
+        ..LaunchQueueState::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signal_before_admission_is_a_named_failed_start() {
+        let initial = LaunchQueueState::default();
+        let tail = vec!["[ROM] loading".to_string(), String::new()];
+        for (signal, name) in [
+            (libc::SIGKILL, "signal 9 (SIGKILL)"),
+            (libc::SIGSEGV, "signal 11 (SIGSEGV)"),
+            (libc::SIGABRT, "signal 6 (SIGABRT)"),
+        ] {
+            let report = signal_exit_report(&initial, signal, true, false, &tail).unwrap();
+            assert!(report.failed && !report.runtime_failed && !report.timed_out);
+            assert_eq!(report.exit_code, None);
+            assert_eq!(report.exit_signal.as_deref(), Some(name));
+            assert_eq!(report.last_line.as_deref(), Some("[ROM] loading"));
+            // The app's own Force Stop ends in SIGKILL when the engine ignores SIGTERM.
+            assert_eq!(signal_exit_report(&initial, signal, true, true, &tail), None);
+            assert_eq!(signal_exit_report(&initial, signal, false, false, &tail), None);
+        }
+        // Shut Down (USR1) and Restart (HUP) end an engine that has not installed handlers yet.
+        for cancel in [libc::SIGTERM, libc::SIGINT, libc::SIGUSR1, libc::SIGHUP] {
+            assert_eq!(signal_exit_report(&initial, cancel, true, false, &tail), None);
+        }
+        let admitted = run(&["[BOOT-ADMISSION] state=admitted waited_s=0"]);
+        assert_eq!(signal_exit_report(&admitted, libc::SIGSEGV, true, false, &tail), None);
+        assert_eq!(describe_signal(63), "signal 63");
+    }
 
     fn run(lines: &[&str]) -> LaunchQueueState {
         let mut state = LaunchQueueState::default();

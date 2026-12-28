@@ -1228,6 +1228,48 @@ describe("graphics adapter settings", () => {
   });
 });
 
+describe("per-Mac mouse settings", () => {
+  it("uses automatic routing and wide reports without expert mode, locked while running", () => {
+    const html = renderSettingsSectionContent(profile(), true, "input", context);
+    expect(html).toContain('disabled aria-describedby="input-lock-note"');
+    expect(html).toContain('value="auto" selected>Standard (automatic)');
+    expect(html).toContain('value="true" selected>16-bit (standard)');
+    expect(renderSettingsSectionContent(profile(), false, "advanced", { ...context, developerTools: true }))
+      .not.toContain('id="setting-mousebus"');
+  });
+
+  it("keeps the saved width separate from the connection choice", () => {
+    let bus = "usb";
+    vi.mocked(getPref).mockImplementation((key) =>
+      key === "mousebus" ? bus : key === "usbmouse16bit" ? "false" : "");
+    try {
+      const render = () => renderSettingsSectionContent(profile(), false, "input", context);
+      expect(render()).toContain('value="usb" selected>USB only');
+      expect(render()).toContain('value="false" selected>8-bit (compatibility)');
+      bus = "adb";
+      expect(render()).toContain('value="adb" selected>ADB only');
+      expect(render()).not.toContain("setting-usbmouse16bit");
+      bus = "auto";
+      expect(render()).toContain('value="false" selected>8-bit (compatibility)');
+    } finally {
+      vi.mocked(getPref).mockImplementation(() => "");
+    }
+  });
+
+  it("shows ADB without USB choices on Macs without OHCI", () => {
+    const macs: VmProfile[] = [
+      { ...profile(), machine_target: "oldworld" },
+      { ...profile(), system_architecture: "newclassic" },
+    ];
+    for (const mac of macs) {
+      const html = renderSettingsSectionContent(mac, false, "input", context);
+      expect(html).toContain("Standard (ADB)");
+      expect(html).not.toContain("setting-mousebus");
+      expect(html).not.toContain("setting-usbmouse16bit");
+    }
+  });
+});
+
 describe("release chord and same-PID restart copy in sections", () => {
   it("renders releaseChord(getPref('hotkey')) in Mouse & Keyboard auto-grab help", () => {
     const defaultHtml = renderSettingsSectionContent(profile(), false, "input", context);

@@ -7,12 +7,14 @@
 
 #include "mmio_bus.h"
 #include "machine_profile.h"
+#include "ns_diagnostics_gate.h"
 #if defined(__APPLE__)
 #include <os/lock.h>
 #else
 #include <pthread.h>
 #endif
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -207,7 +209,13 @@ struct MMIORegion {
 	void *active_opaque;         // protected by lock; passed to handlers when reserved
 };
 
-#ifndef NDEBUG
+// Lock-order checker, diagnostics builds only. A violation is a latent deadlock, not
+// one that has happened: those builds abort so tests and developers see the first bad
+// edge. Release builds compile it out. It runs several thread-local lookups on every
+// register access, which cost 16-bit QuickDraw on the ATI Rage 128 measurable speed
+// (#275), and a release build could do no more than log. That does not make a bad
+// edge safe there; it only means the diagnostics gates have to find it.
+#if NS_ENABLE_DIAGNOSTICS
 static constexpr int kMMIOLockStackMax = 16;
 struct MMIOLockStack {
 	const void *regions[kMMIOLockStackMax];
@@ -217,34 +225,51 @@ struct MMIOLockStack {
 };
 static thread_local MMIOLockStack s_mmio_lock_stack = {};
 
+// write(2), not stdio: this can run on the Mach exception thread while the thread
+// that faulted is stopped holding the stderr lock.
+#define MMIO_LOCK_RANK_TAG "[MMIO-LOCK-RANK] FATAL: "
+static void mmio_lock_rank_violation(const char *format, ...)
+	__attribute__((format(printf, 1, 2), noreturn));
+static void mmio_lock_rank_violation(const char *format, ...)
+{
+	char line[256];
+	va_list args;
+	va_start(args, format);
+	const int n = vsnprintf(line, sizeof(line), format, args);
+	va_end(args);
+	if (n > 0) {
+		const size_t len = std::min((size_t)n, sizeof(line) - 1);
+		ssize_t ignored = write(STDERR_FILENO, line, len);
+		(void)ignored;
+	}
+	abort();
+}
+
 static void mmio_lock_rank_check_and_push(const void *region_id,
                                          MMIORegionLockRank rank,
                                          const char *name)
 {
 	for (int i = 0; i < s_mmio_lock_stack.depth; ++i) {
 		if (s_mmio_lock_stack.regions[i] == region_id) {
-			fprintf(stderr,
-			        "[MMIO-LOCK-RANK] FATAL: recursive lock acquisition on '%s'\n",
+			mmio_lock_rank_violation(
+			        MMIO_LOCK_RANK_TAG "recursive lock acquisition on '%s'\n",
 			        name ? name : "?");
-			abort();
 		}
 		const MMIORegionLockRank held = s_mmio_lock_stack.ranks[i];
 		if (held != MMIO_LOCK_RANK_UNRANKED && rank != MMIO_LOCK_RANK_UNRANKED &&
 		    rank <= held) {
 			const char *held_name = s_mmio_lock_stack.names[i]
 				? s_mmio_lock_stack.names[i] : "?";
-			fprintf(stderr,
-			        "[MMIO-LOCK-RANK] FATAL: lock-rank inversion: holding '%s' "
+			mmio_lock_rank_violation(
+			        MMIO_LOCK_RANK_TAG "lock-rank inversion: holding '%s' "
 			        "(rank=%d), attempted '%s' (rank=%d)\n",
 			        held_name, (int)held, name ? name : "?", (int)rank);
-			abort();
 		}
 	}
 	if (s_mmio_lock_stack.depth >= kMMIOLockStackMax) {
-		fprintf(stderr,
-		        "[MMIO-LOCK-RANK] FATAL: lock nesting depth exceeded (%d)\n",
+		mmio_lock_rank_violation(
+		        MMIO_LOCK_RANK_TAG "lock nesting depth exceeded (%d)\n",
 		        kMMIOLockStackMax);
-		abort();
 	}
 	const int d = s_mmio_lock_stack.depth++;
 	s_mmio_lock_stack.regions[d] = region_id;
@@ -254,13 +279,18 @@ static void mmio_lock_rank_check_and_push(const void *region_id,
 
 static void mmio_lock_rank_pop(const void *region_id)
 {
-	assert(s_mmio_lock_stack.depth > 0);
-	const int d = --s_mmio_lock_stack.depth;
-	assert(s_mmio_lock_stack.regions[d] == region_id);
+	const int d = s_mmio_lock_stack.depth - 1;
+	if (d < 0 || s_mmio_lock_stack.regions[d] != region_id)
+		mmio_lock_rank_violation(MMIO_LOCK_RANK_TAG "unbalanced lock release\n");
+	s_mmio_lock_stack.depth = d;
 	s_mmio_lock_stack.regions[d] = nullptr;
 	s_mmio_lock_stack.ranks[d] = MMIO_LOCK_RANK_UNRANKED;
 	s_mmio_lock_stack.names[d] = nullptr;
 }
+#else
+static inline void mmio_lock_rank_check_and_push(const void *, MMIORegionLockRank, const char *) {}
+static inline void mmio_lock_rank_pop(const void *) {}
+#endif
 
 static inline void mmio_region_lock_ranked(MMIORegion *r)
 {
@@ -273,10 +303,6 @@ static inline void mmio_region_unlock_ranked(MMIORegion *r)
 	mmio_region_unlock(&r->lock);
 	mmio_lock_rank_pop(r);
 }
-#else
-static inline void mmio_region_lock_ranked(MMIORegion *r) { mmio_region_lock(&r->lock); }
-static inline void mmio_region_unlock_ranked(MMIORegion *r) { mmio_region_unlock(&r->lock); }
-#endif
 
 static MMIORegionLockRank infer_region_rank(const char *name)
 {
@@ -755,7 +781,7 @@ void MMIOBusActivate(void) { mmio_bus_active = (n_regions > 0); mmio_registry_ch
 
 void MMIOBusReset(void)
 {
-#ifndef NDEBUG
+#if NS_ENABLE_DIAGNOSTICS
 	assert(s_mmio_lock_stack.depth == 0);
 #endif
 	for (int i = 0; i < n_regions; ++i) {
@@ -1308,16 +1334,11 @@ bool MMIOBusTryPinnedRegion(const MMIOPinnedRegionLock &pin,
 {
 	mmio_region_lock_t *lock = static_cast<mmio_region_lock_t *>(pin.lock_);
 	if (!lock || !mmio_region_trylock(lock)) return false;
-#ifndef NDEBUG
 	const MMIORegion *r = static_cast<const MMIORegion *>(pin.region_);
 	const char *name = (r && r->dev && r->dev->name) ? r->dev->name : nullptr;
-	// If rank check fails, unlock before aborting (note check_and_push aborts).
 	mmio_lock_rank_check_and_push(pin.region_, pin.rank_, name);
-#endif
 	fn(opaque);
-#ifndef NDEBUG
 	mmio_lock_rank_pop(pin.region_);
-#endif
 	mmio_region_unlock(lock);
 	return true;
 }

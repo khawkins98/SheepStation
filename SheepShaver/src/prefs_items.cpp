@@ -79,6 +79,7 @@ prefs_desc common_prefs_items[] = {
 	{"hardcursor", TYPE_BOOLEAN, false, "hardware mouse cursor"},
 	{"mousegrabscale", TYPE_INT32, false, "captured relative mouse speed percentage (25-400, default 150) -- a FLAT multiplier: same gain at every speed"},
 	{"mousegrabramp", TYPE_BOOLEAN, false, "apply the host's mouse acceleration RAMP to captured motion (default false; gain rises with speed, on top of mousegrabscale)"},
+	{"usbmouse16bit", TYPE_BOOLEAN, false, "16-bit USB mouse axes in Report Protocol (default true, false for 8-bit compatibility)"},
 	{"mousebus", TYPE_STRING, false, "mouse transport: auto (default), usb, or adb"},
 	{"gamepad", TYPE_BOOLEAN, false, "enable SDL3 game controller -> USB HID gamepad on OHCI port 2 (default true)"},
 	{"mouseedgerelease", TYPE_BOOLEAN, false, "release captured input by pushing the pointer off a screen edge (default true; Ctrl-F5 always works too)"},
@@ -179,6 +180,7 @@ void AddPrefsDefaults(void)
 	// users tune it.
 	PrefsAddInt32("mousegrabscale", 150);
 	PrefsAddString("mousebus", "auto");
+	PrefsAddBool("usbmouse16bit", true);
 	PrefsAddBool("gamepad", true);
 	// The host acceleration RAMP, distinct from the flat multiplier above. Default OFF:
 	// hand-judged A/B at 150% found no perceptible difference with the hint confirmed

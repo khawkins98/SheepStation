@@ -122,7 +122,7 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
   SheepStation Display and Standard Display independently of Follow.
 - **Input capture & edge release:** With the software cursor, one click inside a released guest
   window captures relative input (click is not forwarded); focus loss or `Ctrl-F5` (default hotkey)
-  releases. Hardware-cursor and VNC input remain absolute. Pushing off any screen edge releases
+  releases. Hardware-cursor input remains absolute. Pushing off any screen edge releases
   without a hotkey (`[input] edge release: ...`): pauses for `mouseedgedwell`, ignores stops at a
   menu bar or held mouse buttons, and requires sustained push (`mouseedgepush`; corner axes do not
   sum — simultaneous diagonal crossings pick horizontal deterministically). Tune via prefs or
@@ -777,9 +777,10 @@ or run allowlisted Guest Agent actions when you explicitly allow it.
   or **Clear Log...**). Revoking a client, clicking **Revoke All Clients...**, or turning off
   **Allow automation (MCP)** terminates live sessions immediately (and removes the socket when no
   Mac has MCP enabled).
-- **Guest Agent note:** Toggling **Allow automation (MCP)** ON while a Mac is running enables
-  host-side MCP tools immediately; cooperative Guest Agent verbs (`SheepStation Agent`, optional in
-  Guest Tools) take effect after restarting that Mac so the launch-time arming nonce is set.
+- **Turning it on while a Mac is running:** Screenshots, input and most other host-side tools work
+  immediately. Guest Agent actions (`SheepStation Agent`, optional in Guest Tools), the process list
+  and foreground window details need settings applied at launch. Use **Shut Down** and then **Start**;
+  **Restart** keeps the same emulator process and does not apply them.
 
 ## Performance
 
@@ -997,7 +998,7 @@ snapshot (see [New Classic APFS snapshots](#new-classic-apfs-snapshots)); run by
 
 Measured results: boots installer CD and installed 9.2.2 disk to Finder with extensions on, opens
 apps, passes 30-minute idle, Disk First Aid, Shut Down sound, and clean Shut Down; mouse movement,
-clicks, double-clicks, and drags work in SheepStation and VNC. With no display interrupt, the host
+clicks, double-clicks, and drags work in SheepStation. With no display interrupt, the host
 runs the cursor task on the 60 Hz tick (`[PK-DEV] cursor task`). Reached Finder in ~0.55× the
 default architecture's CPU time (measured on PK-13 before WP3/WP4). Subsequent updates added
 host-side AltiVec vector-register save/restore across context switches, ExtFS shared folder
@@ -1077,7 +1078,7 @@ follows the supplied-ROM setup below:
 This material moved out of the handbook to the documents that own it:
 
 - <a id="building-from-source"></a><a id="video-backend-sdl3-default-sdl2-opt-out"></a>**Building
-  from source**, including the SDL3/SDL2 video backend and VDE build notes:
+  from source**, including the SDL3 video backend and VDE build notes:
   [Getting Started, configure and build](../../docs/GETTING-STARTED.md#configure-and-build). Gate
   selection, test harness usage and debugging workflow: [CONTRIBUTING.md](../../CONTRIBUTING.md)
   and [docs/TESTING.md](../../docs/TESTING.md).

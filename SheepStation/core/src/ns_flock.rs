@@ -1526,7 +1526,10 @@ mod tests {
 
         drop(l1);
         drop(l2);
-        let ex = BootFlockLease::acquire(Some(&dir), 2, true, false).unwrap();
+        // Another test may fork while l1 and l2 are open. Its child keeps copies of the
+        // lock descriptors until exec, so the locks can outlive the drops for a moment.
+        let ex = BootFlockLease::acquire_with_wait(Some(&dir), 2, true, false, Duration::from_secs(10))
+            .unwrap();
         assert!(ex.exclusive);
         assert!(BootFlockLease::acquire(Some(&dir), 2, false, false).is_err());
         drop(ex);

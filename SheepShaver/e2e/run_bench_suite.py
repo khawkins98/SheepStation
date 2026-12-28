@@ -54,8 +54,9 @@ from sse2e import journey, ocr, rpc, session, uidump, vm_policy  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
 # iMovie 2.0.1 stops responding at its New Project window with the product profile's ATI Rage 128
-# devices, on the 19 Dec 2026 engine and on 28a743057. The published exports used this
-# profile, whose environment differs from the product profile only in those devices.
+# devices, on the 19 Dec 2026 engine and on 28a743057. #273 fixes that, but the preview stays black
+# there and the export check watches the preview. The published exports used this profile, whose
+# environment differs from the product profile only in those devices.
 IMOVIE_PROFILE = "newworld-e2e-v0228"
 LOADGATE = TOOLS_DIR / "diagnostics" / "ns-loadgate.sh"
 MAX_LOAD5 = 4.0

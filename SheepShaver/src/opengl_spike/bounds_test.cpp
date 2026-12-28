@@ -8,6 +8,8 @@
 
 static bool fail_command, fail_texture;
 static bool fail_render, fail_submit, fail_readback;
+static bool fail_pipeline, fail_sampler;
+static unsigned failed_creations;	// Pipelines and samplers SDL was asked for and refused
 static unsigned fail_copy_at, copies, submissions, attempts, releases, uploads;
 static std::vector<unsigned> encoded, submitted;
 static bool submit()
@@ -37,8 +39,8 @@ static std::vector<uint8_t> upload;
 #define SDL_UploadToGPUBuffer(copy, src, dst, cycle) assert(copy && (dst)->size <= upload.size())
 #define SDL_DownloadFromGPUTexture(copy, ...) assert(copy)
 #define SDL_EndGPUCopyPass(copy) assert(copy)
-#define SDL_CreateGPUGraphicsPipeline(...) reinterpret_cast<SDL_GPUGraphicsPipeline *>(1)
-#define SDL_CreateGPUSampler(...) reinterpret_cast<SDL_GPUSampler *>(1)
+#define SDL_CreateGPUGraphicsPipeline(...) (fail_pipeline ? (++failed_creations, nullptr) : reinterpret_cast<SDL_GPUGraphicsPipeline *>(1))
+#define SDL_CreateGPUSampler(...) (fail_sampler ? (++failed_creations, nullptr) : reinterpret_cast<SDL_GPUSampler *>(1))
 #define SDL_BeginGPURenderPass(...) (fail_render ? nullptr : reinterpret_cast<SDL_GPURenderPass *>(1))
 #define SDL_PushGPUVertexUniformData(...) ((void)0)
 #define SDL_BindGPUGraphicsPipeline(...) ((void)0)
@@ -171,6 +173,111 @@ static void retries()
 	assert(TextureUpdateRect(state.texture, 0, 0, 0, 1, 1, &pixel));
 	assert(uploads == 1 && submitted.size() == 2 && submitted.back() == 3);
 	TextureDelete(state.texture);
+	TargetDelete(t);
+}
+
+// Lines 'work' writes to stderr
+template <typename Work> static unsigned stderr_lines(Work work)
+{
+	FILE *log = tmpfile();
+	assert(log);
+	fflush(stderr);
+	const int saved = dup(STDERR_FILENO);
+	assert(saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+	work();
+	fflush(stderr);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	rewind(log);
+	unsigned lines = 0;
+	for (int c; (c = fgetc(log)) != EOF; )
+		lines += c == '\n';
+	fclose(log);
+	return lines;
+}
+
+// A state the driver never accepts must not hold the target's other work back
+// forever, and one it accepts on a later attempt must still be drawn.
+static void rejected_states()
+{
+	using namespace rave_gpu;
+	pipelines.clear();
+	samplers.clear();
+	auto *t = new Target{};
+	t->w = t->h = 1;
+	targets.push_back(t);
+	const State good;
+	State bad;
+	bad.z_func = 3;				// Its own pipeline key
+	Vertex vertices[6] = {};
+	uint32 pixel = 0;
+	Draw(t, good, vertices, 3);
+	assert(Finish(t, &pixel));	// Caches the good pipeline and the sampler
+
+	// Transient: the batch survives the failures and is drawn once
+	submitted.clear();
+	fail_pipeline = true;
+	Draw(t, bad, vertices, 6);
+	for (int i = 0; i < kMaxStateFailures; i++)
+		assert(!Finish(t, &pixel) && t->batches.size() == 1);
+	fail_pipeline = false;
+	assert(Finish(t, &pixel));
+	assert(submitted.size() == 1 && submitted[0] == 6);
+
+	// Persistent: only the rejected batch is dropped, and later frames with
+	// it do not stall again
+	pipelines.clear();
+	Draw(t, good, vertices, 3);
+	assert(Finish(t, &pixel));
+	for (bool *fail : {&fail_pipeline, &fail_sampler}) {
+		if (fail == &fail_sampler)
+			samplers.clear();
+		submitted.clear();
+		*fail = true;
+		Draw(t, good, vertices, 3);
+		Draw(t, bad, vertices, 6);
+		int tries = 1;
+		failed_creations = 0;
+		const unsigned first_lines = stderr_lines([&]() {
+			while (!Finish(t, &pixel))
+				assert(++tries <= kMaxStateFailures + 1);
+		});
+		assert(first_lines == kMaxStateFailures + 1u && failed_creations == first_lines);
+		assert(tries == kMaxStateFailures + 1 && t->batches.empty());
+		// The sampler is shared by both states, so losing it loses both
+		assert(submitted.size() == (fail == &fail_pipeline ? 1u : 0u));
+		if (fail == &fail_pipeline) {	// A good flush does not renew the retries
+			Draw(t, good, vertices, 3);
+			assert(Finish(t, &pixel));
+		}
+		Draw(t, bad, vertices, 6);
+		assert(Finish(t, &pixel) && t->batches.empty());
+
+		// Once given up on, frames cost neither creation nor log, bar one
+		// silent attempt in every kRefusedRetryInterval uses
+		failed_creations = 0;
+		const unsigned later_lines = stderr_lines([&]() {
+			for (unsigned i = 0; i < 3 * kRefusedRetryInterval; i++) {
+				Draw(t, bad, vertices, 6);
+				assert(Finish(t, &pixel) && t->batches.empty());
+			}
+		});
+		assert(later_lines == 0);
+		assert(failed_creations == 3);
+
+		// That attempt is what brings the state back if the driver recovers
+		*fail = false;
+		submitted.clear();
+		for (unsigned i = 0; submitted.empty(); i++) {
+			assert(i < kRefusedRetryInterval);
+			Draw(t, bad, vertices, 6);
+			assert(Finish(t, &pixel));
+		}
+		assert(submitted.size() == 1 && submitted[0] == 6);
+		pipelines.clear();
+		Draw(t, good, vertices, 3);
+		assert(Finish(t, &pixel));
+	}
 	TargetDelete(t);
 }
 
@@ -388,6 +495,7 @@ int main()
 	read_page_cache_bounds();
 	batches();
 	retries();
+	rejected_states();
 	textures();
 	cva_lock_bounds();
 }

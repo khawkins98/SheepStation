@@ -560,11 +560,16 @@ bool ppc_jit_aarch64_test_access_pc(uint8_t *ram, size_t size, powerpc_registers
 }
 #endif /* NS_MMIO_BACKPATCH */
 
-/* #1952 cycle-safe skip-poll chaining unit test (NS_TEST_JIT_SKIP_POLL_CYCLE=1):
- * Verifies that skip-poll ranges (DR emulator ROM+0x460000..0x500000 and arena
- * [0x68000000, 0x68100000)) never directly chain in a self-loop, backward edge,
- * or unknown-owner edge, while forward skip-poll chains and polled-block loops
- * remain permitted, and verifies compile+patch behavior on real DR blocks. */
+/* Skip-poll chaining unit test (NS_TEST_JIT_SKIP_POLL_CYCLE=1), both states of
+ * NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE:
+ *  - default (unset, or anything but the literal 1): self, backward and unknown-owner edges into
+ *    the skip-poll ranges (DR emulator ROM+0x460000..0x500000, arena [0x68000000, 0x68100000))
+ *    chain, the risk accepted in NewSheep#2289;
+ *  - armed: exactly those edges are refused (#1952), while forward skip-poll chains and
+ *    polled-block loops still chain.
+ * Real DR blocks then check compile-time chaining, back-patching, and that range invalidation
+ * reverts a live self edge and a live backward edge. It executes no block, so it does NOT
+ * establish interrupt latency, and it compiles no arena block (predicate checks only). */
 bool ppc_jit_aarch64_test_skip_poll_cycle(uint8_t *ram, size_t size, powerpc_registers *regs)
 { JitCompilerState jit{};
 	(void)regs;
@@ -585,7 +590,28 @@ bool ppc_jit_aarch64_test_skip_poll_cycle(uint8_t *ram, size_t size, powerpc_reg
 	const uint32_t arena_a = 0x68001000u;
 	const uint32_t arena_b = 0x68001200u;
 	const uint32_t polled_a = ROMB + 0x100000u;
+	const uint32_t dr_self = ROMB + 0x460300u;
+	const char *const gate = "NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE";
+	const char *const gate_env = getenv(gate);
+	const bool had_gate = gate_env != NULL;
+	const std::string saved_gate = had_gate ? gate_env : "";
+	const int saved_latch = s_skip_poll_cycle_refuse;
 	bool ok = true;
+
+	/* Only the literal 1 arms: re-latch from each environment value. */
+	const struct { const char *value; bool armed; } gate_cases[] = {
+		{ NULL, false }, { "", false }, { "0", false }, { "true", false }, { "01", false }, { "1", true },
+	};
+	for (const auto &c : gate_cases) {
+		if (c.value) setenv(gate, c.value, 1); else unsetenv(gate);
+		s_skip_poll_cycle_refuse = -1;
+		if (jit_chain_refuse_skip_poll_cycle(dr_a, dr_a) != c.armed) {
+			fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL gate value=%s expected armed=%d\n",
+			        c.value ? c.value : "(unset)", (int)c.armed);
+			ok = false;
+		}
+	}
+	if (had_gate) setenv(gate, saved_gate.c_str(), 1); else unsetenv(gate);
 
 	/* Predicate checks on both DR and arena skip-poll ranges. */
 	if (!jit_pc_skips_entry_poll(dr_a) || !jit_pc_skips_entry_poll(dr_b) ||
@@ -594,34 +620,29 @@ bool ppc_jit_aarch64_test_skip_poll_cycle(uint8_t *ram, size_t size, powerpc_reg
 		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL range predicate\n");
 		ok = false;
 	}
-	if (jit_chain_refuse_skip_poll_cycle(dr_a, dr_b) ||
-	    jit_chain_refuse_skip_poll_cycle(arena_a, arena_b)) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL forward edge refused\n");
-		ok = false;
-	}
-	if (!jit_chain_refuse_skip_poll_cycle(dr_a, dr_a) ||
-	    !jit_chain_refuse_skip_poll_cycle(arena_a, arena_a)) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL self-loop permitted\n");
-		ok = false;
-	}
-	if (!jit_chain_refuse_skip_poll_cycle(dr_b, dr_a) ||
-	    !jit_chain_refuse_skip_poll_cycle(arena_b, arena_a)) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL backward cycle edge permitted\n");
-		ok = false;
-	}
-	if (!jit_chain_refuse_skip_poll_cycle(0u, dr_a) ||
-	    !jit_chain_refuse_skip_poll_cycle(0u, arena_a)) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL unknown-owner skip-poll edge permitted\n");
-		ok = false;
-	}
-	if (jit_chain_refuse_skip_poll_cycle(polled_a, polled_a)) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL polled block self-loop refused\n");
-		ok = false;
+	const struct { const char *name; uint32_t owner, target; bool refused_when_armed; } edges[] = {
+		{ "dr-forward", dr_a, dr_b, false },     { "arena-forward", arena_a, arena_b, false },
+		{ "dr-self", dr_a, dr_a, true },         { "arena-self", arena_a, arena_a, true },
+		{ "dr-backward", dr_b, dr_a, true },     { "arena-backward", arena_b, arena_a, true },
+		{ "dr-unknown-owner", 0u, dr_a, true },  { "arena-unknown-owner", 0u, arena_a, true },
+		{ "polled-self", polled_a, polled_a, false },
+	};
+	for (int armed = 0; armed <= 1; ++armed) {
+		s_skip_poll_cycle_refuse = armed;
+		for (const auto &e : edges) {
+			const bool want = armed && e.refused_when_armed;
+			if (jit_chain_refuse_skip_poll_cycle(e.owner, e.target) != want) {
+				fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL armed=%d edge=%s expected %s\n",
+				        armed, e.name, want ? "refused" : "permitted");
+				ok = false;
+			}
+		}
 	}
 
 	/* End-to-end compile + back-patch cycle test in DR skip-poll range:
 	 * dr_a: nop; b dr_b  (forward +0x100)
-	 * dr_b: nop; b dr_a  (backward -0x100 -> must NOT direct-chain!) */
+	 * dr_b: nop; b dr_a  (backward -0x100)
+	 * dr_self: nop; b dr_self */
 	auto put_be32 = [&](uint32_t at, uint32_t w) {
 		uint8_t *p = rom + (at - ROMB);
 		p[0] = (uint8_t)(w >> 24); p[1] = (uint8_t)(w >> 16);
@@ -632,48 +653,65 @@ bool ppc_jit_aarch64_test_skip_poll_cycle(uint8_t *ram, size_t size, powerpc_reg
 	put_be32(dr_b + 0u, 0x60000000u); /* nop */
 	put_be32(dr_b + 4u, 0x4BFFFEFCu); /* b dr_b-0x100 (from dr_b+4) == dr_a */
 
-	ns_m18_natmem_emu_base = saved_emu_base;
-	ppc_jit_aarch64_flush();
-	const uint64_t patched_before = chain_sites_patched;
-	const uint64_t refused_before = chain_skip_poll_cycle_refused;
-	ppc_jit_block blk_a = {}, blk_b = {};
-	/* Case 1: compile dr_a then dr_b -> back-patch dr_a->dr_b permitted (1),
-	 * compile-time dr_b->dr_a refused (1). */
-	if (!ppc_jit_aarch64_compile(dr_a, ram, size, &blk_a) ||
-	    !ppc_jit_aarch64_compile(dr_b, ram, size, &blk_b) ||
-	    !blk_a.complete || !blk_b.complete) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL compile case 1\n");
-		ok = false;
-	} else if (chain_sites_patched != patched_before + 1 ||
-	           chain_skip_poll_cycle_refused < refused_before + 1) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL case 1 counts patched=%llu (+%llu) refused=%llu (+%llu)\n",
-		        (unsigned long long)chain_sites_patched,
-		        (unsigned long long)(chain_sites_patched - patched_before),
-		        (unsigned long long)chain_skip_poll_cycle_refused,
-		        (unsigned long long)(chain_skip_poll_cycle_refused - refused_before));
-		ok = false;
-	}
+	put_be32(dr_self + 0u, 0x60000000u); /* nop */
+	put_be32(dr_self + 4u, 0x4BFFFFFCu); /* b dr_self */
 
-	/* Case 2: compile dr_b first then dr_a -> back-patch dr_b->dr_a MUST be
-	 * refused (0 extra back-patches from dr_b), compile-time dr_a->dr_b allowed (+1). */
-	ppc_jit_aarch64_flush();
-	const uint64_t patched_2 = chain_sites_patched;
-	const uint64_t refused_2 = chain_skip_poll_cycle_refused;
-	blk_a = {}; blk_b = {};
-	if (!ppc_jit_aarch64_compile(dr_b, ram, size, &blk_b) ||
-	    !ppc_jit_aarch64_compile(dr_a, ram, size, &blk_a) ||
-	    !blk_a.complete || !blk_b.complete) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL compile case 2\n");
-		ok = false;
-	} else if (chain_sites_patched != patched_2 + 1 ||
-	           chain_skip_poll_cycle_refused < refused_2 + 1) {
-		fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL case 2 counts patched=%llu (+%llu) refused=%llu (+%llu)\n",
-		        (unsigned long long)chain_sites_patched,
-		        (unsigned long long)(chain_sites_patched - patched_2),
-		        (unsigned long long)chain_skip_poll_cycle_refused,
-		        (unsigned long long)(chain_skip_poll_cycle_refused - refused_2));
-		ok = false;
+	ns_m18_natmem_emu_base = saved_emu_base;
+	/* Compile the listed blocks in order; the edges that went live and the edges refused in
+	 * that step must match. A refusal can be counted at both emission and back-patch, so
+	 * only "none" and "at least one" are meaningful for it. */
+	auto step = [&](const char *name, int armed, std::initializer_list<uint32_t> pcs,
+	                uint64_t want_patched, bool want_refused) {
+		const uint64_t patched0 = chain_sites_patched;
+		const uint64_t refused0 = chain_skip_poll_cycle_refused;
+		for (uint32_t pc : pcs) {
+			ppc_jit_block blk = {};
+			if (!ppc_jit_aarch64_compile(pc, ram, size, &blk) || !blk.complete) {
+				fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL armed=%d %s compile pc=%08x\n",
+				        armed, name, pc);
+				ok = false;
+				return;
+			}
+		}
+		const uint64_t patched = chain_sites_patched - patched0;
+		const uint64_t refused = chain_skip_poll_cycle_refused - refused0;
+		if (patched != want_patched || (refused != 0) != want_refused) {
+			fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL armed=%d %s patched=%llu (want %llu) "
+			        "refused=%llu (want %s)\n", armed, name, (unsigned long long)patched,
+			        (unsigned long long)want_patched, (unsigned long long)refused,
+			        want_refused ? ">=1" : "0");
+			ok = false;
+		}
+	};
+	auto invalidate = [&](const char *name, int armed, uint32_t pc, uint32_t want_reverted) {
+		ppc_jit_invalidation_effect effect = {};
+		ppc_jit_aarch64_invalidate_range_profiled(pc, (uint64_t)pc + 8u, &effect);
+		if (effect.blocks_invalidated != 1u || effect.chains_reverted != want_reverted) {
+			fprintf(stderr, "SKIP-POLL-CYCLE-TEST: FAIL armed=%d %s invalidated=%u reverted=%u "
+			        "(want 1, %u)\n", armed, name, (unsigned)effect.blocks_invalidated,
+			        (unsigned)effect.chains_reverted, (unsigned)want_reverted);
+			ok = false;
+		}
+	};
+	for (int armed = 0; armed <= 1; ++armed) {
+		s_skip_poll_cycle_refuse = armed;
+		/* The backward edge dr_b->dr_a is emitted last here (compile-time chain)... */
+		ppc_jit_aarch64_flush();
+		step("backward-at-compile", armed, { dr_a, dr_b }, armed ? 1u : 2u, armed != 0);
+		/* ...and invalidating its target must revert exactly the edges into dr_a. */
+		invalidate("backward-revert", armed, dr_a, armed ? 0u : 1u);
+		step("backward-relink", armed, { dr_a }, armed ? 1u : 2u, armed != 0);
+		/* Here the backward edge is recorded first and back-patched when dr_a appears. */
+		ppc_jit_aarch64_flush();
+		step("backward-at-backpatch", armed, { dr_b, dr_a }, armed ? 1u : 2u, armed != 0);
+		/* A self edge is always back-patched, when its own block is published. Owner and
+		 * target die together, so the revert must not depend on a live owner. */
+		ppc_jit_aarch64_flush();
+		step("self", armed, { dr_self }, armed ? 0u : 1u, armed != 0);
+		invalidate("self-revert", armed, dr_self, armed ? 0u : 1u);
+		step("self-relink", armed, { dr_self }, armed ? 0u : 1u, armed != 0);
 	}
+	s_skip_poll_cycle_refuse = saved_latch;
 
 	ppc_jit_aarch64_flush();
 	ppc_jit_aarch64_set_rom_range(saved_rom_base, saved_rom_size, saved_rom_host);

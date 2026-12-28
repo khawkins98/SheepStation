@@ -183,6 +183,10 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
    - **Clean release on interruption:** If `PausedByUser` or `stale-session` interrupts an in-progress multi-step gesture (`converged_click`, `held_menu_select`, `type_text`), the gesture executor tracks any MCP-pressed mouse buttons and modifier/character keys and immediately issues compensating `INPUT_BUTTON(..., down=false)` / `INPUT_KEY(..., down=false)` releases (whenever the engine session is still alive) before returning `-32005 paused-by-user` or `-32004 stale-session`, so no stuck button or modifier key is ever left down in the guest.
    - While paused by user input, any MCP `control_input` or `agent_verbs` call returns `-32005 paused-by-user` (`"User is interacting with the Mac; automation paused"`).
    - Automation resumes only after a configurable quiet window (e.g., 5 s after last user input) or an explicit **"Resume"** click by the user in the indicator banner.
+   - **State outlives the client.** Pause and last-input state belong to the Mac, not to the client's control lease, so disconnecting and reconnecting does not clear them. A manual pause ends only on **Resume** or when the run ends; it survives an in-place guest Restart.
+   - **Stop Control** ends the lease and leaves the Mac manually paused until the user clicks **Resume**.
+   - **Manual pause covers more.** While **Pause** or **Stop Control** is in force, `share_screen` and `lifecycle` calls are also refused with `-32005 paused-by-user`, and no client can take the control lease. `observe_ui` tools and `list_macs` stay available. The automatic pause after physical input holds back only `control_input` and `agent_verbs`.
+   - **No input without an observer.** If the app is not receiving console events for the Mac, it cannot see the user's input, so `control_input` and `agent_verbs` calls are refused with the retryable reason `input-observer-unavailable`. The app resubscribes until the run ends.
    - `RPC_METHOD_INPUT_LOCKOUT` (11) must **never** be used by MCP to lock out the local physical user.
 
 ---
@@ -211,7 +215,7 @@ Every MCP tool call, including **every refusal** (unpaired, revoked, wrong token
 }
 ```
 
-- **Redaction rules:** `args_summary` is truncated to 256 bytes, never logs tokens or secrets, never logs pixel buffers, and never logs host filesystem paths.
+- **Redaction rules:** `args_summary` is truncated to 256 bytes, never logs tokens or secrets, never logs pixel buffers, and never logs host filesystem paths. Any argument whose name contains `key`, `text` or `char` is redacted, so typed text cannot be rebuilt from key events. Every recorded field, including the tool name and `vm_id`, is length-limited and scrubbed.
 - **Persistence & retention:** Stored in `~/Library/Application Support/SheepStation/mcp/audit.jsonl` (`0600`), surviving app restarts. Bounded rotation: rotate at `10 MiB` (keeping 1 rotated archive `audit.1.jsonl`, max ~20 MiB total on disk) and prune entries older than `30 days` on startup.
 - **App UI (`#162` D3):** Viewable in Settings -> Automation (MCP) -> Audit Log with filters by `client_id` and `vm_id`, a **"Clear Log"** button, and **"Export as Text..."** (writing sanitized readable lines via NSSavePanel).
 
@@ -222,13 +226,14 @@ Every MCP tool call, including **every refusal** (unpaired, revoked, wrong token
 Revocation is synchronous and immediate across three levels:
 
 1. **Revoke one client:** Deletes the client's `token_sha256` and grants from `clients.json`, closes all open `UnixStream` connections authenticated as that `client_id` immediately, cancels any pending consent prompt for that client, and writes an audit entry (`tool: "session.revoked"`). Any subsequent call with that token fails immediately with `-32001 unauthorized`.
+   Revoking a **single capability** instead stops work in progress that uses it at the next step with `consent-revoked`, releases held input, and withholds results not yet returned; the client stays paired.
 2. **Revoke all clients:** Clears all paired clients and persistent grants, closes every active MCP socket connection immediately, and writes an audit entry.
 3. **Turn off per-Mac `"Allow automation (MCP)"` switch:**
    - Immediately closes every active MCP session bound to that `vm_id` and clears its session grants.
    - If no other Mac in the library has `"Allow automation (MCP)"` enabled, the MCP socket listener shuts down and **unlinks `mcp.sock` and `endpoint` from disk**.
    - Updates `VmProfile.allow_mcp_automation = false` so the next launch of that Mac will omit `NS_GUEST_AGENT_ARM` / `NS_GUEST_AGENT_NONCE` (disarming the C2 agent channel; if currently running, host-side `agent_verbs` calls are immediately refused at the app MCP layer).
 4. **Turn ON per-Mac `"Allow automation (MCP)"` switch while that Mac is already running (Settings UI notice):**
-   - Because `NS_GUEST_AGENT_ARM` and `NS_GUEST_AGENT_NONCE` are immutable launch-time `MachineConfig` variables, toggling `"Allow automation (MCP)"` ON for an already-running Mac starts/enables the host-side MCP tools immediately, while the Settings UI informs the user that **host-side MCP tools activate immediately, whereas Guest Agent verbs (C2) require restarting that Mac**.
+   - Because `NS_GUEST_AGENT_ARM` and `NS_GUEST_AGENT_NONCE` are immutable launch-time `MachineConfig` variables, toggling `"Allow automation (MCP)"` ON for an already-running Mac starts/enables the host-side MCP tools immediately, while the Settings UI informs the user that **host-side MCP tools activate immediately, whereas Guest Agent verbs (C2) require Shut Down and Start** (a Restart keeps the same emulator process; foreground `ui_snapshot` detail and `process_list` are launch-time settings too).
 
 ---
 

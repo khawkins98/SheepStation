@@ -50,6 +50,8 @@ export interface LaunchQueueState {
   /** True when the EX_SOFTWARE exit accompanied a fatal same-PID Restart failure. */
   restartFailed?: boolean;
   exitCode?: number | null;
+  /** Set instead of `exitCode` when a signal ended the run, e.g. `signal 9 (SIGKILL)`. */
+  exitSignal?: string | null;
   /** The launcher's last line, for diagnostics only: never put into user-facing copy. */
   lastLine?: string | null;
 }
@@ -154,6 +156,12 @@ export function admissionTimeoutView(name: string, queue: LaunchQueueState | nul
     };
   }
   const heading = `${name} did not start`;
+  if (queue?.failed && queue.exitSignal) {
+    return {
+      heading,
+      copy: `The emulator was ended by ${queue.exitSignal} before this Mac started. Try again; if this keeps happening, this Mac's log has the details.`,
+    };
+  }
   if (queue?.failed) {
     const exit = queue.exitCode != null ? ` (exit ${queue.exitCode})` : "";
     return {

@@ -1182,6 +1182,32 @@ void ConfigureSnapshotMachine(NewWorldMachine &m, EventScheduler &sched, bool us
 	m.BindRuntime();
 }
 
+void TestMouseProtocolRestore()
+{
+	for (int protocol : {0, 1}) {
+		EventScheduler sched;
+		sched.set_clock_source([]() -> uint64_t { return 1000000000ull; });
+		NewWorldMachine before, after;
+		ConfigureSnapshotMachine(before, sched);
+		before.usb_hid_mouse().protocol = protocol;
+		usb_hid_mouse_motion(&before.usb_hid_mouse(), 300, -250);
+		DeviceStateWriter w;
+		CHECK(before.SaveState(w));
+		ConfigureSnapshotMachine(after, sched);
+		after.usb_hid_mouse().protocol = !protocol;
+		DeviceStateReader r(w.Data());
+		CHECK(after.LoadState(r, StubNowNs(nullptr)) && r.ExpectEOF());
+		auto &mouse = after.usb_hid_mouse();
+		CHECK(mouse.protocol == protocol);
+		uint8_t report[5];
+		const bool wide = protocol && usb_hid_mouse_wide();
+		CHECK(usb_hid_mouse_report(&mouse, report, sizeof report) == (wide ? 5 : 3));
+		CHECK(mouse.dx == (wide ? 0 : 173) && mouse.dy == (wide ? 0 : -123));
+	}
+	++g_passed;
+	std::printf("  PASS test_mouse_protocol_restore\n");
+}
+
 void TestAdbBridgeSaveRestore()
 {
 	for (bool portable : {false, true}) {
@@ -1467,6 +1493,7 @@ int main()
 	TestParallelMultiDiskCompat();
 	TestRedTeamCompatAndFilenameRefusals();
 	TestAtaOverlayV1RestoreDisarmsAndV2Mismatch();
+	TestMouseProtocolRestore();
 	TestAdbBridgeSaveRestore();
 	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
 	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();

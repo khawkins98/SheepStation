@@ -1,5 +1,6 @@
 /* Standalone unit test for mmio_bus.cpp. Build: make -C SheepShaver/src/machine test */
 #include "mmio_bus.h"
+#include "ns_diagnostics_gate.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -565,7 +566,7 @@ int main()
 		}, &valid_alias_chain));
 		CHECK(valid_alias_chain);
 
-#ifndef NDEBUG
+#if NS_ENABLE_DIAGNOSTICS
 		auto expect_rank_abort = [](uint32_t outer_addr, uint32_t inner_addr) {
 			fflush(nullptr);
 			pid_t pid = fork();
@@ -622,6 +623,55 @@ int main()
 		int pin_status = 0;
 		assert(waitpid(pin_pid, &pin_status, 0) == pin_pid);
 		CHECK(WIFSIGNALED(pin_status) && WTERMSIG(pin_status) == SIGABRT);
+#else
+		// Release build: the checker is compiled out because it cost every register
+		// access (#275). Inverted nests must complete, release their locks and
+		// print nothing.
+		int log_pipe[2];
+		assert(pipe(log_pipe) == 0);
+		fflush(nullptr);
+		const int saved_stderr = dup(STDERR_FILENO);
+		dup2(log_pipe[1], STDERR_FILENO);
+		close(log_pipe[1]);
+		int inner_runs = 0;
+		struct Nest { uint32_t addr; int *runs; };
+		const uint32_t inverted[][2] = {
+			{kAta, kDbdma}, {kPic, kAta}, {kPic, kDbdma}, {kGpio, kVia},
+			{kPic, kGpio}, {kPic, kVia}, {kAta, kGpio}, {kDbdma, kVia}
+		};
+		for (const auto &edge : inverted) {
+			Nest nest = { edge[1], &inner_runs };
+			MMIOBusWithRegion(edge[0], [](void *arg) {
+				const Nest *n = static_cast<const Nest *>(arg);
+				MMIOBusWithRegion(n->addr, [](void *runs) {
+					++*static_cast<int *>(runs);
+				}, n->runs);
+			}, &nest);
+		}
+		MMIOPinnedRegionLock ata_pin;
+		const bool pinned = MMIOBusPinRegionLock(kAta, 0x200u, &ata_pin);
+		struct PinNest { MMIOPinnedRegionLock *pin; int *runs; } pin_nest = { &ata_pin, &inner_runs };
+		MMIOBusWithRegion(kPic, [](void *arg) {
+			const PinNest *n = static_cast<const PinNest *>(arg);
+			MMIOBusTryPinnedRegion(*n->pin, [](void *runs) {
+				++*static_cast<int *>(runs);
+			}, n->runs);
+		}, &pin_nest);
+		dup2(saved_stderr, STDERR_FILENO);
+		close(saved_stderr);
+		char log[1024];
+		const ssize_t logged = read(log_pipe[0], log, sizeof(log) - 1);
+		close(log_pipe[0]);
+		log[logged > 0 ? logged : 0] = '\0';
+		CHECK(pinned);
+		CHECK(inner_runs == 9);
+		CHECK(strstr(log, "[MMIO-LOCK-RANK]") == nullptr);
+		// Every lock was released: a correctly ordered nest still works.
+		bool still_ok = false;
+		CHECK(MMIOBusWithRegion(kDbdma, [](void *ok) {
+			MMIOBusWithRegion(0xF3040000u, [](void *ok2) { *static_cast<bool *>(ok2) = true; }, ok);
+		}, &still_ok));
+		CHECK(still_ok);
 #endif
 	}
 
