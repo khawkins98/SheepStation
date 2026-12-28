@@ -454,7 +454,7 @@ mod codegen {
         let VmSignal { kind: _, payload: _ } = vm_signal;
         let VmInspectorState {
             stats: _, signals: _, log_tail: _, vde_launch: _,
-            admission_timeout: _, snapshot_restore_refusal: _,
+            admission_timeout: _, snapshot_restore_refusal: _, force_stop_run: _,
         } = vm_inspector;
         let VmLaunchInfo { launched_at_ms: _, run_id: _, unclassic_disk_attached: _ } = vm_launch_info;
         let VdeHostStatus { helper_found: _, socket_found: _ } = vde_host;

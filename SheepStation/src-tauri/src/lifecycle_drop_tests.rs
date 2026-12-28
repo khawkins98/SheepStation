@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::boot_admission::LaunchQueueState;
+use crate::commands::lifecycle::force_stop_vm_for_state;
 use crate::commands::optical::retire_startup_disc_for_state;
 use crate::commands::volumes::{
     drop_files_on_volume_for_state, ensure_drop_allowed, with_host_write_window,
@@ -1483,4 +1484,148 @@ fn live_hdiutil_file_drop_cancel_retarget_and_running_disk_rejection() {
             }
         });
     }
+}
+
+/// Start a child that has installed its SIGTERM handling, in its own group like a real launch.
+fn spawn_with_term_trap(dir: &Path, name: &str, trap: &str) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let ready = dir.join(format!("{name}.ready"));
+    let script = format!(
+        "trap '{trap}' TERM; touch '{}'; while :; do sleep 0.05; done",
+        ready.display()
+    );
+    let child = Command::new("/bin/sh")
+        .args(["-c", &script])
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        assert!(std::time::Instant::now() < deadline, "{name} never became ready");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child
+}
+
+/// Kills whatever a test left supervised, also when an assertion panics: these children ignore
+/// SIGTERM and would otherwise loop forever.
+struct KillSupervised<'a>(&'a AppState);
+
+impl Drop for KillSupervised<'_> {
+    fn drop(&mut self) {
+        let mut running = self.0.running.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, mut rv) in running.drain() {
+            if let Ok(None) = rv.child.try_wait() {
+                let _ = unsafe { libc::kill(-(rv.child.id() as libc::pid_t), libc::SIGKILL) };
+                let _ = rv.child.wait();
+            }
+        }
+    }
+}
+
+fn with_force_stop_state(test: impl FnOnce(&Path, &AppState, &str)) {
+    let root = TempDir::new("ss-force-stop-escalation");
+    let vm_id = "stubborn.sheepvm";
+    fs::create_dir_all(root.path.join(vm_id)).unwrap();
+    fs::write(root.path.join("vms.json"), b"[]").unwrap();
+    vm::test_with_library_root(&root.path, || {
+        let state = test_app_state();
+        let _cleanup = KillSupervised(&state);
+        test(&root.path, &state, vm_id);
+    });
+}
+
+fn exit_within(state: &AppState, vm_id: &str, limit: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        let status = state.running.lock().unwrap().get_mut(vm_id)?.child.try_wait().unwrap();
+        if status.is_some() || std::time::Instant::now() >= deadline {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn force_stop_kills_a_child_that_ignores_sigterm_once_without_holding_the_running_lock() {
+    use std::os::unix::process::ExitStatusExt;
+    with_force_stop_state(|root, state, vm_id| {
+        let child = spawn_with_term_trap(root, "stubborn", "");
+        let lease = vm::lock_storage(vm_id).unwrap();
+        state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
+
+        let escalation = force_stop_vm_for_state(vm_id, state).unwrap();
+        let escalation = escalation.expect("the first Force Stop must arm an escalation");
+        for _ in 0..3 {
+            assert!(
+                force_stop_vm_for_state(vm_id, state).unwrap().is_none(),
+                "repeated Force Stop must not stack escalations"
+            );
+        }
+        std::thread::scope(|scope| {
+            let probe = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                state.running.try_lock().is_ok()
+            });
+            escalation.run(state, Duration::from_millis(400));
+            assert!(probe.join().unwrap(), "state.running was held during the grace period");
+        });
+        let status = exit_within(state, vm_id, Duration::from_secs(3))
+            .expect("a child that ignores SIGTERM must be killed after the grace period");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    });
+}
+
+#[test]
+fn force_stop_leaves_a_well_behaved_child_to_its_own_exit() {
+    with_force_stop_state(|root, state, vm_id| {
+        let child = spawn_with_term_trap(root, "polite", "exit 0");
+        let lease = vm::lock_storage(vm_id).unwrap();
+        state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
+
+        let escalation = force_stop_vm_for_state(vm_id, state).unwrap().unwrap();
+        let status = exit_within(state, vm_id, Duration::from_secs(3)).expect("polite exit");
+        assert_eq!(status.code(), Some(0));
+        // The child is now reaped, so its PID is free for reuse; the escalation must only retire
+        // the entry, not signal that PID.
+        escalation.run(state, Duration::ZERO);
+        assert!(!state.running.lock().unwrap().contains_key(vm_id));
+    });
+}
+
+#[test]
+fn force_stop_escalation_never_reaches_a_replaced_run() {
+    with_force_stop_state(|root, state, vm_id| {
+        let child = spawn_with_term_trap(root, "first", "");
+        let lease = vm::lock_storage(vm_id).unwrap();
+        state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
+        let first = force_stop_vm_for_state(vm_id, state).unwrap().unwrap();
+
+        // Same process, new generation: the guest restarted in place.
+        state.running.lock().unwrap()[vm_id].run_id.store(2, Ordering::Release);
+        first.run(state, Duration::ZERO);
+        assert!(
+            exit_within(state, vm_id, Duration::from_millis(200)).is_none(),
+            "a same-PID Restart is a new run"
+        );
+        let second = force_stop_vm_for_state(vm_id, state).unwrap();
+        let second = second.expect("a new run arms its own escalation");
+
+        // New process under the same Mac.
+        let mut old = state.running.lock().unwrap().remove(vm_id).unwrap();
+        let _ = unsafe { libc::kill(-(old.child.id() as libc::pid_t), libc::SIGKILL) };
+        old.child.wait().unwrap();
+        drop(old);
+        let child = spawn_with_term_trap(root, "second", "");
+        let lease = vm::lock_storage(vm_id).unwrap();
+        state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 2));
+        second.run(state, Duration::ZERO);
+        assert!(
+            exit_within(state, vm_id, Duration::from_millis(200)).is_none(),
+            "a different child must survive even under the same run id"
+        );
+    });
 }

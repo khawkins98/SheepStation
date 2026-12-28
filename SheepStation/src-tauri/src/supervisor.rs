@@ -958,6 +958,11 @@ pub struct VmInspectorState {
     pub admission_timeout: Option<LaunchQueueState>,
     #[serde(skip)]
     pub snapshot_restore_refusal: Option<String>,
+    /// The supervisor generation (`run_id`) the user last asked to Force Stop. It keeps repeated
+    /// requests from stacking SIGKILL escalations. Compare it with the live `run_id`: a later run
+    /// or a same-PID Restart has a new one, so a stale value never applies to it.
+    #[serde(skip)]
+    pub(crate) force_stop_run: Option<u64>,
 }
 
 #[derive(Clone)]
