@@ -1,6 +1,7 @@
 """Synthetic logical memory only. Fixtures deliberately relocate the array."""
 
 import struct
+import sys
 
 import pytest
 
@@ -52,6 +53,18 @@ class Memory:
         return bytes(self.blocks[addr][:length])
 
 
+@pytest.fixture(params=[False, True], ids=["vm-on", "vm-declined"])
+def vm_declined(request, monkeypatch):
+    if request.param:
+        # Exercise all three allowed regions. The last child ends at
+        # the upper bound and the array header sits in the same band.
+        addresses = dict(R=0x0E9D1000, P=0x0E9D2000, T=0x0E9D3000,
+                         L=0x0F081000, J=0x0F0A0000 - 95 * 512 - 388, N=0x0F062000)
+        for key, address in addresses.items():
+            monkeypatch.setattr(sys.modules[__name__], key, address)
+    return request.param
+
+
 def test_all_items_retained_with_exact_names_and_ids():
     assert read_selection(Memory(), W) == Selection(
         2, (Item("Café 0", 16, True), Item("Café 1", 17, False))
@@ -62,9 +75,9 @@ def test_all_items_retained_with_exact_names_and_ids():
     (1, ()), (2, (1,)), (18, (0, 17)), (32, range(32)),
     (33, ()), (64, (63,)), (96, range(96)),
 ])
-def test_bounded_and_reread(count, selected):
+def test_bounded_and_reread(count, selected, vm_declined):
     memory = Memory(count, selected)
-    state = read_selection(memory, W)
+    state = read_selection(memory, W, vm_declined=vm_declined)
     assert len(state.items) == count
     assert [i for i, item in enumerate(state.items) if item.selected] == list(selected)
     assert len(memory.calls) == 12 + count * 4
@@ -146,12 +159,14 @@ def test_no_partial_result_on_any_failed_read(call):
         read_selection(short, W)
 
 
-@pytest.mark.parametrize("target,offset", [
-    (W, 0x98), (R, 0x40), (P, 0x2C), (T, 8), (L, 4), (L + 12, 4),
-    (J, 0x164), (J + 512, 0x44), (N, 1), (N + 32, 1),
-    (L + 12, 95 * 4), (J + 95 * 512, 0x164), (N + 95 * 32, 1),
+@pytest.mark.parametrize("block,offset", [
+    ("W", 0x98), ("R", 0x40), ("P", 0x2C), ("T", 8), ("L", 4), ("array", 4),
+    ("J", 0x164), ("last_child", 0x44), ("N", 1), ("last_name", 1),
+    ("array", 95 * 4), ("last_child", 0x164), ("last_child", 0x180),
 ])
-def test_mutation_on_second_read(target, offset):
+def test_mutation_on_second_read(block, offset, vm_declined):
+    target = dict(W=W, R=R, P=P, T=T, L=L, array=L + 12, J=J, N=N,
+                  last_child=J + 95 * 512, last_name=N + 95 * 32)[block]
     memory = Memory(96, selected=(95,))
 
     def changed(addr, n):
@@ -160,7 +175,7 @@ def test_mutation_on_second_read(target, offset):
         return memory(addr, n)
 
     with pytest.raises(SelectionUnknown, match="changed"):
-        read_selection(changed, W)
+        read_selection(changed, W, vm_declined=vm_declined)
 
 
 def test_transport_errors_propagate():
@@ -197,24 +212,11 @@ def test_bad_transport_payload(bad):
         read_selection(lambda addr, size: bad, W)
 
 
-def test_vm_declined_requires_its_own_arena(monkeypatch):
-    import sys
-    module = sys.modules[__name__]
-    for i, key in enumerate(("R", "P", "T", "L", "J", "N")):
-        monkeypatch.setattr(module, key, 0x0EA00000 + i * 0x10000)
+def test_wrong_arena_refused_before_following_refcon(vm_declined):
     memory = Memory()
     with pytest.raises(SelectionUnknown, match="pointer range"):
-        read_selection(memory, W)
-    assert read_selection(memory, W, vm_declined=True).items[0].selected
-    large = Memory(33)
-    with pytest.raises(SelectionUnknown, match="unsupported array size"):
-        read_selection(large, W, vm_declined=True)
-    assert large.calls[-1] == (T, 16)
-    for invalid in (0x0E8FFFFE, 0x0EEFFFF0, 0x39000000):
-        memory.put(J, 0x24, invalid)
-        with pytest.raises(SelectionUnknown, match="pointer range"):
-            read_selection(memory, W, vm_declined=True)
-        assert all(address != invalid for address, _ in memory.calls)
+        read_selection(memory, W, vm_declined=not vm_declined)
+    assert memory.calls == [(W, 0x9C)]
 
 
 @pytest.mark.parametrize("declined", [None, 0, 1, "False"])
@@ -233,33 +235,41 @@ def test_child_inside_array_slack_never_read():
     assert L + 20 not in dict(memory.calls)
 
 
-@pytest.mark.parametrize("base", [T - 64, 0x40000000 - 64])
-def test_capacity_crossing_table_or_arena_stops_before_pointer_block(base):
+@pytest.mark.parametrize("cross_table", [False, True])
+def test_capacity_crossing_table_or_arena_stops_before_pointer_block(cross_table, vm_declined):
+    high = 0x0EF00000 if vm_declined else 0x40000000
+    base = (T if cross_table else high) - 64
     memory = Memory()
     memory.put(T, 8, base)
     memory.blocks[base] = memory.blocks.pop(L)
     with pytest.raises(SelectionUnknown):
-        read_selection(memory, W)
+        read_selection(memory, W, vm_declined=vm_declined)
     assert memory.calls[-1] == (base, 12)
 
 
-def test_over_budget_even_if_size_fields_agree():
+def test_over_budget_even_if_size_fields_agree(vm_declined):
     memory = Memory(97)
     with pytest.raises(SelectionUnknown, match="unsupported array size"):
-        read_selection(memory, W)
+        read_selection(memory, W, vm_declined=vm_declined)
     assert memory.calls[-1] == (T, 16)
 
 
-def test_late_cross_arena_name_never_read():
-    memory = Memory(96)
-    memory.put(J + 95 * 512, 0x24, 0x0EA00000)
-    with pytest.raises(SelectionUnknown, match="pointer range"):
-        read_selection(memory, W)
-    assert 0x0EA00000 not in dict(memory.calls)
+def test_late_cross_arena_name_never_read(vm_declined):
+    if vm_declined:
+        invalid_names = (0x0E900000, 0x0EEFFFF0, 0x0F050000, 0x0F06FFF0,
+                         0x0F070010, 0x0F09FFF0, 0x39000000)
+    else:
+        invalid_names = (0x38000000, 0x3FFFFFF0, 0x0EA00000, 0x0F061000, 0x0F081000)
+    for invalid in invalid_names:
+        memory = Memory(96)
+        memory.put(J + 95 * 512, 0x24, invalid)
+        with pytest.raises(SelectionUnknown, match="pointer range"):
+            read_selection(memory, W, vm_declined=vm_declined)
+        assert invalid not in dict(memory.calls)
 
 
-def test_incomplete_select_all_discards_entire_sample():
+def test_incomplete_select_all_discards_entire_sample(vm_declined):
     memory = Memory(96, selected=range(96))
     memory.blocks[J + 95 * 512].clear()
     with pytest.raises(SelectionUnknown, match="incomplete record"):
-        read_selection(memory, W)
+        read_selection(memory, W, vm_declined=vm_declined)
