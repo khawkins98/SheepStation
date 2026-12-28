@@ -34,7 +34,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 from sse2e import vnc as vnc_mod
 
-from sse2e import fast_path, ocr, session  # noqa: E402
+from sse2e import driver, fast_path, finder, ocr, session  # noqa: E402
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
 
 SLOT_BOOT = REPO_ROOT / "SheepShaver" / "tools" / "ss-slot-boot.sh"
@@ -265,6 +265,20 @@ def wait_for_quiet_load5(max_load5: float, wait_s: float) -> list[float]:
         time.sleep(10.0)
 
 
+def launch_cinebench(ui, run_dir: Path | None = None) -> None:
+    """Authenticate setup before the render interval on both A/B arms."""
+    finder.open_volume(ui, "ClassicBench", selection_name="classic",
+                       key_delay=0.08, select_settle=0.4)
+    if run_dir:
+        ui.vnc.capture(str(run_dir / "02-cd-window.png"))
+    finder.open_folder(ui, "CINEBENCH 2003", parent_title="ClassicBench",
+                       key_delay=0.08, select_settle=0.5)
+    if run_dir:
+        ui.vnc.capture(str(run_dir / "03-cb-folder.png"))
+    finder.dispatch_open(ui, "cine", parent_title="CINEBENCH 2003",
+                         key_delay=0.08, select_settle=0.5, clear=False)
+
+
 def run_one(
     out_root: Path,
     run_idx: int,
@@ -299,6 +313,9 @@ def run_one(
         "--env", f"NS_UI_AUTH={ui_auth}",
         *[arg for k, v in console_env.items() for arg in ("--env", f"{k}={v}")],
     ])
+    ui_dir = run_dir / "ui"
+    ui_dir.mkdir()
+    cmd.extend(["--env", f"NS_UI_DUMP_DIR={ui_dir.resolve()}"])
     wrap_log = (run_dir / "wrap.log").open("w")
     proc = subprocess.Popen(cmd, stdout=wrap_log, stderr=subprocess.STDOUT)
     vnc = None
@@ -333,21 +350,9 @@ def run_one(
         boot_s = time.monotonic() - t_boot
         time.sleep(2.5)
 
-        vnc.type_text("classic", delay=0.08)
-        time.sleep(0.4)
-        vnc.key("super-o")
-        time.sleep(2.0)
-        vnc.capture(str(run_dir / "02-cd-window.png"))
-
-        vnc.type_text("cinebench 2003", delay=0.08)
-        time.sleep(0.5)
-        vnc.key("super-o")
-        time.sleep(2.0)
-        vnc.capture(str(run_dir / "03-cb-folder.png"))
-
-        vnc.type_text("cine", delay=0.08)
-        time.sleep(0.5)
-        vnc.key("super-o")
+        ui = driver.UiDriver(vnc=vnc, dump_dir=ui_dir, artifacts_dir=run_dir,
+                             alive=lambda: proc.poll() is None)
+        launch_cinebench(ui, run_dir)
 
         p_main = run_dir / "04-main.png"
         t_app = time.monotonic()

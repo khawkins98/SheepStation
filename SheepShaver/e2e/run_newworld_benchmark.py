@@ -24,7 +24,7 @@ import uuid
 from pathlib import Path
 
 from sse2e import (
-    bench_export, config, drive, fast_path, guest_clock, harness, newworld, phase_profile, rpc,
+    bench_export, config, drive, driver, fast_path, finder, guest_clock, harness, newworld, phase_profile, rpc,
     scenario, session, uidump, vm_policy,
 )
 from sse2e.vnc import Vnc
@@ -68,35 +68,24 @@ SHEEPSHAVER = HERE.parent
 PROFILE = "newworld-e2e"
 APP_VOLUME = "MacEmu test system"
 APP_NAME = "Speedometer 4.02"
-APP_DESKTOP_POINT = (368, 225)
 
 
 def launch_speedometer(runner: SlotRunner, vnc: Vnc, dump_dir: Path,
                        artifacts: Path) -> None:
     """Open the writable apps volume and launch its root-level Speedometer."""
-    for _ in range(2):
-        vnc.key("super-w")
-        time.sleep(0.5)
-    vnc.type_text(APP_VOLUME, delay=0.08)
-    vnc.key("super-o")
-    time.sleep(2.0)
-    snap = runner.action(lambda: uidump.snapshot(dump_dir, timeout=10.0))
+    ui = driver.UiDriver(session=runner, vnc=vnc, dump_dir=dump_dir, artifacts_dir=artifacts,
+                         snapshot_transport=session.FilePollSnapshotTransport(dump_dir))
+    finder.close_to_desktop(ui)
+    snap = finder.open_volume(ui, APP_VOLUME, key_delay=0.08, timeout=15.0)
     (artifacts / "apps-volume.txt").write_text(snap.render() + "\n")
     vnc.capture(str(artifacts / "apps-volume.png"))
-    print(snap.render(), flush=True)
-    # This HFS volume's Desktop Folder is projected onto the global Finder
-    # desktop, as proved by the live root-window frame.  Close the root window
-    # and double-click the app at its preserved Finder-info location.  Using
-    # the catalog's desktop placement avoids Finder's unreliable icon-view
-    # type-selection (which retained the prior selection in the first probe).
-    front = snap.front_window()
-    if front is None or front.title != APP_VOLUME:
-        raise RuntimeError(f"Finder did not open {APP_VOLUME!r} (front={front})")
-    vnc.key("super-w")
-    time.sleep(0.8)
-    vnc.type_text("Speedometer", delay=0.08)
-    vnc.key("super-o")
-    if not scenario._await_app(runner, "Speedometer", 45.0):
+
+    # This disk places Speedometer on the desktop, outside the volume window.
+    finder.close_to_desktop(ui)
+    since = finder.dispatch_open(ui, "Speedometer", parent_title="Desktop",
+                                 key_delay=0.08, cursor=lambda: scenario._nlines(runner))
+    if scenario._await_since(runner, since, lambda event: event.app == APP_NAME,
+                             45.0, "Speedometer launch") is None:
         raise RuntimeError("Finder did not launch Speedometer from the writable apps volume")
 
 
@@ -131,7 +120,7 @@ def _single_run() -> int:
         launch_speedometer(runner, vnc, dump_dir, artifacts)
 
         if scenario._drive_until(
-                runner, vnc, "enter", lambda event: "Speedometer" in event.app and not event.modal,
+                runner, vnc, "enter", lambda event: event.app == APP_NAME and not event.modal,
                 "splash->main", timeout=45.0, resend=3.0) is None:
             raise RuntimeError("Speedometer splash did not reach its main window")
         vnc.key("esc")

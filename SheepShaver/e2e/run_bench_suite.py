@@ -391,9 +391,8 @@ def speedometer_steps(volume: str, passes: int = 1) -> tuple[journey.JourneyStep
         ctx.finder.open_volume(volume, timeout=45.0)
         # Not finder.open_app: the first window is an untitled splash dialog, which it (and the
         # default guards, here and below) treat as an unexpected alert.
-        ctx.driver.type_text("Speedometer", delay=0.06)
-        ctx.sleep(1.0)
-        ctx.driver.key("super-o")
+        finder.dispatch_open(ctx.driver, "Speedometer", parent_title=volume,
+                             select_settle=1.0, clear=False)
         ctx.driver.wait_for(lambda s: s.raw.get("frontApp") == "Speedometer 4.02",
                             step="speedometer_launch", timeout=45.0, enforce_guards=False)
         ctx.sleep(2.0)
@@ -524,14 +523,9 @@ def macbench_steps() -> tuple[journey.JourneyStep, ...]:
 # --- CINEBENCH ------------------------------------------------------------------------------
 
 def cinebench_steps() -> tuple[journey.JourneyStep, ...]:
-    """Host frames only: a guest snapshot times out while CINEBENCH launches, and its late reply
-    is then taken for the answer to the next one."""
+    """Stop querying at dispatch. A late launch snapshot can poison the next read."""
     def launch(ctx: journey.JourneyContext) -> str:
-        for name in ("classic", "cinebench 2003", "cine"):      # disc, folder, application
-            ctx.driver.type_text(name, delay=0.08)
-            ctx.sleep(1.0)
-            ctx.driver.key("super-o")
-            ctx.sleep(4.0)
+        desktop.launch_cinebench(ctx.driver)
         deadline = ctx.clock() + 60.0
         while ctx.clock() < deadline:
             text = desktop.ocr_text(capture(ctx, "01-main.png")).lower()
@@ -661,12 +655,11 @@ def imovie_steps() -> tuple[journey.JourneyStep, ...]:
 
     def launch(ctx: journey.JourneyContext) -> str:
         ctx.finder.open_path([SYSTEM_VOLUME, "iMovie"], timeout=45.0)
-        # The folder inside has the same title, so finder helpers take the open parent for it.
-        for _ in ("folder", "application"):
-            ctx.driver.type_text("iMovie", delay=0.06)
-            ctx.sleep(1.0)
-            ctx.driver.key("super-o")
-            ctx.sleep(4.0)
+        # The child has the same title. Require a different Finder window.
+        ctx.finder.open_folder("iMovie", parent_title="iMovie", reopen=True, reissue=0,
+                               select_settle=1.0)
+        finder.dispatch_open(ctx.driver, "iMovie", parent_title="iMovie",
+                             select_settle=1.0, clear=False)
         front(ctx, "Main")
         ctx.sleep(2.0)
         capture(ctx, "01-project.png")
@@ -742,7 +735,7 @@ PHOTOSHOP_FIELDS_SHA256 = "db1deeb9634844ec4a3c82edad143e15aa7aecb2e225d7f26e409
 
 
 def photoshop_steps() -> tuple[journey.JourneyStep, ...]:
-    """Host frames only: Photoshop answers guest snapshots slowly while it loads and filters."""
+    """Use host frames after dispatch. Photoshop responds slowly while loading and filtering."""
     def expect(ctx: journey.JourneyContext, name: str, box: tuple[int, int, int, int],
                text: str, timeout: float) -> None:
         deadline = ctx.clock() + timeout
@@ -756,9 +749,8 @@ def photoshop_steps() -> tuple[journey.JourneyStep, ...]:
 
     def launch(ctx: journey.JourneyContext) -> str:
         ctx.finder.open_path([SYSTEM_VOLUME, APPS_FOLDER, "Adobe Photoshop 7"], timeout=45.0)
-        ctx.driver.type_text("Adobe Photoshop 7.0", delay=0.06)
-        ctx.sleep(1.0)
-        ctx.driver.key("super-o")
+        finder.dispatch_open(ctx.driver, "Adobe Photoshop 7.0", parent_title="Adobe Photoshop 7",
+                             select_settle=1.0, clear=False)
         expect(ctx, "01-color-settings.png", (69, 60, 571, 226), "Color settings", 90.0)
         ctx.driver.key("return")        # No: keep the default colour settings
         ctx.sleep(4.0)
@@ -856,9 +848,8 @@ def fractal_steps() -> tuple[journey.JourneyStep, ...]:
     """The application renders on launch and prints its own time and rate in the window title."""
     def launch(ctx: journey.JourneyContext) -> str:
         ctx.finder.open_path([fractal.VOLUME_NAME], timeout=45.0)
-        ctx.driver.type_text("AltiVec", delay=0.06)
-        ctx.sleep(1.0)
-        ctx.driver.key("super-o")
+        finder.dispatch_open(ctx.driver, "AltiVec", parent_title=fractal.VOLUME_NAME,
+                             select_settle=1.0, clear=False)
         snap = ctx.driver.wait_for(lambda s: fractal._find_render_window(s) is not None,
                                    step="fractal_render", timeout=180.0, poll=0.5,
                                    enforce_guards=False)

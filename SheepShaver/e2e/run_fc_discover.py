@@ -14,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from sse2e import disk, drive, fast_path, harness, observe, runner, scenario, uidump
+from sse2e import disk, drive, driver, fast_path, finder, harness, observe, runner, scenario, uidump
 from sse2e.vnc import Vnc
 
 HERE = Path(__file__).parent
@@ -90,21 +90,16 @@ def main() -> int:
         vnc = runner.attach_runner_console(emu, legacy_port=VNCPORT, vnc_factory=Vnc)
         vnc_closed = True
         try:
-            snap = _dump("settled Finder (before launch)", dump_dir)
-            # figure out a safe empty-desktop click point from the screen size
-            scr = (snap.raw.get("screen") if snap else None) or {"width": 800, "height": 600}
-            ex, ey = scr["width"] // 2, scr["height"] - 30  # bottom-center is empty desktop
-
-            print(f"\n>>> click empty desktop ({ex},{ey}); type-select 'E2E' volume; Cmd-O", flush=True)
-            vnc.click(ex, ey); time.sleep(1.0)
-            vnc.type_text("E2E"); time.sleep(1.2)
-            vnc.key("super-o"); time.sleep(4.0)
+            _dump("settled Finder (before launch)", dump_dir)
+            ui = driver.UiDriver(vnc=vnc, dump_dir=dump_dir, artifacts_dir=work,
+                                 foreground_qualified=True, log_fn=emu.log_text,
+                                 alive=emu.is_running)
+            finder.close_to_desktop(ui)
+            finder.open_volume(ui, "E2E Apps", selection_name="E2E", select_settle=1.2)
             _dump("after open E2E Apps volume", dump_dir)
-
-            print("\n>>> type-select 'AltiVec' app; Cmd-O to launch", flush=True)
-            vnc.type_text("AltiVec"); time.sleep(1.2)
-            launch_cursor = len(emu.log_text().splitlines())
-            vnc.key("super-o")
+            launch_cursor = finder.dispatch_open(
+                ui, "AltiVec", parent_title="E2E Apps", select_settle=1.2,
+                clear=False, cursor=lambda: scenario._nlines(emu))
             launched = scenario._await_since(
                 emu, launch_cursor, lambda event: event.app == FRACTAL_APP
                 and not event.modal, 40.0, "Fractal Carbon launch")

@@ -430,8 +430,10 @@ def test_scenario_benchmark_and_workload_attach_shm_console_without_vncdotool(tm
     assert bench.ok is True
     assert len(attached) == 1 and attached[0].closed is True
 
-    monkeypatch.setattr(scenario_mod, "_screen_size", lambda _d: (800, 600))
-    monkeypatch.setattr(scenario_mod, "front_window_title", lambda _log: "E2E")
+    monkeypatch.setattr(FakeRunner, "is_running", lambda self: True, raising=False)
+    monkeypatch.setattr(scenario_mod.finder, "close_to_desktop", lambda ui: None)
+    monkeypatch.setattr(scenario_mod.finder, "open_volume", lambda ui, title, **kw: None)
+    monkeypatch.setattr(scenario_mod.finder, "dispatch_open", lambda ui, name, **kw: kw["cursor"]())
     monkeypatch.setattr(scenario_mod.imagecmp, "phash_masked", lambda _p: 0)
     monkeypatch.setattr(scenario_mod.imagecmp, "region_phash", lambda _p: 0)
     monkeypatch.setattr(scenario_mod, "_await_launch", lambda *_a, **_k: (1.0, None))
