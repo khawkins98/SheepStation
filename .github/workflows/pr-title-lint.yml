@@ -33,7 +33,7 @@ jobs:
     # Plain ASCII, 72-char cap, and closing-keyword rules (#2006) all live in
     # tools/check_pr_body.py --title so local preflight and CI cannot drift.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Lint PR title (ASCII, 72-char cap, closing keywords)
         env:
           TITLE: ${{ github.event.pull_request.title }}
