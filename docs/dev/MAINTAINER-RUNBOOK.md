@@ -189,8 +189,9 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 - [ ] Optimization defaults reviewed ([release review](OPTIMIZATION-STATUS.md#release-review)).
 - [ ] Rehearsal release build: `VERIFY PASS`, then the packaged app opens and boots Mac OS 9.2.2
       ([build steps](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)). Packaging
-      needs a tag that is already public, so use `NS_RELEASE_TAG=v1.0.0-rc.3` for this build and never
-      publish it.
+      needs a tag that is already public, so use `NS_RELEASE_TAG=v1.0.0-rc.3` for this build. Never
+      publish it: its licence README names RC3 as the source, and its files have the same names as
+      the real RC3 assets. Build in a separate checkout and delete the output afterwards.
 - [ ] `tools/gates.sh golden` and `tools/gates.sh product-smoke`
 - [ ] `make -C SheepShaver test-powerpc` (0 failures)
 - [ ] `NVRAM_SYSTEM=<installed 9.2.2 disk> tools/gates.sh nvram`
