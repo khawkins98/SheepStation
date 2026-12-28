@@ -73,10 +73,13 @@ def test_a_stale_screen_is_not_scored():
         bench.require_image("fractal", "29d900c3a571")      # an empty desktop, seen on RC3
 
 
-@pytest.mark.parametrize("verdict,load,label", [
-    ("PASS", "3.99", "MEASURED"), ("PASS", "4.01", "UNQUALIFIED"), ("FAIL", "1.00", "UNQUALIFIED")])
-def test_only_a_quiet_pass_is_measured(verdict, load, label):
-    assert bench.timing_label({"verdict": verdict, "load_post": f"load1=9 load5={load}"}) == label
+@pytest.mark.parametrize("change, reasons", [
+    ({}, 0), ({"load_post": "load1=1 load5=4.01"}, 1), ({"load_post": ""}, 1), ({"verdict": "FAIL"}, 1),
+    ({"capture_retries": 1}, 1), ({"display_settings_outside_suite": ["NS_M11_FB"]}, 1)])
+def test_only_a_quiet_undisturbed_pass_is_measured(change, reasons):
+    result = {"verdict": "PASS", "load_post": "load1=9 load5=3.99", "capture_retries": 0,
+              "display_settings_outside_suite": [], **change}
+    assert len(bench.unqualified_reasons(result)) == reasons
 
 
 @pytest.mark.parametrize("copied,failures", [(1855, 0), (1854, 1)])
@@ -125,8 +128,12 @@ def test_copy_dialog_is_seen_where_it_overlaps_the_desktop():
 STANDARD_LOG = "[M11-FB] aperture mapped: BAR0=0x81000000 (NewSheep display, quiet)\n"
 SHEEP_LOG = STANDARD_LOG + ("[SHEEPSTATION-DISPLAY] authored OF identity on video@e: "
                             "model=SheepStation,Display accel=on\n")
-ARMED_LOG = SHEEP_LOG + "[SHEEPSTATION-QD2D] ndrv_armed table=0x00125398\n"
-ATI_LOG = "[M11-FB] aperture mapped: BAR0=0x80000000 (ATI shared APER0/APER1, quiet)\n"
+ARMED_LOG = SHEEP_LOG + "[SHEEPSTATION-QD2D] ndrv_armed table=0x00125398 min_pixels=64 fallback_test=off\n"
+ATI_APERTURE = "[M11-FB] aperture mapped: BAR0=0x80000000 (ATI shared APER0/APER1, quiet)\n"
+ATI_GATES = "CONFIG-FP: gates=TRAMPOLINE,DEV_ATI,ATI_AGP_TOPOLOGY,ATI_PM4_2D resolved=IJIT_CACHE=1\n"
+ATI_IDENTITY = "[ATI-RAGE128PS-SPIKE] identity only: authored ATY,Rage128Ps@10\n"
+ATI_LOG = ATI_APERTURE + ATI_GATES + ATI_IDENTITY
+R100_LOG = ATI_APERTURE + ATI_GATES + "[ATI-R100-SPIKE] identity only: authored ATY,R100@10\n"
 
 
 @pytest.mark.parametrize("log, wanted, got, verdict", [
@@ -141,6 +148,11 @@ ATI_LOG = "[M11-FB] aperture mapped: BAR0=0x80000000 (ATI shared APER0/APER1, qu
     (ATI_LOG, "rage128", "rage128", "PASS"),
     (ARMED_LOG, "rage128", "sheepstation", "FAIL"),
     ("", "standard", "unknown", "FAIL"),
+    (ARMED_LOG.replace("=off", "=draw"), "sheepstation", "sheepstation-fallback", "FAIL"),
+    (ARMED_LOG.replace(" fallback_test=off", ""), "sheepstation", "sheepstation-fallback", "FAIL"),
+    (R100_LOG, "rage128", "r100", "FAIL"),
+    (ATI_APERTURE + ATI_GATES, "rage128", "ati-unknown", "FAIL"),
+    (ATI_LOG.replace(",ATI_PM4_2D", ""), "rage128", "rage128-no-2d", "FAIL"),
 ])
 def test_a_run_on_another_display_is_not_scored(log, wanted, got, verdict):
     result = {"verdict": "PASS", "exit_code": 0}
@@ -171,13 +183,14 @@ PUBLISHED_ADAPTER = dict.fromkeys(bench.WORKLOADS, "rage128") | {
 
 
 def _run_main(monkeypatch, tmp_path, log, *args, workload="macbench", post="load5=1.00",
-              admitted="shared"):
+              admitted="shared", retries=0):
     """bench.main() with the boot replaced: returns the env it asked for and the saved result."""
     seen = {}
 
     def fake_run(spec, out, **kw):
         seen.update(spec.extra_env, profile=spec.profile)
         (out / "boot.log").write_text(log)
+        bench.console_frame.ConsoleFrameClient.sender_gone_retries += retries
         return {"verdict": "PASS", "exit_code": 0, **kw["extra_result_fields"]}
 
     def fake_startup(out, disk, disc, extra, timeout):
@@ -185,6 +198,7 @@ def _run_main(monkeypatch, tmp_path, log, *args, workload="macbench", post="load
                         out, extra_result_fields=extra)
 
     monkeypatch.setenv("NS_BOOT_ADMITTED", admitted)
+    monkeypatch.setattr(bench.console_frame.ConsoleFrameClient, "sender_gone_retries", 5)
     monkeypatch.setattr(bench.app_runner, "run_app_workload", fake_run)
     monkeypatch.setattr(bench, "run_startup", fake_startup)
     monkeypatch.setattr(bench, "fractal_media",
@@ -223,7 +237,7 @@ def test_published_runs_keep_their_profile_and_adapter(monkeypatch, tmp_path, wo
         "newworld-e2e-v0228" if adapter == "standard" else "newworld-native-product-v0228")
     assert result["env"] == {}          # the profile alone, as measured
     assert (code, result["display_option"], result["display"]) == (0, "published", adapter)
-    assert result["dir"] == f"{workload}-{adapter}-01"
+    assert result["dir"] == f"{workload}-published-{adapter}-01"
 
 
 @pytest.mark.parametrize("workload", bench.WORKLOADS)
@@ -238,6 +252,130 @@ def test_main_labels_timing_from_the_load_after_the_run(monkeypatch, tmp_path, p
     result = _run_main(monkeypatch, tmp_path, ARMED_LOG, "--measure", post=post,
                        admitted="exclusive")[2]
     assert result["timing"] == timing
+
+
+def _measure(monkeypatch, tmp_path, *args, log=ARMED_LOG, **kw):
+    return _run_main(monkeypatch, tmp_path, log, "--measure", *args, admitted="exclusive", **kw)[2]
+
+
+@pytest.mark.parametrize("env", [
+    "NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=off", "NS_ATI_2D_GENERAL=0", "NS_M18_ATI_PM4_TRACE=1",
+    "NS_EXPERIMENTAL_ATI_R100_IDENTITY=1", "NS_M18_RAGE128PS_3D_BACKEND=cpu", "NS_M11_FB=0",
+    "NS_RAGE128_MONO_INVERT32=0", "NS_VIDEO_MODE_LIST=1", "NS_DYNAMIC_RESIZE=1",
+    "NS_SDL_HIDE_WINDOW=0", "NS_M18_NO_DISPLAY_VBL=1", "NS_OPENGL_SPIKE=1"])
+@pytest.mark.parametrize("exported", [False, True])
+def test_a_foreign_display_setting_is_not_a_measurement(monkeypatch, tmp_path, env, exported):
+    name, value = env.split("=")
+    if exported:
+        monkeypatch.setenv(name, value)
+    result = _measure(monkeypatch, tmp_path, *(() if exported else ("--env", env)))
+    # The launcher lays the suite's own settings over exported ones, so those cannot take effect.
+    overruled = exported and name in ("NS_SDL_HIDE_WINDOW", "NS_EXPERIMENTAL_ATI_R100_IDENTITY")
+    assert result["display_settings_outside_suite"] == ([] if overruled else [name])
+    assert result["timing"] == ("MEASURED" if overruled else "UNQUALIFIED")
+    assert (result["env_inherited"] if exported else result["env"])[name] == value
+
+
+@pytest.mark.parametrize("env", [
+    "NS_JIT_SAME_PAGE_EBB=0", "NS_ALTIVEC_ROUTE_NATIVE_FORCED=1", "NS_M18_ATAPI_DMA=0"])
+@pytest.mark.parametrize("exported", [False, True])
+def test_an_engine_experiment_stays_measurable_and_recorded(monkeypatch, tmp_path, env, exported):
+    name, value = env.split("=")
+    if exported:
+        monkeypatch.setenv(name, value)
+    result = _measure(monkeypatch, tmp_path, *(() if exported else ("--env", env)))
+    assert (result["timing"], result["unqualified"]) == ("MEASURED", [])
+    assert (result["env_inherited"] if exported else result["env"])[name] == value
+
+
+def test_the_published_ati_run_is_measured_only_with_its_own_settings(monkeypatch, tmp_path):
+    published = ("--display", "published")
+    assert _measure(monkeypatch, tmp_path / "a", *published, log=ATI_LOG)["timing"] == "MEASURED"
+    result = _measure(monkeypatch, tmp_path / "b", *published, "--env", "NS_M18_ATI_PM4_2D=0",
+                      log=ATI_LOG)
+    assert result["timing"] == "UNQUALIFIED"
+
+
+def test_a_scheduled_display_treatment_is_not_a_measurement(monkeypatch, tmp_path):
+    monkeypatch.setenv("NS_E2E_TREATMENT_ENV", "NS_SHEEPSTATION_DISPLAY")
+    monkeypatch.setenv("NS_E2E_TREATMENT_VALUE", "0")
+    assert _measure(monkeypatch, tmp_path)["timing"] == "UNQUALIFIED"
+
+
+@pytest.mark.parametrize("workload", ["startup", "macbench"])
+@pytest.mark.parametrize("retries, timing", [(0, "MEASURED"), (2, "UNQUALIFIED")])
+def test_a_repeated_capture_is_not_a_measurement(monkeypatch, tmp_path, workload, retries, timing):
+    result = _measure(monkeypatch, tmp_path, workload=workload, retries=retries)
+    assert (result["capture_retries"], result["timing"]) == (retries, timing)
+    assert result["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("workload", bench.WORKLOADS)
+def test_display_choices_never_share_or_overwrite_results(monkeypatch, tmp_path, workload):
+    adapter = PUBLISHED_ADAPTER[workload]
+    choices = ("published", adapter)
+    for choice in choices:
+        with monkeypatch.context() as patch, contextlib.suppress(ValueError):   # two saved results
+            assert _run_main(patch, tmp_path, DISPLAY_LOGS[adapter], "--display", choice,
+                             workload=workload)[0] == 0
+    saved = {p: p.read_bytes() for p in tmp_path.glob("*/result.json")}
+    assert len(saved) == 2
+    for choice in choices:
+        with monkeypatch.context() as patch, pytest.raises(SystemExit):
+            _run_main(patch, tmp_path, DISPLAY_LOGS[adapter], "--display", choice, "--runs", "2",
+                      workload=workload)
+    assert {p: p.read_bytes() for p in tmp_path.glob("*/result.json")} == saved
+    assert len(list(tmp_path.iterdir())) == 2       # refused before anything was made
+
+
+VGA, BASE_ENV = ("--screen", "win/640/480"), {
+    "NS_M18_GUEST_VM_OFF": "0", "NS_UI_AUTH": "1", "NS_SDL_HIDE_WINDOW": "1"}
+DISC_ENV = {"NS_M18_ATAPI_DEVICE": "1", "NS_M18_ATAPI_IMAGE": "d.img"}
+# What the December 28 runs passed to the emulator besides the profile. Not to follow the code.
+LAUNCH = {
+    "startup": (VGA, BASE_ENV),
+    "finder-copy": (VGA, BASE_ENV),
+    "speedometer": (VGA, BASE_ENV | DISC_ENV),
+    "macbench": (("--screen", "win/800/600"), BASE_ENV | DISC_ENV),
+    "itunes": (VGA, BASE_ENV | DISC_ENV),
+    "imovie": (("--screen", "win/1024/768", "--mousebus", "adb"), BASE_ENV),
+    "cinebench": (VGA, BASE_ENV | DISC_ENV),
+    "photoshop": (VGA, BASE_ENV | DISC_ENV),
+    "fractal": (VGA, BASE_ENV | DISC_ENV | {"NS_ALTIVEC_FALLBACK_CENSUS": "1"}),
+}
+
+
+@pytest.mark.parametrize("workload", bench.WORKLOADS)
+def test_every_workload_launches_with_its_published_settings(workload):
+    disc = bench.Path("d.img") if "NS_M18_ATAPI_IMAGE" in LAUNCH[workload][1] else None
+    spec = bench.build_spec(workload, disc, "")
+    assert (spec.emulator_args, spec.extra_env) == LAUNCH[workload]
+
+
+@pytest.mark.parametrize("choice", ["sheepstation", "published", "standard"])
+def test_startup_boots_the_selected_profile_and_settings(monkeypatch, tmp_path, choice):
+    seen = {}
+
+    class Session:
+        def __init__(self, disk, dump, **kw):
+            seen.update(kw, disk=disk)
+
+        def start(self):
+            raise RuntimeError("no guest in this test")
+
+        def close(self):
+            pass
+
+        def log_text(self):
+            return ""
+
+    _, _, env = bench.display_setup("startup", choice)
+    monkeypatch.setattr(bench.session, "GuestSession", Session)
+    result = bench.run_startup(tmp_path, bench.Path("x.dsk"), None,
+                               {"profile": "the-profile", "env": env}, 60)
+    assert seen["profile"] == "the-profile" and seen["disk"] == bench.Path("x.dsk")
+    assert seen["emulator_args"] == VGA and seen["extra_env"] == BASE_ENV | env
+    assert (result["verdict"], result["error"]) == ("UNMEASURED", "RuntimeError: no guest in this test")
 
 
 def test_an_explicit_env_wins_over_the_display_preset(monkeypatch, tmp_path):

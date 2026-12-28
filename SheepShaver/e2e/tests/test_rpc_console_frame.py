@@ -342,7 +342,7 @@ def test_console_frame_client_shm_bgra_to_png_hash_and_darwin_page_rounding(tmp_
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Linux keeps SO_PEERCRED after a hangup")
 @pytest.mark.parametrize("hangups", [1, None])
-def test_a_sender_that_hung_up_first_is_asked_again_until_the_deadline(tmp_path, hangups):
+def test_a_sender_that_hung_up_first_is_asked_again_until_the_deadline(monkeypatch, tmp_path, hangups):
     """A busy host can delay accept() past the 750 ms the emulator waits before it hangs up."""
     bgra, _ = _bgra_test_image(2, 2)
     calls, threads = [], []
@@ -362,15 +362,16 @@ def test_a_sender_that_hung_up_first_is_asked_again_until_the_deadline(tmp_path,
             threads[-1].start()
             return 1
 
+    monkeypatch.setattr(ConsoleFrameClient, "sender_gone_retries", 0)
     timeout = 2.0 if hangups else 0.2
     with ConsoleFrameClient(expected_peer_pid=os.getpid(), timeout=timeout) as frame_client:
         if hangups:
             assert frame_client.capture_frame(BusyHostRpc()).header.sequence == 7
-            assert len(calls) == 2
+            assert len(calls) == 2 and ConsoleFrameClient.sender_gone_retries == 1
         else:
             with pytest.raises((ConsoleFrameError, TimeoutError)):
                 frame_client.capture_frame(BusyHostRpc())
-            assert len(calls) > 2
+            assert len(calls) > 2 and ConsoleFrameClient.sender_gone_retries >= len(calls) - 1
     for thread in threads:
         thread.join(timeout=2.0)
 

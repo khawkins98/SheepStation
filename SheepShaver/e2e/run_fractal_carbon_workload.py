@@ -50,6 +50,7 @@ DEFAULT_DISK_ASSET = "disk-apps-922"
 DEFAULT_FRACTAL_HQX = Path("/Users/Shared/macemu/altivecfractalcarbon.hqx")
 DEFAULT_CARBONLIB_BIN = Path("/Users/Shared/macemu/CarbonLib_1.6_extension.bin")
 CARBONLIB16_SHA256 = "839c4b7a1c0796caf87834e23f880a692ff64c4fcb01fc34f8dace6d407bd7d6"
+CARBONLIB16_RSRC_SHA256 = "ef70f7af54773bd4dff3a1736ce7f5e6e01881a960699f7672530e3d4aac2d1a"
 CARBONLIB_PATH = "/System Folder/Extensions/CarbonLib"
 
 APP_NAME = "AltiVec Fractal Carbon"
@@ -157,24 +158,24 @@ def prepare_carbonlib16_disk(
             )
             if info is None:
                 raise RuntimeError("CarbonLib missing on upgraded clone")
-            df = info["dataFork"]
-            fork = hfsplus.Fork(
-                df["size"],
-                df["totalBlocks"],
-                [hfsplus.Extent(a, c) for a, c in df["extents"]],
-            )
-            sha256 = hashlib.sha256(vol.read_fork(fork, "CarbonLib")).hexdigest()
-            if sha256 != CARBONLIB16_SHA256:
-                raise RuntimeError(
-                    f"unexpected CarbonLib sha256 {sha256} (expected {CARBONLIB16_SHA256})"
+            for name, prefix, digest_key, expected in (
+                ("dataFork", "data", "sha256", CARBONLIB16_SHA256),
+                ("resourceFork", "rsrc", "rsrcSha256", CARBONLIB16_RSRC_SHA256),
+            ):
+                fact = info[name]
+                fork = hfsplus.Fork(
+                    fact["size"],
+                    fact["totalBlocks"],
+                    [hfsplus.Extent(a, c) for a, c in fact["extents"]],
                 )
-            receipt.update(
-                {
-                    "dataSize": int(df["size"]),
-                    "rsrcSize": int(info["resourceFork"]["size"]),
-                    "sha256": sha256,
-                }
-            )
+                body = vol.read_fork(fork, f"CarbonLib {name}") if fact["size"] else b""
+                sha256 = hashlib.sha256(body).hexdigest()
+                if sha256 != expected:
+                    raise RuntimeError(
+                        f"unexpected CarbonLib {name} sha256 {sha256} (expected {expected})"
+                    )
+                receipt[f"{prefix}Size"] = int(fact["size"])
+                receipt[digest_key] = sha256
         finally:
             reader.close()
     return receipt

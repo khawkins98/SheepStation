@@ -334,13 +334,16 @@ runner does not OCR them.
 ### Which display a run uses
 
 Every workload boots **SheepStation Display** with 2D acceleration, the default for new Macs. The
-figures published so far predate this default. They used older, deprecated adapters:
+December 28 figures from this suite predate that default and used older, deprecated adapters. The
+adapter of each recent set of figures:
 
 | Published figures | Adapter |
 |---|---|
 | December 28: startup, Finder duplicate, Speedometer, MacBench, CINEBENCH, iTunes, Photoshop | ATI Rage 128 Pro |
 | December 28: iMovie, Fractal Carbon | Standard Display |
-| December 20 and 21 | Not recorded with the figures |
+| December 22 to 26 JIT comparisons, except Quake III | Not recorded with the figures |
+| December 22 [Quake III comparison](#december-22-round-1-jit-optimizations), [Quake III with Virtual Memory on](#quake-iii-with-virtual-memory-on) and the [December 20 OpenGL tests](#sheepstation-display--hosted-opengl-preview-benchmarks-2026-12-20-8f9e43e1) (not part of this suite) | SheepStation Display |
+| December 20 RC3 source build and December 21 iMovie retest | Not recorded with the figures |
 
 To repeat a run both ways:
 
@@ -360,7 +363,20 @@ workload.
 Do not put scores from different adapters in one average or trend. Each result records the adapter
 that was asked for (`display_wanted`), the one that booted (`display`) and the `profile`. A run on the
 wrong adapter fails and cannot be labelled `MEASURED`. The adapter is also in the directory name, such
-as `macbench-sheepstation-01`. A result without `display_wanted` was made before the default changed;
+as `macbench-sheepstation-01` or `macbench-published-rage128-01`. The suite never writes over an earlier
+result: it stops before booting and asks for another `--out`.
+
+With `--measure`, a result also stays `UNQUALIFIED`, with the reasons under `unqualified`, if:
+
+- the host was busy after the run;
+- a setting that affects the display came from `--env` or your shell instead of the suite;
+- a screen capture had to be repeated (`capture_retries`), which can lengthen the timed interval.
+
+Engine settings such as `--env NS_JIT_SAME_PAGE_EBB=0` stay measurable, so A/B runs work. The result
+lists the suite's display settings and every `--env` value (`env`), and every `NS_*` variable from
+your shell (`env_inherited`).
+
+A result without `display_wanted` was made before the default changed;
 its `boot.log` still shows which adapter booted.
 
 `speedometer` watches the screen while the tests run. The December 28 sweep polled the guest about four

@@ -724,6 +724,8 @@ def _write_png_atomic(image: Any, dest: Path) -> None:
 class ConsoleFrameClient:
     """Private ``0700``/``0600`` AF_UNIX + ``SCM_RIGHTS`` receiver for ``METHOD_CONSOLE_FRAME``."""
 
+    sender_gone_retries = 0     # of every client in this process: a session can attach several
+
     def __init__(
         self,
         *,
@@ -890,7 +892,8 @@ class ConsoleFrameClient:
         """Capture one frame, asking again until ``timeout`` if the sender hung up too soon.
 
         The emulator holds its end open for 750 ms (``ns_console_peer_deadline``). On a busy host
-        this process can be off the CPU for longer than that.
+        this process can be off the CPU for longer than that. Each repeat is counted in
+        ``sender_gone_retries``, because it lengthens whatever the caller is timing.
         """
         effective_timeout = self.timeout if timeout is None else float(timeout)
         deadline = time.monotonic() + effective_timeout
@@ -901,6 +904,7 @@ class ConsoleFrameClient:
             except ConsoleSenderGoneError:
                 if time.monotonic() >= deadline:
                     raise
+                ConsoleFrameClient.sender_gone_retries += 1
 
     def _capture_frame_once(
         self,
