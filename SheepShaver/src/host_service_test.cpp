@@ -452,12 +452,71 @@ static void test_host_service_lifecycle_barrier(void)
 	assert(reg.unregister_service(&stress));
 }
 
+static void test_host_service_first_byte_fast_path(void)
+{
+	HostServiceRegistry &reg = ns_host_services();
+	FakeHostService lo_svc("lo", "!LO:");
+	FakeHostService lo_svc_alt("lo-alt", "!ALT:");
+	FakeHostService hi_svc("hi", "H:");
+	FakeHostService high_bit_svc("highbit", "\xC3\xA9:");
+
+	int make_ctx_calls = 0;
+	auto make_ctx = [&]() -> HostServiceDispatchCtx {
+		++make_ctx_calls;
+		return HostServiceDispatchCtx();
+	};
+	uint32_t d[4] = {0x11u, 0x22u, 0x33u, 0x44u};
+
+	assert(reg.register_service(&lo_svc));
+	/* Non-matching bytes in all three buckets (<64, 64..127, >=128) return false without calling service or make_ctx. */
+	assert(!reg.dispatch_0xfe67("?nope", 5u, make_ctx, d));
+	assert(!reg.dispatch_0xfe67("H:nope", 6u, make_ctx, d));
+	assert(!reg.dispatch_0xfe67("\xC3\xA9:nope", 7u, make_ctx, d));
+	assert(!reg.dispatch_0xfe67("", 0u, make_ctx, d));
+	assert(lo_svc.dispatch_calls == 0);
+	assert(make_ctx_calls == 0);
+	assert(d[0] == 0x11u && d[1] == 0x22u && d[2] == 0x33u && d[3] == 0x44u);
+
+	/* Matching first byte dispatches normally. */
+	assert(reg.dispatch_0xfe67("!LO:ok", 6u, make_ctx, d));
+	assert(lo_svc.dispatch_calls == 1);
+	assert(make_ctx_calls == 1);
+
+	/* Shared first byte remains active after removing one of the two services. */
+	assert(reg.register_service(&lo_svc_alt));
+	assert(reg.unregister_service(&lo_svc));
+	assert(!reg.dispatch_0xfe67("!LO:ok", 6u, make_ctx, d));
+	assert(reg.dispatch_0xfe67("!ALT:ok", 7u, make_ctx, d));
+	assert(lo_svc_alt.dispatch_calls == 1);
+
+	/* Removing the last service with '!' clears the bit cleanly. */
+	assert(reg.unregister_service(&lo_svc_alt));
+	assert(!reg.dispatch_0xfe67("!ALT:ok", 7u, make_ctx, d));
+	assert(lo_svc_alt.dispatch_calls == 1);
+
+	/* Verify 64..127 and >=128 buckets independently. */
+	assert(reg.register_service(&hi_svc));
+	assert(reg.dispatch_0xfe67("H:ok", 4u, make_ctx, d));
+	assert(hi_svc.dispatch_calls == 1);
+	assert(!reg.dispatch_0xfe67("I:no", 4u, make_ctx, d));
+	assert(!reg.dispatch_0xfe67("\xFE:no", 4u, make_ctx, d));
+	assert(reg.unregister_service(&hi_svc));
+	assert(!reg.dispatch_0xfe67("H:ok", 4u, make_ctx, d));
+
+	assert(reg.register_service(&high_bit_svc));
+	assert(reg.dispatch_0xfe67("\xC3\xA9:ok", 5u, make_ctx, d));
+	assert(high_bit_svc.dispatch_calls == 1);
+	assert(reg.unregister_service(&high_bit_svc));
+	assert(!reg.dispatch_0xfe67("\xC3\xA9:ok", 5u, make_ctx, d));
+}
+
 int main(void)
 {
 	test_host_policy();
 	test_host_guest_mem();
 	test_host_service_registry();
 	test_host_service_lifecycle_barrier();
+	test_host_service_first_byte_fast_path();
 	printf("host_service_test: PASS\n");
 	return 0;
 }
