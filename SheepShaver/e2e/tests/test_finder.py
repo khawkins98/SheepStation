@@ -1328,3 +1328,22 @@ def test_new_document_can_share_boot_volume_title(tmp_path):
                              select_settle=0, artifacts_dir=tmp_path, timeout=1,
                              clock=clock, sleep=clock.sleep)
     assert result.front_window()._d["ptr"] == "0x3"
+
+
+def test_dispatch_binds_prior_window_identity_before_clear():
+    parent = _win("Control Panels", ptr="0x1")
+    driver = FakeDriver([_snap([parent], ticks=1)], clock=FakeClock())
+    with pytest.raises(finder.FinderOpenError, match="parent changed"):
+        finder.dispatch_open(driver, "Memory", parent_title="Control Panels", parent_ptr="0x2")
+    assert driver.vnc.events == []
+
+
+def test_dispatch_reads_cursor_after_confirming_same_parent():
+    parent = _win("Control Panels", ptr="0x1")
+    driver = FakeDriver([_snap([parent], ticks=t) for t in (1, 2)], clock=FakeClock())
+    cursor = finder.dispatch_open(
+        driver, "Memory", parent_title="Control Panels", parent_ptr="0x1",
+        cursor=lambda: len(driver.vnc.events), select_settle=0,
+    )
+    assert cursor == 2
+    assert driver.vnc.events == [("key", "esc"), ("type", "Memory", 0.06), ("key", "super-o")]

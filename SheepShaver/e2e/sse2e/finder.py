@@ -1220,18 +1220,27 @@ def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float 
                   timeout: float = 10.0, cursor: Callable[[], int] | None = None,
                   key_delay: float = 0.06, clear: bool = True,
                   vnc: Any = None, dump_dir: Path | str | None = None,
-                  alive: Callable[[], bool] | None = None) -> int | None:
+                  alive: Callable[[], bool] | None = None,
+                  log_fn: Callable[[], str] | None = None,
+                  parent_ptr: str | None = None) -> int | None:
     """Dispatch only, for probes with their own modal, disk or log witness.
 
     Return the caller's optional pre-Open log cursor. This does not establish
     launch or selection. Use open_app/open_item for ordinary journeys.
     """
-    ctx = _resolve_context(driver, vnc=vnc, dump_dir=dump_dir, alive=alive)
+    ctx = _resolve_context(driver, vnc=vnc, dump_dir=dump_dir, alive=alive, log_fn=log_fn)
     deadline = ctx.clock() + timeout
     step = "finder_dispatch_" + failure_bundle.sanitize_step_slug(name)
     before = _await_finder_focus(ctx, parent_title=parent_title, step=step,
                                  timeout=timeout, poll=0.25, snapshot_timeout=5.0)
-    if clear and _focus_token(before) is not None:
+    # A caller checking a subsequent WindowPtr transition must bind that
+    # baseline to this dispatch, even if a replacement has the same title.
+    token = _focus_token(before)
+    if parent_ptr is not None and (token is None or token[1] != parent_ptr):
+        raise FinderOpenError(f"Finder parent changed before opening {name!r}: "
+                              f"expected {parent_ptr!r}, got {token!r}",
+                              step=step, attempts=1, timeout=timeout)
+    if clear and token is not None:
         _send_key(ctx, "esc")
     return _dispatch(ctx, before, name, step=step, deadline=deadline, key_delay=key_delay,
                      select_settle=select_settle, snapshot_timeout=5.0, cursor=cursor)
