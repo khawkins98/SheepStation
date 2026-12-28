@@ -186,6 +186,14 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
                 client.key = key
                 return client
 
+            def dispatch(ui, name, *, cursor, **kwargs):
+                mark = cursor()
+                ui.key("super-o")
+                return mark
+
+            monkeypatch.setattr(fractal.finder, "close_to_desktop", lambda ui: None)
+            monkeypatch.setattr(fractal.finder, "open_volume", lambda ui, *a, **k: ui.key("super-o"))
+            monkeypatch.setattr(fractal.finder, "dispatch_open", dispatch)
             monkeypatch.setattr(fractal, "Vnc", open_fractal_vnc)
             monkeypatch.setattr(guest, "log_text", log)
             owner_name = "Finder" if outcome == "stale-ui" else app_name
