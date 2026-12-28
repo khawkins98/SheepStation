@@ -1214,7 +1214,9 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
         remaining = deadline - ctx.clock()
         if remaining <= 0:
             refuse("no time for Finder observation")
-        record = shadow.sample(ctx.session, after, text, remaining=remaining)
+        # GuestSession can itself satisfy the driver protocol.
+        owner = ctx.session if ctx.session is not None else ctx.driver
+        record = shadow.sample(owner, after, text, remaining=remaining)
         remaining = deadline - ctx.clock()
         if remaining <= 0:
             refuse("Finder observation exhausted the deadline")

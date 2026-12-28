@@ -21,7 +21,7 @@ def guest(monkeypatch):
     monkeypatch.setattr(rpc, "socket_path_from_log", lambda _: "local")
     monkeypatch.setattr(rpc.RpcClient, "connect", lambda *a, **k: nullcontext(client))
     return SimpleNamespace(profile="newworld-native-product-v0228", epoch=0,
-                           runner=object(), action=lambda f: f(), log_text=lambda: "",
+                           runner=SimpleNamespace(action_with_log=lambda f: f("")),
                            lease_identity=SimpleNamespace(emulator_pid=456))
 
 
@@ -32,7 +32,7 @@ def observation(guest, snap):
 @pytest.mark.parametrize("snap", [frame(title="Desktop"), frame(owner=_owner("Other")),
                                   frame(modal=True), frame(front_dialog_record=True)])
 def test_wrong_context_never_connects(guest, snap):
-    guest.action = lambda _: pytest.fail("unexpected read")
+    guest.runner.action_with_log = lambda _: pytest.fail("unexpected read")
     assert observation(guest, snap).status == "unsupported-context"
 
 
@@ -92,4 +92,23 @@ def test_unavailable_keeps_original_guarded_action_and_fresh_cursor(guest, monke
     cursor = finder.dispatch_open(driver, "App", parent_title="TestOut", shadow=shadow,
                                   select_settle=0, cursor=lambda: driver._snaps[0].raw["ticks"])
     assert cursor == 3
+    assert driver.vnc.events.count(("key", "super-o")) == 1
+
+
+def test_peer_credential_errors_are_not_a_fallback(guest, monkeypatch):
+    def no_credentials():
+        raise rpc.RpcError("peer UID mismatch")
+    client = SimpleNamespace(peer_pid=no_credentials)
+    monkeypatch.setattr(rpc.RpcClient, "connect", lambda *a, **k: nullcontext(client))
+    with pytest.raises(session.LifecycleLeaseError, match="Unverified"):
+        observation(guest, frame())
+
+
+def test_direct_session_is_its_own_owner(guest, monkeypatch):
+    driver = FakeDriver([frame(), frame(2), frame(3)], clock=FakeClock())
+    guest.snapshot, guest.vnc = driver.snapshot, driver.vnc
+    monkeypatch.setattr(finder_shadow, "observe", lambda *a, **k:
+                        finder_shadow.Observation("unavailable", None, 1.0))
+    finder.dispatch_open(guest, "App", parent_title="TestOut",
+                         shadow=finder_shadow.FinderShadow(guest), select_settle=0)
     assert driver.vnc.events.count(("key", "super-o")) == 1

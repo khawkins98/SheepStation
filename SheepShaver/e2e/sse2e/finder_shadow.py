@@ -46,16 +46,20 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
     if not isinstance(ptr, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", ptr):
         return result("invalid-window")
 
-    def read_bound():
+    def read_bound(log):
         # A separate, peer-checked socket keeps a timeout or partial reply from
         # invalidating the input channel. Never replace GuestSession.attach_rpc().
-        endpoint = rpc.socket_path_from_log(guest.log_text())
+        endpoint = rpc.socket_path_from_log(log)
         remaining = deadline - time.monotonic()
         if endpoint is None or remaining <= 0:
             return result("unavailable")
         try:
             with rpc.RpcClient.connect(endpoint, timeout=remaining) as client:
-                if client.peer_pid() != guest.lease_identity.emulator_pid:
+                try:
+                    peer = client.peer_pid()
+                except rpc.RpcError as exc:
+                    raise session.LifecycleLeaseError("Unverified Finder diagnostic peer") from exc
+                if peer != guest.lease_identity.emulator_pid:
                     raise session.LifecycleLeaseError("Finder diagnostic RPC peer changed")
 
                 def read(address, length):
@@ -64,7 +68,7 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
                 selection = finder_memory.read_selection(read, int(ptr, 16))
         except finder_memory.SelectionUnknown:
             return result("unrecognized-layout")
-        except (TimeoutError, rpc.RpcTimeoutError):
+        except TimeoutError:
             return result("timeout")
         except (OSError, rpc.RpcError):
             return result("unavailable")
@@ -72,7 +76,7 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
 
     # Lease checks surround the complete read rather than spawning a verifier
     # per word. Refusals of lease or peer identity must escape the fallback.
-    observation = guest.action(read_bound)
+    observation = guest.runner.action_with_log(read_bound)
     if guest.epoch != epoch:
         raise session.LifecycleLeaseError("Finder observation crossed Restart")
     if time.monotonic() >= deadline:
