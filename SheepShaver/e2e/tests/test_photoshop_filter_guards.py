@@ -800,3 +800,13 @@ def test_baseline_post_guest_error_propagates_not_render_uncertainty(driver, tmp
         smoke._observe_private_filter_baseline(driver.runner, driver.vnc, tmp_path, 30.0,
                                               snapshot(nonce="pre"), {})
     assert len(driver.calls) == 1 and not (tmp_path / "06-baseline-post-authority.json").exists()
+
+
+def test_unsharp_settings_default_and_benchmark_override():
+    from sse2e.photoshop_evidence import unsharp_settings
+
+    assert unsharp_settings(None) == {"amount": "50", "radius": "1.0", "threshold": "0"}
+    assert unsharp_settings("150/5.0/0") == {"amount": "150", "radius": "5.0", "threshold": "0"}
+    for bad in ("150", "150/5/0", "150/5.0/0; rm", "a/b/c"):
+        with pytest.raises(ValueError):
+            unsharp_settings(bad)

@@ -164,7 +164,23 @@ PHOTOSHOP = Workload(
 # Neutral default under /Users/Shared, overridable with NS_E2E_PHOTOSHOP_FIXTURE (#2527); the
 # guest's Open-dialog walk and the window title below are derived from this one path.
 FILTER_FIXTURE_HOST = fixture_path()
-UNSHARP_SETTINGS = {"amount": "50", "radius": "1.0", "threshold": "0"}
+
+
+def unsharp_settings(value: str | None) -> dict[str, str]:
+    """Parse ``amount/radius/threshold``. Unset keeps the gate's 50/1.0/0.
+
+    docs/BENCHMARKS.md times 150/5.0/0. The two are different workloads, so a result always
+    records the settings it used and the OCR check still has to read them back.
+    """
+    if not value:
+        return {"amount": "50", "radius": "1.0", "threshold": "0"}
+    match = re.fullmatch(r"(\d{1,3})/(\d{1,3}\.\d)/(\d{1,3})", value)
+    if match is None:
+        raise ValueError(f"NS_E2E_PHOTOSHOP_UNSHARP must look like 150/5.0/0, not {value!r}")
+    return dict(zip(("amount", "radius", "threshold"), match.groups()))
+
+
+UNSHARP_SETTINGS = unsharp_settings(os.environ.get("NS_E2E_PHOTOSHOP_UNSHARP"))
 # Frames sampled per attempt with no intervening input, and the delay before
 # each one.
 #

@@ -9,8 +9,9 @@ One entry point for the rows in docs/BENCHMARKS.md that had no tracked driver:
   macbench     MacBench 5.0 main tests at 800x600x32
   itunes       iTunes 2.0.4, 30 s AIFF -> 160 kbps MP3
   imovie       iMovie 2.0.1, 5 s NTSC DV -> CD-ROM Movie at 1024x768
+  cinebench    CINEBENCH 2003 single-CPU render
 
-CINEBENCH, Photoshop and Fractal Carbon keep their own runners.
+Photoshop and Fractal Carbon keep their own runners.
 
 A run is timing-qualified only with ``--measure``, which refuses to start unless it is under
 ``ns-host-lease exclusive``, waits on ns-loadgate and samples host load during the run. Without
@@ -52,6 +53,7 @@ LOADGATE = TOOLS_DIR / "diagnostics" / "ns-loadgate.sh"
 MAX_LOAD5 = 4.0
 
 SYSTEM_VOLUME = "untitled"
+CINEBENCH_VOLUME = "ClassicBench"
 APPS_FOLDER = "Applications (Mac OS 9)"
 MACBENCH_FOLDER = "MacBench\u00ae 5.0 \u0192"
 MACBENCH_APP = "MacBench\u00ae 5.0"
@@ -368,6 +370,56 @@ def macbench_steps() -> tuple[journey.JourneyStep, ...]:
             journey.JourneyStep("quit", quit_app))
 
 
+# --- CINEBENCH ------------------------------------------------------------------------------
+
+def cinebench_steps() -> tuple[journey.JourneyStep, ...]:
+    def launch(ctx: journey.JourneyContext) -> str:
+        ctx.finder.open_path([CINEBENCH_VOLUME, "CINEBENCH 2003"])
+        ctx.finder.open_app("CINEBENCH 2003", parent_title="CINEBENCH 2003",
+                            app_process_name="CINEBENCH 2003", timeout=60.0,
+                            close_to_desktop_first=False)
+        deadline = ctx.clock() + 45.0
+        while ctx.clock() < deadline:
+            text = desktop.ocr_text(capture(ctx, "01-main.png")).lower()
+            if "rendering (1 cpu" in text or "start all tests" in text:
+                ctx.sleep(1.5)
+                return "ready"
+            ctx.sleep(1.0)
+        raise RuntimeError("CINEBENCH main window did not appear")
+
+    def render(ctx: journey.JourneyContext) -> str:
+        cpu0, t0 = emulator_cpu_seconds(ctx), ctx.clock()
+        ctx.driver.vnc.click(*desktop.BTN_RENDER_1CPU)
+        while ctx.clock() - t0 < 400.0:
+            ctx.sleep(1.0)
+            frame = capture(ctx, "02-progress.png")
+            now = ctx.clock()
+            text = desktop.ocr_text(frame, crop=desktop.SCORE_BOX, psm=7)
+            if any(ch.isdigit() for ch in text) and "---" not in text:
+                break
+        else:
+            raise RuntimeError("CINEBENCH printed no score in 400 s")
+        # Upper bound by the 1 s poll, as in the published render times.
+        ctx.state["wall_s"] = round(now - t0, 3)
+        ctx.state["cpu_s"] = round(emulator_cpu_seconds(ctx) - cpu0, 3)
+        ctx.sleep(1.5)
+        done = capture(ctx, "03-score.png")
+        ctx.state["render_sha256"] = desktop.castle_digest_and_diff(done, None)[0]
+        return f"{ctx.state['wall_s']}s"
+
+    def quit_app(ctx: journey.JourneyContext) -> str:
+        ctx.driver.key("super-q")
+        ctx.sleep(1.5)
+        capture(ctx, "04-quit.png")
+        ctx.driver.wait_for(lambda s: finder.is_finder_owner(s), step="cinebench_quit",
+                            timeout=30.0)
+        return "finder"
+
+    return (journey.JourneyStep("launch", launch),
+            journey.JourneyStep("render", render),
+            journey.JourneyStep("quit", quit_app))
+
+
 # --- iTunes ---------------------------------------------------------------------------------
 
 def itunes_converting(banner: str) -> bool:
@@ -497,7 +549,7 @@ def loadgate(*args: str, log: Path) -> str:
 
 
 VERIFIERS = {"finder-copy": verify_finder_copy, "itunes": verify_itunes, "imovie": verify_imovie}
-WORKLOADS = ("startup", "finder-copy", "speedometer", "macbench", "imovie")
+WORKLOADS = ("startup", "finder-copy", "speedometer", "macbench", "cinebench", "imovie")
 
 
 def build_spec(workload: str, disc: Path | None, disc_volume: str) -> app_runner.AppWorkloadSpec:
@@ -511,6 +563,7 @@ def build_spec(workload: str, disc: Path | None, disc_volume: str) -> app_runner
         "speedometer": lambda: speedometer_steps(disc_volume),
         "macbench": macbench_steps,
         "imovie": imovie_steps,
+        "cinebench": cinebench_steps,
     }[workload]
     return app_runner.AppWorkloadSpec(
         name=f"bench-{workload}", profile=PROFILE, runner_name="bench_suite",
