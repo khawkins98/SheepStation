@@ -10,7 +10,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc4).
 
-- **Release hardening.** **Force Stop** kills an emulator that has not exited after 15 seconds. A running Mac survives a SheepStation crash. An interrupted disk mount is recovered or cleared the next time the disk is used, and stays quarantined when ownership is uncertain. MCP **Pause** and **Stop Control** survive a client reconnect.
+- **Release hardening.** **Force Stop** kills an emulator that has not exited after 15 seconds. A running Mac survives a SheepStation crash. An interrupted disk mount is recovered or cleared the next time the disk is used, and stays quarantined when ownership is uncertain. MCP **Pause** and **Stop Control** survive a client reconnect. A slowdown in the 68k emulator's own loops, introduced during RC4 development and never released, is fixed: Finder copies are back to RC3 speed.
 - **Guest-timed pointer gestures** ([#269](https://github.com/khawkins98/SheepStation/pull/269)). Added the MCP tool `input_gesture`, under the existing **Control keyboard and mouse** permission. Physical input, disconnecting or restarting cancels a gesture.
 - **Hosted OpenGL Preview** ([#248](https://github.com/khawkins98/SheepStation/pull/248)). Added compiled vertex arrays and faster vertex reads. The preview remains opt-in; `NS_OPENGL_SPIKE_CVA=0` restores the previous path in source builds.
 - **Input state** ([#207](https://github.com/khawkins98/SheepStation/pull/207)). Losing window focus releases held keys and mouse buttons, and Restart clears leftover input state.
