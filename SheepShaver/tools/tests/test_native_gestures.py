@@ -25,6 +25,7 @@ PROBE_SRC = PROBE_DIR / "guest_gesture_probe.c"
 INPUT_GESTURE_H = SHAVER / "src" / "include" / "input_gesture.h"
 TEST_INPUT_GESTURE_CPP = SHAVER / "src" / "machine" / "tests" / "test_input_gesture.cpp"
 USB_HID_MOUSE_H = SHAVER / "src" / "include" / "usb_hid_mouse.h"
+VIDEO_SDL3_CPP = SHAVER / "src" / "SDL" / "video_sdl3.cpp"
 RPC_SERVER_CPP = SHAVER / "src" / "Unix" / "rpc_server.cpp"
 MCP_TOOLS_RS = REPO_ROOT / "SheepStation" / "core" / "src" / "mcp" / "tools.rs"
 
@@ -108,6 +109,18 @@ class NativeGesturesOfflineTest(unittest.TestCase):
             run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("ALL test_input_gesture CHECKS PASSED", run.stdout)
+
+    def test_restart_hands_pointer_mode_back_to_host_capture(self) -> None:
+        # The worker injects nothing after a Restart, so these two host paths own the reset.
+        rpc_src = RPC_SERVER_CPP.read_text(encoding="utf-8")
+        notify = rpc_src[rpc_src.index("void ns_rpc_gesture_notify_restart(void) {"):]
+        notify = notify[:notify.index("\n}\n")]
+        self.assertIn("ns_rpc_mouse_rel_mode.store(false", notify)
+        video_src = VIDEO_SDL3_CPP.read_text(encoding="utf-8")
+        reset = video_src[video_src.index("void VideoPlatformResetForRestart(void)\n{"):]
+        reset = reset[:reset.index("\n}\n")]
+        self.assertIn("sdl3_sync_rel_mode_for_restart(s_sdl3_mouse_grabbed, HostMouseSetRelMode);",
+                      reset)
 
     def test_usb_hid_mouse_unchanged_no_fixed_34ms_hold(self) -> None:
         # Binding #228 design rule: usb_hid_mouse.h must NOT carry a 34 ms button hold.

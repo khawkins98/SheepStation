@@ -1303,6 +1303,8 @@ static inline void input_gesture_execute(const InputGesturePlan &plan,
 		}
 	}
 
+	/* After a Restart the host owns this: VideoPlatformResetForRestart() applies the
+	 * real capture state, and nothing here may reach the new boot. */
 	if (in_rel_mode && abort_reason != "restart" && ops.set_rel_mode) {
 		ops.set_rel_mode(ops.opaque, false);
 		in_rel_mode = false;

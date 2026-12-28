@@ -133,9 +133,15 @@ static std::atomic<uint64_t> ns_gesture_cancel_seq{0};
 static std::atomic<bool> ns_gesture_active{false};
 static std::atomic<ns_rpc_usb_gesture_obs_fn> ns_gesture_usb_obs_hook{nullptr};
 
+// Relative mode set by RPC (see ns_rpc_handle_mouse_rel_mode) rather than by capture.
+static std::atomic<bool> ns_rpc_mouse_rel_mode{false};
+
 extern "C" void ns_rpc_gesture_notify_restart(void) {
 	ns_gesture_session_epoch.fetch_add(1, std::memory_order_acq_rel);
 	ns_gesture_cancel_seq.fetch_add(1, std::memory_order_acq_rel);
+	// VideoPlatformResetForRestart() puts the transport back to the window's capture
+	// state later in the same reset, so an RPC-owned relative mode ends here.
+	ns_rpc_mouse_rel_mode.store(false, std::memory_order_release);
 }
 
 extern "C" void ns_rpc_register_usb_gesture_obs_hook(ns_rpc_usb_gesture_obs_fn fn) {
@@ -487,8 +493,6 @@ static int ns_rpc_handle_mouse_motion_rel(rpc_connection_t *conn) {
  *
  * This performs the same call driver_base::adapt_to_video_mode() makes on grab, so a
  * test drives the real mode switch rather than simulating its effects. */
-static std::atomic<bool> ns_rpc_mouse_rel_mode{false};
-
 static int ns_rpc_handle_mouse_rel_mode(rpc_connection_t *conn) {
 	int32_t val;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)

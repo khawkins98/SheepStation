@@ -126,6 +126,7 @@ static_assert(NS_DISPLAY_MAX_PIXMAP_ROWBYTES == 0x3fffu &&
 #include "video_blit.h"
 #include "input_lockout.h"	// #3335: shared SDL3 host-input lockout predicate & state
 #include "sdl3_input_state.h"
+#include "sdl3_restart_rel_mode.h"
 #include "sdl3_keymap.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
@@ -10725,6 +10726,7 @@ extern "C" void VideoPlatformResetForRestart(void)
 	sdl3_reset_edge_release_buttons(
 		edge_release_buttons, edge_release_vnc_buttons, edge_release_pending, edge_release);
 	edge_release_lock_release();
+	sdl3_sync_rel_mode_for_restart(s_sdl3_mouse_grabbed, HostMouseSetRelMode);
 
 	if (sdl_update_video_mutex)
 		SDL_LockMutex(sdl_update_video_mutex);
