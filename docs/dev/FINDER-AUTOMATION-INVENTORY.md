@@ -2,7 +2,7 @@
 
 [Tracker #289](https://github.com/khawkins98/SheepStation/issues/289) ·
 [Implementation ledger](#migration-ledger-for-289) ·
-[Open follow-ups](#remaining-dispatch-gaps)
+[Follow-up dispatch review](#follow-up-dispatch-review)
 
 ## Original review scope
 
@@ -138,7 +138,7 @@ checkout. The original call-site table above lists each launch, wait or shortcut
 | Product | [carbonlib_install](../../SheepShaver/e2e/run_carbonlib_install.py), powerbook_battery_check | **Changed**. CarbonLib verifies volumes, owner and live buttons. Its custom empty non-dialog installer panel still receives Return and a repaint allowance. System Profiler checks Apple Menu Items as parent. | `carbonlib_install` rejects stale panels and wrong buttons. `uidump_foreground` covers sleep recovery. Confirm installer completion and persistence independently. |
 | Product | siliconsheep_install, siliconsheep_exchange_disk, siliconsheep_shared_folder, siliconsheep_optical, native_atapi_install | **Inherited**, conditional on `uidump.foreground_snapshots()`. Exchange and shared folder enter that scope explicitly. The installer wrapper forwards to `finder_open_and_wait`. An armed environment alone does not establish a qualified read. | `shared_folder_convergence`, `native_atapi_install`, `installer_canary`. Verify authority for each route, copy, remount and wrong sibling. The installer optical selection fallback at 226 can match a namesake HDD. |
 | Product | isa_conformance, newworld_922_coexistence, newworld_persistence, sse2e/hilite | **Inherited**. ISA and coexistence call Finder helpers. Persistence and Appearance depend on UIDump. Coexistence:339 observes desktop menu state after typing without identifying selection. | `persistence`, `hilite_persistence`. Check wrong volume, actual document readback and the selected colour after reboot. |
-| Network | net_fetch_922 | **Changed**. Use literal slash on the native transport. [launch_ie5](../../SheepShaver/e2e/run_net_fetch_922.py#L701) already compares qualified owners, window pointers, ticks and nonces around selection and takes the log cursor at Cmd-O. Its folder helper inherits the shared change. | `net_fetch_922` exercises qualified navigation, launch and persistent snapshot refusal. Verify the fetch and exclude a stale browser event. |
+| Network | net_fetch_922 | **Changed**. Use literal slash on the native transport. [launch_ie5](../../SheepShaver/e2e/run_net_fetch_922.py) already compares qualified owners, window pointers, ticks and nonces around selection and takes the log cursor at Cmd-O. Its folder helper inherits the shared change. | `net_fetch_922` exercises qualified navigation, launch and persistent snapshot refusal. Verify the fetch and exclude a stale browser event. |
 | Network | net_vde_recovery_922, printer_922, sheepssl_922, vde_guest_ui | **Changed**. OtNet, Setup, Netscape and VDE launches use guarded dispatch. Printer identifies the live Print Test Page button and result dialog. | `net_vde_recovery_922`, `printer_922`, `sheepssl_922`. Check wrong controls and retain recovery, spool and network receipts. |
 | Devices | input_ux_922, native_gestures_922, guest_layout_fidelity | **Changed** TestOut launch in the first two. **Inherited** UIDump waits in layout fidelity. Keep physical gestures and actual keyboard output as the subjects of the tests. | `input_ux_922`, `success_shutdown`. Exercise lost input and check the guest-written filenames on the layout arm. |
 | Graphics | display_baseline, display_mode_matrix, host_opengl_pixel, qd_accel_suite, qd_dispatch_probe, qd_pattern_measure_922, sheepstation_hosted_opengl, sheepstation_w3_qualification | **Changed**. Six hosted launches, W3, Memory setup and short-lived probes now use guarded dispatch or named app readiness. **Inherited** for ati_pixel_witness. | `display_mode_dispatch` checks delivery and stale log rejection. `qd_accel_contracts` covers QD contracts. Still require a fresh per-probe receipt, exact installer UI and independent pixel evidence. |
@@ -179,7 +179,24 @@ needs paired live verification on #289.
   Slirp refuses guest access to host loopback by default. Keep this policy.
 * AppleWorks and Photoshop retries exposed transient utility windows and
   APP vetoes under load. A refused dispatch is a failure, even with a
-  correct folder visible afterward. Both paths retain independent checks.
+  correct folder visible afterward. The v02.28 VM-on disk-apps-922
+  AppleWorks run (154826.106) replaced 40,960 matches and saved 1,889,987
+  bytes before clean shutdown. All 1,294 attempted keys were delivered.
+  This run preceded the added late-OCR rejection. The coherent VM-on
+  Photoshop comparison with native NVRAM on the same medium passed on
+  origin/main (13.32 s) and the guarded path (13.24 s, 155858.36972).
+  Launch time excludes selection setup. VM-off failed during Desktop
+  navigation. Neither comparison establishes a speed or reliability change.
+* The 9.2.2 mixed-mode probe (155202.8470) passed both guest negative
+  controls and shut down cleanly. The rebuilt default Guest Tools disc
+  passed printer-on and printer-off runs. Command-period cancellation,
+  alert capture and two native gesture repetitions with negative controls
+  also passed. All used private disk-apps-922 clones on v02.28.
+* API compatibility used independent private output stores. The two
+  QuickDraw arms matched 80/80 fields after restoring the checked-in
+  catalogue and normalization files to the store. Two Event Manager
+  captures passed the offline repeatability check. Hardware agreement
+  remains unmeasured, so the overall QuickDraw report fails.
 
 ### Inspection and supporting interfaces
 
