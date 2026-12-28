@@ -68,7 +68,11 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
                 def read(address, length):
                     return client.diagnostic_read(address, length, deadline=deadline)
 
-                selection = finder_memory.read_selection(read, int(ptr, 16))
+                # Select the narrower VM-off range only from the leased
+                # emulator log. A low guest pointer alone is insufficient.
+                declined = re.search(r"^\[VM-STATE\] decision=declined disk-asked-for-VM "
+                                     r"\(#1897\)$", log, re.M) is not None
+                selection = finder_memory.read_selection(read, int(ptr, 16), vm_declined=declined)
         except finder_memory.SelectionUnknown as exc:
             # Only emit fixed categories. Never include a guest value or the
             # text of a transport or decoder exception in a CI transcript.

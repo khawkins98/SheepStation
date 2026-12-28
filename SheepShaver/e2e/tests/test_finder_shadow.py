@@ -57,7 +57,7 @@ def test_invalid_peer_and_epoch_fail_closed(guest, monkeypatch):
     (rpc.RpcRefusalError("secret"), "unavailable"),
 ])
 def test_failure_never_reports_empty(guest, monkeypatch, error, status):
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise error
     monkeypatch.setattr(finder_memory, "read_selection", fail)
     result = observation(guest, frame()).summary("secret")
@@ -70,7 +70,7 @@ def test_failure_never_reports_empty(guest, monkeypatch, error, status):
 def test_summary_redacts_names_and_ids(guest, monkeypatch, names, expected):
     value = finder_memory.Selection(100, tuple(
         finder_memory.Item(name, index + 16, True) for index, name in enumerate(names)))
-    monkeypatch.setattr(finder_memory, "read_selection", lambda *args: value)
+    monkeypatch.setattr(finder_memory, "read_selection", lambda *args, **kwargs: value)
     result = observation(guest, frame()).summary("App")
     assert result["exact_name"] is expected
     assert set(result) == {"source", "elapsed_ms", "status", "items", "selected", "exact_name"}
@@ -119,9 +119,19 @@ def test_direct_session_is_its_own_owner(guest, monkeypatch):
     ("unknown filename", "structure"),
 ])
 def test_failure_reason_is_a_fixed_category(guest, monkeypatch, detail, reason):
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise finder_memory.SelectionUnknown(detail)
     monkeypatch.setattr(finder_memory, "read_selection", fail)
     result = observation(guest, frame()).summary("App")
     assert result["reason"] == reason
     assert detail not in str(result) and "selected" not in result
+
+
+@pytest.mark.parametrize("prefix,expected", [("", True), ("guest: ", False)])
+def test_vm_declined_uses_host_decision(guest, monkeypatch, prefix, expected):
+    def decode(read, ptr, *, vm_declined):
+        assert vm_declined is expected
+        raise finder_memory.SelectionUnknown("unsupported array size")
+    guest.runner.action_with_log = lambda f: f(prefix + "[VM-STATE] decision=declined disk-asked-for-VM (#1897)\n")
+    monkeypatch.setattr(finder_memory, "read_selection", decode)
+    assert observation(guest, frame()).reason == "size"

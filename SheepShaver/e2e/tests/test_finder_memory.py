@@ -189,3 +189,19 @@ def test_name_must_fit_before_neighboring_child(distance):
 def test_bad_transport_payload(bad):
     with pytest.raises(SelectionUnknown):
         read_selection(lambda addr, size: bad, W)
+
+
+def test_vm_declined_requires_its_own_arena(monkeypatch):
+    import sys
+    module = sys.modules[__name__]
+    for i, key in enumerate(("R", "P", "T", "L", "J", "N")):
+        monkeypatch.setattr(module, key, 0x0EA00000 + i * 0x10000)
+    memory = Memory()
+    with pytest.raises(SelectionUnknown, match="pointer range"):
+        read_selection(memory, W)
+    assert read_selection(memory, W, vm_declined=True).items[0].selected
+    for invalid in (0x0E8FFFFE, 0x0EEFFFF0, 0x39000000):
+        memory.put(J, 0x24, invalid)
+        with pytest.raises(SelectionUnknown, match="pointer range"):
+            read_selection(memory, W, vm_declined=True)
+        assert all(address != invalid for address, _ in memory.calls)

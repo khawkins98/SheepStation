@@ -131,7 +131,8 @@ def passive_trials(driver, session, console, work, args, log):
                          and {i.name: i.catalog_id for i in items} == dict(zip(names, (16, 18, 20)))
                          and {i.name for i in items if i.selected} == expected)
             log(label=label, visible=sorted(expected), memory_matches=match,
-                status=obs.status if obs else "visual-only", elapsed_ms=obs.elapsed_ms if obs else None)
+                status=obs.status if obs else "visual-only", reason=obs.reason if obs else None,
+                elapsed_ms=obs.elapsed_ms if obs else None)
 
 
 def observe(session, work, args):
