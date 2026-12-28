@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -38,6 +39,7 @@ def test_itunes_completion_needs_second_song_and_no_banner(banner, footer, done)
     assert bench.itunes_complete(banner, footer) is done
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads libproc")
 def test_process_start_is_the_kernel_start_time():
     before = bench.process_start_epoch(os.getpid())
     assert before == bench.process_start_epoch(os.getpid())
