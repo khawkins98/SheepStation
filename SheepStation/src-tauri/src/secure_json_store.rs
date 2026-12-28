@@ -105,9 +105,9 @@ pub fn check_target_not_symlink(path: &Path, label: &str) -> Result<bool, String
 }
 
 /// Read a host-owned JSON file strictly: absolute path, non-symlinked parent
-/// and target, `O_NOFOLLOW | O_CLOEXEC`, `fstat` regular file / owner (`euid`
-/// or root) / non-group-or-world-writable / size bound, and bounded read.
-/// Returns `Ok(None)` when the file does not exist.
+/// and target, `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, `fstat` regular file /
+/// owner (`euid` or root) / non-group-or-world-writable / size bound, and
+/// bounded read. Returns `Ok(None)` when the file does not exist.
 pub fn read_secure_json_string(
     path: &Path,
     max_bytes: u64,
@@ -132,7 +132,7 @@ pub fn read_secure_json_string(
 
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)
         .map_err(|e| format!("failed to open {label}: {e}"))?;
     let meta = file

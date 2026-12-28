@@ -1019,11 +1019,12 @@ void HybridBroker::run_session_worker(std::shared_ptr<Session> s,
 	std::string worker_param = std::string("WORKER_BIN=") + real_bin;
 	bool use_interp = use_interpreter_;
 
-	/* Avoid mutating or closing sv[1] directly as HYBRID_WORKER_FD under
-	 * POSIX_SPAWN_CLOEXEC_DEFAULT: if socketpair happened to pick fd 3, duplicate
-	 * it above fd 3 first so adddup2 has distinct src/dst and clears FD_CLOEXEC
-	 * on fd 3 while POSIX_SPAWN_CLOEXEC_DEFAULT closes the temporary fd. */
-	if (sv[1] == HYBRID_WORKER_FD) {
+	/* Avoid mutating or overwriting sv[1] under POSIX_SPAWN_CLOEXEC_DEFAULT:
+	 * if socketpair landed on 0..HYBRID_WORKER_FD (e.g. a GUI app with closed
+	 * stdio, or fd 3 directly), duplicate it above HYBRID_WORKER_FD first so
+	 * addopen("/dev/null") cannot clobber it and adddup2 has distinct src/dst
+	 * while clearing FD_CLOEXEC on fd 3. */
+	if (sv[1] <= HYBRID_WORKER_FD) {
 		int moved = ::fcntl(sv[1], F_DUPFD_CLOEXEC, HYBRID_WORKER_FD + 1);
 		if (moved < 0) {
 			::close(sv[0]);

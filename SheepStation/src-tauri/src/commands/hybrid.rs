@@ -29,11 +29,13 @@ where
 #[tauri::command]
 pub async fn set_hybrid_enabled(enabled: bool) -> Result<HybridPolicyView, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
+        // Validate the approval store before mutating host-services.json so a
+        // corrupt hybrid-approvals.json never leaves hybrid.enabled flipped on error.
+        let policy_path = hybrid_approvals::resolve_default_path().map_err(CommandError::from)?;
+        let mut view = hybrid_approvals::load_policy(&policy_path).map_err(CommandError::from)?;
         let cfg_path = host_services::resolve_default_path().map_err(CommandError::from)?;
         let cfg = host_services::set_hybrid_enabled_at_path(&cfg_path, enabled)
             .map_err(CommandError::from)?;
-        let policy_path = hybrid_approvals::resolve_default_path().map_err(CommandError::from)?;
-        let mut view = hybrid_approvals::load_policy(&policy_path).map_err(CommandError::from)?;
         view.hybrid_enabled = cfg.hybrid.enabled;
         Ok(view)
     })
