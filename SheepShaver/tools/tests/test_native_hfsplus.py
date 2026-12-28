@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import plistlib
 import struct
 import subprocess
 import tempfile
@@ -51,6 +52,173 @@ def product_fixture(path, *, ddm_size=512, ddm_blocks=64, replicated_counts=None
     path.write_bytes(image)
 
 
+def info_entry(image, disk, mount=None):
+    """One attachment as macOS 27 reports it for our own attach flags."""
+    volume = {"content-hint": "Apple_HFS", "dev-entry": f"{disk}s2"}
+    if mount is not None:
+        volume["mount-point"] = str(mount)
+    return {"diskimages2": False, "hdid-pid": 10746, "image-path": str(image),
+            "system-entities": [
+                {"content-hint": "Apple_partition_scheme", "dev-entry": disk},
+                {"content-hint": "Apple_partition_map", "dev-entry": f"{disk}s1"},
+                volume]}
+
+
+def info_plist(*entries):
+    return plistlib.dumps({"framework": "704", "images": list(entries)}).decode()
+
+
+class NativeHfsPlusOwnershipTest(unittest.TestCase):
+    """detach must act on the device that holds our image now, never on a recorded number."""
+
+    STEPS = [
+        ["/usr/bin/hdiutil", "detach", "/dev/disk13"],
+        ["/usr/bin/hdiutil", "detach", "-force", "/dev/disk13"],
+        ["/usr/sbin/diskutil", "unmountDisk", "force", "/dev/disk13"],
+        ["/usr/bin/hdiutil", "detach", "/dev/disk13"],
+    ]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.image = self.root / "x.dsk"
+        self.mount = self.root / "volume"
+        self.state = self.root / "mount.json"
+
+    def ours(self, disk="/dev/disk13", mounted=True):
+        return info_entry(self.image, disk, self.mount if mounted else None)
+
+    @staticmethod
+    def other(disk):
+        return info_entry("/ss-other/y.dmg", disk, "/Volumes/Y")
+
+    def detach(self, recorded, *replies, busy=0, processes="", error="Resource busy"):
+        """Run detach against successive `hdiutil info` replies, the last one repeating.
+
+        Returns (error or None, device commands issued, record kept)."""
+        self.state.write_text(json.dumps({
+            "version": 1, "image": str(self.image), "mountpoint": str(self.mount),
+            "device": recorded, "phase": "mounted" if recorded else "attaching"}))
+        replies = list(replies)
+        issued = []
+
+        def run(argv):
+            if argv[0].endswith("/ps"):
+                return processes
+            if "info" in argv:
+                reply = replies.pop(0) if len(replies) > 1 else replies[0]
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+            issued.append(argv)
+            if len(issued) <= busy:
+                raise native.NativeHfsError(f"hdiutil: couldn't eject: {error}")
+            return ""
+
+        failure = None
+        with mock.patch.object(native, "_darwin"), \
+                mock.patch.object(native, "_run", side_effect=run):
+            try:
+                native.detach(self.state)
+            except native.NativeHfsError as exc:
+                failure = str(exc)
+        return failure, issued, self.state.exists()
+
+    def test_detaches_the_device_our_image_is_on_now(self):
+        for recorded in ("/dev/disk13", "", "/dev/disk4"):
+            with self.subTest(recorded=recorded):
+                self.assertEqual(self.detach(recorded, info_plist(self.ours())),
+                                 (None, self.STEPS[:1], False))
+
+    def test_recorded_number_reused_by_another_image_is_never_touched(self):
+        reattached = info_plist(self.other("/dev/disk4"), self.ours())
+        self.assertEqual(self.detach("/dev/disk4", reattached), (None, self.STEPS[:1], False))
+        absent = info_plist(self.other("/dev/disk4"))
+        self.assertEqual(self.detach("/dev/disk4", absent), (None, [], False))
+
+    def test_nothing_attached_clears_the_record(self):
+        for recorded in ("", "/dev/disk4"):
+            with self.subTest(recorded=recorded):
+                self.assertEqual(self.detach(recorded, info_plist()), (None, [], False))
+
+    def test_unmounted_image_is_ours_only_on_its_recorded_device(self):
+        unmounted = info_plist(self.ours(mounted=False))
+        self.assertEqual(self.detach("/dev/disk13", unmounted), (None, self.STEPS[:1], False))
+        failure, issued, kept = self.detach("/dev/disk4", unmounted)
+        self.assertIn("ownership is uncertain", failure)
+        self.assertEqual((issued, kept), ([], True))
+
+    def test_uncertain_ownership_touches_nothing_and_keeps_the_record(self):
+        elsewhere = info_entry(self.image, "/dev/disk13", "/Volumes/X")
+        foreign = info_entry("/ss-other/y.dmg", "/dev/disk9", self.mount)
+        for why, reply in {
+            "info failed": native.NativeHfsError("hdiutil info failed"),
+            "not a plist": "hdiutil: Resource temporarily unavailable",
+            "broken xml": "<?xml version='1.0'?><plist><dict>",
+            "no images list": plistlib.dumps({}).decode(),
+            "mounted elsewhere": info_plist(elsewhere),
+            "another image at our mountpoint": info_plist(foreign),
+            "attached twice": info_plist(self.ours(), self.ours("/dev/disk14")),
+            "attachment without its image": info_plist({"system-entities": []}),
+        }.items():
+            for recorded in ("", "/dev/disk4"):
+                with self.subTest(why=why, recorded=recorded):
+                    failure, issued, kept = self.detach(recorded, reply)
+                    self.assertIn("ownership is uncertain", failure or "")
+                    self.assertEqual((issued, kept), ([], True))
+
+    def test_unfinished_attach_blocks_absence_but_not_ownership(self):
+        processes = "/sbin/launchd\n/usr/bin/hdiutil attach -readwrite /x.dsk\n"
+        failure, issued, kept = self.detach("", info_plist(), processes=processes)
+        self.assertIn("ownership is uncertain", failure or "")
+        self.assertEqual((issued, kept), ([], True))
+        self.assertEqual(self.detach("", info_plist(self.ours()), processes=processes),
+                         (None, self.STEPS[:1], False))
+        self.assertEqual(
+            self.detach("", info_plist(), processes="vim hdiutil attach\nhdiutil info\n"),
+            (None, [], False))
+
+    def test_unlisted_live_mountpoint_blocks_absence(self):
+        with mock.patch.object(native, "_mountpoint_is_free", return_value=False, create=True):
+            failure, issued, kept = self.detach("", info_plist())
+        self.assertIn("ownership is uncertain", failure or "")
+        self.assertEqual((issued, kept), ([], True))
+
+    def test_busy_device_escalates_in_bounded_steps(self):
+        # hdiutil was measured to drop the mountpoint while it kept the busy device.
+        unmounted = info_plist(self.ours(mounted=False))
+        for recorded in ("/dev/disk13", ""):
+            with self.subTest(recorded=recorded):
+                self.assertEqual(self.detach(recorded, info_plist(self.ours()), busy=1),
+                                 (None, self.STEPS[:2], False))
+                self.assertEqual(
+                    self.detach(recorded, info_plist(self.ours()), unmounted, busy=2),
+                    (None, self.STEPS, False))
+        failure, issued, kept = self.detach("/dev/disk13", info_plist(self.ours()), busy=3)
+        self.assertIn("ownership is uncertain", failure)
+        self.assertEqual((issued, kept), (self.STEPS[:3], True))
+
+    def test_non_busy_detach_error_is_not_forced(self):
+        failure, issued, kept = self.detach("/dev/disk13", info_plist(self.ours()), busy=1,
+                                            error="permission denied")
+        self.assertIn("permission denied", failure)
+        self.assertEqual((issued, kept), (self.STEPS[:1], True))
+
+    def test_each_escalation_step_needs_fresh_proof(self):
+        ours = info_plist(self.ours())
+        for why, lost, gone in (
+                ("number reused", info_plist(self.other("/dev/disk13")), True),
+                ("image moved", info_plist(self.ours("/dev/disk14")), False),
+                ("info failed", native.NativeHfsError("hdiutil info failed"), False)):
+            for held in (1, 2, 3):
+                with self.subTest(why=why, held=held):
+                    failure, issued, kept = self.detach(
+                        "/dev/disk13", *[ours] * held, lost, busy=2)
+                    self.assertEqual(issued, self.STEPS[:held])
+                    self.assertEqual((failure is None, kept), (gone, not gone))
+
+
 class NativeHfsPlusFaultTest(unittest.TestCase):
     def test_native_build_lock_serializes_concurrent_builds(self):
         active = 0
@@ -97,7 +265,7 @@ class NativeHfsPlusFaultTest(unittest.TestCase):
                                          "mountpoint": str(mount.resolve()), "device": "",
                                          "phase": "attaching"}))
             plist = subprocess.run(["/usr/bin/python3", "-c",
-                "import plistlib,sys;sys.stdout.buffer.write(plistlib.dumps({'images':[{'image-path':[sys.argv[1]],'system-entities':[{'dev-entry':'/dev/disk77'},{'dev-entry':'/dev/disk77s2','mount-point':sys.argv[2]}]}]}))",
+                "import plistlib,sys;sys.stdout.buffer.write(plistlib.dumps({'images':[{'image-path':sys.argv[1],'system-entities':[{'dev-entry':'/dev/disk77'},{'dev-entry':'/dev/disk77s2','mount-point':sys.argv[2]}]}]}))",
                 str(image.resolve()), str(mount.resolve())], capture_output=True, check=True, timeout=120).stdout.decode()
             calls = []
             def run(argv):
@@ -107,54 +275,6 @@ class NativeHfsPlusFaultTest(unittest.TestCase):
                 native.detach(state)
             self.assertIn(["/usr/bin/hdiutil", "detach", "/dev/disk77"], calls)
             self.assertFalse(state.exists())
-
-    def test_exact_busy_device_uses_bounded_forced_detach(self):
-        calls = []
-
-        def run(argv):
-            calls.append(argv)
-            if argv == ["/usr/bin/hdiutil", "detach", "/dev/disk77"]:
-                raise native.NativeHfsError("hdiutil: couldn't eject disk77 - Resource busy")
-            return ""
-
-        with mock.patch.object(native, "_run", side_effect=run):
-            native._detach_exact_device("/dev/disk77")
-        self.assertEqual(calls, [
-            ["/usr/bin/hdiutil", "detach", "/dev/disk77"],
-            ["/usr/bin/hdiutil", "detach", "-force", "/dev/disk77"],
-        ])
-
-    def test_non_busy_detach_error_is_not_forced(self):
-        calls = []
-
-        def run(argv):
-            calls.append(argv)
-            raise native.NativeHfsError("permission denied")
-
-        with mock.patch.object(native, "_run", side_effect=run), \
-                self.assertRaisesRegex(native.NativeHfsError, "permission denied"):
-            native._detach_exact_device("/dev/disk77")
-        self.assertEqual(calls, [["/usr/bin/hdiutil", "detach", "/dev/disk77"]])
-
-    def test_repeated_busy_device_is_unmounted_then_detached_exactly(self):
-        calls = []
-
-        def run(argv):
-            calls.append(argv)
-            if argv[:3] == ["/usr/bin/hdiutil", "detach", "-force"]:
-                raise native.NativeHfsError("Resource busy")
-            if argv == ["/usr/bin/hdiutil", "detach", "/dev/disk77"] and len(calls) == 1:
-                raise native.NativeHfsError("Resource busy")
-            return ""
-
-        with mock.patch.object(native, "_run", side_effect=run):
-            native._detach_exact_device("/dev/disk77")
-        self.assertEqual(calls, [
-            ["/usr/bin/hdiutil", "detach", "/dev/disk77"],
-            ["/usr/bin/hdiutil", "detach", "-force", "/dev/disk77"],
-            ["/usr/sbin/diskutil", "unmountDisk", "force", "/dev/disk77"],
-            ["/usr/bin/hdiutil", "detach", "/dev/disk77"],
-        ])
 
     def test_state_write_and_detach_failure_retains_identity(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -184,6 +304,9 @@ class NativeHfsPlusFaultTest(unittest.TestCase):
                     raise native.NativeHfsError("injected copy failure")
                 if "detach" in argv:
                     raise native.NativeHfsError("injected exact-device detach failure")
+                if "info" in argv:
+                    return info_plist(info_entry(image.resolve(), "/dev/disk91",
+                                                 (root / "volume").resolve()))
                 return ""
             with mock.patch.object(native, "create", side_effect=create), \
                     mock.patch.object(native, "verify"), \
@@ -221,7 +344,7 @@ class NativeHfsPlusFaultTest(unittest.TestCase):
             state = root / "private" / "mount.json"
             live_plist = subprocess.run(
                 ["/usr/bin/python3", "-c",
-                 "import plistlib,sys;sys.stdout.buffer.write(plistlib.dumps({'images':[{'image-path':[sys.argv[1]],'system-entities':[{'dev-entry':'/dev/disk88'}]}]}))",
+                 "import plistlib,sys;sys.stdout.buffer.write(plistlib.dumps({'images':[{'image-path':sys.argv[1],'system-entities':[{'dev-entry':'/dev/disk88'}]}]}))",
                  str(image.resolve())],
                 capture_output=True, check=True, timeout=60,
             ).stdout.decode()
