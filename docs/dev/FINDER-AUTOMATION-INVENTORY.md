@@ -200,6 +200,22 @@ needs paired live verification on #289.
   selection and slider pixel mismatch). Command-period cancellation,
   alert capture and two native gesture repetitions with negative controls
   also passed. All used private disk-apps-922 clones on v02.28.
+* The PowerBook journey and PowerMac desktop control passed on private
+  disk-apps-922 clones (9.2.2, v02.28, VM started). Four distinct battery
+  renders, Energy Saver, System Profiler, a new PMU reset followed by
+  desktop readiness and clean powerdown were observed. Earlier attempts
+  reached a wrong window, missed the menu or signaled the launcher. See
+  `test_powerbook_panels` for ownership, reset ordering and signal routing.
+* Private VDE on the same medium passed AppleTalk Echo across Restart
+  (163848.60414), TCP recovery after replacing the switch and multicast
+  leave and rejoin across Restart. Launch verification now requires the
+  explicit clipboard isolation argument. Reusing the old console after a
+  same-PID reset failed closed. The second challenge uses a new attachment.
+  See `test_net_vde_922` and `test_session` for launch and epoch controls.
+* Finder at 640x480x32 VM-on passed Standard and Rage 128 in a single
+  control and treatment pair. QuickDraw patterned-fill measurement also
+  completed one Finder cycle each with acceleration on and off. These
+  functional checks under load do not qualify benchmark timings.
 * API compatibility used independent private output stores. The two
   QuickDraw arms matched 80/80 fields after restoring the checked-in
   catalogue and normalization files to the store. Two Event Manager
