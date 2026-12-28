@@ -153,7 +153,7 @@ jobs:
     if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, contabo]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The self-hosted runner has clang preinstalled (unprivileged, no sudo)
       # so this is a no-op there; hosted runners still need it fresh.
       - name: Install clang
