@@ -457,7 +457,12 @@ def _await_save_dialog(vnc: Vnc, path: Path, timeout: float = 20.0) -> str:
         vnc.capture(str(path))
         text = _ocr(path)
         folded = text.casefold()
+        if time.monotonic() >= deadline:
+            break
         if ("save" in folded and "template" in folded) or _save_panel_labels(path):
+            # A late OCR result no longer authorizes typing in this dialog.
+            if time.monotonic() >= deadline:
+                break
             path.with_suffix(".ocr.txt").write_text(text)
             return text
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
