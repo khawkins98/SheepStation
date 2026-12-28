@@ -1597,35 +1597,51 @@ fn force_stop_leaves_a_well_behaved_child_to_its_own_exit() {
 }
 
 #[test]
-fn force_stop_escalation_never_reaches_a_replaced_run() {
+fn force_stop_still_kills_the_same_child_after_an_in_place_restart() {
+    use std::os::unix::process::ExitStatusExt;
+    with_force_stop_state(|root, state, vm_id| {
+        let child = spawn_with_term_trap(root, "restarted", "");
+        let lease = vm::lock_storage(vm_id).unwrap();
+        state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
+        let escalation = force_stop_vm_for_state(vm_id, state).unwrap().unwrap();
+
+        // Same process, new generation: the guest restarted in place.
+        state.running.lock().unwrap()[vm_id].run_id.store(2, Ordering::Release);
+        assert!(
+            force_stop_vm_for_state(vm_id, state).unwrap().is_none(),
+            "one escalation per child, not per generation"
+        );
+        escalation.run(state, Duration::ZERO);
+        let status = exit_within(state, vm_id, Duration::from_secs(3))
+            .expect("an in-place Restart must not cancel the kill");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    });
+}
+
+#[test]
+fn force_stop_escalation_never_reaches_a_new_child() {
     with_force_stop_state(|root, state, vm_id| {
         let child = spawn_with_term_trap(root, "first", "");
         let lease = vm::lock_storage(vm_id).unwrap();
         state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
         let first = force_stop_vm_for_state(vm_id, state).unwrap().unwrap();
 
-        // Same process, new generation: the guest restarted in place.
-        state.running.lock().unwrap()[vm_id].run_id.store(2, Ordering::Release);
-        first.run(state, Duration::ZERO);
-        assert!(
-            exit_within(state, vm_id, Duration::from_millis(200)).is_none(),
-            "a same-PID Restart is a new run"
-        );
-        let second = force_stop_vm_for_state(vm_id, state).unwrap();
-        let second = second.expect("a new run arms its own escalation");
-
-        // New process under the same Mac.
         let mut old = state.running.lock().unwrap().remove(vm_id).unwrap();
         let _ = unsafe { libc::kill(-(old.child.id() as libc::pid_t), libc::SIGKILL) };
         old.child.wait().unwrap();
         drop(old);
+        // The same run id proves that it is the child, not a number, that is compared.
         let child = spawn_with_term_trap(root, "second", "");
         let lease = vm::lock_storage(vm_id).unwrap();
-        state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 2));
-        second.run(state, Duration::ZERO);
+        state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
+        first.run(state, Duration::ZERO);
         assert!(
             exit_within(state, vm_id, Duration::from_millis(200)).is_none(),
-            "a different child must survive even under the same run id"
+            "a new child must survive the old child's escalation"
+        );
+        assert!(
+            force_stop_vm_for_state(vm_id, state).unwrap().is_some(),
+            "a new child arms its own escalation"
         );
     });
 }
@@ -1638,11 +1654,12 @@ fn an_engine_killed_by_a_signal_before_admission_is_reported_but_a_force_stop_is
             child.wait().unwrap();
             let mut rv = make_running_vm(child, vm::lock_storage(vm_id).unwrap(), run_id);
             rv.managed_by_sheep = true;
-            state.running.lock().unwrap().insert(vm_id.into(), rv);
             if force_stopped {
-                state.inspector.lock().unwrap().entry(vm_id.into()).or_default().force_stop_run =
-                    Some(run_id);
+                let mut states = state.inspector.lock().unwrap();
+                states.entry(vm_id.into()).or_default().force_stopped_child =
+                    Some(Arc::clone(&rv.run_id));
             }
+            state.running.lock().unwrap().insert(vm_id.into(), rv);
             let events = refresh_running_vms(&mut state.running.lock().unwrap(), &state.inspector);
             assert_eq!(events.len(), 1);
             state.inspector.lock().unwrap()[vm_id].admission_timeout.clone()

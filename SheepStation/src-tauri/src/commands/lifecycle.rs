@@ -1663,17 +1663,20 @@ pub(crate) fn request_guest_restart_for_state(id: &str, state: &AppState) -> Res
 /// its own KILL. Shorter would cut off the NVRAM drain of an engine that is still stopping.
 pub(crate) const FORCE_STOP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The one run a Force Stop may still have to kill. Naming the run, not just a PID, is what keeps
-/// a late SIGKILL away from a Mac that was started again in the meantime.
+/// The one child a Force Stop may still have to kill.
+///
+/// `child` is the `RunningVm::run_id` allocation, compared by address. Each launch makes a new one
+/// and an in-place Restart only changes the number inside it, so it names the supervised child: a
+/// Restart does not cancel the kill, and a Mac started again is never hit, even if macOS gave the
+/// new process the old PID.
 #[derive(Debug)]
 pub(crate) struct ForceStopEscalation {
     id: String,
-    run_id: u64,
-    child_pid: u32,
+    child: Arc<AtomicU64>,
 }
 
 impl ForceStopEscalation {
-    /// Wait out `grace`, then kill the run if it is still the supervised one. Blocks the calling
+    /// Wait out `grace`, then kill the child if it is still the supervised one. Blocks the calling
     /// thread, but holds `state.running` only for the final check and signal.
     pub(crate) fn run(self, state: &AppState, grace: std::time::Duration) {
         std::thread::sleep(grace);
@@ -1683,14 +1686,12 @@ impl ForceStopEscalation {
             // here holds a child nobody has reaped, so its PID cannot have been reused.
             let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
             if let Some(vm) = running.get_mut(&self.id) {
-                if vm.run_id.load(Ordering::Acquire) == self.run_id
-                    && vm.child.id() == self.child_pid
-                {
+                if Arc::ptr_eq(&vm.run_id, &self.child) {
                     eprintln!(
                         "[LIFECYCLE] '{}' ignored Force Stop for {}s; sending SIGKILL to run {}",
                         self.id,
                         grace.as_secs(),
-                        self.run_id
+                        self.child.load(Ordering::Acquire)
                     );
                     send_quit_signal_to_vm(Some(&self.id), vm, true);
                 }
@@ -1702,7 +1703,7 @@ impl ForceStopEscalation {
 }
 
 /// Send SIGTERM. Returns the escalation the caller must run, or `None` when an earlier Force Stop
-/// of this same run already has one pending.
+/// of this same child already has one pending.
 pub(crate) fn force_stop_vm_for_state(
     id: &str,
     state: &AppState,
@@ -1727,19 +1728,17 @@ pub(crate) fn force_stop_vm_for_state(
         #[cfg(not(unix))]
         let sent = send_vm_signal(vm.child.id(), 0, "force stop this Mac");
         sent.map(|()| {
-            let run_id = vm.run_id.load(Ordering::Acquire);
             // Lock ordering: `running` before `inspector`, as in `refresh_running_vms_collecting`.
             let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
             let already_pending = states
                 .entry(id.to_string())
                 .or_default()
-                .force_stop_run
-                .replace(run_id)
-                == Some(run_id);
+                .force_stopped_child
+                .replace(Arc::clone(&vm.run_id))
+                .is_some_and(|earlier| Arc::ptr_eq(&earlier, &vm.run_id));
             (!already_pending).then(|| ForceStopEscalation {
                 id: id.to_string(),
-                run_id,
-                child_pid: vm.child.id(),
+                child: Arc::clone(&vm.run_id),
             })
         })
     };
@@ -1770,7 +1769,7 @@ pub(crate) fn force_stop_vm_escalating(
         // SIGTERM did go out. Forget the pending mark so another Force Stop can try again.
         eprintln!("[LIFECYCLE] no force-stop escalation for '{id}': {error}");
         let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
-        states.entry(id.to_string()).or_default().force_stop_run = None;
+        states.entry(id.to_string()).or_default().force_stopped_child = None;
     }
     Ok(())
 }
