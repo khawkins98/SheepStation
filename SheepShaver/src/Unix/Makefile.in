@@ -53,11 +53,19 @@ LIBS += @SHEEPSSL_LIBS@
 # SheepStation PDF printer (Issue #13): always built (independent of SheepSSL).
 PRINTER_SRCS = ../printer/printer_policy.cpp ../printer/printer_lpd.cpp
 
-# SHEEP-WEBVIEW v1.0 host broker and signed WKWebView helper (macOS only).
+# Hybrid Applications 1.0 host broker / signed Seatbelt JSC worker and
+# SHEEP-WEBVIEW v1.0 host broker / signed WKWebView helper (macOS only).
 ifeq ($(shell uname -s),Darwin)
+HYBRID_SRCS = ../hybrid_broker.cpp ../hybrid_approval.cpp
+HYBRID_WORKER_EXE = sheepstation-hybrid-worker
+HYBRID_WORKER_SB = hybrid_worker.sb
 WEBVIEW_SRCS = ../webview_broker.cpp
 WEBVIEW_HELPER_EXE = sheepstation-web-helper
+LIBS += -framework Security -framework CoreFoundation
 else
+HYBRID_SRCS =
+HYBRID_WORKER_EXE =
+HYBRID_WORKER_SB =
 WEBVIEW_SRCS =
 WEBVIEW_HELPER_EXE =
 endif
@@ -76,7 +84,7 @@ XPLAT_SRCS = ../CrossPlatform/vm_alloc.cpp ../CrossPlatform/sigsegv.cpp ../Cross
 
 ## Files
 SRCS = ../main.cpp main_unix.cpp ati_pm4_runtime.cpp newworld_bus_wiring.cpp machine_restart.cpp unix_lifecycle.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp sys_unix.cpp \
-    ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../guest_settings_bridge.cpp ../guest_agent_bridge.cpp ../host_service.cpp ../webview_bridge.cpp ../host_shm_surface.cpp ../host_helper_supervisor.cpp ../ui_introspect.cpp ../seamless_regions.cpp ../disk_repair.cpp ../name_registry.cpp \
+    ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../guest_settings_bridge.cpp ../guest_agent_bridge.cpp ../host_service.cpp ../hybrid_bridge.cpp ../webview_bridge.cpp ../host_shm_surface.cpp ../host_helper_supervisor.cpp ../ui_introspect.cpp ../seamless_regions.cpp ../disk_repair.cpp ../name_registry.cpp \
     ../machine/machine_profile.cpp ../machine/pseudo_kernel.cpp ../machine/pk_device_tree.cpp ../machine/pk_diagnostics.cpp \
     ../machine/nk_dr_boundary_state.cpp ../machine/nk_dr_boundary_observer.cpp \
     ../machine/virt_clock.cpp ../machine/event_sched.cpp ../machine/guest_clock.cpp ../machine/vm_snapshot.cpp \
@@ -141,12 +149,12 @@ SRCS = ../main.cpp main_unix.cpp ati_pm4_runtime.cpp newworld_bus_wiring.cpp mac
     about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp rpc_server.cpp \
     vm_snapshot_runtime.cpp \
     sshpty.c strlcpy.c $(XPLAT_SRCS) $(SYSSRCS) $(CPUSRCS) $(IJIT_OWNER_SRCS) $(XLATE_LEAF_SRCS) \
-    $(SLIRP_SRCS) $(SHEEPSSL_POLICY_SRCS) $(SHEEPSSL_SRCS) $(PRINTER_SRCS) $(WEBVIEW_SRCS)
+    $(SLIRP_SRCS) $(SHEEPSSL_POLICY_SRCS) $(SHEEPSSL_SRCS) $(PRINTER_SRCS) $(HYBRID_SRCS) $(WEBVIEW_SRCS)
 APP = SheepShaver
 APP_EXE = $(APP)$(EXEEXT)
 APP_APP = $(APP).app
 
-PROGS = $(APP_EXE) $(WEBVIEW_HELPER_EXE)
+PROGS = $(APP_EXE) $(HYBRID_WORKER_EXE) $(WEBVIEW_HELPER_EXE)
 ifeq ($(STANDALONE_GUI),yes)
 GUI_APP = SheepShaverGUI
 GUI_APP_EXE = $(GUI_APP)$(EXEEXT)
@@ -233,10 +241,26 @@ $(APP_EXE): $(OBJ_DIR) $(OBJS)
 	$(BLESS) $(APP_EXE)
 
 ifeq ($(shell uname -s),Darwin)
+# Copy hybrid_worker.sb as part of building sheepstation-hybrid-worker instead of
+# listing it as a standalone target: VPATH includes '..', which would resolve a
+# bare hybrid_worker.sb target to ../hybrid_worker.sb and drop the copy rule.
+$(HYBRID_WORKER_EXE): ../hybrid_worker.cpp ../include/hybrid_abi.h ../include/hybrid_broker.h ../hybrid_worker.entitlements ../hybrid_worker.sb | hybrid-worker-sb
+	$(REPRO_LINK_ENV) $(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -I../include \
+	    -framework JavaScriptCore -o $@ $<
+	codesign --force --sign - --options runtime --entitlements ../hybrid_worker.entitlements $@
+
 $(WEBVIEW_HELPER_EXE): ../webview_helper.mm ../host_shm_surface.cpp ../include/host_shm_surface.h ../include/host_helper_supervisor.h ../include/host_guest_mem.h ../include/webview_abi.h ../include/webview_broker_iface.h ../include/webview_broker.h ../webview_helper.entitlements
 	$(REPRO_LINK_ENV) $(CXX) -std=c++17 -O2 -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -I../include \
 	    -framework AppKit -framework WebKit -framework CoreGraphics -o $@ ../webview_helper.mm ../host_shm_surface.cpp
 	codesign --force --sign - --options runtime --entitlements ../webview_helper.entitlements $@
+
+# Use a .PHONY rule so VPATH (which includes '..') never resolves a bare
+# hybrid_worker.sb target to ../hybrid_worker.sb and drops the copy.
+# Keeping the copy in this single rule avoids parallel cp races.
+.PHONY: hybrid-worker-sb
+all: hybrid-worker-sb
+hybrid-worker-sb: ../hybrid_worker.sb
+	@if [ ! -f "$(HYBRID_WORKER_SB)" ] || [ "$<" -nt "$(HYBRID_WORKER_SB)" ]; then cp -f "$<" "$(HYBRID_WORKER_SB)"; fi
 endif
 
 $(GUI_APP_EXE): $(OBJ_DIR) $(GUI_OBJS)
@@ -293,7 +317,7 @@ uninstall:
 	rmdir $(DESTDIR)$(datadir)/$(APP)
 
 clean:
-	rm -f $(PROGS) $(OBJ_DIR)/* core* *.core *~ *.bak ui/*~ ui/*.bak ppc-execute-impl.cpp g_resource.cpp
+	rm -f $(PROGS) $(HYBRID_WORKER_SB) $(OBJ_DIR)/* core* *.core *~ *.bak ui/*~ ui/*.bak ppc-execute-impl.cpp g_resource.cpp
 	rm -f $(OBJ_DIR)/*.d
 	rm -f ppc_asm.out.s
 	rm -rf $(APP_APP) $(GUI_APP_APP)
@@ -534,14 +558,17 @@ $(OBJ_DIR)/vm_snapshot_runtime.o: vm_snapshot_runtime.cpp ../include/vm_snapshot
 $(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/guest_settings_bridge.h ../guest_agent_bridge.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h rpc.h
 $(OBJ_DIR)/guest_agent_bridge.o: ../guest_agent_bridge.cpp ../guest_agent_bridge.h ../guest_ptr_bounds.h ../include/vm_guest_buffer.h
 $(OBJ_DIR)/host_service.o: ../host_service.cpp ../include/host_service.h
+$(OBJ_DIR)/hybrid_bridge.o: ../hybrid_bridge.cpp ../include/hybrid_bridge.h ../include/hybrid_abi.h ../include/hybrid_broker_iface.h ../include/host_policy.h ../include/host_guest_mem.h ../include/host_service.h ../include/unclassic_sessions_mem.h
+$(OBJ_DIR)/hybrid_approval.o: ../hybrid_approval.cpp ../include/hybrid_approval.h
+$(OBJ_DIR)/hybrid_broker.o: ../hybrid_broker.cpp ../include/hybrid_broker.h ../include/hybrid_approval.h ../include/hybrid_abi.h ../include/hybrid_broker_iface.h ../include/host_helper_supervisor.h
 $(OBJ_DIR)/host_shm_surface.o: ../host_shm_surface.cpp ../include/host_shm_surface.h ../include/host_guest_mem.h
 $(OBJ_DIR)/host_helper_supervisor.o: ../host_helper_supervisor.cpp ../include/host_helper_supervisor.h
-# Compile shared host-supervisor and WebView broker units with -std=c++17 so
-# the rest of SheepShaver keeps its configured C++ standard.
-$(OBJ_DIR)/host_shm_surface.o $(OBJ_DIR)/host_helper_supervisor.o $(OBJ_DIR)/webview_broker.o: CXXFLAGS += -std=c++17
+# Compile shared host-supervisor, Hybrid broker/approval, and WebView broker units
+# with -std=c++17 so the rest of SheepShaver keeps its configured C++ standard.
+$(OBJ_DIR)/host_shm_surface.o $(OBJ_DIR)/host_helper_supervisor.o $(OBJ_DIR)/hybrid_broker.o $(OBJ_DIR)/hybrid_approval.o $(OBJ_DIR)/webview_broker.o: CXXFLAGS += -std=c++17
 $(OBJ_DIR)/webview_bridge.o: ../webview_bridge.cpp ../include/webview_bridge.h ../include/webview_abi.h ../include/webview_broker_iface.h ../include/host_policy.h ../include/host_guest_mem.h ../include/host_service.h ../include/unclassic_sessions_mem.h
 $(OBJ_DIR)/webview_broker.o: ../webview_broker.cpp ../include/webview_broker.h ../include/webview_abi.h ../include/webview_broker_iface.h ../include/host_guest_mem.h ../include/host_shm_surface.h ../include/host_helper_supervisor.h
-$(OBJ_DIR)/emul_op.o: ../emul_op.cpp ../guest_agent_bridge.h ../include/host_service.h ../include/host_guest_mem.h ../include/host_shm_surface.h ../include/host_helper_supervisor.h ../include/webview_bridge.h ../include/webview_abi.h ../include/webview_broker_iface.h ../include/webview_broker.h ../include/hle_guest_span.h
+$(OBJ_DIR)/emul_op.o: ../emul_op.cpp ../guest_agent_bridge.h ../include/host_service.h ../include/host_guest_mem.h ../include/host_shm_surface.h ../include/host_helper_supervisor.h ../include/hybrid_bridge.h ../include/hybrid_abi.h ../include/hybrid_broker_iface.h ../include/hybrid_broker.h ../include/hybrid_approval.h ../include/webview_bridge.h ../include/webview_abi.h ../include/webview_broker_iface.h ../include/webview_broker.h ../include/hle_guest_span.h
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
 $(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp
 $(OBJ_DIR)/pk_diagnostics.o: ../machine/pk_diagnostics.cpp ../machine/pk_diagnostics.h ../include/pseudo_kernel.h ../include/pk_vec_state.h
