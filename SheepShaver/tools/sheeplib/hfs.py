@@ -1005,12 +1005,12 @@ def _check_ati_classic_hfs(vol: HfsVolume) -> AtiExtensionStatus | None:
     )
 
 
-def _load_tools_module(name: str):
+def _load_diagnostics_module(name: str):
     existing = sys.modules.get(name)
     if existing is not None:
         return existing
     import importlib.util
-    mod_path = Path(__file__).resolve().parent.parent / f"{name}.py"
+    mod_path = Path(__file__).resolve().parent.parent / "diagnostics" / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name, mod_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {mod_path}")
@@ -1021,7 +1021,7 @@ def _load_tools_module(name: str):
 
 
 def _check_ati_hfsplus(path: Path, part_start_blk: int, part_blk_cnt: int) -> AtiExtensionStatus | None:
-    plus = _load_tools_module("ns_hfs_disk_receipt")
+    plus = _load_diagnostics_module("ns_hfs_disk_receipt")
     from . import hfsplus_rom
 
     reader = plus.Reader(path)

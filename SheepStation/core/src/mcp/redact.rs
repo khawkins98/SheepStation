@@ -46,31 +46,87 @@ const HOST_ROOTS: &[&str] = &[
     "/Library/",
 ];
 
-/// True when byte `at` sits in the path of a URL whose scheme is not `file`, as in
-/// `https://example.com/Users/guide/page.html`. Such a path names something on another
-/// machine, and rewriting it would corrupt links shown in the guest. Decided per
-/// whitespace-separated token, so a real host path later in the same message is still
-/// redacted. `file://` URLs name host files and are not exempt.
-fn inside_remote_url(input: &str, at: usize) -> bool {
-    let token = input[..at]
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<' | ',' | ';'))
-        .next()
-        .unwrap_or_default();
-    starts_remote_url(token)
+/// Length of a leading `scheme://` whose scheme is not `file`. Reads only the scheme, so
+/// calling it at every delimiter costs no more than one pass over the input.
+fn remote_url_prefix_len(token: &str) -> Option<usize> {
+    let scheme_end = token
+        .bytes()
+        .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')))?;
+    let scheme = &token[..scheme_end];
+    (!scheme.is_empty()
+        && token[scheme_end..].starts_with("://")
+        && !scheme.eq_ignore_ascii_case("file"))
+    .then_some(scheme_end + 3)
 }
 
 fn starts_remote_url(token: &str) -> bool {
-    let Some(scheme_end) = token.find("://") else {
-        return false;
-    };
-    let scheme = &token[..scheme_end];
-    !scheme.is_empty()
-        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        && !scheme.eq_ignore_ascii_case("file")
+    remote_url_prefix_len(token).is_some()
+}
+
+/// Answers whether a byte sits in the path of a URL whose scheme is not `file`, as in
+/// `https://example.com/Users/guide/page.html`. Such a path names something on another
+/// machine, and rewriting it would corrupt links shown in the guest. Decided per
+/// delimited token, so a real host path later in the same message is still redacted.
+/// `file://` URLs name host files and are not exempt.
+///
+/// Queries must use increasing offsets: the token start is carried forward instead of
+/// searched for backwards, because a client can send megabytes of slashes and one
+/// backward search per slash is quadratic.
+#[derive(Default)]
+struct RemoteUrlTracker {
+    scanned_to: usize,
+    token_start: usize,
+    /// End of the current token's `scheme://`, once looked up.
+    url_prefix_end: Option<Option<usize>>,
+}
+
+impl RemoteUrlTracker {
+    fn contains(&mut self, input: &str, at: usize) -> bool {
+        for (offset, c) in input[self.scanned_to..at].char_indices() {
+            if c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<' | ',' | ';') {
+                self.token_start = self.scanned_to + offset + c.len_utf8();
+                self.url_prefix_end = None;
+            }
+        }
+        self.scanned_to = at;
+        let start = self.token_start;
+        self.url_prefix_end
+            .get_or_insert_with(|| remote_url_prefix_len(&input[start..]).map(|len| start + len))
+            .is_some_and(|end| end <= at)
+    }
+}
+
+/// Input read past the output limit by `scrub_host_paths_bounded`. A path is recognised from
+/// its first few bytes, so this only has to exceed the longest entry in `HOST_ROOTS`; the rest
+/// keeps output full when redaction shortens the text.
+const BOUNDED_SCRUB_MARGIN: usize = 4096;
+
+/// Scrub `input` and return at most `max_bytes` of it, without reading all of a huge input.
+pub fn scrub_host_paths_bounded(input: &str, max_bytes: usize) -> String {
+    let head = truncate_utf8(input, max_bytes.saturating_add(BOUNDED_SCRUB_MARGIN));
+    let scrubbed = scrub(head, head.len() < input.len());
+    truncate_utf8(&scrubbed, max_bytes).to_string()
+}
+
+pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// Scrub host paths embedded in OS/IO error strings or free-form messages.
 pub fn scrub_host_paths(input: &str) -> String {
+    scrub(input, false)
+}
+
+/// `cut` says the end of `input` is not the end of the original text.
+fn scrub(input: &str, cut: bool) -> String {
+    let mut remote_url = RemoteUrlTracker::default();
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0usize;
@@ -84,7 +140,7 @@ pub fn scrub_host_paths(input: &str) -> String {
         let before_path = prefix.strip_suffix("file://").unwrap_or(prefix);
         let after_space = prefix.ends_with(char::is_whitespace);
         let at_host_root = matches!(ch, b'/' | b'~')
-            && !inside_remote_url(input, i)
+            && !remote_url.contains(input, i)
             && HOST_ROOTS
                 .iter()
                 .any(|root| bytes[i..].starts_with(root.as_bytes()));
@@ -127,9 +183,20 @@ pub fn scrub_host_paths(input: &str) -> String {
             // A single quote can also be part of a name (James' Notes).
             // Prefer over-redacting ambiguous prose to exposing a suffix.
             let closing_quote = quote.and_then(|q| {
-                let line = input[j..].split(['\n', '\r']).next()?;
-                let end = if q == b'\'' { line.rfind('\'') } else { line.find('"') };
-                end.map(|offset| j + offset)
+                let rest = &input[j..];
+                if q == b'"' {
+                    // Stop at the first quote: reading the whole line for each quoted
+                    // path is quadratic when one line holds many of them.
+                    let end = rest.find(['"', '\n', '\r'])?;
+                    return rest[end..].starts_with('"').then_some(j + end);
+                }
+                let line = rest.split(['\n', '\r']).next()?;
+                // The real closing quote may lie beyond the cut, and an earlier apostrophe
+                // taken for it would expose the rest of the name.
+                if cut && line.len() == rest.len() {
+                    return None;
+                }
+                line.rfind('\'').map(|offset| j + offset)
             });
             loop {
                 while j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
@@ -554,5 +621,214 @@ mod tests {
         assert!(!extfs_text.contains("Secret2"));
         assert_eq!(extfs_sanitized["roots"][0]["name"], "Share 1");
         assert_eq!(extfs_sanitized["roots"][1]["name"], "Share 2");
+    }
+
+    /// The quadratic implementation this module shipped with, kept as the oracle for
+    /// `scrub_is_identical_to_the_original_implementation`.
+    mod original {
+        use super::super::HOST_ROOTS;
+
+        /// True when byte `at` sits in the path of a URL whose scheme is not `file`, as in
+        /// `https://example.com/Users/guide/page.html`. Such a path names something on another
+        /// machine, and rewriting it would corrupt links shown in the guest. Decided per
+        /// whitespace-separated token, so a real host path later in the same message is still
+        /// redacted. `file://` URLs name host files and are not exempt.
+        fn inside_remote_url(input: &str, at: usize) -> bool {
+            let token = input[..at]
+                .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<' | ',' | ';'))
+                .next()
+                .unwrap_or_default();
+            starts_remote_url(token)
+        }
+
+        fn starts_remote_url(token: &str) -> bool {
+            let Some(scheme_end) = token.find("://") else {
+                return false;
+            };
+            let scheme = &token[..scheme_end];
+            !scheme.is_empty()
+                && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+                && !scheme.eq_ignore_ascii_case("file")
+        }
+
+        /// Scrub host paths embedded in OS/IO error strings or free-form messages.
+        pub fn scrub_host_paths(input: &str) -> String {
+            let mut out = String::with_capacity(input.len());
+            let bytes = input.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let ch = bytes[i];
+                // A `file://` URL puts a slash before the path's own leading slash, and the usual
+                // host roots are recognised after any byte: the predecessor list below is a
+                // heuristic for arbitrary paths and must not be the only thing guarding a home
+                // directory name.
+                let prefix = &input[..i];
+                let before_path = prefix.strip_suffix("file://").unwrap_or(prefix);
+                let after_space = prefix.ends_with(char::is_whitespace);
+                let at_host_root = matches!(ch, b'/' | b'~')
+                    && !inside_remote_url(input, i)
+                    && HOST_ROOTS
+                        .iter()
+                        .any(|root| bytes[i..].starts_with(root.as_bytes()));
+                let starts_unix_path = ch == b'/'
+                    && (i == 0
+                        || after_space
+                        || before_path.len() != prefix.len()
+                        || at_host_root
+                        || matches!(
+                            bytes[i - 1],
+                            b'"'
+                                | b'\''
+                                | b'('
+                                | b'['
+                                | b':'
+                                | b'='
+                                | b'<'
+                                | b'>'
+                                | b'`'
+                                | b'{'
+                                | b'|'
+                        ))
+                    && bytes.get(i + 1).is_some_and(|next| {
+                        !next.is_ascii() || next.is_ascii_alphanumeric() || matches!(*next, b'.' | b'_' | b'-')
+                    });
+                let starts_win_path = ch.is_ascii_alphabetic()
+                    && (i == 0
+                        || after_space
+                        || matches!(bytes[i - 1], b'"' | b'\'' | b'(' | b'[' | b'='))
+                    && bytes.get(i + 1) == Some(&b':')
+                    && matches!(bytes.get(i + 2), Some(b'\\' | b'/'));
+                if at_host_root || starts_unix_path || starts_win_path {
+                    // Quotes supply a stronger boundary than punctuation inside a filename.
+                    let quote = before_path
+                        .as_bytes()
+                        .last()
+                        .copied()
+                        .filter(|c| matches!(c, b'"' | b'\''));
+                    let mut j = i + if starts_win_path { 3 } else { 1 };
+                    // A single quote can also be part of a name (James' Notes).
+                    // Prefer over-redacting ambiguous prose to exposing a suffix.
+                    let closing_quote = quote.and_then(|q| {
+                        let line = input[j..].split(['\n', '\r']).next()?;
+                        let end = if q == b'\'' { line.rfind('\'') } else { line.find('"') };
+                        end.map(|offset| j + offset)
+                    });
+                    loop {
+                        while j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
+                            if quote.is_some() {
+                                if Some(j) == closing_quote {
+                                    break;
+                                }
+                            } else if matches!(bytes[j], b' ' | b'\t' | b'"')
+                                // Even "; " can be inside a host filename. Sacrifice
+                                // ambiguous prose, but keep a distinct remote URL.
+                                || (matches!(bytes[j], b';' | b',')
+                                    && starts_remote_url(input[j + 1..].trim_start()))
+                                || (!at_host_root && matches!(bytes[j], b'\'' | b')' | b']' | b',' | b';'))
+                            {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        // A space alone cannot distinguish prose from the rest of an
+                        // extensionless filename. Prefer hiding ambiguous words until a
+                        // delimiter, an error suffix (": "), or a separate remote URL.
+                        if bytes.get(j) != Some(&b' ') || bytes[j - 1] == b':' {
+                            break;
+                        }
+                        let next = input[j + 1..]
+                            .split(|c: char| c.is_whitespace())
+                            .next()
+                            .unwrap_or_default();
+                        let os_error_suffix = input[j..]
+                            .strip_prefix(" (os error ")
+                            .and_then(|tail| tail.strip_suffix(')'))
+                            .is_some_and(|code| code.parse::<i32>().is_ok());
+                        if starts_remote_url(next) || os_error_suffix {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    out.push_str("<redacted-path>");
+                    i = j;
+                    continue;
+                }
+                let ch_str = input[i..].chars().next().unwrap();
+                out.push(ch_str);
+                i += ch_str.len_utf8();
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn scrub_is_identical_to_the_original_implementation() {
+        const PIECES: &[&str] = &[
+            "/", "//", "://", "file://", "https://", "x-a.b+c://", "~/", "~", "/Users/", "/tmp/",
+            "/home/ken", "/opt/a", "C:\\", "c:/", ":", ": ", ";", "; ", ",", ", ", " ", "  ", "\t",
+            "\n", "\r", "'", "\"", "(", ")", "[", "]", "<", ">", "`", "{", "|", "=", ".", "-", "a",
+            "Notes", "\u{a0}", "\u{3000}", "\u{e9}", "\u{1f4f7}", " (os error 2)", " (os error ", "12)",
+            "e.com/Users/guide", "HTTP://", "FILE://",
+        ];
+        // xorshift: deterministic, so a failure reproduces.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..200_000 {
+            let len = next() % 14;
+            let input: String = (0..len)
+                .map(|_| PIECES[(next() % PIECES.len() as u64) as usize])
+                .collect();
+            assert_eq!(
+                scrub_host_paths(&input),
+                original::scrub_host_paths(&input),
+                "input {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_large_adversarial_inputs_in_linear_time() {
+        for unit in [
+            "/", "~", "a/", "\"/a", "\"/a\"", "'/a", "'/a'", "/a;", "/a; ", "/a,b", "/Users/a;",
+            "/a ", "http://a/", ":", "a:", " (os error 0", ";/a:",
+        ] {
+            // Requests may be 4 MiB. The original took minutes on 256 KiB of slashes.
+            let input = unit.repeat(256 * 1024 / unit.len());
+            let started = std::time::Instant::now();
+            let out = scrub_host_paths(&input);
+            let elapsed = started.elapsed();
+            assert!(!out.is_empty());
+            assert!(
+                elapsed < std::time::Duration::from_secs(10),
+                "{unit:?} repeated to {} bytes took {elapsed:?}",
+                input.len()
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_scrub_hides_paths_that_cross_the_cut() {
+        for max in [0usize, 5, 128] {
+            let cut = max + BOUNDED_SCRUB_MARGIN;
+            for lead in 0..40 {
+                // Many short redactions shrink the output, so text at the cut can survive.
+                let filler = format!("{}\n", "/Users/alice".repeat(20));
+                let mut input = filler.repeat(cut / filler.len() - 1);
+                input.push_str(&"\n".repeat(cut - input.len() - lead));
+                input.push_str("x/Users/alice/Secret Plans/secret.dsk");
+                let out = scrub_host_paths_bounded(&input, max);
+                assert!(out.len() <= max);
+                assert!(!out.contains("alice") && !out.contains("ecret"), "{lead}: {out:?}");
+            }
+        }
+        let name = format!("open '/Users/alice/James' Secret {}': denied", "n".repeat(8192));
+        assert_eq!(scrub_host_paths_bounded(&name, 128), "open '<redacted-path>");
+        assert_eq!(scrub_host_paths_bounded("a /tmp/b", 128), scrub_host_paths("a /tmp/b"));
+        assert_eq!(scrub_host_paths_bounded("\u{e9}\u{e9}", 3), "\u{e9}");
     }
 }

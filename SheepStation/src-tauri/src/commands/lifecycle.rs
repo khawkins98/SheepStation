@@ -1567,7 +1567,7 @@ pub(crate) fn request_guest_shutdown_for_state(id: &str, state: &AppState) -> Re
         // launched the guest. Requiring the published emulator proves there is
         // a real SIGUSR1 consumer; SheepShaver then injects the ADB Power key
         // and lets Classic Mac OS own its dialog, flushes, and final PowerOff.
-        // Force stop is the separate SIGTERM-to-wrapper path below.
+        // Force stop is the separate SIGTERM path below.
         managed_emulator_pid(id, vm.child.id())?
     } else {
         vm.child.id()
@@ -1655,43 +1655,138 @@ pub(crate) fn request_guest_restart_for_state(id: &str, state: &AppState) -> Res
     Ok(run_id)
 }
 
-pub(crate) fn force_stop_vm_for_state(id: &str, state: &AppState) -> Result<(), String> {
+/// How long a Force Stop waits after SIGTERM before it sends SIGKILL.
+///
+/// WHY a bound at all: the engine treats every SIGTERM as a request to unwind and run its normal
+/// teardown (`nvram_native_wire.cpp`), so an engine that cannot unwind never exits by itself.
+/// WHY 15 s: it is the window RC3's `ss-slot-boot.sh` gave the same teardown (`DUMP_GRACE`) before
+/// its own KILL. Shorter would cut off the NVRAM drain of an engine that is still stopping.
+pub(crate) const FORCE_STOP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The one child a Force Stop may still have to kill.
+///
+/// `child` is the `RunningVm::run_id` allocation, compared by address. Each launch makes a new one
+/// and an in-place Restart only changes the number inside it, so it names the supervised child: a
+/// Restart does not cancel the kill, and a Mac started again is never hit, even if macOS gave the
+/// new process the old PID.
+#[derive(Debug)]
+pub(crate) struct ForceStopEscalation {
+    id: String,
+    child: Arc<AtomicU64>,
+}
+
+impl ForceStopEscalation {
+    /// Wait out `grace`, then kill the child if it is still the supervised one. Blocks the calling
+    /// thread, but holds `state.running` only for the final check and signal.
+    pub(crate) fn run(self, state: &AppState, grace: std::time::Duration) {
+        std::thread::sleep(grace);
+        let reaped_threads = {
+            let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+            // Retire exited children first, as the quit escalation does. An entry that is still
+            // here holds a child nobody has reaped, so its PID cannot have been reused.
+            let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+            if let Some(vm) = running.get_mut(&self.id) {
+                if Arc::ptr_eq(&vm.run_id, &self.child) {
+                    eprintln!(
+                        "[LIFECYCLE] '{}' ignored Force Stop for {}s; sending SIGKILL to run {}",
+                        self.id,
+                        grace.as_secs(),
+                        self.child.load(Ordering::Acquire)
+                    );
+                    send_quit_signal_to_vm(Some(&self.id), vm, true);
+                }
+            }
+            threads
+        };
+        join_reaped_threads(reaped_threads);
+    }
+}
+
+/// Send SIGTERM and hand `start` the escalation to run in the background, unless an earlier Force
+/// Stop of this same child already has one pending.
+pub(crate) fn force_stop_vm_for_state(
+    id: &str,
+    state: &AppState,
+    start: impl FnOnce(ForceStopEscalation),
+) -> Result<(), String> {
     let signal_result = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
         let vm = running.get_mut(id).ok_or("That Mac is not running")?;
         if let Some(sound) = vm.startup_sound.as_mut() {
             sound.stop();
         }
-        // Managed NewWorld runs must terminate through the wrapper so its dump and
-        // slot-lease cleanup still complete, while signaling the isolated process group
-        // ensures descendants do not survive if the wrapper dies first.
+        // The app launches the emulator directly in its own process group, so no wrapper outlives
+        // this signal to escalate it: `ForceStopEscalation` does that. Signaling the whole group
+        // keeps descendants from surviving if the emulator dies first.
         #[cfg(unix)]
-        {
-            send_signal_to_vm_process_tree(
-                Some(id),
-                vm.managed_by_sheep,
-                vm.child.id(),
-                libc::SIGTERM,
-                "force stop this Mac",
-            )
-        }
+        let sent = send_signal_to_vm_process_tree(
+            Some(id),
+            vm.managed_by_sheep,
+            vm.child.id(),
+            libc::SIGTERM,
+            "force stop this Mac",
+        );
         #[cfg(not(unix))]
-        {
-            send_vm_signal(vm.child.id(), 0, "force stop this Mac")
-        }
+        let sent = send_vm_signal(vm.child.id(), 0, "force stop this Mac");
+        sent.map(|()| {
+            // Lock ordering: `running` before `inspector`, as in `refresh_running_vms_collecting`.
+            let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
+            let already_pending = states
+                .entry(id.to_string())
+                .or_default()
+                .force_stopped_child
+                .replace(Arc::clone(&vm.run_id))
+                .is_some_and(|earlier| Arc::ptr_eq(&earlier, &vm.run_id));
+            (!already_pending).then(|| ForceStopEscalation {
+                id: id.to_string(),
+                child: Arc::clone(&vm.run_id),
+            })
+        })
     };
-    // WHY: drop `state.running` before notifying MCP, because `on_vm_stopped_or_restarted`
-    // invokes `backend.sync_chrome_indicator` -> `with_borrowed_rpc`, which re-locks
-    // `state.running` on the same thread and permanently self-deadlocks (caught in RC4 J2
-    // `Suspend & Close`). Signaling before dropping keeps `vm.child` pinned against PID reuse.
+    // WHY before the MCP cleanup: that can block for seconds on a hung engine, which is exactly the
+    // engine that needs the kill, so the grace period must already be running.
+    let signal_result = signal_result.map(|escalation| {
+        if let Some(escalation) = escalation {
+            start(escalation);
+        }
+    });
+    // WHY: drop `state.running` before notifying MCP. Its cleanup thread re-locks `state.running`
+    // (`backend.sync_chrome_indicator` -> `with_borrowed_rpc`), so holding it here would make this
+    // call sit out the cleanup's bounded wait. Signaling before dropping keeps `vm.child` pinned
+    // against PID reuse.
     state.mcp.on_vm_stopped_or_restarted(id);
     state.mcp_frame_tracker.clear(id);
     signal_result
 }
 
+/// Force Stop as every product path must use it: SIGTERM now, SIGKILL later from a background
+/// thread if the run ignored it. Returns as soon as SIGTERM is sent.
+pub(crate) fn force_stop_vm_escalating(
+    id: &str,
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<(), String> {
+    force_stop_vm_for_state(id, state, |escalation| {
+        let app = app.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("force-stop-escalation".into())
+            .spawn(move || escalation.run(&app.state::<AppState>(), FORCE_STOP_KILL_GRACE))
+        {
+            // SIGTERM did go out. Forget the pending mark so another Force Stop can try again.
+            eprintln!("[LIFECYCLE] no force-stop escalation for '{id}': {error}");
+            let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
+            states.entry(id.to_string()).or_default().force_stopped_child = None;
+        }
+    })
+}
+
 #[tauri::command]
-pub fn force_stop_vm(id: String, state: State<AppState>) -> Result<(), crate::error::CommandError> {
-    let result: Result<_, String> = (|| force_stop_vm_for_state(&id, &state))();
+pub fn force_stop_vm(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> Result<(), crate::error::CommandError> {
+    let result: Result<_, String> = (|| force_stop_vm_escalating(&id, &app, &state))();
     result.map_err(crate::error::CommandError::from)
 }
 

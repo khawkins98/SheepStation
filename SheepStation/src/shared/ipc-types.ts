@@ -644,6 +644,7 @@ export interface LaunchQueueState {
   runtimeFailed: boolean;
   restartFailed: boolean;
   exitCode: number | null;
+  exitSignal: string | null;
   lastLine: string | null;
 }
 

@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -56,7 +57,8 @@ def _run(argv):
     operation = Path(str(argv[0])).name if argv else ""
     if fault == "detach" and operation == "hdiutil" and "detach" in argv:
         raise NativeHfsError("injected exact-device detach failure")
-    result = subprocess.run(argv, text=True, capture_output=True)
+    # surrogateescape: `ps` lists other programs' arguments, which need not be valid UTF-8.
+    result = subprocess.run(argv, text=True, errors="surrogateescape", capture_output=True)
     if result.returncode:
         raise NativeHfsError(
             f"{' '.join(map(str, argv))} failed: {(result.stdout + result.stderr).strip()}")
@@ -73,58 +75,132 @@ def _write_state(state: Path, record: dict):
     temporary.replace(state)
 
 
-def _detach_exact_device(device: str):
-    """Detach one persisted device, recovering only the measured busy case."""
+UNCERTAIN = "ownership is uncertain and the image must not be returned to the guest"
+
+
+def _attachment(record: dict, raw: str):
+    """Read `hdiutil info -plist` output against one mount record.
+
+    Returns ("exact", whole-disk device), ("absent", ""), or ("uncertain", reason). The same
+    rules as SheepStation's `attachment_from_info` (SheepStation/core/src/media_ops.rs).
+    """
     try:
-        _run(["/usr/bin/hdiutil", "detach", device])
-    except NativeHfsError as exc:
-        # A cold-cache acceptance run measured macOS retaining our private,
-        # nobrowse mount after ditto had exited. The image and device identities
-        # are already durable and this process is the only writer under the
-        # build lock, so a forced unmount of THIS exact device is bounded. Never
-        # broaden the fallback to ambiguous identity or unrelated detach errors.
-        if "Resource busy" not in str(exc):
-            raise
-        try:
-            _run(["/usr/bin/hdiutil", "detach", "-force", device])
-        except NativeHfsError as force_exc:
-            if "Resource busy" not in str(force_exc):
-                raise
-            # The measured second-level busy case retained the exact device but
-            # no longer showed a mountpoint in hdiutil. diskutil successfully
-            # released that device's filesystems, after which normal detach
-            # ejected it. Both commands remain pinned to the persisted identity.
-            _run(["/usr/sbin/diskutil", "unmountDisk", "force", device])
-            _run(["/usr/bin/hdiutil", "detach", device])
-
-
-def _recover_device(record: dict):
-    """Resolve one exact device from hdiutil's durable image + mountpoint identity."""
-    image = str(Path(record["image"]).resolve())
-    mountpoint = str(Path(record["mountpoint"]).resolve())
-    raw = _run(["/usr/bin/hdiutil", "info", "-plist"])
-    info = plistlib.loads(raw.encode())
-    matches = []
-    for attached in info.get("images", []):
-        paths = [str(Path(p).resolve()) for p in attached.get("image-path", [])]
-        if image not in paths:
+        image = Path(record["image"]).resolve()
+        mountpoint = Path(record["mountpoint"]).resolve()
+    except (KeyError, TypeError, OSError, RuntimeError):
+        return "uncertain", "the mount record does not name its image and mountpoint"
+    try:
+        images = plistlib.loads(raw.encode())["images"]
+    except Exception as exc:  # plistlib leaks its parser's own errors; any of them is "unknown"
+        return "uncertain", f"hdiutil info was unreadable: {exc}"
+    if not isinstance(images, list):
+        return "uncertain", "hdiutil info listed no images"
+    related, unnamed, exact = 0, False, None
+    for attached in images:
+        # image-path is a plain string. Iterating it as a list compared single characters, so
+        # the image never matched.
+        path = attached.get("image-path") if isinstance(attached, dict) else None
+        if not isinstance(path, str):
+            unnamed = True  # It could be ours, so it rules out proof of absence.
             continue
-        entities = attached.get("system-entities", [])
-        mounted_here = [entity for entity in entities
-                        if entity.get("mount-point")
-                        and str(Path(entity["mount-point"]).resolve()) == mountpoint]
-        roots = [entity.get("dev-entry", "") for entity in entities
-                 if entity.get("dev-entry", "").startswith("/dev/disk")]
-        # hdiutil attach reports the image's whole device first, and that is the detach
-        # identity originally persisted on the normal path. The mounted partition proves
-        # which image record owns the requested mountpoint; it is not substituted as identity.
-        if len(mounted_here) == 1 and roots:
-            matches.append(roots[0])
-    if len(matches) != 1:
+        entities = [e for e in attached.get("system-entities") or [] if isinstance(e, dict)]
+        mounts = [Path(e["mount-point"]).resolve() for e in entities if e.get("mount-point")]
+        is_image = Path(path).resolve() == image
+        if not is_image and mountpoint not in mounts:
+            continue
+        related += 1
+        # The whole disk is the detach identity; its mounted slice only proves ownership.
+        disks = [e["dev-entry"] for e in entities
+                 if re.fullmatch(r"/dev/disk[0-9]+", str(e.get("dev-entry", "")))]
+        # Without a mount, our image path and the recorded device together still prove it.
+        if is_image and len(disks) == 1 and (
+                mounts.count(mountpoint) == 1 or (not mounts and disks[0] == record.get("device"))):
+            exact = disks[0]
+    if related == 1 and exact:
+        return "exact", exact
+    if related:
+        return "uncertain", "could not resolve one exact device for the image and mountpoint"
+    if unnamed:
+        return "uncertain", "hdiutil info listed an attachment without its image"
+    return "absent", ""
+
+
+def _attach_in_progress(processes: str) -> bool:
+    commands = (line.split() for line in processes.splitlines())
+    return any(words and words[0].rsplit("/", 1)[-1] == "hdiutil" and "attach" in words[1:]
+               for words in commands)
+
+
+def _mountpoint_is_free(mountpoint: Path) -> bool:
+    try:
+        return mountpoint.lstat().st_dev == mountpoint.parent.lstat().st_dev
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _probe(record: dict):
+    """Ask macOS which device holds the record's image now; see `_attachment`."""
+    # A helper killed during attach leaves its hdiutil child running, and `hdiutil info` does not
+    # list that image until the child finishes. Look for the child FIRST: in the other order it
+    # could finish between the two checks and be missed by both. An unrelated attach only delays
+    # the answer.
+    try:
+        attaching = _attach_in_progress(_run(["/bin/ps", "-axo", "command="]))
+    except (OSError, NativeHfsError):
+        attaching = True
+    try:
+        found, detail = _attachment(record, _run(["/usr/bin/hdiutil", "info", "-plist"]))
+    except (OSError, NativeHfsError) as exc:
+        return "uncertain", str(exc)
+    if found == "absent":
+        if attaching:
+            return "uncertain", "an hdiutil attach may still be running"
+        if not _mountpoint_is_free(Path(record["mountpoint"])):
+            return "uncertain", "the private mountpoint may still be mounted"
+    return found, detail
+
+
+def _detach_recorded(state: Path, record: dict):
+    """Detach the device that holds the record's image and retire the record, or fail closed.
+
+    The recorded device number is never trusted by itself: after an eject or a host restart macOS
+    gives the same number to another image, and forcing that one out would lose someone's data.
+    """
+    found, device = _probe(record)
+    if found == "uncertain":
         raise NativeHfsError(
-            f"could not resolve one exact device for image {image} at {mountpoint}; "
-            "ownership is uncertain and the image must not be returned to the guest")
-    return matches[0]
+            f"could not prove which device holds the image ({device}); {UNCERTAIN}")
+    if found == "exact":
+        # From here on, look for the image on the device it was just proven to hold.
+        proven = dict(record, device=device)
+        # A cold-cache acceptance run measured macOS retaining our private, nobrowse mount after
+        # ditto had exited, and once a second-level busy case that kept the exact device but no
+        # longer showed a mountpoint: diskutil released its filesystems, after which a normal
+        # detach ejected it. Escalate only that busy error, never an unrelated one.
+        steps = [["/usr/bin/hdiutil", "detach", device],
+                 ["/usr/bin/hdiutil", "detach", "-force", device],
+                 ["/usr/sbin/diskutil", "unmountDisk", "force", device],
+                 ["/usr/bin/hdiutil", "detach", device]]
+        for index, step in enumerate(steps):
+            # A step that reported failure can still have released the device, so prove ownership
+            # again before each next one.
+            if index:
+                found, now = _probe(proven)
+                if found == "absent":
+                    break
+                if (found, now) != ("exact", device):
+                    raise NativeHfsError(f"{device} may no longer hold the image; {UNCERTAIN}")
+            try:
+                _run(step)
+            except (OSError, NativeHfsError) as exc:
+                if index < 2 and "Resource busy" in str(exc):
+                    continue
+                raise NativeHfsError(f"{exc}; {UNCERTAIN}") from exc
+            if "detach" in step:
+                break
+    state.unlink()
 
 
 # `hdiutil create` failed twice on 2026-11-06 under heavy host load with the opaque
@@ -260,26 +336,6 @@ def verify(image: Path):
             raise NativeHfsError("journaled HFS+ is not accepted product media")
 
 
-def _has_matching_attachment(record: dict) -> bool:
-    """Return True if hdiutil still has this image or mountpoint attached (or check fails)."""
-    try:
-        raw = _run(["/usr/bin/hdiutil", "info", "-plist"])
-        info = plistlib.loads(raw.encode())
-    except (OSError, plistlib.InvalidFileException, NativeHfsError):
-        return True
-    image = record.get("image", "")
-    mountpoint = record.get("mountpoint", "")
-    for attached in info.get("images", []):
-        paths = [str(Path(p).resolve()) for p in attached.get("image-path", [])]
-        if image in paths:
-            return True
-        for entity in attached.get("system-entities", []):
-            mp = entity.get("mount-point")
-            if mp and str(Path(mp).resolve()) == mountpoint:
-                return True
-    return False
-
-
 def attach(image: Path, state: Path):
     # Verification must precede even the durable "attaching" marker: that marker is
     # recovery authority for a real host ownership transition, not a way for malformed
@@ -302,10 +358,10 @@ def attach(image: Path, state: Path):
         output = _run(["/usr/bin/hdiutil", "attach", "-imagekey", "diskimage-class=CRawDiskImage",
                        "-readwrite", "-nobrowse", "-noverify", "-owners", "on",
                        "-mountpoint", str(mountpoint), str(image)])
-    except NativeHfsError:
+    except (OSError, NativeHfsError):
         # Remove pre-attach marker when hdiutil failed cleanly without attaching anything,
         # otherwise an EAGAIN/busy failure quarantines an unmounted image indefinitely.
-        if not _has_matching_attachment(record):
+        if _probe(record)[0] == "absent":
             state.unlink(missing_ok=True)
         raise
     device = next((word for word in output.split() if word.startswith("/dev/disk")), None)
@@ -319,16 +375,12 @@ def attach(image: Path, state: Path):
         record.update({"device": device, "phase": "mounted"})
         _write_state(state, record)
     except OSError as exc:
-        # Once attach succeeds, the exact device is the only safe cleanup target.  Detach
-        # before reporting the bookkeeping error so a failed state write cannot hide a
-        # host-owned disk from the caller.
+        # Detach before reporting the bookkeeping error so a failed state write cannot hide a
+        # host-owned disk from the caller. The pre-attach record stays if that fails.
         try:
-            _detach_exact_device(device)
+            _detach_recorded(state, record)
         except NativeHfsError as detach_exc:
-            raise NativeHfsError(
-                f"could not record private mount state ({exc}); {detach_exc}; ownership "
-                "is uncertain and the image must not be returned to the guest")
-        state.unlink(missing_ok=True)
+            raise NativeHfsError(f"could not record private mount state ({exc}); {detach_exc}")
         raise NativeHfsError(f"could not record private mount state: {exc}")
 
 
@@ -336,21 +388,7 @@ def detach(state: Path):
     _darwin()
     if not state.exists():
         return
-    record = json.loads(state.read_text())
-    device = record.get("device", "")
-    if not device.startswith("/dev/disk"):
-        try:
-            device = _recover_device(record)
-        except (KeyError, OSError, ValueError, plistlib.InvalidFileException, NativeHfsError) as exc:
-            raise NativeHfsError(
-                f"private mount state has no safe exact device identity ({exc}); ownership "
-                "is uncertain and the image must not be returned to the guest")
-    try:
-        _detach_exact_device(device)
-    except NativeHfsError as exc:
-        raise NativeHfsError(
-            f"{exc}; ownership is uncertain and the image must not be returned to the guest")
-    state.unlink()
+    _detach_recorded(state, json.loads(state.read_text()))
 
 
 def build(source: Path, image: Path, size: int, name: str):

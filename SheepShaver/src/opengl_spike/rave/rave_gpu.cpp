@@ -64,6 +64,46 @@ std::map<uint32, SDL_GPUSampler *> samplers;
 SDL_GPUTexture *white = NULL;
 std::map<uint32, SDL_GPUGraphicsPipeline *> pipelines;
 
+// Flushes to retry when a pipeline or sampler cannot be made. After that the
+// batches that need it are dropped: the driver may never accept the state, and
+// holding it would stop everything else its target draws. Counted by state,
+// not by target, so good flushes in between do not renew the retries.
+constexpr int kMaxStateFailures = 3;
+// A state given up on is tried again, silently, once in this many uses, so a
+// driver that recovers gets it back without every frame paying for the attempt.
+constexpr uint32 kRefusedRetryInterval = 1024;
+
+struct Refusal {
+	int failures = 0;			// Stops at kMaxStateFailures + 1: given up
+	uint32 skipped = 0;			// Uses since the last attempt after that
+};
+std::map<uint32, Refusal> pipeline_refusals, sampler_refusals;
+
+// False, setting give_up, when making 'key' is not to be tried this time
+bool worth_trying(std::map<uint32, Refusal> &refusals, uint32 key, bool &give_up)
+{
+	const auto i = refusals.find(key);
+	if (i == refusals.end() || i->second.failures <= kMaxStateFailures)
+		return true;
+	if (++i->second.skipped < kRefusedRetryInterval) {
+		give_up = true;
+		return false;
+	}
+	i->second.skipped = 0;
+	return true;
+}
+
+void refused(std::map<uint32, Refusal> &refusals, uint32 key, const char *what, bool &give_up)
+{
+	Refusal &r = refusals[key];
+	if (r.failures <= kMaxStateFailures) {
+		r.failures++;
+		fprintf(stderr, "RAVE: %s %#x failed%s: %s\n", what, key,
+		        r.failures > kMaxStateFailures ? ", dropping what needs it" : "", SDL_GetError());
+	}
+	give_up |= r.failures > kMaxStateFailures;
+}
+
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
 const SDL_GPUTextureFormat DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
 
@@ -212,7 +252,8 @@ bool init()
 	return true;
 }
 
-SDL_GPUSampler *sampler_for(const State &s)
+// Sets give_up when it cannot be made and its batch is not worth keeping
+SDL_GPUSampler *sampler_for(const State &s, bool &give_up)
 {
 	const uint32 sample = (s.sample & SAMPLE_GIVEN) ? s.sample : s.filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
 	const bool mip = (sample & (SAMPLE_MIP_NEAREST | SAMPLE_MIP_LINEAR)) != 0;
@@ -221,6 +262,8 @@ SDL_GPUSampler *sampler_for(const State &s)
 	std::map<uint32, SDL_GPUSampler *>::iterator i = samplers.find(key);
 	if (i != samplers.end())
 		return i->second;
+	if (!worth_trying(sampler_refusals, key, give_up))
+		return NULL;
 
 	SDL_GPUSamplerCreateInfo si;
 	SDL_zero(si);
@@ -233,10 +276,12 @@ SDL_GPUSampler *sampler_for(const State &s)
 	si.min_lod = 0;
 	si.max_lod = (float)max_level;
 	SDL_GPUSampler *p = SDL_CreateGPUSampler(device, &si);
-	if (!p)
-		fprintf(stderr, "RAVE: sampler %#x failed: %s\n", key, SDL_GetError());
-	else
+	if (!p) {
+		refused(sampler_refusals, key, "sampler", give_up);
+	} else {
+		sampler_refusals.erase(key);
 		samplers[key] = p;
+	}
 	return p;
 }
 
@@ -263,7 +308,8 @@ Blend blend_for(const State &s)
 	return b;
 }
 
-SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
+// Sets give_up as sampler_for() does
+SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool &give_up)
 {
 	const uint32 z_func = s.z_func > 8 ? 0 : s.z_func;
 	const Blend bl = blend_for(s);
@@ -273,6 +319,8 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	std::map<uint32, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
 	if (i != pipelines.end())
 		return i->second;
+	if (!worth_trying(pipeline_refusals, key, give_up))
+		return NULL;
 
 	static const SDL_GPUCompareOp ops[9] = {
 		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_LESS, SDL_GPU_COMPAREOP_EQUAL, SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
@@ -343,10 +391,12 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	ci.target_info.has_depth_stencil_target = true;
 
 	SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(device, &ci);
-	if (!p)
-		fprintf(stderr, "RAVE: pipeline %#x failed: %s\n", key, SDL_GetError());
-	else
+	if (!p) {
+		refused(pipeline_refusals, key, "pipeline", give_up);
+	} else {
+		pipeline_refusals.erase(key);
 		pipelines[key] = p;
+	}
 	return p;
 }
 
@@ -498,9 +548,12 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 						continue;
 					r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
 				}
-				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state);
-				SDL_GPUSampler *smp = sampler_for(b.state);
+				bool give_up = false;
+				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state, give_up);
+				SDL_GPUSampler *smp = sampler_for(b.state, give_up);
 				if (!p || !smp) {
+					if (give_up)
+						continue;
 					SDL_EndGPURenderPass(pass);
 					SDL_CancelGPUCommandBuffer(cmd);
 					return false;

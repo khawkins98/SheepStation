@@ -958,6 +958,12 @@ pub struct VmInspectorState {
     pub admission_timeout: Option<LaunchQueueState>,
     #[serde(skip)]
     pub snapshot_restore_refusal: Option<String>,
+    /// The child the user last asked to Force Stop, as its `RunningVm::run_id` allocation. It keeps
+    /// repeated requests from stacking SIGKILL escalations. Compare it with `Arc::ptr_eq`: a new
+    /// launch has a new allocation, so a stale value never applies to it, while a same-PID Restart
+    /// keeps the allocation and changes only the number.
+    #[serde(skip)]
+    pub(crate) force_stopped_child: Option<Arc<AtomicU64>>,
 }
 
 #[derive(Clone)]
@@ -4965,6 +4971,142 @@ pub(crate) fn refresh_guest_status_for_all_running_vms(app: &tauri::AppHandle) {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Sdl3StreamItem {
+    /// Subscribed: every event from here until `Lost` will be delivered.
+    Connected,
+    /// The subscription ended. The next call starts trying to replace it.
+    Lost,
+    Event(rpc_client::ConsoleEvent),
+    /// Nothing arrived within one short wait.
+    Idle,
+}
+
+const SDL3_EVENT_RETRY_MIN: std::time::Duration = std::time::Duration::from_millis(100);
+const SDL3_EVENT_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The SDL3 console's event subscription, re-established for as long as the run lasts.
+///
+/// It must never give up: this is the only way SheepStation learns of physical input, so
+/// without it MCP automation could not yield to the user.
+pub(crate) struct Sdl3EventStream {
+    vm_dir: std::path::PathBuf,
+    stop: ThumbnailStopSignal,
+    client: Option<rpc_client::RpcClient>,
+    retry_after: std::time::Duration,
+    /// Wait before the next attempt. Set on loss, so that `Lost` itself is reported at once.
+    wait_first: bool,
+}
+
+impl Sdl3EventStream {
+    pub(crate) fn new(vm_dir: std::path::PathBuf, stop: ThumbnailStopSignal) -> Self {
+        Self {
+            vm_dir,
+            stop,
+            client: None,
+            retry_after: SDL3_EVENT_RETRY_MIN,
+            wait_first: false,
+        }
+    }
+
+    fn subscribe(&self) -> Result<rpc_client::RpcClient, String> {
+        let mut client = rpc_client::RpcClient::connect_from_vm(&self.vm_dir)?;
+        client.subscribe_events()?;
+        client.set_read_timeout(Some(std::time::Duration::from_millis(250)));
+        Ok(client)
+    }
+
+    /// Waits at most about one retry delay or read timeout, so the caller can check for stop.
+    pub(crate) fn next(&mut self) -> Sdl3StreamItem {
+        let Some(client) = self.client.as_mut() else {
+            if std::mem::take(&mut self.wait_first) {
+                self.back_off();
+                return Sdl3StreamItem::Idle;
+            }
+            if let Ok(client) = self.subscribe() {
+                self.client = Some(client);
+                return Sdl3StreamItem::Connected;
+            }
+            self.back_off();
+            return Sdl3StreamItem::Idle;
+        };
+        match client.read_event_or_timeout() {
+            Ok(event) => {
+                // Only a subscription that has proved usable resets the delay; an engine that
+                // accepts and then drops us must not be retried in a tight loop.
+                self.retry_after = SDL3_EVENT_RETRY_MIN;
+                event.map_or(Sdl3StreamItem::Idle, Sdl3StreamItem::Event)
+            }
+            Err(_) => {
+                self.client = None;
+                self.wait_first = true;
+                Sdl3StreamItem::Lost
+            }
+        }
+    }
+
+    fn back_off(&mut self) {
+        self.stop.wait_timeout(self.retry_after);
+        self.retry_after = (self.retry_after * 2).min(SDL3_EVENT_RETRY_MAX);
+    }
+}
+
+/// Reads the console's events until the run stops, and keeps MCP automation informed of whether
+/// physical input is visible. Returns whether the console was ever reached.
+///
+/// `on_connected` may block, so it runs before input counts as observed.
+fn drive_sdl3_events(
+    stream: &mut Sdl3EventStream,
+    mcp: &crate::mcp::McpRuntime,
+    vm_id: &str,
+    mut on_connected: impl FnMut(),
+    mut on_event: impl FnMut(&rpc_client::ConsoleEvent),
+) -> bool {
+    let mut observing = None;
+    let mut ever_connected = false;
+    while !stream.stop.is_stopped() {
+        match stream.next() {
+            Sdl3StreamItem::Connected => {
+                ever_connected = true;
+                on_connected();
+                observing = Some(mcp.control.begin_observing(vm_id));
+            }
+            Sdl3StreamItem::Lost => {
+                if let Some(token) = observing.take() {
+                    mcp.control.end_observing(vm_id, token);
+                }
+                // Physical input is invisible from here on, so stop anything in progress.
+                if !stream.stop.is_stopped() {
+                    mcp.on_user_input(
+                        vm_id,
+                        Some("Lost sight of keyboard and mouse input; automation paused"),
+                    );
+                }
+            }
+            Sdl3StreamItem::Event(event) => {
+                if matches!(
+                    event,
+                    rpc_client::ConsoleEvent::MenuAction { .. }
+                        | rpc_client::ConsoleEvent::UserInputObserved { .. }
+                ) {
+                    mcp.on_user_input(
+                        vm_id,
+                        Some("User is interacting with the Mac; automation paused"),
+                    );
+                }
+                on_event(&event);
+            }
+            Sdl3StreamItem::Idle => {}
+        }
+    }
+    if let Some(token) = observing.take() {
+        mcp.control.end_observing(vm_id, token);
+    }
+    // The run is over, so the user's Pause or Stop Control ends with it.
+    mcp.control.resume(vm_id);
+    ever_connected
+}
+
 pub(crate) fn spawn_sdl3_event_thread(
     vm_id: String,
     vm_dir: std::path::PathBuf,
@@ -4973,245 +5115,220 @@ pub(crate) fn spawn_sdl3_event_thread(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use tauri::{Emitter, Manager};
-        let mut client = None;
-        for _ in 0..600 {
-            if stop_signal.is_stopped() {
-                return;
-            }
-            if let Ok(c) = rpc_client::RpcClient::connect_from_vm(&vm_dir) {
-                client = Some(c);
-                break;
-            }
-            if stop_signal.wait_timeout(std::time::Duration::from_millis(100)) {
-                return;
-            }
-        }
-        let Some(mut client) = client else {
-            return;
-        };
-        if client.subscribe_events().is_err() {
-            return;
-        }
-        // Push initial guest status snapshot and VM display name as soon as the event stream connects.
-        if let Some(app_state) = app.try_state::<AppState>() {
-            push_guest_status_snapshot_for_vm(&app_state, &vm_id);
-            if let Ok(profile) = vm::get_profile(&vm_id) {
-                push_guest_name_for_vm(&app_state, &vm_id, &profile.name);
-            }
-        }
-        client.set_read_timeout(Some(std::time::Duration::from_millis(250)));
-        while !stop_signal.is_stopped() {
-            match client.read_event_or_timeout() {
-                Ok(Some(event)) => {
-                    match &event {
-                        rpc_client::ConsoleEvent::FocusChanged { focused, .. } => {
-                            if let Some(app_state) = app.try_state::<AppState>() {
-                                if *focused {
-                                    if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock()
-                                    {
-                                        *guard = Some(vm_id.clone());
-                                    }
-                                    sync_dock_emblem_from_app(&app);
-                                }
-                                if let Ok(mut gs) = app_state.guest_settings_state.lock() {
-                                    gs.focus_gate.record_focus(
-                                        &vm_id,
-                                        *focused,
-                                        std::time::Instant::now(),
-                                    );
-                                }
-                            }
-                        }
-                        rpc_client::ConsoleEvent::SleepState { sleeping, .. } => {
-                            if let Some(app_state) = app.try_state::<AppState>() {
-                                if let Ok(mut guard) = app_state.sleeping_vm_ids.lock() {
-                                    if *sleeping {
-                                        guard.insert(vm_id.clone());
-                                    } else {
-                                        guard.remove(&vm_id);
-                                    }
-                                }
-                                if !sleeping {
-                                    if let Ok(mut host_guard) =
-                                        app_state.host_sleep_paused_vm_ids.lock()
-                                    {
-                                        host_guard.remove(&vm_id);
-                                    }
-                                }
-                            }
-                            let sleep_payload =
-                                serde_json::json!({ "id": &vm_id, "sleeping": sleeping });
-                            if let Some(main_win) = app.get_webview_window("main") {
-                                let _ = main_win.emit("vm-sleep-state", sleep_payload);
-                            } else {
-                                let _ = app.emit("vm-sleep-state", sleep_payload);
-                            }
-                        }
-                        rpc_client::ConsoleEvent::GuestSettingsAction {
-                            kind,
-                            target,
-                            value,
-                            value_str,
-                            ..
-                        } => {
-                            let decision = if let Some(app_state) = app.try_state::<AppState>() {
-                                let caps = compute_guest_status_inputs_for_vm(&app_state, &vm_id)
-                                    .map(|inputs| guest_settings::GuestToggleCapabilities {
-                                        can_toggle_resolution_lock: inputs.dynamic_resize_enabled,
-                                        can_toggle_open_preview: inputs.printer_effective,
-                                        ram_allowed_mask: inputs.ram_allowed_mask,
-                                    })
-                                    .unwrap_or_default();
-                                app_state.guest_settings_state.lock().ok().map(|gs| {
-                                    guest_settings::validate_guest_action(
-                                        &vm_id,
-                                        kind,
-                                        target,
-                                        *value,
-                                        value_str.as_deref(),
-                                        &gs.focus_gate,
-                                        caps,
-                                        std::time::Instant::now(),
-                                    )
-                                })
-                            } else {
-                                None
-                            };
-                            match decision {
-                                Some(Ok(guest_settings::ValidatedGuestAction::OpenSection(_))) => {
-                                    // Cooperative macOS handoff before surfacing Mac Settings:
-                                    // ungrab mouse synchronously and yield activation to Tauri.
-                                    if let Some(app_state) = app.try_state::<AppState>() {
-                                        let host_pid = std::process::id();
-                                        for attempt in 0..5 {
-                                            match with_borrowed_rpc(&app_state, &vm_id, |c| {
-                                                c.yield_activation(host_pid)
-                                            }) {
-                                                Ok(_) => break,
-                                                Err(err)
-                                                    if RpcOpError::classify(err.as_str())
-                                                        .is_busy()
-                                                        && attempt < 4 =>
-                                                {
-                                                    std::thread::sleep(
-                                                        std::time::Duration::from_millis(20),
-                                                    );
-                                                }
-                                                Err(_) => break,
-                                            }
-                                        }
-                                    }
-                                    let _ = activate_macos_process_pid(std::process::id());
-                                }
-                                Some(Ok(guest_settings::ValidatedGuestAction::SetToggle {
-                                    ..
-                                })) => {}
-                                Some(Ok(guest_settings::ValidatedGuestAction::SetVmName {
-                                    name,
-                                })) => {
-                                    if let Some(app_state) = app.try_state::<AppState>() {
-                                        if update_vm_setting_for_state(
-                                            &vm_id, "name", &name, &app_state,
-                                        )
-                                        .is_ok()
-                                        {
-                                            let _ = app.emit(
-                                                "vm-updated",
-                                                serde_json::json!({ "id": &vm_id }),
-                                            );
-                                        }
-                                    }
-                                }
-                                Some(Ok(guest_settings::ValidatedGuestAction::SetRamMb {
-                                    ram_mb,
-                                })) => {
-                                    if let Some(app_state) = app.try_state::<AppState>() {
-                                        let ram_val = format!("{}M", ram_mb);
-                                        if update_vm_setting_for_state(
-                                            &vm_id, "ramsize", &ram_val, &app_state,
-                                        )
-                                        .is_ok()
-                                        {
-                                            let _ = app.emit(
-                                                "vm-updated",
-                                                serde_json::json!({ "id": &vm_id }),
-                                            );
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    // Rejected by host allowlist, capability guard, or foreground-VM focus gate.
-                                    continue;
-                                }
-                            }
-                        }
-                        rpc_client::ConsoleEvent::GuestToolsInstalled {
-                            disc, cert, tz, ..
-                        } => {
-                            if let Some(validated) =
-                                guest_tools::validate_installed_report(*disc, *cert, *tz)
-                            {
-                                if vm::record_guest_tools_installed(
-                                    &vm_id,
-                                    validated.disc_version.unwrap_or(0),
-                                    validated.cert_installed,
-                                    validated.tz_installed,
-                                )
-                                .is_ok()
-                                {
-                                    let _ =
-                                        app.emit("vm-updated", serde_json::json!({ "id": &vm_id }));
-                                }
-                            } else {
-                                continue;
-                            }
-                        }
-                        rpc_client::ConsoleEvent::MenuAction { .. } => {
-                            if let Some(app_state) = app.try_state::<AppState>() {
-                                app_state.mcp.on_user_input(&vm_id, Some("User is interacting with the Mac; automation paused"));
-                            }
-                        }
-                        rpc_client::ConsoleEvent::UserInputObserved { .. } => {
-                            if let Some(app_state) = app.try_state::<AppState>() {
-                                app_state.mcp.on_user_input(
-                                    &vm_id,
-                                    Some("User is interacting with the Mac; automation paused"),
-                                );
-                            }
-                            // Pause & release handled in-app; skip forwarding high-rate
-                            // input-observed events to the WebView.
-                            continue;
-                        }
-                        rpc_client::ConsoleEvent::ResizeRequested { .. } => {
-                            if let Some(app_state) = app.try_state::<AppState>() {
-                                app_state.mcp_frame_tracker.clear(&vm_id);
-                            }
-                        }
-                        rpc_client::ConsoleEvent::HangState { hanging, .. } => {
-                            if *hanging {
-                                let sleeping = app
-                                    .try_state::<AppState>()
-                                    .and_then(|s| {
-                                        s.sleeping_vm_ids.lock().ok().map(|g| g.contains(&vm_id))
-                                    })
-                                    .unwrap_or(false);
-                                if sleeping {
-                                    continue;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    let payload = serde_json::json!({ "id": &vm_id, "event": &event });
-                    if let Some(main_win) = app.get_webview_window("main") {
-                        let _ = main_win.emit("sdl3-console-event", payload);
-                    } else {
-                        let _ = app.emit("sdl3-console-event", payload);
+        let mcp = app.state::<AppState>().mcp.clone();
+        let mut stream = Sdl3EventStream::new(vm_dir, stop_signal);
+        let ever_connected = drive_sdl3_events(
+            &mut stream,
+            &mcp,
+            &vm_id,
+            || {
+                // Push initial guest status snapshot and VM display name as soon as the event stream connects.
+                if let Some(app_state) = app.try_state::<AppState>() {
+                    push_guest_status_snapshot_for_vm(&app_state, &vm_id);
+                    if let Ok(profile) = vm::get_profile(&vm_id) {
+                        push_guest_name_for_vm(&app_state, &vm_id, &profile.name);
                     }
                 }
-                Ok(None) => continue,
-                Err(_) => break,
-            }
+            },
+            |event| {
+                match event {
+                    rpc_client::ConsoleEvent::FocusChanged { focused, .. } => {
+                        if let Some(app_state) = app.try_state::<AppState>() {
+                            if *focused {
+                                if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock()
+                                {
+                                    *guard = Some(vm_id.clone());
+                                }
+                                sync_dock_emblem_from_app(&app);
+                            }
+                            if let Ok(mut gs) = app_state.guest_settings_state.lock() {
+                                gs.focus_gate.record_focus(
+                                    &vm_id,
+                                    *focused,
+                                    std::time::Instant::now(),
+                                );
+                            }
+                        }
+                    }
+                    rpc_client::ConsoleEvent::SleepState { sleeping, .. } => {
+                        if let Some(app_state) = app.try_state::<AppState>() {
+                            if let Ok(mut guard) = app_state.sleeping_vm_ids.lock() {
+                                if *sleeping {
+                                    guard.insert(vm_id.clone());
+                                } else {
+                                    guard.remove(&vm_id);
+                                }
+                            }
+                            if !sleeping {
+                                if let Ok(mut host_guard) =
+                                    app_state.host_sleep_paused_vm_ids.lock()
+                                {
+                                    host_guard.remove(&vm_id);
+                                }
+                            }
+                        }
+                        let sleep_payload =
+                            serde_json::json!({ "id": &vm_id, "sleeping": sleeping });
+                        if let Some(main_win) = app.get_webview_window("main") {
+                            let _ = main_win.emit("vm-sleep-state", sleep_payload);
+                        } else {
+                            let _ = app.emit("vm-sleep-state", sleep_payload);
+                        }
+                    }
+                    rpc_client::ConsoleEvent::GuestSettingsAction {
+                        kind,
+                        target,
+                        value,
+                        value_str,
+                        ..
+                    } => {
+                        let decision = if let Some(app_state) = app.try_state::<AppState>() {
+                            let caps = compute_guest_status_inputs_for_vm(&app_state, &vm_id)
+                                .map(|inputs| guest_settings::GuestToggleCapabilities {
+                                    can_toggle_resolution_lock: inputs.dynamic_resize_enabled,
+                                    can_toggle_open_preview: inputs.printer_effective,
+                                    ram_allowed_mask: inputs.ram_allowed_mask,
+                                })
+                                .unwrap_or_default();
+                            app_state.guest_settings_state.lock().ok().map(|gs| {
+                                guest_settings::validate_guest_action(
+                                    &vm_id,
+                                    kind,
+                                    target,
+                                    *value,
+                                    value_str.as_deref(),
+                                    &gs.focus_gate,
+                                    caps,
+                                    std::time::Instant::now(),
+                                )
+                            })
+                        } else {
+                            None
+                        };
+                        match decision {
+                            Some(Ok(guest_settings::ValidatedGuestAction::OpenSection(_))) => {
+                                // Cooperative macOS handoff before surfacing Mac Settings:
+                                // ungrab mouse synchronously and yield activation to Tauri.
+                                if let Some(app_state) = app.try_state::<AppState>() {
+                                    let host_pid = std::process::id();
+                                    for attempt in 0..5 {
+                                        match with_borrowed_rpc(&app_state, &vm_id, |c| {
+                                            c.yield_activation(host_pid)
+                                        }) {
+                                            Ok(_) => break,
+                                            Err(err)
+                                                if RpcOpError::classify(err.as_str())
+                                                    .is_busy()
+                                                    && attempt < 4 =>
+                                            {
+                                                std::thread::sleep(
+                                                    std::time::Duration::from_millis(20),
+                                                );
+                                            }
+                                            Err(_) => break,
+                                        }
+                                    }
+                                }
+                                let _ = activate_macos_process_pid(std::process::id());
+                            }
+                            Some(Ok(guest_settings::ValidatedGuestAction::SetToggle {
+                                ..
+                            })) => {}
+                            Some(Ok(guest_settings::ValidatedGuestAction::SetVmName {
+                                name,
+                            })) => {
+                                if let Some(app_state) = app.try_state::<AppState>() {
+                                    if update_vm_setting_for_state(
+                                        &vm_id, "name", &name, &app_state,
+                                    )
+                                    .is_ok()
+                                    {
+                                        let _ = app.emit(
+                                            "vm-updated",
+                                            serde_json::json!({ "id": &vm_id }),
+                                        );
+                                    }
+                                }
+                            }
+                            Some(Ok(guest_settings::ValidatedGuestAction::SetRamMb {
+                                ram_mb,
+                            })) => {
+                                if let Some(app_state) = app.try_state::<AppState>() {
+                                    let ram_val = format!("{}M", ram_mb);
+                                    if update_vm_setting_for_state(
+                                        &vm_id, "ramsize", &ram_val, &app_state,
+                                    )
+                                    .is_ok()
+                                    {
+                                        let _ = app.emit(
+                                            "vm-updated",
+                                            serde_json::json!({ "id": &vm_id }),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {
+                                // Rejected by host allowlist, capability guard, or foreground-VM focus gate.
+                                return;
+                            }
+                        }
+                    }
+                    rpc_client::ConsoleEvent::GuestToolsInstalled {
+                        disc, cert, tz, ..
+                    } => {
+                        if let Some(validated) =
+                            guest_tools::validate_installed_report(*disc, *cert, *tz)
+                        {
+                            if vm::record_guest_tools_installed(
+                                &vm_id,
+                                validated.disc_version.unwrap_or(0),
+                                validated.cert_installed,
+                                validated.tz_installed,
+                            )
+                            .is_ok()
+                            {
+                                let _ =
+                                    app.emit("vm-updated", serde_json::json!({ "id": &vm_id }));
+                            }
+                        } else {
+                            return;
+                        }
+                    }
+                    // The pause is handled in `drive_sdl3_events`; skip forwarding these
+                    // high-rate events to the WebView.
+                    rpc_client::ConsoleEvent::UserInputObserved { .. } => return,
+                    rpc_client::ConsoleEvent::ResizeRequested { .. } => {
+                        if let Some(app_state) = app.try_state::<AppState>() {
+                            app_state.mcp_frame_tracker.clear(&vm_id);
+                        }
+                    }
+                    rpc_client::ConsoleEvent::HangState { hanging, .. } => {
+                        if *hanging {
+                            let sleeping = app
+                                .try_state::<AppState>()
+                                .and_then(|s| {
+                                    s.sleeping_vm_ids.lock().ok().map(|g| g.contains(&vm_id))
+                                })
+                                .unwrap_or(false);
+                            if sleeping {
+                                return;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let payload = serde_json::json!({ "id": &vm_id, "event": event });
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.emit("sdl3-console-event", payload);
+                } else {
+                    let _ = app.emit("sdl3-console-event", payload);
+                }
+            },
+        );
+        // Nothing else was set up for a run that never connected, and the chrome sync below
+        // takes `state.running`, which a failed launch may hold while joining this thread.
+        if !ever_connected {
+            return;
         }
         if let Some(app_state) = app.try_state::<AppState>() {
             if let Ok(mut gs) = app_state.guest_settings_state.lock() {
@@ -5761,12 +5878,20 @@ pub fn refresh_running_vms_collecting(
                 if let Some(thumb) = r.thumbnail_thread.take() {
                     reaped_threads.push(thumb);
                 }
+                #[cfg(unix)]
+                let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+                #[cfg(not(unix))]
+                let signal: Option<i32> = None;
                 let detail = format!(
-                    "Target validation stopped before {} reached a settled Finder desktop (exit {:?}).",
+                    "Target validation stopped before {} reached a settled Finder desktop ({}).",
                     vm::get_profile(id).ok().and_then(|profile|
                         native_target::NativeTarget::declared(profile.os_target.as_deref()).ok())
                         .map(|target| target.name()).unwrap_or("the declared Mac OS target"),
-                    status.code()
+                    match (status.code(), signal) {
+                        (Some(code), _) => format!("exit {code}"),
+                        (None, Some(signal)) => boot_admission::describe_signal(signal),
+                        (None, None) => "unknown exit status".into(),
+                    }
                 );
                 record_background_manifest_result(
                     id,
@@ -5778,13 +5903,27 @@ pub fn refresh_running_vms_collecting(
                 // #2979 / #3512: a launch that ended before admission never started a guest, and
                 // a post-admission exit 70 (`EX_SOFTWARE`) means the emulator stopped fail-closed
                 // (e.g. StartRuntime failure during Restart). Record it for Library and Console.
-                let log_tail = inspector
+                let (log_tail, force_stopped_child) = inspector
                     .lock()
                     .ok()
-                    .and_then(|states| states.get(id).map(|s| s.log_tail.clone()))
+                    .and_then(|states| {
+                        states.get(id).map(|s| (s.log_tail.clone(), s.force_stopped_child.clone()))
+                    })
                     .unwrap_or_default();
+                let force_stopped =
+                    force_stopped_child.is_some_and(|child| Arc::ptr_eq(&child, &r.run_id));
                 let admission_timeout = r.launch_queue.lock().ok().and_then(|q| {
                     boot_admission::exit_report(&q, status.code(), r.managed_by_sheep, &log_tail)
+                        .or_else(|| {
+                            // A signal leaves no exit code, so `exit_report` cannot judge it.
+                            boot_admission::signal_exit_report(
+                                &q,
+                                signal?,
+                                r.managed_by_sheep,
+                                force_stopped,
+                                &log_tail,
+                            )
+                        })
                 });
                 let admission_timed_out = admission_timeout.as_ref().is_some_and(|q| q.timed_out);
                 if let Ok(mut states) = inspector.lock() {
@@ -6867,5 +7006,151 @@ mod mcp_launch_env_tests {
         });
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod sdl3_event_stream_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::{Duration, Instant};
+
+    // START, SUBSCRIBE_EVENTS, END; then ACK. Values from `rpc_client`.
+    fn accept_subscribe(listener: &UnixListener, ack: bool) -> UnixStream {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.read_exact(&mut [0u8; 12]).unwrap();
+        if ack {
+            peer.write_all(&rpc_client::RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        }
+        peer
+    }
+
+    fn next_change(stream: &mut Sdl3EventStream) -> Sdl3StreamItem {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match stream.next() {
+                Sdl3StreamItem::Idle => {}
+                item => return item,
+            }
+        }
+        panic!("event stream gave up");
+    }
+
+    #[test]
+    fn event_stream_resubscribes_after_every_kind_of_failure() {
+        let dir = std::env::temp_dir().join(format!("ss-evs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s");
+        let mut stream = Sdl3EventStream::new(dir.clone(), ThumbnailStopSignal::new());
+        // No socket yet, as during startup.
+        assert!(matches!(stream.next(), Sdl3StreamItem::Idle));
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::fs::write(dir.join("rpc_socket"), sock.to_str().unwrap()).unwrap();
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let engine = std::thread::spawn(move || {
+            drop(accept_subscribe(&listener, false)); // failed subscribe
+            drop(accept_subscribe(&listener, true)); // read error
+            let _held = accept_subscribe(&listener, true);
+            let _ = finished.recv_timeout(Duration::from_secs(20));
+        });
+        assert!(matches!(next_change(&mut stream), Sdl3StreamItem::Connected));
+        assert!(matches!(next_change(&mut stream), Sdl3StreamItem::Lost));
+        assert!(matches!(stream.next(), Sdl3StreamItem::Idle), "must back off before retrying");
+        assert!(matches!(next_change(&mut stream), Sdl3StreamItem::Connected));
+        done.send(()).unwrap();
+        engine.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn send_event(peer: &mut UnixStream, json: &str) {
+        let mut frame = Vec::new();
+        for word in [
+            rpc_client::RPC_MESSAGE_REPLY,
+            rpc_client::RPC_TYPE_STRING,
+            json.len() as i32,
+        ] {
+            frame.extend(word.to_be_bytes());
+        }
+        frame.extend(json.as_bytes());
+        for word in [rpc_client::RPC_MESSAGE_END, rpc_client::RPC_MESSAGE_ACK] {
+            frame.extend(word.to_be_bytes());
+        }
+        peer.write_all(&frame).unwrap();
+    }
+
+    #[test]
+    fn event_stream_tells_automation_what_it_can_see() {
+        let dir = std::env::temp_dir().join(format!("ss-evd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s");
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::fs::write(dir.join("rpc_socket"), sock.to_str().unwrap()).unwrap();
+
+        let rt = crate::mcp::McpRuntime::open_ephemeral();
+        let stop = ThumbnailStopSignal::new();
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let driver = {
+            let (rt, stop, dir) = (rt.clone(), stop.clone(), dir.clone());
+            std::thread::spawn(move || {
+                let mut stream = Sdl3EventStream::new(dir, stop);
+                let connected_tx = seen_tx.clone();
+                drive_sdl3_events(
+                    &mut stream,
+                    &rt,
+                    "mac-1",
+                    || connected_tx.send(("connected", rt.control.is_observed("mac-1"))).unwrap(),
+                    |_| seen_tx.send(("event", rt.control.is_observed("mac-1"))).unwrap(),
+                )
+            })
+        };
+        let next_seen = || seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        let paused_because = |what: &str| {
+            rt.control.pause_reason("mac-1").is_some_and(|reason| reason.contains(what))
+        };
+
+        for event in [
+            r#"{"event":"user_input_observed","seq":1}"#,
+            r#"{"event":"menu_action","seq":2,"action":"toggle_fullscreen"}"#,
+        ] {
+            let mut peer = accept_subscribe(&listener, true);
+            assert_eq!(next_seen(), ("connected", false), "the pushes block, so nothing is read");
+            rt.control.resume("mac-1");
+            send_event(&mut peer, event);
+            assert_eq!(next_seen(), ("event", true));
+            assert!(paused_because("interacting"), "{event}");
+            drop(peer);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !paused_because("Lost sight") {
+                assert!(Instant::now() < deadline, "losing the stream must pause");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!rt.control.is_observed("mac-1"));
+        }
+
+        let _peer = accept_subscribe(&listener, true);
+        assert_eq!(next_seen().0, "connected");
+        rt.control.stop_and_pause("mac-1");
+        stop.stop();
+        assert!(driver.join().unwrap(), "the console was reached");
+        assert!(!rt.control.is_observed("mac-1"), "the run is over");
+        assert!(rt.control.pause_reason("mac-1").is_none(), "the pause ends with the run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn event_stream_backs_off_and_wakes_on_stop() {
+        let stop = ThumbnailStopSignal::new();
+        let mut stream = Sdl3EventStream::new("/nonexistent".into(), stop.clone());
+        for _ in 0..5 {
+            assert!(matches!(stream.next(), Sdl3StreamItem::Idle));
+        }
+        assert_eq!(stream.retry_after, SDL3_EVENT_RETRY_MAX);
+        stop.stop();
+        let started = Instant::now();
+        let _ = stream.next();
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }

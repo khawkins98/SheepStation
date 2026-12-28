@@ -150,14 +150,14 @@ ROM inside it before creating anything.
 
 **SheepStation with a built-in engine.** `pnpm build:release` instead of `pnpm build` makes an
 arm64-only (Apple silicon; no Intel or universal build) app carrying its own SheepShaver,
-libraries, and Python 3.13 for its launcher scripts, so it opens to **No Macs yet** and runs
-without a checkout, Homebrew, or Python 3.11+. Its minimum macOS comes from the newest
+libraries and native launcher (no Python runtime), so it opens to **No Macs yet** and runs
+without a checkout, Homebrew, or Python. Its minimum macOS comes from the newest
 `minos` among bundled binaries (macOS Tahoe 26.2 as of release packaging), and license notices live
 in `Contents/Resources/Licenses/`. Because pre-release builds are ad-hoc signed rather than
 notarized with a Developer ID, macOS quarantines downloaded copies and blocks the first double-click
 with **"SheepStation.app" Not Opened** — follow the one-time [Gatekeeper steps](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper)
 (packaging details: [Release app with a built-in engine](../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)).
-A release build needs a release tag, given as `NS_RELEASE_TAG` (for example `v1.0.0-rc.1`), and a
+A release build needs a release tag, given as `NS_RELEASE_TAG` (for example `v1.0.0-rc.4`), and a
 GPL source offer that resolves (checked before the engine build so a missing tag or offer fails in
 seconds). To test a downloaded copy on a second, clean Mac, follow
 [dev/RELEASE-CLEAN-MAC-TEST.md](dev/RELEASE-CLEAN-MAC-TEST.md).

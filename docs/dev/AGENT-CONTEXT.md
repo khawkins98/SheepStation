@@ -15,8 +15,8 @@ Create worktrees **outside** the repository, never move another agent's checkout
 Do these before proposing a cause:
 
 1. **Search the address index and archive.** Start with
-   [`newworld-boot/ADDRESS-CODEX.md`](../newworld-boot/ADDRESS-CODEX.md), then search `docs/archive/`
-   and the active evidence document for the address or term.
+   [`newworld-boot/ADDRESS-CODEX.md`](../newworld-boot/ADDRESS-CODEX.md), then search the private
+   archive's [`docs/archive/`](https://github.com/khawkins98/NewSheep/tree/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive) (not in this repository) and the active evidence document for the address or term.
 2. **Diff the trajectory against QEMU.** Use `SheepShaver/tools/diagnostics/ss-trajdiff.py` with the current
    landmark manifest. Let the earliest measured divergence name the question; do not infer a root
    from a park PC, SysError, HOT-PC, or `program_max` sink.
@@ -68,8 +68,8 @@ Do these before proposing a cause:
   the guest did; `SheepShaver/e2e/sse2e/vm_policy.py` reads both.
 - **Guest Virtual Memory policy ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)).** With `NS_M18_GUEST_VM_OFF` unset (or empty), the guest
   decides (StartVM unmodified; no saved record means VM on) exactly where Coherent VM-on is
-  admitted: NewWorld, exact v02.28, Coherent Memory, base-zero 128/256/512 MiB and the WP3-K Stage 6
-  prerequisites. Everywhere else (64 MiB, v02.27, v02.13/v02.21, OldWorld, New Classic) the
+  admitted: NewWorld, exact v02.28, Coherent Memory, base-zero 128/256/512/768 MiB and the WP3-K Stage 6
+  prerequisites. Everywhere else (64 MiB, 1024 MiB, v02.27, v02.13/v02.21, OldWorld, New Classic) the
   default is *hybrid*: an ON request is declined through StartVM's own `vmOffErr` exit with a
   `[VM-STATE] decision=declined` receipt. `=0` forces guest-controlled and any other value forces
   hybrid. Timing, A/B and baselined lanes pin `NS_M18_GUEST_VM_OFF=1` so they stay comparable with
@@ -121,9 +121,11 @@ history in [Epicycle history and decision](../planning/EPICYCLE-DECISION.md).
   NATMEM values are not interchangeable. Use `<repo-root>/tools/addr.py` and
   `<repo-root>/tools/kdp-layout.py` instead of mental base arithmetic.
 - **NewWorld RAM defaults to 256 MiB.** The closed source-admission set is
-  64/128/256/512 MiB; nondefault sizes require exact v02.28, real Trampoline,
+  64/128/256/512/768/1024 MiB; nondefault sizes require exact v02.28, real Trampoline,
   effective Coherent/XLATE and default staging/claim policy; guest VM-on is admitted at
-  128/256/512 MiB only (64 MiB stays VM off). A common
+  128/256/512/768 MiB only (64 and 1024 MiB stay VM off). The app's rules are in
+  [`ram_policy.rs`](../../SheepStation/core/src/ram_policy.rs) and the engine's in
+  [`newworld_ram_capacity.h`](../../SheepShaver/src/include/newworld_ram_capacity.h). A common
   producer-grounded model derives reserves; source admission is not acceptance.
   Original-kernel geometry/health passed at 128/64 MiB, with declared 64 MiB/16 MiB
   target-span integrity under separately pinned v2/v3 probes. Native 128 MiB Restart,
@@ -190,8 +192,10 @@ history in [Epicycle history and decision](../planning/EPICYCLE-DECISION.md).
   lane; use `NS_INTERP_PCHIST`.
 - **DR and arena JIT blocks skip the block-entry interrupt poll.** Blocks in ROM+0x460000..0x500000
   and `[0x68000000,0x68100000)` omit `emit_entry_spcflags_poll` so a poll cannot split a 68k
-  instruction. Interrupt safety then rests on those blocks never being directly chained, which the
-  source comments state and nothing enforces ([#1952](https://github.com/khawkins98/NewSheep/issues/1952)).
+  instruction. They still chain directly to each other in any direction, so a loop of them delivers no
+  interrupt until it exits ([#1952](https://github.com/khawkins98/NewSheep/issues/1952)). That risk is
+  accepted in [#2289](https://github.com/khawkins98/NewSheep/issues/2289);
+  `NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE=1` refuses the loop-closing edges if you suspect starvation.
 
 ## Observation tools and blind spots
 
@@ -283,7 +287,7 @@ Mandatory onboarding stays short by routing campaign detail to its owner:
 | Cuda, ADB, USB, display, ATA, and diagnostic contracts | [`../SheepShaver/docs/DIAGNOSTICS.md`](../../SheepShaver/docs/DIAGNOSTICS.md) and ADDRESS-CODEX |
 | Performance measurements | The owning issue or PR. [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md) is the historical ledger; it is not exported, so public readers reach it in the private archive |
 | Product capabilities and user controls | [`../SheepShaver/docs/USER-HANDBOOK.md`](../../SheepShaver/docs/USER-HANDBOOK.md) and [`../SheepStation/README.md`](../../SheepStation/README.md) |
-| Refuted hypotheses | [`FALSIFICATION-LEDGER.md`](FALSIFICATION-LEDGER.md) and `docs/archive/` |
+| Refuted hypotheses | [`FALSIFICATION-LEDGER.md`](FALSIFICATION-LEDGER.md) and the private archive's [`docs/archive/`](https://github.com/khawkins98/NewSheep/tree/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive) |
 | Raw captures cited in issues (`/Users/Shared/macemu/dumps/...`) | Maintainer-local evidence, not available to outside contributors ([maintainer host](../../CONTRIBUTING.md#maintainer-host)). The issue comments carry the summaries and numbers. |
 
 Do not append session rounds here: promote durable invariants to their reference, put status in

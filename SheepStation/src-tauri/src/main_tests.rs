@@ -6671,7 +6671,7 @@ fn gui_launch_arms_writable_volumes_child() {
     };
 
     let stop_child = |id: &str| {
-        force_stop_vm_for_state(id, &state).unwrap();
+        force_stop_vm_for_state(id, &state, |_| {}).unwrap();
         let mut rv = state.running.lock().unwrap().remove(id).unwrap();
         let status = rv.child.wait().unwrap();
         #[cfg(unix)]
@@ -6854,7 +6854,7 @@ fn gui_launch_arms_writable_volumes_child() {
         .expect("session_only volume attached while RunningVm holds storage lock");
     assert!(live_vol.session_only);
     assert!(Path::new(&live_vol.path).exists());
-    force_stop_vm_for_state("unarmed.sheepvm", &state).unwrap();
+    force_stop_vm_for_state("unarmed.sheepvm", &state, |_| {}).unwrap();
     let mut reaped = false;
     for _ in 0..100 {
         let events = {
@@ -10238,8 +10238,17 @@ mod tests {
             );
             let (tx, rx) = mpsc::channel();
             let state_bg = Arc::clone(&state);
+            let synced_bg = Arc::clone(&synced);
+            let (started, start_rx) = mpsc::channel();
             let handle = std::thread::spawn(move || {
-                let res = force_stop_vm_for_state(vm_id, &state_bg);
+                let res = force_stop_vm_for_state(vm_id, &state_bg, |_| {
+                    // The MCP cleanup can block on a hung engine, so the kill timer must already
+                    // be running by then, and it must not wait for `state.running` either.
+                    let _ = started.send((
+                        synced_bg.load(Ordering::Acquire),
+                        state_bg.running.try_lock().is_ok(),
+                    ));
+                });
                 let _ = tx.send(res);
             });
             let res = rx
@@ -10247,7 +10256,13 @@ mod tests {
                 .expect("force_stop_vm_for_state deadlocked on state.running.lock()");
             res.unwrap();
             handle.join().unwrap();
+            assert!(state.mcp.control.wait_for_cleanup(vm_id, Duration::from_secs(10)));
             assert!(synced.load(Ordering::Acquire));
+            assert_eq!(
+                start_rx.recv().unwrap(),
+                (false, true),
+                "the escalation must start after `running` is released and before MCP cleanup"
+            );
             let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
             let _ = rv.child.wait();
         });

@@ -803,14 +803,21 @@ explicit consent.
 - **Visible indicator and user priority:** When a client holds control or screen sharing, the Mac
   shows **Remote Control active** with a **Stop Control** button and a `[Remote Control: <Client>]`
   window-title indicator. Moving the mouse or pressing keys in the running Mac window immediately
-  pauses client control.
+  pauses client control. After **Pause** or **Stop Control**, clients cannot type, click, run Guest
+  Agent actions, capture the screen or change the Mac's state (snapshot, restart, shut down) until
+  you click **Resume**, even if they reconnect. They can still read window and menu structure if you
+  allowed that.
 - **Audit log and revocation:** **SheepStation → Settings… → Automation (MCP)** logs every tool
   call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
   Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation
-  (MCP)** off disconnects active sessions immediately.
-- **Optional Guest Agent component:** Host-side MCP tools activate immediately if toggled on while a
-  Mac is running, while **SheepStation Agent** (opt-in in Guest Tools, unchecked by default) arms at
-  the next Restart of that Mac (`NS_GUEST_AGENT_ARM=1`). To remove the agent from Mac OS 9, delete
+  (MCP)** off disconnects active sessions immediately. Revoking one permission stops any work using it.
+- **Turning automation on while a Mac is running:** Screenshots, input and most other host-side
+  tools work immediately. **SheepStation Agent** actions, the process list (`process_list`) and
+  foreground window details (`ui_snapshot`) need settings that are applied when the Mac starts. Choose
+  **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
+  process keeps running.
+- **Optional Guest Agent component:** **SheepStation Agent** is unchecked by default in Guest Tools.
+  To remove the agent from Mac OS 9, delete
   `SheepStation Agent` from `System Folder:Startup Items` or run **Setup Agent** and choose **Remove**.
 
 ## Common remedies

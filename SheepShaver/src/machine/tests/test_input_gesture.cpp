@@ -10,8 +10,10 @@
 
 #include "../../include/input_gesture.h"
 #include "../../include/usb_hid_mouse.h"
+#include "../../SDL/sdl3_restart_rel_mode.h"
 
 #include <atomic>
+#include <chrono>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -69,6 +71,10 @@ struct SimGuest {
 	int button_calls = 0;
 	int calls_after_restart = 0;
 	bool restarted = false;
+	/* Host capture state, and the relative mode it found and left at Restart.
+	 * The USB route reset carries rel_mode over, so only the host can clear it. */
+	std::atomic<bool> host_grabbed{false};
+	bool rel_mode_at_restart = false;
 	int press_while_mouse_stale = 0;
 	int press_before_settle_tick = 0;
 	uint32_t last_raw_change_tick = 0;
@@ -94,6 +100,9 @@ struct SimGuest {
 				usb_hid_mouse_reset(&mouse);
 				mouse.configured = 1;
 				mb_down = false;
+				rel_mode_at_restart = rel_mode;
+				sdl3_sync_rel_mode_for_restart(host_grabbed,
+				                               [this](bool relative) { rel_mode = relative; });
 			}
 
 			/* Converge step at 1 ms cadence (mirrors usb_frame_prepare; absolute mode only) */
@@ -577,6 +586,29 @@ static void test_linear_bresenham_mode_and_restart_isolation() {
 	input_gesture_execute(plan, make_ops(gr, true), rr);
 	assert(!rr.ok && rr.status == "cancelled" && rr.reason == "restart");
 	assert(gr.calls_after_restart == 0);
+	/* The gesture left relative mode on and may not clear it; the host does, so the
+	 * new boot gets the pointer mode the window is really in. */
+	assert(gr.rel_mode_at_restart && !gr.rel_mode);
+
+	/* 2b. The same Restart with the pointer captured keeps relative mode. */
+	SimGuest gg;
+	gg.host_grabbed = true;
+	gg.trigger_restart_at_ms = 1220;
+	InputGestureResult rg;
+	input_gesture_execute(plan, make_ops(gg, true), rg);
+	assert(rg.reason == "restart" && gg.calls_after_restart == 0);
+	assert(gg.rel_mode_at_restart && gg.rel_mode);
+
+	/* 2c. A capture change that lands while Restart applies the old state wins. */
+	std::atomic<bool> grabbed{false};
+	bool applied = false;
+	int applies = 0;
+	sdl3_sync_rel_mode_for_restart(grabbed, [&](bool relative) {
+		if (++applies == 1)
+			grabbed = true;
+		applied = relative;
+	});
+	assert(applies == 2 && applied);
 
 	/* 3. Cancel mid-linear-stroke -> rel_mode restored to false and release confirmed! */
 	SimGuest gc;
@@ -758,7 +790,11 @@ static void test_monotonic_cancel_seq_race_regression() {
 			}
 		});
 
-		for (int iter = 0; iter < 64; ++iter) {
+		/* At least 64 rounds, then until one cancel lands: a loaded host may not
+		 * schedule the canceller during 64 fast rounds. */
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+		for (int iter = 0; iter < 64 || (cancelled_count.load() == 0 &&
+		         std::chrono::steady_clock::now() < deadline); ++iter) {
 			SimGuest g;
 			g.external_cancel_seq = &shared_cancel_seq;
 			InputGesturePlan plan = make_five_point_plan();

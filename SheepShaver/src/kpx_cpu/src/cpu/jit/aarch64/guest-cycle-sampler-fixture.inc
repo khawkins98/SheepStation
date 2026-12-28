@@ -353,8 +353,9 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 				raw[PPCR_GPR(5) / 4] = 350000u;
 				raw[PPCR_LR / 4] = 0x68060880u;
 				raw[PPCR_PC / 4] = pc_reg_a;
-				/* #1952 forbids direct backward chaining among skip-poll arena blocks
-				 * (rb -> ra returns via standard epilogue), so re-dispatch at pc_reg_a. */
+				/* The backward edge rb -> ra chains by default (NewSheep#2289), but returns
+				 * through the standard epilogue when NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE=1.
+				 * Re-dispatch at pc_reg_a so the loop completes in both states. */
 				while (raw[PPCR_GPR(5) / 4] != 0u && raw[PPCR_PC / 4] == pc_reg_a)
 					ppc_jit_invoke((ppc_jit_entry_fn)(void *)ra.code, regs);
 				if (raw[PPCR_GPR(5) / 4] != 0u) {

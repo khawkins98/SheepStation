@@ -13,6 +13,7 @@ sha1 = "0.10"
 dirs = "6"
 md-5 = "0.10"
 png = "0.17"
+plist = "1"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"

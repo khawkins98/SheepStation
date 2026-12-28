@@ -4,6 +4,7 @@
   "windows": ["app-settings"],
   "permissions": [
     "core:default",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "core:window:allow-destroy"
   ]
 }

@@ -126,6 +126,7 @@ static_assert(NS_DISPLAY_MAX_PIXMAP_ROWBYTES == 0x3fffu &&
 #include "video_blit.h"
 #include "input_lockout.h"	// #3335: shared SDL3 host-input lockout predicate & state
 #include "sdl3_input_state.h"
+#include "sdl3_restart_rel_mode.h"
 #include "sdl3_keymap.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
@@ -2378,9 +2379,11 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 #else
 			const bool keep_host_window = false;
 #endif
+			const bool want_fullscreen = (window_flags & SDL_WINDOW_FULLSCREEN) != 0;
 			if (ns_should_recreate_sdl_window(
 			        old_window_width, old_window_height,
-			        window_width, window_height,
+			        ns_window_extent_for_guest(window_width, mag_rate, want_fullscreen),
+			        ns_window_extent_for_guest(window_height, mag_rate, want_fullscreen),
 			        static_cast<unsigned>(old_window_flags & window_flags_to_monitor),
 			        static_cast<unsigned>(window_flags & window_flags_to_monitor),
 			        keep_host_window))
@@ -10723,6 +10726,7 @@ extern "C" void VideoPlatformResetForRestart(void)
 	sdl3_reset_edge_release_buttons(
 		edge_release_buttons, edge_release_vnc_buttons, edge_release_pending, edge_release);
 	edge_release_lock_release();
+	sdl3_sync_rel_mode_for_restart(s_sdl3_mouse_grabbed, HostMouseSetRelMode);
 
 	if (sdl_update_video_mutex)
 		SDL_LockMutex(sdl_update_video_mutex);

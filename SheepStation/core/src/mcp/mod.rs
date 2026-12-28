@@ -84,13 +84,44 @@ mod tests {
         gesture_run_started: Option<Arc<(Mutex<bool>, Condvar)>>,
         gesture_run_release: Option<Arc<(Mutex<bool>, Condvar)>>,
         gesture_cancel_seen: bool,
+        on_gesture_run: Option<Arc<dyn Fn() + Send + Sync>>,
+        on_capture: Option<Arc<dyn Fn() + Send + Sync>>,
+        ignore_cancels: u32,
+        /// Runs once, during the session read that precedes an action.
+        on_session_read: Option<Arc<dyn Fn() + Send + Sync>>,
+        snapshot_calls: u32,
+        control: Option<Arc<ControlCoordinator>>,
     }
 
     struct FakeBackend {
         vms: Mutex<HashMap<String, FakeVmState>>,
+        /// While set, each call blocks this long, and fails if that is long enough to time out.
+        hang: Mutex<Option<Duration>>,
+        hung_calls: AtomicU64,
+        /// The engine recovers after this many hung calls.
+        hangs_left: AtomicU64,
+        /// The one Mac that hangs, or all of them.
+        hang_only: Mutex<Option<&'static str>>,
     }
 
     impl FakeBackend {
+        fn wait_if_hung(&self, vm_id: &str) -> Result<(), ToolError> {
+            if self.hang_only.lock().unwrap().is_some_and(|only| only != vm_id) {
+                return Ok(());
+            }
+            let hang = *self.hang.lock().unwrap();
+            let Some(hang) = hang else { return Ok(()) };
+            if self.hangs_left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
+                return Ok(());
+            }
+            self.hung_calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(hang);
+            if hang < crate::mcp::tools::ENGINE_HUNG_AFTER {
+                return Ok(());
+            }
+            Err(ToolError::internal("engine timed out"))
+        }
+
         fn new() -> Self {
             let mut vms = HashMap::new();
             vms.insert(
@@ -146,6 +177,12 @@ mod tests {
                     gesture_run_started: None,
                     gesture_run_release: None,
                     gesture_cancel_seen: false,
+                    on_gesture_run: None,
+                    on_capture: None,
+                    ignore_cancels: 0,
+                    on_session_read: None,
+                    snapshot_calls: 0,
+                    control: None,
                 },
             );
             vms.insert(
@@ -201,10 +238,20 @@ mod tests {
                     gesture_run_started: None,
                     gesture_run_release: None,
                     gesture_cancel_seen: false,
+                    on_gesture_run: None,
+                    on_capture: None,
+                    ignore_cancels: 0,
+                    on_session_read: None,
+                    snapshot_calls: 0,
+                    control: None,
                 },
             );
             Self {
                 vms: Mutex::new(vms),
+                hang: Mutex::new(None),
+                hung_calls: AtomicU64::new(0),
+                hangs_left: AtomicU64::new(u64::MAX),
+                hang_only: Mutex::new(None),
             }
         }
     }
@@ -224,6 +271,11 @@ mod tests {
         }
 
         fn read_session_snapshot(&self, vm_id: &str) -> Result<(SessionSnapshot, bool), ToolError> {
+            let callback =
+                self.vms.lock().unwrap().get_mut(vm_id).and_then(|vm| vm.on_session_read.take());
+            if let Some(callback) = callback {
+                callback();
+            }
             let guard = self.vms.lock().unwrap();
             let vm = guard
                 .get(vm_id)
@@ -356,6 +408,10 @@ mod tests {
         }
 
         fn capture_frame(&self, vm_id: &str) -> Result<CapturedFrame, ToolError> {
+            let callback = self.vms.lock().unwrap().get_mut(vm_id).unwrap().on_capture.take();
+            if let Some(callback) = callback {
+                callback();
+            }
             let mut guard = self.vms.lock().unwrap();
             let vm = guard.get_mut(vm_id).unwrap();
             let w = vm.session.canvas_size.0 as u32;
@@ -401,6 +457,7 @@ mod tests {
         }
 
         fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError> {
+            self.wait_if_hung(vm_id)?;
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
                 vm.button_call_count += 1;
@@ -420,6 +477,7 @@ mod tests {
         }
 
         fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
+            self.wait_if_hung(vm_id)?;
             let callback = {
                 let mut guard = self.vms.lock().unwrap();
                 let mut cb = None;
@@ -455,8 +513,9 @@ mod tests {
         }
 
         fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
+            self.wait_if_hung(vm_id)?;
             let action = plan.get("action").and_then(|v| v.as_str()).unwrap_or("run");
-            let (started_gate, release_gate) = {
+            let (on_run, started_gate, release_gate) = {
                 let mut guard = self.vms.lock().unwrap();
                 let Some(vm) = guard.get_mut(vm_id) else {
                     return Err(ToolError::stale("stale-session", "Unknown Mac"));
@@ -482,6 +541,10 @@ mod tests {
                         }
                     }));
                 }
+                if action == "cancel" && vm.ignore_cancels > 0 {
+                    vm.ignore_cancels -= 1;
+                    return Ok(json!({ "ok": true, "status": "completed", "reason": "no_active_gesture" }));
+                }
                 if action == "cancel" {
                     vm.gesture_cancel_seen = true;
                     let rel = vm.gesture_run_release.clone();
@@ -498,12 +561,17 @@ mod tests {
                     }));
                 }
                 vm.gesture_cancel_seen = false;
+                let on_run = vm.on_gesture_run.take();
                 (
+                    on_run,
                     vm.gesture_run_started.clone(),
                     vm.gesture_run_release.clone(),
                 )
             };
 
+            if let Some(callback) = on_run {
+                callback();
+            }
             if let Some(gate) = started_gate {
                 let (lock, cv) = &*gate;
                 *lock.lock().unwrap() = true;
@@ -584,7 +652,8 @@ mod tests {
             Ok(vm.sleeping)
         }
 
-        fn save_snapshot(&self, _vm_id: &str, _label: Option<&str>) -> Result<Value, ToolError> {
+        fn save_snapshot(&self, vm_id: &str, _label: Option<&str>) -> Result<Value, ToolError> {
+            self.vms.lock().unwrap().get_mut(vm_id).unwrap().snapshot_calls += 1;
             Ok(json!({
                 "path": "/Users/alice/Library/Application Support/SheepStation/VMs/mac-1/snapshots/snap-1",
                 "snapshot_uuid": "snap-uuid-123",
@@ -648,7 +717,15 @@ mod tests {
             })
         }
 
+        fn input_observer_ready(&self, vm_id: &str) -> Result<(), ToolError> {
+            let control = self.vms.lock().unwrap().get(vm_id).and_then(|vm| vm.control.clone());
+            control.map_or(Ok(()), |c| crate::mcp::tools::require_input_observer(&c, vm_id))
+        }
+
         fn sync_chrome_indicator(&self, vm_id: &str) {
+            if self.wait_if_hung(vm_id).is_err() {
+                return;
+            }
             if let Ok(mut guard) = self.vms.lock() {
                 if let Some(vm) = guard.get_mut(vm_id) {
                     vm.chrome_syncs += 1;
@@ -2789,6 +2866,8 @@ mod tests {
             vm.pressed_buttons.clear();
         }
 
+        assert!(rt.resume_vm_control("mac-1"));
+
         // 3. Reconnect, hold button 0 -> client disconnect releases it automatically.
         let mut conn2 = connect_and_authenticate(&dir, &token).unwrap();
         let _ = rpc_exchange(
@@ -3101,6 +3180,7 @@ mod tests {
 
             // Clean up lease between subcases.
             rt.stop_vm_control("mac-1");
+            rt.resume_vm_control("mac-1");
         }
 
         rt.shutdown();
@@ -3114,6 +3194,7 @@ mod tests {
         let backend = Arc::new(FakeBackend::new());
         rt.set_backend(backend.clone());
 
+        rt.control.acquire_for_tool("mac-1", "c", "Client", true).unwrap();
         rt.on_vm_stopped_or_restarted("mac-1");
 
         let plans = backend
@@ -3285,5 +3366,720 @@ mod tests {
 
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listener_stop_does_not_wait_for_a_stuck_worker() {
+        let dir = temp_mcp_dir("stop-bound");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Stuck").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowSession).unwrap();
+        // The backend call outlives any reasonable Quit, as a wedged engine RPC would.
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let worker_gate = gate.clone();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_pointer =
+            Some(Arc::new(move || {
+                let (lock, cv) = &*worker_gate;
+                let mut state = lock.lock().unwrap();
+                state.0 = true;
+                cv.notify_all();
+                let _ = cv.wait_timeout_while(state, Duration::from_secs(20), |s| !s.1).unwrap();
+            }));
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        writeln!(stream, "{}", json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "input_pointer", "arguments": { "vm_id": "mac-1", "x": 1, "y": 1 } }
+        })).unwrap();
+        let (lock, cv) = &*gate;
+        drop(cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |s| !s.0).unwrap());
+        let started = std::time::Instant::now();
+        rt.shutdown();
+        let elapsed = started.elapsed();
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+        assert!(elapsed < Duration::from_secs(10), "shutdown took {elapsed:?}");
+        assert!(!rt.is_listening());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stop_and_pause_hold_across_reconnect_until_resume() {
+        let dir = temp_mcp_dir("latch");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Latched").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let point = || {
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "input_pointer", "arguments": { "vm_id": "mac-1", "x": 1, "y": 1 } }
+            }))
+        };
+        for stop in [true, false] {
+            assert!(point().get("result").is_some());
+            if stop {
+                rt.stop_vm_control("mac-1");
+            } else {
+                rt.control.manual_pause("mac-1");
+            }
+            let refused = point();
+            assert_eq!(refused["error"]["code"], MCP_ERR_PAUSED_BY_USER, "stop={stop}: {refused}");
+            // A client allowed to restart the Mac must not clear the user's pause that way.
+            rt.on_vm_stopped_or_restarted("mac-1");
+            assert_eq!(point()["error"]["code"], MCP_ERR_PAUSED_BY_USER);
+            let statuses = rt.control.all_statuses();
+            assert!(statuses.iter().any(|s| s.vm_id == "mac-1" && s.manually_paused));
+            assert!(rt.resume_vm_control("mac-1"));
+        }
+        assert!(point().get("result").is_some());
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn input_and_agent_tools_are_refused_until_physical_input_is_observed() {
+        let dir = temp_mcp_dir("observer");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.control = Some(rt.control.clone());
+            vm.summary.guest_agent_armed = true;
+        }
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Early").unwrap();
+        for cap in McpCapability::ALL {
+            rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                ConsentDecision::AllowSession).unwrap();
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut call = |name: &str, args: Value| {
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            }))
+        };
+        let input = json!({ "vm_id": "mac-1", "x": 1, "y": 1 });
+        let agent = json!({ "vm_id": "mac-1", "name": "SimpleText" });
+        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent)] {
+            let refused = call(name, args.clone());
+            assert_eq!(refused["error"]["data"]["reason"], "input-observer-unavailable", "{refused}");
+            assert_eq!(refused["error"]["data"]["retryable"], true);
+            assert!(rt.control.status_for_vm("mac-1").is_none(), "no lease for a refused call");
+        }
+        assert!(call("capture_frame", json!({ "vm_id": "mac-1" })).get("result").is_some());
+
+        // Retrying on the same session works once the observer is up.
+        let observer = rt.control.begin_observing("mac-1");
+        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent)] {
+            let reply = call(name, args.clone());
+            assert!(reply.get("result").is_some(), "{reply}");
+        }
+        rt.control.end_observing("mac-1", observer);
+        assert_eq!(call("input_pointer", input)["error"]["data"]["reason"], "input-observer-unavailable");
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn revoking_one_grant_stops_the_work_using_it() {
+        for case in ["type_text", "input_gesture", "capture_frame"] {
+            let dir = temp_mcp_dir("revoke-grant");
+            let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            for cap in McpCapability::ALL {
+                rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                    ConsentDecision::AllowAlways).unwrap();
+            }
+            let (hook_rt, hook_id) = (rt.clone(), rec.client_id.clone());
+            let revoke = move |cap| {
+                hook_rt.revoke_client_grant(&hook_id, "mac-1", cap).unwrap();
+            };
+            let args = {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                match case {
+                    "type_text" => {
+                        vm.on_key_down = Some(Arc::new(move || revoke(McpCapability::ControlInput)));
+                        json!({ "vm_id": "mac-1", "text": "ABCDEFGH" })
+                    }
+                    "input_gesture" => {
+                        // The run blocks until the cancel arrives.
+                        vm.gesture_run_release = Some(Arc::new((Mutex::new(false), Condvar::new())));
+                        vm.on_gesture_run = Some(Arc::new(move || revoke(McpCapability::ControlInput)));
+                        json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })
+                    }
+                    _ => {
+                        vm.on_capture = Some(Arc::new(move || revoke(McpCapability::ShareScreen)));
+                        json!({ "vm_id": "mac-1" })
+                    }
+                }
+            };
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let started = std::time::Instant::now();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": case, "arguments": args }
+            }));
+            assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{case}: {reply}");
+            assert!(started.elapsed() < Duration::from_secs(3), "{case}");
+            {
+                let vms = backend.vms.lock().unwrap();
+                assert_balanced_key_edges(&vms["mac-1"].pressed_keys);
+                assert!(vms["mac-1"].pressed_keys.len() <= 2, "typing went on after the revoke");
+            }
+            // Only the one grant went: the client stays paired and connected.
+            let status = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "get_vm_status", "arguments": { "vm_id": "mac-1" } }
+            }));
+            assert!(status.get("result").is_some(), "{status}");
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn revoking_control_releases_a_button_the_client_left_down() {
+        let rt = McpRuntime::open_ephemeral();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        let (rec, _) = rt.clients.pair_client("Holder").unwrap();
+        rt.control.acquire_for_tool("mac-1", &rec.client_id, "Holder", true).unwrap();
+        rt.control.record_button_state("mac-1", &rec.client_id, 0, true);
+        rt.revoke_client_grant(&rec.client_id, "mac-1", McpCapability::ObserveUi).unwrap();
+        assert!(backend.vms.lock().unwrap()["mac-1"].pressed_buttons.is_empty());
+        rt.revoke_client_grant("someone-else", "mac-1", McpCapability::ControlInput).unwrap();
+        assert!(rt.control.client_holds_control("mac-1", &rec.client_id));
+        rt.revoke_client_grant(&rec.client_id, "mac-1", McpCapability::ControlInput).unwrap();
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_buttons, vec![(0, false)]);
+        assert!(!rt.control.client_holds_control("mac-1", &rec.client_id));
+        rt.shutdown();
+    }
+
+    #[test]
+    fn gesture_cancel_is_resent_until_the_gesture_ends() {
+        let dir = temp_mcp_dir("cancel-resend");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Racer").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        {
+            // The engine sees the first cancels before the run request, so they stop nothing.
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.ignore_cancels = 3;
+            vm.gesture_run_release = Some(Arc::new((Mutex::new(false), Condvar::new())));
+            let hook = rt.clone();
+            vm.on_gesture_run = Some(Arc::new(move || { hook.control.manual_pause("mac-1"); }));
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let started = std::time::Instant::now();
+        let reply = rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "input_gesture", "arguments": {
+                "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }]
+            } }
+        }));
+        assert_eq!(reply["error"]["code"], MCP_ERR_PAUSED_BY_USER, "{reply}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        let vms = backend.vms.lock().unwrap();
+        let cancels = vms["mac-1"].gesture_plans.iter().filter(|p| p["action"] == "cancel").count();
+        // Paced by the poll tick, not sent in a busy loop.
+        assert!((4..=20).contains(&cancels), "{cancels} cancels");
+        drop(vms);
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stop_and_pause_skip_gesture_cancel_when_nothing_is_running() {
+        let rt = McpRuntime::open_ephemeral();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        let cancels = || {
+            std::mem::take(
+                &mut backend.vms.lock().unwrap().get_mut("mac-1").unwrap().gesture_plans,
+            )
+            .len()
+        };
+        let actions: [(&str, &dyn Fn()); 4] = [
+            ("pause", &|| rt.pause_vm_control("mac-1")),
+            ("stop", &|| { rt.stop_vm_control("mac-1"); }),
+            ("force stop", &|| rt.on_vm_stopped_or_restarted("mac-1")),
+            ("disable", &|| rt.on_vm_disabled("mac-1", true)),
+        ];
+        for (name, act) in actions {
+            act();
+            assert_eq!(cancels(), 0, "{name} with no client");
+            rt.resume_vm_control("mac-1");
+            rt.control.acquire_for_tool("mac-1", "c", "Client", true).unwrap();
+            act();
+            assert_eq!(cancels(), 1, "{name} with a client");
+            rt.resume_vm_control("mac-1");
+            rt.control.release_client("c");
+            // A gesture can briefly outlive the lease it was started under.
+            let gesture = rt.control.begin_gesture("mac-1");
+            act();
+            assert_eq!(cancels(), 1, "{name} with only a gesture");
+            rt.resume_vm_control("mac-1");
+            drop(gesture);
+        }
+        rt.control.acquire_for_tool("mac-1", "c", "Client", true).unwrap();
+        rt.control.record_key_state("mac-1", "c", 0x38, true);
+        rt.pause_vm_control("mac-1");
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_keys, vec![(0x38, false)]);
+        rt.shutdown();
+    }
+
+    #[test]
+    fn detached_worker_leaves_the_reconnected_clients_lease_alone() {
+        let dir = temp_mcp_dir("detached");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Back").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let worker_gate = gate.clone();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_pointer =
+            Some(Arc::new(move || {
+                let (lock, cv) = &*worker_gate;
+                let mut state = lock.lock().unwrap();
+                state.0 = true;
+                cv.notify_all();
+                let _ = cv.wait_timeout_while(state, Duration::from_secs(60), |s| !s.1).unwrap();
+            }));
+        let call = |stream: &mut UnixStream, name: &str, args: Value| {
+            writeln!(stream, "{}", json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            })).unwrap();
+        };
+        let mut old = connect_and_authenticate(&dir, &token).unwrap();
+        call(&mut old, "input_pointer", json!({ "vm_id": "mac-1", "x": 1, "y": 1 }));
+        let (lock, cv) = &*gate;
+        drop(cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(20), |s| !s.0).unwrap());
+
+        // The call outlives the bounded stop, and the client comes back while it is stuck.
+        rt.on_vm_disabled("mac-1", false);
+        rt.sync_listener(true).unwrap();
+        let hold = json!({ "vm_id": "mac-1", "button": 0, "down": true });
+        let mut new = connect_and_authenticate(&dir, &token).unwrap();
+        call(&mut new, "input_button", hold.clone());
+        let mut line = String::new();
+        BufReader::new(new.try_clone().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.contains("\"result\""), "{line}");
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+        // The old worker drops its services last, once it has finished unwinding.
+        let audited = |tool: &str| {
+            rt.audit.query(&AuditQuery::default()).unwrap().iter().any(|r| r.tool == tool)
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !audited("input_pointer") {
+            assert!(std::time::Instant::now() < deadline, "old call never returned");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert!(rt.control.client_holds_control("mac-1", &rec.client_id), "lease was taken");
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_buttons, vec![(0, true)]);
+
+        // The live connection's own departure still releases everything.
+        drop(new);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while rt.control.client_holds_control("mac-1", &rec.client_id) {
+            assert!(std::time::Instant::now() < deadline, "lease outlived its client");
+            thread::sleep(Duration::from_millis(10));
+        }
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every tool that acts in one step, with valid arguments.
+    fn single_step_tools() -> Vec<(&'static str, Value)> {
+        vec![
+            ("restart_vm", json!({ "vm_id": "mac-1" })),
+            ("shutdown_vm", json!({ "vm_id": "mac-1" })),
+            ("save_snapshot", json!({ "vm_id": "mac-1" })),
+            ("pause_vm", json!({ "vm_id": "mac-1" })),
+            ("resume_vm", json!({ "vm_id": "mac-1" })),
+            ("input_pointer", json!({ "vm_id": "mac-1", "x": 1, "y": 1 })),
+            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
+            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": false })),
+            ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": true })),
+            ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": false })),
+            ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
+            ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
+        ]
+    }
+
+    /// Call one tool, run `interrupt` during the session read just before it acts, and report
+    /// whether the Mac was touched.
+    fn acts_despite(tool: &str, args: &Value, interrupt: fn(&McpRuntime, &str)) -> bool {
+        let dir = temp_mcp_dir("late-check");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Late").unwrap();
+        for cap in McpCapability::ALL {
+            rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                ConsentDecision::AllowAlways).unwrap();
+        }
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.summary.guest_agent_armed = true;
+            vm.sleeping = tool == "resume_vm";
+            let (hook, id) = (Arc::downgrade(&rt), rec.client_id.clone());
+            vm.on_session_read = Some(Arc::new(move || interrupt(&hook.upgrade().unwrap(), &id)));
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let _ = rpc_exchange_maybe_eof(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": args }
+        }));
+        // The socket may close first; the audit record is written when the call is over.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !rt.audit.query(&AuditQuery::default()).unwrap().iter().any(|r| r.tool == tool) {
+            assert!(std::time::Instant::now() < deadline, "{tool} never finished");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let acted = {
+            let vms = backend.vms.lock().unwrap();
+            let vm = &vms["mac-1"];
+            vm.restart_calls + vm.shutdown_calls + vm.snapshot_calls > 0
+                || vm.sleeping != (tool == "resume_vm")
+                || vm.cursor != (100, 100)
+                || !vm.pressed_buttons.is_empty()
+                || !vm.pressed_keys.is_empty()
+                || !vm.agent_requests.is_empty()
+                || vm.gesture_plans.iter().any(|p| p["action"] == "run")
+        };
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+        acted
+    }
+
+    #[test]
+    fn single_step_tools_do_not_act_after_stop_disable_or_revoke() {
+        let interrupts: [(&str, fn(&McpRuntime, &str)); 3] = [
+            ("stop", |rt, _| { rt.stop_vm_control("mac-1"); }),
+            ("disable", |rt, _| rt.on_vm_disabled("mac-1", true)),
+            ("revoke", |rt, id| { rt.revoke_client(id).unwrap(); }),
+        ];
+        let mut late = Vec::new();
+        for (tool, args) in single_step_tools() {
+            assert!(acts_despite(tool, &args, |_, _| {}), "control: {tool} works uninterrupted");
+            for (name, interrupt) in interrupts {
+                if acts_despite(tool, &args, interrupt) {
+                    late.push(format!("{tool} {args} after {name}"));
+                }
+            }
+        }
+        assert!(late.is_empty(), "acted late: {late:#?}");
+    }
+
+    #[test]
+    fn manual_pause_refuses_everything_but_observation() {
+        let dir = temp_mcp_dir("manual-all");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().summary.guest_agent_armed = true;
+        let (rec, token) = rt.clients.pair_client("Held").unwrap();
+        for cap in McpCapability::ALL {
+            rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                ConsentDecision::AllowAlways).unwrap();
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut code = |tool: &str, args: &Value| {
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }));
+            reply["error"]["code"].as_i64()
+        };
+        let vm = json!({ "vm_id": "mac-1" });
+        let region = json!({ "vm_id": "mac-1", "x": 0, "y": 0, "width": 4, "height": 4 });
+        let screen = [("capture_frame", vm.clone()), ("capture_region", region)];
+        for stop in [false, true] {
+            if stop {
+                rt.control.stop_and_pause("mac-1");
+            } else {
+                rt.pause_vm_control("mac-1");
+            }
+            for (tool, args) in single_step_tools().iter().chain(&screen) {
+                assert_eq!(code(tool, args), Some(MCP_ERR_PAUSED_BY_USER), "{tool} stop={stop}");
+            }
+            assert!(!rt.control.status_for_vm("mac-1").unwrap().active, "no lease while paused");
+            for tool in ["list_macs", "ui_snapshot", "process_list", "volume_list", "get_vm_status"] {
+                assert_eq!(code(tool, &vm), None, "{tool} stays allowed");
+            }
+            rt.resume_vm_control("mac-1");
+            assert_eq!(code("capture_frame", &vm), None);
+            rt.control.release_client(&rec.client_id);
+        }
+        // The automatic pause only holds back input and agent tools.
+        rt.on_user_input("mac-1", None);
+        assert_eq!(code("capture_frame", &vm), None);
+        assert_eq!(code("pause_vm", &vm), None);
+        assert_eq!(code("save_snapshot", &vm), None);
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+
+        for (tool, args) in single_step_tools() {
+            assert!(!acts_despite(tool, &args, |rt, _| rt.pause_vm_control("mac-1")), "{tool}");
+        }
+    }
+
+    #[test]
+    fn malformed_calls_leave_no_typed_text_in_the_audit_log() {
+        let dir = temp_mcp_dir("audit-shapes");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        rt.set_backend(Arc::new(FakeBackend::new()));
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Typist").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let shapes = [
+            json!("hunter2"),
+            json!(["hunter2"]),
+            json!({ "vm_id": "mac-1", "value": "hunter2" }),
+            json!({ "vm_id": "mac-1", "input": "hunter2" }),
+            json!({ "vm_id": "mac-1", "hunter2": 1 }),
+            json!({ "vm_id": "mac-1", "down": "hunter2" }),
+            json!({ "vm_id": ["hunter2"] }),
+        ];
+        // The last name is a misspelling, which may hold the same secret.
+        for tool in ["type_text", "input_key", "typetext"] {
+            for args in &shapes {
+                rpc_exchange(&mut stream, &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }));
+            }
+        }
+        for params in [
+            json!("hunter2"),
+            json!(["type_text", { "text": "hunter2" }]),
+            json!({ "name": ["type_text"], "arguments": { "text": "hunter2" } }),
+            json!({ "name": "type_text", "params": { "text": "hunter2" } }),
+        ] {
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params
+            }));
+        }
+        // Other tools lose their arguments only when these are not an object.
+        rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "capture_frame", "arguments": "hunter2" }
+        }));
+        rt.shutdown();
+        let log = std::fs::read_to_string(dir.join("audit.jsonl")).unwrap();
+        let leaks: Vec<&str> = log.lines().filter(|l| l.contains("hunter2")).collect();
+        assert!(leaks.is_empty(), "typed text logged: {leaks:#?}");
+        assert!(log.lines().count() >= 3 * shapes.len(), "the calls themselves are logged");
+        assert!(log.contains(r#"{\"vm_id\":\"mac-1\"}"#), "the Mac stays visible: {log}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hung_engine_does_not_hold_up_taking_control_back() {
+        const HANG: Duration = Duration::from_millis(1100);
+        let actions: [(&str, fn(&McpRuntime, &str)); 7] = [
+            ("pause", |rt, _| rt.pause_vm_control("mac-1")),
+            ("stop", |rt, _| { rt.stop_vm_control("mac-1"); }),
+            ("force stop", |rt, _| rt.on_vm_stopped_or_restarted("mac-1")),
+            ("disable", |rt, _| rt.on_vm_disabled("mac-1", true)),
+            ("revoke", |rt, id| { rt.revoke_client(id).unwrap(); }),
+            ("revoke all", |rt, _| rt.revoke_all_clients().unwrap()),
+            ("user input", |rt, _| rt.on_user_input("mac-1", None)),
+        ];
+        for (name, act) in actions {
+            let dir = temp_mcp_dir("hung");
+            let mut rt = McpRuntime::open(&dir).unwrap();
+            rt.use_production_cleanup_grace();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Holder").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowAlways).unwrap();
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            for key in ["a", "b"] {
+                let reply = rpc_exchange(&mut stream, &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "input_key",
+                        "arguments": { "vm_id": "mac-1", "key": key, "down": true } }
+                }));
+                assert!(reply.get("error").is_none(), "{reply}");
+            }
+            assert!(rt.control.may_have_input_in_progress("mac-1"));
+            *backend.hang.lock().unwrap() = Some(HANG);
+            let started = std::time::Instant::now();
+            act(&rt, &rec.client_id);
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(1), "{name} waited {took:?} for the engine");
+            let held_back = rt.control.pause_reason("mac-1").is_some()
+                || rt.control.status_for_vm("mac-1").is_none();
+            assert!(held_back, "{name} took effect at once");
+            assert!(!rt.control.wait_for_cleanup("mac-1", Duration::ZERO), "{name} still cleaning");
+            assert!(rt.control.wait_for_cleanup("mac-1", Duration::from_secs(20)));
+            assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 3,
+                "{name} must try the cancel and both key-ups, and only skip the title");
+            *backend.hang.lock().unwrap() = None;
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn next_input_waits_for_earlier_keys_to_be_released() {
+        let dir = temp_mcp_dir("late-keyup");
+        let mut rt = McpRuntime::open(&dir).unwrap();
+        rt.use_production_cleanup_grace();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Resumed").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut press = || rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "input_key",
+                "arguments": { "vm_id": "mac-1", "key": "a", "down": true } }
+        }));
+        assert!(press().get("error").is_none());
+        // Slow, but not slow enough to be given up on, so the key-up arrives late.
+        *backend.hang.lock().unwrap() = Some(Duration::from_millis(400));
+        rt.pause_vm_control("mac-1");
+        *backend.hang.lock().unwrap() = None;
+        rt.resume_vm_control("mac-1");
+        assert!(press().get("error").is_none());
+        let keys: Vec<bool> = backend.vms.lock().unwrap()["mac-1"]
+            .pressed_keys.iter().map(|(_, down)| *down).collect();
+        assert_eq!(keys, [true, false, true], "a late key-up must not undo the new press");
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn engine_that_recovers_after_a_stalled_cancel_sees_every_release() {
+        let dir = temp_mcp_dir("stalled-cancel");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Holder").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        for (tool, args) in [
+            ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": true })),
+            ("input_key", json!({ "vm_id": "mac-1", "key": "b", "down": true })),
+            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
+        ] {
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }));
+            assert!(reply.get("error").is_none(), "{reply}");
+        }
+        backend.hangs_left.store(1, Ordering::SeqCst);
+        *backend.hang.lock().unwrap() = Some(Duration::from_millis(1100));
+        rt.pause_vm_control("mac-1");
+        assert!(rt.control.wait_for_cleanup("mac-1", Duration::from_secs(20)));
+        assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 1, "only the cancel stalled");
+        let (keys, buttons) = {
+            let vms = backend.vms.lock().unwrap();
+            let ups = |all: &[(i32, bool)]| all.iter().filter(|(_, down)| !down).count();
+            (ups(&vms["mac-1"].pressed_keys), ups(&vms["mac-1"].pressed_buttons))
+        };
+        assert_eq!((keys, buttons), (2, 1), "every key and button must come up");
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn losing_a_client_reserves_every_mac_for_its_cleanup() {
+        for revoke in [true, false] {
+            for hung in ["mac-1", "mac-disabled"] {
+                let dir = temp_mcp_dir("two-macs");
+                let mut rt = McpRuntime::open(&dir).unwrap();
+                rt.use_production_cleanup_grace();
+                let backend = Arc::new(FakeBackend::new());
+                rt.set_backend(backend.clone());
+                rt.sync_listener(true).unwrap();
+                backend.vms.lock().unwrap().get_mut("mac-disabled").unwrap().summary.mcp_enabled = true;
+                let (rec, token) = rt.clients.pair_client("Both").unwrap();
+                let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+                for vm in ["mac-1", "mac-disabled"] {
+                    rt.clients.record_decision(&rec.client_id, vm, McpCapability::ControlInput,
+                        ConsentDecision::AllowAlways).unwrap();
+                    let reply = rpc_exchange(&mut stream, &json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": { "name": "input_key",
+                            "arguments": { "vm_id": vm, "key": "a", "down": true } }
+                    }));
+                    assert!(reply.get("error").is_none(), "{reply}");
+                }
+                // The first change after the leases go is announced before any clean-up can end.
+                let reserved = Arc::new(Mutex::new(None));
+                let (seen, control) = (reserved.clone(), Arc::downgrade(&rt.control));
+                rt.control.set_on_change(move || {
+                    let control = control.upgrade().unwrap();
+                    seen.lock().unwrap().get_or_insert_with(|| {
+                        ["mac-1", "mac-disabled"].map(|vm| {
+                            control.status_for_vm(vm).is_none()
+                                && !control.wait_for_cleanup(vm, Duration::ZERO)
+                        })
+                    });
+                });
+                *backend.hang_only.lock().unwrap() = Some(hung);
+                *backend.hang.lock().unwrap() = Some(Duration::from_millis(1500));
+                if revoke {
+                    rt.revoke_client(&rec.client_id).unwrap();
+                } else {
+                    drop(stream);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while reserved.lock().unwrap().is_none() {
+                        assert!(std::time::Instant::now() < deadline, "disconnect not noticed");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                assert_eq!(*reserved.lock().unwrap(), Some([true, true]), "revoke={revoke}");
+                let other = if hung == "mac-1" { "mac-disabled" } else { "mac-1" };
+                assert!(rt.control.wait_for_cleanup(other, Duration::from_secs(10)));
+                assert!(!rt.control.wait_for_cleanup(hung, Duration::ZERO),
+                    "{other} must not wait for {hung}");
+                assert!(rt.control.wait_for_cleanup(hung, Duration::from_secs(20)));
+                *backend.hang.lock().unwrap() = None;
+                rt.shutdown();
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
     }
 }
