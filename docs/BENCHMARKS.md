@@ -343,8 +343,10 @@ effect. On SheepStation Display the suite also runs three color tests that the A
 compare full suite times only on the same display.
 
 `imovie` boots the `newworld-e2e-v0228` profile. On the ATI adapter, iMovie 2.0.1 stopped responding
-before [PR #273](https://github.com/khawkins98/SheepStation/pull/273). It now exports there, but its
-preview pane stays black, and the runner watches that pane to see the export finish.
+before [PR #273](https://github.com/khawkins98/SheepStation/pull/273), and until the fix for
+[#275](https://github.com/khawkins98/SheepStation/issues/275) its preview pane stayed black. The
+runner watches that pane to see the export finish, so it could not time an export there. Published
+iMovie rows still use Standard Display.
 `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain the correctness runners for those
 two applications.
 

@@ -3970,7 +3970,7 @@ static bool pm4_execute_2d_copy_general(AtiRage128ProbeDevice *d, uint32_t curso
 		d->pm4_gart_failures++;
 		return false;
 	}
-	const uint32_t bpp = ati_r128_gui_bytes_per_pixel(gui);
+	const uint32_t bpp = ati_r128_gui_copy_bytes_per_pixel(gui);
 	const uint32_t rop = ati_r128_gui_rop(gui);
 	const uint32_t flags = ati_r128_gui_flags(gui);
 	const uint32_t opt_words = ((flags & 1u) ? 1u : 0u) + ((flags & 2u) ? 1u : 0u) +
@@ -4036,7 +4036,11 @@ static bool pm4_execute_2d_copy_general(AtiRage128ProbeDevice *d, uint32_t curso
 		const uint32_t dx = dst_yx & 0xffffu, dy = dst_yx >> 16u;
 		const uint32_t w = wh >> 16u, h = wh & 0xffffu;
 		if (w == 0u || h == 0u || h > ATI_R128_2D_MAX_HEIGHT ||
-		    (uint64_t)sx + w > src_pitch || (uint64_t)dx + w > dst_pitch) {
+		    (uint64_t)sx + w > src_pitch || (uint64_t)dx + w > dst_pitch ||
+		    /* Two 4:2:2 pixels share one chroma pair. An odd edge would split
+		     * it, and what the chip does then is not known. */
+		    (ati_r128_gui_dst_type(gui) == ATI_R128_TYPE_YUV422_YVYU &&
+		     ((sx | dx | w) & 1u) != 0u)) {
 			d->pm4_2d_copy_rejected++;
 			pm4_note_2d_reject(d, 0x9bu, ATI_RAGE128_2D_REJECT_RECT, gui, dst_pitch, packet_words);
 			return true;
@@ -4075,6 +4079,73 @@ static bool pm4_execute_2d_copy_general(AtiRage128ProbeDevice *d, uint32_t curso
 	}
 	d->pm4_2d_copy_accepted++;
 	return true;
+}
+
+/* CNTL_SCALING (0x96): stretch a packed YUV 4:2:2 surface onto the screen. This
+ * is how iMovie 2.0.1 shows its preview on this adapter: 0x9b copies a field
+ * between YUV surfaces, then this packet scales it into the window. The field
+ * maps, and what is assumed about sampling and colour, are in ati_r128_2d.h and
+ * ati_r128_raster.h.
+ *
+ * Only the measured 17-word form is drawn. Everything else is a named reject:
+ * another length -> "layout"; another GUI word, including 8, 16 (RGB565) and
+ * 24 bpp destinations -> "gui"; unexplained words that differ, a source named two ways,
+ * tiled surfaces or overlapping surfaces -> "shape"; sizes, steps and
+ * coordinates out of range -> "rect"; surfaces outside VRAM -> "sink".
+ *
+ * On the chip this also leaves 3D/scaler registers changed. Which ones is not
+ * known, so the 3D state modelled here is left alone, as for the other 2D
+ * packets. Returns false only when the packet itself cannot be read. */
+static bool pm4_execute_2d_scale(AtiRage128ProbeDevice *d, uint32_t cursor,
+                                 uint32_t packet_words, uint32_t gui)
+{
+	const auto refuse = [&](uint8_t reason, uint32_t pitch) {
+		d->pm4_2d_scale_rejected++;
+		pm4_note_2d_reject(d, 0x96u, reason, gui, pitch, packet_words);
+		return true;
+	};
+	/* Header, GUI, four SETTINGS words for flags 0xb, then the body. */
+	const uint32_t body_word = 6u;
+	if (packet_words != body_word + ATI_R128_SCALE_BODY_WORDS)
+		return refuse(ATI_RAGE128_2D_REJECT_LAYOUT, 0u);
+	if (!ati_r128_gui_yuv_scale_supported(gui))
+		return refuse(ATI_RAGE128_2D_REJECT_GUI, 0u);
+	AtiR128YuvScale s = {};
+	uint32_t setting_end = 0u;
+	int reason = -1;
+	if (!pm4_decode_2d_opt_settings(d, cursor, gui, &setting_end,
+	        &s.src_offset, &s.src_pitch, &s.dst_offset, &s.dst_pitch,
+	        &s.clip_left, &s.clip_top, &s.clip_right, &s.clip_bottom, &reason))
+		return false;
+	if (reason >= 0)
+		return refuse((uint8_t)reason, s.dst_pitch);
+	uint32_t body[ATI_R128_SCALE_BODY_WORDS];
+	for (uint32_t i = 0u; i < ATI_R128_SCALE_BODY_WORDS; ++i) {
+		if (!pm4_read_word(d, d->pm4_indoff +
+		        (cursor + body_word + i) * 4u, &body[i])) {
+			d->pm4_gart_failures++;
+			return false;
+		}
+	}
+	s.dst_type = ati_r128_gui_dst_type(gui);
+	if (!ati_r128_decode_yuv_scale_body(body, &s))
+		return refuse(ATI_RAGE128_2D_REJECT_SHAPE, s.dst_pitch);
+	uint8_t *vram = NULL;
+	size_t vram_size = 0u;
+	if (!pm4_get_raster_vram(d, &vram, &vram_size))
+		return refuse(ATI_RAGE128_2D_REJECT_SINK, s.dst_pitch);
+	switch (ati_r128_raster_scale_yuv(vram, vram_size, &s)) {
+	case ATI_R128_SCALE_DONE:
+		d->pm4_2d_scale_accepted++;
+		return true;
+	case ATI_R128_SCALE_GEOMETRY:
+		return refuse(ATI_RAGE128_2D_REJECT_RECT, s.dst_pitch);
+	case ATI_R128_SCALE_OVERLAP:
+		return refuse(ATI_RAGE128_2D_REJECT_SHAPE, s.dst_pitch);
+	case ATI_R128_SCALE_BOUNDS:
+	default:
+		return refuse(ATI_RAGE128_2D_REJECT_SINK, s.dst_pitch);
+	}
 }
 
 static bool pm4_execute_2d_trans_copy(AtiRage128ProbeDevice *d, uint32_t cursor,
@@ -8625,7 +8696,8 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 			uint32_t prefetched_gui = 0u;
 			if (d->pm4_2d_general && packet_words >= 2u &&
 			    (opcode == 0x91u || opcode == 0x92u || opcode == 0x94u ||
-			     opcode == 0x9au || opcode == 0x9bu || opcode == 0x9cu)) {
+			     opcode == 0x96u || opcode == 0x9au || opcode == 0x9bu ||
+			     opcode == 0x9cu)) {
 				if (opcode == 0x9au && (paint_multi.raw_valid & 1u) != 0u) {
 					prefetched_gui = paint_multi.gui;
 					have_gui = true;
@@ -8701,9 +8773,13 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 				if (!pm4_execute_2d_trans_copy(d, cursor, packet_words,
 				        have_gui, prefetched_gui))
 					return;
+			} else if (opcode == 0x96u && d->pm4_2d_enabled &&
+			           d->pm4_2d_general && have_gui) {
+				if (!pm4_execute_2d_scale(d, cursor, packet_words, prefetched_gui))
+					return;
 			} else if (d->pm4_2d_enabled &&
 			    (opcode == 0x92u || opcode == 0x93u || opcode == 0x95u ||
-			     opcode == 0x98u || opcode == 0x9cu)) {
+			     opcode == 0x96u || opcode == 0x98u || opcode == 0x9cu)) {
 				uint32_t gui = 0u;
 				if (have_gui)
 					gui = prefetched_gui;
@@ -11561,7 +11637,9 @@ bool AtiRage128ProbeFormat2DRejects(const AtiRage128ProbeDevice *d,
 		             (unsigned long long)d->pm4_type0_2d_count[i],
 		             d->pm4_type0_2d_last[i]))
 			return false;
-	return appendf(buf, len, &used, "}");
+	return appendf(buf, len, &used, "} scale96={acc:%llu,rej:%llu}",
+	               (unsigned long long)d->pm4_2d_scale_accepted,
+	               (unsigned long long)d->pm4_2d_scale_rejected);
 }
 
 bool AtiRage128ProbeFormatPM4Census(const AtiRage128ProbeDevice *d,
