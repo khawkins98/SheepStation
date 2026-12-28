@@ -1060,7 +1060,7 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			out_regs[0] = NS_GA_RESULT_UNARMED;
 			return 1;
 		}
-		if (in_d0 != NS_GA_PROTO_MAGIC || in_d3 != 0u) {
+		if (in_d0 != NS_GA_PROTO_MAGIC || (in_d3 != 0u && in_d3 != NS_GA_POLL_SELECTION)) {
 			out_regs[0] = NS_GA_RESULT_REJECTED;
 			return 1;
 		}
@@ -1101,6 +1101,21 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 		g_bridge.last_seen_poll_ms = now_ms;
 
 		if (g_bridge.state == BridgeState::MailboxState::Pending) {
+			/* Bind capability to the actual recipient, not a previous heartbeat.
+			 * An old agent's unknown-verb paramErr would be indistinguishable
+			 * from Finder's own blank-desktop error. */
+			if (g_bridge.active_verb == NS_GA_VERB_GET_FINDER_SELECTION &&
+			    in_d3 != NS_GA_POLL_SELECTION) {
+				g_bridge.state = BridgeState::MailboxState::Completed;
+				g_bridge.done_ok = false;
+				g_bridge.done_outcome = "refused";
+				g_bridge.done_has_os_err = false;
+				g_bridge.done_result_json.clear();
+				g_bridge.done_detail = "selection-unsupported";
+				g_bridge.cv.notify_all();
+				out_regs[0] = NS_GA_RESULT_IDLE;
+				return 1;
+			}
 			const size_t pkt_len = g_bridge.active_packet.size();
 			if (pkt_len == 0 || pkt_len > in_d2) {
 				out_regs[0] = NS_GA_RESULT_INVALID_BUF;

@@ -46,6 +46,7 @@ enum {
 	NS_GA_MAX_NAME_LEN      = 63u,
 	NS_GA_MAX_HFS_PATH_LEN  = 255u,
 	NS_GA_MAX_WINDOWS       = 32u,
+	NS_GA_POLL_SELECTION    = 0x53454c31u, /* SEL1 */
 	NS_GA_MAX_WINDOW_NAME   = 127u,
 
 	/* Pre-queue rate limits & timeouts */

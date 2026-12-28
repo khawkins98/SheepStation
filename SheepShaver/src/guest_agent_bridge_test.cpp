@@ -563,7 +563,7 @@ void test_verbs_roundtrip_canaries_and_errors() {
 		for (int tries = 0; tries < 200; ++tries) {
 			clk.now_ms += 20;
 			ns_guest_agent_dispatch_0xfe67(poll_cmd.c_str(), poll_cmd.size(),
-			                               NS_GA_PROTO_MAGIC, 0x2000u, 2048u, 0u,
+			                               NS_GA_PROTO_MAGIC, 0x2000u, 2048u, NS_GA_POLL_SELECTION,
 			                               clk.now_ms, &ops, regs);
 			if (regs[0] == NS_GA_RESULT_OK) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(2));

@@ -985,7 +985,12 @@ int main(void)
             __asm__ volatile("" ::: "memory");
 
             snprintf(poll_cmd, sizeof poll_cmd, "[SHEEPSTATION-AGENT]poll nonce=%s", g_nonce);
-            call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0UL, poll_cmd, regs);
+#ifdef NS_FINDER_SELECTION_SPIKE
+            /* Old hosts reject SEL1 before touching the buffer or mailbox. */
+            call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0x53454c31UL, poll_cmd, regs);
+            if (regs[0] == kGaResultRejected)
+#endif
+                call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0UL, poll_cmd, regs);
 
             if (regs[0] == kGaResultOk) {
                 execute_request_and_reply(buf, regs[2], regs[1]);
