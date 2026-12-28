@@ -19,6 +19,12 @@ def python_sites(source):
     def visit(node, scope):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             scope = f"{scope}.{node.name}" if scope else node.name
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", getattr(node.func, "id", None))
+            if name == "finder_open":
+                # Include wrappers even when they supply a pre-Open hook.
+                # A hook may be conditional or omit the required focus check.
+                yield f"{scope or '<module>'} (finder_open)"
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             if OPEN.fullmatch(node.value):
                 yield scope or "<module>"
@@ -34,7 +40,7 @@ def webview_sites(source):
 
 def inventory():
     names = subprocess.check_output(
-        ["git", "grep", "-ilzE", "(super|cmd|command|meta)[+-]o|command",
+        ["git", "grep", "-ilzE", "(super|cmd|command|meta)[+-]o|command|finder_open",
          "--", "SheepShaver/e2e/*.py", "SheepShaver/tools/*.py",
          "SheepStation/test/webview/*.ts"], cwd=ROOT,
     ).decode().split("\0")
@@ -47,7 +53,7 @@ def inventory():
         if path.suffix == ".ts":
             for _ in webview_sites(source):
                 result[name] += 1
-        elif OPEN.search(source):
+        elif OPEN.search(source) or "finder_open" in source:
             for scope in python_sites(source):
                 result[f"{name.removeprefix('SheepShaver/')}:{scope}"] += 1
     return result
@@ -55,6 +61,9 @@ def inventory():
 
 # Each entry needs a disposition in the ledger. Remove entries when migrating.
 REVIEWED = {
+    "e2e/sse2e/photoshop_finder.py:_open_finder_path (finder_open)": 1,
+    "e2e/sse2e/uidump.py:_finder_open_reissuing (finder_open)": 1,
+    "e2e/sse2e/uidump.py:finder_open_and_wait (finder_open)": 1,
     "SheepStation/test/webview/specs/smoke.spec.ts": 1,
     "e2e/run_apps_922.py:_open_app_from_finder": 1,
     "e2e/run_apps_922.py:_open_finder_path": 1,
@@ -108,3 +117,8 @@ def test_delivery():
 """)
     reviewed = Counter({"benchmark.open_image": 1, "test_delivery": 1})
     assert Counter(sites) - reviewed == Counter({"benchmark.launch": 1})
+
+
+def test_indirect_open_needs_review_even_when_a_callback_is_present():
+    assert python_sites("uidump.finder_open(client, name)") == ["<module> (finder_open)"]
+    assert python_sites("finder_open(ui, name, before_open=check)") == ["<module> (finder_open)"]
