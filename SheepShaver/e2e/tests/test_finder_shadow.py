@@ -6,7 +6,7 @@ import time
 import pytest
 
 from sse2e import finder, finder_memory, finder_shadow, rpc, session
-from test_finder import FakeClock, FakeDriver, _owner, _snap, _win
+from test_finder import FakeClock, FakeDriver, FakeVnc, _owner, _snap, _win
 
 
 ON = ("[VM-STATE] policy=guest-controlled source=default (#1897, #3451)\n"
@@ -28,7 +28,7 @@ def frame(ticks=1, title="TestOut", **kwargs):
 
 @pytest.fixture
 def guest(monkeypatch):
-    client = SimpleNamespace(peer_pid=lambda: 456)
+    client = SimpleNamespace(peer_pid=lambda: 456, require_diagnostic_memory=lambda **k: None)
     monkeypatch.setattr(rpc, "socket_path_from_log", lambda _: "local")
     monkeypatch.setattr(rpc.RpcClient, "connect", lambda *a, **k: nullcontext(client))
     guest = SimpleNamespace(profile="newworld-native-product-v0228", epoch=0,
@@ -209,3 +209,95 @@ def test_explicit_memory_refusal_discards_sample(guest, monkeypatch):
     assert result["status"] == "unavailable"
     assert result["reason"] == "memory-refused"
     assert "sensitive" not in str(result) and "selected" not in result
+
+
+def owned_session(tmp_path, **options):
+    guest = session.GuestSession(tmp_path / "private.dsk", tmp_path / "ui",
+                                 foreground_qualified=True, profile="newworld-native-product-v0228",
+                                 **options)
+    guest._runner = SimpleNamespace(guard=SimpleNamespace(identity=object()), log_text=lambda: "",
+                                    action=lambda fn: fn())
+    guest._console_client = session.LeaseBoundClient(guest.runner, FakeVnc())
+    return guest
+
+
+def test_default_for_driver_and_direct_guest(tmp_path, monkeypatch):
+    from sse2e.driver import UiDriver
+    monkeypatch.delenv("NS_E2E_FINDER_SHADOW", raising=False)
+    guest = owned_session(tmp_path)
+    driver = UiDriver(session=guest, console=guest.console, snapshot_transport=guest.snapshot_transport)
+    for ctx in (finder._resolve_context(driver),
+                finder._resolve_context(guest, vnc=guest.console),
+                finder._resolve_context(guest, vnc=guest.console, session=guest.runner,
+                                        snapshot_fn=guest.snapshot)):
+        assert finder._default_shadow(ctx, frame()).guest is guest
+        assert finder._default_shadow(ctx, frame(title="Desktop")) is None
+        assert finder._default_shadow(ctx, frame(owner=_owner("Other"))) is None
+
+
+@pytest.mark.parametrize("setting,options", [
+    ("0", {}), ("off", {}), ("invalid", {}), ("1", {"finder_shadow": False}),
+    ("1", {"measured": True}),
+])
+def test_opt_out_does_not_add_a_snapshot(tmp_path, monkeypatch, setting, options):
+    monkeypatch.setenv("NS_E2E_FINDER_SHADOW", setting)
+    guest = owned_session(tmp_path, **options)
+    frames = iter([frame(), frame(2)])
+    guest.snapshot = lambda **kwargs: next(frames)
+    assert not guest.finder_shadow
+    finder.dispatch_open(guest, "App", parent_title="TestOut", vnc=guest.console, select_settle=0)
+    assert guest.console.client.events.count(("key", "super-o")) == 1
+
+
+@pytest.mark.parametrize("foreign", ["snapshot", "session", "transport", "input", "guest-transport"])
+def test_no_auto_probe_with_mixed_ownership(tmp_path, monkeypatch, foreign):
+    from sse2e.driver import UiDriver
+    monkeypatch.delenv("NS_E2E_FINDER_SHADOW", raising=False)
+    guest = owned_session(tmp_path)
+    other = owned_session(tmp_path / "other")
+    driver = UiDriver(session=guest, console=other.console if foreign == "input" else guest.console,
+                      snapshot_transport=other.snapshot_transport if foreign == "transport"
+                      else guest.snapshot_transport)
+    if foreign == "guest-transport":
+        guest.snapshot_transport = other.snapshot_transport
+    ctx = finder._resolve_context(driver, session=other if foreign == "session" else guest,
+                                  snapshot_fn=other.snapshot if foreign == "snapshot" else None)
+    assert finder._default_shadow(ctx, frame()) is None
+
+
+def test_unavailable_capability_never_sends_guest_address(guest, monkeypatch):
+    def refused(**kwargs):
+        raise rpc.RpcRefusalError("private reason")
+    client = SimpleNamespace(peer_pid=lambda: 456, require_diagnostic_memory=refused)
+    monkeypatch.setattr(rpc.RpcClient, "connect", lambda *a, **k: nullcontext(client))
+    monkeypatch.setattr(finder_memory, "read_selection", lambda *a, **k: pytest.fail("unexpected read"))
+    result = observation(guest, frame()).summary("App")
+    assert result["reason"] == "capability-unavailable" and "selected" not in result
+    assert guest.finder_memory_unavailable is guest.lease_identity
+
+
+def test_shadow_cannot_survive_new_lease_at_same_epoch(guest):
+    shadow = finder_shadow.FinderShadow(guest)
+    guest.lease_identity = SimpleNamespace(emulator_pid=789)
+    with pytest.raises(session.LifecycleLeaseError):
+        shadow.sample(guest, frame(), "App", remaining=1)
+    with pytest.raises(session.LifecycleLeaseError):
+        shadow.report({})
+
+
+def test_default_dispatch_records_one_redacted_sample(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("NS_E2E_FINDER_SHADOW", raising=False)
+    guest = owned_session(tmp_path)
+    frames = iter([frame(), frame(2), frame(3)])
+    guest.snapshot = lambda **kwargs: next(frames)
+    calls = []
+
+    def observe(owner, snap, **kwargs):
+        calls.append((owner, snap.nonce))
+        return finder_shadow.Observation("unavailable", None, 1)
+    monkeypatch.setattr(finder_shadow, "observe", observe)
+    finder.dispatch_open(guest, "Secret", parent_title="TestOut", vnc=guest.console, select_settle=0)
+    assert calls == [(guest, "n2")]
+    assert guest.console.client.events.count(("key", "super-o")) == 1
+    output = capsys.readouterr()
+    assert not output.out and "FINDER-SHADOW" in output.err and "Secret" not in output.err

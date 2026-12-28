@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import failure_bundle, guards, modal_alert, observe, uidump, waits
+from . import failure_bundle, finder_shadow, guards, modal_alert, observe, session as session_mod, uidump, waits
 
 # Stock 9.2.2 Control Strip sits in the bottom 24 px (`control_strip_frame.py`);
 # 36 px gives margin for the tab/border shadow across 640x480 and larger modes.
@@ -1171,6 +1171,35 @@ def _focus_token(snap: uidump.Snapshot):
     return identity, ptr, front.title, front.window_class
 
 
+def _default_shadow(ctx, snap):
+    # Raw dump directories, caller-injected snapshots and loose VNC clients
+    # cannot bind a WindowPtr to the emulator that will receive the input.
+    driver = ctx.driver
+    if isinstance(driver, session_mod.GuestSession):
+        guest = driver
+    elif driver is None:
+        guest = ctx.session
+    else:
+        bound = getattr(driver, "finder_observation_session", None)
+        guest = bound() if callable(bound) else None
+    if (not isinstance(guest, session_mod.GuestSession) or not guest.finder_shadow
+            or not guest.foreground_qualified or guest.profile != "newworld-native-product-v0228"
+            or snap.raw.get("sysVersion") != "9.2.2" or not uidump.qualified_finder_owner(snap)
+            or snap.front_window().title == "Desktop" or snap.front_window().window_class != "document"):
+        return None
+    owner = driver if driver is not None else guest
+    transport = guest.snapshot_transport
+    if (not isinstance(transport, session_mod.FilePollSnapshotTransport)
+            or not transport.qualified or transport.dump_dir != guest.dump_dir
+            or ctx.snapshot_fn != owner.snapshot or ctx.vnc_or_none() is not guest.console
+            or not isinstance(guest.console, session_mod.LeaseBoundClient)
+            or guest.console.runner is not guest.runner
+            or (ctx.session is not None and ctx.session is not guest and ctx.session is not guest.runner)
+            or guest.finder_memory_unavailable == guest.lease_identity):
+        return None
+    return finder_shadow.FinderShadow(guest, vm_terminal=guest.finder_vm_terminal)
+
+
 def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
               snapshot_timeout, cursor=None, shadow=None):
     """Check for focus loss during type-to-select. Callers verify the effect."""
@@ -1208,6 +1237,8 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
             or type(after.raw.get("ticks")) is not int or type(before.raw.get("ticks")) is not int
             or after.raw["ticks"] < before.raw["ticks"]):
         refuse(f"stale or changed focus {token!r} -> {_focus_token(after)!r}")
+    if shadow is None:
+        shadow = _default_shadow(ctx, after)
     if shadow is not None:
         # The diagnostic cannot authorize an Open. Keep the existing action
         # and outcome checks, and re-qualify focus after the extra delay.

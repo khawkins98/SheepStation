@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from dataclasses import dataclass
 
@@ -66,6 +67,7 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
     """Read one candidate. Caller must bracket this with matching fresh UI snapshots."""
     start = time.monotonic()
     epoch = guest.epoch
+    lease = guest.lease_identity
     front = snap.front_window()
 
     def result(status, selection=None, reason=None):
@@ -99,8 +101,17 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
                     peer = client.peer_pid()
                 except rpc.RpcError as exc:
                     raise session.LifecycleLeaseError("Unverified Finder diagnostic peer") from exc
-                if peer != guest.lease_identity.emulator_pid:
+                if peer != lease.emulator_pid:
                     raise session.LifecycleLeaseError("Finder diagnostic RPC peer changed")
+
+                # A release endpoint can expose the same socket and UI
+                # methods. Require a typed zero-byte response on this
+                # connection before ever sending a guest address.
+                try:
+                    client.require_diagnostic_memory(deadline=deadline)
+                except rpc.RpcRefusalError:
+                    guest.finder_memory_unavailable = lease
+                    return result("unavailable", reason="capability-unavailable")
 
                 def read(address, length):
                     return client.diagnostic_read(address, length, deadline=deadline)
@@ -136,7 +147,7 @@ def observe(guest: session.GuestSession, snap: uidump.Snapshot, *, deadline: flo
     # Lease checks surround the complete read rather than spawning a verifier
     # per word. Refusals of lease or peer identity must escape the fallback.
     observation = guest.action_with_epoch_log(read_bound)
-    if guest.epoch != epoch:
+    if guest.epoch != epoch or guest.lease_identity != lease:
         raise session.LifecycleLeaseError("Finder observation crossed Restart")
     if time.monotonic() >= deadline:
         return result("timeout")
@@ -149,16 +160,18 @@ class FinderShadow:
         self.vm_terminal = vm_terminal
         self.guest = guest
         self.epoch = guest.epoch
+        self.lease = guest.lease_identity
 
     def sample(self, owner, snap, target: str, *, remaining: float) -> dict:
         if ((owner is not self.guest and owner is not self.guest.runner)
-                or self.guest.epoch != self.epoch):
+                or self.guest.epoch != self.epoch or self.guest.lease_identity != self.lease):
             raise session.LifecycleLeaseError("Finder observer belongs to another run")
         deadline = time.monotonic() + min(2.0, remaining / 2)
         return observe(self.guest, snap, deadline=deadline,
                        vm_terminal=self.vm_terminal).summary(target)
 
     def report(self, record):
-        if self.guest.epoch != self.epoch:
+        if self.guest.epoch != self.epoch or self.guest.lease_identity != self.lease:
             raise session.LifecycleLeaseError("Finder observer belongs to another epoch")
-        print("FINDER-SHADOW", json.dumps(dict(record, epoch=self.epoch)), flush=True)
+        # Keep machine-readable runner stdout intact.
+        print("FINDER-SHADOW", json.dumps(dict(record, epoch=self.epoch)), file=sys.stderr, flush=True)

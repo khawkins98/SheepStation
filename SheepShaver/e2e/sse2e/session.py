@@ -2967,6 +2967,8 @@ class GuestSession:
         su_mode: str | None = None,
         snapshot_transport: SnapshotTransport | None = None,
         foreground_qualified: bool = False,
+        finder_shadow: bool = True,
+        finder_vm_terminal: Callable[..., dict] | None = None,
         host_exclusive_lease: HostExclusiveLease | None = None,
         runner_factory: Callable[..., SlotRunner] | None = None,
         vnc_factory: Callable[..., Any] | None = None,
@@ -2990,6 +2992,12 @@ class GuestSession:
         self.slot = slot
         self.profile = profile
         self.foreground_qualified = bool(foreground_qualified)
+        # A host opt-out or a sensitive lane always wins over a runner flag.
+        # Unknown settings fail closed. Nothing is armed inside the guest.
+        self.finder_shadow = (finder_shadow is True and not measured
+                              and os.environ.get("NS_E2E_FINDER_SHADOW", "1") == "1")
+        self.finder_vm_terminal = finder_vm_terminal
+        self.finder_memory_unavailable: LifecycleLeaseIdentity | None = None
         self.extra_env = dict(extra_env or {})
         if self.foreground_qualified:
             self.extra_env.setdefault("NS_UI_FOREGROUND_SNAPSHOT", "1")
