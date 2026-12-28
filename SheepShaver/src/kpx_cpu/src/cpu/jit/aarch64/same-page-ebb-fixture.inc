@@ -488,7 +488,10 @@ bool ppc_jit_aarch64_test_same_page_ebb(
 			regs_match(r_jit, r_int, false, false, "chain-2-post-icbi");
 		}
 
-		/* Skip-poll cycle refusal on EBB backward side-exit in DR emulator space. */
+		/* EBB side exit back to its own entry in DR emulator space (no entry poll). By default
+		 * it chains (NewSheep#2289); NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE=1 refuses it (#1952).
+		 * Compile-only: this shows which edges go live, not how long the loop delays an
+		 * interrupt. */
 		const uint32_t saved_rom_base = jit_rom_base;
 		const uint32_t saved_rom_size = jit_rom_size;
 		const uint8_t *saved_rom_host = jit_rom_host;
@@ -507,17 +510,31 @@ bool ppc_jit_aarch64_test_same_page_ebb(
 			const uint32_t dr_a = ROMB + 0x460100u;
 			const uint32_t dr_b = ROMB + 0x460200u;
 			put_rom(dr_a + 0x00u, insn_cmpwi(0, 3, 1));
-			put_rom(dr_a + 0x04u, insn_beq(0, dr_a + 0x04u, dr_a)); /* backward cycle -> REFUSED! */
+			put_rom(dr_a + 0x04u, insn_beq(0, dr_a + 0x04u, dr_a)); /* self edge through the side exit */
 			put_rom(dr_a + 0x08u, insn_nop());
 			put_rom(dr_a + 0x0Cu, insn_b(dr_a + 0x0Cu, dr_b));
 			put_rom(dr_b + 0x00u, insn_addi(4, 4, 1));
 			put_rom(dr_b + 0x04u, insn_b(dr_b + 0x04u, dr_a));
-			const uint64_t ref0 = chain_skip_poll_cycle_refused;
-			ppc_jit_block ba = {}, bb = {};
-			require(ppc_jit_aarch64_compile(dr_a, ram, size, &ba) && ba.complete, "skip-poll-dr-a");
-			require(ppc_jit_aarch64_compile(dr_b, ram, size, &bb) && bb.complete, "skip-poll-dr-b");
-			if (ebb_on && !ns_icount_verify() && jit_compile_chaining_allowed())
-				require(chain_skip_poll_cycle_refused > ref0, "skip-poll-ebb-cycle-refused");
+			const int saved_refuse = s_skip_poll_cycle_refuse;
+			for (int armed = 0; armed <= 1; ++armed) {
+				s_skip_poll_cycle_refuse = armed;
+				ppc_jit_aarch64_flush();
+				const uint64_t ref0 = chain_skip_poll_cycle_refused;
+				const uint64_t patched0 = chain_sites_patched;
+				ppc_jit_block ba = {}, bb = {};
+				require(ppc_jit_aarch64_compile(dr_a, ram, size, &ba) && ba.complete, "skip-poll-dr-a");
+				require(ppc_jit_aarch64_compile(dr_b, ram, size, &bb) && bb.complete, "skip-poll-dr-b");
+				if (ebb_on && !ns_icount_verify() && jit_compile_chaining_allowed()) {
+					/* Edges: dr_a->dr_a (side exit), dr_a->dr_b, dr_b->dr_a. */
+					const uint64_t refused = chain_skip_poll_cycle_refused - ref0;
+					const uint64_t patched = chain_sites_patched - patched0;
+					if (armed)
+						require(refused != 0 && patched == 1, "skip-poll-ebb-cycle-refused");
+					else
+						require(refused == 0 && patched == 3, "skip-poll-ebb-cycle-chained");
+				}
+			}
+			s_skip_poll_cycle_refuse = saved_refuse;
 			ppc_jit_aarch64_flush();
 			ppc_jit_aarch64_set_rom_range(saved_rom_base, saved_rom_size, saved_rom_host);
 			free(rom);
