@@ -39,7 +39,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
-from sse2e import (bootvol, fast_path, hilite, launch_custody, modal_alert, native_nvram, newworld, observe,
+from sse2e import (bootvol, fast_path, finder, hilite, launch_custody, modal_alert, native_nvram, newworld, observe,
                    session, shutdown_wait, siliconsheep, uidump)
 from sse2e.vnc import Vnc
 from sse2e import vnc as vnc_driver
@@ -473,10 +473,12 @@ def open_opaque_finder_child(vnc: Vnc, ui: Path, proc, name: str,
         time.sleep(0.3)
     if before is None:
         raise TimeoutError(f"Finder did not regain the parent before opening {name!r}")
-    # Clear retained selection first. If typing is dropped, Command-O can no longer open an
-    # unrelated stale item and accidentally satisfy the fresh-window check below.
-    vnc.key("esc")
-    uidump.finder_open(vnc, name)
+    ptr = window_ptr(before, before.front_window())
+    if not ptr or before.front_window().title != "System Folder":
+        raise TimeoutError(f"unidentified System Folder before opening {name!r}")
+    finder.dispatch_open(None, name, vnc=vnc, dump_dir=ui, parent_title="System Folder",
+                         parent_ptr=ptr, alive=lambda: proc.poll() is None,
+                         select_settle=uidump.FINDER_SELECT_SETTLE, timeout=deadline - time.monotonic())
     while time.monotonic() < deadline and proc.poll() is None:
         after = uidump.snapshot(ui, timeout=min(5.0, deadline - time.monotonic()))
         if finder_child_transition(before, after, expected_title=name):
@@ -550,12 +552,15 @@ def memory_panel_transition(before: uidump.Snapshot, after: uidump.Snapshot) -> 
 
 def open_memory_panel(vnc: Vnc, ui: Path, proc,
                       *, timeout: float = 25.0) -> uidump.Snapshot:
-    before = uidump.snapshot(ui, timeout=10.0)
-    if not finder_authenticated(before):
-        raise TimeoutError("Finder did not own Control Panels before opening Memory")
-    vnc.key("esc")
-    uidump.finder_open(vnc, "Memory")
     deadline = time.monotonic() + timeout
+    before = uidump.snapshot(ui, timeout=min(timeout, 10.0))
+    parent = before.front_window()
+    ptr = window_ptr(before, parent) if parent else None
+    if not finder_authenticated(before) or not ptr or parent.title != "Control Panels":
+        raise TimeoutError("Finder did not own Control Panels before opening Memory")
+    finder.dispatch_open(None, "Memory", vnc=vnc, dump_dir=ui, parent_title="Control Panels",
+                         parent_ptr=ptr, alive=lambda: proc.poll() is None,
+                         select_settle=uidump.FINDER_SELECT_SETTLE, timeout=deadline - time.monotonic())
     while time.monotonic() < deadline and proc.poll() is None:
         after = uidump.snapshot(ui, timeout=min(5.0, deadline - time.monotonic()))
         if memory_panel_transition(before, after):
@@ -579,8 +584,8 @@ def observe_memory_panel(vnc: Vnc, ui: Path, artifacts: Path, proc,
                 vnc, ui, name, window_title=name, parent_title=parent,
                 alive=lambda: proc.poll() is None,
             )
-        # Runs 5/7 measured a new Finder document titled `untitled` after selecting Control
-        # Panels. Accept only the fresh Finder transition; Memory must then replace Finder.
+        # A fresh but misnamed document is insufficient. Require Control Panels
+        # before the separate Memory transition can be attempted.
         control_panels = open_opaque_finder_child(vnc, ui, proc, "Control Panels")
         (artifacts / "control-panels.uidump.json").write_text(
             json.dumps(control_panels.raw, indent=2) + "\n")

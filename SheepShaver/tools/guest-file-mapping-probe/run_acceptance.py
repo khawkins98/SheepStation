@@ -37,7 +37,7 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(E2E))
 from sheeplib import hfs as hfs_mod, media as media_mod  # noqa: E402
 import apm as apm_mod  # noqa: E402
-from sse2e import newworld, q1a_review_handshake, qemu_ui, uidump  # noqa: E402
+from sse2e import finder, newworld, q1a_review_handshake, qemu_ui, uidump  # noqa: E402
 from sse2e.vnc import Vnc  # noqa: E402
 import run_newworld  # noqa: E402
 import run_newworld_virtual_memory as vm_gate  # noqa: E402
@@ -622,35 +622,7 @@ def memory_item_inventory(snap) -> list[dict[str, object]]:
 def calibrate_memory_921(vnc: Vnc, ui_dir: Path, proc: subprocess.Popen[str],
                          work: Path, system_volume: str) -> dict[str, object]:
     """Capture the 9.2.1 Memory UI without choosing a control or changing VM."""
-    shared_gate.finder_focus_desktop(vnc, ui_dir, proc)
-    uidump.finder_open_and_wait(
-        vnc, ui_dir, system_volume, timeout=20.0,
-        alive=lambda: proc.poll() is None)
-    uidump.finder_open_and_wait(
-        vnc, ui_dir, "System Folder", parent_title=system_volume, timeout=20.0,
-        alive=lambda: proc.poll() is None)
-    uidump.finder_open_and_wait(
-        vnc, ui_dir, "Control Panels", parent_title="System Folder", timeout=20.0,
-        alive=lambda: proc.poll() is None)
-    before = uidump.snapshot(ui_dir, timeout=10.0)
-    old = before.front_window()
-    old_ptr = vm_gate.window_ptr(before, old) if old is not None else None
-    vnc.key("esc")
-    uidump.finder_open(vnc, "Memory")
-    deadline = time.monotonic() + 30.0
-    memory = None
-    while time.monotonic() < deadline and proc.poll() is None:
-        candidate = uidump.snapshot(ui_dir, timeout=5.0)
-        front = candidate.front_window()
-        new_ptr = vm_gate.window_ptr(candidate, front) if front is not None else None
-        if (candidate.raw.get("sysVersion") == "9.2.1" and front is not None
-                and "Memory" in front.title and front.visible and not front.suspect
-                and old_ptr is not None and new_ptr is not None and new_ptr != old_ptr):
-            memory = candidate
-            break
-        time.sleep(0.3)
-    if memory is None:
-        raise AcceptanceError("9.2.1 Memory panel did not replace Control Panels")
+    memory = calibrate_memory_921_open(vnc, ui_dir, proc, system_volume=system_volume)
     paths = persist_snapshot(memory, work, "memory-921-calibration")
     screenshot = work / "memory-921-calibration.png"
     vnc.capture(str(screenshot))
@@ -887,8 +859,11 @@ def calibrate_memory_921_open(vnc: Vnc, ui_dir: Path,
     before = uidump.snapshot(ui_dir, timeout=10.0)
     old = before.front_window()
     old_ptr = vm_gate.window_ptr(before, old) if old is not None else None
-    vnc.key("esc")
-    uidump.finder_open(vnc, "Memory")
+    if not old_ptr or old.title != "Control Panels":
+        raise AcceptanceError("missing Control Panels window identity before Memory")
+    finder.dispatch_open(None, "Memory", vnc=vnc, dump_dir=ui_dir, parent_title="Control Panels",
+                         parent_ptr=old_ptr, select_settle=uidump.FINDER_SELECT_SETTLE,
+                         alive=lambda: proc.poll() is None)
     deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline and proc.poll() is None:
         candidate = uidump.snapshot(ui_dir, timeout=5.0)
@@ -1283,7 +1258,9 @@ def main(argv: list[str] | None = None) -> int:
                 open_exchange_volume(vnc, ui_dir, proc, args.volume)
                 # The probe has no window by design.  This is an authentic Finder open
                 # request; the stopped disk receipt below is the launch/result authority.
-                uidump.finder_open(vnc, APP_NAME)
+                finder.dispatch_open(None, APP_NAME, vnc=vnc, dump_dir=ui_dir,
+                                     parent_title=args.volume, select_settle=uidump.FINDER_SELECT_SETTLE,
+                                     alive=lambda: proc.poll() is None)
                 result["launchRequest"] = {"volume": args.volume, "application": APP_NAME}
             post_launch = None
             owned_modal = False

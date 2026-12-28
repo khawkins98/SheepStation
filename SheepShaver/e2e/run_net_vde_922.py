@@ -231,7 +231,7 @@ def panel_open(guest, console, volume, artifacts):
     if current.title != "Control Panels" or not current.active or not current.visible or current.suspect:
         # Keep host guards on the current generation. The prior generation's
         # expected AppleTalk DialogRecord appears as modal in its [APP] log.
-        context = dict(console=console, session=guest.runner, snapshot_fn=guest.snapshot,
+        context = dict(vnc=console, session=guest.runner, snapshot_fn=guest.snapshot,
                        artifacts_dir=artifacts, alive=guest.runner.is_running,
                        log_fn=guest.current_log_slice)
         finder_ui.close_to_desktop(guest, timeout=30, **context)
@@ -240,7 +240,11 @@ def panel_open(guest, console, volume, artifacts):
             finder_ui.open_item(guest, name, parent_title=parent, timeout=20, **context)
     # AppleTalk is a modeless DialogRecord. The generic document waiter rejects
     # dialog records, so authenticate the exact panel and its Connect via control.
-    uidump.finder_open(console, "AppleTalk")
+    finder_ui.dispatch_open(
+        guest, "AppleTalk", vnc=console, parent_title="Control Panels",
+        select_settle=uidump.FINDER_SELECT_SETTLE, log_fn=guest.current_log_slice,
+        alive=guest.runner.is_running,
+    )
     return snapshot(
         guest, lambda s: s.raw.get("frontApp") == "AppleTalk" and not s.modal_active
         and (w := s.front_window()) and w.title == "AppleTalk" and w.active

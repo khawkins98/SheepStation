@@ -36,7 +36,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from sse2e import fast_path, observe, rpc, session, uidump
+from sse2e import fast_path, finder, observe, rpc, session, uidump
 from sse2e.vnc import Vnc
 from sse2e import vnc as vnc_driver
 
@@ -194,7 +194,7 @@ def wait_for_app_launch(boot_log: Path, offset: int, proc, app_name: str, timeou
     return ""
 
 
-def launch_app_and_wait(vnc: Vnc, boot_log: Path, offset: int, proc,
+def launch_app_and_wait(vnc: Vnc, boot_log: Path, ui: Path, volume: str, proc,
                         app_name: str, *, attempts: int = 4,
                         per_attempt_timeout: float = 20.0) -> str | None:
     """Type-to-select + Command-O the application, retrying a dropped selection.
@@ -211,7 +211,14 @@ def launch_app_and_wait(vnc: Vnc, boot_log: Path, offset: int, proc,
         if proc.poll() is not None:
             raise siliconsheep.AcceptanceError(
                 f"emulator exited before {app_name!r} could be opened (attempt {attempt + 1})")
-        uidump.finder_open(vnc, app_name)
+        # A previous attempt or transient APP event during typing cannot
+        # witness this Open. Qualify against the staged volume on every retry.
+        with uidump.foreground_snapshots():
+            offset = finder.dispatch_open(
+                None, app_name, vnc=vnc, dump_dir=ui, parent_title=volume,
+                select_settle=uidump.FINDER_SELECT_SETTLE, alive=lambda: proc.poll() is None,
+                cursor=lambda: len(boot_log.read_text(errors="replace")),
+            )
         launched = wait_for_app_launch(boot_log, offset, proc, app_name, per_attempt_timeout)
         if launched:
             return launched
@@ -327,8 +334,12 @@ def eject_and_host_follow(vnc: Vnc, dump_dir: Path, boot_log: Path, proc, app_na
         concerns.append("Finder did not enable Eject after selecting the staged volume")
         return
 
+    eject_offset = len(boot_log.read_text(errors="replace"))
     vnc.key("super-e")
-    _, ejected_at = run_newworld.wait_for_text(boot_log, "[ATAPI-MEDIA] ejected", 20.0, proc)
+    _, ejected_at = run_newworld.wait_for_text(
+        boot_log, "[ATAPI-MEDIA] ejected", 20.0, proc,
+        read_log=lambda: boot_log.read_text(errors="replace")[eject_offset:],
+    )
     if ejected_at is None:
         concerns.append("emulator did not acknowledge the guest optical ejection")
 
@@ -467,7 +478,10 @@ def main(argv: list[str] | None = None) -> int:
     if inserted["profile"].get("runtime_optical_media") != str(staged):
         raise siliconsheep.AcceptanceError(
             "insert RPC succeeded without persisting the selected media")
-    _, inserted_at = run_newworld.wait_for_text(boot_log, "[ATAPI-MEDIA] inserted", 20.0, proc)
+    _, inserted_at = run_newworld.wait_for_text(
+        boot_log, "[ATAPI-MEDIA] inserted", 20.0, proc,
+        read_log=lambda: boot_log.read_text(errors="replace")[insert_offset:],
+    )
     if inserted_at is None:
         raise siliconsheep.AcceptanceError(
             "emulator did not acknowledge the runtime optical insertion")
@@ -480,8 +494,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"volume {args.volume_name!r} appeared on the desktop and opened in Finder")
 
     # --- Step 4: launch the application; the frontmost-process change IS the pass --
-    app_offset = len(boot_log.read_text(errors="replace"))
-    launched = launch_app_and_wait(vnc, boot_log, app_offset, proc, args.app_name)
+    launched = launch_app_and_wait(vnc, boot_log, ui, args.volume_name, proc, args.app_name)
     vnc.capture(str(artifacts / "app-launch.png"))
     try:
         launch_snap = uidump.snapshot(ui, timeout=10.0)
