@@ -301,6 +301,21 @@ def launch_product_target(target: Path, label: str, ui_dir: Path, *,
     return proc, reader, log
 
 
+def bind_product_target(proc: subprocess.Popen[str], boot_log: Path, *,
+                        invocation_start: int, expected_binary: Path,
+                        label: str) -> session.LifecycleLeaseGuard:
+    """Pin the product launch before interacting with the installed target."""
+    try:
+        identity = session.wait_for_lifecycle_lease(
+            proc, invocation_start=invocation_start, expected_binary=expected_binary,
+            expected_label=label, timeout=45.0)
+        if boot_log.resolve(strict=True) != identity.run_dir.resolve(strict=True) / "boot.log":
+            raise JourneyInconclusive("installed target log differs from leased run")
+    except (OSError, session.LifecycleLeaseError) as exc:
+        raise JourneyInconclusive(f"installed target lease unavailable: {exc}") from exc
+    return session.LifecycleLeaseGuard(identity, proc.pid, invocation_start, expected_binary, label)
+
+
 def assert_product_vm_policy(text: str, ui_dir: Path) -> None:
     """FAIL the journey on the failed-VM state, naming it (#1897), not a generic boot error.
 
@@ -441,8 +456,9 @@ def wait_for_installer_endpoint(
 
 
 def stop(proc: subprocess.Popen[str], *, allow_verdict_failure: bool = False,
-         boot_log: Path | None = None) -> shutdown_wait.WaitResult:
-    """SIGUSR1 the slot wrapper and wait for the guest's own Shut Down (#2502 progress wait).
+         boot_log: Path | None = None,
+         product_guard: session.LifecycleLeaseGuard | None = None) -> shutdown_wait.WaitResult:
+    """Request power-off and wait for the guest's own Shut Down (#2502 progress wait).
 
     Without `boot_log` there is no in-band progress to read, so the wait is the fixed base
     bound exactly as before. A timeout raises StopTimeout (a JourneyError) carrying the wait
@@ -450,7 +466,19 @@ def stop(proc: subprocess.Popen[str], *, allow_verdict_failure: bool = False,
     """
     tail = shutdown_wait.LogTail(boot_log) if boot_log is not None else None
     if proc.poll() is None:
-        proc.send_signal(signal.SIGUSR1)
+        if product_guard is None:
+            proc.send_signal(signal.SIGUSR1)
+        else:
+            # The product relay is sheep, which exits on SIGUSR1. Signal
+            # only its original leased emulator, still waiting on the relay.
+            if product_guard.invocation_pid != proc.pid:
+                raise JourneyInconclusive("installed target lease belongs to another launcher")
+            try:
+                product_guard.action(
+                    lambda: os.kill(product_guard.identity.emulator_pid, signal.SIGUSR1),
+                    allow_clean_exit=True)
+            except (OSError, session.LifecycleLeaseError) as exc:
+                raise JourneyInconclusive(f"installed target shutdown lease refused: {exc}") from exc
     result = shutdown_wait.wait_for_shutdown(
         poll=shutdown_wait.popen_poll(proc), read_log=tail.read if tail else None,
         policy=shutdown_wait.WaitPolicy.for_base(SLOT_SHUTDOWN_BASE_S))
