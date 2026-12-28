@@ -1002,12 +1002,12 @@ def test_simpletext_activity_uses_finder_and_file_dialog_without_blind_sleeps(mo
         make_snap("Applications (Mac OS 9)", nonce="s5"),
         make_snap("Applications (Mac OS 9)", nonce="s6"),
         make_snap("Applications (Mac OS 9)", nonce="s6-pre-open"),
-        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7"),
-        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8"),
+        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7", ptr="0x4000"),
+        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8", ptr="0x4000"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_items, nonce="s9", ptr="0x3000"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_named_items, nonce="s10", ptr="0x3000"),
-        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s11"),
-        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s12"),
+        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s11", ptr="0x4000"),
+        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s12", ptr="0x4000"),
         make_snap("Applications (Mac OS 9)", extra_windows=[apps_folder_win], nonce="s13"),
         make_snap("Applications (Mac OS 9)", extra_windows=[apps_folder_win], nonce="s14"),
         make_snap("Applications (Mac OS 9)", extra_windows=[apps_folder_win], nonce="s15"),
@@ -1025,7 +1025,7 @@ def test_simpletext_activity_uses_finder_and_file_dialog_without_blind_sleeps(mo
         def key(self, k):
             keys.append(k)
             if k == "super-o" and "SimpleText" in typed:
-                log_lines.append("[APP] frontApp='SimpleText' modal=0 win=0x1000 title='untitled' ticks=110\n")
+                log_lines.append("[APP] frontApp='SimpleText' modal=0 win=0x4000 title='untitled' ticks=110\n")
             if k == "super-q":
                 log_lines.append("[APP] frontApp='Finder' modal=0 win=0x2000 title='Applications (Mac OS 9)' ticks=130\n")
 
@@ -1116,16 +1116,16 @@ def test_simpletext_post_quit_uses_single_log_read_for_cursor(monkeypatch, tmp_p
         make_snap("Applications (Mac OS 9)", nonce="s5"),
         make_snap("Applications (Mac OS 9)", nonce="s6"),
         make_snap("Applications (Mac OS 9)", nonce="s6-pre-open"),
-        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7"),
-        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8"),
+        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7", ptr="0x4000"),
+        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8", ptr="0x4000"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_items, nonce="s9", ptr="0x3000"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_named_items, nonce="s10", ptr="0x3000"),
-        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s11"),
-        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s12"),
+        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s11", ptr="0x4000"),
+        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s12", ptr="0x4000"),
     ])
 
-    st_line = "[APP] frontApp='SimpleText' modal=0 win=0x1000 title='untitled' ticks=110\n"
-    st_quit_bounce = "[APP] frontApp='SimpleText' modal=0 win=0x1000 title='SimpleText' ticks=125\n"
+    st_line = "[APP] frontApp='SimpleText' modal=0 win=0x4000 title='untitled' ticks=110\n"
+    st_quit_bounce = "[APP] frontApp='SimpleText' modal=0 win=0x4000 title='SimpleText' ticks=125\n"
     finder_line = "[APP] frontApp='Finder' modal=0 win=0x2000 title='Applications (Mac OS 9)' ticks=130\n"
     base_log = "[APP] frontApp='Finder' modal=0 win=0x1000 title='Desktop' ticks=90\n[READY] desktop settled\n"
 
@@ -1247,12 +1247,12 @@ def test_simpletext_save_button_uses_click_when_converged_when_available(monkeyp
         make_snap("Applications (Mac OS 9)", nonce="s5"),
         make_snap("Applications (Mac OS 9)", nonce="s6"),
         make_snap("Applications (Mac OS 9)", nonce="s6-pre-open"),
-        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7"),
-        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8"),
+        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7", ptr="0x4000"),
+        make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8", ptr="0x4000"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_items, nonce="s9", ptr="0x3000"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_named_items, nonce="s10", ptr="0x3000"),
-        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s11"),
-        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s12"),
+        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s11", ptr="0x4000"),
+        make_snap(apps.SAVE_NAME, menu_titles=("File", "Edit"), nonce="s12", ptr="0x4000"),
         make_snap("Applications (Mac OS 9)", extra_windows=[apps_folder_win], nonce="s13"),
         make_snap("Applications (Mac OS 9)", extra_windows=[apps_folder_win], nonce="s14"),
         make_snap("Applications (Mac OS 9)", extra_windows=[apps_folder_win], nonce="s15"),
@@ -1268,7 +1268,7 @@ def test_simpletext_save_button_uses_click_when_converged_when_available(monkeyp
     class ConvergingVnc:
         def key(self, k):
             if k == "super-o" and "SimpleText" in typed:
-                log_lines.append("[APP] frontApp='SimpleText' modal=0 win=0x1000 title='untitled' ticks=110\n")
+                log_lines.append("[APP] frontApp='SimpleText' modal=0 win=0x4000 title='untitled' ticks=110\n")
             if k == "super-q":
                 log_lines.append("[APP] frontApp='Finder' modal=0 win=0x2000 title='Applications (Mac OS 9)' ticks=130\n")
 
