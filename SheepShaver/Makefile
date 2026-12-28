@@ -332,7 +332,7 @@ TEST_SHEEP_MODULES = $(strip $(shell awk '{sub(/\043.*/,"")} NF{for(i=1;i<=NF;i+
 # FIRST line matching `^test-tools-ci:`, so a target-specific variable line makes
 # it read an empty recipe and the catalogue-parity route silently stops being
 # checked. That regression was caught here on this very change.
-test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness test-pragmatic-controls
+test-tools-ci: test-addresses-tsv test-claim-references test-pragmatic-controls
 	@tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/ns-tool-units.XXXXXX")"; trap 'rm -rf "$$tmp"' EXIT; cd tools && NS_HOST_EXCLUSIVE_ROOT="$$tmp/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= NS_BOOT_LOCK_ROOT="$$tmp/no-boot-lock" NS_BOOT_FLOCK_ROOT="$$tmp/boot-flock" NS_BOOT_SHARED_ROOT="$$tmp/boot-shared" NS_BOOT_SHARED_MAX=64 NS_GATES_LOCK_ROOT="$$tmp/gates-lock" NS_GUI_LOCK_ROOT="$$tmp/gui-lock" PYTHONPATH="$$PWD:$$PWD/core:$$PWD/qemu_oracle:$$PWD/diagnostics:$$PWD/tests" $(TOOL_UNITTEST_RUNNER) python3 -m unittest -v $(TEST_TOOLS_CI_MODULES)
 
 # The two suites that hold QMP sockets and open frame files, run with
@@ -1838,14 +1838,6 @@ test-addresses-tsv:
 test-claim-references:
 	@cd .. && python3 -m unittest -v tools/test_claim_references.py
 	@cd .. && python3 tools/check_claim_references.py
-
-# #1746: the freshness tripwire checked 1 of the 3 shas HANDOFF carries, so a restamp that
-# missed the reader-facing banner passed. The unit test pins the predicate (no git repo
-# needed); check_handoff_freshness.py itself stays in the repo-root doc-gate loop, where it
-# needs a real checkout to compute drift.
-.PHONY: test-handoff-freshness
-test-handoff-freshness:
-	@cd .. && python3 -m unittest -v tools/test_handoff_freshness.py
 
 check-addresses-tsv:
 	@tools/core/check-addresses-tsv.sh

@@ -310,9 +310,8 @@ continues. Public contributors need only the 9.2.2 installer for merge gates.
 
 ## 5. Picking up an issue
 
-1. Read the "RIGHT NOW" box of [`HANDOFF.md`](dev/HANDOFF.md#right-now) from `origin/main`
-   (`git fetch && git show origin/main:docs/dev/HANDOFF.md`). It names the open owners; everything
-   below it in HANDOFF is history.
+1. Run `git fetch && git log --oneline -20 origin/main` to see what just landed, then pick from the
+   [open issues](https://github.com/khawkins98/SheepStation/issues). Priority labels rank them.
 2. Read the issue **body**, not only its thread: `gh issue view <n>` prints the body, where
    pre-registered witnesses, acceptance criteria and resume pointers live;
    `gh issue view <n> --comments` adds the thread.

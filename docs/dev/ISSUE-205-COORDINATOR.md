@@ -14,7 +14,7 @@ The fork survey produced useful CPU fixtures, graphics checks and a reproducible
 
 ## Recover the context
 
-Read the checkout’s AGENTS.md from disk and follow its startup instructions. Fetch origin, read RIGHT NOW from origin/main and read both the body and comments of issue 205. Start new implementation from current origin/main. The research snapshot used 48d0daea7. Check what has changed before relying on old measurements.
+Read the checkout’s AGENTS.md from disk and follow its startup instructions. Fetch origin and read both the body and comments of issue 205. Start new implementation from current origin/main. The research snapshot used 48d0daea7. Check what has changed before relying on old measurements.
 
 | Read in order | What it owns |
 |---|---|

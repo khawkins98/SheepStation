@@ -18,8 +18,8 @@ techniques under [Sources and donor policy](#sources-and-donor-policy).
    and running offline test suites require no Apple files.
 2. Check [`docs/GLOSSARY.md`](docs/GLOSSARY.md) for project terms and
    [`docs/TESTING.md`](docs/TESTING.md) for test tiers.
-3. If you are an agent, read [`AGENTS.md`](AGENTS.md), [`docs/dev/HANDOFF.md`](docs/dev/HANDOFF.md),
-   and [`docs/dev/AGENT-CONTEXT.md`](docs/dev/AGENT-CONTEXT.md).
+3. If you are an agent, read [`AGENTS.md`](AGENTS.md) and
+   [`docs/dev/AGENT-CONTEXT.md`](docs/dev/AGENT-CONTEXT.md).
 4. Before making an emulation claim or running benchmarks, read
    [`docs/dev/HOW-WE-WORK.md`](docs/dev/HOW-WE-WORK.md).
 
@@ -190,9 +190,9 @@ Update [`CREDITS.md`](CREDITS.md) in the same PR (`Code we adapted`, `Ideas, tes
 ## Documentation discipline
 
 - One fact has one canonical home; see [`docs/README.md`](docs/README.md).
-- Keep `docs/dev/HANDOFF.md` (`RIGHT NOW`) current and concise; put durable subsystem facts in the
-  owning reference doc and closed findings in `docs/dev/FALSIFICATION-LEDGER.md`.
-- Run `tools/gates.sh docs` for doc-only changes (or the 5 doc scripts on code branches):
+- Keep status and open work in the owning issue, not in a tracked file. Put durable subsystem facts
+  in the owning reference doc and closed findings in `docs/dev/FALSIFICATION-LEDGER.md`.
+- Run `tools/gates.sh docs` for doc-only changes (or the 4 doc scripts on code branches):
   `check_doc_links.py`, `check_no_conflict_markers.py`, `check_claim_references.py`,
-  `check_handoff_freshness.py`, and `check_recipes.py`.
+  and `check_recipes.py`.
 - Keep public copy free of em dashes (`website/tools/check_site.py`).

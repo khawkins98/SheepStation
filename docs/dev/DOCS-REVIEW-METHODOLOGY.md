@@ -15,7 +15,7 @@ meaning or behavior. It applies to prose cleanup, not reorganizing documentation
 ## Before editing
 
 1. Fetch the remote and verify the worktree is based on the intended `main` tip.
-2. Read `AGENTS.md`, `docs/dev/HANDOFF.md`, `docs/dev/AGENT-CONTEXT.md`, `CONTRIBUTING.md`,
+2. Read `AGENTS.md`, `docs/dev/AGENT-CONTEXT.md`, `CONTRIBUTING.md`,
    and `docs/dev/HOW-WE-WORK.md`; open `docs/README.md` when ownership is unclear.
 3. List the selected files and state their shared reader task in the PR or tracker.
 4. Identify each file's contracts: commands, thresholds, ranges, status labels,

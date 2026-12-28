@@ -76,7 +76,7 @@ measurements license the mouse path only. They do **not** license:
 - general OHCI conformance beyond exercised operations;
 - invented guest completion, readiness, or driver state.
 
-For current work, use [HANDOFF](../dev/HANDOFF.md). For pinned guest addresses and probe ownership, use
+For current work, use the open issues. For pinned guest addresses and probe ownership, use
 [ADDRESS-CODEX](ADDRESS-CODEX.md). The archived [#480](https://github.com/khawkins98/NewSheep/issues/480) trail is now a stub; its full text survives in
 the private maintainer repository's history at commit `3e80ea4b12900260ae8c0400286cb925892d4baa`,
 cited in the stub. Consult it only when checking a historical hypothesis or reproducing its exact

@@ -2,7 +2,7 @@
 
 > **Status:** 📖 Implemented platform contract · **Created:** 2026-06-10 · **Updated:** 2026-10-14
 > **Why this doc exists:** Define the boundaries shared by the implemented NewWorld machine
-> profile. Live boot work belongs in `docs/dev/HANDOFF.md`; device specifics belong in code and focused
+> profile. Live boot work belongs in its issue; device specifics belong in code and focused
 > references. Completed M0–M17 plans remain in Git history.
 > **Retire when:** code-level contracts and `docs/ARCHITECTURE.md` fully supersede these boundaries.
 
@@ -120,7 +120,7 @@ interrupts or time.
 The platform includes profile resolution, central MMIO dispatch, virtual clock/event scheduling,
 interrupt routing, SCC/VIA/Cuda/PIC-facing models, mapped framebuffer support, ATA/DBDMA-facing
 machinery, and the supervisor/ROM integration needed by the verified baseline. Exact support and
-known profile limitations live in `docs/newworld-boot/SUPPORTED-ROMS.md` and `docs/dev/HANDOFF.md`.
+known profile limitations live in `docs/newworld-boot/SUPPORTED-ROMS.md`.
 
 ## 4. Sources and provenance
 
@@ -146,7 +146,7 @@ temporary intervention classified in the POKE ledger with a retirement condition
 
 ## 7. Roadmap integration
 
-`docs/dev/HANDOFF.md` owns ranked current work; GitHub priority labels own the backlog. New machine work
+GitHub priority labels rank current work and the backlog. New machine work
 should be an issue with a bounded acceptance contract; do not append milestone history here.
 
 ## 8. Enhanced substrate (parked)

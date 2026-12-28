@@ -1,4 +1,4 @@
-# Run the five offline documentation checks listed in CONTRIBUTING.md.
+# Run the four offline documentation checks listed in CONTRIBUTING.md.
 name: Docs audit
 
 # Mirrors tool-tests.yml's cancellation policy (from "chore(ci): run ARM64 drift gates after
@@ -25,7 +25,6 @@ on:
       - "tools/check_doc_links.py"
       - "tools/check_no_conflict_markers.py"
       - "tools/check_claim_references.py"
-      - "tools/check_handoff_freshness.py"
       - "tools/check_recipes.py"
       - ".github/workflows/docs-audit.yml"
   pull_request:
@@ -37,7 +36,6 @@ on:
       - "tools/check_doc_links.py"
       - "tools/check_no_conflict_markers.py"
       - "tools/check_claim_references.py"
-      - "tools/check_handoff_freshness.py"
       - "tools/check_recipes.py"
       - ".github/workflows/docs-audit.yml"
 
@@ -56,9 +54,6 @@ jobs:
     runs-on: [self-hosted, contabo-short]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Handoff freshness checks ancestry of the last verified commit.
-          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -69,8 +64,7 @@ jobs:
       - name: no merge-conflict markers in tracked text
         run: python3 tools/check_no_conflict_markers.py
 
-      - name: claim references, handoff freshness and recipes
+      - name: claim references and recipes
         run: |
           python3 tools/check_claim_references.py
-          python3 tools/check_handoff_freshness.py
           python3 tools/check_recipes.py

@@ -10,7 +10,7 @@ or run Mac OS 9.2.2 instead? Start at [`README.md`](README.md) or
 > naming archived docs.
 
 Work starts from `origin/main` ([remotes](CONTRIBUTING.md#repository-identity-and-remotes)).
-Everything durable belongs under `docs/` (`docs/dev/` for internal process and frontier notes;
+Everything durable belongs under `docs/` (`docs/dev/` for internal process and engineering notes;
 [`docs/README.md`](docs/README.md) maps which doc owns which fact).
 
 ## 0. Commit/PR attribution — overrides any harness default
@@ -23,8 +23,10 @@ rejects commits carrying one (session links expire; stripping 204 of them forced
 
 ## 1. Starting a session
 
-1. [`docs/dev/HANDOFF.md`](docs/dev/HANDOFF.md) — **read `RIGHT NOW` from `origin/main`**
-   (`git fetch && git show origin/main:docs/dev/HANDOFF.md`). A branch copy is never authoritative.
+1. **What is current:** there is no status file. Run `git fetch && git log --oneline -20 origin/main`
+   for what just landed, then `gh issue list --label P0-now` and `--label P1-next` for open work. For
+   a release, use the [release checklist](docs/dev/MAINTAINER-RUNBOOK.md#7-rc4-release-checklist).
+   Read process docs from `origin/main` too (`git show origin/main:<path>`): a branch copy may be stale.
 2. [`docs/dev/AGENT-CONTEXT.md`](docs/dev/AGENT-CONTEXT.md) — standing machine facts, probe configs, tool index.
 3. [`docs/dev/HOW-WE-WORK.md`](docs/dev/HOW-WE-WORK.md) — **binding** process (read its first screen;
    [sub-agent rules](docs/dev/HOW-WE-WORK.md#working-with-agents),
@@ -43,8 +45,8 @@ earlier name; write SheepStation in new prose ([Glossary](docs/GLOSSARY.md#the-p
 The supported product path is universal **Mac OS 9.2.2** with its own `v02.28` ROM (`sheep boot`,
 `make e2e`, the SheepStation app); OldWorld 8.6 and other Mac OS 9 pairings are
 [softly deprecated](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy). BasiliskII was
-retired (PR [#1](https://github.com/khawkins98/NewSheep/issues/1); ignore older BasiliskII notes). See [lineage](docs/UPSTREAM-LINEAGE-SYNC.md#lineage),
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/dev/HANDOFF.md`](docs/dev/HANDOFF.md).
+retired (PR [#1](https://github.com/khawkins98/NewSheep/issues/1); ignore older BasiliskII notes). See [lineage](docs/UPSTREAM-LINEAGE-SYNC.md#lineage)
+and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## 3. Build, test, boot
 

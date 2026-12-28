@@ -94,10 +94,6 @@ on:
       # Active address checker consumes both data and generated manual blocks.
       - "tools/check_addresses_tsv.py"
       - "tools/test_check_addresses_tsv.py"
-      # Same reason, for the HANDOFF freshness tripwire: without these two the
-      # checker's own test would not run on a PR that changes only the checker (#1746).
-      - "tools/check_handoff_freshness.py"
-      - "tools/test_handoff_freshness.py"
       - "docs/newworld-boot/addresses.tsv"
       - "docs/newworld-boot/ADDRESS-CODEX.md"
       # Owning catalogue and generated view are executable parity inputs.
@@ -167,10 +163,6 @@ on:
       # Active address checker consumes both data and generated manual blocks.
       - "tools/check_addresses_tsv.py"
       - "tools/test_check_addresses_tsv.py"
-      # Same reason, for the HANDOFF freshness tripwire: without these two the
-      # checker's own test would not run on a PR that changes only the checker (#1746).
-      - "tools/check_handoff_freshness.py"
-      - "tools/test_handoff_freshness.py"
       - "docs/newworld-boot/addresses.tsv"
       - "docs/newworld-boot/ADDRESS-CODEX.md"
       # Owning catalogue and generated view are executable parity inputs.

@@ -31,7 +31,16 @@ ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
 AUTHOR = ["--author-name", "Test Maintainer", "--author-email", "maint@example.invalid"]
 # Split so this shipped file never contains the banner it tests for.
 BANNER = "MOVED TO THE PRIVATE " + "MAINTAINER REPOSITORY"
-FRESHNESS = (HERE / "check_handoff_freshness.py").read_text()
+# Private source commits carry a HANDOFF freshness checker; this repository retired its copy.
+# The fixture ships this small one, so the test still proves that the stamped marker names a
+# commit in the built history. It does not test the full private checker's banner rules.
+FRESHNESS = '''import re, subprocess, sys
+text = open("docs/dev/HANDOFF.md", encoding="utf-8").read()
+marker = re.search(r"<!-- RIGHT-NOW-VERIFIED-AT: ([0-9a-f]{40}) -->", text)
+if not marker:
+    sys.exit("no RIGHT-NOW-VERIFIED-AT marker")
+sys.exit(subprocess.run(["git", "merge-base", "--is-ancestor", marker.group(1), "HEAD"]).returncode)
+'''
 
 
 def git(repo: Path, *args: str) -> str:
@@ -304,6 +313,16 @@ class CutoverTest(unittest.TestCase):
         rc, _, err = self.cutover(f)
         self.assertEqual(rc, 1)
         self.assertIn("RIGHT-NOW-VERIFIED-AT", err)
+
+    def test_source_without_handoff_makes_no_stamp_commit(self):
+        f = self.fixture()
+        for rel in ("docs/dev/HANDOFF.md", "tools/check_handoff_freshness.py"):
+            (f.src / rel).unlink()
+        commit_all(f.src, "retire handoff")
+        git(f.src, "push", "-q", "origin", "main")
+        rc, _, err = self.cutover(f)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(git(self.tmp / "public", "rev-list", "--count", f"{f.base}..main"), "2")
 
 
 class HelperTest(unittest.TestCase):

@@ -17,8 +17,8 @@ product targets. Planned optimizations and graphics features still need their ow
 evidence.
 
 For the fork lineage, see
-[`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md). For the exact live engineering frontier,
-see the RIGHT NOW box in [`HANDOFF.md`](dev/HANDOFF.md); volatile status is not duplicated here.
+[`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md). For current work, see the
+[open issues](https://github.com/khawkins98/SheepStation/issues); volatile status is not duplicated here.
 
 ## What is available, and what is planned
 

@@ -6,8 +6,8 @@ contributors; users want the [User Handbook](../../SheepShaver/docs/USER-HANDBOO
 [`docs/README.md`](../README.md) says which document owns which fact.
 
 Several pages grew out of 2026 boot investigations and may contradict a newer measurement; trust a
-page's own status line where it has one, and [`docs/dev/HANDOFF.md`](../dev/HANDOFF.md) for what is
-current. Anything a source comment, test or tool cites is a live contract, so check the code before
+page's own status line where it has one, and the
+[falsification ledger](../dev/FALSIFICATION-LEDGER.md) for withdrawn claims. Anything a source comment, test or tool cites is a live contract, so check the code before
 treating a claim as historical.
 
 The emulated machine is a PowerMac3,1-compatible hybrid (UniversalInfo `0x3035`), not a chip-accurate

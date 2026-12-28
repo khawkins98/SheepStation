@@ -1,8 +1,8 @@
 # Agent context pack
 
 Use this for stable machine-layer orientation and tool routing, not campaign chronology.
-Read [`HANDOFF.md`](HANDOFF.md) for the live frontier. If facts change with progress, update the
-frontier or evidence document instead.
+For current work, see [Starting a session](../../AGENTS.md#1-starting-a-session). If facts change with
+progress, update the owning issue or evidence document instead.
 
 The binding workflow is [`../CONTRIBUTING.md`](../../CONTRIBUTING.md#required-pr-protocol), and the
 formal verdict vocabulary is [`HOW-WE-WORK.md`](HOW-WE-WORK.md).
@@ -281,9 +281,9 @@ Mandatory onboarding stays short by routing campaign detail to its owner:
 
 | Area | Canonical evidence |
 |---|---|
-| Current aim and pickup point | [`HANDOFF.md`](HANDOFF.md) |
+| Current work | Open issues by priority label, and recent `git log origin/main` ([Starting a session](../../AGENTS.md#1-starting-a-session)) |
 | ATI/Rage128/R100 bring-up (historical) | [`archive/2026-11/planning/newsheep/2026-08-03-681-ati-game-frontier.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/planning/newsheep/2026-08-03-681-ati-game-frontier.md) (archived) |
-| Exact-ROM families and compatibility | [`newworld-boot/SUPPORTED-ROMS.md`](../newworld-boot/SUPPORTED-ROMS.md), [`newworld-boot/ADDRESS-CODEX.md`](../newworld-boot/ADDRESS-CODEX.md), and the issue linked from HANDOFF |
+| Exact-ROM families and compatibility | [`newworld-boot/SUPPORTED-ROMS.md`](../newworld-boot/SUPPORTED-ROMS.md), [`newworld-boot/ADDRESS-CODEX.md`](../newworld-boot/ADDRESS-CODEX.md), and the owning issue |
 | Cuda, ADB, USB, display, ATA, and diagnostic contracts | [`../SheepShaver/docs/DIAGNOSTICS.md`](../../SheepShaver/docs/DIAGNOSTICS.md) and ADDRESS-CODEX |
 | Performance measurements | The owning issue or PR. [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md) is the historical ledger; it is not exported, so public readers reach it in the private archive |
 | Product capabilities and user controls | [`../SheepShaver/docs/USER-HANDBOOK.md`](../../SheepShaver/docs/USER-HANDBOOK.md) and [`../SheepStation/README.md`](../../SheepStation/README.md) |

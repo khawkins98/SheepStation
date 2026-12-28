@@ -1907,7 +1907,6 @@ gates_run_doc_gates() {
         check_doc_links.py \
         check_no_conflict_markers.py \
         check_claim_references.py \
-        check_handoff_freshness.py \
         check_recipes.py; do
         printf '== %s\n' "$check"
         ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 "$REPO_ROOT/tools/$check" || return $?

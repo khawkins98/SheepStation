@@ -417,8 +417,8 @@ instruction is emitted and each C hook is one predicted byte test. Fixture:
 **VERIFIED by source inspection at `31377307d` (2026-09-12), not a new boot or a
 measured coverage fraction.** Scope: SheepShaver's macOS AArch64 host backend, including
 HEAVY NewWorld execution. The reference arm at that inspection was ROM 9.0.1/v02.27 × guest
-VM-on × `photoshop701-clean-benchmark-v2.dsk`; the current configuration belongs to
-[HANDOFF](../../docs/dev/HANDOFF.md). Do not equate that arm label with one data-access lane.
+VM-on × `photoshop701-clean-benchmark-v2.dsk`; current configurations are the
+[boot profiles](../../docs/dev/AGENT-CONTEXT.md#freshness-and-profiles). Do not equate that arm label with one data-access lane.
 
 Three separate conditions matter: guest VM policy, current PPC MSR[DR]/shadow state,
 and diagnostic route activation. `guest_dsi_live_route_enabled()` requires a nonzero
@@ -1592,8 +1592,8 @@ read are indexed in
 [`docs/newworld-boot/ADDRESS-CODEX.md`](../../docs/newworld-boot/ADDRESS-CODEX.md);
 the probes symbolize against it.
 
-> **★ This table is the canonical tooling matrix** (`docs/dev/AGENT-CONTEXT.md` §Instruments and
-> `docs/dev/HANDOFF.md` point here — keep ONE matrix, not copies). The **Blindspot** column is load-bearing:
+> **★ This table is the canonical tooling matrix** (`docs/dev/AGENT-CONTEXT.md` §Instruments
+> points here — keep ONE matrix, not copies). The **Blindspot** column is load-bearing:
 > it is *what each tool can mislead you about* — the recurring failure mode is reading a tool's output as
 > something it does not measure (construct validity). **Keep this matrix current when you add a tool.**
 > How the tools fit together → the **verification workflow** right below the table.
