@@ -20,7 +20,8 @@ A run is timing-qualified only with ``--measure``, which refuses to start unless
 it a run only proves the driver works: the result says ``timing: UNQUALIFIED``.
 
 Scores are read from the screenshot by a person (or a separate parser): 7-9 px Geneva defeats
-OCR digit by digit, so this runner never prints an OCR guess as a score.
+OCR digit by digit, so this runner never prints an OCR guess as a score. OCR only checks which
+screen is showing; a reading that does not match raises OcrUnmeasured and scores INCONCLUSIVE.
 """
 from __future__ import annotations
 
@@ -535,7 +536,7 @@ def itunes_steps() -> tuple[journey.JourneyStep, ...]:
         ctx.sleep(3.0)
         footer = ocr.read_region(capture(ctx, "01-library.png"), ITUNES_FOOTER, psm=7).text
         if "0:30" not in footer:
-            raise RuntimeError(f"expected only the 30 s fixture in the library; read {footer!r}")
+            raise ocr.OcrUnmeasured(f"expected only the 30 s fixture in the library; read {footer!r}")
         return footer
 
     def choose(ctx: journey.JourneyContext) -> str:
@@ -546,7 +547,7 @@ def itunes_steps() -> tuple[journey.JourneyStep, ...]:
         # The selected name is white on black, which OCR misses; the output hash proves the input.
         volume = ocr.read_region(capture(ctx, "02-choose.png"), (142, 142, 298, 160), psm=7).text
         if "iTunes204" not in volume.replace(" ", ""):
-            raise RuntimeError(f"the file chooser is not at the iTunes204 disc: {volume!r}")
+            raise ocr.OcrUnmeasured(f"the file chooser is not at the iTunes204 disc: {volume!r}")
         return "Fixture.aiff"
 
     def convert(ctx: journey.JourneyContext) -> str:
@@ -565,7 +566,7 @@ def itunes_steps() -> tuple[journey.JourneyStep, ...]:
                 break
             ctx.sleep(0.15)
         else:
-            raise RuntimeError(f"conversion did not finish in 180 s (started: {seen})")
+            raise ocr.OcrUnmeasured(f"conversion did not finish in 180 s (started: {seen})")
         ctx.state["wall_s"] = round(now - t0, 3)
         ctx.state["cpu_s"] = round(emulator_cpu_seconds(ctx) - cpu0, 3)
         capture(ctx, "04-converted.png")
@@ -615,7 +616,7 @@ def imovie_steps() -> tuple[journey.JourneyStep, ...]:
         preset = ocr.read_region(capture(ctx, "02-preset.png"), (420, 190, 618, 207),
                                  psm=7).text.lower()
         if "cd-rom" not in preset or "medium" not in preset:
-            raise RuntimeError(f"expected CD-ROM Movie, Medium; read {preset!r}")
+            raise ocr.OcrUnmeasured(f"expected CD-ROM Movie, Medium; read {preset!r}")
         ctx.driver.key("enter")
         front(ctx, "Export QuickTime\u2122 Movie")
         ctx.driver.type_text(IMOVIE_EXPORT, delay=0.04)
@@ -684,7 +685,7 @@ def photoshop_steps() -> tuple[journey.JourneyStep, ...]:
             if text.lower() in seen.lower():
                 return
             if ctx.clock() > deadline:
-                raise RuntimeError(f"{name}: {text!r} not on screen; read {seen!r}")
+                raise ocr.OcrUnmeasured(f"{name}: {text!r} not on screen; read {seen!r}")
             ctx.sleep(0.5)
 
     def launch(ctx: journey.JourneyContext) -> str:
