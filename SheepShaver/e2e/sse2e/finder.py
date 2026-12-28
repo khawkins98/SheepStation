@@ -1241,12 +1241,15 @@ def _dispatch(ctx, before, text, *, expected_name, step, deadline, key_delay, se
             or type(after.raw.get("ticks")) is not int or type(before.raw.get("ticks")) is not int
             or after.raw["ticks"] < before.raw["ticks"]):
         refuse(f"stale or changed focus {token!r} -> {_focus_token(after)!r}")
-    if shadow is None:
+    # Automatic evidence needs another guarded snapshot. Preserve its full
+    # timeout within the existing action budget or skip the extra work.
+    remaining = deadline - ctx.clock()
+    if shadow is None and remaining > snapshot_timeout:
         shadow = _default_shadow(ctx, after)
+        remaining -= snapshot_timeout
     if shadow is not None:
         # The diagnostic cannot authorize an Open. Keep the existing action
         # and outcome checks, and re-qualify focus after the extra delay.
-        remaining = deadline - ctx.clock()
         if remaining <= 0:
             refuse("no time for Finder observation")
         # GuestSession can itself satisfy the driver protocol.

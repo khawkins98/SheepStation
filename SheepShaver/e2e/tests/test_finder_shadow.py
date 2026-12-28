@@ -376,3 +376,13 @@ def test_dispatch_compares_full_name_but_types_prefix(guest, monkeypatch):
                          parent_title="TestOut", shadow=shadow, select_settle=0)
     assert expected == ["OtNetRecoveryProbe"]
     assert driver.vnc.events == [("key", "esc"), ("type", "OtNet", 0.06), ("key", "super-o")]
+
+
+def test_short_action_keeps_original_focus_checks_without_observation(tmp_path, monkeypatch):
+    guest = owned_session(tmp_path)
+    frames = iter([frame(), frame(2)])
+    guest.snapshot = lambda **kwargs: next(frames)
+    monkeypatch.setattr(finder_shadow, "observe", lambda *a, **k: pytest.fail("no time for recheck"))
+    finder.dispatch_open(guest, "App", parent_title="TestOut", vnc=guest.console,
+                         timeout=4, select_settle=0)
+    assert guest.console.client.events.count(("key", "super-o")) == 1

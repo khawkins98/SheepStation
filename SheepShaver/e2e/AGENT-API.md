@@ -350,7 +350,8 @@ Finder document window, a session-bound file snapshot and the same leased
 console. Use a private `dump_dir` for each live guest. The slot identity
 check detects replacement but cannot exclude two producers writing to one
 directory. Desktop, arbitrary dump folders, detached clients and unqualified
-snapshots skip it. Measured sessions and the sensitive comparisons listed
+snapshots skip it. The action must have time left for a full follow-up
+focus check before automatic sampling starts. Measured sessions and the sensitive comparisons listed
 in the [ledger](../../docs/dev/FINDER-AUTOMATION-INVENTORY.md) opt out.
 The reader checks the peer PID on a separate local socket and sends a
 zero-byte developer RPC method 15 request. Only an exact typed empty
