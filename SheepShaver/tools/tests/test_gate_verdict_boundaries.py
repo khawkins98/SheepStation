@@ -43,7 +43,19 @@ GUEST_AGENT_SYMBOLS = frozenset({
     "guest_agent_quit",
     "guest_agent_activate",
     "guest_agent_list_finder_windows",
+    "guest_agent_get_finder_selection",
+    "FinderSelection",
+    "FinderSelectionItem",
 })
+# Diagnostic clients only. Keep the inspector read-only and restrict
+# the paired trial to the existing SimpleText setup verb and read.
+DIAGNOSTIC_VERBS = {
+    "SheepShaver/e2e/sse2e/inspect_ui.py": {"guest_agent_get_finder_selection"},
+    "SheepShaver/tools/diagnostics/finder-observation.py": {
+        "guest_agent_get_finder_selection", "guest_agent_open_app",
+    },
+}
+
 GUEST_AGENT_SHELL_RE = re.compile(
     r"\bguest_agent_request\b|\bGUEST_AGENT_REQUEST\b|\bMETHOD_GUEST_AGENT_REQUEST\b|"
     r"\[SHEEPSTATION-AGENT\]"
@@ -172,7 +184,7 @@ def _inspect_python_file(path: Path, rel: str) -> list[BoundaryViolation]:
                             f"line {node.lineno}: imports guest-agent symbol {alias.name!r}",
                         ))
         elif isinstance(node, ast.Attribute) and not is_rpc_def:
-            if node.attr in GUEST_AGENT_SYMBOLS:
+            if node.attr in GUEST_AGENT_SYMBOLS and node.attr not in DIAGNOSTIC_VERBS.get(rel, ()):
                 violations.append(BoundaryViolation(
                     rel, "guest-agent-ref",
                     f"line {node.lineno}: accesses guest-agent symbol {node.attr!r}",
@@ -321,6 +333,10 @@ class GateVerdictBoundaryTests(unittest.TestCase):
 
     def test_negative_control_verdict_helper_using_guest_agent_fails_loudly(self):
         cases = (
+            ("SheepShaver/e2e/run_newworld.py", "\nclient.guest_agent_get_finder_selection()\n",
+             "guest-agent-ref"),
+            ("SheepShaver/e2e/sse2e/inspect_ui.py", "\nclient.guest_agent_open_app()\n",
+             "guest-agent-ref"),
             (
                 "SheepShaver/tools/core/ss-screen-verdict.py",
                 "\nfrom sse2e.rpc import GuestAgentReply\n",
