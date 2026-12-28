@@ -94,6 +94,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A package.json-only change bypasses tool-tests. Catch a stale offline
+      # builder pin here without scheduling the full emulator tools suite.
+      - name: Check offline pnpm requirements
+        run: python3 -m unittest SheepShaver/tools/tests/test_packaging_recipes.py
       # Both self-hosted runner instances run as the SAME OS user, sharing
       # $HOME -- pnpm/action-setup's default `dest` (~/setup-pnpm) is one
       # path both instances write to. Two jobs landing on different
@@ -101,7 +105,7 @@ jobs:
       # #1345). runner.temp is unique per instance, so pin dest there.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.34.10
+          package_json_file: SheepStation/package.json
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -171,7 +175,7 @@ jobs:
       # See the `units` job above for why `dest` is pinned here.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.34.10
+          package_json_file: SheepStation/package.json
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
