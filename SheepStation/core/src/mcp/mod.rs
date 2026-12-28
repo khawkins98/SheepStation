@@ -3764,4 +3764,58 @@ mod tests {
         }
         assert!(late.is_empty(), "acted late: {late:#?}");
     }
+
+    #[test]
+    fn manual_pause_refuses_everything_but_observation() {
+        let dir = temp_mcp_dir("manual-all");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().summary.guest_agent_armed = true;
+        let (rec, token) = rt.clients.pair_client("Held").unwrap();
+        for cap in McpCapability::ALL {
+            rt.clients.record_decision(&rec.client_id, "mac-1", cap,
+                ConsentDecision::AllowAlways).unwrap();
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut code = |tool: &str, args: &Value| {
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }));
+            reply["error"]["code"].as_i64()
+        };
+        let vm = json!({ "vm_id": "mac-1" });
+        let region = json!({ "vm_id": "mac-1", "x": 0, "y": 0, "width": 4, "height": 4 });
+        let screen = [("capture_frame", vm.clone()), ("capture_region", region)];
+        for stop in [false, true] {
+            if stop {
+                rt.control.stop_and_pause("mac-1");
+            } else {
+                rt.pause_vm_control("mac-1");
+            }
+            for (tool, args) in single_step_tools().iter().chain(&screen) {
+                assert_eq!(code(tool, args), Some(MCP_ERR_PAUSED_BY_USER), "{tool} stop={stop}");
+            }
+            assert!(!rt.control.status_for_vm("mac-1").unwrap().active, "no lease while paused");
+            for tool in ["list_macs", "ui_snapshot", "process_list", "volume_list", "get_vm_status"] {
+                assert_eq!(code(tool, &vm), None, "{tool} stays allowed");
+            }
+            rt.resume_vm_control("mac-1");
+            assert_eq!(code("capture_frame", &vm), None);
+            rt.control.release_client(&rec.client_id);
+        }
+        // The automatic pause only holds back input and agent tools.
+        rt.on_user_input("mac-1", None);
+        assert_eq!(code("capture_frame", &vm), None);
+        assert_eq!(code("pause_vm", &vm), None);
+        assert_eq!(code("save_snapshot", &vm), None);
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+
+        for (tool, args) in single_step_tools() {
+            assert!(!acts_despite(tool, &args, |rt, _| rt.pause_vm_control("mac-1")), "{tool}");
+        }
+    }
 }

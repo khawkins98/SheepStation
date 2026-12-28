@@ -921,6 +921,9 @@ pub fn dispatch_tool_call(
             if let Some(cap) = meta.capability.filter(|cap| *cap != McpCapability::Lifecycle) {
                 check_still_granted(services, client, vm_id, cap)?;
             }
+            if meta.capability == Some(McpCapability::ShareScreen) {
+                check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
+            }
             Ok(reply)
         } else {
             execute_list_macs(services)
@@ -1026,6 +1029,27 @@ fn yields_to_user_input(capability: McpCapability) -> bool {
     matches!(capability, McpCapability::ControlInput | McpCapability::AgentVerbs)
 }
 
+/// The user's own input holds back input and agent tools. Pause and Stop Control hold back
+/// everything except observation.
+fn check_not_paused(
+    services: &ToolServices,
+    vm_id: &str,
+    capability: McpCapability,
+) -> Result<(), ToolError> {
+    let reason = match capability {
+        McpCapability::ControlInput | McpCapability::AgentVerbs => {
+            services.control.pause_reason(vm_id)
+        }
+        McpCapability::ShareScreen | McpCapability::Lifecycle => {
+            services.control.manual_pause_reason(vm_id)
+        }
+        McpCapability::ObserveUi => None,
+    };
+    reason.map_or(Ok(()), |reason| {
+        Err(ToolError::new(MCP_ERR_PAUSED_BY_USER, "paused-by-user", reason))
+    })
+}
+
 fn acquire_control_if_needed(
     services: &ToolServices,
     client: &AuthenticatedClient,
@@ -1033,7 +1057,8 @@ fn acquire_control_if_needed(
     cap: McpCapability,
 ) -> Result<(), ToolError> {
     if !cap.shows_control_indicator() {
-        return Ok(());
+        // Takes no lease, so `acquire_for_tool` below would not see the pause.
+        return check_not_paused(services, &summary.vm_id, cap);
     }
     let enforce_user_pause = yields_to_user_input(cap);
     if enforce_user_pause {
@@ -1329,14 +1354,9 @@ fn check_authority(
             "Client pairing has been revoked",
         ));
     }
-    let needs_lease = yields_to_user_input(capability);
-    if needs_lease {
-        if let Some(reason) = services.control.pause_reason(vm_id) {
-            return Err(ToolError::new(MCP_ERR_PAUSED_BY_USER, "paused-by-user", reason));
-        }
-    }
+    check_not_paused(services, vm_id, capability)?;
     check_still_granted(services, client, vm_id, capability)?;
-    if needs_lease && !services.control.client_holds_control(vm_id, &client.client_id) {
+    if yields_to_user_input(capability) && !services.control.client_holds_control(vm_id, &client.client_id) {
         return Err(ToolError::new(
             MCP_ERR_CONTROL_BUSY,
             "control-stopped",

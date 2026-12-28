@@ -177,7 +177,7 @@ impl ControlCoordinator {
     ///
     /// Called before any `control_input`, `agent_verbs`, or `share_screen` tool runs.
     /// `enforce_user_pause` pauses `control_input` and `agent_verbs` when the user is
-    /// interacting with the Mac (`#160` D1 §7).
+    /// interacting with the Mac (`#160` D1 §7). A manual pause refuses every caller.
     pub fn acquire_for_tool(
         &self,
         vm_id: &str,
@@ -206,7 +206,7 @@ impl ControlCoordinator {
                 if !pause.manual && quiet_elapsed {
                     st.pauses.remove(vm_id);
                     changed = true;
-                } else if enforce_user_pause {
+                } else if enforce_user_pause || pause.manual {
                     return Err(ControlConflict::PausedByUser {
                         reason: pause.reason.clone(),
                     });
@@ -310,6 +310,16 @@ impl ControlCoordinator {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         st.leases.contains_key(vm_id) || st.active_gestures.contains_key(vm_id)
+    }
+
+    /// The reason for a Pause or Stop Control still in force. Unlike the automatic pause, these
+    /// also hold back screen sharing and lifecycle tools.
+    pub fn manual_pause_reason(&self, vm_id: &str) -> Option<String> {
+        // Fail closed, as in `pause_reason`.
+        let Ok(st) = self.state.lock() else {
+            return Some(MANUAL_PAUSE_REASON.to_string());
+        };
+        st.pauses.get(vm_id).filter(|p| p.manual).map(|p| p.reason.clone())
     }
 
     pub fn record_button_state(&self, vm_id: &str, client_id: &str, button: i32, down: bool) {
@@ -849,9 +859,9 @@ mod tests {
         coord.on_user_input("mac1", None);
         std::thread::sleep(Duration::from_millis(5));
         assert_paused(&coord);
-        // Screen sharing is not input, so it may hold the lease, but the pause stays.
-        coord.acquire_for_tool("mac1", "c1", "Claude", false).unwrap();
-        assert_paused(&coord);
+        // Screen sharing is held back too, and gets no lease.
+        assert!(coord.acquire_for_tool("mac1", "c1", "Claude", false).is_err());
+        assert!(!coord.status_for_vm("mac1").unwrap().active);
         coord.acquire_for_tool("mac2", "c1", "Claude", true).unwrap();
     }
 
