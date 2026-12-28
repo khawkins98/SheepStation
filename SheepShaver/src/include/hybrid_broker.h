@@ -92,10 +92,12 @@ enum {
 	HYBRID_WMSG_REQ_CLOSE_HDL   = 0x0008u,
 	HYBRID_WMSG_REQ_PING        = 0x0009u,
 	HYBRID_WMSG_REQ_SHUTDOWN    = 0x000Au,
-	HYBRID_WMSG_REQ_STREAM_READ = 0x000Bu,
+	HYBRID_WMSG_REQ_STREAM_READ   = 0x000Bu,
+	HYBRID_WMSG_REQ_SURFACE_OPEN  = 0x000Cu,
+	HYBRID_WMSG_REQ_SURFACE_RNDR  = 0x000Du,
 
-	HYBRID_WMSG_RSP_OK          = 0x8001u,
-	HYBRID_WMSG_RSP_ERR         = 0x8002u
+	HYBRID_WMSG_RSP_OK            = 0x8001u,
+	HYBRID_WMSG_RSP_ERR           = 0x8002u
 };
 
 /* Maximum single worker IPC payload: 140 MiB for INIT (covers 128 MiB stress .wasm),
@@ -192,6 +194,23 @@ public:
 	                         uint32_t target_req_id) override;
 	HybridBrokerReply close_session(uint32_t boot_epoch, uint32_t session_id,
 	                                uint32_t session_gen) override;
+	HybridBrokerReply surface_open(uint32_t boot_epoch, uint32_t session_id,
+	                               uint32_t session_gen, uint32_t width,
+	                               uint32_t height) override;
+	HybridBrokerReply surface_render(uint32_t boot_epoch, uint32_t session_id,
+	                                 uint32_t session_gen, uint32_t surface_gen,
+	                                 uint32_t req_id, uint32_t doc_handle,
+	                                 int32_t arg0, int32_t arg1,
+	                                 uint32_t ts_ms) override;
+	HybridBrokerReply surface_acquire(uint32_t boot_epoch, uint32_t session_id,
+	                                  uint32_t session_gen, uint32_t surface_gen,
+	                                  uint32_t req_w, uint32_t req_h,
+	                                  uint32_t dst_rowbytes, uint32_t last_seq,
+	                                  const HostGuestChunk *chunks,
+	                                  size_t chunk_count) override;
+	HybridBrokerReply get_last_error(uint32_t boot_epoch, uint32_t session_id,
+	                                 uint32_t session_gen,
+	                                 uint32_t out_cap) override;
 	void reset_all_sessions(uint32_t new_boot_epoch) override;
 	bool has_active_sessions() const override;
 
@@ -222,6 +241,7 @@ struct HybridParsedSignature {
 	                                     uint8_t out_sha256[32]);
 	static std::string hex_encode(const uint8_t *bytes, size_t len);
 	static std::string escape_json_string(const std::string &in);
+	static std::string sanitize_diag_msg(const uint8_t *raw, size_t len);
 	static std::string format_pending_approval_event(const std::string &package_digest,
 	                                                 const std::string &package_id,
 	                                                 bool has_valid_sig,

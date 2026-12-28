@@ -76,4 +76,12 @@ HostShmScatterStatus ns_shm_scatter_bgra_to_beargb(
     uint32_t dst_rowbytes,
     const HostGuestChunk *chunks, size_t chunk_count);
 
+/* Scatter RGBA8 ([R,G,B,A]) pixels into validated guest chunks as BE ARGB32 ([A,R,G,B]).
+ * Handles arbitrary mid-row and mid-pixel chunk splits; rejects gaps, overflow, or >65536 chunks. */
+HostShmScatterStatus ns_shm_scatter_rgba_to_beargb(
+    const uint8_t *src_rgba, uint32_t src_rowbytes,
+    uint32_t copy_w, uint32_t copy_h,
+    uint32_t dst_rowbytes,
+    const HostGuestChunk *chunks, size_t chunk_count);
+
 #endif /* HOST_SHM_SURFACE_H */

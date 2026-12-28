@@ -94,6 +94,10 @@ public:
 	uint32_t render_tile_calls = 0u;
 	uint32_t cancel_calls = 0u;
 	uint32_t close_calls = 0u;
+	uint32_t surface_open_calls = 0u;
+	uint32_t surface_render_calls = 0u;
+	uint32_t surface_acquire_calls = 0u;
+	uint32_t get_last_error_calls = 0u;
 
 	std::vector<uint8_t> last_manifest;
 	std::vector<uint8_t> last_chunk;
@@ -110,7 +114,14 @@ public:
 	int32_t last_rt_x = 0, last_rt_y = 0;
 	uint16_t last_rt_w = 0u, last_rt_h = 0u;
 	uint32_t last_rt_vp_gen = 0u, last_rt_req = 0u, last_rt_doc = 0u;
+	uint32_t last_so_w = 0u, last_so_h = 0u;
+	uint32_t last_sr_gen = 0u, last_sr_req = 0u, last_sr_doc = 0u, last_sr_ts = 0u;
+	int32_t last_sr_arg0 = 0, last_sr_arg1 = 0;
+	uint32_t last_sa_gen = 0u, last_sa_w = 0u, last_sa_h = 0u, last_sa_rb = 0u, last_sa_last_seq = 0u;
+	size_t last_sa_chunks = 0u;
+	uint32_t last_gle_cap = 0u;
 	HybridBrokerReply next_poll_reply;
+	HybridBrokerReply next_gle_reply;
 
 	HybridBrokerReply open_begin(uint32_t, const uint8_t manifest[220], uint32_t pef_len, uint32_t payload_len) override {
 		++open_begin_calls;
@@ -245,6 +256,37 @@ public:
 		HybridBrokerReply r;
 		r.d0 = NS_HYBRID_REPLY_OK_BASE;
 		return r;
+	}
+	HybridBrokerReply surface_open(uint32_t, uint32_t, uint32_t, uint32_t w, uint32_t h) override {
+		++surface_open_calls;
+		last_so_w = w;
+		last_so_h = h;
+		return {NS_HYBRID_REPLY_OK_BASE, 5u, w, h, {}};
+	}
+	HybridBrokerReply surface_render(uint32_t, uint32_t, uint32_t, uint32_t surface_gen, uint32_t req_id, uint32_t doc_handle, int32_t arg0, int32_t arg1, uint32_t ts_ms) override {
+		++surface_render_calls;
+		last_sr_gen = surface_gen;
+		last_sr_req = req_id;
+		last_sr_doc = doc_handle;
+		last_sr_arg0 = arg0;
+		last_sr_arg1 = arg1;
+		last_sr_ts = ts_ms;
+		return {NS_HYBRID_REPLY_OK_BASE, req_id, surface_gen, 0u, {}};
+	}
+	HybridBrokerReply surface_acquire(uint32_t, uint32_t, uint32_t, uint32_t surface_gen, uint32_t req_w, uint32_t req_h, uint32_t dst_rowbytes, uint32_t last_seq, const HostGuestChunk *, size_t chunk_count) override {
+		++surface_acquire_calls;
+		last_sa_gen = surface_gen;
+		last_sa_w = req_w;
+		last_sa_h = req_h;
+		last_sa_rb = dst_rowbytes;
+		last_sa_last_seq = last_seq;
+		last_sa_chunks = chunk_count;
+		return {NS_HYBRID_REPLY_OK_BASE, last_seq + 1u, (req_w << 16) | req_h, 1u, {}};
+	}
+	HybridBrokerReply get_last_error(uint32_t, uint32_t, uint32_t, uint32_t out_cap) override {
+		++get_last_error_calls;
+		last_gle_cap = out_cap;
+		return next_gle_reply;
 	}
 	void reset_all_sessions(uint32_t new_boot_epoch) override {
 		last_reset_epoch = new_boot_epoch;
@@ -423,7 +465,24 @@ static void test_gestalt_and_enable_and_hello(void)
 	ns_hybrid_set_backend(nullptr);
 	const uint32_t ep = ns_hybrid_current_boot_epoch();
 	assert(ns_hybrid_dispatch_0xfe67((const char *)hello.data(), hello.size(), &d[0], &d[1], &d[2], &d[3]) == 1);
-	assert(d[0] == 0x5348000Fu && d[1] == 0x00010000u && d[2] == ep && d[3] == 32768u);
+	assert(d[0] == (NS_HYBRID_REPLY_OK_BASE | HYBRID_CAPS_V11) && d[1] == 0x00010001u && d[2] == ep && d[3] == 32768u);
+
+	/* 1.2 and 2.0 envelopes rejected cleanly. */
+	{
+		NsHybridWireHeader h12 = make_hdr(NS_HYBRID_OP_HELLO, 0u);
+		h12.proto_major = 1u;
+		h12.proto_minor = 2u;
+		auto f12 = pack_frame(h12);
+		assert(ns_hybrid_dispatch_0xfe67((const char *)f12.data(), f12.size(), &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == HYBRID_ERR_BAD_VERSION);
+
+		NsHybridWireHeader h20 = make_hdr(NS_HYBRID_OP_HELLO, 0u);
+		h20.proto_major = 2u;
+		h20.proto_minor = 0u;
+		auto f20 = pack_frame(h20);
+		assert(ns_hybrid_dispatch_0xfe67((const char *)f20.data(), f20.size(), &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == HYBRID_ERR_BAD_VERSION);
+	}
 
 	/* v0.1, v0.2, v0.3, and v0.4 envelopes rejected cleanly (no legacy shims). */
 	for (uint16_t old_minor : {1u, 2u, 3u, 4u}) {
@@ -957,6 +1016,164 @@ static void test_collect_live_peer_pages_const_and_alias_sequence(void)
 #endif
 }
 
+static void test_v11_ops_negotiation_and_memory_isolation(void)
+{
+	const uint32_t v_proto = ns_hybrid_gestalt_proto_value(1, NS_HYBRID_PROTO_V11_MINOR);
+	const uint32_t v_caps = ns_hybrid_gestalt_caps_value(HYBRID_CAPS_V11);
+	const uint32_t v_check = ns_hybrid_gestalt_check_value(v_proto, v_caps);
+	assert(v_proto == 0x53480101u);
+	assert(v_caps == 0x4859003Fu);
+	assert(v_check == 0x4879495Cu);
+	uint16_t maj = 0, min = 0, caps = 0;
+	assert(ns_hybrid_verify_gestalt_triplet(0, v_proto, 0, v_caps, 0, v_check, &maj, &min, &caps) == 1);
+	assert(maj == 1 && min == 1 && caps == 0x003Fu);
+
+	assert(ns_hybrid_configure_enabled("1", 0) == 1);
+	MockBackend mock;
+	ns_hybrid_set_backend(&mock);
+	FakeGuestMem mem;
+	const Uc3GuestMemOps ops = mem.make_ops();
+	const uint32_t ep = ns_hybrid_current_boot_epoch();
+	uint32_t d[4] = {};
+
+	auto make_v11 = [&](uint16_t op) {
+		NsHybridWireHeader h = make_hdr(op, ep);
+		h.proto_minor = NS_HYBRID_PROTO_V11_MINOR;
+		return h;
+	};
+
+	/* 1.0 envelopes must be rejected with HYBRID_ERR_BAD_VERSION on all 1.1 opcodes. */
+	{
+		std::vector<uint8_t> pl8(8u, 0u), pl12(12u, 0u), pl16(16u, 0u);
+		const std::pair<uint16_t, const std::vector<uint8_t> *> cases[] = {
+			{NS_HYBRID_OP_SURFACE_OPEN, &pl8},
+			{NS_HYBRID_OP_SURFACE_RENDER, &pl12},
+			{NS_HYBRID_OP_SURFACE_ACQUIRE, &pl16},
+			{NS_HYBRID_OP_GET_LAST_ERROR, &pl8},
+		};
+		for (const auto &c : cases) {
+			auto f = pack_frame(make_hdr(c.first, ep), *c.second);
+			assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, nullptr, &d[0], &d[1], &d[2], &d[3]) == 1);
+			assert(d[0] == HYBRID_ERR_BAD_VERSION);
+		}
+		assert(mock.surface_open_calls == 0u && mock.surface_render_calls == 0u &&
+		       mock.surface_acquire_calls == 0u && mock.get_last_error_calls == 0u);
+	}
+
+	/* SURFACE_OPEN clamps dimensions into [16..1600] x [16..1200]. */
+	{
+		std::vector<uint8_t> pl;
+		push_be32(pl, 8u);
+		push_be32(pl, 2000u);
+		auto f = pack_frame(make_v11(NS_HYBRID_OP_SURFACE_OPEN), pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, nullptr, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == NS_HYBRID_REPLY_OK_BASE && d[1] == 5u && d[2] == 16u && d[3] == 1200u);
+		assert(mock.last_so_w == 16u && mock.last_so_h == 1200u);
+	}
+
+	/* SURFACE_RENDER threads header + payload fields. */
+	{
+		std::vector<uint8_t> pl;
+		push_be32(pl, static_cast<uint32_t>(-7));
+		push_be32(pl, 42u);
+		push_be32(pl, 12345u);
+		NsHybridWireHeader h = make_v11(NS_HYBRID_OP_SURFACE_RENDER);
+		h.viewport_gen = 5u;
+		h.request_id = 88u;
+		h.doc_handle = 3u;
+		auto f = pack_frame(h, pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, nullptr, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == NS_HYBRID_REPLY_OK_BASE && d[1] == 88u && d[2] == 5u);
+		assert(mock.last_sr_gen == 5u && mock.last_sr_req == 88u && mock.last_sr_doc == 3u &&
+		       mock.last_sr_arg0 == -7 && mock.last_sr_arg1 == 42 && mock.last_sr_ts == 12345u);
+	}
+
+	/* SURFACE_ACQUIRE: valid discontiguous translated buffer passes; LowMem 0x3000 & UnClassic alias rejected. */
+	mem.va_to_pa_page[0x00100000u] = 0x00240000u;
+	mem.va_to_pa_page[0x00101000u] = 0x00250000u;
+	{
+		std::vector<uint8_t> pl;
+		push_be32(pl, 0x00100F80u);
+		push_be32(pl, 16u * 4u);
+		push_be32(pl, (16u << 16) | 16u);
+		push_be32(pl, 9u);
+		NsHybridWireHeader h = make_v11(NS_HYBRID_OP_SURFACE_ACQUIRE);
+		h.viewport_gen = 5u;
+		auto f = pack_frame(h, pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, nullptr, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == NS_HYBRID_REPLY_OK_BASE && d[1] == 10u && d[3] == 1u);
+		assert(mock.last_sa_gen == 5u && mock.last_sa_chunks == 2u);
+
+		/* LowMem (< 0x3000) rejected. */
+		pl.clear();
+		push_be32(pl, 0x00002FF0u);
+		push_be32(pl, 16u * 4u);
+		push_be32(pl, (16u << 16) | 16u);
+		push_be32(pl, 0u);
+		f = pack_frame(h, pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, nullptr, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == HYBRID_ERR_FORBIDDEN_MEM);
+
+#ifdef __APPLE__
+		/* UnClassic peer-page physical alias rejected. */
+		Uc3PeerPageFilter uc_pages;
+		uc_pages.sorted_pframes.push_back(0x00250000u >> 12);
+		pl.clear();
+		push_be32(pl, 0x00100F80u);
+		push_be32(pl, 16u * 4u);
+		push_be32(pl, (16u << 16) | 16u);
+		push_be32(pl, 0u);
+		f = pack_frame(h, pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, &uc_pages, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == HYBRID_ERR_FORBIDDEN_MEM);
+#endif
+	}
+
+	/* GET_LAST_ERROR: clamps cap <= 256, writes across discontiguous pages, rejects LowMem & UnClassic alias. */
+	{
+		const char *err_txt = "boom-1.1";
+		const size_t elen = strlen(err_txt);
+		mock.next_gle_reply = HybridBrokerReply{};
+		mock.next_gle_reply.d0 = NS_HYBRID_REPLY_OK_BASE;
+		mock.next_gle_reply.d1 = (uint32_t)elen;
+		mock.next_gle_reply.d2 = HYBRID_ERR_CODE_INTERNAL;
+		mock.next_gle_reply.guest_write_bytes.assign(err_txt, err_txt + elen);
+
+		std::vector<uint8_t> pl;
+		push_be32(pl, 0x00100FFCu); /* crosses page boundary */
+		push_be32(pl, 9999u);       /* clamped to 256 */
+		auto f = pack_frame(make_v11(NS_HYBRID_OP_GET_LAST_ERROR), pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, nullptr, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == NS_HYBRID_REPLY_OK_BASE && d[1] == elen && d[2] == HYBRID_ERR_CODE_INTERNAL);
+		assert(mock.last_gle_cap == NS_HYBRID_DIAG_ERR_MAX_LEN);
+		assert(memcmp(&mem.ram[0x00240FFCu], "boom", 4) == 0);
+		assert(memcmp(&mem.ram[0x00250000u], "-1.1", 4) == 0);
+
+		/* LowMem (< 0x3000) rejected. */
+		pl.clear();
+		push_be32(pl, 0x00002FFCu);
+		push_be32(pl, 64u);
+		f = pack_frame(make_v11(NS_HYBRID_OP_GET_LAST_ERROR), pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, nullptr, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == HYBRID_ERR_FORBIDDEN_MEM);
+
+#ifdef __APPLE__
+		mem.ram[0x00250000u] = 0xCCu;
+		Uc3PeerPageFilter uc_pages;
+		uc_pages.sorted_pframes.push_back(0x00250000u >> 12);
+		pl.clear();
+		push_be32(pl, 0x00100FFCu);
+		push_be32(pl, 64u);
+		f = pack_frame(make_v11(NS_HYBRID_OP_GET_LAST_ERROR), pl);
+		assert(ns_hybrid_dispatch_0xfe67_ex((const char *)f.data(), f.size(), &ops, &uc_pages, &d[0], &d[1], &d[2], &d[3]) == 1);
+		assert(d[0] == HYBRID_ERR_FORBIDDEN_MEM);
+		assert(mem.ram[0x00250000u] == 0xCCu);
+#endif
+	}
+
+	ns_hybrid_set_backend(nullptr);
+}
+
 int main(void)
 {
 	test_constants_and_error_codes();
@@ -964,6 +1181,7 @@ int main(void)
 	test_all_ops_and_translated_pages_and_snapshot();
 	test_forbidden_ranges_and_unclassic_alias_and_flat_no_mmu();
 	test_collect_live_peer_pages_const_and_alias_sequence();
+	test_v11_ops_negotiation_and_memory_isolation();
 	printf("hybrid_bridge_test: ALL PASS\n");
 	return 0;
 }

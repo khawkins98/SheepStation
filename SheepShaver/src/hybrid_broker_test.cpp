@@ -7,6 +7,7 @@
  * and lifecycle criteria.
  */
 #include "hybrid_broker.h"
+#include "host_shm_surface.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -1774,6 +1775,340 @@ void test_worker_terminates_promptly_on_sigterm() {
 	            static_cast<long long>(elapsed_ms));
 }
 
+void test_v11_surface_60fps_coalescing_diag_and_linker_exports() {
+	/* Helper to build a v1.1 surface module with optional benign/bad linker exports. */
+	auto build_v11_wasm = [](bool with_benign_exports,
+	                         bool bad_data_end_kind,
+	                         bool bad_table_kind,
+	                         bool with_extra_fn) -> std::vector<uint8_t> {
+		std::vector<uint8_t> m = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
+		{
+			std::vector<uint8_t> s;
+			write_uleb(s, 5u);
+			s.insert(s.end(), {0x60, 0, 1, 0x7F});                                     /* 0: ()->i32 */
+			s.insert(s.end(), {0x60, 1, 0x7F, 1, 0x7F});                               /* 1: (i32)->i32 */
+			s.insert(s.end(), {0x60, 2, 0x7F, 0x7F, 0});                               /* 2: (i32,i32)->() */
+			s.insert(s.end(), {0x60, 6, 0x7F,0x7F,0x7F,0x7F,0x7F,0x7F, 1, 0x7F});      /* 3: dispatch/surface */
+			s.insert(s.end(), {0x60, 0, 0});                                           /* 4: extra */
+			write_sec(m, 1, s);
+		}
+		const uint32_t nfuncs = 6u + (with_extra_fn ? 1u : 0u) + (bad_data_end_kind ? 1u : 0u);
+		{
+			std::vector<uint8_t> s;
+			write_uleb(s, nfuncs);
+			s.push_back(0); /* sh_abi_version */
+			s.push_back(1); /* sh_alloc */
+			s.push_back(2); /* sh_free */
+			s.push_back(3); /* sh_dispatch */
+			s.push_back(1); /* sh_close */
+			s.push_back(3); /* sh_render_surface */
+			if (with_extra_fn) s.push_back(4);
+			if (bad_data_end_kind) s.push_back(4);
+			write_sec(m, 3, s);
+		}
+		if (with_benign_exports || bad_table_kind) {
+			std::vector<uint8_t> s;
+			write_uleb(s, 1u);
+			s.push_back(0x70); s.push_back(0x00); write_uleb(s, 1u);
+			write_sec(m, 4, s);
+		}
+		{
+			/* 32..64 pages (2..4 MiB) covers 640x480x4 = 1.2 MiB easily. */
+			std::vector<uint8_t> s;
+			write_uleb(s, 1u);
+			s.push_back(0x01);
+			write_uleb(s, 32u);
+			write_uleb(s, 64u);
+			write_sec(m, 5, s);
+		}
+		{
+			std::vector<uint8_t> s;
+			write_uleb(s, 3u);
+			s.insert(s.end(), {0x7F, 0x01, 0x41, 0x80, 0x08, 0x0B});
+			s.insert(s.end(), {0x7F, 0x00, 0x41, 0x80, 0x08, 0x0B});
+			s.insert(s.end(), {0x7F, 0x00, 0x41, 0x80, 0x10, 0x0B});
+			write_sec(m, 6, s);
+		}
+		{
+			uint32_t exp_n = 7u + (with_benign_exports ? 3u : 0u) +
+			                 (bad_data_end_kind ? 1u : 0u) +
+			                 (bad_table_kind ? 1u : 0u) +
+			                 (with_extra_fn ? 1u : 0u);
+			std::vector<uint8_t> s;
+			write_uleb(s, exp_n);
+			add_export(s, "memory", 2, 0);
+			add_export(s, "sh_abi_version", 0, 0);
+			add_export(s, "sh_alloc", 0, 1);
+			add_export(s, "sh_free", 0, 2);
+			add_export(s, "sh_dispatch", 0, 3);
+			add_export(s, "sh_close", 0, 4);
+			add_export(s, "sh_render_surface", 0, 5);
+			uint32_t next_fn = 6u;
+			if (with_benign_exports) {
+				add_export(s, "__data_end", 3, 1);
+				add_export(s, "__heap_base", 3, 2);
+				add_export(s, "__indirect_function_table", 1, 0);
+			}
+			if (with_extra_fn) add_export(s, "extra_fn", 0, next_fn++);
+			if (bad_data_end_kind) add_export(s, "__data_end", 0, next_fn++);
+			if (bad_table_kind) add_export(s, "__indirect_function_table", 3, 1);
+			write_sec(m, 7, s);
+		}
+		{
+			std::vector<uint8_t> s;
+			write_uleb(s, nfuncs);
+			auto add_body = [&](const std::vector<uint8_t> &body) {
+				write_uleb(s, static_cast<uint32_t>(body.size()));
+				s.insert(s.end(), body.begin(), body.end());
+			};
+			{
+				std::vector<uint8_t> b = {0x00, 0x41};
+				write_uleb(b, NS_HYBRID_MODULE_ABI_V11_VERSION);
+				b.push_back(0x0B);
+				add_body(b);
+			}
+			add_body({0x00, 0x41, 0x80, 0x10, 0x0B}); /* sh_alloc */
+			add_body({0x00, 0x0B});                   /* sh_free */
+			/* sh_dispatch: op==3 infinite loop (for coalescing test), else return 0 */
+			add_body({
+				0x00,
+				0x20, 0x01, 0x41, 0x03, 0x46,
+				0x04, 0x40, 0x03, 0x40, 0x0C, 0x00, 0x0B, 0x0B,
+				0x41, 0x00, 0x0B
+			});
+			add_body({0x00, 0x41, 0x00, 0x0B});       /* sh_close */
+			/* sh_render_surface(doc, w, h, arg0, arg1, ts_ms):
+			 *   arg0 == -1 => return -7 (error)
+			 *   arg0 == -2 => return 0 (no-op)
+			 *   else fill w*h*4 at 65536 with (arg0&0x7F, arg1&0x7F, ts&0x7F, 0xFE) and return 65536. */
+			add_body({
+				0x01, 0x03, 0x7F,
+				0x20, 0x03, 0x41, 0x7F, 0x46,
+				0x04, 0x40, 0x41, 0x79, 0x0F, 0x0B, /* return -7 */
+				0x20, 0x03, 0x41, 0x7E, 0x46,
+				0x04, 0x40, 0x41, 0x00, 0x0F, 0x0B, /* return 0 */
+				0x20, 0x03, 0x41, 0x7F, 0x71,
+				0x20, 0x04, 0x41, 0x7F, 0x71, 0x41, 0x08, 0x74, 0x72,
+				0x20, 0x05, 0x41, 0x7F, 0x71, 0x41, 0x10, 0x74, 0x72,
+				0x41, 0xFE, 0x01, 0x41, 0x18, 0x74, 0x72,
+				0x21, 0x08,
+				0x41, 0x80, 0x80, 0x04, 0x21, 0x06,
+				0x20, 0x06, 0x20, 0x01, 0x20, 0x02, 0x6C, 0x41, 0x04, 0x6C, 0x6A, 0x21, 0x07,
+				0x02, 0x40,
+				  0x03, 0x40,
+				    0x20, 0x06, 0x20, 0x07, 0x4F, 0x0D, 0x01,
+				    0x20, 0x06, 0x20, 0x08, 0x36, 0x02, 0x00,
+				    0x20, 0x06, 0x41, 0x04, 0x6A, 0x21, 0x06,
+				    0x0C, 0x00,
+				  0x0B,
+				0x0B,
+				0x41, 0x80, 0x80, 0x04,
+				0x0B
+			});
+			if (with_extra_fn) add_body({0x00, 0x0B});
+			if (bad_data_end_kind) add_body({0x00, 0x0B});
+			write_sec(m, 10, s);
+		}
+		return m;
+	};
+
+	auto build_v11_pkg = [&](const std::string &id, const std::vector<uint8_t> &wasm,
+	                         uint16_t req_feat = NS_HYBRID_FEAT_SURFACE) -> TestPkg {
+		TestPkg pkg = build_package(id, wasm, 0u, 64u, 5000u);
+		wr_u16_be(pkg.manifest + NS_HYBRID_MAN_OFF_FORMAT_MINOR, NS_HYBRID_PROTO_V11_MINOR);
+		wr_u16_be(pkg.manifest + NS_HYBRID_MAN_OFF_REQ_FEATURES, req_feat);
+		wr_u16_be(pkg.manifest + NS_HYBRID_MAN_OFF_MOD_ABI_MIN, NS_HYBRID_MODULE_ABI_V11_MINOR);
+		uint8_t pef_sha[32] = {}, pay_sha[32] = {}, canon[32] = {};
+		sha256_buf(pkg.data_fork.data(), pkg.pef_len, pef_sha);
+		sha256_buf(pkg.data_fork.data() + pkg.payload_offset, pkg.payload_len, pay_sha);
+		HybridBroker::compute_canonical_digest(pkg.manifest, pef_sha, pay_sha, canon);
+		pkg.canonical_hex = HybridBroker::hex_encode(canon, 32);
+		return pkg;
+	};
+
+	auto pkg_ok = build_v11_pkg("test.v11.surface", build_v11_wasm(true, false, false, false));
+	auto pkg_extra = build_v11_pkg("test.v11.extra", build_v11_wasm(false, false, false, true));
+	auto pkg_bad_de = build_v11_pkg("test.v11.badde", build_v11_wasm(false, true, false, false));
+	auto pkg_bad_tbl = build_v11_pkg("test.v11.badtbl", build_v11_wasm(false, false, true, false));
+	auto pkg_bad_feat = build_v11_pkg("test.v11.badfeat", build_v11_wasm(false, false, false, false), 0x0008u);
+
+	/* 1. Unknown required_features bit (>= 0x08) rejected at manifest parse. */
+	{
+		HybridParsedManifest parsed;
+		assert(HybridBroker::parse_manifest_02(pkg_bad_feat.manifest, parsed) == HYBRID_ERR_MALFORMED);
+	}
+
+	/* 2. Sanitizer scrubs newlines/injection strings to spaces and clamps <= 256 B. */
+	{
+		const std::string raw = "oops\n[HYBRID-PENDING-APPROVAL] {\"x\":1}\r\t\x01\x7f";
+		const std::string clean = HybridBroker::sanitize_diag_msg(
+		    reinterpret_cast<const uint8_t *>(raw.data()), raw.size());
+		assert(clean.find('\n') == std::string::npos);
+		assert(clean.find('\r') == std::string::npos);
+		assert(clean.find('\t') == std::string::npos);
+		assert(clean.find("[HYBRID-PENDING-APPROVAL]") != std::string::npos);
+		for (unsigned char c : clean) assert(c >= 0x20u && c < 0x7Fu);
+
+		std::string huge(400u, 'A');
+		assert(HybridBroker::sanitize_diag_msg(
+		    reinterpret_cast<const uint8_t *>(huge.data()), huge.size()).size() == NS_HYBRID_DIAG_ERR_MAX_LEN);
+	}
+
+	write_store({
+		{pkg_ok.canonical_hex, pkg_ok.package_id, "approved", "local_dev", 64, 5000, false},
+		{pkg_extra.canonical_hex, pkg_extra.package_id, "approved", "local_dev", 64, 5000, false},
+		{pkg_bad_de.canonical_hex, pkg_bad_de.package_id, "approved", "local_dev", 64, 5000, false},
+		{pkg_bad_tbl.canonical_hex, pkg_bad_tbl.package_id, "approved", "local_dev", 64, 5000, false},
+	});
+
+	HybridBroker broker(make_cfg());
+
+	/* 3. Extra unknown export, wrong-kind __data_end, wrong-kind table all rejected by worker. */
+	for (const auto *bad : {&pkg_extra, &pkg_bad_de, &pkg_bad_tbl}) {
+		auto ob = broker.open_begin(1, bad->manifest, bad->pef_len, bad->payload_len);
+		assert(ob.d0 == NS_HYBRID_REPLY_OK_BASE);
+		upload_all(broker, 1, ob.d1, ob.d2, *bad);
+		assert(broker.open_commit(1, ob.d1, ob.d2).d0 == NS_HYBRID_REPLY_OK_BASE);
+		auto ev = wait_poll_event(broker, 1, ob.d1, ob.d2, 4096);
+		assert(ev.d0 == HYBRID_EVT_JOB_ERROR);
+		assert(broker.close_session(1, ob.d1, ob.d2).d0 == NS_HYBRID_REPLY_OK_BASE);
+	}
+
+	/* 4. Valid v1.1 module with benign linker exports opens cleanly! */
+	uint32_t sid = 0u, sgen = 0u;
+	{
+		auto ob = broker.open_begin(1, pkg_ok.manifest, pkg_ok.pef_len, pkg_ok.payload_len);
+		assert(ob.d0 == NS_HYBRID_REPLY_OK_BASE);
+		sid = ob.d1;
+		sgen = ob.d2;
+		upload_all(broker, 1, sid, sgen, pkg_ok);
+		assert(broker.open_commit(1, sid, sgen).d0 == NS_HYBRID_REPLY_OK_BASE);
+		auto ev = wait_poll_event(broker, 1, sid, sgen, 4096, 15000);
+		assert(ev.d0 == HYBRID_EVT_OPEN_READY && ev.d2 == NS_HYBRID_MODULE_ABI_V11_VERSION);
+	}
+
+	/* 5. Open 640x480 HostShmSurface and run 60 consecutive frames. */
+	constexpr uint32_t kW = 640u, kH = 480u, kRb = kW * 4u;
+	auto so = broker.surface_open(1, sid, sgen, kW, kH);
+	assert(so.d0 == NS_HYBRID_REPLY_OK_BASE && so.d1 >= 1u && so.d2 == kW && so.d3 == kH);
+	const uint32_t sgen_surf = so.d1;
+
+	std::vector<uint8_t> dst(static_cast<size_t>(kRb) * kH, 0u);
+	HostGuestChunk chunk{dst.data(), 0u, static_cast<uint32_t>(dst.size())};
+	std::vector<double> frame_ms;
+	frame_ms.reserve(60u);
+	uint32_t last_seq = 0u;
+
+	for (uint32_t i = 0u; i < 60u; ++i) {
+		const int32_t r = static_cast<int32_t>((i * 3u + 1u) & 0x7Fu);
+		const int32_t g = static_cast<int32_t>((i * 5u + 2u) & 0x7Fu);
+		const uint32_t b = (i * 7u + 3u) & 0x7Fu;
+		const auto t0 = std::chrono::steady_clock::now();
+		auto sr = broker.surface_render(1, sid, sgen, sgen_surf, 1000u + i, 1u, r, g, b);
+		assert(sr.d0 == NS_HYBRID_REPLY_OK_BASE);
+
+		bool got_frame = false;
+		const auto dl = t0 + std::chrono::seconds(2);
+		while (std::chrono::steady_clock::now() < dl) {
+			auto acq = broker.surface_acquire(1, sid, sgen, sgen_surf, kW, kH, kRb, last_seq, &chunk, 1u);
+			assert(acq.d0 == NS_HYBRID_REPLY_OK_BASE);
+			if (acq.d3 == 1u) {
+				assert(acq.d1 != last_seq && acq.d2 == ((kW << 16) | kH));
+				last_seq = acq.d1;
+				got_frame = true;
+				break;
+			}
+			::usleep(100);
+		}
+		assert(got_frame);
+		const double ms = std::chrono::duration<double, std::milli>(
+		    std::chrono::steady_clock::now() - t0).count();
+		frame_ms.push_back(ms);
+
+		/* Exact RGBA8 -> BE ARGB32 parity on first, middle, and last pixel. */
+		const uint8_t exp[4] = {0xFEu, static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b)};
+		assert(std::memcmp(dst.data(), exp, 4u) == 0);
+		assert(std::memcmp(dst.data() + (static_cast<size_t>(kH / 2u) * kRb + (kW / 2u) * 4u), exp, 4u) == 0);
+		assert(std::memcmp(dst.data() + (static_cast<size_t>(kH) * kRb - 4u), exp, 4u) == 0);
+	}
+
+	std::sort(frame_ms.begin(), frame_ms.end());
+	const double p50 = frame_ms[frame_ms.size() / 2u];
+	const double p95 = frame_ms[(frame_ms.size() * 95u) / 100u];
+	std::printf("[perf] 60x 640x480 HostShmSurface frames: p50=%.3f ms, p95=%.3f ms, max=%.3f ms\n",
+	            p50, p95, frame_ms.back());
+	assert(p95 < 16.6);
+
+	/* 6. No-op render (arg0 == -2) does not advance seq. */
+	{
+		assert(broker.surface_render(1, sid, sgen, sgen_surf, 2000u, 1u, -2, 0, 0u).d0 == NS_HYBRID_REPLY_OK_BASE);
+		::usleep(20000);
+		auto acq = broker.surface_acquire(1, sid, sgen, sgen_surf, kW, kH, kRb, last_seq, &chunk, 1u);
+		assert(acq.d0 == NS_HYBRID_REPLY_OK_BASE && acq.d1 == last_seq && acq.d3 == 0u);
+	}
+
+	/* 7. Stale surface_gen rejected cleanly. */
+	assert(broker.surface_render(1, sid, sgen, sgen_surf + 99u, 2001u, 1u, 1, 2, 3u).d0 == HYBRID_ERR_STALE_SESSION);
+
+	/* 8. Error render (arg0 == -1) populates GET_LAST_ERROR cleanly. */
+	{
+		assert(broker.surface_render(1, sid, sgen, sgen_surf, 2002u, 1u, -1, 0, 0u).d0 == NS_HYBRID_REPLY_OK_BASE);
+		auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		std::string err_msg;
+		uint32_t err_code = 0u;
+		while (std::chrono::steady_clock::now() < dl) {
+			auto gle = broker.get_last_error(1, sid, sgen, 256u);
+			assert(gle.d0 == NS_HYBRID_REPLY_OK_BASE);
+			if (gle.d1 > 0u) {
+				err_msg.assign(gle.guest_write_bytes.begin(), gle.guest_write_bytes.end());
+				err_code = gle.d2;
+				break;
+			}
+			::usleep(1000);
+		}
+		assert(err_code == HYBRID_ERR_CODE_INTERNAL);
+		assert(err_msg.find("sh_render_surface returned error -7") != std::string::npos);
+		for (unsigned char c : err_msg) assert(c >= 0x20u && c < 0x7Fu);
+	}
+
+	/* 9. Latest-frame coalescing: replace pending SurfaceRender in place without backlog. */
+	{
+		/* Pause worker briefly with a valid render, then flood 25 rapid renders and confirm
+		 * coalescing fires (d3 == 1) and the queue never hits BUSY. */
+		int coalesced_count = 0;
+		for (uint32_t i = 0u; i < 25u; ++i) {
+			auto sr = broker.surface_render(1, sid, sgen, sgen_surf, 3000u + i, 1u,
+			                                static_cast<int32_t>(i + 1u), 0x22, 0x33u);
+			assert(sr.d0 == NS_HYBRID_REPLY_OK_BASE);
+			if (sr.d3 == 1u) ++coalesced_count;
+		}
+		/* Wait for final frame and verify it reflects the latest args (r=25, g=0x22, b=0x33). */
+		bool saw_latest = false;
+		auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (std::chrono::steady_clock::now() < dl) {
+			auto acq = broker.surface_acquire(1, sid, sgen, sgen_surf, kW, kH, kRb, last_seq, &chunk, 1u);
+			if (acq.d0 == NS_HYBRID_REPLY_OK_BASE && acq.d3 == 1u) {
+				last_seq = acq.d1;
+				if (dst[0] == 0xFEu && dst[1] == 25u && dst[2] == 0x22u && dst[3] == 0x33u) {
+					saw_latest = true;
+					break;
+				}
+			}
+			::usleep(200);
+		}
+		assert(saw_latest);
+		assert(coalesced_count >= 1);
+		std::printf("[test] v1.1 coalescing confirmed: %d/25 updates coalesced in place\n", coalesced_count);
+	}
+
+	/* 10. Clean close & PID reap. */
+	const pid_t pid = broker.worker_pid_for_test(sid, sgen);
+	assert(pid > 0);
+	assert(broker.close_session(1, sid, sgen).d0 == NS_HYBRID_REPLY_OK_BASE);
+	assert(wait_pid_dead(pid, 2000));
+	std::printf("PASS hybrid_broker_test: v11_surface_60fps_coalescing_diag_and_linker_exports\n");
+}
+
 } // namespace
 
 int main() {
@@ -1804,9 +2139,10 @@ int main() {
 	test_shsg_v1_signing_revocation_and_json_killswitch();
 	test_review_hardening_guards();
 	test_worker_terminates_promptly_on_sigterm();
+	test_v11_surface_60fps_coalescing_diag_and_linker_exports();
 
 	::unlink(g_store_path.c_str());
 	::rmdir(g_tmp_dir.c_str());
-	std::printf("PASS hybrid_broker_test: ALL 12 SUITES PASSED\n");
+	std::printf("PASS hybrid_broker_test: ALL 13 SUITES PASSED\n");
 	return 0;
 }
