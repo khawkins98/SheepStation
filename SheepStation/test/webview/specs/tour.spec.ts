@@ -782,6 +782,7 @@ describe("SheepStation surface tour", () => {
         "UnClassic Linux Runtime",
         "Automation (MCP)",
         "Host Web Service",
+        "Hybrid Applications",
         "Emulator engine",
         "Expert mode",
         "Where your Macs are kept",
