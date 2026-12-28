@@ -551,6 +551,42 @@ void test_verbs_roundtrip_canaries_and_errors() {
 	assert(list_res.find("\"ok\":true") != std::string::npos);
 	assert(list_res.find("\"count\":1") != std::string::npos);
 	assert(list_res.find("Caf\xc3\xa9") != std::string::npos);
+	/* A refused or malformed reply must never look like an empty selection. */
+	auto selection = [&](uint32_t len, uint32_t expected) {
+		clk.now_ms += 1000;
+		std::string result;
+		std::thread request([&] {
+			result = ns_guest_agent_rpc_request(
+				R"({"nonce":"sel","verb":"get_finder_selection"})",
+				nullptr, nullptr, fake_now_ms, &clk);
+		});
+		for (int tries = 0; tries < 200; ++tries) {
+			clk.now_ms += 20;
+			ns_guest_agent_dispatch_0xfe67(poll_cmd.c_str(), poll_cmd.size(),
+			                               NS_GA_PROTO_MAGIC, 0x2000u, 2048u, 0u,
+			                               clk.now_ms, &ops, regs);
+			if (regs[0] == NS_GA_RESULT_OK) break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(regs[0] == NS_GA_RESULT_OK && mem.ram[0x2007] == 5);
+		snprintf(list_rep, sizeof(list_rep),
+		         "[SHEEPSTATION-AGENT]reply seq=%u status=ok oserr=0 nonce=%s",
+		         (unsigned)regs[1], kNonceA);
+		ns_guest_agent_dispatch_0xfe67(list_rep, strlen(list_rep), NS_GA_PROTO_MAGIC,
+		                               0x3000u, len, regs[1], clk.now_ms, &ops, rep_regs);
+		request.join();
+		assert(rep_regs[0] == expected);
+		return result;
+	};
+	rp[6] = 0;
+	assert(selection(8, NS_GA_RESULT_OK).find(R"("selection":[],"count":0,"truncated":false)") != std::string::npos);
+	rp[6] = 1;
+	write_be16_raw(rp + 8, 0xfffe);
+	write_be32_raw(rp + 10, 1234);
+	rp[14] = 4;
+	memcpy(rp + 15, "Caf\x8e", 4);
+	assert(selection(19, NS_GA_RESULT_OK).find(R"("vRefNum":-2,"parID":1234,"name":"Café")") != std::string::npos);
+	assert(selection(18, NS_GA_RESULT_REJECTED).find(R"("ok":false)") != std::string::npos);
 }
 
 void test_restart_hibernate_and_snapshot_restore() {

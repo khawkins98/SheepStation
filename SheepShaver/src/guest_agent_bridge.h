@@ -10,7 +10,7 @@
  *   guest_ptr_bounds.h + hle_guest_span.h (VMGB_ACCESS_WRITE / VMGB_ACCESS_READ)
  *   without faulting on unmapped or paged-out RAM.
  * - Depth-1 mailbox (agent-busy when occupied), pre-queue token-bucket rate
- *   limiter, strict 4-verb allowlist (open, quit, activate, list_finder_windows),
+ *   limiter, strict allowlist (including the experimental Finder selection read),
  *   and cooperative-only trust ("guest-cooperative"; never a gate verdict).
  */
 #ifndef GUEST_AGENT_BRIDGE_H
@@ -74,6 +74,7 @@ typedef enum {
 	NS_GA_VERB_QUIT                = 2u,
 	NS_GA_VERB_ACTIVATE            = 3u,
 	NS_GA_VERB_LIST_FINDER_WINDOWS = 4u,
+	NS_GA_VERB_GET_FINDER_SELECTION = 5u,
 } NsGaVerbId;
 
 typedef enum {

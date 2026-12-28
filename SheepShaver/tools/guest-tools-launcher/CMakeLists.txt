@@ -153,3 +153,8 @@ add_application(SheepStationAgent
     CREATOR NSGA)
 target_compile_options(SheepStationAgent PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(SheepStationAgent ObjectSupportLib InterfaceLib)
+# Finder may return the open container itself. Keep this query out of shipped Guest Tools.
+option(NS_FINDER_SELECTION_SPIKE "Enable experimental Finder selection query" OFF)
+if(NS_FINDER_SELECTION_SPIKE)
+    target_compile_definitions(SheepStationAgent PRIVATE NS_FINDER_SELECTION_SPIKE=1)
+endif()
