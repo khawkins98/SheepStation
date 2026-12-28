@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::boot_admission::LaunchQueueState;
-use crate::commands::lifecycle::force_stop_vm_for_state;
+use crate::commands::lifecycle::{force_stop_vm_for_state, ForceStopEscalation};
 use crate::commands::optical::retire_startup_disc_for_state;
 use crate::commands::volumes::{
     drop_files_on_volume_for_state, ensure_drop_allowed, with_host_write_window,
@@ -1538,6 +1538,12 @@ fn with_force_stop_state(test: impl FnOnce(&Path, &AppState, &str)) {
     });
 }
 
+fn force_stop(vm_id: &str, state: &AppState) -> Option<ForceStopEscalation> {
+    let mut armed = None;
+    force_stop_vm_for_state(vm_id, state, |escalation| armed = Some(escalation)).unwrap();
+    armed
+}
+
 fn exit_within(state: &AppState, vm_id: &str, limit: Duration) -> Option<std::process::ExitStatus> {
     let deadline = std::time::Instant::now() + limit;
     loop {
@@ -1557,11 +1563,11 @@ fn force_stop_kills_a_child_that_ignores_sigterm_once_without_holding_the_runnin
         let lease = vm::lock_storage(vm_id).unwrap();
         state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
 
-        let escalation = force_stop_vm_for_state(vm_id, state).unwrap();
+        let escalation = force_stop(vm_id, state);
         let escalation = escalation.expect("the first Force Stop must arm an escalation");
         for _ in 0..3 {
             assert!(
-                force_stop_vm_for_state(vm_id, state).unwrap().is_none(),
+                force_stop(vm_id, state).is_none(),
                 "repeated Force Stop must not stack escalations"
             );
         }
@@ -1586,7 +1592,7 @@ fn force_stop_leaves_a_well_behaved_child_to_its_own_exit() {
         let lease = vm::lock_storage(vm_id).unwrap();
         state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
 
-        let escalation = force_stop_vm_for_state(vm_id, state).unwrap().unwrap();
+        let escalation = force_stop(vm_id, state).unwrap();
         let status = exit_within(state, vm_id, Duration::from_secs(3)).expect("polite exit");
         assert_eq!(status.code(), Some(0));
         // The child is now reaped, so its PID is free for reuse; the escalation must only retire
@@ -1603,12 +1609,12 @@ fn force_stop_still_kills_the_same_child_after_an_in_place_restart() {
         let child = spawn_with_term_trap(root, "restarted", "");
         let lease = vm::lock_storage(vm_id).unwrap();
         state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
-        let escalation = force_stop_vm_for_state(vm_id, state).unwrap().unwrap();
+        let escalation = force_stop(vm_id, state).unwrap();
 
         // Same process, new generation: the guest restarted in place.
         state.running.lock().unwrap()[vm_id].run_id.store(2, Ordering::Release);
         assert!(
-            force_stop_vm_for_state(vm_id, state).unwrap().is_none(),
+            force_stop(vm_id, state).is_none(),
             "one escalation per child, not per generation"
         );
         escalation.run(state, Duration::ZERO);
@@ -1624,7 +1630,7 @@ fn force_stop_escalation_never_reaches_a_new_child() {
         let child = spawn_with_term_trap(root, "first", "");
         let lease = vm::lock_storage(vm_id).unwrap();
         state.running.lock().unwrap().insert(vm_id.into(), make_running_vm(child, lease, 1));
-        let first = force_stop_vm_for_state(vm_id, state).unwrap().unwrap();
+        let first = force_stop(vm_id, state).unwrap();
 
         let mut old = state.running.lock().unwrap().remove(vm_id).unwrap();
         let _ = unsafe { libc::kill(-(old.child.id() as libc::pid_t), libc::SIGKILL) };
@@ -1640,7 +1646,7 @@ fn force_stop_escalation_never_reaches_a_new_child() {
             "a new child must survive the old child's escalation"
         );
         assert!(
-            force_stop_vm_for_state(vm_id, state).unwrap().is_some(),
+            force_stop(vm_id, state).is_some(),
             "a new child arms its own escalation"
         );
     });

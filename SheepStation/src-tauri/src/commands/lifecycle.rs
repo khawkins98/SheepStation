@@ -1702,12 +1702,13 @@ impl ForceStopEscalation {
     }
 }
 
-/// Send SIGTERM. Returns the escalation the caller must run, or `None` when an earlier Force Stop
-/// of this same child already has one pending.
+/// Send SIGTERM and hand `start` the escalation to run in the background, unless an earlier Force
+/// Stop of this same child already has one pending.
 pub(crate) fn force_stop_vm_for_state(
     id: &str,
     state: &AppState,
-) -> Result<Option<ForceStopEscalation>, String> {
+    start: impl FnOnce(ForceStopEscalation),
+) -> Result<(), String> {
     let signal_result = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
         let vm = running.get_mut(id).ok_or("That Mac is not running")?;
@@ -1742,6 +1743,13 @@ pub(crate) fn force_stop_vm_for_state(
             })
         })
     };
+    // WHY before the MCP cleanup: that can block for seconds on a hung engine, which is exactly the
+    // engine that needs the kill, so the grace period must already be running.
+    let signal_result = signal_result.map(|escalation| {
+        if let Some(escalation) = escalation {
+            start(escalation);
+        }
+    });
     // WHY: drop `state.running` before notifying MCP, because `on_vm_stopped_or_restarted`
     // invokes `backend.sync_chrome_indicator` -> `with_borrowed_rpc`, which re-locks
     // `state.running` on the same thread and permanently self-deadlocks (caught in RC4 J2
@@ -1758,20 +1766,18 @@ pub(crate) fn force_stop_vm_escalating(
     app: &tauri::AppHandle,
     state: &AppState,
 ) -> Result<(), String> {
-    let Some(escalation) = force_stop_vm_for_state(id, state)? else {
-        return Ok(());
-    };
-    let app = app.clone();
-    if let Err(error) = std::thread::Builder::new()
-        .name("force-stop-escalation".into())
-        .spawn(move || escalation.run(&app.state::<AppState>(), FORCE_STOP_KILL_GRACE))
-    {
-        // SIGTERM did go out. Forget the pending mark so another Force Stop can try again.
-        eprintln!("[LIFECYCLE] no force-stop escalation for '{id}': {error}");
-        let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
-        states.entry(id.to_string()).or_default().force_stopped_child = None;
-    }
-    Ok(())
+    force_stop_vm_for_state(id, state, |escalation| {
+        let app = app.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("force-stop-escalation".into())
+            .spawn(move || escalation.run(&app.state::<AppState>(), FORCE_STOP_KILL_GRACE))
+        {
+            // SIGTERM did go out. Forget the pending mark so another Force Stop can try again.
+            eprintln!("[LIFECYCLE] no force-stop escalation for '{id}': {error}");
+            let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
+            states.entry(id.to_string()).or_default().force_stopped_child = None;
+        }
+    })
 }
 
 #[tauri::command]
