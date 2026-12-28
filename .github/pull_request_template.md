@@ -46,7 +46,7 @@ Canonical checklist: [`CONTRIBUTING.md#required-pr-protocol`](../CONTRIBUTING.md
 - [ ] Truth/oracle/no-forge requirements are satisfied or explicitly N/A.
 - [ ] Non-obvious bounds and contracts have nearby why-comments.
 - [ ] Donor and licensing policy is satisfied or N/A.
-- [ ] Durable docs, diagnostics, frontier, and changelog are synchronized where affected.
+- [ ] Durable docs, diagnostics, and changelog are synchronized where affected.
 - [ ] Acceptance criteria and PR text were rechecked against the branch tip.
 
 ## Status / definition of done
