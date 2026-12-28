@@ -192,8 +192,10 @@ history in [Epicycle history and decision](../planning/EPICYCLE-DECISION.md).
   lane; use `NS_INTERP_PCHIST`.
 - **DR and arena JIT blocks skip the block-entry interrupt poll.** Blocks in ROM+0x460000..0x500000
   and `[0x68000000,0x68100000)` omit `emit_entry_spcflags_poll` so a poll cannot split a 68k
-  instruction. Interrupt safety then rests on those blocks never being directly chained, which the
-  source comments state and nothing enforces ([#1952](https://github.com/khawkins98/NewSheep/issues/1952)).
+  instruction. They still chain directly to each other in any direction, so a loop of them delivers no
+  interrupt until it exits ([#1952](https://github.com/khawkins98/NewSheep/issues/1952)). That risk is
+  accepted in [#2289](https://github.com/khawkins98/NewSheep/issues/2289);
+  `NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE=1` refuses the loop-closing edges if you suspect starvation.
 
 ## Observation tools and blind spots
 
