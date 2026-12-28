@@ -1,7 +1,7 @@
 """Non-scoring paired input experiment for #289. See FINDER-SELECTION-SPIKE.md.
 
 All local frames, application logs and JSON are private guest evidence.
-The caller supplies an installed system and the experimental MacBinary.
+The caller supplies an installed system and, for paired trials, the experimental MacBinary.
 """
 
 import argparse
@@ -28,7 +28,8 @@ def fixture(work, agent):
     disc = work / "fixture.img"
     disc.write_bytes(bytes(8 * 1024 * 1024))
     run("hformat", "-l", "Zprobe", str(disc))
-    run("hcopy", "-m", str(agent), ":ProbeAgent")
+    if agent is not None:
+        run("hcopy", "-m", str(agent), ":ProbeAgent")
     for folder in ("Alpha", "Alpine", "Beta"):
         run("hmkdir", ":" + folder)
         run("hmkdir", ":" + folder + ":Twin")
@@ -38,7 +39,7 @@ def fixture(work, agent):
 
 
 def observe(session, work, args):
-    print(session.start())
+    session.start()
     deadline = time.monotonic() + 150
     while "[READY] desktop settled" not in session.log_text():
         session.verify()
@@ -134,14 +135,18 @@ def observe(session, work, args):
                 # Expire the Finder prefix buffer between observations.
                 time.sleep(1.3)
 
-    console.key("super-alt-w")
-    driver.wait_for(finder.is_desktop_front, step="close restored windows")
+    finder.close_to_desktop(driver)
     finder.open_item(driver, "Zprobe", parent_title="Desktop", timeout=30)
     sample("root")
-    if args.disabled:
+    if args.disabled or args.agent is None:
         return
     finder.dispatch_open(driver, "ProbeAgent", parent_title="Zprobe", timeout=20)
-    time.sleep(3)
+    # Only the diagnostic depends on this capability. No E2E verdict
+    # or foreground decision may be inferred from agent availability.
+    waits.wait_until(
+        lambda: rpc.guest_agent_get_finder_selection().outcome != "agent-absent",
+        step="diagnostic agent registration", timeout=15, session=session,
+    )
     read("agent")
     if args.list_view:
         menus.select_menu(driver, "View", "as List")
@@ -262,7 +267,7 @@ def observe(session, work, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", type=Path)
-    parser.add_argument("agent", type=Path)
+    parser.add_argument("agent", type=Path, nargs="?", help="omit for an agent-free fixture")
     parser.add_argument("--pairs", type=int, choices=range(1, 11), default=2)
     parser.add_argument("--vm-off", action="store_true")
     parser.add_argument("--list-view", action="store_true")
@@ -270,7 +275,7 @@ def main():
     args = parser.parse_args()
     work = Path(tempfile.mkdtemp(prefix="finder-observation-")).resolve()
     print(work)
-    disc = fixture(work, args.agent.resolve())
+    disc = fixture(work, args.agent.resolve() if args.agent else None)
     env = dict(
         NS_M18_ATAPI_DEVICE="1",
         NS_M18_ATAPI_IMAGE=str(disc),
