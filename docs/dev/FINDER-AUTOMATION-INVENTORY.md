@@ -180,6 +180,25 @@ The observation does not replace the per-workflow witnesses below.
 
 ### Live evidence on the integration series, 2026-12-28
 
+* Automatic default on private 9.2.2, v02.28 disk-apps-922 clones.
+  Unflagged VDE Echo on `a0bf4fa40` matched all four targets across
+  Restart (287 to 873 ms for the memory observation). Mixed Mode
+  matched the application in 115 ms. Its `--no-finder-shadow` control
+  passed without a shadow record. On `b43ca4b56` the host environment
+  opt-out suppressed even an explicit `--finder-shadow` and the
+  independent Mixed Mode checks passed.
+  * The first TCP recovery launch opened OtNetRecoveryProbe but reported
+    a mismatch against the typed prefix OtNet. Dispatch now compares
+    against the full intended name and keeps the original prefix. Three
+    contention runs hit a snapshot or launch deadline, one after an
+    exact match and one with automatic observation skipped. Automatic
+    sampling now reserves the follow-up snapshot timeout. The recovery
+    runner uses one 20 s dispatch instead of 10 s for TCP and multicast,
+    inside unchanged peer deadlines. On `fc5f1443c` TCP recovery passed
+    independently when the read exceeded two seconds and stayed unknown.
+    A second run on the same revision matched the full name in 1,441 ms
+    and passed the independent network checks. The multicast path was
+    not rerun with the revised budget.
 * [Larger directory trials](FINDER-PASSIVE-INSPECTION-SPIKE.md#larger-directories-and-vm-receipts)
   supersede the earlier 32-child pilot limit. On `9106aa0b5` the isolated
   VDE journey matched four of four selections (4, 35, 33 and 33 entries),
