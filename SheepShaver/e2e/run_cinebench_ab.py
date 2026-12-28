@@ -38,7 +38,6 @@ from sse2e import driver, fast_path, finder, ocr, session  # noqa: E402
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
 
 SLOT_BOOT = REPO_ROOT / "SheepShaver" / "tools" / "ss-slot-boot.sh"
-SLOTS_ROOT = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
 
 BENCH_MEDIA = Path("/Users/Shared/macemu/bench-media")
 DEFAULT_DISK = Path("/Users/Shared/macemu/macos922-import-source.dsk")
@@ -96,31 +95,11 @@ def build_cd_from_sit(sit_path: Path, out_cdr: Path) -> Path:
     return out_cdr
 
 
-def parse_kv(path: Path) -> dict[str, str]:
-    return dict(
-        line.split("=", 1)
-        for line in path.read_text(errors="replace").splitlines()
-        if "=" in line
-    )
-
-
-def find_slot_by_label(label: str, timeout: float = 45.0) -> tuple[Path, dict[str, str]]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for slot_dir in sorted(SLOTS_ROOT.glob("slot*")):
-            lease_path = slot_dir / "lease"
-            if not lease_path.is_file():
-                continue
-            try:
-                data = parse_kv(lease_path)
-            except OSError:
-                continue
-            if data.get("label") == label and data.get("emu_pid", "").isdigit():
-                rundir = data.get("rundir", "")
-                if rundir and Path(rundir).is_dir() and (Path(rundir) / "prefs").is_file():
-                    return lease_path, data
-        time.sleep(0.05)
-    raise RuntimeError(f"Timed out waiting for slot lease with label={label!r}")
+def bind_run(proc, invocation_start: int, binary: Path, label: str) -> session.LifecycleLeaseGuard:
+    identity = session.wait_for_lifecycle_lease(
+        proc, invocation_start=invocation_start, expected_binary=binary,
+        expected_label=label, timeout=45.0)
+    return session.LifecycleLeaseGuard(identity, proc.pid, invocation_start, binary, label)
 
 
 def vnc_port_from_prefs(prefs: Path) -> int:
@@ -317,24 +296,24 @@ def run_one(
     ui_dir.mkdir()
     cmd.extend(["--env", f"NS_UI_DUMP_DIR={ui_dir.resolve()}"])
     wrap_log = (run_dir / "wrap.log").open("w")
+    invocation_start = int(time.time())
     proc = subprocess.Popen(cmd, stdout=wrap_log, stderr=subprocess.STDOUT)
     vnc = None
-    slot_rundir = None
-    emu_pid = None
-
     try:
-        _, lease = find_slot_by_label(label, timeout=45.0)
-        t_emu0 = time.monotonic()
-        slot_rundir = Path(lease["rundir"])
-        emu_pid = int(lease["emu_pid"])
-        vnc_port = vnc_port_from_prefs(slot_rundir / "prefs")
-
-        vnc = session.open_console_for_log(
+        guard = bind_run(proc, invocation_start, binary, label)
+        slot_rundir = guard.identity.run_dir
+        emu_pid = guard.identity.emulator_pid
+        guard.verify()
+        vnc_port = None
+        if session.resolve_console_transport() == "vnc":
+            vnc_port = guard.action(lambda: vnc_port_from_prefs(slot_rundir / "prefs"))
+        vnc = session.LeaseBoundClient(guard, session.open_console_for_log(
             slot_rundir / "boot.log",
             timeout=45.0,
             expected_peer_pid=emu_pid,
             legacy_port=vnc_port,
-        )
+        ))
+        guard.verify()
 
         tmp = run_dir / "_poll.png"
         t_boot = time.monotonic()
@@ -350,7 +329,8 @@ def run_one(
         boot_s = time.monotonic() - t_boot
         time.sleep(2.5)
 
-        ui = driver.UiDriver(vnc=vnc, dump_dir=ui_dir, artifacts_dir=run_dir,
+        ui = driver.UiDriver(session=guard, vnc=vnc, dump_dir=ui_dir, artifacts_dir=run_dir,
+                             snapshot_transport=session.FilePollSnapshotTransport(ui_dir),
                              alive=lambda: proc.poll() is None)
         launch_cinebench(ui, run_dir)
 
@@ -370,7 +350,7 @@ def run_one(
         vnc.capture(str(p_main))
 
         t_start = time.monotonic()
-        cpu0 = proc_cpu_seconds(emu_pid)
+        cpu0 = guard.action(lambda: proc_cpu_seconds(emu_pid))
         vnc.click(*BTN_RENDER_1CPU)
         print(f"[{run_idx:02d}/{arm_name}] Started CINEBENCH 2003 1-CPU render (load5={load_pre[1]:.2f})", flush=True)
 
@@ -389,7 +369,7 @@ def run_one(
                 break
         if t_done is None:
             raise RuntimeError("Timed out waiting for Cinebench score")
-        cpu1 = proc_cpu_seconds(emu_pid)
+        cpu1 = guard.action(lambda: proc_cpu_seconds(emu_pid))
         time.sleep(1.5)
         p_done = run_dir / "06-render-done.png"
         vnc.capture(str(p_done))
@@ -398,55 +378,39 @@ def run_one(
         panel_ocr = ocr_text(p_done, crop=PANEL_BOX, psm=6).strip()
         load_post = list(os.getloadavg())
 
+        vnc.key("super-q")
+        time.sleep(1.5)
+        guard.verify()
+        os.kill(emu_pid, signal.SIGUSR1)
         try:
-            vnc.key("super-q")
-            time.sleep(1.5)
-        except Exception:
-            pass
-        try:
-            os.kill(emu_pid, signal.SIGUSR1)
-        except ProcessLookupError:
-            pass
-        t_sd = time.monotonic()
-        while time.monotonic() - t_sd < 25.0 and proc.poll() is None:
-            time.sleep(0.5)
-        if proc.poll() is None:
-            try:
-                os.kill(emu_pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                proc.wait(timeout=35)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.kill(emu_pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait(timeout=10)
+            proc.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            # Stop only the unreaped child. Its relay owns the emulator.
+            proc.terminate()
+            proc.wait(timeout=35)
+            raise RuntimeError("CINEBENCH guest did not shut down before the deadline")
     finally:
         if vnc:
             try:
                 vnc.close(shutdown_reactor=False)
             except Exception:
                 pass
+        wrap_log.close()
         if proc.poll() is None:
-            if emu_pid:
-                try:
-                    os.kill(emu_pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+            proc.terminate()
             try:
                 proc.wait(timeout=35)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=10)
-        wrap_log.close()
 
-    if slot_rundir:
-        for fn in ("boot.log", "prefs", "lease", "launch"):
-            src = slot_rundir / fn
-            if src.is_file():
-                shutil.copy2(src, run_dir / fn)
+    guard.verify(require_live=False)
+    for fn in ("boot.log", "prefs", "lease", "launch"):
+        src = slot_rundir / fn
+        if src.is_file():
+            shutil.copy2(src, run_dir / fn)
+    guard.verify(require_live=False)
+    (run_dir / "lease-identity.json").write_text(json.dumps(guard.identity.to_dict(), indent=2) + "\n")
 
     witnesses = extract_boot_witnesses(run_dir / "boot.log") if (run_dir / "boot.log").is_file() else {}
     score_val = extract_score_int(panel_ocr, score_text)
