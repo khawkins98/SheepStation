@@ -7,32 +7,33 @@ EXPECTED = layout_fidelity.expected_names(NONCE)
 def test_complete_guest_readback_passes():
     verdict = layout_fidelity.classify_names(set(EXPECTED.values()), EXPECTED)
     assert verdict.ok
-    assert "Swiss-German" in verdict.reason
+    assert "produced 'y' then 'z'" in verdict.reason
+    assert "Swiss" not in verdict.reason
 
 
-def test_wrong_initial_layout_fails_with_specific_reason():
+def test_wrong_initial_character_fails_with_specific_reason():
     verdict = layout_fidelity.classify_names(
         {f"{NONCE}1z", EXPECTED["x_control"], EXPECTED["dead_key"],
-         EXPECTED["swiss_position"]},
+         EXPECTED["final_position"]},
         EXPECTED,
     )
     assert not verdict.ok
-    assert "before selecting Swiss German" in verdict.reason
+    assert "before the keyboard menu action" in verdict.reason
 
 
-def test_unchanged_guest_layout_cannot_pass_as_swiss_german():
+def test_unchanged_y_cannot_pass():
     verdict = layout_fidelity.classify_names(
-        {EXPECTED["us_position"], EXPECTED["x_control"], EXPECTED["dead_key"],
+        {EXPECTED["initial_position"], EXPECTED["x_control"], EXPECTED["dead_key"],
          f"{NONCE}4y"},
         EXPECTED,
     )
     assert not verdict.ok
-    assert "guest layout did not change" in verdict.reason
+    assert "KeyY stayed 'y'" in verdict.reason
 
 
 def test_missing_dead_key_and_x_controls_are_named():
     verdict = layout_fidelity.classify_names(
-        {EXPECTED["us_position"], EXPECTED["swiss_position"]}, EXPECTED)
+        {EXPECTED["initial_position"], EXPECTED["final_position"]}, EXPECTED)
     assert not verdict.ok
     assert "dead-key sequence" in verdict.reason
     assert "ADB KeyX control" in verdict.reason
@@ -80,6 +81,12 @@ def test_unqualified_finderdisk_returns_unmeasured_exit_4(monkeypatch, tmp_path,
 
     bogus_disk = tmp_path / "other.dsk"
     bogus_disk.write_bytes(b"not-86-fixture")
+    clone = tmp_path / "clone.dsk"
+    clone.touch()
+    monkeypatch.setenv("NS_E2E_CONSOLE_TRANSPORT", "shm")
+    monkeypatch.setattr(run_guest_layout_fidelity.disk, "copy_pristine", lambda *a: clone)
+    monkeypatch.setattr(run_guest_layout_fidelity.runner, "preflight", lambda *_: None)
+    monkeypatch.setattr(run_guest_layout_fidelity.tempfile, "mkdtemp", lambda **kw: str(tmp_path))
     monkeypatch.setattr(
         run_guest_layout_fidelity.config,
         "resolve_assets",
@@ -181,3 +188,31 @@ def test_wrong_peer_receives_no_layout_keys():
     console = layout.RpcConsole(rpc, expected_peer_pid=456, frame_client=object())
     with pytest.raises(StaleConsoleSessionError, match="peer PID mismatch"):
         layout._tap(console, "y")
+
+
+def test_source_alias_and_contaminated_clone_both_refuse_before_boot(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    import pytest
+    import run_guest_layout_fidelity as layout
+
+    source = tmp_path / "source.dsk"
+    source.touch()
+    clone = tmp_path / "clone.dsk"
+    clone.touch()
+    monkeypatch.setenv("NS_E2E_CONSOLE_TRANSPORT", "shm")
+    monkeypatch.setattr(layout.config, "resolve_assets",
+                        lambda: SimpleNamespace(finderdisk=source, rom="rom"))
+    monkeypatch.setattr(layout.config, "require_asset", lambda *_: None)
+    monkeypatch.setattr(layout.tempfile, "mkdtemp", lambda **kw: str(tmp_path))
+    monkeypatch.setattr(layout.runner, "preflight", lambda *_: None)
+    monkeypatch.setattr(layout, "Runner", lambda **kw: pytest.fail("unexpected launch"))
+    monkeypatch.setattr(layout.disk, "copy_pristine", lambda *a: source)
+    assert layout.main() == 1
+    assert "aliases" in capsys.readouterr().out
+
+    monkeypatch.setattr(layout.disk, "copy_pristine", lambda *a: clone)
+    monkeypatch.setattr(layout_fidelity, "inspect_fixture", lambda _: SimpleNamespace(qualified=True))
+    monkeypatch.setattr(layout_fidelity, "folder_names", lambda path: {"1000001y"} if path == clone else set())
+    monkeypatch.setattr(layout.secrets, "randbelow", lambda _: 0)
+    assert layout.main() == 1
+    assert "uncontaminated" in capsys.readouterr().out

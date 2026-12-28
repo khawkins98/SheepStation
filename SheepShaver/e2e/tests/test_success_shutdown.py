@@ -140,9 +140,16 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
         monkeypatch.setattr(layout, "Runner", lambda **kw: guest)
         monkeypatch.setattr(layout.config, "resolve_assets", lambda: assets)
         monkeypatch.setattr(layout.config, "require_asset", lambda *a: None)
-        monkeypatch.setattr(layout.layout_fidelity, "inspect_fixture", lambda path: SimpleNamespace(
-            qualified=True, image_type="bare", volume_name="emu  mac", system_version="8.6",
-            kchr_ids=[0]))
+        clone = tmp_path / "clone.dsk"
+        clone.write_bytes(b"synthetic clone")
+        monkeypatch.setattr(layout.disk, "copy_pristine", lambda *a: clone)
+
+        def inspect(path):
+            assert path == clone and not guest.events
+            return layout.layout_fidelity.FixtureEvidence(
+                "bare-hfs", layout.layout_fidelity.FIXTURE_SIZE, "emu  mac", "8.6", (0, 19))
+
+        monkeypatch.setattr(layout.layout_fidelity, "inspect_fixture", inspect)
         monkeypatch.setattr(layout.drive, "_await_boot_ready", lambda *a: True)
         monkeypatch.setattr(layout.drive, "_await_ready", lambda *a: True)
 
@@ -152,15 +159,17 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
 
         monkeypatch.setattr(layout, "_prepare_desktop", prepare)
         monkeypatch.setattr(layout, "_new_folder", lambda *a: None)
-        monkeypatch.setattr(layout, "_enable_swiss_german", lambda *a: fail_or({}))
-        monkeypatch.setattr(layout.secrets, "randbelow", lambda n: 0)
+        monkeypatch.setattr(layout, "_request_swiss_german", lambda *a: fail_or({}))
+        draws = iter([0, 1])
+        monkeypatch.setattr(layout.secrets, "randbelow", lambda n: next(draws))
 
         def names(path):
+            assert path == clone
             if not guest.events:
-                return set()
+                return {"1000001y"}
             assert guest.poll() == 0
             guest.events.append("stopped-hfs-read")
-            return set(layout.layout_fidelity.expected_names("100000").values())
+            return set(layout.layout_fidelity.expected_names("100001").values())
 
         monkeypatch.setattr(layout.layout_fidelity, "folder_names", names)
     else:
@@ -261,6 +270,9 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
         report = json.loads((tmp_path / "artifacts/guest-layout-fidelity.json").read_text())
         assert report["ok"] is (outcome == "success")
         assert report["bootLogReceipts"] == {"captured": True}
+        assert report["run_nonce"] == "100001"
+        assert report["active_kchr_verified"] is False
+        assert report["preboot_nonce_overlap"] is False
         assert ("stopped-hfs-read" in guest.events) is (
             outcome in ("success", "cleanup-after-success"))
         if outcome in ("exception", "cleanup-exception", "client-exception"):

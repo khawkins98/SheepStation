@@ -2015,7 +2015,7 @@ make e2e-test     # offline harness tests (no emulator / assets / GUI)
 make e2e-test-host-integration  # macOS DiskImages and host C++/VNC fixtures
 make e2e-modifier-fidelity  # right-hand modifier keys: distinct on the bus AND honoured
                             #   by the guest (needs assets/finder.dsk; SKIPs without it)
-make e2e-guest-layout-fidelity  # U.S./Swiss-German KCHR + dead-key stopped-disk proof
+make e2e-guest-layout-fidelity  # physical Y and dead-key behavior on a stopped 8.6 clone
                                 #   (NS_E2E_FINDER_DISK=.../macos86_fresh.dsk)
 ```
 
@@ -2106,18 +2106,21 @@ the "control" it measured was an unrelated control-strip icon. Hence the separat
 
 **Guest layout fidelity (`make e2e-guest-layout-fidelity`).**
 The native console sends physical ADB positions over the owned emulator's
-RPC connection. On a private clone, Mac OS 8.6 names four folders with a
-fresh numeric prefix. U.S. KCHR must produce `1y` from position `0x10`, `2x`
-from `0x07` and `3é` from Option-E followed by E. After enabling Swiss German
-in the real Keyboard control panel and choosing it from the keyboard menu,
-the same `0x10` must produce `4z`. The control panel's custom list lacks
-inspectable rows. The runner restricts its checkbox offset to the measured
-4 GiB bare HFS fixture with matching volume name, System version and KCHR resources.
+RPC connection. Before boot the runner inspects the actual private clone,
+checks the 4 GiB bare HFS volume name, System 8.6 version and installed
+KCHR resources, and picks a numeric prefix absent from its root and desktop
+folder names. Finder must write `1y` from position `0x10`, `2x` from `0x07`
+and `3é` from Option-E followed by E. After a Keyboard control panel and
+menu action, the same `0x10` must produce `4z`.
 
-The runner checks that the names were absent before boot. It requires a clean
-guest shutdown and reads the new folders from the stopped clone's HFS catalog.
-Native captures and ADB diagnostics are supplemental. The version 2 JSON report
-uses `x_control` for the plain X position. An explicit VNC request is unmeasured.
+The intended switch is from U.S. to Swiss German. The control panel uses
+a custom list without inspectable rows. The runner uses a measured checkbox
+offset for this fixture. Installed resources and observed characters do
+not uniquely identify the active KCHR. The verdict requires clean shutdown
+and the four prefixed folder names in the stopped clone's HFS catalog.
+Native captures and ADB diagnostics are supplemental. The version 2 JSON
+report labels the two observations `initial_position` and `final_position`.
+An explicit VNC request is unmeasured.
 
 The historical `e2e-layout-fidelity` target tested disagreeing keysyms and
 physical positions on the RFB wire. The engine VNC server has been removed.

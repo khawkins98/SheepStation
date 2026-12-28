@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Prove non-US positions, dead keys, and guest KCHR ownership end to end (#789).
+"""Check physical Y and dead-key behavior on the 8.6 Finder fixture (#789).
 
-Native RPC sends the identical ADB position 0x10 before and after the real
-Keyboard control panel and menu switch from U.S. to Swiss German. Mac OS
-must name four Finder folders and shut down cleanly. The stopped HFS clone
-proves guest interpretation. This does not exercise any RFB wire encoding.
+Native RPC sends the identical ADB position 0x10 before and after a Keyboard
+control panel and menu action intended to select Swiss German. The stopped
+HFS clone proves the characters Finder committed, without identifying the
+active KCHR or exercising any RFB wire encoding.
 """
 from __future__ import annotations
 
@@ -89,8 +89,8 @@ def _new_folder(console: RpcConsole, prefix: str, send_suffix) -> None:
     time.sleep(1.0)
 
 
-def _enable_swiss_german(console: RpcConsole, dump_dir: str, emulator: Runner) -> dict[str, int]:
-    """Use the real Finder and Keyboard control panel to add Swiss German."""
+def _request_swiss_german(console: RpcConsole, dump_dir: str, emulator: Runner) -> dict[str, int]:
+    """Request the measured Swiss German row and keyboard menu item."""
     for name, parent in (
         ("emu  mac", None),
         ("System Folder", "emu  mac"),
@@ -146,8 +146,23 @@ def main() -> int:
               "startup disk because typing into the wrong app proves nothing.")
         return 4
     fixture = Path(assets.finderdisk)
+    transport = session.resolve_console_transport()
+    if transport == "vnc":
+        print("UNMEASURED: guest layout requires the native ADB console (shm or rpc)")
+        return 4
+    work = Path(tempfile.mkdtemp(prefix="ss-guest-layout-"))
+    run_disk = disk.copy_pristine(fixture, work)
+    if run_disk.samefile(fixture):
+        print("FAIL: guest-layout clone aliases the source disk")
+        return 1
+    problem = runner.preflight(str(run_disk))
+    if problem:
+        print(f"FAIL: preflight — {problem}")
+        return 1
+    # Inspect the image that will actually boot. Source metadata and a source
+    # nonce check cannot rule out a stale or different clone.
     try:
-        fixture_evidence = layout_fidelity.inspect_fixture(fixture)
+        fixture_evidence = layout_fidelity.inspect_fixture(run_disk)
     except (OSError, ValueError) as exc:
         print(f"FAIL: cannot inspect guest-layout fixture: {exc}")
         return 1
@@ -157,34 +172,20 @@ def main() -> int:
               f"got {fixture_evidence!r}. The custom-list coordinate must not be "
               "generalized to another System release.")
         return 4
-    transport = session.resolve_console_transport()
-    if transport == "vnc":
-        print("UNMEASURED: guest layout requires the native ADB console (shm or rpc)")
-        return 4
     config.require_asset(assets.rom, "rom")
-
-    work = Path(tempfile.mkdtemp(prefix="ss-guest-layout-"))
-    # A fresh numeric nonce makes each consumer result unique while typing the
-    # same under U.S. and Swiss German. Proving the names absent on the pristine
-    # source closes the otherwise-valid false pass where an old run left them.
-    source_names = layout_fidelity.folder_names(fixture)
+    preboot_names = layout_fidelity.folder_names(run_disk)
     for _attempt in range(10):
         nonce = str(secrets.randbelow(900000) + 100000)
         expected = layout_fidelity.expected_names(nonce)
-        if source_names.isdisjoint(expected.values()):
+        if not any(name.startswith(nonce) for name in preboot_names):
             break
     else:
         print("FAIL: could not choose uncontaminated guest-layout result names")
         return 1
-    run_disk = disk.copy_pristine(fixture, work)
     prefs = disk.render_prefs(
         HERE / "config" / "test.prefs.template", work / "test.prefs",
         rom=assets.rom, disk=str(run_disk), appsdisk_line="", vncport=0,
     )
-    problem = runner.preflight(str(run_disk))
-    if problem:
-        print(f"FAIL: preflight — {problem}")
-        return 1
 
     artifacts = HERE / "artifacts"
     artifacts.mkdir(exist_ok=True)
@@ -197,7 +198,9 @@ def main() -> int:
         "console_transport": transport,
         "input": "RPC INPUT_KEY (ADB)",
         "fixture": fixture.name,
-        "source_disk_size": fixture.stat().st_size,
+        "preboot_clone_size": fixture_evidence.size,
+        "intended_layout": "Swiss German",
+        "active_kchr_verified": False,
         "fixture_evidence": {
             "image_type": fixture_evidence.image_type,
             "volume_name": fixture_evidence.volume_name,
@@ -205,7 +208,7 @@ def main() -> int:
             "kchr_ids": fixture_evidence.kchr_ids,
         },
         "run_nonce": nonce,
-        "source_overlap": False,
+        "preboot_nonce_overlap": False,
     }
     ok = False
     cleanup_errors: dict[str, str] = {}
@@ -232,11 +235,11 @@ def main() -> int:
                 print(f"INCONCLUSIVE: {report['failure_reason']}")
                 return 1
             # RpcConsole resolves positions through its fixed US mapping. In
-            # particular both y taps send 0x10 even when Swiss German is active.
+            # particular both y taps send 0x10 regardless of the current guest layout.
             _new_folder(console, f"{nonce}1", lambda: _tap(console, "y"))
             _new_folder(console, f"{nonce}2", lambda: _tap(console, "x"))
             _new_folder(console, f"{nonce}3", lambda: _compose_e_acute(console))
-            report["layout_ui"] = _enable_swiss_german(console, dump_dir, emulator)
+            report["layout_ui"] = _request_swiss_german(console, dump_dir, emulator)
             _prepare_desktop(console, dump_dir, emulator)
             _new_folder(console, f"{nonce}4", lambda: _tap(console, "y"))
             console.capture(str(artifacts / "guest-layout-named-folders.png"))
@@ -308,7 +311,7 @@ def main() -> int:
 
     if not ok or cleanup_errors:
         return 1
-    print("PASS: ADB 0x10 wrote U.S. 'y' and Swiss-German 'z'. Dead-key 'é' and KeyX passed.")
+    print("PASS: Finder wrote 'y' then 'z' for ADB 0x10, 'é' for Option-E,E and 'x' for KeyX.")
     return 0
 
 

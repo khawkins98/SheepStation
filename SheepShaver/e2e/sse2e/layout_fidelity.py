@@ -20,10 +20,10 @@ def expected_names(nonce: str) -> dict[str, str]:
     if len(nonce) != 6 or not nonce.isascii() or not nonce.isdigit():
         raise ValueError("layout-fidelity nonce must be exactly six ASCII digits")
     return {
-        "us_position": f"{nonce}1y",
+        "initial_position": f"{nonce}1y",
         "x_control": f"{nonce}2x",
         "dead_key": f"{nonce}3é",
-        "swiss_position": f"{nonce}4z",
+        "final_position": f"{nonce}4z",
     }
 
 
@@ -110,17 +110,17 @@ def classify_names(names: set[str], expected: dict[str, str]) -> Verdict:
     if not missing:
         return Verdict(
             True,
-            "the same KeyY position produced U.S. 'y' then Swiss-German 'z'; "
-            "ADB KeyX produced 'x'; U.S. Option-e,e composed 'é'",
+            "the same KeyY position produced 'y' then 'z'. "
+            "ADB KeyX produced 'x'. Option-e,e composed 'é'",
             observed,
         )
 
     diagnostics = []
-    nonce = expected["us_position"][:-2]
-    if "us_position" in missing and f"{nonce}1z" in names:
-        diagnostics.append("KeyY produced 'z' before selecting Swiss German")
-    if "swiss_position" in missing and f"{nonce}4y" in names:
-        diagnostics.append("KeyY stayed 'y' after selecting Swiss German; the guest layout did not change")
+    nonce = expected["initial_position"][:-2]
+    if "initial_position" in missing and f"{nonce}1z" in names:
+        diagnostics.append("KeyY produced 'z' before the keyboard menu action")
+    if "final_position" in missing and f"{nonce}4y" in names:
+        diagnostics.append("KeyY stayed 'y' after the keyboard menu action")
     if "dead_key" in missing:
         diagnostics.append("the Option-e,e dead-key sequence did not commit composed 'é'")
     if "x_control" in missing:
