@@ -98,12 +98,17 @@ mod tests {
         /// While set, each call blocks this long, and fails if that is long enough to time out.
         hang: Mutex<Option<Duration>>,
         hung_calls: AtomicU64,
+        /// The engine recovers after this many hung calls.
+        hangs_left: AtomicU64,
     }
 
     impl FakeBackend {
         fn wait_if_hung(&self) -> Result<(), ToolError> {
             let hang = *self.hang.lock().unwrap();
             let Some(hang) = hang else { return Ok(()) };
+            if self.hangs_left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
+                return Ok(());
+            }
             self.hung_calls.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(hang);
             if hang < crate::mcp::tools::ENGINE_HUNG_AFTER {
@@ -240,6 +245,7 @@ mod tests {
                 vms: Mutex::new(vms),
                 hang: Mutex::new(None),
                 hung_calls: AtomicU64::new(0),
+                hangs_left: AtomicU64::new(u64::MAX),
             }
         }
     }
@@ -445,6 +451,7 @@ mod tests {
         }
 
         fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError> {
+            self.wait_if_hung()?;
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
                 vm.button_call_count += 1;
@@ -3894,7 +3901,7 @@ mod tests {
 
     #[test]
     fn hung_engine_does_not_hold_up_taking_control_back() {
-        const HANG: Duration = Duration::from_millis(1500);
+        const HANG: Duration = Duration::from_millis(1100);
         let actions: [(&str, fn(&McpRuntime, &str)); 7] = [
             ("pause", |rt, _| rt.pause_vm_control("mac-1")),
             ("stop", |rt, _| { rt.stop_vm_control("mac-1"); }),
@@ -3915,7 +3922,7 @@ mod tests {
             rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
                 ConsentDecision::AllowAlways).unwrap();
             let mut stream = connect_and_authenticate(&dir, &token).unwrap();
-            for key in ["a", "b", "c"] {
+            for key in ["a", "b"] {
                 let reply = rpc_exchange(&mut stream, &json!({
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": { "name": "input_key",
@@ -3934,8 +3941,8 @@ mod tests {
             assert!(held_back, "{name} took effect at once");
             assert!(!rt.control.wait_for_cleanup("mac-1", Duration::ZERO), "{name} still cleaning");
             assert!(rt.control.wait_for_cleanup("mac-1", Duration::from_secs(20)));
-            assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 1,
-                "{name} gives up on the engine after one timeout");
+            assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 3,
+                "{name} must try the cancel and both key-ups, and only skip the title");
             *backend.hang.lock().unwrap() = None;
             rt.shutdown();
             let _ = std::fs::remove_dir_all(dir);
@@ -3969,6 +3976,43 @@ mod tests {
         let keys: Vec<bool> = backend.vms.lock().unwrap()["mac-1"]
             .pressed_keys.iter().map(|(_, down)| *down).collect();
         assert_eq!(keys, [true, false, true], "a late key-up must not undo the new press");
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn engine_that_recovers_after_a_stalled_cancel_sees_every_release() {
+        let dir = temp_mcp_dir("stalled-cancel");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Holder").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowAlways).unwrap();
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        for (tool, args) in [
+            ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": true })),
+            ("input_key", json!({ "vm_id": "mac-1", "key": "b", "down": true })),
+            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
+        ] {
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }));
+            assert!(reply.get("error").is_none(), "{reply}");
+        }
+        backend.hangs_left.store(1, Ordering::SeqCst);
+        *backend.hang.lock().unwrap() = Some(Duration::from_millis(1100));
+        rt.pause_vm_control("mac-1");
+        assert!(rt.control.wait_for_cleanup("mac-1", Duration::from_secs(20)));
+        assert_eq!(backend.hung_calls.load(Ordering::SeqCst), 1, "only the cancel stalled");
+        let (keys, buttons) = {
+            let vms = backend.vms.lock().unwrap();
+            let ups = |all: &[(i32, bool)]| all.iter().filter(|(_, down)| !down).count();
+            (ups(&vms["mac-1"].pressed_keys), ups(&vms["mac-1"].pressed_buttons))
+        };
+        assert_eq!((keys, buttons), (2, 1), "every key and button must come up");
         rt.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
