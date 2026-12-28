@@ -100,6 +100,7 @@ from sse2e.photoshop_evidence import (
     _write_unsharp_sampling_evidence,
     _s,
     register_smoke_owner,
+    unsharp_settings,
 )
 from sse2e.photoshop_finder import (
     _FinderInputRefused,
@@ -249,7 +250,7 @@ PHOTOSHOP = Workload(
 # Neutral default under /Users/Shared, overridable with NS_E2E_PHOTOSHOP_FIXTURE (#2527); the
 # guest's Open-dialog walk and the window title below are derived from this one path.
 FILTER_FIXTURE_HOST = fixture_path()
-UNSHARP_SETTINGS = {"amount": "50", "radius": "1.0", "threshold": "0"}
+UNSHARP_SETTINGS = unsharp_settings(os.environ.get("NS_E2E_PHOTOSHOP_UNSHARP"))
 # Frames sampled per attempt with no intervening input, and the delay before
 # each one.
 #

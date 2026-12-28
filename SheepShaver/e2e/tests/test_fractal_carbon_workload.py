@@ -547,8 +547,9 @@ def _make_mock_runtime(
         def __init__(self, _drv) -> None:
             pass
 
-        def open_volume(self, name: str, timeout: float = 30.0) -> None:
-            assert name == fc.VOLUME_NAME and timeout > 0
+        # No open_volume: it cannot get past Finder windows saved open on the system disk.
+        def open_path(self, components, timeout: float = 30.0) -> None:
+            assert components == [fc.VOLUME_NAME] and timeout > 0
 
         def open_app(self, name: str, **_kw):
             assert name == fc.APP_NAME

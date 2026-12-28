@@ -479,3 +479,110 @@ Supply a Ziff-Davis MacBench 5.0 CD-ROM image you own (APM Classic HFS, 356,247,
 Stage it as assets/MacBench5.toast, add [paths] disc-macbench5 in ~/.config/sheep/assets.toml,
 or set $NS_SHEEP_DISC_MACBENCH5. Attach read-only as optical media (NS_M18_ATAPI_DEVICE=1 and
 NS_M18_ATAPI_IMAGE) alongside a clean 9.2.2 benchmark disk at 800x600x32 (docs/BENCHMARKS.md)."""
+
+[assets.disk-bench-clean]
+role = "Clean Mac OS 9.2.2 install for the startup, Finder duplicate and disc-hosted benchmark rows"
+optional = true
+tier = "advanced"
+filename = "macos922-import-source.dsk"
+env = ["NS_SHEEP_DISK_BENCH_CLEAN"]
+legacy = ["/Users/Shared/macemu/macos922-import-source.dsk"]
+size = 2147483648
+acquire = """
+Supply a clean universal Mac OS 9.2.2 install on a 2 GiB volume named 'untitled'. The published
+Finder duplicate counts 1,855 items, so another install is a different workload.
+sha256 3b63ae2035e5457261e5d03cc007b90b8e68b0512c9b1225546857464be88253.
+The maintainer keeps a zstd copy in the private asset store as macos922-import-source-zst.
+SheepShaver/e2e/run_bench_suite.py clones it per run and never writes to it."""
+
+[assets.disk-bench-macbench5]
+role = "Mac OS 9.2.2 with MacBench 5.0 installed, 800x600x32, for the MacBench rows"
+optional = true
+tier = "advanced"
+filename = "macos922-macbench5-derived.dsk"
+env = ["NS_SHEEP_DISK_BENCH_MACBENCH5"]
+legacy = ["/Users/Shared/macemu/macos922-macbench5-derived.dsk"]
+size = 2147483648
+acquire = """
+Install MacBench 5.0 from disc-macbench5 onto a clean 9.2.2 volume named 'untitled'.
+sha256 071416472981454f9ef81a4346940213c73933740caa0350af60e4e1bc62f6e1.
+The maintainer keeps a zstd copy in the private asset store as macos922-macbench5-derived-zst.
+SheepShaver/e2e/run_bench_suite.py clones it per run and never writes to it."""
+
+[assets.disk-bench-apps]
+role = "Mac OS 9.2.2 with iTunes 2.0.4 and iMovie 2.0.1 set up for the export benchmarks"
+optional = true
+tier = "advanced"
+filename = "macos922-bench-apps.dsk"
+env = ["NS_SHEEP_DISK_BENCH_APPS"]
+legacy = ["/Users/Shared/macemu/bench-media/macos922-bench-apps.dsk"]
+size = 2147483648
+acquire = """
+Install iTunes 2.0.4 and iMovie 2.0.1 on a clean 9.2.2 volume named 'untitled'; docs/BENCHMARKS.md
+("Repeating the suite") gives the state each driver expects.
+sha256 edcaf0abcdfc64c61061f36aea41d4f9559cf0aa9904fa2c9c5816d02b69ab40.
+The maintainer keeps a zstd copy in the private asset store as macos922-bench-apps-zst.
+SheepShaver/e2e/run_bench_suite.py clones it per run and never writes to it."""
+
+[assets.disc-bench-speedometer]
+role = "Speedometer 4.02 disc for the benchmark suite (volume Speedometer)"
+optional = true
+tier = "advanced"
+filename = "speedometer-402.img"
+env = ["NS_SHEEP_DISC_BENCH_SPEEDOMETER"]
+legacy = ["/Users/Shared/macemu/bench-media/speedometer-402.img"]
+size = 1316864
+md5 = "65ad25dc39ed951e9224a6d8d265e3c1"
+acquire = """
+Wrap Speedometer 4.02 with tools/sheeplib/software_stage.py. The image needs an Apple Partition
+Map: Mac OS 9.2.2 offers to initialize a bare-HFS disc."""
+
+[assets.disc-bench-cinebench]
+role = "CINEBENCH 2003 disc for the benchmark suite (volume ClassicBench)"
+optional = true
+tier = "advanced"
+filename = "classicbench-cinebench-2003.cdr"
+env = ["NS_SHEEP_DISC_BENCH_CINEBENCH"]
+legacy = ["/Users/Shared/macemu/bench-media/classicbench-cinebench-2003.cdr"]
+size = 42170368
+md5 = "9b15c48ef9fe8eb84a9a8e25e2356fb8"
+acquire = """
+Unpack the Classic CINEBENCH 2003 archive onto an APM/HFS+ image whose volume is 'ClassicBench'."""
+
+[assets.disc-bench-itunes]
+role = "iTunes 2.0.4 installer plus the 30 s Fixture.aiff of the MP3 encode benchmark"
+optional = true
+tier = "advanced"
+filename = "itunes-204-decoded-disc.img"
+env = ["NS_SHEEP_DISC_BENCH_ITUNES"]
+legacy = ["/Users/Shared/macemu/workloads/itunes-204/itunes-204-decoded-disc.img"]
+size = 16809984
+md5 = "c65878e953d43a8594b95584d0f1eee6"
+acquire = """
+Maintainer media. The AIFF fixes the expected MP3 bytes, so another recording is not comparable."""
+
+[assets.disc-bench-photoshop]
+role = "4096x4096 TIFF for the Photoshop Unsharp Mask benchmark (volume PSBench)"
+optional = true
+tier = "advanced"
+filename = "photoshop-filter-bench.img"
+env = ["NS_SHEEP_DISC_BENCH_PHOTOSHOP"]
+legacy = ["/Users/Shared/macemu/bench-media/photoshop-filter-bench.img"]
+size = 41975808
+acquire = """
+Output of SheepShaver/e2e/generate_photoshop_filter_fixture.py (type TIFF, creator 8BIM) on an
+APM-wrapped HFS disc (volume PSBench). sha256
+84b1d683b968a10fcb230fdd2773fa99a2f45615b88e57bbaffc019dc48ade4b."""
+
+[assets.disc-bench-imovie-dv]
+role = "5 s NTSC DV clip for the iMovie export benchmark (volume DVFixtures)"
+optional = true
+tier = "advanced"
+filename = "imovie-dv-fixture.img"
+env = ["NS_SHEEP_DISC_BENCH_IMOVIE_DV"]
+legacy = ["/Users/Shared/macemu/bench-media/imovie-dv-fixture.img"]
+size = 25198592
+md5 = "b1ca9263e21ec31768a5caabbfa074f3"
+acquire = """
+Synthetic, so it can be rebuilt: docs/BENCHMARKS.md ("Repeating the suite") has the ffmpeg
+command and Fixture.dv's sha256."""
