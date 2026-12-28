@@ -1218,21 +1218,25 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
     remaining = deadline - ctx.clock()
     if remaining <= 0:
         refuse("selection exhausted the deadline")
-    while True:
-        after = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
-        # Control Strip / Folder Actions can temporarily expose only a blank
-        # zero-area utility. Never look through it or retry a conflicting window.
-        front = after.front_window()
-        if not (front and not front.title and is_transient_utility_window(front)
-                and len(after.windows) == 1 and after.raw.get("modalActive") is False
-                and after.front_window_is_dialog_record is False
-                and (after.foreground_process is None or is_control_strip_owner(after)
-                     or after.foreground_process.named("Folder Actions"))):
-            break
-        ctx.sleep(min(0.1, max(0, deadline - ctx.clock())))
-        remaining = deadline - ctx.clock()
-        if remaining <= 0:
-            refuse("no foreground window before deadline")
+
+    def focus_snapshot(remaining):
+        while True:
+            after = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
+            # Control Strip / Folder Actions can temporarily expose only a blank
+            # zero-area utility. Never look through it or retry a conflicting window.
+            front = after.front_window()
+            if not (front and not front.title and is_transient_utility_window(front)
+                    and len(after.windows) == 1 and after.raw.get("modalActive") is False
+                    and after.front_window_is_dialog_record is False
+                    and (after.foreground_process is None or is_control_strip_owner(after)
+                         or after.foreground_process.named("Folder Actions"))):
+                return after
+            ctx.sleep(min(0.1, max(0, deadline - ctx.clock())))
+            remaining = deadline - ctx.clock()
+            if remaining <= 0:
+                refuse("no foreground window before deadline")
+
+    after = focus_snapshot(remaining)
     if (_focus_token(after) != token or not after.nonce or after.nonce == before.nonce
             or type(after.raw.get("ticks")) is not int or type(before.raw.get("ticks")) is not int
             or after.raw["ticks"] < before.raw["ticks"]):
@@ -1251,7 +1255,7 @@ def _dispatch(ctx, before, text, *, step, deadline, key_delay, select_settle,
         remaining = deadline - ctx.clock()
         if remaining <= 0:
             refuse("Finder observation exhausted the deadline")
-        fresh = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
+        fresh = focus_snapshot(remaining)
         if (_focus_token(fresh) != token or fresh.nonce in (before.nonce, after.nonce)
                 or type(fresh.raw.get("ticks")) is not int or fresh.raw["ticks"] < after.raw["ticks"]):
             refuse("stale or changed focus after Finder observation")

@@ -1,4 +1,4 @@
-"""Opt-in Finder memory observation. No input, Apple events or gate verdicts."""
+"""Advisory Finder memory observation. No input, Apple events or gate verdicts."""
 from __future__ import annotations
 
 import json
@@ -167,11 +167,13 @@ class FinderShadow:
                 or self.guest.epoch != self.epoch or self.guest.lease_identity != self.lease):
             raise session.LifecycleLeaseError("Finder observer belongs to another run")
         deadline = time.monotonic() + min(2.0, remaining / 2)
+        self.guest.verify_snapshot_owner()
         return observe(self.guest, snap, deadline=deadline,
                        vm_terminal=self.vm_terminal).summary(target)
 
     def report(self, record):
         if self.guest.epoch != self.epoch or self.guest.lease_identity != self.lease:
             raise session.LifecycleLeaseError("Finder observer belongs to another epoch")
+        self.guest.verify_snapshot_owner()
         # Keep machine-readable runner stdout intact.
         print("FINDER-SHADOW", json.dumps(dict(record, epoch=self.epoch)), file=sys.stderr, flush=True)

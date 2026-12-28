@@ -2992,13 +2992,18 @@ class GuestSession:
         self.slot = slot
         self.profile = profile
         self.foreground_qualified = bool(foreground_qualified)
+        self.extra_env = dict(extra_env or {})
         # A host opt-out or a sensitive lane always wins over a runner flag.
         # Unknown settings fail closed. Nothing is armed inside the guest.
-        self.finder_shadow = (finder_shadow is True and not measured
-                              and os.environ.get("NS_E2E_FINDER_SHADOW", "1") == "1")
+        self.finder_shadow = (
+            finder_shadow is True and not measured
+            and self.extra_env.get("NS_OPENGL_SPIKE_TIMINGS") != "1"
+            and not os.environ.get("NS_E2E_TREATMENT_ENV")
+            and os.environ.get(REQUIRE_HEARTBEAT_QUIET_ENV) != "1"
+            and os.environ.get("NS_E2E_FINDER_SHADOW", "1") == "1"
+        )
         self.finder_vm_terminal = finder_vm_terminal
         self.finder_memory_unavailable: LifecycleLeaseIdentity | None = None
-        self.extra_env = dict(extra_env or {})
         if self.foreground_qualified:
             self.extra_env.setdefault("NS_UI_FOREGROUND_SNAPSHOT", "1")
         _apply_console_transport_env(self.extra_env, self.console_transport)
@@ -3130,6 +3135,20 @@ class GuestSession:
     def current_log_slice(self) -> str:
         """Boot-log text belonging to the active lifecycle epoch only."""
         return self.log_text()[self._epoch_offset:]
+
+    def verify_snapshot_owner(self) -> None:
+        """Reject a file mailbox reused by another slot before correlating memory."""
+        try:
+            fd = os.open(self.dump_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                owner = json.loads(_read_regular_run_file(fd, "slot-identity.json"))
+            finally:
+                os.close(fd)
+        except (OSError, ValueError) as exc:
+            raise LifecycleLeaseError("Missing or unreadable snapshot owner") from exc
+        if not isinstance(owner, dict) or any(
+                owner.get(k) != v for k, v in self.lease_identity.to_dict().items()):
+            raise LifecycleLeaseError("Snapshot owner does not match guest lease")
 
     def action_with_epoch_log(self, callback):
         """Pass both launch receipts and current epoch text under one live lease."""

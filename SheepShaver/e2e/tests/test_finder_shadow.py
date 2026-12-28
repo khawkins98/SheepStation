@@ -1,6 +1,7 @@
 """Diagnostic reads never replace live dispatch guards or outcome checks."""
 from contextlib import nullcontext
 from types import SimpleNamespace
+import json
 import time
 
 import pytest
@@ -32,7 +33,7 @@ def guest(monkeypatch):
     monkeypatch.setattr(rpc, "socket_path_from_log", lambda _: "local")
     monkeypatch.setattr(rpc.RpcClient, "connect", lambda *a, **k: nullcontext(client))
     guest = SimpleNamespace(profile="newworld-native-product-v0228", epoch=0,
-                           _epoch_offset=0, runner=SimpleNamespace(action_with_log=lambda f: f(ON)),
+                           verify_snapshot_owner=lambda: None, _epoch_offset=0, runner=SimpleNamespace(action_with_log=lambda f: f(ON)),
                            lease_identity=SimpleNamespace(emulator_pid=456))
     guest.action_with_epoch_log = session.GuestSession.action_with_epoch_log.__get__(guest)
     return guest
@@ -211,11 +212,20 @@ def test_explicit_memory_refusal_discards_sample(guest, monkeypatch):
     assert "sensitive" not in str(result) and "selected" not in result
 
 
+@pytest.fixture(autouse=True)
+def clean_observation_policy(monkeypatch):
+    for name in ("NS_E2E_TREATMENT_ENV", session.REQUIRE_HEARTBEAT_QUIET_ENV, "NS_E2E_FINDER_SHADOW"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def owned_session(tmp_path, **options):
     guest = session.GuestSession(tmp_path / "private.dsk", tmp_path / "ui",
                                  foreground_qualified=True, profile="newworld-native-product-v0228",
                                  **options)
-    guest._runner = SimpleNamespace(guard=SimpleNamespace(identity=object()), log_text=lambda: "",
+    identity = SimpleNamespace(to_dict=lambda: {"rundir": str(tmp_path), "emu_pid": 456})
+    guest.dump_dir.mkdir(parents=True, exist_ok=True)
+    (guest.dump_dir / "slot-identity.json").write_text(json.dumps(identity.to_dict()))
+    guest._runner = SimpleNamespace(guard=SimpleNamespace(identity=identity), log_text=lambda: "",
                                     action=lambda fn: fn())
     guest._console_client = session.LeaseBoundClient(guest.runner, FakeVnc())
     return guest
@@ -223,7 +233,6 @@ def owned_session(tmp_path, **options):
 
 def test_default_for_driver_and_direct_guest(tmp_path, monkeypatch):
     from sse2e.driver import UiDriver
-    monkeypatch.delenv("NS_E2E_FINDER_SHADOW", raising=False)
     guest = owned_session(tmp_path)
     driver = UiDriver(session=guest, console=guest.console, snapshot_transport=guest.snapshot_transport)
     for ctx in (finder._resolve_context(driver),
@@ -237,7 +246,7 @@ def test_default_for_driver_and_direct_guest(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("setting,options", [
     ("0", {}), ("off", {}), ("invalid", {}), ("1", {"finder_shadow": False}),
-    ("1", {"measured": True}),
+    ("1", {"measured": True}), ("1", {"extra_env": {"NS_OPENGL_SPIKE_TIMINGS": "1"}}),
 ])
 def test_opt_out_does_not_add_a_snapshot(tmp_path, monkeypatch, setting, options):
     monkeypatch.setenv("NS_E2E_FINDER_SHADOW", setting)
@@ -252,7 +261,6 @@ def test_opt_out_does_not_add_a_snapshot(tmp_path, monkeypatch, setting, options
 @pytest.mark.parametrize("foreign", ["snapshot", "session", "transport", "input", "guest-transport"])
 def test_no_auto_probe_with_mixed_ownership(tmp_path, monkeypatch, foreign):
     from sse2e.driver import UiDriver
-    monkeypatch.delenv("NS_E2E_FINDER_SHADOW", raising=False)
     guest = owned_session(tmp_path)
     other = owned_session(tmp_path / "other")
     driver = UiDriver(session=guest, console=other.console if foreign == "input" else guest.console,
@@ -286,7 +294,6 @@ def test_shadow_cannot_survive_new_lease_at_same_epoch(guest):
 
 
 def test_default_dispatch_records_one_redacted_sample(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("NS_E2E_FINDER_SHADOW", raising=False)
     guest = owned_session(tmp_path)
     frames = iter([frame(), frame(2), frame(3)])
     guest.snapshot = lambda **kwargs: next(frames)
@@ -301,3 +308,57 @@ def test_default_dispatch_records_one_redacted_sample(tmp_path, monkeypatch, cap
     assert guest.console.client.events.count(("key", "super-o")) == 1
     output = capsys.readouterr()
     assert not output.out and "FINDER-SHADOW" in output.err and "Secret" not in output.err
+
+
+def test_post_read_blank_utility_requires_original_focus(guest, monkeypatch):
+    utility = _snap([_win("", bounds=(0, 0, 0, 0))], ticks=3,
+                    owner=_owner("Control Strip Extension"))
+    shadow = finder_shadow.FinderShadow(guest)
+    monkeypatch.setattr(shadow, "sample", lambda *a, **k: {"status": "unavailable"})
+    for title in ("TestOut", "Other"):
+        driver = FakeDriver([frame(), frame(2), utility, frame(4, title)], clock=FakeClock(),
+                            session=guest)
+        if title == "Other":
+            with pytest.raises(finder.FinderOpenError, match="changed focus"):
+                finder.dispatch_open(driver, "App", parent_title="TestOut", shadow=shadow, select_settle=0)
+            assert ("key", "super-o") not in driver.vnc.events
+        else:
+            finder.dispatch_open(driver, "App", parent_title="TestOut", shadow=shadow, select_settle=0)
+            assert driver.vnc.events.count(("key", "super-o")) == 1
+
+
+def test_reused_snapshot_directory_refuses_before_read_and_report(tmp_path, monkeypatch):
+    guest = owned_session(tmp_path)
+    shadow = finder_shadow.FinderShadow(guest)
+    (guest.dump_dir / "slot-identity.json").write_text('{"emu_pid": 999}')
+    monkeypatch.setattr(finder_shadow, "observe", lambda *a, **k: pytest.fail("cross-slot read"))
+    with pytest.raises(session.LifecycleLeaseError, match="Snapshot owner"):
+        shadow.sample(guest, frame(), "App", remaining=1)
+    with pytest.raises(session.LifecycleLeaseError, match="Snapshot owner"):
+        shadow.report({})
+
+
+@pytest.mark.parametrize("name", ["NS_E2E_TREATMENT_ENV", session.REQUIRE_HEARTBEAT_QUIET_ENV])
+def test_comparison_arm_cannot_force_observation(tmp_path, monkeypatch, name):
+    monkeypatch.setenv(name, "1")
+    assert not owned_session(tmp_path, finder_shadow=True).finder_shadow
+
+
+@pytest.mark.parametrize("args,enabled", [([], True), (["--finder-shadow"], True),
+                                          (["--no-finder-shadow"], False)])
+def test_runner_cli_defaults(tmp_path, monkeypatch, args, enabled):
+    import sys
+    import run_mixedmode_live_922 as mixed
+    import run_net_vde_922 as vde
+
+    calls = []
+    medium = tmp_path / "fixture"
+    medium.touch()
+    monkeypatch.setattr(mixed, "run_live", lambda **kw: calls.append(kw["finder_shadow"]))
+    assert mixed.main(["--system", str(medium), "--probe-bin", str(medium),
+                       "--run-dir", str(tmp_path), *args]) == 0
+    monkeypatch.setattr(sys, "argv", ["vde", *args])
+    monkeypatch.setattr(vde, "prerequisites", lambda _: "fake")
+    monkeypatch.setattr(vde, "run", lambda parsed, _: calls.append(parsed.finder_shadow))
+    vde.main()
+    assert calls == [enabled, enabled]

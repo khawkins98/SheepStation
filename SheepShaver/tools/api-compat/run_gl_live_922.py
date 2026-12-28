@@ -229,6 +229,8 @@ def prepare_hosted_opengl_disk(source_disk: Path, dest_disk: Path, setup_iso: Pa
             extra_env=env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Keep setup and capture under the same reference policy.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=300,
