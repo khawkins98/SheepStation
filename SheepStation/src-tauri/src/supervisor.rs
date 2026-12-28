@@ -958,11 +958,12 @@ pub struct VmInspectorState {
     pub admission_timeout: Option<LaunchQueueState>,
     #[serde(skip)]
     pub snapshot_restore_refusal: Option<String>,
-    /// The supervisor generation (`run_id`) the user last asked to Force Stop. It keeps repeated
-    /// requests from stacking SIGKILL escalations. Compare it with the live `run_id`: a later run
-    /// or a same-PID Restart has a new one, so a stale value never applies to it.
+    /// The child the user last asked to Force Stop, as its `RunningVm::run_id` allocation. It keeps
+    /// repeated requests from stacking SIGKILL escalations. Compare it with `Arc::ptr_eq`: a new
+    /// launch has a new allocation, so a stale value never applies to it, while a same-PID Restart
+    /// keeps the allocation and changes only the number.
     #[serde(skip)]
-    pub(crate) force_stop_run: Option<u64>,
+    pub(crate) force_stopped_child: Option<Arc<AtomicU64>>,
 }
 
 #[derive(Clone)]
@@ -5873,14 +5874,15 @@ pub fn refresh_running_vms_collecting(
                 // #2979 / #3512: a launch that ended before admission never started a guest, and
                 // a post-admission exit 70 (`EX_SOFTWARE`) means the emulator stopped fail-closed
                 // (e.g. StartRuntime failure during Restart). Record it for Library and Console.
-                let (log_tail, force_stop_run) = inspector
+                let (log_tail, force_stopped_child) = inspector
                     .lock()
                     .ok()
                     .and_then(|states| {
-                        states.get(id).map(|s| (s.log_tail.clone(), s.force_stop_run))
+                        states.get(id).map(|s| (s.log_tail.clone(), s.force_stopped_child.clone()))
                     })
                     .unwrap_or_default();
-                let force_stopped = force_stop_run == Some(r.run_id.load(Ordering::Acquire));
+                let force_stopped =
+                    force_stopped_child.is_some_and(|child| Arc::ptr_eq(&child, &r.run_id));
                 let admission_timeout = r.launch_queue.lock().ok().and_then(|q| {
                     boot_admission::exit_report(&q, status.code(), r.managed_by_sheep, &log_tail)
                         .or_else(|| {

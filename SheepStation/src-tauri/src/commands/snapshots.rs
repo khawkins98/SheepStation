@@ -335,6 +335,18 @@ pub async fn save_vm_snapshot(
     result.map_err(crate::error::CommandError::from)
 }
 
+/// How long Suspend waits for the Mac to stop. It must outlast the Force Stop SIGKILL: giving up
+/// earlier reported a failure for a Mac that then stopped anyway, and skipped the snapshot pruning.
+/// The margin covers the kill, the reap and the stop bookkeeping on a busy host.
+const SUSPEND_STOP_TIMEOUT: std::time::Duration =
+    FORCE_STOP_KILL_GRACE.saturating_add(std::time::Duration::from_secs(5));
+
+#[cfg(test)]
+#[test]
+fn suspend_outlasts_the_force_stop_escalation() {
+    assert!(SUSPEND_STOP_TIMEOUT > FORCE_STOP_KILL_GRACE);
+}
+
 pub(crate) fn suspend_vm_to_disk_impl(
     id: &str,
     state: &AppState,
@@ -362,7 +374,7 @@ pub(crate) fn suspend_vm_to_disk_impl(
             )));
         }
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + SUSPEND_STOP_TIMEOUT;
     loop {
         let (still_present, reaped_threads) = {
             let mut running = state.running.lock().map_err(|e| e.to_string())?;
@@ -375,8 +387,9 @@ pub(crate) fn suspend_vm_to_disk_impl(
         }
         if std::time::Instant::now() >= deadline {
             return Err(format!(
-                "Snapshot '{}' was saved, but this Mac did not stop within 10 seconds",
-                summary.id
+                "Snapshot '{}' was saved, but this Mac did not stop within {} seconds",
+                summary.id,
+                SUSPEND_STOP_TIMEOUT.as_secs()
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));

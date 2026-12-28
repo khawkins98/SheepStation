@@ -297,11 +297,16 @@ pub fn describe_signal(signal: i32) -> String {
     format!("signal {signal} ({name})")
 }
 
+/// Signals that ask the engine to do something, so none of them is a crash: Cancel and Force Stop
+/// (TERM, INT, as in [`CANCEL_EXIT_CODES`]), Shut Down (USR1) and Restart (HUP). The app can send
+/// them before the engine has installed its handlers, and their default action then ends it.
+const REQUEST_SIGNALS: [i32; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGUSR1, libc::SIGHUP];
+
 /// The [`exit_report`] for a run that a signal ended, which has no exit code to judge.
 ///
 /// A wrapper used to turn such a death into exit `128 + n`; a directly launched engine does not.
-/// TERM and INT are Cancel, as in [`CANCEL_EXIT_CODES`], and `force_stopped` covers the SIGKILL
-/// that Force Stop itself sends. Bounded to a run that was never admitted, like every other
+/// [`REQUEST_SIGNALS`] end a run on request, and `force_stopped` covers the SIGKILL that Force
+/// Stop itself sends. Bounded to a run that was never admitted, like every other
 /// "did not start": this says nothing about a crash after the guest started.
 pub fn signal_exit_report(
     state: &LaunchQueueState,
@@ -313,7 +318,7 @@ pub fn signal_exit_report(
     if !managed_by_sheep
         || state.admitted
         || force_stopped
-        || [libc::SIGTERM, libc::SIGINT].contains(&signal)
+        || REQUEST_SIGNALS.contains(&signal)
     {
         return None;
     }
@@ -348,7 +353,8 @@ mod tests {
             assert_eq!(signal_exit_report(&initial, signal, true, true, &tail), None);
             assert_eq!(signal_exit_report(&initial, signal, false, false, &tail), None);
         }
-        for cancel in [libc::SIGTERM, libc::SIGINT] {
+        // Shut Down (USR1) and Restart (HUP) end an engine that has not installed handlers yet.
+        for cancel in [libc::SIGTERM, libc::SIGINT, libc::SIGUSR1, libc::SIGHUP] {
             assert_eq!(signal_exit_report(&initial, cancel, true, false, &tail), None);
         }
         let admitted = run(&["[BOOT-ADMISSION] state=admitted waited_s=0"]);

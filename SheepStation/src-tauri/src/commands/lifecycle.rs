@@ -1661,19 +1661,22 @@ pub(crate) fn request_guest_restart_for_state(id: &str, state: &AppState) -> Res
 /// teardown (`nvram_native_wire.cpp`), so an engine that cannot unwind never exits by itself.
 /// WHY 15 s: it is the window RC3's `ss-slot-boot.sh` gave the same teardown (`DUMP_GRACE`) before
 /// its own KILL. Shorter would cut off the NVRAM drain of an engine that is still stopping.
-const FORCE_STOP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const FORCE_STOP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The one run a Force Stop may still have to kill. Naming the run, not just a PID, is what keeps
-/// a late SIGKILL away from a Mac that was started again in the meantime.
+/// The one child a Force Stop may still have to kill.
+///
+/// `child` is the `RunningVm::run_id` allocation, compared by address. Each launch makes a new one
+/// and an in-place Restart only changes the number inside it, so it names the supervised child: a
+/// Restart does not cancel the kill, and a Mac started again is never hit, even if macOS gave the
+/// new process the old PID.
 #[derive(Debug)]
 pub(crate) struct ForceStopEscalation {
     id: String,
-    run_id: u64,
-    child_pid: u32,
+    child: Arc<AtomicU64>,
 }
 
 impl ForceStopEscalation {
-    /// Wait out `grace`, then kill the run if it is still the supervised one. Blocks the calling
+    /// Wait out `grace`, then kill the child if it is still the supervised one. Blocks the calling
     /// thread, but holds `state.running` only for the final check and signal.
     pub(crate) fn run(self, state: &AppState, grace: std::time::Duration) {
         std::thread::sleep(grace);
@@ -1683,14 +1686,12 @@ impl ForceStopEscalation {
             // here holds a child nobody has reaped, so its PID cannot have been reused.
             let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
             if let Some(vm) = running.get_mut(&self.id) {
-                if vm.run_id.load(Ordering::Acquire) == self.run_id
-                    && vm.child.id() == self.child_pid
-                {
+                if Arc::ptr_eq(&vm.run_id, &self.child) {
                     eprintln!(
                         "[LIFECYCLE] '{}' ignored Force Stop for {}s; sending SIGKILL to run {}",
                         self.id,
                         grace.as_secs(),
-                        self.run_id
+                        self.child.load(Ordering::Acquire)
                     );
                     send_quit_signal_to_vm(Some(&self.id), vm, true);
                 }
@@ -1701,12 +1702,13 @@ impl ForceStopEscalation {
     }
 }
 
-/// Send SIGTERM. Returns the escalation the caller must run, or `None` when an earlier Force Stop
-/// of this same run already has one pending.
+/// Send SIGTERM and hand `start` the escalation to run in the background, unless an earlier Force
+/// Stop of this same child already has one pending.
 pub(crate) fn force_stop_vm_for_state(
     id: &str,
     state: &AppState,
-) -> Result<Option<ForceStopEscalation>, String> {
+    start: impl FnOnce(ForceStopEscalation),
+) -> Result<(), String> {
     let signal_result = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
         let vm = running.get_mut(id).ok_or("That Mac is not running")?;
@@ -1727,22 +1729,27 @@ pub(crate) fn force_stop_vm_for_state(
         #[cfg(not(unix))]
         let sent = send_vm_signal(vm.child.id(), 0, "force stop this Mac");
         sent.map(|()| {
-            let run_id = vm.run_id.load(Ordering::Acquire);
             // Lock ordering: `running` before `inspector`, as in `refresh_running_vms_collecting`.
             let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
             let already_pending = states
                 .entry(id.to_string())
                 .or_default()
-                .force_stop_run
-                .replace(run_id)
-                == Some(run_id);
+                .force_stopped_child
+                .replace(Arc::clone(&vm.run_id))
+                .is_some_and(|earlier| Arc::ptr_eq(&earlier, &vm.run_id));
             (!already_pending).then(|| ForceStopEscalation {
                 id: id.to_string(),
-                run_id,
-                child_pid: vm.child.id(),
+                child: Arc::clone(&vm.run_id),
             })
         })
     };
+    // WHY before the MCP cleanup: that can block for seconds on a hung engine, which is exactly the
+    // engine that needs the kill, so the grace period must already be running.
+    let signal_result = signal_result.map(|escalation| {
+        if let Some(escalation) = escalation {
+            start(escalation);
+        }
+    });
     // WHY: drop `state.running` before notifying MCP, because `on_vm_stopped_or_restarted`
     // invokes `backend.sync_chrome_indicator` -> `with_borrowed_rpc`, which re-locks
     // `state.running` on the same thread and permanently self-deadlocks (caught in RC4 J2
@@ -1759,20 +1766,18 @@ pub(crate) fn force_stop_vm_escalating(
     app: &tauri::AppHandle,
     state: &AppState,
 ) -> Result<(), String> {
-    let Some(escalation) = force_stop_vm_for_state(id, state)? else {
-        return Ok(());
-    };
-    let app = app.clone();
-    if let Err(error) = std::thread::Builder::new()
-        .name("force-stop-escalation".into())
-        .spawn(move || escalation.run(&app.state::<AppState>(), FORCE_STOP_KILL_GRACE))
-    {
-        // SIGTERM did go out. Forget the pending mark so another Force Stop can try again.
-        eprintln!("[LIFECYCLE] no force-stop escalation for '{id}': {error}");
-        let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
-        states.entry(id.to_string()).or_default().force_stop_run = None;
-    }
-    Ok(())
+    force_stop_vm_for_state(id, state, |escalation| {
+        let app = app.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("force-stop-escalation".into())
+            .spawn(move || escalation.run(&app.state::<AppState>(), FORCE_STOP_KILL_GRACE))
+        {
+            // SIGTERM did go out. Forget the pending mark so another Force Stop can try again.
+            eprintln!("[LIFECYCLE] no force-stop escalation for '{id}': {error}");
+            let mut states = state.inspector.lock().unwrap_or_else(|e| e.into_inner());
+            states.entry(id.to_string()).or_default().force_stopped_child = None;
+        }
+    })
 }
 
 #[tauri::command]
