@@ -331,18 +331,39 @@ A plain snapshot cannot identify the foreground process.
 
 ## Compare a passive Finder read with independent evidence
 
-On a diagnostic build, add `--finder-shadow` to an existing
-`run_mixedmode_live_922.py` or `run_net_vde_922.py` invocation. Each eligible
-Finder dispatch can print a redacted `FINDER-SHADOW` record. A `candidate`
-describes one 9.2.2 window. `exact_name` compares the single selected child
-with the requested name. It cannot establish the volume, input recipient or
-successful launch. Other statuses leave the selection unknown. A failed
-identity check or loss of focus stops the action.
+Guarded Finder Opens collect passive selection evidence by default on
+eligible developer sessions. No Guest Tools installation or Apple event
+is needed. This applies to `finder.open_item`, `open_app`, `dispatch_open`
+and paths using them, including launches through a session-owned UiDriver.
+It does not start a polling loop or change the guest's VM setting.
 
-This optional path uses existing developer RPC method 15 over a separate
-peer-checked local connection. It never asks Finder to handle an Apple event.
-Ordinary runs perform no memory reads for selection. The inspector's
-`--selection` remains a separate cooperative experiment.
+**Opt out** with `NS_E2E_FINDER_SHADOW=0` in the runner environment or
+`GuestSession(..., finder_shadow=False)`. Mixed Mode and isolated VDE Echo
+also accept `--no-finder-shadow`. The old `--finder-shadow` remains valid.
+Only an unset variable or `1` permits automatic reads. The host opt-out
+wins over the positive CLI flag. Disabled sessions skip the capability
+check, memory read and extra focus snapshot. Explicit diagnostic fixture
+trials below are separate from automatic observation.
+
+The automatic path requires the v02.28 product profile, a qualified 9.2.2
+Finder document window, a session-bound file snapshot and the same leased
+console. Desktop, arbitrary dump folders, detached clients and unqualified
+snapshots skip it. Measured sessions and the sensitive comparisons listed
+in the [ledger](../../docs/dev/FINDER-AUTOMATION-INVENTORY.md) opt out.
+The reader checks the peer PID on a separate local socket and sends a
+zero-byte developer RPC method 15 request. Only an exact typed empty
+array with the final acknowledgement allows guest addresses to be sent.
+A release refusal leaves the input connection intact.
+
+A redacted `FINDER-SHADOW` record goes to stderr. Keep the underlying
+boot log private because emulator refusals can include guest addresses. A `candidate` describes
+one window. `exact_name` compares the single selected child with the typed
+name. Abbreviated type-to-select prefixes can differ from the full name.
+The result cannot establish volume identity, input recipient or successful
+launch. A mismatch or unavailable read neither retries input nor satisfies
+a gate. A failed identity check, expired deadline or changed focus stops
+the action. The inspector's `--selection` remains a separate opt-in
+cooperative experiment.
 
 For a reproducible [highlight comparison](../../docs/dev/FINDER-PASSIVE-INSPECTION-SPIKE.md),
 run from SheepShaver with hfsutils and the E2E environment installed.

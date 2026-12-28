@@ -162,6 +162,22 @@ needs paired live verification on #289.
 | Workloads | e2e/sse2e/photoshop_finder.py:1366 | **Changed**. Guard the VM-on and foreground-enabled paths. Legacy navigation without qualified menus retains leased keys and the subsequent front-window wait. See the 9.2.1 case in test_photoshop_finder_open. |
 | Tooling | tools/guest-file-mapping-probe/run_acceptance.py:639,891,1286 | **Changed**. Share guarded Memory navigation and verify setup for the windowless probe. Preserve the stopped-disk receipt. See adjacent test_acceptance and test_receipt. |
 
+### Automatic Finder evidence
+
+The observation workstream enabled [passive selection comparisons](../../SheepShaver/e2e/AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
+at shared Finder dispatch for qualified, session-owned developer automation.
+The observation does not replace the per-workflow witnesses below.
+
+| Route | Policy and reason |
+|---|---|
+| Functional application, device, installer and network setup through the shared Finder helpers | Automatic when the session, window, VM and diagnostic capability qualify. Unmodified guests need no agent. |
+| Desktop, older profiles, unowned input, custom snapshots or missing VM evidence | Skip or report unknown. The reader has no qualified window or memory layout. |
+| Measured, treatment and quiet sessions, OpenGL timing, benchmark suite, Quake III, Fractal Carbon and Audion | Disabled to preserve timing and reference independence. |
+| Display baseline, paired QuickDraw measurement, acceleration, dispatch and W3 comparison legs | Disabled for matched treatment, seed and control navigation. |
+| Input UX, German keyboard layout and native gestures | Disabled to preserve input delivery and latency measurements. |
+| Guest API compatibility capture sessions | Disabled to keep the independent reference path unchanged. |
+| Finder observation fixture | Automatic sampling disabled. Only an explicit passive trial reads memory, keeping visual-only and Apple event controls separate. |
+
 ### Live evidence on the integration series, 2026-12-28
 
 * [Larger directory trials](FINDER-PASSIVE-INSPECTION-SPIKE.md#larger-directories-and-vm-receipts)
@@ -179,13 +195,13 @@ needs paired live verification on #289.
     No automatic retry or change to the emulator's memory guards.
   * Independent review exposed stale VM receipts after Restart and a
     focus token that omitted the window class. Both now have regression
-    tests. Sampling remains opt-in because a later selection change can
+    tests. The evidence stays advisory because a later selection change can
     escape the second pass and neither a name nor a window proves mount
     identity.
 * [Passive Finder trials](FINDER-PASSIVE-INSPECTION-SPIKE.md) on private
   disk-apps-922 clones (9.2.2, v02.28). The observation workstream added
   opt-in `--finder-shadow` comparisons to `run_mixedmode_live_922.py`
-  and `run_net_vde_922.py`. Neither pilot changes the default path.
+  and `run_net_vde_922.py`. These were the first two pilots.
   Keep the original witnesses. A complete candidate does not prove which
   app will receive the next key.
   * Mixed Mode passed without and with the reader. A preliminary attempt

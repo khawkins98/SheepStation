@@ -111,7 +111,7 @@ per-run configuration:
 
 ## 4. Layer 2 — Composable Guards, Evidence & Waits
 
-Optional Finder comparisons use the layer 1 `finder_memory.py` decoder
+Automatic Finder comparisons on eligible sessions use the layer 1 `finder_memory.py` decoder
 and the layer 2 `finder_shadow.py` evidence collector. The collector
 operates on the owning session and returns a diagnostic record. It cannot
 send input. Layer 3 Finder dispatch rechecks focus after sampling. The
