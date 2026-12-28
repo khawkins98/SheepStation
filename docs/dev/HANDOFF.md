@@ -3,8 +3,8 @@
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC3 was published on 21 December 2026 and is the current public release. RC4 is
-> not tagged or published. At `28a743057` (`origin/main`), the `task` gate (`test-jit` 1520/1520),
-> `observer-full` and `tools` passed on 28 December. Live guest checks for the RC4 tag are still to do.
+> not tagged or published. At `28a743057` (`origin/main`), the `task` gate (`test-jit` 1520/1520)
+> and `observer-full` passed on 28 December. Live guest checks for the RC4 tag are still to do.
 > Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
