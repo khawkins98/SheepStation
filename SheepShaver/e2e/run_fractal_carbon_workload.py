@@ -383,7 +383,9 @@ def build_workload_spec(
 
     def _build_journey() -> journey.JourneySpec:
         def _attach_rpc(ctx: journey.JourneyContext) -> str:
-            client = ctx.driver.session.attach_rpc()
+            # Reuse the console's client: attach_rpc() closes it, and with it all guest input.
+            client = (getattr(ctx.driver.session, "_rpc_client", None)
+                      or ctx.driver.session.attach_rpc())
             ctx.driver.use_rpc_snapshots(client)
             rpc_holder["client"] = client
             return "rpc-attached"

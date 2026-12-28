@@ -10,8 +10,10 @@ One entry point for the rows in docs/BENCHMARKS.md that had no tracked driver:
   itunes       iTunes 2.0.4, 30 s AIFF -> 160 kbps MP3
   imovie       iMovie 2.0.1, 5 s NTSC DV -> CD-ROM Movie at 1024x768
   cinebench    CINEBENCH 2003 single-CPU render
+  photoshop    Photoshop 7.0.1 Unsharp Mask (150%, 5 px, 0) on a 4096x4096 TIFF
+  fractal      AltiVec Fractal Carbon 1.3 default render, vector counter on
 
-Photoshop and Fractal Carbon keep their own runners.
+run_photoshop_smoke.py and run_fractal_carbon_workload.py remain the correctness runners.
 
 A run is timing-qualified only with ``--measure``, which refuses to start unless it is under
 ``ns-host-lease exclusive``, waits on ns-loadgate and samples host load during the run. Without
@@ -44,13 +46,19 @@ for _p in (str(HERE), str(TOOLS_DIR)):
 
 from PIL import Image, ImageChops  # noqa: E402
 
+import run_fractal_carbon_workload as fractal  # noqa: E402
 import run_cinebench_ab as desktop  # noqa: E402  (640x480 desktop detectors)
 from sse2e import app_runner, failure_bundle, fast_path, finder, hfs_extract  # noqa: E402
 from sse2e import journey, ocr, session, uidump, vm_policy  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
+# iMovie 2.0.1 stops responding at its welcome panel with the product profile's ATI Rage 128
+# devices, on the 19 Dec 2026 engine as well as later ones. The published exports used this
+# profile, whose environment differs from the product profile only in those devices.
+IMOVIE_PROFILE = "newworld-e2e-v0228"
 LOADGATE = TOOLS_DIR / "diagnostics" / "ns-loadgate.sh"
 MAX_LOAD5 = 4.0
+RPC_REPLY_TIMEOUT_S = 60.0
 
 SYSTEM_VOLUME = "untitled"
 CINEBENCH_VOLUME = "ClassicBench"
@@ -102,8 +110,14 @@ def emulator_cpu_seconds(ctx: journey.JourneyContext) -> float:
 
 
 def attach_rpc(ctx: journey.JourneyContext) -> str:
-    """File-poll snapshots omit the foreground process that Finder navigation waits on."""
-    ctx.driver.use_rpc_snapshots(ctx.driver.session.attach_rpc())
+    """File-poll snapshots omit the foreground process that Finder navigation waits on.
+
+    Reuses the console's client: session.attach_rpc() would close it under the console.
+    """
+    ctx.driver.use_rpc_snapshots()
+    # A guest busy launching an application can take many seconds to answer. Giving up leaves that
+    # reply in the stream, where it is taken for the answer to the next request.
+    ctx.session._rpc_client._stream.settimeout(RPC_REPLY_TIMEOUT_S)
     return "rpc"
 
 
@@ -140,7 +154,7 @@ def run_startup(out: Path, disk: Path, disc: Path | None, extra: dict[str, Any],
     """
     result: dict[str, Any] = {"schema_version": 1, "verdict": "UNMEASURED", "exit_code": 4,
                               **extra}
-    spec = build_spec("startup", disc, "")
+    spec = build_spec("startup", disc, "", extra["env"])
     dump = out / "ui"
     dump.mkdir()
     with tempfile.TemporaryDirectory(prefix="ns-bench-startup-") as work:
@@ -198,31 +212,41 @@ def run_startup(out: Path, disk: Path, disc: Path | None, extra: dict[str, Any],
 
 # --- Finder duplicate -----------------------------------------------------------------------
 
-def _copy_dialog(snap: uidump.Snapshot) -> uidump.Window | None:
-    return next((w for w in snap.windows
-                 if (w.title or "").startswith("Copy") and w.visible), None)
+# Desktop to the right of the volume window, which the 640x480 copy dialog overlaps.
+COPY_DIALOG_EDGE = (426, 76, 460, 182)
+
+
+def copy_dialog_open(before: Image.Image, frame: Image.Image) -> bool:
+    return not _same(before, frame, COPY_DIALOG_EDGE)
 
 
 def finder_copy_steps() -> tuple[journey.JourneyStep, ...]:
     def select(ctx: journey.JourneyContext) -> str:
-        ctx.finder.open_volume(SYSTEM_VOLUME, timeout=30.0)
+        ctx.finder.open_volume(SYSTEM_VOLUME, timeout=45.0)
         ctx.driver.type_text("System Folder", delay=0.06)
         ctx.sleep(1.0)
         capture(ctx, "01-selected.png")
         return "System Folder"
 
     def duplicate(ctx: journey.JourneyContext) -> str:
+        # Host frames only: guest snapshots run on the guest CPU and slow the copy.
+        before = _rgb(capture(ctx, "02-before.png"))
         cpu0, t0 = emulator_cpu_seconds(ctx), ctx.clock()
         ctx.driver.key("super-d")
-        ctx.driver.wait_for(lambda s: _copy_dialog(s) is not None,
-                            step="copy_dialog_open", timeout=20.0, poll=0.05)
-        capture(ctx, "02-copying.png")
-        ctx.driver.wait_for(lambda s: _copy_dialog(s) is None,
-                            step="copy_dialog_closed", timeout=120.0, poll=0.05)
+
+        def wait_dialog(wanted: bool, name: str, timeout: float) -> None:
+            deadline = ctx.clock() + timeout
+            while copy_dialog_open(before, _rgb(capture(ctx, name))) is not wanted:
+                if ctx.clock() > deadline:
+                    raise RuntimeError(f"copy dialog open={wanted} not seen in {timeout:.0f} s")
+                ctx.sleep(0.05)
+
+        wait_dialog(True, "03-copying.png", 30.0)
+        wait_dialog(False, "04-closed.png", 180.0)
         ctx.state["wall_s"] = round(ctx.clock() - t0, 3)
         ctx.state["cpu_s"] = round(emulator_cpu_seconds(ctx) - cpu0, 3)
         ctx.sleep(1.5)
-        capture(ctx, "03-done.png")
+        capture(ctx, "05-done.png")
         return f"{ctx.state['wall_s']}s"
 
     return (journey.JourneyStep("select_system_folder", select),
@@ -264,11 +288,25 @@ def verify_finder_copy(pctx: app_runner.PostRunContext) -> dict[str, Any]:
 
 # --- Speedometer ----------------------------------------------------------------------------
 
+def _suite_done(snap: uidump.Snapshot) -> bool:
+    return any("All Done" in (w.title or "") for w in snap.windows)
+
+
+def _has_buttons(snap: uidump.Snapshot, *names: str) -> bool:
+    front = snap.front_window()
+    return front is not None and set(names) <= {i.text for i in front.items}
+
+
 def speedometer_steps(volume: str) -> tuple[journey.JourneyStep, ...]:
     def launch(ctx: journey.JourneyContext) -> str:
-        ctx.finder.open_volume(volume, timeout=30.0)
-        ctx.finder.open_app("Speedometer 4.02", parent_title=volume,
-                            app_process_name="Speedometer 4.02", timeout=45.0)
+        ctx.finder.open_volume(volume, timeout=45.0)
+        # Not finder.open_app: the first window is an untitled splash dialog, which it (and the
+        # default guards, here and below) treat as an unexpected alert.
+        ctx.driver.type_text("Speedometer", delay=0.06)
+        ctx.sleep(1.0)
+        ctx.driver.key("super-o")
+        ctx.driver.wait_for(lambda s: s.raw.get("frontApp") == "Speedometer 4.02",
+                            step="speedometer_launch", timeout=45.0, enforce_guards=False)
         ctx.sleep(2.0)
         capture(ctx, "01-splash.png")
         ctx.driver.key("enter")     # winged-Mac splash
@@ -280,21 +318,33 @@ def speedometer_steps(volume: str) -> tuple[journey.JourneyStep, ...]:
 
     def run_suite(ctx: journey.JourneyContext) -> str:
         ctx.driver.key("super-a")
-        ctx.driver.wait_for(lambda s: s.modal_active, step="choose_disk", timeout=20.0)
+        ctx.driver.wait_for(lambda s: _has_buttons(s, "Eject", "Desktop"), step="choose_disk",
+                            timeout=20.0, enforce_guards=False)
         capture(ctx, "03-choose-disk.png")
         ctx.driver.key("super-d")   # step off the read-only disc to the system disk
         ctx.sleep(0.8)
         capture(ctx, "04-disk-chosen.png")
         t0 = ctx.clock()
         ctx.driver.key("enter")
-        ctx.driver.wait_for(
-            lambda s: any("All Done" in (w.title or "") for w in s.windows),
-            step="suite_done", timeout=180.0, poll=0.25)
+        for _ in range(4):      # an alert ("no monochrome graphics") stops the suite until OK
+            snap = ctx.driver.wait_for(
+                lambda s: _suite_done(s) or _has_buttons(s, "OK"),
+                step="suite_done", timeout=180.0, poll=0.25, enforce_guards=False)
+            if _suite_done(snap):
+                break
+            capture(ctx, "04-alert.png")
+            ctx.driver.key("enter")
+            ctx.sleep(0.5)
+        else:
+            raise RuntimeError("Speedometer raised more alerts than expected")
         ctx.state["suite_wall_s"] = round(ctx.clock() - t0, 3)
         capture(ctx, "05-all-done.png")
         ctx.driver.key("enter")
         ctx.sleep(1.5)
         capture(ctx, "06-results.png")
+        ctx.driver.vnc.click(480, 132)      # CPU/disk/math ratings are behind the Mix window
+        ctx.sleep(1.0)
+        capture(ctx, "07-performance.png")
         return f"{ctx.state['suite_wall_s']}s"
 
     def quit_app(ctx: journey.JourneyContext) -> str:
@@ -313,8 +363,11 @@ def macbench_steps() -> tuple[journey.JourneyStep, ...]:
         screen = ctx.driver.snapshot().raw.get("screen")
         if screen != {"width": 800, "height": 600, "depth": 32}:
             raise RuntimeError(f"MacBench needs 800x600x32, guest reports {screen}")
-        ctx.finder.open_path([SYSTEM_VOLUME, MACBENCH_FOLDER])
-        ctx.finder.open_app(MACBENCH_APP, parent_title=MACBENCH_FOLDER,
+        # The keyboard path cannot type the registered sign, so select by prefix.
+        ctx.finder.open_path([SYSTEM_VOLUME], timeout=45.0)
+        ctx.finder.open_folder(MACBENCH_FOLDER, parent_title=SYSTEM_VOLUME,
+                               selection_name="MacBench", timeout=45.0)
+        ctx.finder.open_app(MACBENCH_APP, parent_title=MACBENCH_FOLDER, selection_name="MacBench",
                             app_process_name=MACBENCH_APP, timeout=60.0,
                             close_to_desktop_first=False)
         ctx.sleep(3.0)
@@ -373,12 +426,15 @@ def macbench_steps() -> tuple[journey.JourneyStep, ...]:
 # --- CINEBENCH ------------------------------------------------------------------------------
 
 def cinebench_steps() -> tuple[journey.JourneyStep, ...]:
+    """Host frames only: a guest snapshot times out while CINEBENCH launches, and its late reply
+    is then taken for the answer to the next one."""
     def launch(ctx: journey.JourneyContext) -> str:
-        ctx.finder.open_path([CINEBENCH_VOLUME, "CINEBENCH 2003"])
-        ctx.finder.open_app("CINEBENCH 2003", parent_title="CINEBENCH 2003",
-                            app_process_name="CINEBENCH 2003", timeout=60.0,
-                            close_to_desktop_first=False)
-        deadline = ctx.clock() + 45.0
+        for name in ("classic", "cinebench 2003", "cine"):      # disc, folder, application
+            ctx.driver.type_text(name, delay=0.08)
+            ctx.sleep(1.0)
+            ctx.driver.key("super-o")
+            ctx.sleep(4.0)
+        deadline = ctx.clock() + 60.0
         while ctx.clock() < deadline:
             text = desktop.ocr_text(capture(ctx, "01-main.png")).lower()
             if "rendering (1 cpu" in text or "start all tests" in text:
@@ -409,11 +465,13 @@ def cinebench_steps() -> tuple[journey.JourneyStep, ...]:
 
     def quit_app(ctx: journey.JourneyContext) -> str:
         ctx.driver.key("super-q")
-        ctx.sleep(1.5)
-        capture(ctx, "04-quit.png")
-        ctx.driver.wait_for(lambda s: finder.is_finder_owner(s), step="cinebench_quit",
-                            timeout=30.0)
-        return "finder"
+        deadline = ctx.clock() + 30.0
+        while ctx.clock() < deadline:
+            ctx.sleep(1.0)
+            frame = _rgb(capture(ctx, "04-quit.png"))
+            if desktop.is_menubar_candidate(frame) and desktop.is_trash_drawn(frame):
+                return "finder"
+        raise RuntimeError("the Finder desktop did not return after CINEBENCH quit")
 
     return (journey.JourneyStep("launch", launch),
             journey.JourneyStep("render", render),
@@ -431,6 +489,68 @@ def itunes_complete(banner: str, footer: str) -> bool:
     return not itunes_converting(banner) and re.search(r"\b1:00\b", footer) is not None
 
 
+# iTunes at 640x480, at the window position saved on the seed disk.
+ITUNES_BANNER = (201, 76, 437, 120)
+ITUNES_FOOTER = (218, 421, 475, 444)
+
+
+def itunes_steps() -> tuple[journey.JourneyStep, ...]:
+    """The seed's library holds the disc's Fixture.aiff, with 160 kbps MP3 already chosen."""
+    def launch(ctx: journey.JourneyContext) -> str:
+        ctx.finder.open_path([SYSTEM_VOLUME, APPS_FOLDER, "iTunes"], timeout=45.0)
+        ctx.finder.open_app("iTunes", parent_title="iTunes", app_process_name="iTunes",
+                            timeout=60.0, close_to_desktop_first=False)
+        ctx.sleep(3.0)
+        footer = ocr.read_region(capture(ctx, "01-library.png"), ITUNES_FOOTER, psm=7).text
+        if "0:30" not in footer:
+            raise RuntimeError(f"expected only the 30 s fixture in the library; read {footer!r}")
+        return footer
+
+    def choose(ctx: journey.JourneyContext) -> str:
+        ctx.driver.vnc.held_drag(269, 10, 305, 49, settle=0.45, hold=0.6)      # Convert to MP3...
+        ctx.sleep(2.0)
+        ctx.driver.type_text("Fixture", delay=0.06)
+        ctx.sleep(0.8)
+        # The selected name is white on black, which OCR misses; the output hash proves the input.
+        volume = ocr.read_region(capture(ctx, "02-choose.png"), (142, 142, 298, 160), psm=7).text
+        if "iTunes204" not in volume.replace(" ", ""):
+            raise RuntimeError(f"the file chooser is not at the iTunes204 disc: {volume!r}")
+        return "Fixture.aiff"
+
+    def convert(ctx: journey.JourneyContext) -> str:
+        """Choose until the banner has shown and dropped "Converting" and both songs are listed."""
+        cpu0, t0 = emulator_cpu_seconds(ctx), ctx.clock()
+        ctx.driver.vnc.click(477, 366)
+        seen = False
+        while ctx.clock() - t0 < 180.0:
+            frame = capture(ctx, "03-progress.png")
+            now = ctx.clock()       # before OCR, so its cost is not charged to the encoder
+            banner = ocr.read_region(frame, ITUNES_BANNER).text
+            if itunes_converting(banner):
+                seen = True
+            elif seen and itunes_complete(
+                    banner, ocr.read_region(frame, ITUNES_FOOTER, psm=7).text):
+                break
+            ctx.sleep(0.15)
+        else:
+            raise RuntimeError(f"conversion did not finish in 180 s (started: {seen})")
+        ctx.state["wall_s"] = round(now - t0, 3)
+        ctx.state["cpu_s"] = round(emulator_cpu_seconds(ctx) - cpu0, 3)
+        capture(ctx, "04-converted.png")
+        return f"{ctx.state['wall_s']}s"
+
+    def quit_app(ctx: journey.JourneyContext) -> str:
+        ctx.driver.key("super-q")
+        ctx.driver.wait_for(lambda s: finder.is_finder_owner(s), step="itunes_quit", timeout=30.0,
+                            enforce_guards=False)      # its own file chooser counts as an alert
+        return "finder"
+
+    return (journey.JourneyStep("launch", launch),
+            journey.JourneyStep("choose", choose),
+            journey.JourneyStep("convert", convert),
+            journey.JourneyStep("quit", quit_app))
+
+
 # --- iMovie ---------------------------------------------------------------------------------
 
 def imovie_steps() -> tuple[journey.JourneyStep, ...]:
@@ -441,9 +561,13 @@ def imovie_steps() -> tuple[journey.JourneyStep, ...]:
             step=f"imovie_{title}", timeout=45.0, enforce_guards=False)
 
     def launch(ctx: journey.JourneyContext) -> str:
-        ctx.finder.open_path([SYSTEM_VOLUME, APPS_FOLDER, "iMovie"])
-        ctx.finder.open_app("iMovie", parent_title="iMovie", app_process_name="iMovie",
-                            timeout=60.0, close_to_desktop_first=False)
+        ctx.finder.open_path([SYSTEM_VOLUME, "iMovie"], timeout=45.0)
+        # The folder inside has the same title, so finder helpers take the open parent for it.
+        for _ in ("folder", "application"):
+            ctx.driver.type_text("iMovie", delay=0.06)
+            ctx.sleep(1.0)
+            ctx.driver.key("super-o")
+            ctx.sleep(4.0)
         front(ctx, "Main")
         ctx.sleep(2.0)
         capture(ctx, "01-project.png")
@@ -499,13 +623,168 @@ def imovie_steps() -> tuple[journey.JourneyStep, ...]:
 
     def quit_app(ctx: journey.JourneyContext) -> str:
         ctx.driver.key("super-q")
-        ctx.driver.wait_for(lambda s: finder.is_finder_owner(s), step="imovie_quit", timeout=30.0)
+        ctx.driver.wait_for(lambda s: finder.is_finder_owner(s), step="imovie_quit", timeout=30.0,
+                            enforce_guards=False)
         return "finder"
 
     return (journey.JourneyStep("launch", launch),
             journey.JourneyStep("choose_preset", choose_preset),
             journey.JourneyStep("export", export),
             journey.JourneyStep("quit", quit_app))
+
+
+# --- Photoshop ------------------------------------------------------------------------------
+
+# Document canvas at 6.25% zoom, clear of its scroll bars; the settings dialog covers half of it.
+PHOTOSHOP_CANVAS = (69, 78, 325, 334)
+# The Amount and Radius fields reading 150 and 5.0. OCR takes this 5 for a 3.
+PHOTOSHOP_FIELDS = (232, 308, 320, 386)
+PHOTOSHOP_FIELDS_SHA256 = "db1deeb9634844ec4a3c82edad143e15aa7aecb2e225d7f26e409448266ebfb0"
+
+
+def photoshop_steps() -> tuple[journey.JourneyStep, ...]:
+    """Host frames only: Photoshop answers guest snapshots slowly while it loads and filters."""
+    def expect(ctx: journey.JourneyContext, name: str, box: tuple[int, int, int, int],
+               text: str, timeout: float) -> None:
+        deadline = ctx.clock() + timeout
+        while True:
+            seen = ocr.read_region(capture(ctx, name), box).text
+            if text.lower() in seen.lower():
+                return
+            if ctx.clock() > deadline:
+                raise RuntimeError(f"{name}: {text!r} not on screen; read {seen!r}")
+            ctx.sleep(0.5)
+
+    def launch(ctx: journey.JourneyContext) -> str:
+        ctx.finder.open_path([SYSTEM_VOLUME, APPS_FOLDER, "Adobe Photoshop 7"], timeout=45.0)
+        ctx.driver.type_text("Adobe Photoshop 7.0", delay=0.06)
+        ctx.sleep(1.0)
+        ctx.driver.key("super-o")
+        expect(ctx, "01-color-settings.png", (69, 60, 571, 226), "Color settings", 90.0)
+        ctx.driver.key("return")        # No: keep the default colour settings
+        ctx.sleep(4.0)
+        return "ready"
+
+    def open_image(ctx: journey.JourneyContext) -> str:
+        ctx.driver.key("super-o")
+        expect(ctx, "02-open.png", (57, 80, 580, 330), "All Readable Documents", 30.0)
+        ctx.driver.key("super-d")       # Desktop: the disc is its first entry
+        ctx.sleep(1.5)
+        ctx.driver.type_text("PSBench", delay=0.06)
+        ctx.sleep(0.8)
+        ctx.driver.key("return")
+        expect(ctx, "03-disc.png", (70, 113, 274, 137), "Bench", 20.0)
+        ctx.sleep(1.0)
+        ctx.driver.key("return")
+        expect(ctx, "04-image.png", (120, 60, 315, 75), "Filter Bench", 60.0)
+        ctx.sleep(4.0)                  # the first paint of the canvas
+        ctx.state["before_sha256"] = _canvas_sha(capture(ctx, "04-image.png"))
+        return "opened"
+
+    def settings(ctx: journey.JourneyContext) -> str:
+        vnc, button = ctx.driver.vnc, ctx.session._rpc_client.input_button
+        vnc.pointer_move(285, 10)
+        ctx.sleep(0.6)
+        button(0, 1)
+        try:                            # Filter > Sharpen > Unsharp Mask...
+            for x, y in ((320, 216), (480, 216), (520, 264)):
+                ctx.sleep(1.2)
+                vnc.pointer_move(x, y)
+            ctx.sleep(0.8)
+        finally:
+            button(0, 0)
+        expect(ctx, "05-dialog.png", (152, 32, 486, 50), "Unsharp Mask", 20.0)
+        for value in ("150", "5.0", "0"):
+            ctx.driver.type_text(value, delay=0.08)
+            if value != "0":
+                ctx.driver.key("tab")
+        ctx.sleep(3.0)                  # the preview settles before the clock starts
+        frame = capture(ctx, "06-settings.png")
+        seen = hashlib.sha256(_rgb(frame).crop(PHOTOSHOP_FIELDS).tobytes()).hexdigest()
+        if seen != PHOTOSHOP_FIELDS_SHA256:
+            raise RuntimeError("Unsharp Mask does not show Amount 150 and Radius 5.0")
+        return "150/5.0/0"
+
+    def filter_image(ctx: journey.JourneyContext) -> str:
+        """Return until the canvas is painted without the dialog over it."""
+        cpu0, t0 = emulator_cpu_seconds(ctx), ctx.clock()
+        ctx.driver.key("return")
+        changes: list[list[Any]] = []
+        while ctx.clock() - t0 < 120.0:
+            frame = capture(ctx, "07-progress.png")
+            now, sha = round(ctx.clock() - t0, 3), _canvas_sha(frame)
+            if not changes or changes[-1][1] != sha:
+                changes.append([now, sha])
+            # Done when the last change is not the frame Return was pressed on and has held 3 s.
+            elif len(changes) > 1 and now - changes[-1][0] > 3.0:
+                break
+            ctx.sleep(0.05)
+        else:
+            raise RuntimeError(f"the filtered canvas did not settle: {changes}")
+        ctx.state.update(wall_s=changes[-1][0], canvas_changes=changes,
+                         after_sha256=changes[-1][1])
+        # Includes the 3 s settle, so it is an upper bound.
+        ctx.state["cpu_s_max"] = round(emulator_cpu_seconds(ctx) - cpu0, 3)
+        capture(ctx, "08-filtered.png")
+        if ctx.state["after_sha256"] == ctx.state["before_sha256"]:
+            raise RuntimeError("the filter left the canvas unchanged")
+        return f"{ctx.state['wall_s']}s"
+
+    def quit_app(ctx: journey.JourneyContext) -> str:
+        ctx.driver.key("super-q")
+        ctx.sleep(2.0)
+        capture(ctx, "09-quit.png")
+        ctx.driver.key("super-d")       # Don't Save
+        ctx.driver.wait_for(lambda s: finder.is_finder_owner(s), step="photoshop_quit",
+                            timeout=60.0, enforce_guards=False)
+        return "finder"
+
+    return (journey.JourneyStep("launch", launch),
+            journey.JourneyStep("open_image", open_image),
+            journey.JourneyStep("settings", settings),
+            journey.JourneyStep("filter", filter_image),
+            journey.JourneyStep("quit", quit_app))
+
+
+def _canvas_sha(path: Path) -> str:
+    return hashlib.sha256(_rgb(path).crop(PHOTOSHOP_CANVAS).tobytes()).hexdigest()
+
+
+# --- Fractal Carbon -------------------------------------------------------------------------
+
+def fractal_steps() -> tuple[journey.JourneyStep, ...]:
+    """The application renders on launch and prints its own time and rate in the window title."""
+    def launch(ctx: journey.JourneyContext) -> str:
+        ctx.finder.open_path([fractal.VOLUME_NAME], timeout=45.0)
+        ctx.driver.type_text("AltiVec", delay=0.06)
+        ctx.sleep(1.0)
+        ctx.driver.key("super-o")
+        snap = ctx.driver.wait_for(lambda s: fractal._find_render_window(s) is not None,
+                                   step="fractal_render", timeout=180.0, poll=0.5,
+                                   enforce_guards=False)
+        elapsed, mflops = fractal._find_render_window(snap)[1]
+        frame = capture(ctx, "01-render.png")
+        ctx.state.update(guest_elapsed_s=elapsed, mflops=mflops,
+                         canvas=fractal.compute_canvas_digest(frame))
+        return f"{mflops} MFlops"
+
+    def quit_app(ctx: journey.JourneyContext) -> str:
+        ctx.driver.key("super-q")
+        ctx.driver.wait_for(lambda s: finder.is_finder_owner(s), step="fractal_quit",
+                            timeout=30.0, enforce_guards=False)
+        return "finder"
+
+    return (journey.JourneyStep("render", launch), journey.JourneyStep("quit", quit_app))
+
+
+@contextlib.contextmanager
+def fractal_media(disk: Path) -> Iterator[tuple[Path, Path]]:
+    """A private disk clone with CarbonLib 1.6, and a disc holding the application."""
+    with tempfile.TemporaryDirectory(prefix="ns-bench-fractal-") as work:
+        clone, disc = Path(work) / "system-cl16.dsk", Path(work) / "fractal-carbon.img"
+        fractal.prepare_carbonlib16_disk(disk, fractal.DEFAULT_CARBONLIB_BIN, clone)
+        fractal.stage_fractal_disc(fractal.DEFAULT_FRACTAL_HQX, disc)
+        yield clone, disc
 
 
 def stream_hashes(path: Path, *codec: str) -> list[str]:
@@ -549,27 +828,51 @@ def loadgate(*args: str, log: Path) -> str:
 
 
 VERIFIERS = {"finder-copy": verify_finder_copy, "itunes": verify_itunes, "imovie": verify_imovie}
-WORKLOADS = ("startup", "finder-copy", "speedometer", "macbench", "cinebench", "imovie")
+# workload -> (disk asset, disc asset) in tools/assets.toml
+MEDIA: dict[str, tuple[str, str | None]] = {
+    "startup": ("disk-bench-clean", None),
+    "finder-copy": ("disk-bench-clean", None),
+    "speedometer": ("disk-bench-clean", "disc-bench-speedometer"),
+    "macbench": ("disk-bench-macbench5", "disc-macbench5"),
+    "cinebench": ("disk-bench-clean", "disc-bench-cinebench"),
+    "itunes": ("disk-bench-apps", "disc-bench-itunes"),
+    "imovie": ("disk-bench-apps", None),
+    "photoshop": ("disk-ata-921-photoshop", "disc-bench-photoshop"),
+    "fractal": ("disk-apps-922", None),
+}
+WORKLOADS = tuple(MEDIA)
 
 
-def build_spec(workload: str, disc: Path | None, disc_volume: str) -> app_runner.AppWorkloadSpec:
+def build_spec(workload: str, disc: Path | None, disc_volume: str,
+               env_extra: dict[str, str] | None = None) -> app_runner.AppWorkloadSpec:
     env = {"NS_M18_GUEST_VM_OFF": "0", "NS_UI_AUTH": "1", "NS_SDL_HIDE_WINDOW": "1"}
     if disc is not None:
         env.update(NS_M18_ATAPI_DEVICE="1", NS_M18_ATAPI_IMAGE=str(disc))
+    if workload == "fractal":
+        env["NS_ALTIVEC_FALLBACK_CENSUS"] = "1"     # on in every published Fractal figure
+    env.update(env_extra or {})
     screen = {"macbench": "win/800/600", "imovie": "win/1024/768"}.get(workload, "win/640/480")
     steps: Callable[[], tuple[journey.JourneyStep, ...]] = {
         "startup": tuple,       # run_startup drives the boot itself
         "finder-copy": finder_copy_steps,
         "speedometer": lambda: speedometer_steps(disc_volume),
         "macbench": macbench_steps,
+        "itunes": itunes_steps,
         "imovie": imovie_steps,
         "cinebench": cinebench_steps,
+        "photoshop": photoshop_steps,
+        "fractal": fractal_steps,
     }[workload]
+    profile, args = PROFILE, ("--screen", screen)
+    if workload == "imovie":
+        profile, args = IMOVIE_PROFILE, (*args, "--mousebus", "adb")
+    elif workload == "fractal":
+        profile = fractal.PROFILE       # what the published figures used
     return app_runner.AppWorkloadSpec(
-        name=f"bench-{workload}", profile=PROFILE, runner_name="bench_suite",
-        extra_env=env, emulator_args=("--screen", screen),
+        name=f"bench-{workload}", profile=profile, runner_name="bench_suite",
+        extra_env=env, emulator_args=args,
         journey_builder=lambda: journey.JourneySpec(
-            f"bench-{workload}", (journey.JourneyStep("attach_rpc", attach_rpc), *steps()), PROFILE),
+            f"bench-{workload}", (journey.JourneyStep("attach_rpc", attach_rpc), *steps()), profile),
         post_run_verifier=VERIFIERS.get(workload),
     )
 
@@ -578,23 +881,31 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workload", choices=WORKLOADS)
-    ap.add_argument("--disk", type=Path, required=True, help="source system disk (cloned per run)")
-    ap.add_argument("--disc", type=Path, help="read-only optical image")
+    ap.add_argument("--disk", type=Path, help="source system disk (cloned per run); "
+                    "default: the workload's asset in tools/assets.toml")
+    ap.add_argument("--disc", type=Path, help="read-only optical image; default as for --disk")
     ap.add_argument("--disc-volume", default="Speedometer")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--measure", action="store_true")
+    ap.add_argument("--env", action="append", default=[], metavar="K=V",
+                    type=lambda v: tuple(v.split("=", 1)), help="extra emulator environment")
     ap.add_argument("--timeout", type=int, default=600)
     args = ap.parse_args(argv)
     if args.measure and os.environ.get("NS_BOOT_ADMITTED") != "exclusive":
         ap.error("--measure must run under tools/ns-host-lease exclusive --measurement")
+
+    disk_asset, disc_asset = MEDIA[args.workload]
+    args.disk = args.disk or app_runner.resolve_disk_asset(disk_asset)
+    if args.disc is None and disc_asset:
+        args.disc = app_runner.resolve_disk_asset(disc_asset)
 
     worst = 0
     for n in range(1, args.runs + 1):
         out = args.out / f"{args.workload}-{n:02d}"
         out.mkdir(parents=True, exist_ok=False)
         extra: dict[str, Any] = {"workload": args.workload, "run": n,
-                                 "timing": "UNQUALIFIED", "disk": str(args.disk)}
+                                 "timing": "UNQUALIFIED", "disk": str(args.disk), "env": dict(args.env)}
         gate_log = out / "loadgate.log"
         if args.measure:
             loadgate("wait", log=gate_log)
@@ -603,9 +914,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.workload == "startup":
             result = run_startup(out, args.disk, args.disc, extra, args.timeout)
         else:
-            result = app_runner.run_app_workload(
-                build_spec(args.workload, args.disc, args.disc_volume), out,
-                source_disk=args.disk, timeout=args.timeout, extra_result_fields=extra)
+            media = (fractal_media(args.disk) if args.workload == "fractal"
+                     else contextlib.nullcontext((args.disk, args.disc)))
+            with media as (disk, disc):
+                result = app_runner.run_app_workload(
+                    build_spec(args.workload, disc, args.disc_volume, extra["env"]), out,
+                    source_disk=disk, timeout=args.timeout, extra_result_fields=extra)
         if args.measure:
             result["load_post"] = loadgate("sample", "--phase", "post", log=gate_log)
             result["timing"] = "MEASURED"

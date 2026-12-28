@@ -34,17 +34,15 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 from sse2e import vnc as vnc_mod
 
-from sheeplib.dumps import dumps_root  # noqa: E402
 from sse2e import fast_path, ocr, session  # noqa: E402
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
 
 SLOT_BOOT = REPO_ROOT / "SheepShaver" / "tools" / "ss-slot-boot.sh"
 SLOTS_ROOT = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
 
-DEFAULT_DISK = (
-    dumps_root() / "pr8-disk-dma-qual/run-20261209-081803/mwdma/installed.dsk"
-)
-DEFAULT_CD = dumps_root() / "pr8-campaign/classic-bench-cd.cdr"
+BENCH_MEDIA = Path("/Users/Shared/macemu/bench-media")
+DEFAULT_DISK = Path("/Users/Shared/macemu/macos922-import-source.dsk")
+DEFAULT_CD = BENCH_MEDIA / "classicbench-cinebench-2003.cdr"
 DEFAULT_SIT = Path("/Users/Shared/macemu/cinebench_2003.sit")
 
 CASTLE_CROP = (320, 145, 620, 450)

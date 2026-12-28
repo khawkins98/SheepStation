@@ -301,6 +301,52 @@ extended sequential-base XLATE coalescing (`NS_JIT_SEQ_SPAN_EXT`), self-loop CR 
   `website/compare.html` are preserved until a full quiet-host Mac OS 9.2.2 `v02.28` sweep is run.
   Full details live in [DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md).
 
+## Repeating the suite
+
+[`run_bench_suite.py`](../SheepShaver/e2e/run_bench_suite.py) drives the Mac OS 9.2.2 rows. It clones
+its disk for every run, waits for a quiet host and records the load, the JIT fast path, system errors
+and shutdown. A copy, export or encode that does not match its reference fails.
+
+```sh
+cd SheepShaver
+tools/ns-host-lease exclusive --measurement --purpose bench -- \
+  e2e/.venv/bin/python e2e/run_bench_suite.py startup --runs 3 --measure --out /tmp/bench
+```
+
+| Workload | Disk and disc ([`assets.toml`](../SheepShaver/tools/assets.toml)) | Timed interval or score |
+|---|---|---|
+| `startup` | `disk-bench-clean` | Emulator process start to Finder, then Control Strip |
+| `finder-copy` | `disk-bench-clean` | Command-D until the copy dialog closes |
+| `speedometer` | `disk-bench-clean`, `disc-bench-speedometer` | Scores in `05-all-done.png` and `06-results.png` |
+| `macbench` | `disk-bench-macbench5`, `disc-macbench5` | Scores in `04-scores.png` |
+| `cinebench` | `disk-bench-clean`, `disc-bench-cinebench` | Click to first printed score, and the score |
+| `itunes` | `disk-bench-apps` | Click to encode until the progress panel shows the finished song |
+| `imovie` | `disk-bench-apps` | Save to the first visible return of the main window |
+| `photoshop` | `disk-ata-921-photoshop`, `disc-bench-photoshop` | Unsharp Mask 150%, 5 px, 0: Return until the canvas holds its final paint |
+| `fractal` | `disk-apps-922`; the runner builds the disc | MFlops from the window title, vector counter on |
+
+Without `--measure` a run only checks that the workload completes. Its result says
+`timing: UNQUALIFIED`, and its times must not be published. Read scores from the screenshots: the
+runner does not OCR them.
+
+`imovie` boots the `newworld-e2e-v0228` profile. iMovie 2.0.1 hangs at launch with the product
+profile's ATI display settings. `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain
+the correctness runners for those two applications.
+
+`disk-bench-apps` holds a prepared state. iTunes is set to 160 kbps MP3, with `Fixture` in its library
+and "Play songs while importing" off. The iMovie project `Synthetic DV` has the clip on its timeline.
+Shut the guest down cleanly after any change to the disk, then update its hash in `assets.toml`.
+
+The iMovie clip is synthetic. FFmpeg 8.1.2 rebuilds it byte for byte (`Fixture.dv` sha256
+`a4e23e9b9d536d9b1a67f47067843a207a31c997598ec64d91a39ab1f4b64026`):
+
+```sh
+ffmpeg -f lavfi -i 'testsrc2=size=720x480:rate=30000/1001' \
+  -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 5 -map_metadata -1 -vf 'setsar=8/9' \
+  -pix_fmt yuv411p -c:v dvvideo -threads:v 1 -c:a pcm_s16le -ac 2 -fflags +bitexact 'Clip A.mov'
+ffmpeg -i 'Clip A.mov' -map 0:v:0 -map 0:a:0 -c:v copy -c:a pcm_s16le -f dv Fixture.dv
+```
+
 ## December 21 iMovie retest
 
 On [9e12cfb6](https://github.com/khawkins98/SheepStation/commit/9e12cfb6c10e9529d6d2072496572bc1252b3cad),

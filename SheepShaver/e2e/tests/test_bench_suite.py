@@ -72,7 +72,29 @@ def test_measure_refuses_without_the_exclusive_lease(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("workload", bench.WORKLOADS)
-def test_every_workload_is_vm_on_on_the_product_profile(workload):
+def test_every_workload_is_vm_on_on_its_published_profile(workload):
     spec = bench.build_spec(workload, None, "")
-    assert spec.profile == "newworld-native-product-v0228"
+    # iMovie hangs on the product profile (see IMOVIE_PROFILE); Fractal keeps its own runner's.
+    assert spec.profile == ("newworld-e2e-v0228" if workload in ("imovie", "fractal")
+                            else "newworld-native-product-v0228")
     assert spec.extra_env["NS_M18_GUEST_VM_OFF"] == "0"
+
+
+def test_media_this_suite_added_are_optional_assets():
+    from sheeplib import assets
+
+    specs, _ = assets.load_manifest()
+    for media in bench.MEDIA.values():
+        for name in filter(None, media):
+            # The rest are standing media other lanes already require.
+            assert specs[name].optional == ("bench" in name), name
+
+
+def test_copy_dialog_is_seen_where_it_overlaps_the_desktop():
+    before = Image.new("RGB", (640, 480), (90, 90, 150))
+    during = before.copy()
+    during.paste((221, 221, 221), (175, 72, 466, 185))      # dialog bounds from a real run
+    after = before.copy()
+    after.paste((0, 0, 0), (20, 70, 130, 135))              # the new folder's icon
+    assert bench.copy_dialog_open(before, during)
+    assert not bench.copy_dialog_open(before, after)
