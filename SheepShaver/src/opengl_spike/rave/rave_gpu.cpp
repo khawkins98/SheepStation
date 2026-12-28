@@ -67,10 +67,42 @@ std::map<uint32, SDL_GPUGraphicsPipeline *> pipelines;
 // Flushes to retry when a pipeline or sampler cannot be made. After that the
 // batches that need it are dropped: the driver may never accept the state, and
 // holding it would stop everything else its target draws. Counted by state,
-// not by target, so good flushes in between do not renew the retries; making
-// the object is still tried each time, and success forgets the count.
+// not by target, so good flushes in between do not renew the retries.
 constexpr int kMaxStateFailures = 3;
-std::map<uint32, int> pipeline_failures, sampler_failures;
+// A state given up on is tried again, silently, once in this many uses, so a
+// driver that recovers gets it back without every frame paying for the attempt.
+constexpr uint32 kRefusedRetryInterval = 1024;
+
+struct Refusal {
+	int failures = 0;			// Stops at kMaxStateFailures + 1: given up
+	uint32 skipped = 0;			// Uses since the last attempt after that
+};
+std::map<uint32, Refusal> pipeline_refusals, sampler_refusals;
+
+// False, setting give_up, when making 'key' is not to be tried this time
+bool worth_trying(std::map<uint32, Refusal> &refusals, uint32 key, bool &give_up)
+{
+	const auto i = refusals.find(key);
+	if (i == refusals.end() || i->second.failures <= kMaxStateFailures)
+		return true;
+	if (++i->second.skipped < kRefusedRetryInterval) {
+		give_up = true;
+		return false;
+	}
+	i->second.skipped = 0;
+	return true;
+}
+
+void refused(std::map<uint32, Refusal> &refusals, uint32 key, const char *what, bool &give_up)
+{
+	Refusal &r = refusals[key];
+	if (r.failures <= kMaxStateFailures) {
+		r.failures++;
+		fprintf(stderr, "RAVE: %s %#x failed%s: %s\n", what, key,
+		        r.failures > kMaxStateFailures ? ", dropping what needs it" : "", SDL_GetError());
+	}
+	give_up |= r.failures > kMaxStateFailures;
+}
 
 const SDL_GPUTextureFormat COLOR_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;	// 0xAARRGGBB as a little-endian word
 const SDL_GPUTextureFormat DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
@@ -220,7 +252,7 @@ bool init()
 	return true;
 }
 
-// Sets give_up when it cannot be made and is not worth another retry
+// Sets give_up when it cannot be made and its batch is not worth keeping
 SDL_GPUSampler *sampler_for(const State &s, bool &give_up)
 {
 	const uint32 sample = (s.sample & SAMPLE_GIVEN) ? s.sample : s.filter ? (uint32)SAMPLE_MIN_LINEAR : 0;
@@ -230,6 +262,8 @@ SDL_GPUSampler *sampler_for(const State &s, bool &give_up)
 	std::map<uint32, SDL_GPUSampler *>::iterator i = samplers.find(key);
 	if (i != samplers.end())
 		return i->second;
+	if (!worth_trying(sampler_refusals, key, give_up))
+		return NULL;
 
 	SDL_GPUSamplerCreateInfo si;
 	SDL_zero(si);
@@ -243,10 +277,9 @@ SDL_GPUSampler *sampler_for(const State &s, bool &give_up)
 	si.max_lod = (float)max_level;
 	SDL_GPUSampler *p = SDL_CreateGPUSampler(device, &si);
 	if (!p) {
-		fprintf(stderr, "RAVE: sampler %#x failed: %s\n", key, SDL_GetError());
-		give_up |= ++sampler_failures[key] > kMaxStateFailures;
+		refused(sampler_refusals, key, "sampler", give_up);
 	} else {
-		sampler_failures.erase(key);
+		sampler_refusals.erase(key);
 		samplers[key] = p;
 	}
 	return p;
@@ -286,6 +319,8 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool &give_up)
 	std::map<uint32, SDL_GPUGraphicsPipeline *>::iterator i = pipelines.find(key);
 	if (i != pipelines.end())
 		return i->second;
+	if (!worth_trying(pipeline_refusals, key, give_up))
+		return NULL;
 
 	static const SDL_GPUCompareOp ops[9] = {
 		SDL_GPU_COMPAREOP_ALWAYS, SDL_GPU_COMPAREOP_LESS, SDL_GPU_COMPAREOP_EQUAL, SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
@@ -357,10 +392,9 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s, bool &give_up)
 
 	SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(device, &ci);
 	if (!p) {
-		fprintf(stderr, "RAVE: pipeline %#x failed: %s\n", key, SDL_GetError());
-		give_up |= ++pipeline_failures[key] > kMaxStateFailures;
+		refused(pipeline_refusals, key, "pipeline", give_up);
 	} else {
-		pipeline_failures.erase(key);
+		pipeline_refusals.erase(key);
 		pipelines[key] = p;
 	}
 	return p;
