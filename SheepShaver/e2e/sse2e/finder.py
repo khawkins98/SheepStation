@@ -1698,9 +1698,9 @@ def open_app(
 ) -> uidump.Snapshot:
     """Launch an application from Finder and converge on a live ``Snapshot`` predicate.
 
-    Never sleeps after ``Cmd-O``. Waits via ``waits`` + ``guards`` until either
-    the named application window appears (``window_title`` / ``title_contains``)
-    or ``foreground_process`` / a non-Finder window confirms launch.
+    Never sleeps after ``Cmd-O``. Require the target foreground process or,
+    without owner snapshots, a new window and fresh target app event.
+    A requested window title is an additional condition in either case.
     """
     if window_title is not None and title_contains is not None:
         raise ValueError("pass window_title or title_contains, not both")
@@ -1787,18 +1787,16 @@ def open_app(
                 require_finder=False,
             ):
                 return False
-            owner = getattr(snap, "foreground_process", None)
-            if owner is not None:
-                return owner.named(proc_target)
-            front = effective_front_window(snap)
-            return bool(front._d.get("ptr") and front._d["ptr"] not in before_ptrs)
 
         owner = getattr(snap, "foreground_process", None)
         if owner is not None:
             return owner.named(proc_target)
 
-        # A menu change alone could be any other launch. Require a fresh
-        # target process event when no specific window was requested.
+        # A new Finder folder can have the requested document title.
+        # Reject positive Finder evidence even if the log still names the
+        # target. A missing menu bar alone says nothing about ownership.
+        if snap.menu_bar and any(m.title == "Special" for m in snap.menu_bar.menus):
+            return False
         front = effective_front_window(snap)
         if (not front or not front.active or front.is_dialog or front.role == "desktop"
                 or not front._d.get("ptr") or front._d["ptr"] in before_ptrs or ctx.log_fn is None):

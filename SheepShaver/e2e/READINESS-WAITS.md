@@ -227,8 +227,10 @@ is the measurement), `RESTORE` (section 5), and `EVID`/`POSTREADY` (no verdict d
 
 The historical counts above describe the original survey. Track current
 dispatch sites in the [migration ledger](../../docs/dev/FINDER-AUTOMATION-INVENTORY.md).
-The type-to-select interval is still input pacing. The cooperative read
-cannot acknowledge selection across views. The extra pre-Open observation
+The type-to-select interval is still input pacing. The [passive memory read](AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
+runs by default on eligible guarded Opens. It records a comparison once.
+It cannot replace input pacing, trigger a retry or prove a launch. The
+optional Guest Agent query is separate. The pre-Open guard
 checks the parent WindowPtr, foreground process when qualified, freshness
 and absence of blockers. A blank zero-area utility turn can consume the
 remaining budget waiting for the original parent. No conflicting parent
@@ -240,3 +242,9 @@ Preserve Finder spatial restoration, key pacing, timed document Open,
 playback intervals and reference-system controls. A process, active new
 window, live control, frame or stopped-disk receipt must still show the
 effect. A matching selection never establishes success.
+
+For `finder.open_app`, a matching window title alone cannot distinguish
+a document from a Finder folder. If the snapshot lacks a foreground
+process, require a new active window and a target application event
+after Open. Finder's Special menu vetoes that fallback. A caller without
+either an owner or a fresh application log cannot confirm launch.

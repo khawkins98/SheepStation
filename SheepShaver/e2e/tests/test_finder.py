@@ -1308,7 +1308,36 @@ def test_blank_utility_needs_fresh_original_parent_before_open(tmp_path):
     assert driver.vnc.events == [("type", "Folder", 0.06), ("key", "super-o")]
 
 
-def test_new_document_can_share_boot_volume_title(tmp_path):
+@pytest.mark.parametrize("event,menus", [
+    ("SimpleText", ["File", "Special"]),
+    ("Finder", ["File", "Edit"]),
+    ("Wrong", ["File", "Edit"]),
+    (None, ["File", "Edit"]),
+])
+@pytest.mark.parametrize("title", [{"window_title": "untitled"}, {"title_contains": "untit"}])
+def test_unqualified_matching_title_needs_fresh_app_evidence(tmp_path, event, menus, title):
+    clock = FakeClock()
+    parent = _win("Applications", ptr="0x1")
+    candidate = _snap([_win("untitled", ptr="0x3")], ticks=3, menus=menus)
+    candidate.foreground_process = None
+    log = ["[APP] frontApp='SimpleText' modal=0 win=0x3 title='untitled' ticks=1"]
+    driver = FakeDriver([_snap([parent], ticks=1), _snap([parent], ticks=2), candidate],
+                        clock=clock, log_fn=lambda: "\n".join(log))
+
+    def key(name):
+        assert name == "super-o"
+        if event:
+            log.append(f"[APP] frontApp='{event}' modal=0 win=0x3 title='untitled' ticks=3")
+
+    driver.vnc.key = key
+    with pytest.raises(finder.FinderOpenError):
+        finder.open_app(driver, "SimpleText", parent_title="Applications", **title,
+                        select_settle=0, artifacts_dir=tmp_path, timeout=1,
+                        clock=clock, sleep=clock.sleep)
+
+
+@pytest.mark.parametrize("title", [{}, {"window_title": "untitled"}, {"title_contains": "untit"}])
+def test_new_document_can_share_boot_volume_title(tmp_path, title):
     clock = FakeClock()
     parent = _win("Applications", ptr="0x1")
     volume = _win("untitled", index=1, active=False, ptr="0x2")
@@ -1324,7 +1353,7 @@ def test_new_document_can_share_boot_volume_title(tmp_path):
         assert name == "super-o"
         log.append("[APP] frontApp='SimpleText' modal=0 win=0x3 title='untitled' ticks=3")
     driver.vnc.key = key
-    result = finder.open_app(driver, "SimpleText", parent_title="Applications",
+    result = finder.open_app(driver, "SimpleText", parent_title="Applications", **title,
                              select_settle=0, artifacts_dir=tmp_path, timeout=1,
                              clock=clock, sleep=clock.sleep)
     assert result.front_window()._d["ptr"] == "0x3"
