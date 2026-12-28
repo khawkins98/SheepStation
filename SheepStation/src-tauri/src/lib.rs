@@ -22,6 +22,7 @@ pub mod acknowledgements;
 pub mod host_services;
 pub mod hybrid_approvals;
 pub mod ipc_codegen;
+pub mod secure_json_store;
 pub mod supervisor;
 pub use supervisor::AppState;
 pub mod acceptance_cli;

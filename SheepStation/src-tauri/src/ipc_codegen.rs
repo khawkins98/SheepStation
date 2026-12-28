@@ -519,8 +519,9 @@ mod codegen {
             max_mem_mib: _, max_timeout_ms: _, allow_tiles: _,
         } = hybrid_pub;
         let HybridPolicyView {
-            store_path: _, exists: _, kill_switch_json: _, kill_switch_env_active: _,
-            kill_switch_effective: _, entries: _, trusted_publishers: _, revoked_publishers: _,
+            hybrid_enabled: _, store_path: _, exists: _, kill_switch_json: _,
+            kill_switch_env_active: _, kill_switch_effective: _, entries: _,
+            trusted_publishers: _, revoked_publishers: _,
         } = hybrid_policy;
         let HybridPendingApproval {
             vm_id: _, package_digest: _, package_id: _, has_valid_sig: _,
@@ -745,6 +746,7 @@ mod codegen {
         CommandDef { name: "set_host_webview_settings", args_ts: "{ enabled: boolean; profileId?: string | null }", result_ts: "HostWebViewSettingsView" },
         CommandDef { name: "clear_host_webview_profile", args_ts: "{ profileId: string }", result_ts: "HostWebViewSettingsView" },
         CommandDef { name: "get_hybrid_policy", args_ts: "void", result_ts: "HybridPolicyView" },
+        CommandDef { name: "set_hybrid_enabled", args_ts: "{ enabled: boolean }", result_ts: "HybridPolicyView" },
         CommandDef { name: "approve_hybrid_package", args_ts: "{ packageDigest: string; packageId: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }", result_ts: "HybridPolicyView" },
         CommandDef { name: "trust_hybrid_publisher", args_ts: "{ publisherId: string; pubkeySha256: string; trustTier: string; maxMemMib: number; maxTimeoutMs: number; allowTiles: boolean }", result_ts: "HybridPolicyView" },
         CommandDef { name: "revoke_hybrid_entry", args_ts: "{ packageDigest: string }", result_ts: "HybridPolicyView" },
@@ -1709,6 +1711,7 @@ export interface HybridPublisherPolicyView {
 }
 
 export interface HybridPolicyView {
+  hybridEnabled: boolean;
   storePath: string;
   exists: boolean;
   killSwitchJson: boolean;

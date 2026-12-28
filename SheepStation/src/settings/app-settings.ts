@@ -68,6 +68,7 @@ export interface AppHostWebViewSettingsView {
 export interface AppHybridSettingsView {
   policy: HybridPolicyView | null;
   error: string | null;
+  busy?: boolean;
 }
 
 export interface AppSettingsContext {
@@ -550,13 +551,17 @@ function renderHybridApplicationsGroup(context: AppSettingsContext): string {
   const hybrid = context.hybrid;
   if (!hybrid) return "";
   const policy = hybrid.policy;
+  const busy = Boolean(hybrid.busy);
+  const controlsDisabled = policy === null || busy;
   const badge = hybrid.error
     ? "Error"
     : policy === null
       ? "Checking..."
       : policy.killSwitchEffective
-        ? "Kill-Switch On"
-        : "Active";
+        ? "Kill Switch Active"
+        : policy.hybridEnabled
+          ? "Active"
+          : "Disabled";
 
   const killSwitchOn = Boolean(policy?.killSwitchJson);
   const envOverrideHtml = policy?.killSwitchEnvActive
@@ -666,6 +671,21 @@ function renderHybridApplicationsGroup(context: AppSettingsContext): string {
       ${errorHtml}
       <div class="form-group">
         <div class="mcp-section-bar">
+          <label for="hybrid-enabled">
+            <input type="checkbox"
+                   id="hybrid-enabled"
+                   ${policy?.hybridEnabled ? "checked" : ""}
+                   ${controlsDisabled ? "disabled" : ""}>
+            Enable Hybrid Applications
+          </label>
+          <div class="mcp-section-bar__actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="hybrid-refresh-policy" ${busy ? "disabled" : ""}>Refresh</button>
+          </div>
+        </div>
+        <p class="ss-text-muted">Off by default. Changes apply on the next Mac launch.</p>
+      </div>
+      <div class="form-group">
+        <div class="mcp-section-bar">
           <div>
             <span class="form-label">Kill-Switch</span>
             <p class="ss-text-muted">Blocks all new Hybrid Application launches immediately without rebuilding or restarting.</p>
@@ -676,10 +696,9 @@ function renderHybridApplicationsGroup(context: AppSettingsContext): string {
                     class="btn ${killSwitchOn ? "btn-secondary" : "btn-danger"} btn-sm"
                     data-action="hybrid-toggle-kill-switch"
                     data-next-state="${killSwitchOn ? "off" : "on"}"
-                    ${policy === null ? "disabled" : ""}>
+                    ${controlsDisabled ? "disabled" : ""}>
               ${killSwitchOn ? "Turn Off Kill-Switch" : "Turn On Kill-Switch"}
             </button>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="hybrid-refresh-policy">Refresh</button>
           </div>
         </div>
       </div>

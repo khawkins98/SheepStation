@@ -284,6 +284,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::host_services::set_host_webview_settings,
             commands::host_services::clear_host_webview_profile,
             commands::hybrid::get_hybrid_policy,
+            commands::hybrid::set_hybrid_enabled,
             commands::hybrid::approve_hybrid_package,
             commands::hybrid::trust_hybrid_publisher,
             commands::hybrid::revoke_hybrid_entry,
