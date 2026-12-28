@@ -34,18 +34,19 @@ Select **one** tier (`Perfect` / `Playable` / `Ingame` / `Intro` / `Nothing`):
 
 - **ROM:** <!-- `v02.28` (Universal Mac OS 9.2.2, default) — note explicitly if non-default -->
 - **Mac OS version:** <!-- e.g., Mac OS 9.2.2 (`osVersion=0x0922`) -->
-- **Mac Memory (RAM):** <!-- e.g., 128 / 256 / 512 MB -->
+- **Mac Memory (RAM):** <!-- e.g., 64 / 128 / 256 / 512 / 768 / 1024 MB -->
 - **Virtual Memory (VM) state:**
   - [ ] Guest-controlled (`Follow Mac OS`, `NS_M18_GUEST_VM_OFF=0` / default) — guest VM **On** / **Off**
   - [ ] Hybrid / VM Off (`NS_M18_GUEST_VM_OFF=1`)
 - **GPU mode:**
+  - [ ] SheepStation Display (default), Hosted OpenGL Preview off
+  - [ ] SheepStation Display with Hosted OpenGL Preview on
   - [ ] ATI Rage 128 Pro Ps (PM4 — Metal / Automatic)
   - [ ] ATI Rage 128 Pro Ps (PM4 — CPU-only host renderer)
   - [ ] Standard Display (SW)
   - [ ] ATI Radeon R100
 - **Audio backend:**
   - [ ] SDL3 (default)
-  - [ ] SDL2
   - [ ] Disabled (`nosound true`)
   - **Audio diagnostic flags (if any):** <!-- e.g., `NS_M18_AUDIO_REFILL=0`, `NS_M18_AUDIO_NATIVE_PASSTHROUGH=1` -->
 - **Networking / other non-default prefs:** <!-- e.g., `ether slirp`, `ether vde`, `fastappletalk false`, `New Classic` -->

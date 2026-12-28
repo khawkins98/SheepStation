@@ -869,7 +869,7 @@ or campaign results here. Use `make -C SheepShaver help` for the executable targ
 | JIT ABI-vs-chain profiler accounting | `cd SheepShaver && make test-jit-dispatch-profile-native` | Same native chain workload is silent when off; armed generated entries conserve ABI + chained entries; also included by `test-jit` |
 | Interpreter determinism (default) | `cd SheepShaver && make test-opcodes` | score=100 — *but see note* |
 | Single opcode vector (JIT path) | `NS_TEST_HEX=<hex> NS_TEST_JIT=1 make test-opcodes` | — |
-| **Differential op-sweep + auto-referee** (AltiVec/FP, interp-vs-JIT via the real emulator) | `cd SheepShaver && python3 tools/jit-diff-sweep.py` | FAIL=0 (run-stamped JSONL + repros under `$NS_RUN_DIR`) |
+| **Differential op-sweep + auto-referee** (AltiVec/FP, interp-vs-JIT via the real emulator) | `cd SheepShaver && python3 tools/diagnostics/jit-diff-sweep.py` | FAIL=0 (run-stamped JSONL + repros under `$NS_RUN_DIR`) |
 | ROM harness (headless JIT exerciser) | `cd SheepShaver && make test-rom [ROM=<raw 4 MiB OldWorld ROM>]` | `[test-rom] VERDICT=PASS` (exit 0). Default ROM is asset `rom-copland-tnt`, else the old Linux CI path. Scope is every scanner block over the whole ROM ([#1948](https://github.com/khawkins98/NewSheep/issues/1948): `68912/68912` on `96CD923D`, well under 1 s; it was the first 10K blocks). `FAIL` (1) = the harness reported failures; `REFUSED` (2) = missing, unreadable, wrong-size or compressed `<CHRP-BOOT>` ROM, nothing run; `UNMEASURED` (3) = no score line, 120 s watchdog, or a clean score whose scan printed `STOPPED SHORT`. Only exit 0 is a pass ([#1893](https://github.com/khawkins98/NewSheep/issues/1893)) |
 | Heartbeat warning/format regression | `cd SheepShaver && make test-heartbeat` | all synthetic rule checks pass |
 | VDE endpoint replacement | `cd SheepShaver && make test-vde-reconnect` | Real libvdeplug initial send, two classified switch losses, bounded retries, explicit host-generation reset/reopen, exact four-open/four-close ownership, and bounded probe exit. This is host transport evidence, not guest traffic; URL plugins require restart after loss because their open has no bounded contract. |
@@ -1131,8 +1131,8 @@ green-light progress built on a lie.
 
 The faithful fix for [#101](https://github.com/khawkins98/NewSheep/issues/101) is the CFM continuation running and publishing NameRegistryLib in
 the producer's CFM store S. The acceptance gate therefore checks for a NameRegistryLib
-entry in CFM store S (`make cfm-contract-gate`, `tools/cfm-contract-gate.sh`,
-`docs/archive/2026-07/planning/newsheep/2026-07-01-cfm-publish-contract.md`). The poke forges downstream
+entry in CFM store S (`make cfm-contract-gate`, `SheepShaver/tools/core/cfm-contract-gate.sh`,
+[archived contract](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-07/planning/newsheep/2026-07-01-cfm-publish-contract.md)). The poke forges downstream
 and never writes a store-S entry — it cannot green this gate.
 
 **General rule: choose an acceptance signal the faithful fix produces directly and a
@@ -1158,7 +1158,7 @@ Write the acceptance gate **before** the fix lands, so it:
 Workflow in practice:
 
 ```bash
-# Step 1: write the gate script (tools/cfm-contract-gate.sh or similar)
+# Step 1: write the gate script (SheepShaver/tools/core/cfm-contract-gate.sh or similar)
 # Step 2: confirm it's RED on the current tree (no fix yet, or with the poke on)
 make cfm-contract-gate   # -> FAIL (expected)
 # Step 3: implement the faithful fix
@@ -1256,7 +1256,7 @@ verify it; where it can't, *date* it so staleness is visible.
 | JIT correctness gate | `jit-test/run.sh` + `make test-jit` | per-change checklist #1–2 |
 | Microbench + kernels | `rom-harness/` (`jit-bench`) | checklist #3 + baseline self-check |
 | Perf numbers | `docs/BENCHMARKS.md` | re-baseline on perf changes |
-| Optimization status | `docs/planning/OPTIMIZATION-PLAN.md` | checklist #4 + dated items |
+| Optimization status | `docs/dev/OPTIMIZATION-STATUS.md` | checklist #4 + dated items |
 | This strategy | `docs/TESTING.md` | review when a tier is added/changed |
 
 ### Opt-in independent PPC differential

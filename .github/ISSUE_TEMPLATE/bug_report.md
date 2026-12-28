@@ -17,7 +17,7 @@ labels: bug
 
 - **Mac model & Apple Silicon chip:** <!-- e.g., MacBook Pro M2 Pro, Mac mini M1 -->
 - **macOS version:** <!-- e.g., macOS 26.2 (About This Mac or `sw_vers`) -->
-- **SheepStation version / build SHA:** <!-- e.g., v1.0.0-rc.1 release zip, or `git rev-parse --short HEAD` if built from source; recorded in `environment.txt` -->
+- **SheepStation version / build SHA:** <!-- e.g., v1.0.0-rc.4 release zip, or `git rev-parse --short HEAD` if built from source; recorded in `environment.txt` -->
 - **Launch path:**
   - [ ] SheepStation release app (built-in engine)
   - [ ] SheepStation development build (`pnpm dev` / `pnpm build`)
@@ -31,14 +31,14 @@ labels: bug
   - [ ] Imported Mac OS 9.2.2 system disk
   - [ ] Older Mac OS release (System 7.5-9.0.4 / OldWorld — name OS version and ROM)
 - **Additional attached media (if any):** <!-- Work Disk, Exchange Disk, Shared Folder, CD/ISO -->
-- **Mac Memory (RAM):** <!-- e.g., 64 / 128 / 256 / 512 MB -->
+- **Mac Memory (RAM):** <!-- e.g., 64 / 128 / 256 / 512 / 768 / 1024 MB -->
 - **Virtual Memory setting** (**Mac Settings -> Mac Memory -> Virtual Memory**):
   - [ ] Follow Mac OS (default)
   - [ ] On
   - [ ] Off
   - **Guest Memory control panel** (if booted): <!-- On / Off / N/A -->
 - **Non-default settings (if changed):**
-  - **Display:** <!-- ATI Rage 128 Pro Ps (default) / Standard Display / ATI Radeon R100 -->
+  - **Display:** <!-- SheepStation Display (default; say if Hosted OpenGL Preview is on) / Standard Display / ATI Rage 128 Pro / ATI Radeon R100 -->
   - **Networking:** <!-- Internet (NAT, default) / VDE Bridge / None -->
   - **System architecture:** <!-- Coherent Memory (default) / New Classic (experimental) -->
 

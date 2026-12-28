@@ -228,7 +228,7 @@ Revocation is synchronous and immediate across three levels:
    - If no other Mac in the library has `"Allow automation (MCP)"` enabled, the MCP socket listener shuts down and **unlinks `mcp.sock` and `endpoint` from disk**.
    - Updates `VmProfile.allow_mcp_automation = false` so the next launch of that Mac will omit `NS_GUEST_AGENT_ARM` / `NS_GUEST_AGENT_NONCE` (disarming the C2 agent channel; if currently running, host-side `agent_verbs` calls are immediately refused at the app MCP layer).
 4. **Turn ON per-Mac `"Allow automation (MCP)"` switch while that Mac is already running (Settings UI notice):**
-   - Because `NS_GUEST_AGENT_ARM` and `NS_GUEST_AGENT_NONCE` are immutable launch-time `MachineConfig` variables, toggling `"Allow automation (MCP)"` ON for an already-running Mac starts/enables the host-side MCP tools immediately, while the Settings UI informs the user that **host-side MCP tools activate immediately, whereas Guest Agent verbs (C2) require restarting that Mac**.
+   - Because `NS_GUEST_AGENT_ARM` and `NS_GUEST_AGENT_NONCE` are immutable launch-time `MachineConfig` variables, toggling `"Allow automation (MCP)"` ON for an already-running Mac starts/enables the host-side MCP tools immediately, while the Settings UI informs the user that **host-side MCP tools activate immediately, whereas Guest Agent verbs (C2) require Shut Down and Start** (a Restart keeps the same emulator process; foreground `ui_snapshot` detail and `process_list` are launch-time settings too).
 
 ---
 

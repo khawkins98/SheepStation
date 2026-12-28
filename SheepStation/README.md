@@ -803,9 +803,13 @@ explicit consent.
   call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
   Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation
   (MCP)** off disconnects active sessions immediately.
-- **Optional Guest Agent component:** Host-side MCP tools activate immediately if toggled on while a
-  Mac is running, while **SheepStation Agent** (opt-in in Guest Tools, unchecked by default) arms at
-  the next Restart of that Mac (`NS_GUEST_AGENT_ARM=1`). To remove the agent from Mac OS 9, delete
+- **Turning automation on while a Mac is running:** Screenshots, input and most other host-side
+  tools work immediately. **SheepStation Agent** actions, the process list (`process_list`) and
+  foreground window details (`ui_snapshot`) need settings that are applied when the Mac starts. Choose
+  **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
+  process keeps running.
+- **Optional Guest Agent component:** **SheepStation Agent** is unchecked by default in Guest Tools.
+  To remove the agent from Mac OS 9, delete
   `SheepStation Agent` from `System Folder:Startup Items` or run **Setup Agent** and choose **Remove**.
 
 ## Common remedies
