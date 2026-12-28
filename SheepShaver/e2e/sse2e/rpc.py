@@ -7,6 +7,7 @@ tests; richer SheepStation RPC replies remain in its Rust client.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -295,6 +296,83 @@ class RpcClient:
                 raise RpcError(f"RPC peer closed with {size - len(chunks)} bytes outstanding")
             chunks.extend(chunk)
         return bytes(chunks)
+
+    def diagnostic_read(self, address: int, length: int, *, deadline: float) -> bytes:
+        """Developer-only method 15 on an existing, exclusively used RPC stream.
+
+        Supply an absolute monotonic deadline. The caller owns lease validation,
+        address provenance and the total budget across reads. Never log the payload.
+        """
+        if (type(address) is not int or type(length) is not int or not 1 <= length <= 1024
+                or address < 0 or address + length > 1 << 32):
+            raise ValueError("diagnostic read requires a nonwrapping uint32 span of 1..1024 bytes")
+        if type(deadline) not in (int, float) or not math.isfinite(deadline):
+            raise ValueError("diagnostic read requires a finite monotonic deadline")
+
+        stream = self._stream
+        previous = stream.gettimeout()
+
+        def remaining() -> float:
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise RpcTimeoutError("diagnostic read deadline expired")
+            return min(previous, budget) if previous is not None else budget
+
+        def exact(count: int) -> bytes:
+            # One deadline across fragments, including the final ACK. Never
+            # allocate based on a length supplied by the emulator.
+            data = bytearray()
+            while len(data) < count:
+                stream.settimeout(remaining())
+                chunk = stream.recv(count - len(data))
+                if not chunk:
+                    raise RpcRefusalError("short diagnostic read reply")
+                data.extend(chunk)
+            return bytes(data)
+
+        def word() -> int:
+            return struct.unpack("!i", exact(4))[0]
+
+        request = struct.pack("!iiiIiIi", RPC_MESSAGE_START, METHOD_READ_MEMORY,
+                              RPC_TYPE_UINT32, address, RPC_TYPE_UINT32, length, RPC_MESSAGE_END)
+        stream.settimeout(remaining())
+        complete = False
+        try:
+            stream.sendall(request)
+            marker = word()
+            if marker == RPC_MESSAGE_FAILURE:
+                raise RpcRefusalError("diagnostic read disabled or refused")
+            if marker != RPC_MESSAGE_REPLY:
+                raise RpcRefusalError("expected diagnostic read REPLY")
+            tag = word()
+            # Unmapped memory produces an empty REPLY, END, ACK on a live
+            # connection. A disabled method instead terminates the peer.
+            if tag == RPC_MESSAGE_END:
+                if word() != RPC_MESSAGE_ACK:
+                    raise RpcRefusalError("empty diagnostic read missing ACK")
+                complete = True
+                raise RpcUnavailableError("diagnostic read unavailable", method=METHOD_READ_MEMORY)
+            if tag != RPC_TYPE_ARRAY or word() != RPC_TYPE_CHAR or word() != length:
+                raise RpcRefusalError("diagnostic read expected exact CHAR array length")
+            payload = exact(length)
+            if word() != RPC_MESSAGE_END or word() != RPC_MESSAGE_ACK:
+                raise RpcRefusalError("diagnostic read missing END or ACK")
+            complete = True
+            remaining()
+            return payload
+        except RpcError:
+            raise
+        except TimeoutError:
+            raise RpcTimeoutError("diagnostic read timed out") from None
+        except OSError:
+            raise RpcError("diagnostic read transport failed") from None
+        finally:
+            # A partial response has no safe resynchronization marker: the
+            # apparent END/ACK could itself be guest bytes.
+            if complete:
+                stream.settimeout(previous)
+            else:
+                stream.close()
 
     def invoke_int32_many(self, method: int, values: Sequence[int]) -> None:
         """Send zero or more ``RPC_TYPE_INT32`` arguments and await ``RPC_MESSAGE_ACK``."""
