@@ -179,8 +179,8 @@ For the VM-on recipe arm, quote the full `RATE` line produced by `SheepShaver/to
 
 ## 7. RC4 release checklist
 
-**RC4 is pending while this list has unticked boxes:** it is not tagged, and every unticked live
-check is open. Tick boxes here as they pass; after the release, reset the list for the next one.
+**RC4 is pending while this checklist has unticked boxes.** It is not tagged yet, and each live check
+is open until its result is in the release PR. Tick the boxes here once RC4 has shipped.
 
 Tagging, publishing and deploying the website each need the maintainer's explicit go-ahead. Agents
 prepare and check, then stop. Run every live check on the final commit; a check that did not run is
