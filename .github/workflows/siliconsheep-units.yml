@@ -101,7 +101,7 @@ jobs:
       # #1345). runner.temp is unique per instance, so pin dest there.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.12.1
+          version: 10.34.10
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -171,7 +171,7 @@ jobs:
       # See the `units` job above for why `dest` is pinned here.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 10.12.1
+          version: 10.34.10
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
