@@ -1058,8 +1058,27 @@ def click_window(vnc, snap: "Snapshot", win: "Window") -> tuple[int, int]:
 FINDER_SELECT_SETTLE = 2.0
 
 
+def _confirm_open_context(dump_dir, before, deadline):
+    """Repeat the qualified owner read after typing. Never retry a focus change."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Finder selection exhausted the caller deadline before Open")
+    after = retry_unavailable(dump_dir, timeout=remaining)
+    old, new = before.front_window(), after.front_window()
+    if (not qualified_finder_owner(after)
+            or before.foreground_process.psn != after.foreground_process.psn
+            or not after.nonce or after.nonce == before.nonce
+            or _ticks(after) is None or _ticks(before) is None or _ticks(after) < _ticks(before)
+            or not old or not new or not new.active or not new.visible or new.is_dialog
+            or not old._d.get("ptr") or old._d["ptr"] != new._d.get("ptr")
+            or old.title != new.title):
+        raise AssertionError(f"Finder open refused: stale or changed keyboard context {old!r} -> {new!r}")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Finder focus check exhausted the caller deadline before Open")
+
+
 def finder_open(vnc, name: str, *, select_settle: float = FINDER_SELECT_SETTLE,
-                decision_deadline: float | None = None) -> None:
+                decision_deadline: float | None = None, before_open=None) -> None:
     """Type-to-select `name` on the Finder desktop / in the front folder, then Command-O.
 
     Fire-and-forget: it does NOT confirm anything opened. Prefer `finder_open_and_wait`,
@@ -1090,6 +1109,8 @@ def finder_open(vnc, name: str, *, select_settle: float = FINDER_SELECT_SETTLE,
             time.sleep(min(0.06, remaining()))
         time.sleep(min(select_settle, remaining()))
         remaining()
+    if before_open is not None:
+        before_open()
     vnc.key("super-o", **dispatch_kwargs)
 
 
@@ -1380,8 +1401,10 @@ def _finder_open_reissuing(vnc, dump_dir, name, *, match, described, select_sett
         entry = {"issue": issue, "preSendTicks": _ticks(before),
                  "preSendState": "qualified-finder-desktop-only" if finder_desktop_only(before)
                  else "qualified-finder", "sentAtSeconds": round(time.monotonic() - started, 3)}
+        deadline = time.monotonic() + timeout
+        finder_open(vnc, name, select_settle=select_settle,
+                    before_open=lambda: _confirm_open_context(dump_dir, before, deadline))
         issues.append(entry)
-        finder_open(vnc, name, select_settle=select_settle)
         last = issue == reissue
         try:
             snap = wait_for_window(dump_dir, timeout=timeout if last else reissue_after, **match)
@@ -1565,7 +1588,9 @@ def finder_open_and_wait(vnc, dump_dir, name: str, *, window_title: str | None =
             if time.monotonic() >= deadline:
                 raise TimeoutError("Finder ownership observation exhausted the open attempt")
         if not qualified or not open_sent:
+            check = (lambda: _confirm_open_context(dump_dir, before, deadline)) if qualified else None
             finder_open(vnc, name, select_settle=select_settle,
+                        **({"before_open": check} if qualified else {}),
                         **({"decision_deadline": deadline} if decision_deadline is not None else {}))
             open_sent = True
             opens += 1

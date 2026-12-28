@@ -159,9 +159,12 @@ class Input:
 
 def navigation_snapshot(name="Finder", target=False):
     from types import SimpleNamespace
-    owner = SimpleNamespace(named=lambda expected: name == expected,
+    owner = SimpleNamespace(named=lambda expected: name == expected, psn=(0, 100),
                             type_hex="464e4452", signature_hex="4d414353")
+    front = SimpleNamespace(title="Desktop", active=True, visible=True, is_dialog=False,
+                            _d={"ptr": "0x100"})
     return SimpleNamespace(foreground_process=owner, modal_active=False,
+                           nonce=str(id(owner)), raw={"ticks": 10}, front_window=lambda: front,
                            front_window_is_dialog_record=False,
                            find=lambda **kwargs: [object()] if target else [])
 
@@ -170,7 +173,7 @@ def test_open_timeout_never_retypes_even_while_finder_still_owns_input(monkeypat
     finder = navigation_snapshot()
     editor = navigation_snapshot("SimpleText", target=True)
     requests = []
-    monkeypatch.setattr(uidump, "snapshot", lambda *a, **kw: finder)
+    monkeypatch.setattr(uidump, "snapshot", lambda *a, **kw: navigation_snapshot())
     monkeypatch.setattr(uidump.time, "sleep", lambda _: None)
 
     def observed(*args, **kwargs):
@@ -211,7 +214,7 @@ def test_document_observation_waits_for_front_without_more_open_input(monkeypatc
     ready = SimpleNamespace(find=lambda **kw: [document], modal_active=False,
                             front_window_is_dialog_record=False,
                             front_window=lambda: document)
-    samples = iter([finder, blocked, ready])
+    samples = iter([finder, navigation_snapshot(), blocked, ready])
     monkeypatch.setattr(uidump, "snapshot", lambda *a, **kw: next(samples))
     monkeypatch.setattr(uidump.time, "sleep", lambda _: None)
     vnc = Input()
