@@ -178,13 +178,6 @@ def _validate_provenance(runner: SlotRunner):
     return journey.validate_provenance(runner)
 
 
-def _open_selected(vnc: Vnc, name: str, delay: float = 3.0) -> None:
-    uidump.finder_open(vnc, name)
-    if delay > 0:
-        # PRIM settle before Cmd-O / app launch when caller owns convergence.
-        time.sleep(delay)
-
-
 def _open_finder_path(
     runner: SlotRunner, vnc: Vnc, artifacts: Path, components: tuple[str, ...]
 ) -> None:
@@ -761,12 +754,13 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
         _open_finder_path(
             runner, vnc, artifacts,
             ("untitled", "Applications (Mac OS 9)"))
-        # The AppleWorks folder is a valid Finder window visually, but this
-        # disk intermittently publishes a degenerate Window Manager record for
-        # it. Open it once and let the following app-front signal—not a forged
-        # folder title—own the launch verdict.
-        folder_cursor = len(runner.log_text().splitlines())
-        _open_selected(vnc, "AppleWorks 6", delay=0.0)
+        # This disk sometimes publishes degenerate folder geometry. Allow the
+        # APP event to be missed, but require a usable folder before typing again.
+        folder_cursor = finder_mod.dispatch_open(
+            driver, "AppleWorks 6", parent_title="Applications (Mac OS 9)",
+            select_settle=uidump.FINDER_SELECT_SETTLE,
+            cursor=lambda: len(runner.log_text().splitlines()),
+        )
         with suppress(waits.WaitTimeoutError):
             waits.wait_for_app_event(
                 runner.log_text,
@@ -790,8 +784,11 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
             enforce_guards=False,
         )
         _capture(vnc, artifacts, "00-appleworks-folder")
-        since = len(runner.log_text().splitlines())
-        _open_selected(vnc, "AppleWorks 6.app", delay=0.0)
+        since = finder_mod.dispatch_open(
+            driver, "AppleWorks 6.app", parent_title="AppleWorks 6",
+            select_settle=uidump.FINDER_SELECT_SETTLE,
+            cursor=lambda: len(runner.log_text().splitlines()),
+        )
         try:
             waits.wait_for_app_event(
                 runner.log_text,

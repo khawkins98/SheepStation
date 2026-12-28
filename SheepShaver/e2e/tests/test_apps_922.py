@@ -853,7 +853,11 @@ def test_run_sound_panel_replays_issue_3399_flap_end_to_end_and_refuses_closed_p
     monkeypatch.setattr(apps, "_boot", lambda *a, **kw: (runner_ok, tmp_path / "dsk", tmp_path))
     monkeypatch.setattr(apps, "_ready", lambda *a, **kw: vnc_ok)
     monkeypatch.setattr(apps, "_open_finder_path", lambda *a, **kw: None)
-    monkeypatch.setattr(apps, "_open_selected", lambda *a, **kw: None)
+    def dispatch(driver, name, *, parent_title, cursor, **kwargs):
+        assert (name, parent_title) == ("Sound", "Control Panels")
+        return cursor()
+
+    monkeypatch.setattr(apps.finder_mod, "dispatch_open", dispatch)
     monkeypatch.setattr(apps, "_capture", lambda vnc, art, name: captures.append(name))
     monkeypatch.setattr(apps, "_record_pass", lambda *a, **kw: None)
     monkeypatch.setattr(apps.time, "sleep", lambda _: None)
@@ -991,10 +995,13 @@ def test_simpletext_activity_uses_finder_and_file_dialog_without_blind_sleeps(mo
     snaps = iter([
         make_snap("Desktop", nonce="s1"),
         make_snap("Desktop", nonce="s2"),
+        make_snap("Desktop", nonce="s2-pre-open"),
         make_snap("untitled", nonce="s3"),
         make_snap("untitled", nonce="s4"),
+        make_snap("untitled", nonce="s4-pre-open"),
         make_snap("Applications (Mac OS 9)", nonce="s5"),
         make_snap("Applications (Mac OS 9)", nonce="s6"),
+        make_snap("Applications (Mac OS 9)", nonce="s6-pre-open"),
         make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7"),
         make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_items, nonce="s9", ptr="0x3000"),
@@ -1102,10 +1109,13 @@ def test_simpletext_post_quit_uses_single_log_read_for_cursor(monkeypatch, tmp_p
     snaps = iter([
         make_snap("Desktop", nonce="s1"),
         make_snap("Desktop", nonce="s2"),
+        make_snap("Desktop", nonce="s2-pre-open"),
         make_snap("untitled", nonce="s3"),
         make_snap("untitled", nonce="s4"),
+        make_snap("untitled", nonce="s4-pre-open"),
         make_snap("Applications (Mac OS 9)", nonce="s5"),
         make_snap("Applications (Mac OS 9)", nonce="s6"),
+        make_snap("Applications (Mac OS 9)", nonce="s6-pre-open"),
         make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7"),
         make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_items, nonce="s9", ptr="0x3000"),
@@ -1230,10 +1240,13 @@ def test_simpletext_save_button_uses_click_when_converged_when_available(monkeyp
     snaps = iter([
         make_snap("Desktop", nonce="s1"),
         make_snap("Desktop", nonce="s2"),
+        make_snap("Desktop", nonce="s2-pre-open"),
         make_snap("untitled", nonce="s3"),
         make_snap("untitled", nonce="s4"),
+        make_snap("untitled", nonce="s4-pre-open"),
         make_snap("Applications (Mac OS 9)", nonce="s5"),
         make_snap("Applications (Mac OS 9)", nonce="s6"),
+        make_snap("Applications (Mac OS 9)", nonce="s6-pre-open"),
         make_snap("untitled", menu_titles=("File", "Edit"), nonce="s7"),
         make_snap("untitled", menu_titles=("File", "Edit"), nonce="s8"),
         make_snap("Save", menu_titles=("File", "Edit"), modal=True, dialog=True, items=save_items, nonce="s9", ptr="0x3000"),
