@@ -81,7 +81,7 @@
 </div>
 </div>
 <div class="bench-caption bench-summary-foot">
-<span>CINEBENCH 2003 updated December 26 after RC4 Round 1 through Round 3 ARM64 JIT optimizations; other summary metrics are from the December 20, 2026 sweep.</span>
+<span>All four figures are from the <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-28-rc4-sweep">December 28, 2026 RC4 sweep</a>.</span>
 <a class="bench-jump" href="#benchmarks">Compare emulators &amp; real Macs ↓</a>
 </div>
 </div>
@@ -117,7 +117,7 @@
 <h2>SheepStation vs. QEMU, UTM, Ptolemy &amp; real PowerPC Macs.</h2>
 <p>The SheepStation app and startup charts use the <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-28-rc4-sweep">December 28 RC4 sweep</a> at <a href="https://github.com/khawkins98/SheepStation/commit/c084464cc">source revision c084464cc</a>. The <a href="#display-opengl">display tests</a> are older and separate. UTM uses the same class of QEMU Power Mac emulation. We tested QEMU directly. The Ptolemy and QEMU figures come from earlier sessions on the same Apple M5, and we did not rerun them. Ptolemy used 512 MiB of guest memory and SheepStation used 256 MiB. The charts also include <a href="#fine-print">published results from real Macs</a>.</p>
 <p>The chart notes draw on <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md">earlier tests of SheepStation optimizations</a>. Those tests show what helped SheepStation. We did not isolate the cost of each emulator’s design.</p>
-<p>Finder duplicated 1,855 items in 4.90 seconds. In the same session, RC3 took 5.19 seconds. CINEBENCH 2003 scored 383 on RC4 (mean of two runs) and 337 on RC3 (one run). After an earlier JIT fix, the <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-21-imovie-retest">December 21 iMovie retest</a> averaged 3.67 seconds per export, down from 9.74 seconds. For RC4, 13 <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-26-round-3-polish-and-cumulative-quiet-host-ab">Round 1 through Round 3 ARM64 JIT optimizations</a> are enabled by default (including out-of-line cold tails for coalesced memory accesses, loop condition-register sinking across XLATE memory loops, fused 32-bit constants, segmented self-loops, byte-swap cancellation, 2-page-straddle <code>lmw</code>/<code>stmw</code>, and same-page Extended Basic Blocks). In paired Speedometer 4.02 runs on Mac OS 9.2.1 (Virtual Memory off), Round 1 lifted the median Benchmark Average by 10.3% (up to 885.6), Integer Matrix Multiply by 12.2%, and FPU Matrix Multiply by 8.2%, and on Mac OS 9.2.2 (Virtual Memory on) cut JIT compile time by 7.6% in Photoshop 7.0.1, eliminated 18.6% more memory-translation lookups, and nudged median Quake III Arena frame rate up 1.4% (125.75 vs. 124.05 FPS). In cumulative quiet-host Mac OS 9.2.2 (Virtual Memory on) A/B runs on December 26, Round 2 and Round 3 lifted CINEBENCH 2003 from 348 to 368 CB-CPU (+5.75%, up to 373 CB-CPU, cutting retired host instructions by 5.90% and render wall time by 7.37%), improved benchmark-disk cold startup by 5.50% (20.00 s to 18.90 s), and Round 3B same-page Extended Basic Blocks lifted MacBench 5.0 Processor by 2.26%, Graphics by 1.77%, and CD-ROM by 2.00%. The December 26 startup times came from builds with a JIT problem that RC4 fixes, so do not compare them with the figures on this page.</p>
+<p>Finder duplicated 1,855 items in 4.90 seconds. CINEBENCH 2003 scored 383 (mean of two runs). After an earlier JIT fix, the <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-21-imovie-retest">December 21 iMovie retest</a> averaged 3.67 seconds per export, down from 9.74 seconds. For RC4, 13 <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-26-round-3-polish-and-cumulative-quiet-host-ab">Round 1 through Round 3 ARM64 JIT optimizations</a> are enabled by default (including out-of-line cold tails for coalesced memory accesses, loop condition-register sinking across XLATE memory loops, fused 32-bit constants, segmented self-loops, byte-swap cancellation, 2-page-straddle <code>lmw</code>/<code>stmw</code>, and same-page Extended Basic Blocks). In paired Speedometer 4.02 runs on Mac OS 9.2.1 (Virtual Memory off), Round 1 lifted the median Benchmark Average by 10.3% (up to 885.6), Integer Matrix Multiply by 12.2%, and FPU Matrix Multiply by 8.2%, and on Mac OS 9.2.2 (Virtual Memory on) cut JIT compile time by 7.6% in Photoshop 7.0.1, eliminated 18.6% more memory-translation lookups, and nudged median Quake III Arena frame rate up 1.4% (125.75 vs. 124.05 FPS). In cumulative quiet-host Mac OS 9.2.2 (Virtual Memory on) A/B runs on December 26, Round 2 and Round 3 lifted CINEBENCH 2003 from 348 to 368 CB-CPU (+5.75%, up to 373 CB-CPU, cutting retired host instructions by 5.90% and render wall time by 7.37%), improved benchmark-disk cold startup by 5.50% (20.00 s to 18.90 s), and Round 3B same-page Extended Basic Blocks lifted MacBench 5.0 Processor by 2.26%, Graphics by 1.77%, and CD-ROM by 2.00%. The December 26 startup times came from builds with a JIT problem that RC4 fixes, so do not compare them with the figures on this page.</p>
 <div class="bench-panel" id="ptolemy-results">
 <div class="bench-group">
 <h3 class="bench-group-title">Mac OS 9.2.2 results by emulator</h3>
@@ -251,7 +251,7 @@
 <span class="bench-val">6.20–6.64 s</span>
 </div>
 </div>
-<p class="bench-note">We timed Save to the return of the main window (2.53 and 2.57 s on SheepStation). An earlier <a href="https://github.com/khawkins98/SheepStation/pull/152">JIT fix</a> cut repeated trips to the interpreter when iMovie changed floating-point modes. The new script samples the screen more often than the earlier runs did, so part of the change from 3.67 s may be measurement. The 0.42 s gap to Ptolemy is smaller than one earlier screen sample. All exports matched the reference video and audio.</p>
+<p class="bench-note">We timed Save to the return of the main window (2.53 and 2.57 s on SheepStation). An earlier <a href="https://github.com/khawkins98/SheepStation/pull/152">JIT fix</a> cut repeated trips to the interpreter when iMovie changed floating-point modes. That is faster than our earlier 3.67 s, but we have not isolated the cause. The 0.42 s gap to Ptolemy is smaller than one screen sample. All exports matched the reference video and audio.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -390,7 +390,7 @@
 <span class="bench-val">56</span>
 </div>
 </div>
-<p class="bench-note">The two December 28 runs scored 385 and 381. RC3 scored 337 in the same session (one run). Ptolemy 1.0 scored 356 and 360 (mean 358). The G5 result uses one CPU.</p>
+<p class="bench-note">The two December 28 runs scored 385 and 381. RC3 scored 337 in one run that night and 359 twice on December 20. Ptolemy 1.0 scored 356 and 360 (mean 358). The G5 result uses one CPU.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">

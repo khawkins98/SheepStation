@@ -571,7 +571,8 @@ legacy = ["/Users/Shared/macemu/bench-media/photoshop-filter-bench.img"]
 size = 41975808
 acquire = """
 Output of SheepShaver/e2e/generate_photoshop_filter_fixture.py (type TIFF, creator 8BIM) on an
-APM-wrapped HFS disc; docs/BENCHMARKS.md ("Repeating the suite") describes it."""
+APM-wrapped HFS disc (volume PSBench). sha256
+84b1d683b968a10fcb230fdd2773fa99a2f45615b88e57bbaffc019dc48ade4b."""
 
 [assets.disc-bench-imovie-dv]
 role = "5 s NTSC DV clip for the iMovie export benchmark (volume DVFixtures)"

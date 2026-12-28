@@ -69,6 +69,13 @@ MACBENCH_APP = "MacBench\u00ae 5.0"
 # The fixture, encoder and preset are fixed, so a correct run reproduces these bytes exactly.
 ITUNES_MP3 = "Fixture.mp3"
 ITUNES_MP3_SHA256_PREFIX = "d8d3cbd0"
+SYSTEM_FOLDER_ITEMS = 1855      # on disk-bench-clean
+# Images every correct run paints. A stale or wrong screen fails instead of being scored.
+IMAGE_SHA256_PREFIX = {
+    "cinebench": "971cb0539557",
+    "photoshop": "33f926086262",
+    "fractal": "bcbc5cad5ee3",
+}
 IMOVIE_EXPORT = "Compare-CD.mov"
 IMOVIE_EXPORT_SIZE = 396_520
 IMOVIE_VIDEO_SHA256_PREFIX = "d1c755a6"
@@ -107,6 +114,11 @@ def emulator_cpu_seconds(ctx: journey.JourneyContext) -> float:
     for part in out.replace("-", ":").split(":"):
         total = total * 60 + float(part)
     return total
+
+
+def require_image(workload: str, sha256: str) -> None:
+    if not sha256.startswith(IMAGE_SHA256_PREFIX[workload]):
+        raise RuntimeError(f"{workload} painted {sha256}, not {IMAGE_SHA256_PREFIX[workload]}...")
 
 
 def attach_rpc(ctx: journey.JourneyContext) -> str:
@@ -288,7 +300,7 @@ def verify_finder_copy(pctx: app_runner.PostRunContext) -> dict[str, Any]:
     counts = {name: 1 + sum(p.startswith(f"/{name}/") for p in paths)
               for name in ("System Folder", "System Folder copy")}
     failures = []
-    if counts["System Folder copy"] < 1800:
+    if not counts["System Folder copy"] == counts["System Folder"] == SYSTEM_FOLDER_ITEMS:
         failures.append(f"duplicate is incomplete: {counts}")
     return {"fields": {"item_counts": counts}, "failures": failures}
 
@@ -304,7 +316,7 @@ def _has_buttons(snap: uidump.Snapshot, *names: str) -> bool:
     return front is not None and set(names) <= {i.text for i in front.items}
 
 
-def speedometer_steps(volume: str) -> tuple[journey.JourneyStep, ...]:
+def speedometer_steps(volume: str, passes: int = 1) -> tuple[journey.JourneyStep, ...]:
     def launch(ctx: journey.JourneyContext) -> str:
         ctx.finder.open_volume(volume, timeout=45.0)
         # Not finder.open_app: the first window is an untitled splash dialog, which it (and the
@@ -358,9 +370,21 @@ def speedometer_steps(volume: str) -> tuple[journey.JourneyStep, ...]:
         ctx.finder.quit_to_finder(app_name="Speedometer 4.02", save_policy="discard")
         return "finder"
 
-    return (journey.JourneyStep("launch", launch),
-            journey.JourneyStep("run_suite", run_suite),
-            journey.JourneyStep("quit", quit_app))
+    def keep(number: int) -> Any:
+        def step(ctx: journey.JourneyContext) -> str:
+            for shot in ("05-all-done", "06-results", "07-performance"):
+                (ctx.artifacts_dir / f"{shot}.png").rename(
+                    ctx.artifacts_dir / f"pass{number}-{shot}.png")
+            ctx.state[f"pass{number}_wall_s"] = ctx.state["suite_wall_s"]
+            return "kept"
+        return step
+
+    # The first pass includes translating the test code; later passes in the session do not.
+    steps = [journey.JourneyStep("launch", launch), journey.JourneyStep("run_suite", run_suite)]
+    for number in range(1, passes):
+        steps += [journey.JourneyStep(f"keep_pass{number}", keep(number)),
+                  journey.JourneyStep(f"run_suite{number + 1}", run_suite)]
+    return (*steps, journey.JourneyStep("quit", quit_app))
 
 
 # --- MacBench -------------------------------------------------------------------------------
@@ -468,6 +492,7 @@ def cinebench_steps() -> tuple[journey.JourneyStep, ...]:
         ctx.sleep(1.5)
         done = capture(ctx, "03-score.png")
         ctx.state["render_sha256"] = desktop.castle_digest_and_diff(done, None)[0]
+        require_image("cinebench", ctx.state["render_sha256"])
         return f"{ctx.state['wall_s']}s"
 
     def quit_app(ctx: journey.JourneyContext) -> str:
@@ -735,6 +760,7 @@ def photoshop_steps() -> tuple[journey.JourneyStep, ...]:
         capture(ctx, "08-filtered.png")
         if ctx.state["after_sha256"] == ctx.state["before_sha256"]:
             raise RuntimeError("the filter left the canvas unchanged")
+        require_image("photoshop", ctx.state["after_sha256"])
         return f"{ctx.state['wall_s']}s"
 
     def quit_app(ctx: journey.JourneyContext) -> str:
@@ -773,6 +799,7 @@ def fractal_steps() -> tuple[journey.JourneyStep, ...]:
         frame = capture(ctx, "01-render.png")
         ctx.state.update(guest_elapsed_s=elapsed, mflops=mflops,
                          canvas=fractal.compute_canvas_digest(frame))
+        require_image("fractal", ctx.state["canvas"]["sha256"])
         return f"{mflops} MFlops"
 
     def quit_app(ctx: journey.JourneyContext) -> str:
@@ -834,6 +861,13 @@ def loadgate(*args: str, log: Path) -> str:
     return done.stdout.strip()
 
 
+def timing_label(result: dict[str, Any]) -> str:
+    """MEASURED only for a passing run on a host that was still quiet when it ended."""
+    load5 = re.search(r"load5=([\d.]+)", str(result["load_post"]))
+    quiet = load5 is not None and float(load5[1]) <= MAX_LOAD5
+    return "MEASURED" if quiet and result["verdict"] == "PASS" else "UNQUALIFIED"
+
+
 VERIFIERS = {"finder-copy": verify_finder_copy, "itunes": verify_itunes, "imovie": verify_imovie}
 # workload -> (disk asset, disc asset) in tools/assets.toml
 MEDIA: dict[str, tuple[str, str | None]] = {
@@ -851,7 +885,7 @@ WORKLOADS = tuple(MEDIA)
 
 
 def build_spec(workload: str, disc: Path | None, disc_volume: str,
-               env_extra: dict[str, str] | None = None) -> app_runner.AppWorkloadSpec:
+               env_extra: dict[str, str] | None = None, passes: int = 1) -> app_runner.AppWorkloadSpec:
     env = {"NS_M18_GUEST_VM_OFF": "0", "NS_UI_AUTH": "1", "NS_SDL_HIDE_WINDOW": "1"}
     if disc is not None:
         env.update(NS_M18_ATAPI_DEVICE="1", NS_M18_ATAPI_IMAGE=str(disc))
@@ -862,7 +896,7 @@ def build_spec(workload: str, disc: Path | None, disc_volume: str,
     steps: Callable[[], tuple[journey.JourneyStep, ...]] = {
         "startup": tuple,       # run_startup drives the boot itself
         "finder-copy": finder_copy_steps,
-        "speedometer": lambda: speedometer_steps(disc_volume),
+        "speedometer": lambda: speedometer_steps(disc_volume, passes),
         "macbench": macbench_steps,
         "itunes": itunes_steps,
         "imovie": imovie_steps,
@@ -894,6 +928,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--disc-volume", default="Speedometer")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--runs", type=int, default=1)
+    ap.add_argument("--passes", type=int, default=1,
+                    help="speedometer only: suite passes in one session (published: 1)")
     ap.add_argument("--measure", action="store_true")
     ap.add_argument("--env", action="append", default=[], metavar="K=V",
                     type=lambda v: tuple(v.split("=", 1)), help="extra emulator environment")
@@ -925,12 +961,14 @@ def main(argv: list[str] | None = None) -> int:
                      else contextlib.nullcontext((args.disk, args.disc)))
             with media as (disk, disc):
                 result = app_runner.run_app_workload(
-                    build_spec(args.workload, disc, args.disc_volume, extra["env"]), out,
+                    build_spec(args.workload, disc, args.disc_volume, extra["env"], args.passes),
+                    out,
                     source_disk=disk, timeout=args.timeout, extra_result_fields=extra)
-        if args.measure:
-            result["load_post"] = loadgate("sample", "--phase", "post", log=gate_log)
-            result["timing"] = "MEASURED"
         result["session_wall_s"] = round(time.monotonic() - started, 1)
+        if args.measure:
+            journey.write_result(out, result)       # the sample below can abort the process
+            result["load_post"] = loadgate("sample", "--phase", "post", log=gate_log)
+            result["timing"] = timing_label(result)
         journey.write_result(out, result)
         print(json.dumps({k: result.get(k) for k in
                           ("workload", "run", "verdict", "timing", "state", "error",

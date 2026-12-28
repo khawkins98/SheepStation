@@ -1,4 +1,5 @@
 """Offline checks for run_bench_suite.py: completion detectors, parity gates and admission."""
+import contextlib
 import hashlib
 import os
 from types import SimpleNamespace
@@ -61,6 +62,28 @@ def test_imovie_parity(monkeypatch, tmp_path, size, video, failures):
     monkeypatch.setattr(bench, "export_one", lambda pctx, name: (tmp_path, bytes(size)))
     monkeypatch.setattr(bench, "stream_hashes", lambda path, *codec: [video, "audio"])
     assert len(bench.verify_imovie(SimpleNamespace())["failures"]) == failures
+
+
+def test_a_stale_screen_is_not_scored():
+    bench.require_image("fractal", bench.IMAGE_SHA256_PREFIX["fractal"] + "00")
+    with pytest.raises(RuntimeError, match="fractal painted"):
+        bench.require_image("fractal", "29d900c3a571")      # an empty desktop, seen on RC3
+
+
+@pytest.mark.parametrize("verdict,load,label", [
+    ("PASS", "3.99", "MEASURED"), ("PASS", "4.01", "UNQUALIFIED"), ("FAIL", "1.00", "UNQUALIFIED")])
+def test_only_a_quiet_pass_is_measured(verdict, load, label):
+    assert bench.timing_label({"verdict": verdict, "load_post": f"load1=9 load5={load}"}) == label
+
+
+@pytest.mark.parametrize("copied,failures", [(1855, 0), (1854, 1)])
+def test_a_short_copy_fails(monkeypatch, copied, failures):
+    paths = [f"/System Folder/{n}" for n in range(1854)]
+    paths += [f"/System Folder copy/{n}" for n in range(copied - 1)]
+    volume = SimpleNamespace(catalog_inventory=lambda: [{"path": p} for p in paths])
+    monkeypatch.setattr(bench, "stopped_volume", lambda media: contextlib.nullcontext(volume))
+    checked = bench.verify_finder_copy(SimpleNamespace(clone_media=None))
+    assert len(checked["failures"]) == failures
 
 
 def test_measure_refuses_without_the_exclusive_lease(monkeypatch, tmp_path):

@@ -307,7 +307,7 @@ extended sequential-base XLATE coalescing (`NS_JIT_SEQ_SPAN_EXT`), self-loop CR 
 
 [`run_bench_suite.py`](../SheepShaver/e2e/run_bench_suite.py) drives the Mac OS 9.2.2 rows. It clones
 its disk for every run, waits for a quiet host and records the load, the JIT fast path, system errors
-and shutdown. A copy, export or encode that does not match its reference fails.
+and shutdown. A copy, export, encode, render or filtered image that does not match its reference fails.
 
 ```sh
 cd SheepShaver
@@ -322,7 +322,7 @@ tools/ns-host-lease exclusive --measurement --purpose bench -- \
 | `speedometer` | `disk-bench-clean`, `disc-bench-speedometer` | Scores in `05-all-done.png` and `06-results.png` |
 | `macbench` | `disk-bench-macbench5`, `disc-macbench5` | Scores in `04-scores.png` |
 | `cinebench` | `disk-bench-clean`, `disc-bench-cinebench` | Click to first printed score, and the score |
-| `itunes` | `disk-bench-apps` | Click to encode until the progress panel shows the finished song |
+| `itunes` | `disk-bench-apps`, `disc-bench-itunes` | Click to encode until the progress panel shows the finished song |
 | `imovie` | `disk-bench-apps` | Save to the first visible return of the main window |
 | `photoshop` | `disk-ata-921-photoshop`, `disc-bench-photoshop` | Unsharp Mask 150%, 5 px, 0: Return until the canvas holds its final paint |
 | `fractal` | `disk-apps-922`; the runner builds the disc | MFlops from the window title, vector counter on |
@@ -408,28 +408,37 @@ build made before the fix.
 | Speedometer 16-bit QuickDraw | 229.8 (one run) | 210.7 to 212.3 | 203.5 (one run) |
 
 - **The copy slowdown was new after RC3.** [PR #168](https://github.com/khawkins98/SheepStation/pull/168)
-  stopped the JIT from chaining a block that polls in a loop back to itself. One copy went from
-  about 43 million to 1.74 billion dispatched blocks. Startup slowed as well. Turning that one refusal
+  stopped the JIT from chaining a block that polls in a loop back to itself. One boot-and-copy session
+  went from about 44 million to 1.74 billion dispatched blocks. Startup slowed as well. Turning that one refusal
   off in the `main` source restored the copy time. The December 26 startup times below come from
   builds that had the problem.
 - **16-bit QuickDraw may have dropped by about 8%.** RC3 has only one run, and the cause has not been
   found.
-- RC3 runs of Photoshop, iTunes and iMovie are UNMEASURED. The script failed on that build before
-  timing began.
+- **RC3 and RC4 are level on startup and copy.** RC3 returns each screenshot one capture late. Those
+  rows end on a screenshot, so RC3 reads high by roughly one sample (an estimated 0.1 to 0.25 s). The
+  gaps here are 0.13 s and 0.29 s. The gap to `main` is far larger than this error.
+- RC3 runs of Photoshop, iTunes and iMovie are UNMEASURED, because the script failed on that build
+  before timing began. The late screenshots are the likely cause. The RC3 Fractal Carbon scores come
+  from the window title, and its image was not verified. CINEBENCH and Speedometer print their own
+  scores, so the delay does not affect them.
+- **The size of the CINEBENCH gain is uncertain.** RC3 scored 337 in its one run here, but the
+  December 20 RC3 source build scored 359 twice.
 
 ### Timing and output checks
 
 - **Do not compare the Speedometer Mix with the December 20 value of 870.6.** RC3 scores 594.5 with
   this script, so the change is in the test and not in RC4. We could not reproduce the older figure
-  and do not know how that session differed. In an extra RC4 run, a second pass in the same session
+  and do not know how that session differed. In an extra RC4 run, a second pass in the same session (`--passes 2`)
   raised the Mix from 623.7 to 802.0 and FPU from 418.8 to 472.6. The first pass includes the time
-  spent translating the test code.
+  spent translating the test code. That run also waited 28 s before it started polling the guest.
 - Startup runs from process launch to the first captured frame with the menu bar and Trash.
 - Every copy held 1,855 of 1,855 items. Both MP3s, both H.263 streams and both CINEBENCH render crops
   matched their references. All three Photoshop canvases were identical.
-- iTunes, iMovie and Photoshop use the same start and end events as on December 20. The new script
-  samples the screen more often (Photoshop about every 0.26 s; the older media runs about every 0.6 s),
-  so part of each improvement may be measurement.
+- iTunes, iMovie and Photoshop use the same start and end events as before. The new script samples
+  Photoshop about every 0.26 s and iTunes more often than the old 0.6 s, so part of those two
+  improvements may be measurement. iMovie was still sampled about every 0.55 s. Its exports finished
+  between 1.98 and 2.53 s, and between 2.02 and 2.57 s. That is a real drop from 3.67 s, but we have not
+  isolated the cause.
 - MacBench ran at 800×600×32 and iMovie at 1024×768×32. The rest ran at 640×480×32.
 - iMovie and Fractal Carbon used Standard Display. The other rows used the deprecated ATI Rage 128 Pro
   adapter. None used SheepStation Display, the default for new Macs.
