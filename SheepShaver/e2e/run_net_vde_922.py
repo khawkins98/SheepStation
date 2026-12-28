@@ -186,7 +186,7 @@ def bind_launch(guest, binary_sha, endpoint, medium):
         binary, provenance, launch = journey.validate_provenance(guest)
     except RuntimeError as exc:
         raise CustodyError(f"slot launch provenance refused: {exc}") from exc
-    expected_args = ["--ether", f"vde:{endpoint}", "--fastappletalk", "false"]
+    expected_args = ["--ether", f"vde:{endpoint}", "--fastappletalk", "false", "--noclipboard", "true"]
     launch_env = dict(item.split("=", 1) for item in launch["env"].split() if "=" in item)
     with binary.open("rb") as stream:
         md5 = hashlib.file_digest(stream, "md5").hexdigest()
