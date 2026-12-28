@@ -92,6 +92,40 @@ MACBENCH_SCORES = {
 }
 
 
+# --display overrides the profile's adapter, as the app does for a Mac set to that display.
+STANDARD_DISPLAY_ENV = dict.fromkeys((
+    "NS_M18_DEV_ATI", "NS_M18_ATI_APERTURES", "NS_M18_ATI_AGP_TOPOLOGY", "NS_M18_ATI_PM4_2D",
+    "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY", "NS_M18_RAGE128PS_FINDER_HOSTDATA",
+    "NS_EXPERIMENTAL_ATI_R100_IDENTITY"), "0")
+DISPLAY_ENV = {
+    "standard": {**STANDARD_DISPLAY_ENV, "NS_SHEEPSTATION_DISPLAY": "0",
+                 "NS_SHEEPSTATION_DISPLAY_ACCEL": "off"},
+    "sheepstation": {**STANDARD_DISPLAY_ENV, "NS_SHEEPSTATION_DISPLAY": "1",
+                     "NS_SHEEPSTATION_DISPLAY_ACCEL": "on"},     # the default for new Macs
+}
+
+
+def booted_display(log: str) -> str:
+    """The adapter the guest really got: a refused request falls back without failing the boot."""
+    if re.search(r"^\[SHEEPSTATION-DISPLAY\] authored OF identity .*\baccel=on\b", log, re.M):
+        # Published but never armed means every drawing call stayed on the guest path.
+        armed = re.search(r"^\[SHEEPSTATION-QD2D\] ndrv_armed ", log, re.M)
+        return "sheepstation" if armed else "sheepstation-unarmed"
+    if re.search(r"^\[M11-FB\] aperture mapped: .*\(ATI shared", log, re.M):
+        return "rage128"
+    if re.search(r"^\[M11-FB\] aperture mapped: .*\(NewSheep display", log, re.M):
+        return "standard" if "[SHEEPSTATION-DISPLAY] authored" not in log else "sheepstation-off"
+    return "unknown"
+
+
+def check_display(result: dict[str, Any], log: str, wanted: str | None) -> None:
+    """Record the adapter, and fail a run that asked for another one."""
+    result["display"] = booted_display(log)
+    if wanted and result["verdict"] == "PASS" and result["display"] != wanted:
+        result.update(verdict="FAIL", exit_code=1,
+                      error=f"asked for the {wanted} display, booted {result['display']}")
+
+
 def _rgb(path: Path) -> Image.Image:
     with Image.open(path) as im:
         return im.convert("RGB")
@@ -934,11 +968,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--measure", action="store_true")
     ap.add_argument("--env", action="append", default=[], metavar="K=V",
                     type=lambda v: tuple(v.split("=", 1)), help="extra emulator environment")
+    ap.add_argument("--display", choices=sorted(DISPLAY_ENV),
+                    help="display adapter (default: the workload's profile, see BENCHMARKS.md)")
     ap.add_argument("--timeout", type=int, default=600)
     args = ap.parse_args(argv)
     if args.measure and os.environ.get("NS_BOOT_ADMITTED") != "exclusive":
         ap.error("--measure must run under tools/ns-host-lease exclusive --measurement")
 
+    env = {**DISPLAY_ENV.get(args.display, {}), **dict(args.env)}
     disk_asset, disc_asset = MEDIA[args.workload]
     args.disk = args.disk or app_runner.resolve_disk_asset(disk_asset)
     if args.disc is None and disc_asset:
@@ -949,7 +986,7 @@ def main(argv: list[str] | None = None) -> int:
         out = args.out / f"{args.workload}-{n:02d}"
         out.mkdir(parents=True, exist_ok=False)
         extra: dict[str, Any] = {"workload": args.workload, "run": n,
-                                 "timing": "UNQUALIFIED", "disk": str(args.disk), "env": dict(args.env)}
+                                 "timing": "UNQUALIFIED", "disk": str(args.disk), "env": env}
         gate_log = out / "loadgate.log"
         if args.measure:
             loadgate("wait", log=gate_log)
@@ -965,6 +1002,8 @@ def main(argv: list[str] | None = None) -> int:
                     build_spec(args.workload, disc, args.disc_volume, extra["env"], args.passes),
                     out,
                     source_disk=disk, timeout=args.timeout, extra_result_fields=extra)
+        log = out / "boot.log"
+        check_display(result, log.read_text(errors="replace") if log.is_file() else "", args.display)
         result["session_wall_s"] = round(time.monotonic() - started, 1)
         if args.measure:
             journey.write_result(out, result)       # the sample below can abort the process
@@ -972,7 +1011,7 @@ def main(argv: list[str] | None = None) -> int:
             result["timing"] = timing_label(result)
         journey.write_result(out, result)
         print(json.dumps({k: result.get(k) for k in
-                          ("workload", "run", "verdict", "timing", "state", "error",
+                          ("workload", "run", "verdict", "timing", "display", "state", "error",
                            "load_pre", "load_post", "item_counts")}, indent=2), flush=True)
         worst = max(worst, int(result["exit_code"]))
     return worst

@@ -331,8 +331,13 @@ Without `--measure` a run only checks that the workload completes. Its result sa
 `timing: UNQUALIFIED`, and its times must not be published. Read scores from the screenshots: the
 runner does not OCR them.
 
-`imovie` boots the `newworld-e2e-v0228` profile. iMovie 2.0.1 hangs at launch with the product
-profile's deprecated ATI Rage 128 Pro display settings. It works on Standard Display and SheepStation
+`--display sheepstation` runs any workload on SheepStation Display with 2D acceleration, the default
+for new Macs. `--display standard` selects Standard Display. Without the option, `imovie` and `fractal`
+use Standard Display and the rest use the deprecated ATI Rage 128 Pro adapter. The result records the
+adapter that booted, and a run on the wrong one fails.
+
+`imovie` boots the `newworld-e2e-v0228` profile. With `c084464cc` and the ATI adapter, iMovie 2.0.1
+opens but its New Project window ignores clicks and keys. It works on Standard Display and SheepStation
 Display. `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain
 the correctness runners for those two applications.
 

@@ -123,3 +123,31 @@ def test_copy_dialog_is_seen_where_it_overlaps_the_desktop():
     after.paste((0, 0, 0), (20, 70, 130, 135))              # the new folder's icon
     assert bench.copy_dialog_open(before, during)
     assert not bench.copy_dialog_open(before, after)
+
+
+STANDARD_LOG = "[M11-FB] aperture mapped: BAR0=0x81000000 (NewSheep display, quiet)\n"
+SHEEP_LOG = STANDARD_LOG + ("[SHEEPSTATION-DISPLAY] authored OF identity on video@e: "
+                            "model=SheepStation,Display accel=on\n")
+ARMED_LOG = SHEEP_LOG + "[SHEEPSTATION-QD2D] ndrv_armed table=0x00125398\n"
+ATI_LOG = "[M11-FB] aperture mapped: BAR0=0x80000000 (ATI shared APER0/APER1, quiet)\n"
+
+
+@pytest.mark.parametrize("log, wanted, got, verdict", [
+    (ARMED_LOG, "sheepstation", "sheepstation", "PASS"),
+    (SHEEP_LOG, "sheepstation", "sheepstation-unarmed", "FAIL"),
+    (STANDARD_LOG, "standard", "standard", "PASS"),
+    (ATI_LOG, "sheepstation", "rage128", "FAIL"),
+    (ATI_LOG, None, "rage128", "PASS"),
+    ("", "standard", "unknown", "FAIL"),
+])
+def test_a_run_on_another_display_is_not_scored(log, wanted, got, verdict):
+    result = {"verdict": "PASS", "exit_code": 0}
+    bench.check_display(result, log, wanted)
+    assert (result["display"], result["verdict"]) == (got, verdict)
+
+
+def test_sheepstation_display_turns_every_ati_setting_off():
+    from run_display_baseline import STANDARD_DISPLAY_ENV
+
+    for env in bench.DISPLAY_ENV.values():
+        assert {k: env[k] for k in STANDARD_DISPLAY_ENV} == STANDARD_DISPLAY_ENV

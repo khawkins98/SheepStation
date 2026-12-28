@@ -392,7 +392,9 @@ def build_workload_spec(
 
         def _open_volume(ctx: journey.JourneyContext) -> str:
             fndr = finder_factory(ctx.driver)
-            fndr.open_volume(VOLUME_NAME, timeout=30.0)
+            # open_path closes the Finder windows saved open on the disk; open_volume waits for
+            # an empty desktop and times out behind them.
+            fndr.open_path([VOLUME_NAME], timeout=30.0)
             return VOLUME_NAME
 
         def _launch_app(ctx: journey.JourneyContext) -> str:
