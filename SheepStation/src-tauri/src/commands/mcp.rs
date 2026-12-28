@@ -302,7 +302,15 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn input_observer_ready(&self, vm_id: &str) -> Result<(), ToolError> {
-        require_input_observer(&self.app.state::<AppState>().mcp.control, vm_id)
+        let state = self.app.state::<AppState>();
+        require_input_observer(&state.mcp.control, vm_id).map_err(|err| {
+            // A stopped Mac has no observer either, and waiting will not bring one.
+            if self.running_info(vm_id).is_none() {
+                ToolError::stale("stale-session", "Mac is not running")
+            } else {
+                err
+            }
+        })
     }
 
     fn sync_chrome_indicator(&self, vm_id: &str) {
