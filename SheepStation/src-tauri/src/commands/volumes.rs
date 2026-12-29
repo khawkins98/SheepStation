@@ -986,28 +986,24 @@ pub async fn drop_files_on_volume(
     result.map_err(crate::error::CommandError::from)
 }
 
-/// Why the host must not change this Mac's disks right now, or None.
-///
-/// Resuming a suspended Mac puts its disks back to the suspend, so anything written in between
-/// would be thrown away. Stop it here, where nothing has been lost yet; the question Resume asks
-/// comes too late to keep both. A running Mac can still have an old suspended session on file
-/// (it was started from another snapshot), and that must not block its disks.
+/// `suspended_disk_refusal` as a volume action's answer. A running Mac can still have an old
+/// suspended session on file (it was started from another snapshot); that must not block its disks.
 pub(crate) fn suspended_refusal(
     state: &AppState,
     id: &str,
     path: &str,
 ) -> Result<Option<volumes::VolumeActionResult>, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?.contains_key(id);
-    if running || !snapshots::has_suspended_snapshot(&snapshots::snapshots_root(&vm::vm_dir_for(id)))? {
+    if state.running.lock().map_err(|e| e.to_string())?.contains_key(id) {
         return Ok(None);
     }
-    Ok(Some(volumes::VolumeActionResult {
+    let refusal = suspended_disk_refusal(id, std::path::Path::new(path))?;
+    Ok(refusal.map(|message| volumes::VolumeActionResult {
         ok: false,
         // Not a failure: the message says what to do, like any other "in use" answer.
         busy: true,
         outcome: volumes::OUTCOME_REFUSED_BUSY.to_string(),
         path: path.to_string(),
-        message: "This Mac is suspended, and Resume would undo changes made to its disks now. Resume it first, then try again. To start fresh instead, delete its Suspended snapshot.".to_string(),
+        message,
         ..Default::default()
     }))
 }
@@ -3315,7 +3311,14 @@ pub async fn import_exchange_file(
         "Shut down this Mac before importing to its Exchange Disk.",
         "Wait for startup to finish before importing to its Exchange Disk.",
         "Wait for the current disk operation on this Mac to finish before importing to its Exchange Disk.",
-        move |vm_id| vm::import_exchange_file(vm_id, Path::new(&path)),
+        move |vm_id| {
+            if let Some(disk) = vm::get_profile(vm_id)?.exchange_disk {
+                if let Some(refusal) = suspended_disk_refusal(vm_id, Path::new(&disk))? {
+                    return Err(refusal);
+                }
+            }
+            vm::import_exchange_file(vm_id, Path::new(&path))
+        },
     )
     .await
     }.await;

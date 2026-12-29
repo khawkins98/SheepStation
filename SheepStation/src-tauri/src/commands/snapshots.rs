@@ -18,7 +18,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -474,6 +474,57 @@ fn snapshot_restore_volume_paths(mac_dir: &Path, profile: &vm::VmProfile) -> Vec
     paths
 }
 
+/// The live file that restoring `disk` would replace, if this Mac still has it.
+///
+/// A Work Disk or Library disk is matched by file name, not position: another disk may have been
+/// added since, and comparing or blocking that one would be wrong.
+fn snapshot_live_disk(
+    mac_dir: &Path,
+    profile: &vm::VmProfile,
+    disk: &snapshots::SnapshotDisk,
+) -> Option<PathBuf> {
+    if disk.path.starts_with("disks/hle_disk_0-") {
+        return profile
+            .writable_volumes
+            .iter()
+            .map(|volume| PathBuf::from(&volume.path))
+            .find(|path| disk.is_copy_of_volume(path));
+    }
+    let (primary, secondary) = snapshot_restore_ata_disks(profile);
+    snapshots::resolve_active_disk_target(
+        mac_dir,
+        primary,
+        secondary,
+        &profile.disk_paths,
+        &snapshot_restore_volume_paths(mac_dir, profile),
+        &disk.role,
+    )
+}
+
+/// What to say instead of changing `path` while this Mac is suspended, or None to go ahead.
+///
+/// Resume puts the suspended session's disks back, so anything written to them in between would
+/// be thrown away. Stop it here, where nothing has been lost yet; the question Resume asks comes
+/// too late to keep both. Disks that are not part of the session may change freely. A session
+/// that cannot be read may include any disk. The caller checks that the Mac is not running.
+pub(crate) fn suspended_disk_refusal(id: &str, path: &Path) -> Result<Option<String>, String> {
+    let profile = vm::get_profile(id)?;
+    let mac_dir = vm::vm_dir_for(id);
+    let replaced = snapshots::suspended_snapshot_dirs(&snapshots::snapshots_root(&mac_dir))
+        .iter()
+        .any(|bundle| match snapshots::load_manifest(bundle) {
+            Ok(manifest) => manifest
+                .disks
+                .iter()
+                .filter(|disk| disk.mounted && !disk.read_only)
+                .any(|disk| snapshot_live_disk(&mac_dir, &profile, disk).as_deref() == Some(path)),
+            Err(_) => true,
+        });
+    Ok(replaced.then(|| {
+        "This Mac is suspended, and Resume would undo changes made to this disk now. Resume it first, then try again. To start fresh instead, delete its Suspended snapshot.".to_string()
+    }))
+}
+
 /// Whether restoring this snapshot would undo changes made to the Mac's disks since it was saved.
 /// Resuming a suspended Mac is lossless only while this is false.
 #[tauri::command]
@@ -485,18 +536,7 @@ pub fn snapshot_disks_changed(
         let profile = vm::get_profile(&id)?;
         let mac_dir = vm::vm_dir_for(&id);
         let bundle = snapshots::snapshot_dir_for(&snapshots::snapshots_root(&mac_dir), &snapshot_id)?;
-        let (primary, secondary) = snapshot_restore_ata_disks(&profile);
-        let volumes = snapshot_restore_volume_paths(&mac_dir, &profile);
-        snapshots::disks_changed_since(&bundle, |role| {
-            snapshots::resolve_active_disk_target(
-                &mac_dir,
-                primary,
-                secondary,
-                &profile.disk_paths,
-                &volumes,
-                role,
-            )
-        })
+        snapshots::disks_changed_since(&bundle, |disk| snapshot_live_disk(&mac_dir, &profile, disk))
     })();
     result.map_err(crate::error::CommandError::from)
 }
