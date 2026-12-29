@@ -20,8 +20,8 @@ pre-start chooser split by keeping Standard Display's flexible widescreen/custom
 fast startup (avoiding ATI Rage 128 Pro's fixed driver mode list and `+11.04%` Finder PM4
 ring overhead at `1024x768x32`: `196.47B` vs. `176.94B` retired host instructions on
 `ROM v02.28 x VM on x quake3-installed.dsk CoW clone`, W1 baseline) while adding stock NDRV
-32-bit QuickDraw 2D acceleration (`>= 64 px` opaque `FillRect` and `srcCopy` `BitBlt` with
-zero Guest Tools; 8/16-bit depths, masked or blended transfer modes, and complex
+16-bit and 32-bit QuickDraw 2D acceleration (`>= 64 px` opaque `FillRect` and `srcCopy` `BitBlt` with
+zero Guest Tools; 8-bit depths, masked or blended transfer modes, and complex
 non-rectangular clips fall back transparently to stock Color QuickDraw). On `QdBaselineProbe`
 (`ROM v02.28 x VM on x quake3-installed.dsk CoW clone`), SheepStation Display (`accel=on`)
 outperforms ATI Rage 128 Pro and Standard Display (`1.86B` vs. `3.23B` Rage 128 Pro vs.

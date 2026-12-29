@@ -480,11 +480,14 @@ The same build and disks, on the same night. ATI is the deprecated Rage 128 Pro
 | MacBench CD-ROM | 70,829, 75,951 | 67,185, 75,530 | runs vary by 7% to 12% |
 | Finder duplicate, 4 alternating runs each | 4.96, 4.97, 4.73, 4.74 s | 4.72, 4.94, 4.68, 4.70 s | overlapping |
 
-**A likely reason for the 16-bit gap:** SheepStation Display accelerates only 32-bit drawing. In one
+**The reason for the 16-bit gap:** the measured build accelerated only 32-bit drawing. In one
 Speedometer run it handed 101,368 of 104,391 drawing requests back to Mac OS because of their color
-depth. We have not tested whether that explains the gap: 8-bit drawing is handed back too and is
-slightly faster. It does not explain MacBench Graphics, which had only 29 such requests. The other
-workloads were not repeated on ATI with this build: UNMEASURED.
+depth. Later builds also accelerate 16-bit fills and copies. In four alternating pairs of one such
+build on a computer in use, the 16-bit score was 137.6 to 150.1 with that off and 212.7 to 238.1 with
+it on; ATI scored 182.1 to 234.0. Those runs are not timing-qualified, so the tables keep the
+December 29 figures until a quiet rerun. 8-bit drawing is still handed back. Color depth does not explain the MacBench Graphics
+gap: that test had only 29 such requests. The other workloads were not repeated on ATI with this
+build: UNMEASURED.
 
 ### December 29 far-link A/B
 
@@ -1899,7 +1902,7 @@ serialized under `SheepShaver/tools/ns-boot-lock.sh exclusive`. Arms `1a..5` ran
 | **Deus Ex** (`00_Training`) | Deprecated **ATI Rage 128 Pro** (`RaveDrv`) vs. **SheepStation Display** (`SoftDrv`) | `640×480×32` | `v02.28` / `VM on` | **`16.52`** updates/s (RAVE: `754,048` accepted / `93,595` rejected PM4 draws) vs. **`1.86`** updates/s (`SoftDrv`, `415` QD2D ops) | `PASS` on both; RAVE HUD over dark world (census `rc=0` exit, no Cuda `POWERDOWN`), `SoftDrv` rendered lit/textured UNATCO training room with clean `POWERDOWN` |
 | **Bugdom 1.2.1** (Level 1 Lawn) | Deprecated **ATI Rage 128 Pro** (`QD3D/RAVE`) | `640×480×32` | `v02.28` / `VM on` | `2.18` updates/s (`2,123,126` accepted / `0` rejected PM4 draws, `malformed=0`) | `PASS` (`ima4` reject `0`, timer arc advancing); 3D menu & `LEVEL 1` marching-ant intro rendered cleanly, middle 3D gameplay viewport rendered black (tracked for separate Rage 128 Pro follow-up) |
 
-Scope notes: **Hosted OpenGL Preview** is an opt-in Guest Tools component on Apple silicon (SDL3 GPU/Metal) and pauses saved-session snapshots while enabled because host GPU contexts are process-local. Stock 2D QuickDraw acceleration covers 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`) without Guest Tools; 8/16-bit depths, masked/blended transfers, and complex clips fall back transparently to stock Color QuickDraw. Direct RAVE titles stay on the deprecated **ATI Rage 128 Pro** adapter in Display settings.
+Scope notes: **Hosted OpenGL Preview** is an opt-in Guest Tools component on Apple silicon (SDL3 GPU/Metal) and pauses saved-session snapshots while enabled because host GPU contexts are process-local. Stock 2D QuickDraw acceleration covers 16-bit and 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`) without Guest Tools; 8-bit depths, masked/blended transfers, and complex clips fall back transparently to stock Color QuickDraw. Direct RAVE titles stay on the deprecated **ATI Rage 128 Pro** adapter in Display settings.
 
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 

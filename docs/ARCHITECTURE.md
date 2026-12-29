@@ -1052,7 +1052,7 @@ engine:
    C++ at a narrow API seam while preserving guest fallback: the SheepRazor v0.2.2 CFM
    `OpenGLLibrary` calling `NATIVE_OPENGL_SPIKE` via low-memory entry word `0x28e0`
    (`XLM_OPENGL_SPIKE`), and the `SheepStation Display` NDRV registering `NQDMisc(6)` hooks for
-   bounded 32-bit QuickDraw operations.
+   bounded 16-bit and 32-bit QuickDraw operations.
 4. **Host backends:** Platform-native implementations behind those seams, including SDL3
    GPU/Metal ([`rave_gpu.cpp`](../SheepShaver/src/opengl_spike/rave/rave_gpu.cpp),
    [`video_sdl3.cpp`](../SheepShaver/src/SDL/video_sdl3.cpp)), macOS pasteboard and
@@ -1073,7 +1073,7 @@ prospective candidates under evaluation in issue #205 Section 9.
 
 | Status | Service | Guest entry and host path | Fallback and disable control |
 |---|---|---|---|
-| **Implemented architecture** | **QuickDraw 2D acceleration (`SheepStation Display`)** | `NQDMisc(6)` resident `SheepMem` TVectors (`NATIVE_NQD_BITBLT_HOOK`, `NATIVE_NQD_FILLRECT_HOOK`, `NATIVE_NQD_BITBLT`, `NATIVE_NQD_FILLRECT`) in [`gfxaccel.cpp`](../SheepShaver/src/gfxaccel.cpp) and [`nqd_geometry.h`](../SheepShaver/src/include/nqd_geometry.h); bounded 32-bit `FillRect` and `srcCopy` `BitBlt` (`>= 64` px). | Stage-1 pre-write decline returns to stock QuickDraw; Stage-2 pure-guest PPC (`MSR[DR]=1`) loop prevents dropped draws; disabled via `NS_SHEEPSTATION_DISPLAY_ACCEL=off` or `Standard Display`. |
+| **Implemented architecture** | **QuickDraw 2D acceleration (`SheepStation Display`)** | `NQDMisc(6)` resident `SheepMem` TVectors (`NATIVE_NQD_BITBLT_HOOK`, `NATIVE_NQD_FILLRECT_HOOK`, `NATIVE_NQD_BITBLT`, `NATIVE_NQD_FILLRECT`) in [`gfxaccel.cpp`](../SheepShaver/src/gfxaccel.cpp) and [`nqd_geometry.h`](../SheepShaver/src/include/nqd_geometry.h); bounded 16-bit and 32-bit `FillRect` and `srcCopy` `BitBlt` (`>= 64` px). | Stage-1 pre-write decline returns to stock QuickDraw; Stage-2 pure-guest PPC (`MSR[DR]=1`) loop prevents dropped draws; disabled via `NS_SHEEPSTATION_DISPLAY_ACCEL=off` or `Standard Display`. |
 | **Implemented architecture** | **Hosted OpenGL Preview** | Opt-in SheepRazor v0.2.2 CFM `OpenGLLibrary` calling `NATIVE_OPENGL_SPIKE` (`XLM_OPENGL_SPIKE` `0x28e0`) -> [`opengl_spike.cpp`](../SheepShaver/src/opengl_spike/opengl_spike.cpp) -> [`gl_context.cpp`](../SheepShaver/src/opengl_spike/opengl/gl_context.cpp) -> SDL3 GPU/Metal with synchronous readback into guest `PixMap` / framebuffer. | Default off (`NS_OPENGL_SPIKE=0`); reversible setup disc restores stock Apple `OpenGLLibrary` and software/ATI renderers. |
 | **Implemented architecture** | **Clipboard (`GetScrap` / `PutScrap` / `ZeroScrap`)** | Patched A-traps (`0xa9fc`/`0xa9fd`/`0xa9fe`) -> `OP_ZERO_SCRAP` / `OP_PUT_SCRAP` / `OP_GET_SCRAP` ([`emul_op.cpp`](../SheepShaver/src/emul_op.cpp), [`clip_macosx64.mm`](../SheepShaver/src/MacOSX/clip_macosx64.mm), [`clip_import_queue.h`](../SheepShaver/src/MacOSX/clip_import_queue.h)). | Staged host-to-guest replay avoids nested `Execute68k` interrupt deferral; guest Scrap Manager remains authoritative. |
 | **Implemented architecture** | **Shared Folders (`ExtFS`)** | `OP_EXTFS_COMM` / `OP_EXTFS_HFS` ([`emul_op.cpp`](../SheepShaver/src/emul_op.cpp), [`extfs.cpp`](../SheepShaver/src/extfs.cpp), [`extfs_macosx.cpp`](../SheepShaver/src/MacOSX/extfs_macosx.cpp)) with per-call guest buffer validation. | Opt-in per folder; normal HFS/HFS+ ATA volumes stay untouched. |

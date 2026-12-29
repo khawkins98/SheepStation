@@ -43,3 +43,8 @@ docker run --rm --platform linux/amd64 \
   pad-byte mismatch negative control (`PASS NEG_CONTROL`) to
   `TestOut:qd_accel_probe.txt`, transitions title to `"QD Accel Done"`, awaits
   `'q'`, and exits cleanly to Finder.
+- After the 32-bit digests, suite 11 switches the screen to Thousands and logs a raw 16-bit digest
+  after fills, overlapping copies, offscreen copies, colorized copies and other modes
+  (`DEPTH16_STEP`, `DEPTH16_DIGEST`), then restores Millions. Those lines must match the
+  unaccelerated arm. Host 16-bit drawing is on by default; set
+  `NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT=0` to compare without it.

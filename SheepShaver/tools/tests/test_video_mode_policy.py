@@ -816,6 +816,8 @@ static bool MachineNativeDisplayEnabled() {{ return g_native_display; }}
 static bool MachineAtiDisplayProbeEnabled() {{ return g_ati_probe; }}
 static uint64_t VideoDisplayModeGeneration() {{ return g_mode_gen; }}
 static uint32_t current_boot_generation() {{ return g_boot_gen; }}
+static bool g_accel16 = false;
+static bool nqd_accel_16bit_enabled() {{ return g_accel16; }}
 
 {fb_struct}
 
@@ -881,6 +883,17 @@ int main() {{
     cur_mode = 0;
     assert(nqd_validate_active_framebuffer(&fb));
     assert(s_cached_fb_valid && fb.mode_generation == 4 && fb.stride == 3200);
+    assert(fb.bytes_per_pixel == 4);
+
+    // With 16-bit acceleration on, Thousands is admitted at 2 bytes per pixel; other depths are not.
+    g_accel16 = true;
+    g_mode_gen = 5;
+    cur_mode = 1;
+    assert(nqd_validate_active_framebuffer(&fb));
+    assert(fb.bytes_per_pixel == 2 && fb.stride == 1600 && fb.scanout_size == 1600u * 600u);
+    g_mode_gen = 6;
+    VModes[1].viAppleMode = APPLE_8_BIT;
+    assert(!nqd_validate_active_framebuffer(&fb));
     return 0;
 }}
 """
