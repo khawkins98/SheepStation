@@ -1006,6 +1006,31 @@ static int16 gamma_table_unresolved(VidLocals *csSave)
 	return memFullErr;
 }
 
+// Palette entries as the guest set them, and what gamma made of them. mac_pal holds
+// only the result, so a gamma change alone could not reach an indexed screen (#314).
+static rgb_color pal_source[256];
+static rgb_color pal_applied[256];
+static bool pal_known[256];	// the guest has set this entry
+
+static void regamma_indexed_palette(const VidLocals *csSave)
+{
+	if (IsDirectMode(csSave->saveMode))
+		return;
+	for (int i = 0; i < 256; i++) {
+		rgb_color &pal = mac_pal[i];
+		// Leave an entry the guest never set, and one a snapshot restore replaced
+		// without its source color, until the guest sets it.
+		if (!pal_known[i] || pal.red != pal_applied[i].red || pal.green != pal_applied[i].green ||
+		    pal.blue != pal_applied[i].blue)
+			continue;
+		pal.red = mac_gamma[pal_source[i].red].red;
+		pal.green = mac_gamma[pal_source[i].green].green;
+		pal.blue = mac_gamma[pal_source[i].blue].blue;
+		pal_applied[i] = pal;
+	}
+	video_set_palette();
+}
+
 static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 {
 	if (gamma == 0) { // Build linear ramp, 256 entries
@@ -1034,6 +1059,7 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 			mac_gamma[i].red = mac_gamma[i].green = mac_gamma[i].blue = i;
 		}
 		video_set_gamma(256);
+		regamma_indexed_palette(csSave);
 	} else { // User-supplied gamma table
 
 		/* #1695: csGTable is a guest-stored pointer (#1759 Class A).  Header
@@ -1058,7 +1084,8 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 			return paramErr;
 
 		// Allocate new table, if necessary
-		int size = SIZEOF_GammaTbl + ReadMacInt16(gamma + gFormulaSize) + chan_cnt * data_cnt;
+		const uint32 formula_size = (uint16)ReadMacInt16(gamma + gFormulaSize);
+		int size = SIZEOF_GammaTbl + formula_size + chan_cnt * data_cnt;
 		/* #1695: Mac2Mac_memcpy() resolves each side ONCE, from its first byte,
 		 * for the whole length, so both tables must resolve contiguously.  The
 		 * caller's table is checked before allocating, so a refusal changes
@@ -1071,16 +1098,6 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 			return memFullErr;
 		if (hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), csSave->gammaTable, size) == NULL)
 			return gamma_table_unresolved(csSave);
-		/* The data_width == 8 branch below then reads our copy per byte from
-		 * gFormulaData + gFormulaSize -- the CONSTANT 4, not the formula size.
-		 * That is the upstream arithmetic, kept as is (VM-off byte-identical);
-		 * it can read up to 4 bytes past `size`, so it is admitted separately,
-		 * and before the copy, so a refusal writes nothing. */
-		if (data_width == 8 &&
-		    !hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE),
-		                         csSave->gammaTable + gFormulaData + gFormulaSize,
-		                         (chan_cnt == 3 ? 3 : 1) * data_cnt))
-			return gamma_table_unresolved(csSave);
 
 		// Copy table
 		Mac2Mac_memcpy(csSave->gammaTable, gamma, size);
@@ -1089,7 +1106,10 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 		if (data_width != 8) {
 			// FIXME: handle bit-packed data
 		} else {
-			uint32 p = csSave->gammaTable + gFormulaData + gFormulaSize;
+			// The correction data follows formula_size bytes of formula data. gFormulaSize
+			// is only that field's offset: adding it read every table four entries late,
+			// so black came out as the fifth entry (#314).
+			uint32 p = csSave->gammaTable + gFormulaData + formula_size;
 
 			uint32 p_red;
 			uint32 p_green;
@@ -1117,6 +1137,9 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 			}
 		}
 		video_set_gamma(data_cnt);
+		// Only an 8-bit table was read into mac_gamma above.
+		if (data_width == 8)
+			regamma_indexed_palette(csSave);
 	}
 	return noErr;
 }
@@ -1428,6 +1451,10 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					uint8 blue = (uint16)ReadMacInt16(s_pal + csBlue) >> 8;
 					if (csSave->luminanceMapping)
 						red = green = blue = (red * 0x4ccc + green * 0x970a + blue * 0x1c29) >> 16;
+					const int entry = d_pal - mac_pal;
+					pal_source[entry].red = red;
+					pal_source[entry].green = green;
+					pal_source[entry].blue = blue;
 					if (do_gamma) {
 						red = red_gamma[red >> (8 - gamma_data_width)];
 						green = green_gamma[green >> (8 - gamma_data_width)];
@@ -1436,6 +1463,8 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					(*d_pal).red = red;
 					(*d_pal).green = green;
 					(*d_pal).blue = blue;
+					pal_applied[entry] = *d_pal;
+					pal_known[entry] = true;
 					s_pal += 8;
 				}
 			} else {						// Sequential
@@ -1446,6 +1475,10 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					uint8 blue = (uint16)ReadMacInt16(s_pal + csBlue) >> 8;
 					if (csSave->luminanceMapping)
 						red = green = blue = (red * 0x4ccc + green * 0x970a + blue * 0x1c29) >> 16;
+					const int entry = d_pal - mac_pal;
+					pal_source[entry].red = red;
+					pal_source[entry].green = green;
+					pal_source[entry].blue = blue;
 					if (do_gamma) {
 						red = red_gamma[red >> (8 - gamma_data_width)];
 						green = green_gamma[green >> (8 - gamma_data_width)];
@@ -1454,6 +1487,8 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					(*d_pal).red = red;
 					(*d_pal).green = green;
 					(*d_pal).blue = blue;
+					pal_applied[entry] = *d_pal;
+					pal_known[entry] = true;
 					d_pal++;
 					s_pal += 8;
 				}

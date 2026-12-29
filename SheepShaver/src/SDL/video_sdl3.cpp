@@ -2604,7 +2604,9 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 #endif
 			break;
 		case VIDEO_DEPTH_16BIT:
-			guest_surface = SDL_CreateSurface(width, height, SDL_GetPixelFormatForMasks(16, 0xf800, 0x07e0, 0x001f, 0));
+			// Mac Thousands is RGB555. A 565 surface left the low green bit clear, so
+			// white was presented as fffbff (#314).
+			guest_surface = SDL_CreateSurface(width, height, SDL_GetPixelFormatForMasks(16, 0x7c00, 0x03e0, 0x001f, 0));
 			break;
 		case VIDEO_DEPTH_32BIT:
 #ifdef ENABLE_VOSF
@@ -5299,9 +5301,8 @@ bool SDL_monitor_desc::video_open(void)
 	// before destroying the driver.
 
 #ifdef SHEEPSHAVER
-	// A mode reopen can change whether 32-bit output calibration applies.
-	if (MachineSheepStationDisplayEnabled())
-		ApplyGammaRamp();
+	// A mode reopen can switch between direct and indexed color.
+	ApplyGammaRamp();
 #endif
 
 	// Start redraw/input thread
@@ -6218,15 +6219,19 @@ static void apply_gamma_ramp_locked(void)
 	if (!s_last_gamma_valid)
 		return;
 	bool match_rage128 = false;
+	bool palette_has_gamma = false;
 #ifdef SHEEPSHAVER
-	// The RC3 default changed from Rage 128 to SheepStation Display. Match
-	// the former 32-bit presentation without changing guest gamma or the
-	// indexed palette path, which already applies gamma in the guest driver.
-	match_rage128 = MachineSheepStationDisplayEnabled() && drv &&
-	                drv->mode.viAppleMode == APPLE_32_BIT;
+	// One output curve for every depth of every display driven by video.cpp
+	// (#314). It matches the ATI adapters under the default Mac OS gamma table;
+	// a linear table, as before Mac OS loads its own, comes out darker. The ATI
+	// adapters never publish a gamma table, so their LUT stays identity.
+	match_rage128 = true;
+	// cscSetEntries already put the guest gamma in an indexed palette. Applying
+	// the ramp again here brightened 256 colors and fewer twice.
+	palette_has_gamma = drv && !IsDirectMode(drv->mode);
 #endif
 	sdl3_gamma_lut_update(&s_gamma_lut, last_gamma_red, last_gamma_green,
-	                     last_gamma_blue, match_rage128);
+	                     last_gamma_blue, match_rage128, palette_has_gamma);
 }
 
 static void ApplyGammaRamp()
@@ -6537,8 +6542,8 @@ void SDL_monitor_desc::set_palette(uint8 *pal, int num_in)
 		p++;
 	}
 
-	// Recalculate pixel color expansion map
-	if (!IsDirectMode(mode)) {
+	// Recalculate pixel color expansion map. A failed reopen leaves no driver.
+	if (!IsDirectMode(mode) && drv && drv->s) {
 		for (int i=0; i<256; i++) {
 			int c = i % num_in; // If there are less than 256 colors, we repeat the first entries (this makes color expansion easier)
 			ExpandMap[i] = SDL_MapRGB(SDL_GetPixelFormatDetails(drv->s->format), NULL, pal[c*3+0], pal[c*3+1], pal[c*3+2]);

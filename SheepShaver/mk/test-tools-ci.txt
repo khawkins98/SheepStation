@@ -142,6 +142,7 @@ test_mem_scan_safe
 test_process_census
 test_jit_exit_census
 test_hle_guest_span
+test_video_gamma_table
 test_clip_font_map
 test_clip_import_queue
 test_product_hle_buffers

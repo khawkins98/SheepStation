@@ -1111,7 +1111,11 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 		return false;
 	}
 	video_set_palette();
-	video_set_gamma(256);
+	// The ATI guest drivers never fill mac_gamma, so theirs is all zero. Publishing it
+	// would map every presented pixel to black after a restore (#314).
+	const std::string adapter = ActiveRuntimeGraphicsAdapter();
+	if (adapter != "r100" && adapter != "rage128")
+		video_set_gamma(256);
 	if (video_can_change_cursor())
 		video_set_cursor();
 

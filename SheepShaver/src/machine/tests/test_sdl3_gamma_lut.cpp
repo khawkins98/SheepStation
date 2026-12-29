@@ -143,25 +143,51 @@ static void test_fade_to_black_and_bounds(void)
 
 static void test_rage128_output_curve(void)
 {
+	/* {pixel level, default Mac OS 9.2.2 gamma table entry}, read from a live guest. */
+	static const uint8_t mac_default[][2] = {
+		{0, 0}, {1, 5}, {2, 9}, {4, 14}, {51, 84}, {99, 132},
+		{102, 135}, {153, 179}, {156, 181}, {204, 218}, {221, 231}, {255, 255},
+	};
 	Sdl3GammaLut lut = sdl3_gamma_lut_identity();
 	uint16_t r[256], g[256], b[256];
 	fill_identity_16(r, g, b);
-	r[99] = g[99] = 136 << 8;
-	b[156] = 184 << 8;
+	for (const auto &e : mac_default)
+		r[e[0]] = g[e[0]] = b[e[0]] = static_cast<uint16_t>(e[1] << 8);
 
-	const uint32_t wallpaper = 0xaa63639cu;
 	CHECK(sdl3_gamma_lut_update(&lut, r, g, b));
-	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == 0xaa8888b8u);
-	CHECK(sdl3_gamma_lut_update(&lut, r, g, b, true));
-	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == wallpaper);
-	CHECK(!sdl3_gamma_lut_update(&lut, r, g, b, true));
-	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(0xaa0000ffu, lut) == 0xaa0000ffu);
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(0xaa63639cu, lut) == 0xaa8484b5u);
 
+	/* The Rage 128 path shows pixels unchanged: match it to one code value, black and white exactly. */
+	CHECK(sdl3_gamma_lut_update(&lut, r, g, b, true));
+	for (const auto &e : mac_default)
+		CHECK(abs(static_cast<int>(lut.r[e[0]]) - e[0]) <= 1);
+	CHECK(lut.r[0] == 0 && lut.r[255] == 255);
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(0xaa63639cu, lut) == 0xaa63639cu);
+	CHECK(!sdl3_gamma_lut_update(&lut, r, g, b, true));
+
+	/* A guest fade still reaches the screen. */
 	r[99] = 0;
 	CHECK(sdl3_gamma_lut_update(&lut, r, g, b, true));
-	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == 0xaa00639cu);
-	CHECK(sdl3_gamma_lut_update(&lut, r, g, b));
-	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == 0xaa0088b8u);
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(0xaa63639cu, lut) == 0xaa00639cu);
+}
+
+/* #314: an indexed palette already holds ramp[level]; the LUT must not add the ramp again. */
+static void test_indexed_palette_gets_guest_gamma_once(void)
+{
+	uint16_t r[256], g[256], b[256];
+	for (int i = 0; i < 256; ++i)
+		r[i] = g[i] = b[i] = static_cast<uint16_t>((255 - (255 - i) * (255 - i) / 255) << 8);
+
+	Sdl3GammaLut direct = sdl3_gamma_lut_identity();
+	Sdl3GammaLut indexed = sdl3_gamma_lut_identity();
+	CHECK(sdl3_gamma_lut_update(&direct, r, g, b, true, false));
+	CHECK(sdl3_gamma_lut_update(&indexed, r, g, b, true, true));
+	for (int i = 0; i < 256; ++i)
+		CHECK(indexed.r[r[i] >> 8] == direct.r[i]);
+
+	/* Without the output curve there is nothing left to do. */
+	CHECK(sdl3_gamma_lut_update(&indexed, r, g, b, false, true));
+	CHECK(!indexed.non_identity);
 }
 
 int main(void)
@@ -170,6 +196,7 @@ int main(void)
 	test_non_identity_channels_alpha_and_indexed_path();
 	test_fade_to_black_and_bounds();
 	test_rage128_output_curve();
+	test_indexed_palette_gets_guest_gamma_once();
 
 	if (failures) {
 		printf("test_sdl3_gamma_lut: %d FAILURE(S)\n", failures);
