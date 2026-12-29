@@ -228,7 +228,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
           ? '<p class="ss-text-muted">No other shared folders.</p>'
           : `<ul class="settings-list" id="extfs-roots-list">${extraRoots.map((root) => `
             <li class="settings-list-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;">
-              <div><strong>${escapeHtml(root.label)}</strong> · <span class="ss-text-muted">${root.readOnly ? "Read-only" : "Read/Write"}</span><div class="file-path">${escapeHtml(root.path)}</div></div>
+              <div style="flex:1;min-width:0"><strong>${escapeHtml(root.label)}</strong> · <span class="ss-text-muted">${root.readOnly ? "Read-only" : "Read/Write"}</span><div class="file-path">${escapeHtml(root.path)}</div></div>
               <button class="btn btn-secondary" data-action="remove-extfs-root" data-path="${escapeAttr(root.path)}">Remove</button>
             </li>`).join("")}</ul>`}
         <div class="hardware-page-actions">

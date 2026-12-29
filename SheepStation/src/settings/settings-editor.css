@@ -101,3 +101,6 @@ body .configuration-window .settings-editor-content .planned-capabilities { padd
 .guest-services code { margin-block: 10px; display: block; overflow-wrap: anywhere; user-select: text; font-size: 11px; }
 .guest-services .settings-editor-group__heading { justify-content: space-between; }
 .guest-services [role="status"] { color: var(--ss-text-muted); font-size: 12px; }
+/* Loose paragraphs, button rows and labelled groups on one page need air between them. */
+body .configuration-window .settings-editor-content > p { margin-bottom: 14px; }
+.settings-editor-content .hardware-page-actions { margin-block: 10px; }
