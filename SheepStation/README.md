@@ -414,8 +414,9 @@ guided wizard app), `Guest Tools Index`, and one folder for each of its **17 com
   pointer release and macOS focus handoff. Optionally copies a self-contained application into
   `Control Panels` (also reachable via **Apple menu → Control Panels**) or `Apple Menu Items` with
   zero extensions or INITs.
-- **SheepStation Dock:** optional floating classic dock for Mac OS 9 giving quick access to your
-  pinned apps and desktop items without modifying the System Folder.
+- **SheepStation Dock:** optional floating classic dock for Mac OS 9 giving quick access to
+  Control Panels, Apple Menu items and Desktop apps. It changes the System Folder only if you
+  choose **Install...** in it.
 - **SheepStation Agent:** optional background-only login helper for cooperative host-driven
   automation (`open`, `activate`, `quit`, and listing Finder windows). Opt-in only (unchecked by
   default in Setup Guest Tools); only responds when the host explicitly arms the session
