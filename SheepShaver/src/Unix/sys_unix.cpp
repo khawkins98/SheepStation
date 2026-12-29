@@ -266,7 +266,7 @@ void SysMountFirstFloppy(void)
 
 /*
  *  This gets called when no "floppy" prefs items are found
- *  It scans for available floppy drives and adds appropriate prefs items
+ *  It adds prefs items for the host's floppy drives, except on macOS (see below)
  */
 
 void SysAddFloppyPrefs(void)
