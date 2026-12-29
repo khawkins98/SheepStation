@@ -2076,14 +2076,40 @@ fn a_duplicated_mac_owns_its_own_copy_of_the_work_disk_isolated_worker() {
             std::fs::write(&copied.path, b"changed on the copy").unwrap();
             assert_eq!(std::fs::read(&original.path).unwrap(), before);
 
-            // A disk the host is holding stays with the source, and leaves no stray image.
-            update_volume_for_test(&profile.id, |volume| {
-                volume.handover_dir = Some("/host/folder".into());
-            });
+            // A session-only disk is not copied, and leaves no stray image.
+            update_volume_for_test(&profile.id, |volume| volume.session_only = true);
             let second = duplicate_profile(&profile.id, "Second Copy").unwrap();
             assert!(second.writable_volumes.is_empty());
             let left = std::fs::read_dir(vm_dir_for(&second.id).join("volumes")).unwrap().count();
             assert_eq!(left, 0);
+            update_volume_for_test(&profile.id, |volume| volume.session_only = false);
+
+            // While the host holds a disk, or may hold it, there is no complete copy to make.
+            let folders = || std::fs::read_dir(vm_library_dir()).unwrap().count();
+            let before = folders();
+            let clean = original.clone();
+            let held: [(fn(&mut WritableVolume), &str); 3] = [
+                (|v| v.handover_dir = Some("/host/folder".into()), "open on this computer"),
+                (|v| v.retained_handover_dir = Some("/host/folder".into()), "not back on the disk"),
+                (|v| v.host_ownership_uncertain = true, "did not confirm"),
+            ];
+            for (hold, reason) in held {
+                update_volume_for_test(&profile.id, hold);
+                let refusal = duplicate_profile(&profile.id, "Refused").unwrap_err();
+                assert!(refusal.contains(reason), "{refusal}");
+                assert_eq!(folders(), before, "a refused copy leaves no folder");
+                update_volume_for_test(&profile.id, |volume| *volume = clean.clone());
+            }
+
+            // A transfer cut off by a crash leaves only this folder. Copying past it would give
+            // the copy a half-written disk; an unreadable record must refuse too.
+            let home = vm_dir_for(&profile.id).join("volumes/.volume-hfs-home-crashed");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("mount.json"), b"not json").unwrap();
+            duplicate_profile(&profile.id, "After Crash").unwrap_err();
+            assert_eq!(folders(), before);
+            std::fs::remove_dir_all(&home).unwrap();
+            duplicate_profile(&profile.id, "Settled").unwrap();
         });
     })();
     crate::manifest_store::test_fork_control_complete();

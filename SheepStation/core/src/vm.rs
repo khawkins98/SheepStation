@@ -3567,6 +3567,7 @@ pub fn rename_profile(id: &str, new_name: &str) -> Result<(), String> {
 
 pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> {
     let _lock = lock_storage(id)?;
+    settle_disks_for_duplicate(id)?;
     let source = get_profile(id)?;
     // #2681: a Mac with an NVRAM device may be duplicated, but its store is NEVER copied
     // (copy_dir_recursive skips `nvram-state`): one device id must name exactly one Store.
@@ -3587,16 +3588,17 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     let dest_dir = vm_library_dir().join(&new_id);
     let duplicate_transport = effective_console_transport(&source);
 
+    if fs::symlink_metadata(&dest_dir).is_ok() {
+        return Err(format!("'{}' already exists.", dest_dir.display()));
+    }
+    let mut unpublished = UnpublishedCopy(Some(dest_dir.clone()));
     copy_dir_recursive(&source_dir, &dest_dir).map_err(|e| format!("Failed to copy Mac: {}", e))?;
     // The copy's own new device, under the copy's own (unpublished) lease, held until the
     // manifest publication below. Failure rolls the unpublished copy back, as create does.
     let (copy_device, _copy_lease) = if copy_gets_device {
         match begin_native_nvram_device(&dest_dir) {
             Ok((device, lease)) => (Some(device), Some(lease)),
-            Err(error) => {
-                let _ = fs::remove_dir_all(&dest_dir);
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         }
     } else {
         (None, None)
@@ -3742,15 +3744,66 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     };
 
     vms.push(new_profile.clone());
-    save_manifest_checked(&vms)?;
+    if let Err(error) = save_manifest_checked(&vms) {
+        if error.preserve_preparation() {
+            // The library may already name the copy, so its files must stay.
+            unpublished.0 = None;
+        }
+        return Err(error.into());
+    }
+    unpublished.0 = None;
     Ok(new_profile)
+}
+
+/// Removes a duplicate's folder unless it reached the library, so a failed copy (a full disk,
+/// for example) does not leave gigabytes behind that no Mac owns.
+struct UnpublishedCopy(Option<PathBuf>);
+
+impl Drop for UnpublishedCopy {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Refuse to duplicate a Mac while the host holds, or may hold, one of its disks.
+///
+/// Its image is then behind the host's folder or half written, and a copy without the disk
+/// would carry snapshots that can never be restored. An interrupted transfer is settled first,
+/// by the same reconciliation that attaching the disk uses.
+fn settle_disks_for_duplicate(id: &str) -> Result<(), String> {
+    let vm_dir = vm_dir_for(id);
+    let profile = get_profile(id)?;
+    if let Some(exchange) = profile.exchange_disk.as_deref() {
+        crate::volumes::reconcile_native_recovery(&vm_dir, std::path::Path::new(exchange))?;
+        crate::volumes::reconcile_native_recovery(&vm_dir, &vm_dir.join(".exchange.dsk.importing"))?;
+    }
+    for mut volume in profile.writable_volumes.into_iter().filter(|volume| !volume.session_only) {
+        if crate::volumes::reconcile_native_recovery(&vm_dir, std::path::Path::new(&volume.path))? {
+            volume.host_ownership_uncertain = false;
+            replace_writable_volume(id, &volume)?;
+        }
+        let label = &volume.label;
+        if volume.is_handed_over() {
+            return Err(format!("“{label}” is open on this computer. Put it back first, then duplicate this Mac."));
+        }
+        if volume.has_retained_recovery() {
+            return Err(format!("“{label}” has changes that are not back on the disk yet. Put them back or discard them first, then duplicate this Mac."));
+        }
+        if volume.host_ownership_uncertain {
+            return Err(format!("macOS did not confirm that it released “{label}”. Quit SheepStation, detach the image in Disk Utility, then try again."));
+        }
+    }
+    Ok(())
 }
 
 /// The writable volumes a duplicate can own: those whose image was copied into its bundle.
 ///
-/// Left out: images outside the source bundle (one file would get two Macs), session-only
-/// disks, and any disk the host holds or may hold, because its latest contents are in the
-/// source Mac's hand-over folder and not in the image. A left-out image is removed from the copy.
+/// Left out: images outside the source bundle (one file would get two Macs) and session-only
+/// disks. `settle_disks_for_duplicate` has already refused disks the host holds; leaving them
+/// out here as well keeps a stale image from ever being presented as current. A left-out image
+/// is removed from the copy.
 fn duplicated_volumes(
     volumes: Vec<WritableVolume>,
     source_dir: &std::path::Path,

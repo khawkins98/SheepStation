@@ -657,6 +657,39 @@ fn validate_safe_token(token: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `live` was written after the snapshot took its copy of that disk.
+///
+/// A clone keeps the source's modification time, and suspending parks the Mac until it has
+/// stopped, so right after a suspend both times are equal. The one exception is a volume without
+/// clone support: there the copy is stamped after `created_unix_ms`, and an older live disk is
+/// unchanged. An unreadable time counts as changed, because the caller uses this to ask first.
+fn disk_changed_since_copy(saved: &Path, live: &Path, created_unix_ms: u64) -> bool {
+    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let (Some(saved), Some(live)) = (modified(saved), modified(live)) else {
+        return true;
+    };
+    let created = std::time::UNIX_EPOCH + std::time::Duration::from_millis(created_unix_ms);
+    saved != live && !(saved > created && live <= created)
+}
+
+/// Whether restoring this bundle would replace a disk that has changed since it was saved.
+/// `live_disk` maps a disk role to the file a restore would replace, if there is one.
+pub fn disks_changed_since(
+    bundle_dir: &Path,
+    live_disk: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<bool, String> {
+    let manifest = load_manifest(bundle_dir)?;
+    Ok(manifest
+        .disks
+        .iter()
+        .filter(|disk| disk.mounted && !disk.read_only)
+        .filter_map(|disk| {
+            let saved = bundle_dir.join(validate_bundle_relative_disk_path(&disk.path)?);
+            Some((saved, live_disk(&disk.role)?))
+        })
+        .any(|(saved, live)| disk_changed_since_copy(&saved, &live, manifest.created_unix_ms)))
+}
+
 /// The one classic volume the launcher can supply before restore begins.
 /// A later poll can attach more disks, but cannot select a restore target.
 pub struct ClassicRestoreTarget<'a> {
@@ -1639,6 +1672,46 @@ mod tests {
         }
         fs::write(&work, b"saved").unwrap();
         assert!(prepare().unwrap().is_empty());
+    }
+
+    #[test]
+    fn disks_changed_since_a_suspend_are_noticed() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let tmp = TempDir::new("changed-since");
+        let created = 1_750_000_000_000;
+        let disk = |role: &str, read_only| SnapshotDisk {
+            role: role.to_string(),
+            path: format!("disks/{role}.img"),
+            size_bytes: 4,
+            sha256: hex64('2'),
+            read_only,
+            mounted: true,
+        };
+        let manifest = sample_manifest("uuid", created, vec![disk("ata0", false), disk("atapi0", true)]);
+        let bundle = write_bundle(&snapshots_root(tmp.path()), "snap-1", &manifest);
+        let live = tmp.path().join("system.dsk");
+        let stamp = |path: &Path, offset_ms: i64| {
+            fs::write(path, b"disk").unwrap();
+            let at = UNIX_EPOCH + Duration::from_millis(created.saturating_add_signed(offset_ms));
+            fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+        };
+        let saved = bundle.join("disks/ata0.img");
+        let changed = || {
+            disks_changed_since(&bundle, |role| (role == "ata0").then(|| live.clone())).unwrap()
+        };
+
+        stamp(&saved, -4_000);
+        stamp(&live, -4_000);
+        assert!(!changed(), "a clone made by the suspend has the live disk's time");
+        stamp(&live, 60_000);
+        assert!(changed(), "files were added after the suspend");
+        stamp(&live, -90_000);
+        assert!(changed(), "an older snapshot was put back after the suspend");
+        stamp(&saved, 500);
+        assert!(!changed(), "a byte copy is stamped when it is made, after an unchanged disk");
+        fs::remove_file(&saved).unwrap();
+        assert!(changed(), "unknown means ask");
+        assert!(!disks_changed_since(&bundle, |_| None).unwrap(), "nothing would be replaced");
     }
 
     #[test]

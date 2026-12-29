@@ -202,8 +202,10 @@ emulator after a short cleanup period, so unsaved changes in Mac OS are lost.
 ### How do I make a copy of a Mac, or change its screen size?
 
 - **Copy:** shut the Mac down and choose **Duplicate** in its **Actions** menu. The copy gets its
-  own system disk, Work Disk and snapshots, so changing one Mac never changes the other. A Work Disk
-  that is open on this computer, and any disk stored outside the Mac, stays with the original.
+  own system disk, Work Disk and snapshots, so changing those on one Mac never changes the other. If
+  a Work Disk is open on this computer, put it back first. A Work Disk or Library disk stored outside
+  the Mac stays with the original. An Old World Mac's copy keeps using the same outside disks as the
+  original: do not run both at once.
 - **Screen size (resolution):** shut the Mac down and choose **Mac Settings → Display → Startup
   Resolution**. To change it while the Mac runs, use **Apple menu → Control Panels → Monitors**.
 

@@ -214,7 +214,7 @@ export function volumeActionControls(
 
 /**
  * Disks a duplicated Mac did not get, as a sentence, or "" when it got them all. Duplicate leaves
- * out a disk stored outside the Mac and one whose contents are open on this computer.
+ * out a disk stored outside the Mac, and refuses while a disk is open on this computer.
  */
 export function disksNotDuplicated(
   source: readonly Pick<WritableVolume, "label" | "session_only">[],
@@ -229,7 +229,7 @@ export function disksNotDuplicated(
     return false;
   }).map((volume) => `“${volume.label}”`);
   if (missing.length === 0) return "";
-  return `The copy does not include ${missing.join(", ")}: a disk that is open on this computer or stored outside the Mac stays with the original.`;
+  return `The copy does not include ${missing.join(", ")}: a disk stored outside the Mac stays with the original.`;
 }
 
 export type VolumeToastTone = "info" | "success" | "error";

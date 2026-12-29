@@ -101,6 +101,7 @@ import {
   handleFileDrop,
   handleLibraryAction,
   openInspectorWindow,
+  startMac,
 } from "./library-actions.ts";
 
 describe("library-actions FIFO drops, storage-busy wrapping, snapshot re-check, and delegation", () => {
@@ -254,6 +255,53 @@ describe("library-actions FIFO drops, storage-busy wrapping, snapshot re-check, 
 
     expect(invokeMock).not.toHaveBeenCalledWith("delete_vm_snapshot", expect.anything());
     expect(store.snapshotBusyByVm.get("mac-1")).toBe("Saving snapshot…");
+  });
+
+  describe("restores that would undo newer work", () => {
+    const suspended = { id: "snap-s", name: "Suspended", createdUnixMs: 1_798_517_631_730 };
+    const saved = { id: "snap-1", name: "Before install", createdUnixMs: 1_798_516_127_822 };
+    const restored = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "restore_vm_snapshot").length;
+    const click = (snapshotId: string) =>
+      handleLibraryAction("restore-snapshot", { dataset: { snapshotId } } as unknown as HTMLElement, "mac-1", vi.fn());
+    const disksChanged = (answer: () => Promise<boolean>) => invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "snapshot_disks_changed") return answer();
+      return cmd === "list_vm_snapshots" ? [suspended, saved] : null;
+    });
+
+    beforeEach(() => {
+      store.runningVmIds = new Set();
+      store.pendingStarts.clear();
+      store.snapshotsByVm.set("mac-1", [suspended, saved] as never);
+      store.snapshotsLoadedForVm.add("mac-1");
+      askConfirmMock.mockResolvedValue(false);
+    });
+
+    it("asks before going back to a saved snapshot, and Cancel restores nothing", async () => {
+      disksChanged(async () => false);
+      await click("snap-1");
+      expect(askConfirmMock).toHaveBeenCalledWith(expect.objectContaining({ id: "restore-snapshot-confirm" }));
+      expect(restored()).toBe(0);
+    });
+
+    it.each([
+      ["changed disks", async () => true],
+      ["disks it cannot check", async () => { throw new Error("unreadable"); }],
+    ])("asks before resuming over %s, from Resume and from the snapshot", async (_name, answer) => {
+      disksChanged(answer);
+      await startMac("mac-1");
+      await click("snap-s");
+      expect(askConfirmMock).toHaveBeenCalledTimes(2);
+      expect(askConfirmMock).toHaveBeenCalledWith(expect.objectContaining({ id: "resume-changed-confirm" }));
+      expect(restored()).toBe(0);
+      expect(store.pendingStarts.has("mac-1")).toBe(false);
+    });
+
+    it("resumes without a question while the disks are as the suspend left them", async () => {
+      disksChanged(async () => false);
+      await click("snap-s");
+      expect(askConfirmMock).not.toHaveBeenCalled();
+      expect(restored()).toBe(1);
+    });
   });
 
   it("delegates openInspectorWindow to main via emitTo when invoked from configuration-*", async () => {

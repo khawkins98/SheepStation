@@ -1106,6 +1106,7 @@ export interface IpcCommandMap {
   save_vm_snapshot: { args: { id: string; name?: string | null; resyncRtc?: boolean | null }; result: SnapshotSummary };
   suspend_vm_to_disk: { args: { id: string }; result: SnapshotSummary };
   list_vm_snapshots: { args: { id: string }; result: SnapshotSummary[] };
+  snapshot_disks_changed: { args: { id: string; snapshotId: string }; result: boolean };
   restore_vm_snapshot: { args: { id: string; snapshotId: string; resyncRtc?: boolean | null; macOverride?: string | null; cloneDisks?: boolean | null }; result: void };
   delete_vm_snapshot: { args: { id: string; snapshotId: string }; result: void };
   assess_update_snapshot_impact: { args: void; result: UpdateSnapshotImpact };

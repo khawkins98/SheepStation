@@ -460,6 +460,47 @@ pub(crate) fn snapshot_restore_ata_disks(profile: &vm::VmProfile) -> (Option<&st
     }
 }
 
+/// Writable volumes in the order a restore numbers them: the launch disk is `hle_disk_0`.
+fn snapshot_restore_volume_paths(mac_dir: &Path, profile: &vm::VmProfile) -> Vec<String> {
+    let mut paths: Vec<String> = first_launch_writable_volume(mac_dir, profile)
+        .map(|first| first.path.clone())
+        .into_iter()
+        .collect();
+    for volume in &profile.writable_volumes {
+        if volume_attachable_at_launch(mac_dir, volume) && !paths.contains(&volume.path) {
+            paths.push(volume.path.clone());
+        }
+    }
+    paths
+}
+
+/// Whether restoring this snapshot would undo changes made to the Mac's disks since it was saved.
+/// Resuming a suspended Mac is lossless only while this is false.
+#[tauri::command]
+pub fn snapshot_disks_changed(
+    id: String,
+    snapshot_id: String,
+) -> Result<bool, crate::error::CommandError> {
+    let result: Result<_, String> = (|| {
+        let profile = vm::get_profile(&id)?;
+        let mac_dir = vm::vm_dir_for(&id);
+        let bundle = snapshots::snapshot_dir_for(&snapshots::snapshots_root(&mac_dir), &snapshot_id)?;
+        let (primary, secondary) = snapshot_restore_ata_disks(&profile);
+        let volumes = snapshot_restore_volume_paths(&mac_dir, &profile);
+        snapshots::disks_changed_since(&bundle, |role| {
+            snapshots::resolve_active_disk_target(
+                &mac_dir,
+                primary,
+                secondary,
+                &profile.disk_paths,
+                &volumes,
+                role,
+            )
+        })
+    })();
+    result.map_err(crate::error::CommandError::from)
+}
+
 pub(crate) fn verify_snapshot_installer_topology(
     profile: &vm::VmProfile,
     disks: &[snapshots::SnapshotDisk],
@@ -560,17 +601,7 @@ pub(crate) fn restore_vm_snapshot_impl(
             None
         } else {
             let (primary_disk, secondary_disk) = snapshot_restore_ata_disks(&profile);
-            let mut writable_volume_paths: Vec<String> = Vec::new();
-            if let Some(first) = first {
-                writable_volume_paths.push(first.path.clone());
-            }
-            for vol in &profile.writable_volumes {
-                if volume_attachable_at_launch(&mac_dir, vol)
-                    && !writable_volume_paths.contains(&vol.path)
-                {
-                    writable_volume_paths.push(vol.path.clone());
-                }
-            }
+            let writable_volume_paths = snapshot_restore_volume_paths(&mac_dir, &profile);
             Some(snapshots::RestoredDiskSwapGuard::apply(
                 &mac_dir,
                 overlays_dir,

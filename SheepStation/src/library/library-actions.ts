@@ -76,7 +76,7 @@ import { canRestartMac, powerActions } from "../shared/power-actions.ts";
 import { releaseChord } from "../shared/release-chord.ts";
 import { RunningPoller } from "../shared/running-poll.ts";
 import { formatSdl3CpuLabel, parseSdl3CpuPercent } from "../shared/sdl3-console.ts";
-import { findActiveSuspendedSnapshot, formatSnapshotActionError, formatSnapshotTimestamp, snapshotDisplayTitle } from "../shared/snapshots.ts";
+import { findActiveSuspendedSnapshot, formatSnapshotActionError, formatSnapshotTimestamp, isSuspendedSnapshot, snapshotDisplayTitle } from "../shared/snapshots.ts";
 import { offerCopy, renderOfferActions, runSoftwareUpdateOffers, type OfferAnswer, type ScheduleOffer } from "../shared/software-update-offer.ts";
 import { showToast } from "../shared/toast.ts";
 import { forgetVolumePlan, handOverPlan } from "../shared/volume-dialogs.ts";
@@ -219,6 +219,41 @@ export async function restoreSnapshotAndMarkRunning(
   }
 }
 
+/**
+ * Ask before a restore throws away work. Resuming the suspended session loses nothing while the
+ * disks are as it left them; adding files, restoring a disk backup or going back to another
+ * snapshot in between changes them. If that cannot be determined, ask.
+ */
+async function confirmRestore(id: string, snapshot: SnapshotSummary, opener?: HTMLElement): Promise<boolean> {
+  const time = `<strong>${escapeHtml(formatSnapshotTimestamp(snapshot.createdUnixMs))}</strong>`;
+  if (isSuspendedSnapshot(snapshot)) {
+    const changed = await invoke<boolean>("snapshot_disks_changed", { id, snapshotId: snapshot.id })
+      .catch(() => true);
+    if (!changed) return true;
+    await bringLibraryWindowToFront().catch(() => {});
+    return askConfirm({
+      id: "resume-changed-confirm",
+      title: "Resume and Lose Newer Changes?",
+      confirmLabel: "Resume Anyway",
+      destructive: true,
+      opener,
+      busy: () => store.storageBusy,
+      body: `<p>This Mac's disks have changed since it was suspended at ${time}. Resuming puts the disks back to how they were then. Files added or changed since are lost and cannot be recovered.</p>
+        <p class="ss-text-muted">To keep the newer changes, choose Cancel, then delete the <strong>Suspended</strong> snapshot. This Mac then starts up normally, without the apps and documents that were open when you suspended it.</p>`,
+    });
+  }
+  return askConfirm({
+    id: "restore-snapshot-confirm",
+    title: "Go Back to This Snapshot?",
+    confirmLabel: "Restore Snapshot",
+    destructive: true,
+    opener,
+    busy: () => store.storageBusy,
+    body: `<p>This Mac returns to exactly how it was at ${time}. Anything saved or changed on its disks since then is lost and cannot be recovered.</p>
+      <p class="ss-text-muted">To keep the current state too, choose Cancel, then <strong>Duplicate</strong> this Mac first.</p>`,
+  });
+}
+
 export async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<void> {
   if (id) store.admissionTimeoutByVm.delete(id);
   if (id && !store.pendingStarts.has(id) && !store.snapshotBusyByVm.has(id)) {
@@ -230,6 +265,7 @@ export async function startMac(id: string, insertAfterInstall?: SetupDisc): Prom
       }
       const suspended = findActiveSuspendedSnapshot(store.snapshotsByVm.get(id) ?? []);
       if (suspended) {
+        if (!(await confirmRestore(id, suspended))) return;
         resumingSuspended = true;
         await restoreSnapshotAndMarkRunning(
           id,
@@ -1682,23 +1718,8 @@ export async function handleLibraryAction(
       case "restore-snapshot": {
         const snapshotId = target.dataset.snapshotId;
         if (!id || !snapshotId || store.snapshotBusyByVm.has(id)) return true;
-        const snapshots = store.snapshotsByVm.get(id) ?? [];
-        // Resuming the suspended session continues where the disks were left. Any other snapshot
-        // replaces them, so everything saved since is lost for good: ask first.
-        if (findActiveSuspendedSnapshot(snapshots)?.id !== snapshotId) {
-          const chosen = snapshots.find((snapshot) => snapshot.id === snapshotId);
-          const confirmed = await askConfirm({
-            id: "restore-snapshot-confirm",
-            title: "Go Back to This Snapshot?",
-            confirmLabel: "Restore Snapshot",
-            destructive: true,
-            opener: target,
-            busy: () => store.storageBusy,
-            body: `<p>This Mac returns to exactly how it was${chosen ? ` at <strong>${escapeHtml(formatSnapshotTimestamp(chosen.createdUnixMs))}</strong>` : ""}. Anything saved or changed on its disks since then is lost and cannot be recovered.</p>
-              <p class="ss-text-muted">To keep the current state too, choose Cancel, then <strong>Duplicate</strong> this Mac first.</p>`,
-          });
-          if (!confirmed || store.snapshotBusyByVm.has(id)) return true;
-        }
+        const chosen = (store.snapshotsByVm.get(id) ?? []).find((snapshot) => snapshot.id === snapshotId);
+        if (!chosen || !(await confirmRestore(id, chosen, target)) || store.snapshotBusyByVm.has(id)) return true;
         try {
           await restoreSnapshotAndMarkRunning(
             id,

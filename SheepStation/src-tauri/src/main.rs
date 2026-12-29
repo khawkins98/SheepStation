@@ -215,6 +215,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::snapshots::save_vm_snapshot,
             commands::snapshots::suspend_vm_to_disk,
             commands::snapshots::list_vm_snapshots,
+            commands::snapshots::snapshot_disks_changed,
             commands::snapshots::restore_vm_snapshot,
             commands::snapshots::delete_vm_snapshot,
             commands::snapshots::assess_update_snapshot_impact,
