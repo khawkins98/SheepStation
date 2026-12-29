@@ -178,9 +178,13 @@ def _run_stubbed_worker(tmp_path: Path, monkeypatch, *, stage: str, boot_log_tex
             recorded_launches.append(dict(overlays))
             idx = boot_counter["n"]
             boot_counter["n"] += 1
-            slot_dir = root / f"slot-run-{idx}"
-            slot_dir.mkdir(parents=True, exist_ok=True)
             is_refusal = refusal_log_text is not None and "NS_UI_AUTH" not in overlays
+            slot_dir = (
+                root / "slot0" / "runs" / f"slot-run-{idx}"
+                if is_refusal
+                else root / f"slot-run-{idx}"
+            )
+            slot_dir.mkdir(parents=True, exist_ok=True)
             log_path = slot_dir / "boot.log"
             log_path.write_text(refusal_log_text if is_refusal else boot_log_text)
             if is_refusal:
@@ -266,7 +270,7 @@ def _run_stubbed_worker(tmp_path: Path, monkeypatch, *, stage: str, boot_log_tex
         monkeypatch.setattr(
             nvram_app.session, "lifecycle_lease_identity",
             lambda lease, **kw: SimpleNamespace(
-                run_dir=(root / "slot-run-1").resolve(),
+                run_dir=(root / "slot0" / "runs" / "slot-run-1").resolve(),
                 to_dict=lambda: {"label": "siliconsheep"},
             ),
         )
