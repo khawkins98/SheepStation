@@ -50,11 +50,6 @@ _ATI_OFF = dict.fromkeys(
     "0",
 )
 
-OPENGL_SUMMARY_RE = re.compile(
-    r"^\[OPENGL-SPIKE\] summary swaps=(\d+) rejected=(\d+) swap-us=(\d+) "
-    r"readback-us=(\d+) max-swap-us=(\d+) timed=(\d+)$",
-    re.M,
-)
 OPENGL_CVA_RE = re.compile(r"^\[OPENGL-SPIKE\] cva=([01]) \(NS_OPENGL_SPIKE_CVA\)$", re.M)
 
 MODES = (
@@ -132,6 +127,28 @@ def mode_env(mode: str) -> dict[str, str]:
     return env
 
 
+def check_gl_route(boot_log: str, launch_offset: int, spec: dict[str, Any]):
+    # CVA is configured at boot. The Apple reference must stay free of
+    # Hosted GL throughout, including before Finder dispatch.
+    if not spec["hosted"]:
+        if "[OPENGL-SPIKE]" in boot_log:
+            raise RuntimeError("unexpected Hosted GL lines on apple-gl route")
+        return [], []
+
+    from run_host_opengl_pixel import check_bridge
+
+    cva_matches = OPENGL_CVA_RE.findall(boot_log)
+    expected = "1" if spec["cva"] else "0"
+    if cva_matches != [expected]:
+        raise RuntimeError(f"expected [OPENGL-SPIKE] cva={expected}, got {cva_matches}")
+
+    # Only the dispatched probe can supply the timed summary and ordered
+    # F_TERM. Revalidate both in the archived log before scoring.
+    summaries = check_bridge(boot_log, launch_offset, spec["expected_swaps"])
+    fields = ("swaps", "rejected", "swap_us", "readback_us", "max_swap_us")
+    return cva_matches, [dict(zip(fields, map(int, row), strict=True), timed=1) for row in summaries]
+
+
 def run_mode(
     mode: str,
     *,
@@ -141,6 +158,7 @@ def run_mode(
     keep_clones: bool = False,
 ) -> dict[str, Any]:
     import run_display_baseline as base
+    from run_host_opengl_pixel import await_bridge_exit
     import run_qd_accel_suite as qd
     from sse2e import failure_bundle, fast_path, finder, probe_launch, native_nvram, observe, rpc, vm_policy, waits
     from sse2e import newworld as nw_mod
@@ -222,9 +240,7 @@ def run_mode(
                 launch_offset = finder.dispatch_open(driver, app_name, parent_title="TestOut",
                     cursor=lambda: len(guest.log_text()))
                 if spec["hosted"]:
-                    deadline = time.monotonic() + 45.0
-                    while time.monotonic() < deadline and "[OPENGL-SPIKE] selector=408 " not in guest.log_text()[launch_offset:]:
-                        time.sleep(0.3)
+                    await_bridge_exit(guest, launch_offset)
                 else:
                     time.sleep(2.5)
                 driver.wait_for(finder.is_finder_owner, timeout=45.0, step=f"{app_name} returned to Finder")
@@ -270,35 +286,9 @@ def run_mode(
     if fp.get("jitFastPathState") != "LIVE":
         raise RuntimeError(f"JIT fast path not LIVE: {fp}")
 
-    cva_matches = OPENGL_CVA_RE.findall(boot_log)
-    gl_summaries = [
-        {
-            "swaps": int(m.group(1)),
-            "rejected": int(m.group(2)),
-            "swap_us": int(m.group(3)),
-            "readback_us": int(m.group(4)),
-            "max_swap_us": int(m.group(5)),
-            "timed": int(m.group(6)),
-        }
-        for m in OPENGL_SUMMARY_RE.finditer(boot_log)
-    ]
+    cva_matches, gl_summaries = check_gl_route(boot_log, launch_offset, spec)
     record["opengl_spike_cva"] = cva_matches
     record["opengl_spike_summaries"] = gl_summaries
-    if spec["hosted"]:
-        exp_cva_str = "1" if spec["cva"] else "0"
-        if cva_matches != [exp_cva_str]:
-            raise RuntimeError(f"expected [OPENGL-SPIKE] cva={exp_cva_str}, got {cva_matches}")
-        if (
-            len(gl_summaries) != 1
-            or gl_summaries[0]["swaps"] != spec["expected_swaps"]
-            or gl_summaries[0]["rejected"] != 0
-        ):
-            raise RuntimeError(
-                f"expected 1 Hosted GL summary swaps={spec['expected_swaps']} rejected=0, got {gl_summaries}"
-            )
-    else:
-        if gl_summaries or cva_matches:
-            raise RuntimeError(f"unexpected Hosted GL lines on apple-gl route: cva={cva_matches} summaries={gl_summaries}")
 
     sd = record["shutdown"]
     clean = sd.get("exit_code") == 0 and bool(sd.get("powerdown")) and observe.saw_clean_shutdown(boot_log)

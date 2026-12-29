@@ -142,3 +142,29 @@ app-exit
     for bad in ("", journal * 2, journal.replace("front-finish=pass", "")):
         with pytest.raises(RuntimeError):
             gl.check_journal(bad, front_buffer=True)
+
+
+def test_correctness_route_distinguishes_boot_and_probe_witnesses(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools" / "guest-testbench"))
+    import run_opengl_correctness_922 as correctness
+
+    cva = "[OPENGL-SPIKE] cva=1 (NS_OPENGL_SPIKE_CVA)\n"
+    summary = SUMMARY.replace("swaps=6", "swaps=19")
+    hosted = correctness.mode_spec("hosted-indexed-cva-on")
+    stale = cva + summary + TERM
+    for tail in (TERM, summary, summary + TERM.replace("query-write=0", "query-write=1"),
+                 TERM + summary, summary + TERM + TERM):
+        with pytest.raises(RuntimeError, match="bridge exit"):
+            correctness.check_gl_route(stale + tail, len(stale), hosted)
+    assert correctness.check_gl_route(stale + summary + TERM, len(stale), hosted) == (
+        ["1"], [dict(swaps=19, rejected=0, swap_us=5, readback_us=3, max_swap_us=2, timed=1)])
+    with pytest.raises(RuntimeError, match="cva=1"):
+        correctness.check_gl_route(cva + stale + summary + TERM, len(cva + stale), hosted)
+
+    apple = correctness.mode_spec("apple-indexed")
+    assert correctness.check_gl_route("Finder\n", 7, apple) == ([], [])
+    for unexpected in (cva, summary, TERM):
+        with pytest.raises(RuntimeError, match="apple-gl"):
+            correctness.check_gl_route(unexpected, len(unexpected), apple)
