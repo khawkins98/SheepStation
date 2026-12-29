@@ -316,7 +316,10 @@ uninstall:
 	rm -f $(DESTDIR)$(datadir)/$(APP)/tunconfig
 	rmdir $(DESTDIR)$(datadir)/$(APP)
 
+# clang -g on macOS can leave obj/*.dSYM directories, which `rm -f` refuses, failing the whole
+# target. Name the suffix: `rm -rf $(OBJ_DIR)/*` would be destructive if OBJ_DIR were ever empty.
 clean:
+	rm -rf $(OBJ_DIR)/*.dSYM
 	rm -f $(PROGS) $(HYBRID_WORKER_SB) $(OBJ_DIR)/* core* *.core *~ *.bak ui/*~ ui/*.bak ppc-execute-impl.cpp g_resource.cpp
 	rm -f $(OBJ_DIR)/*.d
 	rm -f ppc_asm.out.s

@@ -577,7 +577,8 @@ no Apple ROM bytes are included in the app or repository.
   SheepStation Help** for the offline searchable FAQ, **Help → Third-Party Acknowledgements…** for
   offline bundled open-source notices, and **Help → Create Bug Report…** (or the Mac's **Actions**
   menu) to collect a redacted diagnostic ZIP (`graphics-route.txt`, logs, stats, prefs, and
-  screenshots).
+  screenshots). **Actions → Copy Summary** copies only the short version for an issue: app and macOS
+  versions, Mac OS target, graphics and memory, without file paths, logs or the Mac's name.
 - **System architecture (`Mac Settings → Advanced`):** Choose **Coherent Memory** (default,
   recommended) or **New Classic** (experimental; offered only for installed 9.2.2 system disks
   with VM off; writes the real disk after taking an instant APFS snapshot that **Revert to before

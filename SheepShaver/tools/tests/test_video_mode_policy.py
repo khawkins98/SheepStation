@@ -181,6 +181,18 @@ int main() {
         self.assertIn('strcmp(mode_policy, "legacy") != 0', policy)
         self.assertIn('using legacy mode list', policy)
 
+    def test_startup_size_is_the_default_mode_of_an_unnamed_monitor(self):
+        """Both halves are needed, measured on 9.2.2: a sense code naming a 21-inch multiscan
+        monitor opens 1152x900 whatever the flags say, and with no code but no default flag the
+        Display Manager picks the largest mode offered."""
+        video = read_source(ROOT / "SheepShaver" / "src" / "video.cpp")
+        connection = video.split("case cscGetConnection:						// GetConnection", 1)[1].split("return noErr;", 1)[0]
+        self.assertIn("WriteMacInt8(param + csConnectTaggedType, 0);", connection)
+        self.assertIn("WriteMacInt8(param + csConnectTaggedData, 0);", connection)
+        timing = video.split('D(bug("GetModeTiming mode', 1)[1].split("return paramErr;", 1)[0]
+        self.assertRegex(timing, r"if \(VModes\[i\]\.viAppleID == VModes\[0\]\.viAppleID\)\s*"
+                                 r"flags \|= \(1<<kModeSafe\) \| \(1<<kModeDefault\);")
+
     def test_new_vm_creation_uses_full_modes_with_driver_backed_follow(self):
         defaults = self.vm[
             self.vm.index("const NEWWORLD_USER_PREF_DEFAULTS") :

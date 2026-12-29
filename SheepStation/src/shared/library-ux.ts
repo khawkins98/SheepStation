@@ -100,7 +100,8 @@ export function renderLaunchRecoveryBanner(input: LaunchRecoveryBannerInput): st
         ${otherMac && input.errorMacName ? `<button class="btn btn-secondary btn-sm" data-action="show-recovery-mac" data-id="${escapeAttr(errorBannerVmId)}">Show “${escapeHtml(input.errorMacName)}”</button>` : ""}
         ${errorBannerVmId && !otherMac ? `<button class="btn btn-secondary btn-sm" data-action="launch" data-id="${escapeAttr(errorBannerVmId)}">Retry Start</button>
         <button class="btn btn-secondary btn-sm" data-action="open-storage-recovery" data-id="${escapeAttr(errorBannerVmId)}">Review Media</button>` : ""}
-        ${reportVmId ? `<button class="btn btn-secondary btn-sm" data-action="bug-report" data-id="${escapeAttr(reportVmId)}">Create Bug Report…</button>` : ""}
+        ${reportVmId ? `<button class="btn btn-secondary btn-sm" data-action="bug-report" data-id="${escapeAttr(reportVmId)}">Create Bug Report…</button>
+        <button class="btn btn-secondary btn-sm" data-action="copy-bug-summary" data-id="${escapeAttr(reportVmId)}">Copy Summary</button>` : ""}
       </span>
     </div>`;
 }

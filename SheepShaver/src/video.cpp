@@ -4295,8 +4295,13 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 		case cscGetConnection:						// GetConnection
 			D(bug("GetConnection\n"));
 			WriteMacInt16(param + csDisplayType, kMultiModeCRT3Connect);
-			WriteMacInt8(param + csConnectTaggedType, 6);
-			WriteMacInt8(param + csConnectTaggedData, 0x23);
+			// No sense code. The old 6/0x23 named a 21-inch multiscan monitor, and the Display
+			// Manager then opened that monitor's own default (1152x870, so 1152x900 here)
+			// instead of the configured startup size. With no code it uses the mode that
+			// cscGetModeTiming marks as the default. A size saved inside Mac OS still wins, but
+			// it is stored against the monitor, so one saved under the old code is not found.
+			WriteMacInt8(param + csConnectTaggedType, 0);
+			WriteMacInt8(param + csConnectTaggedData, 0);
 			WriteMacInt32(param + csConnectFlags, (1<<kAllModesValid)|(1<<kAllModesSafe));
 			WriteMacInt32(param + csDisplayComponent, 0);
 			return noErr;
@@ -4523,6 +4528,10 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 							timing = timingUnknown;
 							break;
 					}
+					// The configured startup geometry always leads the mode list, whatever the
+					// video_mode_list policy. kModeDefault is only valid alongside kModeSafe.
+					if (VModes[i].viAppleID == VModes[0].viAppleID)
+						flags |= (1<<kModeSafe) | (1<<kModeDefault);
 					WriteMacInt32(param + csTimingData, timing);
 					WriteMacInt32(param + csTimingFlags, flags);
 					return noErr;
