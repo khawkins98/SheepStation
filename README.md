@@ -54,12 +54,12 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 - **PowerPC-to-ARM64 JIT.** AltiVec vector code compiles to ARM NEON where it can.
 - **Graphics, sound, mic & camera.** **SheepStation Display** is the default for new Macs
   (accelerated 2D QuickDraw, **Follow Window Size**, and optional **Hosted OpenGL Preview** via
-  Guest Tools 14; deprecated **Standard Display** and **ATI Rage 128 Pro** options remain in Display
+  Guest Tools 15; deprecated **Standard Display** and **ATI Rage 128 Pro** options remain in Display
   settings), with KeyLargo Screamer sound, startup chime, and opt-in macOS microphone and QuickTime
   webcam bridges.
 - **Files, printing & Guest Tools.** A Work Disk that keeps resource forks, live multi-root
   Shared Folders, one-click PDF & macOS CUPS printing, the curated Software Library, and **Guest
-  Tools 14** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, optional
+  Tools 15** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, optional
   **Hosted OpenGL Preview**, optional **SheepStation Agent**, and more).
 - **Classic web, UnClassic & opt-in Automation (MCP).** Experimental HTTPS browsing with
   simplified HTML 4 pages through SheepSSL, opt-in **UnClassic** to run modern Debian 13 ARM64

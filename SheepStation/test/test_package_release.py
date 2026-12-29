@@ -1730,6 +1730,10 @@ class GuestTools(unittest.TestCase):
         fixture.write_text(json.dumps({key: gt.fork_hashes(b"", bytes(256))
                                        for key in gt.ARTIFACT_FILENAMES}))
         gt.FORK_LOCK = fixture
+        sys.path.insert(0, str(pr.REPO_ROOT / "SheepShaver/tools/tests"))
+        self.addCleanup(sys.path.remove, str(pr.REPO_ROOT / "SheepShaver/tools/tests"))
+        import guest_apps_fixture
+        self.apps_fixture = guest_apps_fixture
         builder = patch.object(pr, "_guest_tools_builder", return_value=gt)
         builder.start()
         self.addCleanup(builder.stop)
@@ -1745,6 +1749,7 @@ class GuestTools(unittest.TestCase):
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
                 guest_tools_macbinary(ftype=ftype, creator=creator)
             )
+        self.apps_fixture.pin_launcher_dir(self, art_dir, self.tmp / "lock.json")
         bundle = self.tmp / "bundle"
         with patch("builtins.print"):
             gt.main(["--template", "--bundle-dir", str(bundle), "--artifact-dir", str(art_dir)])
@@ -1854,8 +1859,12 @@ class GuestTools(unittest.TestCase):
             f"{pr.GUEST_TOOLS_DIR}/guest-tools-bundle.json",
             f"{pr.GUEST_TOOLS_DIR}/sheepstation-guest-tools-template.img",
             f"{pr.GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt",
+            f"{pr.GUEST_TOOLS_LICENCE_DIR}/{pr.GUEST_APPS_NOTICE}",
         ]))
-        self.assertIn("guest-tools/", (stage / "Licenses" / pr.LICENCE_INDEX).read_text())
+        index = (stage / "Licenses" / pr.LICENCE_INDEX).read_text()
+        self.assertIn("guest-tools/", index)
+        # The source of the programs built elsewhere: the locked repository and commit.
+        self.assertIn("Source: https://github.com/example/apps\n  commit " + "2" * 40, index)
         # Assemble the app layout the overlay produces and verify it.
         app = self.tmp / "SheepStation.app"
         for dest, src in staged.items():
@@ -1867,6 +1876,30 @@ class GuestTools(unittest.TestCase):
         self.assertEqual(pr.guest_tools_problems(app), [])
         (app / "Contents" / pr.GUEST_TOOLS_LICENCE_DIR / "NOTICE.txt").unlink()
         self.assertIn("program notice", " ".join(pr.guest_tools_problems(app)))
+        (app / "Contents" / pr.GUEST_TOOLS_LICENCE_DIR / pr.GUEST_APPS_NOTICE).unlink()
+        self.assertIn("SheepStation-Apps notice", " ".join(pr.guest_tools_problems(app)))
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
+    def test_rejects_a_guest_apps_notice_or_record_that_is_not_the_locked_one(self):
+        bundle = self.build_bundle()
+        notice, record = bundle / pr.GUEST_APPS_NOTICE, bundle / pr.GUEST_APPS_RECORD
+        saved = notice.read_bytes(), record.read_bytes()
+        notice.write_bytes(saved[0] + b"edited")
+        self.assertIn("is not the notice pinned", " ".join(pr.guest_tools_bundle_problems(bundle)))
+        notice.write_bytes(saved[0])
+        record.write_bytes(saved[1].replace(b'"sheepstation-retro68:', b'"other:'))
+        self.assertIn(pr.GUEST_APPS_RECORD, " ".join(pr.guest_tools_bundle_problems(bundle)))
+        record.write_bytes(saved[1])
+        self.assertEqual(pr.guest_tools_bundle_problems(bundle), [])
+        # A locked notice must still name the runtimes and the compiler that built the programs.
+        for name in ("newlib", "ab" * 20):
+            with patch.object(self.apps_fixture, "NOTICE",
+                              self.apps_fixture.NOTICE.replace(name.encode(), b"x")):
+                shutil.rmtree(self.tmp / "launchers")
+                bundle = self.build_bundle()
+            self.assertIn(f"lacks {name!r}", " ".join(pr.guest_tools_bundle_problems(bundle)))
+        notice.unlink()
+        self.assertIn(f"lacks {pr.GUEST_APPS_NOTICE}", pr.guest_tools_bundle_problems(bundle)[0])
 
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
     def test_a_template_carrying_a_ca_or_lacking_the_program_is_refused(self):
@@ -1919,6 +1952,7 @@ class GuestTools(unittest.TestCase):
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
                 guest_tools_macbinary(ftype=ftype, creator=creator)
             )
+        self.apps_fixture.pin_launcher_dir(self, art_dir, self.tmp / "lock.json")
         bundle = self.tmp / "bundle"
         with patch("builtins.print"):
             gt.main(["--manifest", str(manifest_path), "--release-bundle",

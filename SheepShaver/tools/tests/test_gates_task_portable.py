@@ -3824,6 +3824,8 @@ class HostCppTierScope(unittest.TestCase):
             "SheepShaver/tools/tests/test-vde-reconnect.sh",
             "SheepShaver/tools/guest-tools-launcher/main.c",
             "SheepShaver/tools/core/make-guest-tools-disc.py",
+            "SheepShaver/tools/core/guest_apps.py",
+            "SheepShaver/tools/guest-tools/guest-apps.lock.json",
             "SheepShaver/mk/host-tools.mk",
             "SheepShaver/mk/e2e.mk",
             "SheepShaver/Makefile",
@@ -3873,6 +3875,8 @@ class HostCppTierScope(unittest.TestCase):
               "SheepShaver/tools/tests/test-vde-reconnect.sh",
               "SheepShaver/tools/tests/test-vde-guest-recovery.sh",
               "SheepShaver/tools/guest-tools-launcher/CMakeLists.txt",
+              "SheepShaver/tools/core/guest_apps.py",
+              "SheepShaver/tools/guest-tools/guest-apps.lock.json",
               "SheepShaver/tools/core/make-guest-tools-disc.py",
               "SheepShaver/mk/host-tools.mk",
               "docs/guide.md", "README.md", ".github/ISSUE_TEMPLATE/config.yml"), 0, ""),
@@ -4025,7 +4029,8 @@ class HostCppTierScope(unittest.TestCase):
             )
             marker_dir = root / ".git/markers"
             marker_dir.mkdir(parents=True, exist_ok=True)
-            for module in ("test_make_guest_tools_disc", "test_guest_tools_host_guard"):
+            for module in ("test_make_guest_tools_disc", "test_guest_tools_host_guard",
+                           "test_guest_shared_headers", "test_guest_apps"):
                 (root / "SheepShaver/tools/tests" / (module + ".py")).write_text(
                     "import unittest\nfrom pathlib import Path\n"
                     "class GuestTools(unittest.TestCase):\n"
@@ -4068,7 +4073,8 @@ class HostCppTierScope(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(markers_present, [
             "build-vde-guest-peer", "guest-agent-unit-test", "guest-settings-unit-test", "poke",
-            "printer-unit-test", "sheepssl", "station-disk-unit-test", "test_guest_tools_host_guard",
+            "printer-unit-test", "sheepssl", "station-disk-unit-test", "test_guest_apps",
+            "test_guest_shared_headers", "test_guest_tools_host_guard",
             "test_make_guest_tools_disc", "vde",
         ])
         self.assertIn("check_test_references.py", doc_log)
@@ -4393,7 +4399,8 @@ class LeafQosClampTests(unittest.TestCase):
                 "print('lane-visibility-audit: all 1 declared instruments match their derived call sites, hosts and gating')\n"
             )
             for mod in ("test_env_catalogue_parity.py", "test_make_guest_tools_disc.py",
-                        "test_guest_tools_host_guard.py"):
+                        "test_guest_tools_host_guard.py", "test_guest_shared_headers.py",
+                        "test_guest_apps.py"):
                 (ns_tools / "tests" / mod).write_text(
                     "import unittest\n"
                     "class T(unittest.TestCase):\n"

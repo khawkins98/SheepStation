@@ -1913,6 +1913,12 @@ GUEST_TOOLS_LICENCE_DIR = f"{LICENCE_DIR}/guest-tools"
 DEFAULT_GUEST_TOOLS_BUNDLE = REPO_ROOT / "SheepShaver" / "build" / "guest-tools" / "bundle"
 GUEST_TOOLS_SHIPPED = ("guest-tools.json", "guest-tools-bundle.json")
 GUEST_TOOLS_NOTICE = "launcher-NOTICE.txt"
+# Programs built in SheepStation-Apps: their own notice, plus the record that pins it (checked
+# here, not shipped, because its commit may predate a squash merge; the index names the lock's).
+GUEST_APPS_NOTICE = "guest-apps-NOTICE.txt"
+GUEST_APPS_RECORD = "guest-apps-bundle.json"
+GUEST_APPS_ATTRIBUTION = ("SheepStation-Apps", "libretrocrt", "libgcc", "newlib",
+                          "GCC Runtime Library Exception")
 GUEST_TOOLS_BUILDER = REPO_ROOT / "SheepShaver" / "tools" / "make-guest-tools-disc.py"
 
 
@@ -1922,6 +1928,22 @@ def _guest_tools_builder():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def guest_apps_problems(bundle: Path) -> list[str]:
+    """The SheepStation-Apps notice must be the locked bundle's and name its toolchain."""
+    apps = _guest_tools_builder().guest_apps
+    try:
+        record = apps.check_manifest((bundle / GUEST_APPS_RECORD).read_bytes(), apps.read_lock())
+    except (OSError, ValueError) as exc:
+        return [f"Guest Tools {GUEST_APPS_RECORD}: {exc}"]
+    notice = (bundle / GUEST_APPS_NOTICE).read_bytes()
+    if apps.sha(notice) != record["files"][apps.NOTICE]:
+        return [f"Guest Tools {GUEST_APPS_NOTICE} is not the notice pinned by {apps.LOCK.name}"]
+    revision = record["toolchain"].rsplit(":", 1)[-1]
+    text = notice.decode(errors="replace")
+    return [f"Guest Tools {GUEST_APPS_NOTICE} lacks {required!r} attribution"
+            for required in (*GUEST_APPS_ATTRIBUTION, revision) if required not in text]
 
 
 def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> list[str]:
@@ -1935,7 +1957,9 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
     import hashlib
     import io
     problems: list[str] = []
-    names = (*GUEST_TOOLS_SHIPPED, GUEST_TOOLS_NOTICE) if require_notice else GUEST_TOOLS_SHIPPED
+    names = GUEST_TOOLS_SHIPPED
+    if require_notice:
+        names += (GUEST_TOOLS_NOTICE, GUEST_APPS_NOTICE, GUEST_APPS_RECORD)
     missing = [n for n in names if not (bundle / n).is_file()]
     if missing:
         return [f"Guest Tools bundle {bundle} lacks {', '.join(missing)} "
@@ -1946,6 +1970,7 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         for required in ("Isaac Braud", "SheepRazor", "GPL-2.0-or-later"):
             if required not in notice_text:
                 problems.append(f"Guest Tools {GUEST_TOOLS_NOTICE} lacks {required!r} attribution")
+        problems += guest_apps_problems(bundle)
     gt = _guest_tools_builder()
     try:
         manifest = gt.load_manifest(bundle / "guest-tools.json")
@@ -2100,9 +2125,12 @@ def stage_guest_tools(bundle: Path, stage_dir: Path) -> dict[str, Path]:
         staged[f"{GUEST_TOOLS_DIR}/{name}"] = target / name
     notice_dir = stage_dir / "Licenses" / "guest-tools"
     notice_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(bundle / GUEST_TOOLS_NOTICE, notice_dir / "NOTICE.txt")
-    (notice_dir / "NOTICE.txt").chmod(0o644)
-    staged[f"{GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt"] = notice_dir / "NOTICE.txt"
+    for source, name in ((GUEST_TOOLS_NOTICE, "NOTICE.txt"),
+                         (GUEST_APPS_NOTICE, GUEST_APPS_NOTICE)):
+        shutil.copyfile(bundle / source, notice_dir / name)
+        (notice_dir / name).chmod(0o644)
+        staged[f"{GUEST_TOOLS_LICENCE_DIR}/{name}"] = notice_dir / name
+    apps_lock = _guest_tools_builder().guest_apps.read_lock()
     with index.open("a") as handle:
         handle.write("\n".join([
             "Guest Tools disc",
@@ -2115,6 +2143,9 @@ def stage_guest_tools(bundle: Path, stage_dir: Path) -> dict[str, Path]:
             "  are bundled). NOTICE.txt names SheepRazor v0.2.2 and the Retro68, libgcc and newlib",
             "  runtime pieces linked into the helpers (GPL-3.0-or-later with the GCC Runtime",
             "  Library Exception 3.1; newlib's BSD-style licences).",
+            f"  {GUEST_APPS_NOTICE} covers the programs built from the SheepStation-Apps",
+            f"  repository. Source: {apps_lock['repository']}",
+            f"  commit {apps_lock['commit']}",
             "",
         ]))
     return staged
@@ -2138,6 +2169,11 @@ def guest_tools_problems(app: Path) -> list[str]:
                 problems.append(
                     f"{GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt lacks {required!r} attribution"
                 )
+    apps_notice = contents / GUEST_TOOLS_LICENCE_DIR / GUEST_APPS_NOTICE
+    text = apps_notice.read_text(errors="replace") if apps_notice.is_file() else ""
+    if any(required not in text for required in GUEST_APPS_ATTRIBUTION):
+        problems.append(f"no complete SheepStation-Apps notice at "
+                        f"{GUEST_TOOLS_LICENCE_DIR}/{GUEST_APPS_NOTICE}")
     index = contents / LICENCE_DIR / LICENCE_INDEX
     if "guest-tools/" not in (index.read_text(errors="replace") if index.is_file() else ""):
         problems.append(f"{LICENCE_DIR}/{LICENCE_INDEX} has no entry for guest-tools/")

@@ -9,6 +9,9 @@
  * Apple's NanoKernel owns guest logical 0x2800 (instruction `b .+8`), so
  * SheepStation publishes 'SHST' at XLM_SHEEPSTATION_SIG (0x2860) and 'Baah'
  * at XLM_SHEEPSTATION_SIG2 (0x2864) in guest logical low memory.
+ *
+ * Shared contract: SheepStation-Apps vendors this file and guest_tools_common.h byte for
+ * byte. After any edit, update shared-headers.json (hash, and version + 1).
  */
 #ifndef GT_HOST_GUARD_H
 #define GT_HOST_GUARD_H
@@ -23,6 +26,10 @@ enum {
     kGtSheepStationSig2Addr = 0x2864u,
     kGtSheepStationSig2 = 0x42616168u    /* 'Baah' */
 };
+
+/* 68k opcode of the host call (M68K_EMUL_OP_DEBUG_STR in src/include/emul_op.h). Only
+ * SheepStation defines it: check gt_host_present() first, or real hardware takes an F-line trap. */
+enum { kGtHostCallOpcode = 0xfe67 };
 
 #ifndef GT_READ_LOWMEM32
 #define GT_READ_LOWMEM32(addr) (*(const volatile uint32_t *)(uintptr_t)(addr))

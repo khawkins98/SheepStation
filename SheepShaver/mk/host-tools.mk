@@ -129,17 +129,22 @@ gt = importlib.util.module_from_spec(spec); spec.loader.exec_module(gt); \
 [p.write_bytes((lambda d: (lambda h: bytes(h) + d[128:])((lambda h: (h.__setitem__(slice(69, 73), b"NSGT"), h.__setitem__(slice(122, 124), b"\x81\x81"), h.__setitem__(slice(124, 126), gt._macbinary_crc16(h[:124]).to_bytes(2, "big")), h)[-1])(bytearray(d[:128]))))(p.read_bytes())) for p in map(pathlib.Path, sys.argv[1:])]'
 endef
 
+# SheepStation-Apps builds some of the programs. The pinned bundle is checked before Docker starts
+# (its icons go into the wizard) and again when its programs join the ones built here.
 guest-tools-launcher:
 	@$(RESOLVE_SHEEPRAZOR_OPENGL_MACBINARY); \
+	guest_apps="$$(python3 tools/core/guest_apps.py path)" || exit 1; \
 	mkdir -p "$(GUEST_TOOLS_LAUNCHER_DIR)"; \
 	docker run --rm --platform linux/amd64 \
 	    -v "$(CURDIR)/tools/guest-tools-launcher:/src:ro" \
 	    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
 	    -v "$(CURDIR)/tools/guest-testbench:/testbench:ro" \
+	    -v "$$guest_apps:/guest-apps:ro" \
 	    -v "$$(realpath "$$gl_bin"):/release/OpenGL.bin:ro" \
 	    -v "$(abspath $(GUEST_TOOLS_LAUNCHER_DIR)):/out" $(RETRO68_IMAGE) sh -lc \
 	    'set -e; rm -rf /out/* && cmake -S /src -B /out -DCMAKE_BUILD_TYPE=Release \
 	     -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
+	     -DNS_GUEST_APPS_DIR=/guest-apps \
 	     && cmake --build /out \
 	     && cmake -S /testbench -B /tmp/gl-setup -DCMAKE_BUILD_TYPE=Release \
 	        -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
@@ -171,6 +176,7 @@ guest-tools-launcher:
 	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupInstall.bin" \
 	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupRestore.bin" \
 	    "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupAgent.bin"
+	python3 tools/core/guest_apps.py stage "$(GUEST_TOOLS_LAUNCHER_DIR)"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupGuestTools.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SheepStationDock.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupAgent.bin"

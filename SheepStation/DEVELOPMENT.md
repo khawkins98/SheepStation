@@ -182,7 +182,8 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `libssl`/`libcrypto` itself, defines an OpenSSL symbol, or defines no `gnutls_*` symbol. Release
   engines have no VNC server, so neither `libvncserver` nor OpenSSL enters the bundle;
   SheepSSL adds none.
-- **Guest Tools:** `build-release.sh` first builds the Guest Tools PowerPC helper
+- **Guest Tools:** `build-release.sh` first needs the pinned SheepStation-Apps bundle (see [Guest
+  Tools disc internals](#guest-tools-disc-internals)). It then builds the other PowerPC helper
   and wizard programs ([`guest-tools-launcher`](../SheepShaver/tools/guest-tools-launcher/)) in the
   pinned Retro68 image (`make -C SheepShaver guest-tools-launcher`; **Docker must be running**), or
   takes a cached artifact directory from `NS_GUEST_TOOLS_LAUNCHER_DIR` (or a single cached
@@ -194,7 +195,9 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   or any artifact's resource fork, or whose host-generated files are not all-zero placeholders (no
   build host's CA or timezone ships). The programs' shared runtime notice is
   `Licenses/guest-tools/NOTICE.txt` (Retro68 libretrocrt and libgcc: GPL-3.0-or-later with the GCC
-  Runtime Library Exception 3.1; newlib: BSD-style). Users need neither Docker nor hfsutils. See
+  Runtime Library Exception 3.1; newlib: BSD-style). Programs built in SheepStation-Apps have their
+  own notice, `Licenses/guest-tools/guest-apps-NOTICE.txt`; the licence index names their source
+  repository and commit. Users need neither Docker nor hfsutils. See
   [Guest Tools disc internals](#guest-tools-disc-internals).
 - **Licence notices (`Contents/Resources/Licenses/`):** `package-release.py` copies each bundled
   library's and `unar`'s Homebrew keg notices (`LICENSE*`/`COPYING*`/`NOTICE*`) into
@@ -547,6 +550,24 @@ accepts `NS_GUEST_TOOLS_LAUNCHER_DIR`; single-file `NS_GUEST_TOOLS_LAUNCHER` is 
 release bundle needs all helper artifacts), and `package-release.py`
 verifies every artifact's resource fork, `Guest Tools Index`, `wizard`, and untouched placeholders
 before staging `Contents/Resources/guest-tools/` and `Licenses/guest-tools/NOTICE.txt`.
+
+**Programs from SheepStation-Apps.** Some programs on the disc are built in
+[SheepStation-Apps](https://github.com/khawkins98/SheepStation-Apps) and arrive as one verified
+bundle. [`guest-apps.lock.json`](../SheepShaver/tools/guest-tools/guest-apps.lock.json) pins its
+content hash, and [`guest_apps.py`](../SheepShaver/tools/core/guest_apps.py) lists the programs.
+They are built with that repository's compiler, not the one pinned here. `make guest-tools-launcher`
+uses the bundle at the absolute path in `NS_GUEST_APPS_BUNDLE`, or else the cache in
+`~/Library/Caches/SheepStation/guest-apps/`. If neither has it, the error prints the commands that
+build and cache it. Nothing is downloaded. The launcher directory keeps a copy of the bundle, so a
+cached `NS_GUEST_TOOLS_LAUNCHER_DIR` older than the lock is refused.
+
+To take a new bundle, build it in SheepStation-Apps, copy `version`, `content_sha256`,
+`shared_headers` and the source `commit` from its `bundle.json` to the lock, run
+`make -C SheepShaver guest-tools-launcher`, then review `forks.json` as below. The commit must be one that others can fetch.
+
+[`shared-headers.json`](../SheepShaver/tools/guest-tools-launcher/shared-headers.json) pins the
+headers SheepStation-Apps copies from here. After editing any of them, update its hash, raise
+`version`, run `guest_contract.py --sync` in SheepStation-Apps, and pin a bundle rebuilt there.
 
 ### Add a Guest Tools component
 

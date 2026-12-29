@@ -225,7 +225,6 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             ("guest_tools_common.h", "gt_host_present()"),
             ("setup_guest_tools.c", "gt_emit_guest_tools_installed"),
             ("install_certificate.c", "gt_emit_guest_tools_installed"),
-            ("set_time_zone.c", "gt_emit_guest_tools_installed"),
             ("hibernate-init/hibernate_init.c", "0x53485354"),
             ("webcam-vdig/webcam_init.c", "0x53485354"),
             ("pointer-init/pointer_init.c", "0x53485354"),
@@ -267,11 +266,7 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             self.assertEqual(run2.returncode, 0, run2.stdout + run2.stderr)
             self.assertIn("PASS testbench_bridge", run2.stdout)
 
-    def test_setup_guest_tools_update_mechanics_and_dock_clean_room(self):
-        dock_src = (LAUNCHER / "sheepstation_dock.c").read_text(encoding="utf-8")
-        self.assertIn("ptolemy-dock", dock_src)
-        self.assertIn("Zero code, resources, or structure from dadanobel/ptolemy-dock", dock_src)
-
+    def test_setup_guest_tools_update_mechanics(self):
         setup_src = (LAUNCHER / "setup_guest_tools.c").read_text(encoding="utf-8")
         self.assertIn("FlushVol", setup_src)
         self.assertIn("0f2112f4686204bd01d5a381d0adaee706b013ab", setup_src)

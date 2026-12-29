@@ -47,7 +47,9 @@ Install the [toolchain](../GETTING-STARTED.md#toolchain) and the
 [release packaging prerequisites](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine).
 The [release build script](../../SheepStation/tools/build-release.sh) needs hfsutils and either
 running Docker for the Retro68 build or `NS_GUEST_TOOLS_LAUNCHER_DIR` pointing to the full cached
-launcher directory. From the repository root in that checkout:
+launcher directory. The Retro68 build also needs the pinned SheepStation-Apps bundle in its cache;
+`python3 SheepShaver/tools/core/guest_apps.py path` checks for it and prints the build commands if
+it is missing. From the repository root in that checkout:
 
 ```sh
 tag=v1.0.0-rc.4
@@ -448,10 +450,10 @@ release (`v1.0.0-rc.3`) to the `v1.0.0-rc.4` candidate:
    Finder draws at the saved resolution and accepts typing in SimpleText. Repeat suspend and resume, then attach a disposable writable
    Work Disk and save a file to it. Record these outcomes separately from the cold boot.
 6. On a Mac with a Guest Tools 13 receipt from RC3, insert the candidate disc and open
-   Setup Guest Tools. Verify the v13 to v14 prompt. Complete a routine upgrade and
+   Setup Guest Tools. Verify the v13 to v15 prompt. Complete a routine upgrade and
    check that Hosted OpenGL Preview stays off, Apple's OpenGLLibrary is unchanged and
    **SheepStation Agent** is unchecked.
-   Reopen Setup Guest Tools and check that it does not offer a v14 to v14 update.
+   Reopen Setup Guest Tools and check that it does not offer a v15 to v15 update.
    Clear all selections, choose Guest System Report alone and review the selection.
    Create the report, choose Done and check the Desktop file. The wizard can show
    **Unconfirmed** because this utility does not send its result to the wizard.

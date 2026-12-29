@@ -107,7 +107,9 @@ class RezDepfileContractTest(unittest.TestCase):
             for p in LAUNCHER_DIR.glob("*.r")
             if re.search(r'#include\s+"icons/[a-z_]+\.r"', p.read_text(encoding="utf-8"))
         )
-        self.assertGreaterEqual(len(r_with_icon_include), 10)
+        self.assertEqual(r_with_icon_include, [
+            "get_classic_software.r", "install_certificate.r", "setup_agent.r",
+            "setup_guest_tools.r", "sheepstation_agent.r", "sheepstation_settings.r"])
 
         guest_tool_r: set[str] = set()
         for body in re.findall(r"add_guest_tool\(([^)]*)\)", cmake_text, re.S):

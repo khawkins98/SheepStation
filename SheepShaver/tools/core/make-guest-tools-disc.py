@@ -66,6 +66,7 @@ for _sub in (_TOOLS, _TOOLS / "core"):
     if str(_sub) not in sys.path:
         sys.path.insert(0, str(_sub))
 import apm  # noqa: E402
+import guest_apps  # noqa: E402
 from sheeplib import hfs  # noqa: E402
 
 HERE = Path(__file__).resolve().parents[1]
@@ -78,6 +79,10 @@ BUNDLE_RECORD = "guest-tools-bundle.json"
 # other notices. It is the only program on the disc today; a second one adds its notice here.
 LAUNCHER_NOTICE = HERE / "guest-tools-launcher" / "NOTICE.txt"
 BUNDLE_NOTICE = "launcher-NOTICE.txt"
+# Programs from SheepStation-Apps carry their own notice. The bundle record that pins it travels
+# with it, so package-release.py can check the notice it ships against the lock.
+APPS_NOTICE = "guest-apps-NOTICE.txt"
+APPS_RECORD = "guest-apps-bundle.json"
 DEFAULT_BUNDLE_DIR = HERE.parent / "build" / "guest-tools" / "bundle"
 DEFAULT_LAUNCHER_DIR = HERE.parent / "build" / "guest-tools" / "launcher"
 DEFAULT_LAUNCHER = DEFAULT_LAUNCHER_DIR / "InstallCertificate.bin"
@@ -201,6 +206,26 @@ def check_release_inputs(inputs):
         if fork_hashes(*macbinary_forks(data)) != pins.get(key):
             sys.exit(f"Guest Tools fork mismatch for {key}. Rebuild guest-tools-launcher "
                      "and review forks.json for intentional changes.")
+
+
+def check_guest_apps(inputs, artifact_dir, overridden=()):
+    """The SheepStation-Apps programs must be the locked bundle's bytes.
+
+    overridden names programs given with --artifact, which only a development disc may replace.
+    A cached launcher directory carries its own bundle, which may be older than the lock.
+    """
+    try:
+        if artifact_dir is None:
+            _, _, contents = guest_apps.resolve()
+        else:
+            _, contents = guest_apps.load(artifact_dir / guest_apps.STAGED)
+    except (guest_apps.GuestAppsError, OSError) as exc:
+        sys.exit(f"{exc}\nRebuild with make -C SheepShaver guest-tools-launcher.")
+    for key, (program, _) in guest_apps.APPS.items():
+        if key not in overridden and inputs[key] != contents[f"{program}.bin"]:
+            sys.exit(f"Guest Tools artifact {key} is not the program pinned by "
+                     f"{guest_apps.LOCK.name}")
+    return contents
 
 
 def candidate_forks():
@@ -795,7 +820,7 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_bundle(bundle_dir, manifest_path, m, inputs):
+def write_bundle(bundle_dir, manifest_path, m, inputs, artifact_dir=None):
     """Template + manifest + record, the directory package-release.py ships as
     Contents/Resources/guest-tools and guest_tools.rs reads."""
     missing = sorted(known_artifacts(m) - set(inputs))
@@ -803,8 +828,10 @@ def write_bundle(bundle_dir, manifest_path, m, inputs):
         sys.exit(f"a release bundle needs every artifact; missing: {', '.join(missing)}")
     # Custom manifests are for fixtures. Staging independently enforces the
     # shipped manifest, so custom templates cannot become release bundles.
+    apps = None
     if m == load_manifest(DEFAULT_MANIFEST):
         check_release_inputs(inputs)
+        apps = check_guest_apps(inputs, artifact_dir)
         # Feed the same normalized snapshot to both the wizard index and
         # bundle receipt. Never rewrite a caller's cached launchers.
         inputs = {k: release_macbinary(k, v) for k, v in inputs.items()}
@@ -816,6 +843,9 @@ def write_bundle(bundle_dir, manifest_path, m, inputs):
     manifest_bytes = manifest_path.read_bytes()
     (bundle_dir / "guest-tools.json").write_bytes(manifest_bytes)
     shutil.copyfile(LAUNCHER_NOTICE, bundle_dir / BUNDLE_NOTICE)
+    if apps:
+        (bundle_dir / APPS_NOTICE).write_bytes(apps[guest_apps.NOTICE])
+        (bundle_dir / APPS_RECORD).write_bytes(apps[guest_apps.MANIFEST])
     artifact_hashes = {k: sha256_hex(v) for k, v in inputs.items()}
     tools_digest = compute_tools_digest(m, artifact_hashes)
     record = {
@@ -907,10 +937,14 @@ def main(argv=None):
             sys.exit(f"--artifact {key}: no file at {path}")
     # Hash, verify and stage one snapshot even if a concurrent build replaces files.
     inputs = {k: path.read_bytes() for k, path in artifacts.items()}
+    if artifact_dir is not None and not a.template and m == load_manifest(DEFAULT_MANIFEST):
+        # A launcher directory from before the move holds older programs under the same names.
+        check_guest_apps(inputs, artifact_dir,
+                         overridden={spec.partition("=")[0] for spec in a.artifact})
     if a.template:
         if not a.bundle_dir or a.out:
             sys.exit("--template writes a release bundle: give --bundle-dir and not --out")
-        write_bundle(a.bundle_dir, a.manifest, m, inputs)
+        write_bundle(a.bundle_dir, a.manifest, m, inputs, artifact_dir)
         return
     if not a.out:
         sys.exit("--out is required (or --template --bundle-dir)")

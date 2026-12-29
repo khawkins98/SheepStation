@@ -13,6 +13,9 @@ export MACOSX_DEPLOYMENT_TARGET=26.2
 # (make guest-tools-launcher; Docker must be running), or takes a cached directory from
 # NS_GUEST_TOOLS_LAUNCHER_DIR. Single-file NS_GUEST_TOOLS_LAUNCHER is rejected because a release
 # bundle requires every helper artifact in the manifest.
+# Programs built in SheepStation-Apps come from the bundle pinned by guest-apps.lock.json
+# (tools/core/guest_apps.py). A cached launcher directory carries its own copy of that bundle;
+# make-guest-tools-disc.py refuses it when it is damaged or older than the lock.
 # hfsutils (Brewfile) then writes the disc template the app ships. The app writes each host's
 # host-generated files into it at run time (package-release.py checks the placeholders).
 cd "$app_root/../SheepShaver"

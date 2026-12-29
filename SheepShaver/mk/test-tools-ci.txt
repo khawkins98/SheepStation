@@ -94,7 +94,6 @@ test_ddmin
 test_nk_dr_seam_manifest
 test_make_guest_tools_disc
 test_extension_copy
-test_guest_report_capacity
 test_nk_dr_stack_transition_inventory
 test_nk_dr_stack_transition_runtime_table
 test_nk_dr_stack_transition_observer
@@ -208,6 +207,8 @@ test_slirp_egress_and_dns
 test_slirp_reass_asan
 test_slot_testbench_verdict
 test_guest_tools_host_guard
+test_guest_shared_headers
+test_guest_apps
 test_testbench_io
 test_ati_pixel_journal
 test_host_opengl_journal

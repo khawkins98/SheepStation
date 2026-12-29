@@ -3,6 +3,7 @@
  *
  * Retro68's Multiverse.h omits a few Universal Interfaces 3.4 declarations (AlertStdAlertParamRec,
  * StandardAlert, CSParam); those layouts and constants are asserted here to match mac68k ABI.
+ * Shared with SheepStation-Apps: see gt_host_guard.h before editing.
  */
 #ifndef GUEST_TOOLS_COMMON_H
 #define GUEST_TOOLS_COMMON_H
@@ -427,7 +428,7 @@ static inline Boolean gt_emit_guest_tools_installed(unsigned long disc_version,
         0x7200,         /* moveq  #0,d1 */
         0x7400,         /* moveq  #0,d2 */
         0x7600,         /* moveq  #0,d3 */
-        0xfe67,         /* M68K_EMUL_OP_DEBUG_STR */
+        kGtHostCallOpcode, /* M68K_EMUL_OP_DEBUG_STR */
         0x508f,         /* addq.l #8,sp */
         0x226f, 0x0010, /* movea.l 16(sp),a1    -> out_regs */
         0x22c0,         /* move.l d0,(a1)+ */
