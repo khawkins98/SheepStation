@@ -200,7 +200,7 @@ LAYERS = {
     ).split(),
     4: (
         "app_runner install_stages journey nvram_app nvram_golden nvram_lane nvram_reset_lane "
-        "photoshop_evidence photoshop_finder photoshop_workload scenario workload "
+        "photoshop_evidence photoshop_finder photoshop_workload probe_launch scenario workload "
     ).split(),
 }
 

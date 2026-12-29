@@ -154,46 +154,17 @@ def build_exchange_disk(run_dir: Path, probe_bin: Path, route: str) -> Path:
 
 def _drive_probe(guest: Any, driver: Any) -> dict[str, Any]:
     import run_display_baseline as base
-    from sse2e import finder, waits
+    from sse2e import probe_launch
 
-    finder.open_path(
-        driver, ("TestOut",), focus_desktop=True, timeout=35.0, settle_restore=waits.DEFAULT_RESTORE_SETTLE_S
-    )
-    launch_offset = len(guest.log_text())
-    # An unidentified dialog must never receive Return on a launch timeout.
-    finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="API GL", timeout=45.0)
-    deadline = time.monotonic() + 45.0
-    match = None
-    while time.monotonic() < deadline:
-        match = PROBE_TITLE_RE.search(guest.log_text()[launch_offset:])
-        if match:
-            break
-        time.sleep(0.1)
-    if match is None:
-        raise RuntimeError("ApiCompatGLProbe never reported 'API GL Done|Fail' foreground ownership")
-    quit_offset = len(guest.log_text())
-    quit_deadline = time.monotonic() + 40.0
-    finder_match = None
-    last_send = 0.0
-    while time.monotonic() < quit_deadline:
-        finder_match = base.FINDER_RETURN_RE.search(guest.log_text()[quit_offset:])
-        if finder_match:
-            break
-        if time.monotonic() - last_send >= 2.0:
-            driver.type_text("q", delay=0.02)
-            last_send = time.monotonic()
-        time.sleep(0.1)
-    if finder_match is None:
-        raise RuntimeError("ApiCompatGLProbe did not return foreground ownership to Finder")
-    finder.close_to_desktop(driver, timeout=25.0)
-    return {"title": match.group(1), "done_ticks": int(match.group(2))}
+    return probe_launch.drive_probe(guest, driver, APP_NAME, PROBE_TITLE_RE,
+                                    base.FINDER_RETURN_RE, completion_timeout=45.0)
 
 
 def prepare_hosted_opengl_disk(source_disk: Path, dest_disk: Path, setup_iso: Path, prep_dir: Path) -> Path:
     import run_display_baseline as base
     import run_qd_accel_suite as qd
     import run_sheepstation_hosted_opengl as ho
-    from sse2e import finder, guards, native_nvram, observe, volumes, waits
+    from sse2e import finder, guards, native_nvram, observe, probe_launch, volumes, waits
     from sse2e.driver import UiDriver
     from sse2e.session import GuestSession
 
@@ -216,6 +187,7 @@ def prepare_hosted_opengl_disk(source_disk: Path, dest_disk: Path, setup_iso: Pa
         "NS_RTC_EPOCH": RTC_EPOCH,
         "NS_M18_GUEST_VM_OFF": "0",
         "NS_M18_ATAPI_DEVICE": "1",
+        "NS_UI_DIALOG_TEXT": "1",
     }
     invocation_start = int(time.time())
     shutdown: dict[str, Any] | None = None
@@ -267,10 +239,9 @@ def prepare_hosted_opengl_disk(source_disk: Path, dest_disk: Path, setup_iso: Pa
                     timeout=30.0,
                     step="Install Hosted OpenGL completion dialog",
                 )
-                detail = json.dumps(modal_snap.raw)
-                if "Hosted OpenGL setup stopped." in detail or "Could not open the setup log." in detail:
-                    raise RuntimeError(f"Install Hosted OpenGL failed: {detail}")
-                driver.key("return")
+                (prep_dir / "completion.json").write_text(json.dumps(modal_snap.raw))
+                probe_launch.acknowledge_setup(driver, modal_snap, "Install Hosted OpenGL",
+                                               "Hosted OpenGL has been prepared.")
                 driver.wait_for(finder.is_finder_owner, timeout=25.0, step="Install Hosted OpenGL returned to Finder")
                 shutdown = guest.shutdown(timeout=90.0)
             finally:
@@ -306,7 +277,7 @@ def run_repeat(
 ) -> dict[str, Any]:
     import run_display_baseline as base
     import run_qd_accel_suite as qd
-    from sse2e import failure_bundle, fast_path, guards, native_nvram, observe, rpc, vm_policy
+    from sse2e import failure_bundle, fast_path, probe_launch, native_nvram, observe, rpc, vm_policy
     from sse2e import newworld as nw_mod
     from sse2e.driver import UiDriver
     from sse2e.session import GuestSession, file_sha256
@@ -368,7 +339,7 @@ def run_repeat(
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
-                    guard_pipeline=guards.GuardPipeline([guards.DSErrGuard(), guards.DiskRepairGuard()]),
+                    guard_pipeline=probe_launch.pipeline(),
                 )
                 record["probe_focus"] = _drive_probe(guest, driver)
                 base.exact_lease_identity(slot_run_dir, min_start=invocation_start, require_live=True)

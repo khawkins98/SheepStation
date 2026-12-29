@@ -84,6 +84,7 @@ from sse2e import (  # noqa: E402
     native_nvram,
     newworld,
     observe,
+    probe_launch,
     rpc,
     uidump,
     vm_policy,
@@ -958,7 +959,6 @@ def run_testout_app_boot(
     opengl_spike: bool = False,
     extra_testout_files: dict[str, str] | None = None,
     screen: str = "win/800/600",
-    wait_modal: bool = False,
     timeout_s: int = 300,
 ) -> dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1013,9 +1013,7 @@ def run_testout_app_boot(
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
-                    guard_pipeline=guards.GuardPipeline(
-                        [guards.DSErrGuard(), guards.DiskRepairGuard()]
-                    ),
+                    guard_pipeline=probe_launch.pipeline(),
                 )
                 finder.open_path(
                     driver,
@@ -1025,17 +1023,6 @@ def run_testout_app_boot(
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
                 finder.dispatch_open(driver, app_name, parent_title="TestOut")
-                if wait_modal:
-                    modal_snap = driver.wait_for(
-                        lambda s: s.modal_active or s.front_window_is_dialog_record,
-                        timeout=25,
-                        step=f"{app_name} completion modal",
-                    )
-                    (run_dir / "modal.json").write_text(
-                        json.dumps(modal_snap.raw, indent=2) + "\n", encoding="utf-8"
-                    )
-                    console.capture_region(str(run_dir / "modal.png"), 100, 110, 540, 320)
-                    driver.key("return")
                 time.sleep(3.0)
                 snap = driver.wait_for(
                     finder.is_finder_owner, timeout=35, step=f"{app_name} returned to Finder"
@@ -1095,6 +1082,7 @@ def run_disc_opengl_setup_boot(
     env = {
         **SHEEPSTATION_DISPLAY_ENV,
         "NS_UI_AUTH": "1",
+        "NS_UI_DIALOG_TEXT": "1",
         "NS_RTC_EPOCH": "3879871200",
         "NS_M18_GUEST_VM_OFF": "0",
         "NS_OPENGL_SPIKE": "1" if opengl_spike else "0",
@@ -1159,19 +1147,8 @@ def run_disc_opengl_setup_boot(
                     json.dumps(modal_snap.raw, indent=2) + "\n", encoding="utf-8"
                 )
                 console.capture_region(str(run_dir / "completion.png"), 110, 120, 560, 320)
-                detail = json.dumps(modal_snap.raw)
-                if expect_refusal:
-                    if "Hosted OpenGL setup stopped." not in detail:
-                        raise RuntimeError(
-                            f"expected damaged-backup refusal dialog, got: {detail}"
-                        )
-                else:
-                    if (
-                        "Hosted OpenGL setup stopped." in detail
-                        or "Could not open the setup log." in detail
-                    ):
-                        raise RuntimeError(f"{app_name} failed dialog: {detail}")
-                driver.key("return")
+                wanted = "Hosted OpenGL setup stopped." if expect_refusal else expected_phrase
+                detail = probe_launch.acknowledge_setup(driver, modal_snap, app_name, wanted)
                 snap = driver.wait_for(
                     finder.is_finder_owner, timeout=25, step=f"{app_name} returned to Finder"
                 )
@@ -2304,7 +2281,6 @@ def main() -> int:
                 guest_vm="on",
                 sheepstation_display=True,
                 opengl_spike=True,
-                wait_modal=False,
             )
             stage_j = stage_res["journal"] or ""
             if "exchange-forks=staged" not in stage_j or "stage=0" not in stage_j:

@@ -142,7 +142,7 @@ def run_mode(
 ) -> dict[str, Any]:
     import run_display_baseline as base
     import run_qd_accel_suite as qd
-    from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, observe, rpc, vm_policy, waits
+    from sse2e import failure_bundle, fast_path, finder, probe_launch, native_nvram, observe, rpc, vm_policy, waits
     from sse2e import newworld as nw_mod
     from sse2e.driver import UiDriver
     from sse2e.session import GuestSession, file_sha256
@@ -209,7 +209,7 @@ def run_mode(
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
-                    guard_pipeline=guards.GuardPipeline([guards.DSErrGuard(), guards.DiskRepairGuard()]),
+                    guard_pipeline=probe_launch.pipeline(),
                 )
                 finder.open_path(
                     driver,
