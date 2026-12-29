@@ -623,7 +623,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "held_menu_select",
-            "description": "Select a menu item using internal hit-testing and held mouse interaction without returning UI text.",
+            "description": "Choose a top-level menu item with a held mouse gesture, without returning UI text. Refuses disabled items, duplicate names and items that open a submenu. Success means the gesture was sent; check its effect with ui_snapshot or a capture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2049,7 +2049,23 @@ fn execute_mac_tool(
                         .skip_while(|s| !matches!(s, GestureStep::Capture(_)))
                         .skip(1)
                         .collect();
-                    run_gesture_steps(services, client, vm_id, &before, &tail, &mut input_guard, disconnected)?;
+                    if let Err(err) = run_gesture_steps(
+                        services, client, vm_id, &before, &tail, &mut input_guard, disconnected,
+                    ) {
+                        // The guard releases the button wherever the pointer is, which could
+                        // choose some other item. Go back to the title first, as the Python
+                        // driver does. Not after the user took over or the display changed:
+                        // then the pointer is not ours or the coordinates no longer hold.
+                        if abort_if_paused_or_stale(services, client, vm_id, &before, true).is_ok() {
+                            if let Ok((hx, hy)) =
+                                map_guest_to_canvas(guest_dims, canvas_dims, menu_pt)
+                            {
+                                let _ = services.backend.input_pointer(vm_id, hx, hy);
+                                thread::sleep(Duration::from_millis(50));
+                            }
+                        }
+                        return Err(err);
+                    }
                 }
                 Err(release_steps) => {
                     run_gesture_steps(
@@ -2073,7 +2089,10 @@ fn execute_mac_tool(
                 "ok": true,
                 "vm_id": vm_id,
                 "tier": meta.tier.as_str(),
-                "selected": true,
+                // The tool saw the pointer arrive and released the button. It never looked at
+                // what the app did, and consent for this tool does not cover returning UI state.
+                "gesture": "sent",
+                "effect": "unverified",
             })))
         }
         "input_gesture" => {

@@ -766,9 +766,15 @@ pub fn resolve_menu_target(
                 .unwrap_or("");
             let trimmed = text.trim();
             items_is_separator.push(trimmed == "-" || trimmed.starts_with("(-"));
-            if matched_idx.is_none() && trimmed.eq_ignore_ascii_case(target_item) {
-                if item.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
-                    return Err(format!("Menu item '{target_item}' is disabled"));
+            if trimmed.eq_ignore_ascii_case(target_item) {
+                if items_is_separator[idx] {
+                    return Err(format!("'{target_item}' is a separator, not a menu item"));
+                }
+                // Two rows with one name give no way to tell which the caller meant.
+                if matched_idx.is_some() {
+                    return Err(format!(
+                        "Menu '{target_menu}' has more than one item named '{target_item}'"
+                    ));
                 }
                 matched_idx = Some(idx);
                 explicit_item_bounds = extract_bounds_rect(item);
@@ -777,6 +783,17 @@ pub fn resolve_menu_target(
         let target_item_index = matched_idx.ok_or_else(|| {
             format!("Menu item '{target_item}' was not found in menu '{target_menu}'")
         })?;
+        let matched = &items[target_item_index];
+        if matched.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+            return Err(format!("Menu item '{target_item}' is disabled"));
+        }
+        // Mac OS ignores a release over a submenu's parent, so the gesture would do nothing.
+        // This refuses the parent only. Choosing an item inside the submenu is not supported yet.
+        if matched.get("submenu").is_some_and(|v| !v.is_null()) {
+            return Err(format!(
+                "Menu item '{target_item}' opens a submenu and cannot be selected itself"
+            ));
+        }
         return Ok(MenuTargetInfo {
             title_center,
             bar_height,
@@ -1509,6 +1526,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn menu_target_refuses_items_that_a_release_cannot_select() {
+        let snap = serde_json::json!({
+            "menuBar": {
+                "height": 20,
+                "menus": [{
+                    "id": 1, "menuLeft": 10, "menuTitleRight": 36, "enabled": true,
+                    "role": "apple", "title": "\u{f8ff}",
+                    "items": [
+                        { "index": 1, "enabled": true, "text": "About This Computer" },
+                        { "index": 2, "enabled": true, "text": "-" },
+                        { "index": 3, "enabled": true, "text": "Control Panels", "submenu": 201 },
+                        { "index": 4, "enabled": true, "text": "Chooser" },
+                        { "index": 5, "enabled": true, "text": "Same Name" },
+                        { "index": 6, "enabled": false, "text": "Same Name" }
+                    ]
+                }],
+                "submenus": []
+            }
+        });
+        // Positive control: an ordinary neighbour still resolves.
+        let ok = resolve_menu_target(&snap, "Apple", "Chooser").unwrap();
+        assert_eq!(ok.target_item_index, 3);
+
+        let refused = |item: &str| resolve_menu_target(&snap, "Apple", item).unwrap_err();
+        assert!(refused("Control Panels").contains("opens a submenu"));
+        assert!(refused("-").contains("separator"));
+        assert!(refused("Same Name").contains("more than one"));
     }
 
     #[test]

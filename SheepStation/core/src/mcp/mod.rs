@@ -53,6 +53,8 @@ mod tests {
         restoring: bool,
         sleeping: bool,
         pressed_buttons: Vec<(i32, bool)>,
+        /// Last pointer target sent, even if the cursor never got there.
+        pointer_sent: (i32, i32),
         pressed_keys: Vec<(i32, bool)>,
         cursor: (i32, i32),
         stall_cursor: bool,
@@ -146,6 +148,7 @@ mod tests {
                     restoring: false,
                     sleeping: false,
                     pressed_buttons: Vec::new(),
+                    pointer_sent: (0, 0),
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
                     disconnect_on_cursor: None,
@@ -207,6 +210,7 @@ mod tests {
                     restoring: false,
                     sleeping: false,
                     pressed_buttons: Vec::new(),
+                    pointer_sent: (0, 0),
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
                     disconnect_on_cursor: None,
@@ -334,7 +338,8 @@ mod tests {
                         "items": [
                             { "index": 1, "enabled": true, "text": "New Folder", "cmdKey": "N" },
                             { "index": 2, "enabled": true, "text": "-" },
-                            { "index": 3, "enabled": true, "text": "Open", "cmdKey": "O" }
+                            { "index": 3, "enabled": true, "text": "Open", "cmdKey": "O" },
+                            { "index": 4, "enabled": true, "text": "Open Recent", "submenu": 200 }
                         ]
                     }],
                     "submenus": []
@@ -445,6 +450,7 @@ mod tests {
         fn input_pointer(&self, vm_id: &str, x: i32, y: i32) -> Result<(), ToolError> {
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
+                vm.pointer_sent = (x, y);
                 if !vm.stall_cursor {
                     vm.cursor = (x, y);
                 }
@@ -857,6 +863,46 @@ mod tests {
     }
 
     #[test]
+    fn menu_drag_that_fails_midway_releases_over_the_title_not_an_item() {
+        for user_takes_over in [false, true] {
+            let dir = temp_mcp_dir("menu-cancel");
+            let rt = McpRuntime::open(&dir).unwrap();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            {
+                // The capture happens with the menu open, so this strikes during the drag.
+                let (vms, control) = (Arc::downgrade(&backend), rt.control.clone());
+                backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_capture =
+                    Some(Arc::new(move || {
+                        if user_takes_over {
+                            control.on_user_input("mac-1", None);
+                        } else if let Some(backend) = vms.upgrade() {
+                            backend.vms.lock().unwrap().get_mut("mac-1").unwrap().stall_cursor = true;
+                        }
+                    }));
+            }
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+            }));
+            assert_eq!(reply["error"]["data"]["reason"],
+                if user_takes_over { "paused-by-user" } else { "pointer-not-converged" }, "{reply}");
+            let vms = backend.vms.lock().unwrap();
+            // File's title spans x 20..60 in a 20 px bar. Its first item starts below y 20.
+            assert_eq!(vms["mac-1"].pointer_sent, (40, 10));
+            drop(vms);
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
     fn vm_removal_preserves_other_grants_and_listener_until_last_vm() {
         let dir = temp_mcp_dir("remove");
         let rt = McpRuntime::open(&dir).unwrap();
@@ -1025,7 +1071,7 @@ mod tests {
         let dir = temp_mcp_dir("consent");
         let rt = McpRuntime::open(&dir).unwrap();
         let backend = Arc::new(FakeBackend::new());
-        rt.set_backend(backend);
+        rt.set_backend(backend.clone());
         rt.sync_listener(true).unwrap();
 
         let (rec, token) = rt.clients.pair_client("Codex").unwrap();
@@ -1084,7 +1130,30 @@ mod tests {
                 }
             }),
         );
-        assert_eq!(menu_res["result"]["structuredContent"]["selected"], true);
+        // Releasing over the item is all the tool knows. It must not claim the app acted.
+        let menu_out = &menu_res["result"]["structuredContent"];
+        assert_eq!(menu_out["gesture"], "sent");
+        assert_eq!(menu_out["effect"], "unverified");
+        assert!(menu_out.get("selected").is_none());
+        let presses = backend.vms.lock().unwrap()["mac-1"].button_call_count;
+        assert!(presses > 0, "positive control: a selection presses the button");
+        let submenu_res = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open Recent" }
+                }
+            }),
+        );
+        assert_eq!(submenu_res["error"]["code"], crate::mcp::tools::JSONRPC_INVALID_PARAMS, "{submenu_res}");
+        assert_eq!(
+            backend.vms.lock().unwrap()["mac-1"].button_call_count, presses,
+            "a refused item must not open the menu"
+        );
         let serialized_menu = serde_json::to_string(&menu_res).unwrap();
         assert!(!serialized_menu.contains("Confidential Tax Return"));
         assert!(!serialized_menu.contains("menuBar"));
