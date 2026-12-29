@@ -179,7 +179,7 @@ def test_installer_requires_same_dialog_and_exact_action():
     from types import SimpleNamespace as NS
     import run_appleworks_install as lane
     owner = NS(psn=42, named=lambda name: name == lane.INSTALLER)
-    action = NS(type="button", enabled=True, actionable=True, text="Install")
+    action = NS(type="button", enabled=True, actionable=True, text="Install", rect=NS(center=(10, 10)))
     dialog = NS(title=lane.INSTALLER, _d={"ptr": "a"}, active=True, visible=True,
                 suspect=False, items=[action])
     before = NS(nonce="a", foreground_process=owner, front_dialog=lambda: dialog)

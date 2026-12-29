@@ -32,11 +32,12 @@ DEFAULT_DISK = Path("/Users/Shared/macemu/appleworks-install-system.dsk")
 
 
 def _capture(vnc, dump_dir: Path, artifacts: Path, stem: str):
+    snap = uidump.retry_unavailable(dump_dir, timeout=15.0)
     try:
         vnc.capture(str(artifacts / f"{stem}.png"))
     except Exception as exc:
         (artifacts / f"{stem}-capture-error.txt").write_text(f"{exc}\n")
-    snap = uidump.retry_unavailable(dump_dir, timeout=15.0)
+        raise
     (artifacts / f"{stem}.txt").write_text(snap.render() + "\n")
     (artifacts / f"{stem}.json").write_text(
         json.dumps(snap.raw, indent=2, sort_keys=True) + "\n")
@@ -104,20 +105,27 @@ def _installer_action(before, current, text, target, started):
             and before.foreground_process.psn == current.foreground_process.psn
             and a._d.get("ptr") and a._d["ptr"] == b._d.get("ptr") and a.title == b.title):
         raise RuntimeError("AppleWorks installer dialog changed during capture")
+    def stable_button(*labels):
+        previous = _button(before, labels)
+        action = _button(current, labels)
+        if previous and action and previous.text == action.text and previous.rect.center == action.rect.center:
+            return action
+        return None
+
     if started:
         if "installation was successful" in text or "successfully installed" in text:
-            return _button(current, ("Restart",))
+            return stable_button("Restart")
         return None
     if b.title == INSTALLER:
-        action = _button(current, ("Install",))
+        action = stable_button("Install")
         if action and not _destination(text, target):
             raise ocr.OcrUnmeasured(
                 f"refusing Install: guest UI did not identify {target!r} as destination")
         return action
     if b.title == "License":
-        return _button(current, ("Accept", "Agree"))
+        return stable_button("Accept", "Agree")
     if not b.title and "appleworks" in text:
-        return _button(current, ("Continue",))
+        return stable_button("Continue")
     return None
 
 
@@ -160,7 +168,9 @@ def _focus_desktop(vnc: Vnc, dump_dir: Path) -> None:
             continue
         if closes >= 16:
             break
-        if not (uidump.qualified_finder_owner(snap) and front and front.active
+        snap = uidump.retry_unavailable(dump_dir, timeout=15.0)
+        front = snap.front_window()
+        if not (uidump.qualified_finder_owner(snap) and front and front.title != "Desktop" and front.active
                 and front.visible and not front.suspect and not front.is_dialog):
             time.sleep(0.5)
             continue
@@ -351,11 +361,17 @@ def main() -> int:
             since = _launch(runner, vnc, "AppleWorks 6.app", "AppleWorks 6")
             if scenario._await_since(
                     runner, since,
-                    lambda event: "appleworks" in event.app.casefold(),
+                    lambda event: event.app == "AppleWorks 6" and not event.modal,
                     60.0, "AppleWorks first launch") is None:
                 raise RuntimeError("installed AppleWorks did not launch")
             time.sleep(5.0)
             _capture(vnc, dump_dir, artifacts, "01-appleworks-live")
+            current = uidump.retry_unavailable(dump_dir, timeout=15.0)
+            front = current.front_window()
+            if not (current.foreground_process and current.foreground_process.named("AppleWorks 6")
+                    and current.modal_active is False and current.front_window_is_dialog_record is False
+                    and front and front.visible and front.active and not front.is_dialog and not front.suspect):
+                raise RuntimeError("installed AppleWorks lost focus before Quit")
             vnc.key("super-q")
             time.sleep(5.0)
             vnc.close()
@@ -403,6 +419,10 @@ def main() -> int:
             folded = ocr_text.casefold()
             if started and "installing" in folded and "items remaining" in folded:
                 time.sleep(5.0)
+                continue
+            if started and not before.front_dialog():
+                # The progress panel can retire between the snapshot and
+                # framebuffer capture. Never authorize Restart from that pair.
                 continue
             current = uidump.retry_unavailable(dump_dir, timeout=15.0)
             action = _installer_action(before, current, folded, install_target, started)
