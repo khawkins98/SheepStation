@@ -65,12 +65,12 @@ pub(crate) fn rpc_set_mouse_grab_for_state(
     enabled: bool,
     state: &AppState,
 ) -> Result<(), String> {
-    match with_borrowed_rpc(state, id, |client| {
+    // Wait out brief background RPC borrows (such as sync_vm_sdl3_chrome fired right after
+    // toggling grab, or periodic front-app polls) instead of rejecting Release Input as busy.
+    // console_with_admission caps waiting at 12 x 25 ms (300 ms).
+    console_with_admission(state, id, wait_for_display_rpc, |client| {
         client.invoke_int32(rpc_client::METHOD_MOUSE_GRAB, if enabled { 1 } else { 0 })
-    })? {
-        Some(()) => Ok(()),
-        None => Err("That Mac is not running".to_string()),
-    }
+    })
 }
 
 #[tauri::command]

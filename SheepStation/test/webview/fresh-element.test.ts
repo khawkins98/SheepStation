@@ -4,9 +4,12 @@ import {
   type FreshElement,
   freshAttr,
   freshClick,
+  freshEnabled,
+  freshSelected,
   freshText,
   isPreDispatchClickError,
   isStaleOrAbsent,
+  waitForFreshDisabled,
   waitForFreshDisplayed,
 } from "./fresh-element.ts";
 
@@ -15,6 +18,10 @@ const STALE_CLICK = 'WebDriverError: A JavaScript exception occurred when runnin
   '"element/875c98bf-ee96-4856-be55-b5dff5e15d0a/click" with method "POST"';
 const STALE_TEXT = 'WebDriverError: A JavaScript exception occurred when running ' +
   '"element/1f63f057-a67c-4813-a0b3-65c8ce4652ee/text" with method "GET"';
+const STALE_ENABLED = 'WebDriverError: A JavaScript exception occurred when running ' +
+  '"element/52340490-7f37-40c2-894a-e5b48cb459ae/enabled" with method "GET"';
+const STALE_SELECTED = 'WebDriverError: A JavaScript exception occurred when running ' +
+  '"element/52340490-7f37-40c2-894a-e5b48cb459ae/selected" with method "GET"';
 
 // A poll that behaves like WDIO's waitUntil closely enough for these helpers: run the condition
 // until it returns true, or throw timeoutMsg after `maxTries` falsy answers.
@@ -30,6 +37,7 @@ function deps(elements: Array<Partial<FreshElement> | null>, maxTries = 20): Fre
         getText: async () => "",
         getAttribute: async () => null,
         isEnabled: async () => true,
+        isSelected: async () => false,
         isDisplayed: async () => true,
         getValue: async () => "",
         setValue: async () => undefined,
@@ -110,5 +118,34 @@ describe("fresh-element helpers (#2559)", () => {
     const never = deps([{ isDisplayed: async () => false }], 3);
     await expect(waitForFreshDisplayed(".sdl3-running-panel", { deps: never, what: "Running Mac controls" }))
       .rejects.toThrow(/Running Mac controls \(\.sdl3-running-panel\): could not see it displayed .*condition not met yet/);
+  });
+
+  it("retries stale enabled and disabled reads across re-renders", async () => {
+    const enabled = deps([{ isEnabled: throws(STALE_ENABLED) }, { isEnabled: async () => false }]);
+    expect(await freshEnabled("[data-action='wizard-next']", { deps: enabled })).toBe(false);
+    expect(enabled.queries).toBe(2);
+
+    const disabled = deps([
+      { isEnabled: throws(STALE_ENABLED) },
+      { isEnabled: async () => true },
+      { isEnabled: async () => false },
+    ]);
+    await waitForFreshDisabled("[data-action='wizard-next']", { deps: disabled });
+    expect(disabled.queries).toBe(3);
+
+    const never = deps([{ isEnabled: async () => true }], 3);
+    await expect(waitForFreshDisabled("[data-action='wizard-next']", { deps: never, what: "wizard Next" }))
+      .rejects.toThrow(/wizard Next \(\[data-action='wizard-next'\]\): could not see it disabled .*condition not met yet/);
+
+    const fatal = deps([{ isEnabled: throws("unknown error: Channel closed") }]);
+    await expect(waitForFreshDisabled("[data-action='wizard-next']", { deps: fatal }))
+      .rejects.toThrow("Channel closed");
+    expect(fatal.queries).toBe(1);
+  });
+
+  it("retries stale selected reads and returns the live value", async () => {
+    const d = deps([{ isSelected: throws(STALE_SELECTED) }, { isSelected: async () => true }]);
+    expect(await freshSelected("#native-nvram", { deps: d })).toBe(true);
+    expect(d.queries).toBe(2);
   });
 });

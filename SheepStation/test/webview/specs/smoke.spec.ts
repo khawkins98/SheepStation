@@ -45,7 +45,8 @@ import {
   type FinderTarget, finderContext, guardedFinderOpen, qualifiedFinderOwnsGuest, qualifiedOwner, waitForGuestUiSnapshot,
 } from "../guest-ui-snapshot.ts";
 import {
-  freshAttr, freshClick, freshEnabled, freshSetValue, freshText, freshValue, waitForFreshDisplayed, waitForFreshEnabled,
+  freshAttr, freshClick, freshEnabled, freshSelected, freshSetValue, freshText, freshValue,
+  waitForFreshDisabled, waitForFreshDisplayed, waitForFreshEnabled,
 } from "../fresh-element.ts";
 
 // The engine tags power receipts with the power controller: Cuda on desktop Macs, PMU on the
@@ -894,8 +895,7 @@ describe("SheepStation packaged WebView", () => {
     await nativePicker.mockResolvedValue(iso);
     await freshClick('button[data-action="pick-disk"]');
     await browser.waitUntil(async () => {
-      const callout = await $(".setup-callout");
-      const classes = await callout.getAttribute("class");
+      const classes = (await freshAttr(".setup-callout", "class")) ?? "";
       return classes.includes("success") || classes.includes("error");
     }, { timeout: 30_000, timeoutMsg: "media preflight produced no terminal verdict" });
     // The verdict re-renders the step, so read the callout fresh rather than through a handle.
@@ -908,12 +908,12 @@ describe("SheepStation packaged WebView", () => {
     await freshClick(".wizard-section details > summary");
     await nativePicker.mockResolvedValue(iso);
     await freshClick("[data-action='pick-rom-override']");
-    await browser.waitUntil(async () => (await $(".setup-callout").getAttribute("class")).includes("error"),
+    await browser.waitUntil(async () => ((await freshAttr(".setup-callout", "class")) ?? "").includes("error"),
       { timeout: 30_000, timeoutMsg: "invalid manual ROM was not refused" });
-    await expect($("[data-action='wizard-next']")).not.toBeEnabled();
+    await waitForFreshDisabled("[data-action='wizard-next']", { what: "wizard Next (invalid manual ROM)" });
     await freshClick(".wizard-section details > summary");
     await freshClick("[data-action='clear-rom-override']");
-    await browser.waitUntil(async () => (await $(".setup-callout").getAttribute("class")).includes("success"),
+    await browser.waitUntil(async () => ((await freshAttr(".setup-callout", "class")) ?? "").includes("success"),
       { timeout: 30_000, timeoutMsg: "returning to automatic ROM selection did not revalidate media" });
     await waitForFreshEnabled('button[data-action="wizard-next"]');
     await expect($(".setup-callout.success")).toBeDisplayed();
@@ -946,30 +946,30 @@ describe("SheepStation packaged WebView", () => {
     // journey can run it Off by unticking, exactly as a user would.
     const nativeNvram = process.env.NS_SILICONSHEEP_UI_TEST_NATIVE_NVRAM === "off" ? "off" : "on";
     if (guest.release === "922") {
-      await expect($("#native-nvram")).toBeSelected();
-      await expect($("#native-nvram")).toBeEnabled();
+      expect(await freshSelected("#native-nvram")).toBe(true);
+      await waitForFreshEnabled("#native-nvram", { what: "Remember PRAM settings checkbox" });
       if (nativeNvram === "off") {
         await freshClick("#native-nvram", { what: "untick Remember PRAM settings" });
-        await expect($("#native-nvram")).not.toBeSelected();
+        expect(await freshSelected("#native-nvram")).toBe(false);
       }
     }
     await freshClick('button[data-action="wizard-next"]', { what: "wizard Next (Mac Name)" });
     const apps = process.env.NS_SILICONSHEEP_UI_TEST_UNCLASSIC;
     if (apps && guest.release === "922") {
       await expect($("#wizard-step-title")).toHaveText("UnClassic");
-      await expect($("#wizard-unclassic")).toBeSelected();
+      expect(await freshSelected("#wizard-unclassic")).toBe(true);
       await browser.saveScreenshot(path.join(artifacts, "webview-unclassic.png"));
       const guide = ".assistant-unclassic-guide";
       await freshClick(guide + " summary");
       await expect($(guide + " p")).toBeDisplayed();
       await browser.saveScreenshot(path.join(artifacts, "webview-unclassic-guide.png"));
       await freshClick(guide + " summary");
-      await expect($("#wizard-unclassic")).toBeSelected();
+      expect(await freshSelected("#wizard-unclassic")).toBe(true);
       if (apps === "off") await freshClick("#wizard-unclassic");
       await freshClick('[data-action="wizard-next"]');
       await expect($(".review-card")).toHaveText(expect.stringContaining(apps === "off" ? "Skip installation" : "Install Linux apps"));
       await freshClick('[data-action="wizard-back"]');
-      expect(await $("#wizard-unclassic").isSelected()).toBe(apps !== "off");
+      expect(await freshSelected("#wizard-unclassic")).toBe(apps !== "off");
       await freshClick('[data-action="wizard-next"]');
     }
     await expect($("#wizard-step-title")).toHaveText("Review Your Mac");
@@ -977,7 +977,7 @@ describe("SheepStation packaged WebView", () => {
     // #2640: the universal 9.2.2 installer can pre-format the new disk; the 9.2.1 one cannot,
     // so it keeps the blank disk and its Initialize guidance. The check is asynchronous.
     const diskStatus = guest.release === "922" ? "(ready to install)" : "(unformatted)";
-    await browser.waitUntil(async () => (await $(".review-card").getText())
+    await browser.waitUntil(async () => (await freshText(".review-card"))
       .includes(`New ${systemDiskGiB} GiB standalone disk ${diskStatus}`),
     { timeout: 30_000, timeoutMsg: `Review did not say the new disk is ${diskStatus}` });
     await browser.saveScreenshot(path.join(artifacts, "webview-review.png"));
@@ -1048,7 +1048,7 @@ describe("SheepStation packaged WebView", () => {
     if (manifest[0].unclassic) {
       // An installer can retain the wizard choice, but only an installed
       // Mac can turn UnClassic back on. Exercise that round trip after install.
-      await expect($("#setting-unclassic")).toBeSelected();
+      expect(await freshSelected("#setting-unclassic")).toBe(true);
     } else {
       await expect($("#setting-unclassic")).not.toExist();
     }
@@ -1529,14 +1529,14 @@ describe("SheepStation packaged WebView", () => {
         expect(notices).toHaveLength(1);
         await browser.saveScreenshot(path.join(artifacts, `webview-running-${section}-editor.png`));
         if (section === "display") {
-          await expect($('#settings-help-graphics-adapters')).toBeEnabled();
+          await waitForFreshEnabled("#settings-help-graphics-adapters", { what: "graphics adapters help button" });
           await freshClick('#settings-help-graphics-adapters');
           await waitForFreshDisplayed("#settings-help-modal");
           await browser.saveScreenshot(path.join(artifacts, "webview-running-display-help.png"));
           await browser.keys("Escape");
           await browser.waitUntil(async () => !(await $('#settings-help-modal').isExisting()));
         } else {
-          await expect($('[data-action="open-app-settings"]')).toBeEnabled();
+          await waitForFreshEnabled('[data-action="open-app-settings"]', { what: "open app settings button" });
         }
       }
       await freshClick('[data-action="back-to-library"]');
@@ -3651,6 +3651,12 @@ describe("SheepStation packaged WebView", () => {
       }));
       const bounded = (wanted: number, available: number, minimum: number) =>
         Math.max(Math.min(wanted, available), minimum);
+      if (followsWindowSize && phase !== "ati-resize" && (workArea.height < 768 || workArea.width < 1024)) {
+        throw new Error(
+          `Host work area ${workArea.width}x${workArea.height} is too small for the resize sweep: ` +
+          "below 1024x768, NSDisplayNearestMode collapses 1250x950 to the 800x600 startup resolution",
+        );
+      }
       const resizeSequence = phase === "standard-resize" ? [
         // The Mac starts at its Startup Resolution (800x600), and 900x800 also selects 800x600,
         // so a first step to 900x800 would offer nothing to confirm. Start larger instead; each
@@ -3666,11 +3672,13 @@ describe("SheepStation packaged WebView", () => {
         { width: bounded(1150, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
       ] : [
         // Follow Window Size picks the LARGEST catalogue mode that fits (NSDisplayNearestMode),
-        // and every step below must change the guest framebuffer. 1250x950 and 1250x1080 both
-        // fit 1152x870 at most (1280-wide modes do not fit 1250), so the third step goes down to
-        // the Console minimum (640x480) instead; it differs from its neighbours on any screen.
-        { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
+        // and every step below must change the guest framebuffer. After #304 the Mac starts at
+        // 800x600 (which 900x800 also selects), so start at 1250x950 (1152x900 when availHeight
+        // >= 900, 1152x768 for 768..899; distinct from both 800x600 and the 1280x720 manual
+        // choice), then step through 900x800 -> 680x520 (640x480) -> 900x800. Host work areas
+        // below 1024x768 fail fast above because 1250x950 would collapse to 800x600.
         { width: bounded(1250, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
+        { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
         { width: CONSOLE_MIN_WIDTH, height: CONSOLE_MIN_HEIGHT },
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
       ];
@@ -4489,7 +4497,7 @@ describe("SheepStation packaged WebView", () => {
     await freshClick('button[data-action="switch-section"][data-section="unclassic"]', { what: "Mac Settings UnClassic" });
     const original = mac.unclassic.token;
     expect(original).toMatch(/^[a-f0-9]{32}$/);
-    await expect($("#setting-unclassic")).toBeSelected();
+    expect(await freshSelected("#setting-unclassic")).toBe(true);
     for (const setting of ["off", "on"]) {
       await browser.execute((value: string) => {
         const toggle = document.querySelector<HTMLInputElement>("#setting-unclassic");

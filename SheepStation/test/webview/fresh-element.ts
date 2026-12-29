@@ -32,6 +32,7 @@ export interface FreshElement {
   getText(): Promise<string>;
   getAttribute(name: string): Promise<string | null>;
   isEnabled(): Promise<boolean>;
+  isSelected(): Promise<boolean>;
   isDisplayed(): Promise<boolean>;
   getValue(): Promise<string>;
   setValue(value: string): Promise<unknown>;
@@ -178,6 +179,11 @@ export function freshEnabled(selector: string, options: FreshOptions = {}): Prom
   return withFresh(selector, "read enabled", options, isStaleOrAbsent, (el) => el.isEnabled());
 }
 
+/** Read whether the element currently matching `selector` is selected, retrying stale reads. */
+export function freshSelected(selector: string, options: FreshOptions = {}): Promise<boolean> {
+  return withFresh(selector, "read selected", options, isStaleOrAbsent, (el) => el.isSelected());
+}
+
 /**
  * Set the value of the element currently matching `selector`. WDIO's setValue clears the field
  * before typing, so a retry after a stale error leaves the same final value; retries are still
@@ -210,4 +216,14 @@ export async function waitForFreshDisplayed(selector: string, options: FreshOpti
 export async function waitForFreshEnabled(selector: string, options: FreshOptions = {}): Promise<void> {
   await withFresh(selector, "see it enabled", { timeout: 20_000, ...options }, isStaleOrAbsent,
     async (el) => ((await el.isEnabled()) ? true : NOT_YET));
+}
+
+/**
+ * Wait until the element currently matching `selector` is disabled, re-querying on every poll.
+ * Mirrors waitForFreshEnabled so negated enablement assertions do not hold a detached handle
+ * across wholesale #app re-renders. Default bound 20 s.
+ */
+export async function waitForFreshDisabled(selector: string, options: FreshOptions = {}): Promise<void> {
+  await withFresh(selector, "see it disabled", { timeout: 20_000, ...options }, isStaleOrAbsent,
+    async (el) => (!(await el.isEnabled()) ? true : NOT_YET));
 }
