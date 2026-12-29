@@ -194,6 +194,16 @@ class GuestAppsTest(unittest.TestCase):
                 self.repin()
                 self.refused("network-check is in")
         self.manifest["artifacts"]["network-check"]["file"] = "NetworkCheck.bin"
+        for key in ("../../etc", "/etc/hosts"):
+            for extra in (True, False):  # beside the real programs, then in place of one
+                with self.subTest(artifact=key, extra=extra):
+                    changed = json.loads(json.dumps(self.manifest))
+                    changed["artifacts"][key] = changed["artifacts"]["network-check"]
+                    if not extra:
+                        del changed["artifacts"]["network-check"]
+                    fixture.write_manifest(self.bundle, changed)
+                    fixture.write_lock(self.lock, changed)
+                    self.refused("bundle programs are")
         for name in ("../NOTICE.txt", "/etc/hosts", "icons/../../x_icon.r"):
             with self.subTest(file=name):
                 changed = json.loads(json.dumps(self.manifest))

@@ -93,7 +93,7 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
 - **Display adapters (NewWorld):** New managed 9.2.2 VMs default to **SheepStation Display**
   (native framebuffer with accelerated 2D QuickDraw enabled by default, desktop and widescreen
   modes, custom startup sizes within host limits, **Follow Window Size** on by default, and optional
-  **Hosted OpenGL Preview** via Guest Tools 14 or the standalone `Hosted OpenGL Setup.iso` disc).
+  **Hosted OpenGL Preview** via Guest Tools 15 or the standalone `Hosted OpenGL Setup.iso` disc).
   Stock NDRV 2D acceleration handles 16-bit and 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`)
   with zero Guest Tools installed; 8-bit depths, masked or blended transfer modes, and complex
   non-rectangular clips fall back transparently to stock Color QuickDraw. **Hosted OpenGL Preview**

@@ -222,7 +222,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 14)
+        self.assertEqual(MANIFEST["disc_version"], 15)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -269,11 +269,11 @@ class Manifest(unittest.TestCase):
         self.assertEqual(CERT["wizard_entry"], "Install Certificate")
         self.assertEqual(CERT["wizard_mode"], "interactive")
         self.assertEqual(WEB_STARTER["folder"], "Classic Web Starter")
-        self.assertEqual(WEB_STARTER["version"], 2)
+        self.assertEqual(WEB_STARTER["version"], 3)
         for key in gt.WIZARD_FIELDS:
             self.assertNotIn(key, WEB_STARTER)
         self.assertEqual(SET_TZ["folder"], "Set Time Zone")
-        self.assertEqual(SET_TZ["version"], 1)
+        self.assertEqual(SET_TZ["version"], 2)
         self.assertEqual(SET_TZ["wizard_order"], 20)
         self.assertIs(SET_TZ["wizard_default"], True)
         self.assertEqual(SET_TZ["wizard_entry"], "Set Time Zone")
@@ -308,7 +308,7 @@ class Manifest(unittest.TestCase):
         self.assertIn("Apple Menu Items", text)
 
         self.assertEqual(SYS_REPORT["name"], "Guest System Report")
-        self.assertEqual(SYS_REPORT["version"], 2)
+        self.assertEqual(SYS_REPORT["version"], 3)
         self.assertEqual(SYS_REPORT["folder"], "Guest System Report")
         self.assertEqual(SYS_REPORT["wizard_order"], 50)
         self.assertIs(SYS_REPORT["wizard_default"], False)
@@ -323,7 +323,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(files_by_name["Read Me"]["line_endings"], "cr")
 
         self.assertEqual(SYS_PRESET["name"], "System Preset")
-        self.assertEqual(SYS_PRESET["version"], 2)
+        self.assertEqual(SYS_PRESET["version"], 3)
         self.assertEqual(SYS_PRESET["folder"], "System Preset")
         self.assertEqual(SYS_PRESET["wizard_order"], 55)
         self.assertIs(SYS_PRESET["wizard_default"], False)
@@ -339,7 +339,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(preset_files["Read Me"]["line_endings"], "cr")
 
         self.assertEqual(DESKTOP_SETUP["name"], "Desktop Setup")
-        self.assertEqual(DESKTOP_SETUP["version"], 1)
+        self.assertEqual(DESKTOP_SETUP["version"], 2)
         self.assertEqual(DESKTOP_SETUP["folder"], "Desktop Setup")
         self.assertEqual(DESKTOP_SETUP["wizard_order"], 45)
         self.assertIs(DESKTOP_SETUP["wizard_default"], False)
@@ -841,19 +841,19 @@ class Build(unittest.TestCase):
         )
         self.assertEqual(record["components"], {
             "secure-web-certificate": 1,
-            "classic-web-starter": 2,
-            "set-time-zone": 1,
+            "classic-web-starter": 3,
+            "set-time-zone": 2,
             "sheepstation-printer": 1,
             "hibernate": 2,
             "hosted-opengl": 1,
-            "network-check": 1,
-            "shared-folder-helper": 1,
-            "desktop-setup": 1,
-            "guest-system-report": 2,
-            "system-preset": 2,
+            "network-check": 2,
+            "shared-folder-helper": 2,
+            "desktop-setup": 2,
+            "guest-system-report": 3,
+            "system-preset": 3,
             "get-classic-software": 2,
             "sheepstation-settings": 1,
-            "sheepstation-dock": 1,
+            "sheepstation-dock": 2,
             "guest-agent": 1,
             "pointer": 1,
             "webcam": 2,

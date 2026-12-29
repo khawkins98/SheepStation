@@ -94,7 +94,6 @@ test_ddmin
 test_nk_dr_seam_manifest
 test_make_guest_tools_disc
 test_extension_copy
-test_guest_report_capacity
 test_nk_dr_stack_transition_inventory
 test_nk_dr_stack_transition_runtime_table
 test_nk_dr_stack_transition_observer

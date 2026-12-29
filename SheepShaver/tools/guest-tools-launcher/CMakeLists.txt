@@ -37,18 +37,6 @@ add_guest_tool(InstallCertificate
     install_certificate.c
     install_certificate.r)
 
-add_guest_tool(SetTimeZone
-    set_time_zone.c
-    set_time_zone.r)
-
-add_guest_tool(NetworkCheck
-    network_check.c
-    network_check.r)
-
-add_guest_tool(SharedFolderHelper
-    shared_folder_helper.c
-    shared_folder_helper.r)
-
 # The launchers all use the same local resource ID. Give just their
 # small Finder icons private IDs in the wizard, without copying artwork
 # into the source tree or registering more Finder bundles.
@@ -95,24 +83,11 @@ add_guest_tool(SetupGuestTools
     setup_guest_tools.r)
 target_include_directories(SetupGuestTools PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
-add_guest_tool(OpenStartPage
-    open_start_page.c
-    open_start_page.r)
-
 add_guest_tool(GetClassicSoftware
     get_classic_software.c
     classic_software_copy.c
     get_classic_software.r)
 target_link_libraries(GetClassicSoftware NavigationLib)
-
-add_guest_tool(SystemPreset
-    system_preset.c
-    system_preset.r)
-
-add_guest_tool(DesktopSetup
-    desktop_setup.c
-    desktop_setup.r)
-target_link_libraries(DesktopSetup ObjectSupportLib)
 
 add_guest_tool(SetupPrinter
     setup_printer.c
@@ -141,10 +116,6 @@ target_link_libraries(SetupPointer InterfaceLib)
 add_guest_tool(TestbenchReport
     testbench_report.c
     testbench_report.r)
-
-add_guest_tool(SheepStationDock
-    sheepstation_dock.c
-    sheepstation_dock.r)
 
 add_guest_tool(SetupAgent
     setup_agent.c

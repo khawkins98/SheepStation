@@ -182,7 +182,8 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `libssl`/`libcrypto` itself, defines an OpenSSL symbol, or defines no `gnutls_*` symbol. Release
   engines have no VNC server, so neither `libvncserver` nor OpenSSL enters the bundle;
   SheepSSL adds none.
-- **Guest Tools:** `build-release.sh` first builds the Guest Tools PowerPC helper
+- **Guest Tools:** `build-release.sh` first needs the pinned SheepStation-Apps bundle (see [Guest
+  Tools disc internals](#guest-tools-disc-internals)). It then builds the other PowerPC helper
   and wizard programs ([`guest-tools-launcher`](../SheepShaver/tools/guest-tools-launcher/)) in the
   pinned Retro68 image (`make -C SheepShaver guest-tools-launcher`; **Docker must be running**), or
   takes a cached artifact directory from `NS_GUEST_TOOLS_LAUNCHER_DIR` (or a single cached
@@ -554,7 +555,8 @@ before staging `Contents/Resources/guest-tools/` and `Licenses/guest-tools/NOTIC
 [SheepStation-Apps](https://github.com/khawkins98/SheepStation-Apps) and arrive as one verified
 bundle. [`guest-apps.lock.json`](../SheepShaver/tools/guest-tools/guest-apps.lock.json) pins its
 content hash, and [`guest_apps.py`](../SheepShaver/tools/core/guest_apps.py) lists the programs.
-`make guest-tools-launcher` uses the bundle directory in `NS_GUEST_APPS_BUNDLE`, or else the cache in
+They are built with that repository's compiler, not the one pinned here. `make guest-tools-launcher`
+uses the bundle directory in `NS_GUEST_APPS_BUNDLE`, or else the cache in
 `~/Library/Caches/SheepStation/guest-apps/`. If neither has it, the error prints the commands that
 build and cache it. Nothing is downloaded. The launcher directory keeps a copy of the bundle, so a
 cached `NS_GUEST_TOOLS_LAUNCHER_DIR` older than the lock is refused.
@@ -563,7 +565,7 @@ To take a new bundle, build it in SheepStation-Apps, set `version`, `content_sha
 the lock from its `bundle.json`, run `make -C SheepShaver guest-tools-launcher`, then review
 `forks.json` as below. The commit must be one that others can fetch.
 
-[`shared-headers.json`](../SheepShaver/tools/guest-tools-launcher/shared-headers.json) pins the two
+[`shared-headers.json`](../SheepShaver/tools/guest-tools-launcher/shared-headers.json) pins the
 headers SheepStation-Apps copies from here. After editing either one, update its hash, raise
 `version`, and run `guest_contract.py --sync` in SheepStation-Apps.
 

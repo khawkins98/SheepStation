@@ -38,7 +38,14 @@ UNPINNED = "0" * 64
 # Artifact id: (program, icon stem). Moving another program to SheepStation-Apps is a row here,
 # a new lock, and removal of its target from guest-tools-launcher/CMakeLists.txt.
 APPS = {
+    "desktop-setup": ("DesktopSetup", "desktop_setup"),
     "guest-system-report": ("GuestSystemReport", "guest_system_report"),
+    "network-check": ("NetworkCheck", "network_check"),
+    "open-start-page": ("OpenStartPage", "open_start_page"),
+    "set-time-zone": ("SetTimeZone", "set_time_zone"),
+    "shared-folder-helper": ("SharedFolderHelper", "shared_folder_helper"),
+    "sheepstation-dock": ("SheepStationDock", "sheepstation_dock"),
+    "system-preset": ("SystemPreset", "system_preset"),
 }
 
 REPOSITORY = r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
