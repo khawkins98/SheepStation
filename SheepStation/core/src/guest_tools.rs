@@ -556,7 +556,9 @@ fn zone_coordinates(zone: &str, zone_tab: &str, tzdata_zi: &str) -> Option<(i32,
 /// Coordinates for the zone that `localtime` (normally `/etc/localtime`) links to. The tables are
 /// the ones beside that zone file, so nothing is looked up on a network or from the user's location.
 fn localtime_coordinates(localtime: &Path) -> Option<(i32, i32)> {
-    let target = localtime.parent()?.join(fs::read_link(localtime).ok()?);
+    // components() drops "//", "/./" and a trailing slash, as Python's Path does.
+    let target: PathBuf =
+        localtime.parent()?.join(fs::read_link(localtime).ok()?).components().collect();
     let (root, zone) = target.to_str()?.rsplit_once("/zoneinfo/")?;
     let table = |name: &str| {
         fs::read(Path::new(root).join("zoneinfo").join(name))
@@ -3404,7 +3406,20 @@ mod tests {
         std::os::unix::fs::symlink("zoneinfo/Europe/Berlin", &link).unwrap();
         assert_eq!(localtime_coordinates(&link), None); // no zone.tab
         fs::write(zoneinfo.join("zone.tab"), tab).unwrap();
-        assert_eq!(localtime_coordinates(&link), Some((189000, 48120))); // no tzdata.zi needed
+        // No tzdata.zi is needed.
+        for (target, expected) in [
+            ("zoneinfo/Europe/Berlin", Some((189000, 48120))),
+            ("zoneinfo//Europe/Berlin", Some((189000, 48120))),
+            ("zoneinfo/./Europe/Berlin", Some((189000, 48120))),
+            ("./zoneinfo/Europe//Berlin/", Some((189000, 48120))),
+            ("zoneinfo/Europe/../Europe/Berlin", None),
+            ("zoneinfo/", None),
+            ("elsewhere/Europe/Berlin", None),
+        ] {
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert_eq!(localtime_coordinates(&link), expected, "{target}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

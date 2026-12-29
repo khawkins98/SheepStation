@@ -606,7 +606,20 @@ class Manifest(unittest.TestCase):
         self.assertIsNone(gt.localtime_coordinates(link))  # no zone.tab
         (tmp / "zoneinfo").mkdir()
         (tmp / "zoneinfo" / "zone.tab").write_text(tab, encoding="utf-8")
-        self.assertEqual(gt.localtime_coordinates(link), (189000, 48120))  # no tzdata.zi needed
+        # No tzdata.zi is needed.
+        for target, expected in {
+            "zoneinfo/Europe/Berlin": (189000, 48120),
+            "zoneinfo//Europe/Berlin": (189000, 48120),
+            "zoneinfo/./Europe/Berlin": (189000, 48120),
+            "./zoneinfo/Europe//Berlin/": (189000, 48120),
+            "zoneinfo/Europe/../Europe/Berlin": None,
+            "zoneinfo/": None,
+            "elsewhere/Europe/Berlin": None,
+        }.items():
+            with self.subTest(target):
+                link.unlink()
+                link.symlink_to(target)
+                self.assertEqual(gt.localtime_coordinates(link), expected)
 
     def test_plan_follows_the_manifest_and_template_reserves_host_files(self):
         tmp = Path(tempfile.mkdtemp(prefix="ns-gt-plan-"))
