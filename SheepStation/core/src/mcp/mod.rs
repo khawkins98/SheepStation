@@ -2898,23 +2898,25 @@ mod tests {
         assert!(held3.get("result").is_some(), "{held3}");
         drop(conn2);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while rt.control.client_holds_control("mac-1", &rec.client_id) {
+        // The lease is freed first and the button-up follows from the connection's own thread
+        // (the Mac stays reserved in between), so wait for the button rather than the lease.
+        loop {
+            let mut guard = backend.vms.lock().unwrap();
+            let vm = guard.get_mut("mac-1").unwrap();
+            if vm.pressed_buttons.contains(&(0, false)) {
+                vm.pressed_buttons.clear();
+                break;
+            }
+            let seen = vm.pressed_buttons.clone();
+            // Unlock before failing: a poisoned lock would hide this message behind another panic.
+            drop(guard);
             assert!(
                 std::time::Instant::now() < deadline,
-                "control lease was not released on disconnect"
+                "expected button 0 release on client disconnect: {seen:?}"
             );
             thread::sleep(Duration::from_millis(20));
         }
-        {
-            let mut guard = backend.vms.lock().unwrap();
-            let vm = guard.get_mut("mac-1").unwrap();
-            assert!(
-                vm.pressed_buttons.contains(&(0, false)),
-                "expected button 0 release on client disconnect: {:?}",
-                vm.pressed_buttons
-            );
-            vm.pressed_buttons.clear();
-        }
+        assert!(!rt.control.client_holds_control("mac-1", &rec.client_id));
 
         // 4. Race: manual_pause happens mid-gesture while emulator returns final_buttons_mask=1.
         // tools.rs must immediately release button 0 and clear ControlCoordinator before returning error.
