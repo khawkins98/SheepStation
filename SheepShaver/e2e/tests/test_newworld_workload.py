@@ -1752,3 +1752,34 @@ def test_audio_cursor_excludes_selection_events(pinball_wait):
     assert inputs[:cursor] == [("type", "Demo")]
     assert inputs[cursor:] == [("key", "super-o")]
     assert clock.now == pytest.approx(0.7)
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+def test_legacy_timed_launch_ignores_typing_events(monkeypatch, pinball_wait, delivered):
+    clock, runner, _, inputs, path = pinball_wait
+    lines = []
+    runner.log_text = lambda: "".join(lines)
+    spec = workload.Workload(name="demo", folders=(), app="Demo", app_signal="Demo",
+                             activity=((1.0, "noop"),), settle_seconds=0.0)
+    _setup_focus(monkeypatch, "Desktop", "Desktop", "Desktop")
+    monkeypatch.setattr(workload.uidump, "snapshot", lambda *a, **kw: finder_snapshot("E2E Apps"))
+    folder = _make_uidump_snap([_doc_win("E2E Apps")], nonce="final")
+    monkeypatch.setattr(workload, "_capture_state", lambda *a, **kw: folder)
+
+    class Console(NavigationVnc):
+        def type_text(self, text, delay=None):
+            super().type_text(text, delay)
+            if text == spec.app:
+                lines.append("[APP] frontApp='Demo' modal=0 ticks=90\n")
+
+        def key(self, value):
+            super().key(value)
+            if delivered and lines:
+                lines.append("[APP] frontApp='Demo' modal=0 ticks=100\n")
+
+    if delivered:
+        assert workload._legacy_launch(runner, Console(inputs), path, path, spec) == pytest.approx(0.7)
+    else:
+        with pytest.raises(RuntimeError, match="did not become the front application"):
+            workload._legacy_launch(runner, Console(inputs), path, path, spec)
+    assert inputs[-2:] == [("type", "Demo"), ("key", "super-o")]
