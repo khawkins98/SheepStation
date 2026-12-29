@@ -552,7 +552,7 @@ The owned boot logs independently confirmed that VM started.
 | [Browsers and devices](#browser-and-device-launches), [private network](#private-network) | Both browsers reached launch only. Printer, PowerBook, AppleTalk and TCP recovery passed normally and rejected dropped input. |
 | [Probes](#application-probes), [input](#input-and-gestures) | Mixed Mode, ISA pass A, gestures, alert capture and Command-period cancellation have matched controls. |
 | [SimpleText](#simpletext-persistence), [Appearance](#appearance-and-native-nvram) | Edits and highlight values persisted. Missing Opens stopped both callers. |
-| [Workloads](#workload-launches) | Fractal Carbon and Audion passed. Quake III failed even with normal input. See [remaining cases](#what-remains). |
+| [Workloads](#workload-launches) | Fractal Carbon and Audion passed. Quake III failed even with normal input. See [the later hosted and stock comparison](FINDER-ROUNDUP.md#quake-iii-launch-checks). |
 
 Temporary Python wrappers intercepted the indicated input. A negative counts only
 when the interception ran and the production wait refused the missing
@@ -794,30 +794,31 @@ CINEBENCH suite setup. The iMovie failure exposed a missing log after
 forced termination. The repeat retained the leased log and failed
 at the same wait. None of these runs qualifies performance.
 
-#### What remains
+#### Final launch comparisons and exceptions
 
-* **Product.** Keep generated HFS+ Exchange, packaged optical and
-  installer workflows separate from imported HFS and native ATAPI.
-  The latter stopped before copying. The 9.2.1 diagnostic also remains
-  separate. The legacy CarbonLib example needs a private writable
-  target and an independent stopped extension check. Do not boot its
-  configured master writable for qualification.
-* **Input and network.** The legacy VDE helper remains a separate
-  caller. Preserve physical delivery checks and the bound 800 by 600
-  AppleTalk fixture. A browser window cannot prove a certificate
-  transaction or completed HTTP response.
-* **Census.** The namesake CD and displaced-parent controls above cover
-  Finder dispatch. At `3d19acc72`, the [Metal delegation
-  test](../../SheepShaver/e2e/tests/test_run_rage128ps_metal_ab.py)
-  invokes the real census subprocess with an isolated lease double.
-  The child exits 2 before media staging because joined frame receipts
-  are unavailable. The parent returns 4, marks calibration incomplete
-  and makes no pacing claim. The older RFB route is retired. A future
-  Metal measurement needs native frame receipts and the game fixture.
-* **Graphics and workloads.** The suite setup checks do not cover
-  standalone CINEBENCH A/B or a timed export. Quake and the individual
-  QD acceleration and W3 paths still need matched outcomes. Keep
-  reference and timing intervals free of added selection probes.
+The [roundup](FINDER-ROUNDUP.md) records the remaining #309 and #310
+comparisons. Earlier entries describe their individual revisions.
+Use the following boundaries when interpreting the results.
+
+* **Packaged workflows.** Generated HFS+ volume Open and imported ATA
+  document Open have separate evidence. Native HFS+ host transfers
+  require a mount and were excluded. The optical comparison used the
+  console owner. The combined installer used a private preformatted
+  target. Separate CLI attachment and blank-target preflight failures
+  occur before Finder. The launcher checks stop before license and copy.
+* **Legacy callers.** The 8.6 VDE guest produced real network traffic
+  across switch replacement. CarbonLib reached the license. Its second
+  installer launch has offline modal and panel checks only. The existing
+  extension was verified separately on a stopped copy. No new CarbonLib
+  installation is claimed.
+* **Graphics.** The census and Metal delegation checks cover dispatch
+  and refusal before staging. Joined native frame receipts and retail
+  game execution remain outside that result. W3's post-Restart launch
+  now uses a fresh console. Its pixel mismatch remains a graphics failure.
+* **Workloads.** The hosted Quake III demo passed. The stock path showed
+  startup activity but failed its foreground wait and produced a black
+  frame. Suite setup and dropped input checks do not certify benchmark
+  numbers. Keep reference and timing intervals free of selection probes.
 
 ### Inspection and supporting interfaces
 

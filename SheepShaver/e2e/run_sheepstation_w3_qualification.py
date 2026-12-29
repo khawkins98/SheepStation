@@ -1715,16 +1715,7 @@ def _run_s3_restart_accel_leg(
                         raise RuntimeError("Gen-1 TestOut disk did not mount")
 
                     console = guest.attach_console()
-                    driver = UiDriver(
-                        session=guest,
-                        console=console,
-                        snapshot_transport=guest.snapshot_transport,
-                        dump_dir=guest.dump_dir,
-                        artifacts_dir=leg_dir,
-                        guard_pipeline=guards.GuardPipeline(
-                            [guards.DSErrGuard(), guards.DiskRepairGuard()]
-                        ),
-                    )
+                    driver = mode_matrix.make_driver(guest, console, leg_dir)
 
                     focus_gen1 = drive_qd_accel_probe_with_journal_flush(
                         guest, driver, console, leg_dir / "qd-accel-gen1.png", 800, 600
@@ -1778,6 +1769,10 @@ def _run_s3_restart_accel_leg(
                             f"{gen1_mode_gen} -> {gen2_mode_gen}"
                         )
 
+                    # A Restart keeps the process but invalidates the
+                    # console used by both the driver and direct captures.
+                    console = guest.reconnect_console()
+                    driver = mode_matrix.make_driver(guest, console, leg_dir)
                     focus_gen2 = drive_qd_accel_probe_with_journal_flush(
                         guest, driver, console, leg_dir / "qd-accel-gen2.png", 800, 600
                     )

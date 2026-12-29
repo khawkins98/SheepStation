@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PROBE_DIR="$(mktemp -d /tmp/newsheep-vde-guest-recovery.XXXXXX)"
 SOCKET="$PROBE_DIR/switch"
-LABEL="vde-guest-recovery-$$"
+LABEL="vde-guest-recovery-$$-${PROBE_DIR##*.}"
 SWITCH_PID=""
 BOOT_PID=""
 UI_PID=""
@@ -13,7 +13,27 @@ PRE_PID=""
 POST_PID=""
 RUN_DIR=""
 BOOT_LOG=""
-SLOT=""
+LEASE=""
+EMU_PID=""
+PEER="${1:-$ROOT/build/host-tests/vde_guest_peer}"
+
+# Slot numbers can be reused while a slow UI child is exiting. Never
+# adopt the current occupant's PID during cleanup.
+owns_guest() {
+	local candidate
+	[[ -n "$RUN_DIR" && -f "$LEASE" ]] || return 1
+	# Pin the first published PID even if the guest never reaches idle.
+	# Check all three fields in one lease read, including on early EXIT.
+	candidate="$(awk -v label="$LABEL" -v run="$RUN_DIR" '
+		/^label=/   {l++; if ($0 != "label=" label) bad=1}
+		/^rundir=/  {r++; if ($0 != "rundir=" run) bad=1}
+		/^emu_pid=/ {p++; pid=substr($0,9)}
+		END {if (!bad && l==1 && r==1 && p==1) print pid}
+	' "$LEASE")" || return 1
+	[[ "$candidate" =~ ^[1-9][0-9]+$ ]] || return 1
+	if [[ -z "$EMU_PID" ]]; then EMU_PID="$candidate"; fi
+	[[ "$candidate" == "$EMU_PID" ]]
+}
 
 stop_pid_bounded() {
 	local pid="$1"
@@ -27,6 +47,7 @@ stop_pid_bounded() {
 	done
 	# Cleanup targets only a PID created or resolved from this runner's unique
 	# lease. The second bound prevents a failed acceptance gate from hanging CI.
+	if [[ "$pid" == "$EMU_PID" ]] && ! owns_guest; then return 1; fi
 	kill -KILL "$pid" 2>/dev/null || true
 	for _ in {1..50}; do
 		kill -0 "$pid" 2>/dev/null || return 0
@@ -45,13 +66,8 @@ cleanup() {
 	if [[ -n "$UI_PID" ]] && kill -0 "$UI_PID" 2>/dev/null; then
 		stop_pid_bounded "$UI_PID" || true
 	fi
-	# The wrapper can die before its child. Resolve the emulator independently
-	# from our unique lease so that failure shape cannot orphan a private boot.
-	if [[ -n "$RUN_DIR" && -n "$SLOT" && -f "/tmp/ss-slots/slot${SLOT}/lease" ]]; then
-		EMU_PID="$(sed -n 's/^emu_pid=//p' "/tmp/ss-slots/slot${SLOT}/lease" | head -1)"
-		if [[ -n "$EMU_PID" ]] && kill -0 "$EMU_PID" 2>/dev/null; then
-			stop_pid_bounded "$EMU_PID" || true
-		fi
+	if owns_guest && kill -0 "$EMU_PID" 2>/dev/null; then
+		stop_pid_bounded "$EMU_PID" || true
 	fi
 	if [[ -n "$BOOT_PID" ]] && kill -0 "$BOOT_PID" 2>/dev/null; then
 		stop_pid_bounded "$BOOT_PID" || true
@@ -83,8 +99,9 @@ VDE_VERSION="$(vde_switch --version 2>&1 | head -1)"
 	exit 2
 }
 
+[[ -x "$PEER" ]] || { echo "Build the VDE guest peer first" >&2; exit 2; }
 start_switch
-PYTHONPATH="$ROOT/e2e" "$ROOT/e2e/.venv/bin/python" "$ROOT/e2e/vde_guest_ui.py" \
+NS_E2E_CONSOLE_TRANSPORT=shm PYTHONPATH="$ROOT/e2e" "$ROOT/e2e/.venv/bin/python" "$ROOT/e2e/vde_guest_ui.py" \
 	--dump-dir "$PROBE_DIR/uidump" --boot-info "$PROBE_DIR/boot.info" \
 	--ready-file "$PROBE_DIR/guest-ready" \
 	--first-trigger "$PROBE_DIR/first-trigger" \
@@ -92,9 +109,11 @@ PYTHONPATH="$ROOT/e2e" "$ROOT/e2e/.venv/bin/python" "$ROOT/e2e/vde_guest_ui.py" 
 UI_PID=$!
 
 "$ROOT/tools/sheep" boot --profile oracle-86-cfm-watch -- \
-	--timeout 180 --label "$LABEL" \
-	--env "NS_UI_DUMP_DIR=$PROBE_DIR/uidump NS_ETHER_DLPI_TRACE=1 NS_ETHER_RX_TRACE=1 NS_CONSOLE_MANAGED=1 NS_CONSOLE_OWNER_PID=$UI_PID" \
-	-- --ether "vde:$SOCKET" >"$PROBE_DIR/wrapper.log" 2>&1 &
+	--timeout 300 --label "$LABEL" \
+	--env "NS_UI_DUMP_DIR=$PROBE_DIR/uidump" \
+	--env NS_ETHER_DLPI_TRACE=1 --env NS_ETHER_RX_TRACE=1 \
+	--env NS_CONSOLE_MANAGED=1 --env "NS_CONSOLE_OWNER_PID=$UI_PID" \
+	-- --noclipboard true --extfs false --vncserver false --ether "vde:$SOCKET" >"$PROBE_DIR/wrapper.log" 2>&1 &
 BOOT_PID=$!
 
 # Resolve only the unique lease created above. The guest disk, prefs, VNC port,
@@ -102,8 +121,6 @@ BOOT_PID=$!
 for _ in {1..300}; do
 	LEASE="$(rg -l "^label=$LABEL$" /tmp/ss-slots/slot*/lease 2>/dev/null | head -1 || true)"
 	if [[ -n "$LEASE" ]]; then
-		SLOT="${LEASE#/tmp/ss-slots/slot}"
-		SLOT="${SLOT%%/*}"
 		RUN_DIR="$(sed -n 's/^rundir=//p' "$LEASE" | head -1)"
 		BOOT_LOG="$RUN_DIR/boot.log"
 		[[ -f "$RUN_DIR/prefs" ]] && break
@@ -116,22 +133,27 @@ if [[ -z "$RUN_DIR" || ! -f "$RUN_DIR/prefs" ]]; then
 	exit 1
 fi
 VNC_PORT="$(sed -n 's/^vncport //p' "$RUN_DIR/prefs" | head -1)"
-EMU_PID="$(sed -n 's/^emu_pid=//p' "$LEASE" | head -1)"
-
-for _ in {1..600}; do
-	rg -q '\[READY\]' "$BOOT_LOG" 2>/dev/null && break
+# The wrapper publishes prefs before the emulator PID. Mac OS 8.6
+# sometimes omits READY until after Finder accepts input. Wait for
+# first idle here and require live desktop samples in the UI client.
+idle=false
+for _ in {1..1000}; do
+	if owns_guest && rg -q '^\[BOOT\] idle ' "$BOOT_LOG" 2>/dev/null; then
+		idle=true
+		break
+	fi
 	kill -0 "$BOOT_PID" 2>/dev/null || break
 	sleep 0.1
 done
-if ! rg -q '\[READY\]' "$BOOT_LOG"; then
-	echo "VDE-GUEST-RECOVERY: Finder did not reach READY; evidence=$PROBE_DIR" >&2
+if [[ "$idle" != true ]] || ! owns_guest; then
+	echo "VDE-GUEST-RECOVERY: no owned idle guest; evidence=$PROBE_DIR" >&2
 	exit 1
 fi
 
 printf 'boot_log=%s\nvnc_port=%s\nemu_pid=%s\n' \
 	"$BOOT_LOG" "${VNC_PORT:-0}" "${EMU_PID:-}" >"$PROBE_DIR/boot.info.tmp"
 mv "$PROBE_DIR/boot.info.tmp" "$PROBE_DIR/boot.info"
-for _ in {1..600}; do
+for _ in {1..1200}; do
 	[[ -f "$PROBE_DIR/guest-ready" ]] && break
 	kill -0 "$UI_PID" 2>/dev/null || break
 	sleep 0.1
@@ -141,7 +163,7 @@ if [[ ! -f "$PROBE_DIR/guest-ready" ]]; then
 	exit 1
 fi
 
-/tmp/vde_guest_peer "$SOCKET" 45 --first >"$PROBE_DIR/pre.log" 2>&1 &
+"$PEER" "$SOCKET" 45 --first >"$PROBE_DIR/pre.log" 2>&1 &
 PRE_PID=$!
 touch "$PROBE_DIR/first-trigger"
 if ! wait "$PRE_PID"; then
@@ -165,7 +187,7 @@ if ! rg -q 'VDE-NET state=connected recovered_after_attempt=' "$BOOT_LOG"; then
 	exit 1
 fi
 
-/tmp/vde_guest_peer "$SOCKET" 45 --echo-first >"$PROBE_DIR/post.log" 2>&1 &
+"$PEER" "$SOCKET" 45 --echo-first >"$PROBE_DIR/post.log" 2>&1 &
 POST_PID=$!
 touch "$PROBE_DIR/post-trigger"
 if ! wait "$POST_PID"; then
@@ -190,7 +212,7 @@ if ! rg -q '\[ETHER-RX\].*source=52:54:00:12:34:57 result=guest-driver-returned'
 	exit 1
 fi
 
-EMU_PID="$(sed -n 's/^emu_pid=//p' "/tmp/ss-slots/slot${SLOT}/lease" | head -1)"
+owns_guest || { echo "VDE guest lease changed" >&2; exit 1; }
 # Chooser owns the guest event loop for the whole unsuccessful NBP search, so a
 # Power-key shutdown request cannot be used as this gate's cleanup. Stop only the
 # emulator PID from our unique lease. This SIGTERM is explicitly not lifecycle

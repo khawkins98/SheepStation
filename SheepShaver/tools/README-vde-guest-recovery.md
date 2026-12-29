@@ -8,7 +8,7 @@ Build the observer from `SheepShaver/`:
 
 ```sh
 make build-vde-guest-peer
-/tmp/vde_guest_peer /path/to/vde.sock 60
+build/host-tests/vde_guest_peer /path/to/vde.sock 60
 ```
 
 The timeout is 1–300 wall-clock seconds. Exit 0 observes the qualified AppleShare lookup; exit 4
@@ -20,6 +20,13 @@ traffic does not. `--first` exits after that lookup so a lifecycle runner can re
 `--echo-first` returns it from controlled peer `52:54:00:12:34:57`. With `NS_ETHER_RX_TRACE=1`,
 `result=guest-driver-returned` proves the recovered inbound driver boundary, not AppleTalk-server
 emulation.
+
+The recovery runner uses the built peer and native shared-memory console.
+It binds the console to the emulator PID after the first idle marker. The
+8.6 guest can omit READY before Finder interaction, so navigation requires
+three consecutive observations of the 800 by 600 Finder desktop with
+File and Special menus. A slot label, run directory or PID change
+invalidates permission to signal the guest.
 
 ## Qualification result (2026-08-11)
 
