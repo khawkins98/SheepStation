@@ -1097,6 +1097,7 @@ export interface IpcCommandMap {
   import_from_prefs: { args: { prefsPath: string; name: string }; result: VmProfile };
   get_vm_screenshot: { args: { id: string }; result: string | null };
   capture_vm_console_screenshot: { args: { id: string }; result: string };
+  save_vm_screenshot: { args: { id: string }; result: string };
   get_vm_console_transport: { args: { id: string }; result: VmConsoleTransport };
   set_vm_window_title: { args: { id: string; title: string }; result: void };
   set_vm_host_audio_quiet: { args: { id: string; quiet: boolean }; result: void };

@@ -186,10 +186,17 @@ Click **Bring Display to Front** in the Library (or **Open Mac** in the Mac's **
 **File → Open Mac**). If the window still doesn't appear, it may be on another macOS Space: check
 Mission Control, or Cmd-Tab to `SheepStation Machine.app`.
 
-### How do I stop a Mac that's stuck or unresponsive?
+### How do I stop a Mac that's stuck, frozen or not responding?
 
-Choose **Force Stop…** in the Mac's **Actions** menu (or **Machine → Force Stop…**). It ends the
-emulator after a short cleanup period, so unsaved changes in Mac OS are lost.
+Choose **Force Stop** in the Mac's **Actions** menu (or **Machine → Force Stop…**). SheepStation asks
+first, then ends the Mac within about 15 seconds, like pulling the plug. Anything not saved
+in Mac OS is lost.
+
+### How do I take a screenshot (a picture of the old Mac's screen)?
+
+Click **Screenshot** in the Library while the Mac runs, or choose **Machine → Take Screenshot** in the
+Mac's own window. The picture is saved on this computer in **Pictures → SheepStation Screenshots**,
+named after the Mac with the date and time. The message that says so appears in the Library.
 
 ### What happens when I close the Library window or press Cmd+Q?
 

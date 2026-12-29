@@ -172,6 +172,9 @@ export async function refreshGuestVmRuntimeStatus(vmId: string): Promise<boolean
   }
 }
 
+/** Macs whose screen is being saved right now. */
+const screenshotsInFlight = new Set<string>();
+
 export async function restoreSnapshotAndMarkRunning(
   id: string,
   snapshotId: string,
@@ -1561,12 +1564,12 @@ export async function handleLibraryAction(
             store.sdl3HostAudioQuietByVm.set(id, nextQuiet);
             store.sdl3LastChromeJsonByVm.delete(id);
             void syncSdl3ChromeForVm(id, true);
-            showToast(nextQuiet ? "Host sound muted for this Mac" : "Host sound unmuted", "info", 3000);
+            showToast(nextQuiet ? "This Mac is muted. Your computer's own sound is unchanged." : "This Mac's sound is on again.", "info", 3000);
             store.requestRender();
           } catch (err) {
             store.sdl3LastChromeJsonByVm.delete(id);
             void syncSdl3ChromeForVm(id, true);
-            showToast(`Could not change host sound: ${errorMessage(err)}`, "error", 8000);
+            showToast(`Could not change this Mac's sound: ${errorMessage(err)}`, "error", 8000);
           }
         }
         return true;
@@ -1576,14 +1579,18 @@ export async function handleLibraryAction(
         return true;
 
       case "capture-sdl3-screenshot":
-        if (id) {
+        // The Mac hands each frame to one request, so a second click in the meantime would fail.
+        if (id && !screenshotsInFlight.has(id)) {
+          screenshotsInFlight.add(id);
           try {
-            const src = await invoke<string>("capture_vm_console_screenshot", { id });
+            const src = await invoke<string>("save_vm_screenshot", { id });
             if (src) store.vmScreenshots.set(id, src);
             store.requestRender();
-            showToast("Screenshot captured from Mac display", "success", 3000);
+            showToast("Screenshot saved in Pictures, in the folder “SheepStation Screenshots”.", "success", 6000);
           } catch (err) {
-            showToast(`Could not capture screenshot: ${errorMessage(err)}`, "error", 6000);
+            showToast(`Could not save a screenshot: ${errorMessage(err)}`, "error", 6000);
+          } finally {
+            screenshotsInFlight.delete(id);
           }
         }
         return true;

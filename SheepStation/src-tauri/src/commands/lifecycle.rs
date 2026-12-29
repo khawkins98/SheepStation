@@ -1240,26 +1240,52 @@ pub fn capture_vm_console_screenshot(
     id: String,
     state: State<AppState>,
 ) -> Result<String, crate::error::CommandError> {
-    let result: Result<_, String> = (|| {
-        let session = {
-            let running = state.running.lock().map_err(|e| e.to_string())?;
-            let vm = running.get(&id).ok_or("That Mac is not running")?;
-            if vm.console_transport != vm::ConsoleTransport::Sdl3 {
-                return Err(
-                    "Native console frame capture requires SDL3 console transport.".to_string(),
-                );
-            }
-            u32::try_from(vm.run_id.load(Ordering::Acquire))
-                .unwrap_or(1)
-                .max(1)
-        };
-        let png_bytes = capture_sdl3_console_screenshot_from_vm_dir(&vm::vm_dir_for(&id), session)?;
-        Ok(format!(
-            "data:image/png;base64,{}",
-            base64_encode(&png_bytes)
-        ))
-    })();
-    result.map_err(crate::error::CommandError::from)
+    capture_png(&id, &state)
+        .map(|png| png_data_url(&png))
+        .map_err(crate::error::CommandError::from)
+}
+
+/// Save a picture of this Mac's screen in the Pictures folder and return it for the Mac list.
+#[tauri::command]
+pub async fn save_vm_screenshot(
+    id: String,
+    app: tauri::AppHandle,
+) -> Result<String, crate::error::CommandError> {
+    run_blocking_state(app, "Screenshot", move |state| {
+        let name = vm::get_profile(&id)?.name;
+        let png = capture_png(&id, state)?;
+        let dir = sheepstation_core::screenshot::default_dir()
+            .ok_or("This computer has no Pictures folder to save in.")?;
+        sheepstation_core::screenshot::save(
+            &dir,
+            &name,
+            &sheepstation_core::screenshot::local_stamp(),
+            &png,
+        )?;
+        Ok(png_data_url(&png))
+    })
+    .await
+    .map_err(crate::error::CommandError::from)
+}
+
+fn png_data_url(png: &[u8]) -> String {
+    format!("data:image/png;base64,{}", base64_encode(png))
+}
+
+fn capture_png(id: &str, state: &AppState) -> Result<Vec<u8>, String> {
+    let session = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        let vm = running.get(id).ok_or("That Mac is not running")?;
+        if vm.console_transport != vm::ConsoleTransport::Sdl3 {
+            return Err(
+                "Native console frame capture requires SDL3 console transport.".to_string(),
+            );
+        }
+        u32::try_from(vm.run_id.load(Ordering::Acquire))
+            .unwrap_or(1)
+            .max(1)
+    };
+    capture_sdl3_console_screenshot_from_vm_dir(&vm::vm_dir_for(id), session)
 }
 
 #[tauri::command]

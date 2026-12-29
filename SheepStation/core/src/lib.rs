@@ -36,6 +36,7 @@ pub mod prefs;
 pub mod printer;
 pub mod ram_policy;
 pub mod rpc_client;
+pub mod screenshot;
 pub mod sheepvm_import;
 pub mod shutdown_watch;
 pub mod snapshots;
