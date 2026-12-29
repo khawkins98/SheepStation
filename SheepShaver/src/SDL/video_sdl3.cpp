@@ -6222,8 +6222,9 @@ static void apply_gamma_ramp_locked(void)
 	bool palette_has_gamma = false;
 #ifdef SHEEPSHAVER
 	// One output curve for every depth of every display driven by video.cpp
-	// (#314). The ATI adapters never get here: their guest driver does not call
-	// video_set_gamma(), so their LUT stays identity.
+	// (#314). It matches the ATI adapters under the default Mac OS gamma table;
+	// a linear table, as before Mac OS loads its own, comes out darker. The ATI
+	// adapters never publish a gamma table, so their LUT stays identity.
 	match_rage128 = true;
 	// cscSetEntries already put the guest gamma in an indexed palette. Applying
 	// the ramp again here brightened 256 colors and fewer twice.

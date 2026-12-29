@@ -63,7 +63,8 @@ inline const std::array<uint8_t, 256> &sdl3_rage128_output_curve()
 }
 
 // palette_has_gamma: the source colors come from an indexed palette that already
-// carries the guest ramp, so only the output curve is left to apply.
+// carries the guest ramp (video.cpp reapplies it when the guest changes gamma), so
+// only the output curve is left to apply.
 inline bool sdl3_gamma_lut_update(Sdl3GammaLut *lut,
                                   const uint16_t red[256],
                                   const uint16_t green[256],
