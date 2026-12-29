@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .acceptance_error import AcceptanceError
+
 
 # #2096: overlay for packaged launches of a 9.2.x System saved with Virtual Memory ON (or no VM
 # record, whose default is ON). NewWorld's default VM-off StartVM stub makes Boot3 take its
@@ -20,10 +22,6 @@ from typing import Any
 # It is a harness acknowledgement, not a fix: a real user still sees both alerts until #1897's
 # faithful VM-off route lands, and extensions stay disabled on these boots either way.
 STARTUP_MEMORY_ALERT_OVERLAY = {"NS_M18_AUTO_OK_EXT_DIALOG": "1"}
-
-
-class AcceptanceError(RuntimeError):
-    pass
 
 
 def create_import_request(path: Path, source: Path) -> None:

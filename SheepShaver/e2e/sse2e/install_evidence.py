@@ -25,7 +25,6 @@ from PIL import Image, ImageChops, ImageStat
 from sse2e import (
     fast_path,
     guest_software_update,
-    install_ownership,
     install_patch_receipt,
     install_stall,
     jit_native_map,
