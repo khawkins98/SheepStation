@@ -20,7 +20,7 @@ All modules under `SheepShaver/e2e/sse2e/` are organized into four strictly down
 Top-level runners & CLIs (SheepShaver/e2e/run_*.py, inspect_ui.py)
    │  (zero run_* imports in Wave 3 migrated runners; legacy shims retained for older callers)
    ▼
-Layer 4: Typed Journey Composition      sse2e/journey.py, app_runner.py (one-way app_runner -> journey)
+Layer 4: Typed Journey Composition      sse2e/journey.py, probe_launch.py, app_runner.py (one-way app_runner -> journey)
    │
    ▼
 Layer 3: Semantic OS 9 UI Primitives    sse2e/driver.py, menus.py, finder.py,

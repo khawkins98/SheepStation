@@ -110,6 +110,7 @@ from sse2e import (  # noqa: E402
     native_nvram,
     newworld,
     observe,
+    probe_launch,
     rpc,
     shutdown_wait,
     uidump,
@@ -566,41 +567,16 @@ def drive_qd_accel_probe_with_journal_flush(
         timeout=35.0,
         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
     )
-    launch_offset = len(guest.log_text())
-    finder.open_app(
-        driver,
-        "QdAccelProbe",
-        parent_title="TestOut",
-        window_title="QD Accel Ready",
-        timeout=35.0,
+    ready_ticks = base.launch_qd_probe(
+        guest, driver, "QdAccelProbe", "QD Accel Ready", qd_suite.QD_ACCEL_READY_RE,
+        launch_timeout=35.0, log_timeout=15.0,
     )
-
-    ready_deadline = time.monotonic() + 15.0
-    ready_match = None
-    while time.monotonic() < ready_deadline:
-        ready_match = qd_suite.QD_ACCEL_READY_RE.search(guest.log_text()[launch_offset:])
-        if ready_match is not None:
-            break
-        time.sleep(0.05)
-    if ready_match is None:
-        raise RuntimeError("QdAccelProbe did not emit [APP] 'QD Accel Ready' within 15s")
-    ready_ticks = int(ready_match.group(1))
     time.sleep(0.15)
 
-    phase_offset = len(guest.log_text())
-    done_deadline = time.monotonic() + 40.0
-    last_send = 0.0
-    done_match = None
-    while time.monotonic() < done_deadline:
-        slice_text = guest.log_text()[phase_offset:]
-        done_match = qd_suite.QD_ACCEL_DONE_RE.search(slice_text)
-        if done_match is not None:
-            break
-        now = time.monotonic()
-        if (now - last_send) >= 2.0 and qd_suite.QD_ACCEL_RUNNING_RE.search(slice_text) is None:
-            driver.type_text("g", delay=0.02)
-            last_send = now
-        time.sleep(0.02)
+    done_match = base.drive_qd_key(
+        guest, driver, "g", qd_suite.QD_ACCEL_DONE_RE, running=qd_suite.QD_ACCEL_RUNNING_RE,
+        timeout=40.0, poll=0.02,
+    )
     if done_match is None:
         raise RuntimeError("QdAccelProbe did not emit foreground Done/Fail title within 40s")
     done_title = done_match.group(1)
@@ -609,19 +585,7 @@ def drive_qd_accel_probe_with_journal_flush(
     console.capture(str(screenshot_path))
     _, cap_size = base._image_sha256(screenshot_path)
 
-    quit_offset = len(guest.log_text())
-    quit_deadline = time.monotonic() + 15.0
-    last_quit_send = 0.0
-    finder_match = None
-    while time.monotonic() < quit_deadline:
-        finder_match = base.FINDER_RETURN_RE.search(guest.log_text()[quit_offset:])
-        if finder_match is not None:
-            break
-        now = time.monotonic()
-        if (now - last_quit_send) >= 2.0:
-            driver.type_text("q", delay=0.02)
-            last_quit_send = now
-        time.sleep(0.05)
+    finder_match = base.drive_qd_key(guest, driver, "q", base.FINDER_RETURN_RE, timeout=15.0)
     if finder_match is None:
         raise RuntimeError("QdAccelProbe did not return foreground ownership to Finder")
     finder.close_to_desktop(driver, timeout=25.0)
@@ -2586,7 +2550,6 @@ def _run_s5_disc_exchange_leg(
     slot_run_dir: Path | None = None
     shutdown: dict[str, Any] | None = None
     final_snap: Any = None
-    dialog_detail = ""
 
     with GuestSession(
         persistent_disk,
@@ -2644,15 +2607,7 @@ def _run_s5_disc_exchange_leg(
                 json.dumps(modal_snap.raw, indent=2) + "\n", encoding="utf-8"
             )
             console.capture(str(leg_dir / "completion.png"))
-            dialog_detail = json.dumps(modal_snap.raw)
-            if (
-                "Hosted OpenGL setup stopped." in dialog_detail
-                or expected_phrase not in dialog_detail
-            ):
-                raise RuntimeError(
-                    f"{app_name} unexpected dialog (wanted {expected_phrase!r}): {dialog_detail}"
-                )
-            driver.key("return")
+            probe_launch.acknowledge_setup(driver, modal_snap, app_name, expected_phrase)
             final_snap = driver.wait_for(
                 finder.is_finder_owner, timeout=25.0, step=f"{app_name} returned to Finder"
             )
@@ -2724,6 +2679,8 @@ def _run_s5_hosted_opengl_probe_leg(
     expected_bin: dict[str, str],
 ) -> dict[str, Any]:
     """Run OpenGLTexturedProbe on SheepStation Display with BOTH 2D Accel and Hosted OpenGL on."""
+    import run_host_opengl_pixel as gl_pixel
+
     leg_dir.mkdir(parents=True, exist_ok=True)
     exchange = gl_matrix.build_testout_disk(
         leg_dir, OPENGL_TEXTURED_PROBE_BIN, app_name="OpenGLTexturedProbe"
@@ -2796,12 +2753,7 @@ def _run_s5_hosted_opengl_probe_leg(
                     driver, "OpenGLTexturedProbe", parent_title="TestOut",
                     cursor=lambda: len(guest.log_text()),
                 )
-                gl_deadline = time.monotonic() + 30.0
-                while (
-                    time.monotonic() < gl_deadline
-                    and "[OPENGL-SPIKE] selector=408 " not in guest.log_text()[gl_offset:]
-                ):
-                    time.sleep(0.4)
+                gl_pixel.await_bridge_exit(guest, gl_offset)
                 final_snap = driver.wait_for(
                     finder.is_finder_owner,
                     timeout=40.0,
@@ -2833,16 +2785,10 @@ def _run_s5_hosted_opengl_probe_leg(
     if not shutdown or not shutdown.get("powerdown") or shutdown.get("exit_code") != 0:
         raise RuntimeError(f"s5b_hosted_opengl_probe shutdown failed: {shutdown}")
 
-    import run_host_opengl_pixel as gl_pixel
-
     gl_pixel.check_journal(journal, front_buffer=False)
 
     boot_log = (leg_dir / "boot.log").read_text(encoding="utf-8", errors="replace")
-    summaries = gl_matrix.HOST_SUMMARY.findall(boot_log)
-    if [(s[0], s[1]) for s in summaries] != [("6", "0")]:
-        raise RuntimeError(
-            f"expected 6 swaps and 0 rejects in HOST_SUMMARY, got: {summaries}"
-        )
+    summaries = gl_pixel.check_bridge(boot_log, gl_offset, 6)
     swaps = {"swaps": 6, "rejected": 0, "summaries": summaries}
 
     common = verify_common_boot_receipts(

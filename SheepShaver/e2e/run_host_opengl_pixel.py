@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -128,6 +129,33 @@ def _probe_name(front_buffer: bool, grid: bool, window_pair: bool) -> str:
     return FRONT_APP if front_buffer else APP
 
 
+# gl_context.h F_TERM follows the 407 functions and F_INIT. The bridge
+# logs termination even for front-buffer probes, which emit no swap summary.
+_TERM = re.compile(r"^\[OPENGL-SPIKE\] selector=408 msr=[0-9a-f]{8} query-write=0$", re.M)
+
+
+def await_bridge_exit(guest: GuestSession, offset: int) -> None:
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        if _TERM.search(guest.log_text(), offset):
+            return
+        time.sleep(0.4)
+    raise RuntimeError("no OpenGL bridge termination after Open (selector=408)")
+
+
+def check_bridge(log: str, offset: int, swaps: int):
+    # A prior run or a malformed/timing-disabled summary must not masquerade
+    # as a successful no-swap probe. The stopped journal is required separately.
+    terms = list(_TERM.finditer(log, offset))
+    summaries = HOST_SUMMARY.findall(log, offset)
+    expected = [(str(swaps), "0")] if swaps else []
+    if (len(terms) != 1 or [s[:2] for s in summaries] != expected
+            or log.count("[OPENGL-SPIKE] summary", offset) != len(expected)
+            or HOST_SUMMARY.search(log, terms[0].end())):
+        raise RuntimeError(f"expected bridge exit, {swaps} swaps and zero rejects, got {summaries}")
+    return summaries
+
+
 def run(
     system: Path,
     probe: Path,
@@ -177,9 +205,7 @@ def run(
                 driver, app, parent_title="TestOut",
                 key_delay=0.07, cursor=lambda: len(guest.log_text()),
             )
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline and "[OPENGL-SPIKE] selector=408 " not in guest.log_text()[offset:]:
-                time.sleep(0.4)
+            await_bridge_exit(guest, offset)
             snapshot = driver.wait_for(finder.is_finder_owner, timeout=25, step="probe exited to Finder")
             outcome = guest.shutdown(timeout=60)
         finally:
@@ -207,12 +233,8 @@ def run(
         guest_vm == "disk" and vm.vm_started
     ):
         raise RuntimeError(f"guest VM {guest_vm} was not confirmed")
-    summaries = HOST_SUMMARY.findall(log, offset)
     swaps = {PAIR_APP: 4, GRID_APP: 2, FRONT_APP: 0, APP: 6}[app]
-    actual = [summary[:2] for summary in summaries]
-    expected = [(str(swaps), "0")] if swaps else []
-    if actual != expected:
-        raise RuntimeError(f"expected {swaps} swaps and zero rejects, got {summaries}")
+    check_bridge(log, offset, swaps)
     journal = read_testout_journal(exchange, work, journal_name="opengl_abi_probe.txt")
     print(journal)
     check_journal(journal, front_buffer, grid, window_pair)

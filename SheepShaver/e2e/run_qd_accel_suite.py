@@ -709,41 +709,16 @@ def _drive_qd_accel_probe_once(
         timeout=35.0,
         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
     )
-    launch_offset = len(guest.log_text())
-    finder.open_app(
-        driver,
-        "QdAccelProbe",
-        parent_title="TestOut",
-        window_title="QD Accel Ready",
-        timeout=35.0,
+    ready_ticks = base.launch_qd_probe(
+        guest, driver, "QdAccelProbe", "QD Accel Ready", QD_ACCEL_READY_RE,
+        launch_timeout=35.0, log_timeout=15.0,
     )
-
-    ready_deadline = time.monotonic() + 15.0
-    ready_match = None
-    while time.monotonic() < ready_deadline:
-        ready_match = QD_ACCEL_READY_RE.search(guest.log_text()[launch_offset:])
-        if ready_match is not None:
-            break
-        time.sleep(0.05)
-    if ready_match is None:
-        raise RuntimeError("QdAccelProbe did not emit [APP] 'QD Accel Ready' within 15s")
-    ready_ticks = int(ready_match.group(1))
     time.sleep(0.15)
 
-    phase_offset = len(guest.log_text())
-    done_deadline = time.monotonic() + 40.0
-    last_send = 0.0
-    done_match = None
-    while time.monotonic() < done_deadline:
-        slice_text = guest.log_text()[phase_offset:]
-        done_match = QD_ACCEL_DONE_RE.search(slice_text)
-        if done_match is not None:
-            break
-        now = time.monotonic()
-        if (now - last_send) >= 2.0 and QD_ACCEL_RUNNING_RE.search(slice_text) is None:
-            driver.type_text("g", delay=0.02)
-            last_send = now
-        time.sleep(0.02)
+    done_match = base.drive_qd_key(
+        guest, driver, "g", QD_ACCEL_DONE_RE, running=QD_ACCEL_RUNNING_RE,
+        timeout=40.0, poll=0.02,
+    )
     if done_match is None:
         raise RuntimeError("QdAccelProbe did not emit foreground 'QD Accel Done' within 40s")
     if done_match.group(1) != "QD Accel Done":
@@ -755,19 +730,7 @@ def _drive_qd_accel_probe_once(
     if cap_size != (expected_w, expected_h):
         raise RuntimeError(f"console size {cap_size} != ({expected_w}, {expected_h})")
 
-    quit_offset = len(guest.log_text())
-    quit_deadline = time.monotonic() + 15.0
-    last_quit_send = 0.0
-    finder_match = None
-    while time.monotonic() < quit_deadline:
-        finder_match = base.FINDER_RETURN_RE.search(guest.log_text()[quit_offset:])
-        if finder_match is not None:
-            break
-        now = time.monotonic()
-        if (now - last_quit_send) >= 2.0:
-            driver.type_text("q", delay=0.02)
-            last_quit_send = now
-        time.sleep(0.05)
+    finder_match = base.drive_qd_key(guest, driver, "q", base.FINDER_RETURN_RE, timeout=15.0)
     if finder_match is None:
         raise RuntimeError("QdAccelProbe did not return foreground ownership to Finder")
     finder.close_to_desktop(driver, timeout=25.0)
@@ -1644,27 +1607,10 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
                         timeout=35.0,
                         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                     )
-                    launch_offset = len(guest.log_text())
-                    finder.open_app(
-                        driver,
-                        "QdBaselineProbe",
-                        parent_title="TestOut",
-                        window_title="QD Baseline Ready",
-                        timeout=35.0,
+                    ready_ticks = base.launch_qd_probe(
+                        guest, driver, "QdBaselineProbe", "QD Baseline Ready", base.QD_READY_RE,
+                        launch_timeout=35.0, log_timeout=15.0,
                     )
-
-                    ready_deadline = time.monotonic() + 15.0
-                    ready_match = None
-                    while time.monotonic() < ready_deadline:
-                        ready_match = base.QD_READY_RE.search(guest.log_text()[launch_offset:])
-                        if ready_match is not None:
-                            break
-                        time.sleep(0.05)
-                    if ready_match is None:
-                        raise RuntimeError(
-                            "QdBaselineProbe did not emit [APP] 'QD Baseline Ready' within 15s"
-                        )
-                    ready_ticks = int(ready_match.group(1))
                     time.sleep(0.15)
 
                 with rpc.RpcClient.connect(endpoint, timeout=5.0) as pclient:
@@ -1677,23 +1623,10 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
                     rusage_before = base.sample_pid_rusage(emu_pid)
 
                     if args.workload == "quickdraw":
-                        phase_offset = len(guest.log_text())
-                        done_deadline = time.monotonic() + 30.0
-                        last_send = 0.0
-                        done_match = None
-                        while time.monotonic() < done_deadline:
-                            slice_text = guest.log_text()[phase_offset:]
-                            done_match = base.QD_DONE_RE.search(slice_text)
-                            if done_match is not None:
-                                break
-                            now = time.monotonic()
-                            if (
-                                (now - last_send) >= 2.0
-                                and base.QD_RUNNING_RE.search(slice_text) is None
-                            ):
-                                driver.type_text("g", delay=0.02)
-                                last_send = now
-                            time.sleep(0.01)
+                        done_match = base.drive_qd_key(
+                            guest, driver, "g", base.QD_DONE_RE, running=base.QD_RUNNING_RE,
+                            timeout=30.0, poll=0.01,
+                        )
                         if done_match is None:
                             raise RuntimeError(
                                 "QdBaselineProbe did not emit foreground 'QD Baseline Done' within 30s"
@@ -1724,19 +1657,7 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
                         raise RuntimeError(
                             f"console size after QuickDraw {qd_cap_size} != ({target_w}, {target_h})"
                         )
-                    quit_offset = len(guest.log_text())
-                    quit_deadline = time.monotonic() + 15.0
-                    last_quit_send = 0.0
-                    finder_match = None
-                    while time.monotonic() < quit_deadline:
-                        finder_match = base.FINDER_RETURN_RE.search(guest.log_text()[quit_offset:])
-                        if finder_match is not None:
-                            break
-                        now = time.monotonic()
-                        if (now - last_quit_send) >= 2.0:
-                            driver.type_text("q", delay=0.02)
-                            last_quit_send = now
-                        time.sleep(0.05)
+                    finder_match = base.drive_qd_key(guest, driver, "q", base.FINDER_RETURN_RE, timeout=15.0)
                     if finder_match is None:
                         raise RuntimeError(
                             "QdBaselineProbe did not return foreground ownership to Finder within 15s"

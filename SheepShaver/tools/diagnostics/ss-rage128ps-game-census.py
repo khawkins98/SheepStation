@@ -72,7 +72,6 @@ import math
 import os
 from pathlib import Path
 import re
-import secrets
 import shutil
 import signal
 import struct
@@ -1854,11 +1853,15 @@ def open_selected(runner: SlotRunner, vnc: Vnc, dump_dir: Path, name: str,
                   settle: float = 2.0, expect_finder: bool = True,
                   timeout_scale: float = 1.0,
                   parent_title: str = "Desktop",
-                  parent_window_ptr: str | None = None) -> uidump.Snapshot | None:
+                  parent_window_ptr: str | None = None) -> uidump.Snapshot | int:
+    """Return the matched folder snapshot or the app's pre-Open log cursor."""
     for attempt in range(3 if expect_finder else 1):
         if attempt:
             recover_finder_parent(
                 runner, vnc, dump_dir, parent_title, timeout_scale)
+            if parent_window_ptr is not None:
+                await_finder_window_identity(
+                    dump_dir, parent_title, 5.0 * timeout_scale, expected_ptr=parent_window_ptr)
         else:
             # Spotlight's FBC Indexing Scheduler can transiently own the menu
             # bar after READY while newly mounted volumes are indexed. Wait for
@@ -1881,7 +1884,6 @@ def open_selected(runner: SlotRunner, vnc: Vnc, dump_dir: Path, name: str,
                     raise
                 recover_finder_parent(
                     runner, vnc, dump_dir, parent_title, timeout_scale)
-        since = drive._nlines(runner)
         vnc.type_text(name, delay=0.06)
         # Finder resolves type-to-select asynchronously over ADB. Opening after
         # the last key was delivered intermittently reused the previous icon,
@@ -1908,28 +1910,40 @@ def open_selected(runner: SlotRunner, vnc: Vnc, dump_dir: Path, name: str,
             if expect_finder and parent_window_ptr is None:
                 continue
             raise
-        vnc.key("super-o")
-        # vncdotool normally releases Meta, but an interrupted composite can
-        # leave it asserted and turn later text into shortcuts.
-        vnc.key_up("meta")
+        # A matching event during typing (including a namesake optical
+        # window) cannot witness this Open, even if its title persists.
+        since = drive._nlines(runner)
+        try:
+            vnc.key("super-o")
+        finally:
+            vnc.key_up("meta")
         if not expect_finder:
             time.sleep(settle)
-            return None
-        opened = drive._await_since(
-            runner, since,
-            lambda event: (event.app == "Finder" and not event.modal and
-                           event.title == name),
-            10.0 * timeout_scale,
-            f"Finder opened {name} attempt {attempt + 1}") is not None
-        if opened:
+            return since
+
+        # APP prints an unpadded WindowPtr and UIDump uses eight hex digits.
+        # Bind the fresh event to the actual front window, not just its title.
+        opened_ptr = None
+
+        def opened(event):
+            nonlocal opened_ptr
+            if (event.app == "Finder" and not event.modal and event.title == name
+                    and event.win and 0 < int(event.win, 16) <= 0xFFFFFFFF):
+                opened_ptr = f"0x{int(event.win, 16):08x}"
+                return True
+            return False
+
+        if drive._await_since(
+                runner, since, opened, 10.0 * timeout_scale,
+                f"Finder opened {name} attempt {attempt + 1}") is not None:
             try:
                 opened_snap = await_finder_window_identity(
-                    dump_dir, name, 5.0 * timeout_scale)
+                    dump_dir, name, 5.0 * timeout_scale, expected_ptr=opened_ptr)
             except RuntimeError:
-                opened = False
-        if opened:
-            time.sleep(settle)
-            return opened_snap
+                pass
+            else:
+                time.sleep(settle)
+                return opened_snap
         time.sleep(1.0)
     raise RuntimeError(f"Finder did not open {name!r}")
 
@@ -2206,7 +2220,7 @@ def release_deus_ex_mouse_capture(runner: SlotRunner, rpc: RpcClient) -> None:
 def await_deus_ex_viewport_or_retry(
         runner: SlotRunner, vnc: Vnc, dump_dir: Path, artifacts: Path, *,
         app: str, folder: str, timeout_scale: float,
-        launch_stage) -> float | None:
+        launch_stage, parent_window_ptr: str | None = None) -> float | None:
     """Await the RAVE viewport, retrying the app once; return the retry start."""
     try:
         await_deus_ex_viewport(vnc, artifacts)
@@ -2228,12 +2242,11 @@ def await_deus_ex_viewport_or_retry(
                 timeout=30.0 * timeout_scale) is None:
             raise RuntimeError(
                 "failed Deus Ex launch did not return to Finder")
-        retry_since = drive._nlines(runner)
-        open_selected(
+        retry_since = open_selected(
             runner, vnc, dump_dir, app, settle=0.2,
             expect_finder=False,
             timeout_scale=timeout_scale,
-            parent_title=folder)
+            parent_title=folder, parent_window_ptr=parent_window_ptr)
         if drive._await_since(
                 runner, retry_since,
                 lambda event: (event.app != "Finder" and
@@ -2276,15 +2289,15 @@ def freeze_deus_ex_sfx_postmortem(client: RpcClient, artifacts: Path) -> None:
 
 def relaunch_game(runner: SlotRunner, vnc: Vnc, dump_dir: Path, artifacts: Path,
                   *, app: str, folder: str, game: str,
-                  timeout_scale: float) -> bool:
+                  timeout_scale: float, parent_window_ptr: str | None = None) -> bool:
     """Second in-VM launch after an authenticated quit; True when it relaunched."""
     relaunched = False
     try:
-        since = drive._nlines(runner)
-        open_selected(runner, vnc, dump_dir, app, settle=0.2,
-                      expect_finder=False,
-                      timeout_scale=timeout_scale,
-                      parent_title=folder)
+        runner.verify()
+        since = open_selected(
+            runner, vnc, dump_dir, app, settle=0.2, expect_finder=False,
+            timeout_scale=timeout_scale, parent_title=folder,
+            parent_window_ptr=parent_window_ptr)
         front = drive._await_since(
             runner, since,
             lambda event: (event.app != "Finder" and
@@ -3061,6 +3074,12 @@ def main() -> int:
             args.control_timeout_scale <= 0.0):
         parser.error("--control-timeout-scale must be a finite positive value")
 
+    # Reject the unavailable measurement before staging any private media.
+    frame_lifecycle = os.environ.get("NS_M18_RAGE128PS_FRAME_LIFECYCLE", "0") not in ("", "0")
+    if frame_lifecycle:
+        parser.error("NS_M18_RAGE128PS_FRAME_LIFECYCLE=1 requires the retired VNC frame-receipt "
+                     "lane; port receipts to RPC frames before re-enabling this mode.")
+
     finder_pixel_points: Path | None = None
     finder_watch_manifest: Path | None = None
     pixel_ledger_requested = os.environ.get(
@@ -3209,14 +3228,6 @@ def main() -> int:
     durable_dump_dir.mkdir()
     dump_dir = run_root / "uidump"
     dump_dir.symlink_to(durable_dump_dir, target_is_directory=True)
-    frame_lifecycle = os.environ.get("NS_M18_RAGE128PS_FRAME_LIFECYCLE", "0") not in ("", "0")
-    frame_receipts = artifacts / "frame-receipts"
-    runtime_frame_receipts = run_root / "frame-receipts"
-    frame_run_nonce = secrets.token_hex(8)
-    if frame_lifecycle:
-        frame_receipts.mkdir()
-        runtime_frame_receipts.symlink_to(frame_receipts, target_is_directory=True)
-
     extra_env = {
         "NS_EXPERIMENTAL_ATI_RAGE128PS_NDRV": str(ndrv),
         "NS_M18_ATAPI_IMAGE": str(optical),
@@ -3226,11 +3237,6 @@ def main() -> int:
         # discovered through the ata-3 OF node used by this system.
         "NS_M18_ATAPI_DEVICE": "1",
     }
-    if frame_lifecycle:
-        raise RuntimeError(
-            "NS_M18_RAGE128PS_FRAME_LIFECYCLE=1 requires the retired VNC frame-receipt "
-            "lane; port receipts to RPC frames before re-enabling this mode."
-        )
     # SlotRunner deliberately builds an explicit child environment. Forward
     # only named texture gates (default-off experiments, plus GENERAL_UPLOAD's
     # "=0" opt-out since #2862) so the printed boot command
@@ -3427,12 +3433,7 @@ def main() -> int:
     try:
         runner.start()
         transport = session.resolve_console_transport()
-        if frame_lifecycle:
-            raise RuntimeError(
-                "NS_M18_RAGE128PS_FRAME_LIFECYCLE=1 requires the retired VNC frame-receipt "
-                "lane; port receipts to RPC frames before re-enabling this mode."
-            )
-        elif transport == "vnc":
+        if transport == "vnc":
             port = runner.vnc_port()
             if not port or not wait_for_port(port, timeout=20.0):
                 raise RuntimeError("Ps VNC endpoint did not become reachable")
@@ -3762,13 +3763,15 @@ def main() -> int:
             launch_stage("sacrifice-optical-window-settled")
         # The exact APP title transition is the folder-open barrier; the next
         # selector retains its measured two-second ADB convergence.
-        open_selected(runner, vnc, dump_dir, "E2E Games", settle=0.0,
-                      timeout_scale=args.control_timeout_scale)
+        games_volume = open_selected(
+            runner, vnc, dump_dir, "E2E Games", settle=0.0,
+            timeout_scale=args.control_timeout_scale)
         launch_stage("games-volume-open")
         game_folder_snap = open_selected(
             runner, vnc, dump_dir, folder, settle=0.0,
             timeout_scale=args.control_timeout_scale,
-            parent_title="E2E Games")
+            parent_title="E2E Games",
+            parent_window_ptr=games_volume.front_window()._d["ptr"])
         game_folder_front = (None if game_folder_snap is None else
                              game_folder_snap.front_window())
         game_folder_ptr = (None if game_folder_front is None else
@@ -3777,18 +3780,16 @@ def main() -> int:
             raise RuntimeError(
                 "installed game-folder window has no stable pointer identity")
         launch_stage("game-folder-open")
-        # This capture is also an RFB/Finder synchronization point: without it,
+        # This capture is also a Finder synchronization point: without it,
         # the application-front observer can race the still-selected app icon
         # and the subsequent viewport click lands in Finder. Keep it even in
         # fast mode; it prevents a quick, healthy-looking zero-3D measurement.
         vnc.capture(str(artifacts / "02-game-folder.png"))
 
-        since = drive._nlines(runner)
-        open_selected(runner, vnc, dump_dir, app, settle=0.2,
-                      expect_finder=False,
-                      timeout_scale=args.control_timeout_scale,
-                      parent_title=folder,
-                      parent_window_ptr=game_folder_ptr)
+        since = open_selected(
+            runner, vnc, dump_dir, app, settle=0.2, expect_finder=False,
+            timeout_scale=args.control_timeout_scale, parent_title=folder,
+            parent_window_ptr=game_folder_ptr)
         launched = drive._await_since(
             runner, since,
             lambda event: event.app != "Finder" and app.lower() in event.app.lower(),
@@ -3820,7 +3821,7 @@ def main() -> int:
             retry_started = await_deus_ex_viewport_or_retry(
                 runner, vnc, dump_dir, artifacts, app=app, folder=folder,
                 timeout_scale=args.control_timeout_scale,
-                launch_stage=launch_stage)
+                launch_stage=launch_stage, parent_window_ptr=game_folder_ptr)
             if retry_started is not None:
                 game_capture_started = retry_started
             launch_stage("game-viewport")
@@ -3973,7 +3974,8 @@ def main() -> int:
             else:
                 relaunch_valid = relaunch_game(
                     runner, vnc, dump_dir, artifacts, app=app, folder=folder,
-                    game=args.game, timeout_scale=args.control_timeout_scale)
+                    game=args.game, timeout_scale=args.control_timeout_scale,
+                    parent_window_ptr=game_folder_ptr)
         io_sampler.close()
         io_sampler = None
         vnc.close()

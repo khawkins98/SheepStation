@@ -733,3 +733,25 @@ def test_cli_missing_asset_and_static_contracts(tmp_path):
     for target in (runner_path, Path(__file__)):
         pyflakes_api.checkPath(str(target), collector)
     assert collector.issues == []
+
+
+def test_fractal_cannot_score_render_with_unrelated_foreground(tmp_path):
+    rt = _make_mock_runtime(tmp_path, log_text=_healthy_fc_log())
+
+    class LostFocus(rt["finder_factory"]):
+        def open_app(self, name, **kwargs):
+            snap = super().open_app(name, **kwargs)
+            snap.foreground_process = None
+            return snap
+
+    spec = fc.build_workload_spec(
+        fc.FractalCarbonConfig(), disc_img=rt["disc"], prep_receipts=rt["prep_receipts"],
+        finder_factory=LostFocus, confirm_ocr_fn=rt["confirm_ocr_fn"],
+        select_menu_fn=rt["select_menu_fn"], validate_dialog_text_fn=rt["validate_dialog_text_fn"])
+    result = app_runner.run_app_workload(
+        spec, tmp_path / "lost-focus", source_disk=rt["disk"],
+        session_factory=rt["session_factory"], driver_factory=rt["driver_factory"],
+        await_boot_ready_fn=lambda *_a, **_kw: True, await_ready_fn=lambda *_a, **_kw: True)
+    assert result["verdict"] == "FAIL"
+    assert "unexpected foreground owner" in result["error"]
+    assert not result.get("render")

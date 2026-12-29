@@ -102,8 +102,9 @@ def test_open_printer_folder_maps_refused_qualification_to_observation_unavailab
         pr.open_printer_folder(runner, SimpleNamespace(), tmp_path)
 
 
-def test_run_printer_922_maps_observation_unavailable_to_unmeasured(monkeypatch, tmp_path):
-    """Full run() maps refused qualification to UNMEASURED (never FAIL or PASS)."""
+@pytest.mark.parametrize("modal", [False, True])
+def test_run_printer_922_refuses_unsafe_launch(monkeypatch, tmp_path, modal, virtual_time):
+    """Distinguish unavailable qualification from observed focus loss before Setup."""
     gt_img = tmp_path / "guest-tools.img"
     gt_img.write_bytes(b"guest-tools")
     src_disk = tmp_path / "source.dsk"
@@ -176,6 +177,16 @@ def test_run_printer_922_maps_observation_unavailable_to_unmeasured(monkeypatch,
         lambda *_a, **_kw: (_ for _ in ()).throw(nf.CensusUnmeasured("refused foreground-v1")),
     )
 
+    if modal:
+        from test_finder import FakeClock, FakeDriver, _snap, _win
+
+        driver = FakeDriver([
+            _snap([_win("SheepStation Printer")], ticks=1),
+            _snap([_win("Unexpected", is_dialog=True)], modal=True, front_dialog_record=True, ticks=2),
+        ], clock=FakeClock())
+        monkeypatch.setattr(pr, "open_printer_folder", lambda *a, **kw: driver)
+        virtual_time(finder_mod)
+
     args = SimpleNamespace(
         mode="on",
         slot=2,
@@ -187,8 +198,13 @@ def test_run_printer_922_maps_observation_unavailable_to_unmeasured(monkeypatch,
     result = json.loads((artifacts / "result.json").read_text())
 
     assert rc == 1
-    assert result["verdict"] == "UNMEASURED"
-    assert "ObservationUnavailable" in result["error"]
+    if modal:
+        assert result["verdict"] == "FAIL"
+        assert "stale or changed focus" in result["error"]
+        assert [event[:2] for event in driver.vnc.events] == [("type", "Setup")]
+    else:
+        assert result["verdict"] == "UNMEASURED"
+        assert "ObservationUnavailable" in result["error"]
 
 
 def test_printer_922_arms_foreground_snapshot_gate():

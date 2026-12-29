@@ -19,7 +19,7 @@ def _run_main_with_runner(monkeypatch, tmp_path, runner_class, env=None):
     monkeypatch.setenv("NS_E2E_APPLEWORKS_DISK", str(media))
     for name in ("NS_E2E_APPLEWORKS_PREPARE", "NS_E2E_APPLEWORKS_VERIFY",
                  "NS_E2E_APPLEWORKS_INSPECT", "NS_E2E_APPLEWORKS_TARGET",
-                 "NS_E2E_APPLEWORKS_SHARED_SOURCE"):
+                 "NS_E2E_APPLEWORKS_SHARED_SOURCE", "NS_E2E_APPLEWORKS_INSTALLER_DIR"):
         monkeypatch.delenv(name, raising=False)
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
@@ -166,3 +166,59 @@ def test_ocr_unmeasured_is_inconclusive_not_a_guest_fail(monkeypatch, tmp_path):
     assert result["verdict"] == "INCONCLUSIVE"
     assert "bad frame" in result["ocr_unmeasured"]
     assert "retained for diagnosis" in (artifacts / "boot.log").read_text()
+
+
+def test_installer_destination_ignores_desktop_and_prefix_matches():
+    from run_appleworks_install import _destination
+    assert _destination('Applications on the disk “untitled”', 'untitled')
+    assert not _destination('untitled\nApplications on the disk “untitled 2”', 'untitled')
+    assert not _destination('untitled\nInstall Location', 'untitled')
+
+
+def test_installer_requires_same_dialog_and_exact_action():
+    from types import SimpleNamespace as NS
+    import run_appleworks_install as lane
+    owner = NS(psn=42, named=lambda name: name == lane.INSTALLER)
+    action = NS(type="button", enabled=True, actionable=True, text="Install", rect=NS(center=(10, 10)))
+    dialog = NS(title=lane.INSTALLER, _d={"ptr": "a"}, active=True, visible=True,
+                suspect=False, items=[action])
+    before = NS(nonce="a", foreground_process=owner, front_dialog=lambda: dialog)
+    current = NS(nonce="b", foreground_process=owner, front_dialog=lambda: dialog)
+    text = 'applications on the disk "untitled"'
+    decide = lambda: lane._installer_action(before, current, text, "untitled", False)
+    assert decide() is action
+    with pytest.raises(lane.ocr.OcrUnmeasured):
+        lane._installer_action(before, current, text, "other", False)
+    action.text = "Uninstall"
+    assert decide() is None
+    action.text = "Install"
+    action.actionable = False
+    assert decide() is None
+    action.actionable = True
+    current.front_dialog = lambda: NS(**{**vars(dialog), "_d": {"ptr": "b"}})
+    with pytest.raises(RuntimeError, match="dialog changed"):
+        decide()
+    current.front_dialog = lambda: dialog
+    current.foreground_process = NS(psn=43, named=lambda _: False)
+    with pytest.raises(RuntimeError, match="dialog changed"):
+        decide()
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_installer_restart_requires_new_generation(monkeypatch, fresh):
+    from types import SimpleNamespace as NS
+    import run_appleworks_install as lane
+    now = [0]
+    monkeypatch.setattr(lane, "time", NS(monotonic=lambda: now[0],
+                                        sleep=lambda _: now.__setitem__(0, 120)))
+    ready = "[READY] desktop settled frontApp='Finder' menubar=20 modal=0 ticks=650 (10.8s)\n"
+    history = [lane.session.RESET_ACK_MARKER, lane.session.RESTART_REBIND_MARKER, ready]
+    log = ["\n".join(history)]
+    vnc = NS(held_click=lambda *_: log.extend(history if fresh else [ready]))
+    runner = NS(log_text=lambda: "\n".join(log))
+    button = NS(rect=NS(center=(1, 2)))
+    if fresh:
+        lane._restart(runner, vnc, button)
+    else:
+        with pytest.raises(RuntimeError, match="fresh reset"):
+            lane._restart(runner, vnc, button)

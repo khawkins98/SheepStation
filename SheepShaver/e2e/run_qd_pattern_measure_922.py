@@ -274,24 +274,10 @@ def run_drawing_arm(
                     timeout=35.0,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                launch_off = len(guest.log_text())
-                finder.open_app(
-                    driver,
-                    "QdPatternMeasure",
-                    parent_title="TestOut",
-                    window_title="QD Pattern Ready",
-                    timeout=40.0,
+                ready_ticks = base.launch_qd_probe(
+                    guest, driver, "QdPatternMeasure", "QD Pattern Ready", QD_PAT_READY_RE,
+                    launch_timeout=40.0, log_timeout=20.0,
                 )
-
-                ready_m = None
-                dl = time.monotonic() + 20.0
-                while time.monotonic() < dl:
-                    ready_m = QD_PAT_READY_RE.search(guest.log_text()[launch_off:])
-                    if ready_m:
-                        break
-                    time.sleep(0.05)
-                if ready_m is None:
-                    raise RuntimeError("QdPatternMeasure did not emit 'QD Pattern Ready'")
                 time.sleep(0.2)
 
                 # Bracket ONLY the timed drawing workload ('g' -> 'QD Pattern Done').
@@ -300,19 +286,10 @@ def run_drawing_arm(
                     phase_profile.request_and_wait(pclient, phase_profile.PROFILE_START, "active")
                     rusage_before = base.sample_pid_rusage(emu_pid)
 
-                    phase_off = len(guest.log_text())
-                    done_m = None
-                    dl = time.monotonic() + 60.0
-                    last_send = 0.0
-                    while time.monotonic() < dl:
-                        sl = guest.log_text()[phase_off:]
-                        done_m = QD_PAT_DONE_RE.search(sl)
-                        if done_m:
-                            break
-                        if time.monotonic() - last_send >= 2.0 and not QD_PAT_RUNNING_RE.search(sl):
-                            driver.type_text("g", delay=0.02)
-                            last_send = time.monotonic()
-                        time.sleep(0.02)
+                    done_m = base.drive_qd_key(
+                        guest, driver, "g", QD_PAT_DONE_RE, running=QD_PAT_RUNNING_RE,
+                        timeout=60.0, poll=0.02,
+                    )
                     if done_m is None or done_m.group(1) != "QD Pattern Done":
                         raise RuntimeError(f"QdPatternMeasure failed or timed out: {done_m}")
 
@@ -323,19 +300,13 @@ def run_drawing_arm(
                 record["phase_rusage"] = base.delta_rusage(rusage_before, rusage_after)
                 record["phase_rpc_stats_delta"] = base.delta_rpc_stats(stats_before, stats_after)
                 record["probe_ticks"] = {
-                    "ready": int(ready_m.group(1)),
+                    "ready": ready_ticks,
                     "done": int(done_m.group(2)),
-                    "delta": int(done_m.group(2)) - int(ready_m.group(1)),
+                    "delta": int(done_m.group(2)) - ready_ticks,
                 }
 
-                quit_off = len(guest.log_text())
-                dl = time.monotonic() + 20.0
-                last_q = 0.0
-                while time.monotonic() < dl and not base.FINDER_RETURN_RE.search(guest.log_text()[quit_off:]):
-                    if time.monotonic() - last_q >= 2.0:
-                        driver.type_text("q", delay=0.02)
-                        last_q = time.monotonic()
-                    time.sleep(0.05)
+                if base.drive_qd_key(guest, driver, "q", base.FINDER_RETURN_RE, timeout=20.0) is None:
+                    raise RuntimeError("QdPatternMeasure did not return foreground ownership to Finder")
                 finder.close_to_desktop(driver, timeout=25.0)
 
                 base.exact_lease_identity(slot_run_dir, min_start=invocation_start, require_live=True)

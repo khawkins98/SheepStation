@@ -4,12 +4,17 @@
 This is a persistent, private-asset setup driver, not a benchmark and not a
 clone-based safety gate. It intentionally writes the disk selected by
 ``NS_E2E_APPLEWORKS_DISK`` and refuses to press Install unless guest UI evidence
-names the requested destination.
+names the requested destination. For a private install, set
+NS_E2E_APPLEWORKS_INSTALLER_DIR to the directory containing the installer
+application. Only that directory is shared, read-only, and verification
+boots with the share disabled.
 """
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -17,7 +22,7 @@ import time
 
 from run_newworld import LifecycleLeaseNotPublished
 from run_newworld_benchmark import SlotRunner
-from sse2e import drive, fast_path, finder, ocr, scenario, uidump, vm_policy
+from sse2e import drive, fast_path, finder, ocr, observe, scenario, session, uidump, vm_policy
 from sse2e.vnc import Vnc
 
 
@@ -27,11 +32,12 @@ DEFAULT_DISK = Path("/Users/Shared/macemu/appleworks-install-system.dsk")
 
 
 def _capture(vnc, dump_dir: Path, artifacts: Path, stem: str):
+    snap = uidump.retry_unavailable(dump_dir, timeout=15.0)
     try:
         vnc.capture(str(artifacts / f"{stem}.png"))
     except Exception as exc:
         (artifacts / f"{stem}-capture-error.txt").write_text(f"{exc}\n")
-    snap = uidump.snapshot(dump_dir, timeout=10.0)
+        raise
     (artifacts / f"{stem}.txt").write_text(snap.render() + "\n")
     (artifacts / f"{stem}.json").write_text(
         json.dumps(snap.raw, indent=2, sort_keys=True) + "\n")
@@ -65,25 +71,75 @@ def _walk_folders(vnc: Vnc, dump_dir: Path, folders) -> None:
         parent = folder
 
 
-def _visible_text(snap) -> str:
-    values: list[str] = []
-    for window in snap.windows:
-        values.extend((window.title, getattr(window, "app", "")))
-        values.extend(item.text for item in window.items)
-    return "\n".join(value for value in values if value)
+INSTALLER = "Appleworks 6.2 Installer"
 
 
 def _button(snap, labels: tuple[str, ...]):
-    windows = ([snap.front_dialog()] if snap.front_dialog() else []) + snap.windows
+    # VISE leaves enabled buttons behind its modal alerts. Never click
+    # through to those panels or match e.g. Uninstall for Install.
+    front = snap.front_dialog()
+    if not (front and front.active and front.visible and not front.suspect):
+        return None
     for label in labels:
-        for window in windows:
-            if window is None:
-                continue
-            for item in window.items:
-                if (item.type == "button" and item.enabled
-                        and label.casefold() in (item.text or "").casefold()):
-                    return item
+        matches = [item for item in front.items if item.type == "button"
+                   and item.enabled and item.actionable is True
+                   and (item.text or "").rstrip("…").casefold() == label.casefold()]
+        if len(matches) == 1:
+            return matches[0]
     return None
+
+
+def _destination(text, target):
+    # The Desktop disk icon also appears in OCR, even on a different target.
+    return bool(target.strip() and re.search(
+        r"on the disk\s+[^\w\n]*" + re.escape(target) + r"[^\w\n]*$",
+        text, re.IGNORECASE | re.MULTILINE))
+
+
+def _installer_action(before, current, text, target, started):
+    """Never reuse an OCR result on a different dialog or process."""
+    a, b = before.front_dialog(), current.front_dialog()
+    if not (a and b and before.nonce and current.nonce and before.nonce != current.nonce
+            and before.foreground_process and before.foreground_process.named(INSTALLER)
+            and current.foreground_process and current.foreground_process.named(INSTALLER)
+            and before.foreground_process.psn == current.foreground_process.psn
+            and a._d.get("ptr") and a._d["ptr"] == b._d.get("ptr") and a.title == b.title):
+        raise RuntimeError("AppleWorks installer dialog changed during capture")
+    def stable_button(*labels):
+        previous = _button(before, labels)
+        action = _button(current, labels)
+        if previous and action and previous.text == action.text and previous.rect.center == action.rect.center:
+            return action
+        return None
+
+    if started:
+        if "installation was successful" in text or "successfully installed" in text:
+            return stable_button("Restart")
+        return None
+    if b.title == INSTALLER:
+        action = stable_button("Install")
+        if action and not _destination(text, target):
+            raise ocr.OcrUnmeasured(
+                f"refusing Install: guest UI did not identify {target!r} as destination")
+        return action
+    if b.title == "License":
+        return stable_button("Accept", "Agree")
+    if not b.title and "appleworks" in text:
+        return stable_button("Continue")
+    return None
+
+
+def _restart(runner, vnc, button):
+    offset = len(runner.log_text())
+    vnc.held_click(*button.rect.center)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        suffix = runner.log_text()[offset:]
+        before, rebound, generation = suffix.partition(session.RESTART_REBIND_MARKER)
+        if rebound and session.reset_ack_count(before) == 1 and observe.saw_desktop_ready(generation):
+            return
+        time.sleep(0.5)
+    raise RuntimeError("Installer restart lacked fresh reset and desktop receipts")
 
 
 def _ocr(path: Path) -> str:
@@ -101,9 +157,9 @@ def _focus_desktop(vnc: Vnc, dump_dir: Path) -> None:
     closes = 0
     probe = dump_dir.parent / ".desktop-probe.png"
     while time.monotonic() < deadline:
-        snap = uidump.snapshot(dump_dir, timeout=10.0)
+        snap = uidump.retry_unavailable(dump_dir, timeout=15.0)
         front = snap.front_window()
-        if front is not None and front.title == "Desktop":
+        if uidump.qualified_finder_owner(snap) and front and front.title == "Desktop":
             probe.unlink(missing_ok=True)
             return
         vnc.capture(str(probe))
@@ -112,6 +168,12 @@ def _focus_desktop(vnc: Vnc, dump_dir: Path) -> None:
             continue
         if closes >= 16:
             break
+        snap = uidump.retry_unavailable(dump_dir, timeout=15.0)
+        front = snap.front_window()
+        if not (uidump.qualified_finder_owner(snap) and front and front.title != "Desktop" and front.active
+                and front.visible and not front.suspect and not front.is_dialog):
+            time.sleep(0.5)
+            continue
         vnc.key("super-w")
         closes += 1
         time.sleep(1.0)
@@ -231,10 +293,15 @@ def main() -> int:
     artifacts.mkdir(parents=True)
     dump_dir = artifacts / "ui"
     dump_dir.mkdir()
+    args = ("--mousebus", "adb", "--noclipboard", "true")
+    source = os.environ.get("NS_E2E_APPLEWORKS_INSTALLER_DIR")
+    if source:
+        args += ("--extfs", "false")
+        if shared_source and not verify_only and os.environ.get("NS_E2E_APPLEWORKS_PREPARE") != "1":
+            args += ("--extfs_root", f"ro:AppleWorks 6 Installer={Path(source).resolve(strict=True)}")
     runner = SlotRunner(media, dump_dir, int(os.environ.get("NS_E2E_SLOT", "3")),
-                        profile=PROFILE,
-                        emulator_args=("--mousebus", "adb", "--noclipboard", "true"))
-    vnc = None
+                        profile=PROFILE, extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"}, timeout=600,
+                        emulator_args=args)
     # Same precedence as the branches below: PREPARE is checked first.
     if os.environ.get("NS_E2E_APPLEWORKS_PREPARE") == "1":
         mode = "prepare"
@@ -249,12 +316,18 @@ def main() -> int:
         "install_target": install_target,
         "shared_source": shared_source,
     }
+    scopes = ExitStack()
+    vnc = None
     try:
         runner.start()
+        scopes.enter_context(uidump.lease_bound_snapshots(runner.verify))
         vnc = runner.attach_console(guarded=False)
         if not drive._await_ready(runner, 240.0, vnc=vnc, artifacts=artifacts):
             raise RuntimeError("emulator did not reach settled Finder")
         time.sleep(4.0)
+        # The foreground provider only exists after READY. Startup
+        # repair checks must still use the pre-READY protocol.
+        scopes.enter_context(uidump.foreground_snapshots())
         ready = _capture(vnc, dump_dir, artifacts, "00-ready")
 
         if os.environ.get("NS_E2E_APPLEWORKS_PREPARE") == "1":
@@ -288,11 +361,17 @@ def main() -> int:
             since = _launch(runner, vnc, "AppleWorks 6.app", "AppleWorks 6")
             if scenario._await_since(
                     runner, since,
-                    lambda event: "appleworks" in event.app.casefold(),
+                    lambda event: event.app == "AppleWorks 6" and not event.modal,
                     60.0, "AppleWorks first launch") is None:
                 raise RuntimeError("installed AppleWorks did not launch")
             time.sleep(5.0)
             _capture(vnc, dump_dir, artifacts, "01-appleworks-live")
+            current = uidump.retry_unavailable(dump_dir, timeout=15.0)
+            front = current.front_window()
+            if not (current.foreground_process and current.foreground_process.named("AppleWorks 6")
+                    and current.modal_active is False and current.front_window_is_dialog_record is False
+                    and front and front.visible and front.active and not front.is_dialog and not front.suspect):
+                raise RuntimeError("installed AppleWorks lost focus before Quit")
             vnc.key("super-q")
             time.sleep(5.0)
             vnc.close()
@@ -312,6 +391,7 @@ def main() -> int:
             # observed Finder document until type-to-select addresses Desktop.
             _focus_desktop(vnc, dump_dir)
             _walk_folders(vnc, dump_dir,
+                          ("Unix", "AppleWorks 6 Installer") if source else
                           ("Unix", "Users", "Shared", "NewSheep Project Files",
                            "AppleWorks 6 Installer"))
         else:
@@ -326,65 +406,37 @@ def main() -> int:
         since = _launch(runner, vnc, "Appleworks 6.2 Installer", "AppleWorks 6 Installer")
         if scenario._await_since(
                 runner, since,
-                lambda event: "install" in event.app.casefold()
-                or "appleworks" in event.app.casefold(),
+                lambda event: event.app == INSTALLER,
                 60.0, "AppleWorks installer launch") is None:
             raise RuntimeError("AppleWorks installer did not become the front application")
 
-        installed = False
+        started = False
         for step in range(180):
             stem = f"02-installer-{step:02d}"
-            snap = _capture(vnc, dump_dir, artifacts, stem)
+            before = _capture(vnc, dump_dir, artifacts, stem)
             ocr_text = _ocr(artifacts / f"{stem}.png")
             (artifacts / f"{stem}.ocr.txt").write_text(ocr_text)
-            text = f"{_visible_text(snap)}\n{ocr_text}"
-            folded = text.casefold()
-            if "installation was successful" in folded or "successfully installed" in folded:
-                installed = True
-            terminal = _button(snap, ("Quit", "Done")) if installed else None
-            if terminal is not None:
-                vnc.held_click(*terminal.rect.center)
-                time.sleep(3.0)
-                break
-            if installed:
-                # VISE's restart alert is a custom control that UIDUMP omits.
-                # OCR has already positively identified its success message;
-                # choose visible Continue (not Restart), then Quit the panel.
-                vnc.held_click(400, 297)
-                time.sleep(3.0)
-                continue
-
-            action = _button(snap, ("Agree", "Accept", "Continue", "Install", "OK"))
-            if action is not None:
-                if ("install" in (action.text or "").casefold()
-                        and install_target.casefold() not in folded):
-                    # A safety refusal, not a guest defect: the destination is read from
-                    # UIDUMP text plus OCR, and an OCR misread must not score FAIL.
-                    raise ocr.OcrUnmeasured(
-                        "refusing Install: guest UI did not identify "
-                        f"{install_target!r} as destination")
-                print(f"  [drive] click {action.text!r} at {action.rect.center}", flush=True)
-                vnc.held_click(*action.rect.center)
-                time.sleep(3.0)
-                continue
-
-            if "installing" in folded and "items remaining" in folded:
+            folded = ocr_text.casefold()
+            if started and "installing" in folded and "items remaining" in folded:
                 time.sleep(5.0)
                 continue
-
-            # VISE panels sometimes expose the window but not their custom controls.
-            # Return is safe before the final Install boundary; the Install action
-            # itself is never taken without a visible E2E Apps destination above.
-            if "license" in folded or "welcome" in folded or "read me" in folded:
-                vnc.key("enter")
-                time.sleep(3.0)
+            if started and not before.front_dialog():
+                # The progress panel can retire between the snapshot and
+                # framebuffer capture. Never authorize Restart from that pair.
                 continue
-            raise RuntimeError(f"unrecognized AppleWorks installer state at step {step}")
+            current = uidump.retry_unavailable(dump_dir, timeout=15.0)
+            action = _installer_action(before, current, folded, install_target, started)
+            if action is None:
+                raise RuntimeError(f"unrecognized AppleWorks installer state at step {step}")
+            print(f"  [drive] click {action.text!r} at {action.rect.center}", flush=True)
+            if started:
+                _restart(runner, vnc, action)
+                break
+            started = action.text.rstrip("…").casefold() == "install"
+            vnc.held_click(*action.rect.center)
+            time.sleep(3.0)
         else:
-            raise RuntimeError("AppleWorks installer exceeded its 15-minute state sequence")
-
-        if not installed:
-            raise RuntimeError("AppleWorks installer did not report successful completion")
+            raise RuntimeError("AppleWorks installer exceeded its bounded state sequence")
         _capture(vnc, dump_dir, artifacts, "03-installed")
         vnc.close()
         vnc = None
@@ -406,6 +458,7 @@ def main() -> int:
         return _report_failure(runner, artifacts, result, exc,
                                label="AppleWorks install", log_name="boot.log")
     finally:
+        scopes.close()
         if vnc is not None:
             vnc.close()
         runner.terminate()
