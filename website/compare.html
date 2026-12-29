@@ -153,7 +153,7 @@
 </div>
 <p class="bench-note"><strong>Why do the graphics results change places?</strong> Ptolemy leads on Speedometer’s 8-bit and 16-bit QuickDraw tests. SheepStation leads on MacBench’s 32-bit test. Changing the color depth changes how pixels are stored and copied, and the suites draw different things.</p>
 <p class="bench-note"><strong>Where is the Speedometer Mix?</strong> We removed it because it is not a reliable comparison. It averages ten very short processor tests, and one of them, Whetstones, can make up more than half of the total. Our score fell from 870.6 to 612.1 in our December 28 test setup, and RC3 scored 594.5 there. That whole fall is in Whetstones, and we do not know the cause. On December 29 it ranged from 594.8 to 934.3 in four runs of one build. QEMU scored 309.5 and Ptolemy 1.0 scored 882.9 in earlier sessions. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#timing-and-output-checks">Why the Mix is unreliable ↗</a></p>
-<p class="bench-note"><strong>Why did our 16-bit QuickDraw score fall?</strong> We changed display adapters. In the same build, SheepStation Display scores 152.9 and the deprecated ATI Rage 128 Pro scores 240.4. MacBench Graphics is also about 7% lower on SheepStation Display (32,505 vs. 35,123), while 8-bit QuickDraw is about 3% higher. We have not found the cause yet. A <a href="https://github.com/khawkins98/SheepStation/pull/300">JIT fix</a> raised the ATI score from 213.2 to 240.4 and recovered the 7% drop we reported after RC3. It did not change the SheepStation Display score. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-29-sheepstation-display-sweep">Both adapters side by side ↗</a></p>
+<p class="bench-note"><strong>Why did our 16-bit QuickDraw score fall?</strong> We changed display adapters. In the same build, SheepStation Display scores 152.9 and the deprecated ATI Rage 128 Pro scores 240.4. MacBench Graphics is also about 7% lower on SheepStation Display (32,505 vs. 35,123), while 8-bit QuickDraw is about 3% higher. SheepStation Display accelerates only 32-bit drawing, so the 16-bit test runs almost entirely in Mac OS’s own drawing code. We have not tested whether that explains the gap. A <a href="https://github.com/khawkins98/SheepStation/pull/300">JIT fix</a> raised the ATI score from 213.2 to 240.4. It did not change the SheepStation Display score. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-29-sheepstation-display-sweep">Both adapters side by side ↗</a></p>
 <p class="bench-note"><strong>Compatibility verification note:</strong> Guest-fallback and accelerated arms are reported separately (see <a href="#display-opengl">internal display arms below</a>). Real PowerPC Mac OS 9.2.2 hardware reference recordings for the trap-free guest API compatibility suite remain <code>UNMEASURED</code> until captured on physical hardware.</p>
 <p class="bench-note">MacBench 5.0 scores a Power Macintosh G3/300 at 1,000. The table shows two-run means. Ptolemy’s Graphics scores varied from 25,447 to 22,155, then dropped to 19,534 in a follow-up. The median of all three runs was 22,155.</p>
 <p class="bench-note">The first three rows show medians of three boots per emulator. Finder and Control Strip measure elapsed time. Host CPU time counts only the time the processor spent running the emulator. Other Ptolemy results average two runs each. SheepStation results average two to four, except Finder duplicate, which is the median of seven. Speedometer 4.02 uses a Quadra 605 as 1.0. CINEBENCH used one CPU. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#ptolemy-10-benchmarks">Individual runs and test conditions ↗</a></p>
@@ -302,7 +302,7 @@
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4 Dual 1.42 GHz FW800 (2 CPUs)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:78.3%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:78.2%"></span></div>
 <span class="bench-val">10,800</span>
 </div>
 <div class="bench-row">
@@ -332,7 +332,7 @@
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4/450 MHz (1 CPU)<a class="bench-ref" href="#src-fractal" aria-label="Source 3">[3]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:10.8%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:10.9%"></span></div>
 <span class="bench-val">1,500</span>
 </div>
 <div class="bench-row">
@@ -366,7 +366,7 @@
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G5 Dual 2.0 GHz (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:57.7%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:57.6%"></span></div>
 <span class="bench-val">219</span>
 </div>
 <div class="bench-row">
@@ -376,7 +376,7 @@
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4 Dual 1.25 GHz MDD (1 CPU)<a class="bench-ref" href="#src-cinebench" aria-label="Source 2">[2]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:31.5%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:31.6%"></span></div>
 <span class="bench-val">120</span>
 </div>
 <div class="bench-row">

@@ -451,8 +451,13 @@ better.
 | MacBench CD-ROM | 70,829, 75,951 | 73,390.0 |
 
 - **The first two Finder copies are slow because the host was busy.** They passed the load check, but
-  the host CPU was only 49% to 75% idle around them, against 91% or more for the other five. The
-  median keeps all seven. One more copy (7.524 s) failed the load check and is not in the table.
+  the host CPU was only 49% to 75% idle around them, against 91% or more for the other five. After
+  the first three qualified copies (median 6.70 s) we added the last four to check this, and the median
+  keeps all seven. One more copy (7.524 s) failed the load check and is not in the table.
+- **Startup also ran on a partly busy host** (CPU 64% to 84% idle), so 12.45 s may be slightly slow.
+- The Speedometer rows use the four planned runs. The three switch-on runs in the [A/B
+  below](#december-29-far-link-ab) had the same settings. With all seven, Math averages 23,423 and
+  16-bit QuickDraw 152.8.
 - **Do not compare the full-suite Speedometer time (42.3 to 43.0 s) with December 28 (34.7 s).** On
   this display Speedometer also runs its 1, 2 and 4-bit color tests, which the ATI adapter does not
   offer.
@@ -472,11 +477,14 @@ The same build and disks, on the same night. ATI is the deprecated Rage 128 Pro
 | MacBench Graphics (32-bit) | 32,433, 32,576 | 35,142, 35,103 | -7% |
 | MacBench Processor | 10,939, 10,973 | 10,888, 10,877 | +1% |
 | MacBench Disk | 25,847, 26,336 | 25,819, 26,656 | -1% |
-| MacBench CD-ROM | 70,829, 75,951 | 67,185, 75,530 | runs vary by about 12% |
+| MacBench CD-ROM | 70,829, 75,951 | 67,185, 75,530 | runs vary by 7% to 12% |
 | Finder duplicate, 4 alternating runs each | 4.96, 4.97, 4.73, 4.74 s | 4.72, 4.94, 4.68, 4.70 s | overlapping |
 
-Why the 16-bit test is slower on SheepStation Display is not known. The other workloads were not
-repeated on ATI with this build: UNMEASURED.
+**A likely reason for the 16-bit gap:** SheepStation Display accelerates only 32-bit drawing. In one
+Speedometer run it handed 101,368 of 104,391 drawing requests back to Mac OS because of their color
+depth. We have not tested whether that explains the gap: 8-bit drawing is handed back too and is
+slightly faster. It does not explain MacBench Graphics, which had only 29 such requests. The other
+workloads were not repeated on ATI with this build: UNMEASURED.
 
 ### December 29 far-link A/B
 
@@ -493,9 +501,11 @@ went first.
 | SheepStation Display, 8-bit | 108.2, 110.5, 110.5 | 108.6, 108.3, 108.0 | -1.3%, overlapping |
 
 On ATI, dispatches on that path fell from about 22 million to 3.5 million per run. On SheepStation
-Display they fell only from 7.3 million to 6.5 million. With the fix off, ATI scores match December 28
-(211.6). With it on, they are above the RC3 scores from that session (223.3 to 230.0), so the 7% drop
-since RC3 is recovered. We did not rerun RC3 alongside this build.
+Display they fell only from 7.3 million to 6.5 million.
+
+**Whether this recovers the whole 7% drop since RC3 is UNMEASURED.** With the fix on, ATI scores are
+above the December 28 RC3 scores (223.3 to 230.0). But that session polled the guest during the test,
+which can lower this score by [2% to 7%](#which-display-a-run-uses), and we did not rerun RC3.
 
 ## December 28 RC4 sweep
 
@@ -567,8 +577,9 @@ build made before the fix.
 - **16-bit QuickDraw is about 7% slower.** The table has one RC3 run, so we repeated it in three
   alternating pairs on a quiet host with the same script: RC3 scored 223.3, 230.0 and 228.5, and RC4
   scored 209.7, 213.4 and 211.4. A debug check on every graphics register access is one likely cause.
-  PR #273 removes it from release builds. The loss was later recovered by a
-  [JIT fix](#december-29-far-link-ab); how much the debug check cost is still UNMEASURED.
+  PR #273 removes it from release builds. A later
+  [JIT fix](#december-29-far-link-ab) raised the ATI score by about 13%. How much the debug check cost,
+  and a like-for-like RC3 comparison, are UNMEASURED.
 - **RC3 and RC4 are level on startup and copy.** RC3 returns each screenshot one capture late. Those
   rows end on a screenshot, so RC3 reads high by roughly one sample (an estimated 0.1 to 0.25 s). The
   gaps here are 0.13 s and 0.29 s. The gap to `main` is far larger than this error.
