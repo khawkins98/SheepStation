@@ -2218,10 +2218,18 @@ NS_E2E_RUNS=5 make e2e-bench    # 5 benchmark runs -> a median ± CV% summary (l
 ### Packaged SheepStation legacy combined-disk lifecycle
 
 `make e2e-siliconsheep-combined-compat` retains the historical Mac OS 9.2.2 installation contract.
-It builds the production `.app`, explicitly requests `legacy-combined-v1`, creates a two-HFS-volume
-disk in a temporary VM library, and uses the same
-VNC + Backend-A UI-introspection driver as the Mac OS 8.6 E2E to initialize the disk and operate the
-standard installer. It then calls SheepStation's production **Mark as Installed** implementation,
+Like `make e2e-siliconsheep-optical`, it builds a packaged `ui-test` app so the Python
+harness can own native console input and captures. The engine still checks the exact peer
+PID. The harness writes only the expected optical requests. The CLI authenticates the
+dedicated connection, reads responses from the engine and runs the normal drive and
+profile operations. This owner handoff is unavailable in shipping builds.
+
+To stop before accepting a license or copying files, run
+`make e2e-siliconsheep-combined-compat E2E_SILICONSHEEP_COMBINED_ARGS=--inspect-installer`.
+This explicitly requests `legacy-combined-v1` in a temporary VM library, initializes
+the blank target through guest UI, powers down and relaunches the installer.
+
+The full journey continues through the standard installer. It then calls SheepStation's production **Mark as Installed** implementation,
 boots the persistent target, answers the first-boot Setup Assistant's real quit prompt, inserts the
 read-only installer through the production runtime-optical RPC, requires its real guest installer
 window, and has Finder eject it before host state is reconciled. The eject boundary captures the

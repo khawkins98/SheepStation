@@ -169,6 +169,13 @@ RPC_METHOD_GET_SNAPSHOT_STATUS = 66
 
 EXPECTED_QD_PIXEL_RGB24 = "0xd999066ab988a4e6"
 EXPECTED_QD_PIXEL_RAW32 = "0x8277479055a4708a"
+# W2 stopped after geometry. #225 draws two more suites before PIXEL_DIGEST.
+# Preserve that historical checkpoint and pin each later Standard Display result.
+QD_STAGE_ORACLES = {
+    "SUITE_8_BOUNDARY_GEOMETRY": (EXPECTED_QD_PIXEL_RGB24, EXPECTED_QD_PIXEL_RAW32),
+    "SUITE_9_THRESHOLD_63_64_65": ("0x826374cba378bd82", "0x80d5b79a094fa3b6"),
+    "SUITE_10_COLORED_XOR_FALLBACK": ("0x9779774f7ed5c71e", "0xfbfe4e67020b8b72"),
+}
 EXPECTED_QD_ODD_STRIDE = "0x00115ab6ec8c0d95"
 EXPECTED_QD_BIG32 = "0x6c8b67e819f16473"
 
@@ -606,10 +613,12 @@ def assert_bit_exact_qd_oracle(parsed_qd: dict[str, Any]) -> None:
     p_dig = parsed_qd.get("pixel_digest") or {}
     o_dig = parsed_qd.get("odd_stride_digest") or {}
     b_dig = parsed_qd.get("offscreen_big32_digest") or {}
-    if (
-        p_dig.get("rgb24") != EXPECTED_QD_PIXEL_RGB24
-        or p_dig.get("raw32") != EXPECTED_QD_PIXEL_RAW32
-    ):
+    stages = parsed_qd.get("stages") or {}
+    for tag, expected in QD_STAGE_ORACLES.items():
+        stage = stages.get(tag) or {}
+        if (stage.get("rgb24"), stage.get("raw32")) != expected:
+            raise RuntimeError(f"QdAccelProbe {tag} mismatch: {stage}")
+    if (p_dig.get("rgb24"), p_dig.get("raw32")) != QD_STAGE_ORACLES["SUITE_10_COLORED_XOR_FALLBACK"]:
         raise RuntimeError(f"QdAccelProbe PIXEL_DIGEST mismatch: {p_dig}")
     if (
         o_dig.get("rgb24") != EXPECTED_QD_ODD_STRIDE

@@ -111,6 +111,12 @@ per-run configuration:
 
 ## 4. Layer 2 — Composable Guards, Evidence & Waits
 
+The packaged acceptance adapter (`siliconsheep.py`) checks ownership and
+the optical request sequence above the RPC and volume transports.
+`install_ownership.py` guards the lifetime of a packaged launch. Its existing
+dependency on that adapter is the sole peer exception for this pair.
+Neither may depend on the UI driver.
+
 Automatic Finder comparisons on eligible sessions use the layer 1 `finder_memory.py` decoder
 and the layer 2 `finder_shadow.py` evidence collector. The collector
 operates on the owning session and returns a diagnostic record. It cannot

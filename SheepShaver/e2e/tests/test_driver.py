@@ -181,19 +181,19 @@ def _desktop_snapshot(*, width: int = 640, height: int = 480, extra_windows=(), 
 # ARCHITECTURE.md §1. Classify each new source before accepting its imports.
 LAYERS = {
     1: (
-        "__init__ _rpc_schema adb_tail altivec_census app_data_isolation audio_receipt bench_export bootvol classic_ui_visual config console_frame disk "
+        "__init__ _rpc_schema acceptance_error adb_tail altivec_census app_data_isolation audio_receipt bench_export bootvol classic_ui_visual config console_frame disk "
         "disk_probe expected_failure fast_path finder_memory finder_presentation finder_visual flush_wake "
         "guest_clock guest_ie_homepage guest_software_update harness harness_boot hfs_extract hfs_replace host_pasteboard hfs_catalog hle_disk hle_span imagecmp "
-        "input_consumer_evidence install_ownership install_patch_receipt install_stall jit_native_map "
+        "input_consumer_evidence install_patch_receipt install_stall jit_native_map "
         "launch_custody layout_fidelity library_manifest makefile_text memory_navigation_evidence "
         "media_preflight modal_alert modifier_fidelity mountseq native_nvram native_phase_map newworld "
         "nvram_storage observe offline_guard persistence phase_attempt phase_profile ports "
         "process_census q1a_review_handshake qemu_key_client qemu_simpletrace_evidence "
         "qemu_ui qmp_frame_evidence repair rpc runner rust_witness session sfx_capsule shutdown_wait "
-        "siliconsheep system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
+        "system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
     ).split(),
     2: (
-        "failure_bundle finder_shadow guards hilite install_evidence waits work_count "
+        "failure_bundle finder_shadow guards hilite install_evidence install_ownership siliconsheep waits work_count "
     ).split(),
     3: (
         "app_ui drive driver file_dialog finder inspect_ui install_lifecycle menus ocr "
@@ -222,8 +222,6 @@ EXCEPTIONS = {
     ("harness", "config"),  # Uses require_asset, resolve_assets.
     ("harness", "runner"),  # Uses binary_build_info, gui_session_ok, is_configured.
     ("hilite", "nvram_lane"),  # Wraps VNC input with GuardedVnc.
-    ("install_ownership", "library_manifest"),  # Identifies the claimed disk by VM ID.
-    ("install_ownership", "session"),  # Binds process custody to the lifecycle lease.
     ("install_ownership", "siliconsheep"),  # Claims a packaged installation via PackagedAcceptance.
     ("launch_custody", "__init__"),  # Worker imports the package to install the offline guard.
     ("install_patch_receipt", "install_stall"),  # Uses FIX_APPLIED_STATUSES, FIX_STATUSES, ISSUE_REF.

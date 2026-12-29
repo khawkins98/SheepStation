@@ -414,6 +414,14 @@ pub fn preflight_native_newworld(
 }
 
 pub fn preflight_newworld_media(emulator: &Path, media: &str) -> Result<NativePreflightOutcome, String> {
+    preflight_newworld_install(emulator, media, None)
+}
+
+pub fn preflight_newworld_install(
+    emulator: &Path,
+    media: &str,
+    blank_target: Option<u32>,
+) -> Result<NativePreflightOutcome, String> {
     check_emulator_executable(emulator)?;
     let p = Path::new(media);
     let info = media_ops::inspect_media(p)?;
@@ -424,7 +432,7 @@ pub fn preflight_newworld_media(emulator: &Path, media: &str) -> Result<NativePr
             info.path.display()
         ));
     }
-    hfs_classic::validate_image_bounds(p)?;
+    hfs_classic::validate_install_bounds(p, blank_target)?;
     let overlay = if info.profile_ready() {
         check_driver_for_role("media", p, false)?
     } else {
