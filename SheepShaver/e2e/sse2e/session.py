@@ -1785,6 +1785,11 @@ def clone_disk(
         ["cp", "-c", str(source), str(dest)], capture_output=True, text=True,
     )
     if cp.returncode == 0:
+        # Locked read-only master images (0444) preserve their mode under `cp -c`;
+        # make the disposable clone owner-writable so the guest ATA drive can boot.
+        mode = dest.stat().st_mode & 0o777
+        if not (mode & 0o200):
+            dest.chmod(mode | 0o200)
         return dest
     dest.unlink(missing_ok=True)
     if not allow_full_copy:

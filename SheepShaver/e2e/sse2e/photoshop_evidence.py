@@ -81,7 +81,7 @@ def _s() -> Any:
 
 
 HERE = Path(__file__).resolve().parents[1]
-DEFAULT_DISK = Path("/Users/Shared/macemu/photoshop701-clean-benchmark-v2.dsk")
+DEFAULT_DISK = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 LEGACY_DIRTY_DISK = Path(
     "/Users/Shared/macemu/photoshop701-installed-treatment-crash-20260730.dsk")
 PROFILE = "newworld-e2e-v0228"

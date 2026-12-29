@@ -32,7 +32,7 @@ for _p in (HERE, TOOLS):
 
 PROFILE = "newworld-native-product-v0228"
 RTC_EPOCH = "3879103029"
-DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
+DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 DEFAULT_PROBE_BIN = SHEEPSHAVER / "build" / "guest-mixedmode-probe" / "MixedModeLiveProbe.bin"
 APP_NAME = "MixedModeLiveProbe"
 JOURNAL_NAME = "mixedmode_live_probe.txt"

@@ -378,6 +378,43 @@ def test_prepare_carbonlib16_and_stage_fractal_disc_and_missing_assets(tmp_path)
     assert dest_img.read_bytes() == b"apm-hfs"
 
 
+def test_prepare_carbonlib16_skips_replace_when_already_cl16(monkeypatch, tmp_path):
+    src_dsk = tmp_path / "ref.dsk"
+    src_dsk.write_bytes(b"ref-disk")
+    cl_bin = tmp_path / "CarbonLib_1.6_extension.bin"
+    cl_bin.write_bytes(b"unused")
+    replaced: list[tuple] = []
+
+    def fake_run(cmd, **kwargs):
+        del kwargs
+        Path(cmd[3]).write_bytes(Path(cmd[2]).read_bytes())
+        return SimpleNamespace(stdout=b"")
+
+    monkeypatch.setattr(
+        fc,
+        "_read_carbonlib_hashes",
+        lambda _disk: (
+            {
+                "dataFork": (10, fc.CARBONLIB16_SHA256),
+                "resourceFork": (20, fc.CARBONLIB16_RSRC_SHA256),
+            },
+            True,
+        ),
+    )
+    res = fc.prepare_carbonlib16_disk(
+        src_dsk,
+        cl_bin,
+        tmp_path / "out.dsk",
+        run_fn=fake_run,
+        replace_fn=lambda *call: replaced.append(call),
+        verify_hfs=True,
+    )
+    assert res["skippedReplace"] is True
+    assert replaced == []
+    assert res["sha256"] == fc.CARBONLIB16_SHA256
+    assert res["rsrcSha256"] == fc.CARBONLIB16_RSRC_SHA256
+
+
 # ---- Full build_workload_spec + 3-arm matrix + OCR policy ------------------
 
 

@@ -145,6 +145,23 @@ def test_clone_disk_uses_apfs_clone_and_enforces_headroom(tmp_path, monkeypatch)
         session.clone_disk(src, dst2, allow_full_copy=True, headroom_bytes=1024)
 
 
+def test_clone_disk_makes_readonly_source_clone_writable(tmp_path, monkeypatch):
+    src = tmp_path / "master.dsk"
+    src.write_bytes(b"disk-image")
+    src.chmod(0o444)
+    dst = tmp_path / "clone.dsk"
+
+    def fake_cp(cmd, **_kw):
+        Path(cmd[3]).write_bytes(Path(cmd[2]).read_bytes())
+        Path(cmd[3]).chmod(0o444)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(session.subprocess, "run", fake_cp)
+    session.clone_disk(src, dst)
+    assert (dst.stat().st_mode & 0o200) != 0
+    assert (src.stat().st_mode & 0o200) == 0
+
+
 def test_apply_su_schedule_and_su_tokens(tmp_path, monkeypatch):
     src = tmp_path / "src.dsk"
     media = tmp_path / "clone.dsk"

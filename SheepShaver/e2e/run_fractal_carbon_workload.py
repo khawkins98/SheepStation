@@ -46,12 +46,13 @@ from sse2e import (  # noqa: E402
 )
 
 PROFILE = "newworld-e2e-v0228"
-DEFAULT_DISK_ASSET = "disk-apps-922"
+DEFAULT_DISK_ASSET = "disk-ref-922"
 DEFAULT_FRACTAL_HQX = Path("/Users/Shared/macemu/altivecfractalcarbon.hqx")
 DEFAULT_CARBONLIB_BIN = Path("/Users/Shared/macemu/CarbonLib_1.6_extension.bin")
 CARBONLIB16_SHA256 = "839c4b7a1c0796caf87834e23f880a692ff64c4fcb01fc34f8dace6d407bd7d6"
 CARBONLIB16_RSRC_SHA256 = "ef70f7af54773bd4dff3a1736ce7f5e6e01881a960699f7672530e3d4aac2d1a"
 CARBONLIB_PATH = "/System Folder/Extensions/CarbonLib"
+INSTALLED_APP_PATH = "/Benchmarks/AltiVec Fractal Carbon"
 
 APP_NAME = "AltiVec Fractal Carbon"
 APP_SIGNATURE_HEX = "64645046"
@@ -116,6 +117,48 @@ def compute_canvas_digest(screenshot_path: Path) -> dict[str, Any]:
         }
 
 
+def _read_carbonlib_hashes(disk: Path) -> tuple[dict[str, tuple[int, str]] | None, bool]:
+    """Read CarbonLib fork hashes and check whether ``INSTALLED_APP_PATH`` exists."""
+    hfsplus = importlib.import_module("ns_hfs_disk_receipt")
+    reader = hfsplus.Reader(disk)
+    try:
+        _, vol, _ = hfsplus.select_volume(reader, hfsplus.parse_apm(reader))
+        inv = {item["path"]: item for item in vol.catalog_inventory() if "path" in item}
+        info = inv.get(CARBONLIB_PATH)
+        has_app = INSTALLED_APP_PATH in inv
+        if info is None:
+            return None, has_app
+        out: dict[str, tuple[int, str]] = {}
+        for name in ("dataFork", "resourceFork"):
+            fact = info[name]
+            fork = hfsplus.Fork(
+                fact["size"],
+                fact["totalBlocks"],
+                [hfsplus.Extent(a, c) for a, c in fact["extents"]],
+            )
+            body = vol.read_fork(fork, f"CarbonLib {name}") if fact["size"] else b""
+            out[name] = (int(fact["size"]), hashlib.sha256(body).hexdigest())
+        return out, has_app
+    finally:
+        reader.close()
+
+
+def disk_has_carbonlib16_and_app(disk: Path) -> bool:
+    """Return True if ``disk`` already carries CarbonLib 1.6 and ``INSTALLED_APP_PATH``."""
+    if not disk.is_file():
+        return False
+    try:
+        hashes, has_app = _read_carbonlib_hashes(disk)
+    except Exception:
+        return False
+    return (
+        has_app
+        and hashes is not None
+        and hashes["dataFork"][1] == CARBONLIB16_SHA256
+        and hashes["resourceFork"][1] == CARBONLIB16_RSRC_SHA256
+    )
+
+
 def prepare_carbonlib16_disk(
     source_disk: Path,
     cl16_bin: Path,
@@ -128,6 +171,8 @@ def prepare_carbonlib16_disk(
     """Clone ``source_disk`` and upgrade ``System Folder/Extensions/CarbonLib`` to 1.6.
 
     The clone is edited offline: guest disk images are never mounted on the host.
+    When ``source_disk`` already matches CarbonLib 1.6 data and resource fork SHA-256s,
+    ``replace_fn`` is skipped so the reference image stays unmodified.
     """
     if not source_disk.is_file():
         raise app_runner.MissingWorkloadAsset(f"missing system disk: {source_disk}")
@@ -136,48 +181,38 @@ def prepare_carbonlib16_disk(
 
     dest_disk.parent.mkdir(parents=True, exist_ok=True)
     run_fn(["cp", "-c", str(source_disk), str(dest_disk)], check=True)
-    replace_fn(dest_disk, CARBONLIB_PATH, *hfs_replace.macbinary_forks(cl16_bin.read_bytes()))
+    already_cl16 = False
+    if verify_hfs:
+        hashes, _ = _read_carbonlib_hashes(dest_disk)
+        already_cl16 = (
+            hashes is not None
+            and hashes["dataFork"][1] == CARBONLIB16_SHA256
+            and hashes["resourceFork"][1] == CARBONLIB16_RSRC_SHA256
+        )
+    if not already_cl16:
+        replace_fn(dest_disk, CARBONLIB_PATH, *hfs_replace.macbinary_forks(cl16_bin.read_bytes()))
 
     receipt: dict[str, Any] = {
         "version": "1.6.0",
         "sourceBin": str(cl16_bin),
         "installedDisk": str(dest_disk),
+        "skippedReplace": already_cl16,
     }
     if verify_hfs:
-        hfsplus = importlib.import_module("ns_hfs_disk_receipt")
-        reader = hfsplus.Reader(dest_disk)
-        try:
-            _, vol, _ = hfsplus.select_volume(reader, hfsplus.parse_apm(reader))
-            info = next(
-                (
-                    item
-                    for item in vol.catalog_inventory()
-                    if item.get("path") == CARBONLIB_PATH
-                ),
-                None,
-            )
-            if info is None:
-                raise RuntimeError("CarbonLib missing on upgraded clone")
-            for name, prefix, digest_key, expected in (
-                ("dataFork", "data", "sha256", CARBONLIB16_SHA256),
-                ("resourceFork", "rsrc", "rsrcSha256", CARBONLIB16_RSRC_SHA256),
-            ):
-                fact = info[name]
-                fork = hfsplus.Fork(
-                    fact["size"],
-                    fact["totalBlocks"],
-                    [hfsplus.Extent(a, c) for a, c in fact["extents"]],
+        hashes, _ = _read_carbonlib_hashes(dest_disk)
+        if hashes is None:
+            raise RuntimeError("CarbonLib missing on upgraded clone")
+        for name, prefix, digest_key, expected in (
+            ("dataFork", "data", "sha256", CARBONLIB16_SHA256),
+            ("resourceFork", "rsrc", "rsrcSha256", CARBONLIB16_RSRC_SHA256),
+        ):
+            size, sha256 = hashes[name]
+            if sha256 != expected:
+                raise RuntimeError(
+                    f"unexpected CarbonLib {name} sha256 {sha256} (expected {expected})"
                 )
-                body = vol.read_fork(fork, f"CarbonLib {name}") if fact["size"] else b""
-                sha256 = hashlib.sha256(body).hexdigest()
-                if sha256 != expected:
-                    raise RuntimeError(
-                        f"unexpected CarbonLib {name} sha256 {sha256} (expected {expected})"
-                    )
-                receipt[f"{prefix}Size"] = int(fact["size"])
-                receipt[digest_key] = sha256
-        finally:
-            reader.close()
+            receipt[f"{prefix}Size"] = size
+            receipt[digest_key] = sha256
     return receipt
 
 

@@ -51,7 +51,7 @@ from sse2e.disk import copy_pristine  # noqa: E402
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
-DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-productivity-photoshop701-appleworks62.dsk")
+DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 FALLBACK_SYSTEM = Path("/Users/Shared/macemu/macos922-games-installed.dsk")
 DEFAULT_APP_BIN = SHEEPSHAVER / "build" / "guest-testbench" / "IsaConformancePef.bin"
 

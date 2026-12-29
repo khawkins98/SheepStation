@@ -425,12 +425,17 @@ def wait_alert_gone(ctx: journey.JourneyContext, name: str, timeout: float = 5.0
             return
 
 
-def speedometer_steps(volume: str, passes: int = 1) -> tuple[journey.JourneyStep, ...]:
+def speedometer_steps(volume: str | None, passes: int = 1) -> tuple[journey.JourneyStep, ...]:
     def launch(ctx: journey.JourneyContext) -> str:
-        ctx.finder.open_volume(volume, timeout=45.0)
+        if volume:
+            ctx.finder.open_volume(volume, timeout=45.0)
+            parent = volume
+        else:
+            ctx.finder.open_path([SYSTEM_VOLUME, "Benchmarks", "Speedometer 4.02"], timeout=45.0)
+            parent = "Speedometer 4.02"
         # Not finder.open_app: the first window is an untitled splash dialog, which it (and the
         # default guards, here and below) treat as an unexpected alert.
-        finder.dispatch_open(ctx.driver, "Speedometer", parent_title=volume,
+        finder.dispatch_open(ctx.driver, "Speedometer", parent_title=parent,
                              select_settle=1.0, clear=False)
         ctx.driver.wait_for(lambda s: s.raw.get("frontApp") == "Speedometer 4.02",
                             step="speedometer_launch", timeout=45.0, enforce_guards=False)
@@ -448,8 +453,10 @@ def speedometer_steps(volume: str, passes: int = 1) -> tuple[journey.JourneyStep
         ctx.driver.wait_for(lambda s: _has_buttons(s, "Eject", "Desktop"), step="choose_disk",
                             timeout=20.0, enforce_guards=False)
         capture(ctx, "03-choose-disk.png")
-        ctx.driver.key("super-d")   # step off the read-only disc to the system disk
+        ctx.driver.key("super-d")   # Desktop lists all mounted volumes; pick untitled explicitly
         ctx.sleep(0.8)
+        ctx.driver.type_text(SYSTEM_VOLUME, delay=0.06)
+        ctx.sleep(0.6)
         capture(ctx, "04-disk-chosen.png")
         t0 = ctx.clock()
         ctx.driver.key("enter")
@@ -561,10 +568,15 @@ def macbench_steps() -> tuple[journey.JourneyStep, ...]:
 
 # --- CINEBENCH ------------------------------------------------------------------------------
 
-def cinebench_steps() -> tuple[journey.JourneyStep, ...]:
+def cinebench_steps(from_disc: bool = False) -> tuple[journey.JourneyStep, ...]:
     """Stop querying at dispatch. A late launch snapshot can poison the next read."""
     def launch(ctx: journey.JourneyContext) -> str:
-        desktop.launch_cinebench(ctx.driver)
+        if from_disc:
+            desktop.launch_cinebench(ctx.driver)
+        else:
+            ctx.finder.open_path([SYSTEM_VOLUME, "Benchmarks", "CINEBENCH 2003"], timeout=45.0)
+            finder.dispatch_open(ctx.driver, "CINEBENCH 2003", parent_title="CINEBENCH 2003",
+                                 select_settle=1.0, clear=False)
         deadline = ctx.clock() + 60.0
         while ctx.clock() < deadline:
             text = desktop.ocr_text(capture(ctx, "01-main.png")).lower()
@@ -883,11 +895,16 @@ def _canvas_sha(path: Path) -> str:
 
 # --- Fractal Carbon -------------------------------------------------------------------------
 
-def fractal_steps() -> tuple[journey.JourneyStep, ...]:
+def fractal_steps(from_disc: bool = False) -> tuple[journey.JourneyStep, ...]:
     """The application renders on launch and prints its own time and rate in the window title."""
     def launch(ctx: journey.JourneyContext) -> str:
-        ctx.finder.open_path([fractal.VOLUME_NAME], timeout=45.0)
-        finder.dispatch_open(ctx.driver, "AltiVec", parent_title=fractal.VOLUME_NAME,
+        if from_disc:
+            ctx.finder.open_path([fractal.VOLUME_NAME], timeout=45.0)
+            parent = fractal.VOLUME_NAME
+        else:
+            ctx.finder.open_path([SYSTEM_VOLUME, "Benchmarks"], timeout=45.0)
+            parent = "Benchmarks"
+        finder.dispatch_open(ctx.driver, "AltiVec", parent_title=parent,
                              select_settle=1.0, clear=False)
         snap = ctx.driver.wait_for(lambda s: fractal._find_render_window(s) is not None,
                                    step="fractal_render", timeout=180.0, poll=0.5,
@@ -979,13 +996,13 @@ VERIFIERS = {"finder-copy": verify_finder_copy, "itunes": verify_itunes, "imovie
 MEDIA: dict[str, tuple[str, str | None]] = {
     "startup": ("disk-bench-clean", None),
     "finder-copy": ("disk-bench-clean", None),
-    "speedometer": ("disk-bench-clean", "disc-bench-speedometer"),
-    "macbench": ("disk-bench-macbench5", "disc-macbench5"),
-    "cinebench": ("disk-bench-clean", "disc-bench-cinebench"),
-    "itunes": ("disk-bench-apps", "disc-bench-itunes"),
-    "imovie": ("disk-bench-apps", None),
-    "photoshop": ("disk-ata-921-photoshop", "disc-bench-photoshop"),
-    "fractal": ("disk-apps-922", None),
+    "speedometer": ("disk-ref-922", None),
+    "macbench": ("disk-ref-922", "disc-macbench5"),
+    "cinebench": ("disk-ref-922", None),
+    "itunes": ("disk-ref-922", "disc-bench-itunes"),
+    "imovie": ("disk-ref-922", None),
+    "photoshop": ("disk-ref-922", "disc-bench-photoshop"),
+    "fractal": ("disk-ref-922", None),
 }
 WORKLOADS = tuple(MEDIA)
 
@@ -1003,13 +1020,13 @@ def build_spec(workload: str, disc: Path | None, disc_volume: str,
     steps: Callable[[], tuple[journey.JourneyStep, ...]] = {
         "startup": tuple,       # run_startup drives the boot itself
         "finder-copy": finder_copy_steps,
-        "speedometer": lambda: speedometer_steps(disc_volume, passes),
+        "speedometer": lambda: speedometer_steps(disc_volume if disc is not None else None, passes),
         "macbench": macbench_steps,
         "itunes": itunes_steps,
         "imovie": imovie_steps,
-        "cinebench": cinebench_steps,
+        "cinebench": lambda: cinebench_steps(from_disc=disc is not None),
         "photoshop": photoshop_steps,
-        "fractal": fractal_steps,
+        "fractal": lambda: fractal_steps(from_disc=disc is not None),
     }[workload]
     args = ("--screen", screen)
     if workload == "imovie":
@@ -1081,8 +1098,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.workload == "startup":
             result = run_startup(out, args.disk, args.disc, extra, args.timeout)
         else:
-            media = (fractal_media(args.disk) if args.workload == "fractal"
-                     else contextlib.nullcontext((args.disk, args.disc)))
+            if args.workload == "fractal" and args.disc is None:
+                media = (contextlib.nullcontext((args.disk, None))
+                         if fractal.disk_has_carbonlib16_and_app(args.disk)
+                         else fractal_media(args.disk))
+            else:
+                media = contextlib.nullcontext((args.disk, args.disc))
             with media as (disk, disc):
                 result = app_runner.run_app_workload(
                     build_spec(args.workload, disc, args.disc_volume, extra["env"], args.passes,

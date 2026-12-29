@@ -41,8 +41,8 @@
       },
       "media": [
         {
-          "description": "Private installed Photoshop 7.0.1 Mac OS 9.2.2 disk",
-          "source": "NS_E2E_PHOTOSHOP_DISK or /Users/Shared/macemu/photoshop701-clean-benchmark-v2.dsk",
+          "description": "Private installed Photoshop 7.0.1 Mac OS 9.2.2 reference disk",
+          "source": "NS_E2E_PHOTOSHOP_DISK or /Users/Shared/macemu/macos922-ref-20261229.dsk",
           "license": "private-commercial",
           "redistributable": false
         }
@@ -68,8 +68,8 @@
       },
       "media": [
         {
-          "description": "Private Mac OS 9.2.2 productivity disk with AppleWorks 6.2 installed",
-          "source": "NS_E2E_APPLEWORKS_DISK or /Users/Shared/macemu/macos922-productivity-photoshop701-appleworks62.dsk",
+          "description": "Private Mac OS 9.2.2 reference disk with AppleWorks 6.2 installed",
+          "source": "NS_E2E_APPLEWORKS_DISK or /Users/Shared/macemu/macos922-ref-20261229.dsk",
           "license": "private-commercial",
           "redistributable": false
         }

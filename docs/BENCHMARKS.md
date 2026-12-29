@@ -320,13 +320,13 @@ tools/ns-host-lease exclusive --measurement --purpose bench -- \
 |---|---|---|
 | `startup` | `disk-bench-clean` | Emulator process start to Finder, then Control Strip |
 | `finder-copy` | `disk-bench-clean` | Command-D until the copy dialog closes |
-| `speedometer` | `disk-bench-clean`, `disc-bench-speedometer` | Scores in `05-all-done.png` and `06-results.png` |
-| `macbench` | `disk-bench-macbench5`, `disc-macbench5` | Scores in `04-scores.png` |
-| `cinebench` | `disk-bench-clean`, `disc-bench-cinebench` | Click to first printed score, and the score |
-| `itunes` | `disk-bench-apps`, `disc-bench-itunes` | Click to encode until the progress panel shows the finished song |
-| `imovie` | `disk-bench-apps` | Save to the first visible return of the main window |
-| `photoshop` | `disk-ata-921-photoshop`, `disc-bench-photoshop` | Unsharp Mask 150%, 5 px, 0: Return until the canvas holds its final paint |
-| `fractal` | `disk-apps-922`; the runner builds the disc | MFlops from the window title, vector counter on |
+| `speedometer` | `disk-ref-922` (or `--disc`) | Scores in `05-all-done.png` and `06-results.png` |
+| `macbench` | `disk-ref-922`, `disc-macbench5` | Scores in `04-scores.png` |
+| `cinebench` | `disk-ref-922` (or `--disc`) | Click to first printed score, and the score |
+| `itunes` | `disk-ref-922`, `disc-bench-itunes` | Click to encode until the progress panel shows the finished song |
+| `imovie` | `disk-ref-922` | Save to the first visible return of the main window |
+| `photoshop` | `disk-ref-922`, `disc-bench-photoshop` | Unsharp Mask 150%, 5 px, 0: Return until the canvas holds its final paint |
+| `fractal` | `disk-ref-922` (CarbonLib 1.6 and app preinstalled) | MFlops from the window title, vector counter on |
 
 Without `--measure` a run only checks that the workload completes. Its result says
 `timing: UNQUALIFIED`, and its times must not be published. Read scores from the screenshots: the
@@ -395,9 +395,20 @@ see the export finish.
 `run_photoshop_smoke.py` and `run_fractal_carbon_workload.py` remain the correctness runners for those
 two applications.
 
-`disk-bench-apps` holds a prepared state. iTunes is set to 160 kbps MP3, with `Fixture` in its library
-and "Play songs while importing" off. The iMovie project `Synthetic DV` has the clip on its timeline.
-Shut the guest down cleanly after any change to the disk, then update its hash in `assets.toml`.
+`disk-ref-922` (`macos922-ref-20261229.dsk`) holds the prepared state for all app and benchmark rows
+(while `disk-bench-clean` stays for `startup` and `finder-copy`, whose 1,855 System Folder items
+match the published duplicate count). On `disk-ref-922`, CarbonLib 1.6 is installed; Speedometer
+4.02, CINEBENCH 2003, AltiVec Fractal Carbon and Audion 3 live in `/Benchmarks` (alongside
+`MacBench® 5.0` and `iTunes` aliases); GLTron and 3D Pinball Demo live in `/Games`; iTunes is set
+to 160 kbps MP3 with `Fixture` in its library and "Play songs while importing" off; and the iMovie
+project `Synthetic DV` has `Fixture.dv` on its timeline. The desktop uses the blueprint diagnostic
+wallpaper (`SheepStation Reference`) with 6 left-column shortcuts (`Benchmarks`, `Games`,
+`Quake 3 Demo`, `Adobe Photoshop 7.0`, `AppleWorks 6`, `iMovie`). `speedometer`, `cinebench`, and
+`fractal` launch directly from `disk-ref-922` with no separate optical disc required (`--disc`
+overrides remain supported). Run `SheepShaver/tools/sheep doctor` to verify local staging. The
+older per-suite disks (`disk-bench-macbench5`, `disk-bench-apps`, `disk-ata-921-photoshop`) remain
+declared for reproducing historical sweeps.
+Shut the guest down cleanly after any change to a reference disk, then update its hash in `assets.toml`.
 
 The iMovie clip is synthetic. FFmpeg 8.1.2 rebuilds it byte for byte (`Fixture.dv` sha256
 `a4e23e9b9d536d9b1a67f47067843a207a31c997598ec64d91a39ab1f4b64026`):
@@ -1769,6 +1780,12 @@ Same-host comparison against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/
 - **Not compared (3D performance).** Ptolemy `v1.0-gold` hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) was not benchmarked against SheepStation's Rage 128 Pro path here. On this branch, SheepStation's Rage 128 Pro 2D/3D path adds brush 0 (`MONO_FG_BG`), general multi-rect `0x9b`, color-key `0x9c`, `WRAP`/`MIRROR`/`CLAMP_TO_EDGE`, bilinear `1/1` and `2/2`, extended `prim_tex_combine` / `CONSTANT_COLOR_C`, and face-culling/flat-shading `FPU_SETUP` verified byte-identical against the shared CPU oracle in offline tests (`test_ati_pm4_metal`, `test_dev_ati_rage128_probe`), alongside the new in-guest OS 9 RAVE/OpenGL pixel-witness harness (`RaveGlWitness`, `make -C SheepShaver e2e-ati-pixel-witness`; covered by the live Mac OS 9 RAVE/OpenGL and 1-pixel negative-control suite).
 
 ### Quake III Arena demo on the ATI games disk
+
+`disk-ref-922` (`/Users/Shared/macemu/macos922-ref-20261229.dsk`) ships with the Quake III Arena
+v1.11 demo preinstalled at `untitled:Quake 3 Demo:MacQuake3` and is now the default for
+`make -C SheepShaver e2e-quake3-demo` and `make -C SheepShaver bench-quake3-demo` (no `SYSTEM=`
+argument required when `disk-ref-922` is staged). The recipe below builds a custom fixture from
+another ATI games disk if needed.
 
 Use the classic Mac **v1.11 demo** (`MacQuake3Demo.bin`, about 46 MiB). The
 [archived id Software demo](https://github.com/Jason2Brownlee/Quake3OfficialArchive/blob/main/bin/MacQuake3Demo.bin)

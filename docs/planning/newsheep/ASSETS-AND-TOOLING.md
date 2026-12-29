@@ -2,7 +2,7 @@
 
 > **Note (2026-08-04):** 1 commit hash cited below names pre-rewrite commits and no longer resolve. History was rewritten to strip AI-attribution trailers ([#491](https://github.com/khawkins98/NewSheep/issues/491)); content is byte-identical but every SHA changed. The hashes are kept as historical labels — prefer the `#NNN` issue and PR references. See [`docs/README.md`](../../README.md).
 
-> **Status:** 🟡 Active · **Created:** 2026-06-14 · **Updated:** 2026-10-19
+> **Status:** 🟡 Active · **Created:** 2026-06-14 · **Updated:** 2026-12-29
 > **Why this doc exists:** Tracks the ROMs, disk images, ELFs, and tooling that Operation NewSheep depends on.
 > _Markers: ✅ done · 🟡 in progress · ⏸ blocked/deferred · ☐ todo._
 
@@ -84,7 +84,7 @@ not extract or configure an NDRV to select the supported product adapter.
 - **Provenance / how to re-extract from media.** It is not a separate download: it lives inside the
   games disk image and is contiguous in the HFS allocation, so a raw carve reproduces it byte-exactly:
   ```bash
-  dd if=/Users/Shared/macemu/macos922-games-installed.dsk \
+  dd if=/Users/Shared/macemu/macos922-ref-20261229.dsk \
      of=/Users/Shared/macemu/pr863-ATY-Rage128Ps-21008.pef bs=1 skip=162151296 count=89832
   shasum -a 256 /Users/Shared/macemu/pr863-ATY-Rage128Ps-21008.pef   # must equal the sha256 above
   ```
@@ -105,12 +105,24 @@ owned-media paths may be supplied with the named environment variables.
 
 | Role | Permanent default and override | Measured identity | Provenance |
 |---|---|---|---|
-| Installed games disk | `/Users/Shared/macemu/macos922-games-installed.dsk`; `NS_RAGE128PS_GAMES_DISK` or `--disk` | 7,794,071,040 bytes; sha256 `6f8b7cf3840ad837843b5a888ca397e466a6157de38126e262d080538c70d56a` (re-pinned 2026-10-19; the 2026-08-24 pin was `e5c110ef…`) | Derived installed Mac OS 9.2.2 games volume owned by the user. **2026-10-19:** the master was booted directly on 2026-10-02, so its bytes changed. The current bytes are backed up in the maintainer's private store (`macos922-games-installed`) and are the pin. The two recovery clones below are no longer in `/Users/Shared/macemu`, and the fresh-clone Finder boot has not been re-checked against the new bytes (UNMEASURED). The history follows. On 2026-08-24 the master itself completed the authentic startup Disk First Aid pass and guest POWERDOWN; a fresh clone then reached Finder with no authenticated repair-completion event. The classic-wrapper primary still reports `0x8200`, so that bit is not used as the health verdict: changing it alone was live-refuted, while the fresh-clone boot is the real acceptance control. Recovery clones retain the pre-filesystem state (`macos922-games-installed.pre-repair-20260824.dsk`, sha256 `06d17da4f44601577c860ef8df4cb3c9f46c4d735306e48165d029508eea68be`) and the pre-startup-repair state (`macos922-games-installed.pre-wrapper-repair-20260824.dsk`, sha256 `f7693e32ac8bcd666d178ba0163fac656b5ff51f42f2ecd32e3fd515fc7fadc8`). It contains the contiguous exact NDRV carve above and the installed `E2E Games` applications; it is copied on write for every census. See [MAINTAINER-MEDIA-RECIPES](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/newsheep/MAINTAINER-MEDIA-RECIPES.md#identity-drift-found-on-2026-10-19). |
+| Unified reference disk (`disk-ref-922`) | `/Users/Shared/macemu/macos922-ref-20261229.dsk`; `NS_SHEEP_DISK_REF_922` (or `NS_RAGE128PS_GAMES_DISK` / `--disk`) | 7,794,071,040 bytes; sha256 `ed8809c50dbb7cd2adfd266997a8bd35779a78959697db76a219fde693dcdff3` | Two-image layout (2026-12-29): `disk-bench-clean` (`macos922-import-source.dsk`) stays for `startup`, `finder-copy`, and clean-install tests; this unified 11-partition image holds MacBench 5.0, iTunes 2.0.4, iMovie 2.0.1 (`Synthetic DV`, Tutorial omitted), Photoshop 7.0.1 (empty prefs), AppleWorks 6.2, Quake 3 Demo, CarbonLib 1.6, `/Benchmarks` (CINEBENCH 2003, Speedometer 4.02, AltiVec Fractal Carbon, Audion 3), `/Games` (GLTron, 3D Pinball Demo), and `p8..p11` Deus Ex / Sacrifice partitions plus the stock NDRV at offset 162151296. Styled with the blueprint diagnostic wallpaper (`SheepStation Reference`), 5 stock Apple Desktop aliases removed, 6 left-column Desktop shortcuts (`Benchmarks`, `Games`, `Quake 3 Demo`, `Adobe Photoshop 7.0`, `AppleWorks 6`, `iMovie`), and 2 `/Benchmarks` aliases (`MacBench 5.0`, `iTunes`). Stored privately as `macos922-ref-20261229-zst`. |
+| GLTron 0.70 stock DMG (`disc-gltron-070`) | `/Users/Shared/macemu/bench-media/GLTronStock.dmg`; `NS_SHEEP_DISC_GLTRON_070` | 8,321,024 bytes; sha256 `270ac72dc518caa11d039155f312e38e7846f145312a2c80f48e3119a065097f` | Moved out of ephemeral `gl-spike.q4PrHt/` directory; stored privately as `bench-gltron-070-dmg`. |
+| Audion 3.0.2 fixture disc (`disc-audion-302`) | `/Users/Shared/macemu/workloads/audion/audion-302-disc.img`; `NS_SHEEP_DISC_AUDION_302` | 13,604,864 bytes; sha256 `81ba115fb81fd63227c0d5af9b37ec63ce28063f73557e2e19583c5c638faf20` | Panic Audion 3.0.2 plus `audion-fixture-30s.aiff`; stored privately as `bench-audion-302-disc`. |
+| Legacy games disk (superseded by `disk-ref-922`) | `/Users/Shared/macemu/macos922-games-installed.dsk` | 7,794,071,040 bytes; sha256 `6f8b7cf3840ad837843b5a888ca397e466a6157de38126e262d080538c70d56a` | Retained in the maintainer's private store as `macos922-games-installed` for historical reference (re-pinned 2026-10-19; earlier 2026-08-24 pin was `e5c110ef...`). |
 | Deus Ex optical | `/Users/Shared/macemu/Deus Ex.toast`; `NS_RAGE128PS_DEUS_EX_OPTICAL` | 672,724,992 bytes; sha256 `f1d5844b6cf00e8fa680748232779180913ca4c76520a1884e27f62da5ffb7f1` | User-owned Deus Ex retail Toast image; used as authentic optical content and as the source of optional Maps/Textures staging. |
 | Sacrifice optical | `/Users/Shared/macemu/Sacrifice [Mac].ISO`; `NS_RAGE128PS_SACRIFICE_OPTICAL` | 679,229,440 bytes; sha256 `3766eb0b07d92a54fd03e624b386340fc8368cebbc723f69d03331abe9f6aefe` | User-owned Sacrifice retail ISO; attached as the census optical device. |
 
 No image or extracted proprietary file belongs in Git. The defaults describe this machine's durable
 asset home, not downloadable project fixtures.
+
+To fetch, unpack, and verify the unified reference image from the private `newsheep-assets` repo:
+
+```bash
+python3 nsassets.py fetch macos922-ref-20261229-zst --out /tmp/macos922-ref-20261229.dsk.zst
+zstd -d /tmp/macos922-ref-20261229.dsk.zst -o /Users/Shared/macemu/macos922-ref-20261229.dsk
+chmod 0644 /Users/Shared/macemu/macos922-ref-20261229.dsk
+SheepShaver/tools/sheep doctor
+```
 
 ## ATI census evidence and disposable work
 

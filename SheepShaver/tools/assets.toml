@@ -426,13 +426,17 @@ the emulator writes only to the copy. IRREPLACEABLE; the maintainer keeps a copy
 # the live lanes still qualify the Sound panel / SimpleText behavior independently.
 [assets.disk-apps-922]
 role = "Installed Mac OS 9.2.2 productivity disk for Sound panel and SimpleText e2e"
-filename = "macos922-productivity-photoshop701-appleworks62.dsk"
+filename = "macos922-ref-20261229.dsk"
 env = ["NS_E2E_APPS922_DISK", "NS_SHEEP_DISK_APPS_922"]
-legacy = ["/Users/Shared/macemu/macos922-productivity-photoshop701-appleworks62.dsk"]
+legacy = [
+    "/Users/Shared/macemu/macos922-ref-20261229.dsk",
+    "/Users/Shared/macemu/macos922-productivity-photoshop701-appleworks62.dsk",
+]
 acquire = """
 Supply an installed Mac OS 9.2.2 disk with volume 'untitled', Sound in System Folder/Control
-Panels and SimpleText in Applications (Mac OS 9). Set NS_E2E_APPS922_DISK or stage the
-filename in repo-root assets/. The lanes boot only a private clone, never this source."""
+Panels and SimpleText in Applications (Mac OS 9). Prefers disk-ref-922 when present, falling
+back to the legacy productivity disk. Set NS_E2E_APPS922_DISK or stage the filename in
+repo-root assets/. The lanes boot only a private clone, never this source."""
 
 # #70 stage 3: the stripped 9.2.2 benchmark boot disk the NewWorld workload/audio lanes graft
 # their apps disk onto (sse2e/journey.py DEFAULT_BOOT_922). Registered so `sheep doctor` checks
@@ -495,8 +499,61 @@ sha256 3b63ae2035e5457261e5d03cc007b90b8e68b0512c9b1225546857464be88253.
 The maintainer keeps a zstd copy in the private asset store as macos922-import-source-zst.
 SheepShaver/e2e/run_bench_suite.py clones it per run and never writes to it."""
 
+[assets.disk-ref-922]
+role = "Unified polished Mac OS 9.2.2 reference disk (2026-12-29) for apps, benchmarks, OpenGL and games"
+optional = true
+tier = "advanced"
+filename = "macos922-ref-20261229.dsk"
+env = ["NS_SHEEP_DISK_REF_922"]
+legacy = ["/Users/Shared/macemu/macos922-ref-20261229.dsk"]
+size = 7794071040
+acquire = """
+Unified 11-partition Mac OS 9.2.2 reference image (7,794,071,040 bytes,
+sha256 ed8809c50dbb7cd2adfd266997a8bd35779a78959697db76a219fde693dcdff3) built on top of the
+Quake 3 Demo fixture (keeps p8..p11 Deus Ex and Sacrifice partitions, stock Apple OpenGLLibrary,
+8 ATI extensions, stock NDRV at offset 162151296, empty Photoshop prefs, IE livepage, and SU
+schedule). Adds CarbonLib 1.6, MacBench 5.0, iTunes 2.0.4 (Fixture.aiff), iMovie 2.0.1 (no
+Tutorial; /Documents/Synthetic DV), /Benchmarks (CINEBENCH 2003, Speedometer 4.02, AltiVec
+Fractal Carbon, Audion 3), and /Games (GLTron, 3D Pinball Demo). Uses a custom blueprint diagnostic
+wallpaper (SheepStation Reference), removes the 5 stock Apple Desktop aliases, places 6 curated
+Desktop shortcuts (Benchmarks, Games, Quake 3 Demo, Adobe Photoshop 7.0, AppleWorks 6, iMovie) plus
+2 aliases inside /Benchmarks (MacBench 5.0, iTunes), and empties Trash at 640x480x32.
+The maintainer keeps a zstd copy in the private asset store as macos922-ref-20261229-zst.
+Supersedes the per-suite derived disks (disk-bench-macbench5, disk-bench-apps, and default
+references to macos922-games-installed / macos922-productivity-photoshop701-appleworks62) for
+new runs; disk-bench-clean stays for startup and finder-copy (1,855 System Folder items)."""
+
+[assets.disc-gltron-070]
+role = "GLTron 0.70 stock DMG for hosted OpenGL verification"
+optional = true
+tier = "advanced"
+filename = "GLTronStock.dmg"
+env = ["NS_SHEEP_DISC_GLTRON_070"]
+legacy = [
+    "/Users/Shared/macemu/bench-media/GLTronStock.dmg",
+    "/Users/Shared/macemu/gl-spike.q4PrHt/GLTronStock.dmg",
+]
+size = 8321024
+md5 = "ba71b7483876f1642e605ae959eb7403"
+acquire = """
+Maintainer media (sha256 270ac72dc518caa11d039155f312e38e7846f145312a2c80f48e3119a065097f).
+Stored in the private asset store as bench-gltron-070-dmg."""
+
+[assets.disc-audion-302]
+role = "Panic Audion 3.0.2 and 30 s AIFF fixture disc"
+optional = true
+tier = "advanced"
+filename = "audion-302-disc.img"
+env = ["NS_SHEEP_DISC_AUDION_302"]
+legacy = ["/Users/Shared/macemu/workloads/audion/audion-302-disc.img"]
+size = 13604864
+md5 = "30d6b659c3327478d84e783d32345946"
+acquire = """
+Maintainer media (sha256 81ba115fb81fd63227c0d5af9b37ec63ce28063f73557e2e19583c5c638faf20).
+Stored in the private asset store as bench-audion-302-disc."""
+
 [assets.disk-bench-macbench5]
-role = "Mac OS 9.2.2 with MacBench 5.0 installed, 800x600x32, for the MacBench rows"
+role = "Historical Mac OS 9.2.2 with MacBench 5.0 installed, 800x600x32 (superseded by disk-ref-922)"
 optional = true
 tier = "advanced"
 filename = "macos922-macbench5-derived.dsk"
@@ -504,13 +561,13 @@ env = ["NS_SHEEP_DISK_BENCH_MACBENCH5"]
 legacy = ["/Users/Shared/macemu/macos922-macbench5-derived.dsk"]
 size = 2147483648
 acquire = """
-Install MacBench 5.0 from disc-macbench5 onto a clean 9.2.2 volume named 'untitled'.
+Historical per-suite disk superseded by disk-ref-922 for new runs. Install MacBench 5.0 from
+disc-macbench5 onto a clean 9.2.2 volume named 'untitled'.
 sha256 071416472981454f9ef81a4346940213c73933740caa0350af60e4e1bc62f6e1.
-The maintainer keeps a zstd copy in the private asset store as macos922-macbench5-derived-zst.
-SheepShaver/e2e/run_bench_suite.py clones it per run and never writes to it."""
+The maintainer keeps a zstd copy in the private asset store as macos922-macbench5-derived-zst."""
 
 [assets.disk-bench-apps]
-role = "Mac OS 9.2.2 with iTunes 2.0.4 and iMovie 2.0.1 set up for the export benchmarks"
+role = "Historical Mac OS 9.2.2 with iTunes 2.0.4 and iMovie 2.0.1 (superseded by disk-ref-922)"
 optional = true
 tier = "advanced"
 filename = "macos922-bench-apps.dsk"
@@ -518,11 +575,11 @@ env = ["NS_SHEEP_DISK_BENCH_APPS"]
 legacy = ["/Users/Shared/macemu/bench-media/macos922-bench-apps.dsk"]
 size = 2147483648
 acquire = """
-Install iTunes 2.0.4 and iMovie 2.0.1 on a clean 9.2.2 volume named 'untitled'; docs/BENCHMARKS.md
-("Repeating the suite") gives the state each driver expects.
+Historical per-suite disk superseded by disk-ref-922 for new runs. Install iTunes 2.0.4 and
+iMovie 2.0.1 on a clean 9.2.2 volume named 'untitled'; docs/BENCHMARKS.md ("Repeating the suite")
+gives the state each driver expects.
 sha256 edcaf0abcdfc64c61061f36aea41d4f9559cf0aa9904fa2c9c5816d02b69ab40.
-The maintainer keeps a zstd copy in the private asset store as macos922-bench-apps-zst.
-SheepShaver/e2e/run_bench_suite.py clones it per run and never writes to it."""
+The maintainer keeps a zstd copy in the private asset store as macos922-bench-apps-zst."""
 
 [assets.disc-bench-speedometer]
 role = "Speedometer 4.02 disc for the benchmark suite (volume Speedometer)"

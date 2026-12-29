@@ -112,7 +112,30 @@ def test_media_this_suite_added_are_optional_assets():
     for media in bench.MEDIA.values():
         for name in filter(None, media):
             # The rest are standing media other lanes already require.
-            assert specs[name].optional == ("bench" in name), name
+            assert specs[name].optional == (name == "disk-ref-922" or "bench" in name), name
+
+
+def test_media_uses_clean_disk_for_startup_and_copy_and_ref_for_rest():
+    assert bench.MEDIA["startup"] == ("disk-bench-clean", None)
+    assert bench.MEDIA["finder-copy"] == ("disk-bench-clean", None)
+    for name in ("speedometer", "macbench", "cinebench", "itunes", "imovie", "photoshop", "fractal"):
+        assert bench.MEDIA[name][0] == "disk-ref-922", name
+    for name in ("speedometer", "cinebench", "imovie", "fractal"):
+        assert bench.MEDIA[name][1] is None, name
+
+
+def test_fractal_skips_auto_stage_when_disk_has_cl16_and_app(monkeypatch, tmp_path):
+    called = []
+    monkeypatch.setattr(bench.fractal, "disk_has_carbonlib16_and_app", lambda disk: True)
+    monkeypatch.setattr(bench, "fractal_media", lambda disk: called.append(disk))
+    monkeypatch.setenv("NS_BOOT_ADMITTED", "shared")
+    monkeypatch.setattr(bench.console_frame.ConsoleFrameClient, "sender_gone_retries", 0)
+    monkeypatch.setattr(bench.app_runner, "run_app_workload",
+                        lambda spec, out, **kw: ((out / "boot.log").write_text(ARMED_LOG),
+                                                 {"verdict": "PASS", "exit_code": 0,
+                                                  **kw["extra_result_fields"]})[1])
+    code = bench.main(["fractal", "--disk", "x.dsk", "--out", str(tmp_path)])
+    assert code == 0 and called == []
 
 
 def test_copy_dialog_is_seen_where_it_overlaps_the_desktop():
@@ -203,6 +226,7 @@ def _run_main(monkeypatch, tmp_path, log, *args, workload="macbench", post="load
     monkeypatch.setattr(bench, "run_startup", fake_startup)
     monkeypatch.setattr(bench, "fractal_media",
                         lambda disk: contextlib.nullcontext((disk, tmp_path / "disc.img")))
+    monkeypatch.setattr(bench.fractal, "disk_has_carbonlib16_and_app", lambda disk: False)
     monkeypatch.setattr(bench, "loadgate", lambda *a, log: post)
     code = bench.main([workload, "--disk", "x.dsk", "--disc", "y.img", "--out", str(tmp_path), *args])
     (saved,) = tmp_path.glob("*/result.json")
@@ -387,14 +411,16 @@ def test_an_explicit_env_wins_over_the_display_preset(monkeypatch, tmp_path):
 
 def _speedometer_run(monkeypatch, tmp_path, frames):
     """Run the suite step against a list of OCR readings; returns the keys it pressed."""
-    keys, now, frames = [], [0.0], iter(frames)
+    keys, typed, now, frames = [], [], [0.0], iter(frames)
     monkeypatch.setattr(bench, "capture", lambda ctx, name: tmp_path / name)
     monkeypatch.setattr(bench.desktop, "ocr_text", lambda *a, **k: next(frames, ""))
     ctx = SimpleNamespace(
         clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), state={},
-        driver=SimpleNamespace(key=keys.append, wait_for=lambda *a, **k: None,
+        driver=SimpleNamespace(key=keys.append, type_text=lambda t, **k: typed.append(t),
+                               wait_for=lambda *a, **k: None,
                                vnc=SimpleNamespace(click=lambda *a: None)))
     dict((s.name, s.action) for s in bench.speedometer_steps("v"))["run_suite"](ctx)
+    assert typed == [bench.SYSTEM_VOLUME]
     return keys
 
 

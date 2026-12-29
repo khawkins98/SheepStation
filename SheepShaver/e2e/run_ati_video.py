@@ -67,7 +67,7 @@ SHEEP = SHEEPSHAVER / "tools" / "sheep"
 # ROM that 9.2.2 media carries -- the supported product pairing (#2503). The
 # v02.27 arm stays reachable as `--profile newworld-ati-cursor`.
 PROFILE = "newworld-ati-cursor-v0228"
-DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-games-installed.dsk")
+DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 
 # Generous because this path boots a full 9.2.2 desktop with the native driver,
 # not the trimmed diagnostic config -- and a gate that flakes on a slow host

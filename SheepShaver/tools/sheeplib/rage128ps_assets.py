@@ -15,7 +15,7 @@ import shlex
 import tempfile
 
 
-DEFAULT_GAMES_DISK = Path("/Users/Shared/macemu/macos922-games-installed.dsk")
+DEFAULT_GAMES_DISK = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 DEFAULT_NDRV = Path("/Users/Shared/macemu/pr863-ATY-Rage128Ps-21008.pef")
 LEGACY_NDRV = Path("/private/tmp/pr863-ATY-Rage128Ps-21008.pef")
 DEFAULT_DEUS_EX_OPTICAL = Path("/Users/Shared/macemu/Deus Ex.toast")
@@ -26,14 +26,12 @@ NDRV_SIZE = 89832
 NDRV_SHA256 = "6e87ea55617f5a5328b254ed5bc27a363e1511739f6acbcc0c5aa6b45059b4a7"
 
 MEDIA_IDENTITIES = {
-    # Re-pinned 2026-10-19 (#2527): the master was booted directly on 2026-10-02, so its bytes
-    # no longer match the 2026-08-24 pin (e5c110ef...), and the recovery clones that held those
-    # bytes are gone. The pin is now the copy in the maintainer's private asset store
-    # (`macos922-games-installed`), so `sheep doctor --deep` checks against a restorable copy.
-    # This identifies the bytes only; it does not re-certify the fresh-clone Finder boot.
+    # Re-pinned 2026-12-29 to the unified reference image (disk-ref-922, macos922-ref-20261229-zst
+    # in the maintainer's private asset store), which preserves p8..p11 Deus Ex and Sacrifice
+    # partitions and the exact stock NDRV at offset 162151296.
     "games-disk": (
         DEFAULT_GAMES_DISK, 7794071040,
-        "6f8b7cf3840ad837843b5a888ca397e466a6157de38126e262d080538c70d56a",
+        "ed8809c50dbb7cd2adfd266997a8bd35779a78959697db76a219fde693dcdff3",
     ),
     "deus-ex-optical": (
         DEFAULT_DEUS_EX_OPTICAL, 672724992,
