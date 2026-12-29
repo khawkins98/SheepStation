@@ -86,12 +86,18 @@ def test_api_probe_controls(monkeypatch, stage, module, title):
     assert console.events == expected
 
 
-def test_testbench_unrelated_dialog_does_not_receive_a_key():
+@pytest.mark.parametrize("mode", ["apple-indexed", "hosted-indexed-cva-on"])
+def test_testbench_unrelated_dialog_does_not_receive_a_key(monkeypatch, tmp_path, mode):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools" / "guest-testbench"))
+    import run_opengl_correctness_922 as correctness
+
     console = FakeVnc()
-    driver = StrictUiDriverFake([unrelated()], clock=FakeClock(), vnc=console,
-                                guard_pipeline=probe_launch.pipeline())
+    guest = SimpleNamespace(attach_console=lambda: console, dump_dir=tmp_path,
+                            log_text=lambda: "", snapshot_transport=SimpleNamespace(
+                                snapshot=lambda **kwargs: unrelated()))
+    monkeypatch.setattr(finder, "restore_settle", lambda *a, **k: None)
     with pytest.raises(guards.GuardTrippedError, match="unexpected-dialog"):
-        driver.wait_for(finder.is_finder_owner, timeout=45)
+        correctness._drive_probe(guest, tmp_path, correctness.mode_spec(mode))
     assert not console.events
 
 

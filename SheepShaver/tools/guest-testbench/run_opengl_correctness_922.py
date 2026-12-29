@@ -149,6 +149,39 @@ def check_gl_route(boot_log: str, launch_offset: int, spec: dict[str, Any]):
     return cva_matches, [dict(zip(fields, map(int, row), strict=True), timed=1) for row in summaries]
 
 
+def _drive_probe(guest, run_dir: Path, spec: dict[str, Any]) -> int:
+    from run_host_opengl_pixel import await_bridge_exit
+    from sse2e import finder, probe_launch, waits
+    from sse2e.driver import UiDriver
+
+    app_name = spec["app"]
+    console = guest.attach_console()
+    driver = UiDriver(
+        session=guest,
+        console=console,
+        snapshot_transport=guest.snapshot_transport,
+        dump_dir=guest.dump_dir,
+        artifacts_dir=run_dir,
+        guard_pipeline=probe_launch.pipeline(),
+    )
+    finder.open_path(
+        driver,
+        ("TestOut",),
+        focus_desktop=True,
+        timeout=35.0,
+        settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
+    )
+    launch_offset = finder.dispatch_open(driver, app_name, parent_title="TestOut",
+        cursor=lambda: len(guest.log_text()))
+    if spec["hosted"]:
+        await_bridge_exit(guest, launch_offset)
+    else:
+        time.sleep(2.5)
+    driver.wait_for(finder.is_finder_owner, timeout=45.0, step=f"{app_name} returned to Finder")
+    finder.close_to_desktop(driver, timeout=25.0)
+    return launch_offset
+
+
 def run_mode(
     mode: str,
     *,
@@ -158,11 +191,9 @@ def run_mode(
     keep_clones: bool = False,
 ) -> dict[str, Any]:
     import run_display_baseline as base
-    from run_host_opengl_pixel import await_bridge_exit
     import run_qd_accel_suite as qd
-    from sse2e import failure_bundle, fast_path, finder, probe_launch, native_nvram, observe, rpc, vm_policy, waits
+    from sse2e import failure_bundle, fast_path, native_nvram, observe, probe_launch, rpc, vm_policy
     from sse2e import newworld as nw_mod
-    from sse2e.driver import UiDriver
     from sse2e.session import GuestSession, file_sha256
 
     spec = mode_spec(mode)
@@ -221,30 +252,7 @@ def run_mode(
                     if time.monotonic() > mount_deadline:
                         raise RuntimeError("TestOut exchange disk did not mount within 45s")
                     time.sleep(0.3)
-                console = guest.attach_console()
-                driver = UiDriver(
-                    session=guest,
-                    console=console,
-                    snapshot_transport=guest.snapshot_transport,
-                    dump_dir=guest.dump_dir,
-                    artifacts_dir=run_dir,
-                    guard_pipeline=probe_launch.pipeline(),
-                )
-                finder.open_path(
-                    driver,
-                    ("TestOut",),
-                    focus_desktop=True,
-                    timeout=35.0,
-                    settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
-                )
-                launch_offset = finder.dispatch_open(driver, app_name, parent_title="TestOut",
-                    cursor=lambda: len(guest.log_text()))
-                if spec["hosted"]:
-                    await_bridge_exit(guest, launch_offset)
-                else:
-                    time.sleep(2.5)
-                driver.wait_for(finder.is_finder_owner, timeout=45.0, step=f"{app_name} returned to Finder")
-                finder.close_to_desktop(driver, timeout=25.0)
+                launch_offset = _drive_probe(guest, run_dir, spec)
                 base.exact_lease_identity(slot_run_dir, min_start=invocation_start, require_live=True)
                 shutdown = guest.shutdown(timeout=90.0)
                 record["shutdown"] = shutdown
