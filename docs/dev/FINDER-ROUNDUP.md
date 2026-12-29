@@ -301,7 +301,7 @@ differed from the [W2 reference](SHEEPSTATION-DISPLAY-W2-2D.md)
 of `0xd999066ab988a4e6` and `0x8277479055a4708a`. W2 used probe
 `fe26b2a2ab33`. Although #313 added a 16-bit suite, the
 [probe](../../SheepShaver/tools/qd-accel-probe/qd_accel_probe.c)
-writes PIXEL_DIGEST before running that suite. The cause remains open.
+writes PIXEL_DIGEST before running that suite. See the [stage comparison](SHEEPSTATION-DISPLAY-W3-QUALIFICATION.md#stage-specific-pixel-checks-326) for the later resolution.
 
 In `135244.70719` the first probe reached Done. Suppressing only the
 second Open left Finder at TestOut in the APP log with no post-reset

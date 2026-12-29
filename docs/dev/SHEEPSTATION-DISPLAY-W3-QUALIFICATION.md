@@ -167,3 +167,33 @@ python3 tools/check_claim_references.py
   env NS_BOOT_ADMITTED=shared ./SheepShaver/e2e/.venv/bin/python -u \
   SheepShaver/e2e/run_sheepstation_w3_qualification.py --scenarios all
 ```
+
+## Stage-specific pixel checks (#326)
+
+The [roundup S3 failure](FINDER-ROUNDUP.md#w3-s3-after-restart) compared two
+different drawing sequences. W2 ended after Suite 8. Commit `7b0f77839`
+added Suites 9 and 10 before the final 32-bit digest. The later depth change
+in #313 happens after that digest.
+
+On 29 December 2026 both probes were built in Release mode with the
+[documented Retro68 image](../../SheepShaver/tools/qd-accel-probe/README.md).
+The Standard Display runs used engine `97fbcbd6b64c` from `f2e77b6c1`,
+Mac OS 9.2.2, ROM v02.28, guest VM on, private `quake3-installed.dsk`
+clones, 800 by 600 and native console input. The stopped journals from
+`74e3d8574` (probe SHA-256 prefix `b2943452321b`) and `f2e77b6c1`
+(`08a1a54188cf`) matched on all eight shared stage lines, including zero
+bad guard pixels. The old guest completed its handshake. The modern
+parser rejected that old run for missing later stages as expected.
+
+| Stage | RGB24 | Raw32 |
+| --- | --- | --- |
+| 8, geometry and W2 final | `0xd999066ab988a4e6` | `0x8277479055a4708a` |
+| 9, threshold | `0x826374cba378bd82` | `0x80d5b79a094fa3b6` |
+| 10, colored XOR and current final | `0x9779774f7ed5c71e` | `0xfbfe4e67020b8b72` |
+
+The W3 check keeps the W2 reference at geometry and independently
+checks the two added stages and final digest against Standard Display.
+One-bit mutations in either channel at every checkpoint fail.
+Accelerated S3 run `20261229-143539.56555` on the same configuration
+passed both launches across Restart, the stopped journal check and the
+bit-exact assertions. Host load excludes performance claims.
