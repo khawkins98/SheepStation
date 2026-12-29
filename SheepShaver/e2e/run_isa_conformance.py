@@ -265,9 +265,32 @@ def private_system_copy(source: Path, root: Path) -> Path:
     return private
 
 
+def _launch_probe(driver) -> None:
+    from sse2e import finder as finder_mod
+
+    snap0 = driver.snapshot(timeout=10.0)
+    if finder_mod.is_control_strip_owner(snap0) or not finder_mod.is_finder_owner(snap0):
+        driver.click(80, 80, settle=0.5)
+    driver.wait_for(
+        lambda s: (
+            finder_mod.is_finder_owner(s)
+            and not finder_mod.is_control_strip_owner(s)
+            and finder_mod.effective_front_window(s) is not None
+        ),
+        step="finder_ready_before_launch",
+        timeout=30.0,
+    )
+    finder_mod.open_app(
+        driver,
+        "IsaConformancePef",
+        folder_path=("TestOut",),
+        window_title="IsaConformancePef",
+        timeout=60.0,
+    )
+
+
 def run_single_boot_pass(args: argparse.Namespace) -> int:
     """Execute one guest boot pass in its own process (one Vnc Twisted reactor)."""
-    from sse2e import finder as finder_mod
     from sse2e import guards, session
     from sse2e.driver import UiDriver
     from sse2e.session import FilePollSnapshotTransport, LeaseBoundClient
@@ -419,25 +442,7 @@ def run_single_boot_pass(args: argparse.Namespace) -> int:
                     if "[DISK-CLASSIC] MOUNTED " in log_now:
                         break
                     time.sleep(0.5)
-                snap0 = driver.snapshot(timeout=10.0)
-                if finder_mod.is_control_strip_owner(snap0) or not finder_mod.is_finder_owner(snap0):
-                    driver.click(80, 80, settle=0.5)
-                driver.wait_for(
-                    lambda s: (
-                        finder_mod.is_finder_owner(s)
-                        and not finder_mod.is_control_strip_owner(s)
-                        and finder_mod.effective_front_window(s) is not None
-                    ),
-                    step="finder_ready_before_launch",
-                    timeout=30.0,
-                )
-                finder_mod.open_app(
-                    driver,
-                    "IsaConformancePef",
-                    folder_path=("TestOut",),
-                    window_title="IsaConformancePef",
-                    timeout=60.0,
-                )
+                _launch_probe(driver)
             except LifecycleLeaseExited:
                 pass
             except Exception as exc:
