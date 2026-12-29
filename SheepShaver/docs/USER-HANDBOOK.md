@@ -94,8 +94,8 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
   (native framebuffer with accelerated 2D QuickDraw enabled by default, desktop and widescreen
   modes, custom startup sizes within host limits, **Follow Window Size** on by default, and optional
   **Hosted OpenGL Preview** via Guest Tools 14 or the standalone `Hosted OpenGL Setup.iso` disc).
-  Stock NDRV 2D acceleration handles 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`)
-  with zero Guest Tools installed; 8/16-bit depths, masked or blended transfer modes, and complex
+  Stock NDRV 2D acceleration handles 16-bit and 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`)
+  with zero Guest Tools installed; 8-bit depths, masked or blended transfer modes, and complex
   non-rectangular clips fall back transparently to stock Color QuickDraw. **Hosted OpenGL Preview**
   accelerates OpenGL 1.1 / AGL applications (such as Quake III Arena, GLTron, and CINEBENCH) on
   SDL3 GPU/Metal via an opt-in Guest Tools library exchange and pauses saved-session snapshots while

@@ -1642,7 +1642,7 @@ def _run_s2_mode_reopen_accel_leg(
         s2d["fallbacks"]["mode"] + s2d["fallbacks"]["depth"]
     ) <= 0:
         raise RuntimeError(
-            f"expected non-32-bit mode/depth rejections during 8/16-bit depth switches: {s2d}"
+            f"expected mode/depth rejections during the 8-bit depth switch: {s2d}"
         )
 
     vm_arm_desc = (

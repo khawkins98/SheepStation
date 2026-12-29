@@ -17,14 +17,14 @@ records:
     receipt: "[SHEEPSTATION-DISPLAY] policy latched: identity=SheepStation,Display accel=... and [SHEEPSTATION-DISPLAY] authored OF identity on video@e: model=SheepStation,Display caps_version=1.0 features=0x... control_abi=0x00010000 accel=..."
   - name: "NS_SHEEPSTATION_DISPLAY_ACCEL"
     source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
-    purpose: "Opt-in QuickDraw dispatch probe and bounded 32-bit 2D acceleration selector for the SheepStation Display NDRV (off|probe|on; default off). Literal 'probe' or 'on' (or '1') implies NS_SHEEPSTATION_DISPLAY=1 unless NS_SHEEPSTATION_DISPLAY=0|off explicitly vetoes both (keeping Standard Display strictly unprobed and unaccelerated). 'probe' registers 8 resident count-and-decline NQDMisc(6, &hook) callbacks; 'on' advertises SheepStation,display-caps 2D bits (0x18) and registers resident SheepMem callbacks for bounded 32-bit opaque solid FillRect and same-format srcCopy BitBlt with guest_xlate page validation and NB2 lifecycle teardown."
+    purpose: "Opt-in QuickDraw dispatch probe and bounded 2D acceleration selector for the SheepStation Display NDRV (off|probe|on; default off). Literal 'probe' or 'on' (or '1') implies NS_SHEEPSTATION_DISPLAY=1 unless NS_SHEEPSTATION_DISPLAY=0|off explicitly vetoes both (keeping Standard Display strictly unprobed and unaccelerated). 'probe' registers 8 resident count-and-decline NQDMisc(6, &hook) callbacks; 'on' advertises SheepStation,display-caps 2D bits (0x18) and registers resident SheepMem callbacks for bounded 32-bit (and, unless NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT is off, 16-bit) opaque solid FillRect and same-format srcCopy BitBlt with guest_xlate page validation and NB2 lifecycle teardown."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[SHEEPSTATION-QD2D]"
     output_marker_source_file: "SheepShaver/src/gfxaccel.cpp"
     lane_visibility: "Latched in MachineConfigInit(); host populates resident SheepMem bridge TVectors and arms post-READY runtime Control/Status DoDriverIO registration at CurrentExecutionLevel()==kTaskLevel (0), disarms across kClose/kFinalize/kSuperseded and same-PID Restart, and prints [SHEEPSTATION-QD2D] summary (and [SHEEPSTATION-QDDISP] ndrv_summary) at shutdown."
-    blind_to: "Pre-READY boot drawing before desktop readiness arms the driver, non-32-bit depths, non-patCopy/non-srcCopy transfer modes, sub-threshold (<64 px) tiny rects, and direct framebuffer writes bypassing QuickDraw. Forced off when NS_M18_DEV_ATI=1, NS_SHEEPSTATION_DISPLAY is explicitly off, or outside NewWorld native display."
+    blind_to: "Pre-READY boot drawing before desktop readiness arms the driver, depths other than 16 and 32 bits, non-patCopy/non-srcCopy transfer modes, sub-threshold (<64 px) tiny rects, and direct framebuffer writes bypassing QuickDraw. Forced off when NS_M18_DEV_ATI=1, NS_SHEEPSTATION_DISPLAY is explicitly off, or outside NewWorld native display."
     issue: null
     added: "2026-12-20"
     superseded_by: null

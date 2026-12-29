@@ -541,6 +541,9 @@ def verify_arm_adapter_witness(
     return {"kind": "sheepstation-2d-on", "of_line": m_of.group(0), "qd2d": s2d, "shape_declines": sd_split}
 
 
+DEPTH16_STEPS = ("fills", "overlap", "offscreen", "colorized", "other_modes", "gworld")
+
+
 def parse_qd_accel_journal(journal: str, *, expected_w: int, expected_h: int) -> dict[str, Any]:
     lines = [ln.strip() for ln in journal.splitlines() if ln.strip()]
     for ln in lines:
@@ -663,8 +666,23 @@ def parse_qd_accel_journal(journal: str, *, expected_w: int, expected_h: int) ->
     if not odd_m or not off_m or not pix_m:
         raise RuntimeError(f"QdAccelProbe missing digest summary lines:\n{journal}")
 
+    # Suite 11 draws with the screen in Thousands. The probe cannot know the right pixels, so
+    # its PASS says nothing about them: the digests must be compared with the oracle arm.
+    depth16_steps = {
+        name: digest.lower()
+        for name, digest in re.findall(
+            r"^DEPTH16_STEP (\w+) raw16=(0x[0-9a-fA-F]+)$", journal, re.M
+        )
+    }
+    d16_m = re.search(
+        r"^PASS DEPTH16_DIGEST all=(0x[0-9a-fA-F]+) guard_bad=0 neg_control=1$", journal, re.M
+    )
+    if set(depth16_steps) != set(DEPTH16_STEPS) or not d16_m:
+        raise RuntimeError(f"QdAccelProbe missing 16-bit screen digests:\n{journal}")
+
     return {
         "depth": depth,
+        "depth16_digest": {"all": d16_m.group(1).lower(), "steps": depth16_steps},
         "mode": f"{mw}x{mh}",
         "row_bytes": row_bytes,
         "base_addr": base_addr,
@@ -1030,6 +1048,15 @@ def run_single_equivalence_case(
                         raise RuntimeError(
                             f"same-PID Restart altered lease identity: ({emu_pid},{lease_token}) -> ({emu_pid_after},{token_after})"
                         )
+                    # The console refuses input from a client bound to the boot before the Restart.
+                    console = guest.reconnect_console()
+                    driver = UiDriver(
+                        session=guest,
+                        console=console,
+                        snapshot_transport=guest.snapshot_transport,
+                        dump_dir=guest.dump_dir,
+                        artifacts_dir=run_dir,
+                    )
                     # Wait for TestOut exchange disk remount in Gen 2.
                     remount_deadline = time.monotonic() + 45.0
                     while time.monotonic() < remount_deadline:
@@ -1186,6 +1213,11 @@ def _assert_digests_equal(oracle: dict[str, Any], candidate: dict[str, Any], lab
             raise RuntimeError(
                 f"STAGE PARITY FAILURE on {label} {st_name}: got {c_st} != standard oracle {o_st}"
             )
+    if o_p["depth16_digest"] != c_p["depth16_digest"]:
+        raise RuntimeError(
+            f"16-BIT DIGEST PARITY FAILURE on {label}: "
+            f"got {c_p['depth16_digest']} != oracle {o_p['depth16_digest']}"
+        )
     if o_p.get("threshold_63_64_65_digest") != c_p.get("threshold_63_64_65_digest"):
         raise RuntimeError(
             f"THRESHOLD 63/64/65 PARITY FAILURE on {label}: "
