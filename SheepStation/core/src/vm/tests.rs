@@ -1090,6 +1090,21 @@ fn a_mac_that_cannot_keep_anything_is_refused_a_work_disk() {
     });
 }
 
+#[test]
+fn new_classic_sessions_take_no_work_disk_but_the_mac_keeps_its_own() {
+    with_temp_dir(|_| {
+        let mut profile = small_native_profile();
+        profile.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+        assert_eq!(writable_volumes_session_reason(&profile), None);
+        profile.system_architecture =
+            Some(crate::system_architecture::NEWCLASSIC.to_string());
+        let reason = writable_volumes_session_reason(&profile).unwrap();
+        assert!(reason.contains("Coherent Memory"), "{reason}");
+        // Host-side work on disks the Mac already owns stays available.
+        assert_eq!(writable_volumes_reason(&profile), None);
+    });
+}
+
 /// COPY-ON-ATTACH, measured rather than claimed.
 ///
 /// The guest writes through to whatever image it is given, so attaching the

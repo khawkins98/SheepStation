@@ -10726,7 +10726,7 @@ fn unarmed_mac_is_told_to_shut_down_not_to_wait_for_the_desktop() {
     let armed = HashMap::from([("NS_M18_DISK_CLASSIC".to_string(), "1".to_string())]);
 
     for env in [&unarmed, &opted_out] {
-        let message = explain_unarmed_driver(refusal(missing), Some(env)).message;
+        let message = explain_unarmed_driver(refusal(missing), Some(env), None).message;
         assert!(
             message.contains("Shut it down, then start it up again"),
             "{message}"
@@ -10734,16 +10734,22 @@ fn unarmed_mac_is_told_to_shut_down_not_to_wait_for_the_desktop() {
     }
     // Armed but not open yet: waiting is right. Unknown environment: do not guess.
     assert_eq!(
-        explain_unarmed_driver(refusal(missing), Some(&armed)).message,
+        explain_unarmed_driver(refusal(missing), Some(&armed), None).message,
         "engine sentence"
     );
     assert_eq!(
-        explain_unarmed_driver(refusal(missing), None).message,
+        explain_unarmed_driver(refusal(missing), None, None).message,
         "engine sentence"
     );
     // Other refusals keep their own explanation.
     assert_eq!(
-        explain_unarmed_driver(refusal("open-failed"), Some(&unarmed)).message,
+        explain_unarmed_driver(refusal("open-failed"), Some(&unarmed), None).message,
         "engine sentence"
+    );
+    // No start would help: say what would.
+    let reason = Some("switch first".to_string());
+    assert_eq!(
+        explain_unarmed_driver(refusal(missing), Some(&unarmed), reason).message,
+        "switch first"
     );
 }

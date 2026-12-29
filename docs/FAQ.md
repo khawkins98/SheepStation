@@ -331,7 +331,8 @@ select the apps you want to install.
 
 A second hard disk that keeps its contents. Choose **Mac Settings → Drive 2 · Work Disk → Create
 Work Disk…**, name and size it, and it appears on the desktop alongside any mounted disc.
-SheepStation creates one only when you ask.
+SheepStation creates one only when you ask. If you create it the first time the Mac runs after
+installing Mac OS, choose **Shut Down**, then **Start Up**, to use it; **Restart** is not enough.
 
 ### How do I move files between my computer and a Mac's Work Disk?
 

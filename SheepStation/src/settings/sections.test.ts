@@ -601,6 +601,13 @@ describe("a Mac started before its disks existed", () => {
       writableVolumes: status,
     });
     expect(html).toContain("Shut this Mac down, then start it up again to use these disks.");
+    // Starting again cannot help a Mac that cannot take disks at all.
+    const refused = renderSettingsSectionContent(vm, true, "storage", {
+      ...context,
+      writableVolumes: { ...status, supported: false, reason: "New Classic cannot use Work Disks." },
+    });
+    expect(refused).not.toContain("start it up again");
+    expect(refused).toContain("New Classic cannot use Work Disks.");
   });
 });
 

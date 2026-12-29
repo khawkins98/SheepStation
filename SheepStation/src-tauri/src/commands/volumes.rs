@@ -73,7 +73,7 @@ pub struct WritableVolumesStatus {
     ///
     /// A Mac that was already running when its first writable volume was created cannot
     /// take one: the driver is installed from the launch environment, so nothing can be
-    /// attached until it restarts. Without this the pane would show a disk that simply
+    /// attached until it is shut down and started again. Without this the pane would show a disk that simply
     /// never arrives, with no reason given anywhere.
     pub(crate) armed_at_launch: bool,
     pub(crate) has_work_disk: bool,
@@ -145,15 +145,19 @@ fn disk_driver_armed(vars: &std::collections::HashMap<String, String>) -> bool {
 /// The engine reports `driver-not-installed` both before the desktop and for a Mac launched
 /// without the driver, typically the first start after installing Mac OS. A guest Restart
 /// keeps the same process and environment, so only Shut Down then Start Up installs it.
-/// An unknown launch environment (`None`) keeps the engine's sentence.
+/// An unknown launch environment (`None`) keeps the engine's sentence. `session_reason` is
+/// set when no start of this Mac would help, and then replaces that advice.
 pub(crate) fn explain_unarmed_driver(
     mut result: volumes::VolumeActionResult,
     launch_env: Option<&std::collections::HashMap<String, String>>,
+    session_reason: Option<String>,
 ) -> volumes::VolumeActionResult {
     if result.outcome == volumes::OUTCOME_DRIVER_NOT_INSTALLED
         && launch_env.is_some_and(|vars| !disk_driver_armed(vars))
     {
-        result.message = "This Mac was started without support for extra disks. Shut it down, then start it up again to use this disk. Restart is not enough.".to_string();
+        result.message = session_reason.unwrap_or_else(|| {
+            "This Mac was started without support for extra disks. Shut it down, then start it up again to use this disk. Restart is not enough.".to_string()
+        });
     }
     result
 }
@@ -163,7 +167,7 @@ pub(crate) fn get_writable_volumes_for_state(
     state: &AppState,
 ) -> Result<WritableVolumesStatus, String> {
     let profile = vm::get_profile(id)?;
-    let reason = vm::writable_volumes_reason(&profile);
+    let reason = vm::writable_volumes_session_reason(&profile);
     let (running, armed_at_launch) = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
         match running.get(id) {
@@ -627,9 +631,12 @@ pub(crate) fn attach_recorded_volume(
         Some(record.read_only),
     )? {
         Some(status) => {
+            let session_reason = vm::get_profile(id)
+                .ok()
+                .and_then(|profile| vm::writable_volumes_session_reason(&profile));
             let running = state.running.lock().map_err(|e| e.to_string())?;
             let launch_env = running.get(id).and_then(|vm| vm.env_vars.as_ref());
-            Ok(explain_unarmed_driver(status.into(), launch_env))
+            Ok(explain_unarmed_driver(status.into(), launch_env, session_reason))
         }
         None => Ok(volumes::VolumeActionResult::offline(&record.path)),
     }

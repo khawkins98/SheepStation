@@ -164,8 +164,8 @@ export function showWorkDiskModal(vmId: string, opener: HTMLElement | null): Pro
     busy: () => store.storageBusy,
     body: `
       <p class="ss-text-muted">A Work Disk is a second hard drive for this Mac. It keeps what you
-        put on it, and it works at the same time as an inserted disc. A Mac that is running now
-        needs a restart before it can use a new Work Disk.</p>
+        put on it, and it works at the same time as an inserted disc. If the Mac is
+        running and cannot use the disk yet, you will be told to shut it down and start it again.</p>
       <div class="form-group">
         <label for="work-disk-name">Name on the Mac's desktop</label>
         <input class="input" id="work-disk-name" type="text" value="Work Disk"

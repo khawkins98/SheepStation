@@ -552,7 +552,8 @@ export function renderWritableVolumesGroup(
     .join("");
 
   const canCreate = supported && !(status?.hasWorkDisk ?? false);
-  const restartNote = status
+  // An unsupported Mac shows its own reason below; starting it again would not help.
+  const restartNote = status?.supported
     ? volumesNeedRestartNote({
         running: isRunning,
         armedAtLaunch: status.armedAtLaunch,
