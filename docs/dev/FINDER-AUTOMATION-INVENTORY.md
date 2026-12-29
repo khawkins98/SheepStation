@@ -147,8 +147,8 @@ checkout. The original call-site table above lists each launch, wait or shortcut
 | Workloads | bench_suite, cinebench_ab, fc_discover, newworld_benchmark, quake3_demo, sse2e/scenario | **Changed**. Shared CINEBENCH setup, iMovie same-title reopen, exact E2E Apps volume and guarded application dispatch. CINEBENCH binds the launch lease. **Inherited** for audion_workload and fractal_carbon_workload. | `bench_suite`, `cinebench_lease`, `success_shutdown`, `workload_front_window`, `quake3_demo`. Verify render and audio results separately. Measure any extra host lease-check cost during frame polling. |
 | Workloads | newworld_workload, photoshop_smoke, sse2e/photoshop_finder, sse2e/photoshop_workload | **Changed**. Legacy and journey paths check Finder before timed typing and set cursors at Open. Photoshop checks the folder before profiling. **Retained** dispatch within measured intervals, private Unix and VM-on guards, and document Open inside Photoshop. | `newworld_workload`, `workload_pinball_snapshot_retry`, `photoshop_finder_open`. Check dropped input without shifting the audio pre-play interval or first-modal boundary. The VM-on evidence dictionary also contains a shortcut literal. |
 | Tooling | [API compatibility](../../SheepShaver/tools/api-compat/) (all six), guest-testbench/run_opengl_correctness_922 | **Changed**. Removed blanket Return/Escape after launch failures. GL installation and correctness launches use guarded dispatch. | `SheepShaver/tools/tests/test_api_compat*.py` and `test_opengl_correctness.py` cover result parsing and correctness. Exercise unrelated dialogs on each runner. |
-| Tooling | diagnostics/ss-rage128ps-game-census, rage128ps_metal_ab | **Retained** parent WindowPtr verification, scaled pacing and modifier release. **Changed** Metal's stale census script path. | `run_rage128ps_metal_ab` and `SheepShaver/tools/tests/test_rage128ps_census_guest_exit.py`. Check optical namesake and displaced parent. The follow-up moves that cursor to Open. |
-| WebView | [smoke.spec.ts](../../SheepStation/test/webview/specs/smoke.spec.ts) | **Changed**. Exchange, optical, Software Center and Firefox share `openFromFinder`. `finderContext` checks parent, pointer, qualified ownership, nonce and ticks. Exchange and optical slice logs at dispatch. Duplicate and Eject recheck context. | [guest-ui-snapshot.test.ts](../../SheepStation/test/webview/guest-ui-snapshot.test.ts) tests the guard. Verify paired SDL keys, wrong ownership, stale logs, copy, mount and application pixels in packaged runs. |
+| Tooling | diagnostics/ss-rage128ps-game-census, rage128ps_metal_ab | **Retained** parent WindowPtr verification, scaled pacing and modifier release. **Changed** Metal's stale census script path. | `run_rage128ps_metal_ab` and `SheepShaver/tools/tests/test_rage128ps_census_guest_exit.py`. See the [live comparisons](#live-comparisons-after-312) for displaced parents and namesakes. The cursor now precedes Open. |
+| WebView | [smoke.spec.ts](../../SheepStation/test/webview/specs/smoke.spec.ts) | **Changed**. Exchange, optical, the UnClassic volume, Software Center and Firefox share `openFromFinder`. `finderContext` checks parent, pointer, qualified ownership, nonce and ticks. Exchange and optical slice logs at dispatch. Duplicate and Eject recheck context. | [guest-ui-snapshot.test.ts](../../SheepStation/test/webview/guest-ui-snapshot.test.ts) tests the guard. Verify paired SDL keys, wrong ownership, stale logs, copy, mount and application pixels in packaged runs. |
 
 ### Follow-up dispatch review
 
@@ -388,7 +388,7 @@ a live pair. Names below omit the `SheepShaver/e2e/run_` prefix.
 | Caller | Injected control | Independent outcome or limit |
 |---|---|---|
 | appleworks_smoke, apps_922, mixedmode_live_922, isa_conformance | Unrelated modal on the AppleWorks folder and application, SimpleText, Sound, MixedMode and ISA. The plain SimpleText path lacks the qualified veto. | Prior editor save, SimpleText file, Sound pixels and MixedMode journal. Both ISA execution passes are recorded below. |
-| carbonlib_install, powerbook_battery_check, newworld_922_coexistence | Modal on opening CarbonLib media and installer, Energy Saver, System Profiler or desktop selection. | PowerBook reset and renders are recorded above. The CarbonLib custom panel and coexistence need separate live proof. |
+| carbonlib_install, powerbook_battery_check, newworld_922_coexistence | Modal on opening CarbonLib media and installer, Energy Saver, System Profiler or desktop selection. | PowerBook reset and renders are recorded above. The CarbonLib custom panel remains open. See [coexistence](#live-comparisons-after-312) for the Finder portion. |
 | siliconsheep_exchange_disk, siliconsheep_shared_folder | Modal at the volume or source before selection or between selection and Open within the qualified scope. | These are the Python routes. The WebView copy below exercises a different caller. |
 | siliconsheep_install, siliconsheep_optical, native_atapi_install | Missing volume, optical window, Utilities and Drive Setup through the plain installer wrapper. | Retries expire. This does not exclude a same-title HDD. The earlier native ATAPI lifecycle includes an ISO-free reboot. |
 | newworld_persistence, sse2e/hilite | Missing work volume, document or Appearance panel. | Plain UIDump retries expire. A changed highlight after reboot requires separate colour evidence. |
@@ -417,9 +417,8 @@ a live pair. Names below omit the `SheepShaver/e2e/run_` prefix.
   all three refusals, then duplicated the seed. Both stopped root data
   forks matched all 167,936 bytes. Optical also recorded zero inputs on
   each control, identified the mounted volume and restored the desktop on
-  guest eject with an emulator acknowledgement. Software Center and Firefox passed
-  [helper tests](../../SheepStation/test/webview/guest-ui-snapshot.test.ts)
-  only. The isolated UnClassic kit and provisioned library were absent.
+  guest eject with an emulator acknowledgement. For the other two apps see
+  [the installed UnClassic comparison](#live-comparisons-after-312).
 * `run_audion_workload.py` at `a4612971c` and
   `run_fractal_carbon_workload.py` at `8b1475b29` used
   `newworld-e2e-v0228`, disk-apps-922 and VM-on. The original Audion
@@ -487,13 +486,56 @@ stopped library forks. No selection queries run inside the scored interval.
 | Caller | Control | Live result |
 |---|---|---|
 | run_qd_pattern_measure_922 via run_display_baseline, `9e13112ca` | [Stale Ready, missed go or quit](../../SheepShaver/e2e/tests/test_graphics_probe_controls.py). The shared helper also serves QD acceleration and W3. | Drawing passed with acceleration off, on and fallback hook, including guest journal and shutdown. This does not exercise each full suite. |
-| run_display_mode_matrix and run_qd_dispatch_probe, `9e13112ca` | [Short-lived launch controls](../../SheepShaver/e2e/tests/test_display_mode_dispatch.py) with and without a post-dispatch event. | Offline only. A Finder return alone cannot establish execution. |
+| run_display_mode_matrix and run_qd_dispatch_probe, `9e13112ca` | [Short-lived launch controls](../../SheepShaver/e2e/tests/test_display_mode_dispatch.py) with and without a post-dispatch event. | The [live comparisons](#live-comparisons-after-312) also drop both Opens. A Finder return alone cannot establish execution. |
 | run_host_opengl_pixel, `9e13112ca` | Reject stale or missing selector 408, even on a zero-swap path. | Standard Display front-buffer finish and flush passed. Supplying the ABI probe in place of the textured binary was a setup error and failed for missing swaps. The intended textured probe passed six swaps, zero rejects and the stopped pixel journal. |
 | tools/guest-testbench/run_opengl_correctness_922, `733ff98ee` | Injected modal on both launch modes. Apple reference forbids bridge activity for the whole boot. | Apple indexed passed, including stopped output and shutdown. Hosted indexed at `1956439c5` passed 19 swaps and zero rejects with CVA on. |
 | tools/api-compat/run_eventmgr_live_922, `733ff98ee` | Unrelated modal and typing-time title. | Both captures passed the repeatability check. |
 | tools/api-compat/run_filemgr_live_922, `733ff98ee` | Modal and stale event at the same Open boundary. | Both dual-fork captures passed repeatability. |
 | tools/api-compat/run_sound_live_922, `deb9e4025` | Modal and stale title at dispatch. | Two channel and callback journals passed repeatability. |
 | tools/api-compat/run_gl_live_922, `deb9e4025` | Unrelated modal, pre-Open summary and fallback bridge veto. | Both Apple and hosted routes repeated twice. Guest comparison passed. Hardware remains unmeasured under #290. |
+
+### Live comparisons after #312
+
+These functional checks used fresh private media, Mac OS 9.2.2, ROM v02.28,
+and native shared-memory input unless specified. The guest started VM except
+on the Pinball fixture and the installer boot. Host load exceeded the quiet threshold. No timings
+qualify. The tests used no Guest Agent replies or host loopback exemption.
+The caller revision is `76ffd2a69` except where noted. Injected drops
+suppressed the final Command-O at the input boundary, leaving folder
+navigation, launch deadlines and outcome checks in place.
+
+| Caller and medium | Control | Independent outcome |
+|---|---|---|
+| `run_apps_922.py`, productivity disk, `newworld-e2e-v0228` | Withholding application Open separately for SimpleText and Sound produced launch failures. An earlier SimpleText attempt stopped at the Applications parent before injection. | The stopped NSSTSmoke file contained the typed line in 35 bytes. Sound recorded 9,972 non-silent frames and a peak of 5,394. One earlier Sound run refused the slider because the framebuffer differed. |
+| `run_newworld_922_coexistence.py`, `2728329ec`, imported system, two private work disks, ExtFS and iso-922, `newworld-native-product-v0228` | In the empty-start Finder portion, suppressing Open and its retry expired for WorkDisk1 and Mac OS 9.2.2. The harness then restored input for each target. | Both exact windows appeared. Special > Eject removed the CD, four volumes remained and reinsertion restored five with optical generation 1 to 3. Clean powerdown. The separate host mount and coherence step was excluded from this investigation. No full Gate A claim. |
+| `run_qd_dispatch_probe.py`, control_standard, Quake III system and TestOut, `newworld-native-product-v0228` | DisplayNodeProbe ran. Withholding both NqdDispatchProbe Opens failed its foreground wait. | Both stopped journals passed. RGB24 and raw32 each reported `0x73710cf86ad7dd16`. |
+| `run_display_mode_matrix.py`, same profile and system after private ATI-disable preparation | Both standard_control_vm_on and core_vm_on refused the missing ModeQualProbe after two suppressed Opens per leg. | The two normal boots passed. The core journal recorded 12 steps, 20 verified hits and zero errors. |
+| `run_newworld_workload.py pinball-smoke --shared-slot`, bench ATA drv526 plus e2e-apps, `newworld-e2e-v0228`, guest-controlled VM did not start | Dropping Open after typing 3D Pinball Demo timed out before profiling. | Ultra Pinball appeared, activity and Quit passed. The JIT fast path was off. No benchmark comparison. |
+| `ss-rage128ps-game-census.py`, `newworld-ati-rage128ps-spike-v0228`, macos922-games-installed with stock NDRV | Closing E2E Games during selection refused Desktop. In a separate boot, replacing the installed folder during typing produced matching Finder events. Nine fresh observations showed Sacrifice at `0x006a7990` instead of `0x006a7a40`. Both controls sent zero game Opens. | Normal folder Open reached the 16-item installed folder. An empty 16 MiB HFS image wrapped as read-only optical media supplied the second window. The captured CD icon and zero-item listing distinguished it from both the installed folder and an 80-item namesake partition. Guest powerdown passed. This exercises the census guard only. Retail launch and Metal frame comparison remain open. |
+
+The Python controls were injected locally in the guest process drivers.
+For the matrix runners the interception must run inside the single-boot
+or single-leg Python process. Wrapping only the parent produced normal
+passes with zero injections. Those runs do not count as negative controls.
+
+Packaged WebView used SDL3 with VNC disabled. After separate create
+and install stages on an isolated library, `run_golden_path.py --stage
+unclassic` passed at `3109a6461` with a freshly seeded apps disk. The Mac used the direct Rust launcher, iso-922 and a new private
+system disk with the published 0.2.6 kit. VM started on the installed desktop.
+The installer retains the initial choice. The installed Mac toggled UnClassic
+off and on with the same token. The test checked both live ATA paths and
+the supervisor socket. The fresh volume needed File > Update Shortcuts.
+Typing Firefox before this had reopened Software Center.
+
+For each guarded Open, the WebView helper rejected a wrong owner,
+stale nonce and replaced parent on copies of live observations, with
+zero input calls to the counting sink. The normal route opened UnClassic
+from Desktop and launched Software Center and Firefox from that volume.
+Guest-only captures showed the seven-entry catalog and Firefox New Tab
+with the address bar. Checks sample below the catalog loading line and
+above the centered launcher splash. Both applications quit back to Finder.
+The guest acknowledged powerdown and the supervisor socket disappeared.
+No external site or loopback access was required.
 
 ### Inspection and supporting interfaces
 

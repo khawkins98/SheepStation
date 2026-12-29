@@ -1053,6 +1053,7 @@ def close_to_desktop(
                         front,
                         vnc=ctx.vnc_or_none(),
                         session=ctx.session,
+                        snapshot_fn=ctx.snapshot_fn,
                         band_height=band_height,
                     )
             return snap

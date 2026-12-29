@@ -74,7 +74,7 @@ vi.mock("node:child_process", async importOriginal => {
 });
 
 for (const [target, parent] of [
-  ["Exchange", "Desktop"], ["optical", "Desktop"],
+  ["Exchange", "Desktop"], ["optical", "Desktop"], ["UnClassic", "Desktop"],
   ["Software Center", "UnClassic"], ["Firefox", "UnClassic"],
 ] as const) {
   describe(`packaged Finder dispatch for ${target}`, () => {
