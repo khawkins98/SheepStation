@@ -42,6 +42,29 @@ pub struct Report<'a> {
     pub ui_screenshot: Option<&'a [u8]>,
 }
 
+/// Short plain-text summary for pasting into an issue: the report's sanitized environment plus the
+/// Mac's version, graphics, memory and machine type.
+///
+/// Built from named fields, not by redacting a whole profile, so a new profile field cannot leak
+/// into a clipboard. The Mac's name is left out because people name Macs after themselves.
+pub fn summary(environment: &str, home: Option<&Path>, profile: &crate::vm::VmProfile) -> String {
+    let paths: Vec<String> = home
+        .map(|home| home.to_string_lossy().trim_end_matches('/').to_string())
+        .filter(|home| !home.is_empty())
+        .into_iter()
+        .collect();
+    let mut text = environment.trim_end().to_string();
+    text.push_str(&format!(
+        "\nMac OS target: {}\nMachine: {}\nGraphics: {}\nMac memory: {} MB\n",
+        profile.os_target.as_deref().unwrap_or("not set"),
+        profile.machine_target,
+        profile.graphics_adapter.as_deref().unwrap_or("not set"),
+        profile.ram_mb,
+    ));
+    // Belt and braces: these strings come from an editable library file.
+    redact_text(&text, &paths)
+}
+
 fn visit_strings(value: &mut Value, visit: &mut impl FnMut(&mut String)) {
     match value {
         Value::String(value) => visit(value),
@@ -850,6 +873,24 @@ mod tests {
                 "extfs_root ro:<redacted-path>\n",
                 "extfs_root ro:Archive=<redacted-path>\n",
             )
+        );
+    }
+
+    #[test]
+    fn summary_names_the_setup_without_paths_or_the_mac_name() {
+        let profile: crate::vm::VmProfile = serde_json::from_value(json!({
+            "id": "test-mac", "name": "Sam Example's Mac",
+            "rom_path": "/Users/sam/Private ROMs/rom.bin", "ram_mb": 512, "screen": "win/800/600",
+            "disk_paths": ["/Volumes/Secret/disk.dsk"], "cd_path": "/Users/sam/secret.iso",
+            "os_target": "macos922", "machine_target": "newworld",
+            // A hand-edited library file must not smuggle a path through a shown field.
+            "graphics_adapter": "/Users/sam/adapter"
+        }))
+        .unwrap();
+        assert_eq!(
+            summary("OS: macos\nmacOS: 27.0\n", Some(Path::new("/Users/sam")), &profile),
+            "OS: macos\nmacOS: 27.0\nMac OS target: macos922\nMachine: newworld\n\
+             Graphics: <redacted-path>\nMac memory: 512 MB\n"
         );
     }
 }

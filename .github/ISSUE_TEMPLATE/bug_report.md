@@ -15,6 +15,8 @@ labels: bug
 
 ## Environment
 
+<!-- SheepStation: **Actions -> Copy Summary** copies most of this section; paste it here. -->
+
 - **Mac model & Apple Silicon chip:** <!-- e.g., MacBook Pro M2 Pro, Mac mini M1 -->
 - **macOS version:** <!-- e.g., macOS 26.2 (About This Mac or `sw_vers`) -->
 - **SheepStation version / build SHA:** <!-- e.g., v1.0.0-rc.4 release zip, or `git rev-parse --short HEAD` if built from source; recorded in `environment.txt` -->
