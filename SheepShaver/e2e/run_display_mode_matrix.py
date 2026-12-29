@@ -453,6 +453,19 @@ def accept_resize_to(
     return {"plan": plan, "terminal": state}
 
 
+def make_driver(guest: GuestSession, console: Any, artifacts_dir: Path) -> UiDriver:
+    return UiDriver(
+        session=guest,
+        console=console,
+        snapshot_transport=guest.snapshot_transport,
+        dump_dir=guest.dump_dir,
+        artifacts_dir=artifacts_dir,
+        guard_pipeline=guards.GuardPipeline(
+            [guards.DSErrGuard(), guards.DiskRepairGuard()]
+        ),
+    )
+
+
 def launch_probe_interactive(
     guest: GuestSession,
     driver: UiDriver,
@@ -905,16 +918,7 @@ def run_prepare_no_ati_base(
         try:
             if not wait_for_desktop(guest.guard, 120):
                 raise RuntimeError("Finder [READY] not reached during ATI-disable prep")
-            driver = UiDriver(
-                session=guest,
-                console=guest.attach_console(),
-                snapshot_transport=guest.snapshot_transport,
-                dump_dir=guest.dump_dir,
-                artifacts_dir=prep_dir,
-                guard_pipeline=guards.GuardPipeline(
-                    [guards.DSErrGuard(), guards.DiskRepairGuard()]
-                ),
-            )
+            driver = make_driver(guest, guest.attach_console(), prep_dir)
             res = launch_probe_interactive(
                 guest, driver, open_testout=True, expect_oneshot_exit=True,
             )
@@ -1038,16 +1042,7 @@ def _execute_single_boot(
                         detect_aaud_stall=(guest_vm == "off"),
                     ):
                         raise RuntimeError(f"Finder [READY] not reached on leg={leg_name}")
-                    driver = UiDriver(
-                        session=guest,
-                        console=guest.attach_console(),
-                        snapshot_transport=guest.snapshot_transport,
-                        dump_dir=guest.dump_dir,
-                        artifacts_dir=leg_dir,
-                        guard_pipeline=guards.GuardPipeline(
-                            [guards.DSErrGuard(), guards.DiskRepairGuard()]
-                        ),
-                    )
+                    driver = make_driver(guest, guest.attach_console(), leg_dir)
                     rpc_endpoint = rpc.socket_path_from_log(guest.log_text())
                     if rpc_endpoint is None:
                         raise RuntimeError("C2.0 RPC endpoint missing from boot.log")
@@ -1662,6 +1657,9 @@ def _workload_finder_restart(
         raise FatalHarnessError(
             f"FATAL-HARNESS: Finder Restart changed PID {exact_lease['emu_pid']} -> {epoch.emu_pid}"
         )
+
+    # The console refuses input from a client bound to the boot before the Restart.
+    driver = make_driver(guest, guest.reconnect_console(), leg_dir)
 
     # Gen-2: verify monotonic modeGeneration > gen1_mode_gen, relaunch ModeQualProbe, and switch to 1280x800!
     st_gen2_boot = rpc_display_resize(rpc_client, 0, 0, 0, 0)

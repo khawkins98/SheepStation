@@ -51,3 +51,39 @@ def test_oneshot_launch_requires_fresh_log_after_dispatch(monkeypatch, delivered
 def test_dispatch_helpers_resolve_from_standalone_checkout():
     assert dispatch_probe.BUILD_IDENTITY.is_file()
     assert dispatch_probe.SS_FASTPATH.is_file()
+
+
+def test_restart_leg_drives_the_new_boot_with_a_new_console(monkeypatch, tmp_path):
+    """The console refuses a client bound to the boot before the Restart."""
+    guest = SimpleNamespace(
+        _epoch_offset=0, log_text=lambda: "",
+        await_same_pid_restart=lambda **kw: events.append("restarted")
+        or SimpleNamespace(emu_pid=7, end_offset=9),
+        reconnect_console=lambda: events.append("reconnected") or "new-console",
+    )
+    old, new = SimpleNamespace(), SimpleNamespace()
+    events, used = [], []
+
+    def make_driver(target, console, artifacts_dir):
+        assert (target, console, artifacts_dir) == (guest, "new-console", tmp_path)
+        return new
+
+    def record(driver):
+        used.append((driver, "restarted" in events))
+        return {"step": 1}
+
+    monkeypatch.setattr(lane, "make_driver", make_driver)
+    monkeypatch.setattr(lane, "_has_reset_ack", lambda text: True)
+    monkeypatch.setattr(lane, "launch_probe_interactive", lambda g, d, **kw: record(d))
+    monkeypatch.setattr(lane, "send_mq_key_and_wait", lambda g, d, *a, **kw: record(d))
+    monkeypatch.setattr(lane, "capture_and_verify_pattern_png", lambda d, *a: record(d))
+    monkeypatch.setattr(lane, "verify_cursor_and_four_corner_hits", lambda g, d, *a: record(d))
+    monkeypatch.setattr(lane, "quit_probe_to_finder", lambda g, d: record(d))
+    monkeypatch.setattr(lane, "accept_resize_to", lambda *a: {"terminal": {"modeGeneration": 1}})
+    monkeypatch.setattr(lane, "rpc_display_resize", lambda *a: {"modeGeneration": 2})
+
+    lane._workload_finder_restart(guest, old, None, tmp_path, {"emu_pid": 7})
+
+    assert events == ["restarted", "reconnected"]
+    assert len(used) == 10
+    assert all(driver is (new if restarted else old) for driver, restarted in used)
