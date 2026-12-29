@@ -2338,6 +2338,7 @@ mod tests {
         let mut hfs = vec![0u8; 16 * BS];
         apm::write_be16(&mut hfs, 0, apm::LK_SIG);
         apm::write_be16(&mut hfs, 2 * BS, apm::BD_SIG);
+        apm::write_be32(&mut hfs, 2 * BS + 20, BS as u32);
         hfs[2 * BS + 0x24] = 6;
         hfs[2 * BS + 0x25..2 * BS + 0x25 + 6].copy_from_slice(b"BootOS");
         std::fs::write(&bare, &hfs).unwrap();
@@ -2357,6 +2358,20 @@ mod tests {
         let gr = graft_media(&bare, MIN_BLANK_BYTES, Some("Target9"), &grafted, false).unwrap();
         assert_eq!(gr.source_partition, 6);
         assert_eq!(gr.target_partition, 7);
+
+        use crate::hfs_classic::{validate_image_bounds, validate_install_bounds};
+        assert!(validate_image_bounds(&grafted).is_err());
+        assert!(validate_install_bounds(&grafted, Some(6)).is_err());
+        validate_install_bounds(&grafted, Some(7)).unwrap();
+
+        // A missing MDB on a nonempty or truncated target is still corruption.
+        let mut disk = std::fs::read(&grafted).unwrap();
+        *disk.last_mut().unwrap() = 1;
+        std::fs::write(&grafted, &disk).unwrap();
+        assert!(validate_install_bounds(&grafted, Some(7)).is_err());
+        disk.pop();
+        std::fs::write(&grafted, &disk).unwrap();
+        assert!(validate_install_bounds(&grafted, Some(7)).is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

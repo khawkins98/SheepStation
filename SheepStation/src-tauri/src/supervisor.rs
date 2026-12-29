@@ -1612,6 +1612,14 @@ pub(crate) fn run_newworld_preflight(
     media: &str,
     env_vars: Option<&std::collections::HashMap<String, String>>,
 ) -> Result<native_launcher::NativePreflightOutcome, String> {
+    run_newworld_install_preflight(media, env_vars, None)
+}
+
+fn run_newworld_install_preflight(
+    media: &str,
+    env_vars: Option<&std::collections::HashMap<String, String>>,
+    blank_target: Option<u32>,
+) -> Result<native_launcher::NativePreflightOutcome, String> {
     validate_newworld_env_vars(env_vars)?;
     let _ = selected_product_profile(false, env_vars)?;
     let emulator = find_emulator_binary()?;
@@ -1620,7 +1628,7 @@ pub(crate) fn run_newworld_preflight(
         let _ = std::fs::write(Path::new(&hook_dir).join("preflight-invoked"), b"1");
         return Ok(native_launcher::NativePreflightOutcome::default());
     }
-    native_launcher::preflight_newworld_media(Path::new(&emulator), media)
+    native_launcher::preflight_newworld_install(Path::new(&emulator), media, blank_target)
 }
 
 pub(crate) fn run_newclassic_preflight(
@@ -3353,7 +3361,13 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
             let media = profile.disk_paths.first().ok_or(
                 "This New World Mac has no boot media. Choose a bootable HFS, APM, or Mac OS ISO image.",
             )?;
-            let preflight = run_newworld_preflight(media, env_vars.as_ref())
+            let blank_target = profile.installed_partition.filter(|target| {
+                profile.storage_topology.as_deref() == Some(vm::NEWWORLD_STORAGE_LEGACY_COMBINED_V1)
+                    && profile.active_boot_partition == profile.installer_partition
+                    && profile.installer_partition.is_some_and(|src| src > 0 && src < *target)
+                    && Path::new(media) == vm_dir.join("combined.dsk")
+            });
+            let preflight = run_newworld_install_preflight(media, env_vars.as_ref(), blank_target)
                 .map_err(|detail| native_preflight_error("NewWorld preflight failed", detail))?;
             if let Some(partition) = profile.active_boot_partition {
                 let mut overlay = preflight.needs_driver_overlay;

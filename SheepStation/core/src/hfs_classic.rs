@@ -744,6 +744,27 @@ pub fn parse_vers_resource(data: &[u8]) -> Result<VersInfo, String> {
 /// Verify APM / HFS+ / bare-HFS volume extents fit inside logical file size
 /// (port of `sheeplib/hfs.py::validate_image_bounds`).
 pub fn validate_image_bounds(path: &Path) -> Result<(), String> {
+    validate_install_bounds(path, None)
+}
+
+// A newly grafted installer target has no MDB until Finder initializes it.
+// A zero signature alone could be a corrupt volume. Check every byte of
+// the declared trailing target, only on the installer boot path.
+fn entirely_blank(fp: &mut File, start: u64, mut len: u64) -> Result<bool, String> {
+    fp.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let mut buffer = vec![0u8; 1024 * 1024];
+    while len > 0 {
+        let n = len.min(buffer.len() as u64) as usize;
+        fp.read_exact(&mut buffer[..n]).map_err(|e| e.to_string())?;
+        if buffer[..n].iter().any(|b| *b != 0) {
+            return Ok(false);
+        }
+        len -= n as u64;
+    }
+    Ok(true)
+}
+
+pub(crate) fn validate_install_bounds(path: &Path, blank_target: Option<u32>) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("cannot stat media: {e}"))?;
     if !meta.is_file() {
         return Err(format!("media is not a regular file: {}", path.display()));
@@ -779,6 +800,7 @@ pub fn validate_image_bounds(path: &Path) -> Result<(), String> {
         if map_count == 0 || map_count > 256 {
             return Err(format!("invalid APM pmMapBlkCnt {map_count}"));
         }
+        let mut previous_end = (map_count as u64 + 1) * HFS_BLOCK_SIZE;
         for idx in 1..=map_count.min(63) {
             let entry_off = idx as u64 * HFS_BLOCK_SIZE;
             if entry_off + HFS_BLOCK_SIZE > st_size {
@@ -792,20 +814,32 @@ pub fn validate_image_bounds(path: &Path) -> Result<(), String> {
                 return Err(format!("invalid APM entry {idx}"));
             }
             let ptype = mac_roman::decode_cstr_latin1(&entry[48..80]);
+            let start = be32(&entry, 8)? as u64 * HFS_BLOCK_SIZE;
+            let blk_cnt = be32(&entry, 12)? as u64;
+            let part_bytes = blk_cnt * HFS_BLOCK_SIZE;
             if ptype == "Apple_HFS" || ptype == "Apple_HFSX" {
-                let start_blk = be32(&entry, 8)? as u64;
-                let blk_cnt = be32(&entry, 12)? as u64;
-                let start = start_blk * HFS_BLOCK_SIZE;
-                let part_bytes = blk_cnt * HFS_BLOCK_SIZE;
                 if blk_cnt == 0 || start.saturating_add(part_bytes) > st_size {
                     return Err(format!(
                         "APM {ptype} partition {idx} extent {} exceeds file size {st_size}",
                         start.saturating_add(part_bytes)
                     ));
                 }
+                if blank_target == Some(idx)
+                    && idx == map_count
+                    && ptype == "Apple_HFS"
+                    && be32(&entry, crate::apm::PM_STATUS)? == crate::apm::STATUS_WRITABLE
+                    && start >= previous_end
+                    && start + part_bytes == st_size
+                    && (crate::media_ops::MIN_BLANK_BYTES..=crate::media_ops::MAX_BLANK_BYTES)
+                        .contains(&part_bytes)
+                    && entirely_blank(&mut fp, start, part_bytes)?
+                {
+                    continue;
+                }
                 validate_volume_bounds(&mut fp, start, st_size, true, true)
                     .map_err(|detail| format!("APM partition {idx}: {detail}"))?;
             }
+            previous_end = previous_end.max(start + part_bytes);
         }
         return Ok(());
     }
