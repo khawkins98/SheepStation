@@ -210,7 +210,7 @@ def build_audion_journey(cfg: AudionConfig) -> journey.JourneySpec:
             guards.SoftwareUpdateGuard(),
         ])
         snap = ctx.finder.open_app(
-            cfg.app_name, parent_title=cfg.app_folder, app_process_name="Audion",
+            cfg.app_name, parent_title=cfg.app_folder,
             guards_pipeline=launch_guards, timeout=45.0,
         )
         ctx.state["dismissed_startup"] = list(launch_dismissed)

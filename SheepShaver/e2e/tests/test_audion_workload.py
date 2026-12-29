@@ -127,7 +127,7 @@ def _finder_menus() -> dict[str, Any]:
 def _snap(
     windows: list[dict[str, Any]],
     *,
-    owner_name: str = "Audion",
+    owner_name: str = "Audion 3",
     menu_bar: dict[str, Any] | None = None,
     modal: bool = False,
     front_dialog_record: bool = False,
@@ -739,20 +739,20 @@ def _make_stateful_driver(
             elif p in ("finder_folder", "finder_quit"):
                 snap = _snap([fold_win, desk], owner_name="Finder", nonce=nonce, ticks=120)
             elif p == "startup_inet":
-                snap = _snap([inet_dlg, ctl_win], owner_name="Audion", modal=True, front_dialog_record=True, nonce=nonce, ticks=130)
+                snap = _snap([inet_dlg, ctl_win], owner_name="Audion 3", modal=True, front_dialog_record=True, nonce=nonce, ticks=130)
             elif p == "startup_elist":
-                snap = _snap([elist_win, ctl_win], owner_name="Audion", nonce=nonce, ticks=140)
+                snap = _snap([elist_win, ctl_win], owner_name="Audion 3", nonce=nonce, ticks=140)
             elif p == "console_pre":
-                snap = _snap([console_pre, ctl_win], owner_name="Audion", nonce=nonce, ticks=150)
+                snap = _snap([console_pre, ctl_win], owner_name="Audion 3", nonce=nonce, ticks=150)
             elif p == "console_sel":
-                snap = _snap([console_sel, ctl_win], owner_name="Audion", nonce=nonce, ticks=160)
+                snap = _snap([console_sel, ctl_win], owner_name="Audion 3", nonce=nonce, ticks=160)
             elif p == "console_en":
-                snap = _snap([console_enabled, ctl_win], owner_name="Audion", nonce=nonce, ticks=170)
+                snap = _snap([console_enabled, ctl_win], owner_name="Audion 3", nonce=nonce, ticks=170)
             elif p == "encode_open_dlg":
                 dlg = _dialog_win("Select File to Encode", ptr="0xopen1", buttons=("Open", "Cancel", "Desktop"), open_enabled=True, desktop_enabled=not state["desktop_clicked"])
-                snap = _snap([dlg, ctl_win], owner_name="Audion", front_dialog_record=True, nonce=nonce, ticks=180)
+                snap = _snap([dlg, ctl_win], owner_name="Audion 3", front_dialog_record=True, nonce=nonce, ticks=180)
             elif p == "unreg_dlg":
-                snap = _snap([unreg_dlg, ctl_win], owner_name="Audion", front_dialog_record=True, nonce=nonce, ticks=190)
+                snap = _snap([unreg_dlg, ctl_win], owner_name="Audion 3", front_dialog_record=True, nonce=nonce, ticks=190)
             elif p == "save_dlg":
                 dlg = _dialog_win("Save", ptr="0xsave", buttons=("Save", "Cancel", "Desktop"), desktop_enabled=not state["desktop_clicked"], with_edit=True)
                 dlg["items"][-1]["live"]["focused"] = state["edit_focused"]
@@ -760,25 +760,25 @@ def _make_stateful_driver(
                     dlg["items"][-1]["text"] = "AudionOut.mp3"
                     dlg["items"][-1]["live"]["text"] = "AudionOut.mp3"
                     dlg["items"][-1]["live"]["length"] = len("AudionOut.mp3")
-                snap = _snap([dlg, ctl_win], owner_name="Audion", front_dialog_record=True, nonce=nonce, ticks=200)
+                snap = _snap([dlg, ctl_win], owner_name="Audion 3", front_dialog_record=True, nonce=nonce, ticks=200)
             elif p == "encoding":
                 state["encode_polls"] += 1
                 if state["encode_polls"] <= 2:
-                    snap = _snap([prog_win, ctl_win], owner_name="Audion", nonce=nonce, ticks=200 + state["encode_polls"] * 40)
+                    snap = _snap([prog_win, ctl_win], owner_name="Audion 3", nonce=nonce, ticks=200 + state["encode_polls"] * 40)
                 else:
                     state["phase"] = "audion_main"
-                    snap = _snap([ctl_win], owner_name="Audion", nonce=nonce, ticks=400)
+                    snap = _snap([ctl_win], owner_name="Audion 3", nonce=nonce, ticks=400)
             elif p == "play_open_dlg":
                 dlg = _dialog_win("Open Audio File", ptr="0xopen2", buttons=("Open", "Cancel", "Desktop"), open_enabled=True, desktop_enabled=not state["desktop_clicked"])
-                snap = _snap([dlg, ctl_win], owner_name="Audion", front_dialog_record=True, nonce=nonce, ticks=420)
+                snap = _snap([dlg, ctl_win], owner_name="Audion 3", front_dialog_record=True, nonce=nonce, ticks=420)
             elif p == "error3_modal":
                 snap = _snap([crash_dlg, ctl_win], owner_name="Finder", modal=True, front_dialog_record=True, nonce=nonce, ticks=430)
             elif p == "audion_playing":
                 state["play_polls"] += 1
                 ctl_playing = _audion_menus(play_enabled=False, stop_enabled=True)
-                snap = _snap([ctl_win], owner_name="Audion", menu_bar=ctl_playing, nonce=nonce, ticks=440 + state["play_polls"] * 10)
+                snap = _snap([ctl_win], owner_name="Audion 3", menu_bar=ctl_playing, nonce=nonce, ticks=440 + state["play_polls"] * 10)
             else:
-                snap = _snap([ctl_win], owner_name="Audion", nonce=nonce, ticks=500)
+                snap = _snap([ctl_win], owner_name="Audion 3", nonce=nonce, ticks=500)
             if enforce_guards:
                 self.enforce_guards(step="snapshot", snapshot=snap)
             return snap
