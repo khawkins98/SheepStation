@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
@@ -135,3 +136,75 @@ def test_packaged_launch_names_console_owner_only_when_asked(tmp_path):
     adapter.launch("vm", {"A": "1"}, launcher=launcher)
     assert seen[-1][-2:] == ["--console-owner-pid", "4242"]
     assert seen[-1][seen[-1].index("--env") + 1] == "A=1"
+
+
+def test_optical_subprocess_uses_fresh_owner_connection(tmp_path, monkeypatch):
+    import os
+    import socket
+    import tempfile
+
+    adapter = siliconsheep.PackagedAcceptance(
+        Path(__file__), tmp_path, emulator=Path(__file__))
+    adapter.console_owner_pid = os.getpid()
+    vm = tmp_path / "vm"
+    vm.mkdir()
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as server:
+        endpoint = tmp + "/rpc"
+        server.bind(endpoint)
+        server.listen()
+        server.settimeout(1)
+        (vm / "rpc_socket").write_text(endpoint + "\n")
+
+        import io
+        import struct
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from sse2e import rpc, volumes
+
+        profile = {}
+        monkeypatch.setattr(adapter, "profile", lambda vm_id: {"profile": profile})
+        events = []
+        writes = []
+
+        @contextmanager
+        def child(args, **kw):
+            assert args[-2:] == ["--console-owner-pid", str(os.getpid())]
+            with server.accept()[0] as peer:
+                try:
+                    yield SimpleNamespace(stdout=io.StringIO("".join(json.dumps(e) + "\n" for e in events)),
+                                          wait=lambda: 0)
+                finally:
+                    peer.setblocking(False)
+                    try:
+                        writes.append(peer.recv(512))
+                    except BlockingIOError:
+                        writes.append(b"")
+
+        monkeypatch.setattr(siliconsheep.subprocess, "Popen", child)
+        events[:] = [{"event": "opticalStats"}] * 2 + [
+            {"event": "opticalInsert", "path": str(vm)}, {"event": "opticalInserted"}]
+        adapter.insert_optical("vm", vm)
+        end = struct.pack("!i", rpc.RPC_MESSAGE_END)
+        stats = struct.pack("!2i", rpc.RPC_MESSAGE_START, rpc.METHOD_GET_STATS) + end
+        insert = struct.pack("!2i", rpc.RPC_MESSAGE_START, volumes.METHOD_OPTICAL_INSERT)
+        assert writes.pop() == stats * 2 + insert + volumes._string_arg(str(vm)) + end
+        profile["runtime_optical_media"] = str(vm)
+        events[:] = [{"event": "opticalEject"}, {"event": "opticalEjected"}]
+        adapter.eject_optical("vm")
+        eject = struct.pack("!2i", rpc.RPC_MESSAGE_START, volumes.METHOD_OPTICAL_EJECT) + end
+        assert writes.pop() == eject
+
+        # A failed profile write must restore the retained path and still fail the command.
+        events[:] = [{"event": "opticalEject"}, {"event": "opticalInsert", "path": str(vm)},
+                     {"event": "error", "detail": "profile write failed"}]
+        with pytest.raises(siliconsheep.AcceptanceError, match="profile write failed"):
+            adapter.eject_optical("vm")
+        assert writes.pop() == eject + insert + volumes._string_arg(str(vm)) + end
+        with pytest.raises(siliconsheep.AcceptanceError, match="unexpected"):
+            adapter.insert_optical("vm", vm)
+        events[:] = [{"event": "opticalInserted"}]
+        with pytest.raises(siliconsheep.AcceptanceError, match="failed"):
+            adapter.insert_optical("vm", vm)
+        adapter.console_owner_pid += 1
+        with pytest.raises(siliconsheep.AcceptanceError, match="owner"):
+            adapter.eject_optical("vm")

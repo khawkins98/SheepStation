@@ -391,8 +391,9 @@ e2e-siliconsheep-import: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_siliconsheep_import.py $(E2E_SILICONSHEEP_IMPORT_ARGS)
 
+# The native console owner can delegate optical commands only to a ui-test package.
 e2e-siliconsheep-optical: build-ss e2e/.venv/.installed
-	cd ../SheepStation && pnpm build
+	cd ../SheepStation && pnpm build:ui-test:app
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_siliconsheep_optical.py $(E2E_SILICONSHEEP_OPTICAL_ARGS)
 
 e2e-software-stage: build-ss e2e/.venv/.installed
@@ -412,12 +413,12 @@ e2e-siliconsheep-removable-import: build-ss e2e/.venv/.installed
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_siliconsheep_exchange_disk.py --attachment imported $(E2E_SILICONSHEEP_REMOVABLE_IMPORT_ARGS)
 
 # Legacy combined-disk compatibility acceptance (#475): builds the .app, creates an isolated VM
-# library, drives a fresh 9.2.2 install over the shared VNC/UIDUMP API, swaps p6/p7 through the
+# library, drives a fresh 9.2.2 install over the native console and UIDump, swaps p6/p7 through the
 # production Mark-as-Installed path, proves guest-visible runtime optical insert/eject, then proves
 # target boot -> two same-PID Restarts -> shutdown.
 e2e-siliconsheep-combined-compat: build-ss e2e/.venv/.installed
-	cd ../SheepStation && pnpm build
-	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_siliconsheep_install.py
+	cd ../SheepStation && pnpm build:ui-test:app
+	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_siliconsheep_install.py $(E2E_SILICONSHEEP_COMBINED_ARGS)
 
 e2e-bench: build-ss e2e/.venv/.installed
 	cd e2e && $(NS_E2E_ADMIT_EXCLUSIVE) .venv/bin/python run_benchmark.py

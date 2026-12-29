@@ -54,3 +54,24 @@ def test_s3_reconnects_before_driving_second_probe(monkeypatch, tmp_path):
             leg_dir=tmp_path, expected_bin={},
         )
     assert seen == [(old, old), (new, new)]
+
+
+@pytest.mark.parametrize("channel", ["rgb24", "raw32"])
+@pytest.mark.parametrize("tag", [*w3.QD_STAGE_ORACLES, "pixel_digest"])
+def test_w3_checks_geometry_and_later_pixels_independently(tag, channel):
+    stages = {
+        "SUITE_8_BOUNDARY_GEOMETRY": ("0xd999066ab988a4e6", "0x8277479055a4708a"),
+        "SUITE_9_THRESHOLD_63_64_65": ("0x826374cba378bd82", "0x80d5b79a094fa3b6"),
+        "SUITE_10_COLORED_XOR_FALLBACK": ("0x9779774f7ed5c71e", "0xfbfe4e67020b8b72"),
+    }
+    parsed = {
+        "stages": {k: dict(rgb24=r, raw32=b) for k, (r, b) in stages.items()},
+        "pixel_digest": dict(rgb24="0x9779774f7ed5c71e", raw32="0xfbfe4e67020b8b72"),
+        "odd_stride_digest": dict.fromkeys(("rgb24", "raw32"), w3.EXPECTED_QD_ODD_STRIDE),
+        "offscreen_big32_digest": dict.fromkeys(("rgb24", "raw32"), w3.EXPECTED_QD_BIG32),
+    }
+    w3.assert_bit_exact_qd_oracle(parsed)
+    target = parsed["pixel_digest"] if tag == "pixel_digest" else parsed["stages"][tag]
+    target[channel] = hex(int(target[channel], 16) ^ 1)
+    with pytest.raises(RuntimeError, match="mismatch"):
+        w3.assert_bit_exact_qd_oracle(parsed)

@@ -30,10 +30,10 @@ from sse2e import (
     newworld,
     session,
     shutdown_wait,
-    siliconsheep,
     uidump,
     vnc as vnc_driver,
 )
+from sse2e.acceptance_error import AcceptanceError
 from sse2e.vnc import Vnc
 
 
@@ -99,7 +99,7 @@ def boot_volume_name(system_disk: Path) -> str:
         or not verdict.volume_name
         or "\x00" in verdict.volume_name
     ):
-        raise siliconsheep.AcceptanceError(
+        raise AcceptanceError(
             "managed disk did not expose one qualified Mac OS 9.2.2 HFS volume name"
         )
     return verdict.volume_name
@@ -160,7 +160,7 @@ def _finder_shutdown_select(
             if time.monotonic() >= settle_until:
                 break
             time.sleep(0.05)
-    raise siliconsheep.AcceptanceError(
+    raise AcceptanceError(
         f"Finder Shut Down never took effect after {attempts} selection(s) in {timeout:.0f}s"
     )
 

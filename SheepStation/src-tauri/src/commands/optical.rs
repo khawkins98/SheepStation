@@ -176,10 +176,28 @@ impl SessionOpticalOwner<'_> {
     }
 }
 
+pub(crate) trait OpticalDrive {
+    fn stats(&mut self) -> Result<String, String>;
+    fn insert(&mut self, path: &str) -> Result<String, String>;
+    fn eject(&mut self) -> Result<String, String>;
+}
+
+impl OpticalDrive for rpc_client::RpcClient {
+    fn stats(&mut self) -> Result<String, String> {
+        self.invoke_get_string(rpc_client::METHOD_GET_STATS)
+    }
+    fn insert(&mut self, path: &str) -> Result<String, String> {
+        self.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, path)
+    }
+    fn eject(&mut self) -> Result<String, String> {
+        self.invoke_get_string(rpc_client::METHOD_OPTICAL_EJECT)
+    }
+}
+
 pub(crate) fn insert_runtime_optical_impl(
     id: &str,
     path: &str,
-    mut rpc: Option<&mut rpc_client::RpcClient>,
+    mut rpc: Option<&mut dyn OpticalDrive>,
     live_rom: Option<&vm::MediaRom>,
     guard: Option<OpticalGuard<'_>>,
     session_owner: Option<SessionOpticalOwner<'_>>,
@@ -232,10 +250,10 @@ pub(crate) fn insert_runtime_optical_impl(
     if let Some(client) = rpc.as_deref_mut() {
         live_optical_preflight(
             guard,
-            || optical_system_reads(&client.invoke_get_string(rpc_client::METHOD_GET_STATS)?),
+            || optical_system_reads(&client.stats()?),
             validate,
         )?;
-        let response = client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, &path)?;
+        let response = client.insert(path)?;
         optical_rpc_status(&response)?;
     } else {
         validate()?;
@@ -745,12 +763,12 @@ pub async fn eject_runtime_optical(
 }
 
 pub(crate) fn rollback_runtime_optical_guest(
-    client: &mut rpc_client::RpcClient,
+    client: &mut dyn OpticalDrive,
     previous: Option<&str>,
 ) -> Result<String, String> {
     let response = match previous {
-        Some(path) => client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, path)?,
-        None => client.invoke_get_string(rpc_client::METHOD_OPTICAL_EJECT)?,
+        Some(path) => client.insert(path)?,
+        None => client.eject()?,
     };
     optical_rpc_status(&response)?;
     Ok("The live drive was restored to its previous state".to_string())
@@ -758,14 +776,14 @@ pub(crate) fn rollback_runtime_optical_guest(
 
 pub(crate) fn eject_runtime_optical_impl(
     id: &str,
-    mut rpc: Option<&mut rpc_client::RpcClient>,
+    mut rpc: Option<&mut dyn OpticalDrive>,
 ) -> Result<VmProfile, String> {
     let profile = vm::get_profile(&id)?;
     if profile.runtime_optical_media.is_none() {
         return Ok(profile);
     }
     if let Some(client) = rpc.as_deref_mut() {
-        let response = client.invoke_get_string(rpc_client::METHOD_OPTICAL_EJECT)?;
+        let response = client.eject()?;
         optical_rpc_status(&response)?;
     }
     match vm::set_runtime_optical_media(&id, None) {

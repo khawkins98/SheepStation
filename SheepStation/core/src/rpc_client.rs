@@ -807,6 +807,20 @@ impl RpcClient {
         RpcClient { stream }
     }
 
+    /// The test harness owns the managed console. Reopening its connection
+    /// in an acceptance subprocess would present a different peer PID.
+    #[cfg(feature = "ui-test")]
+    pub fn from_console_owner(stream: UnixStream) -> Result<Self, String> {
+        stream.set_read_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+        Ok(Self { stream })
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub fn read_owner_reply(&mut self, method: i32) -> Result<String, String> {
+        self.read_string_reply_typed(method).map_err(|e| e.to_string())
+    }
+
     pub fn connect(socket_path: &str) -> Result<Self, String> {
         let path = Path::new(socket_path);
         let stream = UnixStream::connect(path).map_err(|e| format!("RPC connect failed: {}", e))?;
@@ -2300,6 +2314,17 @@ fn next_volume_request_id() -> Result<i32, String> {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn optical_owner_rejects_empty_or_refused_replies() {
+        for marker in [RPC_MESSAGE_ACK, RPC_MESSAGE_FAILURE] {
+            let (mut engine, owner) = UnixStream::pair().unwrap();
+            let mut client = RpcClient::from_console_owner(owner).unwrap();
+            engine.write_all(&marker.to_be_bytes()).unwrap();
+            assert!(client.read_owner_reply(METHOD_OPTICAL_EJECT).is_err());
+        }
+    }
 
     fn invoke_with_response(response: Vec<i32>) -> Vec<i32> {
         let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
