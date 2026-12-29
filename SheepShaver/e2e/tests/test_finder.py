@@ -847,6 +847,18 @@ def test_quit_to_finder_tolerates_transient_zero_button_progress_modal(tmp_path)
     assert driver.driver_actions == [("driver.key", "super-q")]
 
 
+def test_close_to_desktop_preserves_standalone_snapshot_source_for_focus():
+    # Coexistence supplies a console and callback without a driver or session.
+    snap = _snap([_desktop_win()])
+    console = FakeVnc()
+    result = finder.close_to_desktop(
+        None, snapshot_fn=lambda **kwargs: snap, vnc=console, focus_desktop=True,
+    )
+    assert result is snap
+    assert console.geometry == (640, 480)
+    assert console.events == [("click", *finder.safe_click_point(snap, snap.windows[0]))]
+
+
 def test_finder_click_window_standalone_and_with_strict_driver():
     low_win = _win("Folder", index=0, bounds=(40, 40, 300, 240))
     desk = _desktop_win(index=1, active=False)

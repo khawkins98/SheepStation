@@ -1,5 +1,28 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+
+// Direct launches publish the actual ATA backends in the owned boot log.
+// A slot's "launch" file is absent on this route.
+export function checkUnclassicDisks(log: string, system: string, apps: string): void {
+  for (const [label, disk] of [["backend", system], ["slave backend", apps]]) {
+    const prefix = `[ATA] ${label}: `;
+    const records = log.split("\n").filter(line => line.startsWith(prefix));
+    if (records.length !== 1 || !records[0].startsWith(prefix + disk + " (")
+        || !/^ \(\d+ sectors, read-write\)$/.test(records[0].slice(prefix.length + disk.length))) {
+      throw new Error(`Unexpected UnClassic ATA ${label}`);
+    }
+  }
+}
+
+// Match unclassic_mac::runtime_dir, including the macOS sockaddr_un byte limit.
+export function unclassicRuntimeDir(vmDir: string): string {
+  const home = fs.realpathSync(vmDir);
+  const direct = path.join(home, "unclassic");
+  if (Buffer.byteLength(path.join(direct, "uc3")) <= 103) return direct;
+  const digest = createHash("sha256").update(home).digest("hex").slice(0, 16);
+  return path.join(fs.realpathSync("/tmp"), `uc-vm-${process.geteuid!()}-${digest}`);
+}
 
 interface LiveProcess {
   pid: number;
