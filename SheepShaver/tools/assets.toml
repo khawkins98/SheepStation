@@ -497,6 +497,8 @@ Supply a clean universal Mac OS 9.2.2 install on a 2 GiB volume named 'untitled'
 Finder duplicate counts 1,855 items, so another install is a different workload.
 sha256 3b63ae2035e5457261e5d03cc007b90b8e68b0512c9b1225546857464be88253.
 The maintainer keeps a zstd copy in the private asset store as macos922-import-source-zst.
+Single-HFS sheep boot --system lanes (e2e-hilite-persistence, e2e-nvram) also require this image
+because automatic ROM discovery refuses multi-HFS disk-ref-922.
 SheepShaver/e2e/run_bench_suite.py clones it per run and never writes to it."""
 
 [assets.disk-ref-922]
@@ -521,7 +523,8 @@ Desktop shortcuts (Benchmarks, Games, Quake 3 Demo, Adobe Photoshop 7.0, AppleWo
 The maintainer keeps a zstd copy in the private asset store as macos922-ref-20261229-zst.
 Supersedes the per-suite derived disks (disk-bench-macbench5, disk-bench-apps, and default
 references to macos922-games-installed / macos922-productivity-photoshop701-appleworks62) for
-new runs; disk-bench-clean stays for startup and finder-copy (1,855 System Folder items)."""
+new runs; disk-bench-clean stays for startup, finder-copy (1,855 System Folder items), and
+single-HFS sheep boot --system lanes (e2e-hilite-persistence, e2e-nvram)."""
 
 [assets.disc-gltron-070]
 role = "GLTron 0.70 stock DMG for hosted OpenGL verification"

@@ -95,7 +95,8 @@ Installed-disk Mac OS 9.2.2 suites use a two-image layout pinned in
 [`SheepShaver/tools/assets.toml`](../SheepShaver/tools/assets.toml): `disk-ref-922`
 (`macos922-ref-20261229.dsk`) holds apps, benchmarks, OpenGL, Quake 3 Demo, and `p8..p11` games
 partitions, while `disk-bench-clean` (`macos922-import-source.dsk`) stays separate for `startup`,
-`finder-copy`, and clean-install checks. See
+`finder-copy`, clean-install, and single-HFS `sheep boot --system` lanes (`e2e-hilite-persistence`,
+`e2e-nvram`). See
 [Mac OS 9.2.2 reference test images](../SheepShaver/e2e/README.md#mac-os-922-reference-test-images-two-image-layout)
 and run `SheepShaver/tools/sheep doctor` to verify which image each lane resolves.
 
@@ -201,6 +202,10 @@ stores and Reset PRAM. It is the "native NVRAM product regression" gate in
 ```sh
 NVRAM_SYSTEM=<installed universal 9.2.2 disk> tools/gates.sh nvram
 ```
+
+`NVRAM_SYSTEM` must be a single-HFS 9.2.2 disk such as `macos922-import-source.dsk`
+(`disk-bench-clean`), because `sheep boot --system` automatic ROM discovery refuses multi-HFS
+`macos922-ref-20261229.dsk` (`disk-ref-922`).
 
 Add `NVRAM_ARGS="--backend app"` to create and launch through the production app. Use
 `NVRAM_ARGS="--stages health green"` for a quick subset. Details follow.

@@ -440,7 +440,10 @@ run (`cp -c`, ensuring owner-write permission on the clone) and never opens the 
   (`Benchmarks`, `Games`, `Quake 3 Demo`, `Adobe Photoshop 7.0`, `AppleWorks 6`, `iMovie`).
 - **`disk-bench-clean` (`macos922-import-source.dsk`, 2 GiB):** the clean baseline kept separate on
   stock Apple wallpaper so `startup`, `finder-copy` (1,855 System Folder items), and clean-install
-  checks match their published baseline.
+  checks match their published baseline. Lanes using `sheep boot --system` automatic ROM discovery
+  (`e2e-hilite-persistence`, `e2e-nvram` / `tools/gates.sh nvram`) also require this single-HFS
+  image because `disk-ref-922` carries 5 `Apple_HFS` partitions (`p6` and `p8..p11`), which ROM
+  discovery refuses fail-closed as ambiguous.
 
 Run `SheepShaver/tools/sheep doctor` (or `sheep resolve disk-ref-922`) to verify local staging.
 Override defaults with `NS_SHEEP_DISK_REF_922`, `NS_SHEEP_DISK_APPS_922`, `NS_E2E_APPS922_DISK`,

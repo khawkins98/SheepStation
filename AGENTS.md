@@ -155,7 +155,9 @@ Maintainer two-image Mac OS 9.2.2 test layout (optional; cloned per run):
                                             #   `SheepStation Reference`, 6 Desktop shortcuts)
   HD:  macos922-import-source.dsk           # [disk-bench-clean]: clean 2 GiB baseline (stock
                                             #   wallpaper, 1,855 System Folder items) for startup,
-                                            #   finder-copy, and clean-install checks
+                                            #   finder-copy, clean-install, and single-HFS
+                                            #   sheep boot --system lanes (e2e-hilite-persistence,
+                                            #   e2e-nvram)
 
 Advanced / diagnostic (best effort; name profile explicitly):
   ROM: 2001-12-19 - Mac OS ROM 9.0.1.rom    # [rom-newworld] v02.27 dev/perf baseline
