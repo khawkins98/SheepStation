@@ -2539,7 +2539,6 @@ def _run_s5_disc_exchange_leg(
         "NS_OPENGL_SPIKE": "0",
         "NS_DYNAMIC_RESIZE": "1",
         "NS_UI_AUTH": "1",
-        "NS_UI_DIALOG_TEXT": "1",
         "NS_RTC_EPOCH": "3879871200",
         "NS_M18_GUEST_VM_OFF": "0",
         "NS_M18_ATAPI_DEVICE": "1",
