@@ -1495,6 +1495,216 @@ static Boolean run_suite_10_colored_xor_fallback(WindowPtr win,
     return all_ok;
 }
 
+/*
+ * Suite 11: the screen in Thousands (NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT).
+ * Every line it logs must match the unaccelerated arm. It leaves the 32-bit suites'
+ * digests alone: they are taken before the depth changes, and main() restores it.
+ */
+static void log_depth16(TbLog *log, const char *step, const uint8_t *origin16,
+                        uint32_t stride, uint64_t *running)
+{
+    uint64_t h = digest_buffer_16(origin16, stride, kWinW, kWinH);
+    *running = fnv1a_u32(fnv1a_u32(*running, (uint32_t)(h >> 32)), (uint32_t)h);
+    tb_log_line(log, "DEPTH16_STEP %s raw16=0x%08lx%08lx", step,
+                (unsigned long)(h >> 32), (unsigned long)(h & 0xffffffffu));
+}
+
+static void color16(uint32_t rgb, Boolean fore)
+{
+    RGBColor c;
+    rgb_from_u24(rgb, &c);
+    if (fore) RGBForeColor(&c); else RGBBackColor(&c);
+}
+
+static Boolean run_suite_11_depth16(TbLog *log, WindowPtr win, GDHandle gd)
+{
+    static const short kShift[9][2] = {
+        {0, 0}, {7, 0}, {-7, 0}, {0, 5}, {0, -5}, {3, 9}, {-3, -9}, {11, -4}, {-11, 4}
+    };
+    static const short kModes[4] = { srcOr, srcXor, notSrcCopy, srcBic };
+    Rect full = {0, 0, kWinH, kWinW};
+    Rect inner = {kGuardPx, kGuardPx, kWinH - kGuardPx, kWinW - kGuardPx};
+    Rect gw_b = {0, 0, 180, 241};       /* odd width: rows end on half a word */
+    CGrafPtr saved_port;
+    GDHandle saved_gd;
+    PixMapHandle pm;
+    GWorldPtr gw = NULL, gw32 = NULL;
+    BitMap *bits = &((GrafPtr)win)->portBits;
+    uint8_t *origin16, *base;
+    uint32_t stride, gw_stride, rng = 0x16161616u;
+    uint64_t running = 14695981039346656037ULL, before, mutated;
+    Point pt = {0, 0};
+    uint16_t *px, keep;
+    uint32_t guard16, guard_bad = 0u;
+    Boolean ok;
+    int i, x, y;
+
+    if (SetDepth(gd, 16, 1, 1) != noErr || (*(*gd)->gdPMap)->pixelSize != 16) {
+        tb_log_line(log, "FAIL DEPTH16 set_depth pixelSize=%d",
+                    (int)(*(*gd)->gdPMap)->pixelSize);
+        return false;
+    }
+    SetPort(win);
+    HideCursor();
+    PenNormal();
+    pm = (*gd)->gdPMap;
+    stride = (uint32_t)((*pm)->rowBytes & 0x3FFFu);
+    LocalToGlobal(&pt);
+    origin16 = (uint8_t *)GetPixBaseAddr(pm) +
+               (uint32_t)(pt.v - (*pm)->bounds.top) * stride +
+               (uint32_t)(pt.h - (*pm)->bounds.left) * 2u;
+    tb_log_line(log, "INFO DEPTH16 rowBytes=%lu", (unsigned long)stride);
+
+    if (NewGWorld(&gw, 16, &gw_b, NULL, NULL, 0) != noErr || gw == NULL ||
+        NewGWorld(&gw32, 32, &gw_b, NULL, NULL, 0) != noErr || gw32 == NULL ||
+        !LockPixels(GetGWorldPixMap(gw)) || !LockPixels(GetGWorldPixMap(gw32))) {
+        tb_log_line(log, "FAIL DEPTH16 gworld");
+        if (gw != NULL) DisposeGWorld(gw);
+        if (gw32 != NULL) DisposeGWorld(gw32);
+        ShowCursor();
+        return false;
+    }
+    base = (uint8_t *)GetPixBaseAddr(GetGWorldPixMap(gw));
+    gw_stride = (uint32_t)((*GetGWorldPixMap(gw))->rowBytes & 0x3FFFu);
+
+    ClipRect(&full);
+    color16(kGuardRgb, true);
+    PaintRect(&full);
+    guard16 = ((uint32_t)origin16[0] << 8) | origin16[1];
+    ClipRect(&inner);
+
+    /* Solid fills: odd left edges and widths, both pens, clipping, 63/64/65 px, columns. */
+    for (i = 0; i < 160; ++i) {
+        Rect rc;
+        uint32_t a = xs32(&rng), b = xs32(&rng);
+        rc.left = (short)(a % 500u) - 4;
+        rc.top = (short)((a >> 16) % 320u);
+        rc.right = rc.left + 1 + (short)(b % 97u);
+        rc.bottom = rc.top + 1 + (short)((b >> 16) % 61u);
+        color16(xs32(&rng) & 0xffffffu, true);
+        color16(xs32(&rng) & 0xffffffu, false);
+        switch (i & 3) {
+        case 0: PaintRect(&rc); break;
+        case 1: EraseRect(&rc); break;
+        case 2: FillRect(&rc, &qd.black); break;
+        default: PenMode(notPatCopy); PaintRect(&rc); PenNormal(); break;
+        }
+    }
+    for (i = 0; i < 8; ++i) {
+        static const short kWH[8][2] = {
+            {9, 7}, {8, 8}, {13, 5}, {1, 100}, {2, 100}, {3, 100}, {1, 64}, {64, 1}
+        };
+        Rect rc;
+        rc.left = 21 + i * 53 + (i & 1);
+        rc.top = 40 + i * 3;
+        rc.right = rc.left + kWH[i][0];
+        rc.bottom = rc.top + kWH[i][1];
+        color16(0x00FF8010u + (uint32_t)i * 0x00000A07u, true);
+        PaintRect(&rc);
+    }
+    log_depth16(log, "fills", origin16, stride, &running);
+
+    /* Screen to screen, every overlap direction. */
+    color16(0x000000u, true);
+    color16(0xFFFFFFu, false);
+    for (i = 0; i < 9; ++i) {
+        Rect sr = {60, 61, 201, 262}, dr = sr;
+        OffsetRect(&sr, (short)(i * 17), (short)(i * 5));
+        dr = sr;
+        OffsetRect(&dr, kShift[i][0], kShift[i][1]);
+        CopyBits(bits, bits, &sr, &dr, srcCopy, NULL);
+    }
+    log_depth16(log, "overlap", origin16, stride, &running);
+
+    /* Offscreen: raw pixels with the unused top bit set, then fills and RAM overlap. */
+    for (y = 0; y < 180; ++y) {
+        for (x = 0; x < 241; ++x) {
+            *(uint16_t *)(base + (uint32_t)y * gw_stride + (uint32_t)x * 2u) =
+                (uint16_t)xs32(&rng);
+        }
+    }
+    GetGWorld(&saved_port, &saved_gd);
+    SetGWorld(gw, NULL);
+    ClipRect(&gw_b);
+    {
+        Rect f = {11, 13, 90, 114}, e = {30, 5, 41, 240};
+        color16(0x0040C0E8u, true);
+        PaintRect(&f);
+        color16(0x00C02848u, false);
+        EraseRect(&e);
+        color16(0x000000u, true);
+        color16(0xFFFFFFu, false);
+        for (i = 0; i < 9; ++i) {
+            Rect sr = {20, 21, 150, 200}, dr = sr;
+            OffsetRect(&dr, kShift[i][0], kShift[i][1]);
+            CopyBits((BitMap *)*GetGWorldPixMap(gw), (BitMap *)*GetGWorldPixMap(gw),
+                     &sr, &dr, srcCopy, NULL);
+        }
+    }
+    SetGWorld(gw32, NULL);
+    ClipRect(&gw_b);
+    color16(0x00207850u, true);
+    PaintRect(&gw_b);
+    SetGWorld(saved_port, saved_gd);
+    SetPort(win);
+    color16(0x000000u, true);
+    color16(0xFFFFFFu, false);
+    {
+        Rect a = {0, 0, 121, 201}, b = {31, 33, 152, 234}, c = {150, 251, 271, 452};
+        Rect d = {100, 41, 160, 98}, e = {60, 300, 120, 357};
+        BitMap *off = (BitMap *)*GetGWorldPixMap(gw);
+        CopyBits(off, bits, &a, &b, srcCopy, NULL);     /* RAM to screen */
+        CopyBits(bits, off, &b, &a, srcCopy, NULL);     /* and back */
+        CopyBits(off, bits, &a, &c, srcCopy, NULL);
+        CopyBits((BitMap *)*GetGWorldPixMap(gw32), bits, &d, &e, srcCopy, NULL);
+        log_depth16(log, "offscreen", origin16, stride, &running);
+
+        /* Colorized copies, other modes, scaling and patterns. */
+        color16(0x00D02020u, true);
+        color16(0x0020D0F0u, false);
+        CopyBits(off, bits, &a, &c, srcCopy, NULL);
+        CopyBits(bits, bits, &b, &c, srcCopy, NULL);
+        log_depth16(log, "colorized", origin16, stride, &running);
+        for (i = 0; i < 4; ++i) {
+            OffsetRect(&c, -9, 7);
+            CopyBits(off, bits, &a, &c, kModes[i], NULL);
+        }
+        CopyBits(off, bits, &a, &e, srcCopy, NULL);
+        FillRect(&d, &qd.gray);
+        InvertRect(&e);
+        log_depth16(log, "other_modes", origin16, stride, &running);
+    }
+    before = digest_buffer_16(base, gw_stride, 241, 180);
+    tb_log_line(log, "DEPTH16_STEP gworld raw16=0x%08lx%08lx",
+                (unsigned long)(before >> 32), (unsigned long)(before & 0xffffffffu));
+
+    for (y = 0; y < kWinH; ++y) {
+        for (x = 0; x < kWinW; ++x) {
+            const uint8_t *p = origin16 + (uint32_t)y * stride + (uint32_t)x * 2u;
+            if ((x < kGuardPx || x >= kWinW - kGuardPx || y < kGuardPx ||
+                 y >= kWinH - kGuardPx) &&
+                (((uint32_t)p[0] << 8) | p[1]) != guard16) ++guard_bad;
+        }
+    }
+    /* One changed pixel must change the digest. */
+    before = digest_buffer_16(origin16, stride, kWinW, kWinH);
+    px = (uint16_t *)(origin16 + 170u * stride + 512u);
+    keep = *px;
+    *px = keep ^ 1u;
+    mutated = digest_buffer_16(origin16, stride, kWinW, kWinH);
+    *px = keep;
+    ShowCursor();
+
+    ok = guard_bad == 0u && mutated != before;
+    tb_log_line(log, "%s DEPTH16_DIGEST all=0x%08lx%08lx guard_bad=%lu neg_control=%d",
+                ok ? "PASS" : "FAIL", (unsigned long)(running >> 32),
+                (unsigned long)(running & 0xffffffffu), (unsigned long)guard_bad,
+                (int)(mutated != before));
+    DisposeGWorld(gw);
+    DisposeGWorld(gw32);
+    return ok;
+}
+
 static Boolean commit_stage_digest(TbLog *log, long jpos, const char *tag,
                                    const uint8_t *fb_base, uint32_t stride,
                                    int win_scr_x, int win_scr_y,
@@ -1883,6 +2093,13 @@ int main(void)
                 (unsigned long)digest.samples[5],
                 (unsigned long)digest.samples[6],
                 (unsigned long)digest.samples[7]);
+
+    all_ok = run_suite_11_depth16(&log, win, main_gd) && all_ok;
+    if (SetDepth(main_gd, 32, 1, 1) != noErr) {
+        tb_log_line(&log, "FAIL DEPTH16 restore_32");
+        all_ok = false;
+    }
+    SetPort(win);
 
     tb_log_line(&log, "SUMMARY probe=%s depth=%d mode=%dx%d",
                 all_ok ? "pass" : "fail", depth, scr_w, scr_h);

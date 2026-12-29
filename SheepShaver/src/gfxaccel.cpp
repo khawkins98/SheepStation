@@ -84,6 +84,7 @@ struct NqdActiveFramebuffer {
 	uint32_t width;
 	uint32_t height;
 	uint32_t stride;
+	uint32_t bytes_per_pixel;
 	uint64_t mode_generation;
 };
 
@@ -124,6 +125,10 @@ struct NqdAccelStats {
 	uint64_t pixels_total;
 	uint64_t pixels_fillrect;
 	uint64_t pixels_bitblt;
+
+	uint64_t completed16_fillrect;
+	uint64_t completed16_bitblt;
+	uint64_t pixels16;
 
 	uint64_t draw_fallbacks;
 	uint64_t invalid_requests;
@@ -203,6 +208,15 @@ static NqdForceFallbackMode nqd_force_fallback_mode(void)
 		}
 	}
 	return static_cast<NqdForceFallbackMode>(cached);
+}
+
+// Host fills and copies while the screen is in Thousands. Default off.
+static bool nqd_accel_16bit_enabled(void)
+{
+	static int cached = -1;
+	if (__builtin_expect(cached < 0, 0))
+		cached = MachineEnvFlag("NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT") ? 1 : 0;
+	return cached != 0;
 }
 
 static const char *nqd_force_fallback_name(NqdForceFallbackMode mode)
@@ -308,6 +322,13 @@ static void nqd_2d_exit_report(void)
 	        (unsigned long long)s_stats.shape_declines.other.count,
 	        (unsigned long long)s_stats.shape_declines.other.pixels,
 	        (unsigned long long)s_stats.shape_declines.other.time_ns);
+	fprintf(stderr,
+	        "[SHEEPSTATION-QD2D] depth16 enabled=%d completed={fillrect:%llu,bitblt:%llu} "
+	        "pixels=%llu\n",
+	        nqd_accel_16bit_enabled() ? 1 : 0,
+	        (unsigned long long)s_stats.completed16_fillrect,
+	        (unsigned long long)s_stats.completed16_bitblt,
+	        (unsigned long long)s_stats.pixels16);
 #if NS_ENABLE_DIAGNOSTICS
 	{
 		NQDPatternFillProfile pp = {};
@@ -453,7 +474,7 @@ static bool ensure_resident_bridge_built(void)
 	//   [0x68..0x6f]  accel bitblt draw TVector (8 B)
 	//   [0x70..0x77]  accel fillrect draw TVector (8 B)
 	//   [0x78..    ]  PowerPC instructions
-	uint32_t code[128];
+	uint32_t code[160];
 	unsigned n = 0;
 
 	// 0..15: 8 per-opcode probe entry trampolines (r0 = op, branch to probe_common).
@@ -590,9 +611,10 @@ static bool ensure_resident_bridge_built(void)
 	code[n++] = 0x5509843Eu; // srwi r9,  r8, 16     ; color byte 1
 	code[n++] = 0x550BC23Eu; // srwi r11, r8, 8      ; color byte 2
 	const unsigned fill_row_loop = n;
-	code[n++] = 0x54CCF0BEu; // srwi r12, r6, 2      ; width_pixels
-	code[n++] = 0x7D8903A6u; // mtctr r12
 	code[n++] = 0x7C8A2378u; // mr r10, r4
+	code[n++] = 0x54CCF0BFu; // srwi. r12, r6, 2     ; whole pen words
+	const unsigned beq_fill_tail = n++;              // a 1-pixel 16-bit column has none
+	code[n++] = 0x7D8903A6u; // mtctr r12
 	const unsigned fill_px_loop = n;
 	code[n++] = 0x980A0000u; // stb r0,  0(r10)
 	code[n++] = 0x992A0001u; // stb r9,  1(r10)
@@ -601,6 +623,12 @@ static bool ensure_resident_bridge_built(void)
 	code[n++] = 0x394A0004u; // addi r10, r10, 4
 	code[n] = ppc_bdnz_rel(n, fill_px_loop);
 	++n;
+	const unsigned fill_tail = n;
+	code[beq_fill_tail] = ppc_beq_rel(beq_fill_tail, fill_tail);
+	code[n++] = 0x70CC0002u; // andi. r12, r6, 2     ; odd last 16-bit pixel?
+	code[n++] = 0x4182000Cu; // beq cr0, +12
+	code[n++] = 0x980A0000u; // stb r0, 0(r10)
+	code[n++] = 0x992A0001u; // stb r9, 1(r10)
 	code[n++] = 0x7C842A14u; // add r4, r4, r5       ; dst_row += row_step
 	code[n++] = 0x34E7FFFFu; // addic. r7, r7, -1    ; --row_count
 	code[n] = ppc_bne_rel(n, fill_row_loop);
@@ -771,7 +799,9 @@ static bool nqd_validate_active_framebuffer(NqdActiveFramebuffer *out)
 		return false;
 	}
 	const VideoInfo &vm = VModes[cur_mode];
-	if (vm.viType == DIS_INVALID || vm.viAppleMode != APPLE_32_BIT ||
+	const uint32_t bytes_per_pixel = vm.viAppleMode == APPLE_32_BIT ? 4u :
+		(vm.viAppleMode == APPLE_16_BIT && nqd_accel_16bit_enabled()) ? 2u : 0u;
+	if (vm.viType == DIS_INVALID || bytes_per_pixel == 0 ||
 	    vm.viXsize == 0 || vm.viYsize == 0) {
 		nqd_invalidate_cached_accel_state();
 		return false;
@@ -783,12 +813,13 @@ static bool nqd_validate_active_framebuffer(NqdActiveFramebuffer *out)
 	    screen_base == fb_scanout_base &&
 	    s_cached_fb.width == vm.viXsize &&
 	    s_cached_fb.height == vm.viYsize &&
-	    s_cached_fb.stride == vm.viRowBytes) {
+	    s_cached_fb.stride == vm.viRowBytes &&
+	    s_cached_fb.bytes_per_pixel == bytes_per_pixel) {
 		if (out)
 			*out = s_cached_fb;
 		return true;
 	}
-	const uint64_t min_row_bytes = (uint64_t)vm.viXsize * 4u;
+	const uint64_t min_row_bytes = (uint64_t)vm.viXsize * bytes_per_pixel;
 	if (vm.viRowBytes < min_row_bytes || (vm.viRowBytes & 3u) != 0) {
 		nqd_invalidate_cached_accel_state();
 		return false;
@@ -816,6 +847,7 @@ static bool nqd_validate_active_framebuffer(NqdActiveFramebuffer *out)
 	s_cached_fb.width = vm.viXsize;
 	s_cached_fb.height = vm.viYsize;
 	s_cached_fb.stride = vm.viRowBytes;
+	s_cached_fb.bytes_per_pixel = bytes_per_pixel;
 	s_cached_fb.mode_generation = live_mode_gen;
 	s_cached_fb_mode_gen = live_mode_gen;
 	s_cached_fb_boot_gen = live_boot_gen;
@@ -886,17 +918,17 @@ static NqdSurfaceClass nqd_classify_surface(const NQDRowPlan &plan,
 				*out_invalid_request = true;
 			return NQD_SURFACE_INVALID;
 		}
-		// Check both first and last row against visible [0, fb.width * 4) and [0, fb.height)
+		// Check both first and last row against visible [0, fb.width * bpp) and [0, fb.height)
 		// so padded pitches cannot write past viXsize or wrap across scanlines.
 		const uint32_t first_off = (uint32_t)(low - scan_start);
 		const uint64_t last_row_start = high_end - plan.width_bytes;
 		const uint32_t last_off = (uint32_t)(last_row_start - scan_start);
-		const uint32_t visible_row_bytes = fb.width * 4u;
+		const uint32_t visible_row_bytes = fb.width * fb.bytes_per_pixel;
 		if ((first_off % fb.stride) + plan.width_bytes > visible_row_bytes ||
 		    (last_off % fb.stride) + plan.width_bytes > visible_row_bytes ||
 		    (first_off / fb.stride) >= fb.height ||
 		    (last_off / fb.stride) >= fb.height ||
-		    ((first_off | plan.width_bytes) & 3u) != 0) {
+		    ((first_off | plan.width_bytes) & (fb.bytes_per_pixel - 1u)) != 0) {
 			if (out_invalid_request)
 				*out_invalid_request = true;
 			return NQD_SURFACE_INVALID;
@@ -951,33 +983,8 @@ static bool nqd_driver_ready_for_2d(void)
 	return ReadMacInt32(s_bridge.state_addr + 0u) != 0;
 }
 
-static inline void fill_32bpp_aligned(uint8_t *dest, uint32_t color_host, uint32_t length)
-{
-	if ((reinterpret_cast<uintptr_t>(dest) & 4u) != 0 && length >= 4u) {
-		*reinterpret_cast<uint32_t *>(dest) = color_host;
-		dest += 4u;
-		length -= 4u;
-	}
-	const uint64_t c64 = (((uint64_t)color_host) << 32) | color_host;
-	while (length >= 32u) {
-		uint64_t *d64 = reinterpret_cast<uint64_t *>(dest);
-		d64[0] = c64;
-		d64[1] = c64;
-		d64[2] = c64;
-		d64[3] = c64;
-		dest += 32u;
-		length -= 32u;
-	}
-	while (length >= 8u) {
-		*reinterpret_cast<uint64_t *>(dest) = c64;
-		dest += 8u;
-		length -= 8u;
-	}
-	if (length & 4u)
-		*reinterpret_cast<uint32_t *>(dest) = color_host;
-}
-
-static void fill_32bpp_ram_plan(uint32_t msr, const NQDRowPlan &plan, uint32_t color_be)
+static void fill_solid_ram_plan(uint32_t msr, const NQDRowPlan &plan, uint32_t color_be,
+                                uint32_t bytes_per_pixel)
 {
 	const uint32_t color_host = htonl(color_be);
 	const uint8_t c4[4] = {
@@ -997,8 +1004,9 @@ static void fill_32bpp_ram_plan(uint32_t msr, const NQDRowPlan &plan, uint32_t c
 			const guest_xlate_status_t st =
 				guest_xlate_data(ea, chunk, true, msr, &host, nullptr, nullptr);
 			if (st == GUEST_XLATE_OK && host != nullptr) {
-				if (((reinterpret_cast<uintptr_t>(host) | row_off | chunk) & 3u) == 0) {
-					fill_32bpp_aligned(host, color_host, chunk);
+				if (((reinterpret_cast<uintptr_t>(host) | row_off | chunk) &
+				     (bytes_per_pixel - 1u)) == 0) {
+					NQDFillSolidSpan(host, color_host, chunk);
 				} else {
 					for (uint32_t i = 0; i < chunk; ++i)
 						host[i] = c4[(row_off + i) & 3u];
@@ -1012,9 +1020,9 @@ static void fill_32bpp_ram_plan(uint32_t msr, const NQDRowPlan &plan, uint32_t c
 	}
 }
 
-static void copy_32bpp_mixed_plans(uint32_t msr,
-                                   const NQDRowPlan &src_plan, NqdSurfaceClass src_cls,
-                                   const NQDRowPlan &dst_plan, NqdSurfaceClass dst_cls)
+static void copy_mixed_plans(uint32_t msr,
+                             const NQDRowPlan &src_plan, NqdSurfaceClass src_cls,
+                             const NQDRowPlan &dst_plan, NqdSurfaceClass dst_cls)
 {
 	if (src_cls == NQD_SURFACE_BAR0_FB && dst_cls == NQD_SURFACE_BAR0_FB) {
 		uint8_t *src = Mac2HostAddr(src_plan.first_addr);
@@ -1066,9 +1074,9 @@ static void mark_screen_dirty(const NqdActiveFramebuffer &fb, const NQDRowPlan &
 	uint64_t low = 0, high_end = 0;
 	plan_byte_bounds(dst_plan, &low, &high_end);
 	const uint32_t first_off = (uint32_t)(low - fb.scanout_base);
-	const int x = (int)((first_off % fb.stride) / 4u);
+	const int x = (int)((first_off % fb.stride) / fb.bytes_per_pixel);
 	const int y = (int)(first_off / fb.stride);
-	const int w = (int)(dst_plan.width_bytes / 4u);
+	const int w = (int)(dst_plan.width_bytes / fb.bytes_per_pixel);
 	const int h = (int)dst_plan.row_count;
 	video_set_dirty_area(x, y, w, h);
 }
@@ -1078,6 +1086,7 @@ struct ParsedFillOperation {
 	NQDRowPlan dst_plan;
 	NqdSurfaceClass dst_cls;
 	int32_t dst_row_bytes;
+	uint32_t bytes_per_pixel;
 	uint32_t color_be;
 	uint64_t pixels;
 #if NS_ENABLE_DIAGNOSTICS
@@ -1183,7 +1192,7 @@ static NqdRejectReason parse_fill_operation(uint32_t p, uint32_t msr,
 	const NQDDeclineClass policy = NQDClassifyFillRectPolicy(
 		dst_pixel_type, dst_pixel_size, dst_cmp_count, dst_cmp_size,
 		solid_pat, transfer_mode, pen_mode, width, height,
-		&out->pixels, kMinAccelPixels);
+		&out->pixels, kMinAccelPixels, nqd_accel_16bit_enabled());
 	if (policy != NQD_DECLINE_NONE)
 		return reject_from_policy(policy);
 
@@ -1192,13 +1201,17 @@ static NqdRejectReason parse_fill_operation(uint32_t p, uint32_t msr,
 	const int32_t dst_x = dst_left - bnd_left;
 	const int32_t dst_y = dst_top - bnd_top;
 
-	if (!NQDMakeRowPlan(dst_base, dst_x, dst_y, width, height, 4,
+	const int32_t bytes_per_pixel = dst_pixel_size == 16u ? 2 : 4;
+	if (!NQDMakeRowPlan(dst_base, dst_x, dst_y, width, height, bytes_per_pixel,
 	                    dst_row_bytes, &out->dst_plan))
 		return NQD_REJECT_GEOMETRY;
 
 	out->dst_row_bytes = dst_row_bytes;
 	out->color_be = pen_mode == 8u
 		? read_be32(pb + acclForePen) : read_be32(pb + acclBackPen);
+	out->bytes_per_pixel = (uint32_t)bytes_per_pixel;
+	if (!NQDSolidPenUsable(out->color_be, bytes_per_pixel))
+		return NQD_REJECT_SHAPE;
 	return NQD_REJECT_NONE;
 }
 
@@ -1208,7 +1221,9 @@ static NqdRejectReason check_fill_host_eligibility(uint32_t msr,
 {
 	if (!nqd_driver_ready_for_2d())
 		return NQD_REJECT_INACTIVE;
-	if (!nqd_validate_active_framebuffer(&op->fb))
+	// Only the screen's own depth: offscreen work at another depth stays in the guest.
+	if (!nqd_validate_active_framebuffer(&op->fb) ||
+	    op->fb.bytes_per_pixel != op->bytes_per_pixel)
 		return NQD_REJECT_MODE;
 
 	uint32_t ram_base = 0, ram_size = 0;
@@ -1237,6 +1252,7 @@ struct ParsedBitBltOperation {
 	NqdSurfaceClass dst_cls;
 	int32_t src_row_bytes;
 	int32_t dst_row_bytes;
+	uint32_t bytes_per_pixel;
 	uint64_t pixels;
 };
 
@@ -1282,7 +1298,8 @@ static NqdRejectReason parse_bitblt_operation(uint32_t p, uint32_t msr,
 		src_pixel_type, src_pixel_size, src_cmp_count, src_cmp_size,
 		dst_pixel_type, dst_pixel_size, dst_cmp_count, dst_cmp_size,
 		simple_shape, route_count, transfer_mode,
-		src_w, src_h, dst_w, dst_h, &out->pixels, kMinAccelPixels);
+		src_w, src_h, dst_w, dst_h, &out->pixels, kMinAccelPixels,
+		nqd_accel_16bit_enabled());
 	if (policy != NQD_DECLINE_NONE)
 		return reject_from_policy(policy);
 
@@ -1296,13 +1313,15 @@ static NqdRejectReason parse_bitblt_operation(uint32_t p, uint32_t msr,
 	const uint32_t dst_base = read_be32(pb + acclDestBaseAddr);
 	const int32_t dst_row_bytes = (int32_t)read_be32(pb + acclDestRowBytes);
 
+	const int32_t bytes_per_pixel = dst_pixel_size == 16u ? 2 : 4;
 	if (!NQDMakeBitBltPlans(src_base, src_left - src_bnd_left, src_top - src_bnd_top,
 	                        src_row_bytes, dst_base, dst_left - dst_bnd_left,
 	                        dst_top - dst_bnd_top, dst_row_bytes,
-	                        dst_w, dst_h, 4, &out->src_plan, &out->dst_plan) ||
+	                        dst_w, dst_h, bytes_per_pixel, &out->src_plan, &out->dst_plan) ||
 	    !NQDPlanOverlapTraversalSafe(out->src_plan, out->dst_plan))
 		return NQD_REJECT_GEOMETRY;
 
+	out->bytes_per_pixel = (uint32_t)bytes_per_pixel;
 	out->src_row_bytes = src_row_bytes;
 	out->dst_row_bytes = dst_row_bytes;
 	return NQD_REJECT_NONE;
@@ -1314,7 +1333,9 @@ static NqdRejectReason check_bitblt_host_eligibility(uint32_t msr,
 {
 	if (!nqd_driver_ready_for_2d())
 		return NQD_REJECT_INACTIVE;
-	if (!nqd_validate_active_framebuffer(&op->fb))
+	// Only the screen's own depth: offscreen work at another depth stays in the guest.
+	if (!nqd_validate_active_framebuffer(&op->fb) ||
+	    op->fb.bytes_per_pixel != op->bytes_per_pixel)
 		return NQD_REJECT_MODE;
 
 	uint32_t ram_base = 0, ram_size = 0;
@@ -1594,10 +1615,11 @@ void NQDOnNativeDriverIO(uint32 import_table, uint32 command_code,
 		fprintf(stderr,
 		        "[SHEEPSTATION-QD2D] ndrv_armed table=0x%08x bridge=0x%08x "
 		        "trigger_cmd=%u trigger_kind=%u generation=%u "
-		        "ops=[bitblt32,fillrect32] min_pixels=%llu fallback_test=%s\n",
+		        "ops=[bitblt32,fillrect32%s] min_pixels=%llu fallback_test=%s\n",
 		        (unsigned)import_table, (unsigned)s_bridge.state_addr,
 		        (unsigned)command_code, (unsigned)command_kind,
 		        (unsigned)s_armed_generation,
+		        nqd_accel_16bit_enabled() ? ",bitblt16,fillrect16" : "",
 		        (unsigned long long)kMinAccelPixels,
 		        nqd_force_fallback_name(nqd_force_fallback_mode()));
 		fflush(stderr);
@@ -1767,18 +1789,22 @@ bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 		const uint32_t color_host = htonl(op.color_be);
 		uint8_t *dest = Mac2HostAddr(op.dst_plan.first_addr);
 		for (int32_t r = 0; r < op.dst_plan.row_count; ++r) {
-			fill_32bpp_aligned(dest, color_host, op.dst_plan.width_bytes);
+			NQDFillSolidSpan(dest, color_host, op.dst_plan.width_bytes);
 			dest += op.dst_plan.row_step;
 		}
 		mark_screen_dirty(op.fb, op.dst_plan);
 	} else {
-		fill_32bpp_ram_plan(msr, op.dst_plan, op.color_be);
+		fill_solid_ram_plan(msr, op.dst_plan, op.color_be, op.fb.bytes_per_pixel);
 	}
 
 	{
 		NQD_PROFILE_LOCK();
 		++s_stats.completed_total;
 		++s_stats.completed_fillrect;
+		if (op.bytes_per_pixel == 2u) {
+			++s_stats.completed16_fillrect;
+			s_stats.pixels16 += op.pixels;
+		}
 		s_stats.pixels_total += op.pixels;
 		s_stats.pixels_fillrect += op.pixels;
 	}
@@ -1894,7 +1920,7 @@ bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 	if (VideoDisplayModeGeneration() != expected_mode_gen)
 		return trigger_guest_fallback(NQD_REJECT_MODE, false);
 
-	copy_32bpp_mixed_plans(msr, op.src_plan, op.src_cls, op.dst_plan, op.dst_cls);
+	copy_mixed_plans(msr, op.src_plan, op.src_cls, op.dst_plan, op.dst_cls);
 	if (op.dst_cls == NQD_SURFACE_BAR0_FB)
 		mark_screen_dirty(op.fb, op.dst_plan);
 
@@ -1902,6 +1928,10 @@ bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 		NQD_PROFILE_LOCK();
 		++s_stats.completed_total;
 		++s_stats.completed_bitblt;
+		if (op.bytes_per_pixel == 2u) {
+			++s_stats.completed16_bitblt;
+			s_stats.pixels16 += op.pixels;
+		}
 		s_stats.pixels_total += op.pixels;
 		s_stats.pixels_bitblt += op.pixels;
 	}

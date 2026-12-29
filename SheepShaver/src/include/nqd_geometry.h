@@ -281,8 +281,8 @@ static inline bool NQDCopyPlannedRows(uint8_t *src, uint8_t *dst,
 	return true;
 }
 
-// Minimum pixel area for bounded 32-bit QuickDraw 2D host admission (64 px =
-// 256 bytes at 32 bpp). Shared between gfxaccel.cpp and standalone unit tests
+// Minimum pixel area for bounded QuickDraw 2D host admission (64 px = 256 bytes
+// at 32 bpp, 128 at 16 bpp). Shared between gfxaccel.cpp and standalone unit tests
 // so threshold contracts (63 decline, 64/65 admit) cannot drift.
 static const uint64_t kNQDMinAccelPixels = 64u;
 
@@ -562,19 +562,70 @@ static inline bool NQDPatternFillProfileDelta(
 	return true;
 }
 
+// Bytes per pixel of a direct-colour QuickDraw surface the host may draw, else 0.
+// 16-bit (xRGB 1555) is separate from 32-bit because it has its own off switch.
+// 15-bit, 5-6-5 and indexed surfaces stay in guest QuickDraw.
+static inline int32_t NQDDirectBytesPerPixel(uint32_t pixel_type,
+	uint32_t pixel_size, uint32_t cmp_count, uint32_t cmp_size, bool allow_16bit)
+{
+	if (pixel_type != 16u)
+		return 0;
+	if (pixel_size == 32u && (cmp_count == 3u || cmp_count == 4u) && cmp_size == 8u)
+		return 4;
+	if (allow_16bit && pixel_size == 16u && cmp_count == 3u && cmp_size == 5u)
+		return 2;
+	return 0;
+}
+
+// QuickDraw stores a 16-bit pen as the same pixel in both halves of the word. The
+// fill writes that word as is, so any other word (a two-pixel pattern) must decline.
+static inline bool NQDSolidPenUsable(uint32_t pen, int32_t bytes_per_pixel)
+{
+	return bytes_per_pixel != 2 || (pen >> 16) == (pen & 0xffffu);
+}
+
+// Write a solid pen word over `length` bytes. `pen_host` is the pen in guest byte
+// order. A 2-byte-aligned start or an odd pixel count is only valid for a 16-bit pen
+// (equal halves); 32-bit callers always pass 4-byte-aligned spans.
+static inline void NQDFillSolidSpan(uint8_t *dest, uint32_t pen_host, uint32_t length)
+{
+	const uint64_t pen64 = ((uint64_t)pen_host << 32) | pen_host;
+	if (((uintptr_t)dest & 2u) != 0 && length >= 2u) {
+		memcpy(dest, &pen_host, 2u);
+		dest += 2u;
+		length -= 2u;
+	}
+	if (((uintptr_t)dest & 4u) != 0 && length >= 4u) {
+		memcpy(dest, &pen_host, 4u);
+		dest += 4u;
+		length -= 4u;
+	}
+	while (length >= 8u) {
+		memcpy(dest, &pen64, 8u);
+		dest += 8u;
+		length -= 8u;
+	}
+	if (length & 4u) {
+		memcpy(dest, &pen_host, 4u);
+		dest += 4u;
+	}
+	if (length & 2u)
+		memcpy(dest, &pen_host, 2u);
+}
+
 static inline NQDDeclineClass NQDClassifyFillRectPolicy(
 	uint32_t dst_pixel_type, uint32_t dst_pixel_size,
 	uint32_t dst_cmp_count, uint32_t dst_cmp_size,
 	uint32_t solid_pat, uint32_t transfer_mode, uint32_t pen_mode,
 	int32_t width, int32_t height, uint64_t *out_pixels,
-	uint64_t min_pixels = kNQDMinAccelPixels)
+	uint64_t min_pixels = kNQDMinAccelPixels, bool allow_16bit = false)
 {
 	const uint64_t pixels = (width > 0 && height > 0)
 		? (uint64_t)(uint32_t)width * (uint64_t)(uint32_t)height : 0u;
 	if (out_pixels)
 		*out_pixels = pixels;
-	if (dst_pixel_size != 32u || dst_pixel_type != 16u ||
-	    (dst_cmp_count != 3u && dst_cmp_count != 4u) || dst_cmp_size != 8u)
+	if (NQDDirectBytesPerPixel(dst_pixel_type, dst_pixel_size,
+	                           dst_cmp_count, dst_cmp_size, allow_16bit) == 0)
 		return NQD_DECLINE_DEPTH;
 	if (solid_pat == 0u)
 		return NQD_DECLINE_SHAPE;
@@ -594,17 +645,17 @@ static inline NQDDeclineClass NQDClassifyBitBltPolicy(
 	uint32_t dst_cmp_count, uint32_t dst_cmp_size,
 	bool simple_shape, int32_t route_count, int32_t transfer_mode,
 	int32_t src_w, int32_t src_h, int32_t dst_w, int32_t dst_h,
-	uint64_t *out_pixels, uint64_t min_pixels = kNQDMinAccelPixels)
+	uint64_t *out_pixels, uint64_t min_pixels = kNQDMinAccelPixels,
+	bool allow_16bit = false)
 {
 	const uint64_t pixels = (dst_w > 0 && dst_h > 0)
 		? (uint64_t)(uint32_t)dst_w * (uint64_t)(uint32_t)dst_h : 0u;
 	if (out_pixels)
 		*out_pixels = pixels;
-	if (src_pixel_size != 32u || dst_pixel_size != 32u ||
-	    src_pixel_type != 16u || dst_pixel_type != 16u ||
-	    (src_cmp_count != 3u && src_cmp_count != 4u) ||
-	    src_cmp_count != dst_cmp_count ||
-	    src_cmp_size != 8u || dst_cmp_size != 8u)
+	if (NQDDirectBytesPerPixel(src_pixel_type, src_pixel_size,
+	                           src_cmp_count, src_cmp_size, allow_16bit) == 0 ||
+	    src_pixel_type != dst_pixel_type || src_pixel_size != dst_pixel_size ||
+	    src_cmp_count != dst_cmp_count || src_cmp_size != dst_cmp_size)
 		return NQD_DECLINE_DEPTH;
 	if (!simple_shape || route_count <= 0)
 		return NQD_DECLINE_SHAPE;
