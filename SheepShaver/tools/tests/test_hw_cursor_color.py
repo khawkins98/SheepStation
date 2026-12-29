@@ -860,7 +860,10 @@ static bool VideoSaveNdrvSnapshotState(uint8 *, size_t, size_t *out) { *out = 0;
 static bool VideoLoadNdrvSnapshotState(const uint8 *, size_t) { return true; }
 static bool VideoSwitchToCurrentModeForSnapshot() { return true; }
 static void video_set_palette() {}
-static void video_set_gamma(int) {}
+static unsigned g_gamma_calls = 0;
+static void video_set_gamma(int) { g_gamma_calls++; }
+static std::string g_adapter = "sheepstation";
+static std::string ActiveRuntimeGraphicsAdapter() { return g_adapter; }
 static bool video_can_change_cursor() { return true; }
 static uint32 g_snapshot_set_cursor_calls = 0;
 static void video_set_cursor() { g_snapshot_set_cursor_calls++; }
@@ -967,6 +970,15 @@ int main() {
     TlvSection bad_sec(SectionId::kHleDrivers, 1u, bad_bytes);
     assert(!RestoreHleDriversSection(bad_sec, &emu_split, &s1_armed, &s1a_tail, nullptr, &err));
     assert(MacCursorImage.width == 32 && MacCursorImage.hot_x == 27);
+
+    // 4. ATI guest drivers never fill mac_gamma. Publishing the empty table on restore
+    // turned the window black (#314).
+    for (const char *adapter : {"default", "sheepstation", "rage128", "r100"}) {
+        g_adapter = adapter;
+        g_gamma_calls = 0;
+        assert(RestoreHleDriversSection(l4_sec, &emu_split, &s1_armed, &s1a_tail, nullptr, &err));
+        assert(g_gamma_calls == (g_adapter == "rage128" || g_adapter == "r100" ? 0u : 1u));
+    }
 
     std::printf("PASS snapshot_cursor_compat\n");
     return 0;

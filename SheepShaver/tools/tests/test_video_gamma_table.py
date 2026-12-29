@@ -165,25 +165,9 @@ class GammaTable(unittest.TestCase):
         r = run_harness(braced('video.cpp', 'regamma_indexed_palette'), REGAMMA)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_set_entries_records_each_color_before_and_after_gamma(self):
-        """Indexed and sequential forms alike, or a gamma-only fade skips their entries."""
-        text = (SRC / 'video.cpp').read_text(errors='replace')
-        arm = text[text.index('// Set palette\n'):text.index('case cscSetGamma: {')]
-        for branch in (arm[:arm.index('// Sequential')], arm[arm.index('// Sequential'):]):
-            order = [branch.index(t) for t in (
-                'luminanceMapping', 'pal_source[entry].red = red;', 'pal_source[entry].green = green;',
-                'pal_source[entry].blue = blue;', 'if (do_gamma)', '(*d_pal).blue = blue;',
-                'pal_applied[entry] = *d_pal;', 'pal_known[entry] = true;')]
-            self.assertEqual(order, sorted(order))
-
     def test_curve_covers_every_depth_and_ramp_only_direct_ones(self):
         r = run_harness(braced('SDL/video_sdl3.cpp', 'apply_gamma_ramp_locked'), SELECT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def test_snapshot_restore_skips_the_empty_ati_table(self):
-        text = (SRC / 'Unix/vm_snapshot_runtime.cpp').read_text()
-        self.assertRegex(text, r'adapter != "r100" && adapter != "rage128"\)\s*video_set_gamma\(256\);')
-        self.assertEqual(text.count('video_set_gamma('), 1)
 
     def test_reading_the_offset_constant_is_caught(self):
         good = 'csSave->gammaTable + gFormulaData + formula_size;'

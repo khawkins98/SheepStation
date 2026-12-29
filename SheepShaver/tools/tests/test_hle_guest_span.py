@@ -2657,7 +2657,8 @@ static bool g_pal_updated = false;
 static unsigned g_memcpy_calls = 0;
 
 struct rgb_color { uint8 red, green, blue, alpha; };
-static rgb_color mac_pal[256];
+static rgb_color mac_pal[256], pal_source[256], pal_applied[256];
+static bool pal_known[256];
 static uint8 g_pal_canary[64];
 struct VideoInfo { uint32 viAppleMode; };
 static VideoInfo VModes[1] = {{ APPLE_8_BIT }};
@@ -2797,6 +2798,20 @@ int main() {
     assert(mac_pal[255].red == (0x11 ^ 0x01) &&
            mac_pal[255].green == (0x22 ^ 0x02) &&
            mac_pal[255].blue == (0x33 ^ 0x04));
+
+    // 4. Sequential and indexed forms both record each entry before and after gamma, so a
+    // gamma-only fade can redo it (#314).
+    WriteMacInt16(param + csStart, 0xffff);
+    WriteMacInt16(param + csCount, 0);
+    assert(run_set_entries(param, &save) == noErr);
+    const int entries[] = {0, 255};
+    for (int entry : entries) {
+        assert(pal_known[entry]);
+        assert(pal_source[entry].red == 0x11 && pal_source[entry].green == 0x22 &&
+               pal_source[entry].blue == 0x33);
+        assert(std::memcmp(&pal_applied[entry], &mac_pal[entry], sizeof(rgb_color)) == 0);
+    }
+    assert(!pal_known[1]);
 
     std::printf("VIDEO-HARDENING-OK\n");
     return 0;
