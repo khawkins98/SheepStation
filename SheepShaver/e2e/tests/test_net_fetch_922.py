@@ -1262,7 +1262,8 @@ def test_positive_arm_never_requests_or_arms_dialog_text(monkeypatch, tmp_path):
     positive = net.arm_launch_env(False, False)
     control = net.arm_launch_env(True, False)
     assert positive == {"NS_UI_AUTH": "1", "NS_INPUT_LOCKOUT": "1", "NS_M18_ATAPI_DEVICE": "1",
-                        "NS_UI_FOREGROUND_SNAPSHOT": "1", "NS_SHEEPSSL": "0"}
+                        "NS_UI_FOREGROUND_SNAPSHOT": "1", "NS_SHEEPSSL": "0",
+                        "NS_SLIRP_ALLOW_HOST_LOOPBACK": "1"}
     assert control == {**positive, "NS_NW_GMAC": "0", "NS_UI_DIALOG_TEXT": "1"}
     sheepssl_on = net.arm_launch_env(False, False, sheepssl="on", sheepssl_dir=tmp_path / "ssl")
     assert sheepssl_on["NS_SHEEPSSL"] == "1"

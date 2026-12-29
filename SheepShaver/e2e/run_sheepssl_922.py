@@ -1034,8 +1034,17 @@ def run(args) -> int:
             nf._apply_su_schedule("off", source, media, result)
             nf._apply_ie_home("blank", source, media, result)
             ctx["plain"] = stack.enter_context(fx.PlainFixture(names, receipts=artifacts / "plain-fixture.jsonl"))
-            env = {"NS_UI_AUTH": "1", "NS_INPUT_LOCKOUT": "1", "NS_M18_ATAPI_DEVICE": "1",
-                   "NS_UI_FOREGROUND_SNAPSHOT": "1", "NS_SHEEPSSL_DIR": str(state_dir)}
+            env = {
+                "NS_UI_AUTH": "1",
+                "NS_INPUT_LOCKOUT": "1",
+                "NS_M18_ATAPI_DEVICE": "1",
+                "NS_UI_FOREGROUND_SNAPSHOT": "1",
+                "NS_SHEEPSSL_DIR": str(state_dir),
+                # slirp_dest_blocked() (SheepShaver/src/slirp/tcp_subr.c, PR #129) refuses
+                # guest TCP connections to 10.0.2.2:<port> unless opted in. This lane's
+                # plain-HTTP control fetches from its own ephemeral loopback fixture.
+                "NS_SLIRP_ALLOW_HOST_LOOPBACK": "1",
+            }
             if args.bridge == "on":
                 try:
                     pki = fx.Pki.create(pki_dir, names)

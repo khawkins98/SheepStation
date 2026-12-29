@@ -876,7 +876,16 @@ def arm_launch_env(
     its launch env unchanged, so it never runs those guest calls. SheepSSL is
     pinned off (`NS_SHEEPSSL=0`) unless `--sheepssl on` opts in (#3757).
     """
-    env = {"NS_UI_AUTH": "1", "NS_INPUT_LOCKOUT": "1", "NS_M18_ATAPI_DEVICE": "1"}
+    env = {
+        "NS_UI_AUTH": "1",
+        "NS_INPUT_LOCKOUT": "1",
+        "NS_M18_ATAPI_DEVICE": "1",
+        # slirp_dest_blocked() (SheepShaver/src/slirp/tcp_subr.c, PR #129) refuses
+        # guest TCP connections to 10.0.2.2:<port> unless opted in. This lane fetches
+        # exclusively from its own ephemeral loopback HTTP fixture; --gmac-off still
+        # disables GMAC via NS_NW_GMAC=0.
+        "NS_SLIRP_ALLOW_HOST_LOOPBACK": "1",
+    }
     env["NS_UI_FOREGROUND_SNAPSHOT"] = "1"
     if sheepssl == "on":
         env["NS_SHEEPSSL"] = "1"

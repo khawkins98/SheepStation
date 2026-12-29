@@ -545,6 +545,12 @@ class Vnc(_Keyboard):
         if settle:
             time.sleep(settle)
 
+    def mouse_down(self, button: int = 1) -> None:
+        self._client.mouseDown(button)
+
+    def mouse_up(self, button: int = 1) -> None:
+        self._client.mouseUp(button)
+
     def menu_select(self, menu_x: int, item_x: int, item_y: int,
                     *, menu_y: int = 10, settle: float = 0.4) -> None:
         """Select a classic Mac OS pull-down menu item with an authentic mouse drag."""

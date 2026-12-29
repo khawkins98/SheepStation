@@ -156,7 +156,9 @@ def test_quake3_demo_rage128_passes_settle_restore_and_focus_desktop(tmp_path, m
     import run_quake3_demo
     from sse2e import waits
 
-    open_app_calls = []
+    open_path_calls = []
+    dispatch_calls = []
+    wait_calls = []
 
     class FakeGuest:
         def __init__(self, *_a, **_kw):
@@ -178,7 +180,7 @@ def test_quake3_demo_rage128_passes_settle_restore_and_focus_desktop(tmp_path, m
             return False
 
         def log_text(self):
-            return ""
+            return "PREFIX[APP] frontApp='MacQuake3' modal=0 win=0x0 title='' ticks=10\n[ATI-MODE] live\n"
 
         def attach_console(self):
             return object()
@@ -205,8 +207,18 @@ def test_quake3_demo_rage128_passes_settle_restore_and_focus_desktop(tmp_path, m
     monkeypatch.setattr(run_quake3_demo.time, "sleep", lambda _s: None)
     monkeypatch.setattr(
         run_quake3_demo.finder,
-        "open_app",
-        lambda driver, app, **kw: open_app_calls.append((app, kw)),
+        "open_path",
+        lambda driver, path, **kw: open_path_calls.append((path, kw)),
+    )
+    monkeypatch.setattr(
+        run_quake3_demo.finder,
+        "dispatch_open",
+        lambda driver, app, **kw: (dispatch_calls.append((app, kw)), 6)[1],
+    )
+    monkeypatch.setattr(
+        run_quake3_demo,
+        "wait_rage128_launch",
+        lambda log_fn, app, deadline: wait_calls.append((log_fn(), app)),
     )
     monkeypatch.setattr(
         run_quake3_demo.failure_bundle,
@@ -235,9 +247,50 @@ def test_quake3_demo_rage128_passes_settle_restore_and_focus_desktop(tmp_path, m
     report = {"profile": "newworld-ati-cursor-v0228"}
     rc = run_quake3_demo.run(args, tmp_path, report)
     assert rc == 0
-    assert len(open_app_calls) == 1
-    app, kw = open_app_calls[0]
-    assert app == "MacQuake3"
-    assert kw["folder_path"] == ("MacOS9", "Quake3")
-    assert kw["settle_restore"] == waits.DEFAULT_RESTORE_SETTLE_S
-    assert kw["focus_desktop"] is True
+    assert len(open_path_calls) == 1
+    assert open_path_calls[0][0] == ("MacOS9", "Quake3")
+    assert open_path_calls[0][1]["settle_restore"] == waits.DEFAULT_RESTORE_SETTLE_S
+    assert open_path_calls[0][1]["focus_desktop"] is True
+    assert len(dispatch_calls) == 1
+    assert dispatch_calls[0][0] == "MacQuake3"
+    assert dispatch_calls[0][1]["parent_title"] == "Quake3"
+    assert len(wait_calls) == 1
+    assert wait_calls[0][1] == "MacQuake3"
+    assert wait_calls[0][0].startswith("[APP]")
+
+
+def test_wait_rage128_launch_succeeds_fails_fast_and_times_out(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    import run_quake3_demo
+
+    monkeypatch.setattr(run_quake3_demo.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        run_quake3_demo.failure_bundle,
+        "analyze_dserr",
+        lambda log: SimpleNamespace(status="error" if "DSERR_BAD" in log else "clean"),
+    )
+
+    # Succeeds once both [APP] matching app_name and [ATI-MODE]/[ATI-TEX-SAMPLE] appear.
+    logs = iter([
+        "[APP] frontApp='Finder' modal=0 win=0x1 title='Quake 3 Demo' ticks=10\n",
+        "[APP] frontApp='MacQuake3' modal=0 win=0x0 title='' ticks=20\n",
+        "[APP] frontApp='MacQuake3' modal=0 win=0x0 title='' ticks=20\n[ATI-MODE] live PixMap\n",
+    ])
+    run_quake3_demo.wait_rage128_launch(lambda: next(logs), "MacQuake3", run_quake3_demo.time.monotonic() + 5)
+
+    # Fails fast on guest crash or DSErr.
+    with pytest.raises(RuntimeError, match="guest crash or system error"):
+        run_quake3_demo.wait_rage128_launch(
+            lambda: "DSERR_BAD\n",
+            "MacQuake3",
+            run_quake3_demo.time.monotonic() + 5,
+        )
+
+    # Times out when the ATI launch witness never arrives.
+    with pytest.raises(RuntimeError, match="timed out"):
+        run_quake3_demo.wait_rage128_launch(
+            lambda: "[APP] frontApp='Finder' modal=0 win=0x1 title='Quake 3 Demo' ticks=10\n",
+            "MacQuake3",
+            run_quake3_demo.time.monotonic() - 1,
+        )

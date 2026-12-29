@@ -201,11 +201,19 @@ def sweep_pointer(port: int, width: int, height: int,
         """
         return x < width // 2 and height // 5 < y < (height * 4) // 5
 
+    def _button(want: bool) -> None:
+        fn = getattr(v, "mouse_down" if want else "mouse_up", None)
+        if callable(fn):
+            fn(1)
+        else:
+            # Legacy VNC stubs that predate mouse_down/mouse_up expose _client directly.
+            (v._client.mouseDown if want else v._client.mouseUp)(1)
+
     def set_button(x: int, y: int) -> None:
         nonlocal down, transitions
         want = safe_zone(x, y)
         if want != down:
-            guard.action(lambda: (v._client.mouseDown if want else v._client.mouseUp)(1))
+            guard.action(lambda: _button(want))
             down = want
             transitions += 1
 
@@ -228,7 +236,7 @@ def sweep_pointer(port: int, width: int, height: int,
     finally:
         if down:
             try:
-                guard.action(lambda: v._client.mouseUp(1))
+                guard.action(lambda: _button(False))
                 transitions += 1
             except Exception:
                 pass

@@ -1595,6 +1595,18 @@ class RpcConsole:
         self._rpc.input_button(0, 1)
         self._rpc.input_button(0, 0)
 
+    def mouse_down(self, button: int = 1) -> None:
+        b = int(button)
+        if not (1 <= b <= 3):
+            raise ValueError(f"mouse_down expected button 1..3, got {button!r}")
+        self._rpc.input_button(b - 1, 1)
+
+    def mouse_up(self, button: int = 1) -> None:
+        b = int(button)
+        if not (1 <= b <= 3):
+            raise ValueError(f"mouse_up expected button 1..3, got {button!r}")
+        self._rpc.input_button(b - 1, 0)
+
     def click_when_converged(
         self,
         x: int,

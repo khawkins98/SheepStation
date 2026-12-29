@@ -209,6 +209,44 @@ def test_real_sweep_stops_at_lease_refusal(tmp_path, monkeypatch, refuse_at, mov
     assert closed == ([] if refuse_at == 1 else [True])
 
 
+def test_sweep_pointer_drives_rpc_console_buttons_without_vnc_client(tmp_path, monkeypatch):
+    from sse2e import session
+    events = []
+    closed = []
+
+    class RpcStub:
+        def move(self, x, y, **kwargs):
+            events.append(("move", x, y))
+
+        def mouse_down(self, button=1):
+            events.append(("down", button))
+
+        def mouse_up(self, button=1):
+            events.append(("up", button))
+
+        def close(self):
+            closed.append(True)
+
+    class Guard:
+        identity = SimpleNamespace(emulator_pid=4242)
+
+        def action(self, callback):
+            return callback()
+
+    monkeypatch.setattr(
+        session,
+        "open_console_for_log",
+        lambda log, expected_peer_pid, legacy_port: RpcStub(),
+    )
+    out = ati.sweep_pointer(5998, 640, 480, Guard(), passes=1, boot_log=tmp_path / "boot.log")
+    btn_events = [e for e in events if e[0] in ("down", "up")]
+    assert out["button_transitions"] > 0
+    assert len(btn_events) == out["button_transitions"]
+    assert btn_events.count(("down", 1)) == btn_events.count(("up", 1))
+    assert btn_events[-1] == ("up", 1)
+    assert closed == [True]
+
+
 def test_old_finder_event_does_not_authorize_sweep(monkeypatch):
     texts = iter(["[APP] frontApp='Finder' modal=0\n",
                   "[BOOT] idle frontApp='Finder' modal=0\n",
