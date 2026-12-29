@@ -9,6 +9,7 @@ import { explainStartError, startErrorBanner, startErrorDialog } from "../shared
 import { askConfirm } from "../shared/ask.ts";
 import { escapeHtml } from "../shared/escape.ts";
 import { formatGiB } from "../shared/format.ts";
+import { importRefusal } from "../shared/media-refusal.ts";
 import {
   invokeIpc,
   type ImportPlan,
@@ -159,7 +160,7 @@ export async function validateNewWorldSystemDisk(path: string): Promise<void> {
     store.wizardState.mediaReady = plan.canCompleteSafely;
     store.wizardState.mediaDetail = plan.canCompleteSafely
       ? `“${plan.volume}” is ready to copy into your new Mac. Your original file is never used or changed.`
-      : `Import refused: this computer has ${formatGiB(plan.availableBytes)} free, and copying this disk can need ${formatGiB(plan.worstCaseAdditionalBytes + plan.safetyHeadroomBytes)}.`;
+      : importRefusal(plan);
   } catch (err) {
     if (
       store.wizardState.machineTarget !== "newworld"
@@ -206,11 +207,11 @@ export async function confirmNewWorldImport(): Promise<boolean> {
       <dl class="plan-figures">
         <dt>Volume</dt><dd>${escapeHtml(plan.volume)}</dd>
         <dt>Disk size</dt><dd>${escapeHtml(formatGiB(plan.logicalBytes))}</dd>
-        <dt>Space the copy can need</dt><dd>${escapeHtml(formatGiB(plan.worstCaseAdditionalBytes))}</dd>
+        <dt>Space the copy can need</dt><dd>${escapeHtml(formatGiB(plan.worstCaseAdditionalBytes + plan.safetyHeadroomBytes))}</dd>
         <dt>Free on this computer</dt><dd>${escapeHtml(formatGiB(plan.availableBytes))}</dd>
       </dl>
-      <p class="ss-text-muted">The copy usually takes almost no extra space at first. Your original
-        file is not changed.</p>`,
+      <p class="ss-text-muted">If the original is on the same disk as your SheepStation library, the copy
+        usually takes almost no extra space at first. Your original file is not changed.</p>`,
   });
 }
 

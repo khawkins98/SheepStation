@@ -445,7 +445,7 @@ and `sheep media inspect`, `wrap`, and `create` CLI equivalents.
 | **Finder double-click** or drop onto SheepStation | A `.sheepvm` Mac bundle or `.sheepstation` file | Opens or imports the Mac bundle directly |
 | NewWorld guided **Mac OS 9.2.2 installer** | A compatible CD/APM ISO | ISO stays read-only; guest writes go to the Mac's own system disk (2–32 GiB, default 4 GiB, named after the Mac) |
 | NewWorld guided **Import Existing System Disk** | A writable bootable ATA/APM disk | A verified clone/copy becomes the Mac's own system disk; the selected source is never attached or changed |
-| **Mac Settings → Shared Folders** | Primary folder (`Choose Shared Folder…`, while shut down) plus **Additional Shared Folders (Live Mounts)** (`Add Shared Folder…` / `Add Read-Only Folder…`, live while running) | Appears in the guest under `Unix`; guest writes and deletes immediately affect read/write folders (including symlink targets) |
+| **Mac Settings → Shared Folders** | Main shared folder (`Choose Shared Folder…`, while shut down) plus **More Shared Folders** (`Add Shared Folder…` / `Add Read-Only Folder…`, live while running) | Appears in the guest under `Unix`; guest writes and deletes immediately affect read/write folders (including symlink targets) |
 | Existing legacy NewWorld media VM | Its previously recorded HFS/APM/ISO source | Compatibility wrapper/copy behavior is preserved |
 | OldWorld **Use Existing** / Add Disk | A directly attached disk image | The selected file itself is writable and must not be shared by running VMs |
 
@@ -567,9 +567,9 @@ no Apple ROM bytes are included in the app or repository.
   [make and verify an updated copy](../SheepShaver/docs/DEV-ATA.md#upgrade-an-existing-image)
   while the Mac is shut down.
 - **Disk management:** APFS `clonefile` backup, duplicate, resize, add, and remove.
-- **Shared Folders and clipboard:** **Mac Settings → Shared Folders** exposes a primary host folder
-  (`Choose Shared Folder…`, changed while shut down) as `Unix` (off by default), plus **Additional
-  Shared Folders (Live Mounts)** (`Add Shared Folder…`, `Add Read-Only Folder…`, `Remove`) that
+- **Shared Folders and clipboard:** **Mac Settings → Shared Folders** exposes a main host folder
+  (`Choose Shared Folder…`, changed while shut down) as `Unix` (off by default), plus **More
+  Shared Folders** (`Add Shared Folder…`, `Add Read-Only Folder…`, `Remove`) that
   mount and unmount inside `Unix` immediately while Mac OS 9 is running. **Clipboard Sharing** in
   **Shared Folders** (`noclipboard`) is bidirectional and requires shutdown to change; Mac Roman
   text is verified, images and styled text are not.

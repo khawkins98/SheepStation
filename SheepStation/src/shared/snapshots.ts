@@ -306,7 +306,7 @@ export function renderSnapshotsSection(options: {
           </div>
         </li>`;
     }).join("");
-    body = `<ul class="snapshots-panel__list">${items}</ul>`;
+    body = `${options.isRunning ? '<p class="ss-text-muted snapshots-panel__empty">Shut down or suspend this Mac to restore a snapshot.</p>' : ""}<ul class="snapshots-panel__list">${items}</ul>`;
   }
 
   return `

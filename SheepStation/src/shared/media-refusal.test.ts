@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeMediaRefusal } from "./media-refusal";
+import { describeMediaRefusal, importRefusal } from "./media-refusal";
 
 // Each fixture is a message the backend actually produces today: rom-from-media output measured
 // 2026-10-19 against a Mac OS 8.6 CD, a 9.1 CD, a 9.0.4 CD, a game CD and a zero-filled file, and
@@ -42,7 +42,7 @@ describe("describeMediaRefusal", () => {
     expect(r.mechanism).toBe(describeMediaRefusal(raw).mechanism);
   });
   it("gives copy-capacity guidance for imports", () => {
-    const r = describeMediaRefusal("Import refused: worst-case copy plus safety headroom requires 4 GiB", "import");
+    const r = describeMediaRefusal(importRefusal({ availableBytes: 4 * 1024 ** 3, worstCaseAdditionalBytes: 9 * 1024 ** 3, safetyHeadroomBytes: 1024 ** 2 }), "import");
     expect(r.headline).toContain("free space to copy");
     expect(r.guidance).toContain("Free up space");
     expect(r.linkGuide).toBe(false);

@@ -3728,11 +3728,10 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         system_disk_bytes: source.system_disk_bytes,
         startup_sound: source.startup_sound,
         startup_sound_name: source.startup_sound_name,
-        // A duplicated Mac starts with no writable volumes: the images live in the
-        // source VM's bundle and its Library working copies carry that VM's saves.
-        // Re-pointing the paths would give two Macs one image, which is exactly the
-        // sharing the launch-time disk check refuses everywhere else.
-        writable_volumes: Vec::new(),
+        // The bundle copy above already gave this Mac its own Work Disk and Library images;
+        // name those files, never the source's, so no image has two owners. A copied
+        // snapshot needs them too: it refuses to restore without its writable disk.
+        writable_volumes: duplicated_volumes(source.writable_volumes, &source_dir, &dest_dir),
         // A copy never inherits an NVRAM device: one device id must name one Store.
         native_nvram_device: copy_device,
         native_nvram_disabled: false,
@@ -3745,6 +3744,40 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     vms.push(new_profile.clone());
     save_manifest_checked(&vms)?;
     Ok(new_profile)
+}
+
+/// The writable volumes a duplicate can own: those whose image was copied into its bundle.
+///
+/// Left out: images outside the source bundle (one file would get two Macs), session-only
+/// disks, and any disk the host holds or may hold, because its latest contents are in the
+/// source Mac's hand-over folder and not in the image. A left-out image is removed from the copy.
+fn duplicated_volumes(
+    volumes: Vec<WritableVolume>,
+    source_dir: &std::path::Path,
+    dest_dir: &std::path::Path,
+) -> Vec<WritableVolume> {
+    volumes
+        .into_iter()
+        .filter_map(|mut volume| {
+            let relative = std::path::Path::new(&volume.path).strip_prefix(source_dir).ok()?;
+            if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+                return None;
+            }
+            let copy = dest_dir.join(relative);
+            if !fs::symlink_metadata(&copy).is_ok_and(|meta| meta.is_file()) {
+                return None;
+            }
+            if volume.session_only || volume.is_handed_over() || volume.host_ownership_uncertain {
+                let _ = fs::remove_file(&copy);
+                return None;
+            }
+            volume.path = copy.to_string_lossy().into_owned();
+            // Unsaved host changes stay with the source Mac, which still has their folder.
+            volume.retained_handover_dir = None;
+            volume.retained_baseline_sha256 = None;
+            Some(volume)
+        })
+        .collect()
 }
 
 pub fn sync_profile_from_prefs(id: &str) -> Result<(), String> {
@@ -3816,6 +3849,8 @@ pub(crate) fn copy_dir_recursive_inner(    src: &std::path::Path,
                     // #2871: the pre-New-Classic snapshot belongs to the source Mac only.
                     | crate::newclassic_snapshot::SNAPSHOT_FILE
                     | crate::newclassic_snapshot::STAGING_FILE
+                    // Folders the host is working in belong to the source Mac's disks.
+                    | "handover"
                     // UnClassic runtime sockets/logs and per-VM apps disk belong to the source Mac only.
                     | "unclassic"
                     | "unclassic-apps.dsk")

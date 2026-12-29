@@ -2038,15 +2038,21 @@ fn newclassic_snapshot_is_recorded_reverted_deleted_and_not_duplicated_isolated_
     crate::manifest_store::test_fork_control_complete();
 }
 
+fn update_volume_for_test(id: &str, change: impl FnOnce(&mut WritableVolume)) {
+    let mut vms = load_manifest();
+    change(&mut vms.iter_mut().find(|vm| vm.id == id).unwrap().writable_volumes[0]);
+    save_test_manifest(&vms).unwrap();
+}
+
 #[test]
-fn a_duplicated_mac_starts_with_no_writable_volumes_of_its_own() {
+fn a_duplicated_mac_owns_its_own_copy_of_the_work_disk() {
     crate::manifest_store::test_run_isolated_fork_control(
-        "vm::tests::a_duplicated_mac_starts_with_no_writable_volumes_of_its_own_isolated_worker",
+        "vm::tests::a_duplicated_mac_owns_its_own_copy_of_the_work_disk_isolated_worker",
     );
 }
 #[test]
 #[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
-fn a_duplicated_mac_starts_with_no_writable_volumes_of_its_own_isolated_worker() {
+fn a_duplicated_mac_owns_its_own_copy_of_the_work_disk_isolated_worker() {
     (|| {
         if !native_hfs_tools_available() {
             eprintln!("skipping: native macOS HFS+ tools (hdiutil/ditto) are unavailable");
@@ -2055,11 +2061,29 @@ fn a_duplicated_mac_starts_with_no_writable_volumes_of_its_own_isolated_worker()
         with_temp_dir(|_| {
             let profile = installed_native_profile();
             create_work_disk(&profile.id, "Work Disk", 32).unwrap();
+            let original = get_profile(&profile.id).unwrap().writable_volumes[0].clone();
             let clone = duplicate_profile(&profile.id, "Copy of Small Native Mac").unwrap();
-            assert!(
-                clone.writable_volumes.is_empty(),
-                "two Macs must never share one writable image",
+            let copied = &clone.writable_volumes[0];
+            assert_eq!((clone.writable_volumes.len(), copied.label.as_str()), (1, "Work Disk"));
+            assert_ne!(copied.path, original.path, "two Macs must never share one writable image");
+            assert!(std::path::Path::new(&copied.path).starts_with(vm_dir_for(&clone.id)));
+            assert_eq!(
+                std::path::Path::new(&copied.path).file_name(),
+                std::path::Path::new(&original.path).file_name(),
+                "a copied snapshot finds its disk by file name",
             );
+            let before = std::fs::read(&original.path).unwrap();
+            std::fs::write(&copied.path, b"changed on the copy").unwrap();
+            assert_eq!(std::fs::read(&original.path).unwrap(), before);
+
+            // A disk the host is holding stays with the source, and leaves no stray image.
+            update_volume_for_test(&profile.id, |volume| {
+                volume.handover_dir = Some("/host/folder".into());
+            });
+            let second = duplicate_profile(&profile.id, "Second Copy").unwrap();
+            assert!(second.writable_volumes.is_empty());
+            let left = std::fs::read_dir(vm_dir_for(&second.id).join("volumes")).unwrap().count();
+            assert_eq!(left, 0);
         });
     })();
     crate::manifest_store::test_fork_control_complete();

@@ -199,6 +199,14 @@ emulator after a short cleanup period, so unsaved changes in Mac OS are lost.
   are still running. If one or more Macs are active, SheepStation asks whether to go back or force
   them to stop and quit so you do not lose unsaved work by accident.
 
+### How do I make a copy of a Mac, or change its screen size?
+
+- **Copy:** shut the Mac down and choose **Duplicate** in its **Actions** menu. The copy gets its
+  own system disk, Work Disk and snapshots, so changing one Mac never changes the other. A Work Disk
+  that is open on this computer, and any disk stored outside the Mac, stays with the original.
+- **Screen size (resolution):** shut the Mac down and choose **Mac Settings → Display → Startup
+  Resolution**. To change it while the Mac runs, use **Apple menu → Control Panels → Monitors**.
+
 ### What happens when I choose Restart?
 
 On supported Mac OS 9.2.2 Macs (New World, Coherent Memory), **Special → Restart** (or **Power →
@@ -243,7 +251,8 @@ On supported Mac OS 9.2.2 Macs (**Coherent Memory**, with UnClassic off), you ca
 the entire running machine state (memory, open apps, and disk):
 
 - **Save Snapshot** (**Machine → Save Snapshot** or the **Snapshots** card in the Library detail
-  pane): saves an immutable point-in-time snapshot you can restore later while shut down.
+  pane): saves an immutable point-in-time snapshot you can restore later while shut down. Restoring
+  one puts the Mac's disks back as they were too, so anything saved since then is lost.
 - **Suspend & Close** (**Machine → Suspend & Close**): saves the running Mac and closes its window
   so **Resume** picks up right where you left off.
 - **Finder Hibernate:** after installing **Finder Hibernate Menu** from Guest Tools, choose

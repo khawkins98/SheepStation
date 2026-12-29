@@ -6,6 +6,7 @@ import consoleControllerTs from "../sdl3-console/console-controller.ts?raw";
 import macSettingsTs from "../settings-window/mac-settings.ts?raw";
 import wizardViewTs from "../wizard/wizard-view.ts?raw";
 import {
+  disksNotDuplicated,
   activeWritableCount,
   formatVolumeSize,
   needsWritablePersistencePrompt,
@@ -411,4 +412,24 @@ describe("#1009 §4.2 writable persistence prompt & session-only controls", () =
     expect(volumeHostAccessLabel(sess, RUNNING)).toBe("this session only");
     expect(volumeActionControls(sess, RUNNING).canHandOver).toBe(false);
   });
+});
+
+describe("disksNotDuplicated", () => {
+  it("names only the disks the copy lacks, and ignores session-only ones", () => {
+    const work = { label: "Work Disk" };
+    expect(disksNotDuplicated([work], [work])).toBe("");
+    expect(disksNotDuplicated([work, { label: "Trial", session_only: true }], [work])).toBe("");
+    expect(disksNotDuplicated([work, work], [work])).toContain("“Work Disk”");
+    expect(disksNotDuplicated([work, { label: "Games" }], [work])).toMatch(/does not include “Games”:/);
+  });
+});
+
+it("says files can be added exactly when Add Files… is available", () => {
+  for (const status of [RUNNING, { running: false, measured: false }, { running: true, measured: false }]) {
+    for (const present of [true, false]) {
+      const disk = volume({ present });
+      expect(volumeHostAccessLabel(disk, status) === "drop files here any time")
+        .toBe(volumeActionControls(disk, status).canDropFiles);
+    }
+  }
 });

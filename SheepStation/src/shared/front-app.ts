@@ -25,7 +25,7 @@ export function extractSnapshotFrontApp(snapshot: unknown): string | null {
  * second, so the panel and the window title flickered to the helper. Names only: an unlisted
  * helper can still show.
  */
-const BACKGROUND_ONLY_APPS = new Set(["Control Strip Extension", "SheepStation Agent"]);
+const BACKGROUND_ONLY_APPS = new Set(["AirPort AP", "Control Strip Extension", "SheepStation Agent"]);
 
 /** The app to show for this sample: a background helper's turn keeps the previous answer. */
 export function settledFrontApp(sampled: string | null, previous: string | null): string | null {

@@ -215,8 +215,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       const extraRoots = getPrefs("extfs_root")
         .map(parseExtfsRootSpec)
         .filter((r): r is NonNullable<typeof r> => r !== null);
-      return `${shutdown}
-      <p>The main folder appears on the Mac’s desktop as a disk called <strong>Unix</strong> after the next start. Shut this Mac down to change it.</p>
+      return `<p>The main folder appears on the Mac’s desktop as a disk called <strong>Unix</strong> after the next start. Shut this Mac down to change it.</p>
       <div class="form-group"><span class="form-label">Main shared folder</span><span class="file-path">${escapeHtml(hasPrimary ? primary : "None selected")}</span></div>
       <div class="hardware-page-actions"><button class="btn btn-secondary" data-action="pick-setting-extfs" ${locked}>Choose Shared Folder…</button>
       ${hasPrimary ? `<button class="btn btn-secondary" data-action="disconnect-setting-extfs" ${locked}>Disconnect</button>` : ""}</div>
@@ -310,7 +309,7 @@ export function hardwareSummary(
         if (adapter === "rage128") return "ATI Rage 128 Pro";
         if (adapter === "sheepstation") {
           const res = (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
-          return `SheepStation Display · ${res}${hostedSuffix}`;
+          return `${res} · SheepStation Display${hostedSuffix}`;
         }
       }
       return `${(getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ")}${vm.machine_target === "newworld" ? hostedSuffix : ""}`;
