@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, start with the [December 28 RC4 sweep](#december-28-rc4-sweep). Earlier studies are
+For Mac OS 9.2.2, start with the [December 29 sweep on SheepStation Display](#december-29-sheepstation-display-sweep).
+Earlier studies are the [December 28 RC4 sweep](#december-28-rc4-sweep) on older adapters,
 the [December 26 Round 3 polish and cumulative quiet-host A/B](#december-26-round-3-polish-and-cumulative-quiet-host-ab),
 the [December 26 Round 3B JIT optimization](#december-26-round-3b-jit-optimization),
 the [December 25 Round 3A JIT optimizations](#december-25-round-3a-jit-optimizations),
@@ -339,6 +340,8 @@ adapter of each recent set of figures:
 
 | Published figures | Adapter |
 |---|---|
+| December 29: every row of the main table | SheepStation Display |
+| December 29: rows marked ATI | ATI Rage 128 Pro |
 | December 28: startup, Finder duplicate, Speedometer, MacBench, CINEBENCH, iTunes, Photoshop | ATI Rage 128 Pro |
 | December 28: iMovie, Fractal Carbon | Standard Display |
 | December 22 to 26 JIT comparisons, except Quake III | Not recorded with the figures |
@@ -405,6 +408,94 @@ ffmpeg -f lavfi -i 'testsrc2=size=720x480:rate=30000/1001' \
   -pix_fmt yuv411p -c:v dvvideo -threads:v 1 -c:a pcm_s16le -ac 2 -fflags +bitexact 'Clip A.mov'
 ffmpeg -i 'Clip A.mov' -map 0:v:0 -map 0:a:0 -c:v copy -c:a pcm_s16le -f dv Fixture.dv
 ```
+
+## December 29 SheepStation Display sweep
+
+This is the first timed run of the whole suite on **SheepStation Display**, the default for new Macs.
+Mac OS 9.2.2 reached Finder in **12.45 s** and duplicated the System Folder in **4.96 s**. 16-bit
+QuickDraw is much slower on this display than on the ATI adapter used for the December 28 figures
+([comparison](#the-two-display-adapters)).
+
+We measured [73e0f00cc](https://github.com/khawkins98/SheepStation/commit/73e0f00cc), `main` after
+[PR #300](https://github.com/khawkins98/SheepStation/pull/300), built with `NS_ENABLE_DIAGNOSTICS=0`
+like the shipping engine. These are not measurements of the packaged app. Hosted OpenGL Preview was
+off. The arm is Mac OS 9.2.2, ROM `v02.28`, G4, 256 MiB and guest VM on, on an Apple M5 with AC power.
+Every run used a private disk copy and the exclusive measurement lease, passed the suite's load check
+before and after, shut down cleanly and reported no system error.
+
+Startup rows and Finder duplicate are medians. The rest are means. Lower times and higher scores are
+better.
+
+| Workload | Individual results | Summary |
+|---|---:|---:|
+| Finder startup | 12.841, 12.311, 12.454 | 12.45 s |
+| Control Strip | 14.824, 14.285, 14.509 | 14.51 s |
+| Host CPU to Control Strip | 9.53, 9.33, 9.61 | 9.53 s |
+| Finder duplicate | 6.702, 6.855, 4.715, 4.963, 4.972, 4.729, 4.740 | 4.96 s |
+| Fractal Carbon | 13,964.4, 13,727.7, 13,727.7 | 13,806.6 MFlops |
+| iTunes MP3 encode | 2.943, 2.979 | 2.96 s |
+| iMovie H.263 export | 2.477, 2.516 | 2.50 s |
+| CINEBENCH 2003 | 385, 375 | 380.0 CB-CPU |
+| CINEBENCH render | 71.079, 73.311 | 72.20 s |
+| Photoshop Unsharp Mask | 2.037, 2.025, 1.789 | 1.95 s |
+| Speedometer CPU | 254.950, 255.064, 255.893, 255.796 | 255.4 |
+| Speedometer Disk | 4.932, 4.969, 4.916, 4.897 | 4.929 |
+| Speedometer Math | 23,601.610, 23,586.332, 23,619.728, 23,565.691 | 23,593.3 |
+| Speedometer Mix, first pass | 594.834, 633.004, 934.253, 644.124 | [not a reliable comparison](#timing-and-output-checks) |
+| Speedometer FPU, first pass | 425.560, 429.939, 425.626, 425.937 | 426.8 |
+| Speedometer 8-bit QuickDraw | 108.916, 109.442, 108.635, 110.068 | 109.3 |
+| Speedometer 16-bit QuickDraw | 152.803, 153.318, 152.282, 153.237 | 152.9 |
+| MacBench Processor | 10,939, 10,973 | 10,956.0 |
+| MacBench Disk | 25,847, 26,336 | 26,091.5 |
+| MacBench Graphics | 32,433, 32,576 | 32,504.5 |
+| MacBench CD-ROM | 70,829, 75,951 | 73,390.0 |
+
+- **The first two Finder copies are slow because the host was busy.** They passed the load check, but
+  the host CPU was only 49% to 75% idle around them, against 91% or more for the other five. The
+  median keeps all seven. One more copy (7.524 s) failed the load check and is not in the table.
+- **Do not compare the full-suite Speedometer time (42.3 to 43.0 s) with December 28 (34.7 s).** On
+  this display Speedometer also runs its 1, 2 and 4-bit color tests, which the ATI adapter does not
+  offer.
+- Every copy held 1,855 of 1,855 items. The MP3s, H.263 streams, CINEBENCH render crops, Photoshop
+  canvases and Fractal Carbon canvases matched their references.
+- QEMU and Ptolemy were not rerun.
+
+### The two display adapters
+
+The same build and disks, on the same night. ATI is the deprecated Rage 128 Pro
+(`--display published`).
+
+| Test | SheepStation Display | ATI | SheepStation Display vs. ATI |
+|---|---:|---:|---:|
+| Speedometer 16-bit QuickDraw | 152.9 (4 runs) | 240.9, 239.2, 240.9 | -36% |
+| Speedometer 8-bit QuickDraw | 109.3 (4 runs) | 106.7, 105.9, 107.0 | +3% |
+| MacBench Graphics (32-bit) | 32,433, 32,576 | 35,142, 35,103 | -7% |
+| MacBench Processor | 10,939, 10,973 | 10,888, 10,877 | +1% |
+| MacBench Disk | 25,847, 26,336 | 25,819, 26,656 | -1% |
+| MacBench CD-ROM | 70,829, 75,951 | 67,185, 75,530 | runs vary by about 12% |
+| Finder duplicate, 4 alternating runs each | 4.96, 4.97, 4.73, 4.74 s | 4.72, 4.94, 4.68, 4.70 s | overlapping |
+
+Why the 16-bit test is slower on SheepStation Display is not known. The other workloads were not
+repeated on ATI with this build: UNMEASURED.
+
+### December 29 far-link A/B
+
+[PR #300](https://github.com/khawkins98/SheepStation/pull/300) lets the JIT link two compiled blocks
+that are more than 128 MiB apart. Before it, each pass between them went through the dispatcher. We ran
+the same binary with `NS_JIT_CHAIN_VENEER=0` and `=1`, in three pairs per display, alternating which
+went first.
+
+| Speedometer test | Off | On | Change |
+|---|---:|---:|---:|
+| ATI, 16-bit | 212.4, 213.7, 213.5 | 240.9, 239.2, 240.9 | **+12.7%** |
+| ATI, 8-bit | 92.8, 93.1, 93.0 | 106.7, 105.9, 107.0 | **+14.6%** |
+| SheepStation Display, 16-bit | 152.0, 151.8, 153.9 | 152.9, 152.5, 152.3 | none |
+| SheepStation Display, 8-bit | 108.2, 110.5, 110.5 | 108.6, 108.3, 108.0 | -1.3%, overlapping |
+
+On ATI, dispatches on that path fell from about 22 million to 3.5 million per run. On SheepStation
+Display they fell only from 7.3 million to 6.5 million. With the fix off, ATI scores match December 28
+(211.6). With it on, they are above the RC3 scores from that session (223.3 to 230.0), so the 7% drop
+since RC3 is recovered. We did not rerun RC3 alongside this build.
 
 ## December 28 RC4 sweep
 
@@ -476,8 +567,8 @@ build made before the fix.
 - **16-bit QuickDraw is about 7% slower.** The table has one RC3 run, so we repeated it in three
   alternating pairs on a quiet host with the same script: RC3 scored 223.3, 230.0 and 228.5, and RC4
   scored 209.7, 213.4 and 211.4. A debug check on every graphics register access is one likely cause.
-  PR #273 removes it from release builds. How much of the score that recovers is UNMEASURED
-  ([#275](https://github.com/khawkins98/SheepStation/issues/275)).
+  PR #273 removes it from release builds. The loss was later recovered by a
+  [JIT fix](#december-29-far-link-ab); how much the debug check cost is still UNMEASURED.
 - **RC3 and RC4 are level on startup and copy.** RC3 returns each screenshot one capture late. Those
   rows end on a screenshot, so RC3 reads high by roughly one sample (an estimated 0.1 to 0.25 s). The
   gaps here are 0.13 s and 0.29 s. The gap to `main` is far larger than this error.
@@ -512,7 +603,7 @@ build made before the fix.
 - MacBench ran at 800×600×32 and iMovie at 1024×768×32. The rest ran at 640×480×32.
 - iMovie and Fractal Carbon used Standard Display. The other rows used the deprecated ATI Rage 128 Pro
   adapter, in both tables above. None used SheepStation Display, the default for new Macs and now for
-  the suite. Timed results on it are UNMEASURED ([how to repeat both ways](#which-display-a-run-uses)).
+  the suite; see the [December 29 sweep](#december-29-sheepstation-display-sweep) for that display.
 - QEMU and Ptolemy were not rerun. Their figures come from the earlier sessions described below.
 
 ## December 21 iMovie retest
