@@ -52,15 +52,16 @@ SHEEPSHAVER = HERE.parent
 REPO = SHEEPSHAVER.parent
 TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
-BUILD_IDENTITY = TOOLS / "build-identity"
-SS_FASTPATH = TOOLS / "ss-fastpath.py"
+BUILD_IDENTITY = TOOLS / "core" / "build-identity"
+SS_FASTPATH = TOOLS / "diagnostics" / "ss-fastpath.py"
 DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
 DEFAULT_NQD_PROBE = SHEEPSHAVER / "build" / "guest-testbench" / "NqdDispatchProbe.bin"
 DEFAULT_NODE_PROBE = SHEEPSHAVER / "build" / "guest-testbench" / "DisplayNodeProbe.bin"
 PROFILE = "newworld-native-product-v0228"
 
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+for entry in (TOOLS, TOOLS / "tests"):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
 from sheeplib.dumps import dumps_root  # noqa: E402
 
