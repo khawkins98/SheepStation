@@ -75,7 +75,7 @@ def test_api_probe_controls(monkeypatch, stage, module, title):
     if stage != "selection":
         expected.append(("key", "super-o"))
     if stage == "normal":
-        assert launch() == {"title": title, "done_ticks": 3}
+        assert launch() == {"title": title, "done_ticks": 3, "launch_offset": len(event + "1")}
         expected.append(("type", "q", 0.02))
     elif stage == "stale":
         with pytest.raises(waits.WaitTimeoutError):

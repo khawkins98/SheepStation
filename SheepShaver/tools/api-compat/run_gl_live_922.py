@@ -106,9 +106,9 @@ def scrub_host_paths(text: str, boot_log_path: Path) -> str:
     return text.replace(str(boot_log_path), boot_log_path.name)
 
 
-def parse_opengl_spike_summary(boot_log: str) -> list[dict[str, int]]:
+def parse_opengl_spike_summary(boot_log: str, offset: int = 0) -> list[dict[str, int]]:
     out = []
-    for m in OPENGL_SUMMARY_RE.finditer(boot_log):
+    for m in OPENGL_SUMMARY_RE.finditer(boot_log, offset):
         out.append(
             {
                 "swaps": int(m.group(1)),
@@ -120,6 +120,24 @@ def parse_opengl_spike_summary(boot_log: str) -> list[dict[str, int]]:
             }
         )
     return out
+
+
+def check_gl_route(boot_log: str, route: str, launch_offset: int) -> list[dict[str, int]]:
+    # Keep the whole reference boot free of Hosted GL. Only the current
+    # dispatch can supply a positive swap witness on the accelerated route.
+    if route == api_compat.FALLBACK:
+        if "[OPENGL-SPIKE]" in boot_log:
+            raise RuntimeError("unexpected Hosted OpenGL on fallback route")
+        return []
+    if route != api_compat.ACCELERATED:
+        raise ValueError(f"unsupported live GL route: {route!r}")
+    summaries = parse_opengl_spike_summary(boot_log, launch_offset)
+    if (len(summaries) != 1 or summaries[0]["swaps"] != EXPECTED_OFFSCREEN_SWAPS
+            or summaries[0]["rejected"] != 0):
+        raise RuntimeError(
+            f"expected 1 Hosted OpenGL summary with swaps={EXPECTED_OFFSCREEN_SWAPS}, rejected=0; got {summaries}"
+        )
+    return summaries
 
 
 def build_exchange_disk(run_dir: Path, probe_bin: Path, route: str) -> Path:
@@ -380,16 +398,8 @@ def run_repeat(
     if fp.get("jitFastPathState") != "LIVE":
         raise RuntimeError(f"JIT fast path not LIVE: {fp}")
 
-    gl_summaries = parse_opengl_spike_summary(boot_log)
+    gl_summaries = check_gl_route(boot_log, route, record["probe_focus"]["launch_offset"])
     record["opengl_spike"] = gl_summaries
-    if route == api_compat.ACCELERATED:
-        if len(gl_summaries) != 1 or gl_summaries[0]["swaps"] != EXPECTED_OFFSCREEN_SWAPS or gl_summaries[0]["rejected"] != 0:
-            raise RuntimeError(
-                f"expected 1 Hosted OpenGL summary with swaps={EXPECTED_OFFSCREEN_SWAPS}, rejected=0; got {gl_summaries}"
-            )
-    else:
-        if gl_summaries:
-            raise RuntimeError(f"unexpected Hosted OpenGL summary on fallback route: {gl_summaries}")
 
     sd = record["shutdown"]
     clean = sd.get("exit_code") == 0 and bool(sd.get("powerdown")) and observe.saw_clean_shutdown(boot_log)

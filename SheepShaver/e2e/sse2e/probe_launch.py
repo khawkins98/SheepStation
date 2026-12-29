@@ -64,7 +64,7 @@ def drive_probe(guest, driver, app_name: str, title_re: re.Pattern, finder_retur
 
     driver.wait_for(returned, timeout=40.0, step=f"{app_name} returned to Finder")
     finder.close_to_desktop(driver, timeout=25.0)
-    return {"title": match.group(1), "done_ticks": int(match.group(2))}
+    return {"title": match.group(1), "done_ticks": int(match.group(2)), "launch_offset": offset}
 
 
 def acknowledge_setup(driver, initial, app_name: str, expected_phrase: str):

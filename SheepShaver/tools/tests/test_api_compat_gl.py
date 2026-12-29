@@ -588,6 +588,19 @@ class GlLiveRunnerAndCommittedStore(unittest.TestCase):
         parsed = self.live.parse_opengl_spike_summary(sample)
         self.assertEqual(parsed, [{"swaps": 3, "rejected": 0, "swap_us": 1200, "readback_us": 900, "max_swap_us": 500, "timed": 1}])
 
+    def test_dispatch_scopes_hosted_summary_but_not_apple_veto(self):
+        sample = "[OPENGL-SPIKE] summary swaps=3 rejected=0 swap-us=1200 readback-us=900 max-swap-us=500 timed=1\n"
+        stale = "before Open\n" + sample
+        check = self.live.check_gl_route
+        with self.assertRaisesRegex(RuntimeError, "expected 1 Hosted OpenGL"):
+            check(stale, ac.ACCELERATED, len(stale))
+        self.assertEqual(check(stale + sample, ac.ACCELERATED, len(stale)),
+                         self.live.parse_opengl_spike_summary(sample))
+        for offset in (0, len(stale)):
+            with self.assertRaisesRegex(RuntimeError, "fallback"):
+                check(stale, ac.FALLBACK, offset)
+        self.assertEqual(check("before Open\n", ac.FALLBACK, 0), [])
+
     def test_committed_gl_report_and_mutant_kills(self):
         fb_path = STORE / ac.STORE_DIRS[ac.FALLBACK] / f"{GL_PID}.json"
         acc_path = STORE / ac.STORE_DIRS[ac.ACCELERATED] / f"{GL_PID}.json"
