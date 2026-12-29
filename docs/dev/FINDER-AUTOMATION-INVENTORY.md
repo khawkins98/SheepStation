@@ -784,19 +784,28 @@ and explicit `--console-transport shm` on both boots.
   showed Quake 3 Demo. This confirms refusal only. Hosted OpenGL uses a
   separate launch path and was outside this comparison.
 
+#### Additional launch controls at `f6d99627c`
+
+The [matched comparisons](FINDER-LAUNCH-CONTROLS.md) cover multicast
+and keyboard launches on both sides of Restart, alert capture, cursor launch, the
+8.6 Keyboard panel, Python shared folders and imported ATA, native
+installer navigation with both UIDump modes, and the iMovie and
+CINEBENCH suite setup. The iMovie failure exposed a missing log after
+forced termination. The repeat retained the leased log and failed
+at the same wait. None of these runs qualifies performance.
+
 #### What remains
 
-* **Product.** The AppleWorks clean installation comparison and the
-  packaged WebView results above do not cover the separate Python
-  Exchange, shared-folder, optical, installer and Drive Setup paths.
-  Qualify those with private media, including both branches where UIDump
-  is conditional. The legacy CarbonLib example needs a private writable
+* **Product.** Keep generated HFS+ Exchange, packaged optical and
+  installer workflows separate from imported HFS and native ATAPI.
+  The latter stopped before copying. The 9.2.1 diagnostic also remains
+  separate. The legacy CarbonLib example needs a private writable
   target and an independent stopped extension check. Do not boot its
   configured master writable for qualification.
-* **Input and network.** The Mac OS 8.6 keyboard and legacy VDE helper
-  are separate callers. Preserve physical delivery checks and the
-  bound 800 by 600 AppleTalk fixture. A browser window cannot prove a
-  certificate transaction or completed HTTP response.
+* **Input and network.** The legacy VDE helper remains a separate
+  caller. Preserve physical delivery checks and the bound 800 by 600
+  AppleTalk fixture. A browser window cannot prove a certificate
+  transaction or completed HTTP response.
 * **Census.** The namesake CD and displaced-parent controls above cover
   Finder dispatch. At `3d19acc72`, the [Metal delegation
   test](../../SheepShaver/e2e/tests/test_run_rage128ps_metal_ab.py)
@@ -805,11 +814,10 @@ and explicit `--console-transport shm` on both boots.
   are unavailable. The parent returns 4, marks calibration incomplete
   and makes no pacing claim. The older RFB route is retired. A future
   Metal measurement needs native frame receipts and the game fixture.
-* **Graphics and workloads.** Keep dedicated suite and timed setup
-  comparisons separate from the shared launcher. CINEBENCH, iMovie,
-  Quake and the individual QD acceleration and W3 paths need their own
-  matched outcomes. Reference and timing intervals must remain free of
-  added selection probes.
+* **Graphics and workloads.** The suite setup checks do not cover
+  standalone CINEBENCH A/B or a timed export. Quake and the individual
+  QD acceleration and W3 paths still need matched outcomes. Keep
+  reference and timing intervals free of added selection probes.
 
 ### Inspection and supporting interfaces
 
