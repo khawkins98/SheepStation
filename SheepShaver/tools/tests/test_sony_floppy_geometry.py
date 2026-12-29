@@ -24,6 +24,8 @@ What this proves:
      Prime does not retain a stale cached image size. Status 6/8/10 remain
      pinned at 1.44 MiB.
   5. Source-mutation negative controls confirm each guard is actually exercised.
+  6. On macOS SysAddFloppyPrefs() adds no host device, and the driver opens
+     nothing and still starts when no floppy is configured.
 
 What remains UNMEASURED here:
   - Live Mac OS 9.2.2 Finder floppy mounting, Disk First Aid / Erase Disk
@@ -39,6 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SONY_CPP = ROOT / "SheepShaver/src/sony.cpp"
+SYS_UNIX_CPP = ROOT / "SheepShaver/src/Unix/sys_unix.cpp"
 INCLUDE_DIR = ROOT / "SheepShaver/src/include"
 
 
@@ -238,7 +241,9 @@ const char *PrefsFindString(const char *name, int index) {
     return nullptr;
 }
 void SysAddFloppyPrefs(void) {}
+static int g_open_calls = 0;
 void *Sys_open(const char *, bool ro) {
+    g_open_calls++;
     g_floppy.read_only = ro;
     return &g_floppy;
 }
@@ -355,6 +360,19 @@ int main(int argc, char **argv) {
     // Seed unit table so SonyOpen can copy refnum -5 to -2.
     WriteMacInt32(0x11c, 0x0800);
     WriteMacInt32(0x0800 + 16, 0xbeef0005);
+
+    if (mode == "no_floppy") {
+        SonyInit();
+        assert(g_open_calls == 0);
+        assert(SonyOpen(kPB, kDCE) == noErr);
+        assert(do_control(1, 65) == noErr); // accRun with an empty drive list
+        SonyInterrupt();
+        assert(g_events == 0);
+        assert(do_prime(1, aRdCmd, 0, 512) == nsDrvErr);
+        SonyExit();
+        std::printf("NO_FLOPPY_OK\n");
+        return 0;
+    }
 
     init_image(kib);
     g_pref_given = true;
@@ -525,6 +543,40 @@ def _compile_sony(workdir: Path, sony_source: str, name: str = "sony_harness") -
     return exe
 
 
+# Stands in for the host scan so a reintroduced call is counted, not just unlinked.
+HOST_SCAN_HARNESS = r"""
+extern "C" int printf(const char *, ...);
+static void PrefsAddString(const char *key, const char *value) { printf("%s %s\n", key, value); }
+void DarwinAddFloppyPrefs(void) { PrefsAddString("floppy", "/dev/disk99"); }
+@FUNCTION@
+int main() { SysAddFloppyPrefs(); return 0; }
+"""
+
+
+class HostFloppyScanTest(unittest.TestCase):
+    """A guest must not open host media that nobody configured for it."""
+
+    def test_macos_adds_no_host_device(self) -> None:
+        source = SYS_UNIX_CPP.read_text(encoding="utf-8")
+        start = source.index("void SysAddFloppyPrefs(void)\n{")
+        function = source[start:source.index("\n}\n", start) + 3]
+        for defines in ([], ["-DHAVE_FRAMEWORK_COREFOUNDATION"]):
+            with self.subTest(defines=defines), tempfile.TemporaryDirectory() as tmp:
+                harness = Path(tmp) / "scan.cpp"
+                harness.write_text(HOST_SCAN_HARNESS.replace("@FUNCTION@", function), encoding="utf-8")
+                exe = Path(tmp) / "scan"
+                # Select the macOS branch on any host; the harness includes no headers.
+                built = subprocess.run(
+                    [_find_cxx(), "-w", "-U__linux__", "-U__NetBSD__", "-D__APPLE__=1", "-D__MACH__=1",
+                     *defines, str(harness), "-o", str(exe)],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(built.returncode, 0, built.stderr)
+                res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout, "")
+
+
 class SonyFloppyGeometryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -573,6 +625,11 @@ class SonyFloppyGeometryTest(unittest.TestCase):
                     )
                 self.assertEqual(lines["WRITE_PAST_ADV"], "err=-50 grew=0")  # paramErr, no growth
                 self.assertEqual(lines["READ_UNALIGNED"], "err=-50")
+
+    def test_driver_starts_with_no_floppy_configured(self) -> None:
+        res = self._run("no_floppy")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("NO_FLOPPY_OK", res.stdout)
 
     def test_readonly_mount_refuses_writes_and_format(self) -> None:
         res = self._run("readonly", "1440")

@@ -291,15 +291,10 @@ void SysAddFloppyPrefs(void)
 	PrefsAddString("floppy", "/dev/fd0a");
 	PrefsAddString("floppy", "/dev/fd1a");
 #elif defined(__APPLE__) && defined(__MACH__)
-  #if defined(AQUA) || defined(HAVE_FRAMEWORK_COREFOUNDATION)
-	extern	void DarwinAddFloppyPrefs(void);
-
-	DarwinAddFloppyPrefs();
-  #else
-	// Until I can convince the other guys that my Darwin code is useful,
-	// we just add something safe (a non-existant device):
-	PrefsAddString("floppy", "/dev/null");
-  #endif
+	// Add nothing. macOS has no fixed floppy device names, and matching on size
+	// instead opened unrelated 800 KB to 1440 KB removable disks and attached disk
+	// images read-write, which also kept their owner from ejecting them. A floppy
+	// must be named in a "floppy" prefs item; an empty drive list is supported.
 #else
 	PrefsAddString("floppy", "/dev/fd0");
 	PrefsAddString("floppy", "/dev/fd1");
