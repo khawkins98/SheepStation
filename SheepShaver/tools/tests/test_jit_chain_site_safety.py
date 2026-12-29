@@ -217,6 +217,22 @@ class JitChainSiteSafetyCase(SourceAuditCase):
             code_start = body.index("uint32_t *code_start = jit_cache_wp;")
             self.assertLess(skip, code_start, fn)
 
+    def test_far_link_slot_is_visible_before_any_site_names_it(self):
+        start = self.source.index("bool jit_chain_link_offset(")
+        body = self.source[start:self.source.index("\n}\n", start)]
+        write = body.index("*slot = jit_encode_b_imm26(slot_off);")
+        invalidate = body.index("jit_cache_end_write(slot, sizeof(uint32_t));", write)
+        publish = body.index("chain_veneer_hash[h] =", invalidate)
+        self.assertLess(publish, body.index("return true;", publish))
+        # One write in the helper: an existing slot is never retargeted.
+        self.assertSourceCount(body, "\t*slot = ", 1)
+
+    def test_every_link_path_uses_the_far_link_helper(self):
+        branches = read_source(SOURCE.with_name("ppc-jit-branches.cpp"))
+        self.assertSourceCount(self.source, "jit_chain_link_offset(", 4)
+        self.assertSourceCount(branches, "jit_chain_link_offset(", 2)
+        self.assertNotIn("jit_b_imm26_reachable(", branches)
+
     def test_incomplete_blocks_are_never_published_as_chain_targets(self):
         insert_start = self.source.index("bool jit_bc_insert(")
         offsets_start = self.source.index("/* ---- Register offsets", insert_start)

@@ -391,6 +391,31 @@ standard epilogue `LDP`, and the remaining five `LDP`s plus `RET` are always
 present. Compile-time chains and later back-patches therefore share the same
 reversion representation.
 
+`B`/`BL` reach +-128 MiB and the default cache is 256 MiB. A link that cannot reach its target
+branches to a **far-link veneer** (`jit_chain_link_offset`, `NS_JIT_CHAIN_VENEER`, default on): one
+word, `B chain_code`, in a 16,384-slot pool after the shared stubs at the cache midpoint. The
+contract:
+
+- A slot is keyed by the target's host `chain_code` and never changes within a cache generation.
+  Host code addresses are not reused before a full reset, so a slot is an alias for that address,
+  not for a guest PC. Never retarget a slot in place.
+- Unlinking stays at the site: every revert path below restores the site word and needs no
+  knowledge of veneers. A full reset, which rewinds the write cursor, drops the whole pool; a
+  metadata-only rollover keeps the code bytes and therefore the pool.
+- The slot is written and invalidated from the instruction cache before the site word is written.
+- `B` clobbers no register or flag and keeps the `X30` a Host RAS `BL` sets, so guards, entry
+  polls and instruction charges are those of a direct link.
+- With no free slot, or when either end cannot reach the pool (possible only above 256 MiB, or for
+  the tail of a block in the last 128 KiB), the site keeps its dispatcher exit and
+  `reach_misses` counts it. Caches of 128 MiB or less have no pool.
+- Far links also chain blocks that skip the entry poll (68k emulator ranges). Those edges used to
+  exit to the dispatcher, which polls, so a loop spanning both cache halves can lose its only
+  poll: the same accepted risk as near links
+  ([#2289](https://github.com/khawkins98/NewSheep/issues/2289)). `far_edges=` in the
+  `[JIT-CHAIN-SKIPPOLL]` exit line counts them.
+
+`make test-jit-chain-veneer` owns this behavior.
+
 `icbi`/`isync` range invalidation follows this order:
 
 1. Identify live blocks whose full source span `[pc, pc + 4*n_insns)` overlaps

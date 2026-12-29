@@ -6396,6 +6396,16 @@ have_ram:
 					if(!s_in_batch)ppc_jit_aarch64_exit();
 					goto regdump;
 				}
+				const char *veneer_selftest=getenv("NS_TEST_JIT_CHAIN_VENEER");
+				if(veneer_selftest && strcmp(veneer_selftest,"1")==0){
+					/* #275: far-link veneer fixture (ppc-jit chain-veneer-fixture.inc). */
+					auto *v_regs=static_cast<powerpc_registers *>(cpu->regs_for_jit());
+					bool ok=ppc_jit_aarch64_test_chain_veneer(test_ram,test_ram_size,v_regs);
+					fprintf(stderr,"[JIT-CHAIN-VENEER-SELFTEST] %s\n",ok?"PASS":"FAIL");
+					cpu->set_register(powerpc_registers::GPR(3),any_register((uint32)(ok?1:0)));
+					if(!s_in_batch)ppc_jit_aarch64_exit();
+					goto regdump;
+				}
                 const char *wp4_native_test=getenv("NS_TEST_JIT_WP4_CONTEXT_NATIVE");
                 if (wp4_native_test && strcmp(wp4_native_test,"1")==0) {
                     cpu->jit_set_active();

@@ -2062,6 +2062,19 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_JIT_CHAIN_VENEER"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_chain_veneer_enabled"
+    purpose: "#275 default-ON far links: a direct block link that B/BL cannot reach (+-128 MiB) goes through a one-word B slot in a 64 KiB pool at the cache midpoint, instead of returning to the dispatcher on every execution. =0 restores the dispatcher exits and the previous cache layout."
+    default: "on (1)"
+    couples_behaviour: "true"
+    output_marker: "[JIT-CHAIN-VENEER]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 JIT compile-time links, back-patches and content-reuse revivals. The exit line counts slots made, links that shared a slot, refusals for lack of a slot, and links still left to the dispatcher (reach_misses)."
+    blind_to: "How often a link executes: every counter is per link, not per execution. Caches of 128 MiB or less have no pool and print no enabled= line. In a cache above 256 MiB only pairs that both reach the midpoint link; the rest stay in reach_misses."
+    issue: "#275"
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "[JIT-CHAIN-VENEER] enabled=1 slots=16384 (NS_JIT_CHAIN_VENEER, #275; default); at exit made= shared= exhausted= reach_misses= used="
   - name: "NS_JIT_CHAIN_WATCH"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "Per-target recorded/dropped/patched/reverted/live direct-chain sites"
@@ -3072,7 +3085,7 @@ records:
     issue: "[#2289](https://github.com/khawkins98/NewSheep/issues/2289)"
     added: "2026-10-02"
     superseded_by: null
-    receipt: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=N at first chain attempt; exit line self_loops= self_refused= cycles_refused="
+    receipt: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=N at first chain attempt; exit line edges= far_edges= (through a #275 far-link slot) self_loops= self_refused= cycles_refused="
   - name: "NS_JIT_SKIP_OPC"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "Skip-list a JIT opcode (force fallback)"
@@ -12127,6 +12140,20 @@ records:
     added: "2026-11-20"
     superseded_by: null
     receipt: "jit-test/run-xlate-fast-hit.py section 3"
+  - name: "NS_TEST_JIT_CHAIN_VENEER"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    purpose: "Literal 1 runs the #275 far-link veneer fixture under NS_TEST_HEX/NS_TEST_JIT: real compiler, chain registry, invalidation and generated code in private 128, 256 and 512 MiB code caches; execution, sharing, invalidation, reset, slot reuse, exhaustion, Host RAS calls, content-reuse revival and guarded cross-page links."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-CHAIN-VENEER-SELFTEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    lane_visibility: "Asset-free native opcode harness; production compiler, link and revert paths."
+    blind_to: "Guest boot and speed. The slot-reuse case detects a missing icache step only on a host whose instruction cache is not coherent with stores."
+    issue: 275
+    added: "2026-12-28"
+    superseded_by: null
+    receipt: "jit-test/run-chain-veneer.py"
   - name: "NS_TEST_JIT_XL_CROSS_CHAIN"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf3 cross-page RAM chain guard fixture under NS_TEST_HEX/NS_TEST_JIT: real compiler with the XLATE emission latch armed, real chain link path and generated guard; positive, stale-epoch, other-key, PR-flip, IR-off, other-page, deferred link, relink under a new key, IR=0 and disabled-latch cases."

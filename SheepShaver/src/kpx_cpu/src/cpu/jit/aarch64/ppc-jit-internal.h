@@ -2503,6 +2503,12 @@ extern struct jit_chain_site *record_chain_site(uint32_t next_pc, uint32_t *patc
 extern void jit_chain_owner_note_patch(struct jit_chain_site *site,
 	bool owner_live, bool succeeded);
 extern void patch_chain_sites(uint32_t pc, uint32_t *chain_code);
+extern bool jit_chain_link_offset(const uint32_t *patch_loc, uint32_t *target, bool write_open,
+                                  ptrdiff_t *out_off);
+#define JIT_CHAIN_VENEER_SLOTS 16384u          /* #275 far-link pool: one word each, 64 KiB */
+extern uint32_t *chain_veneer_pool, chain_veneer_cursor, chain_veneer_used;
+extern uint64_t chain_veneers_made, chain_veneers_shared, chain_veneers_exhausted;
+extern int s_jit_chain_veneer;
 extern void jit_bc_invalidate_pc(uint32_t pc);
 extern const struct jit_bc_entry *jit_bc_lookup(uint32_t pc);
 extern struct jit_bc_entry *jit_bc_find_entry(uint32_t pc);
