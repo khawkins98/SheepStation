@@ -209,6 +209,46 @@ def test_ie5_refuses_replaced_window(monkeypatch, tmp_path):
     assert [event[:2] for event in driver.vnc.events] == [("type", "Internet Explorer")]
 
 
+def test_vde_desktop_requires_consecutive_finder_samples(monkeypatch):
+    import vde_guest_ui as ui
+
+    def desktop(**kwargs):
+        return _snap([_win("Desktop")], screen=(800, 600), **kwargs)
+
+    samples = [desktop(), desktop(), _modal(), desktop(), desktop(),
+               _snap([_win("Desktop")]), desktop(), desktop(), desktop(menus=None),
+               desktop(), desktop(), desktop()]
+    for snap in samples:
+        snap.foreground_process = None
+    samples.insert(-1, TimeoutError())
+    samples.extend([desktop(), desktop()])
+
+    def sample(*args, **kwargs):
+        snap = samples.pop(0)
+        if isinstance(snap, Exception):
+            raise snap
+        return snap
+
+    monkeypatch.setattr(uidump, "snapshot", sample)
+    ui._wait_for_desktop("unused")
+    assert not samples
+
+
+@pytest.mark.parametrize("pid", ["", "0", "unknown"])
+def test_vde_guest_ui_requires_emulator_identity(monkeypatch, tmp_path, pid):
+    import vde_guest_ui as ui
+
+    info = tmp_path / "boot.info"
+    info.write_text(f"boot_log={tmp_path}/boot.log\nemu_pid={pid}\n")
+    monkeypatch.setattr(ui.session, "open_console_for_log", lambda *a, **kw: pytest.fail("attached"))
+    monkeypatch.setattr("sys.argv", [
+        "vde_guest_ui", "--dump-dir", str(tmp_path), "--boot-info", str(info),
+        "--ready-file", str(tmp_path / "ready"), "--first-trigger", "first", "--post-trigger", "post",
+    ])
+    with pytest.raises(RuntimeError, match="Missing VDE guest PID"):
+        ui.main()
+
+
 def test_vde_guest_ui_stops_before_popup(monkeypatch, tmp_path):
     import vde_guest_ui as ui
 
@@ -219,7 +259,8 @@ def test_vde_guest_ui_stops_before_popup(monkeypatch, tmp_path):
         "vde_guest_ui", "--dump-dir", str(tmp_path), "--boot-log", str(tmp_path / "boot.log"),
         "--ready-file", str(tmp_path / "ready"), "--first-trigger", "first", "--post-trigger", "post",
     ])
-    samples = [_snap([_win(title)], ticks=i) for i, title in enumerate(
+    samples = [_snap([_win("Desktop")], screen=(800, 600)) for _ in range(3)]
+    samples += [_snap([_win(title)], ticks=i) for i, title in enumerate(
         ["emu  mac", "System Folder", "Control Panels", "Control Panels"])]
     samples.append(_modal())
     for snap in samples:

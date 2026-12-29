@@ -259,7 +259,7 @@ test-vde-reconnect: build-ss vde-reconnect-policy-test
 	@tools/tests/test-vde-reconnect.sh
 
 test-vde-guest-recovery: test-vde-reconnect build-vde-guest-peer
-	@tools/tests/test-vde-guest-recovery.sh
+	@tools/tests/test-vde-guest-recovery.sh "$(abspath $(HOST_TEST_BIN_DIR)/vde_guest_peer)"
 
 # --- LibFuzzer + ASan targets (SavantEnvs/macemu 274123c42c reference) ---
 # Apple Clang lacks libclang_rt.fuzzer_osx.a; prefer Homebrew LLVM on macOS.

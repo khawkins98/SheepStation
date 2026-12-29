@@ -6,7 +6,7 @@ import argparse
 import time
 from pathlib import Path
 
-from sse2e import finder, session, uidump
+from sse2e import finder, session, uidump, waits
 
 
 def wait_for_file(path: Path, timeout: float) -> None:
@@ -31,6 +31,36 @@ def _read_boot_info(path: Path) -> tuple[Path, int, int | None]:
     return boot_log, vnc_port, emu_pid
 
 
+def _wait_for_desktop(dump_dir: str) -> None:
+    # First idle can fire while Finder is still drawing. Plain 8.6
+    # snapshots lack process ownership, so require a stable Finder menu
+    # and the measured desktop before typing or using fixed coordinates.
+    stable = 0
+
+    def ready(snap):
+        nonlocal stable
+        titles = {m.title for m in snap.menu_bar.menus} if snap.menu_bar else set()
+        screen = snap.raw.get("screen") or {}
+        match = (finder.is_desktop_front(snap) and {"File", "Special"} <= titles
+                 and (screen.get("width"), screen.get("height")) == (800, 600))
+        stable = stable + 1 if match else 0
+        return stable >= 3
+
+    def sample(timeout):
+        nonlocal stable
+        try:
+            return uidump.snapshot(dump_dir, timeout=timeout)
+        except (TimeoutError, uidump.SnapshotUnavailable):
+            # The wait retries transport errors without polling the predicate.
+            stable = 0
+            raise
+
+    waits.wait_for_snapshot(
+        sample, ready,
+        timeout=40, poll=0.5, step="vde_guest_desktop",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump-dir", required=True)
@@ -45,6 +75,8 @@ def main() -> int:
     if args.boot_info is not None:
         wait_for_file(args.boot_info, 180.0)
         boot_log, vnc_port, emu_pid = _read_boot_info(args.boot_info)
+        if not emu_pid:
+            raise RuntimeError("Missing VDE guest PID in boot info")
         vnc = session.open_console_for_log(
             boot_log,
             expected_peer_pid=emu_pid,
@@ -59,6 +91,7 @@ def main() -> int:
 
         vnc = Vnc(port=args.vnc_port)
     try:
+        _wait_for_desktop(args.dump_dir)
         for name, parent in (
             ("emu  mac", None),
             ("System Folder", "emu  mac"),
