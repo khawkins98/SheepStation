@@ -1269,3 +1269,23 @@ def test_audion_and_fractal_carbon_qualify_quit_via_foreground_v1(monkeypatch, t
 
     # Confirm Fractal Carbon also passes foreground_qualified=True into run_app_workload.
     assert "foreground_qualified=True" in Path(fc.__file__).read_text()
+
+
+def test_dropped_audion_open_cannot_start_encoding(tmp_path):
+    drv, vnc, clock = _make_stateful_driver(tmp_path)
+    send = vnc.key
+    dropped = []
+
+    def key(name):
+        if name == "super-o" and any(event[:2] == ("type", "Audion 3") for event in vnc.events):
+            dropped.append(name)
+            return
+        send(name)
+
+    vnc.key = key
+    ctx = journey.JourneyContext(driver=drv, artifacts_dir=tmp_path, state={}, clock=clock, sleep=clock.sleep)
+    res = journey.JourneyRunner().run(audion.build_audion_journey(audion.AudionConfig()), ctx)
+    assert dropped == ["super-o"]
+    assert not res.ok and "finder_launch_Audion-3" in res.reason
+    assert "saved_via_dialog" not in ctx.state
+    assert ("type", "audion-f", 0.04) not in vnc.events
