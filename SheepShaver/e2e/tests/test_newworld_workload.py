@@ -1440,7 +1440,8 @@ def test_wait_for_app_event_captures_failure_bundle_on_dserr_guard_trip(tmp_path
     assert (res.bundle_dir / "bundle.json").is_file()
 
 
-def test_launch_via_journey_chains_parent_title_across_nested_folders(tmp_path, monkeypatch):
+@pytest.mark.parametrize("delivered", [False, True])
+def test_launch_via_journey_chains_parent_title_across_nested_folders(tmp_path, monkeypatch, delivered):
     from sse2e import driver as driver_mod, journey
 
     nested_wl = workload.Workload(
@@ -1517,7 +1518,10 @@ def test_launch_via_journey_chains_parent_title_across_nested_folders(tmp_path, 
 
         def log_text(self):
             lines = ["[UI-AUTH] AF0-LIVE to=0000\n"]
-            if ("type", "NestedApp") in events and events.count(("key", "super-o")) >= 4:
+            if ("type", "NestedApp") in events:
+                # A matching event during selection cannot prove Open arrived.
+                lines.append("[APP] frontApp='NestedApp' modal=0 ticks=90\n")
+            if delivered and ("type", "NestedApp") in events and events.count(("key", "super-o")) >= 4:
                 lines.append("[APP] frontApp='NestedApp' modal=0 ticks=100\n")
             return "".join(lines)
 
@@ -1555,7 +1559,12 @@ def test_launch_via_journey_chains_parent_title_across_nested_folders(tmp_path, 
         clock=lambda: clock.now,
         sleep=lambda s: setattr(clock, "now", clock.now + max(0.0, s)),
     )
-    workload._launch_via_journey(ctx, nested_wl)
+    if delivered:
+        workload._launch_via_journey(ctx, nested_wl)
+    else:
+        with pytest.raises(RuntimeError, match="did not become the front application"):
+            workload._launch_via_journey(ctx, nested_wl)
+    assert events.count(("key", "super-o")) == 4
     assert open_folder_calls == [("Outer", "E2E Apps"), ("Inner", "Outer")]
 
 

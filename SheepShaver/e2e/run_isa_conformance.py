@@ -42,8 +42,8 @@ REPO = SHEEPSHAVER.parent
 TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
 
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+if str(TOOLS / "tests") not in sys.path:
+    sys.path.insert(0, str(TOOLS / "tests"))
 
 import test_testbench_io as tb_io  # noqa: E402
 from sse2e import fast_path, native_nvram  # noqa: E402
