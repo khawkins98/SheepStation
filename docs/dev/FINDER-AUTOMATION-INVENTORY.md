@@ -383,7 +383,8 @@ at `7c303f565` inject observations and record input at the Python boundary.
 There is no guest, profile or physical transport in these tests. The
 [previous live results](#live-evidence-on-the-integration-series-2026-12-28)
 remain separate evidence. A row with only an offline control cannot certify
-a live pair. Names below omit the `SheepShaver/e2e/run_` prefix.
+a live pair. See [the later comparisons](#matched-controls-after-315)
+for live injection results. Names below omit the `SheepShaver/e2e/run_` prefix.
 
 | Caller | Injected control | Independent outcome or limit |
 |---|---|---|
@@ -536,6 +537,279 @@ with the address bar. Checks sample below the catalog loading line and
 above the centered launcher splash. Both applications quit back to Finder.
 The guest acknowledged powerdown and the supervisor socket disappeared.
 No external site or loopback access was required.
+
+### Matched controls after #315
+
+The [#309](https://github.com/khawkins98/SheepStation/issues/309)
+and [#310](https://github.com/khawkins98/SheepStation/issues/310)
+comparisons below used the merged `3d19acc72` callers and emulator
+SHA-256 prefix `76c0bb8ed7dd`. The two browser experiments stopped
+before transfer scoring and reported VM unmeasured in their summaries.
+The owned boot logs independently confirmed that VM started.
+
+| Coverage | Outcome |
+|---|---|
+| [Browsers and devices](#browser-and-device-launches), [private network](#private-network) | Both browsers reached launch only. Printer, PowerBook, AppleTalk and TCP recovery passed normally and rejected dropped input. |
+| [Probes](#application-probes), [input](#input-and-gestures) | Mixed Mode, ISA pass A, gestures, alert capture and Command-period cancellation have matched controls. |
+| [SimpleText](#simpletext-persistence), [Appearance](#appearance-and-native-nvram) | Edits and highlight values persisted. Missing Opens stopped both callers. |
+| [Workloads](#workload-launches) | Fractal Carbon and Audion passed. Quake III failed even with normal input. See [remaining cases](#what-remains). |
+
+Temporary Python wrappers intercepted the indicated input. A negative counts only
+when the interception ran and the production wait refused the missing
+outcome. An earlier failure to acquire a slot, qualify the parent or
+reach Finder does not count. A successful wait still needs an independent
+outcome. No quiet-host timing or physical-hardware comparison is claimed.
+
+#### Browser and device launches
+
+These runs used `newworld-native-product-v0228`, Mac OS 9.2.2, ROM
+v02.28, native shared-memory input, VNC disabled and private
+`disk-apps-922` clones. No Guest Agent or host loopback exemption.
+For the browser and printer comparisons the wrapper withheld the final
+Command-O, let the original wait expire, restored input and repeated
+the launch on the same guest.
+
+* `run_net_fetch_922.launch_ie5`, guest-controlled VM started. With
+  Internet Explorer 5 frontmost in Finder, suppressing the helper's
+  `chord` call exhausted the 60-second event wait. Restoring it gave a
+  fresh Internet Explorer event, a qualified document and a visible
+  about:blank window. The wrapper stopped at `type_url` before sending
+  any URL. The enclosing fetch result was FAIL. This measures the
+  browser launch only, independently of the earlier network transfer.
+* `run_printer_922 --mode on`, guest-controlled VM started. Rebuilt
+  the Guest Tools launcher and disc without a CA. Suppressing
+  `finder._send_key` for the Setup dispatch in SheepStation Printer
+  exhausted the 45-second Print Test Page wait. Repeating the dispatch
+  from the same parent reached the live button and sent confirmation.
+  The normal verifier accepted one 10,118-byte Letter PDF with the test
+  token and heading. Guest powerdown passed. Printer-off and missing
+  Ghostscript are separate earlier output checks.
+* `run_sheepssl_922._launch_browser` with Navigator, guest-controlled
+  VM started. A first slot conflict prevented boot. On retry the wrapper
+  called the Navigator branch inside the net-fetch fixture, suppressed
+  the Netscape Communicator dispatch and observed the 60-second event
+  timeout. Repeating navigation and dispatch produced a new Netscape APP
+  event and the New Profile Setup window. The wrapper stopped there,
+  leaving net-fetch at FAIL. No profile creation, trust changes, SSL
+  transaction or website visit was tested. The IE5 branch delegates to
+  the IE helper above.
+* `run_powerbook_battery_check --mode laptop`, guest-controlled VM
+  started on both clones. Withholding Energy Saver and Apple System
+  Profiler Opens separately exhausted the 25- and 45-second waits.
+  After restoring input, Energy Saver passed but Profiler's window
+  appeared without a fresh snapshot after its hardware scan. That run
+  failed. A fresh normal boot passed both ownership checks after capture,
+  four distinct battery renders, a same-process PMU reset, a second
+  settled Desktop and authentic powerdown.
+
+#### Private network
+
+The private VDE comparisons used separate `disk-apps-922` clones and
+switches for normal and dropped input. Mac OS 9.2.2, ROM v02.28,
+`newworld-native-product-v0228`, guest-controlled VM started, native
+shared memory, no Guest Agent. The local wrapper added
+`--vncserver false` to the launch arguments and to the exact expected argument list
+where checked. It intercepted `finder._send_key` for the named dispatch
+in the negative boot only. No peer deadline was extended.
+
+* `run_net_vde_922.panel_open`. Withholding AppleTalk Open left Control
+  Panels in front. The panel wait expired after 30 seconds. On the normal
+  boot the driver authenticated the panel and Connect via control.
+  Both distinct Echo challenges passed with GMAC evidence across an
+  authentic guest reset. The second generation attached a new console.
+  The guest powered down cleanly.
+* `run_net_vde_recovery_922 --mode tcp-recovery`. Withholding
+  OtNetRecoveryProbe Open in TestOut left a DHCP exchange but zero TCP
+  echoes. The pre-loss peer timed out with exit 4. The launch helper
+  itself did not reject the dispatch. The normal arm passed with two
+  echoes before and two after private switch replacement, a matching
+  guest journal and clean powerdown. This does not qualify the separate
+  multicast restart path.
+
+#### Application probes
+
+Both probe binaries were rebuilt from source with the pinned Retro68
+toolchain. The comparison used Mac OS 9.2.2, v02.28,
+`newworld-native-product-v0228`, native shared memory, VNC disabled
+and no Guest Agent. Inside `finder.open_app` suppress only the application
+dispatch by matching `expected_name` in `_dispatch`. Preserve Opens for
+TestOut. After the launch timeout restore input and repeat `open_app`
+with its original arguments.
+
+* `run_mixedmode_live_922`, Quake III installed system, private TestOut,
+  VM started. The negative timed out waiting for MixedModeLiveProbe.
+  Passive inspection reported `unrecognized-layout` on both attempts.
+  The stopped journal passed validation. Both guest negative controls
+  and all six host mutations were detected. Clean powerdown. No selection
+  identity was inferred from the unavailable memory observation.
+* `run_isa_conformance --single-pass --native-nvram off`, JIT pass A,
+  `disk-apps-922`, TestOut, VM started. After the suppressed Open the
+  IsaConformancePef wait expired after 57 attempts, with the final
+  snapshot unavailable. Restoring Open passed all six journal capsules
+  with zero failures or interruptions and a nonce-bound testbench exit.
+  The interpreter-range comparison remains the separate earlier run.
+
+#### Input and gestures
+
+On 29 December 2026 each arm used a fresh private `disk-apps-922` clone and a
+new TestOut disk at `3d19acc72` (engine SHA-256 prefix `76c0bb8ed7dde0`).
+Mac OS 9.2.2, ROM v02.28, `newworld-native-product-v0228`, guest-controlled
+VM started. Each run used the native shared-memory console and RPC input,
+with VNC disabled, SheepSSL off, no Guest Agent and no Finder memory sampling.
+
+A local wrapper intercepted `sse2e.finder._send_key` only for `super-o` from
+`dispatch_open` on the named TestOut child. It logged the attempt and returned
+without sending that chord in the negative arm. Opening TestOut, typing the
+prefix, checking focus and waiting for the application ran unchanged. The
+negative verdict is a runner **FAIL** after dispatch. The separate
+[modal tests](../../SheepShaver/e2e/tests/test_finder_launch_refusals.py)
+exercise refusal before dispatch.
+
+| Caller and prefix | Dropped Open | Normal input |
+|---|---|---|
+| [Native gestures](../../SheepShaver/e2e/run_native_gestures_922.py), `GuestGesture` | No Gesture Probe window within 30 s. | Guest journal matched all five corners twice idle and twice loaded. Distorted stroke rejected with `--with-negative-controls`. |
+| [Input UX](../../SheepShaver/e2e/run_input_ux_922.py), `--mode alert-capture`, first `BgDialog` | Finder remained at TestOut. The 30 s wait for the BgDialogProbe dialog failed. | Both guest journals passed. Three alerts dismissed with zero stray mouse-downs. No clicks reached the background dialog or its window. |
+| Input UX, `--mode cmd-period-cancel`, `InputUx` | Finder remained at TestOut. The 30 s wait for InputUxProbe's CmdPeriodProbe window failed. | Wrong target sent zero keys. The journal showed cancellation at 47 ticks, modifier release and clean input after a 300-tick nonpolling spin. |
+
+All three normal runs powered down with clean DSErr checks. The dropped
+runs ended at missing launch and provide no shutdown result. The launch
+pairs (drop then normal) were `112707.33989 / 112939.45595`,
+`113151.57981 / 113407.68491` and `113701.81623 / 113845.91637` in table
+order. These comparisons cover the named prefixes and modes only. The later
+alert reactivation, keyboard restart and timing modes have no separate
+dropped-Open result here.
+
+#### SimpleText persistence
+
+Both storage journeys used native shared-memory input, VNC disabled and no Guest Agent.
+
+`SheepShaver/e2e/run_newworld_persistence.py` used `newworld-e2e`,
+Mac OS 9.2.1, ROM v02.27, hybrid policy and VM off. Each run combined
+a locked `iso-921` boot partition with a fresh writable `NSPersistData`
+partition. In the normal run, SimpleText opened `NSPersist381`, saved
+an edit, and reopened it after authentic shutdown and reboot of that
+same disk. The stopped HFS file kept CNID 16 and identical edited bytes
+(SHA-256 prefix `bdfc2f42071d`) across both shutdowns. The source ISO was
+unchanged.
+
+Two fresh create runs wrapped `uidump.finder_open_and_wait` with a
+console proxy that dropped only `super-o` for the named target and
+forwarded all other input. Both returned exit 3 before editing.
+
+* Suppressing all three Opens for `NSPersistData` left only Desktop.
+* Suppressing all three Opens for `NSPersist381` left the volume and Desktop.
+
+Both timed out with `OPEN-UNMEASURED` because plain UIDump had no
+qualified keyboard owner. The helper's `Open sent=True` reflects the
+attempt at the proxy boundary. It cannot prove delivery. These controls
+demonstrate failure on a missing window, without ruling out a pre-existing
+window of the same name.
+
+#### Appearance and native NVRAM
+
+`SheepShaver/e2e/run_hilite_persistence.py` via `sse2e/hilite.py` used
+`newworld-native-product-v0228`, Mac OS 9.2.2, ROM v02.28 and a private
+`macos922-import-source.dsk` clone. Guest-controlled VM started. The
+packaged app supplied `--nvram-exec` with a fresh private NVRAM bundle.
+
+The normal run opened Appearance through System Folder and Control Panels.
+Azul, Purple and Green produced distinct highlight values. Green
+(`ccccffff6666`, initially `ccccccccffff`) survived both a same-process
+guest Restart and a full powerdown and relaunch. Both legs reported
+`PERSISTED` with native store evidence. All seven UI readings had
+`DSErrCode=0000`.
+
+On a separate fresh clone, the same proxy let Finder open the boot
+volume, System Folder and Control Panels, then suppressed all seven
+Open requests for Appearance during the 120-second caller budget.
+The runner stopped before colour selection with exit 3 and
+`OPEN-UNMEASURED` (deadline exhausted without a final snapshot).
+Restart and relaunch were unmeasured on this arm. This tests dropped
+input on the standalone caller, not the separate wire-off control.
+
+#### Workload launches
+
+On 2026-12-29 the runners at `3d19acc72` used Mac OS 9.2.2, ROM
+v02.28, native shared-memory input and fresh private disks. The emulator
+SHA-256 started with `76c0bb8ed7dd`. Shared admission and a busy host limit
+these results to functional evidence. No timing or hardware comparison.
+
+For the negative arm, a temporary Python wrapper intercepted
+[`finder._send_key`](../../SheepShaver/e2e/sse2e/finder.py) only for
+`super-o` directly inside `_dispatch` with the target application's
+`expected_name`. It logged the drop and returned without delivering the
+key. Folder navigation, typing, deadlines and outcome checks ran unchanged.
+Both arms disabled Finder sampling and used no Guest Agent.
+The runners selected `NS_E2E_CONSOLE_TRANSPORT=shm`. The slot template
+still printed `[WINDOW] intent ... vncserver=1`. The engine
+[ignores that retired preference](https://github.com/khawkins98/SheepStation/blob/3d19acc72/SheepShaver/src/prefs_items.cpp#L66).
+No RFB service or client participated.
+
+##### Render and audio
+
+Both runners used `--shared-slot`, `newworld-e2e-v0228`, `disk-apps-922`
+and guest-controlled VM. The VM shadow log confirmed VM started.
+Each boot recorded an owned `[CONSOLE-FRAME] source=sdl3-ati` snapshot.
+
+* [Fractal Carbon](../../SheepShaver/e2e/run_fractal_carbon_workload.py)
+  used the staged FractalCarbon disc. The first negative attempt
+  (`112702.33262`) timed out closing Finder window 3 before injection.
+  Normal run `112916.44047` observed the completed render title, 632 by
+  398 canvas (SHA-256 prefix `bcbc5cad5ee3`), About dialog and clean exit.
+  In `113801.86443` the wrapper dropped Open for AltiVec Fractal Carbon.
+  The launch wait expired with the FractalCarbon volume still in front.
+* [Audion](../../SheepShaver/e2e/run_audion_workload.py) used the
+  Audion302 disc and `--verify-playback`. Dropping the initial Audion 3
+  Open (`113046.52009`) timed out at launch. Finder still showed the
+  Audion 3.0.2 folder. Run `113316.62781` encoded, quit, relaunched and
+  passed both AIFF and MP3 playback checks. With the host mount fallback
+  disabled, offline HFS+ inspection of the stopped clone yielded one
+  480,697-byte MP3 that decoded to 1,323,598 nonzero frames.
+
+##### Quake III demo remains open
+
+[run_quake3_demo.py](../../SheepShaver/e2e/run_quake3_demo.py) used
+`quake3-installed.dsk`, `newworld-ati-cursor-v0228`, Rage 128, VM started
+and explicit `--console-transport shm` on both boots.
+
+* Normal run `113951.275` failed the foreground wait. The APP log named
+  MacQuake3 with a zero window pointer at tick 3794 and Finder at 3796.
+  The final UI request timed out awaiting its nonce. The failure capture
+  was entirely black (640 by 480, all RGB channel maxima zero). This
+  transient event and frame cannot establish launch or a playable scene.
+  The runner never reached the [marked console score](https://github.com/khawkins98/SheepStation/blob/3d19acc72/SheepShaver/e2e/run_quake3_demo.py#L204)
+  or the Rage 128 primitive checks. The cause remains undetermined.
+* Run `114211.8208` dropped Open for MacQuake3 and timed out at the same
+  wait. No MacQuake3 APP entry appeared. The active Finder window still
+  showed Quake 3 Demo. This confirms refusal only. Hosted OpenGL uses a
+  separate launch path and was outside this comparison.
+
+#### What remains
+
+* **Product.** The AppleWorks clean installation comparison and the
+  packaged WebView results above do not cover the separate Python
+  Exchange, shared-folder, optical, installer and Drive Setup paths.
+  Qualify those with private media, including both branches where UIDump
+  is conditional. The legacy CarbonLib example needs a private writable
+  target and an independent stopped extension check. Do not boot its
+  configured master writable for qualification.
+* **Input and network.** The Mac OS 8.6 keyboard and legacy VDE helper
+  are separate callers. Preserve physical delivery checks and the
+  bound 800 by 600 AppleTalk fixture. A browser window cannot prove a
+  certificate transaction or completed HTTP response.
+* **Census.** The namesake CD and displaced-parent controls above cover
+  Finder dispatch. At `3d19acc72`, the [Metal delegation
+  test](../../SheepShaver/e2e/tests/test_run_rage128ps_metal_ab.py)
+  invokes the real census subprocess with an isolated lease double.
+  The child exits 2 before media staging because joined frame receipts
+  are unavailable. The parent returns 4, marks calibration incomplete
+  and makes no pacing claim. The older RFB route is retired. A future
+  Metal measurement needs native frame receipts and the game fixture.
+* **Graphics and workloads.** Keep dedicated suite and timed setup
+  comparisons separate from the shared launcher. CINEBENCH, iMovie,
+  Quake and the individual QD acceleration and W3 paths need their own
+  matched outcomes. Reference and timing intervals must remain free of
+  added selection probes.
 
 ### Inspection and supporting interfaces
 
