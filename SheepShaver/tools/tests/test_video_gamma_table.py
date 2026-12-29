@@ -143,7 +143,7 @@ def run_harness(body, harness=HARNESS):
     with tempfile.TemporaryDirectory() as tmp:
         src, exe = Path(tmp) / 't.cpp', Path(tmp) / 't'
         src.write_text(harness.replace('@BODY@', body))
-        subprocess.run([cxx, '-std=c++17', '-w', '-I', str(SRC / 'include'), '-o', str(exe), str(src)], check=True)
+        subprocess.run([cxx, '-std=c++17', '-w', '-I', str(SRC / 'include'), '-o', str(exe), str(src)], check=True, timeout=120)
         return subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
 
 
