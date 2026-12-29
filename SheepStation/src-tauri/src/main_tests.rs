@@ -8617,6 +8617,126 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn rpc_set_mouse_grab_waits_through_brief_rpc_borrow() {
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root_dir = std::env::temp_dir().join(format!(
+            "ns-rpc-grab-borrow-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+        let library = root_dir.join("VMs");
+        let vm_id = "rpc-grab-borrow.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).unwrap();
+        fs::write(library.join("vms.json"), b"[]").unwrap();
+
+        let socket_path = root_dir.join("rpc.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        fs::write(
+            vm_dir.join("rpc_socket"),
+            socket_path.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+
+        vm::test_with_library_root(&library, || {
+            let state = Arc::new(test_app_state());
+            let child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap();
+            let lease = vm::lock_storage(vm_id).unwrap();
+            state.running.lock().unwrap().insert(
+                vm_id.to_string(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: true,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(
+                        crate::shutdown_watch::ShutdownWatch::default(),
+                    )),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                    log_path: None,
+                },
+            );
+
+            let released = Arc::new(AtomicBool::new(false));
+            let released_rel = Arc::clone(&released);
+            let state_release = Arc::clone(&state);
+            let releaser = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                let mut running = state_release.running.lock().unwrap();
+                running.get_mut(vm_id).unwrap().rpc_borrowed = false;
+                released_rel.store(true, Ordering::Release);
+            });
+
+            let released_srv = Arc::clone(&released);
+            let state_srv = Arc::clone(&state);
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req = [0u8; 20];
+                stream.read_exact(&mut req).unwrap();
+                let lock_free = state_srv.running.try_lock().is_ok();
+                let saw_release = released_srv.load(Ordering::Acquire);
+                let words: Vec<i32> = req
+                    .chunks_exact(4)
+                    .map(|c| i32::from_be_bytes(c.try_into().unwrap()))
+                    .collect();
+                stream.write_all(&(-3002i32).to_be_bytes()).unwrap();
+                (words, lock_free, saw_release)
+            });
+
+            rpc_set_mouse_grab_for_state(vm_id, false, &state).unwrap();
+            releaser.join().unwrap();
+            let (words, lock_free, saw_release) = server.join().unwrap();
+            assert!(lock_free, "state.running must not be locked during UDS I/O");
+            assert!(saw_release, "rpc_set_mouse_grab must wait until rpc_borrowed clears");
+            assert_eq!(
+                words,
+                vec![
+                    rpc_client::RPC_MESSAGE_START,
+                    rpc_client::METHOD_MOUSE_GRAB,
+                    rpc_client::RPC_TYPE_INT32,
+                    0,
+                    rpc_client::RPC_MESSAGE_END,
+                ]
+            );
+            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
+            assert!(!rv.rpc_borrowed);
+            let _ = rv.child.wait();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn inspector_rpc_commands_release_running_lock_across_uds_io() {
         use std::fs;
         use std::io::{Read, Write};
