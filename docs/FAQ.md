@@ -326,7 +326,7 @@ SheepStation creates one only when you ask.
 - **Drop files on it.** In **Mac Settings → Drive 2 · Work Disk**, drag files onto the disk's
   row, or use **Add Files…**. They appear on the Mac about a second later. Best for a handful of
   files; the Mac keeps the disk throughout.
-- **Hand the whole disk over.** Choose **Open on This Mac…** and its contents open in a folder on
+- **Hand the whole disk over.** Choose **Open on This Computer…** and its contents open in a folder on
   your computer. When you're done, choose **Put Back on the Mac**. The disk is on one side at a
   time, so both sides can write safely; there is no background sync. While it is on your
   computer, the Mac doesn't see it, and the Mac can't be deleted (put the disk back first, so its

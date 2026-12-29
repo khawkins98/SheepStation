@@ -1022,7 +1022,7 @@ export async function offerSoftwareUpdateChanges(): Promise<void> {
 async function attachWritableVolume(id: string, path: string): Promise<void> {
   try {
     const result = await invoke<VolumeActionResult>("attach_writable_volume", { id, path });
-    announceVolumeAction(result, "The Mac has been offered the disk.");
+    announceVolumeAction(result, "The disk is connecting. It appears on the Mac's desktop in a moment.");
     store.vms = await loadVms();
     await refreshWritableVolumes(id);
   } catch (err) {

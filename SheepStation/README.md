@@ -613,7 +613,7 @@ modified).
   process group, cleans partials, preserves completed cache entries, and disappears once the
   non-cancellable copy/insert phase starts.
 - **Two host transfer modes:** **drop files** onto a disk, or hand the whole disk to macOS
-  (*Open on This Mac…* / *Put Back*, mutually exclusive like a USB stick — no background sync).
+  (*Open on This Computer…* / *Put Back*, mutually exclusive like a USB stick — no background sync).
   Product disks are case-insensitive, non-journaled HFS+, mounted privately during handover;
   previews/Put Back ignore dotfiles (including nested `.DS_Store`; guest dotfiles stay untouched),
   refuse symlinks/special objects, preserve resource forks + type/creator, and refuse calmly if

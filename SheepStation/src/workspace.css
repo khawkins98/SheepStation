@@ -95,7 +95,8 @@ body .form-group > .file-path {
   display: block; max-width: 100%; white-space: normal;
 }
 body .empty-state {
-  width: 100%; margin: 0; border-radius: 0; box-shadow: none;
+  /* Fill the list panel: the 600px cap in styles.css left the centred text stranded at its left. */
+  width: 100%; max-width: none; margin: 0; border-radius: 0; box-shadow: none;
 }
 body .panel-tab {
   padding: 0; min-height: auto; clip-path: none; box-shadow: none; background: none;

@@ -17,6 +17,21 @@ export function extractSnapshotFrontApp(snapshot: unknown): string | null {
   return raw;
 }
 
+/**
+ * Helpers that run without a menu bar, so they can never be the app a person is using.
+ *
+ * WHY: the engine samples CurApName, which names whichever process has the CPU at that instant. On
+ * an idle 9.2.2 desktop that alternates between Finder and Control Strip Extension about twice a
+ * second, so the panel and the window title flickered to the helper. Names only: an unlisted
+ * helper can still show.
+ */
+const BACKGROUND_ONLY_APPS = new Set(["Control Strip Extension", "SheepStation Agent"]);
+
+/** The app to show for this sample: a background helper's turn keeps the previous answer. */
+export function settledFrontApp(sampled: string | null, previous: string | null): string | null {
+  return sampled !== null && BACKGROUND_ONLY_APPS.has(sampled) ? previous : sampled;
+}
+
 export function parseUiSnapshotFrontApp(rawJson: string): string | null {
   if (!rawJson) return null;
   try {

@@ -52,9 +52,9 @@ describe("system disk size choice", () => {
   });
 
   it("swaps the capacity sentence for the chosen size", () => {
-    const detail = "Selected supported v02.28 ROM. Ready. System disk: 2.00 GiB logical, …";
-    expect(replaceCapacitySummary(detail, "System disk: 8.00 GiB logical, …"))
-      .toBe("Selected supported v02.28 ROM. Ready. System disk: 8.00 GiB logical, …");
-    expect(replaceCapacitySummary("Ready.", "System disk: 8.00 GiB")).toBe("Ready. System disk: 8.00 GiB");
+    const detail = "SheepStation will use the ROM on this disc (v02.28). System disk: starts small and can grow to 2 GiB. …";
+    expect(replaceCapacitySummary(detail, "System disk: starts small and can grow to 8 GiB. …"))
+      .toBe("SheepStation will use the ROM on this disc (v02.28). System disk: starts small and can grow to 8 GiB. …");
+    expect(replaceCapacitySummary("Ready.", "System disk: 8 GiB")).toBe("Ready. System disk: 8 GiB");
   });
 });

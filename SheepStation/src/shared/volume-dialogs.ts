@@ -14,7 +14,7 @@ export type HandOverPlan =
   | { action: "tell"; message: string };
 
 /**
- * `confirm()` returning false meant this always took the `break`, so "Open on This Mac…" was a
+ * `confirm()` returning false meant this always took the `break`, so "Open on This Computer…" was a
  * button that did nothing at all -- the same silent no-op as the Work Disk button, in the other
  * host-access mode.
  */

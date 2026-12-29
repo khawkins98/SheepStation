@@ -1032,7 +1032,7 @@ pub(crate) fn drop_files_on_volume_for_state(
                 let source = std::path::PathBuf::from(file);
                 if source.is_dir() {
                     return Err(format!(
-                    "'{}' is a folder. Drop the files inside it, or use \u{201c}Open on This Mac\u{201d} to work with the whole disk.",
+                    "'{}' is a folder. Drop the files inside it, or use \u{201c}Open on This Computer\u{201d} to work with the whole disk.",
                     source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone())
                 ));
                 }

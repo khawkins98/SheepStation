@@ -6,6 +6,7 @@ import {
   formatConsoleWindowTitle,
   formatFrontAppDisplay,
   parseUiSnapshotFrontApp,
+  settledFrontApp,
 } from "./front-app.ts";
 
 describe("frontApp snapshot parsing and advisory formatting", () => {
@@ -71,5 +72,12 @@ describe("frontApp snapshot parsing and advisory formatting", () => {
     expect(current).toBe("SimpleText");
 
     expect(applyTextIfChanged(null, "Finder")).toBe(false);
+  });
+
+  it("keeps the last real app while a background helper has its turn", () => {
+    expect(settledFrontApp("Control Strip Extension", "Finder")).toBe("Finder");
+    expect(settledFrontApp("Control Strip Extension", null)).toBeNull();
+    expect(settledFrontApp("SimpleText", "Finder")).toBe("SimpleText");
+    expect(settledFrontApp(null, "Finder")).toBeNull();
   });
 });

@@ -109,7 +109,9 @@ export function wizardDisplaySummary(
       ? "ATI Radeon R100 · fixed 640 × 480"
       : "ATI Rage 128 · choose the screen size in Mac OS Monitors";
   }
+  // Mac OS 9.2.2 picks its own mode from the full list early in startup (1152×900 on a stock
+  // installer CD and on an imported disk), so a bare size here is contradicted within a minute.
   return adapter === "sheepstation"
-    ? `SheepStation Display · Windowed ${screenFormatted}`
+    ? `SheepStation Display · Opens at ${screenFormatted}; Mac OS may switch to a larger size`
     : `Standard Display · Windowed ${screenFormatted}`;
 }

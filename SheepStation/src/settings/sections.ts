@@ -540,7 +540,7 @@ export function renderWritableVolumesGroup(
           ${button("drop-files-on-volume", "Add Files…", controls.canDropFiles, "Copy files from this computer onto the disk. They appear on the Mac a moment later.")}
           ${volume.handedOver
             ? button("put-volume-back", "Put Back on the Mac", controls.canPutBack, "Write the folder's contents back and give the disk to the Mac.")
-            : button("hand-over-volume", "Open on This Mac…", controls.canHandOver, "Take the disk off the Mac and open its contents in a folder here. It is not on the Mac until you put it back.")}
+            : button("hand-over-volume", "Open on This Computer…", controls.canHandOver, "Take the disk off the Mac and open its contents in a folder here. It is not on the Mac until you put it back.")}
           ${controls.canRetryPutBack ? button("retry-retained-put-back", "Retry Saved Changes", true, "Retry the preserved host changes in a fresh safe window.") : ""}
           ${controls.canDiscardRetained ? button("discard-retained-handover", "Discard Saved Changes…", true, "Permanently discard the preserved host changes before removing this disk or Mac.") : ""}
           ${controls.canAttach ? button("attach-writable-volume", "Connect", true) : ""}

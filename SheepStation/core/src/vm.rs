@@ -1891,8 +1891,9 @@ pub fn native_system_capacity_summary(size_bytes: u64) -> Result<String, String>
     let available = available_space(&library)?;
     check_native_system_capacity(available, size_bytes)?;
     Ok(format!(
-        "System disk: {:.2} GiB logical, initially sparse, up to {:.2} GiB physical allocation; {:.2} GiB host space available after reserving 0.25 GiB safety headroom.",
-        size_bytes as f64 / GIB as f64,
+        // The app swaps this whole sentence when the size changes; it finds it by "System disk:"
+        // (replaceCapacitySummary). The free figure is already net of the reserved headroom.
+        "System disk: starts small and can grow to {:.0} GiB. This computer has {:.1} GiB free for it.",
         size_bytes as f64 / GIB as f64,
         available.saturating_sub(NATIVE_SYSTEM_DISK_HEADROOM_BYTES) as f64 / GIB as f64
     ))

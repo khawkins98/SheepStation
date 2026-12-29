@@ -285,9 +285,9 @@ describe("SheepStation writable-volume dialogs", () => {
     expect(await $(".writable-volume").getText()).toContain("Scratch Disk");
   });
 
-  // ---------------------------------------------------------------- Open on This Mac
+  // ---------------------------------------------------------------- Open on This Computer
 
-  run("Open on This Mac opens a dialog, and neither Enter on Cancel nor Escape hands the disk over", async () => {
+  run("Open on This Computer opens a dialog, and neither Enter on Cancel nor Escape hands the disk over", async () => {
     const control = '[data-action="hand-over-volume"]';
     const button = await $(control);
     await button.waitForExist({

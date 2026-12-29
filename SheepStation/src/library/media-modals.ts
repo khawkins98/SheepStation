@@ -258,7 +258,7 @@ function submitRename(shell: ModalShell<string | null>): void {
 export function showHandOverModal(volumeLabel: string, opener: HTMLElement | null): Promise<boolean> {
   return openModal<boolean>({
     id: "hand-over-modal",
-    title: "Open on This Mac",
+    title: "Open on This Computer",
     cancelValue: false,
     opener,
     busy: () => store.storageBusy,
@@ -269,7 +269,7 @@ export function showHandOverModal(volumeLabel: string, opener: HTMLElement | nul
         Choose “Put Back on the Mac” when you are done.</p>
       <div class="modal-panel__actions">
         <button class="btn btn-secondary" data-modal="cancel">Cancel</button>
-        <button class="btn btn-primary" data-modal="hand-over">Open on This Mac</button>
+        <button class="btn btn-primary" data-modal="hand-over">Open on This Computer</button>
       </div>`,
     onSubmit: (shell) => shell.resolveWith(true),
     wire: (shell) => wireModalChoice(shell, "hand-over", true),
