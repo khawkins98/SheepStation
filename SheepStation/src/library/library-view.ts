@@ -9,7 +9,7 @@ import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { formatElapsed } from "../shared/format.ts";
 import { formatFrontAppDisplay } from "../shared/front-app.ts";
 import { renderHangWatchNotice } from "../shared/hang-watch.ts";
-import { renderInstallCallout } from "../shared/install-callouts.ts";
+import { installJustFinished, renderInstallCallout } from "../shared/install-callouts.ts";
 import type { MediaHealthSummary, SnapshotSummary, VmProfile } from "../shared/ipc-types.ts";
 import {
   mergeProfileMediaHealth,
@@ -34,7 +34,7 @@ import { startBlockedAttributes } from "../shared/start-blocked.ts";
 import { machineTargetSummary, newWorldInstallPhase, opticalDeviceReadiness } from "../shared/vm-state.ts";
 import { workspaceIcon } from "../shared/workspace-icons.ts";
 import { store } from "../state/app-store.ts";
-import { writableVolumesFor } from "./media-modals.ts";
+import { workDiskVolume, writableVolumesFor } from "./media-modals.ts";
 
 export const EMULATOR_BUILD_GUIDE_URL = projectFileUrl(
   "SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app",
@@ -273,6 +273,8 @@ export function renderDetailPane(): string {
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
   const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached;
   const hasDisc = Boolean(vm.runtime_optical_media);
+  // Once a Work Disk exists the button opens its page (Add Files…, Attach): attaching again only
+  // answered with a message and left no visible way to put files on the disk.
   const canWorkDisk = Boolean(writableVolumesFor(vm.id)?.supported ?? false);
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
   const queue = store.launchQueueByVm.get(vm.id);
@@ -320,7 +322,7 @@ export function renderDetailPane(): string {
             ? `<button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${id}">Eject Disc</button>`
             : `<button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${id}">Insert Disc…</button>`)
           : ""}
-        ${canWorkDisk ? `<button class="btn btn-secondary" data-action="work-disk-attach" data-id="${id}">Work Disk…</button>` : ""}
+        ${canWorkDisk ? `<button class="btn btn-secondary" data-action="${workDiskVolume(vm.id) ? "open-work-disk-settings" : "work-disk-attach"}" data-id="${id}">Work Disk…</button>` : ""}
         <button class="btn btn-secondary" data-action="capture-sdl3-screenshot" data-id="${id}">Screenshot</button>
         ${opticalReady ? `<button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>` : ""}
       </div>
@@ -338,7 +340,10 @@ export function renderLibrary(): string {
   const selected = visibleVms.find((vm) => vm.id === store.selectedVmId) ?? visibleVms[0];
   store.selectedVmId = selected?.id ?? null;
   ensurePrefsLoaded();
-  const recovery = selected?.machine_target === "newworld" && newWorldInstallPhase(selected) !== "installed" ? renderInstallCallout({
+  // Every Mac is noted on every render, so a phase change is seen even while another is selected.
+  const finished = new Set(store.vms.filter((vm) => vm.machine_target === "newworld"
+    && installJustFinished(vm.id, newWorldInstallPhase(vm), store.runningVmIds.has(vm.id))).map((vm) => vm.id));
+  const recovery = selected?.machine_target === "newworld" && (newWorldInstallPhase(selected) !== "installed" || finished.has(selected.id)) ? renderInstallCallout({
     phase: newWorldInstallPhase(selected),
     vmId: selected.id,
     running: store.runningVmIds.has(selected.id),

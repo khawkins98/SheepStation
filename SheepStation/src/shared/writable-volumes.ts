@@ -16,6 +16,7 @@
  *    gets a plain sentence at the moment they asked for the disk -- never an error
  *    styling, never a silent no-op, never a retry that forces it.
  */
+import type { WritableVolume } from "./ipc-types.ts";
 
 export type MountState = "mounted" | "not-mounted" | "cannot-measure" | "unknown";
 
@@ -133,8 +134,10 @@ export function volumeHostAccessLabel(
   if (volume.sessionOnly) return volume.readOnly ? "read-only · this session only" : "this session only";
   if (volume.readOnly) return "read-only on the Mac";
   const where = volumeWhere(volume, status);
-  if (where === "off" || where === "unknown") return "drop files when it is on the Mac";
-  return "drop files here any time";
+  // Same rule as canDropFiles below, so the sentence and the Add Files… button agree.
+  return !status.running || where === "mac"
+    ? "drop files here any time"
+    : "add files once it is on the Mac";
 }
 
 export function volumeKindLabel(volume: WritableVolumeView): string {
@@ -209,6 +212,26 @@ export function volumeActionControls(
   };
 }
 
+/**
+ * Disks a duplicated Mac did not get, as a sentence, or "" when it got them all. Duplicate leaves
+ * out a disk stored outside the Mac, and refuses while a disk is open on this computer.
+ */
+export function disksNotDuplicated(
+  source: readonly Pick<WritableVolume, "label" | "session_only">[],
+  copy: readonly Pick<WritableVolume, "label">[],
+): string {
+  const copied = copy.map((volume) => volume.label);
+  const missing = source.filter((volume) => {
+    if (volume.session_only) return false;
+    const at = copied.indexOf(volume.label);
+    if (at < 0) return true;
+    copied.splice(at, 1);
+    return false;
+  }).map((volume) => `“${volume.label}”`);
+  if (missing.length === 0) return "";
+  return `The copy does not include ${missing.join(", ")}: a disk stored outside the Mac stays with the original.`;
+}
+
 export type VolumeToastTone = "info" | "success" | "error";
 
 /**
@@ -262,7 +285,7 @@ export function workDiskCreationToast(
     });
   }
   const next = status?.running && !status.armedAtLaunch
-    ? "Restart this Mac to use it."
+    ? "Shut this Mac down, then start it up again to use it."
     : "Check Drive 2 for its connection status.";
   return { message: `"${name}" was created. ${next}`, tone: "info", durationMs: 12000 };
 }
@@ -294,14 +317,15 @@ export function libraryWritableAvailability(
  *
  * The `.Disk` driver is installed from the launch environment, so a Mac that was already
  * running when its first writable volume was created has no driver to attach anything
- * to. Without saying so the pane would show a disk that simply never arrives, and the
- * user would have no way to know a restart is all it needs.
+ * to. The usual case is the first start after installing Mac OS. A guest Restart keeps the
+ * same emulator process and launch environment, so only Shut Down then Start Up helps;
+ * the note has to say so, or the user restarts and the disk still never arrives.
  */
 export function volumesNeedRestartNote(
   status: Pick<WritableVolumesStatus, "running" | "armedAtLaunch" | "volumes">,
 ): string | null {
   if (!status.running || status.armedAtLaunch || status.volumes.length === 0) return null;
-  return "Restart this Mac to use these disks. It was started before they existed, so Mac OS has no way to take one yet.";
+  return "Shut this Mac down, then start it up again to use these disks. Restart is not enough: this Mac was started without support for extra disks.";
 }
 
 /**

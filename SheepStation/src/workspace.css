@@ -95,7 +95,8 @@ body .form-group > .file-path {
   display: block; max-width: 100%; white-space: normal;
 }
 body .empty-state {
-  width: 100%; margin: 0; border-radius: 0; box-shadow: none;
+  /* Fill the list panel: the 600px cap in styles.css left the centred text stranded at its left. */
+  width: 100%; max-width: none; margin: 0; border-radius: 0; box-shadow: none;
 }
 body .panel-tab {
   padding: 0; min-height: auto; clip-path: none; box-shadow: none; background: none;
@@ -256,12 +257,8 @@ body .configuration-window__footer span { font-size: 12px; }
    select gets the full editor width. */
 body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> label[for]),
 body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> .settings-field-heading) {
+  --field-column: 1;
   grid-template-columns: minmax(0, 1fr);
-}
-body .configuration-window .configuration-content--display .settings-editor-content .form-group > :is(.input, .settings-actions, .mouse-sensitivity-control, .file-input),
-body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> label[for]) > :is(p, .ss-text-muted),
-body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> .settings-field-heading) > p {
-  grid-column: 1;
 }
 body .configuration-window .configuration-content--display .settings-editor-content select.input {
   padding-right: 28px;

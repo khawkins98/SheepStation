@@ -677,6 +677,7 @@ mod codegen {
         CommandDef { name: "save_vm_snapshot", args_ts: "{ id: string; name?: string | null; resyncRtc?: boolean | null }", result_ts: "SnapshotSummary" },
         CommandDef { name: "suspend_vm_to_disk", args_ts: "{ id: string }", result_ts: "SnapshotSummary" },
         CommandDef { name: "list_vm_snapshots", args_ts: "{ id: string }", result_ts: "SnapshotSummary[]" },
+        CommandDef { name: "snapshot_disks_changed", args_ts: "{ id: string; snapshotId: string }", result_ts: "boolean" },
         CommandDef { name: "restore_vm_snapshot", args_ts: "{ id: string; snapshotId: string; resyncRtc?: boolean | null; macOverride?: string | null; cloneDisks?: boolean | null }", result_ts: "void" },
         CommandDef { name: "delete_vm_snapshot", args_ts: "{ id: string; snapshotId: string }", result_ts: "void" },
         CommandDef { name: "assess_update_snapshot_impact", args_ts: "void", result_ts: "UpdateSnapshotImpact" },

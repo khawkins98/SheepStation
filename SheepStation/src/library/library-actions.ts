@@ -77,12 +77,12 @@ import { canRestartMac, powerActions } from "../shared/power-actions.ts";
 import { releaseChord } from "../shared/release-chord.ts";
 import { RunningPoller } from "../shared/running-poll.ts";
 import { formatSdl3CpuLabel, parseSdl3CpuPercent } from "../shared/sdl3-console.ts";
-import { findActiveSuspendedSnapshot, formatSnapshotActionError, snapshotDisplayTitle } from "../shared/snapshots.ts";
+import { findActiveSuspendedSnapshot, formatSnapshotActionError, formatSnapshotTimestamp, isSuspendedSnapshot, snapshotDisplayTitle } from "../shared/snapshots.ts";
 import { offerCopy, renderOfferActions, runSoftwareUpdateOffers, type OfferAnswer, type ScheduleOffer } from "../shared/software-update-offer.ts";
 import { showToast } from "../shared/toast.ts";
 import { forgetVolumePlan, handOverPlan } from "../shared/volume-dialogs.ts";
 import { workDiskPlan } from "../shared/work-disk-form.ts";
-import { workDiskCreationToast, type VolumeActionResult } from "../shared/writable-volumes.ts";
+import { disksNotDuplicated, workDiskCreationToast, type VolumeActionResult } from "../shared/writable-volumes.ts";
 import { store } from "../state/app-store.ts";
 import {
   bringLibraryWindowToFront,
@@ -220,6 +220,41 @@ export async function restoreSnapshotAndMarkRunning(
   }
 }
 
+/**
+ * Ask before a restore throws away work. Resuming the suspended session loses nothing while the
+ * disks are as it left them; adding files, restoring a disk backup or going back to another
+ * snapshot in between changes them. If that cannot be determined, ask.
+ */
+async function confirmRestore(id: string, snapshot: SnapshotSummary, opener?: HTMLElement): Promise<boolean> {
+  const time = `<strong>${escapeHtml(formatSnapshotTimestamp(snapshot.createdUnixMs))}</strong>`;
+  if (isSuspendedSnapshot(snapshot)) {
+    const changed = await invoke<boolean>("snapshot_disks_changed", { id, snapshotId: snapshot.id })
+      .catch(() => true);
+    if (!changed) return true;
+    await bringLibraryWindowToFront().catch(() => {});
+    return askConfirm({
+      id: "resume-changed-confirm",
+      title: "Resume and Lose Newer Changes?",
+      confirmLabel: "Resume Anyway",
+      destructive: true,
+      opener,
+      busy: () => store.storageBusy,
+      body: `<p>This Mac's disks have changed since it was suspended at ${time}. Resuming puts the disks back to how they were then. Anything done to them since, such as saving files or restoring a disk backup, is undone and cannot be recovered.</p>
+        <p class="ss-text-muted">To keep the newer changes instead, choose Cancel, then delete the <strong>Suspended</strong> snapshot. This Mac then starts up normally, without the apps and documents that were open when you suspended it.</p>`,
+    });
+  }
+  return askConfirm({
+    id: "restore-snapshot-confirm",
+    title: "Go Back to This Snapshot?",
+    confirmLabel: "Restore Snapshot",
+    destructive: true,
+    opener,
+    busy: () => store.storageBusy,
+    body: `<p>This Mac returns to exactly how it was at ${time}. Anything saved or changed on its disks since then is lost and cannot be recovered.</p>
+      <p class="ss-text-muted">To keep the current state too, choose Cancel, then <strong>Duplicate</strong> this Mac first.</p>`,
+  });
+}
+
 export async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<void> {
   if (id) store.admissionTimeoutByVm.delete(id);
   if (id && !store.pendingStarts.has(id) && !store.snapshotBusyByVm.has(id)) {
@@ -231,6 +266,7 @@ export async function startMac(id: string, insertAfterInstall?: SetupDisc): Prom
       }
       const suspended = findActiveSuspendedSnapshot(store.snapshotsByVm.get(id) ?? []);
       if (suspended) {
+        if (!(await confirmRestore(id, suspended))) return;
         resumingSuspended = true;
         await restoreSnapshotAndMarkRunning(
           id,
@@ -1024,7 +1060,7 @@ export async function offerSoftwareUpdateChanges(): Promise<void> {
 async function attachWritableVolume(id: string, path: string): Promise<void> {
   try {
     const result = await invoke<VolumeActionResult>("attach_writable_volume", { id, path });
-    announceVolumeAction(result, "The Mac has been offered the disk.");
+    announceVolumeAction(result, "The disk is connecting. It appears on the Mac's desktop in a moment.");
     store.vms = await loadVms();
     await refreshWritableVolumes(id);
   } catch (err) {
@@ -1692,6 +1728,8 @@ export async function handleLibraryAction(
       case "restore-snapshot": {
         const snapshotId = target.dataset.snapshotId;
         if (!id || !snapshotId || store.snapshotBusyByVm.has(id)) return true;
+        const chosen = (store.snapshotsByVm.get(id) ?? []).find((snapshot) => snapshot.id === snapshotId);
+        if (!chosen || !(await confirmRestore(id, chosen, target)) || store.snapshotBusyByVm.has(id)) return true;
         try {
           await restoreSnapshotAndMarkRunning(
             id,
@@ -1814,16 +1852,15 @@ export async function handleLibraryAction(
               opener: target,
               busy: () => store.storageBusy,
               body: `
-                ${plan.requiresLargeConfirmation ? '<p><strong>This is a large logical disk.</strong></p>' : ""}
+                <p>SheepStation saves a copy of this Mac's system disk inside the Mac's own folder and keeps the newest five.</p>
+                ${(store.vms.find((vm) => vm.id === vmId)?.writable_volumes ?? []).some((volume) => !volume.session_only)
+                  ? "<p><strong>Only the system disk is backed up.</strong> Work Disks and Software Library disks are not included.</p>" : ""}
                 <dl class="plan-figures">
-                  <dt>Logical size</dt><dd>${escapeHtml(formatGiB(plan.logicalBytes))}</dd>
-                  <dt>Filesystem-reported allocation</dt><dd>${escapeHtml(formatGiB(plan.allocatedBytes))}</dd>
-                  <dt>Available host space</dt><dd>${escapeHtml(formatGiB(plan.availableBytes))}</dd>
-                  <dt>Worst-case additional write</dt><dd>${escapeHtml(formatGiB(plan.worstCaseAdditionalBytes))}</dd>
-                  <dt>Safety headroom</dt><dd>${escapeHtml(formatGiB(plan.safetyHeadroomBytes))}</dd>
+                  <dt>Disk size</dt><dd>${escapeHtml(formatGiB(plan.logicalBytes))}</dd>
+                  <dt>Most space the backup can need</dt><dd>${escapeHtml(formatGiB(plan.worstCaseAdditionalBytes + plan.safetyHeadroomBytes))}</dd>
+                  <dt>Free on this computer</dt><dd>${escapeHtml(formatGiB(plan.availableBytes))}</dd>
                 </dl>
-                <p class="ss-text-muted">SheepStation prefers a copy-on-write clone. If cloning is
-                  unavailable, this authorizes the full-copy plan.</p>`,
+                <p class="ss-text-muted">Deleting this Mac also deletes its backups. To keep one somewhere else, choose <strong>Actions → Show Files</strong> after backing up and copy the <strong>backups</strong> folder.</p>`,
             })) return true;
             const result = await withStorageBusy(vmId, `Backing up ${plan.diskName}`, () =>
               invoke<DiskBackup>("backup_vm_disk", { id: vmId, confirmedFullCopy: true }));
@@ -1876,12 +1913,22 @@ export async function handleLibraryAction(
       case "duplicate":
         if (id) {
           const vmName = target.dataset.name || "Copy";
+          if (store.runningVmIds.has(id)) {
+            showToast(`Shut down “${vmName}” first, then duplicate it.`, "info", 6000);
+            return true;
+          }
+          const sourceVolumes = store.vms.find((vm) => vm.id === id)?.writable_volumes ?? [];
           try {
             const dupResult = await withStorageBusy(id, `Duplicating ${vmName}`, () =>
               invoke<VmProfile>("duplicate_vm", { id, newName: `${vmName} (Copy)` }));
             store.vms = await loadVms();
+            // The next click should act on the copy just made, not on the original.
+            store.selectedVmId = dupResult.id;
+            const leftOut = disksNotDuplicated(sourceVolumes, dupResult.writable_volumes ?? []);
             if (dupResult.shared_disk_warning) {
               showToast(dupResult.shared_disk_warning, "error", 10000);
+            } else if (leftOut) {
+              showToast(`Mac duplicated. ${leftOut}`, "info", 12000);
             } else if (dupResult.native_nvram_device) {
               showToast(NATIVE_NVRAM_DUPLICATE_NOTE, "success", 8000);
             } else {
@@ -2326,6 +2373,18 @@ export async function handleLibraryAction(
       case "hand-over-volume": {
         const path = target.dataset.volume;
         if (id && path) await handOverVolume(id, path, target);
+        return true;
+      }
+
+      case "show-volume-folder": {
+        const path = target.dataset.volume;
+        const volume = id ? store.writableVolumesByVm.get(id)?.volumes.find((candidate) => candidate.path === path) : undefined;
+        if (!volume?.handoverDir) return true;
+        try {
+          await invoke("reveal_volume_folder", { folder: volume.handoverDir });
+        } catch (err) {
+          showToast(`Could not open the folder: ${errorMessage(err)}`, "error", 10000);
+        }
         return true;
       }
 

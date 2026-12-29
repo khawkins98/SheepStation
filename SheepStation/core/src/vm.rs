@@ -1891,8 +1891,9 @@ pub fn native_system_capacity_summary(size_bytes: u64) -> Result<String, String>
     let available = available_space(&library)?;
     check_native_system_capacity(available, size_bytes)?;
     Ok(format!(
-        "System disk: {:.2} GiB logical, initially sparse, up to {:.2} GiB physical allocation; {:.2} GiB host space available after reserving 0.25 GiB safety headroom.",
-        size_bytes as f64 / GIB as f64,
+        // The app swaps this whole sentence when the size changes; it finds it by "System disk:"
+        // (replaceCapacitySummary). The free figure is already net of the reserved headroom.
+        "System disk: starts small and can grow to {:.0} GiB. This computer has {:.1} GiB free for it.",
         size_bytes as f64 / GIB as f64,
         available.saturating_sub(NATIVE_SYSTEM_DISK_HEADROOM_BYTES) as f64 / GIB as f64
     ))
@@ -3566,6 +3567,7 @@ pub fn rename_profile(id: &str, new_name: &str) -> Result<(), String> {
 
 pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> {
     let _lock = lock_storage(id)?;
+    settle_disks_for_duplicate(id)?;
     let source = get_profile(id)?;
     // #2681: a Mac with an NVRAM device may be duplicated, but its store is NEVER copied
     // (copy_dir_recursive skips `nvram-state`): one device id must name exactly one Store.
@@ -3586,16 +3588,17 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     let dest_dir = vm_library_dir().join(&new_id);
     let duplicate_transport = effective_console_transport(&source);
 
+    if fs::symlink_metadata(&dest_dir).is_ok() {
+        return Err(format!("'{}' already exists.", dest_dir.display()));
+    }
+    let mut unpublished = UnpublishedCopy(Some(dest_dir.clone()));
     copy_dir_recursive(&source_dir, &dest_dir).map_err(|e| format!("Failed to copy Mac: {}", e))?;
     // The copy's own new device, under the copy's own (unpublished) lease, held until the
     // manifest publication below. Failure rolls the unpublished copy back, as create does.
     let (copy_device, _copy_lease) = if copy_gets_device {
         match begin_native_nvram_device(&dest_dir) {
             Ok((device, lease)) => (Some(device), Some(lease)),
-            Err(error) => {
-                let _ = fs::remove_dir_all(&dest_dir);
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         }
     } else {
         (None, None)
@@ -3727,11 +3730,10 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         system_disk_bytes: source.system_disk_bytes,
         startup_sound: source.startup_sound,
         startup_sound_name: source.startup_sound_name,
-        // A duplicated Mac starts with no writable volumes: the images live in the
-        // source VM's bundle and its Library working copies carry that VM's saves.
-        // Re-pointing the paths would give two Macs one image, which is exactly the
-        // sharing the launch-time disk check refuses everywhere else.
-        writable_volumes: Vec::new(),
+        // The bundle copy above already gave this Mac its own Work Disk and Library images;
+        // name those files, never the source's, so no image has two owners. A copied
+        // snapshot needs them too: it refuses to restore without its writable disk.
+        writable_volumes: duplicated_volumes(source.writable_volumes, &source_dir, &dest_dir),
         // A copy never inherits an NVRAM device: one device id must name one Store.
         native_nvram_device: copy_device,
         native_nvram_disabled: false,
@@ -3742,8 +3744,93 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     };
 
     vms.push(new_profile.clone());
-    save_manifest_checked(&vms)?;
+    if let Err(error) = save_manifest_checked(&vms) {
+        if error.preserve_preparation() {
+            // The library may already name the copy, so its files must stay.
+            unpublished.0 = None;
+        }
+        return Err(error.into());
+    }
+    unpublished.0 = None;
     Ok(new_profile)
+}
+
+/// Removes a duplicate's folder unless it reached the library, so a failed copy (a full disk,
+/// for example) does not leave gigabytes behind that no Mac owns.
+struct UnpublishedCopy(Option<PathBuf>);
+
+impl Drop for UnpublishedCopy {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Refuse to duplicate a Mac while the host holds, or may hold, one of its disks.
+///
+/// Its image is then behind the host's folder or half written, and a copy without the disk
+/// would carry snapshots that can never be restored. An interrupted transfer is settled first,
+/// by the same reconciliation that attaching the disk uses.
+fn settle_disks_for_duplicate(id: &str) -> Result<(), String> {
+    let vm_dir = vm_dir_for(id);
+    let profile = get_profile(id)?;
+    if let Some(exchange) = profile.exchange_disk.as_deref() {
+        crate::volumes::reconcile_native_recovery(&vm_dir, std::path::Path::new(exchange))?;
+        crate::volumes::reconcile_native_recovery(&vm_dir, &vm_dir.join(".exchange.dsk.importing"))?;
+    }
+    for mut volume in profile.writable_volumes.into_iter().filter(|volume| !volume.session_only) {
+        if crate::volumes::reconcile_native_recovery(&vm_dir, std::path::Path::new(&volume.path))? {
+            volume.host_ownership_uncertain = false;
+            replace_writable_volume(id, &volume)?;
+        }
+        let label = &volume.label;
+        if volume.is_handed_over() {
+            return Err(format!("“{label}” is open on this computer. Put it back first, then duplicate this Mac."));
+        }
+        if volume.has_retained_recovery() {
+            return Err(format!("“{label}” has changes that are not back on the disk yet. Put them back or discard them first, then duplicate this Mac."));
+        }
+        if volume.host_ownership_uncertain {
+            return Err(format!("macOS did not confirm that it released “{label}”. Quit SheepStation, detach the image in Disk Utility, then try again."));
+        }
+    }
+    Ok(())
+}
+
+/// The writable volumes a duplicate can own: those whose image was copied into its bundle.
+///
+/// Left out: images outside the source bundle (one file would get two Macs) and session-only
+/// disks. `settle_disks_for_duplicate` has already refused disks the host holds; leaving them
+/// out here as well keeps a stale image from ever being presented as current. A left-out image
+/// is removed from the copy.
+fn duplicated_volumes(
+    volumes: Vec<WritableVolume>,
+    source_dir: &std::path::Path,
+    dest_dir: &std::path::Path,
+) -> Vec<WritableVolume> {
+    volumes
+        .into_iter()
+        .filter_map(|mut volume| {
+            let relative = std::path::Path::new(&volume.path).strip_prefix(source_dir).ok()?;
+            if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+                return None;
+            }
+            let copy = dest_dir.join(relative);
+            if !fs::symlink_metadata(&copy).is_ok_and(|meta| meta.is_file()) {
+                return None;
+            }
+            if volume.session_only || volume.is_handed_over() || volume.host_ownership_uncertain {
+                let _ = fs::remove_file(&copy);
+                return None;
+            }
+            volume.path = copy.to_string_lossy().into_owned();
+            // Unsaved host changes stay with the source Mac, which still has their folder.
+            volume.retained_handover_dir = None;
+            volume.retained_baseline_sha256 = None;
+            Some(volume)
+        })
+        .collect()
 }
 
 pub fn sync_profile_from_prefs(id: &str) -> Result<(), String> {
@@ -3815,6 +3902,8 @@ pub(crate) fn copy_dir_recursive_inner(    src: &std::path::Path,
                     // #2871: the pre-New-Classic snapshot belongs to the source Mac only.
                     | crate::newclassic_snapshot::SNAPSHOT_FILE
                     | crate::newclassic_snapshot::STAGING_FILE
+                    // Folders the host is working in belong to the source Mac's disks.
+                    | "handover"
                     // UnClassic runtime sockets/logs and per-VM apps disk belong to the source Mac only.
                     | "unclassic"
                     | "unclassic-apps.dsk")

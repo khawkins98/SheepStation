@@ -1,4 +1,6 @@
 import { errorMessage } from "./command-error.ts";
+import { formatGiB } from "./format.ts";
+import type { ImportPlan } from "./ipc-types.ts";
 import { projectFileUrl } from "./project-links.ts";
 
 /**
@@ -60,7 +62,7 @@ export function describeMediaRefusal(raw: unknown, context: "installer" | "impor
         linkGuide: false,
       };
     }
-    const capacity = /Free space.*before importing|worst-case copy plus safety headroom/i.test(mechanism);
+    const capacity = /Free space.*before importing|free, and copying this disk can need/i.test(mechanism);
     return {
       headline: capacity ? "There is not enough free space to copy this system disk."
         : "SheepStation couldn't finish checking this system disk for import.",
@@ -178,4 +180,9 @@ export function describeMediaRefusal(raw: unknown, context: "installer" | "impor
     mechanism,
     linkGuide: true,
   };
+}
+
+/** The refusal for an import that does not fit. Beside the pattern above that recognises it. */
+export function importRefusal(plan: Pick<ImportPlan, "availableBytes" | "worstCaseAdditionalBytes" | "safetyHeadroomBytes">): string {
+  return `Import refused: this computer has ${formatGiB(plan.availableBytes)} free, and copying this disk can need ${formatGiB(plan.worstCaseAdditionalBytes + plan.safetyHeadroomBytes)}.`;
 }

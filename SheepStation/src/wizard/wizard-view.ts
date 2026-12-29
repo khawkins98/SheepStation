@@ -66,7 +66,7 @@ export function renderWizardStep(): string {
             <strong>Use an existing Mac OS system disk</strong><span>Import a disk with Mac OS 9.2.2 already installed. SheepStation makes its own verified copy.</span>
           </button>
         </div>
-        <p class="ss-text-muted">Mac OS 9.2.2 · Power Mac G4 · ATI Rage 128 graphics</p>` : '<p>An advanced Old World Mac uses a ROM file and disk or CD image you supply.</p>'}
+        <p class="ss-text-muted">${wizardTargetSummary("Mac OS 9.2.2 · Power Mac G4", NEW_MAC_DEFAULT_GRAPHICS_ADAPTER)}</p>` : '<p>An advanced Old World Mac uses a ROM file and disk or CD image you supply.</p>'}
         ${renderDisclosure({ className: "target-advanced", attrs: "data-wizard-advanced-targets", open: wizardState.machineTarget === "oldworld" || wizardState.advancedTargetsOpen, summary: "Advanced: older Mac OS releases (less tested)", body: `
           <div class="assistant-methods" role="radiogroup" aria-label="Mac OS to set up">
             <button class="target-card assistant-method ${wizardState.machineTarget === "newworld" ? "selected" : ""}" data-action="target-system" data-target="newworld" role="radio" aria-checked="${wizardState.machineTarget === "newworld"}"><strong>Mac OS 9.2.2 (recommended)</strong><span>New World Power Mac G4. The ROM comes from your boot media.</span></button>
@@ -145,9 +145,9 @@ export function renderWizardStep(): string {
             ` : ""}
             ${wizardState.mediaReady === true && wizardState.importPlan ? `
             <div class="form-group install-target-picker">
-              <span class="form-label">Managed import plan</span>
-              <p class="ss-text-muted"><strong>${escapeHtml(wizardState.importPlan.volume)}</strong> · ${formatGiB(wizardState.importPlan.logicalBytes)} logical · ${formatGiB(wizardState.importPlan.allocatedBytes)} allocated · ${formatGiB(wizardState.importPlan.availableBytes)} host space available.</p>
-              <p class="ss-text-muted">Worst case: ${formatGiB(wizardState.importPlan.worstCaseAdditionalBytes)} copy plus ${formatGiB(wizardState.importPlan.safetyHeadroomBytes)} safety headroom.${wizardState.importPlan.requiresLargeConfirmation ? " This large disk receives an extra confirmation." : ""}</p>
+              <span class="form-label">Your disk</span>
+              <p class="ss-text-muted"><strong>${escapeHtml(wizardState.importPlan.volume)}</strong> · ${formatGiB(wizardState.importPlan.logicalBytes)}</p>
+              <p class="ss-text-muted">The copy can need up to ${formatGiB(wizardState.importPlan.worstCaseAdditionalBytes + wizardState.importPlan.safetyHeadroomBytes)}; this computer has ${formatGiB(wizardState.importPlan.availableBytes)} free.</p>
             </div>
             ` : ""}
             ${renderDisclosure({ open: wizardState.romOverride, summary: wizardState.romOverride ? "Advanced: using your own ROM" : "Advanced: use a different ROM (optional)", body: `
@@ -296,7 +296,7 @@ export function renderWizardStep(): string {
       content = `
         <div class="wizard-section">
           <h2 id="wizard-step-title" tabindex="-1">Review Your Mac</h2>
-          <p class="wizard-hint wizard-hint--lead" id="wizard-create-hint"><strong>Create &amp; Start</strong> ${wizardState.machineTarget === "newworld" && wizardState.targetDiskMode !== "existing" ? "starts the Mac OS installer right away" : "starts this Mac right away"}. <strong>Create</strong> only adds it to your library, to start later.</p>
+          <p class="wizard-hint wizard-hint--lead" id="wizard-create-hint"><strong>Create &amp; Start</strong> ${wizardState.machineTarget === "newworld" && wizardState.targetDiskMode !== "existing" ? "starts the Mac OS installer right away" : wizardState.machineTarget === "newworld" ? "copies your disk, then starts this Mac" : "starts this Mac right away"}. <strong>Create</strong> only adds it to your library, to start later.</p>
           <div class="review-card">
             <div class="review-item"><span class="review-label">Mac Name</span><strong class="review-value">${escapeHtml(wizardState.vmName)}</strong></div>
             <div class="review-grid">
@@ -367,7 +367,7 @@ export function renderWizardStep(): string {
               ${wizardState.machineTarget === "newworld" ? `<div class="review-item" data-native-nvram-row><span class="review-label">PRAM</span><span class="review-value">${nativeNvramUnavailableReason(wizardState) ? "Unavailable for this Mac" : wizardState.nativeNvram ? "Remember settings" : "Off"}</span></div>` : ""}
             </div>
           </div>
-          ${wizardBusy ? `<div class="setup-callout" id="wizard-create-status" role="status" aria-live="polite" aria-busy="true" tabindex="-1">${wizardState.targetDiskMode === "existing" ? "Copying, hashing, and validating the managed system disk…" : wantsUnclassic(wizardState) ? "Creating this Mac and verifying Linux apps…" : "Creating this Mac…"}</div>` : ""}
+          ${wizardBusy ? `<div class="setup-callout" id="wizard-create-status" role="status" aria-live="polite" aria-busy="true" tabindex="-1">${wizardState.targetDiskMode === "existing" ? "Copying and checking your disk…" : wantsUnclassic(wizardState) ? "Creating this Mac and verifying Linux apps…" : "Creating this Mac…"}</div>` : ""}
           ${wizardError ? `<div class="setup-callout error" id="wizard-error" role="alert" tabindex="-1"><strong>Could not finish creating this Mac.</strong><pre>${escapeHtml(wizardError)}</pre></div>` : ""}
           ${nav({ back: true, busy: wizardBusy, primary: `
             <button class="btn btn-secondary" data-action="wizard-create-only" aria-describedby="wizard-create-hint" title="Add this Mac to the library without starting it" ${wizardBusy ? "disabled" : ""}>${wizardBusy ? "Creating…" : "Create"}</button>

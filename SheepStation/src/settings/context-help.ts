@@ -5,7 +5,7 @@ import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 const TOPICS = {
   "display-size": {
     title: "Screen size",
-    body: `<p>With ATI Rage 128 Pro graphics, enable Follow Window Size to select the nearest valid driver mode when resizing a window, or choose a size inside Mac OS: <strong>Apple menu → Control Panels → Monitors</strong>. 640×480, 800×600 and 1024×768 are verified.</p><p>The experimental Radeon R100 / Radeon 7200 path starts at a fixed 640×480. Standard Display instead uses the startup resolution, offered resolutions and Follow Window Size controls.</p><p>Custom startup sizes belong to Standard Display. Classic Mac OS applications assume 72 dpi; 1024×768 or 1280×1024 are common choices.</p>`,
+    body: `<p><strong>SheepStation Display</strong> uses the Startup Resolution, Available Resolutions and Follow Window Size controls on this page. You can also choose a size inside Mac OS: <strong>Apple menu → Control Panels → Monitors</strong>.</p><p>Classic Mac OS applications assume 72 dpi; 1024×768 or 1280×1024 are common choices.</p><p>The older Standard Display works the same way. ATI Rage 128 Pro has its own list of sizes (640×480, 800×600 and 1024×768 are verified), and the experimental Radeon R100 / Radeon 7200 is fixed at 640×480.</p>`,
   },
   "display-updates": {
     title: "Display updates",

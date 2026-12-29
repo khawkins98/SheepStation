@@ -134,10 +134,9 @@ export function setupDiscChoices(tools: boolean, updates: boolean, version: numb
     ${tools ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="tools" id="tools-after-install"> ${version >= 9 ? "Start Guest Tools setup" : "Insert Guest Tools"} when Finder opens</label>
     <p>Choose what to install in the wizard. If needed, double-click <strong>Setup Guest Tools</strong> on the disc.</p>` : ""}
     ${updates ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="updates" id="updates-after-install"> Choose recommended applications…</label>
-    <p>When Finder opens, SheepStation will download and verify the configured Sheep Updates disc or ask you to choose a trusted local disc. Copy the Sheep Updates folder to the Mac OS desktop and run Sheep Update there.</p>
+    <p>When Finder opens, SheepStation downloads and checks a disc of recommended apps called Sheep Updates, or asks for a trusted local copy of it. Copy its folder to the Mac OS desktop and open <strong>Sheep Update</strong> there.</p>
     <label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="runtime" id="runtime-after-install"> Choose runtime installers…</label>
-    <p>CarbonLib and AppleScript for English Mac OS 9.2.2 only. Back up before installing.</p>
-    <p>Shared Folders must be disconnected. Runtime installers require a trusted local disc (.dsk).</p>` : ""}
+    <p>For apps that ask for a newer CarbonLib or AppleScript. English Mac OS 9.2.2 only. You supply the installer disc file (.dsk) from a source you trust. Disconnect Shared Folders and back up first.</p>` : ""}
   </div>`;
 }
 
