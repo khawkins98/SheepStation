@@ -491,6 +491,7 @@ def test_runner_pins_the_pref_and_wires_fast_path_receipts():
     src = Path(lane.__file__).read_text()
     assert '"--sheepssl", args.bridge' in src and '"--noclipboard", "true"' in src
     assert '"--host_domain", "localhost"' in src and "NS_SHEEPSSL_DIR" in src
+    assert '"NS_SLIRP_ALLOW_HOST_LOOPBACK": "1"' in src
     assert 'env["NS_SHEEPSSL_TEST_ANCHORS"]' in src and "NS_SHEEPSSL_LOG_URLS" not in src.split('"""', 2)[2]
     assert "fast_path.receipts(" in src and lane.VERDICT_TAG == "SHEEPSSL-922-VERDICT:"
 

@@ -323,6 +323,29 @@ def wait_host_swaps(log_fn, target: int, deadline: float) -> None:
     raise ocr.OcrUnmeasured(f"OpenGL did not reach swap {target} within the replay timeout")
 
 
+def wait_rage128_launch(log_fn, app_name: str, deadline: float, *, poll: float = 0.5) -> None:
+    """Wait until Rage 128 Quake III takes over the display after Finder dispatch_open.
+
+    Fullscreen MacQuake3 enters DrawSprocket/OpenGL immediately and stops servicing
+    WaitNextEvent UI snapshots, so finder.open_app() times out even while Quake III
+    is actively rendering on screen.
+    """
+    target = app_name.removesuffix(".app").casefold()
+    while time.monotonic() < deadline:
+        log = log_fn()
+        if observe.saw_guest_crash(log) or failure_bundle.analyze_dserr(log).status == "error":
+            raise RuntimeError(f"guest crash or system error while launching {app_name!r}")
+        saw_app = any(
+            (ev := observe.parse_app(line)) is not None and ev.app.casefold() == target
+            for line in log.splitlines()
+        )
+        saw_ati = "[ATI-MODE]" in log or "[ATI-TEX-SAMPLE]" in log
+        if saw_app and saw_ati:
+            return
+        time.sleep(poll)
+    raise RuntimeError(f"timed out waiting for {app_name!r} Rage 128 launch witness")
+
+
 def run_host_timedemo(console, guest, artifacts: Path, count: int, timeout: float, log_offset: int) -> list[dict]:
     def game_log():
         return guest.log_text()[log_offset:]
@@ -448,10 +471,20 @@ def run(args, artifacts: Path, report: dict) -> int:
                     console, guest, artifacts, args.runs, args.demo_timeout, report["workload_log_offset"],
                 )
             else:
-                finder.open_app(
-                    driver, args.app, folder_path=(args.volume, *args.folder),
+                finder.open_path(
+                    driver, (args.volume, *args.folder),
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
-                    focus_desktop=True, timeout=70,
+                    focus_desktop=True, timeout=25,
+                )
+                # Fullscreen Quake stops pumping WaitNextEvent snapshots once ATI 3D takes over.
+                report["workload_log_offset"] = finder.dispatch_open(
+                    driver, args.app, parent_title=(args.folder[-1] if args.folder else args.volume),
+                    select_settle=0.6, cursor=lambda: len(guest.log_text()),
+                )
+                wait_rage128_launch(
+                    lambda: guest.log_text()[report["workload_log_offset"]:],
+                    args.app,
+                    time.monotonic() + 70,
                 )
                 time.sleep(3)
                 report["samples"] = run_timedemo(console, artifacts, args.runs, args.demo_timeout)
