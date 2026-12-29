@@ -668,6 +668,7 @@ mod codegen {
         CommandDef { name: "import_from_prefs", args_ts: "{ prefsPath: string; name: string }", result_ts: "VmProfile" },
         CommandDef { name: "get_vm_screenshot", args_ts: "{ id: string }", result_ts: "string | null" },
         CommandDef { name: "capture_vm_console_screenshot", args_ts: "{ id: string }", result_ts: "string" },
+        CommandDef { name: "save_vm_screenshot", args_ts: "{ id: string }", result_ts: "string" },
         CommandDef { name: "get_vm_console_transport", args_ts: "{ id: string }", result_ts: "VmConsoleTransport" },
         CommandDef { name: "set_vm_window_title", args_ts: "{ id: string; title: string }", result_ts: "void" },
         CommandDef { name: "set_vm_host_audio_quiet", args_ts: "{ id: string; quiet: boolean }", result_ts: "void" },

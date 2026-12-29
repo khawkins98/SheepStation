@@ -206,6 +206,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::volumes::import_from_prefs,
             commands::lifecycle::get_vm_screenshot,
             commands::lifecycle::capture_vm_console_screenshot,
+            commands::lifecycle::save_vm_screenshot,
             commands::lifecycle::get_vm_console_transport,
             commands::lifecycle::set_vm_window_title,
             commands::lifecycle::set_vm_host_audio_quiet,
