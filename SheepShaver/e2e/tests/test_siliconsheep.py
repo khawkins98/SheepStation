@@ -161,7 +161,8 @@ def test_optical_subprocess_uses_fresh_owner_connection(tmp_path, monkeypatch):
         from types import SimpleNamespace
         from sse2e import rpc, volumes
 
-        monkeypatch.setattr(adapter, "profile", lambda vm_id: {"profile": {}})
+        profile = {}
+        monkeypatch.setattr(adapter, "profile", lambda vm_id: {"profile": profile})
         events = []
         writes = []
 
@@ -169,13 +170,15 @@ def test_optical_subprocess_uses_fresh_owner_connection(tmp_path, monkeypatch):
         def child(args, **kw):
             assert args[-2:] == ["--console-owner-pid", str(os.getpid())]
             with server.accept()[0] as peer:
-                yield SimpleNamespace(stdout=io.StringIO("".join(json.dumps(e) + "\n" for e in events)),
-                                      wait=lambda: 0)
-                peer.setblocking(False)
                 try:
-                    writes.append(peer.recv(512))
-                except BlockingIOError:
-                    writes.append(b"")
+                    yield SimpleNamespace(stdout=io.StringIO("".join(json.dumps(e) + "\n" for e in events)),
+                                          wait=lambda: 0)
+                finally:
+                    peer.setblocking(False)
+                    try:
+                        writes.append(peer.recv(512))
+                    except BlockingIOError:
+                        writes.append(b"")
 
         monkeypatch.setattr(siliconsheep.subprocess, "Popen", child)
         events[:] = [{"event": "opticalStats"}] * 2 + [
@@ -185,9 +188,18 @@ def test_optical_subprocess_uses_fresh_owner_connection(tmp_path, monkeypatch):
         stats = struct.pack("!2i", rpc.RPC_MESSAGE_START, rpc.METHOD_GET_STATS) + end
         insert = struct.pack("!2i", rpc.RPC_MESSAGE_START, volumes.METHOD_OPTICAL_INSERT)
         assert writes.pop() == stats * 2 + insert + volumes._string_arg(str(vm)) + end
+        profile["runtime_optical_media"] = str(vm)
         events[:] = [{"event": "opticalEject"}, {"event": "opticalEjected"}]
         adapter.eject_optical("vm")
-        assert writes.pop() == struct.pack("!2i", rpc.RPC_MESSAGE_START, volumes.METHOD_OPTICAL_EJECT) + end
+        eject = struct.pack("!2i", rpc.RPC_MESSAGE_START, volumes.METHOD_OPTICAL_EJECT) + end
+        assert writes.pop() == eject
+
+        # A failed profile write must restore the retained path and still fail the command.
+        events[:] = [{"event": "opticalEject"}, {"event": "opticalInsert", "path": str(vm)},
+                     {"event": "error", "detail": "profile write failed"}]
+        with pytest.raises(siliconsheep.AcceptanceError, match="profile write failed"):
+            adapter.eject_optical("vm")
+        assert writes.pop() == eject + insert + volumes._string_arg(str(vm)) + end
         with pytest.raises(siliconsheep.AcceptanceError, match="unexpected"):
             adapter.insert_optical("vm", vm)
         events[:] = [{"event": "opticalInserted"}]

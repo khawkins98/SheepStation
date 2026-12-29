@@ -2366,6 +2366,20 @@ mod tests {
 
         // A missing MDB on a nonempty or truncated target is still corruption.
         let mut disk = std::fs::read(&grafted).unwrap();
+        let entry = 7 * BS;
+        let blocks = apm::read_be32(&disk, entry + apm::PM_BLK_CNT).unwrap();
+        for (field, invalid) in [
+            (apm::PM_MAP_CNT, 6),
+            (apm::PM_LG_DATA, 1),
+            (apm::PM_DATA_CNT, blocks + 1),
+        ] {
+            let at = entry + field;
+            let original = apm::read_be32(&disk, at).unwrap();
+            apm::write_be32(&mut disk, at, invalid);
+            std::fs::write(&grafted, &disk).unwrap();
+            assert!(validate_install_bounds(&grafted, Some(7)).is_err(), "field {field}");
+            apm::write_be32(&mut disk, at, original);
+        }
         *disk.last_mut().unwrap() = 1;
         std::fs::write(&grafted, &disk).unwrap();
         assert!(validate_install_bounds(&grafted, Some(7)).is_err());

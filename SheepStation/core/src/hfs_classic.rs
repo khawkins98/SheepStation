@@ -826,6 +826,10 @@ pub(crate) fn validate_install_bounds(path: &Path, blank_target: Option<u32>) ->
                 }
                 if blank_target == Some(idx)
                     && idx == map_count
+                    // A graft exposes every target block, starting at offset zero.
+                    && be32(&entry, crate::apm::PM_MAP_CNT)? == map_count
+                    && be32(&entry, crate::apm::PM_LG_DATA)? == 0
+                    && u64::from(be32(&entry, crate::apm::PM_DATA_CNT)?) == blk_cnt
                     && ptype == "Apple_HFS"
                     && be32(&entry, crate::apm::PM_STATUS)? == crate::apm::STATUS_WRITABLE
                     && start >= previous_end
