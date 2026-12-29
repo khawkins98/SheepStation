@@ -231,6 +231,13 @@ static void test_drop_uri_normalization() {
     assert(ns_normalize_drop_path("file:///tmp/%ZZ%20ok%", out));
     assert(out == "/tmp/%ZZ ok%");
 
+    // Percent-encoded UTF-8 comes back as the original bytes, parentheses encoded or not
+    // ("Caf\xc3\xa9 (copie 2).dsk", then a three-byte sequence).
+    assert(ns_normalize_drop_path("file:///tmp/Caf%C3%A9%20%28copie%202%29.dsk", out));
+    assert(out == "/tmp/Caf\xc3\xa9 (copie 2).dsk");
+    assert(ns_normalize_drop_path("file:///tmp/%E3%83%9E%E3%83%83%E3%82%AF(1).iso", out));
+    assert(out == "/tmp/\xe3\x83\x9e\xe3\x83\x83\xe3\x82\xaf(1).iso");
+
     // Reject %00 embedded NUL, remote hosts, null, and empty strings.
     assert(!ns_normalize_drop_path("file:///tmp/evil%00.dsk", out));
     assert(!ns_normalize_drop_path("file://localhost/tmp/%00", out));

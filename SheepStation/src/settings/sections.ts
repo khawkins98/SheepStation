@@ -710,7 +710,7 @@ export function renderSettingsSectionContent(
           ? "Rage 128 owns its display modes. Choose a verified guest mode such as 640x480, 800x600, or 1024x768 in Mac OS Monitors; this Default-driver startup setting does not configure it."
           : graphicsAdapter === "r100"
             ? "Radeon R100 / 7200-class currently boots at a fixed 640x480. This Default-driver startup setting is preserved but does not configure the ATI display."
-            : "The resolution the guest starts at, not a ceiling. Classic Mac OS can switch among the offered modes without restarting."}</p>
+            : "The size this Mac starts at. You can switch to another size at any time in Mac OS: Apple menu → Control Panels → Monitors. A size chosen there is remembered and used at the next start instead of this one."}</p>
       </div>
       <div class="form-group" id="custom-res-group" style="${isCustom && adapterDisplay.managesStartupResolution ? "" : "display:none"}">
         <span class="form-label">Custom Resolution</span>

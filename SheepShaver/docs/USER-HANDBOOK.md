@@ -84,7 +84,8 @@ login require restarting the computer. Launcher failures quote the last launcher
 
 ## Display, resolution and input
 
-`screen` sets boot resolution. `video_mode_list full` advertises every host-fitting catalogue mode
+`screen` sets boot resolution. A size chosen in the **Monitors** control panel is saved by Mac OS and
+used at the next start instead. `video_mode_list full` advertises every host-fitting catalogue mode
 (`640x480–1600x1200`) for live switching in **Monitors** without restarting; `legacy` caps the list
 below startup size (`NS_VIDEO_MODE_LIST=legacy|full` overrides, invalid values fall back to legacy).
 Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600 host=2560x1600: ...`.
