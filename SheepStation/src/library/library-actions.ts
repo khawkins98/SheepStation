@@ -171,6 +171,9 @@ export async function refreshGuestVmRuntimeStatus(vmId: string): Promise<boolean
   }
 }
 
+/** Macs whose screen is being saved right now. */
+const screenshotsInFlight = new Set<string>();
+
 export async function restoreSnapshotAndMarkRunning(
   id: string,
   snapshotId: string,
@@ -218,9 +221,6 @@ export async function restoreSnapshotAndMarkRunning(
     store.snapshotBusyByVm.delete(id);
   }
 }
-
-/** Macs whose screen is being saved right now. */
-const screenshotsInFlight = new Set<string>();
 
 export async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<void> {
   if (id) store.admissionTimeoutByVm.delete(id);
