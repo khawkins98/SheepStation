@@ -151,7 +151,7 @@ def run_mode(
     app_name = spec["app"]
     journal_name = spec["journal"]
     run_dir = run_dir.resolve()
-    run_dir.mkdir(parents=True, exist_ok=True)
+    probe_launch.prepare_run(run_dir)
     clone_disk = run_dir / "system.dsk"
     invocation_start = int(time.time())
     exchange = base.build_testout_disk(run_dir, probe_bin.resolve(), app_name=app_name)
@@ -178,6 +178,7 @@ def run_mode(
             extra_env=env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            finder_shadow=False,  # Keep the Apple reference and hosted timing arms matched.
             admission_mode="shared",
             allow_exclusive_admission=False,
             timeout=360,

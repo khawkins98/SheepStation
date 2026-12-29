@@ -1,9 +1,18 @@
 """Guard the TestOut probe journey. A stopped journal remains the result witness."""
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
 from . import finder, guards, uidump, waits
+
+
+def prepare_run(run_dir: Path) -> None:
+    # A previous PASS or exported journal must not survive a missing guest
+    # write. The caller may reserve an empty directory before launch.
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if any(run_dir.iterdir()):
+        raise FileExistsError(f"Probe output is not empty: {run_dir}")
 
 
 def _unexpected_dialog(ctx):
@@ -26,7 +35,10 @@ def drive_probe(guest, driver, app_name: str, title_re: re.Pattern, finder_retur
     """Require the probe's own live completion window and a dispatch-relative event."""
     finder.open_path(driver, ("TestOut",), focus_desktop=True, timeout=35.0,
                      settle_restore=waits.DEFAULT_RESTORE_SETTLE_S)
-    cursor = lambda: len(guest.log_text())
+
+    def cursor():
+        return len(guest.log_text())
+
     offset = finder.dispatch_open(driver, app_name, parent_title="TestOut",
                                   cursor=cursor, timeout=45.0, clear=False)
     match = None

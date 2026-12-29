@@ -163,7 +163,7 @@ def run_route(
 
     arm = ROUTE_ARMS[route]
     run_dir = run_dir.resolve()
-    run_dir.mkdir(parents=True, exist_ok=True)
+    probe_launch.prepare_run(run_dir)
     clone_disk = run_dir / "system.dsk"
     invocation_start = int(time.time())
     exchange = build_exchange_disk(run_dir, probe_bin.resolve(), route)
