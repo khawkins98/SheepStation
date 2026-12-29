@@ -17,13 +17,15 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
 import tempfile
 from pathlib import Path
 
-TOOLS = Path(__file__).resolve().parents[1]
+SCRIPT = Path(__file__).resolve()
+TOOLS = SCRIPT.parents[1]
 LOCK = TOOLS / "guest-tools" / "guest-apps.lock.json"
 SHARED_HEADERS = TOOLS / "guest-tools-launcher" / "shared-headers.json"
 CACHE = Path.home() / "Library" / "Caches" / "SheepStation" / "guest-apps"
@@ -84,7 +86,10 @@ def read_json(raw, label):
 
 def read_lock():
     lock = read_json(LOCK.read_bytes(), LOCK.name)
-    require(set(lock) == {"schema", "version", "content_sha256", "repository", "commit"}
+    require(set(lock) == {"schema", "version", "content_sha256", "shared_headers", "repository",
+                          "commit"}
+            and isinstance(lock["shared_headers"], dict)
+            and set(lock["shared_headers"]) == {"version", "files"}
             and lock["schema"] == LOCK_SCHEMA and type(lock["version"]) is int
             and re.fullmatch(r"[0-9a-f]{64}", str(lock["content_sha256"]))
             and re.fullmatch(REPOSITORY, str(lock["repository"]))
@@ -92,6 +97,12 @@ def read_lock():
     require(lock["content_sha256"] != UNPINNED,
             f"{LOCK.name} is a placeholder: no SheepStation-Apps bundle is pinned yet")
     return lock
+
+
+def local_headers():
+    """This checkout's shared header record, in the form a bundle and the lock carry it."""
+    headers = read_json(SHARED_HEADERS.read_bytes(), SHARED_HEADERS.name)
+    return {key: headers[key] for key in ("version", "files")}
 
 
 def content_sha256(manifest):
@@ -115,8 +126,9 @@ def check_manifest(raw, lock):
     require(manifest["schema"] == SCHEMA, f"{MANIFEST} has an unsupported schema")
     require(type(manifest["version"]) is int and manifest["version"] == lock["version"],
             f"bundle version is {manifest['version']!r}, the lock wants {lock['version']}")
-    headers = read_json(SHARED_HEADERS.read_bytes(), SHARED_HEADERS.name)
-    require(manifest["shared_headers"] == {key: headers[key] for key in ("version", "files")},
+    require(manifest["shared_headers"] == lock["shared_headers"],
+            f"bundle was built with shared headers that differ from {LOCK.name}")
+    require(manifest["shared_headers"] == local_headers(),
             f"bundle was built with shared headers that differ from {SHARED_HEADERS.name}")
     provenance = manifest["provenance"]
     require(isinstance(provenance, dict) and set(provenance) == {"repository", "commit", "dirty"}
@@ -149,13 +161,18 @@ def check_manifest(raw, lock):
 def read_tree(root):
     """Read exactly the expected regular files. Nothing named by the bundle is opened."""
     expected = {MANIFEST, *expected_files(), *(f"{program}.bin" for program, _ in APPS.values())}
-    found = {}
+    found, finder = {}, []
     for path in sorted(root.rglob("*")):
         name, mode = path.relative_to(root).as_posix(), path.lstat().st_mode
         if stat.S_ISDIR(mode) and name == "icons":
             continue
+        if path.name == ".DS_Store" and stat.S_ISREG(mode):
+            finder.append(shlex.quote(str(path)))
+            continue
         require(stat.S_ISREG(mode), f"{name!r} is not a regular file")
         found[name] = path
+    require(not finder, "Finder added a .DS_Store file. Delete it, then try again:\n  rm "
+            + " ".join(finder))
     require(set(found) == expected,
             f"missing {sorted(expected - set(found))}, unexpected {sorted(set(found) - expected)}")
     return {name: path.read_bytes() for name, path in found.items()}
@@ -202,18 +219,30 @@ def resolve():
     """Return (directory, manifest, contents) of the pinned bundle."""
     lock = read_lock()
     override = os.environ.get(BUNDLE_ENV)
-    root = Path(override).absolute() if override else cache_dir(lock)
-    if not override and not root.exists():
-        raise GuestAppsError(f"""guest apps bundle version {lock['version']} is not cached at {root}
-Build and cache it:
+    if override:
+        # make -C changes directory, so a relative path would not mean what the caller typed.
+        require(os.path.isabs(override), f"{BUNDLE_ENV} must be an absolute path, not {override!r}")
+        root = Path(override)
+        return (root, *load(root))
+    root = cache_dir(lock)
+    build = f"""Build and cache it:
   git clone {lock['repository']}
   cd SheepStation-Apps
   git checkout {lock['commit']}
   make toolchain
   make guest-tools
-  python3 {Path(__file__).resolve()} install out/guest-tools
-Or set {BUNDLE_ENV} to the built out/guest-tools directory.""")
-    return (root, *load(root))
+  python3 {shlex.quote(str(SCRIPT))} install out/guest-tools
+Or set {BUNDLE_ENV} to the absolute path of the built out/guest-tools directory."""
+    if not os.path.lexists(root):
+        raise GuestAppsError(
+            f"guest apps bundle version {lock['version']} is not cached at {root}\n{build}")
+    try:
+        return (root, *load(root))
+    except GuestAppsError as exc:
+        if ".DS_Store" in str(exc):
+            raise
+        raise GuestAppsError(f"{exc}\nDelete the damaged copy:\n  rm -rf {shlex.quote(str(root))}"
+                             f"\n{build}") from exc
 
 
 def write_tree(contents, target):

@@ -4,7 +4,9 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -133,8 +135,12 @@ class GuestAppsTest(unittest.TestCase):
                       good["version"]):
             with self.subTest(drift):
                 self.manifest["shared_headers"] = drift
-                self.repin()
-                self.refused("shared headers that differ from shared-headers.json")
+                fixture.write_manifest(self.bundle, self.manifest)
+                self.refused("shared headers that differ from lock.json")
+                if isinstance(drift, dict):
+                    self.repin()  # the lock agrees with the bundle, but this checkout does not
+                    self.refused("shared headers that differ from shared-headers.json")
+                fixture.write_lock(self.lock, {**self.manifest, "shared_headers": good})
 
     def test_malformed_provenance(self):
         good = self.manifest["provenance"]
@@ -254,6 +260,45 @@ class GuestAppsTest(unittest.TestCase):
         with self.assertRaisesRegex(guest_apps.GuestAppsError, "NOTICE.txt does not match"):
             guest_apps.resolve()
 
+    def test_printed_repairs_work_in_a_path_with_spaces(self):
+        script = self.tmp / "my checkout" / "guest_apps.py"
+        with mock.patch.object(guest_apps, "CACHE", self.tmp / "my cache"), \
+                mock.patch.object(guest_apps, "SCRIPT", script):
+            def message():
+                with self.assertRaises(guest_apps.GuestAppsError) as caught:
+                    guest_apps.resolve()
+                return str(caught.exception)
+
+            def commands(text):
+                return [line.strip() for line in text.splitlines() if line.startswith("  ")]
+
+            install = ["python3", str(script), "install", "out/guest-tools"]
+            self.assertEqual(shlex.split(commands(message())[-1]), install)
+            cached = guest_apps.install(self.bundle)
+            for name in (".DS_Store", "icons/.DS_Store"):
+                (cached / name).write_text("finder")
+            text = message()
+            self.assertIn("Finder added a .DS_Store file", text)
+            self.assertEqual(len(commands(text)), 1)
+            subprocess.run(["sh", "-ec", commands(text)[0]], check=True)
+            guest_apps.resolve()
+            (cached / "NetworkCheck.bin").write_bytes(b"")
+            repair = commands(message())
+            self.assertEqual(shlex.split(repair[-1]), install)
+            subprocess.run(["sh", "-ec", repair[0]], check=True)
+            self.assertIn("is not cached at", message())
+            self.assertTrue(self.bundle.is_dir())
+
+    def test_override_must_be_absolute(self):
+        spaced = self.tmp / "built apps"
+        self.bundle.rename(spaced)
+        os.environ[guest_apps.BUNDLE_ENV] = str(spaced)
+        self.assertEqual(guest_apps.resolve()[0], spaced)
+        for relative in ("built apps", "./x", "~/x"):
+            os.environ[guest_apps.BUNDLE_ENV] = relative
+            with self.assertRaisesRegex(guest_apps.GuestAppsError, "must be an absolute path"):
+                guest_apps.resolve()
+
     def test_install_repairs_the_cache_but_refuses_a_bad_bundle(self):
         cached = guest_apps.install(self.bundle)
         (cached / "extra").write_text("")
@@ -290,7 +335,8 @@ class GuestAppsTest(unittest.TestCase):
         good = json.loads(self.lock.read_text())
         for change, needle in (({"content_sha256": guest_apps.UNPINNED}, "is a placeholder"),
                                ({"content_sha256": "abc"}, "is malformed"),
-                               ({"commit": "main"}, "is malformed"), ({"extra": 1}, "is malformed")):
+                               ({"commit": "main"}, "is malformed"),
+                               ({"shared_headers": 2}, "is malformed"), ({"extra": 1}, "is malformed")):
             with self.subTest(change):
                 self.lock.write_text(json.dumps({**good, **change}))
                 self.refused(needle)
@@ -304,6 +350,12 @@ class CheckoutTest(unittest.TestCase):
             guest_apps.read_lock()
         except guest_apps.GuestAppsError as exc:
             self.assertIn("is a placeholder", str(exc))
+
+    def test_lock_records_the_current_shared_headers(self):
+        """Editing a shared header needs a rebuilt bundle, not only a new hash here."""
+        lock = json.loads(guest_apps.LOCK.read_text())
+        self.assertEqual(lock["shared_headers"], guest_apps.local_headers(),
+                         "rebuild the bundle in SheepStation-Apps with these headers and pin it")
 
     def test_moved_programs_keep_their_slots_and_are_not_built_here(self):
         spec = importlib.util.spec_from_file_location(

@@ -556,18 +556,18 @@ before staging `Contents/Resources/guest-tools/` and `Licenses/guest-tools/NOTIC
 bundle. [`guest-apps.lock.json`](../SheepShaver/tools/guest-tools/guest-apps.lock.json) pins its
 content hash, and [`guest_apps.py`](../SheepShaver/tools/core/guest_apps.py) lists the programs.
 They are built with that repository's compiler, not the one pinned here. `make guest-tools-launcher`
-uses the bundle directory in `NS_GUEST_APPS_BUNDLE`, or else the cache in
+uses the bundle at the absolute path in `NS_GUEST_APPS_BUNDLE`, or else the cache in
 `~/Library/Caches/SheepStation/guest-apps/`. If neither has it, the error prints the commands that
 build and cache it. Nothing is downloaded. The launcher directory keeps a copy of the bundle, so a
 cached `NS_GUEST_TOOLS_LAUNCHER_DIR` older than the lock is refused.
 
-To take a new bundle, build it in SheepStation-Apps, set `version`, `content_sha256` and `commit` in
-the lock from its `bundle.json`, run `make -C SheepShaver guest-tools-launcher`, then review
-`forks.json` as below. The commit must be one that others can fetch.
+To take a new bundle, build it in SheepStation-Apps, copy `version`, `content_sha256`,
+`shared_headers` and the source `commit` from its `bundle.json` to the lock, run
+`make -C SheepShaver guest-tools-launcher`, then review `forks.json` as below. The commit must be one that others can fetch.
 
 [`shared-headers.json`](../SheepShaver/tools/guest-tools-launcher/shared-headers.json) pins the
-headers SheepStation-Apps copies from here. After editing either one, update its hash, raise
-`version`, and run `guest_contract.py --sync` in SheepStation-Apps.
+headers SheepStation-Apps copies from here. After editing any of them, update its hash, raise
+`version`, run `guest_contract.py --sync` in SheepStation-Apps, and pin a bundle rebuilt there.
 
 ### Add a Guest Tools component
 

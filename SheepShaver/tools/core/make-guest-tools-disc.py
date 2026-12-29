@@ -208,9 +208,10 @@ def check_release_inputs(inputs):
                      "and review forks.json for intentional changes.")
 
 
-def check_guest_apps(inputs, artifact_dir):
+def check_guest_apps(inputs, artifact_dir, overridden=()):
     """The SheepStation-Apps programs must be the locked bundle's bytes.
 
+    overridden names programs given with --artifact, which only a development disc may replace.
     A cached launcher directory carries its own bundle, which may be older than the lock.
     """
     try:
@@ -221,7 +222,7 @@ def check_guest_apps(inputs, artifact_dir):
     except (guest_apps.GuestAppsError, OSError) as exc:
         sys.exit(f"{exc}\nRebuild with make -C SheepShaver guest-tools-launcher.")
     for key, (program, _) in guest_apps.APPS.items():
-        if inputs[key] != contents[f"{program}.bin"]:
+        if key not in overridden and inputs[key] != contents[f"{program}.bin"]:
             sys.exit(f"Guest Tools artifact {key} is not the program pinned by "
                      f"{guest_apps.LOCK.name}")
     return contents
@@ -936,6 +937,10 @@ def main(argv=None):
             sys.exit(f"--artifact {key}: no file at {path}")
     # Hash, verify and stage one snapshot even if a concurrent build replaces files.
     inputs = {k: path.read_bytes() for k, path in artifacts.items()}
+    if artifact_dir is not None and not a.template and m == load_manifest(DEFAULT_MANIFEST):
+        # A launcher directory from before the move holds older programs under the same names.
+        check_guest_apps(inputs, artifact_dir,
+                         overridden={spec.partition("=")[0] for spec in a.artifact})
     if a.template:
         if not a.bundle_dir or a.out:
             sys.exit("--template writes a release bundle: give --bundle-dir and not --out")

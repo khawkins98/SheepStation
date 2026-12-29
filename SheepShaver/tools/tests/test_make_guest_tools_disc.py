@@ -707,6 +707,11 @@ class Build(unittest.TestCase):
                 gt.main(["--release-bundle", "--artifact-dir", str(self.tmp),
                          "--bundle-dir", str(bundle)])
             self.assertFalse(bundle.exists())
+            # The development disc (make guest-tools-disc) refuses the same directories.
+            disc = self.tmp / "dev.img"
+            with self.assertRaisesRegex(SystemExit, needle):
+                gt.main(["--out", str(disc), "--without-ca", "--artifact-dir", str(self.tmp)])
+            self.assertFalse(disc.exists())
 
         manifest = guest_apps_fixture.pin_launcher_dir(self, self.tmp, lock)
         report = self.tmp / "GuestSystemReport.bin"
@@ -717,6 +722,13 @@ class Build(unittest.TestCase):
         guest_apps_fixture.write_lock(lock, {**manifest, "content_sha256": "5" * 64})
         refused("the lock wants 5555")
         guest_apps_fixture.write_lock(lock, manifest)
+        # A developer may still try one changed program on a development disc.
+        changed = self.tmp / "changed.bin"
+        changed.write_bytes(macbinary())
+        with mock.patch.object(gt, "build", return_value=(None, None)) as build:
+            gt.main(["--out", str(self.tmp / "dev.img"), "--without-ca", "--artifact-dir",
+                     str(self.tmp), "--artifact", f"guest-system-report={changed}"])
+        self.assertEqual(build.call_args.args[3]["guest-system-report"], changed.read_bytes())
         shutil.rmtree(self.tmp / "guest-apps")  # a directory cached before the move
         refused("no such directory")
 
@@ -772,6 +784,7 @@ class Build(unittest.TestCase):
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
                 macbinary(ftype=ftype, creator=creator)
             )
+        guest_apps_fixture.pin_launcher_dir(self, art_dir, self.tmp / "lock.json")
         out = self.tmp / "gt-all.img"
         gt.main(["--out", str(out), "--ca", str(ca), "--artifact-dir", str(art_dir)])
         files = self._files(out.read_bytes())

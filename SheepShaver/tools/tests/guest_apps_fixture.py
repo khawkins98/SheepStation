@@ -55,8 +55,7 @@ def make_bundle(root, **program_args):
         art = f"resource 'ics#' (-16455) {{ /* {icon} */ }};\n".encode()
         (root / f"icons/{icon}_icon.r").write_bytes(art)
         files[f"icons/{icon}_icon.r"] = guest_apps.sha(art)
-    headers = json.loads(guest_apps.SHARED_HEADERS.read_text())
-    del headers["schema"]
+    headers = guest_apps.local_headers()
     manifest = {"schema": guest_apps.SCHEMA, "version": 1, "toolchain": TOOLCHAIN,
                 "shared_headers": headers, "artifacts": artifacts, "files": files,
                 "provenance": {"repository": "https://github.com/example/apps",
@@ -69,6 +68,7 @@ def write_lock(path, manifest):
     path.write_text(json.dumps({
         "schema": guest_apps.LOCK_SCHEMA, "version": manifest["version"],
         "content_sha256": manifest["content_sha256"],
+        "shared_headers": manifest["shared_headers"],
         "repository": "https://github.com/example/apps", "commit": "2" * 40}))
 
 
