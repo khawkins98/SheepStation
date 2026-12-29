@@ -1058,7 +1058,8 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 			return paramErr;
 
 		// Allocate new table, if necessary
-		int size = SIZEOF_GammaTbl + ReadMacInt16(gamma + gFormulaSize) + chan_cnt * data_cnt;
+		const uint32 formula_size = (uint16)ReadMacInt16(gamma + gFormulaSize);
+		int size = SIZEOF_GammaTbl + formula_size + chan_cnt * data_cnt;
 		/* #1695: Mac2Mac_memcpy() resolves each side ONCE, from its first byte,
 		 * for the whole length, so both tables must resolve contiguously.  The
 		 * caller's table is checked before allocating, so a refusal changes
@@ -1071,16 +1072,6 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 			return memFullErr;
 		if (hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), csSave->gammaTable, size) == NULL)
 			return gamma_table_unresolved(csSave);
-		/* The data_width == 8 branch below then reads our copy per byte from
-		 * gFormulaData + gFormulaSize -- the CONSTANT 4, not the formula size.
-		 * That is the upstream arithmetic, kept as is (VM-off byte-identical);
-		 * it can read up to 4 bytes past `size`, so it is admitted separately,
-		 * and before the copy, so a refusal writes nothing. */
-		if (data_width == 8 &&
-		    !hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE),
-		                         csSave->gammaTable + gFormulaData + gFormulaSize,
-		                         (chan_cnt == 3 ? 3 : 1) * data_cnt))
-			return gamma_table_unresolved(csSave);
 
 		// Copy table
 		Mac2Mac_memcpy(csSave->gammaTable, gamma, size);
@@ -1089,7 +1080,10 @@ static int16 set_gamma(VidLocals *csSave, uint32 gamma)
 		if (data_width != 8) {
 			// FIXME: handle bit-packed data
 		} else {
-			uint32 p = csSave->gammaTable + gFormulaData + gFormulaSize;
+			// The correction data follows formula_size bytes of formula data. gFormulaSize
+			// is only that field's offset: adding it read every table four entries late,
+			// so black came out as the fifth entry (#314).
+			uint32 p = csSave->gammaTable + gFormulaData + formula_size;
 
 			uint32 p_red;
 			uint32 p_green;

@@ -49,37 +49,41 @@ inline Sdl3GammaLut sdl3_gamma_lut_identity(void)
 
 inline const std::array<uint8_t, 256> &sdl3_rage128_output_curve()
 {
-	// An exponent of 1.5 matches the measured Rage 128 desktop tones after
-	// the default Mac OS 9.2.2 gamma ramp. Compose it at upload so the guest
-	// can still supply its own gamma tables and fades.
+	// The Rage 128 path presents guest pixels unchanged. This exponent undoes
+	// the default Mac OS 9.2.2 gamma table to within one code value at every
+	// level. Compose it at upload so the guest can still supply its own gamma
+	// tables and fades.
 	static const auto curve = [] {
 		std::array<uint8_t, 256> values{};
 		for (size_t i = 0; i < values.size(); ++i)
-			values[i] = static_cast<uint8_t>(std::lround(255.0 * std::pow(i / 255.0, 1.5)));
+			values[i] = static_cast<uint8_t>(std::lround(255.0 * std::pow(i / 255.0, 1.44)));
 		return values;
 	}();
 	return curve;
 }
 
+// palette_has_gamma: the source colors come from an indexed palette that already
+// carries the guest ramp, so only the output curve is left to apply.
 inline bool sdl3_gamma_lut_update(Sdl3GammaLut *lut,
                                   const uint16_t red[256],
                                   const uint16_t green[256],
                                   const uint16_t blue[256],
-                                  bool match_rage128 = false)
+                                  bool match_rage128 = false,
+                                  bool palette_has_gamma = false)
 {
 	if (!lut || !red || !green || !blue)
 		return false;
 
-	const auto output = [match_rage128](uint16_t entry) {
-		const uint8_t level = static_cast<uint8_t>(entry >> 8);
+	const auto output = [match_rage128, palette_has_gamma](uint16_t entry, int index) {
+		const uint8_t level = static_cast<uint8_t>(palette_has_gamma ? index : entry >> 8);
 		return match_rage128 ? sdl3_rage128_output_curve()[level] : level;
 	};
 	bool next_non_identity = false;
 	bool changed = false;
 	for (int i = 0; i < 256; ++i) {
-		const uint8_t nr = output(red[i]);
-		const uint8_t ng = output(green[i]);
-		const uint8_t nb = output(blue[i]);
+		const uint8_t nr = output(red[i], i);
+		const uint8_t ng = output(green[i], i);
+		const uint8_t nb = output(blue[i], i);
 		if (nr != static_cast<uint8_t>(i) ||
 		    ng != static_cast<uint8_t>(i) ||
 		    nb != static_cast<uint8_t>(i)) {

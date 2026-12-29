@@ -1452,8 +1452,7 @@ def video_failures(files):
                   'ReadMacInt16(gamma'):
         fails.append('set_gamma: the caller header is read before it is admitted')
     for a in ('hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_USER), gamma, size) == NULL',
-              'hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), csSave->gammaTable, size) == NULL',
-              'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_GAMMA_TABLE),'):
+              'hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_TABLE), csSave->gammaTable, size) == NULL'):
         if not before(user, a, 'Mac2Mac_memcpy('):
             fails.append(f'set_gamma: {a!r} does not precede the copy')
     if not before(user, 'hle_guest_span(NS_HLE_SITE(VIDEO_GAMMA_USER), gamma, size)', 'allocate_gamma_table('):

@@ -5299,9 +5299,8 @@ bool SDL_monitor_desc::video_open(void)
 	// before destroying the driver.
 
 #ifdef SHEEPSHAVER
-	// A mode reopen can change whether 32-bit output calibration applies.
-	if (MachineSheepStationDisplayEnabled())
-		ApplyGammaRamp();
+	// A mode reopen can switch between direct and indexed color.
+	ApplyGammaRamp();
 #endif
 
 	// Start redraw/input thread
@@ -6218,15 +6217,18 @@ static void apply_gamma_ramp_locked(void)
 	if (!s_last_gamma_valid)
 		return;
 	bool match_rage128 = false;
+	bool palette_has_gamma = false;
 #ifdef SHEEPSHAVER
-	// The RC3 default changed from Rage 128 to SheepStation Display. Match
-	// the former 32-bit presentation without changing guest gamma or the
-	// indexed palette path, which already applies gamma in the guest driver.
-	match_rage128 = MachineSheepStationDisplayEnabled() && drv &&
-	                drv->mode.viAppleMode == APPLE_32_BIT;
+	// One output curve for every depth of every display driven by video.cpp
+	// (#314). The ATI adapters never get here: their guest driver does not call
+	// video_set_gamma(), so their LUT stays identity.
+	match_rage128 = true;
+	// cscSetEntries already put the guest gamma in an indexed palette. Applying
+	// the ramp again here brightened 256 colors and fewer twice.
+	palette_has_gamma = drv && !IsDirectMode(drv->mode);
 #endif
 	sdl3_gamma_lut_update(&s_gamma_lut, last_gamma_red, last_gamma_green,
-	                     last_gamma_blue, match_rage128);
+	                     last_gamma_blue, match_rage128, palette_has_gamma);
 }
 
 static void ApplyGammaRamp()
