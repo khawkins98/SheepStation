@@ -325,8 +325,11 @@ def run_app_workload(
             shutdown_info = sess.shutdown(timeout=spec.shutdown_timeout)
             result["shutdown"] = shutdown_info
 
-        with suppress(Exception):
-            sess.close()
+            with suppress(Exception):
+                sess.close()
+
+        # On failure, forced termination can invalidate the slot lease.
+        # Read while still bound and let finally close the failed session.
         with suppress(Exception):
             log_text = sess.log_text()
 

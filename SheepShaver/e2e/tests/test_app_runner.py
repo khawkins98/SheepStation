@@ -98,6 +98,8 @@ def _fake_session_factory(calls: dict[str, int], log_text: str):
             calls["close"] += 1
 
         def log_text(self) -> str:
+            if calls["close"] and not calls["shutdown"]:
+                raise RuntimeError("forced termination released the slot")
             return log_text
 
     return _Sess
@@ -172,6 +174,7 @@ def test_run_app_workload_pass_fail_crash_keep_workdir_and_json_out(tmp_path):
     assert res_fail["verdict"] == "FAIL"
     assert res_fail["exit_code"] == 1
     assert calls_fail["shutdown"] == 0
+    assert (art_fail / "boot.log").read_text() == _healthy_log()
     assert "workdir" not in res_fail
     assert res_fail["bootLogReceipts"]["jitFastPathState"] == "LIVE"
     assert res_fail["vm_policy"]["failures"] == []
