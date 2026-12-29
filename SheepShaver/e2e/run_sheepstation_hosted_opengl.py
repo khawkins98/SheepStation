@@ -1082,7 +1082,6 @@ def run_disc_opengl_setup_boot(
     env = {
         **SHEEPSTATION_DISPLAY_ENV,
         "NS_UI_AUTH": "1",
-        "NS_UI_DIALOG_TEXT": "1",
         "NS_RTC_EPOCH": "3879871200",
         "NS_M18_GUEST_VM_OFF": "0",
         "NS_OPENGL_SPIKE": "1" if opengl_spike else "0",

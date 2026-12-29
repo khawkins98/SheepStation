@@ -187,7 +187,6 @@ def prepare_hosted_opengl_disk(source_disk: Path, dest_disk: Path, setup_iso: Pa
         "NS_RTC_EPOCH": RTC_EPOCH,
         "NS_M18_GUEST_VM_OFF": "0",
         "NS_M18_ATAPI_DEVICE": "1",
-        "NS_UI_DIALOG_TEXT": "1",
     }
     invocation_start = int(time.time())
     shutdown: dict[str, Any] | None = None

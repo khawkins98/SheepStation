@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from sse2e import finder, guards, probe_launch, uidump, waits
+from sse2e import finder, guards, probe_launch, waits
 from test_finder import FakeClock, FakeVnc, StrictUiDriverFake, _owner, _snap, _win
 
 
@@ -95,26 +95,42 @@ def test_testbench_unrelated_dialog_does_not_receive_a_key():
     assert not console.events
 
 
-@pytest.mark.parametrize("mutation", ["owner", "pointer", "nonce", "message", "button", "normal"])
-def test_setup_accepts_only_the_measured_completion(monkeypatch, mutation):
-    app = "Install Hosted OpenGL"
-    phrase = "Hosted OpenGL has been prepared."
+@pytest.mark.parametrize("mutation", ["owner", "pointer", "nonce", "message", "button", "hidden",
+                                      "incomplete", "detail", "wrong_pixels", "restore", "refusal", "normal"])
+def test_setup_accepts_only_the_measured_completion(monkeypatch, mutation, tmp_path):
+    app = "Restore Apple OpenGL" if mutation == "restore" else "Install Hosted OpenGL"
+    phrase = {"restore": "Apple OpenGL is active on disk.",
+              "refusal": "Hosted OpenGL setup stopped."}.get(mutation, "Hosted OpenGL has been prepared.")
+    setting = "Off" if mutation == "restore" else "On"
+    detail = ("See the Hosted OpenGL log in the System Folder. Mac OS error -48."
+              if mutation == "refusal" else
+              f"Shut down this Mac, eject the setup disc, and set Hosted OpenGL Preview to {setting}.")
 
     def alert(tick, owner, ptr):
-        return _snap([_win("", is_dialog=True, ptr=ptr)], owner=_owner(owner), ticks=tick,
+        rect = dict(left=50, top=60, right=336, bottom=76)
+        items = [dict(index=1, type="button", rect=rect, text="OK", default=True,
+                      actionable=mutation != "button", liveState="live")]
+        for n, text in enumerate([phrase, detail]):
+            if tick == 2 and mutation == ("detail" if n else "message"):
+                text = "Save changes?"
+            items.append(dict(index=5+n, type="staticText", rect=rect, text=text,
+                              authored=dict(rect=rect, text=f"^{n}"), textSource="ParamText(global)",
+                              liveState="global", hidden=mutation == "hidden", onScreen=True,
+                              live=dict(source="ParamText(global)", text=text, params=[n],
+                                        complete=mutation != "incomplete")))
+        return _snap([_win("", is_dialog=True, ptr=ptr, items=items)], owner=_owner(owner), ticks=tick,
                      front_dialog_record=True)
 
     first = alert(1, app, "0x1000")
     next_frame = alert(1 if mutation == "nonce" else 2, "Wrong" if mutation == "owner" else app,
                        "0x2000" if mutation == "pointer" else "0x1000")
-    monkeypatch.setattr(uidump, "default_button", lambda _: None if mutation == "button"
-                        else SimpleNamespace(type="button", text="OK"))
-    monkeypatch.setattr(uidump, "qualified_dialog_text",
-                        lambda *_: ["Save changes?" if mutation == "message" else phrase])
+    visible = "Save changes?" if mutation == "wrong_pixels" else phrase
+    monkeypatch.setattr(probe_launch.ocr, "read_region", lambda *a, **k: SimpleNamespace(text=visible))
     console = FakeVnc()
-    driver = SimpleNamespace(snapshot=lambda: next_frame, key=console.key)
-    if mutation == "normal":
-        probe_launch.acknowledge_setup(driver, first, app, phrase)
+    driver = SimpleNamespace(snapshot=lambda: next_frame, key=console.key, artifacts_dir=tmp_path,
+                             capture_region=lambda *a, **k: SimpleNamespace(size=(286, 16)))
+    if mutation in ("normal", "restore", "refusal"):
+        assert probe_launch.acknowledge_setup(driver, first, app, phrase) == [phrase, detail]
         assert console.events == [("key", "return")]
     else:
         with pytest.raises(RuntimeError):
