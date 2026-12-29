@@ -149,6 +149,29 @@ between guests, never kill by process name, and never mount guest disk images on
 contributors can build and run all offline gates without proprietary assets (see
 [`docs/INSTALLER-MEDIA.md`](docs/INSTALLER-MEDIA.md) for Mac OS 9.2.2 media).
 
+### Persistent macOS host load and swap pressure
+
+If a Mac stays busy between builds or benchmarks, check the filesystem event daemon
+(`fseventsd`). These checks are read-only. Use the second `top` sample for CPU usage.
+
+```sh
+launchctl print system/com.apple.fseventsd | grep -E 'pid =|properties ='
+top -l 2 -s 2 -pid "$(pgrep -x fseventsd)" -stats pid,command,cpu,mem,cmprs
+sysctl vm.swapusage
+```
+
+Look for sustained use of a full CPU core together with several GB of memory in `MEM`.
+In one incident after 21 days of uptime, the daemon used 98% CPU and 41 GB. After a
+restart it used 0% CPU and 3.4 MB, and system swap use fell from about 35 GB to 9 GB.
+The cause remains unknown. A brief CPU spike alone is no reason to restart it.
+
+If repeated samples match this pattern, confirm that `launchctl` shows `keepalive` and
+that its PID matches the `fseventsd` row in `top`. The Mac's owner can then run
+`sudo /bin/kill -TERM <PID>`, replacing `<PID>` with that freshly verified number.
+Agents should report the readings and give the owner the command with the PID filled
+in for manual execution. File notifications may pause briefly while macOS restarts
+the daemon. Repeat the checks to confirm a new PID and lower CPU and memory use.
+
 ### Maintainer-host specifics
 
 Maintainer-only assets (`/Users/Shared/macemu/`), `NS_DUMPS_DIR`, Contabo self-hosted CI runners,
