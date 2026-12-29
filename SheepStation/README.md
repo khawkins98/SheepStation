@@ -717,8 +717,8 @@ best effort and not a safety filter; see
   CLI `newworld-native-product-v0228` defaults are unchanged. Deprecated manual options live under
   **Deprecated** in Display settings:
   - **SheepStation Display (default):** native framebuffer with accelerated 2D QuickDraw enabled by
-    default (stock NDRV accelerates 32-bit opaque rectangle fills and `srcCopy` blits `>= 64 px`
-    with zero Guest Tools installed; 8/16-bit depths, masked or blended transfer modes, and complex
+    default (stock NDRV accelerates 16-bit and 32-bit opaque rectangle fills and `srcCopy` blits `>= 64 px`
+    with zero Guest Tools installed; 8-bit depths, masked or blended transfer modes, and complex
     non-rectangular clips fall back transparently to stock Color QuickDraw), desktop and widescreen
     resolutions (filtered for BAR0 and classic 14-bit PixMap pitch), custom startup sizes,
     **Available Resolutions**, **Follow Window Size** on by default, and optional **Hosted OpenGL

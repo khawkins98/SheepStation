@@ -313,6 +313,71 @@ int main()
 		CHECK(NQDShapeDeclineTotalCount(mutated) != NQDShapeDeclineTotalCount(prof));
 	}
 
+	// 16-bit admission is opt-in, exact-format and same-depth only.
+	{
+		uint64_t px = 0u;
+		CHECK(NQDDirectBytesPerPixel(16u, 32u, 3u, 8u, false) == 4);
+		CHECK(NQDDirectBytesPerPixel(16u, 32u, 4u, 8u, true) == 4);
+		CHECK(NQDDirectBytesPerPixel(16u, 16u, 3u, 5u, true) == 2);
+		CHECK(NQDDirectBytesPerPixel(16u, 16u, 3u, 5u, false) == 0);
+		CHECK(NQDDirectBytesPerPixel(16u, 16u, 3u, 6u, true) == 0);	// 5-6-5
+		CHECK(NQDDirectBytesPerPixel(16u, 16u, 4u, 5u, true) == 0);
+		CHECK(NQDDirectBytesPerPixel(0u, 8u, 1u, 8u, true) == 0);	// indexed
+		CHECK(NQDDirectBytesPerPixel(0u, 16u, 3u, 5u, true) == 0);
+
+		CHECK(NQDClassifyFillRectPolicy(16u, 16u, 3u, 5u, 1u, 8u, 8u, 8, 8, &px, 64u, true) == NQD_DECLINE_NONE);
+		CHECK(NQDClassifyFillRectPolicy(16u, 16u, 3u, 5u, 1u, 8u, 8u, 9, 7, &px, 64u, true) == NQD_DECLINE_SMALL);
+		CHECK(NQDClassifyFillRectPolicy(16u, 16u, 3u, 5u, 0u, 8u, 8u, 8, 8, &px, 64u, true) == NQD_DECLINE_SHAPE);
+		CHECK(NQDClassifyFillRectPolicy(16u, 16u, 3u, 5u, 1u, 10u, 10u, 8, 8, &px, 64u, true) == NQD_DECLINE_TRANSFER);
+		CHECK(NQDClassifyBitBltPolicy(16u, 16u, 3u, 5u, 16u, 16u, 3u, 5u,
+			true, 1, 0, 8, 8, 8, 8, &px, 64u, true) == NQD_DECLINE_NONE);
+		CHECK(NQDClassifyBitBltPolicy(16u, 16u, 3u, 5u, 16u, 32u, 3u, 8u,
+			true, 1, 0, 8, 8, 8, 8, &px, 64u, true) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 16u, 3u, 5u,
+			true, 1, 0, 8, 8, 8, 8, &px, 64u, true) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 4u, 8u,
+			true, 1, 0, 8, 8, 8, 8, &px, 64u, true) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyBitBltPolicy(16u, 16u, 3u, 5u, 16u, 16u, 3u, 5u,
+			true, 1, 2, 8, 8, 8, 8, &px, 64u, true) == NQD_DECLINE_TRANSFER);
+
+		CHECK(NQDSolidPenUsable(0x6f7b6f7bu, 2));
+		CHECK(!NQDSolidPenUsable(0x6f7b7fffu, 2));
+		CHECK(NQDSolidPenUsable(0x00336699u, 4));
+	}
+
+	// Solid spans write exactly the requested bytes at every start and width.
+	{
+		alignas(8) uint8_t buf[128];
+		bool exact16 = true, exact32 = true;
+		const uint8_t pen16[4] = { 0x6f, 0x7b, 0x6f, 0x7b };
+		const uint8_t pen32[4] = { 0x00, 0x33, 0x66, 0x99 };
+		uint32_t host16, host32;
+		memcpy(&host16, pen16, 4);
+		memcpy(&host32, pen32, 4);
+		for (uint32_t start = 0; start < 8u; start += 2u) {
+			for (uint32_t len = 0; len <= 80u; len += 2u) {
+				memset(buf, 0xa5, sizeof(buf));
+				NQDFillSolidSpan(buf + 16u + start, host16, len);
+				for (uint32_t i = 0; i < sizeof(buf); ++i) {
+					const bool in = i >= 16u + start && i < 16u + start + len;
+					if (buf[i] != (in ? pen16[(i - 16u - start) & 1u] : 0xa5))
+						exact16 = false;
+				}
+				if ((start | len) & 3u)
+					continue;
+				memset(buf, 0xa5, sizeof(buf));
+				NQDFillSolidSpan(buf + 16u + start, host32, len);
+				for (uint32_t i = 0; i < sizeof(buf); ++i) {
+					const bool in = i >= 16u + start && i < 16u + start + len;
+					if (buf[i] != (in ? pen32[(i - 16u - start) & 3u] : 0xa5))
+						exact32 = false;
+				}
+			}
+		}
+		CHECK(exact16);
+		CHECK(exact32);
+	}
+
 	// Patterned-fill breakdown classification, size bucket boundaries,
 	// startup-vs-interaction delta subtraction, and mutant kills (Issue #205 S4).
 	{

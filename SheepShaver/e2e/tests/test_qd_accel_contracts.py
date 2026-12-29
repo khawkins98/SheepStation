@@ -74,6 +74,13 @@ def _synthetic_accel_journal() -> str:
         "THRESHOLD_63_64_65_DIGEST px63_rgb24=0x6300000000000001 px63_raw32=0x6300000000000002 "
         "px64_rgb24=0x6400000000000001 px64_raw32=0x6400000000000002 "
         "px65_rgb24=0x6500000000000001 px65_raw32=0x6500000000000002",
+        "DEPTH16_STEP fills raw16=0x1600000000000001",
+        "DEPTH16_STEP overlap raw16=0x1600000000000002",
+        "DEPTH16_STEP offscreen raw16=0x1600000000000003",
+        "DEPTH16_STEP colorized raw16=0x1600000000000004",
+        "DEPTH16_STEP other_modes raw16=0x1600000000000005",
+        "DEPTH16_STEP gworld raw16=0x1600000000000006",
+        "PASS DEPTH16_DIGEST all=0x1600000000000007 guard_bad=0 neg_control=1",
         "OFFSCREEN_BIG32_DIGEST rgb24=0x0102030405060708 raw32=0x0807060504030201 baseAddr=0x02000000 bytes=332800",
         "PIXEL_DIGEST rgb24=0xabcdef0123456789 raw32=0x9876543210fedcba samples=d91e85,112233,445566,778899,aabbcc,ddeeff,010203,d91e85",
         "SUMMARY probe=pass depth=32 mode=640x480",
@@ -308,6 +315,26 @@ def test_parse_qd_accel_journal_threshold_and_colored_xor_controls() -> None:
         )
         with pytest.raises(RuntimeError, match="XOR32_SRCXOR"):
             qd_suite.parse_qd_accel_journal(broken, expected_w=640, expected_h=480)
+
+
+def test_depth16_digests_are_required_and_compared_with_the_oracle() -> None:
+    journal = _synthetic_accel_journal()
+    oracle = {"accel_probe": qd_suite.parse_qd_accel_journal(journal, expected_w=640, expected_h=480)}
+
+    # The probe still says PASS when a 16-bit step draws the wrong pixels.
+    wrong = journal.replace("colorized raw16=0x1600000000000004", "colorized raw16=0x16000000000000ff")
+    parsed = qd_suite.parse_qd_accel_journal(wrong, expected_w=640, expected_h=480)
+    with pytest.raises(RuntimeError, match="16-BIT DIGEST PARITY FAILURE"):
+        qd_suite._assert_digests_equal(oracle, {"accel_probe": parsed}, "wrong-16-bit")
+
+    for line in (
+        "DEPTH16_STEP gworld raw16=0x1600000000000006\n",
+        "PASS DEPTH16_DIGEST all=0x1600000000000007 guard_bad=0 neg_control=1\n",
+    ):
+        with pytest.raises(RuntimeError, match="missing 16-bit screen digests"):
+            qd_suite.parse_qd_accel_journal(
+                journal.replace(line, ""), expected_w=640, expected_h=480
+            )
 
 
 def test_run_display_baseline_defers_darwin_libsystem_load(monkeypatch: pytest.MonkeyPatch) -> None:
