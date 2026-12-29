@@ -407,9 +407,14 @@ pub fn preflight_newworld_media(
             Some(&media_rom_env(&binding)?),
         )?;
         let capacity = vm::native_system_capacity_summary(system_disk_bytes)?;
+        let rom_source = if rom_override.as_deref().is_some_and(|rom| !rom.is_empty()) {
+            "your own ROM file"
+        } else {
+            "the ROM on this disc"
+        };
         Ok(format!(
-            "Selected supported {} ROM. Native read-only media and emulator are ready. {}",
-            binding.family, capacity
+            "SheepStation will use {} ({}). {}",
+            rom_source, binding.family, capacity
         ))
     })();
     result.map_err(crate::error::CommandError::from)

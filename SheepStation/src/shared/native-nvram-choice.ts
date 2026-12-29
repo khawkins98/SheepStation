@@ -64,7 +64,7 @@ export const NATIVE_NVRAM_RESTORE_NOTE = "Restoring the disk doesn't change this
 
 /** Shown after Duplicate when the source Mac had Remember PRAM settings on. */
 export const NATIVE_NVRAM_DUPLICATE_NOTE =
-  "Mac duplicated. PRAM settings are not copied: the copy starts with Mac OS's factory PRAM settings.";
+  "Mac duplicated. The copy has its own disks. Settings that Mac OS keeps in PRAM, such as sound volume and time zone, start fresh in the copy.";
 
 export interface NativeNvramWizardFacts {
   machineTarget: "" | "oldworld" | "newworld";

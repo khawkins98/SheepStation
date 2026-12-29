@@ -1107,6 +1107,7 @@ export interface IpcCommandMap {
   save_vm_snapshot: { args: { id: string; name?: string | null; resyncRtc?: boolean | null }; result: SnapshotSummary };
   suspend_vm_to_disk: { args: { id: string }; result: SnapshotSummary };
   list_vm_snapshots: { args: { id: string }; result: SnapshotSummary[] };
+  snapshot_disks_changed: { args: { id: string; snapshotId: string }; result: boolean };
   restore_vm_snapshot: { args: { id: string; snapshotId: string; resyncRtc?: boolean | null; macOverride?: string | null; cloneDisks?: boolean | null }; result: void };
   delete_vm_snapshot: { args: { id: string; snapshotId: string }; result: void };
   assess_update_snapshot_impact: { args: void; result: UpdateSnapshotImpact };
@@ -1140,6 +1141,7 @@ export interface IpcCommandMap {
   read_file_contents: { args: { path: string }; result: string };
   save_profile_session: { args: { session: string }; result: string };
   generate_bug_report: { args: { id: string; uiScreenshotB64?: string | null }; result: string };
+  bug_report_summary: { args: { id: string }; result: string };
   open_vm_logs_folder: { args: { id: string }; result: void };
   reveal_vm_in_finder: { args: { id: string }; result: void };
   get_vm_backup_plan: { args: { id: string }; result: BackupPlan };

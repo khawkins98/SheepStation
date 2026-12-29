@@ -73,7 +73,7 @@ pub struct WritableVolumesStatus {
     ///
     /// A Mac that was already running when its first writable volume was created cannot
     /// take one: the driver is installed from the launch environment, so nothing can be
-    /// attached until it restarts. Without this the pane would show a disk that simply
+    /// attached until it is shut down and started again. Without this the pane would show a disk that simply
     /// never arrives, with no reason given anywhere.
     pub(crate) armed_at_launch: bool,
     pub(crate) has_work_disk: bool,
@@ -130,25 +130,50 @@ pub(crate) fn volume_verb(
     }
 }
 
+/// Whether a launch environment installs the guest's `.Disk` driver.
+fn disk_driver_armed(vars: &std::collections::HashMap<String, String>) -> bool {
+    // Either signal arms the driver: an image to present, or the explicit
+    // opt-in used when every volume was handed over at launch.
+    vars.contains_key("NS_M18_DISK_CLASSIC_IMAGE")
+        || vars
+            .get("NS_M18_DISK_CLASSIC")
+            .is_some_and(|value| value != "0")
+}
+
+/// Replace the engine's "wait for the desktop" advice when waiting cannot help.
+///
+/// The engine reports `driver-not-installed` both before the desktop and for a Mac launched
+/// without the driver, typically the first start after installing Mac OS. A guest Restart
+/// keeps the same process and environment, so only Shut Down then Start Up installs it.
+/// An unknown launch environment (`None`) keeps the engine's sentence. `session_reason` is
+/// set when no start of this Mac would help, and then replaces that advice.
+pub(crate) fn explain_unarmed_driver(
+    mut result: volumes::VolumeActionResult,
+    launch_env: Option<&std::collections::HashMap<String, String>>,
+    session_reason: Option<String>,
+) -> volumes::VolumeActionResult {
+    if result.outcome == volumes::OUTCOME_DRIVER_NOT_INSTALLED
+        && launch_env.is_some_and(|vars| !disk_driver_armed(vars))
+    {
+        result.message = session_reason.unwrap_or_else(|| {
+            "This Mac was started without support for extra disks. Shut it down, then start it up again to use this disk. Restart is not enough.".to_string()
+        });
+    }
+    result
+}
+
 pub(crate) fn get_writable_volumes_for_state(
     id: &str,
     state: &AppState,
 ) -> Result<WritableVolumesStatus, String> {
     let profile = vm::get_profile(id)?;
-    let reason = vm::writable_volumes_reason(&profile);
+    let reason = vm::writable_volumes_session_reason(&profile);
     let (running, armed_at_launch) = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
         match running.get(id) {
             Some(vm) => (
                 true,
-                vm.env_vars.as_ref().is_some_and(|vars| {
-                    // Either signal arms the driver: an image to present, or the explicit
-                    // opt-in used when every volume was handed over at launch.
-                    vars.contains_key("NS_M18_DISK_CLASSIC_IMAGE")
-                        || vars
-                            .get("NS_M18_DISK_CLASSIC")
-                            .is_some_and(|value| value != "0")
-                }),
+                vm.env_vars.as_ref().is_some_and(disk_driver_armed),
             ),
             None => (false, false),
         }
@@ -605,7 +630,14 @@ pub(crate) fn attach_recorded_volume(
         &record.path,
         Some(record.read_only),
     )? {
-        Some(status) => Ok(status.into()),
+        Some(status) => {
+            let session_reason = vm::get_profile(id)
+                .ok()
+                .and_then(|profile| vm::writable_volumes_session_reason(&profile));
+            let running = state.running.lock().map_err(|e| e.to_string())?;
+            let launch_env = running.get(id).and_then(|vm| vm.env_vars.as_ref());
+            Ok(explain_unarmed_driver(status.into(), launch_env, session_reason))
+        }
         None => Ok(volumes::VolumeActionResult::offline(&record.path)),
     }
 }
@@ -986,6 +1018,28 @@ pub async fn drop_files_on_volume(
     result.map_err(crate::error::CommandError::from)
 }
 
+/// `suspended_disk_refusal` as a volume action's answer. A running Mac can still have an old
+/// suspended session on file (it was started from another snapshot); that must not block its disks.
+pub(crate) fn suspended_refusal(
+    state: &AppState,
+    id: &str,
+    path: &str,
+) -> Result<Option<volumes::VolumeActionResult>, String> {
+    if state.running.lock().map_err(|e| e.to_string())?.contains_key(id) {
+        return Ok(None);
+    }
+    let refusal = suspended_disk_refusal(id, std::path::Path::new(path))?;
+    Ok(refusal.map(|message| volumes::VolumeActionResult {
+        ok: false,
+        // Not a failure: the message says what to do, like any other "in use" answer.
+        busy: true,
+        outcome: volumes::OUTCOME_REFUSED_BUSY.to_string(),
+        path: path.to_string(),
+        message,
+        ..Default::default()
+    }))
+}
+
 pub(crate) fn drop_files_on_volume_for_state(
     id: &str,
     path: &str,
@@ -1003,6 +1057,9 @@ pub(crate) fn drop_files_on_volume_for_state(
         // The manifest may have entered retained recovery while this direct command waited for
         // the storage lock. Recheck at the mutation boundary, independent of UI button state.
         ensure_drop_allowed(&vm::find_writable_volume(&vm::get_profile(id)?, path)?)?;
+        if let Some(refusal) = suspended_refusal(state, id, path)? {
+            return Ok(refusal);
+        }
         // The whole drop is staged into one folder first, WITH resource forks, and then
         // handed to the native HFS+ copier in a single pass. That is what makes a classic Mac
         // application survive the trip: `ditto --rsrc --extattr` preserves
@@ -1032,7 +1089,7 @@ pub(crate) fn drop_files_on_volume_for_state(
                 let source = std::path::PathBuf::from(file);
                 if source.is_dir() {
                     return Err(format!(
-                    "'{}' is a folder. Drop the files inside it, or use \u{201c}Open on This Mac\u{201d} to work with the whole disk.",
+                    "'{}' is a folder. Drop the files inside it, or use \u{201c}Open on This Computer\u{201d} to work with the whole disk.",
                     source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone())
                 ));
                 }
@@ -1244,6 +1301,9 @@ pub(crate) fn hand_over_volume_for_state(
     }
     volumes::require_host_hfs_tools()?;
     with_volume_host_access_lease(state, id, || {
+        if let Some(refusal) = suspended_refusal(state, id, path)? {
+            return Ok(refusal);
+        }
         let folder = vm::vm_dir_for(id)
             .join("handover")
             .join(vm::handover_folder_name(&record));
@@ -1531,12 +1591,9 @@ pub(crate) fn put_volume_back_for_state(
             None => volumes::VolumeActionResult::offline(path),
         };
         if result.ok {
-            result.message = format!(
-                "'{}' is back on the Mac ({} items written, {} removed).",
-                record.label,
-                written.len(),
-                plan.delete_files.len() + plan.delete_directories.len()
-            );
+            // No counts: they include folders and files the Finder hides, so they never match what
+            // the user sees.
+            result.message = format!("'{}' is back on the Mac.", record.label);
         }
         result.volume_name = record.label.clone();
         result.files = written;
@@ -3286,7 +3343,14 @@ pub async fn import_exchange_file(
         "Shut down this Mac before importing to its Exchange Disk.",
         "Wait for startup to finish before importing to its Exchange Disk.",
         "Wait for the current disk operation on this Mac to finish before importing to its Exchange Disk.",
-        move |vm_id| vm::import_exchange_file(vm_id, Path::new(&path)),
+        move |vm_id| {
+            if let Some(disk) = vm::get_profile(vm_id)?.exchange_disk {
+                if let Some(refusal) = suspended_disk_refusal(vm_id, Path::new(&disk))? {
+                    return Err(refusal);
+                }
+            }
+            vm::import_exchange_file(vm_id, Path::new(&path))
+        },
     )
     .await
     }.await;

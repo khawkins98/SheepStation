@@ -9,6 +9,7 @@ import { explainStartError, startErrorBanner, startErrorDialog } from "../shared
 import { askConfirm } from "../shared/ask.ts";
 import { escapeHtml } from "../shared/escape.ts";
 import { formatGiB } from "../shared/format.ts";
+import { importRefusal } from "../shared/media-refusal.ts";
 import {
   invokeIpc,
   type ImportPlan,
@@ -158,8 +159,8 @@ export async function validateNewWorldSystemDisk(path: string): Promise<void> {
     store.wizardState.importPlan = plan;
     store.wizardState.mediaReady = plan.canCompleteSafely;
     store.wizardState.mediaDetail = plan.canCompleteSafely
-      ? `Ready to import “${plan.volume}” into a managed copy. The original disk will never be attached or changed.`
-      : `Import refused: ${formatGiB(plan.availableBytes)} is available, but the worst-case copy plus safety headroom requires ${formatGiB(plan.worstCaseAdditionalBytes + plan.safetyHeadroomBytes)}.`;
+      ? `“${plan.volume}” is ready to copy into your new Mac. Your original file is never used or changed.`
+      : importRefusal(plan);
   } catch (err) {
     if (
       store.wizardState.machineTarget !== "newworld"
@@ -195,24 +196,22 @@ export async function confirmNewWorldImport(): Promise<boolean> {
   }
   return askConfirm({
     id: "newworld-import-confirm",
-    title: `Import ${plan.diskName} as a Managed System Disk?`,
-    confirmLabel: "Import",
+    title: `Copy ${plan.diskName} into Your New Mac?`,
+    confirmLabel: "Copy Disk",
     busy: () => store.storageBusy,
     body: `
       ${plan.requiresLargeConfirmation
-        ? `<p><strong>This disk is 20 GiB or larger.</strong> Confirm that you intend to create
-             this managed copy.</p>`
+        ? `<p><strong>This disk is 20 GiB or larger.</strong> Copying it can take a while and
+             use a lot of space.</p>`
         : ""}
       <dl class="plan-figures">
         <dt>Volume</dt><dd>${escapeHtml(plan.volume)}</dd>
-        <dt>Logical size</dt><dd>${escapeHtml(formatGiB(plan.logicalBytes))}</dd>
-        <dt>Filesystem-reported allocation</dt><dd>${escapeHtml(formatGiB(plan.allocatedBytes))}</dd>
-        <dt>Available host space</dt><dd>${escapeHtml(formatGiB(plan.availableBytes))}</dd>
-        <dt>Worst-case full copy</dt><dd>${escapeHtml(formatGiB(plan.worstCaseAdditionalBytes))}</dd>
-        <dt>Safety headroom</dt><dd>${escapeHtml(formatGiB(plan.safetyHeadroomBytes))}</dd>
+        <dt>Disk size</dt><dd>${escapeHtml(formatGiB(plan.logicalBytes))}</dd>
+        <dt>Space the copy can need</dt><dd>${escapeHtml(formatGiB(plan.worstCaseAdditionalBytes + plan.safetyHeadroomBytes))}</dd>
+        <dt>Free on this computer</dt><dd>${escapeHtml(formatGiB(plan.availableBytes))}</dd>
       </dl>
-      <p class="ss-text-muted">SheepStation prefers a copy-on-write clone. This authorizes a full
-        copy if cloning is unavailable. The original remains untouched.</p>`,
+      <p class="ss-text-muted">If the original is on the same disk as your SheepStation library, the copy
+        usually takes almost no extra space at first. Your original file is not changed.</p>`,
   });
 }
 
@@ -427,7 +426,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
 
     case "pick-disk": {
       const newWorld = wizardState.machineTarget === "newworld";
-      const path = await pickFile(newWorld ? "Select New World Boot Media" : "Select Disk Image", [
+      const path = await pickFile(newWorld ? "Choose Your Mac OS Installer" : "Select Disk Image", [
         {
           name: newWorld ? "Classic Mac Boot Media" : "Disk Images",
           extensions: newWorld

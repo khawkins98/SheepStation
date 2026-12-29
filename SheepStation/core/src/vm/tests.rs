@@ -1090,6 +1090,21 @@ fn a_mac_that_cannot_keep_anything_is_refused_a_work_disk() {
     });
 }
 
+#[test]
+fn new_classic_sessions_take_no_work_disk_but_the_mac_keeps_its_own() {
+    with_temp_dir(|_| {
+        let mut profile = small_native_profile();
+        profile.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+        assert_eq!(writable_volumes_session_reason(&profile), None);
+        profile.system_architecture =
+            Some(crate::system_architecture::NEWCLASSIC.to_string());
+        let reason = writable_volumes_session_reason(&profile).unwrap();
+        assert!(reason.contains("Coherent Memory"), "{reason}");
+        // Host-side work on disks the Mac already owns stays available.
+        assert_eq!(writable_volumes_reason(&profile), None);
+    });
+}
+
 /// COPY-ON-ATTACH, measured rather than claimed.
 ///
 /// The guest writes through to whatever image it is given, so attaching the
@@ -2038,15 +2053,21 @@ fn newclassic_snapshot_is_recorded_reverted_deleted_and_not_duplicated_isolated_
     crate::manifest_store::test_fork_control_complete();
 }
 
+fn update_volume_for_test(id: &str, change: impl FnOnce(&mut WritableVolume)) {
+    let mut vms = load_manifest();
+    change(&mut vms.iter_mut().find(|vm| vm.id == id).unwrap().writable_volumes[0]);
+    save_test_manifest(&vms).unwrap();
+}
+
 #[test]
-fn a_duplicated_mac_starts_with_no_writable_volumes_of_its_own() {
+fn a_duplicated_mac_owns_its_own_copy_of_the_work_disk() {
     crate::manifest_store::test_run_isolated_fork_control(
-        "vm::tests::a_duplicated_mac_starts_with_no_writable_volumes_of_its_own_isolated_worker",
+        "vm::tests::a_duplicated_mac_owns_its_own_copy_of_the_work_disk_isolated_worker",
     );
 }
 #[test]
 #[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
-fn a_duplicated_mac_starts_with_no_writable_volumes_of_its_own_isolated_worker() {
+fn a_duplicated_mac_owns_its_own_copy_of_the_work_disk_isolated_worker() {
     (|| {
         if !native_hfs_tools_available() {
             eprintln!("skipping: native macOS HFS+ tools (hdiutil/ditto) are unavailable");
@@ -2055,11 +2076,55 @@ fn a_duplicated_mac_starts_with_no_writable_volumes_of_its_own_isolated_worker()
         with_temp_dir(|_| {
             let profile = installed_native_profile();
             create_work_disk(&profile.id, "Work Disk", 32).unwrap();
+            let original = get_profile(&profile.id).unwrap().writable_volumes[0].clone();
             let clone = duplicate_profile(&profile.id, "Copy of Small Native Mac").unwrap();
-            assert!(
-                clone.writable_volumes.is_empty(),
-                "two Macs must never share one writable image",
+            let copied = &clone.writable_volumes[0];
+            assert_eq!((clone.writable_volumes.len(), copied.label.as_str()), (1, "Work Disk"));
+            assert_ne!(copied.path, original.path, "two Macs must never share one writable image");
+            assert!(std::path::Path::new(&copied.path).starts_with(vm_dir_for(&clone.id)));
+            assert_eq!(
+                std::path::Path::new(&copied.path).file_name(),
+                std::path::Path::new(&original.path).file_name(),
+                "a copied snapshot finds its disk by file name",
             );
+            let before = std::fs::read(&original.path).unwrap();
+            std::fs::write(&copied.path, b"changed on the copy").unwrap();
+            assert_eq!(std::fs::read(&original.path).unwrap(), before);
+
+            // A session-only disk is not copied, and leaves no stray image.
+            update_volume_for_test(&profile.id, |volume| volume.session_only = true);
+            let second = duplicate_profile(&profile.id, "Second Copy").unwrap();
+            assert!(second.writable_volumes.is_empty());
+            let left = std::fs::read_dir(vm_dir_for(&second.id).join("volumes")).unwrap().count();
+            assert_eq!(left, 0);
+            update_volume_for_test(&profile.id, |volume| volume.session_only = false);
+
+            // While the host holds a disk, or may hold it, there is no complete copy to make.
+            let folders = || std::fs::read_dir(vm_library_dir()).unwrap().count();
+            let before = folders();
+            let clean = original.clone();
+            let held: [(fn(&mut WritableVolume), &str); 3] = [
+                (|v| v.handover_dir = Some("/host/folder".into()), "open on this computer"),
+                (|v| v.retained_handover_dir = Some("/host/folder".into()), "not back on the disk"),
+                (|v| v.host_ownership_uncertain = true, "did not confirm"),
+            ];
+            for (hold, reason) in held {
+                update_volume_for_test(&profile.id, hold);
+                let refusal = duplicate_profile(&profile.id, "Refused").unwrap_err();
+                assert!(refusal.contains(reason), "{refusal}");
+                assert_eq!(folders(), before, "a refused copy leaves no folder");
+                update_volume_for_test(&profile.id, |volume| *volume = clean.clone());
+            }
+
+            // A transfer cut off by a crash leaves only this folder. Copying past it would give
+            // the copy a half-written disk; an unreadable record must refuse too.
+            let home = vm_dir_for(&profile.id).join("volumes/.volume-hfs-home-crashed");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("mount.json"), b"not json").unwrap();
+            duplicate_profile(&profile.id, "After Crash").unwrap_err();
+            assert_eq!(folders(), before);
+            std::fs::remove_dir_all(&home).unwrap();
+            duplicate_profile(&profile.id, "Settled").unwrap();
         });
     })();
     crate::manifest_store::test_fork_control_complete();

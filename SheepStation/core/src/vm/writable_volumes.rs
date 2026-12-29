@@ -119,6 +119,23 @@ pub fn writable_volumes_reason(profile: &VmProfile) -> Option<String> {
     None
 }
 
+/// Why a running session of this Mac cannot take a writable volume, or `None` when it can.
+///
+/// Wider than [`writable_volumes_reason`]: a New Classic launch never installs the `.Disk`
+/// driver, so no number of restarts brings a disk to that Mac. This stays separate because
+/// the Mac still owns its disks: opening, duplicating and restoring them on this computer
+/// must keep working while it is set to New Classic.
+pub fn writable_volumes_session_reason(profile: &VmProfile) -> Option<String> {
+    writable_volumes_reason(profile).or_else(|| {
+        (crate::system_architecture::effective(profile) == crate::system_architecture::NEWCLASSIC)
+            .then(|| {
+                "New Classic cannot use Work Disks. Shut this Mac down and choose Coherent \
+                 Memory in Settings > Advanced to use them."
+                    .to_string()
+            })
+    })
+}
+
 /// Folder name for a hand-over. Derived from the record's own image filename, so two
 /// volumes can be handed over at once without colliding and the folder is recognisable.
 pub fn handover_folder_name(record: &WritableVolume) -> String {

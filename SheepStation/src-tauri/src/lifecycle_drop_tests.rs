@@ -1439,6 +1439,35 @@ fn live_hdiutil_file_drop_cancel_retarget_and_running_disk_rejection() {
             );
             drop(external_lease);
 
+            // 2d. Resume would undo a write to a suspended Mac's disk, so none is made. Taking
+            // the disk away is refused too, and deleting the suspended session lifts both.
+            let snapshots_root = crate::snapshots::snapshots_root(&vm::vm_dir_for(vm_a));
+            let session = snapshots_root.join("snap-1-suspended");
+            std::fs::create_dir_all(&session).unwrap();
+            crate::snapshots::set_snapshot_label(
+                &snapshots_root,
+                "snap-1-suspended",
+                crate::snapshots::SUSPENDED_SNAPSHOT_NAME,
+            )
+            .unwrap();
+            let disk = disk_a.to_string_lossy();
+            let before = sha256_file(&disk_a);
+            for refused in [
+                drop_files_on_volume_for_state(vm_a, &disk, &payload_arg, &state).unwrap(),
+                crate::commands::volumes::hand_over_volume_for_state(vm_a, &disk, &state).unwrap(),
+            ] {
+                assert!(!refused.ok && refused.busy);
+                assert!(refused.message.contains("Resume it first"), "{}", refused.message);
+            }
+            assert_eq!(sha256_file(&disk_a), before);
+            assert!(!vm::find_writable_volume(&vm::get_profile(vm_a).unwrap(), &disk)
+                .unwrap()
+                .is_handed_over());
+            std::fs::remove_dir_all(&session).unwrap();
+            assert!(crate::commands::volumes::suspended_refusal(&state, vm_a, &disk)
+                .unwrap()
+                .is_none());
+
             assert_eq!(
                 sha256_file(&disk_a),
                 hash_a0,

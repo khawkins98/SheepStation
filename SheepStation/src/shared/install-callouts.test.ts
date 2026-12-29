@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { renderInstallCallout, type InstallCalloutInput } from "./install-callouts.ts";
+import { installJustFinished, renderInstallCallout, type InstallCalloutInput } from "./install-callouts.ts";
 import { bootMediaPrompt } from "./boot-media-prompt.ts";
 
 beforeAll(() => {
@@ -128,5 +128,21 @@ describe("Boot Media prompt (#2574)", () => {
     expect(first).toContain("Choose a disk image that already has Mac OS 9.2.2 installed.");
     expect(first).not.toMatch(/Apple_HFS|Apple_Driver_ATA/);
     expect(html).toMatch(/<span class="media-status__detail">[^<]*Apple_HFS[^<]*Apple_Driver_ATA/);
+  });
+});
+
+describe("installJustFinished", () => {
+  it("reports completion once: from the change to installed until that run ends", () => {
+    expect(installJustFinished("a", "installer", true)).toBe(false);
+    expect(installJustFinished("a", "pending", true)).toBe(false);
+    expect(installJustFinished("a", "installed", true)).toBe(true);
+    expect(installJustFinished("a", "installed", true)).toBe(true);
+    expect(installJustFinished("a", "installed", false)).toBe(false);
+    expect(installJustFinished("a", "installed", true)).toBe(false);
+  });
+
+  it("stays quiet for a Mac that was already installed when the app opened", () => {
+    expect(installJustFinished("b", "installed", true)).toBe(false);
+    expect(installJustFinished("b", "installed", true)).toBe(false);
   });
 });

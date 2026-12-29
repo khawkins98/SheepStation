@@ -252,8 +252,8 @@ describe("focused hardware editors", () => {
       r100_graphics: false,
       graphics_adapter: "sheepstation" as const,
     };
-    expect(hardwareSummary(ss, "display")).toBe("SheepStation Display · 1024 × 768");
-    expect(hardwareSummary({ ...ss, hosted_opengl: true }, "display")).toBe("SheepStation Display · 1024 × 768 · Hosted OpenGL");
+    expect(hardwareSummary(ss, "display")).toBe("1024 × 768 · SheepStation Display");
+    expect(hardwareSummary({ ...ss, hosted_opengl: true }, "display")).toBe("1024 × 768 · SheepStation Display · Hosted OpenGL");
   });
 
   it("offers Hosted OpenGL Preview on Display and Guest Tools notes on Optical for Standard and SheepStation Display", () => {

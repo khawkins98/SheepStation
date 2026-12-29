@@ -41,7 +41,7 @@ import { deviceActivityText, deviceMenuItems, type DeviceKind } from "../shared/
 import { titleFromFileName } from "../shared/disc-titles.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
-import {
+import { settledFrontApp,
   applyTextIfChanged,
   formatFrontAppDisplay,
   parseUiSnapshotFrontApp,
@@ -303,8 +303,8 @@ export async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
     const raw = await invoke<string>("rpc_ui_snapshot", { id: vm.id });
     if (!store.runningVmIds.has(vm.id) || !store.sdl3GuestScreens.isCurrent(vm.id, generation)) return;
     store.sdl3GuestScreens.observe(vm.id, generation, raw);
-    const frontApp = parseUiSnapshotFrontApp(raw);
     const prevFront = store.consoleFrontAppByVm.get(vm.id) ?? null;
+    const frontApp = settledFrontApp(parseUiSnapshotFrontApp(raw), prevFront);
     store.consoleFrontAppByVm.set(vm.id, frontApp);
     const nextTitle = formatSdl3WindowTitle(
       vm,

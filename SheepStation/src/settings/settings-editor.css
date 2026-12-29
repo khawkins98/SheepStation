@@ -50,13 +50,18 @@ body .configuration-window .settings-editor-content .form-group > * { min-width:
 body .configuration-window .settings-editor-content .form-group > select { overflow: hidden; }
 body .configuration-window .settings-editor-content .form-group:has(> label[for]),
 body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) {
+  --field-column: 2;
   display: grid; grid-template-columns: 110px minmax(0, 1fr); column-gap: 12px; row-gap: 5px; align-items: center;
 }
+/* Which column a field sits in is a variable set by the row, not a second set of overrides. The
+   production build merges neighbouring selector lists into one :is(), which takes the highest
+   specificity in the list; overrides that won in development then lost in the shipped app and
+   squeezed explanations into a one-word column. */
 body .configuration-window .settings-editor-content .form-group > label,
 body .configuration-window .settings-editor-content .settings-field-heading > label { margin: 0; font-size: 12px; font-weight: 500; }
 body .configuration-window .settings-editor-content .form-group > :is(.input, .settings-actions, .mouse-sensitivity-control, .file-input),
-body .configuration-window .settings-editor-content .form-group:has(> label[for]) > :is(p, .ss-text-muted) { grid-column: 2; }
-body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) > p { grid-column: 2; }
+body .configuration-window .settings-editor-content .form-group:has(> label[for]) > :is(p, .ss-text-muted),
+body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) > p { grid-column: var(--field-column); }
 .settings-field-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .settings-field-heading > label { flex: 1; min-width: 0; }
 body .configuration-window .settings-editor-content .input {
@@ -86,10 +91,7 @@ body .configuration-window .settings-editor-content .disclosure__summary { min-h
 body .configuration-window .settings-editor-content .disclosure .expert-content { padding: 10px 0 0; }
 @container (max-width: 420px) {
   body .configuration-window .settings-editor-content .form-group:has(> label[for]),
-  body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) { grid-template-columns: minmax(0, 1fr); }
-  body .configuration-window .settings-editor-content .form-group > :is(.input, .settings-actions, .mouse-sensitivity-control, .file-input),
-  body .configuration-window .settings-editor-content .form-group:has(> label[for]) > :is(p, .ss-text-muted),
-  body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) > p { grid-column: 1; }
+  body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) { --field-column: 1; grid-template-columns: minmax(0, 1fr); }
   .settings-field-heading { justify-content: space-between; }
 }
 
@@ -99,3 +101,6 @@ body .configuration-window .settings-editor-content .planned-capabilities { padd
 .guest-services code { margin-block: 10px; display: block; overflow-wrap: anywhere; user-select: text; font-size: 11px; }
 .guest-services .settings-editor-group__heading { justify-content: space-between; }
 .guest-services [role="status"] { color: var(--ss-text-muted); font-size: 12px; }
+/* Loose paragraphs, button rows and labelled groups on one page need air between them. */
+body .configuration-window .settings-editor-content > p { margin-bottom: 14px; }
+.settings-editor-content .hardware-page-actions { margin-block: 10px; }

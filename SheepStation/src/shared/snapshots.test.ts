@@ -10,7 +10,6 @@ import {
   primaryLaunchButtonLabel,
   renderSnapshotsSection,
   runningSnapshotActions,
-  shortSnapshotDigest,
   snapshotDisplayTitle,
   snapshotEmptyMessage,
   snapshotMetaLine,
@@ -59,9 +58,6 @@ describe("snapshot formatting and state", () => {
     expect(formatSnapshotRam(1024 * 1024 * 1024)).toBe("1 GB RAM");
     expect(formatSnapshotRam(0)).toBe("0 MB RAM");
 
-    expect(shortSnapshotDigest("ABCDEF0123456789abcdef")).toBe("abcdef012345");
-    expect(shortSnapshotDigest("")).toBe("unknown");
-
     expect(formatSnapshotTimestamp(0)).toBe("Unknown time");
     expect(formatSnapshotTimestamp(Date.UTC(2026, 11, 10, 14, 30, 5))).toMatch(
       /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
@@ -69,7 +65,8 @@ describe("snapshot formatting and state", () => {
 
     const snap = sampleSnapshot({ name: "Before Photoshop 7" });
     expect(snapshotDisplayTitle(snap)).toBe("Before Photoshop 7");
-    expect(snapshotMetaLine(snap)).toBe("256 MB RAM · Digest abcdef012345 · ROM v02.28 · 1 disk");
+    expect(snapshotMetaLine(snap)).toBe(`${formatSnapshotTimestamp(snap.createdUnixMs)} · 256 MB RAM · 1 disk`);
+    expect(snapshotMetaLine(sampleSnapshot({ name: "" }))).toBe("256 MB RAM · 1 disk");
   });
 
   it("enables Restore only when the Mac is stopped and idle", () => {
@@ -81,6 +78,9 @@ describe("snapshot formatting and state", () => {
 
     const running = snapshotRowView(snap, { isRunning: true, isBusy: false });
     expect(running.canRestore).toBe(false);
+    expect(running.restoreLabel).toBe("Restore");
+    expect(snapshotRowView(sampleSnapshot({ name: "Suspended" }), { isRunning: false, isBusy: false }).restoreLabel)
+      .toBe("Resume");
     expect(running.canDelete).toBe(true);
     expect(running.restoreTitle).toContain("Mac");
 

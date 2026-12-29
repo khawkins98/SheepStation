@@ -164,7 +164,8 @@ export function showWorkDiskModal(vmId: string, opener: HTMLElement | null): Pro
     busy: () => store.storageBusy,
     body: `
       <p class="ss-text-muted">A Work Disk is a second hard drive for this Mac. It keeps what you
-        put on it, and it works at the same time as an inserted disc.</p>
+        put on it, and it works at the same time as an inserted disc. If the Mac is
+        running and cannot use the disk yet, you will be told to shut it down and start it again.</p>
       <div class="form-group">
         <label for="work-disk-name">Name on the Mac's desktop</label>
         <input class="input" id="work-disk-name" type="text" value="Work Disk"
@@ -258,7 +259,7 @@ function submitRename(shell: ModalShell<string | null>): void {
 export function showHandOverModal(volumeLabel: string, opener: HTMLElement | null): Promise<boolean> {
   return openModal<boolean>({
     id: "hand-over-modal",
-    title: "Open on This Mac",
+    title: "Open on This Computer",
     cancelValue: false,
     opener,
     busy: () => store.storageBusy,
@@ -269,7 +270,7 @@ export function showHandOverModal(volumeLabel: string, opener: HTMLElement | nul
         Choose “Put Back on the Mac” when you are done.</p>
       <div class="modal-panel__actions">
         <button class="btn btn-secondary" data-modal="cancel">Cancel</button>
-        <button class="btn btn-primary" data-modal="hand-over">Open on This Mac</button>
+        <button class="btn btn-primary" data-modal="hand-over">Open on This Computer</button>
       </div>`,
     onSubmit: (shell) => shell.resolveWith(true),
     wire: (shell) => wireModalChoice(shell, "hand-over", true),

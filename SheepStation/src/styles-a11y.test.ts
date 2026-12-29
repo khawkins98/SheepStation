@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import stylesCss from "./styles.css?raw";
 import workspaceCss from "./workspace.css?raw";
+import editorCss from "./settings/settings-editor.css?raw";
 import libraryViewTs from "./library/library-view.ts?raw";
 
 function rule(css: string, selector: string): string {
@@ -94,5 +95,11 @@ describe("styles accessibility and zoom scaling", () => {
     expect(
       rule(workspaceCss, "body .configuration-window .configuration-content--display .settings-editor-content select.input"),
     ).toMatch(/padding-right:\s*28px;/);
+  });
+
+  it("moves settings fields between columns with a variable, never a competing grid-column rule", () => {
+    // The production CSS build merges selector lists into :is(), so a literal override can lose.
+    const columns = [...`${editorCss}\n${workspaceCss}`.matchAll(/settings-editor-content[^{}]*\{[^}]*grid-column:\s*([^;]+);/g)].map((m) => m[1]);
+    expect(columns).toEqual(["var(--field-column)"]);
   });
 });

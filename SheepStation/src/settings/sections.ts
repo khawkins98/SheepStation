@@ -539,8 +539,9 @@ export function renderWritableVolumesGroup(
         <div class="settings-actions" style="display: flex; gap: 8px; margin: 4px 0 12px;">
           ${button("drop-files-on-volume", "Add Files…", controls.canDropFiles, "Copy files from this computer onto the disk. They appear on the Mac a moment later.")}
           ${volume.handedOver
-            ? button("put-volume-back", "Put Back on the Mac", controls.canPutBack, "Write the folder's contents back and give the disk to the Mac.")
-            : button("hand-over-volume", "Open on This Mac…", controls.canHandOver, "Take the disk off the Mac and open its contents in a folder here. It is not on the Mac until you put it back.")}
+            ? (volume.handoverDir ? button("show-volume-folder", "Show in Finder", true, "Open the folder that holds this disk's files.") : "")
+              + button("put-volume-back", "Put Back on the Mac", controls.canPutBack, "Write the folder's contents back and give the disk to the Mac.")
+            : button("hand-over-volume", "Open on This Computer…", controls.canHandOver, "Take the disk off the Mac and open its contents in a folder here. It is not on the Mac until you put it back.")}
           ${controls.canRetryPutBack ? button("retry-retained-put-back", "Retry Saved Changes", true, "Retry the preserved host changes in a fresh safe window.") : ""}
           ${controls.canDiscardRetained ? button("discard-retained-handover", "Discard Saved Changes…", true, "Permanently discard the preserved host changes before removing this disk or Mac.") : ""}
           ${controls.canAttach ? button("attach-writable-volume", "Connect", true) : ""}
@@ -551,7 +552,8 @@ export function renderWritableVolumesGroup(
     .join("");
 
   const canCreate = supported && !(status?.hasWorkDisk ?? false);
-  const restartNote = status
+  // An unsupported Mac shows its own reason below; starting it again would not help.
+  const restartNote = status?.supported
     ? volumesNeedRestartNote({
         running: isRunning,
         armedAtLaunch: status.armedAtLaunch,
@@ -693,8 +695,8 @@ export function renderSettingsSectionContent(
         <p class="ss-text-muted">${graphicsAdapter === "r100"
           ? "The experimental Radeon R100 display uses a fixed guest mode. Select SheepStation Display, ATI Rage 128 Pro, or Standard Display to follow window changes."
           : graphicsAdapter === "rage128"
-          ? "A Console drag previews the nearest valid ATI mode and asks before switching. Applying it can pause and redraw Mac OS for several seconds. Larger modes may use fewer colours."
-          : "A Console drag asks before changing to the nearest offered resolution. Applying it can pause and redraw Mac OS for several seconds. Turn this off for a fixed desktop that scales to fit."}</p>
+          ? "When you drag the Mac window to a new size, SheepStation shows the nearest valid ATI size and asks before switching. Applying it can pause and redraw Mac OS for several seconds. Larger modes may use fewer colours."
+          : "When you drag the Mac window to a new size, SheepStation asks before changing the Mac to the nearest offered resolution. Applying it can pause and redraw Mac OS for several seconds. Turn this off for a fixed desktop that scales to fit."}</p>
       </div>
 `;
       const sizingControls = `
@@ -710,7 +712,7 @@ export function renderSettingsSectionContent(
           ? "Rage 128 owns its display modes. Choose a verified guest mode such as 640x480, 800x600, or 1024x768 in Mac OS Monitors; this Default-driver startup setting does not configure it."
           : graphicsAdapter === "r100"
             ? "Radeon R100 / 7200-class currently boots at a fixed 640x480. This Default-driver startup setting is preserved but does not configure the ATI display."
-            : "The resolution the guest starts at, not a ceiling. Classic Mac OS can switch among the offered modes without restarting."}</p>
+            : "The size this Mac starts at. You can switch to another size at any time in Mac OS: Apple menu → Control Panels → Monitors. A size chosen there is remembered and used at the next start instead of this one."}</p>
       </div>
       <div class="form-group" id="custom-res-group" style="${isCustom && adapterDisplay.managesStartupResolution ? "" : "display:none"}">
         <span class="form-label">Custom Resolution</span>

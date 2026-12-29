@@ -206,6 +206,16 @@ named after the Mac with the date and time. The message that says so appears in 
   are still running. If one or more Macs are active, SheepStation asks whether to go back or force
   them to stop and quit so you do not lose unsaved work by accident.
 
+### How do I make a copy of a Mac, or change its screen size?
+
+- **Copy:** shut the Mac down and choose **Duplicate** in its **Actions** menu. The copy gets its
+  own system disk, Work Disk and snapshots, so changing those on one Mac never changes the other. If
+  a Work Disk is open on this computer, put it back first. A Work Disk or Library disk stored outside
+  the Mac stays with the original. An Old World Mac's copy keeps using the same outside disks as the
+  original: do not run both at once.
+- **Screen size (resolution):** shut the Mac down and choose **Mac Settings → Display → Startup
+  Resolution**. To change it while the Mac runs, use **Apple menu → Control Panels → Monitors**.
+
 ### What happens when I choose Restart?
 
 On supported Mac OS 9.2.2 Macs (New World, Coherent Memory), **Special → Restart** (or **Power →
@@ -250,9 +260,11 @@ On supported Mac OS 9.2.2 Macs (**Coherent Memory**, with UnClassic off), you ca
 the entire running machine state (memory, open apps, and disk):
 
 - **Save Snapshot** (**Machine → Save Snapshot** or the **Snapshots** card in the Library detail
-  pane): saves an immutable point-in-time snapshot you can restore later while shut down.
+  pane): saves an immutable point-in-time snapshot you can restore later while shut down. Restoring
+  one puts the Mac's disks back as they were too, so anything saved since then is lost.
 - **Suspend & Close** (**Machine → Suspend & Close**): saves the running Mac and closes its window
-  so **Resume** picks up right where you left off.
+  so **Resume** picks up right where you left off. Add files to its Work Disk before you suspend or
+  after you resume: Resume puts the disks back as they were.
 - **Finder Hibernate:** after installing **Finder Hibernate Menu** from Guest Tools, choose
   **Special → Hibernate** inside Mac OS 9 to suspend straight from the Finder.
 
@@ -326,15 +338,20 @@ select the apps you want to install.
 
 A second hard disk that keeps its contents. Choose **Mac Settings → Drive 2 · Work Disk → Create
 Work Disk…**, name and size it, and it appears on the desktop alongside any mounted disc.
-SheepStation creates one only when you ask.
+SheepStation creates one only when you ask. If you create it the first time the Mac runs after
+installing Mac OS, choose **Shut Down**, then **Start Up**, to use it; **Restart** is not enough.
 
 ### How do I move files between my computer and a Mac's Work Disk?
+
+To copy a few files into Mac OS or save work back out, use the Work Disk. To read a folder of files
+once, use **Insert Folder…**, which makes a read-only disc. To keep one folder visible on both sides
+all the time, use [Shared Folders](#does-the-unix-disk-expose-my-whole-mac).
 
 - **Drop files on it.** In **Mac Settings → Drive 2 · Work Disk**, drag files onto the disk's
   row, or use **Add Files…**. They appear on the Mac about a second later. Best for a handful of
   files; the Mac keeps the disk throughout.
-- **Hand the whole disk over.** Choose **Open on This Mac…** and its contents open in a folder on
-  your computer. When you're done, choose **Put Back on the Mac**. The disk is on one side at a
+- **Hand the whole disk over.** Choose **Open on This Computer…** and its contents open in a folder on
+  your computer. **Show in Finder** opens it again. When you're done, choose **Put Back on the Mac**. The disk is on one side at a
   time, so both sides can write safely; there is no background sync. While it is on your
   computer, the Mac doesn't see it, and the Mac can't be deleted (put the disk back first, so its
   folder isn't deleted with the Mac).
@@ -366,9 +383,9 @@ damaged.
 No. **Mac Settings → Shared Folders** shares only the folders you pick, and nothing is shared by
 default. The volume is called `Unix` for historical reasons; it is not your whole disk.
 
-- **Primary Shared Folder (`Choose Shared Folder…`):** maps one host folder as the root of `Unix`.
+- **Main shared folder (`Choose Shared Folder…`):** maps one host folder as the root of `Unix`.
   Change or disconnect it while the Mac is shut down.
-- **Additional Shared Folders (Live Mounts):** click **Add Shared Folder…** (read/write) or **Add
+- **More Shared Folders:** click **Add Shared Folder…** (read/write) or **Add
   Read-Only Folder…** to mount extra host folders inside `Unix` immediately while Mac OS 9 is
   running, and **Remove** to unmount them live.
 
@@ -682,6 +699,10 @@ SheepStation replaces absolute paths in the copied profile and
 prefs with `<redacted-path>` (including media paths and filenames), masks the emulator path, and
 looks for recognised paths in the boot log, graphics summary, inspector snapshot and other text.
 Your original profile, prefs and logs are not changed.
+
+**Copy Summary**, in the same **Actions** menu, copies just the app and macOS versions and the Mac's
+Mac OS target, graphics and memory, ready to paste into an issue. It leaves out file paths, logs,
+pictures and the Mac's name.
 
 **Review the whole ZIP before attaching it.** Paths it doesn't recognise, escaped or encoded paths,
 VM and volume labels, other log content, and anything visible in screenshots can still reveal

@@ -354,7 +354,10 @@ pub fn preflight_native_newworld(
                 info.path.display()
             ));
         }
-        if !disc_insert && !info.is_bootable() {
+        // Only a Mac with no system disk starts from this disc. For an installed Mac it is
+        // whatever was left in the drive, often a data disc made by Insert Folder, and
+        // refusing that would stop the Mac from starting at all.
+        if system.is_none() && !info.is_bootable() {
             return Err(format!(
                 "{} is not bootable optical installer media",
                 info.path.display()
@@ -749,6 +752,22 @@ mod tests {
             None,
         )
         .is_err());
+
+        // The same data CD left in the drive of an installed Mac must not stop it starting:
+        // the Mac boots its system disk, and Insert Folder discs are never bootable.
+        let system = dir.join("system.dsk");
+        crate::media_ops::wrap_media(&bare, &system, true, true).unwrap();
+        let left_in_drive = preflight_native_newworld(
+            &emu,
+            Some(data_cd.to_str().unwrap()),
+            None,
+            Some(system.to_str().unwrap()),
+            None,
+            false,
+            None,
+            None,
+        );
+        assert!(left_in_drive.is_ok(), "{left_in_drive:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
