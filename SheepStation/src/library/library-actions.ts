@@ -38,7 +38,7 @@ import {
 } from "../shared/action-errors.ts";
 import { askConfirm, askText, renderConfirmActions } from "../shared/ask.ts";
 import { errorCode, errorMessage } from "../shared/command-error.ts";
-import { copyTextFrom } from "../shared/copy-text.ts";
+import { copyTextFrom, summaryToast } from "../shared/copy-text.ts";
 import { admissionTimeoutView, startCountdown, transportStatusView, type LaunchQueueState } from "../shared/console-status.ts";
 import { debugEnvStorageKey } from "../shared/debug-env.ts";
 import {
@@ -1215,11 +1215,7 @@ export async function handleLibraryAction(
           showToast("Select a Mac first to copy its summary.", "info", 4000);
           return true;
         }
-        if (await copyTextFrom(invoke<string>("bug_report_summary", { id }))) {
-          showToast("Summary copied. Paste it into your issue.", "success", 4000);
-        } else {
-          showToast("The summary could not be copied. Try again, or use Create Bug Report….", "error");
-        }
+        showToast(...summaryToast(await copyTextFrom(invoke<string>("bug_report_summary", { id }))));
         return true;
 
       case "show-acknowledgements":

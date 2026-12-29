@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyTextFrom } from "./copy-text.ts";
+import { copyTextFrom, summaryToast } from "./copy-text.ts";
 
 const SUMMARY = "SheepStation version: 1.0.0\nOS: macos\nMac OS target: macos922\nMac memory: 256 MB\n";
 
@@ -42,4 +42,12 @@ describe("copyTextFrom", () => {
     vi.stubGlobal("navigator", {});
     expect(await copyTextFrom(Promise.resolve(SUMMARY))).toBe(false);
   });
+});
+
+it("never says copied after a refusal", async () => {
+  vi.stubGlobal("navigator", {});
+  const [message, kind] = summaryToast(await copyTextFrom(Promise.resolve(SUMMARY)));
+  expect(kind).toBe("error");
+  expect(message).toContain("could not be copied");
+  expect(summaryToast(true)[1]).toBe("success");
 });

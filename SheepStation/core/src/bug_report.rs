@@ -53,12 +53,22 @@ pub fn summary(environment: &str, home: Option<&Path>, profile: &crate::vm::VmPr
         .filter(|home| !home.is_empty())
         .into_iter()
         .collect();
+    // Only SheepStation Display stores its name; the other adapters live in older flags. The
+    // error text is dropped because it can repeat whatever was in the file.
+    let graphics = match crate::vm::resolve_graphics_adapter(profile) {
+        Ok(crate::vm::GraphicsAdapter::Default) => "Standard Display",
+        Ok(crate::vm::GraphicsAdapter::Rage128) => "ATI Rage 128 Pro",
+        Ok(crate::vm::GraphicsAdapter::R100) => "ATI Radeon R100",
+        Ok(crate::vm::GraphicsAdapter::Sheepstation) => "SheepStation Display",
+        Err(_) => "conflicting or unknown setting",
+    };
     let mut text = environment.trim_end().to_string();
     text.push_str(&format!(
-        "\nMac OS target: {}\nMachine: {}\nGraphics: {}\nMac memory: {} MB\n",
+        "\nMac OS target: {}\nMac OS last seen: {}\nMachine: {}\nGraphics (saved setting): {}\nMac memory (saved setting): {} MB\n",
         profile.os_target.as_deref().unwrap_or("not set"),
+        profile.os_version.as_deref().unwrap_or("not recorded"),
         profile.machine_target,
-        profile.graphics_adapter.as_deref().unwrap_or("not set"),
+        graphics,
         profile.ram_mb,
     ));
     // Belt and braces: these strings come from an editable library file.
@@ -889,8 +899,30 @@ mod tests {
         .unwrap();
         assert_eq!(
             summary("OS: macos\nmacOS: 27.0\n", Some(Path::new("/Users/sam")), &profile),
-            "OS: macos\nmacOS: 27.0\nMac OS target: macos922\nMachine: newworld\n\
-             Graphics: <redacted-path>\nMac memory: 512 MB\n"
+            "OS: macos\nmacOS: 27.0\nMac OS target: macos922\nMac OS last seen: not recorded\n\
+             Machine: newworld\nGraphics (saved setting): conflicting or unknown setting\n\
+             Mac memory (saved setting): 512 MB\n"
         );
+    }
+
+    #[test]
+    fn summary_names_every_graphics_adapter() {
+        use crate::vm::GraphicsAdapter as Adapter;
+        let mut profile: crate::vm::VmProfile = serde_json::from_value(json!({
+            "id": "test-mac", "name": "Test", "rom_path": "", "ram_mb": 256, "screen": "win/800/600",
+            "disk_paths": [], "cd_path": "", "machine_target": "newworld", "os_version": "9.2.2"
+        }))
+        .unwrap();
+        for (adapter, name) in [
+            (Adapter::Default, "Standard Display"),
+            (Adapter::Rage128, "ATI Rage 128 Pro"),
+            (Adapter::R100, "ATI Radeon R100"),
+            (Adapter::Sheepstation, "SheepStation Display"),
+        ] {
+            adapter.apply_to_profile(&mut profile);
+            let text = summary("OS: macos\n", None, &profile);
+            assert!(text.contains(&format!("Graphics (saved setting): {name}\n")), "{text}");
+            assert!(text.contains("Mac OS last seen: 9.2.2\n"), "{text}");
+        }
     }
 }

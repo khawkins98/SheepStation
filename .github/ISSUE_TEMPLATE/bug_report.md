@@ -15,7 +15,7 @@ labels: bug
 
 ## Environment
 
-<!-- SheepStation: **Actions -> Copy Summary** copies most of this section; paste it here. -->
+<!-- SheepStation: **Actions -> Copy Summary** copies the macOS and SheepStation versions plus this Mac's graphics and memory settings; paste it here, then add your Mac model and launch path. -->
 
 - **Mac model & Apple Silicon chip:** <!-- e.g., MacBook Pro M2 Pro, Mac mini M1 -->
 - **macOS version:** <!-- e.g., macOS 26.2 (About This Mac or `sw_vers`) -->

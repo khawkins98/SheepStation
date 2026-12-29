@@ -17,3 +17,10 @@ export async function copyTextFrom(text: Promise<string>): Promise<boolean> {
     return false;
   }
 }
+
+/** What to tell the user, as showToast arguments: "copied" only when the clipboard took it. */
+export function summaryToast(copied: boolean): [message: string, kind: "success" | "error", durationMs?: number] {
+  return copied
+    ? ["Summary copied. Paste it into your issue.", "success", 4000]
+    : ["The summary could not be copied. Try again, or use Create Bug Report….", "error"];
+}
