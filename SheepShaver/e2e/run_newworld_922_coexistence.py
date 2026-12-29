@@ -452,7 +452,7 @@ def _run_arm(
 
         if mode == "empty":
             text, opened = run_newworld.wait_for_text(
-                boot_log, "[DISK-CLASSIC] driver open with no volume", 60.0, proc)
+                boot_log, "[DISK-CLASSIC] driver open with no startup image", 60.0, proc)
             if opened is None:
                 raise TimeoutError("Option 1A empty launch did not open .Disk driver")
         else:
