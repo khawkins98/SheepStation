@@ -1247,10 +1247,10 @@ pub async fn save_vm_screenshot(
     app: tauri::AppHandle,
 ) -> Result<String, crate::error::CommandError> {
     run_blocking_state(app, "Screenshot", move |state| {
+        let name = vm::get_profile(&id)?.name;
         let png = capture_png(&id, state)?;
         let dir = sheepstation_core::screenshot::default_dir()
             .ok_or("This computer has no Pictures folder to save in.")?;
-        let name = vm::get_profile(&id)?.name;
         sheepstation_core::screenshot::save(
             &dir,
             &name,

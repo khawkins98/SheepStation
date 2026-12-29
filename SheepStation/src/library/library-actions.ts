@@ -219,6 +219,9 @@ export async function restoreSnapshotAndMarkRunning(
   }
 }
 
+/** Macs whose screen is being saved right now. */
+const screenshotsInFlight = new Set<string>();
+
 export async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<void> {
   if (id) store.admissionTimeoutByVm.delete(id);
   if (id && !store.pendingStarts.has(id) && !store.snapshotBusyByVm.has(id)) {
@@ -1530,7 +1533,9 @@ export async function handleLibraryAction(
         return true;
 
       case "capture-sdl3-screenshot":
-        if (id) {
+        // The Mac hands each frame to one request, so a second click in the meantime would fail.
+        if (id && !screenshotsInFlight.has(id)) {
+          screenshotsInFlight.add(id);
           try {
             const src = await invoke<string>("save_vm_screenshot", { id });
             if (src) store.vmScreenshots.set(id, src);
@@ -1538,6 +1543,8 @@ export async function handleLibraryAction(
             showToast("Screenshot saved in Pictures, in the folder “SheepStation Screenshots”.", "success", 6000);
           } catch (err) {
             showToast(`Could not save a screenshot: ${errorMessage(err)}`, "error", 6000);
+          } finally {
+            screenshotsInFlight.delete(id);
           }
         }
         return true;

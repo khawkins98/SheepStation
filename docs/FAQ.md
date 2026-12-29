@@ -194,8 +194,9 @@ in Mac OS is lost.
 
 ### How do I take a screenshot (a picture of the old Mac's screen)?
 
-Click **Screenshot** in the Library while the Mac runs. The picture is saved on this computer in
-**Pictures → SheepStation Screenshots**, named after the Mac with the date and time.
+Click **Screenshot** in the Library while the Mac runs, or choose **Machine → Take Screenshot** in the
+Mac's own window. The picture is saved on this computer in **Pictures → SheepStation Screenshots**,
+named after the Mac with the date and time. The message that says so appears in the Library.
 
 ### What happens when I close the Library window or press Cmd+Q?
 

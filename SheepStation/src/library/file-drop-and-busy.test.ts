@@ -256,6 +256,21 @@ describe("library-actions FIFO drops, storage-busy wrapping, snapshot re-check, 
     expect(store.snapshotBusyByVm.get("mac-1")).toBe("Saving snapshot…");
   });
 
+  it("ignores a second Screenshot click while the first is being saved, then accepts another", async () => {
+    let finish!: (src: string) => void;
+    invokeMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve as typeof finish; }));
+    const target = { dataset: {} } as unknown as HTMLElement;
+    const first = handleLibraryAction("capture-sdl3-screenshot", target, "mac-1", vi.fn());
+    await handleLibraryAction("capture-sdl3-screenshot", target, "mac-1", vi.fn());
+    const saves = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "save_vm_screenshot").length;
+    expect(saves()).toBe(1);
+    finish("data:image/png;base64,");
+    await first;
+    expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining("SheepStation Screenshots"), "success", 6000);
+    await handleLibraryAction("capture-sdl3-screenshot", target, "mac-1", vi.fn());
+    expect(saves()).toBe(2);
+  });
+
   it("delegates openInspectorWindow to main via emitTo when invoked from configuration-*", async () => {
     store.isSettingsWindow = true;
     await openInspectorWindow("mac-1");

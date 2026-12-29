@@ -42,7 +42,7 @@ fn file_stem(mac_name: &str) -> String {
         .map(|c| if c.is_control() || matches!(c, '/' | ':' | '\\') { '-' } else { c })
         .take(60)
         .collect();
-    let clean = clean.trim().trim_start_matches('.').trim();
+    let clean = clean.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
     if clean.is_empty() { "Mac".into() } else { clean.into() }
 }
 
@@ -88,7 +88,7 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
 
         // A name typed by the user must stay one visible file inside the folder.
-        for name in ["../../etc/x", ".hidden", "a:b\n", "  ", &"é".repeat(300)] {
+        for name in ["../../etc/x", ".hidden", ". .work", "a:b\n", "  ", &"é".repeat(300)] {
             let path = save(name, b"png");
             assert_eq!(path.parent(), Some(dir.as_path()), "{name:?}");
             assert!(!path.file_name().unwrap().to_str().unwrap().starts_with('.'), "{name:?}");
