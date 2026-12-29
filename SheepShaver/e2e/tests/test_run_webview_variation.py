@@ -276,3 +276,27 @@ def test_golden_path_webview_stage_without_a_port_is_unmeasured(monkeypatch, tmp
                                   iso=tmp_path / "x.iso", package_binary=tmp_path / "app",
                                   emulator=tmp_path / "emu")
     assert refusal.value.reason == "webdriver-port-unavailable"
+
+
+def test_exchange_copy_requires_stopped_identity_and_exact_guest_bytes(monkeypatch, tmp_path):
+    import pytest
+    from sse2e import hfs_extract
+    lane = run_webview_variation
+    receipt = {"vmId": tmp_path.name, "finalProductState": "Running"}
+    reads = []
+
+    def extract(disk, name):
+        assert disk == tmp_path / "exchange.dsk"
+        reads.append(name)
+        return "/" + name, (payload if name.endswith(" copy") else lane.EXCHANGE_BYTES), []
+
+    monkeypatch.setattr(hfs_extract, "extract_unique_data_file", extract)
+    with pytest.raises(lane.VariationError, match="stopped"):
+        lane.verify_exchange_copy(tmp_path, receipt)
+    assert not reads
+    receipt["finalProductState"] = "Stopped"
+    payload = b"x" * len(lane.EXCHANGE_BYTES)
+    with pytest.raises(lane.VariationError, match="bytes"):
+        lane.verify_exchange_copy(tmp_path, receipt)
+    payload = lane.EXCHANGE_BYTES
+    assert lane.verify_exchange_copy(tmp_path, receipt) == 167936

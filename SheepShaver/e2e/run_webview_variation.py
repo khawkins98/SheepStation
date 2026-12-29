@@ -131,6 +131,9 @@ def write_ui_fixture(library: Path) -> None:
     )
 
 
+EXCHANGE_BYTES = b"NewSheep WebView Exchange activity proof\r" * 4096
+
+
 def prepare_guest_fixture(
     work: Path,
     source: Path,
@@ -183,9 +186,24 @@ def prepare_guest_fixture(
     if variation.needs_exchange:
         adapter.create_exchange(vm_id)
         seed = work / "ns570-exchange-activity.bin"
-        seed.write_bytes((b"NewSheep WebView Exchange activity proof\r" * 4096))
+        seed.write_bytes(EXCHANGE_BYTES)
         adapter.import_exchange(vm_id, seed)
     return library, vm_id
+
+
+def verify_exchange_copy(vm_home: Path, receipt: dict) -> int:
+    """Check both data forks on the stopped private VM without mounting the disk."""
+    from sse2e import hfs_extract
+
+    if receipt.get("vmId") != vm_home.name or receipt.get("finalProductState") != "Stopped":
+        raise VariationError("Missing stopped Exchange VM identity")
+    expected = EXCHANGE_BYTES
+    # Finder truncates the basename to leave room for the Classic ' copy' suffix.
+    for name in ("ns570-exchange-activity.bin", "ns570-exchange-activity.bi copy"):
+        path, data, _ = hfs_extract.extract_unique_data_file(vm_home / "exchange.dsk", name)
+        if path != "/" + name or data != expected:
+            raise VariationError(f"Incorrect Exchange file or bytes for {name}")
+    return len(expected)
 
 
 def su_import_source(source: Path, work: Path, mode: str) -> tuple[Path, dict | None]:
@@ -498,6 +516,9 @@ def main(argv: list[str] | None = None) -> int:
             "reason": "no whole-host exclusive lease; CPU samples are diagnostic only",
         } if args.phase == "console-performance" else None,
     }
+    if variation.needs_exchange:
+        evidence["exchangeCopyBytes"] = verify_exchange_copy(
+            library / vm_id, json.loads(expected_evidence.read_text()))
     evidence_path = artifacts / "webview-variation.json"
     evidence_path.write_text(json.dumps(evidence, indent=2) + "\n")
     if attempt_child:
