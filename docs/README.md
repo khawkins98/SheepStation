@@ -21,18 +21,19 @@ records and evidence ledgers live in the private development archive, which is s
 > - **"Why is it built this way?"** → [`ARCHITECTURE.md`](ARCHITECTURE.md).
 > - **"How do I contribute?"** → [`../CONTRIBUTING.md`](../CONTRIBUTING.md); agents also read
 >   [`../AGENTS.md`](../AGENTS.md). Building or packaging the app: [`../SheepStation/DEVELOPMENT.md`](../SheepStation/DEVELOPMENT.md).
-> - **"What is the project working on right now?"** → the **RIGHT NOW** box at the top of
->   [`dev/HANDOFF.md`](dev/HANDOFF.md). It is the single live frontier.
+> - **"What is the project working on right now?"** → the
+>   [open issues](https://github.com/khawkins98/SheepStation/issues) (by priority label) and recent commits on `main`.
 > - **"Which of these numbers can I actually quote?"** →
->   [`dev/HANDOFF.md` §3 "What not to trust"](dev/HANDOFF.md#3--what-not-to-trust). **Read it
->   before citing a figure from any document here.**
+>   [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#measuring) and the
+>   [falsification ledger](dev/FALSIFICATION-LEDGER.md). **Read them before citing a figure from any
+>   document here.**
 
 ## Directory layout
 
 | Directory | Contents |
 |---|---|
 | `docs/` root | **Public and architectural docs**: getting started, media, FAQ, alpha notes, positioning, architecture, testing, benchmarks, glossary, fork ecosystem, upstream lineage and JIT lessons. |
-| [`docs/dev/`](dev/HANDOFF.md) | **Contributor and agent docs**: live frontier, machine context, process rules, falsification ledger, test and media runbooks, release receipts. |
+| `docs/dev/` | **Contributor and agent docs**: machine context, process rules, falsification ledger, test and media runbooks, release receipts. |
 | `docs/newworld-boot/` | **NewWorld ROM and boot reference**: address codex, supported ROMs, boot-pairing matrix, current NVRAM contracts, Finder boot recipes, memory and execution maps. |
 | `docs/planning/` | **Standing design contracts and decisions**: machine layer, Epicycle decision, CPU dispatch and contract work, oracle strategy, assets and tooling, poke ledger, gate policy. |
 | `docs/assets/` | **Documentation media**: screenshots and figures (for example the Speedometer charts in [`BENCHMARKS.md`](BENCHMARKS.md)). New media goes on the [media host](../CONTRIBUTING.md#media-host-for-images-and-clips) instead of being committed. |
@@ -64,7 +65,6 @@ Several of these are **binding**. Read them before a change of any size, not aft
 
 | Document | What it is |
 |---|---|
-| [`dev/HANDOFF.md`](dev/HANDOFF.md) | **The live entry point**: the RIGHT NOW box, §3 "What not to trust", and background. |
 | [`dev/AGENT-CONTEXT.md`](dev/AGENT-CONTEXT.md) | Standing machine-layer facts: boot safety, execution and address caveats, tool routing, oracle limits. |
 | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md) | **Measurement, claiming, and verdict-boundary rules** (binding), including [Working with agents](dev/HOW-WE-WORK.md#working-with-agents). |
 | [`dev/MAINTAINER-RUNBOOK.md`](dev/MAINTAINER-RUNBOOK.md) | **Internal maintainer and swarm runbook**: host specifics, lock internals, merge trains, stacked-PR recovery, and swarm prompt templates. |
@@ -100,6 +100,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md) | Inventory of all persisted host-side formats, stamps/versions, sidecar rules, and `#50`/`#74` snapshot restore compatibility. |
 | [`dev/PTOLEMY-BETA6-MACOS9-NOTES.md`](dev/PTOLEMY-BETA6-MACOS9-NOTES.md) | Mac OS 9.2.2 device review notes from Ptolemy `v1.0-beta6` and `v1.0-gold` (`0f2112f4`), plus verification receipts for the Snow ADB and DingusPPC `VX`/`FEX` roundup checks. |
 | [`dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md) | Cross-emulator `#2524` (`Big System Morsels`) root-cause diagnosis across QEMU `mac99`, SheepStation, and Ptolemy `v1.0-gold`. |
+| RC4 automation receipts | [Read-API qualification](dev/W1-READ-QUAL-922-RECEIPT.md), [VNC retirement](dev/W4-VNC-RETIRE-RECEIPT.md), [Guest Agent](dev/W4-GUEST-AGENT-C2-RECEIPT.md) and [MCP live run](dev/W5-MCP-LIVE-RECEIPT.md). |
 | [`dev/GOLDEN-PATH-LAST-PASS.json`](dev/GOLDEN-PATH-LAST-PASS.json) | Machine-readable receipt from the last passing golden-path product run. |
 
 ## Deep reference
@@ -114,7 +115,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | **Guest Virtual Memory policy** | [ARCHITECTURE, Guest Virtual Memory policy](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)); receipts and lane pinning in [TESTING](TESTING.md#virtual-memory-arms-in-live-newworld-tests); the `NS_M18_GUEST_VM_OFF` switch in [DIAGNOSTIC-INDEX](../SheepShaver/docs/DIAGNOSTIC-INDEX.md). |
 | **Machine layer** | [`planning/MACHINE-LAYER-PLAN.md`](planning/MACHINE-LAYER-PLAN.md) (device models, MMIO bus, machine profiles) and [`planning/machine/CORE99-MACHINE-DESCRIPTION.md`](planning/machine/CORE99-MACHINE-DESCRIPTION.md); host↔guest channels and limits in [ARCHITECTURE](ARCHITECTURE.md#hostguest-boundary). |
 | **JIT and CPU design** | [`AARCH64_JIT_RUNTIME_CONTRACT.md`](../SheepShaver/docs/AARCH64_JIT_RUNTIME_CONTRACT.md) (design rules and generated-code ABI), the [thin-layer principle](ARCHITECTURE.md#design-principle-as-thin-as-necessary) (programme: [#2927](https://github.com/khawkins98/NewSheep/issues/2927)), and [`planning/EPICYCLE-DECISION.md`](planning/EPICYCLE-DECISION.md) (why the hypervisor-backed CPU was closed on 2026-11-12). |
-| **Live CPU work ([#2927](https://github.com/khawkins98/NewSheep/issues/2927))** | [WP3 CPU contract unification](planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md) (interrupt, exception and kernel-page unification), [WP5 dispatch thinning](planning/2026-11-12-CPU-DISPATCH-THINNING.md) (dispatch design, results and rollback), and the [WP4 handoff](planning/2026-11-23-WP4-HANDOFF.md) (pickup record for [#3256](https://github.com/khawkins98/NewSheep/issues/3256)). [`dev/HANDOFF.md`](dev/HANDOFF.md) RIGHT NOW says which is active. |
+| **Live CPU work ([#2927](https://github.com/khawkins98/NewSheep/issues/2927))** | [WP3 CPU contract unification](planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md) (interrupt, exception and kernel-page unification), [WP5 dispatch thinning](planning/2026-11-12-CPU-DISPATCH-THINNING.md) (dispatch design, results and rollback), and the [WP4 handoff](planning/2026-11-23-WP4-HANDOFF.md) (pickup record for [#3256](https://github.com/khawkins98/NewSheep/issues/3256)). The linked issues say which is active. |
 | **Coherent Memory VM-on** | [`planning/2026-11-27-COHERENT-VM-ON-DESIGN.md`](planning/2026-11-27-COHERENT-VM-ON-DESIGN.md): retroactive design note ([#2871](https://github.com/khawkins98/NewSheep/issues/2871)/[#3386](https://github.com/khawkins98/NewSheep/issues/3386)) for the default guest VM-on regime; the `ptch 420` listing is prose, with a pinned archive link. |
 | **Native SDL3 Console** | [ARCHITECTURE, App and display processes](ARCHITECTURE.md#app-and-display-processes): Tauri supervisor plus SDL3 display window, and why. |
 | **Same-process Restart** | [`newworld-boot/I3347-SAME-PID-RESTART.md`](newworld-boot/I3347-SAME-PID-RESTART.md): the StartInit stack, contracts and receipts. |
@@ -135,7 +136,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 
 | Fact | Single source of truth | Enforced by |
 |---|---|---|
-| What the project is working on now | [`dev/HANDOFF.md`](dev/HANDOFF.md) RIGHT NOW box | convention |
+| What the project is working on now | Open issues, by priority label; what landed is in `git log origin/main` | convention |
 | `NS_*` environment variables (coverage) | [`../SheepShaver/docs/DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md) | `tools/env_inventory.py check` |
 | Diagnostic instruments (blindspots, workflow) | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md) | convention |
 | Tool scripts — which tool answers which question | [`../SheepShaver/tools/README.md`](../SheepShaver/tools/README.md) | convention |
@@ -165,8 +166,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | Benchmark quick commands and the Speedometer baseline | [`BENCHMARKS.md`](BENCHMARKS.md#quick-commands) | convention |
 
 **"Convention" means no checker binds the row.** `tools/gates.sh docs` runs `check_doc_links.py`,
-`check_no_conflict_markers.py`, `check_claim_references.py`, `check_handoff_freshness.py` and
-`check_recipes.py`; none of them checks ownership. The ownership checkers of the 2026-09 process
+`check_no_conflict_markers.py`, `check_claim_references.py` and `check_recipes.py`; none of them checks ownership. The ownership checkers of the 2026-09 process
 were archived and do not run ([#1394](https://github.com/khawkins98/NewSheep/issues/1394) restored only the address checker). If you want a row bound,
 bind it to something that runs and change the entry; do not restore a name. The `NS_*` row shows
 why: a hand-maintained index covered only part of the implementation and the facts scattered, so

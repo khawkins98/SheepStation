@@ -2451,8 +2451,8 @@ are.
 
 ## Status & roadmap
 
-This document records shipped gates, not a backlog. Current work is ranked in
-[`docs/dev/HANDOFF.md`](../../docs/dev/HANDOFF.md) and GitHub priority labels; measured performance results
+This document records shipped gates, not a backlog. Current work is ranked by
+GitHub priority labels; measured performance results
 live in [`docs/planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md). Add a future gate
 here only when its executable target and bounded proof contract exist.
 

@@ -687,7 +687,7 @@ changes.
 - **VERIFIED, a quiet host is not deterministic either:** two pinned VM-off runs on a quiet host
   diverged at CPU record 13, on 60 Hz tick delivery ([#1938](https://github.com/khawkins98/NewSheep/issues/1938) armed-tick matrix, n=1 per arm).
 - **Cost:** the load gate (`ns-loadgate.sh`, load5 ≤ 4) blocks most daytime VM-on boots, and
-  HANDOFF records that runs on loaded hosts hid a working VM-on desktop for months.
+  runs on loaded hosts hid a working VM-on desktop for months.
 
 ### One seam, and what sits outside it
 

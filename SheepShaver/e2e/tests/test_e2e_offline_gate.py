@@ -43,7 +43,6 @@ def _init_fixture_repo(tmp_path: Path, *, with_venv: bool = True) -> tuple[Path,
         "check_doc_links.py",
         "check_no_conflict_markers.py",
         "check_claim_references.py",
-        "check_handoff_freshness.py",
         "check_recipes.py",
     ):
         (root / "tools" / doc_check).write_text("pass\n")

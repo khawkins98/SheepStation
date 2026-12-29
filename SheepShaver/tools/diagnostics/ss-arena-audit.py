@@ -52,7 +52,7 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 SLOT_BOOT = os.path.join(HERE, "core/ss-slot-boot.sh")
 DEFAULT_BINARY = os.path.join(REPO, "SheepShaver", "src", "Unix", "SheepShaver")
 
-# The canonical 8-gate HEAVY env (docs/dev/HANDOFF.md; --env is SPACE-separated).
+# The canonical 8-gate HEAVY env (--env is SPACE-separated).
 HEAVY_GATES = ("NS_M18_TRAMPOLINE=1 NS_M18_NK_SUPERVISOR=1 NS_M18_PAGED_MMU=1 "
                "NS_M18_LIVE_KDP=1 NS_NW_PIC=1 NS_NW_HOST_IRQ=1 NS_NW_IRQ_CONSUME=1 "
                "NS_M18_HEAVY_68K=1")

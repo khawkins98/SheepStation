@@ -676,7 +676,6 @@ faithful, but is interactive/heavier.
 ## Cross-references
 - [`GETSTARTUPDEVICE-BOOTPATH.md`](GETSTARTUPDEVICE-BOOTPATH.md) — the `ata-disk@0:6`
   bootpath format + the StartLib three-gate matcher (why the terminal, `@0`, and `:N`).
-- `docs/dev/HANDOFF.md` — AIM/AddBus (native ATA driver) status; the live frontier.
 - `docs/planning/newsheep/` — the `#194` disk-substrate program (Drive Queue, `_MountVol`,
   partition/mount plumbing).
 - `SheepShaver/src/machine/dev_ata.cpp` — the ATA transport model.

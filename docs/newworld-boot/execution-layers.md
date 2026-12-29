@@ -278,5 +278,5 @@ the two is exactly the forge↔live / arena↔static bridging the walls keep lan
 ### See also
 - `nanokernel.md` — how blue launches the 68k world
 - `memory-map.md` — the arena ↔ static-ROM address map and the forge/live KDP duality
-- `../archive/2026-06/newsheep/FINDINGS-light-vs-heavy-68k.md` — the HEAVY/LIGHT switch (archived; verdict now in `../HANDOFF.md`)
+- `../archive/2026-06/newsheep/FINDINGS-light-vs-heavy-68k.md` — the HEAVY/LIGHT switch (archived)
 - `../archive/2026-06/newsheep/FINDINGS-nk-debugger-poll-wall.md` — the LIGHT-path wall (archived; superseded)

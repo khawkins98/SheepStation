@@ -133,7 +133,7 @@ Keep <= 3 working agents + lead; read-only reviewers can be added. For stuck pro
 1. **Pick the narrowest eligible gate tier.** Select from `CONTRIBUTING.md#build-and-gate-selection` (`docs` -> `tools` -> `e2e-offline` -> `product-smoke` -> `task` / `task-observer`; `full` / `golden` / `nvram` only when required; plain `make test-jit` when JIT, CPU, MMU, ROM, or general emulator code changes). Never run `task`, `task-observer`, or `product-smoke` when `docs`, `tools`, or `e2e-offline` covers the changed paths; never set `NS_GATES_SKIP_HOST_LOCK=1`.
 2. **Iterate fast; gate once *after* red-team review.** During development and review fixes, run focused checks (`unittest`, `make -C SheepShaver build-ss`, `pnpm test`, `python3 tools/check_doc_links.py`) instead of repeating heavy `tools/gates.sh` tiers. Red-team the diff first, separate blocking defects from non-blocking polish, bundle cosmetic nits before the single branch-tip gate (or defer to a follow-up), and run the branch-tip gate once after code fixes land.
 3. **Match `/tmp/ns-gates-lock` and `/tmp/ns-gui-lock` capacity.** Keep `<= 3` active writer worktrees per swarm. Never exceed **2** concurrent shared-lock `tools/gates.sh` runs (`e2e-offline`, `observer`, `observer-full`, `inner`, `task`, `task-observer`, `nvram`, `full`, `full-observer`; default `NS_GATES_SHARED_MAX=2`; `docs`/`observer-fast`/`host-cpp`/`tools`/`golden` are lock-free), and do not launch overlapping GUI WebView tours (`product-smoke`, `golden`) -- interactive GUI stages serialize on `/tmp/ns-gui-lock`.
-4. **Never re-gate on PR-body edits, doc edits, or unrelated `main` movement.** PR-body edits do not change `HEAD`; `.md` edits are verified with `tools/gates.sh docs` (~2s, no lock) on doc-only branches or the five doc scripts on code branches (if a `.md` commit advances `HEAD`, keep the prior code-gate `<old-SHA>` receipt alongside the new-SHA doc `PASS`). Keep an already-gated, reviewed, `MERGEABLE` tip as-is when unrelated PRs land on `main` (`CONTRIBUTING.md#re-verifying-when-main-moves`).
+4. **Never re-gate on PR-body edits, doc edits, or unrelated `main` movement.** PR-body edits do not change `HEAD`; `.md` edits are verified with `tools/gates.sh docs` (~2s, no lock) on doc-only branches or the four doc scripts on code branches (if a `.md` commit advances `HEAD`, keep the prior code-gate `<old-SHA>` receipt alongside the new-SHA doc `PASS`). Keep an already-gated, reviewed, `MERGEABLE` tip as-is when unrelated PRs land on `main` (`CONTRIBUTING.md#re-verifying-when-main-moves`).
 5. **Resolve only bounded mechanical conflicts with `git merge origin/main`.** Never rebase or force-push a reviewed branch. Only if a conflict hits dual `SheepShaver/docs/diagnostics/instruments.yaml` entries, regenerated `SheepShaver/docs/DIAGNOSTIC-INDEX.md`, independent `Makefile` list/target additions, independent doc/table rows, or independent adjacent-line additions in non-CPU/non-JIT test scripts: merge `origin/main`, keep both additions (or regenerate `DIAGNOSTIC-INDEX.md` with `python3 tools/env_inventory.py emit > SheepShaver/docs/DIAGNOSTIC-INDEX.md`), verify zero conflict markers (`tools/gates.sh docs` on doc-only PRs, or `python3 tools/check_no_conflict_markers.py` on code PRs), and run cheap targeted sanity (`make -C SheepShaver build-ss` if C++ touched + focused tests for conflicted files) without re-running `task`/`task-observer`/`product-smoke`. **Hard stop:** any conflict in `kpx_cpu/`, `machine/`, `emul_op.cpp`, ROM/MMU logic, or any non-additive edit requires a full branch-tip gate at the new SHA.
 6. **Preserve exact-SHA receipt honesty.** Record the exact gated base commit and tip SHA in `## Branch-tip gates`. After a mechanical conflict merge, keep the pre-conflict receipt SHA and append a `Post-conflict reconciliation` line naming the new SHA, conflicted path(s), focused sanity `PASS` lines, and explicitly marking the heavy gate `UNMEASURED at <new-SHA> (carried from reviewed tip <old-SHA>; mechanical conflict only)`. Never claim an unrun or skipped gate passed.
 7. **Land related work through one integration PR.** Review component PRs against the integration branch, gate the combined parent, and squash-merge the parent to `main`. For a batch of PRs intentionally landing separately on `main`, use the maintainer-signed-off merge train in `CONTRIBUTING.md#merge-train-for-a-signed-off-batch`.
@@ -179,6 +179,9 @@ For the VM-on recipe arm, quote the full `RATE` line produced by `SheepShaver/to
 
 ## 7. RC4 release checklist
 
+**RC4 is pending while this checklist has unticked boxes.** It is not tagged yet, and each live check
+is open until its result is in the release PR. Tick the boxes here once RC4 has shipped.
+
 Tagging, publishing and deploying the website each need the maintainer's explicit go-ahead. Agents
 prepare and check, then stop. Run every live check on the final commit; a check that did not run is
 `UNMEASURED`. Record results in the release PR.
@@ -186,6 +189,9 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 **Before the tag, on the final commit**
 
 - [ ] Gates pass for every path in the release PR ([gate selection](../../CONTRIBUTING.md#build-and-gate-selection)), and CI is green.
+- [ ] Full gates on the final commit, whatever the release PR touches: `tools/gates.sh task`, plain
+      `make -C SheepShaver test-jit` and `tools/gates.sh observer-full`. The last recorded full pass
+      was on `28a743057` (28 December 2026, `test-jit` 1520/1520), before later engine merges.
 - [ ] Optimization defaults reviewed ([release review](OPTIMIZATION-STATUS.md#release-review)).
 - [ ] Rehearsal release build: `VERIFY PASS`, then the packaged app opens and boots Mac OS 9.2.2
       ([build steps](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)). Packaging
@@ -212,7 +218,6 @@ prepare and check, then stop. Run every live check on the final commit; a check 
       ([operator steps](RELEASE-CLEAN-MAC-TEST.md#1-release-operator--prepare-the-candidate-and-record-its-identity)).
 - [ ] Run the [clean Mac test](RELEASE-CLEAN-MAC-TEST.md) on that exact zip, or record its rows as `UNMEASURED`.
 - [ ] Maintainer publishes the pre-release with the zip, its SHA-256 and the SheepSSL sources archive.
-- [ ] Remove the "in preparation" note from [`RELEASE-NOTES.md`](../RELEASE-NOTES.md) on `main`, and
-      update the baseline in [`HANDOFF.md`](HANDOFF.md).
+- [ ] Remove the "in preparation" note from [`RELEASE-NOTES.md`](../RELEASE-NOTES.md) on `main`.
 - [ ] Last: maintainer [deploys the website](../../website/README.md#review-and-deployment), after checking
       that the RC4 download link opens.

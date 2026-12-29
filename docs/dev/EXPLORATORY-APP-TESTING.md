@@ -30,11 +30,11 @@ A fresh agent thread does not automatically isolate context or application data.
 Enforce both before dispatching a participant:
 
 - **Context isolation.** Launch the participant in an **empty scratch working
-  directory outside the git checkout** so repository `AGENTS.md`, `HANDOFF.md`
+  directory outside the git checkout** so repository `AGENTS.md`
   and `HOW-WE-WORK.md` are not auto-loaded. The coordinator owns project rules
   and the `evaluate-user-journeys` rubric (if installed; if unavailable, note
   that limit and follow this guide). **Never** tell a blind participant to read
-  `AGENTS.md`, `HANDOFF.md`, `AGENT-CONTEXT.md`, `HOW-WE-WORK.md` or
+  `AGENTS.md`, `AGENT-CONTEXT.md`, `HOW-WE-WORK.md` or
   `evaluate-user-journeys/SKILL.md`. Give it only the neutral prompt below and
   its allowed materials; withhold source code, suspected bugs, expected routes
   and prior participants' notes.

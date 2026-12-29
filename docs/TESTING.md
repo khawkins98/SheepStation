@@ -469,7 +469,7 @@ yet) or a manual local run recorded with `tools/golden_path_receipt.py record --
 manual-local`, which refuses a commit that is not on `origin/main`. Ordinary PR CI does not require this proprietary-media
 journey. [#2107](https://github.com/khawkins98/NewSheep/issues/2107) owned the complete chain
 and closed on 2026-10-22 after an 8/8 golden soak on `f1667d92a` was accepted for the alpha.
-Later golden results are recorded in [HANDOFF RIGHT NOW](dev/HANDOFF.md#right-now).
+Later golden results belong in the tracked receipt and the release PR.
 Separate stage receipts cannot populate an all-six PASS.
 
 Run the same journey with the PowerBook profile using

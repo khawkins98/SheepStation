@@ -36,7 +36,7 @@ swarm prompt templates) live in [`MAINTAINER-RUNBOOK.md`](MAINTAINER-RUNBOOK.md)
   it `UNRUN`. Retain original logs/artifacts for both control and treatment arms.
 - **Control timing and host confounds.** Compare arms on one binary and one instrument set; keep
   timing-heavy instruments off go/no-go pairs; run go/no-go comparisons interleaved (`n=2`: `C,T,C,T`)
-  with failure-class void rules keyed to guest events; score mechanism wins against HANDOFF's ladder;
+  with failure-class void rules keyed to guest events; score mechanism wins against the owning issue's acceptance criteria;
   verify ring walkers in guest address space; and profile before optimizing.
 - **Quote command output; do not recall it.**
 
@@ -126,7 +126,7 @@ team makeups, and operating rules 1-10 live in
    branch-tip gate, or defer to a follow-up).
 3. **Match host lock capacity:** `<= 3` active writers, `<= 2` concurrent shared-lock `gates.sh`
    runs, serialize GUI WebView tours on `/tmp/ns-gui-lock`.
-4. **Never re-gate** on PR-body edits, `.md`-only edits (`tools/gates.sh docs` or the 5 doc
+4. **Never re-gate** on PR-body edits, `.md`-only edits (`tools/gates.sh docs` or the 4 doc
    scripts), or unrelated `main` movement.
 5. **Bounded mechanical conflicts only (`git merge origin/main`, never `rebase`):** Hard stop on
    `kpx_cpu/`, `machine/`, `emul_op.cpp`, ROM/MMU logic, or non-additive edits; preserve exact-SHA

@@ -62,8 +62,7 @@
 # `[SYSV] osVersion=0x0921` then `[BOOT] ... frontApp='Finder' win='Desktop'` then `[READY]`
 # should all appear (observed @ ~91.4s / ~93.8s in the reference run, hwm~29908-30063). An
 # early wedge (no `[READY]`) means the disk/asset/gate-flip prerequisites above weren't met —
-# re-check docs/dev/HANDOFF.md's RIGHT-NOW box in case the frontier has moved since this profile
-# was pinned.
+# check the recent history on origin/main in case behaviour has moved since this profile was pinned.
 
 # ── Inheritance (#355) ──────────────────────────────────────────────────────────────────
 # This file used to carry a hand-copied duplicate of heavy-ata-aim-addbus's 35-token ENV=

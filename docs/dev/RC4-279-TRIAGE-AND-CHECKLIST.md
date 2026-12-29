@@ -1,6 +1,6 @@
 # RC4 `#279` Physical Mouse Checklist and Section 4 Triage Packet
 
-> **Status:** Active pre-RC4 checklist and read-only triage memo (base `origin/main` `b0ce23680d734a5e27f7adbd9e7639ba275902fb`).
+> **Status:** Physical-mouse check (section 2) signed off for RC4 on `a687fb497`; the rest is a read-only triage memo (base `origin/main` `b0ce23680d734a5e27f7adbd9e7639ba275902fb`).
 > **Scope:** [Issue #279](https://github.com/khawkins98/SheepStation/issues/279) Section 3 item 1 (prep), Section 3 item 3 verification, and Section 4 items 4.1-4.4. Zero emulator runtime code changes. Keep `#205`, `#228`, and `#270` closed.
 
 ---
@@ -21,6 +21,15 @@ Checked read-only against `origin/main` (`b0ce23680d734a5e27f7adbd9e7639ba275902
 ---
 
 ## 2. Manual physical mouse test checklist (1 page, maintainer)
+
+> **Done for RC4:** the maintainer signed off on the shipped mouse path on 28 December 2026, from two
+> physical-mouse sessions on `a687fb497` (Mac OS 9.2.2, `v02.28`, VM on, SheepStation Display,
+> 16-bit axes, Quake III Demo): one seamless, one captured
+> ([sign-off and evidence](https://github.com/khawkins98/SheepStation/issues/279#issuecomment-8151505275)).
+> Finder was smooth. Quake III was clean in captured mode; in seamless mode its cursor re-centering
+> spun the camera, which was judged a mode boundary and not a `#272` regression (follow-up `#288`).
+> **Special -> Restart (row 5) was not rerun in that session**; the sign-off cites earlier, separate
+> checks. Results were not recorded row by row, so the form below stays blank for reuse.
 
 **Purpose:** Verify physical-mouse feel and correctness on the shipped `#272` path (16-bit relative HID axes at 10 ms polling) in a visible Mac OS 9.2.2 game before RC4 sign-off.
 

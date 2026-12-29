@@ -468,7 +468,7 @@ esac
                 venv_py.chmod(0o755)
                 (root / "SheepShaver/e2e/.venv/.installed").write_text("installed\n")
             for doc in ("check_doc_links.py", "check_no_conflict_markers.py", "check_claim_references.py",
-             "check_handoff_freshness.py", "check_recipes.py"):
+             "check_recipes.py"):
                 (root / "tools" / doc).write_text("pass\n")
             calls = root / "calls"
             rebuilds = root / "rebuilds"
@@ -1608,7 +1608,7 @@ class TaskObserverCompositeRoute(unittest.TestCase):
                 (ns / "tools" / name).parent.mkdir(parents=True, exist_ok=True)
                 (ns / "tools" / name).write_text(body)
             for doc in ("check_doc_links.py", "check_no_conflict_markers.py", "check_claim_references.py",
-             "check_handoff_freshness.py", "check_recipes.py"):
+             "check_recipes.py"):
                 (root / "tools" / doc).write_text("pass\n")
             bindir = root / "bin"; bindir.mkdir()
             shim = bindir / "make"
@@ -2028,10 +2028,6 @@ class ReceiptCoverage(unittest.TestCase):
                 "p.write_text('changed\\n')\n")
             (root / "tools/check_no_conflict_markers.py").write_text("pass\n")
             (root / "tools/check_claim_references.py").write_text("pass\n")
-            # check_handoff_freshness.py is stubbed here like its siblings: this fixture
-            # exercises gates.sh's docs-scope plumbing, not the checkers' own logic. A
-            # real one would fail on a synthetic tree that has no HANDOFF and no history.
-            (root / "tools/check_handoff_freshness.py").write_text("pass\n")
             (root / "tools/check_recipes.py").write_text("pass\n")
             init_fixture_repo(root)
             logs = root / "logs"
@@ -2065,7 +2061,7 @@ class ReceiptCoverage(unittest.TestCase):
             shutil.copy2(GATES, root / "tools/gates.sh")
             shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
             for name in ("check_doc_links.py", "check_no_conflict_markers.py", "check_claim_references.py",
-             "check_handoff_freshness.py", "check_recipes.py"):
+             "check_recipes.py"):
                 (root / "tools" / name).write_text("pass\n")
             shim = root / "bin/python3"
             shim.write_text(
@@ -2091,7 +2087,7 @@ class ReceiptCoverage(unittest.TestCase):
             shutil.copy2(GATES, root / "tools/gates.sh")
             shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
             for name in ("check_doc_links.py", "check_no_conflict_markers.py", "check_claim_references.py",
-             "check_handoff_freshness.py", "check_recipes.py"):
+             "check_recipes.py"):
                 (root / "tools" / name).write_text("pass\n")
             init_fixture_repo(root)
             sleeper = root / "bin/python3"
@@ -2143,7 +2139,7 @@ class DocsScopeCoverage(unittest.TestCase):
         shutil.copy2(GATES, root / "tools/gates.sh")
         shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
         for name in ("check_doc_links.py", "check_no_conflict_markers.py", "check_claim_references.py",
-             "check_handoff_freshness.py", "check_recipes.py"):
+             "check_recipes.py"):
             (root / "tools" / name).write_text("")
         (root / "README.md").write_text("baseline\n")
         workflow = root / ".github/workflows/existing.yml"
@@ -4015,7 +4011,7 @@ class HostCppTierScope(unittest.TestCase):
         tmp, root = self.fixture()
         try:
             for name in ("check_doc_links.py", "check_no_conflict_markers.py",
-                         "check_claim_references.py", "check_handoff_freshness.py",
+                         "check_claim_references.py",
                          "check_recipes.py", "check_test_references.py"):
                 (root / "tools" / name).write_text("import sys\nprint('ran:' + sys.argv[0])\n")
             (root / "SheepShaver/tools/tests").mkdir(parents=True, exist_ok=True)
@@ -4240,7 +4236,7 @@ class AutoTierSelection(unittest.TestCase):
         tmp, root = self.fixture()
         try:
             for doc in ("check_doc_links.py", "check_no_conflict_markers.py",
-                        "check_claim_references.py", "check_handoff_freshness.py", "check_recipes.py"):
+                        "check_claim_references.py", "check_recipes.py"):
                 (root / "tools" / doc).write_text("pass\n")
             init_fixture_repo(root)
             self.edit(root, "docs/guide.md", state="committed")
@@ -4374,7 +4370,7 @@ class LeafQosClampTests(unittest.TestCase):
                          root / "tools/observer-tier-surfaces.txt")
             materialize_observer_registry(root)
             for doc in ("check_doc_links.py", "check_no_conflict_markers.py",
-                        "check_claim_references.py", "check_handoff_freshness.py",
+                        "check_claim_references.py",
                         "check_recipes.py", "check_test_references.py"):
                 (root / "tools" / doc).write_text("print('ok')\n")
             (root / "tools/test_root_dummy.py").write_text(

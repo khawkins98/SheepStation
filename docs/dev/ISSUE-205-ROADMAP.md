@@ -6,7 +6,7 @@
 > [Issue #205](https://github.com/khawkins98/SheepStation/issues/205) (`origin/main` at
 > `b769df5ed`) and follow-on tracking in
 > [Issue #270](https://github.com/khawkins98/SheepStation/issues/270). Retained for Wave 1B/2A
-> provenance; see [`docs/dev/HANDOFF.md`](HANDOFF.md) for current priorities.
+> provenance; see the open issues for current priorities.
 
 **Keep Mac OS 9 in charge. Choose the handoff separately for each operation.**
 The open question is whether handing work to the host earlier saves time

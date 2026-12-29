@@ -2,8 +2,8 @@
 #       so the 68k emulator is NOT dispatched into the live HEAVY arena. Use as the contingency
 #       when the HEAVY 68k path is the suspect and you need a forge-style reference run.
 # BUILD: same #37 NameRegistry-fix dependency as heavy-baseline.
-# GUARD: LIGHT is the FORGE dead-end contingency — the M8->M17 forge arc was banked NO-GO
-#        (see docs/dev/HANDOFF.md). Do NOT treat a LIGHT boot's progress as a HEAVY result; the two
+# GUARD: LIGHT is the FORGE dead-end contingency — the M8->M17 forge arc was banked NO-GO.
+#        Do NOT treat a LIGHT boot's progress as a HEAVY result; the two
 #        diverge at the 68k dispatch. Confirm which world you are in before trusting dynamics.
 ENV='NS_M18_MMCB_MAP=1 NS_DR_R24_RING=1 NS_M18_TRAMPOLINE=1 NS_M18_NK_SUPERVISOR=1 NS_M18_PAGED_MMU=1 NS_M18_LIVE_KDP=1 NS_M18_HEAVY_68K=0 NS_TERM_DUMP=1'
 TIMEOUT=15

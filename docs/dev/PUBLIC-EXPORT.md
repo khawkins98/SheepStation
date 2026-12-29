@@ -150,6 +150,10 @@ tree, and the merge-base witnesses (kanjitalk755 and cebix). The tool:
    manifest's `[checks].commands` in the built repository. Then it prints a summary and the
    push commands. The summary is also written to `<out>.cutover-summary.json`.
 
+> **Since the cutover:** this repository has retired `docs/dev/HANDOFF.md` and
+> `check_handoff_freshness.py`. The stamp below still applies to private source commits that carry
+> them; the tool makes no stamp commit when the file is absent.
+
 **HANDOFF freshness.** `docs/dev/HANDOFF.md`'s `RIGHT-NOW-VERIFIED-AT` marker names a private
 commit, so `check_handoff_freshness.py` (part of the docs gate) would fail on a fresh public
 clone. The exporter cannot fix this, because no public commit exists when it runs, and the

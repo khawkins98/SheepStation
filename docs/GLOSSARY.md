@@ -78,7 +78,7 @@
 | **Installer exit evidence** | When the golden journey's installer run fails or is killed, it keeps the emulator's exit counters (`[TERM-DUMP]`) and an image of guest RAM with the install artifacts ([#2558](https://github.com/khawkins98/NewSheep/issues/2558)); a clean run deletes the image. The three later boots of the installed disk (post-Restart, mutated, restored) do the same per boot. `NS_E2E_INSTALL_FAILURE_EVIDENCE=0` turns this off. Details: [TESTING](TESTING.md). |
 | **Fresh-element helpers** | SheepStation's WebView tests find a page element again by its selector on every try (`freshClick`, `waitForFreshDisplayed` and others in `SheepStation/test/webview/fresh-element.ts`), because the app redraws its page on every change. `pnpm check` rejects a raw `.click()` or `waitForDisplayed()` in the smoke, confirms and tour specs ([#2567](https://github.com/khawkins98/NewSheep/issues/2567)). |
 | **PARK** | A screen verdict meaning the guest stopped making visible progress. It does not by itself mean the guest is healthy; see [AGENTS.md](../AGENTS.md#4-debugging). |
-| **HANDOFF** | [`docs/dev/HANDOFF.md`](dev/HANDOFF.md): the maintainer's current engineering frontier. Not needed to build or run SheepStation. |
+| **HANDOFF** | A retired status file (`docs/dev/HANDOFF.md`) that older documents and comments cite. Current work is in the [open issues](https://github.com/khawkins98/SheepStation/issues); the old text is in git history. |
 | **Softly deprecated** | Still available and best effort, but no longer the focus of defaults, optimisation or product testing. Applies to OldWorld and non-9.2.2 pairings. See the [support policy](newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy). |
 
 ## Emulator internals you may meet in the changelog

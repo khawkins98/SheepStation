@@ -175,6 +175,6 @@ under the real three-gate config and **self-validate the reader** against a know
 - **Current wall (2026-06-20) = the EmulOp F-line bridge.** The HEAVY 68k reaches device/Toolbox init
   (`dr68k=1`, MMIO live), then F-line-traps the first service EMUL_OP (`0xfe73` CHECKLOAD) → `SysError 10`
   → `bra.b *` HALT `0x500047ae`. Lever = the Option-A EmulOp-bridge (intercept the arena F-line raise).
-  Live trace: [`heavy-68k-dr-sequence.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/heavy-68k-dr-sequence.md) + [`../dev/HANDOFF.md`](../dev/HANDOFF.md).
+  Live trace: [`heavy-68k-dr-sequence.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/heavy-68k-dr-sequence.md).
 - A clean diagram of the sub-KDP (negative-offset) region layout -- candidate for a mermaid block diagram.
 - Cross-check every offset here against `KDP-FIELD-MAP.md` and promote/retag as the unified-model synthesis lands.
