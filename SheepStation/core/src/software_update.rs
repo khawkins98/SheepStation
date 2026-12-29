@@ -394,6 +394,9 @@ pub fn recover_before_start(id: &str, lease: &crate::vm::StorageLock) -> Result<
 /// once) leaves the receipt as it was, so the next stop retries without spending an attempt.
 pub fn after_stop(id: &str) -> Result<Option<ScheduleReceipt>, String> {
     let vm_dir = crate::vm::vm_dir_for(id);
+    if is_suspended(&vm_dir)? {
+        return Ok(None); // Still pending: the next real stop applies it.
+    }
     let profile = crate::vm::get_profile(id)?;
     if !journey_step_due(&profile, load_receipt(&vm_dir)?.as_ref()) {
         return Ok(None);
@@ -437,6 +440,12 @@ pub struct ScheduleOffer {
     pub days: Vec<String>,
     /// Time of day it fires from, "HH:MM".
     pub from: String,
+}
+
+/// Resuming a suspended Mac puts its disk back, so an edit made meanwhile would be undone while its
+/// receipt still says it was done.
+fn is_suspended(vm_dir: &Path) -> Result<bool, String> {
+    crate::snapshots::has_suspended_snapshot(&crate::snapshots::snapshots_root(vm_dir))
 }
 
 /// Whether a library Mac may be offered the edit at all, before reading its disk. Pure.
@@ -491,6 +500,7 @@ pub fn offer_for(id: &str) -> Option<ScheduleOffer> {
 pub fn offers(running: &std::collections::HashSet<String>, deferred: &std::collections::HashSet<String>) -> Vec<ScheduleOffer> {
     crate::vm::list_profiles().into_iter()
         .filter(|p| !running.contains(&p.id) && !deferred.contains(&p.id))
+        .filter(|p| !is_suspended(&crate::vm::vm_dir_for(&p.id)).unwrap_or(true))
         .filter_map(|p| offer_for(&p.id))
         .collect()
 }
@@ -504,6 +514,9 @@ pub fn apply_offer(id: &str, running: bool) -> Result<ScheduleReceipt, String> {
     let lease = crate::vm::lock_storage(id)?;
     let profile = crate::vm::get_profile(id)?;
     let vm_dir = crate::vm::vm_dir_for(id);
+    if is_suspended(&vm_dir)? {
+        return Err("This Mac is suspended. Resume it and shut it down first.".into());
+    }
     if !offer_candidate(&profile, load_receipt(&vm_dir)?.as_ref()) {
         return Err("This Mac's Software Update setting was already handled.".into());
     }
@@ -543,6 +556,16 @@ pub fn decline_offer(id: &str) -> Result<ScheduleReceipt, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Leave a suspended session in the Mac's folder; the returned folder is what makes it one.
+    fn suspend(vm_dir: &Path) -> PathBuf {
+        let root = crate::snapshots::snapshots_root(vm_dir);
+        let session = root.join("snap-1-suspended");
+        std::fs::create_dir_all(&session).unwrap();
+        crate::snapshots::set_snapshot_label(&root, "snap-1-suspended", crate::snapshots::SUSPENDED_SNAPSHOT_NAME)
+            .unwrap();
+        session
+    }
 
     fn journey_profile() -> crate::vm::VmProfile {
         let mut p: crate::vm::VmProfile = serde_json::from_value(serde_json::json!({
@@ -729,6 +752,12 @@ mod tests {
             assert_eq!(load_receipt(&vm_dir).unwrap().unwrap().state, STATE_PENDING);
             drop(held);
 
+            // Suspended is not stopped: Resume would undo the edit, so it waits for a real stop.
+            let session = suspend(&vm_dir);
+            assert_eq!(after_stop(&p.id).unwrap(), None);
+            assert_eq!(load_receipt(&vm_dir).unwrap().unwrap().state, STATE_PENDING);
+            std::fs::remove_dir_all(session).unwrap();
+
             // Stopped: the step runs; this disk is not HFS+, so it is refused and recorded.
             let r = after_stop(&p.id).unwrap().expect("due at this stop");
             assert_eq!(r.state, STATE_REFUSED);
@@ -859,7 +888,13 @@ mod tests {
             std::fs::remove_file(receipt_path(&vm_dir)).unwrap();
             super::recovery_tests::image(&disk);
             let before = std::fs::read(&disk).unwrap();
-            assert!(offer_for(&p.id).is_some());
+            let nobody = std::collections::HashSet::new();
+            assert_eq!(offers(&nobody, &nobody).len(), 1);
+            let session = suspend(&vm_dir);
+            assert!(offers(&nobody, &nobody).is_empty());
+            assert!(apply_offer(&p.id, false).unwrap_err().contains("suspended"));
+            assert_eq!(std::fs::read(&disk).unwrap(), before);
+            std::fs::remove_dir_all(session).unwrap();
             let edited = apply_offer(&p.id, false).unwrap();
             assert_eq!((edited.state.as_str(), edited.origin.as_str()), (STATE_DISABLED, ORIGIN_OFFER));
             assert_eq!(edited.operation_vm.as_deref(), Some(p.id.as_str()));
