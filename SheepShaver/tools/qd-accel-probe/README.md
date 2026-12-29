@@ -46,4 +46,5 @@ docker run --rm --platform linux/amd64 \
 - After the 32-bit digests, suite 11 switches the screen to Thousands and logs a raw 16-bit digest
   after fills, overlapping copies, offscreen copies, colorized copies and other modes
   (`DEPTH16_STEP`, `DEPTH16_DIGEST`), then restores Millions. Those lines must match the
-  unaccelerated arm. Set `NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT=1` to test host 16-bit drawing.
+  unaccelerated arm. Host 16-bit drawing is on by default; set
+  `NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT=0` to compare without it.

@@ -210,12 +210,13 @@ static NqdForceFallbackMode nqd_force_fallback_mode(void)
 	return static_cast<NqdForceFallbackMode>(cached);
 }
 
-// Host fills and copies while the screen is in Thousands. Default off.
+// Host fills and copies while the screen is in Thousands. Default on; an off value
+// ("0", "off", "false", "no") hands them back to guest QuickDraw.
 static bool nqd_accel_16bit_enabled(void)
 {
 	static int cached = -1;
 	if (__builtin_expect(cached < 0, 0))
-		cached = MachineEnvFlag("NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT") ? 1 : 0;
+		cached = MachineEnvValueIsOff(getenv("NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT")) ? 0 : 1;
 	return cached != 0;
 }
 
