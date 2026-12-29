@@ -6,7 +6,6 @@ These programs are on the SheepStation Guest Tools disc:
 - Set Time Zone
 - Network Check
 - Shared Folder Helper
-- Guest System Report
 - Open Start Page
 - Get Classic Software
 - System Preset
@@ -25,6 +24,8 @@ same licence as SheepStation (GNU GPL version 2 or later). They are built with R
 (https://github.com/autc04/Retro68) in the container image
 
   ghcr.io/autc04/retro68@sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b
+
+The disc's other programs come from SheepStation-Apps. guest-apps-NOTICE.txt covers them.
 
 Hosted OpenGL Preview (SheepRazor v0.2.2)
 -----------------------------------------

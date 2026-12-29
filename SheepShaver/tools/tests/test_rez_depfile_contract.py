@@ -69,6 +69,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "SheepShaver/tools/core"))
+import guest_apps  # noqa: E402
 LAUNCHER_DIR = ROOT / "SheepShaver/tools/guest-tools-launcher"
 CMAKE_LISTS = LAUNCHER_DIR / "CMakeLists.txt"
 HOST_TOOLS_MK = ROOT / "SheepShaver/mk/host-tools.mk"
@@ -112,7 +114,9 @@ class RezDepfileContractTest(unittest.TestCase):
         guest_tool_r: set[str] = set()
         for body in re.findall(r"add_guest_tool\(([^)]*)\)", cmake_text, re.S):
             guest_tool_r.update(re.findall(r"\b([a-z_]+\.r)\b", body))
-        bypassed = sorted(name for name in r_with_icon_include if name not in guest_tool_r)
+        # Programs built in SheepStation-Apps have no target here, even while their source remains.
+        moved = {f"{stem}.r" for _, stem in guest_apps.APPS.values()}
+        bypassed = sorted(set(r_with_icon_include) - guest_tool_r - moved)
         # Pin the exact current gap visibly: sheepstation_agent.r includes an icon
         # but SheepStationAgent calls add_application(...) directly instead of
         # add_guest_tool(...). Update this assertion if/when CMakeLists.txt is fixed.

@@ -22,6 +22,8 @@ gt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gt)
 
 from sheeplib import media  # noqa: E402
+sys.path.insert(0, str(HERE / "tests"))
+import guest_apps_fixture  # noqa: E402
 
 # A DER-shaped certificate: SEQUENCE { TBS SEQUENCE (300 bytes) , trailer }.
 _TBS = b"\x30\x82\x01\x2c" + bytes(range(256)) + bytes(44)
@@ -692,6 +694,32 @@ class Build(unittest.TestCase):
                          "--artifact", f"guest-system-report={changed}", "--bundle-dir", str(bundle)])
         self.assertFalse(bundle.exists())
 
+    def test_release_refuses_a_cached_launcher_dir_that_does_not_match_the_lock(self):
+        """Forks pass throughout: only the guest apps lock can tell these directories apart."""
+        for key in gt.known_artifacts(MANIFEST):
+            (self.tmp / gt.ARTIFACT_FILENAMES[key]).write_bytes(macbinary())
+        pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
+        lock, bundle = self.tmp / "lock.json", self.tmp / "bundle"
+
+        def refused(needle):
+            with mock.patch.object(gt, "release_forks", return_value=pins), \
+                    self.assertRaisesRegex(SystemExit, needle):
+                gt.main(["--release-bundle", "--artifact-dir", str(self.tmp),
+                         "--bundle-dir", str(bundle)])
+            self.assertFalse(bundle.exists())
+
+        manifest = guest_apps_fixture.pin_launcher_dir(self, self.tmp, lock)
+        report = self.tmp / "GuestSystemReport.bin"
+        good = report.read_bytes()
+        report.write_bytes(macbinary())  # same forks, but not the pinned file
+        refused("guest-system-report is not the program pinned by lock.json")
+        report.write_bytes(good)
+        guest_apps_fixture.write_lock(lock, {**manifest, "content_sha256": "5" * 64})
+        refused("the lock wants 5555")
+        guest_apps_fixture.write_lock(lock, manifest)
+        shutil.rmtree(self.tmp / "guest-apps")  # a directory cached before the move
+        refused("no such directory")
+
     def test_template_needs_a_bundle_dir_and_every_artifact(self):
         with self.assertRaises(SystemExit) as cm:
             gt.main(["--template", "--out", str(self.tmp / "x.img")])
@@ -763,11 +791,13 @@ class Build(unittest.TestCase):
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
                 macbinary(ftype=ftype, creator=creator)
             )
+        guest_apps_fixture.pin_launcher_dir(self, art_dir, self.tmp / "lock.json")
         bundle = self.tmp / "bundle"
         pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
         with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir), \
                 mock.patch.object(gt, "release_forks", return_value=pins):
             gt.main(["--release-bundle", "--bundle-dir", str(bundle)])
+        self.assertEqual((bundle / gt.APPS_NOTICE).read_bytes(), guest_apps_fixture.NOTICE)
         record = json.loads((bundle / gt.BUNDLE_RECORD).read_text())
         self.assertEqual(
             sorted(record["artifacts"]),
@@ -799,7 +829,8 @@ class Build(unittest.TestCase):
         )
         key = "guest-system-report"
         raw = (art_dir / gt.ARTIFACT_FILENAMES[key]).read_bytes()
-        self.assertEqual(raw, macbinary())
+        # Staging never rewrites the caller's launcher directory.
+        self.assertEqual(raw, (art_dir / "guest-apps" / gt.ARTIFACT_FILENAMES[key]).read_bytes())
         self.assertEqual(record["artifacts"][key], gt.sha256_hex(gt.release_macbinary(key, raw)))
         index = self._files((bundle / gt.TEMPLATE_NAME).read_bytes())[("Guest Tools Index",)]
         self.assertIn(b"TOOLS_DIGEST=" + record["tools_digest"].encode() + b"\r", index)

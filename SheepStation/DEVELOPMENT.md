@@ -194,7 +194,9 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   or any artifact's resource fork, or whose host-generated files are not all-zero placeholders (no
   build host's CA or timezone ships). The programs' shared runtime notice is
   `Licenses/guest-tools/NOTICE.txt` (Retro68 libretrocrt and libgcc: GPL-3.0-or-later with the GCC
-  Runtime Library Exception 3.1; newlib: BSD-style). Users need neither Docker nor hfsutils. See
+  Runtime Library Exception 3.1; newlib: BSD-style). Programs built in SheepStation-Apps have their
+  own notice, `Licenses/guest-tools/guest-apps-NOTICE.txt`; the licence index names their source
+  repository and commit. Users need neither Docker nor hfsutils. See
   [Guest Tools disc internals](#guest-tools-disc-internals).
 - **Licence notices (`Contents/Resources/Licenses/`):** `package-release.py` copies each bundled
   library's and `unar`'s Homebrew keg notices (`LICENSE*`/`COPYING*`/`NOTICE*`) into
@@ -547,6 +549,23 @@ accepts `NS_GUEST_TOOLS_LAUNCHER_DIR`; single-file `NS_GUEST_TOOLS_LAUNCHER` is 
 release bundle needs all helper artifacts), and `package-release.py`
 verifies every artifact's resource fork, `Guest Tools Index`, `wizard`, and untouched placeholders
 before staging `Contents/Resources/guest-tools/` and `Licenses/guest-tools/NOTICE.txt`.
+
+**Programs from SheepStation-Apps.** Some programs on the disc are built in
+[SheepStation-Apps](https://github.com/khawkins98/SheepStation-Apps) and arrive as one verified
+bundle. [`guest-apps.lock.json`](../SheepShaver/tools/guest-tools/guest-apps.lock.json) pins its
+content hash, and [`guest_apps.py`](../SheepShaver/tools/core/guest_apps.py) lists the programs.
+`make guest-tools-launcher` uses the bundle directory in `NS_GUEST_APPS_BUNDLE`, or else the cache in
+`~/Library/Caches/SheepStation/guest-apps/`. If neither has it, the error prints the commands that
+build and cache it. Nothing is downloaded. The launcher directory keeps a copy of the bundle, so a
+cached `NS_GUEST_TOOLS_LAUNCHER_DIR` older than the lock is refused.
+
+To take a new bundle, build it in SheepStation-Apps, set `version`, `content_sha256` and `commit` in
+the lock from its `bundle.json`, run `make -C SheepShaver guest-tools-launcher`, then review
+`forks.json` as below. The commit must be one that others can fetch.
+
+[`shared-headers.json`](../SheepShaver/tools/guest-tools-launcher/shared-headers.json) pins the two
+headers SheepStation-Apps copies from here. After editing either one, update its hash, raise
+`version`, and run `guest_contract.py --sync` in SheepStation-Apps.
 
 ### Add a Guest Tools component
 

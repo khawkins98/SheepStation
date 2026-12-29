@@ -1,0 +1,7 @@
+{
+  "schema": "sheepstation-guest-apps-lock/1",
+  "version": 1,
+  "content_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "repository": "https://github.com/khawkins98/SheepStation-Apps",
+  "commit": "0000000000000000000000000000000000000000"
+}

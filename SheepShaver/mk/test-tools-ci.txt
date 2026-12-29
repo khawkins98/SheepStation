@@ -209,6 +209,7 @@ test_slirp_reass_asan
 test_slot_testbench_verdict
 test_guest_tools_host_guard
 test_guest_shared_headers
+test_guest_apps
 test_testbench_io
 test_ati_pixel_journal
 test_host_opengl_journal
