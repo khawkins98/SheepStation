@@ -36,7 +36,7 @@ import path from "node:path";
 import { readManifest } from "../library-manifest.ts";
 import { RUNNING_VM_STATE, isRunningVmState } from "../vm-row-state.ts";
 import { titleFromFileName, volumeNameFor } from "../../../src/shared/disc-titles.ts";
-import { readExactManagedLog } from "../managed-run.ts";
+import { checkUnclassicDisks, readExactManagedLog, unclassicRuntimeDir } from "../managed-run.ts";
 import { manualResizeSize, offeredManualResizeChoice } from "../manual-resize-choice.ts";
 import { nativeGoldenGuest } from "../native-guest-contract.ts";
 import { nativeServiceWitness } from "../native-nvram-witness.ts";
@@ -507,7 +507,10 @@ interface GuestUiSnapshot {
   frontWindowIndex?: number;
   screen?: { width?: number };
   windows?: GuestUiWindow[];
-  menuBar?: { menus?: Array<{ title?: string }> };
+  menuBar?: { menus?: Array<{
+    title?: string; enabled?: boolean;
+    items?: Array<{ text?: string; enabled?: boolean; cmdKey?: string }>;
+  }> };
 }
 
 async function requestGuestUiSnapshot(dumpDir: string, timeoutMs = 3_000, foreground = false): Promise<GuestUiSnapshot> {
@@ -1043,25 +1046,9 @@ describe("SheepStation packaged WebView", () => {
     await focusMacSettings(createdId);
     await freshClick('button[data-action="switch-section"][data-section="unclassic"]', { what: "Mac Settings UnClassic" });
     if (manifest[0].unclassic) {
-      const original = manifest[0].unclassic.token;
+      // An installer can retain the wizard choice, but only an installed
+      // Mac can turn UnClassic back on. Exercise that round trip after install.
       await expect($("#setting-unclassic")).toBeSelected();
-      for (const setting of ["off", "on"]) {
-        await browser.execute((value: string) => {
-          const toggle = document.querySelector<HTMLInputElement>("#setting-unclassic");
-          if (!toggle || toggle.disabled) throw new Error("UnClassic setting unavailable");
-          toggle.checked = value === "on";
-          toggle.dispatchEvent(new Event("change", { bubbles: true }));
-        }, setting);
-        await browser.waitUntil(() => {
-          const saved = readManifest(library)[0].unclassic;
-          return saved?.enabled === (setting === "on") && saved.token === original;
-        }, { timeout: 10_000, timeoutMsg: `UnClassic switch to ${setting} did not preserve this Mac’s runtime` });
-        // Saving replaces the panel. Wait for the new control, not a stale handle.
-        await browser.waitUntil(() => browser.execute((value: string) => {
-          const field = document.querySelector<HTMLInputElement>("#setting-unclassic");
-          return Boolean(field) && field!.checked === (value === "on");
-        }, setting), { timeout: 10_000 });
-      }
     } else {
       await expect($("#setting-unclassic")).not.toExist();
     }
@@ -4497,6 +4484,35 @@ describe("SheepStation packaged WebView", () => {
     const vmId = mac.id;
     const vmDir = path.join(library, vmId);
     await focusMacList();
+    await freshClick(`button[data-action="settings"][data-id="${vmId}"]`, { what: "Library Mac Settings button" });
+    await focusMacSettings(vmId);
+    await freshClick('button[data-action="switch-section"][data-section="unclassic"]', { what: "Mac Settings UnClassic" });
+    const original = mac.unclassic.token;
+    expect(original).toMatch(/^[a-f0-9]{32}$/);
+    await expect($("#setting-unclassic")).toBeSelected();
+    for (const setting of ["off", "on"]) {
+      await browser.execute((value: string) => {
+        const toggle = document.querySelector<HTMLInputElement>("#setting-unclassic");
+        if (!toggle || toggle.disabled) throw new Error("UnClassic setting unavailable");
+        toggle.checked = value === "on";
+        toggle.dispatchEvent(new Event("change", { bubbles: true }));
+      }, setting);
+      await browser.waitUntil(() => {
+        const saved = readManifest(library)[0].unclassic;
+        return saved?.enabled === (setting === "on") && saved.token === original;
+      }, { timeout: 10_000, timeoutMsg: `UnClassic switch to ${setting} did not preserve this Mac’s runtime` });
+      // The outgoing control already has the requested checked property.
+      // Only a fresh render reflects the saved value in the checked attribute.
+      await browser.waitUntil(() => browser.execute((value: string) => {
+        const field = document.querySelector<HTMLInputElement>("#setting-unclassic");
+        return !!field && !field.disabled && field.defaultChecked === (value === "on")
+          && field.checked === field.defaultChecked;
+      }, setting), { timeout: 10_000 });
+    }
+    await freshClick('[data-action="back-to-library"]');
+    // The closed Settings window can no longer answer an IPC label query.
+    await browser.switchToWindow("main");
+    await focusMacList();
     await configureVmInputTrace([vmId], dump);
     const started = Math.floor(Date.now() / 1000);
     await startFromLibrary(vmId);
@@ -4515,21 +4531,22 @@ describe("SheepStation packaged WebView", () => {
     expect(log()).toContain("rom=v02.28");
     expect(log()).toContain("[SYSV] osVersion=0x0922");
     expect(defaultProductVmFailures(log())).toEqual([]);
-    const launch = fs.readFileSync(path.join(identity.run, "launch"), "utf8");
-    expect(launch).toContain(`NS_M18_ATA_IMAGE=${mac.system_disk}`);
-    const runtimeDir = launch.match(/NS_UNCLASSIC_DIR=([^\n]+)/)?.[1]?.trim();
-    if (!runtimeDir) throw new Error("Missing NS_UNCLASSIC_DIR in launch environment");
-    const uc3Socket = path.join(runtimeDir, "uc3");
-    expect(fs.existsSync(uc3Socket)).toBe(true);
     const appsDisk = path.join(vmDir, "unclassic-apps.dsk");
     expect(fs.existsSync(appsDisk)).toBe(true);
-    expect(launch).toContain(`NS_M18_ATA_SLAVE_IMAGE=${appsDisk}`);
+    checkUnclassicDisks(log(), mac.system_disk, appsDisk);
+    const runtimeDir = unclassicRuntimeDir(vmDir);
+    const uc3Socket = path.join(runtimeDir, "uc3");
+    expect(fs.lstatSync(uc3Socket).isSocket()).toBe(true);
 
     await settleFirstBootSetupAssistant(vmId, dump);
-    const front = async (app?: "Software Center" | "Firefox") => {
+    type App = "Software Center" | "Firefox";
+    const front = async (app?: App, closedPtr?: string) => {
       const snapshot = await requestGuestUiSnapshot(dump, 30_000, true);
       const window = snapshot.windows?.find((w) => w.index === snapshot.frontWindowIndex);
-      if (!window?.visible || window.suspect) return undefined;
+      if (!window?.visible || !window.active || window.suspect || window.collapsed || window.isDialog
+          || !window.ptr || !/^0x[0-9a-f]{1,8}$/i.test(window.ptr) || !Number(window.ptr) || !window.contentBounds
+          || snapshot.modalActive !== false || snapshot.frontWindowIsDialogRecord !== false
+          || (closedPtr && snapshot.windows?.some(w => w.ptr === closedPtr))) return undefined;
       // Process Manager must agree with the window before driving either app.
       if (app === "Software Center") {
         if (window.title !== "Software Center" ||
@@ -4539,29 +4556,75 @@ describe("SheepStation packaged WebView", () => {
         const procOk = qualifiedOwner(snapshot, "Firefox", "4150504c");
         if (!titleOk || !procOk) return undefined;
       } else if (window.title !== "UnClassic" || !qualifiedFinderOwnsGuest(snapshot)) return undefined;
-      return window.contentBounds;
+      return { ...window.contentBounds, ptr: window.ptr, menus: snapshot.menuBar?.menus };
     };
+    const openApp = (name: App) => openFromFinder(vmId, dump, name, async () => {
+      await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.escape]);
+      await typeGuestText(vmId, name);
+      await browser.pause(750); // Finder type-to-select pacing
+    });
+    const quitApp = async (name: App, ptr: string) => {
+      if ((await front(name))?.ptr !== ptr) throw new Error(`${name} lost focus before Quit`);
+      await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
+      // Software Center yields to Finder for a few ticks during startup.
+      // Require repeated ownership after the departing window disappears.
+      let stable = 0;
+      await browser.waitUntil(async () => {
+        stable = await front(undefined, ptr) ? stable + 1 : 0;
+        return stable >= 3;
+      }, { interval: 400, timeout: 30_000, timeoutMsg: `${name} did not return to Finder` });
+    };
+    // Finder may restore the volume window. A fresh install can instead
+    // show only the desktop, even with the correct slave disk attached.
+    if (!await front()) {
+      const cursor = await openFromFinder(vmId, dump, "UnClassic", async () => {
+        await typeGuestText(vmId, "UnClassic");
+        await browser.pause(750); // Finder type-to-select pacing
+      }, identity.log);
+      await browser.waitUntil(() => /\[APP\] frontApp='Finder'.*title='UnClassic'/.test(log().slice(cursor)),
+        { timeout: 30_000, timeoutMsg: "No new UnClassic Finder window after Open" });
+    }
     await browser.waitUntil(async () => !!await front(), { timeout: 45_000, timeoutMsg: "UnClassic volume window did not open" });
-    await openFromFinder(vmId, dump, "Software Center", () => typeSdl3Text(vmId, "s", 200));
+    await openApp("Software Center");
     const scBounds = await browser.waitUntil(() => front("Software Center"), { timeout: 45_000, timeoutMsg: "Software Center did not open" });
     const frame = await captureSdl3FramePixels(vmId, { targetWidth: 8, targetHeight: 8 });
     const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
       [left * 640 / frame.width, top * 480 / frame.height, right * 640 / frame.width, bottom * 480 / frame.height];
-    const scContent = box(scBounds.left + 8, scBounds.top + 8, scBounds.right - 8, scBounds.bottom - 8);
-    await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, scContent)).hasPixels,
-      { timeout: 30_000, timeoutMsg: "Software Center did not render its catalog" });
+    // The title, frame and loading message already contain contrasting pixels.
+    // Look inside the list below the first row for rendered application entries.
+    const scContent = box(scBounds.left + 24, scBounds.top + 102, scBounds.right - 48, scBounds.top + 170);
+    await browser.waitUntil(async () => {
+      const list = inspectRgbaDiversity(await sampleGuestRegion(vmId, scContent));
+      return list.darkest < 80 && list.brightest > 210;
+    },
+      { timeout: 90_000, timeoutMsg: "Software Center did not render its catalog" });
     const scCapture = await captureSdl3FramePixels(vmId, {
       cropBox640: box(scBounds.left, scBounds.top - 20, scBounds.right, scBounds.bottom), includePng: true,
     });
     if (!scCapture.pngBase64) throw new Error("Missing Software Center evidence");
     fs.writeFileSync(path.join(artifacts, "unclassic-software-center.png"), Buffer.from(scCapture.pngBase64, "base64"));
 
-    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
-    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Software Center did not return to Finder" });
+    // The published volume starts with Software Center alone. Ask it to
+    // create shortcuts on this private Mac before selecting Firefox in Finder.
+    const current = await front("Software Center");
+    const file = current?.menus?.find(menu => menu.title === "File" && menu.enabled === true);
+    if (current?.ptr !== scBounds.ptr ||
+        !file?.items?.some(item => item.text === "Update Shortcuts" && item.enabled === true && item.cmdKey === "U")) {
+      throw new Error("Software Center cannot update shortcuts");
+    }
+    const updateOffset = log().length;
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x20]); // File > Update Shortcuts
+    await browser.waitUntil(() => {
+      const trace = log().slice(updateOffset);
+      return translatedKeyWasPaired(trace, "37") && translatedKeyWasPaired(trace, "20");
+    }, { timeout: 20_000, timeoutMsg: "Update Shortcuts input was not delivered" });
+    await quitApp("Software Center", scBounds.ptr);
 
-    await openFromFinder(vmId, dump, "Firefox", () => typeSdl3Text(vmId, "f", 200));
+    await openApp("Firefox");
     const ffBounds = await browser.waitUntil(() => front("Firefox"), { timeout: 60_000, timeoutMsg: "Firefox shortcut did not open" });
-    const ffContent = box(ffBounds.left + 8, ffBounds.top + 8, ffBounds.right - 8, ffBounds.bottom - 24);
+    // The launcher centers a colored icon even on failure. Only sample
+    // the tab and navigation rows above the splash and below Mac chrome.
+    const ffContent = box(ffBounds.left + 8, ffBounds.top + 8, ffBounds.right - 8, ffBounds.top + 72);
     await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, ffContent)).hasPixels,
       { timeout: 60_000, timeoutMsg: "Firefox wrapper did not receive Linux pixels" });
     const ffCapture = await captureSdl3FramePixels(vmId, {
@@ -4569,8 +4632,7 @@ describe("SheepStation packaged WebView", () => {
     });
     if (!ffCapture.pngBase64) throw new Error("Missing Firefox evidence");
     fs.writeFileSync(path.join(artifacts, "unclassic-firefox.png"), Buffer.from(ffCapture.pngBase64, "base64"));
-    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
-    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Firefox did not return to Finder" });
+    await quitApp("Firefox", ffBounds.ptr);
     await shutDownFromLibrary("Shut down the UnClassic Mac");
     await browser.waitUntil(async () => (await (await libraryVmState()).getText()) === "Stopped", { timeout: 90_000 });
     await browser.waitUntil(() => managedExitEvidence(identity.log, 0) !== null, { timeout: 10_000 });

@@ -124,13 +124,13 @@ async function requireRefusal(parent: string, sample: Observation, previous: Con
   throw new Error(`Finder guard admitted ${reason} (${inputs} input calls)`);
 }
 
-export type FinderTarget = "Exchange" | "optical" | "Software Center" | "Firefox";
+export type FinderTarget = "Exchange" | "optical" | "UnClassic" | "Software Center" | "Firefox";
 
 export async function guardedFinderOpen(
   target: FinderTarget, read: () => Promise<FinderContext>,
   select: () => Promise<unknown>, open: () => Promise<unknown>,
 ) {
-  const parent = target === "Exchange" || target === "optical" ? "Desktop" : "UnClassic";
+  const parent = target === "Firefox" || target === "Software Center" ? "UnClassic" : "Desktop";
   const previous = await guardedInput(parent, observe(await read()), undefined, select);
   const after = observe(await read());
   // Only mutate copies. Validate the real response first so a natural refusal

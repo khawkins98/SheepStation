@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readExactManagedLog } from "./managed-run.ts";
+import { checkUnclassicDisks, readExactManagedLog, unclassicRuntimeDir } from "./managed-run.ts";
 
 test("lease parser binds exact role/run and refuses foreign or incomplete fixtures", () => {
   // Synthetic host-file parser controls; none is evidence of a guest boot.
@@ -120,4 +120,34 @@ test("direct-Rust logs/<ts>.log parser binds launch-receipt, live process, and p
     assert.equal(postExit.identity.start, 1700000000);
     assert.equal(postExit.identity.binary, fs.realpathSync(process.execPath));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("UnClassic requires both exact writable ATA backends in the current log", () => {
+  const system = "/Mac OS 9 (installed).dsk";
+  const apps = "/UnClassic.dsk";
+  const main = `[ATA] backend: ${system} (8388608 sectors, read-write)`;
+  const slave = `[ATA] slave backend: ${apps} (65680 sectors, read-write)`;
+  const log = [main, slave].join("\n");
+  checkUnclassicDisks(log, system, apps);
+  for (const bad of [main, slave, log.replace(system, system + ".old"),
+    log.replace(apps, apps + ".old"), log.replace("read-write", "read-only"),
+    log + "\n" + slave, log + "\n" + main]) {
+    assert.throws(() => checkUnclassicDisks(bad, system, apps), /ATA/);
+  }
+});
+
+test("UnClassic uses the canonical VM and counts socket path bytes", () => {
+  const root = fs.mkdtempSync("/tmp/uc-");
+  try {
+    const home = fs.realpathSync(root);
+    assert.equal(unclassicRuntimeDir(root), path.join(home, "unclassic"));
+    const long = path.join(home, "é".repeat(48));
+    fs.mkdirSync(long);
+    const alias = path.join(home, "alias");
+    fs.symlinkSync(long, alias);
+    assert.match(path.basename(unclassicRuntimeDir(alias)), /^uc-vm-\d+-[a-f0-9]{16}$/);
+    assert.equal(unclassicRuntimeDir(long), unclassicRuntimeDir(alias));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
