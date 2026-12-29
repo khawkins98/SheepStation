@@ -31,6 +31,7 @@ _BODY = _TBS + b"\x30\x03\x02\x01\x00"
 FAKE_CA = b"\x30\x82" + len(_BODY).to_bytes(2, "big") + _BODY
 FINGERPRINTS_GOLDEN_SHA256 = "c52a58cdb17dce12da9dab7fd2944b13d9ca2968f7219ecec6dc346683b5b25b"
 TZ_PST_GOLDEN_SHA256 = "8f863272dd7c959d2726a76f9fbd73a1a55bbf54896b878f734aac03c2d84f90"
+TZ_BERLIN_GOLDEN_SHA256 = "2a213543921a9007a34ead1cf37a985a3885fc00d99d4b25afa4d5f1dc843c6b"
 TZ_CEST_GOLDEN_SHA256 = "c3ff2745e015bbf82c145188cf2abd3c2914c5d301df1da3f45705db3678ae38"
 
 
@@ -571,6 +572,54 @@ class Manifest(unittest.TestCase):
             gt.timezone_text(0, False, "\r\n\x80 "),
             b"SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=0\rDST=0\rTZ_NAME=UTC\r",
         )
+        berlin = gt.timezone_text(3600, False, "CET", (189000, 48120))
+        self.assertEqual(berlin, b"SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=3600\rDST=0\r"
+                                 b"TZ_NAME=CET\rLATITUDE_SECONDS=189000\rLONGITUDE_SECONDS=48120\r")
+        self.assertEqual(hashlib.sha256(berlin).hexdigest(), TZ_BERLIN_GOLDEN_SHA256)
+
+    def test_zone_coordinates(self):
+        # Same table and cases as zone_coordinates_match_the_disc_builder in guest_tools.rs.
+        tab = ("# comment\nDE\t+5230+01322\tEurope/Berlin\tmost of Germany\n"
+               "US\t+404251-0740023\tAmerica/New_York\tEastern\nIN\t+2232+08822\tAsia/Kolkata\n"
+               "AQ\t-720041+0023206\tAntarctica/Troll\tTroll\n"
+               "XX\t+5230+0132200\tBad/Mixed\nXX\t+5260+01322\tBad/Minute\n"
+               "XX\t+9001+00000\tBad/Latitude\nXX\t+0000+18001\tBad/Longitude\n"
+               "XX\t5230+01322\tBad/Sign\nXX\t+52\u06630+01322\tBad/Digit\nXX\tBad/Short\n")
+        zi = "# version\nZ Europe/Berlin 1 - CET\nL Asia/Kolkata Asia/Calcutta\nL Etc/UTC UTC\n"
+        for zone, expected in {
+            "Europe/Berlin": (189000, 48120),
+            "America/New_York": (146571, -266423),
+            "Antarctica/Troll": (-259241, 9126),
+            "Asia/Calcutta": (81120, 318120),
+            **dict.fromkeys(("UTC", "Etc/UTC", "Mars/Olympus", "", "Bad/Mixed", "Bad/Minute",
+                             "Bad/Latitude", "Bad/Longitude", "Bad/Sign", "Bad/Digit",
+                             "Bad/Short")),
+        }.items():
+            with self.subTest(zone):
+                self.assertEqual(gt.zone_coordinates(zone, tab, zi), expected)
+
+        tmp = Path(tempfile.mkdtemp(prefix="ns-gt-zone-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        link = tmp / "localtime"
+        self.assertIsNone(gt.localtime_coordinates(link))  # no link
+        link.symlink_to("zoneinfo/Europe/Berlin")
+        self.assertIsNone(gt.localtime_coordinates(link))  # no zone.tab
+        (tmp / "zoneinfo").mkdir()
+        (tmp / "zoneinfo" / "zone.tab").write_text(tab, encoding="utf-8")
+        # No tzdata.zi is needed.
+        for target, expected in {
+            "zoneinfo/Europe/Berlin": (189000, 48120),
+            "zoneinfo//Europe/Berlin": (189000, 48120),
+            "zoneinfo/./Europe/Berlin": (189000, 48120),
+            "./zoneinfo/Europe//Berlin/": (189000, 48120),
+            "zoneinfo/Europe/../Europe/Berlin": None,
+            "zoneinfo/": None,
+            "elsewhere/Europe/Berlin": None,
+        }.items():
+            with self.subTest(target):
+                link.unlink()
+                link.symlink_to(target)
+                self.assertEqual(gt.localtime_coordinates(link), expected)
 
     def test_plan_follows_the_manifest_and_template_reserves_host_files(self):
         tmp = Path(tempfile.mkdtemp(prefix="ns-gt-plan-"))
