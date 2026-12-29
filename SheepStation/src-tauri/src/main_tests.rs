@@ -10712,3 +10712,38 @@ fn private_disc_restart_during_validation_cancels_publication() {
     assert!(result.unwrap_err().contains("Guest session changed"));
     assert!(!path.exists());
 }
+
+#[test]
+fn unarmed_mac_is_told_to_shut_down_not_to_wait_for_the_desktop() {
+    let refusal = |outcome: &str| volumes::VolumeActionResult {
+        outcome: outcome.to_string(),
+        message: "engine sentence".to_string(),
+        ..Default::default()
+    };
+    let missing = volumes::OUTCOME_DRIVER_NOT_INSTALLED;
+    let unarmed = HashMap::new();
+    let opted_out = HashMap::from([("NS_M18_DISK_CLASSIC".to_string(), "0".to_string())]);
+    let armed = HashMap::from([("NS_M18_DISK_CLASSIC".to_string(), "1".to_string())]);
+
+    for env in [&unarmed, &opted_out] {
+        let message = explain_unarmed_driver(refusal(missing), Some(env)).message;
+        assert!(
+            message.contains("Shut it down, then start it up again"),
+            "{message}"
+        );
+    }
+    // Armed but not open yet: waiting is right. Unknown environment: do not guess.
+    assert_eq!(
+        explain_unarmed_driver(refusal(missing), Some(&armed)).message,
+        "engine sentence"
+    );
+    assert_eq!(
+        explain_unarmed_driver(refusal(missing), None).message,
+        "engine sentence"
+    );
+    // Other refusals keep their own explanation.
+    assert_eq!(
+        explain_unarmed_driver(refusal("open-failed"), Some(&unarmed)).message,
+        "engine sentence"
+    );
+}

@@ -600,7 +600,7 @@ describe("a Mac started before its disks existed", () => {
       ...context,
       writableVolumes: status,
     });
-    expect(html).toContain("Restart this Mac to use these disks.");
+    expect(html).toContain("Shut this Mac down, then start it up again to use these disks.");
   });
 });
 

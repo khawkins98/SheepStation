@@ -130,6 +130,34 @@ pub(crate) fn volume_verb(
     }
 }
 
+/// Whether a launch environment installs the guest's `.Disk` driver.
+fn disk_driver_armed(vars: &std::collections::HashMap<String, String>) -> bool {
+    // Either signal arms the driver: an image to present, or the explicit
+    // opt-in used when every volume was handed over at launch.
+    vars.contains_key("NS_M18_DISK_CLASSIC_IMAGE")
+        || vars
+            .get("NS_M18_DISK_CLASSIC")
+            .is_some_and(|value| value != "0")
+}
+
+/// Replace the engine's "wait for the desktop" advice when waiting cannot help.
+///
+/// The engine reports `driver-not-installed` both before the desktop and for a Mac launched
+/// without the driver, typically the first start after installing Mac OS. A guest Restart
+/// keeps the same process and environment, so only Shut Down then Start Up installs it.
+/// An unknown launch environment (`None`) keeps the engine's sentence.
+pub(crate) fn explain_unarmed_driver(
+    mut result: volumes::VolumeActionResult,
+    launch_env: Option<&std::collections::HashMap<String, String>>,
+) -> volumes::VolumeActionResult {
+    if result.outcome == volumes::OUTCOME_DRIVER_NOT_INSTALLED
+        && launch_env.is_some_and(|vars| !disk_driver_armed(vars))
+    {
+        result.message = "This Mac was started without support for extra disks. Shut it down, then start it up again to use this disk. Restart is not enough.".to_string();
+    }
+    result
+}
+
 pub(crate) fn get_writable_volumes_for_state(
     id: &str,
     state: &AppState,
@@ -141,14 +169,7 @@ pub(crate) fn get_writable_volumes_for_state(
         match running.get(id) {
             Some(vm) => (
                 true,
-                vm.env_vars.as_ref().is_some_and(|vars| {
-                    // Either signal arms the driver: an image to present, or the explicit
-                    // opt-in used when every volume was handed over at launch.
-                    vars.contains_key("NS_M18_DISK_CLASSIC_IMAGE")
-                        || vars
-                            .get("NS_M18_DISK_CLASSIC")
-                            .is_some_and(|value| value != "0")
-                }),
+                vm.env_vars.as_ref().is_some_and(disk_driver_armed),
             ),
             None => (false, false),
         }
@@ -605,7 +626,11 @@ pub(crate) fn attach_recorded_volume(
         &record.path,
         Some(record.read_only),
     )? {
-        Some(status) => Ok(status.into()),
+        Some(status) => {
+            let running = state.running.lock().map_err(|e| e.to_string())?;
+            let launch_env = running.get(id).and_then(|vm| vm.env_vars.as_ref());
+            Ok(explain_unarmed_driver(status.into(), launch_env))
+        }
         None => Ok(volumes::VolumeActionResult::offline(&record.path)),
     }
 }

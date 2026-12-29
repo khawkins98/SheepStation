@@ -285,7 +285,7 @@ export function workDiskCreationToast(
     });
   }
   const next = status?.running && !status.armedAtLaunch
-    ? "Restart this Mac to use it."
+    ? "Shut this Mac down, then start it up again to use it."
     : "Check Drive 2 for its connection status.";
   return { message: `"${name}" was created. ${next}`, tone: "info", durationMs: 12000 };
 }
@@ -317,14 +317,15 @@ export function libraryWritableAvailability(
  *
  * The `.Disk` driver is installed from the launch environment, so a Mac that was already
  * running when its first writable volume was created has no driver to attach anything
- * to. Without saying so the pane would show a disk that simply never arrives, and the
- * user would have no way to know a restart is all it needs.
+ * to. The usual case is the first start after installing Mac OS. A guest Restart keeps the
+ * same emulator process and launch environment, so only Shut Down then Start Up helps;
+ * the note has to say so, or the user restarts and the disk still never arrives.
  */
 export function volumesNeedRestartNote(
   status: Pick<WritableVolumesStatus, "running" | "armedAtLaunch" | "volumes">,
 ): string | null {
   if (!status.running || status.armedAtLaunch || status.volumes.length === 0) return null;
-  return "Restart this Mac to use these disks. It was started before they existed, so Mac OS has no way to take one yet.";
+  return "Shut this Mac down, then start it up again to use these disks. Restart is not enough: this Mac was started without support for extra disks.";
 }
 
 /**

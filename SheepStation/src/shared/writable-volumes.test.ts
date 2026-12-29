@@ -225,7 +225,7 @@ describe("how an outcome is announced", () => {
     });
     expect(workDiskCreationToast(refusal, "Work Disk", {
       running: true, armedAtLaunch: false,
-    })).toMatchObject({ tone: "info", message: '"Work Disk" was created. Restart this Mac to use it.' });
+    })).toMatchObject({ tone: "info", message: '"Work Disk" was created. Shut this Mac down, then start it up again to use it.' });
     expect(workDiskCreationToast(refusal, "Work Disk", {
       running: true, armedAtLaunch: true,
     })).toMatchObject({ tone: "info", message: '"Work Disk" was created. Check Drive 2 for its connection status.' });
@@ -279,13 +279,14 @@ describe("the library's writable choice", () => {
 describe("a Mac started before its disks existed", () => {
   const workDisk = volume({ present: false, mountState: "not-mounted" });
 
-  it("names the restart, because the driver comes from the launch environment", () => {
+  it("asks for a shutdown and a new start, because Restart keeps the launch environment", () => {
     const note = volumesNeedRestartNote({
       running: true,
       armedAtLaunch: false,
       volumes: [workDisk],
     });
-    expect(note).toContain("Restart this Mac");
+    expect(note).toContain("Shut this Mac down, then start it up again");
+    expect(note).toContain("Restart is not enough");
   });
 
   it("says nothing when the Mac was launched with its disks armed", () => {
