@@ -2604,7 +2604,9 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 #endif
 			break;
 		case VIDEO_DEPTH_16BIT:
-			guest_surface = SDL_CreateSurface(width, height, SDL_GetPixelFormatForMasks(16, 0xf800, 0x07e0, 0x001f, 0));
+			// Mac Thousands is RGB555. A 565 surface left the low green bit clear, so
+			// white was presented as fffbff (#314).
+			guest_surface = SDL_CreateSurface(width, height, SDL_GetPixelFormatForMasks(16, 0x7c00, 0x03e0, 0x001f, 0));
 			break;
 		case VIDEO_DEPTH_32BIT:
 #ifdef ENABLE_VOSF
