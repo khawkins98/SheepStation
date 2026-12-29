@@ -74,21 +74,19 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 ## Performance
 
 We tested Mac OS 9.2.2 on an Apple M5 with a G4 guest, 256 MiB of RAM and Virtual Memory on.
-The SheepStation results come from the [December 28 RC4 sweep](docs/BENCHMARKS.md#december-28-rc4-sweep).
-They were measured on engine commit `c084464cc`, before the last RC4 fixes, and on the older
-ATI Rage 128 Pro adapter (Standard Display for iMovie and Fractal Carbon). SheepStation Display, the
-default for new Macs, has not been timed in this suite yet.
+The SheepStation results come from the [December 29 sweep](docs/BENCHMARKS.md#december-29-sheepstation-display-sweep),
+measured on engine commit `73e0f00cc` with SheepStation Display, the default for new Macs.
 QEMU 11.0.2 and Ptolemy ran in earlier sessions on the same host. [Ptolemy 1.0](docs/BENCHMARKS.md#ptolemy-10-benchmarks) used a G4 7455 with 512 MiB.
 
 | Workload | SheepStation | Ptolemy 1.0 | QEMU 11.0.2 | SheepStation vs. QEMU |
 |---|---:|---:|---:|---:|
 | Fractal Carbon 1.3 | 13,806.6 MFlops | 4,953.8 MFlops | 388 MFlops | 35.6× |
-| CINEBENCH 2003 single-CPU render | 383 CB-CPU | 358 CB-CPU | 56 CB-CPU | 6.84× |
-| iTunes 2.0.4 MP3 encode (30 s AIFF) | 2.77 s | 3.06 s | 11.34–11.66 s | ~4.1× |
-| Photoshop 7.0.1 Unsharp Mask (4096×4096 TIFF) | 1.90 s | 2.55 s | 5.03 s | 2.65× |
-| Finder System Folder duplicate (1,855 items) | 4.90 s | 11.22 s | 18.7 s | 3.82× |
-| Cold startup to Finder | 13.30 s | 26.09 s | 30.80 s | 2.32× |
-| iMovie 2.0.1 H.263 export (5 s DV) | 2.55 s | 2.97 s | 6.20–6.64 s | 2.43–2.60× |
+| CINEBENCH 2003 single-CPU render | 380 CB-CPU | 358 CB-CPU | 56 CB-CPU | 6.79× |
+| iTunes 2.0.4 MP3 encode (30 s AIFF) | 2.96 s | 3.06 s | 11.34–11.66 s | ~3.9× |
+| Photoshop 7.0.1 Unsharp Mask (4096×4096 TIFF) | 1.95 s | 2.55 s | 5.03 s | 2.58× |
+| Finder System Folder duplicate (1,855 items) | 4.96 s | 11.22 s | 18.7 s | 3.77× |
+| Cold startup to Finder | 12.45 s | 26.09 s | 30.80 s | 2.47× |
+| iMovie 2.0.1 H.263 export (5 s DV) | 2.50 s | 2.97 s | 6.20–6.64 s | 2.48–2.66× |
 
 The [full results](docs/BENCHMARKS.md) include MacBench 5.0, Speedometer 4.02 and separate
 graphics tests for SheepStation Display and the opt-in Hosted OpenGL Preview.
