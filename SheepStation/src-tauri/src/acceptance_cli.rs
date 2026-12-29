@@ -429,7 +429,7 @@ fn optical_client(
             let path = std::fs::read_to_string(dir.join("rpc_socket")).map_err(|e| e.to_string())?;
             let peer = stream.peer_addr().map_err(|e| e.to_string())?;
             if peer.as_pathname() != Some(std::path::Path::new(path.trim())) {
-                return Err("Optical socket does not belong to this VM".into());
+                return Err("Optical socket does not belong to this Mac".into());
             }
             let client = rpc_client::RpcClient::from_console_owner(stream)?;
             let rom = external_live_rom(id, &client)?;
