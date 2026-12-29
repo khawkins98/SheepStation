@@ -296,7 +296,7 @@ export function renderWizardStep(): string {
       content = `
         <div class="wizard-section">
           <h2 id="wizard-step-title" tabindex="-1">Review Your Mac</h2>
-          <p class="wizard-hint wizard-hint--lead" id="wizard-create-hint"><strong>Create &amp; Start</strong> ${wizardState.machineTarget === "newworld" && wizardState.targetDiskMode !== "existing" ? "starts the Mac OS installer right away" : "starts this Mac right away"}. <strong>Create</strong> only adds it to your library, to start later.</p>
+          <p class="wizard-hint wizard-hint--lead" id="wizard-create-hint"><strong>Create &amp; Start</strong> ${wizardState.machineTarget === "newworld" && wizardState.targetDiskMode !== "existing" ? "starts the Mac OS installer right away" : wizardState.machineTarget === "newworld" ? "copies your disk, then starts this Mac" : "starts this Mac right away"}. <strong>Create</strong> only adds it to your library, to start later.</p>
           <div class="review-card">
             <div class="review-item"><span class="review-label">Mac Name</span><strong class="review-value">${escapeHtml(wizardState.vmName)}</strong></div>
             <div class="review-grid">

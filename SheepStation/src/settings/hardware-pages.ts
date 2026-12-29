@@ -216,16 +216,16 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         .map(parseExtfsRootSpec)
         .filter((r): r is NonNullable<typeof r> => r !== null);
       return `${shutdown}
-      <p>The primary folder appears in Mac OS as <strong>Unix</strong> after the next start.</p>
-      <div class="form-group"><span class="form-label">Host folder</span><span class="file-path">${escapeHtml(hasPrimary ? primary : "None selected")}</span></div>
+      <p>The main folder appears on the Mac’s desktop as a disk called <strong>Unix</strong> after the next start. Shut this Mac down to change it.</p>
+      <div class="form-group"><span class="form-label">Main shared folder</span><span class="file-path">${escapeHtml(hasPrimary ? primary : "None selected")}</span></div>
       <div class="hardware-page-actions"><button class="btn btn-secondary" data-action="pick-setting-extfs" ${locked}>Choose Shared Folder…</button>
       ${hasPrimary ? `<button class="btn btn-secondary" data-action="disconnect-setting-extfs" ${locked}>Disconnect</button>` : ""}</div>
       <p class="ss-text-muted">Use a dedicated folder: the guest can directly change or delete its files, including files reached through symlinks. Classic resource forks and Finder metadata may not survive.</p>
       <div class="form-group">
-        <span class="form-label">Additional Shared Folders (Live Mounts)</span>
-        <p class="ss-text-muted">Mounted inside Mac OS’s <strong>Unix</strong> folder immediately, even while running. Close any open files inside a folder before removing it.</p>
+        <span class="form-label">More Shared Folders</span>
+        <p class="ss-text-muted">Add or remove these at any time, even while the Mac is running. They appear inside the <strong>Unix</strong> disk. Close any open files inside a folder before removing it.</p>
         ${extraRoots.length === 0
-          ? '<p class="ss-text-muted">No additional shared folders mounted.</p>'
+          ? '<p class="ss-text-muted">No other shared folders.</p>'
           : `<ul class="settings-list" id="extfs-roots-list">${extraRoots.map((root) => `
             <li class="settings-list-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;">
               <div><strong>${escapeHtml(root.label)}</strong> · <span class="ss-text-muted">${root.readOnly ? "Read-only" : "Read/Write"}</span><div class="file-path">${escapeHtml(root.path)}</div></div>

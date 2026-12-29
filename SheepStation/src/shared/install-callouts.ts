@@ -20,6 +20,22 @@ export interface InstallCalloutInput {
   failureDetail?: string | null;
 }
 
+const lastPhase = new Map<string, string>();
+const justFinished = new Set<string>();
+
+/**
+ * Whether to tell the user this Mac's installation has just finished. True from the moment the
+ * phase moves to "installed" while the app is open until that run ends, so the promised
+ * "Installation complete" appears once and an already installed Mac never shows it.
+ */
+export function installJustFinished(vmId: string, phase: string, running: boolean): boolean {
+  const before = lastPhase.get(vmId);
+  lastPhase.set(vmId, phase);
+  if (phase !== "installed" || (before === "installed" && !running)) justFinished.delete(vmId);
+  else if (before !== undefined && before !== "installed" && running) justFinished.add(vmId);
+  return justFinished.has(vmId);
+}
+
 function detail(text: string): string {
   return `<p class="ss-text-muted setup-callout__detail">${escapeHtml(text)}</p>`;
 }

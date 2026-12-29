@@ -130,7 +130,7 @@ describe("fresh-start graphics choice", () => {
   it("formats Wizard Review target and display summaries for every typed adapter", () => {
     expect(wizardTargetSummary("Mac OS 9.2.2")).toBe("Mac OS 9.2.2 · SheepStation Display");
     expect(wizardDisplaySummary("newworld", "1024 × 768")).toBe(
-      "SheepStation Display · Opens at 1024 × 768; Mac OS may switch to a larger size",
+      "SheepStation Display · Windowed 1024 × 768",
     );
     expect(wizardTargetSummary("Mac OS 9.2.2", "rage128")).toBe("Mac OS 9.2.2 · ATI Rage 128 Pro Ps");
     expect(wizardTargetSummary("Mac OS 9.2.2", "sheepstation")).toBe("Mac OS 9.2.2 · SheepStation Display");
@@ -142,7 +142,7 @@ describe("fresh-start graphics choice", () => {
       "ATI Rage 128 · choose the screen size in Mac OS Monitors",
     );
     expect(wizardDisplaySummary("newworld", "1024 × 768", "sheepstation")).toBe(
-      "SheepStation Display · Opens at 1024 × 768; Mac OS may switch to a larger size",
+      "SheepStation Display · Windowed 1024 × 768",
     );
     expect(wizardDisplaySummary("newworld", "1024 × 768", "default")).toBe(
       "Standard Display · Windowed 1024 × 768",

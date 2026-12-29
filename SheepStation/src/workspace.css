@@ -257,12 +257,8 @@ body .configuration-window__footer span { font-size: 12px; }
    select gets the full editor width. */
 body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> label[for]),
 body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> .settings-field-heading) {
+  --field-column: 1;
   grid-template-columns: minmax(0, 1fr);
-}
-body .configuration-window .configuration-content--display .settings-editor-content .form-group > :is(.input, .settings-actions, .mouse-sensitivity-control, .file-input),
-body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> label[for]) > :is(p, .ss-text-muted),
-body .configuration-window .configuration-content--display .settings-editor-content .form-group:has(> .settings-field-heading) > p {
-  grid-column: 1;
 }
 body .configuration-window .configuration-content--display .settings-editor-content select.input {
   padding-right: 28px;

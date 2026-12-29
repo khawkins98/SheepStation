@@ -2319,6 +2319,18 @@ export async function handleLibraryAction(
         return true;
       }
 
+      case "show-volume-folder": {
+        const path = target.dataset.volume;
+        const volume = id ? store.writableVolumesByVm.get(id)?.volumes.find((candidate) => candidate.path === path) : undefined;
+        if (!volume?.handoverDir) return true;
+        try {
+          await invoke("reveal_volume_folder", { folder: volume.handoverDir });
+        } catch (err) {
+          showToast(`Could not open the folder: ${errorMessage(err)}`, "error", 10000);
+        }
+        return true;
+      }
+
       case "put-volume-back": {
         const path = target.dataset.volume;
         if (!id || !path) return true;

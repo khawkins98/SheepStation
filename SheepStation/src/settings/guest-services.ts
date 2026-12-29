@@ -89,11 +89,15 @@ export function renderGuestServices(service: DiskService | null | undefined, run
           ? "UnClassic is using the second disk slot for this run. Shut down and turn off UnClassic in Mac Settings → UnClassic to insert Guest Services discs."
           : "Choose a trusted local disc. Every app in this guest can read it until ejected or shut down."}</p>
         ${service.private_updates ? `<p>SheepStation verifies the Sheep Apps disc before inserting it.</p>
+        <div class="guest-services__choices">
         <button class="btn btn-primary" data-action="guest-updates-download" ${service.unclassic_disk_attached ? "disabled" : ""}>Download and Insert Sheep Apps</button>
-        <button class="btn btn-secondary" data-action="guest-updates-cached" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Cached Copy</button>` : ""}
+        <button class="btn btn-secondary" data-action="guest-updates-cached" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Cached Copy</button>
+        </div>` : ""}
+        <div class="guest-services__choices">
         <button class="btn btn-secondary" data-action="guest-updates-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Sheep Updates…</button>
         <button class="btn btn-secondary" data-action="guest-runtime-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Runtime Installers…</button>
-        <button class="btn btn-secondary" data-action="guest-depot-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Depot…</button>`}
+        <button class="btn btn-secondary" data-action="guest-depot-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Depot…</button>
+        </div>`}
       <p class="ss-text-muted">Separate from SheepDisk access. The guest cannot request host downloads. Review each installation inside Mac OS.</p>
     </section>` : ""}
     <section class="settings-editor-group guest-services">

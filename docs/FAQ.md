@@ -323,11 +323,15 @@ SheepStation creates one only when you ask.
 
 ### How do I move files between my computer and a Mac's Work Disk?
 
+To copy a few files into Mac OS or save work back out, use the Work Disk. To read a folder of files
+once, use **Insert Folder…**, which makes a read-only disc. To keep one folder visible on both sides
+all the time, use [Shared Folders](#does-the-unix-disk-expose-my-whole-mac).
+
 - **Drop files on it.** In **Mac Settings → Drive 2 · Work Disk**, drag files onto the disk's
   row, or use **Add Files…**. They appear on the Mac about a second later. Best for a handful of
   files; the Mac keeps the disk throughout.
 - **Hand the whole disk over.** Choose **Open on This Computer…** and its contents open in a folder on
-  your computer. When you're done, choose **Put Back on the Mac**. The disk is on one side at a
+  your computer. **Show in Finder** opens it again. When you're done, choose **Put Back on the Mac**. The disk is on one side at a
   time, so both sides can write safely; there is no background sync. While it is on your
   computer, the Mac doesn't see it, and the Mac can't be deleted (put the disk back first, so its
   folder isn't deleted with the Mac).
@@ -359,9 +363,9 @@ damaged.
 No. **Mac Settings → Shared Folders** shares only the folders you pick, and nothing is shared by
 default. The volume is called `Unix` for historical reasons; it is not your whole disk.
 
-- **Primary Shared Folder (`Choose Shared Folder…`):** maps one host folder as the root of `Unix`.
+- **Main shared folder (`Choose Shared Folder…`):** maps one host folder as the root of `Unix`.
   Change or disconnect it while the Mac is shut down.
-- **Additional Shared Folders (Live Mounts):** click **Add Shared Folder…** (read/write) or **Add
+- **More Shared Folders:** click **Add Shared Folder…** (read/write) or **Add
   Read-Only Folder…** to mount extra host folders inside `Unix` immediately while Mac OS 9 is
   running, and **Remove** to unmount them live.
 

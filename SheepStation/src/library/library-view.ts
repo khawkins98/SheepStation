@@ -9,7 +9,7 @@ import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { formatElapsed } from "../shared/format.ts";
 import { formatFrontAppDisplay } from "../shared/front-app.ts";
 import { renderHangWatchNotice } from "../shared/hang-watch.ts";
-import { renderInstallCallout } from "../shared/install-callouts.ts";
+import { installJustFinished, renderInstallCallout } from "../shared/install-callouts.ts";
 import type { MediaHealthSummary, SnapshotSummary, VmProfile } from "../shared/ipc-types.ts";
 import {
   mergeProfileMediaHealth,
@@ -340,7 +340,10 @@ export function renderLibrary(): string {
   const selected = visibleVms.find((vm) => vm.id === store.selectedVmId) ?? visibleVms[0];
   store.selectedVmId = selected?.id ?? null;
   ensurePrefsLoaded();
-  const recovery = selected?.machine_target === "newworld" && newWorldInstallPhase(selected) !== "installed" ? renderInstallCallout({
+  // Every Mac is noted on every render, so a phase change is seen even while another is selected.
+  const finished = new Set(store.vms.filter((vm) => vm.machine_target === "newworld"
+    && installJustFinished(vm.id, newWorldInstallPhase(vm), store.runningVmIds.has(vm.id))).map((vm) => vm.id));
+  const recovery = selected?.machine_target === "newworld" && (newWorldInstallPhase(selected) !== "installed" || finished.has(selected.id)) ? renderInstallCallout({
     phase: newWorldInstallPhase(selected),
     vmId: selected.id,
     running: store.runningVmIds.has(selected.id),
