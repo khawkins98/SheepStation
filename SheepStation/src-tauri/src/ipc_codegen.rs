@@ -710,6 +710,7 @@ mod codegen {
         CommandDef { name: "read_file_contents", args_ts: "{ path: string }", result_ts: "string" },
         CommandDef { name: "save_profile_session", args_ts: "{ session: string }", result_ts: "string" },
         CommandDef { name: "generate_bug_report", args_ts: "{ id: string; uiScreenshotB64?: string | null }", result_ts: "string" },
+        CommandDef { name: "bug_report_summary", args_ts: "{ id: string }", result_ts: "string" },
         CommandDef { name: "open_vm_logs_folder", args_ts: "{ id: string }", result_ts: "void" },
         CommandDef { name: "reveal_vm_in_finder", args_ts: "{ id: string }", result_ts: "void" },
         CommandDef { name: "get_vm_backup_plan", args_ts: "{ id: string }", result_ts: "BackupPlan" },

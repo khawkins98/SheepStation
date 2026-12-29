@@ -42,6 +42,39 @@ pub struct Report<'a> {
     pub ui_screenshot: Option<&'a [u8]>,
 }
 
+/// Short plain-text summary for pasting into an issue: the report's sanitized environment plus the
+/// Mac's version, graphics, memory and machine type.
+///
+/// Built from named fields, not by redacting a whole profile, so a new profile field cannot leak
+/// into a clipboard. The Mac's name is left out because people name Macs after themselves.
+pub fn summary(environment: &str, home: Option<&Path>, profile: &crate::vm::VmProfile) -> String {
+    let paths: Vec<String> = home
+        .map(|home| home.to_string_lossy().trim_end_matches('/').to_string())
+        .filter(|home| !home.is_empty())
+        .into_iter()
+        .collect();
+    // Only SheepStation Display stores its name; the other adapters live in older flags. The
+    // error text is dropped because it can repeat whatever was in the file.
+    let graphics = match crate::vm::resolve_graphics_adapter(profile) {
+        Ok(crate::vm::GraphicsAdapter::Default) => "Standard Display",
+        Ok(crate::vm::GraphicsAdapter::Rage128) => "ATI Rage 128 Pro",
+        Ok(crate::vm::GraphicsAdapter::R100) => "ATI Radeon R100",
+        Ok(crate::vm::GraphicsAdapter::Sheepstation) => "SheepStation Display",
+        Err(_) => "conflicting or unknown setting",
+    };
+    let mut text = environment.trim_end().to_string();
+    text.push_str(&format!(
+        "\nMac OS target: {}\nMac OS last seen: {}\nMachine: {}\nGraphics (saved setting): {}\nMac memory (saved setting): {} MB\n",
+        profile.os_target.as_deref().unwrap_or("not set"),
+        profile.os_version.as_deref().unwrap_or("not recorded"),
+        profile.machine_target,
+        graphics,
+        profile.ram_mb,
+    ));
+    // Belt and braces: these strings come from an editable library file.
+    redact_text(&text, &paths)
+}
+
 fn visit_strings(value: &mut Value, visit: &mut impl FnMut(&mut String)) {
     match value {
         Value::String(value) => visit(value),
@@ -851,5 +884,45 @@ mod tests {
                 "extfs_root ro:Archive=<redacted-path>\n",
             )
         );
+    }
+
+    #[test]
+    fn summary_names_the_setup_without_paths_or_the_mac_name() {
+        let profile: crate::vm::VmProfile = serde_json::from_value(json!({
+            "id": "test-mac", "name": "Sam Example's Mac",
+            "rom_path": "/Users/sam/Private ROMs/rom.bin", "ram_mb": 512, "screen": "win/800/600",
+            "disk_paths": ["/Volumes/Secret/disk.dsk"], "cd_path": "/Users/sam/secret.iso",
+            "os_target": "macos922", "machine_target": "newworld",
+            // A hand-edited library file must not smuggle a path through a shown field.
+            "graphics_adapter": "/Users/sam/adapter"
+        }))
+        .unwrap();
+        assert_eq!(
+            summary("OS: macos\nmacOS: 27.0\n", Some(Path::new("/Users/sam")), &profile),
+            "OS: macos\nmacOS: 27.0\nMac OS target: macos922\nMac OS last seen: not recorded\n\
+             Machine: newworld\nGraphics (saved setting): conflicting or unknown setting\n\
+             Mac memory (saved setting): 512 MB\n"
+        );
+    }
+
+    #[test]
+    fn summary_names_every_graphics_adapter() {
+        use crate::vm::GraphicsAdapter as Adapter;
+        let mut profile: crate::vm::VmProfile = serde_json::from_value(json!({
+            "id": "test-mac", "name": "Test", "rom_path": "", "ram_mb": 256, "screen": "win/800/600",
+            "disk_paths": [], "cd_path": "", "machine_target": "newworld", "os_version": "9.2.2"
+        }))
+        .unwrap();
+        for (adapter, name) in [
+            (Adapter::Default, "Standard Display"),
+            (Adapter::Rage128, "ATI Rage 128 Pro"),
+            (Adapter::R100, "ATI Radeon R100"),
+            (Adapter::Sheepstation, "SheepStation Display"),
+        ] {
+            adapter.apply_to_profile(&mut profile);
+            let text = summary("OS: macos\n", None, &profile);
+            assert!(text.contains(&format!("Graphics (saved setting): {name}\n")), "{text}");
+            assert!(text.contains("Mac OS last seen: 9.2.2\n"), "{text}");
+        }
     }
 }

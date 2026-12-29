@@ -732,6 +732,40 @@ pub fn get_vde_launch_report(
     result.map_err(crate::error::CommandError::from)
 }
 
+/// Host and app facts shared by the bug-report ZIP and the copied summary.
+fn bug_report_environment() -> String {
+    let mut env_info = String::new();
+    env_info.push_str(&format!(
+        "SheepStation version: {}\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    env_info.push_str(&format!("Report issues at: {}/issues\n", PROJECT_REPO_URL));
+    env_info.push_str(&format!("OS: {}\n", std::env::consts::OS));
+    env_info.push_str(&format!("Arch: {}\n", std::env::consts::ARCH));
+    if let Ok(output) = std::process::Command::new("sw_vers").output() {
+        env_info.push_str(&format!(
+            "macOS: {}",
+            String::from_utf8_lossy(&output.stdout)
+        ));
+    }
+    env_info
+}
+
+/// The text **Copy Summary** puts on the clipboard. Reads the saved profile only: no logs,
+/// screenshots or files are touched.
+#[tauri::command]
+pub fn bug_report_summary(id: String) -> Result<String, crate::error::CommandError> {
+    let result: Result<_, String> = (|| {
+        vm::require_plain_vm_id(&id)?;
+        Ok(bug_report::summary(
+            &bug_report_environment(),
+            dirs::home_dir().as_deref(),
+            &vm::get_profile(&id)?,
+        ))
+    })();
+    result.map_err(crate::error::CommandError::from)
+}
+
 #[tauri::command]
 pub fn generate_bug_report(
     id: String,
@@ -768,20 +802,7 @@ pub fn generate_bug_report(
             .and_then(|value| value.strip_prefix("data:image/png;base64,"))
             .and_then(|value| base64_decode(value).ok());
 
-        let mut env_info = String::new();
-        env_info.push_str(&format!(
-            "SheepStation version: {}\n",
-            env!("CARGO_PKG_VERSION")
-        ));
-        env_info.push_str(&format!("Report issues at: {}/issues\n", PROJECT_REPO_URL));
-        env_info.push_str(&format!("OS: {}\n", std::env::consts::OS));
-        env_info.push_str(&format!("Arch: {}\n", std::env::consts::ARCH));
-        if let Ok(output) = std::process::Command::new("sw_vers").output() {
-            env_info.push_str(&format!(
-                "macOS: {}",
-                String::from_utf8_lossy(&output.stdout)
-            ));
-        }
+        let env_info = bug_report_environment();
         let emulator = find_emulator_binary().ok();
         let home = dirs::home_dir();
         let report = bug_report::Report {

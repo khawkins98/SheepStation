@@ -38,6 +38,7 @@ import {
 } from "../shared/action-errors.ts";
 import { askConfirm, askText, renderConfirmActions } from "../shared/ask.ts";
 import { errorCode, errorMessage } from "../shared/command-error.ts";
+import { copyTextFrom, summaryToast } from "../shared/copy-text.ts";
 import { admissionTimeoutView, startCountdown, transportStatusView, type LaunchQueueState } from "../shared/console-status.ts";
 import { debugEnvStorageKey } from "../shared/debug-env.ts";
 import {
@@ -781,6 +782,7 @@ export function showVmActionsMenu(
     <div class="context-menu__sep"></div>
     ${store.developerToolsEnabled ? `<button class="context-menu__item" data-action="open-inspector" data-id="${escapeAttr(vmId)}">${workspaceIcon("activity", 16)} Inspector</button>` : ""}
     <button class="context-menu__item" data-action="bug-report" data-id="${escapeAttr(vmId)}">${workspaceIcon("bug", 16)} Create Bug Report…</button>
+    <button class="context-menu__item" data-action="copy-bug-summary" data-id="${escapeAttr(vmId)}" title="Copies the app, macOS and Mac details an issue needs. No file paths, logs or pictures.">${workspaceIcon("bug", 16)} Copy Summary</button>
     <div class="context-menu__sep"></div>
     <button class="context-menu__item context-menu__item--danger" data-action="delete" data-id="${escapeAttr(vmId)}" ${hasUnresolvedVolumeOwnership ? "disabled" : ""} title="${hasUnresolvedVolumeOwnership ? "Put back every handed-over volume, then retry or explicitly discard every saved host change before deleting this Mac." : "Deletes this Mac and the disks it owns. Disk images attached from elsewhere are not deleted."}">${workspaceIcon("trash", 16)} Delete</button>
   `;
@@ -1206,6 +1208,14 @@ export async function handleLibraryAction(
         } catch (err) {
           showToast(`Failed to generate report: ${errorMessage(err)}`, "error");
         }
+        return true;
+
+      case "copy-bug-summary":
+        if (!id) {
+          showToast("Select a Mac first to copy its summary.", "info", 4000);
+          return true;
+        }
+        showToast(...summaryToast(await copyTextFrom(invoke<string>("bug_report_summary", { id }))));
         return true;
 
       case "show-acknowledgements":
