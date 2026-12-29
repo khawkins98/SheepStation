@@ -479,7 +479,11 @@ under [Packaging, licences, and limits](#packaging-licences-and-limits).
 (`Contents/Resources/guest-tools/`). It fills every `host`-generated file in place from host inputs:
 `sheepssl-ca-der` (`sheepssl/sheepssl-ca.der`, read-only; the private key is never read),
 `sheepssl-ca-fingerprints`, and `host-timezone` (`SHEEPSTATION-TIMEZONE/1`, recording
-`GMT_OFFSET_SECONDS`, `DST`, and `TZ_NAME` from the host's local timezone). The minimal HFS writer
+`GMT_OFFSET_SECONDS`, `DST`, and `TZ_NAME` from the host's local timezone, then `LATITUDE_SECONDS`
+and `LONGITUDE_SECONDS`, in signed arc seconds with north and east positive). The coordinates are
+those of the zone's reference city in the system's `zone.tab`, not the user's location: Mac OS 9's
+Network Time rejects a zone with no listed city nearby. Both lines are left out when the zone has no
+usable entry, as with UTC. The minimal HFS writer
 ([`guest_tools.rs`](core/src/guest_tools.rs)) writes into the template's preallocated
 single-extent zero placeholders and sets their logical lengths; it never allocates or restructures
 the B-tree, and refuses any file that is not an untouched placeholder. Nothing is mounted on the

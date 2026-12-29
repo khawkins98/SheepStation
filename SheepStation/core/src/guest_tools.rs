@@ -491,6 +491,8 @@ pub struct HostTimezone {
     pub gmt_offset_seconds: i32,
     pub dst: bool,
     pub tz_name: String,
+    /// (latitude, longitude) of the zone's reference city in arc seconds, north and east positive.
+    pub coordinates: Option<(i32, i32)>,
 }
 
 fn sanitize_tz_name(raw: &str) -> String {
@@ -501,6 +503,66 @@ fn sanitize_tz_name(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// One ISO 6709 angle, `+DDMM` or `+DDMMSS` with `degree_digits` degrees, in arc seconds.
+fn arc_seconds(text: &str, degree_digits: usize, max_degrees: i32) -> Option<i32> {
+    let sign = match text.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let digits = &text[1..];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = |range| digits.get(range).and_then(|d: &str| d.parse::<i32>().ok());
+    let degrees = number(0..degree_digits)?;
+    let minutes = number(degree_digits..degree_digits + 2)?;
+    let seconds = match digits.len() - degree_digits {
+        2 => 0,
+        4 => number(degree_digits + 2..degree_digits + 4)?,
+        _ => return None,
+    };
+    let total = degrees * 3600 + minutes * 60 + seconds;
+    (minutes < 60 && seconds < 60 && total <= max_degrees * 3600).then_some(sign * total)
+}
+
+/// The reference city of an IANA zone, from the text of `zone.tab`. `tzdata.zi` names the zone an
+/// alias stands for. Mirrors `make-guest-tools-disc.py` `zone_coordinates`.
+fn zone_coordinates(zone: &str, zone_tab: &str, tzdata_zi: &str) -> Option<(i32, i32)> {
+    let find = |name: &str| {
+        zone_tab.lines().filter(|line| !line.starts_with('#')).find_map(|line| {
+            let mut fields = line.split('\t').skip(1);
+            let position = fields.next()?;
+            (fields.next()? == name).then_some(position)
+        })
+    };
+    let position = find(zone).or_else(|| {
+        tzdata_zi.lines().find_map(|line| {
+            let fields: Vec<&str> = line.split(' ').collect();
+            (fields.len() == 3 && fields[0] == "L" && fields[2] == zone).then(|| find(fields[1]))?
+        })
+    })?;
+    let split = position.rfind(['+', '-']).filter(|&at| at > 0)?;
+    let (latitude, longitude) = position.split_at(split);
+    // Both angles have seconds or neither does: a longitude has one more degree digit.
+    if longitude.len() != latitude.len() + 1 {
+        return None;
+    }
+    Some((arc_seconds(latitude, 2, 90)?, arc_seconds(longitude, 3, 180)?))
+}
+
+/// Coordinates for the zone that `localtime` (normally `/etc/localtime`) links to. The tables are
+/// the ones beside that zone file, so nothing is looked up on a network or from the user's location.
+fn localtime_coordinates(localtime: &Path) -> Option<(i32, i32)> {
+    let target = localtime.parent()?.join(fs::read_link(localtime).ok()?);
+    let (root, zone) = target.to_str()?.rsplit_once("/zoneinfo/")?;
+    let table = |name: &str| {
+        fs::read(Path::new(root).join("zoneinfo").join(name))
+            .map(|raw| String::from_utf8_lossy(&raw).into_owned())
+    };
+    zone_coordinates(zone, &table("zone.tab").ok()?, &table("tzdata.zi").unwrap_or_default())
 }
 
 impl HostTimezone {
@@ -528,24 +590,30 @@ impl HostTimezone {
                 gmt_offset_seconds: tm.tm_gmtoff as i32,
                 dst: tm.tm_isdst > 0,
                 tz_name,
+                // TZ overrides the system zone, so its offset may not belong to that zone's city.
+                coordinates: match std::env::var_os("TZ") {
+                    Some(_) => None,
+                    None => localtime_coordinates(Path::new("/etc/localtime")),
+                },
             })
         }
     }
 }
 
 pub fn timezone_text(tz: Option<&HostTimezone>) -> Vec<u8> {
-    match tz {
-        None => "SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=0\rDST=0\rTZ_NAME=UTC\r"
-            .as_bytes()
-            .to_vec(),
-        Some(tz) => format!(
-            "SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS={}\rDST={}\rTZ_NAME={}\r",
-            tz.gmt_offset_seconds,
-            if tz.dst { 1 } else { 0 },
-            sanitize_tz_name(&tz.tz_name),
-        )
-        .into_bytes(),
+    let Some(tz) = tz else {
+        return b"SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=0\rDST=0\rTZ_NAME=UTC\r".to_vec();
+    };
+    let mut text = format!(
+        "SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS={}\rDST={}\rTZ_NAME={}\r",
+        tz.gmt_offset_seconds,
+        if tz.dst { 1 } else { 0 },
+        sanitize_tz_name(&tz.tz_name),
+    );
+    if let Some((latitude, longitude)) = tz.coordinates {
+        text += &format!("LATITUDE_SECONDS={latitude}\rLONGITUDE_SECONDS={longitude}\r");
     }
+    text.into_bytes()
 }
 
 /// Everything host-specific that goes on the disc: the CA certificate and host timezone.
@@ -3248,6 +3316,7 @@ mod tests {
             gmt_offset_seconds: -28800,
             dst: false,
             tz_name: "PST".into(),
+            coordinates: None,
         }));
         assert_eq!(pst, b"SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=-28800\rDST=0\rTZ_NAME=PST\r");
         assert_eq!(
@@ -3259,12 +3328,26 @@ mod tests {
             gmt_offset_seconds: 7200,
             dst: true,
             tz_name: "CEST".into(),
+            coordinates: None,
         }));
         assert_eq!(cest, b"SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=7200\rDST=1\rTZ_NAME=CEST\r");
         assert_eq!(
             sha256_hex(&cest),
             "c3ff2745e015bbf82c145188cf2abd3c2914c5d301df1da3f45705db3678ae38"
         );
+
+        let berlin = timezone_text(Some(&HostTimezone {
+            gmt_offset_seconds: 3600,
+            dst: false,
+            tz_name: "CET".into(),
+            coordinates: Some((189000, 48120)),
+        }));
+        assert_eq!(
+            berlin,
+            b"SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=3600\rDST=0\rTZ_NAME=CET\r\
+              LATITUDE_SECONDS=189000\rLONGITUDE_SECONDS=48120\r"
+        );
+        assert_eq!(sha256_hex(&berlin), "2a213543921a9007a34ead1cf37a985a3885fc00d99d4b25afa4d5f1dc843c6b");
 
         let fallback = timezone_text(None);
         assert_eq!(fallback, b"SHEEPSTATION-TIMEZONE/1\rGMT_OFFSET_SECONDS=0\rDST=0\rTZ_NAME=UTC\r");
@@ -3273,6 +3356,7 @@ mod tests {
                 gmt_offset_seconds: 0,
                 dst: false,
                 tz_name: "\r\n\u{2603} ".into(),
+                coordinates: None,
             })),
             fallback
         );
@@ -3280,6 +3364,48 @@ mod tests {
             HostInputs::default().fingerprint("host-timezone"),
             Some(sha256_hex(&fallback))
         );
+    }
+
+        #[test]
+    fn zone_coordinates_match_the_disc_builder() {
+        // Same table and cases as test_zone_coordinates in test_make_guest_tools_disc.py.
+        let tab = "# comment\nDE\t+5230+01322\tEurope/Berlin\tmost of Germany\n\
+                   US\t+404251-0740023\tAmerica/New_York\tEastern\nIN\t+2232+08822\tAsia/Kolkata\n\
+                   AQ\t-720041+0023206\tAntarctica/Troll\tTroll\n\
+                   XX\t+5230+0132200\tBad/Mixed\nXX\t+5260+01322\tBad/Minute\n\
+                   XX\t+9001+00000\tBad/Latitude\nXX\t+0000+18001\tBad/Longitude\n\
+                   XX\t5230+01322\tBad/Sign\nXX\t+52\u{0663}0+01322\tBad/Digit\nXX\tBad/Short\n";
+        let zi = "# version\nZ Europe/Berlin 1 - CET\nL Asia/Kolkata Asia/Calcutta\nL Etc/UTC UTC\n";
+        for (zone, expected) in [
+            ("Europe/Berlin", Some((189000, 48120))),
+            ("America/New_York", Some((146571, -266423))),
+            ("Antarctica/Troll", Some((-259241, 9126))),
+            ("Asia/Calcutta", Some((81120, 318120))),
+            ("UTC", None),
+            ("Etc/UTC", None),
+            ("Mars/Olympus", None),
+            ("", None),
+            ("Bad/Mixed", None),
+            ("Bad/Minute", None),
+            ("Bad/Latitude", None),
+            ("Bad/Longitude", None),
+            ("Bad/Sign", None),
+            ("Bad/Digit", None),
+            ("Bad/Short", None),
+        ] {
+            assert_eq!(zone_coordinates(zone, tab, zi), expected, "{zone}");
+        }
+
+        let root = tempdir("zoneinfo");
+        let zoneinfo = root.join("zoneinfo");
+        fs::create_dir_all(&zoneinfo).unwrap();
+        let link = root.join("localtime");
+        assert_eq!(localtime_coordinates(&link), None); // no link
+        std::os::unix::fs::symlink("zoneinfo/Europe/Berlin", &link).unwrap();
+        assert_eq!(localtime_coordinates(&link), None); // no zone.tab
+        fs::write(zoneinfo.join("zone.tab"), tab).unwrap();
+        assert_eq!(localtime_coordinates(&link), Some((189000, 48120))); // no tzdata.zi needed
+        let _ = fs::remove_dir_all(&root);
     }
 
     // ---- a tiny HFS template built in memory (the release builds it with hfsutils) ----
@@ -3803,7 +3929,7 @@ mod tests {
         let out = root.join("out");
         let pst = HostInputs {
             ca_der: Some(fake_ca()),
-            timezone: Some(HostTimezone { gmt_offset_seconds: -28800, dst: false, tz_name: "PST".into() }),
+            timezone: Some(HostTimezone { gmt_offset_seconds: -28800, dst: false, tz_name: "PST".into(), coordinates: None }),
         };
         let d1 = ensure_disc(&tz_bundle, &out, &pst, &HashSet::new()).unwrap();
         assert!(d1.rebuilt);
@@ -3819,7 +3945,7 @@ mod tests {
 
         let cest = HostInputs {
             ca_der: Some(fake_ca()),
-            timezone: Some(HostTimezone { gmt_offset_seconds: 7200, dst: true, tz_name: "CEST".into() }),
+            timezone: Some(HostTimezone { gmt_offset_seconds: 7200, dst: true, tz_name: "CEST".into(), coordinates: None }),
         };
         let held: HashSet<PathBuf> = [d1.path.clone()].into_iter().collect();
         let d2 = ensure_disc(&tz_bundle, &out, &cest, &held).unwrap();
@@ -3827,6 +3953,14 @@ mod tests {
         assert_ne!(d2.path, d1.path);
         assert!(holding_older_disc(Some(&d1.path.to_string_lossy()), &out, Some(&tz_bundle)));
         assert!(!holding_older_disc(Some(&d2.path.to_string_lossy()), &out, Some(&tz_bundle)));
+
+        // The same offset with coordinates is a different disc, so discs made before them rebuild.
+        let mut located = cest.clone();
+        located.timezone.as_mut().unwrap().coordinates = Some((189000, 48120));
+        let d3 = ensure_disc(&tz_bundle, &out, &located, &HashSet::new()).unwrap();
+        assert!(d3.rebuilt);
+        assert_ne!(d3.path, d2.path);
+        assert!(!ensure_disc(&tz_bundle, &out, &located, &HashSet::new()).unwrap().rebuilt);
         let _ = fs::remove_dir_all(&root);
     }
 

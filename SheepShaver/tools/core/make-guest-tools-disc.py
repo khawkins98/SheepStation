@@ -54,6 +54,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -544,17 +545,68 @@ def sanitize_tz_name(raw):
 
 def host_timezone():
     lt = time.localtime()
-    return (int(lt.tm_gmtoff), lt.tm_isdst > 0, lt.tm_zone or "UTC")
+    # TZ overrides the system zone, so its offset may not belong to that zone's city.
+    coordinates = None if "TZ" in os.environ else localtime_coordinates(Path("/etc/localtime"))
+    return (int(lt.tm_gmtoff), lt.tm_isdst > 0, lt.tm_zone or "UTC", coordinates)
 
 
-def timezone_text(gmt_offset_seconds, dst, tz_name):
+def zone_coordinates(zone, zone_tab, tzdata_zi):
+    """(latitude, longitude) of an IANA zone's reference city in arc seconds, or None.
+
+    tzdata_zi names the zone an alias stands for. Mirrors guest_tools.rs zone_coordinates.
+    """
+    positions = {}
+    for line in zone_tab.split("\n"):
+        fields = line.split("\t")
+        if not line.startswith("#") and len(fields) >= 3:
+            positions.setdefault(fields[2], fields[1])
+    if zone not in positions:
+        links = (line.split(" ") for line in tzdata_zi.split("\n"))
+        zone = next((link[1] for link in links
+                     if len(link) == 3 and link[0] == "L" and link[2] == zone), None)
+    position = positions.get(zone, "")
+    match = (re.fullmatch(r"([+-])([0-9]{2})([0-9]{2})()([+-])([0-9]{3})([0-9]{2})()", position)
+             or re.fullmatch(r"([+-])([0-9]{2})([0-9]{2})([0-9]{2})"
+                             r"([+-])([0-9]{3})([0-9]{2})([0-9]{2})", position))
+    if not match:
+        return None
+    result = []
+    for (sign, *angle), limit in ((match.groups()[:4], 90), (match.groups()[4:], 180)):
+        degrees, minutes, seconds = (int(part or 0) for part in angle)
+        total = degrees * 3600 + minutes * 60 + seconds
+        if minutes > 59 or seconds > 59 or total > limit * 3600:
+            return None
+        result.append(-total if sign == "-" else total)
+    return tuple(result)
+
+
+def localtime_coordinates(localtime):
+    """Coordinates for the zone localtime links to, from the tables beside that zone file."""
+    try:
+        root, found, zone = str(localtime.parent / os.readlink(localtime)).rpartition("/zoneinfo/")
+        if not found:
+            return None
+        zoneinfo = Path(root) / "zoneinfo"
+        zone_tab = (zoneinfo / "zone.tab").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    try:
+        tzdata_zi = (zoneinfo / "tzdata.zi").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        tzdata_zi = ""
+    return zone_coordinates(zone, zone_tab, tzdata_zi)
+
+
+def timezone_text(gmt_offset_seconds, dst, tz_name, coordinates=None):
     """The host timezone file, byte-for-byte the same as guest_tools.rs timezone_text."""
     tz = sanitize_tz_name(tz_name)
+    located = "" if coordinates is None else (
+        f"LATITUDE_SECONDS={coordinates[0]}\rLONGITUDE_SECONDS={coordinates[1]}\r")
     return (
         f"SHEEPSTATION-TIMEZONE/1\r"
         f"GMT_OFFSET_SECONDS={int(gmt_offset_seconds)}\r"
         f"DST={1 if dst else 0}\r"
-        f"TZ_NAME={tz}\r"
+        f"TZ_NAME={tz}\r{located}"
     ).encode("ascii")
 
 
