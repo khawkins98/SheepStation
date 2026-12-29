@@ -78,12 +78,15 @@ typedef uint8_t uint8;
 struct rgb_color { uint8 red, green, blue, alpha; };
 struct VidLocals { int saveMode; };
 static rgb_color mac_gamma[256], mac_pal[256], pal_source[256], pal_applied[256];
+static bool pal_known[256];
 static bool IsDirectMode(int mode) { return mode >= 0x84; }
 static int sent;
 static void video_set_palette() { sent++; }
 static void regamma_indexed_palette(const VidLocals *csSave) @BODY@
 #define CHECK(c) if (!(c)) { printf("line %d: %s\n", __LINE__, #c); return 1; }
 int main() {
+    pal_known[7] = pal_known[8] = true;
+    mac_gamma[0] = {9, 9, 9, 0};            // entry 0 was never set by the guest
     pal_source[7] = {200, 100, 50, 0}; mac_pal[7] = pal_applied[7] = {220, 140, 90, 0};
     pal_source[8] = {200, 100, 50, 0}; pal_applied[8] = {220, 140, 90, 0};
     mac_pal[8] = {1, 2, 3, 0};      // restored from a snapshot: source unknown
@@ -92,7 +95,7 @@ int main() {
     CHECK(sent == 0 && mac_pal[7].red == 220);
     regamma_indexed_palette(&indexed);      // fade to black by gamma alone
     CHECK(sent == 1 && mac_pal[7].red == 0 && mac_pal[7].green == 0 && mac_pal[7].blue == 0);
-    CHECK(mac_pal[8].red == 1 && mac_pal[8].blue == 3);
+    CHECK(mac_pal[8].red == 1 && mac_pal[8].blue == 3 && mac_pal[0].red == 0);
     for (int i = 0; i < 256; i++) mac_gamma[i] = {(uint8)i, (uint8)i, (uint8)i, 0};
     regamma_indexed_palette(&indexed);      // and back
     CHECK(mac_pal[7].red == 200 && mac_pal[7].green == 100 && mac_pal[7].blue == 50);
@@ -161,6 +164,17 @@ class GammaTable(unittest.TestCase):
     def test_gamma_change_alone_reaches_an_indexed_palette(self):
         r = run_harness(braced('video.cpp', 'regamma_indexed_palette'), REGAMMA)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_set_entries_records_each_color_before_and_after_gamma(self):
+        """Indexed and sequential forms alike, or a gamma-only fade skips their entries."""
+        text = (SRC / 'video.cpp').read_text(errors='replace')
+        arm = text[text.index('// Set palette\n'):text.index('case cscSetGamma: {')]
+        for branch in (arm[:arm.index('// Sequential')], arm[arm.index('// Sequential'):]):
+            order = [branch.index(t) for t in (
+                'luminanceMapping', 'pal_source[entry].red = red;', 'pal_source[entry].green = green;',
+                'pal_source[entry].blue = blue;', 'if (do_gamma)', '(*d_pal).blue = blue;',
+                'pal_applied[entry] = *d_pal;', 'pal_known[entry] = true;')]
+            self.assertEqual(order, sorted(order))
 
     def test_curve_covers_every_depth_and_ramp_only_direct_ones(self):
         r = run_harness(braced('SDL/video_sdl3.cpp', 'apply_gamma_ramp_locked'), SELECT)

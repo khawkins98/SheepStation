@@ -1010,6 +1010,7 @@ static int16 gamma_table_unresolved(VidLocals *csSave)
 // only the result, so a gamma change alone could not reach an indexed screen (#314).
 static rgb_color pal_source[256];
 static rgb_color pal_applied[256];
+static bool pal_known[256];	// the guest has set this entry
 
 static void regamma_indexed_palette(const VidLocals *csSave)
 {
@@ -1017,9 +1018,9 @@ static void regamma_indexed_palette(const VidLocals *csSave)
 		return;
 	for (int i = 0; i < 256; i++) {
 		rgb_color &pal = mac_pal[i];
-		// A snapshot restore replaces mac_pal without its source colors. Leave such an
-		// entry until the guest sets it again.
-		if (pal.red != pal_applied[i].red || pal.green != pal_applied[i].green ||
+		// Leave an entry the guest never set, and one a snapshot restore replaced
+		// without its source color, until the guest sets it.
+		if (!pal_known[i] || pal.red != pal_applied[i].red || pal.green != pal_applied[i].green ||
 		    pal.blue != pal_applied[i].blue)
 			continue;
 		pal.red = mac_gamma[pal_source[i].red].red;
@@ -1463,6 +1464,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					(*d_pal).green = green;
 					(*d_pal).blue = blue;
 					pal_applied[entry] = *d_pal;
+					pal_known[entry] = true;
 					s_pal += 8;
 				}
 			} else {						// Sequential
@@ -1486,6 +1488,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 					(*d_pal).green = green;
 					(*d_pal).blue = blue;
 					pal_applied[entry] = *d_pal;
+					pal_known[entry] = true;
 					d_pal++;
 					s_pal += 8;
 				}

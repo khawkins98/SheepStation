@@ -6542,8 +6542,8 @@ void SDL_monitor_desc::set_palette(uint8 *pal, int num_in)
 		p++;
 	}
 
-	// Recalculate pixel color expansion map
-	if (!IsDirectMode(mode)) {
+	// Recalculate pixel color expansion map. A failed reopen leaves no driver.
+	if (!IsDirectMode(mode) && drv && drv->s) {
 		for (int i=0; i<256; i++) {
 			int c = i % num_in; // If there are less than 256 colors, we repeat the first entries (this makes color expansion easier)
 			ExpandMap[i] = SDL_MapRGB(SDL_GetPixelFormatDetails(drv->s->format), NULL, pal[c*3+0], pal[c*3+1], pal[c*3+2]);
