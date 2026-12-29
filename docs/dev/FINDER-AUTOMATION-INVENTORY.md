@@ -369,7 +369,7 @@ extend the original inventory. A refusal before Open and a timeout after
 undelivered Open are different outcomes. The former must leave the input
 sink untouched. The latter must reject a stale success witness.
 
-The following records name the revision of the caller or test. Live runs
+The following records name the revision of the caller or test. Except where indicated, live runs
 used the rebuilt `d7321a484` engine, Mac OS 9.2.2, v02.28 and private media.
 Native runners used shared-memory console input without Guest Agent requests
 or RFB. Some slot templates still print the retired VNC preference. VM-on
@@ -387,7 +387,7 @@ a live pair. Names below omit the `SheepShaver/e2e/run_` prefix.
 
 | Caller | Injected control | Independent outcome or limit |
 |---|---|---|
-| appleworks_smoke, apps_922, mixedmode_live_922, isa_conformance | Unrelated modal on the AppleWorks folder and application, SimpleText, Sound, MixedMode and ISA. The plain SimpleText path lacks the qualified veto. | Prior editor save, SimpleText file, Sound pixels and MixedMode journal. ISA requires both execution passes separately. |
+| appleworks_smoke, apps_922, mixedmode_live_922, isa_conformance | Unrelated modal on the AppleWorks folder and application, SimpleText, Sound, MixedMode and ISA. The plain SimpleText path lacks the qualified veto. | Prior editor save, SimpleText file, Sound pixels and MixedMode journal. Both ISA execution passes are recorded below. |
 | carbonlib_install, powerbook_battery_check, newworld_922_coexistence | Modal on opening CarbonLib media and installer, Energy Saver, System Profiler or desktop selection. | PowerBook reset and renders are recorded above. The CarbonLib custom panel and coexistence need separate live proof. |
 | siliconsheep_exchange_disk, siliconsheep_shared_folder | Modal at the volume or source before selection or between selection and Open within the qualified scope. | These are the Python routes. The WebView copy below exercises a different caller. |
 | siliconsheep_install, siliconsheep_optical, native_atapi_install | Missing volume, optical window, Utilities and Drive Setup through the plain installer wrapper. | Retries expire. This does not exclude a same-title HDD. The earlier native ATAPI lifecycle includes an ISO-free reboot. |
@@ -396,6 +396,15 @@ a live pair. Names below omit the `SheepShaver/e2e/run_` prefix.
 | input_ux_922, native_gestures_922, guest_layout_fidelity | Modal before InputUx, BgDialog and GuestGesture. Layout retains stopped-disk filename controls. | Physical key output, gesture and 8.6 layout evidence remain in the original runs. |
 
 #### Paired launch and result checks
+
+* At `9e4077b89`, `run_isa_conformance.py` on
+  `newworld-native-product-v0228`, VM-on, the productivity 9.2.2 disk
+  and a fresh TestOut volume passed six capsules in both the JIT and
+  interpreter-range journals. `run_newworld_persistence.py` used its
+  separate `newworld-e2e` baseline, 9.2.1, ROM v02.27, hybrid policy
+  with VM off in both architecture receipts, iso-921 and a private
+  combined ATA disk. SimpleText reopened NSPersist381 after authentic
+  shutdown and the guest edit survived the same-artifact reboot.
 
 * Packaged WebView `openFromFinder` at `8b1475b29` uses SDL3 in the imported
   desktop profile, VM-on, with Software Update disabled on a private
@@ -483,6 +492,7 @@ stopped library forks. No selection queries run inside the scored interval.
 | tools/guest-testbench/run_opengl_correctness_922, `733ff98ee` | Injected modal on both launch modes. Apple reference forbids bridge activity for the whole boot. | Apple indexed passed, including stopped output and shutdown. Hosted indexed at `1956439c5` passed 19 swaps and zero rejects with CVA on. |
 | tools/api-compat/run_eventmgr_live_922, `733ff98ee` | Unrelated modal and typing-time title. | Both captures passed the repeatability check. |
 | tools/api-compat/run_filemgr_live_922, `733ff98ee` | Modal and stale event at the same Open boundary. | Both dual-fork captures passed repeatability. |
+| tools/api-compat/run_sound_live_922, `deb9e4025` | Modal and stale title at dispatch. | Two channel and callback journals passed repeatability. |
 | tools/api-compat/run_gl_live_922, `deb9e4025` | Unrelated modal, pre-Open summary and fallback bridge veto. | Both Apple and hosted routes repeated twice. Guest comparison passed. Hardware remains unmeasured under #290. |
 
 ### Inspection and supporting interfaces
