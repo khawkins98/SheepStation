@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The guest headers SheepStation-Apps vendors match their manifest and the engine.
 
-These two headers are a contract across repositories: Apps carries byte-identical copies and
+These headers are a contract across repositories: Apps carries byte-identical copies and
 checks them against its copy of shared-headers.json, so an edit here without a manifest update
 would leave the two repositories disagreeing silently.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 SHAVER = Path(__file__).resolve().parents[2]
 LAUNCHER = SHAVER / "tools" / "guest-tools-launcher"
 MANIFEST = LAUNCHER / "shared-headers.json"
-HEADERS = ("gt_host_guard.h", "guest_tools_common.h")
+HEADERS = ("gt_host_guard.h", "guest_tools_common.h", "restart_request.h")
 
 # emul_op.h and xlowmem.h are the engine's own definitions, compiled rather than parsed.
 ENGINE_CONTRACT = """
