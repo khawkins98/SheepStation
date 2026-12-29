@@ -239,7 +239,7 @@ async function confirmRestore(id: string, snapshot: SnapshotSummary, opener?: HT
       opener,
       busy: () => store.storageBusy,
       body: `<p>This Mac's disks have changed since it was suspended at ${time}. Resuming puts the disks back to how they were then. Files added or changed since are lost and cannot be recovered.</p>
-        <p class="ss-text-muted">To keep the newer changes, choose Cancel, then delete the <strong>Suspended</strong> snapshot. This Mac then starts up normally, without the apps and documents that were open when you suspended it.</p>`,
+        <p class="ss-text-muted">Files you still have on this computer can be added again after resuming. To keep the newer changes instead, choose Cancel, then delete the <strong>Suspended</strong> snapshot. This Mac then starts up normally, without the apps and documents that were open when you suspended it.</p>`,
     });
   }
   return askConfirm({

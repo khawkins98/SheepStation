@@ -256,7 +256,8 @@ the entire running machine state (memory, open apps, and disk):
   pane): saves an immutable point-in-time snapshot you can restore later while shut down. Restoring
   one puts the Mac's disks back as they were too, so anything saved since then is lost.
 - **Suspend & Close** (**Machine → Suspend & Close**): saves the running Mac and closes its window
-  so **Resume** picks up right where you left off.
+  so **Resume** picks up right where you left off. Add files to its Work Disk before you suspend or
+  after you resume: Resume puts the disks back as they were.
 - **Finder Hibernate:** after installing **Finder Hibernate Menu** from Guest Tools, choose
   **Special → Hibernate** inside Mac OS 9 to suspend straight from the Finder.
 

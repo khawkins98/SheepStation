@@ -17,9 +17,10 @@ export interface RunningSnapshotAction {
 export interface SnapshotRowView {
   id: string;
   title: string;
-  timestamp: string;
   meta: string;
   canRestore: boolean;
+  /** The suspended session is resumed, not gone back to: it is the same action as the main button. */
+  restoreLabel: "Resume" | "Restore";
   restoreTitle: string;
   canDelete: boolean;
 }
@@ -61,12 +62,6 @@ export function formatSnapshotRam(ramSizeBytes: number): string {
   return `${mib} MB RAM`;
 }
 
-export function shortSnapshotDigest(snapshotDigest: string): string {
-  const trimmed = snapshotDigest.trim().toLowerCase();
-  if (!trimmed) return "unknown";
-  return trimmed.slice(0, 12);
-}
-
 export function snapshotDisplayTitle(snapshot: SnapshotSummary): string {
   const named = snapshot.name?.trim();
   if (named) return named;
@@ -77,13 +72,9 @@ export function snapshotDisplayTitle(snapshot: SnapshotSummary): string {
 }
 
 export function snapshotMetaLine(snapshot: SnapshotSummary): string {
-  const parts = [
-    formatSnapshotRam(snapshot.ramSizeBytes),
-    `Digest ${shortSnapshotDigest(snapshot.snapshotDigest)}`,
-  ];
-  if (snapshot.romVersion.trim()) {
-    parts.push(`ROM ${snapshot.romVersion.trim()}`);
-  }
+  // An unnamed snapshot already shows its time as the title.
+  const parts = snapshot.name?.trim() ? [formatSnapshotTimestamp(snapshot.createdUnixMs)] : [];
+  parts.push(formatSnapshotRam(snapshot.ramSizeBytes));
   if (snapshot.writableDiskCount > 0) {
     parts.push(
       snapshot.writableDiskCount === 1
@@ -120,13 +111,15 @@ export function snapshotRowView(
     ? "Another snapshot action is in progress for this Mac."
     : options.isRunning
       ? "Shut down or suspend this Mac before restoring a snapshot."
-      : "Restore this Mac from this snapshot.";
+      : isSuspendedSnapshot(snapshot)
+        ? "Continue where you left off."
+        : "Restore this Mac from this snapshot.";
   return {
     id: snapshot.id,
     title: snapshotDisplayTitle(snapshot),
-    timestamp: formatSnapshotTimestamp(snapshot.createdUnixMs),
     meta: snapshotMetaLine(snapshot),
     canRestore,
+    restoreLabel: isSuspendedSnapshot(snapshot) ? "Resume" : "Restore",
     restoreTitle,
     canDelete: !options.isBusy,
   };
@@ -290,14 +283,14 @@ export function renderSnapshotsSection(options: {
         <li class="snapshot-row" data-snapshot-id="${snapIdAttr}">
           <div class="snapshot-row__info">
             <div class="snapshot-row__title">${escapeHtml(row.title)}</div>
-            <div class="snapshot-row__meta ss-text-muted">${escapeHtml(row.timestamp)} · ${escapeHtml(row.meta)}</div>
+            <div class="snapshot-row__meta ss-text-muted">${escapeHtml(row.meta)}</div>
           </div>
           <div class="snapshot-row__actions">
             <button class="btn btn-secondary btn-sm"
                     data-action="restore-snapshot"
                     data-id="${idAttr}"
                     data-snapshot-id="${snapIdAttr}"
-                    title="${escapeAttr(row.restoreTitle)}"${row.canRestore ? "" : " disabled"}>Restore</button>
+                    title="${escapeAttr(row.restoreTitle)}"${row.canRestore ? "" : " disabled"}>${row.restoreLabel}</button>
             <button class="btn btn-secondary btn-sm btn-danger-hover"
                     data-action="delete-snapshot"
                     data-id="${idAttr}"

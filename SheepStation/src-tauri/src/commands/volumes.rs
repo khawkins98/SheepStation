@@ -986,6 +986,32 @@ pub async fn drop_files_on_volume(
     result.map_err(crate::error::CommandError::from)
 }
 
+/// Why the host must not change this Mac's disks right now, or None.
+///
+/// Resuming a suspended Mac puts its disks back to the suspend, so anything written in between
+/// would be thrown away. Stop it here, where nothing has been lost yet; the question Resume asks
+/// comes too late to keep both. A running Mac can still have an old suspended session on file
+/// (it was started from another snapshot), and that must not block its disks.
+pub(crate) fn suspended_refusal(
+    state: &AppState,
+    id: &str,
+    path: &str,
+) -> Result<Option<volumes::VolumeActionResult>, String> {
+    let running = state.running.lock().map_err(|e| e.to_string())?.contains_key(id);
+    if running || !snapshots::has_suspended_snapshot(&snapshots::snapshots_root(&vm::vm_dir_for(id)))? {
+        return Ok(None);
+    }
+    Ok(Some(volumes::VolumeActionResult {
+        ok: false,
+        // Not a failure: the message says what to do, like any other "in use" answer.
+        busy: true,
+        outcome: volumes::OUTCOME_REFUSED_BUSY.to_string(),
+        path: path.to_string(),
+        message: "This Mac is suspended, and Resume would undo changes made to its disks now. Resume it first, then try again. To start fresh instead, delete its Suspended snapshot.".to_string(),
+        ..Default::default()
+    }))
+}
+
 pub(crate) fn drop_files_on_volume_for_state(
     id: &str,
     path: &str,
@@ -1003,6 +1029,9 @@ pub(crate) fn drop_files_on_volume_for_state(
         // The manifest may have entered retained recovery while this direct command waited for
         // the storage lock. Recheck at the mutation boundary, independent of UI button state.
         ensure_drop_allowed(&vm::find_writable_volume(&vm::get_profile(id)?, path)?)?;
+        if let Some(refusal) = suspended_refusal(state, id, path)? {
+            return Ok(refusal);
+        }
         // The whole drop is staged into one folder first, WITH resource forks, and then
         // handed to the native HFS+ copier in a single pass. That is what makes a classic Mac
         // application survive the trip: `ditto --rsrc --extattr` preserves
@@ -1244,6 +1273,9 @@ pub(crate) fn hand_over_volume_for_state(
     }
     volumes::require_host_hfs_tools()?;
     with_volume_host_access_lease(state, id, || {
+        if let Some(refusal) = suspended_refusal(state, id, path)? {
+            return Ok(refusal);
+        }
         let folder = vm::vm_dir_for(id)
             .join("handover")
             .join(vm::handover_folder_name(&record));
@@ -1531,12 +1563,9 @@ pub(crate) fn put_volume_back_for_state(
             None => volumes::VolumeActionResult::offline(path),
         };
         if result.ok {
-            result.message = format!(
-                "'{}' is back on the Mac ({} items written, {} removed).",
-                record.label,
-                written.len(),
-                plan.delete_files.len() + plan.delete_directories.len()
-            );
+            // No counts: they include folders and files the Finder hides, so they never match what
+            // the user sees.
+            result.message = format!("'{}' is back on the Mac.", record.label);
         }
         result.volume_name = record.label.clone();
         result.files = written;
