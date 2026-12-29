@@ -682,13 +682,22 @@ def test_navigator_finder_steps_read_foreground_qualified_snapshots(monkeypatch,
                         lambda d, **_kw: events.append(("close", d)))
     monkeypatch.setattr(lane.finder_mod, "open_item",
                         lambda d, c, **kw: events.append(("open", d, c, kw["parent_title"])))
-    monkeypatch.setattr(lane.nf, "chord", lambda *_a, **_kw: None)
-    monkeypatch.setattr(lane.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(lane.waits, "wait_for_app_event", lambda *_a, **_kw: None)
-    runner = SimpleNamespace(dump_dir=tmp_path, log_text=lambda: "",
+
+    def dispatch(driver, name, *, parent_title, cursor, **kw):
+        assert driver == "qualified-driver"
+        assert name == "Netscape Communicator"
+        assert parent_title == lane.BROWSERS["navigator"][0][-1]
+        return cursor()
+
+    monkeypatch.setattr(lane.finder_mod, "dispatch_open", dispatch)
+    cursors = []
+    monkeypatch.setattr(lane.waits, "wait_for_app_event", lambda *_a, **kw: cursors.append(kw["cursor"]))
+    runner = SimpleNamespace(dump_dir=tmp_path, log_text=lambda: "[APP] stale\n",
                              extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"})
-    vnc = SimpleNamespace(type_text=lambda *_a, **_kw: None)
+    releases = []
+    vnc = SimpleNamespace(key_up=releases.append)
     lane._launch_browser(runner, vnc, ordinary, tmp_path, "navigator", pipeline)
+    assert cursors == [1] and releases == ["super"]
     assert built == [(True, pipeline)]
     components = lane.BROWSERS["navigator"][0]
     assert events == [("close", "qualified-driver")] + [

@@ -3,29 +3,32 @@
 Attaches read-only to a running emulator via:
   - ``--rpc <socket>`` (C2.0 ``RPC_METHOD_UI_SNAPSHOT``, ``id=17``)
   - ``--dump-dir <dir>`` (``NS_UI_DUMP_DIR`` file-poll handshake)
-  - ``--slot <slot_dir>`` (resolves ``lease`` -> ``rundir`` -> RPC/dump-dir/VNC)
+  - ``--slot <slot_dir>`` (resolves ``lease`` -> ``rundir`` -> RPC/dump-dir)
 or reads offline artifacts via ``--snapshot-json <path>`` and ``--screenshot <path>``.
 
 Prints ``uidump.Snapshot.render()`` plus a ``MenuBar`` / ``submenus`` summary,
 and optionally writes an annotated PNG overlay (``--out <path.png>``) showing
 color-coded windows, control states (actionable/disabled/hidden), and live
-``MenuBar`` title bounds. Strictly read-only: never injects VNC input, never
-mutates guest state, and never signals or kills processes.
+``MenuBar`` title bounds. No input injection. Explicit foreground and
+selection queries run guest code and may affect the state being observed.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import shlex
+import time
 import sys
 import tempfile
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import newworld, rpc, session, uidump
+from . import newworld, process_census, rpc, session, uidump
 from .vnc import Vnc, map_display_axis
 
 
@@ -261,6 +264,11 @@ def item_label(item: uidump.Item) -> str:
     return f"[{item.index}] {item.type or 'item'} {text!r} ({state_tag})"
 
 
+def _availability(entry: dict) -> str:
+    enabled = entry.get("enabled")
+    return " (enabled)" if enabled is True else " (disabled)" if enabled is False else " (unknown)"
+
+
 def format_menu_bar_summary(snap: uidump.Snapshot) -> str:
     """Format raw ``menuBar`` / ``submenus`` details when present in ``snap``."""
     mb = _extract_menu_bar_dict(snap)
@@ -280,7 +288,7 @@ def format_menu_bar_summary(snap: uidump.Snapshot) -> str:
         right_s = str(bound.right) if bound.right is not None else "?"
         w_s = str(bound.width) if bound.width is not None else "?"
         h_s = str(bound.height) if bound.height is not None else "?"
-        dis = " (disabled)" if not bound.enabled else ""
+        dis = _availability(raw_menus[idx] if idx < len(raw_menus) else {})
         role_s = f" role={bound.role}" if bound.role else ""
         lines.append(
             f"  Menu[{bound.menu_id}] {_ascii_safe_label(bound.title)!r} "
@@ -292,7 +300,7 @@ def format_menu_bar_summary(snap: uidump.Snapshot) -> str:
                 continue
             cmd = f" Cmd-{it['cmdKey']}" if it.get("cmdKey") else ""
             sub = f" -> submenu={it['submenu']}" if it.get("submenu") is not None else ""
-            it_dis = " (disabled)" if not it.get("enabled", True) else ""
+            it_dis = _availability(it)
             lines.append(
                 f"      - [{it.get('index', '?')}] {_ascii_safe_label(str(it.get('text', '')))!r}{cmd}{sub}{it_dis}"
             )
@@ -302,7 +310,7 @@ def format_menu_bar_summary(snap: uidump.Snapshot) -> str:
         for sm in raw_submenus:
             if not isinstance(sm, dict):
                 continue
-            dis = " (disabled)" if not sm.get("enabled", True) else ""
+            dis = _availability(sm)
             items = sm.get("items") if isinstance(sm.get("items"), list) else []
             lines.append(
                 f"  Submenu[{sm.get('id', '?')}] {_ascii_safe_label(str(sm.get('title', '')))!r} "
@@ -314,7 +322,7 @@ def format_menu_bar_summary(snap: uidump.Snapshot) -> str:
                     continue
                 cmd = f" Cmd-{it['cmdKey']}" if it.get("cmdKey") else ""
                 sub = f" -> submenu={it['submenu']}" if it.get("submenu") is not None else ""
-                it_dis = " (disabled)" if not it.get("enabled", True) else ""
+                it_dis = _availability(it)
                 lines.append(
                     f"      - [{it.get('index', '?')}] {_ascii_safe_label(str(it.get('text', '')))!r}{cmd}{sub}{it_dis}"
                 )
@@ -517,7 +525,7 @@ def _parse_env_tokens(env_line: str) -> dict[str, str]:
 
 
 def resolve_slot_endpoints(slot_or_rundir: Path) -> dict[str, Any]:
-    """Resolve read-only RPC socket, dump_dir, and VNC port from a slot or run dir."""
+    """Resolve read-only RPC socket and dump_dir from a slot or run dir."""
     target = Path(slot_or_rundir)
     lease_path = target / "lease"
     run_dir: Path | None = None
@@ -541,13 +549,6 @@ def resolve_slot_endpoints(slot_or_rundir: Path) -> dict[str, Any]:
     if boot_log.is_file():
         rpc_socket = rpc.socket_path_from_log(boot_log.read_text(errors="replace"))
 
-    vnc_port: int | None = None
-    prefs_path = run_dir / "prefs"
-    if prefs_path.is_file():
-        raw_port = newworld.pref_value(prefs_path, "vncport")
-        if raw_port and raw_port.isdigit() and int(raw_port) > 0:
-            vnc_port = int(raw_port)
-
     dump_dir: Path | None = None
     launch_path = run_dir / "launch"
     if launch_path.is_file():
@@ -564,27 +565,135 @@ def resolve_slot_endpoints(slot_or_rundir: Path) -> dict[str, Any]:
         "run_dir": run_dir,
         "rpc_socket": rpc_socket,
         "dump_dir": dump_dir,
-        "vnc_port": vnc_port,
+
     }
 
 
-def fetch_snapshot_from_rpc(
-    socket_path: Path,
-    *,
-    timeout: float = 5.0,
-    rpc_connect: Callable[[Path, float], Any] = rpc.RpcClient.connect,
-) -> uidump.Snapshot:
-    """Read one UI snapshot via ``RPC_METHOD_UI_SNAPSHOT`` (``id=17``) and close."""
+def _live_slot(run_dir: Path) -> session.LifecycleLeaseIdentity:
+    """Attach to the published wrapper's process tree, never infer its PID from a log."""
+    path = run_dir.parents[1] / "lease"
+    lease = newworld.key_value_file(path)
+    if not lease.get("label") or not lease.get("binary"):
+        raise InspectError("missing slot label or binary")
+    identity = session.lifecycle_lease_identity(
+        path, invocation_pid=int(lease["wrapper_pid"]), invocation_start=int(lease["start"]),
+        expected_binary=Path(lease["binary"]), expected_label=lease["label"],
+        processes=session._host_processes())
+    if identity.run_dir.resolve() != run_dir.resolve():
+        raise InspectError("stale slot run directory")
+    return identity
+
+
+def inspection_record(snap: uidump.Snapshot, *, source: str = "offline") -> dict:
+    """Retain the original evidence, including absent fields, alongside derived facts."""
+    raw = snap.raw
+    front = snap.front_window() if type(snap.front_index) is int else None
+    if front and front.index != snap.front_index:
+        front = None
+    focused = []
+    if front and front.active is True and front.visible is True and front.is_dialog is True:
+        focused = [item.index for item in front.items
+                   if item.live_state == "live" and item.live and item.live.source == "TERecord"
+                   and item.live.focused is True and item.hidden is not True]
+    owner = snap.foreground_process
+    return {
+        "schema": "inspection-v1",
+        "source": source, "read_at_ns": time.time_ns(),
+        "confidence": "recorded" if source == "offline" else "host-observed",
+        "snapshot": raw,
+        "windows_status": "observed" if "windows" in raw else "unavailable",
+        "menus_status": "observed" if isinstance(raw.get("menuBar", {}).get("menus"), list)
+                        else "unavailable",
+        "front_window": ({key: front._d.get(key) for key in
+                          ("index", "title", "active", "visible", "isDialog", "suspect")}
+                         if front else None),
+        "focused_item": focused[0] if len(focused) == 1 else None,
+        "front_app": bytes.fromhex(owner.name_hex).decode("mac_roman") if owner else None,
+        "ownership": "qualified" if owner else "unavailable",
+        "selection": {"status": "unavailable", "detail": "not requested", "items": None},
+        "frame": {"status": "unavailable", "detail": "not requested"},
+    }
+
+
+def _sample(client, foreground: bool, timeout: float) -> tuple[uidump.Snapshot, dict]:
+    if not foreground:
+        snap = session.RpcMailboxSnapshotTransport(client).snapshot(timeout=timeout)
+        return snap, inspection_record(snap, source="rpc")
+    nonce = secrets.token_hex(8)
+    raw = client.ui_snapshot(nonce=nonce, ownership="foreground-v1", backends=["A"], screenshot=False)
+    snap = uidump.Snapshot(raw)
+    try:
+        snap.foreground_process = uidump.validate_foreground(raw, nonce)
+    except (process_census.CensusUnmeasured, uidump.ForegroundBudgetExpired) as exc:
+        # Keep the refused sample for diagnosis. Its geometry has no process authority.
+        record = inspection_record(snap, source="foreground-v1")
+        record["ownership_reason"] = str(exc)
+        record["confidence"] = "unqualified"
+        return snap, record
+    return snap, inspection_record(snap, source="foreground-v1")
+
+
+def inspect_rpc(client: rpc.RpcClient, *, out: Path | None = None, foreground: bool = False,
+                selection: bool = False, timeout: float = 5.0) -> dict:
+    """Sample one existing connection. Never acquire control, reconnect or activate Finder."""
+    if out is None:
+        _, record = _sample(client, foreground, timeout)
+    else:
+        console = session.attach_console(client, timeout=timeout, expected_peer_pid=client.peer_pid())
+        try:
+            with tempfile.TemporaryDirectory(prefix="sse2e-inspect-") as tmp:
+                frame = Path(tmp) / "frame.png"
+                # Bracket the UI walk. A single frame can't detect a resize or generation
+                # change during the walk, even when both modes have the same dimensions.
+                console.capture(frame)
+                binding = console.session_binding()
+                snap, record = _sample(client, foreground, timeout)
+                console.capture(frame, expected_binding=binding)
+                screen = snap.raw.get("screen", {})
+                if binding.canvas_size != (screen.get("width"), screen.get("height")):
+                    raise InspectError("snapshot and native frame geometry disagree")
+                record["frame"] = {"status": "observed", "source": "native", "read_at_ns": time.time_ns(),
+                                   "generation": binding.generation, "path": str(out)}
+                annotate_screenshot(frame, snap, out)
+        except rpc.RpcError as exc:
+            raise InspectError(f"native inspection refused or unavailable (requires console owner): {exc}") from exc
+        finally:
+            console.close()
+    if selection:
+        # The verdict boundary examines the outer mapping. Keep this envelope
+        # diagnostic-only even when the optional request is unavailable.
+        record["trust"] = rpc.GUEST_AGENT_TRUST
+        if foreground and record["ownership"] != "qualified":
+            record["selection"]["detail"] = "skipped after foreground refusal"
+            return record
+        record["confidence"] = "mixed"
+        # Deliberately last. Finder can run while answering even with another app in front.
+        started = time.monotonic_ns()
+        try:
+            result = asdict(client.guest_agent_get_finder_selection())
+        except (rpc.RpcError, OSError, ValueError) as exc:
+            result = {"status": "unavailable", "items": None, "detail": str(exc)}
+        result.update(source="guest-agent", trust=rpc.GUEST_AGENT_TRUST, read_at_ns=time.time_ns(),
+                      elapsed_ns=time.monotonic_ns() - started)
+        record["selection"] = result
+    return record
+
+
+def render_record(record: dict) -> str:
+    summary = {k: v for k, v in record.items() if k not in ("snapshot", "schema")}
+    details = [f"{key}: {value!r}" if value is not None else f"{key}: unavailable"
+               for key, value in summary.items()]
+    return "\n".join(details) + "\n\n" + render_inspection(uidump.Snapshot(record["snapshot"]))
+
+
+def fetch_snapshot_from_rpc(socket_path: Path, *, timeout: float = 5.0,
+                            rpc_connect: Callable = rpc.RpcClient.connect) -> uidump.Snapshot:
+    """Compatibility wrapper for plain snapshot consumers."""
     client = rpc_connect(Path(socket_path), timeout)
     try:
-        transport = session.RpcMailboxSnapshotTransport(
-            client, method_id=session.METHOD_UI_SNAPSHOT
-        )
-        return transport.snapshot(timeout=timeout)
+        return _sample(client, False, timeout)[0]
     finally:
-        close_fn = getattr(client, "close", None)
-        if callable(close_fn):
-            close_fn()
+        client.close()
 
 
 def fetch_snapshot_from_dump_dir(dump_dir: Path, *, timeout: float = 5.0) -> uidump.Snapshot:
@@ -616,6 +725,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m sse2e.inspect_ui",
         description="Read-only live/offline developer UI snapshot & overlay inspector.",
     )
+    p.add_argument("--json", action="store_true", help="Emit inspection-v1 JSON.")
+    p.add_argument("--foreground", action="store_true", help="Request qualified Process Manager ownership via RPC.")
+    p.add_argument("--selection", action="store_true", help="Query cooperative Finder selection last (may affect focus).")
     source = p.add_mutually_exclusive_group()
     source.add_argument(
         "--snapshot-json",
@@ -651,7 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--vnc-port",
         type=int,
         default=None,
-        help="VNC port when capturing live screenshot for --out (overrides slot prefs).",
+        help="Explicit legacy VNC capture instead of native SHM for --out.",
     )
     p.add_argument(
         "--out",
@@ -677,70 +789,74 @@ def main(
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    vnc_port = args.vnc_port
-    snap: uidump.Snapshot
     try:
-        if args.snapshot_json is not None:
-            raw = json.loads(Path(args.snapshot_json).read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                raise InspectError("snapshot JSON root must be a JSON object")
-            snap = uidump.Snapshot(raw)
-        elif args.rpc is not None:
-            snap = fetch_snapshot_from_rpc(args.rpc, timeout=args.timeout, rpc_connect=rpc_connect)
-        elif args.dump_dir is not None:
-            snap = fetch_snapshot_from_dump_dir(args.dump_dir, timeout=args.timeout)
-        elif args.slot is not None:
-            ep = resolve_slot_endpoints(args.slot)
-            if vnc_port is None:
-                vnc_port = ep["vnc_port"]
-            rpc_sock = ep["rpc_socket"]
-            dump_dir = ep["dump_dir"]
-            if rpc_sock is not None and rpc_sock.exists():
-                snap = fetch_snapshot_from_rpc(
-                    rpc_sock, timeout=args.timeout, rpc_connect=rpc_connect
-                )
-            elif dump_dir is not None:
-                snap = fetch_snapshot_from_dump_dir(dump_dir, timeout=args.timeout)
-            elif rpc_sock is not None:
-                snap = fetch_snapshot_from_rpc(
-                    rpc_sock, timeout=args.timeout, rpc_connect=rpc_connect
-                )
-            else:
-                raise InspectError(
-                    f"slot {args.slot} announced neither an RPC socket nor NS_UI_DUMP_DIR"
-                )
-        else:
-            parser.print_usage(sys.stderr)
-            print(
-                "error: specify one of --snapshot-json, --rpc, --dump-dir, or --slot",
-                file=sys.stderr,
-            )
-            return 2
-
-        print(render_inspection(snap))
-
-        if args.out is not None:
-            if args.screenshot is not None:
-                annotate_screenshot(args.screenshot, snap, args.out)
-            elif vnc_port is not None:
-                with tempfile.TemporaryDirectory(prefix="sse2e-inspect-vnc-") as tmp_dir:
-                    frame_path = Path(tmp_dir) / "frame.png"
-                    capture_vnc_frame(
-                        vnc_port,
-                        frame_path,
-                        host=args.vnc_host,
-                        vnc_factory=vnc_factory,
-                    )
-                    annotate_screenshot(frame_path, snap, args.out)
-            else:
-                print(
-                    "error: --out requires --screenshot or a live --vnc-port / --slot with vncport",
-                    file=sys.stderr,
-                )
-                return 2
-    except (InspectError, OSError, ValueError, TimeoutError, RuntimeError, rpc.RpcError) as exc:
+        with ExitStack() as stack:
+            return _run(args, parser, rpc_connect, vnc_factory, stack)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+
+def _run(args, parser, rpc_connect, vnc_factory, stack: ExitStack) -> int:
+    rpc_path, dump_dir = args.rpc, args.dump_dir
+    identity = None
+    if args.slot is not None:
+        ep = resolve_slot_endpoints(args.slot)
+        if (args.slot / "lease").exists() or ep["run_dir"].parent.name == "runs":
+            identity = _live_slot(ep["run_dir"])
+        rpc_path, dump_dir = ep["rpc_socket"], ep["dump_dir"]
+        if dump_dir and rpc_path and not rpc_path.exists():
+            rpc_path = None
+        if not rpc_path and not dump_dir:
+            raise InspectError("slot announced neither RPC nor NS_UI_DUMP_DIR")
+    if (args.foreground or args.selection) and not rpc_path:
+        raise InspectError("--foreground and --selection require live RPC")
+    output = args.out
+    if identity and output:
+        # Publish only after revalidating the lease. A sibling private directory
+        # keeps replace atomic and preserves any previous evidence on refusal.
+        output.parent.mkdir(parents=True, exist_ok=True)
+        staging = stack.enter_context(tempfile.TemporaryDirectory(dir=output.parent))
+        output = Path(staging) / "overlay.png"
+    native = output if not args.screenshot and args.vnc_port is None else None
+    if native and not rpc_path:
+        print("error: --out requires --screenshot, live RPC or --vnc-port", file=sys.stderr)
+        return 2
+    if rpc_path:
+        client = rpc_connect(rpc_path, args.timeout)
+        try:
+            if identity and client.peer_pid() != identity.emulator_pid:
+                raise InspectError("RPC peer differs from live slot emulator")
+            record = inspect_rpc(client, out=native, foreground=args.foreground,
+                                 selection=args.selection, timeout=args.timeout)
+        finally:
+            client.close()
+    elif args.snapshot_json:
+        raw = json.loads(args.snapshot_json.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise InspectError("snapshot JSON root must be a JSON object")
+        record = inspection_record(uidump.Snapshot(raw))
+    elif dump_dir:
+        record = inspection_record(fetch_snapshot_from_dump_dir(dump_dir, timeout=args.timeout),
+                                   source="dump-dir")
+    else:
+        parser.print_usage(sys.stderr)
+        return 2
+
+    if args.out and not native:
+        with tempfile.TemporaryDirectory(prefix="sse2e-inspect-") as tmp:
+            frame = args.screenshot or capture_vnc_frame(
+                args.vnc_port, Path(tmp) / "frame.png", host=args.vnc_host, vnc_factory=vnc_factory)
+            record["frame"] = {"status": "unverified", "path": str(args.out),
+                               "source": "offline" if args.screenshot else "vnc",
+                               "read_at_ns": time.time_ns()}
+            annotate_screenshot(frame, uidump.Snapshot(record["snapshot"]), output)
+    if identity and _live_slot(identity.run_dir) != identity:
+        raise InspectError("slot lease changed during inspection")
+    if identity and output:
+        output.replace(args.out)
+        record["frame"]["path"] = str(args.out)
+    print(json.dumps(record) if args.json else render_record(record))
     return 0
 
 

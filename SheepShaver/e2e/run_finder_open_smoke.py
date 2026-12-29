@@ -43,13 +43,23 @@ def _close_window(vnc, dump_dir: Path, title: str, attempts: int = 6) -> bool:
         snap = uidump.snapshot(str(dump_dir), timeout=10.0)
         hits = snap.find(title=title)
         if not hits:
+            uidump.wait_window_absent(dump_dir, title, timeout=10.0)
             return True
         sb = hits[0].struct_bounds
         vnc.click((sb.left + sb.right) // 2, sb.top + 8)
-        time.sleep(1.0)
+        try:
+            focused = uidump.wait_for_window(dump_dir, title=title, require_front_window=True,
+                                             timeout=3.0, poll=0.15)
+        except TimeoutError:
+            continue
+        front = focused.front_window()
+        if not front.active or not front._d.get("ptr") or front._d["ptr"] != hits[0]._d.get("ptr"):
+            continue
         vnc.key("super-w")
-        time.sleep(1.5)
-    return not uidump.snapshot(str(dump_dir), timeout=10.0).find(title=title)
+        # A transient empty list cannot establish that the target closed.
+        uidump.wait_window_absent(dump_dir, title, timeout=10.0)
+        return True
+    return False
 
 
 def main() -> int:

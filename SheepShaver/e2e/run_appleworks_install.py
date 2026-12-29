@@ -17,7 +17,7 @@ import time
 
 from run_newworld import LifecycleLeaseNotPublished
 from run_newworld_benchmark import SlotRunner
-from sse2e import drive, fast_path, ocr, scenario, uidump, vm_policy
+from sse2e import drive, fast_path, finder, ocr, scenario, uidump, vm_policy
 from sse2e.vnc import Vnc
 
 
@@ -39,12 +39,12 @@ def _capture(vnc, dump_dir: Path, artifacts: Path, stem: str):
     return snap
 
 
-def _open_selected(vnc: Vnc, name: str, delay: float = 3.0) -> None:
-    """Fire-and-forget open. Only for launching an APPLICATION, where no window titled
-    `name` ever appears, so there is nothing to converge on -- the caller converges on the
-    front-app event instead. To open a folder/volume, use _open_and_wait."""
-    uidump.finder_open(vnc, name)
-    time.sleep(delay)
+def _launch(runner, vnc, name, parent):
+    with uidump.lease_bound_snapshots(runner.verify):
+        return finder.dispatch_open(
+            runner, name, parent_title=parent, vnc=runner.guarded_client(vnc),
+            select_settle=uidump.FINDER_SELECT_SETTLE, cursor=lambda: scenario._nlines(runner),
+        )
 
 
 def _open_and_wait(vnc: Vnc, dump_dir: Path, title: str, attempts: int = 3,
@@ -285,8 +285,7 @@ def main() -> int:
                 if code != 0 or not drive.clean_shutdown(code, log):
                     raise RuntimeError("AppleWorks inspection did not shut down cleanly")
                 return _finish_pass(runner, artifacts, result, "AppleWorks folder inspected", log)
-            since = scenario._nlines(runner)
-            _open_selected(vnc, "AppleWorks 6.app", delay=1.0)
+            since = _launch(runner, vnc, "AppleWorks 6.app", "AppleWorks 6")
             if scenario._await_since(
                     runner, since,
                     lambda event: "appleworks" in event.app.casefold(),
@@ -324,8 +323,7 @@ def main() -> int:
             # just opened it -- exempt it from the stale-front close.
             _open_and_wait(vnc, dump_dir, "AppleWorks 6 Installer", parent="E2E Apps")
         _capture(vnc, dump_dir, artifacts, "01-installer-folder")
-        since = scenario._nlines(runner)
-        _open_selected(vnc, "Appleworks 6.2 Installer", delay=1.0)
+        since = _launch(runner, vnc, "Appleworks 6.2 Installer", "AppleWorks 6 Installer")
         if scenario._await_since(
                 runner, since,
                 lambda event: "install" in event.app.casefold()

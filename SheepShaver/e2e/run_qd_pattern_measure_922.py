@@ -224,6 +224,8 @@ def run_drawing_arm(
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Keep the matched drawing measurements free of observer traffic.
+            finder_shadow=False,
             admission_mode="shared",
             timeout=300,
             emulator_args=("--ether", "slirp", "--screen", f"win/{target_w}/{target_h}"),
@@ -273,23 +275,13 @@ def run_drawing_arm(
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
                 launch_off = len(guest.log_text())
-                for attempt in range(2):
-                    try:
-                        finder.open_app(
-                            driver,
-                            "QdPatternMeasure",
-                            parent_title="TestOut",
-                            window_title="QD Pattern Ready",
-                            timeout=40.0,
-                        )
-                        break
-                    except finder.FinderOpenError:
-                        if attempt == 1:
-                            raise
-                        driver.key("ret")
-                        time.sleep(0.5)
-                        driver.key("esc")
-                        time.sleep(0.4)
+                finder.open_app(
+                    driver,
+                    "QdPatternMeasure",
+                    parent_title="TestOut",
+                    window_title="QD Pattern Ready",
+                    timeout=40.0,
+                )
 
                 ready_m = None
                 dl = time.monotonic() + 20.0
@@ -444,6 +436,8 @@ def run_finder_arm(
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # The profile includes Finder navigation itself.
+            finder_shadow=False,
             admission_mode="shared",
             timeout=360,
             emulator_args=("--ether", "slirp", "--screen", f"win/{target_w}/{target_h}"),

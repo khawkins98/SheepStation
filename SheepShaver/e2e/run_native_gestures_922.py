@@ -192,10 +192,7 @@ def _launch_probe(guest, console, artifacts: Path) -> uidump.Snapshot:
         driver, ("TestOut",), close_to_desktop_first=False, focus_desktop=True,
         timeout=90, snapshot_timeout=15.0, settle_restore=None,
     )
-    driver.key("esc")
-    driver.type_text("GuestGesture", delay=0.07)
-    time.sleep(0.7)
-    driver.key("super-o")
+    finder_ui.dispatch_open(driver, "GuestGesture", parent_title="TestOut", key_delay=0.07)
 
     deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
@@ -678,6 +675,8 @@ def run_suite(args: argparse.Namespace) -> int:
                     "NS_M18_DISK_CLASSIC_IMAGE": str(exchange),
                 },
                 foreground_qualified=True,
+                # Keep the native gesture trial free of extra input-path delays.
+                finder_shadow=False,
                 native=native_nvram.launch_inputs("off"),
                 timeout=600,
                 emulator_args=("--fastappletalk", "false", "--noclipboard", "true"),

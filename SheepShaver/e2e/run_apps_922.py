@@ -485,15 +485,6 @@ def _capture(vnc: Vnc, artifacts: Path, stem: str) -> None:
     raise RuntimeError(f"could not capture {stem}: {error}")
 
 
-def _open_selected(vnc: Vnc, name: str, delay: float = 3.0) -> None:
-    """Type-to-select + Cmd-O with optional PRIM settle when caller owns convergence."""
-    uidump.finder_open(vnc, name)
-    if delay > 0:
-        # PRIM settle after Cmd-O only when the caller explicitly passes delay > 0
-        # (e.g. qualified WP3 _open_app_from_finder or legacy compatibility callers).
-        time.sleep(delay)
-
-
 def _restoration_seen(log: str) -> bool:
     ready = log.rfind("[READY]")
     if ready < 0:
@@ -852,14 +843,15 @@ def _finder_input(
 
 
 def _open_app_from_finder(
-    runner: SlotRunner, vnc: Vnc, window: tuple[str, int], name: str, *, delay: float
-) -> None:
+    runner: SlotRunner, vnc: Vnc, window: tuple[str, int], name: str
+) -> int:
     title, ptr = window
     _finder_input(runner, vnc, title, lambda client: client.type_text(name, delay=0.06), window=ptr)
     time.sleep(uidump.FINDER_SELECT_SETTLE)
-    _finder_input(runner, vnc, title, lambda client: client.key("super-o"), window=ptr)
-    if delay > 0:
-        time.sleep(delay)
+    _, _, log = _finder_input(runner, vnc, title, lambda client: client.key("super-o"), window=ptr)
+    if log is None:
+        raise RuntimeError("Missing qualified Finder dispatch receipt")
+    return len(log.splitlines())
 
 
 def _settle_qualified_finder_desktop(runner: SlotRunner, vnc: Vnc, artifacts: Path) -> None:
@@ -1278,8 +1270,13 @@ def run_sound_panel(artifacts: Path, result: dict, ctx: dict) -> int:
     vnc = runner.guarded_client(client)
     _open_finder_path(runner, vnc, artifacts, (VOLUME, "System Folder", "Control Panels"))
     _capture(vnc, artifacts, "01-control-panels")
-    open_line = scenario._nlines(runner)
-    _open_selected(vnc, "Sound", delay=0.0)
+    driver = UiDriver(session=runner, vnc=vnc, dump_dir=runner.dump_dir,
+                      snapshot_transport=session.FilePollSnapshotTransport(runner.dump_dir),
+                      artifacts_dir=artifacts)
+    open_line = finder_mod.dispatch_open(
+        driver, "Sound", parent_title="Control Panels", select_settle=uidump.FINDER_SELECT_SETTLE,
+        cursor=lambda: scenario._nlines(runner),
+    )
     # The rendered panel and its front-app receipt can be present while UIDUMP
     # publishes a suspect window with empty title/bounds. Wait for the actual
     # post-open modal event within the former 4s delay plus 10s snapshot budget.
@@ -1480,8 +1477,7 @@ def _launch_simpletext(runner, vnc, artifacts: Path, *, phase=None,
     if phase is not None:
         phase("app-begin")
     if qualified:
-        since = scenario._nlines(runner)
-        _open_app_from_finder(runner, vnc, folder, "SimpleText", delay=1.0)
+        since = _open_app_from_finder(runner, vnc, folder, "SimpleText")
         if scenario._await_since(
             runner, since, lambda e: "simpletext" in e.app.casefold(), 60.0, "SimpleText launch"
         ) is None:

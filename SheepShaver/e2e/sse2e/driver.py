@@ -392,6 +392,15 @@ class UiDriver:
     def last_snapshot(self) -> uidump.Snapshot | None:
         return self._last_snapshot
 
+    def finder_observation_session(self) -> session_mod.GuestSession | None:
+        """Only pair a session-owned snapshot with that session's own input."""
+        guest = self.session
+        if (isinstance(guest, session_mod.GuestSession) and self._foreground_qualified
+                and (self._explicit_transport is None or self._explicit_transport is guest.snapshot_transport)
+                and self._vnc_or_none() is guest.console):
+            return guest
+        return None
+
     def _vnc_or_none(self) -> Any:
         if self._vnc is not None:
             if self._console_owned_by_session and self.session is not None:

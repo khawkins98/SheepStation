@@ -338,10 +338,10 @@ class _FinderOpenEvidence:
 
 
 def _finder_input(runner: SlotRunner, vnc: Vnc, title: str, send, *,
-                  window: int | None = None, retry: _FinderOpenEvidence | None = None
-                  ) -> tuple[uidump.Snapshot, int, str | None]:
+                  window: int | None = None, retry: _FinderOpenEvidence | None = None,
+                  timeout: float = 5.0) -> tuple[uidump.Snapshot, int, str | None]:
     """Send once with current Finder authority, or observe an already-open retry target."""
-    deadline = _s().time.monotonic() + 5.0
+    deadline = _s().time.monotonic() + timeout
     with _s().uidump.lease_bound_snapshots(runner.verify), _s().uidump.foreground_snapshots():
         while (remaining := deadline - _s().time.monotonic()) > 0:
             try:
@@ -413,6 +413,43 @@ def _dispatch_finder_input(runner: SlotRunner, vnc: Vnc, snap: uidump.Snapshot,
         return log
 
     return runner.action_with_log(dispatch)
+
+
+def _prepare_photoshop_open(runner: SlotRunner, vnc: Vnc, artifacts: Path) -> None:
+    """Verify selection context before starting the Cmd-O profile and timer."""
+    title = _s().PHOTOSHOP.folders[-1]
+    # The legacy routed VM-on profile has no foreground-v1 provider. Keep
+    # its menu witness and never downgrade a failed qualified request.
+    qualified = runner.extra_env.get("NS_UI_FOREGROUND_SNAPSHOT") == "1"
+
+    if qualified:
+        # Use the same lease-bound APP veto as folder navigation. A separate
+        # driver snapshot and log read can span many idle context switches.
+        before, ptr, _ = _s()._finder_input(
+            runner, vnc, title, lambda client: client.type_text(_s().PHOTOSHOP.app, delay=0.06), timeout=15.0)
+        _s().time.sleep(_s().uidump.FINDER_SELECT_SETTLE)
+        selected, _, _ = _s()._finder_input(
+            runner, vnc, title, lambda client: None, window=ptr, timeout=15.0)
+    else:
+        ui = _s()._make_driver(runner, vnc, artifacts)
+
+        def context():
+            snap = ui.snapshot()
+            if not finder_mod.front_window_matches(snap, title=title) or not _s()._vmon_finder_front(snap, title):
+                raise RuntimeError(f"Photoshop launch requires the active Finder folder {title!r}")
+            ptr = snap.front_window()._d.get("ptr")
+            if not ptr or not snap.nonce or type(snap.raw.get("ticks")) is not int:
+                raise RuntimeError("Photoshop launch lacks fresh Finder window identity")
+            return snap, ptr
+
+        before, ptr = context()
+        ui.type_text(_s().PHOTOSHOP.app, delay=0.06)
+        _s().time.sleep(_s().uidump.FINDER_SELECT_SETTLE)
+        selected, current = context()
+        if ptr != current:
+            raise RuntimeError("Photoshop launch lost the Finder window during selection")
+    if not _s()._finder_reply_advanced(selected, before):
+        raise RuntimeError("Photoshop launch lacks a fresh selection context")
 
 
 def _open_app_from_finder(runner: SlotRunner, vnc: Vnc, window: tuple[str, int],
@@ -1334,7 +1371,18 @@ def _open_finder_path(runner: SlotRunner, vnc: Vnc, artifacts: Path,
                     if vnc.runner is not runner:
                         raise LifecycleLeaseError("Finder keyboard belongs to another slot runner")
                     raw = vnc.client
-                _s().uidump.finder_open(raw.guarded_keyboard(runner), selection_text)
+                keyboard = raw.guarded_keyboard(runner)
+                if vm_on or getattr(runner, "extra_env", {}).get("NS_UI_FOREGROUND_SNAPSHOT") == "1":
+                    with _s().uidump.lease_bound_snapshots(runner.verify):
+                        finder_mod.dispatch_open(
+                            None, selection_text, parent_title=parent_title,
+                            vnc=keyboard, dump_dir=runner.dump_dir, clear=False, timeout=30.0,
+                            select_settle=_s().uidump.FINDER_SELECT_SETTLE,
+                        )
+                else:
+                    # Legacy 9.2.1 lacks qualified menus. Retain the leased
+                    # input path and require the independent target below.
+                    _s().uidump.finder_open(keyboard, selection_text)
             stem = f"00-finder-path-{component_index}-{attempt}"
             if not qualified_navigation:
                 try:

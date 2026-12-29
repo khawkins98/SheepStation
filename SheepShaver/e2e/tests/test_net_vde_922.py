@@ -165,7 +165,7 @@ def test_launch_binds_binary_profile_lease_default_gmac_and_owned_paths(monkeypa
         "label": LABEL,
         "profile": lane.PROFILE,
         "test_boot": "1",
-        "args": f"--ether vde:{endpoint} --fastappletalk false",
+        "args": f"--ether vde:{endpoint} --fastappletalk false --noclipboard true",
         "env": f"NS_NW_GMAC=1 NS_2853_ETHER_NDRV=0 NS_M18_ATA_IMAGE={medium}",
     }
     guest = SimpleNamespace(lease_identity=SimpleNamespace(label=LABEL))
@@ -175,7 +175,10 @@ def test_launch_binds_binary_profile_lease_default_gmac_and_owned_paths(monkeypa
 
     for key, wrong in (
         ("binary_md5", "stale"), ("label", "prior-run"), ("profile", "wrong-profile"),
-        ("test_boot", "0"), ("args", f"--ether vde:{endpoint}-other --fastappletalk false"),
+        ("test_boot", "0"),
+        ("args", launch["args"].replace(str(endpoint), str(endpoint) + "-other")),
+        ("args", launch["args"].removesuffix(" --noclipboard true")),
+        ("args", launch["args"].replace("--noclipboard true", "--noclipboard false")),
         ("env", launch["env"].replace("NS_2853_ETHER_NDRV=0", "NS_2853_ETHER_NDRV=1")),
         ("env", launch["env"].replace(str(medium), str(medium) + ".other")),
     ):

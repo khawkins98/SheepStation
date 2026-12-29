@@ -240,7 +240,7 @@ def test_resolve_menu_title_bounds_supports_menu_attributes_and_next_left_fallba
     assert [(b.left, b.right) for b in bounds2] == [(10, 55), (55, 132)]
 
 
-def test_live_rpc_and_slot_attachment_are_strictly_read_only(tmp_path, capsys):
+def test_live_rpc_and_slot_attachment_are_strictly_read_only(tmp_path, capsys, monkeypatch):
     slot_dir = tmp_path / "slot3"
     run_dir = slot_dir / "runs" / "r1"
     run_dir.mkdir(parents=True)
@@ -257,7 +257,14 @@ def test_live_rpc_and_slot_attachment_are_strictly_read_only(tmp_path, capsys):
     rpc_calls: list[tuple[str, int]] = []
     vnc_calls: list[tuple[str, object]] = []
 
+    from types import SimpleNamespace
+    owner = SimpleNamespace(emulator_pid=123, run_dir=run_dir)
+    monkeypatch.setattr(inspect_ui, "_live_slot", lambda _: owner)
+
     class FakeRpcClient:
+        def peer_pid(self):
+            return 123
+
         def invoke_get_string(self, method_id: int) -> str:
             rpc_calls.append(("invoke_get_string", method_id))
             return json.dumps(_rich_snapshot_dict())
@@ -287,7 +294,7 @@ def test_live_rpc_and_slot_attachment_are_strictly_read_only(tmp_path, capsys):
 
     out_png = tmp_path / "live_overlay.png"
     rc = inspect_ui.main(
-        ["--slot", str(slot_dir), "--out", str(out_png)],
+        ["--slot", str(slot_dir), "--vnc-port", "5903", "--out", str(out_png)],
         rpc_connect=lambda path, _t: FakeRpcClient(),
         vnc_factory=FakeVnc,
     )
@@ -298,6 +305,23 @@ def test_live_rpc_and_slot_attachment_are_strictly_read_only(tmp_path, capsys):
     assert vnc_calls[2] == ("close", None)
     assert out_png.is_file()
     assert "MenuBar height=20 lastRight=195" in capsys.readouterr().out
+
+    # A lease rollover while capturing cannot publish the overlay, including
+    # when an earlier run left a valid file at the requested destination.
+    out_png.write_bytes(b"previous")
+    owners = iter([owner, SimpleNamespace(emulator_pid=321, run_dir=run_dir)])
+    monkeypatch.setattr(inspect_ui, "_live_slot", lambda _: next(owners))
+    assert inspect_ui.main(
+        ["--slot", str(slot_dir), "--vnc-port", "5903", "--out", str(out_png)],
+        rpc_connect=lambda *_: FakeRpcClient(), vnc_factory=FakeVnc,
+    ) == 1
+    assert "lease changed" in capsys.readouterr().err
+    assert out_png.read_bytes() == b"previous"
+
+    monkeypatch.setattr(inspect_ui, "_live_slot", lambda _: owner)
+    owner.emulator_pid = 321
+    assert inspect_ui.main(["--slot", str(slot_dir)], rpc_connect=lambda *_: FakeRpcClient()) == 1
+    assert "RPC peer differs" in capsys.readouterr().err
 
     # Direct --rpc flag also works cleanly.
     rpc_calls.clear()
@@ -421,3 +445,119 @@ def test_resolve_menu_title_bounds_repairs_inverted_app_menu_and_sanitizes_contr
     Image.new("RGB", (640, 480), (200, 200, 200)).save(png)
     _annotated, summary = inspect_ui.annotate_screenshot(png, snap)
     assert summary.menus_drawn == 3
+
+
+def test_json_separates_focus_availability_and_disabled(tmp_path, capsys):
+    raw = _rich_snapshot_dict()
+    item = raw["windows"][0]["items"][0]
+    item.update(type="editText", liveState="live", live={"source": "TERecord", "focused": True})
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps(raw))
+    assert inspect_ui.main(["--snapshot-json", str(path), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["front_window"]["title"] == "Save As"
+    assert data["focused_item"] == 1
+    assert data["front_app"] is None
+    assert data["snapshot"]["menuBar"]["menus"][1]["items"][2]["enabled"] is False
+    assert data["selection"]["status"] == "unavailable"
+    raw.pop("menuBar")
+    raw["frontWindowIndex"] = 1
+    partial = inspect_ui.inspection_record(uidump.Snapshot(raw))
+    assert partial["focused_item"] is None and partial["menus_status"] == "unavailable"
+    assert inspect_ui.main(["--snapshot-json", str(path), "--selection"]) == 1
+
+
+def test_native_overlay_is_bound_and_optional_query_runs_last(tmp_path, monkeypatch):
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+    import pytest
+    from sse2e import rpc
+
+    calls = []
+    binding = SimpleNamespace(generation=7, canvas_size=(640, 480))
+
+    @dataclass
+    class Reply:
+        status: str = "partial"
+        trust: str = "guest-cooperative"
+
+    class Client:
+        def peer_pid(self):
+            return 987
+
+        def invoke_get_string(self, method_id):
+            assert method_id == 17
+            calls.append("snapshot")
+            return json.dumps(_rich_snapshot_dict())
+
+        def guest_agent_get_finder_selection(self):
+            calls.append("query")
+            return Reply()
+
+    class Console:
+        denied = False
+
+        def session_binding(self):
+            return binding
+
+        def capture(self, path, *, expected_binding=None):
+            if self.denied:
+                raise rpc.RpcError("refused")
+            calls.append("frame")
+            if len(calls) == 3:
+                assert expected_binding is binding
+            Image.new("RGB", binding.canvas_size).save(path)
+
+        def close(self):
+            calls.append("close")
+
+    def attach(client, *, timeout, expected_peer_pid):
+        assert expected_peer_pid == 987
+        return Console()
+
+    monkeypatch.setattr(session, "attach_console", attach)
+    image = tmp_path / "native.png"
+    data = inspect_ui.inspect_rpc(Client(), out=image, selection=True)
+    assert image.is_file() and data["frame"]["generation"] == 7
+    assert calls == ["frame", "snapshot", "frame", "close", "query"]
+    assert data["selection"]["status"] == "partial"
+    assert data["confidence"] == "mixed"
+    for evidence in (data, json.loads(json.dumps(data)), data["selection"]):
+        with pytest.raises(rpc.RpcRefusalError, match="cooperative"):
+            rpc.require_host_observed_verdict(evidence)
+    assert data["selection"]["read_at_ns"] >= data["frame"]["read_at_ns"]
+    image.unlink()
+    calls.clear()
+    binding.canvas_size = (800, 600)
+    with pytest.raises(inspect_ui.InspectError, match="geometry"):
+        inspect_ui.inspect_rpc(Client(), out=image)
+    Console.denied = True
+    with pytest.raises(inspect_ui.InspectError, match="console owner"):
+        inspect_ui.inspect_rpc(Client(), out=image)
+    assert not image.exists() and "query" not in calls
+
+
+def test_explicit_foreground_checks_nonce_and_unavailable_agent():
+    from sse2e import rpc
+    from test_uidump_foreground import reply
+
+    class Client:
+        stale = False
+
+        def ui_snapshot(self, nonce, **options):
+            assert options["ownership"] == "foreground-v1"
+            return reply("wrong" if self.stale else nonce)
+
+        def guest_agent_get_finder_selection(self):
+            assert not self.stale, "must not query Finder after refused ownership"
+            raise rpc.RpcRefusalError("unavailable")
+
+    client = Client()
+    data = inspect_ui.inspect_rpc(client, foreground=True, selection=True)
+    assert data["front_app"] == "Finder"
+    assert data["selection"]["items"] is None
+    client.stale = True
+    data = inspect_ui.inspect_rpc(client, foreground=True, selection=True)
+    assert data["selection"]["status"] == "unavailable"
+    assert "skipped" in data["selection"]["detail"]
+    assert data["front_app"] is None and data["confidence"] == "unqualified"

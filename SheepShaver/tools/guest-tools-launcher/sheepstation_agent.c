@@ -13,7 +13,8 @@
  * - Never passes kAEDefaultTimeout (-1 = 60 s in AppleEvents.h) on AESend:
  *   every AESend uses an explicit 120-tick (2 s) timeout.
  * - Strictly enforces the v1 verb allowlist (open, quit, activate,
- *   list_finder_windows), refusing Finder ('MACS') and self ('NSGA') on quit.
+ *   list_finder_windows, plus get_finder_selection in spike builds), refusing Finder ('MACS') and
+ *   self ('NSGA') on quit.
  */
 #include "guest_tools_common.h"
 
@@ -48,6 +49,8 @@ enum {
     kGaVerbQuit = 2U,
     kGaVerbActivate = 3U,
     kGaVerbListFinderWindows = 4U,
+    kGaVerbGetFinderSelection = 5U,
+    kGaMaxSelection = 32U,
 
     kGaOpenApp = 0U,
     kGaOpenDoc = 1U,
@@ -78,6 +81,9 @@ enum {
     kGaPropName = 'pnam',
     kGaPropBounds = 'pbnd',
     kGaPropVisible = 'pvis',
+    kGaPropSelection = 'sele',       /* AERegistry.h: pSelection */
+    kGaRequestedType = 'rtyp',       /* AERegistry.h: keyAERequestedType */
+    kGaAliasList = 'alst',           /* FinderRegistry.h: cAliasList */
     kGaTypeChar = 'TEXT',
     kGaTypeQDRectangle = 'qdrt',
     kGaTypeBoolean = 'bool',
@@ -735,6 +741,79 @@ static OSErr handle_list_finder_windows_verb(const unsigned char *body,
     return noErr;
 }
 
+#ifdef NS_FINDER_SELECTION_SPIKE
+/* Ask Finder for one selection, not one property per item. Finder can change
+ * selection between events. An empty list is meaningful only on success.
+ * This cooperative read does not prove which window has keyboard focus. */
+static OSErr get_finder_selection(unsigned char *buf, UInt32 *reply_len)
+{
+    ProcessSerialNumber psn;
+    AEAddressDesc target = {typeNull, NULL};
+    AEDesc root = {typeNull, NULL}, key = {typeNull, NULL}, spec = {typeNull, NULL};
+    AppleEvent ev = {typeNull, NULL}, rep = {typeNull, NULL};
+    AEDescList items = {typeNull, NULL};
+    DescType prop = kGaPropSelection, requested = kGaAliasList;
+    SInt32 count = 0, emitted = 0;
+    size_t pos = kGaReplyHeaderLen;
+    OSErr err;
+
+    if (!find_running_target(kGaFinderCreator, NULL, 0, &psn, NULL, NULL))
+        return kGaErrProcNotFound;
+    err = AECreateDesc(typeProcessSerialNumber, &psn, sizeof psn, &target);
+    if (err == noErr) err = AECreateDesc(typeType, &prop, sizeof prop, &key);
+    if (err == noErr)
+        err = CreateObjSpecifier(kGaClassProperty, &root, kGaFormPropertyID, &key, false, &spec);
+    if (err == noErr)
+        err = AECreateAppleEvent(kGaAECoreSuite, kGaAEGetData, &target,
+                                 kAutoGenerateReturnID, kAnyTransactionID, &ev);
+    if (err == noErr) err = AEPutParamDesc(&ev, keyDirectObject, &spec);
+    if (err == noErr)
+        err = AEPutParamPtr(&ev, kGaRequestedType, typeType, &requested, sizeof requested);
+    if (err == noErr)
+        err = AESend(&ev, &rep, kAEWaitReply | kAENeverInteract, kAENormalPriority,
+                     kGaAesendTimeoutTicks, NULL, NULL);
+    if (err == noErr) err = ae_reply_error(&rep);
+    if (err == noErr) err = AEGetParamDesc(&rep, keyDirectObject, typeAEList, &items);
+    if (err == noErr) err = AECountItems(&items, &count);
+    if (err == noErr && count < 0) err = paramErr;
+    while (err == noErr && emitted < count && emitted < (SInt32)kGaMaxSelection) {
+        FSSpec file;
+        AEKeyword keyword;
+        DescType type;
+        Size size;
+        err = AEGetNthPtr(&items, emitted + 1, typeFSS, &keyword, &type,
+                          &file, sizeof file, &size);
+        if (err != noErr) break;
+        if (type != typeFSS || size != (Size)sizeof file ||
+            file.name[0] == 0 || file.name[0] > 63) {
+            err = paramErr;
+            break;
+        }
+        /* GARP records retain volume and parent so duplicate names in
+         * different folders cannot silently compare equal. */
+        if (pos + 7U + file.name[0] > kGaBufMaxLen) break;
+        write_be16(buf + pos, (UInt16)file.vRefNum);
+        write_be32(buf + pos + 2, (UInt32)file.parID);
+        memcpy(buf + pos + 6, file.name, 1U + file.name[0]);
+        pos += 7U + file.name[0];
+        ++emitted;
+    }
+    AEDisposeDesc(&items);
+    AEDisposeDesc(&rep);
+    AEDisposeDesc(&ev);
+    AEDisposeDesc(&spec);
+    AEDisposeDesc(&key);
+    AEDisposeDesc(&target);
+    if (err != noErr) return err;
+    write_be32(buf, kGaReplyPacketMagic);
+    write_be16(buf + 4, kGaPacketVersion);
+    buf[6] = (UInt8)emitted;
+    buf[7] = emitted < count;
+    *reply_len = (UInt32)pos;
+    return noErr;
+}
+
+#endif
 static pascal OSErr handle_quit_ae(const AppleEvent *ev, AppleEvent *rep, long refcon)
 {
     (void)ev;
@@ -793,6 +872,13 @@ static void execute_request_and_reply(unsigned char *buf, UInt32 payload_len, UI
         case kGaVerbActivate:
             oserr = handle_activate_verb(body, body_len);
             break;
+#ifdef NS_FINDER_SELECTION_SPIKE
+        case kGaVerbGetFinderSelection:
+            if (flags != 0 || body_len != 0) break;
+            oserr = get_finder_selection(buf, &reply_len);
+            if (oserr == noErr) reply_ptr = (UInt32)(uintptr_t)buf;
+            break;
+#endif
         case kGaVerbListFinderWindows: {
             UInt32 out_len = 0UL;
             oserr = handle_list_finder_windows_verb(body, body_len, buf, &out_len);
@@ -899,7 +985,12 @@ int main(void)
             __asm__ volatile("" ::: "memory");
 
             snprintf(poll_cmd, sizeof poll_cmd, "[SHEEPSTATION-AGENT]poll nonce=%s", g_nonce);
-            call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0UL, poll_cmd, regs);
+#ifdef NS_FINDER_SELECTION_SPIKE
+            /* Old hosts reject SEL1 before touching the buffer or mailbox. */
+            call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0x53454c31UL, poll_cmd, regs);
+            if (regs[0] == kGaResultRejected)
+#endif
+                call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0UL, poll_cmd, regs);
 
             if (regs[0] == kGaResultOk) {
                 execute_request_and_reply(buf, regs[2], regs[1]);

@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import os
-import re
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import drive, guest_clock, imagecmp, observe, shutdown_wait, uidump, workload
+from . import drive, driver, finder, guest_clock, imagecmp, observe, shutdown_wait, uidump, workload
 from .runner import Runner, attach_runner_console
 from .vnc import Vnc
 from .workload import WorkloadResult, WorkloadSpec
@@ -758,18 +757,6 @@ def _phash_dist(frame_path, baseline_hash) -> int:
     return imagecmp.phash_masked(frame_path) - baseline_hash
 
 
-def _screen_size(dump_dir: str) -> tuple[int, int]:
-    try:
-        scr = uidump.snapshot(dump_dir, timeout=8.0).raw.get("screen") or {}
-        w, h = int(scr.get("width", 0)), int(scr.get("height", 0))
-        if w > 0 and h > 0:
-            return w, h
-    except Exception:
-        pass
-    return 800, 600
-
-
-
 def _await_launch(runner: Runner, vnc: Vnc, spec: WorkloadSpec, baseline_hash, baseline_mb,
                   artifact_dir: Path, since: int) -> tuple[float | None, str | None]:
     """Wait for the app to take the screen. Returns (launch_elapsed, error_text).
@@ -865,18 +852,6 @@ def _quit_workload(runner: Runner, vnc: Vnc, spec: WorkloadSpec, baseline_hash,
     return _await_front_app(runner, since, want="Finder", avoid=spec.app, timeout=4.0) is not None
 
 
-_APP_TITLE_RE = re.compile(r"\[APP\] frontApp='[^']*' modal=\d+ win=\S+ title='(?P<title>[^']*)'")
-
-
-def front_window_title(log_text: str) -> str | None:
-    """Title of the most recent `[APP] ... title='X'` line, i.e. the front window the
-    emulator last reported, or None when the log has no such line yet."""
-    last = None
-    for m in _APP_TITLE_RE.finditer(log_text):
-        last = m.group("title")
-    return last
-
-
 def run_workload(
     *,
     emulator: str,
@@ -906,39 +881,13 @@ def run_workload(
         time.sleep(3.0)
 
         vnc = attach_runner_console(runner, legacy_port=vncport, vnc_factory=Vnc)
-        w, h = _screen_size(dump_dir)
-        ex, ey = w // 2, h - 30
-
-        # Finder type-select launch: click empty desktop -> type volume -> Cmd-O (open the volume
-        # window) -> type app -> Cmd-O (launch).
-        since = _nlines(runner)
-        print(f"  [workload] launch {spec.app!r} from volume {spec.volume!r}", flush=True)
-        # Converge on the volume window before typing the app name (#2189). WHY: the Finder
-        # restores open windows from the disk, and when one is key the volume type-select can land
-        # inside it -- measured: the Classilla folder opened, the app type-select then matched
-        # nothing, and Cmd-O opened `bloaturls.txt` (6/6 failures, both AltiVec arms). Plain terms:
-        # check the front window is the volume before typing into it; otherwise close what opened
-        # and retry. Not established: that the volume window is KEY for keyboard input, only that
-        # the emulator reports it as the front window.
-        front = None
-        for attempt in range(3):
-            vnc.click(ex, ey); time.sleep(1.0)
-            vnc.type_text(spec.volume); time.sleep(1.2); vnc.key("super-o"); time.sleep(4.0)
-            front = front_window_title(runner.log_text())
-            if front is not None and front.startswith(spec.volume):
-                break
-            print(f"  [workload] volume open landed on {front!r}, not {spec.volume!r}* "
-                  f"(attempt {attempt + 1}/3); closing it and retrying", flush=True)
-            vnc.key("super-w"); time.sleep(1.5)
-        else:
-            res.reason = (f"launch failed — the {spec.volume!r} volume window never came to the front "
-                          f"(last front window {front!r})")
-            try:
-                vnc.capture(str(artifact_dir / f"{spec.name}-volume-open-error.png"))
-            except Exception:
-                pass
-            res.log = runner.log_text()
-            return res
+        ui = driver.UiDriver(vnc=vnc, dump_dir=dump_dir, artifacts_dir=artifact_dir,
+                             log_fn=runner.log_text, alive=runner.is_running)
+        # A saved folder can receive the volume prefix (#2189). Close it and
+        # verify the full volume title before sending the application name.
+        finder.close_to_desktop(ui)
+        volume = "E2E Apps" if spec.volume == "E2E" else spec.volume
+        finder.open_volume(ui, volume, selection_name=spec.volume, select_settle=1.2)
 
         # Baseline AFTER the volume window is open: launch-divergence then measures the APP taking the
         # screen, not the volume window we just opened (which also differs from the bare desktop).
@@ -947,7 +896,9 @@ def run_workload(
         baseline_hash = imagecmp.phash_masked(str(base))
         baseline_mb = imagecmp.region_phash(str(base))   # Finder menu-bar strip (the frontmost-app tell)
 
-        vnc.type_text(spec.app); time.sleep(1.2); vnc.key("super-o")
+        since = finder.dispatch_open(ui, spec.app, parent_title=volume,
+                                     select_settle=1.2, clear=False,
+                                     cursor=lambda: _nlines(runner))
 
         launch_s, err = _await_launch(runner, vnc, spec, baseline_hash, baseline_mb,
                                       artifact_dir, since)

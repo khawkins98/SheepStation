@@ -111,6 +111,14 @@ per-run configuration:
 
 ## 4. Layer 2 — Composable Guards, Evidence & Waits
 
+Automatic Finder comparisons on eligible sessions use the layer 1 `finder_memory.py` decoder
+and the layer 2 `finder_shadow.py` evidence collector. The collector
+operates on the owning session and returns a diagnostic record. It cannot
+send input. Layer 3 Finder dispatch rechecks focus after sampling. The
+runner still owns the independent outcome check. See the
+[passive read controls](AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence).
+
+
 ### `sse2e/guards.py` (Shipped: Wave 1 PR 1b, `#3543`)
 
 Composable guard middleware evaluated around waits, actions, and shutdown judgements:
@@ -290,3 +298,16 @@ Reusable `StandardFile` and Navigation Services Open & Save helper:
   `if jres.ok: sess.shutdown()`, and records `dserr`, `vm_policy`, and `fast_path.receipts(..., runner=...)`
   on both PASS and FAIL. OldWorld `run_workload.py` and `run_native_atapi_install.py`'s ~4,210 LOC
   of 9.2.1 single-step inspection modes stay intact behind thin backwards-compatible shims.
+
+## Inspection and input boundaries (#289)
+
+Layer 1 exposes the typed optional selection read and the qualified UIDump
+owner recheck. Layer 3 combines separately sampled observations in
+`inspect_ui.inspect_rpc`. A mixed record inherits cooperative trust.
+`finder.open_item` and `open_app` retain independent outcome checks.
+`dispatch_open` serves short-lived probes whose caller owns the completion
+witness. Eligible developer sessions sample Finder memory during guarded
+Opens by default. Timed and reference sessions opt out. The inspector's
+`--selection` uses the separate experimental Guest Agent. Neither source
+can establish success. See the [automatic read policy](AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
+and [diagnostic protocol](../../docs/dev/GUEST-AGENT-DESIGN.md).

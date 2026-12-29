@@ -173,17 +173,8 @@ def _drive_probe(guest: Any, driver: Any) -> dict[str, Any]:
         driver, ("TestOut",), focus_desktop=True, timeout=35.0, settle_restore=waits.DEFAULT_RESTORE_SETTLE_S
     )
     launch_offset = len(guest.log_text())
-    for attempt in range(2):
-        try:
-            finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="API Sound", timeout=45.0)
-            break
-        except finder.FinderOpenError:
-            if attempt == 1:
-                raise
-            driver.key("ret")
-            time.sleep(0.5)
-            driver.key("esc")
-            time.sleep(0.4)
+    # An unidentified dialog must never receive Return on a launch timeout.
+    finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="API Sound", timeout=45.0)
     deadline = time.monotonic() + 40.0
     match = None
     while time.monotonic() < deadline:
@@ -252,6 +243,8 @@ def run_repeat(
             extra_env=env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Keep API compatibility captures independent of Finder diagnostics.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=360,

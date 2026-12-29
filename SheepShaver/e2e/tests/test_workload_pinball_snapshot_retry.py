@@ -71,7 +71,12 @@ def test_typed_pinball_launch_result_preserves_refusal_and_silence(monkeypatch):
         nonlocal now
         now += seconds
 
+    from test_newworld_workload import _doc_win, _make_uidump_snap
+    before_launch = [_make_uidump_snap([_doc_win("3D Pinball Demo")])]
+
     def snapshot(*, timeout):
+        if before_launch:
+            return before_launch.pop()
         requests.append(timeout)
         if len(requests) == 1:
             raise workload.uidump.SnapshotUnavailable("guest-read-refused")

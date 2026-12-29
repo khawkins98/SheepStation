@@ -567,23 +567,13 @@ def drive_qd_accel_probe_with_journal_flush(
         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
     )
     launch_offset = len(guest.log_text())
-    for launch_try in range(2):
-        try:
-            finder.open_app(
-                driver,
-                "QdAccelProbe",
-                parent_title="TestOut",
-                window_title="QD Accel Ready",
-                timeout=35.0,
-            )
-            break
-        except finder.FinderOpenError:
-            if launch_try == 1:
-                raise
-            driver.key("ret")
-            time.sleep(0.5)
-            driver.key("esc")
-            time.sleep(0.4)
+    finder.open_app(
+        driver,
+        "QdAccelProbe",
+        parent_title="TestOut",
+        window_title="QD Accel Ready",
+        timeout=35.0,
+    )
 
     ready_deadline = time.monotonic() + 15.0
     ready_match = None
@@ -1110,6 +1100,8 @@ def _run_s1_installed_target_leg(
             native=native_nvram.launch_inputs("on"),
             admission_mode="shared",
             foreground_qualified=True,
+            # Match the QdAccelProbe reference launch on both acceleration arms.
+            finder_shadow=False,
             timeout=360,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -1281,6 +1273,8 @@ def _run_s2_mode_reopen_accel_leg(
                 ),
                 admission_mode="shared",
                 foreground_qualified=True,
+                # Preserve the post-recovery QdAccelProbe comparison.
+                finder_shadow=False,
                 timeout=420,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:
@@ -1729,6 +1723,8 @@ def _run_s3_restart_accel_leg(
                 ),
                 admission_mode="shared",
                 foreground_qualified=True,
+                # Keep both generations comparable with the QdAccelProbe reference.
+                finder_shadow=False,
                 timeout=450,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:
@@ -2637,10 +2633,7 @@ def _run_s5_disc_exchange_leg(
                 timeout=35.0,
                 settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
             )
-            driver.key("esc")
-            driver.type_text(app_name, delay=0.06)
-            time.sleep(0.7)
-            driver.key("super-o")
+            finder.dispatch_open(driver, app_name, parent_title="Hosted OpenGL")
 
             modal_snap = driver.wait_for(
                 lambda s: s.modal_active or s.front_window_is_dialog_record,
@@ -2799,11 +2792,10 @@ def _run_s5_hosted_opengl_probe_leg(
                     timeout=35.0,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                driver.key("esc")
-                driver.type_text("OpenGLTexturedProbe", delay=0.06)
-                time.sleep(0.7)
-                gl_offset = len(guest.log_text())
-                driver.key("super-o")
+                gl_offset = finder.dispatch_open(
+                    driver, "OpenGLTexturedProbe", parent_title="TestOut",
+                    cursor=lambda: len(guest.log_text()),
+                )
                 gl_deadline = time.monotonic() + 30.0
                 while (
                     time.monotonic() < gl_deadline
@@ -2948,10 +2940,10 @@ def _run_s5_rollback_standard_leg(
                     timeout=35.0,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                driver.key("esc")
-                driver.type_text("OpenGLStockProbe", delay=0.06)
-                time.sleep(0.7)
-                driver.key("super-o")
+                finder.dispatch_open(driver, "OpenGLStockProbe", parent_title="TestOut")
+                # The stock probe can exit inside the APP debounce interval.
+                # Allow its journal write before checking Finder. Only the
+                # stopped-disk journal below can establish probe success.
                 time.sleep(3.0)
                 final_snap = driver.wait_for(
                     finder.is_finder_owner,

@@ -7,14 +7,16 @@ tests; richer SheepStation RPC replies remain in its Rust client.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import secrets
 import socket
 import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from . import _rpc_schema
 from ._rpc_schema import (
@@ -294,6 +296,95 @@ class RpcClient:
                 raise RpcError(f"RPC peer closed with {size - len(chunks)} bytes outstanding")
             chunks.extend(chunk)
         return bytes(chunks)
+
+    def diagnostic_read(self, address: int, length: int, *, deadline: float) -> bytes:
+        """Developer-only method 15 on an existing, exclusively used RPC stream.
+
+        Supply an absolute monotonic deadline. The caller owns lease validation,
+        address provenance and the total budget across reads. Never log the payload.
+        """
+        if (type(address) is not int or type(length) is not int or not 1 <= length <= 1024
+                or address < 0 or address + length > 1 << 32):
+            raise ValueError("diagnostic read requires a nonwrapping uint32 span of 1..1024 bytes")
+        return self._diagnostic_exchange(address, length, deadline=deadline)
+
+    def require_diagnostic_memory(self, *, deadline: float) -> None:
+        """Check method 15 on a dedicated, lease-verified peer without reading guest bytes.
+
+        The diagnostic handler returns a typed zero-length CHAR array before
+        consulting guest memory. An untyped empty reply is a refusal. Release
+        builds can close this connection, so never use the input stream.
+        """
+        self._diagnostic_exchange(0, 0, deadline=deadline)
+
+    def _diagnostic_exchange(self, address: int, length: int, *, deadline: float) -> bytes:
+        if type(deadline) not in (int, float) or not math.isfinite(deadline):
+            raise ValueError("diagnostic read requires a finite monotonic deadline")
+
+        stream = self._stream
+        previous = stream.gettimeout()
+
+        def remaining() -> float:
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise RpcTimeoutError("diagnostic read deadline expired")
+            return min(previous, budget) if previous is not None else budget
+
+        def exact(count: int) -> bytes:
+            # One deadline across fragments, including the final ACK. Never
+            # allocate based on a length supplied by the emulator.
+            data = bytearray()
+            while len(data) < count:
+                stream.settimeout(remaining())
+                chunk = stream.recv(count - len(data))
+                if not chunk:
+                    raise RpcRefusalError("short diagnostic read reply")
+                data.extend(chunk)
+            return bytes(data)
+
+        def word() -> int:
+            return struct.unpack("!i", exact(4))[0]
+
+        request = struct.pack("!iiiIiIi", RPC_MESSAGE_START, METHOD_READ_MEMORY,
+                              RPC_TYPE_UINT32, address, RPC_TYPE_UINT32, length, RPC_MESSAGE_END)
+        stream.settimeout(remaining())
+        complete = False
+        try:
+            stream.sendall(request)
+            marker = word()
+            if marker == RPC_MESSAGE_FAILURE:
+                raise RpcRefusalError("diagnostic read disabled or refused")
+            if marker != RPC_MESSAGE_REPLY:
+                raise RpcRefusalError("expected diagnostic read REPLY")
+            tag = word()
+            # Unmapped memory produces an empty REPLY, END, ACK on a live
+            # connection. A disabled method instead terminates the peer.
+            if tag == RPC_MESSAGE_END:
+                if word() != RPC_MESSAGE_ACK:
+                    raise RpcRefusalError("empty diagnostic read missing ACK")
+                complete = True
+                raise RpcUnavailableError("diagnostic read unavailable", method=METHOD_READ_MEMORY)
+            if tag != RPC_TYPE_ARRAY or word() != RPC_TYPE_CHAR or word() != length:
+                raise RpcRefusalError("diagnostic read expected exact CHAR array length")
+            payload = exact(length)
+            if word() != RPC_MESSAGE_END or word() != RPC_MESSAGE_ACK:
+                raise RpcRefusalError("diagnostic read missing END or ACK")
+            complete = True
+            remaining()
+            return payload
+        except RpcError:
+            raise
+        except TimeoutError:
+            raise RpcTimeoutError("diagnostic read timed out") from None
+        except OSError:
+            raise RpcError("diagnostic read transport failed") from None
+        finally:
+            # A partial response has no safe resynchronization marker: the
+            # apparent END/ACK could itself be guest bytes.
+            if complete:
+                stream.settimeout(previous)
+            else:
+                stream.close()
 
     def invoke_int32_many(self, method: int, values: Sequence[int]) -> None:
         """Send zero or more ``RPC_TYPE_INT32`` arguments and await ``RPC_MESSAGE_ACK``."""
@@ -900,6 +991,16 @@ class RpcClient:
             args["creator"] = creator
         return self.guest_agent_request("activate", args=args, nonce=nonce, timeout_ms=timeout_ms)
 
+    def guest_agent_get_finder_selection(
+        self, *, timeout_ms: int | None = None,
+    ) -> "FinderSelection":
+        """Explicit diagnostic only. This Apple event can perturb foreground activity."""
+        nonce = secrets.token_hex(16)
+        reply = self.guest_agent_request(
+            "get_finder_selection", nonce=nonce, timeout_ms=timeout_ms
+        )
+        return FinderSelection.from_reply(reply, nonce)
+
     def guest_agent_list_finder_windows(
         self,
         *,
@@ -967,7 +1068,7 @@ class GuestAgentReply:
                 f"RPC guest_agent_request unexpected trust tier {trust!r} (expected {GUEST_AGENT_TRUST!r})"
             )
         outcome = data.get("outcome")
-        if outcome not in GUEST_AGENT_OUTCOMES:
+        if not isinstance(outcome, str) or outcome not in GUEST_AGENT_OUTCOMES:
             raise RpcRefusalError(
                 f"RPC guest_agent_request invalid outcome {outcome!r}"
             )
@@ -1006,11 +1107,67 @@ class GuestAgentReply:
         )
 
 
+@dataclass(frozen=True)
+class FinderSelectionItem:
+    """FSSpec identity scoped to this mount. No window or focus implication."""
+
+    v_ref_num: int
+    parent_id: int
+    name: str
+    trust: str = GUEST_AGENT_TRUST
+
+
+@dataclass(frozen=True)
+class FinderSelection:
+    """A cooperative sample. Only status == "empty" means a complete empty list."""
+
+    status: Literal["complete", "empty", "partial", "error", "unavailable"]
+    items: tuple[FinderSelectionItem, ...] | None
+    outcome: str
+    os_err: int | None
+    detail: str
+    trust: str = GUEST_AGENT_TRUST
+
+    @classmethod
+    def from_reply(cls, reply: GuestAgentReply, nonce: str) -> "FinderSelection":
+        if (not nonce or reply.nonce != nonce or reply.trust != GUEST_AGENT_TRUST
+                or reply.ok != (reply.outcome == "ok")):
+            raise RpcRefusalError("invalid or stale Finder selection reply")
+        if not reply.ok:
+            return cls("error" if reply.outcome == "guest-error" else "unavailable",
+                       None, reply.outcome, reply.os_err, reply.detail)
+
+        data = reply.result
+        if (reply.os_err != 0 or data is None
+                or data.keys() != {"selection", "count", "truncated"}
+                or type(data["count"]) is not int or type(data["truncated"]) is not bool
+                or not isinstance(data["selection"], list)
+                or not 0 <= data["count"] == len(data["selection"]) <= 32):
+            raise RpcRefusalError("invalid Finder selection metadata")
+        items = []
+        size = 8
+        for row in data["selection"]:
+            if not isinstance(row, dict) or row.keys() != {"vRefNum", "parID", "name"}:
+                raise RpcRefusalError("invalid Finder selection fields")
+            volume, parent, name = row["vRefNum"], row["parID"], row["name"]
+            if (type(volume) is not int or not -32768 <= volume <= 32767
+                    or type(parent) is not int or not -(2**31) <= parent < 2**31
+                    or not isinstance(name, str) or not 1 <= len(name) <= 63):
+                raise RpcRefusalError("invalid Finder selection identity")
+            # Each MacRoman character occupies one byte in the original GARP packet.
+            size += 7 + len(name)
+            if size > 2048:
+                raise RpcRefusalError("oversized Finder selection")
+            items.append(FinderSelectionItem(volume, parent, name))
+        return cls("partial" if data["truncated"] else "complete" if items else "empty",
+                   tuple(items), reply.outcome, reply.os_err, reply.detail)
+
+
 def require_host_observed_verdict(evidence: Any, *, caller: str = "gate verdict") -> Any:
     """Refuse cooperative guest-agent evidence passed into a host verdict helper."""
-    if isinstance(evidence, GuestAgentReply):
+    if isinstance(evidence, (GuestAgentReply, FinderSelection, FinderSelectionItem)):
         raise RpcRefusalError(
-            f"{caller} refused GuestAgentReply (trust='guest-cooperative')"
+            f"{caller} refused {type(evidence).__name__} (trust='guest-cooperative')"
         )
     if isinstance(evidence, Mapping) and evidence.get("trust") == GUEST_AGENT_TRUST:
         raise RpcRefusalError(

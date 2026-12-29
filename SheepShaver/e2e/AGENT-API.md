@@ -33,7 +33,7 @@ Keep capability tiers distinct across code, docs, and tool descriptions:
 |---|---|---|
 | **Host-observed, read-only** | Plain `UI_SNAPSHOT` (`17`), `VOLUME_LIST` (`37`), `INPUT_CURSOR_POINT` (`41`), `CONSOLE_FRAME` (`46`) SHM, `SUBSCRIBE_EVENTS` (`48`), `GET_WINDOW_FRAME` (`51`), `GET_VM_SLEEP` (`61`), `GET_SNAPSHOT_STATUS` (`66`), `GET_SEAMLESS` (`68`), `GET_MEDIA_CAPTURE` (`70`), `EXTFS_LIST_ROOTS` (`71`), `GET_STATS` (`14`) | **Witness-grade.** Reads host state or bounded guest memory without running guest Toolbox traps. |
 | **Host-initiated guest queries** | `UI_SNAPSHOT` with `ownership:"foreground-v1"` or `processes:"census-v1"` (and optional `dialogText:"static-v1"`) | **Witness-grade only** with nonce binding, guest-owned buffer guards/disposal receipts, clear `DSErrCode [$AF0]`, and named-arm qualification (`9.2.2 x v02.28`). |
-| **Guest-cooperative** | `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`: `open`, `quit`, `activate`, `list_finder_windows`) | **Setup and convenience only; never a gate verdict.** Confirm effects with host-observed witnesses. |
+| **Guest-cooperative** | `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`: `open`, `quit`, `activate`, `list_finder_windows`, opt-in `get_finder_selection`) | **Setup and convenience only; never a gate verdict.** Confirm effects with host-observed witnesses. |
 | **Dev-only (compiled out of releases)** | `READ_MEMORY` (`15`), `DUMP_REGISTERS` (`16`), `MEM_SEARCH` (`23`), `MEM_READ_JSON` (`24`), `RUNTIME_PC_PROBE` (`43`), `CPU_STATE_SNAPSHOT` (`44`), `SET_PREF` (`10`) | Excluded from release MCP builds (`mcp-dev-tools` cargo feature off) and release engine builds (`NS_ENABLE_DIAGNOSTICS=0`). |
 
 ## Sensors and actuators (`sse2e`)
@@ -194,6 +194,8 @@ assert reply["ok"] and reply["release_confirmed"]
   `guest_agent_open_app()`, `guest_agent_open_doc()`, `guest_agent_quit()`,
   `guest_agent_activate()`, and `guest_agent_list_finder_windows()`. Every reply is a
   `GuestAgentReply` tagged `trust="guest-cooperative"` and `cooperative_only=True`.
+  The experimental agent also supports `guest_agent_get_finder_selection()`,
+  which returns a typed `FinderSelection` diagnostic with the same trust boundary.
 - **Gate-verdict boundary:** `GuestAgentReply.as_host_verdict()` and
   `rpc.require_host_observed_verdict()` always refuse cooperative replies. Confirm every agent
   action using host-observed witnesses (`UI_SNAPSHOT`, `processes:"census-v1"`, `CONSOLE_FRAME`,
@@ -241,7 +243,7 @@ For the supported Mac OS 9.2.2 (`v02.28`) product path, use `make e2e` (`run_new
 - **Two snapshot transports (`NS_UI_DUMP_DIR` vs. live `RPC_METHOD_UI_SNAPSHOT`):** Set
   `NS_UI_DUMP_DIR` before launch for file-polled snapshots (`ns_ui.req` / `ns_ui.done`), or attach
   to any running emulator over C2.0 RPC (`RPC_METHOD_UI_SNAPSHOT`, `id=17`, `RpcClient.ui_snapshot()`
-  or `inspect_ui.py --slot <N>`). Optioned RPC calls (`ownership:"foreground-v1"`,
+  or `inspect_ui.py --slot /tmp/ss-slots/slot0`). Optioned RPC calls (`ownership:"foreground-v1"`,
   `processes:"census-v1"`) service on `OP_IDLE_TIME` post-`[READY]` with a `3500 ms` mailbox
   timeout; raise `RpcClient` socket timeouts above `3.5 s`.
 - **Never kill emulators by process name.** Use slot leases (`ss-slot-boot.sh`,
@@ -279,7 +281,142 @@ For the supported Mac OS 9.2.2 (`v02.28`) product path, use `make e2e` (`run_new
 - **Supported arm only:** Mac OS 9.2.2 with the `v02.28` ROM.
 - **Public safety:** never commit ROM bytes, disassemblies, or guest disk contents.
 
-## CLI
+## Inspect a live or recorded session
 
-`make -C SheepShaver ui-dump` (with `NS_UI_DUMP_DIR`) or `cd SheepShaver/e2e && .venv/bin/python
-inspect_ui.py --slot <N> --out /tmp/ui-overlay` (over live C2.0 RPC + SHM).
+After READY, from `SheepShaver/e2e`, pass the slot **directory**, RPC socket,
+dump directory or recorded UI JSON. No Guest Tools or VNC server is required.
+
+```sh
+.venv/bin/python inspect_ui.py --slot /tmp/ss-slots/slot0 --json
+.venv/bin/python inspect_ui.py --snapshot-json ns_ui.A.json --screenshot frame.png --out overlay.png
+```
+
+For a native overlay, run in the console owner's Python process with its
+existing lease-bound RPC client. The CLI equivalent is `--rpc PATH --out overlay.png`,
+but a separate process normally lacks console ownership. A refused capture fails
+without taking control or switching to VNC. Legacy VNC requires an explicit
+`--vnc-port`. An offline or VNC image has no verified session binding.
+
+```python
+from pathlib import Path
+from sse2e.inspect_ui import inspect_rpc, render_record
+
+report = inspect_rpc(client, out=Path("overlay.png"))
+print(render_record(report))
+for menu in report["snapshot"].get("menuBar", {}).get("menus", []):
+    for command in menu.get("items", []):
+        print(menu["title"], command.get("text"), command.get("cmdKey"), command.get("enabled"))
+```
+
+The `inspection-v1` JSON record retains the [snapshot](../docs/UI-INTROSPECTION.md)
+with controls, menu items, shortcuts, bounds and guest ticks. Missing keys and
+null values mean unknown. Disabled commands have explicit false enabled flags.
+The host's `read_at_ns` is Unix time at readback, including when reading an
+offline file. Observed lists can be incomplete. The front window, active flag,
+dialog record, inferred modality and live focused item are separate observations.
+A plain snapshot cannot identify the foreground process.
+
+- `foreground=True` (`--foreground`) requests a Process Manager witness with
+  `NS_UI_FOREGROUND_SNAPSHOT=1` armed at launch. Only a validated reply sets
+  `front_app`. A refused witness grants no ownership.
+- `selection=True` (`--selection`) requests a separate optional Guest Agent
+  diagnostic **last**. It may cause Finder activity. Compare the volume, parent
+  ID and name within one mount. A container can itself appear selected. Errors,
+  partial results and unavailable replies give no authority to open anything.
+  Never derive a verdict from the cooperative reply.
+- Frames and UI walks are sequential. Native capture checks the same peer,
+  session, display generation and size around the walk. A stable display
+  cannot establish unchanged content or delivery of later input. Keep raw
+  records and captures private because they can contain guest text.
+
+## Compare a passive Finder read with independent evidence
+
+Guarded Finder Opens collect passive selection evidence by default on
+eligible developer sessions. No Guest Tools installation or Apple event
+is needed. This applies to `finder.open_item`, `open_app`, `dispatch_open`
+and paths using them, including launches through a session-owned UiDriver.
+It does not start a polling loop or change the guest's VM setting.
+
+**Opt out** with `NS_E2E_FINDER_SHADOW=0` in the runner environment or
+`GuestSession(..., finder_shadow=False)`. Mixed Mode and isolated VDE Echo
+also accept `--no-finder-shadow`. The old `--finder-shadow` remains valid.
+Only an unset variable or `1` permits automatic reads. The host opt-out
+wins over the positive CLI flag. Disabled sessions skip the capability
+check, memory read and extra focus snapshot. Explicit diagnostic fixture
+trials below are separate from automatic observation.
+
+The automatic path requires the v02.28 product profile, a qualified 9.2.2
+Finder document window, a session-bound file snapshot and the same leased
+console. Use a private `dump_dir` for each live guest. The slot identity
+check detects replacement but cannot exclude two producers writing to one
+directory. Desktop, arbitrary dump folders, detached clients and unqualified
+snapshots skip it. The action must have time left for a full follow-up
+focus check before automatic sampling starts. Measured sessions and the sensitive comparisons listed
+in the [ledger](../../docs/dev/FINDER-AUTOMATION-INVENTORY.md) opt out.
+The reader checks the peer PID on a separate local socket and sends a
+zero-byte developer RPC method 15 request. Only an exact typed empty
+array with the final acknowledgement allows guest addresses to be sent.
+A release refusal leaves the input connection intact.
+
+A redacted `FINDER-SHADOW` record goes to stderr. Keep the underlying
+boot log private because emulator refusals can include guest addresses. A `candidate` describes
+one window. `exact_name` compares the single selected child with the requested
+name. Pass `selection_name` separately to type a prefix, as in
+`finder.dispatch_open(driver, "OtNetRecoveryProbe", selection_name="OtNet",
+parent_title="TestOut")`.
+The result cannot establish volume identity, input recipient or successful
+launch. A mismatch or unavailable read neither retries input nor satisfies
+a gate. A failed identity check, expired deadline or changed focus stops
+the action. The inspector's `--selection` remains a separate opt-in
+cooperative experiment.
+
+For a reproducible [highlight comparison](../../docs/dev/FINDER-PASSIVE-INSPECTION-SPIKE.md),
+run from SheepShaver with hfsutils and the E2E environment installed.
+
+```sh
+PYTHONPATH=e2e:tools/tests:tools/core tools/ns-boot-lock.sh shared --purpose finder-check -- \
+  e2e/.venv/bin/python tools/diagnostics/finder-observation.py \
+  "$(tools/sheep resolve disk-apps-922)" --pairs 1 --passive
+```
+
+Add `--list-view --vm-off` for the other arm. Substitute `--visual-only`
+for `--passive` to omit the memory read. Inspect the private
+`observations.jsonl` in the printed directory. A null `memory_matches`
+means no comparison was possible. Exit zero alone says nothing about agreement.
+The pixel reference is specific to this fixture, view and screen geometry.
+
+To stress a scrolling folder, add `--children 96` to the passive command.
+Sizes 33, 64 and 96 exercise the larger array layouts. Each repetition
+opens the last, first and middle numbered folder by name and checks the
+active child window independently. The runner closes that child and waits
+for the original volume before the next dispatch. `memory_matches` compares
+the observed count and single selected name with the fixture. The three-item
+highlight trial also compares IDs. A match does not establish an atomic
+selection or volume identity.
+
+The reader needs current-boot VM receipts. On the VM-declined arm it
+also requires the measured 256 MiB RAM layout. The VDE runner already
+checks generation-specific VM Gestalt after Restart. Other runners lacking
+a current VM witness report `unsupported-context` with reason `vm-policy`.
+Never substitute a prior boot's selection or switch memory ranges on failure.
+
+## Open an item from a known parent
+
+Use an existing owned UiDriver. This example assumes Zprobe is open in
+the [diagnostic fixture](../../docs/dev/FINDER-SELECTION-SPIKE.md).
+
+```python
+from sse2e import finder
+
+folder = finder.open_item(driver, "Alpha", parent_title="Zprobe", timeout=30)
+print(finder.effective_front_window(folder).title)
+```
+
+The driver checks the parent, types the physical selection, verifies the
+input context again and waits for a new active target. A matching title
+already in front may satisfy the default idempotent request. Pass
+`reopen=True` to require a transition. A same-name folder in another
+directory cannot be distinguished by title alone. For a one-shot tool
+without a persistent window, use `finder.dispatch_open` and supply a
+`cursor` callback to record the log position just before Open. The returned
+position marks where to start looking for an independent completion event.

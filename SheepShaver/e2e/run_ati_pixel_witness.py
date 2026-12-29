@@ -287,7 +287,7 @@ def main() -> int:
             driver = UiDriver(
                 session=guard,
                 vnc=vnc,
-                snapshot_transport=FilePollSnapshotTransport(ui_dir),
+                snapshot_transport=FilePollSnapshotTransport(ui_dir, qualified=True),
                 dump_dir=ui_dir,
                 artifacts_dir=artifacts,
                 guard_pipeline=guards.GuardPipeline(

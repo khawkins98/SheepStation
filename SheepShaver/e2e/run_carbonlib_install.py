@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """[ONE-OFF EXAMPLE — not a standing gate; a worked example of installer-driving.]
 
-One-time CarbonLib 1.6 install, driven over VNC by guest-UI introspection.
+One-time CarbonLib 1.6 install, driven through the console by guest-UI introspection.
 
 Boots the DEDICATED WRITABLE workload master (e2e-macos9-workload-boot.dsk — a copy of macos9_fresh, NOT
 any of my masters; the install must persist so this is booted writable, not a per-run copy), with the
@@ -17,7 +17,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from sse2e import disk, fast_path, harness, runner, scenario, uidump
+from sse2e import disk, fast_path, finder, harness, observe, runner, scenario, uidump
+from sse2e.driver import UiDriver
 
 HERE = Path(__file__).parent
 EMULATOR = HERE.parent / "src" / "Unix" / "SheepShaver"
@@ -37,17 +38,27 @@ def _snap(dump_dir, timeout=8.0):
         return None
 
 
-def _find_button(snap):
-    """Return (item, label) for the best clickable installer button on screen, or (None, None)."""
-    scan = ([snap.front_dialog()] if snap.front_dialog() else []) + snap.windows
-    for label in BUTTONS:                       # preference order
-        for w in scan:
-            if w is None:
-                continue
-            for it in getattr(w, "items", []):
-                if it.type == "button" and it.enabled and label.lower() in (it.text or "").lower():
-                    return it, label
-    return None, None
+def _owned_panel(snap, log, cursor, owners):
+    """Match the current window to the latest APP record since this Open."""
+    front = snap.front_window() if snap else None
+    if not front or not front.active or not front.visible or front.suspect or front.collapsed:
+        return None
+    event = next((e for line in reversed(log.splitlines()[cursor:])
+                  if (e := observe.parse_app(line)) is not None), None)
+    if not event or event.app not in owners or not event.win:
+        return None
+    if int(event.win, 16) != int(front._d.get("ptr") or "0", 16) or not int(event.win, 16):
+        return None
+    return front
+
+
+def _find_button(front, labels):
+    for label in labels:
+        matches = [it for it in front.items if it.type == "button" and it.enabled
+                   and it.actionable is True and it.text.casefold() == label.casefold()]
+        if len(matches) == 1:
+            return matches[0]
+    return None
 
 
 def main() -> int:
@@ -84,73 +95,59 @@ def main() -> int:
         scr = (snap.raw.get("screen") if snap else None) or {"width": 800, "height": 600}
         ex, ey = scr["width"] // 2, scr["height"] - 30
 
-        def wait_and_click(labels, timeout=45.0, settle=2.5, shot=None):
-            """POLL up to `timeout`s for an enabled button whose text matches one of `labels`
-            (preference order), click its rect center, and return the clicked text (or None on
-            timeout). Robust to slow self-mount/installer panels — it waits for the button to appear."""
+        driver = UiDriver(vnc=vnc, dump_dir=dump_dir, artifacts_dir=art,
+                          log_fn=emu.log_text, alive=emu.is_running)
+
+        def panel(cursor, owners, timeout, *, labels=None):
             deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                s = _snap(dump_dir, timeout=4.0)
-                if shot:
-                    try: vnc.capture(str(art / shot))
-                    except Exception: pass
-                if s is not None:
-                    scan = ([s.front_dialog()] if s.front_dialog() else []) + s.windows
-                    for lab in labels:
-                        for w in scan:
-                            for it in getattr(w, "items", []):
-                                if it.type == "button" and it.enabled and lab.lower() in (it.text or "").lower():
-                                    print(f"    click {it.text!r} @{it.rect.center}", flush=True)
-                                    vnc.click(*it.rect.center); time.sleep(settle)
-                                    return it.text
-                time.sleep(2.0)
-            print(f"    (no button matching {labels} within {timeout}s)", flush=True)
-            return None
+            while (remaining := deadline - time.monotonic()) > 0:
+                current = _snap(dump_dir, timeout=min(remaining, 4.0))
+                front = _owned_panel(current, emu.log_text(), cursor, owners)
+                if front is not None and (labels is None or _find_button(front, labels)):
+                    return current, front
+                time.sleep(0.25)
+            raise RuntimeError(f"No matching active installer panel for {owners}")
 
         print(">>> open E2E Apps; launch 'CarbonLib 1.6.smi'", flush=True)
-        vnc.click(ex, ey); time.sleep(1.0)
-        vnc.type_text("E2E"); time.sleep(1.2); vnc.key("super-o"); time.sleep(4.0)
-        vnc.type_text("CarbonLib"); time.sleep(1.2); vnc.key("super-o"); time.sleep(8.0)
-
-        print(">>> agree to the SMI license (polling)", flush=True)
-        wait_and_click(["Agree", "Accept"], timeout=50.0, shot="cl_license.png")
-        time.sleep(6.0)   # let the SMI mount its disk image
-
-        print(">>> open the mounted CarbonLib volume + launch its Installer", flush=True)
-        vnc.click(ex, ey); time.sleep(1.0)                          # focus the desktop
-        vnc.type_text("CarbonLib"); time.sleep(1.2); vnc.key("super-o"); time.sleep(4.0)
-        try: vnc.capture(str(art / "cl_volume.png"))                # SEE the volume / installer layout
-        except Exception: pass
-        # the installer is the standard "Apple SW Install" — type-select "Apple" + Open
-        vnc.type_text("Apple"); time.sleep(1.2); vnc.key("super-o"); time.sleep(8.0)
-
-        # The Apple Installer's panels (Continue/Install) live in a movable-modal/document window whose
-        # controls our dialog-only introspection can't see — but they're DEFAULT buttons, so Return
-        # fires them. Modal ALERTS (license Agree, final success Restart/Quit) ARE dialogKind -> we
-        # click those by name via introspection. So: click a dialog button if one is visible, else Enter.
-        print(">>> drive the installer (Enter = default panel button; introspection clicks alerts)", flush=True)
+        vnc.click(ex, ey)
+        finder.open_volume(driver, "E2E Apps", selection_name="E2E", select_settle=1.2)
+        cursor = finder.dispatch_open(driver, "CarbonLib", parent_title="E2E Apps",
+                                      select_settle=1.2, cursor=lambda: scenario._nlines(emu))
+        current, front = panel(cursor, {"CarbonLib 1.6", "CarbonLib 1.6.smi"}, 50.0,
+                               labels=("Agree", "Accept"))
+        vnc.capture(str(art / "cl_license.png"))
+        current, front = panel(cursor, {"CarbonLib 1.6", "CarbonLib 1.6.smi"}, 4.0,
+                               labels=("Agree", "Accept"))
+        agree = _find_button(front, ("Agree", "Accept"))
+        if agree is None:
+            raise RuntimeError("Missing actionable SMI license button")
+        uidump.click_item(vnc, current, front, text=agree.text, type="button", actionable=True)
+        # Mounted volumes can be present without any Finder window. Retain the
+        # mount allowance, then require a fresh window before launching Apple.
+        time.sleep(6.0)
+        vnc.click(ex, ey)
+        volume = finder.open_volume(driver, "CarbonLib", title_contains="CarbonLib", select_settle=1.2)
+        vnc.capture(str(art / "cl_volume.png"))
+        cursor = finder.dispatch_open(driver, "Apple", parent_title=finder.effective_front_window(volume).title,
+                                      select_settle=1.2, cursor=lambda: scenario._nlines(emu))
         for step in range(18):
-            try: vnc.capture(str(art / f"cl_inst{step:02d}.png"))
-            except Exception: pass
-            snap = _snap(dump_dir, timeout=4.0)
-            t = None
-            if snap is not None:
-                scan = ([snap.front_dialog()] if snap.front_dialog() else []) + snap.windows
-                for lab in ["Restart", "Quit", "Done", "Agree", "Yes", "OK", "Install", "Continue"]:
-                    for w in scan:
-                        for it in getattr(w, "items", []):
-                            if it.type == "button" and it.enabled and lab.lower() in (it.text or "").lower():
-                                t = it.text; print(f"  [inst {step}] dialog button -> click {t!r}", flush=True)
-                                vnc.click(*it.rect.center); break
-                        if t: break
-                    if t: break
-            if t is not None:
-                if any(k in t.lower() for k in TERMINAL):
-                    print(f"  [inst {step}] terminal {t!r} — done", flush=True); time.sleep(5.0); break
-                time.sleep(3.0); continue
-            # no visible dialog button -> press the panel's default action (Continue / Install / OK)
-            print(f"  [inst {step}] no dialog button; Return (default panel action)", flush=True)
-            vnc.key("enter"); time.sleep(3.5)
+            vnc.capture(str(art / f"cl_inst{step:02d}.png"))
+            current, front = panel(cursor, {"Apple SW Install"}, 45.0)
+            button = _find_button(front, BUTTONS)
+            if button:
+                uidump.click_item(vnc, current, front, text=button.text, type="button", actionable=True)
+                if button.text.casefold() in TERMINAL:
+                    break
+            elif (not front.is_dialog and current.front_window_is_dialog_record is False
+                  and not current.modal_active and not front.items):
+                # The Installer draws its document panel itself. Restrict its
+                # default action to an observed installer-owned non-dialog.
+                vnc.key("enter")
+            else:
+                raise RuntimeError(f"Unrecognized installer panel {front.title!r}")
+            time.sleep(3.5)  # custom panels can repaint without an APP transition
+        else:
+            raise RuntimeError("Installer did not reach a terminal button")
         try:
             vnc.capture(str(art / "cl_final.png"))
         except Exception:

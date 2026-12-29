@@ -218,11 +218,8 @@ def run_mode(
                     timeout=35.0,
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                 )
-                driver.key("esc")
-                driver.type_text(app_name, delay=0.06)
-                time.sleep(0.7)
-                launch_offset = len(guest.log_text())
-                driver.key("super-o")
+                launch_offset = finder.dispatch_open(driver, app_name, parent_title="TestOut",
+                    cursor=lambda: len(guest.log_text()))
                 if spec["hosted"]:
                     deadline = time.monotonic() + 45.0
                     while time.monotonic() < deadline and "[OPENGL-SPIKE] selector=408 " not in guest.log_text()[launch_offset:]:

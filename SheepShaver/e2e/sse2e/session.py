@@ -2967,6 +2967,8 @@ class GuestSession:
         su_mode: str | None = None,
         snapshot_transport: SnapshotTransport | None = None,
         foreground_qualified: bool = False,
+        finder_shadow: bool = True,
+        finder_vm_terminal: Callable[..., dict] | None = None,
         host_exclusive_lease: HostExclusiveLease | None = None,
         runner_factory: Callable[..., SlotRunner] | None = None,
         vnc_factory: Callable[..., Any] | None = None,
@@ -2991,6 +2993,17 @@ class GuestSession:
         self.profile = profile
         self.foreground_qualified = bool(foreground_qualified)
         self.extra_env = dict(extra_env or {})
+        # A host opt-out or a sensitive lane always wins over a runner flag.
+        # Unknown settings fail closed. Nothing is armed inside the guest.
+        self.finder_shadow = (
+            finder_shadow is True and not measured
+            and self.extra_env.get("NS_OPENGL_SPIKE_TIMINGS") != "1"
+            and not os.environ.get("NS_E2E_TREATMENT_ENV")
+            and os.environ.get(REQUIRE_HEARTBEAT_QUIET_ENV) != "1"
+            and os.environ.get("NS_E2E_FINDER_SHADOW", "1") == "1"
+        )
+        self.finder_vm_terminal = finder_vm_terminal
+        self.finder_memory_unavailable: LifecycleLeaseIdentity | None = None
         if self.foreground_qualified:
             self.extra_env.setdefault("NS_UI_FOREGROUND_SNAPSHOT", "1")
         _apply_console_transport_env(self.extra_env, self.console_transport)
@@ -3122,6 +3135,34 @@ class GuestSession:
     def current_log_slice(self) -> str:
         """Boot-log text belonging to the active lifecycle epoch only."""
         return self.log_text()[self._epoch_offset:]
+
+    def verify_snapshot_owner(self) -> None:
+        """Reject a file mailbox reused by another slot before correlating memory."""
+        try:
+            fd = os.open(self.dump_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                owner = json.loads(_read_regular_run_file(fd, "slot-identity.json"))
+            finally:
+                os.close(fd)
+        except (OSError, ValueError) as exc:
+            raise LifecycleLeaseError("Missing or unreadable snapshot owner") from exc
+        if not isinstance(owner, dict) or any(
+                owner.get(k) != v for k, v in self.lease_identity.to_dict().items()):
+            raise LifecycleLeaseError("Snapshot owner does not match guest lease")
+
+    def action_with_epoch_log(self, callback):
+        """Pass both launch receipts and current epoch text under one live lease."""
+        epoch, offset = self.epoch, self._epoch_offset
+
+        def bound(log):
+            if self.epoch != epoch or len(log) < offset:
+                raise LifecycleLeaseError("Invalid log boundary for current epoch")
+            return callback(log, log[offset:])
+
+        result = self.runner.action_with_log(bound)
+        if self.epoch != epoch:
+            raise LifecycleLeaseError("Action crossed a guest Restart")
+        return result
 
     def resolve_vnc_port(self, legacy_port: int | None = None) -> int:
         """Resolve VNC port from the bound slot prefs or dynamic ``sse2e.ports``."""

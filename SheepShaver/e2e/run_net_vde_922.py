@@ -186,7 +186,7 @@ def bind_launch(guest, binary_sha, endpoint, medium):
         binary, provenance, launch = journey.validate_provenance(guest)
     except RuntimeError as exc:
         raise CustodyError(f"slot launch provenance refused: {exc}") from exc
-    expected_args = ["--ether", f"vde:{endpoint}", "--fastappletalk", "false"]
+    expected_args = ["--ether", f"vde:{endpoint}", "--fastappletalk", "false", "--noclipboard", "true"]
     launch_env = dict(item.split("=", 1) for item in launch["env"].split() if "=" in item)
     with binary.open("rb") as stream:
         md5 = hashlib.file_digest(stream, "md5").hexdigest()
@@ -231,7 +231,7 @@ def panel_open(guest, console, volume, artifacts):
     if current.title != "Control Panels" or not current.active or not current.visible or current.suspect:
         # Keep host guards on the current generation. The prior generation's
         # expected AppleTalk DialogRecord appears as modal in its [APP] log.
-        context = dict(console=console, session=guest.runner, snapshot_fn=guest.snapshot,
+        context = dict(vnc=console, session=guest.runner, snapshot_fn=guest.snapshot,
                        artifacts_dir=artifacts, alive=guest.runner.is_running,
                        log_fn=guest.current_log_slice)
         finder_ui.close_to_desktop(guest, timeout=30, **context)
@@ -240,7 +240,11 @@ def panel_open(guest, console, volume, artifacts):
             finder_ui.open_item(guest, name, parent_title=parent, timeout=20, **context)
     # AppleTalk is a modeless DialogRecord. The generic document waiter rejects
     # dialog records, so authenticate the exact panel and its Connect via control.
-    uidump.finder_open(console, "AppleTalk")
+    finder_ui.dispatch_open(
+        guest, "AppleTalk", vnc=console, parent_title="Control Panels",
+        select_settle=uidump.FINDER_SELECT_SETTLE, log_fn=guest.current_log_slice,
+        alive=guest.runner.is_running,
+    )
     return snapshot(
         guest, lambda s: s.raw.get("frontApp") == "AppleTalk" and not s.modal_active
         and (w := s.front_window()) and w.title == "AppleTalk" and w.active
@@ -395,7 +399,8 @@ def run(args, switch):
                 medium, root / "ui", profile=PROFILE, runner_factory=make_runner,
                 extra_env={"NS_UI_AUTH": "1", "NS_INPUT_LOCKOUT": "1", "NS_2853_ETHER_NDRV": "0",
                            "NS_FILE_MAPPING_GESTALT_OBSERVER": "1", "NS_NVRAM_NATIVE_WIRE": "0"},
-                foreground_qualified=True, native=native_nvram.launch_inputs("off"),
+                foreground_qualified=True, finder_shadow=getattr(args, "finder_shadow", True),
+                finder_vm_terminal=parse_file_mapping_terminal, native=native_nvram.launch_inputs("off"),
                 emulator_args=("--ether", f"vde:{endpoint}", "--fastappletalk", "false", "--noclipboard", "true"),
             )
             stack.callback(guest.close)
@@ -425,6 +430,8 @@ def run(args, switch):
                 if bind_launch(guest, binary_sha, endpoint, medium) != (
                         result["provenance"], result["launch"]):
                     raise CustodyError("launch changed across Restart")
+                # A same-PID reset invalidates the first generation's console.
+                console = guest.attach_console()
                 echo_leg(guest, console, switch_proc, control, identity, root, result, volume)
                 if result["generations"][0]["nonce"] == result["generations"][1]["nonce"]:
                     raise CustodyError("Echo challenge was reused")
@@ -482,6 +489,8 @@ def main():
     parser.add_argument("--system", type=Path)
     parser.add_argument("--artifact-dir", type=Path, default=session.E2E_DIR / "artifacts" /
                         f"net-vde-922-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}")
+    parser.add_argument("--finder-shadow", action=argparse.BooleanOptionalAction, default=True,
+                        help="Compare experimental Finder memory in each generation (diagnostic only, default on)")
     args = parser.parse_args()
     try:
         switch = prerequisites(args.system)

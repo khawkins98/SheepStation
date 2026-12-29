@@ -664,6 +664,14 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 		write_be32(body, creator);
 		body.push_back(static_cast<uint8_t>(name_mr.size()));
 		body.insert(body.end(), name_mr.begin(), name_mr.end());
+	} else if (verb == "get_finder_selection") {
+		if (has_kind || has_name || has_creator || has_hfs_path || has_app_name || has_app_creator || has_max_windows) {
+			*err_detail = "get_finder_selection takes no args";
+			return false;
+		}
+		out->verb = NS_GA_VERB_GET_FINDER_SELECTION;
+		out->verb_name = "get_finder_selection";
+		out->flags = 0u;
 	} else if (verb == "list_finder_windows" || verb == "list Finder windows") {
 		if (has_kind || has_name || has_creator || has_hfs_path || has_app_name || has_app_creator) {
 			*err_detail = "list_finder_windows takes no target args";
@@ -712,7 +720,7 @@ std::string format_rpc_reply(bool ok,
 	return out;
 }
 
-bool parse_finder_windows_reply(const uint8_t *buf, size_t len, std::string *result_json_out, std::string *err) {
+bool parse_finder_reply(bool selection, const uint8_t *buf, size_t len, std::string *result_json_out, std::string *err) {
 	if (len < NS_GA_REPLY_HEADER_LEN || len > NS_GA_BUF_MAX_LEN) {
 		*err = "reply packet length out of range";
 		return false;
@@ -726,12 +734,27 @@ bool parse_finder_windows_reply(const uint8_t *buf, size_t len, std::string *res
 		return false;
 	}
 	if (count > NS_GA_MAX_WINDOWS || truncated > 1u) {
-		*err = "invalid window reply metadata";
+		*err = "invalid Finder reply metadata";
 		return false;
 	}
 	size_t off = NS_GA_REPLY_HEADER_LEN;
-	std::string out = "{\"windows\":[";
+	std::string out = selection ? "{\"selection\":[" : "{\"windows\":[";
 	for (uint8_t i = 0; i < count; ++i) {
+		if (selection) {
+			// FSSpec identity is volume-local and valid only in this running guest.
+			if (off + 7u > len || !buf[off + 6] || buf[off + 6] > NS_GA_MAX_NAME_LEN ||
+			    off + 7u + buf[off + 6] > len) {
+				*err = "invalid Finder selection entry";
+				return false;
+			}
+			const uint8_t size = buf[off + 6];
+			if (i) out.push_back(',');
+			out += "{\"vRefNum\":" + std::to_string(read_be_i16(buf + off)) +
+			       ",\"parID\":" + std::to_string(static_cast<int32_t>(read_be32(buf + off + 2))) +
+			       ",\"name\":\"" + json_escape(macroman_to_utf8(buf + off + 7, size)) + "\"}";
+			off += 7u + size;
+			continue;
+		}
 		/* Entry: index(2) + visible(1) + bounds(8) + name_len(1) = 12 bytes + name */
 		if (off + 12u > len) {
 			*err = "truncated window entry";
@@ -765,7 +788,7 @@ bool parse_finder_windows_reply(const uint8_t *buf, size_t len, std::string *res
 		out += "\"}";
 	}
 	if (off != len) {
-		*err = "trailing bytes in window reply packet";
+		*err = "trailing bytes in Finder reply packet";
 		return false;
 	}
 	char tail[64];
@@ -1037,7 +1060,7 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			out_regs[0] = NS_GA_RESULT_UNARMED;
 			return 1;
 		}
-		if (in_d0 != NS_GA_PROTO_MAGIC || in_d3 != 0u) {
+		if (in_d0 != NS_GA_PROTO_MAGIC || (in_d3 != 0u && in_d3 != NS_GA_POLL_SELECTION)) {
 			out_regs[0] = NS_GA_RESULT_REJECTED;
 			return 1;
 		}
@@ -1078,6 +1101,21 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 		g_bridge.last_seen_poll_ms = now_ms;
 
 		if (g_bridge.state == BridgeState::MailboxState::Pending) {
+			/* Bind capability to the actual recipient, not a previous heartbeat.
+			 * An old agent's unknown-verb paramErr would be indistinguishable
+			 * from Finder's own blank-desktop error. */
+			if (g_bridge.active_verb == NS_GA_VERB_GET_FINDER_SELECTION &&
+			    in_d3 != NS_GA_POLL_SELECTION) {
+				g_bridge.state = BridgeState::MailboxState::Completed;
+				g_bridge.done_ok = false;
+				g_bridge.done_outcome = "refused";
+				g_bridge.done_has_os_err = false;
+				g_bridge.done_result_json.clear();
+				g_bridge.done_detail = "selection-unsupported";
+				g_bridge.cv.notify_all();
+				out_regs[0] = NS_GA_RESULT_IDLE;
+				return 1;
+			}
 			const size_t pkt_len = g_bridge.active_packet.size();
 			if (pkt_len == 0 || pkt_len > in_d2) {
 				out_regs[0] = NS_GA_RESULT_INVALID_BUF;
@@ -1179,7 +1217,8 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 		}
 
 		/* Check reply payload rules before consuming mailbox. */
-		if (status_ok && oserr == 0 && g_bridge.active_verb == NS_GA_VERB_LIST_FINDER_WINDOWS) {
+		const bool selection = g_bridge.active_verb == NS_GA_VERB_GET_FINDER_SELECTION;
+		if (status_ok && oserr == 0 && (selection || g_bridge.active_verb == NS_GA_VERB_LIST_FINDER_WINDOWS)) {
 			if (in_d1 == 0u || in_d2 < NS_GA_REPLY_HEADER_LEN || in_d2 > NS_GA_BUF_MAX_LEN) {
 				out_regs[0] = NS_GA_RESULT_INVALID_BUF;
 				return 1;
@@ -1193,7 +1232,7 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			}
 			std::string result_json;
 			std::string parse_err;
-			if (!parse_finder_windows_reply(guest_buf, in_d2, &result_json, &parse_err)) {
+			if (!parse_finder_reply(selection, guest_buf, in_d2, &result_json, &parse_err)) {
 				g_bridge.state = BridgeState::MailboxState::Completed;
 				g_bridge.done_ok = false;
 				g_bridge.done_outcome = "refused";

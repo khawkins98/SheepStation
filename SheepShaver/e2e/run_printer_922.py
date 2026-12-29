@@ -43,6 +43,7 @@ from sse2e import (  # noqa: E402
     finder as finder_mod,
     guards,
     native_nvram,
+    uidump,
     vm_policy,
     waits,
 )
@@ -90,34 +91,26 @@ def parse_printer_lines(log: str) -> list[dict[str, str]]:
     return rows
 
 
-def wait_for_setup_printer_alert(driver: UiDriver, timeout: float = 45.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        with suppress(Exception):
-            snap = driver.snapshot(timeout=5.0)
-            for w in snap.windows or ():
-                items_txt = " ".join((it.text or "") for it in (w.items or ()))
-                low = items_txt.lower()
-                if "print test page" in low or "sheepstation pdf is ready" in low:
-                    return True
-        time.sleep(1.0)
-    return False
+def _printer_dialog(snap, button: str, *phrases: str) -> bool:
+    win = snap.front_window()
+    if not win or not win.active or not win.is_dialog or not snap.clickable(win):
+        return False
+    text = " ".join(it.text or "" for it in win.items).lower()
+    if not any(phrase in text for phrase in phrases):
+        return False
+    try:
+        uidump.find_item(win, type="button", text=button, actionable=True)
+    except AssertionError:
+        return False
+    return True
 
 
-def wait_for_sent_alert(driver: UiDriver, timeout: float = 45.0) -> str:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        with suppress(Exception):
-            snap = driver.snapshot(timeout=5.0)
-            for w in snap.windows or ():
-                items_txt = " ".join((it.text or "") for it in (w.items or ()))
-                low = items_txt.lower()
-                if "test page sent" in low:
-                    return "sent"
-                if "could not print" in low:
-                    return f"error: {items_txt}"
-        time.sleep(1.0)
-    return "timeout"
+def _click_printer_button(driver, button, *phrases, step, timeout=45.0):
+    snap = driver.wait_for(
+        lambda s: _printer_dialog(s, button, *phrases), step=step, timeout=timeout,
+    )
+    driver.click_item(snap=snap, type="button", text=button, actionable=True)
+    return " ".join(it.text or "" for it in snap.front_window().items)
 
 
 def verify_pdf(pdf_path: Path) -> dict:
@@ -158,7 +151,7 @@ def list_tree(path: Path) -> list[str]:
     return sorted(p.name for p in path.iterdir())
 
 
-def open_printer_folder(runner, vnc, artifacts: Path, *, guards_pipeline=None) -> None:
+def open_printer_folder(runner, vnc, artifacts: Path, *, guards_pipeline=None) -> UiDriver:
     """Navigate Finder to Guest Tools -> SheepStation Printer (#69).
 
     Finder navigation runs on #68's foreground-qualified UIDUMP driver when the
@@ -177,6 +170,7 @@ def open_printer_folder(runner, vnc, artifacts: Path, *, guards_pipeline=None) -
             ("SheepStation Guest Tools", "SheepStation Printer"),
             close_to_desktop_first=False,
         )
+    return finder_driver
 
 
 def run(args) -> int:
@@ -290,78 +284,45 @@ def run(args) -> int:
         )
         nf.capture_evidence(vnc, artifacts, "01-ready.png")
 
-        # Ensure Finder is frontmost (Folder Actions can briefly steal focus right after boot).
-        with suppress(Exception):
-            snap0 = driver.snapshot(timeout=5.0)
-            if snap0.front_app != "Finder":
-                vnc.click(450, 350)
-                time.sleep(1.0)
-
-        # Open SheepStation Guest Tools -> SheepStation Printer -> Setup Printer
-        open_printer_folder(runner, vnc, artifacts, guards_pipeline=pipeline)
+        finder_driver = open_printer_folder(runner, vnc, artifacts, guards_pipeline=pipeline)
         nf.capture_evidence(vnc, artifacts, "02-folder.png")
-        vnc.type_text("Setup")
-        time.sleep(0.5)
-        nf.chord(vnc, "super-o")
+        with nf.finder_navigation_unmeasured():
+            finder_mod.dispatch_open(
+                finder_driver, "Setup", parent_title="SheepStation Printer",
+                select_settle=0.5, clear=False,
+            )
+            vnc.key_up("super")
 
-        if not wait_for_setup_printer_alert(driver, timeout=45.0):
-            nf.capture_evidence(vnc, artifacts, "03-setup-timeout.png")
-            raise RuntimeError("Setup Printer ready alert did not appear")
-        nf.capture_evidence(vnc, artifacts, "03-ready-alert.png")
-
-        # Default button is "Print Test Page"
-        vnc.key("return")
-        sent_state = wait_for_sent_alert(driver, timeout=45.0)
-        result["sent_alert_state"] = sent_state
+        # setup_printer.c deliberately makes Done the default to avoid printing
+        # on Return. Identify the other button in the live front dialog.
+        _click_printer_button(
+            driver, "Print Test Page", "sheepstation pdf is ready", "done",
+            step="Setup Printer ready",
+        )
+        nf.capture_evidence(vnc, artifacts, "03-print-requested.png")
+        _click_printer_button(driver, "OK", "test page sent", step="Setup Printer sent")
+        result["sent_alert_state"] = "sent"
         nf.capture_evidence(vnc, artifacts, "04-after-print.png")
-        if sent_state == "sent":
-            vnc.key("return")
-            time.sleep(2.0)
 
         if args.mode in ("on", "no-gs"):
             # Wait for [PRINTER] log line and output file to appear
             deadline = time.monotonic() + 60.0
             while time.monotonic() < deadline:
+                runner.verify(require_live=True)
                 lines = parse_printer_lines(runner.log_text())
-                if lines:
+                suffix = ".pdf" if args.mode == "on" else ".ps"
+                if lines and any(p.suffix.lower() == suffix for p in printer_dir.iterdir()):
                     break
                 time.sleep(1.0)
-            time.sleep(2.0)
         else:
             # Positive control (printer off): wait for Desktop PrintMonitor to report
             # the LPR printer unreachable ("could not be found" / "-8885") instead of hanging.
-            unreachable_observed = False
-            deadline = time.monotonic() + 35.0
-            while time.monotonic() < deadline:
-                with suppress(Exception):
-                    snap = driver.snapshot(timeout=5.0)
-                    for w in snap.windows or ():
-                        items_txt = " ".join((it.text or "") for it in (w.items or ()))
-                        low = items_txt.lower()
-                        if "could not be found" in low or "-8885" in low or "could not be printed" in low:
-                            unreachable_observed = True
-                            result["off_unreachable_text"] = items_txt
-                            # Click Cancel button (avoid default "Try Again")
-                            cancel_item = next(
-                                (it for it in (w.items or ()) if (it.text or "").strip().lower() == "cancel"),
-                                None,
-                            )
-                            nf.capture_evidence(vnc, artifacts, "05-off-post-wait.png")
-                            if cancel_item is not None and cancel_item.rect is not None:
-                                cx = (cancel_item.rect.left + cancel_item.rect.right) // 2
-                                cy = (cancel_item.rect.top + cancel_item.rect.bottom) // 2
-                                vnc.click(cx, cy)
-                            else:
-                                vnc.key("escape")
-                            time.sleep(2.0)
-                            break
-                if unreachable_observed:
-                    break
-                time.sleep(1.0)
-            result["off_unreachable_observed"] = unreachable_observed
-            if not unreachable_observed:
-                nf.capture_evidence(vnc, artifacts, "05-off-post-wait.png")
-                result["refusals"].append("guest did not report printer unreachable within 35s")
+            result["off_unreachable_text"] = _click_printer_button(
+                driver, "Cancel", "could not be found", "-8885", "could not be printed",
+                step="Desktop PrintMonitor unreachable", timeout=35.0,
+            )
+            result["off_unreachable_observed"] = True
+            nf.capture_evidence(vnc, artifacts, "05-off-post-wait.png")
 
         nf.capture_evidence(vnc, artifacts, "06-before-shutdown.png")
         runner.request_shutdown()

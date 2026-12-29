@@ -2402,6 +2402,7 @@ def test_coherent_vmon_lifecycle_wires_profile_env_admission_document_and_dserr(
     monkeypatch.setattr(smoke, "_capture_state", lambda *a, **kw: None)
     monkeypatch.setattr(smoke.drive, "_await_ready", lambda *a, **kw: True)
     monkeypatch.setattr(smoke.drive, "clean_shutdown", lambda _c, _l: True)
+    monkeypatch.setattr(smoke, "_prepare_photoshop_open", lambda *args: None)
     monkeypatch.setattr(smoke, "_open_finder_path", lambda *a, **kw: None)
     monkeypatch.setattr(
         smoke, "_dismiss_default_color_dialog",

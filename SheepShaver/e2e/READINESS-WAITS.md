@@ -222,3 +222,29 @@ is the measurement), `RESTORE` (section 5), and `EVID`/`POSTREADY` (no verdict d
   by [#1877](https://github.com/khawkins98/NewSheep/issues/1877)/[#1900](https://github.com/khawkins98/NewSheep/issues/1900)/[#1940](https://github.com/khawkins98/NewSheep/issues/1940)).
 - Do not transplant a Finder pixel predicate to another application's window.
 - Workload acceptance, boot defaults and other runners' budgets stay unchanged.
+
+## 8. Finder migration (#289)
+
+The historical counts above describe the original survey. Track current
+dispatch sites in the [migration ledger](../../docs/dev/FINDER-AUTOMATION-INVENTORY.md).
+The type-to-select interval is still input pacing. The [passive memory read](AGENT-API.md#compare-a-passive-finder-read-with-independent-evidence)
+runs by default on eligible guarded Opens. It records a comparison once.
+It cannot replace input pacing, trigger a retry or prove a launch. The
+optional Guest Agent query is separate. The pre-Open guard
+checks the parent WindowPtr, foreground process when qualified, freshness
+and absence of blockers. A blank zero-area utility turn can consume the
+remaining budget waiting for the original parent. No conflicting parent
+or dialog authorizes a retry. The ordinary driver checks the same deadline
+after observation and cursor capture. Host transport calls can outlast the
+budget, in which case Open is refused.
+
+Preserve Finder spatial restoration, key pacing, timed document Open,
+playback intervals and reference-system controls. A process, active new
+window, live control, frame or stopped-disk receipt must still show the
+effect. A matching selection never establishes success.
+
+For `finder.open_app`, a matching window title alone cannot distinguish
+a document from a Finder folder. If the snapshot lacks a foreground
+process, require a new active window and a target application event
+after Open. Finder's Special menu vetoes that fallback. A caller without
+either an owner or a fresh application log cannot confirm launch.

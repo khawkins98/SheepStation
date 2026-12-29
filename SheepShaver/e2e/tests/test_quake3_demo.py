@@ -95,7 +95,7 @@ def test_replay_swap_timing_uses_cumulative_deltas_inside_one_replay():
 
 def test_finder_open_app_forwards_focus_desktop_and_settle_restore(monkeypatch):
     from types import SimpleNamespace
-    from sse2e import finder
+    from sse2e import finder, uidump
 
     recorded = {}
 
@@ -103,6 +103,19 @@ def test_finder_open_app_forwards_focus_desktop_and_settle_restore(monkeypatch):
         recorded["target"] = target
         recorded["path"] = path
         recorded["kw"] = kw
+
+    def folder(nonce):
+        return uidump.Snapshot({
+            "nonce": nonce, "ticks": 42, "frontWindowIndex": 0, "modalActive": False,
+            "frontWindowIsDialogRecord": False,
+            "menuBar": {"menus": [{"id": 128, "title": "Special", "items": []}]},
+            "windows": [{
+                "index": 0, "title": "Quake3", "ptr": "0x1234", "visible": True,
+                "active": True, "windowClass": "document", "isDialog": False,
+                "contentBounds": {"left": 10, "top": 30, "right": 300, "bottom": 200},
+                "structBounds": {"left": 10, "top": 10, "right": 300, "bottom": 200},
+            }],
+        })
 
     snap_obj = SimpleNamespace(
         foreground_process=SimpleNamespace(named=lambda name: "Quake" in name),
@@ -115,14 +128,14 @@ def test_finder_open_app_forwards_focus_desktop_and_settle_restore(monkeypatch):
         dump_dir=None,
         artifacts_dir=None,
         log_fn=lambda: "",
-        snapshot_fn=lambda *_a, **_kw: snap_obj,
-        snapshot=lambda *_a, **_kw: snap_obj,
+        snapshot_fn=lambda *_a, **_kw: folder("after"),
+        snapshot=lambda *_a, **_kw: folder("after"),
         guards_pipeline=None,
         type_text=lambda *_a, **_kw: None,
         key=lambda *_a, **_kw: None,
     )
     monkeypatch.setattr(finder, "open_path", fake_open_path)
-    monkeypatch.setattr(finder, "_await_finder_focus", lambda *_a, **_kw: SimpleNamespace(windows=[]))
+    monkeypatch.setattr(finder, "_await_finder_focus", lambda *_a, **_kw: folder("before"))
     monkeypatch.setattr(finder, "_wait_for_snapshot", lambda *_a, **_kw: snap_obj)
 
     finder.open_app(

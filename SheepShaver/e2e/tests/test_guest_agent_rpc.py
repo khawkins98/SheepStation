@@ -7,6 +7,7 @@ import json
 import socket
 import struct
 import threading
+from typing import Any
 import pytest
 
 from sse2e import rpc
@@ -297,3 +298,42 @@ def test_guest_agent_request_extends_default_socket_timeout_for_bridge_wait():
     finally:
         s_sock.close()
         t.join(timeout=2.0)
+
+
+def test_finder_selection_typed_and_cooperative(monkeypatch):
+    def send(self, verb, *, nonce, timeout_ms):
+        assert verb == "get_finder_selection" and nonce and timeout_ms == 500
+        return rpc.GuestAgentReply(True, rpc.GUEST_AGENT_TRUST, nonce, "ok", 0, {
+            "selection": [{"vRefNum": -2, "parID": p, "name": "Twin"} for p in (17, 21)],
+            "count": 2, "truncated": False,
+        }, "ok")
+
+    monkeypatch.setattr(rpc.RpcClient, "guest_agent_request", send)
+    sample = object.__new__(rpc.RpcClient).guest_agent_get_finder_selection(timeout_ms=500)
+    assert sample.status == "complete" and sample.items[0] != sample.items[1]
+    for obj in (sample, *sample.items):
+        with pytest.raises(rpc.RpcRefusalError):
+            rpc.require_host_observed_verdict(obj)
+
+
+def test_finder_selection_empty_partial_or_unknown():
+    data = {"selection": [], "count": 0, "truncated": False}
+    reply = rpc.GuestAgentReply(True, rpc.GUEST_AGENT_TRUST, "trial", "ok", 0, data, "ok")
+    parse = rpc.FinderSelection.from_reply
+    assert parse(reply, "trial").status == "empty"
+    data["truncated"] = True
+    assert parse(reply, "trial").status == "partial"
+    with pytest.raises(rpc.RpcRefusalError):
+        parse(reply, "stale")
+    for patch in ({"count": False}, {"count": 1}, {"truncated": 1},
+                  {"selection": [{"vRefNum": True, "parID": 3, "name": "Twin"}], "count": 1}):
+        data.update(selection=[], count=0, truncated=False)
+        data.update(patch)
+        with pytest.raises(rpc.RpcRefusalError):
+            parse(reply, "trial")
+    for outcome in rpc.GUEST_AGENT_OUTCOMES - {"ok"}:
+        err = -50 if outcome == "guest-error" else None
+        failed = rpc.GuestAgentReply(False, rpc.GUEST_AGENT_TRUST, "trial", outcome, err, None, "")
+        sample = parse(failed, "trial")
+        assert sample.items is None and sample.os_err == err
+        assert sample.status == ("error" if err else "unavailable")

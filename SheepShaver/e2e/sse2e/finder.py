@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import failure_bundle, guards, modal_alert, observe, uidump, waits
+from . import failure_bundle, finder_shadow, guards, modal_alert, observe, session as session_mod, uidump, waits
 
 # Stock 9.2.2 Control Strip sits in the bottom 24 px (`control_strip_frame.py`);
 # 36 px gives margin for the tab/border shadow across 640x480 and larger modes.
@@ -1144,6 +1144,166 @@ def _await_finder_focus(
     )
 
 
+def _focus_token(snap: uidump.Snapshot):
+    """Identify a Finder input context, never a selected item.
+
+    Plain snapshots have no process identity. Require positive Finder menu
+    evidence there, and never downgrade a qualified sample to that fallback.
+    """
+    front = snap.front_window()
+    if (not is_finder_owner(snap) or front is None or front.is_dialog or front.suspect
+            or not snap.nonce or type(snap.front_index) is not int or front.index != snap.front_index
+            or snap.raw.get("modalActive") is not False or snap.front_window_is_dialog_record is not False
+            or front.collapsed or not front.active or not front.visible or is_degenerate_window(front)):
+        return None
+    ptr = front._d.get("ptr")
+    if not isinstance(ptr, str) or not ptr.removeprefix("0x").strip("0"):
+        return None
+    owner = snap.foreground_process
+    if owner is None:
+        if not snap.menu_bar or not any(m.title == "Special" for m in snap.menu_bar.menus):
+            return None
+        identity = ("menu",)
+    elif uidump.qualified_finder_owner(snap):
+        identity = ("process", owner.psn)
+    else:
+        return None
+    return identity, ptr, front.title, front.window_class
+
+
+def _default_shadow(ctx, snap):
+    # Raw dump directories, caller-injected snapshots and loose VNC clients
+    # cannot bind a WindowPtr to the emulator that will receive the input.
+    driver = ctx.driver
+    if isinstance(driver, session_mod.GuestSession):
+        guest = driver
+    elif driver is None:
+        guest = ctx.session
+    else:
+        bound = getattr(driver, "finder_observation_session", None)
+        guest = bound() if callable(bound) else None
+    if (not isinstance(guest, session_mod.GuestSession) or not guest.finder_shadow
+            or not guest.foreground_qualified or guest.profile != "newworld-native-product-v0228"
+            or snap.raw.get("sysVersion") != "9.2.2" or not uidump.qualified_finder_owner(snap)
+            or snap.front_window().title == "Desktop" or snap.front_window().window_class != "document"):
+        return None
+    owner = driver if driver is not None else guest
+    transport = guest.snapshot_transport
+    if (not isinstance(transport, session_mod.FilePollSnapshotTransport)
+            or not transport.qualified or transport.dump_dir != guest.dump_dir
+            or ctx.snapshot_fn != owner.snapshot or ctx.vnc_or_none() is not guest.console
+            or not isinstance(guest.console, session_mod.LeaseBoundClient)
+            or guest.console.runner is not guest.runner
+            or (ctx.session is not None and ctx.session is not guest and ctx.session is not guest.runner)
+            or guest.finder_memory_unavailable == guest.lease_identity):
+        return None
+    return finder_shadow.FinderShadow(guest, vm_terminal=guest.finder_vm_terminal)
+
+
+def _dispatch(ctx, before, text, *, expected_name, step, deadline, key_delay, select_settle,
+              snapshot_timeout, cursor=None, shadow=None):
+    """Check for focus loss during type-to-select. Callers verify the effect."""
+    def refuse(reason):
+        message = f"Finder Open refused for {text!r}: {reason}"
+        raise FinderOpenError(message, step=step, attempts=1, timeout=snapshot_timeout,
+                              bundle=_capture_failure(ctx, step=step, reason=message))
+
+    token = _focus_token(before)
+    if token is None or not text or ctx.clock() >= deadline:
+        refuse("invalid input context or expired deadline")
+    _send_type_text(ctx, text, delay=key_delay)
+    # This is pacing. No cross-view acknowledgement of selection is qualified.
+    if select_settle > 0:
+        ctx.sleep(min(select_settle, max(0, deadline - ctx.clock())))
+    remaining = deadline - ctx.clock()
+    if remaining <= 0:
+        refuse("selection exhausted the deadline")
+
+    def focus_snapshot(remaining):
+        while True:
+            after = ctx.snapshot(timeout=min(remaining, snapshot_timeout), enforce_guards=True)
+            # Control Strip / Folder Actions can temporarily expose only a blank
+            # zero-area utility. Never look through it or retry a conflicting window.
+            front = after.front_window()
+            if not (front and not front.title and is_transient_utility_window(front)
+                    and len(after.windows) == 1 and after.raw.get("modalActive") is False
+                    and after.front_window_is_dialog_record is False
+                    and (after.foreground_process is None or is_control_strip_owner(after)
+                         or after.foreground_process.named("Folder Actions"))):
+                return after
+            ctx.sleep(min(0.1, max(0, deadline - ctx.clock())))
+            remaining = deadline - ctx.clock()
+            if remaining <= 0:
+                refuse("no foreground window before deadline")
+
+    after = focus_snapshot(remaining)
+    if (_focus_token(after) != token or not after.nonce or after.nonce == before.nonce
+            or type(after.raw.get("ticks")) is not int or type(before.raw.get("ticks")) is not int
+            or after.raw["ticks"] < before.raw["ticks"]):
+        refuse(f"stale or changed focus {token!r} -> {_focus_token(after)!r}")
+    # Automatic evidence needs another guarded snapshot. Preserve its full
+    # timeout within the existing action budget or skip the extra work.
+    remaining = deadline - ctx.clock()
+    if shadow is None and remaining > snapshot_timeout:
+        shadow = _default_shadow(ctx, after)
+        remaining -= snapshot_timeout
+    if shadow is not None:
+        # The diagnostic cannot authorize an Open. Keep the existing action
+        # and outcome checks, and re-qualify focus after the extra delay.
+        if remaining <= 0:
+            refuse("no time for Finder observation")
+        # GuestSession can itself satisfy the driver protocol.
+        owner = ctx.session if ctx.session is not None else ctx.driver
+        record = shadow.sample(owner, after, expected_name, remaining=remaining)
+        remaining = deadline - ctx.clock()
+        if remaining <= 0:
+            refuse("Finder observation exhausted the deadline")
+        fresh = focus_snapshot(remaining)
+        if (_focus_token(fresh) != token or fresh.nonce in (before.nonce, after.nonce)
+                or type(fresh.raw.get("ticks")) is not int or fresh.raw["ticks"] < after.raw["ticks"]):
+            refuse("stale or changed focus after Finder observation")
+        shadow.report(record)
+    # APP transitions during selection cannot witness launch.
+    offset = cursor() if cursor else None
+    if ctx.clock() >= deadline:
+        refuse("focus observation exhausted the deadline")
+    _send_key(ctx, "super-o")
+    return offset
+
+
+def dispatch_open(driver, name: str, *, parent_title: str, select_settle: float = 0.7,
+                  timeout: float = 10.0, cursor: Callable[[], int] | None = None,
+                  key_delay: float = 0.06, clear: bool = True,
+                  vnc: Any = None, dump_dir: Path | str | None = None,
+                  alive: Callable[[], bool] | None = None,
+                  log_fn: Callable[[], str] | None = None,
+                  parent_ptr: str | None = None, selection_name: str | None = None, shadow=None) -> int | None:
+    """Dispatch only, for probes with their own modal, disk or log witness.
+
+    Return the caller's optional pre-Open log cursor. This does not establish
+    launch or selection. Use open_app/open_item for ordinary journeys.
+    As in open_item, selection_name may be a shorter physical typing prefix.
+    The advisory comparison always uses the intended full name.
+    """
+    ctx = _resolve_context(driver, vnc=vnc, dump_dir=dump_dir, alive=alive, log_fn=log_fn)
+    deadline = ctx.clock() + timeout
+    step = "finder_dispatch_" + failure_bundle.sanitize_step_slug(name)
+    before = _await_finder_focus(ctx, parent_title=parent_title, step=step,
+                                 timeout=timeout, poll=0.25, snapshot_timeout=5.0)
+    # A caller checking a subsequent WindowPtr transition must bind that
+    # baseline to this dispatch, even if a replacement has the same title.
+    token = _focus_token(before)
+    if parent_ptr is not None and (token is None or token[1] != parent_ptr):
+        raise FinderOpenError(f"Finder parent changed before opening {name!r}: "
+                              f"expected {parent_ptr!r}, got {token!r}",
+                              step=step, attempts=1, timeout=timeout)
+    if clear and token is not None:
+        _send_key(ctx, "esc")
+    text = selection_name if selection_name is not None else name
+    return _dispatch(ctx, before, text, expected_name=name, step=step, deadline=deadline, key_delay=key_delay,
+                     select_settle=select_settle, snapshot_timeout=5.0, cursor=cursor, shadow=shadow)
+
+
 def open_item(
     target: Any,
     name: str,
@@ -1172,6 +1332,7 @@ def open_item(
     guards_pipeline: guards.GuardPipeline | None = None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
+    shadow=None,
 ) -> uidump.Snapshot:
     """Open a volume or folder by type-to-select + ``Cmd-O`` and converge on ``Snapshot``.
 
@@ -1207,6 +1368,14 @@ def open_item(
         poll=poll,
         snapshot_timeout=snapshot_timeout,
     )
+    # Reopening an already front target cannot be witnessed by a matching title.
+    original = effective_front_window(before)
+
+    def transitioned(snap):
+        front = effective_front_window(snap)
+        return bool(front and original and front._d.get("ptr") and
+                    (front._d["ptr"], front.title) != (original._d.get("ptr"), original.title))
+
     if not reopen and front_window_matches(
         before,
         title=expected_title,
@@ -1307,7 +1476,7 @@ def open_item(
                     poll=poll,
                     snapshot_timeout=snapshot_timeout,
                 )
-            if front_window_matches(
+            if transitioned(current) and front_window_matches(
                 current,
                 title=expected_title,
                 title_contains=title_contains,
@@ -1320,12 +1489,9 @@ def open_item(
                 ctx.sleep(min(0.5, select_settle))
 
         attempts += 1
-        _send_type_text(ctx, selected_text, delay=key_delay)
-        if select_settle > 0:
-            # PRIM gap before Cmd-O (READINESS-WAITS.md §3): Finder selection is unobservable
-            # across all folder views before Cmd-O; no sleep occurs after Cmd-O.
-            ctx.sleep(select_settle)
-        _send_key(ctx, "super-o")
+        _dispatch(ctx, current if issue else before, selected_text, expected_name=name, step=step,
+                  deadline=deadline, key_delay=key_delay, select_settle=select_settle,
+                  snapshot_timeout=snapshot_timeout, shadow=shadow)
 
         rem_wait = deadline - ctx.clock()
         if rem_wait <= 0:
@@ -1335,7 +1501,7 @@ def open_item(
         def _opened(snap: uidump.Snapshot) -> bool:
             if is_control_strip_owner(snap):
                 return False
-            return front_window_matches(
+            return transitioned(snap) and front_window_matches(
                 snap,
                 title=expected_title,
                 title_contains=title_contains,
@@ -1528,12 +1694,13 @@ def open_app(
     guards_pipeline: guards.GuardPipeline | None = None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
+    shadow=None,
 ) -> uidump.Snapshot:
     """Launch an application from Finder and converge on a live ``Snapshot`` predicate.
 
-    Never sleeps after ``Cmd-O``. Waits via ``waits`` + ``guards`` until either
-    the named application window appears (``window_title`` / ``title_contains``)
-    or ``foreground_process`` / a non-Finder window confirms launch.
+    Never sleeps after ``Cmd-O``. Require the target foreground process or,
+    without owner snapshots, a new window and fresh target app event.
+    A requested window title is an additional condition in either case.
     """
     if window_title is not None and title_contains is not None:
         raise ValueError("pass window_title or title_contains, not both")
@@ -1580,15 +1747,16 @@ def open_app(
         poll=poll,
         snapshot_timeout=snapshot_timeout,
     )
-    before_titles = {w.title for w in nondegenerate_windows(before)}
+    # SimpleText's new "untitled" document can share the boot volume title.
+    # Require a different WindowPtr even when the titles happen to match.
+    before_ptrs = {w._d.get("ptr") for w in nondegenerate_windows(before)}
     selected_text = selection_name if selection_name is not None else (app_name.split(" (", 1)[0] or app_name)
     proc_target = app_process_name or app_name.removesuffix(".app")
-    since_line = len(ctx.log_fn().splitlines()) if ctx.log_fn is not None else 0
-
-    _send_type_text(ctx, selected_text, delay=key_delay)
-    if select_settle > 0:
-        ctx.sleep(select_settle)
-    _send_key(ctx, "super-o")
+    since_line = _dispatch(
+        ctx, before, selected_text, expected_name=app_name, step=step, deadline=deadline, key_delay=key_delay,
+        select_settle=select_settle, snapshot_timeout=snapshot_timeout,
+        cursor=lambda: len(ctx.log_fn().splitlines()) if ctx.log_fn else 0, shadow=shadow,
+    )
 
     rem = deadline - ctx.clock()
     if rem <= 0:
@@ -1619,31 +1787,25 @@ def open_app(
                 require_finder=False,
             ):
                 return False
-            owner = getattr(snap, "foreground_process", None)
-            if owner is not None and owner.named("Finder"):
-                return False
-            return True
 
         owner = getattr(snap, "foreground_process", None)
         if owner is not None:
-            return _process_matches(snap, proc_target)
+            return owner.named(proc_target)
 
-        # Backend A without foreground_process: require either a new non-Finder
-        # non-degenerate window or Finder's Special menu to disappear, plus optional
-        # [APP] frontApp corroboration when log_fn is available.
-        front = effective_front_window(snap)
-        if front is None or front.is_dialog or front.role == "desktop" or front.title == "Desktop":
+        # A new Finder folder can have the requested document title.
+        # Reject positive Finder evidence even if the log still names the
+        # target. A missing menu bar alone says nothing about ownership.
+        if snap.menu_bar and any(m.title == "Special" for m in snap.menu_bar.menus):
             return False
-        menu_titles = {m.title for m in snap.menu_bar.menus} if snap.menu_bar else set()
-        left_finder_menus = bool(menu_titles) and "Special" not in menu_titles
-        new_window = front.title not in before_titles and front.title != parent_title
-        app_seen_in_log = False
-        if ctx.log_fn is not None:
-            for ln in ctx.log_fn().splitlines()[since_line:]:
-                ev = observe.parse_app(ln)
-                if ev is not None and proc_target.casefold() in ev.app.casefold():
-                    app_seen_in_log = True
-        return left_finder_menus or (new_window and (ctx.log_fn is None or app_seen_in_log))
+        front = effective_front_window(snap)
+        if (not front or not front.active or front.is_dialog or front.role == "desktop"
+                or not front._d.get("ptr") or front._d["ptr"] in before_ptrs or ctx.log_fn is None):
+            return False
+        for line in reversed(ctx.log_fn().splitlines()[since_line:]):
+            event = observe.parse_app(line)
+            if event is not None and event.app not in ("Control Strip Extension", "Folder Actions"):
+                return proc_target.casefold() == event.app.casefold()
+        return False
 
     try:
         return _wait_for_snapshot(

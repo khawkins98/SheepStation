@@ -104,7 +104,10 @@ def test_url_input_echo_records_completed_forward_slash_and_shift_calls(virtual_
     assert echo["complete"] and echo["url"] == url
     assert echo["keys"] == wire.keys[:-2]
     assert clock.sleeps == [0.08] * len(url)
-    assert wire.keys.count("fslash") == 3 and wire.keys.count("shift-;") == 2
+    from sse2e.console_frame import resolve_mac_key_chord
+    assert all(resolve_mac_key_chord(k) for k in echo["keys"])
+    assert resolve_mac_key_chord("/") == ([], 0x2C)
+    assert wire.keys.count("/") == 3 and wire.keys.count("shift-;") == 2
     assert "slash" not in wire.keys and wire.keys[-2:] == ["up:shift", "up:super"]
     assert "not guest readback" in echo["source"]
 

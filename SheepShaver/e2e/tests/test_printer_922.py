@@ -195,3 +195,25 @@ def test_printer_922_arms_foreground_snapshot_gate():
     """run_printer_922 must keep NS_UI_FOREGROUND_SNAPSHOT=1 armed in SlotRunner env."""
     src = Path(pr.__file__).read_text()
     assert '"NS_UI_FOREGROUND_SNAPSHOT": "1"' in src
+
+
+def test_printer_requires_the_named_live_front_button():
+    button = SimpleNamespace(type="button", text="Print Test Page", actionable=True)
+    done = SimpleNamespace(type="button", text="Done", actionable=True)
+    win = SimpleNamespace(title="", active=True, is_dialog=True, items=[done, button])
+    snap = SimpleNamespace(front_window=lambda: win, clickable=lambda w: True)
+    calls = []
+
+    def wait(predicate, **kwargs):
+        win.active = False
+        assert not predicate(snap)
+        win.active = True
+        button.actionable = False
+        assert not predicate(snap)
+        button.actionable = True
+        assert predicate(snap)
+        return snap
+
+    driver = SimpleNamespace(wait_for=wait, click_item=lambda **kwargs: calls.append(kwargs))
+    pr._click_printer_button(driver, "Print Test Page", "done", step="ready")
+    assert calls == [dict(snap=snap, type="button", text="Print Test Page", actionable=True)]

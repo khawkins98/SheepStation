@@ -20,10 +20,10 @@ def expected_names(nonce: str) -> dict[str, str]:
     if len(nonce) != 6 or not nonce.isascii() or not nonce.isdigit():
         raise ValueError("layout-fidelity nonce must be exactly six ASCII digits")
     return {
-        "us_position": f"{nonce}1y",
-        "legacy_fallback": f"{nonce}2x",
+        "initial_position": f"{nonce}1y",
+        "x_control": f"{nonce}2x",
         "dead_key": f"{nonce}3é",
-        "swiss_position": f"{nonce}4z",
+        "final_position": f"{nonce}4z",
     }
 
 
@@ -91,6 +91,15 @@ class Verdict:
     observed: dict[str, str]
 
 
+def folder_names(path: Path) -> set[str]:
+    """Read only folders at the volume root or on its desktop, with the disk stopped."""
+    with path.open("rb") as fh:
+        _, folders = HfsVolume(fh, 0).catalog_records()
+    parents = {2}  # Classic HFS root CNID
+    parents.update(f.dirid for f in folders if f.parent == 2 and f.name == "Desktop Folder")
+    return {f.name for f in folders if f.parent in parents}
+
+
 def classify_names(names: set[str], expected: dict[str, str]) -> Verdict:
     """Require every distinct guest result; an absent control makes the run fail closed."""
     observed = {
@@ -101,21 +110,21 @@ def classify_names(names: set[str], expected: dict[str, str]) -> Verdict:
     if not missing:
         return Verdict(
             True,
-            "the same KeyY position produced U.S. 'y' then Swiss-German 'z'; "
-            "legacy keysym input produced 'x'; U.S. Option-e,e composed 'é'",
+            "the same KeyY position produced 'y' then 'z'. "
+            "ADB KeyX produced 'x'. Option-e,e composed 'é'",
             observed,
         )
 
     diagnostics = []
-    nonce = expected["us_position"][:-2]
-    if "us_position" in missing and f"{nonce}1z" in names:
-        diagnostics.append("the initial extended event followed its German-style keysym, not KeyY")
-    if "swiss_position" in missing and f"{nonce}4y" in names:
-        diagnostics.append("KeyY stayed 'y' after selecting Swiss German; the guest layout did not change")
+    nonce = expected["initial_position"][:-2]
+    if "initial_position" in missing and f"{nonce}1z" in names:
+        diagnostics.append("KeyY produced 'z' before the keyboard menu action")
+    if "final_position" in missing and f"{nonce}4y" in names:
+        diagnostics.append("KeyY stayed 'y' after the keyboard menu action")
     if "dead_key" in missing:
         diagnostics.append("the Option-e,e dead-key sequence did not commit composed 'é'")
-    if "legacy_fallback" in missing:
-        diagnostics.append("the non-negotiating legacy keysym control did not commit 'x'")
+    if "x_control" in missing:
+        diagnostics.append("the ADB KeyX control did not commit 'x'")
     if not diagnostics:
         diagnostics.append("one or more guest-created names were absent from the stopped disk")
     return Verdict(False, "; ".join(diagnostics), observed)

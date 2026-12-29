@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { waitForGuestUiSnapshot } from "./guest-ui-snapshot";
+import { finderContext, waitForGuestUiSnapshot } from "./guest-ui-snapshot";
 
 describe("guest UI snapshot publication", () => {
   let dir: string;
@@ -39,5 +39,22 @@ describe("guest UI snapshot publication", () => {
     const failure = expect(result).rejects.toThrow("within 30000 ms");
     await vi.advanceTimersByTimeAsync(30_000);
     await failure;
+  });
+});
+
+describe("Finder Open input context", () => {
+  const window = { index: 0, visible: true, active: true, title: "Desktop", ptr: "0x1234" };
+  const sample = { nonce: "a", ticks: 10, frontWindowIndex: 0, windows: [window] };
+  const previous = finderContext(sample, true, "Desktop");
+  const fresh = { ...sample, nonce: "b" };
+  it("accepts a new matching observation", () => {
+    expect(finderContext(fresh, true, "Desktop", previous).ptr).toBe(window.ptr);
+  });
+  it("refuses stale, conflicting and unqualified observations", () => {
+    for (const bad of [sample, { ...fresh, ticks: 1 }, { ...fresh, windows: [{ ...window, ptr: "0x5678" }] },
+      { ...fresh, windows: [{ ...window, isDialog: true }] }]) {
+      expect(() => finderContext(bad, true, "Desktop", previous)).toThrow(/refused/);
+    }
+    expect(() => finderContext(fresh, false, "Desktop", previous)).toThrow(/refused/);
   });
 });

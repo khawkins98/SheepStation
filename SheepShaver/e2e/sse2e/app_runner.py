@@ -133,6 +133,7 @@ class AppWorkloadSpec:
     vnc_timeout: float = 15.0
     expected_off: str | None = None
     config_summary: dict[str, Any] = field(default_factory=dict)
+    finder_shadow: bool = True
 
 
 @dataclass(frozen=True)
@@ -248,12 +249,15 @@ def run_app_workload(
         allow_exclusive_admission=spec.allow_exclusive_admission,
         clone_dest=clone_media,
         su_mode=spec.su_mode,
+        # Keep legacy factories compatible and let the session honor global opt-out.
+        **({} if spec.finder_shadow else {"finder_shadow": False}),
     )
 
     driver: Any = None
     jres: journey.JourneyResult | None = None
     shutdown_info: dict[str, Any] | None = None
     log_recorded = False
+    log_text = ""
     try:
         ident = sess.start()
         result["lease"] = ident.to_dict() if hasattr(ident, "to_dict") else dict(ident)
@@ -323,7 +327,6 @@ def run_app_workload(
 
         with suppress(Exception):
             sess.close()
-        log_text = ""
         with suppress(Exception):
             log_text = sess.log_text()
 
@@ -446,14 +449,11 @@ def run_app_workload(
         if driver is not None:
             with suppress(Exception):
                 driver.close(close_session=False)
-        with suppress(Exception):
-            boot_log = getattr(sess, "boot_log", None)
-            if boot_log is not None and Path(boot_log).is_file():
-                shutil.copy2(boot_log, artifacts / "boot.log")
-            else:
-                text = sess.log_text()
-                if text:
-                    (artifacts / "boot.log").write_text(text, encoding="utf-8")
+        # Archive exactly the lease-checked text used to score this run.
+        # A later path lookup can fail after slot reuse or see another boot.
+        if log_text:
+            with suppress(OSError):
+                (artifacts / "boot.log").write_text(log_text, encoding="utf-8")
         with suppress(Exception):
             sess.close()
         if keep_workdir:

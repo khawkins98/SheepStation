@@ -4976,3 +4976,73 @@ def test_power_sequence_marks_pmu_acknowledgement():
                 f"{tag} authentic guest {what} acknowledged; Shutdown complete.\n")
         markers = journey.classify_host_power_sequence(text)["markerLines"]
         assert markers["acknowledged"] == 3, (tag, kind)
+
+
+@pytest.fixture
+def product_slot(tmp_path, monkeypatch):
+    slot = tmp_path / "slot0"
+    run = slot / "runs" / "target"
+    run.mkdir(parents=True)
+    log = run / "boot.log"
+    log.touch()
+    lease = slot / "lease"
+    binary = tmp_path / "SheepShaver"
+    label = "e2e-native-atapi-target-boot"
+    lease.write_text(
+        f"rundir={run}\nstart=101\nwrapper_pid=202\nemu_pid=303\nlabel={label}\nbinary={binary}\n"
+    )
+    processes = {
+        101: {"ppid": 1, "stat": "S", "command": "sheep"},
+        202: {"ppid": 101, "stat": "S", "command": "ss-slot-boot.sh"},
+        303: {"ppid": 202, "stat": "S", "command": str(binary)},
+    }
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path))
+    monkeypatch.setattr(native.session, "_host_processes", lambda: processes)
+    monkeypatch.setattr(native.session.HostExclusiveLease, "_pid_alive", staticmethod(processes.__contains__))
+    events = []
+    proc = SimpleNamespace(pid=101, poll=lambda: None,
+                           send_signal=lambda sig: events.append(("wrapper", sig)),
+                           wait=lambda timeout: events.append(("wait", 101)) or 0)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: events.append((pid, sig)))
+    return proc, log, lease, events, dict(invocation_start=100, expected_binary=binary, label=label)
+
+
+def test_product_shutdown_signals_leased_emulator_and_waits_for_relay(product_slot):
+    proc, log, _, events, options = product_slot
+    guard = native.bind_product_target(proc, log, **options)
+    result = native.stop(proc, boot_log=log, product_guard=guard)
+    assert result.exit_code == 0
+    assert events == [(303, native.signal.SIGUSR1), ("wait", 101)]
+
+
+def test_product_shutdown_refuses_replaced_lease(product_slot):
+    proc, log, lease, events, options = product_slot
+    guard = native.bind_product_target(proc, log, **options)
+    lease.write_text(lease.read_text().replace("start=101", "start=102"))
+    with pytest.raises(native.JourneyInconclusive, match="rolled over"):
+        native.stop(proc, boot_log=log, product_guard=guard)
+    assert not events
+
+
+def test_product_shutdown_refuses_foreign_boot_log(product_slot, tmp_path):
+    proc, _, _, events, options = product_slot
+    foreign = tmp_path / "boot.log"
+    foreign.touch()
+    with pytest.raises(native.JourneyInconclusive, match="log differs"):
+        native.bind_product_target(proc, foreign, **options)
+    assert not events
+
+
+def test_direct_slot_shutdown_still_signals_wrapper(product_slot):
+    proc, log, _, events, _ = product_slot
+    native.stop(proc, boot_log=log)
+    assert events == [("wrapper", native.signal.SIGUSR1), ("wait", 101)]
+
+
+def test_product_shutdown_refuses_another_launcher(product_slot):
+    proc, log, _, events, options = product_slot
+    guard = native.bind_product_target(proc, log, **options)
+    other = SimpleNamespace(pid=404, poll=lambda: None)
+    with pytest.raises(native.JourneyInconclusive, match="another launcher"):
+        native.stop(other, boot_log=log, product_guard=guard)
+    assert not events

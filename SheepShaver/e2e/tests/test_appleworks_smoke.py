@@ -361,6 +361,7 @@ def test_appleworks_open_finder_path_delegates_to_sse2e_finder(monkeypatch, tmp_
     seen = {}
 
     def fake_open_path(driver, components, **kwargs):
+        assert smoke.uidump._foreground_requests.get()
         seen["driver"] = driver
         seen["components"] = components
         seen["kwargs"] = kwargs
@@ -561,3 +562,34 @@ def test_quit_appleworks_to_finder_uses_foreground_snapshots_and_qualified_guard
             tmp_path,
             guards_pipeline=non_modal,
         )
+
+
+def test_save_panel_requires_all_three_regions(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import run_appleworks_smoke as smoke
+
+    for missing in (None, 0, 1, 2):
+        labels = ["Save", "Document Template", "Save"]
+        if missing is not None:
+            labels[missing] = ""
+        monkeypatch.setattr(smoke.ocr, "read_region",
+                            lambda *args, **kwargs: SimpleNamespace(text=labels.pop(0)))
+        assert smoke._save_panel_labels(tmp_path / "panel.png") is (missing is None)
+
+
+def test_late_save_panel_cannot_authorize_typing(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import pytest
+    import run_appleworks_smoke as smoke
+
+    now = [0.0]
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(smoke, "_ocr", lambda path: "Save")
+
+    def late_labels(path):
+        now[0] = 21.0
+        return True
+
+    monkeypatch.setattr(smoke, "_save_panel_labels", late_labels)
+    with pytest.raises(RuntimeError, match="Save dialog"):
+        smoke._await_save_dialog(SimpleNamespace(capture=lambda path: None), tmp_path / "panel.png")

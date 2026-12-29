@@ -1,6 +1,8 @@
 # Guest Agent Design: Threat Model and Wire Format (`#158` / C1)
 
-> **Status:** Design for maintainer sign-off (`#158` C1, Wave 0). No engine, guest, or app code is implemented under this document; Wave 4 (`#159` C2) starts only after explicit maintainer approval.
+> **Status** The original four-verb design (#158) is implemented (#159).
+> The [selection experiment](FINDER-SELECTION-SPIKE.md) adds an optional
+> diagnostic extension (#289). Standard Guest Tools retain four verbs.
 > **Parent epic:** `#154` (guest-driving API) under `#98`.
 > **Product target:** Universal Mac OS 9.2.2 with `v02.28` ROM on Coherent Memory (`NS_M18_XLATE=1`).
 
@@ -39,7 +41,7 @@ The guest agent constructs a 68k Mixed Mode stub identical in calling convention
   - `D0`: Protocol magic/version `0x47410100` (`'GA'`, version `1`, `0x00`) for `poll` and `reply` calls (ignored/unused on `nonce` queries, which only read `D0..D3` outputs).
   - `D1`: `guest_buf_ptr` (`uint32_t`, guest logical address of the agent's request/reply buffer). On `reply` with no payload (e.g. `open`, `quit`, `activate`, or error replies), the agent MUST pass `D1 = 0, D2 = 0` so the host skips `VMGB_ACCESS_READ` buffer validation completely.
   - `D2`: `guest_buf_max_len` (`uint32_t`, byte capacity on `poll` in `[64, 2048]`; on `reply`, exact payload length in `[0, 2048]`).
-  - `D3`: `0` on `poll`; `request_seq` (`uint32_t`) on `reply`.
+  - `D3`: `0` on ordinary `poll`, `0x53454c31` for selection-capable polls, `request_seq` (`uint32_t`) on `reply`.
 - Command Pascal string forms (all <= 255 bytes):
   - `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"` (zero guest RAM writes; returns up to 12 ASCII hex chars per part of the 32-char `NS_GUEST_AGENT_NONCE` in `D1..D3` when `NS_GUEST_AGENT_ARM=1`, else `0`).
   - `"[SHEEPSTATION-AGENT]poll nonce=<32-hex>"`
@@ -68,13 +70,14 @@ For `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"`:
 Retro68 guest C applications in `SheepShaver/tools/guest-tools-launcher/` link only Classic Toolbox libraries (`InterfaceLib`, `AppearanceLib`, `ObjectSupportLib`, `NavigationLib`) and carry no JSON parser. To keep the guest binary small and eliminate string-escape parsing bugs inside Mac OS 9, the **host C++ bridge** parses/validates RPC JSON and packs a fixed big-endian binary request into `[ptr, ptr + payload_len)`, and parses the binary `list Finder windows` reply back into JSON:
 
 - **Host-to-guest request packet (`poll` output, `payload_len <= 2048`):**
-  - **Header (16 bytes, big-endian):** `magic: uint32_t` (`0x47415251`, `'GARQ'`), `version: uint16_t` (`1`), `verb_id: uint16_t` (`1=open, 2=quit, 3=activate, 4=list_finder_windows`), `seq: uint32_t` (equals `D1`), `flags: uint16_t`, `body_len: uint16_t` (`payload_len - 16`, `<= 2032`).
+  - **Header (16 bytes, big-endian):** `magic: uint32_t` (`0x47415251`, `'GARQ'`), `version: uint16_t` (`1`), `verb_id: uint16_t` (`1=open, 2=quit, 3=activate, 4=list_finder_windows, 5=get_finder_selection (opt-in)`), `seq: uint32_t` (equals `D1`), `flags: uint16_t`, `body_len: uint16_t` (`payload_len - 16`, `<= 2032`).
   - **Verb bodies (strings encoded as MacRoman via `guest_settings_bridge.cpp`'s `utf8_to_macroman` table, rejecting control bytes `< 0x20` and `0x7f`):**
     - `verb_id=1` (`open`, `flags=0` app): `creator: uint32_t` (`0` if by name), `name_len: uint8_t` (`0..63`), `name_macroman[name_len]`.
     - `verb_id=1` (`open`, `flags=1` doc): `app_creator: uint32_t` (`0` = Finder `'MACS'`), `app_name_len: uint8_t` (`0..63`), `hfs_path_len: uint8_t` (`1..255`), `app_name_macroman[app_name_len]`, `hfs_path_macroman[hfs_path_len]`.
     - `verb_id=2` (`quit`) / `verb_id=3` (`activate`): `flags=0`, `creator: uint32_t` (`0` if by name), `name_len: uint8_t` (`0..63`), `name_macroman[name_len]`.
+    - `verb_id=5` (selection extension) takes no arguments, `flags=0`, `body_len=0`.
     - `verb_id=4` (`list Finder windows`): `flags=0`, `max_windows: uint8_t` (`1..32`), `body_len = 1`.
-- **Guest-to-host reply packet (`list Finder windows` only, `reply_len <= 2048`):**
+- **Guest-to-host reply packet (Finder reads, `reply_len <= 2048`):**
   - **Header (8 bytes, big-endian):** `magic: uint32_t` (`0x47415250`, `'GARP'`), `version: uint16_t` (`1`), `count: uint8_t` (`0..32`), `truncated: uint8_t` (`0|1`).
   - **Entries (`count` records, packed sequentially):** `index: int16_t`, `visible: uint8_t`, `bounds_top: int16_t`, `bounds_left: int16_t`, `bounds_bottom: int16_t`, `bounds_right: int16_t`, `name_len: uint8_t` (`0..127`), `name_macroman[name_len]`. Host verifies exact byte exhaustion (`offset == reply_len`) and converts `name_macroman` to UTF-8 via `guest_settings_bridge.cpp`'s `kMacRomanToUnicode` table. If `32` windows would exceed `2048` bytes, the agent stops appending and sets `truncated = 1`.
 
@@ -241,6 +244,35 @@ Only four verbs exist in v1. Unknown verbs, extra/unknown JSON fields, embedded 
 **Explicitly excluded from v1:** `list processes` (owned by `#157` Process Manager census), `do script` / AppleScript compilation, raw `AESend` passthrough, file read/write/copy/delete, Shutdown/Restart verbs (handled by host lifecycle / `OP_POWEROFF` / MCP lifecycle tools).
 
 ---
+
+### Optional Finder selection diagnostics (#289)
+
+Only a guest compiled with `NS_FINDER_SELECTION_SPIKE=ON` advertises
+`SEL1` in poll D3. The host checks the actual poll delivering the request.
+A standard agent receives no packet for verb 5 and the caller receives
+`refused` with `selection-unsupported`. A legacy host rejects the extended
+poll before delivery, so the guest falls back to the ordinary poll. No
+capability is cached over restart or restore. There is no new MCP permission.
+
+One noninteractive Finder selection Apple event returns aliases. The guest
+coerces each to an FSSpec. The GARP header carries emitted count and truncation.
+Each of at most 32 entries contains signed big-endian volume (16 bits), parent
+ID (32 bits) and a Pascal MacRoman name (1 to 63 bytes). The packet is capped
+at 2048 bytes. Compare all three fields only during this mount. A folder or
+volume can itself be selected. A name match says nothing about the active
+window, selection highlight, input delivery or whether a child will open.
+
+Python callers use `rpc.guest_agent_get_finder_selection()`. Rust callers send
+`GuestAgentRequest::get_finder_selection(nonce)` with a fresh caller nonce
+and decode via `reply.finder_selection(nonce)`. Retain the envelope for raw
+errors. Both clients require a matching nonce. Only complete success with zero
+entries means empty. A truncated reply is partial even at count zero. A guest
+error (including -50), refusal, timeout, absent agent, malformed response or
+stale session leaves selection unknown. Transport and decoding errors propagate.
+Never retry by activating Finder. Restrict this read to explicit diagnostics
+because Finder activity during background queries may affect the experiment.
+Directory enumeration and application-specific queries would expose additional
+guest data without establishing which window receives input and are omitted.
 
 ## 6. Failure Vocabulary
 

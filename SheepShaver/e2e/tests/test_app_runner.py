@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,7 +76,9 @@ def _fake_session_factory(calls: dict[str, int], log_text: str):
             self.admission_mode = kw["admission_mode"]
             self._runner = _Runner()
             self.runner = self._runner
-            self.boot_log = self.clone_dest.parent / "missing.log"
+            # A second lookup after scoring could find a different boot.
+            self.boot_log = self.clone_dest.parent / "reused.log"
+            self.boot_log.write_text("foreign boot")
 
         def start(self):
             self.clone_dest.parent.mkdir(parents=True, exist_ok=True)
@@ -152,7 +155,7 @@ def test_run_app_workload_pass_fail_crash_keep_workdir_and_json_out(tmp_path):
     assert Path(res_ok["workdir"]).is_dir()
     assert json_out.is_file()
     assert json.loads(json_out.read_text())["verdict"] == "PASS"
-    assert (art_ok / "boot.log").is_file()
+    assert (art_ok / "boot.log").read_text() == _healthy_log()
 
     # 2. Failed journey: conditional shutdown skipped, receipts still recorded, workdir cleaned
     calls_fail = {"shutdown": 0, "close": 0}
@@ -280,3 +283,31 @@ def test_run_app_workload_maps_ocr_unmeasured_to_inconclusive(tmp_path):
     assert res["verdict"] == "INCONCLUSIVE"
     assert res["exit_code"] == 4
     assert "tesseract" in res["ocr_unmeasured"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_workload_only_forwards_explicit_finder_opt_out(tmp_path, enabled):
+    disk = tmp_path / "source.dsk"
+    disk.write_bytes(b"src")
+    create = _fake_session_factory({"shutdown": 0, "close": 0}, _healthy_log())
+    options = {}
+
+    def factory(*args, **kwargs):
+        options.update(kwargs)
+        return create(*args, **kwargs)
+
+    spec = _spec()
+    if not enabled:
+        spec = replace(spec, finder_shadow=False)
+    result = app_runner.run_app_workload(
+        spec, tmp_path / "artifacts", source_disk=disk,
+        session_factory=factory,
+        driver_factory=lambda _s, **_kw: SimpleNamespace(close=lambda **_ck: None),
+        await_boot_ready_fn=lambda *_a, **_kw: True,
+        await_ready_fn=lambda *_a, **_kw: True,
+    )
+    assert result["verdict"] == "PASS"
+    if enabled:
+        assert "finder_shadow" not in options
+    else:
+        assert options["finder_shadow"] is False

@@ -710,23 +710,13 @@ def _drive_qd_accel_probe_once(
         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
     )
     launch_offset = len(guest.log_text())
-    for launch_try in range(2):
-        try:
-            finder.open_app(
-                driver,
-                "QdAccelProbe",
-                parent_title="TestOut",
-                window_title="QD Accel Ready",
-                timeout=35.0,
-            )
-            break
-        except finder.FinderOpenError:
-            if launch_try == 1:
-                raise
-            driver.key("ret")
-            time.sleep(0.5)
-            driver.key("esc")
-            time.sleep(0.4)
+    finder.open_app(
+        driver,
+        "QdAccelProbe",
+        parent_title="TestOut",
+        window_title="QD Accel Ready",
+        timeout=35.0,
+    )
 
     ready_deadline = time.monotonic() + 15.0
     ready_match = None
@@ -865,6 +855,8 @@ def run_single_equivalence_case(
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # Preserve the same launch path on the reference and accelerated arms.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=360,
@@ -1243,6 +1235,8 @@ def prepare_symmetric_vm_off_seed(
         extra_env=extra_env,
         native=native_nvram.launch_inputs("off"),
         foreground_qualified=True,
+        # This private seed feeds both sides of the comparison.
+        finder_shadow=False,
         admission_mode="shared",
         allow_exclusive_admission=True,
         timeout=240,
@@ -1270,10 +1264,10 @@ def prepare_symmetric_vm_off_seed(
                 timeout=45.0,
                 settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
             )
-            driver.key("esc")
-            driver.type_text("Memory", delay=0.06)
-            time.sleep(0.6)
-            driver.key("super-o")
+            finder.dispatch_open(
+                driver, "Memory", parent_title="Control Panels",
+                select_settle=0.6,
+            )
 
             def _controls(snap):
                 try:
@@ -1586,6 +1580,8 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
+            # The benchmark can include Finder navigation inside the timed interval.
+            finder_shadow=False,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=300,
@@ -1649,23 +1645,13 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
                         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                     )
                     launch_offset = len(guest.log_text())
-                    for launch_try in range(2):
-                        try:
-                            finder.open_app(
-                                driver,
-                                "QdBaselineProbe",
-                                parent_title="TestOut",
-                                window_title="QD Baseline Ready",
-                                timeout=35.0,
-                            )
-                            break
-                        except finder.FinderOpenError:
-                            if launch_try == 1:
-                                raise
-                            driver.key("ret")
-                            time.sleep(0.5)
-                            driver.key("esc")
-                            time.sleep(0.4)
+                    finder.open_app(
+                        driver,
+                        "QdBaselineProbe",
+                        parent_title="TestOut",
+                        window_title="QD Baseline Ready",
+                        timeout=35.0,
+                    )
 
                     ready_deadline = time.monotonic() + 15.0
                     ready_match = None

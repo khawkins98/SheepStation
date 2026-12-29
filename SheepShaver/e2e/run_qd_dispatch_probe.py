@@ -406,12 +406,10 @@ def launch_app_from_testout(
             settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
         )
     for attempt in range(2):
-        offset = len(guest.log_text())
-        driver.key("esc")
-        time.sleep(0.3)
-        driver.type_text(app_name, delay=0.07)
-        time.sleep(0.7)
-        driver.key("super-o")
+        offset = finder.dispatch_open(
+            driver, app_name, parent_title="TestOut",
+            key_delay=0.07, cursor=lambda: len(guest.log_text()),
+        )
 
         marker = f"[APP] frontApp='{app_name}'"
         deadline = time.monotonic() + (12.0 if attempt == 0 else 20.0)
@@ -481,6 +479,8 @@ def prepare_no_ati_base_clone(
         native=native_nvram.launch_inputs(native_mode),
         admission_mode="shared",
         foreground_qualified=True,
+        # This shared seed feeds the independent Standard Display control.
+        finder_shadow=False,
         timeout=300,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -637,6 +637,8 @@ def run_single_arm(
                 native=native_nvram.launch_inputs(native_mode),
                 admission_mode="shared",
                 foreground_qualified=True,
+                # Keep probe and control launches identical across dispatch arms.
+                finder_shadow=False,
                 timeout=300,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:

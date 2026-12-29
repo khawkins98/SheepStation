@@ -25,7 +25,8 @@ def owner(name="Finder", psn=(0, 100)):
 
 
 def window(title, role=None, visible=True, window_class="document"):
-    return NS(title=title, role=role, visible=visible, window_class=window_class)
+    return NS(title=title, role=role, visible=visible, window_class=window_class,
+                           active=True, is_dialog=False, _d={"ptr": "0x100"})
 
 
 class Snap:
@@ -36,6 +37,7 @@ class Snap:
         self.modal_active = modal
         self.front_window_is_dialog_record = dialog
         self.raw = {"ticks": ticks}
+        self.nonce = str(id(self))
         self._front = front
 
     def find(self, *, title=None, title_contains=None, visible=None, **_):
@@ -99,7 +101,7 @@ def test_target_in_front_is_never_a_wrong_item():
 
 def test_primitive_names_wrong_item_in_receipt(monkeypatch, tmp_path):
     """The real qualified single-Open path: still one Open, still a failure, now named."""
-    snaps = iter([finder_unix(3290), viewer(stage.SOURCE_NAME, 5067)])
+    snaps = iter([finder_unix(3290), finder_unix(3290), viewer(stage.SOURCE_NAME, 5067)])
     monkeypatch.setattr(uidump, "snapshot", lambda *a, **k: next(snaps))
     monkeypatch.setattr(uidump, "wait_for_window",
                         lambda *a, **k: (_ for _ in ()).throw(TimeoutError("x")))

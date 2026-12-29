@@ -119,6 +119,7 @@ from sse2e.photoshop_finder import (
     _open_finder_path,
     _open_private_unix,
     _post_ready_dserr,
+    _prepare_photoshop_open,
     _settle_qualified_finder_desktop,
     _verify_coherent_vmon_log,
     _vmon_disk_label_selected,
@@ -759,8 +760,7 @@ def _run_smoke(run: dict[str, object]) -> int:
             "NS_E2E_PHOTOSHOP_FILTER_HOST_SAMPLE_SECONDS", "0"))
         # Keep selection outside the measured interval. The semantic START and
         # wall clock below then mean Cmd-O -> first Photoshop modal exactly.
-        vnc.type_text(PHOTOSHOP.app, delay=0.06)
-        time.sleep(uidump.FINDER_SELECT_SETTLE)
+        _prepare_photoshop_open(runner, vnc, artifacts)
         started = time.monotonic()
         since = scenario._nlines(runner)
         filter_profile_enabled = _filter_profile_requested()

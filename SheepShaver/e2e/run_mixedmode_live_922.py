@@ -271,17 +271,7 @@ def _drive_probe(guest: Any, driver: Any) -> dict[str, Any]:
         driver, ("TestOut",), focus_desktop=True, timeout=35.0, settle_restore=waits.DEFAULT_RESTORE_SETTLE_S
     )
     launch_offset = len(guest.log_text())
-    for attempt in range(2):
-        try:
-            finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="MixedMode", timeout=45.0)
-            break
-        except finder.FinderOpenError:
-            if attempt == 1:
-                raise
-            driver.key("ret")
-            time.sleep(0.5)
-            driver.key("esc")
-            time.sleep(0.4)
+    finder.open_app(driver, APP_NAME, parent_title="TestOut", title_contains="MixedMode", timeout=45.0)
     deadline = time.monotonic() + 30.0
     match = None
     while time.monotonic() < deadline:
@@ -315,6 +305,7 @@ def run_live(
     probe_bin: Path,
     run_dir: Path,
     keep_clones: bool = False,
+    finder_shadow: bool = True,
 ) -> dict[str, Any]:
     import run_display_baseline as base
     import run_qd_accel_suite as qd
@@ -341,7 +332,7 @@ def run_live(
             clone_dest=clone_disk,
             extra_env=env,
             native=native_nvram.launch_inputs("off"),
-            foreground_qualified=True,
+            foreground_qualified=True, finder_shadow=finder_shadow,
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=360,
@@ -456,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--probe-bin", type=Path, default=DEFAULT_PROBE_BIN)
     ap.add_argument("--run-dir", type=Path, required=True)
     ap.add_argument("--keep-clones", action="store_true")
+    ap.add_argument("--finder-shadow", action=argparse.BooleanOptionalAction, default=True,
+                    help="Compare experimental Finder memory before launch (diagnostic only, default on)")
     args = ap.parse_args(argv)
     if not args.probe_bin.is_file():
         print(f"UNMEASURED: probe binary missing at {args.probe_bin}", file=sys.stderr)
@@ -468,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
         probe_bin=args.probe_bin,
         run_dir=args.run_dir,
         keep_clones=args.keep_clones,
+        finder_shadow=args.finder_shadow,
     )
     return 0
 

@@ -98,7 +98,7 @@ from sse2e.install_evidence import (
 )
 from sse2e.install_lifecycle import (
     stopped_target_evidence, stopped_lifecycle_verdict, authenticate_stopped_shutdown, RECOVERY_SENTINEL, recovery_sentinel, resolve, create_packaged_request, launch_product_target, assert_product_vm_policy, vnc_port, unique_rpc_socket, open_guest_console, raw_pointer, raw_press, SLOT_SHUTDOWN_BASE_S, StopTimeout, wait_for_installer_endpoint, stop, _HOST_POWER_REQUEST, _POWER_RECEIPT, _GCLK_NAP, classify_host_power_sequence, power_signature_suffix, stop_installer_after_copy, journey_schedule_off_witness, stop_packaged_boundary, inspect_target_layout, native_atapi_bootpath, wait_for_initialized_layout, assert_iso_free_atapi, cleanup,
-    launch as _launch_impl,
+    bind_product_target, launch as _launch_impl,
 )
 from sse2e.install_stages import (
     PRESTART_SOURCE_SHA256, PRESTART_CALIBRATION_SHA256, PRESTART_CROPS, PRESTART_DISAGREE_HASHES, PRESTART_RUN_ARTIFACTS, _prestart_candidate_snapshots, _write_owned_snapshot, produce_prestart_calibration, recheck_prestart_calibration, validate_prestart_calibration_bundle, own_prestart_calibration_bundle, recheck_owned_prestart_calibration, ATA_SLAVE_BASELINE, ATAPI_COPY_BASELINE, ONE_START_ATA_CONTROL, ONE_START_ATAPI_CONTROL, parse_ata_slave_summary, copy_io_delta, exact_prestart_structure, exact_prestart_snapshot, PRESTART_CURSOR_COMPONENTS, PRESTART_CLOCK_BOX, PRESTART_MASKED_FRAME_SHA256, prestart_masked_frame_sha256, validate_prestart_cursor_relocation, copy_progress_signature, ONE_START_RECEIPT_SHA256, ONE_START_CONTROL_BUNDLE_SHA256, ONE_START_BANKED_EVIDENCE, ONE_START_CONTROL_OWNED, post_start_state, post_start_app_event, COPY_SHEET_STATIC_CROPS, COPY_SHEET_BAR_BOX, COPY_SHEET_SOURCE_SHA256, COPY_SHEET_SOURCE_EVIDENCE, COPY_SHEET_SECOND_SOURCE, COPY_SHEET_SECOND_SHA256, COPY_SHEET_SECOND_EVIDENCE, STAGE_TRANSITION_SOURCE_SHA256, STAGE_TRANSITION_BUNDLE_SHA256, STAGE_TRANSITION_NAMES_SHA256, INSTALLING_STATUS_SHA256, INSTALLING_ETA_SHA256, installing_stage_landmark, installer_worker_front_sheet_unobservable, copy_sheet_landmark_structure, advance_installing_epoch, bank_observed_copy_checkpoint, freeze_observed_progress_once, forward_watchdog_mark, validate_stage_transition_semantics, produce_copy_sheet_calibration, produce_stage_transition_calibration, recheck_stage_transition_calibration, validate_stage_transition_calibration, own_stage_transition_calibration, recheck_owned_stage_transition, recheck_copy_sheet_calibration, validate_copy_sheet_calibration, own_copy_sheet_calibration, recheck_owned_copy_sheet, admitted_copy_sheet_landmark, copy_sheet_landmark, advance_copy_sheet, retention_progress_key, _exact_one_start_contract, produce_one_start_control_bundle, recheck_one_start_control_bundle, validate_one_start_control_bundle, validate_one_start_receipt, own_one_start_receipt, recheck_owned_one_start, observe_one_start_copy, advance_held_post_convergence,
@@ -2564,6 +2564,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
     lifecycle.observe("target-boot", "launch-requested")
     target_ui = work / "target-ui"
     product_target_boot = adapter is None and args.guest_release == "922"
+    product_guard = None
     if adapter is not None:
         marked = adapter.mark_installed(vm_id)
         if marked["profile"].get("newworld_boot_role") != "target-pending":
@@ -2579,8 +2580,12 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
             # #2642: the target boots through the product launcher (product VM policy), the
             # same path as `make e2e-installed-target`. The installer profile does not
             # apply that policy and left installed 9.2.2 disks in the failed-VM state.
-            target_proc, _target_reader, target_log = launch_product_target(
-                target, "e2e-native-atapi-target-boot", target_ui)
+            label = "e2e-native-atapi-target-boot"
+            binary = Path(os.environ.get("NS_SLOT_BINARY") or session.EMULATOR).expanduser().resolve()
+            start = int(time.time())
+            target_proc, _target_reader, target_log = launch_product_target(target, label, target_ui)
+            product_guard = bind_product_target(
+                target_proc, target_log, invocation_start=start, expected_binary=binary, label=label)
         else:
             # The installed target boots on the installer's own machine recipe, with the ISO
             # detached (empty NS_M18_ATAPI_IMAGE) and the target as ATA master. The installer
@@ -2761,7 +2766,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
         relaunched_log = None
         mutated_log = None
         restored_log = None
-        stop(target_proc, boot_log=target_log)
+        stop(target_proc, boot_log=target_log, product_guard=product_guard)
         stopped_proc, stopped_log = target_proc, target_log
     # The product boot does not arm NS_TERM_DUMP, so it prints no [DUMP-DONE]; its POWERDOWN
     # receipt is the shutdown evidence, as for a packaged stop.

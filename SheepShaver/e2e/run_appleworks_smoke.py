@@ -178,13 +178,6 @@ def _validate_provenance(runner: SlotRunner):
     return journey.validate_provenance(runner)
 
 
-def _open_selected(vnc: Vnc, name: str, delay: float = 3.0) -> None:
-    uidump.finder_open(vnc, name)
-    if delay > 0:
-        # PRIM settle before Cmd-O / app launch when caller owns convergence.
-        time.sleep(delay)
-
-
 def _open_finder_path(
     runner: SlotRunner, vnc: Vnc, artifacts: Path, components: tuple[str, ...]
 ) -> None:
@@ -198,7 +191,10 @@ def _open_finder_path(
         sleep=time.sleep,
     )
     try:
-        finder_mod.open_path(driver, components, timeout=60.0)
+        # A plain sample may repeatedly expose only the Control Strip's
+        # empty utility during restoration. Bind navigation to Process Manager.
+        with uidump.foreground_snapshots():
+            finder_mod.open_path(driver, components, timeout=60.0)
     except (finder_mod.FinderError, finder_mod.FinderOpenError) as exc:
         raise RuntimeError(str(exc)) from exc
 
@@ -432,6 +428,21 @@ def _await_finder_answers(runner: SlotRunner, timeout: float = 90.0) -> float:
     return time.monotonic() - started
 
 
+def _save_panel_labels(path: Path) -> bool:
+    # On this fixed 640x480 profile, document text can dominate page OCR.
+    # Require the Save title, both format choices and the Save button on
+    # the same capture. A missing label must never authorize filename input.
+    for box, expected in (
+        ((302, 71, 338, 89), "save"),
+        ((325, 359, 465, 376), "document template"),
+        ((440, 395, 519, 414), "save"),
+    ):
+        result = ocr.read_region(path, box, psm=7)
+        if " ".join(result.text.casefold().split()) != expected:
+            return False
+    return True
+
+
 def _await_save_dialog(vnc: Vnc, path: Path, timeout: float = 20.0) -> str:
     """Wait for the Save dialog, OCR-proved by its title/button and format radio.
 
@@ -443,13 +454,18 @@ def _await_save_dialog(vnc: Vnc, path: Path, timeout: float = 20.0) -> str:
     deadline = time.monotonic() + timeout
     text = ""
     while time.monotonic() < deadline:
-        time.sleep(1.0)
         vnc.capture(str(path))
         text = _ocr(path)
         folded = text.casefold()
-        if "save" in folded and "template" in folded:
+        if time.monotonic() >= deadline:
+            break
+        if ("save" in folded and "template" in folded) or _save_panel_labels(path):
+            # A late OCR result no longer authorizes typing in this dialog.
+            if time.monotonic() >= deadline:
+                break
             path.with_suffix(".ocr.txt").write_text(text)
             return text
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     raise RuntimeError(f"AppleWorks Save dialog did not appear: {text!r}")
 
 
@@ -700,8 +716,8 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
         # NS_ADB_KEY_TRACE arms the exit-time [ADB-KEY] summary that the lost-key
         # check below reads. Its per-edge output is capped at 64+64+64 lines, so
         # it costs a few hundred stderr lines, not per-key work for the whole run.
-        # NS_UI_FOREGROUND_SNAPSHOT=1 arms the guest foreground-v1 provider solely
-        # for _quit_appleworks_to_finder(); launch/edit keep plain snapshots (#3753).
+        # NS_UI_FOREGROUND_SNAPSHOT=1 arms the guest foreground-v1 provider for
+        # Finder navigation and quit. Editor snapshots stay plain (#3753).
         extra_env: dict[str, str] = {
             "NS_ADB_KEY_TRACE": "1",
             "NS_UI_FOREGROUND_SNAPSHOT": "1",
@@ -761,12 +777,14 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
         _open_finder_path(
             runner, vnc, artifacts,
             ("untitled", "Applications (Mac OS 9)"))
-        # The AppleWorks folder is a valid Finder window visually, but this
-        # disk intermittently publishes a degenerate Window Manager record for
-        # it. Open it once and let the following app-front signal—not a forged
-        # folder title—own the launch verdict.
-        folder_cursor = len(runner.log_text().splitlines())
-        _open_selected(vnc, "AppleWorks 6", delay=0.0)
+        # This disk sometimes publishes degenerate folder geometry. Allow the
+        # APP event to be missed, but require a usable folder before typing again.
+        with uidump.foreground_snapshots():
+            folder_cursor = finder_mod.dispatch_open(
+                driver, "AppleWorks 6", parent_title="Applications (Mac OS 9)", timeout=30.0,
+                select_settle=uidump.FINDER_SELECT_SETTLE,
+                cursor=lambda: len(runner.log_text().splitlines()),
+            )
         with suppress(waits.WaitTimeoutError):
             waits.wait_for_app_event(
                 runner.log_text,
@@ -790,8 +808,14 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
             enforce_guards=False,
         )
         _capture(vnc, artifacts, "00-appleworks-folder")
-        since = len(runner.log_text().splitlines())
-        _open_selected(vnc, "AppleWorks 6.app", delay=0.0)
+        with uidump.foreground_snapshots():
+            since = finder_mod.dispatch_open(
+                # Folder Actions can temporarily publish only its zero-area
+                # window. Budget for a fresh parent without retyping the name.
+                driver, "AppleWorks 6.app", parent_title="AppleWorks 6", timeout=30.0,
+                select_settle=uidump.FINDER_SELECT_SETTLE,
+                cursor=lambda: len(runner.log_text().splitlines()),
+            )
         try:
             waits.wait_for_app_event(
                 runner.log_text,
@@ -833,7 +857,10 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
             artifacts / "01-starting-points.png",
             (20, 80, 620, 420),
             rms_min=10.0,
+            # Slow native captures can exhaust six seconds in three
+            # frames. Still require the same two stable comparisons.
             step="appleworks_word_processing_open",
+            settle_timeout=15.0,
             timeout=15.0,
             guards_pipeline=non_modal_guards,
         )

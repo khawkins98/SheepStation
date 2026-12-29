@@ -466,12 +466,10 @@ def launch_probe_interactive(
             settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
         )
     for attempt in range(2):
-        log_offset = len(guest.log_text())
-        driver.key("esc")
-        time.sleep(0.3)
-        driver.type_text("ModeQualProbe", delay=0.07)
-        time.sleep(0.6)
-        driver.key("super-o")
+        log_offset = finder.dispatch_open(
+            driver, "ModeQualProbe", parent_title="TestOut",
+            key_delay=0.07, select_settle=0.6, cursor=lambda: len(guest.log_text()),
+        )
 
         if expect_oneshot_exit:
             deadline = time.monotonic() + (15.0 if attempt == 0 else 25.0)

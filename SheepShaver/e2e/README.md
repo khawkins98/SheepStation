@@ -183,7 +183,7 @@ boot's log, and raises `AcceptanceError` otherwise (written to `native-nvram.jso
 | `e2e-net-vde-922` | Standalone default-GMAC VDE lane with the legacy wire, one private clone and one private switch. |
 | `e2e-newworld-restart` | `newworld-e2e` (v02.27); native wire admits only v02.28 (same-PID Restart itself is supported on v02.28 since [#3411](https://github.com/khawkins98/NewSheep/issues/3411)) |
 | `e2e-newworld-persistence`, `e2e-hle-disk`, `e2e-writable-volumes`, `e2e-newworld-bench` | 9.2.1-era v02.27 profiles; the engine admits only v02.28 |
-| `e2e-finder-open`, `e2e-modifier-fidelity`, `e2e-layout-fidelity`, `e2e-guest-layout-fidelity`, `e2e-uidump-live*`, `e2e-oldworld`, `e2e-bench`, `e2e-workload`, `e2e-disk-repair` | OldWorld/8.6 assets |
+| `e2e-finder-open`, `e2e-modifier-fidelity`, `e2e-guest-layout-fidelity`, `e2e-uidump-live*`, `e2e-oldworld`, `e2e-bench`, `e2e-workload`, `e2e-disk-repair` | OldWorld/8.6 assets |
 | `e2e-newworld-photoshop-vmoff` and direct `v02.27` Photoshop VM-on | The `-vmoff` smoke retains its expected-failure arm ([#1898](https://github.com/khawkins98/NewSheep/issues/1898)). The native wire admits only `v02.28` |
 | `e2e-newworld-workload`, `e2e-newworld-appleworks`, every `-aa`/`-ab`/`-profile` target, `e2e-rage128ps-*` | Forced-zero VM regime or shared timing history and baselines |
 | `e2e-siliconsheep-combined-compat` | Legacy combined storage; the product makes it ineligible |
@@ -2015,8 +2015,7 @@ make e2e-test     # offline harness tests (no emulator / assets / GUI)
 make e2e-test-host-integration  # macOS DiskImages and host C++/VNC fixtures
 make e2e-modifier-fidelity  # right-hand modifier keys: distinct on the bus AND honoured
                             #   by the guest (needs assets/finder.dsk; SKIPs without it)
-make e2e-layout-fidelity    # wire-level disagreeing keysym/position + legacy fallback
-make e2e-guest-layout-fidelity  # U.S./Swiss-German KCHR + dead-key stopped-disk proof
+make e2e-guest-layout-fidelity  # physical Y and dead-key behavior on a stopped 8.6 clone
                                 #   (NS_E2E_FINDER_DISK=.../macos86_fresh.dsk)
 ```
 
@@ -2105,18 +2104,28 @@ all — `bench.dsk` auto-launches Speedometer, which keeps the menu bar and the 
 the "control" it measured was an unrelated control-strip icon. Hence the separate
 `finder.dsk` asset, and hence a folder name rather than a pixel count.
 
-**Layout fidelity (`make e2e-layout-fidelity` and `make e2e-guest-layout-fidelity`).**
-The first, cheap gate owns the RFB producer: a deliberately disagreeing German-style
-keysym `z` plus physical `KeyY` must deliver the KeyY ADB position, while a client that
-does not negotiate QEMU Extended Key Event retains the keysym fallback. The guest gate
-owns the separate consumer claim. On an isolated clone, Mac OS writes nonce-prefixed `1y`
-under U.S. KCHR, composes Option-e,e into `3é`, enables and selects Swiss German in the
-authentic Keyboard control panel/menu, then writes `4z` from the identical KeyY/z event.
-The pristine source is first proved not to contain those unique names; all four controls
-are then read from the stopped clone's HFS catalog. Screenshots document the run but cannot
-satisfy it. Because the custom list is not exposed by UI introspection, the coordinate is
-qualified against the measured disk's actual HFS size, volume name, System 8.6 version, and
-U.S./Swiss-German KCHR resources rather than its filename; another System release is refused.
+**Guest layout fidelity (`make e2e-guest-layout-fidelity`).**
+The native console sends physical ADB positions over the owned emulator's
+RPC connection. Before boot the runner inspects the actual private clone,
+checks the 4 GiB bare HFS volume name, System 8.6 version and installed
+KCHR resources, and picks a numeric prefix absent from its root and desktop
+folder names. Finder must write `1y` from position `0x10`, `2x` from `0x07`
+and `3é` from Option-E followed by E. After a Keyboard control panel and
+menu action, the same `0x10` must produce `4z`.
+
+The intended switch is from U.S. to Swiss German. The control panel uses
+a custom list without inspectable rows. The runner uses a measured checkbox
+offset for this fixture. Installed resources and observed characters do
+not uniquely identify the active KCHR. The verdict requires clean shutdown
+and the four prefixed folder names in the stopped clone's HFS catalog.
+Native captures and ADB diagnostics are supplemental. The version 2 JSON
+report labels the two observations `initial_position` and `final_position`.
+An explicit VNC request is unmeasured.
+
+The historical `e2e-layout-fidelity` target tested disagreeing keysyms and
+physical positions on the RFB wire. The engine VNC server has been removed.
+Do not run that target against current builds. The native consumer test cannot
+establish QEMU Extended Key Event negotiation or legacy keysym fallback.
 
 **Workload runner (`make e2e-workload`).** Boots the workload boot disk + attaches the apps disk, launches
 a real app by Finder type-select, and times its render via the **screenshot perceptual hash** — a

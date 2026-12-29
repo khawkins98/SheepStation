@@ -20,7 +20,8 @@ def owner(name="Finder", psn=(0, 100), type_hex="464e4452", signature_hex="4d414
 
 
 def window(title, role=None, visible=True, window_class="document"):
-    return SimpleNamespace(title=title, role=role, visible=visible, window_class=window_class)
+    return SimpleNamespace(title=title, role=role, visible=visible, window_class=window_class,
+                           active=True, is_dialog=False, _d={"ptr": "0x100"})
 
 
 DESKTOP = ("Desktop", "desktop")
@@ -34,6 +35,7 @@ class Snap:
         self.modal_active = modal
         self.front_window_is_dialog_record = dialog
         self.raw = {"ticks": ticks}
+        self.nonce = str(id(self))
         self._front = front
 
     def find(self, *, title=None, title_contains=None, visible=None, **_):
@@ -129,7 +131,13 @@ REISSUE = [("key", "esc")] + OPEN
 def drive(monkeypatch, snapshots, waits, *, reissue=2, failure_dir=None, record=None):
     """snapshots: successive fresh snapshot() replies; waits: successive wait_for_window
     outcomes (a Snap, or None for a timeout)."""
-    snaps, outcomes = iter(snapshots), iter(waits)
+    # Include the second, nonce-distinct owner sample immediately before dispatch.
+    replies = []
+    for sample in snapshots:
+        replies.append(sample)
+        if uidump.finder_desktop_only(sample):
+            replies.append(desktop(sample.raw["ticks"]))
+    snaps, outcomes = iter(replies), iter(waits)
     monkeypatch.setattr(uidump, "snapshot", lambda *a, **k: next(snaps))
 
     def wait(*a, **k):
@@ -251,7 +259,7 @@ def test_failure_writes_screenshot_snapshot_and_receipt(monkeypatch, tmp_path):
 def test_default_path_keeps_one_open_and_names_the_failure(monkeypatch):
     """No opt-ins: qualified navigation still sends exactly one Open, still raises a
     TimeoutError, and now names the verdict and ticks without writing anything."""
-    snaps = iter([desktop(40), desktop(41)])
+    snaps = iter([desktop(40), desktop(40), desktop(41)])
     monkeypatch.setattr(uidump, "snapshot", lambda *a, **k: next(snaps))
     monkeypatch.setattr(uidump, "wait_for_window",
                         lambda *a, **k: (_ for _ in ()).throw(TimeoutError("x")))

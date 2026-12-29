@@ -200,18 +200,19 @@ class Fixture:
 
 
 def type_url(vnc, url: str):
-    # vncdotool `slash` is a BACKSLASH keysym; US ':' also needs an explicit
+    # Literal / works on both transports. vncdotool names it fslash,
+    # which the native console does not recognize. US : needs an explicit
     # Shift edge on this SDL/ADB path. A malformed URL would test no network.
     events = []
     for char in url:
-        key = {"/": "fslash", ":": "shift-;"}.get(char, char)
+        key = "shift-;" if char == ":" else char
         vnc.key(key)
         events.append(key)
         time.sleep(.08)
     for modifier in ("shift", "super"):
         vnc.key_up(modifier)
     return {"url": url, "keys": events, "complete": True,
-            "source": "completed VNC client key calls; transport echo, not guest readback"}
+            "source": "completed console key calls; transport echo, not guest readback"}
 
 
 def chord(vnc, key):
