@@ -110,3 +110,5 @@ jobs:
         run: make -C SheepShaver host-service-unit-test host-shm-surface-unit-test
       - name: guest tools host guard unit test
         run: python3 SheepShaver/tools/tests/test_guest_tools_host_guard.py
+      - name: guest headers shared with SheepStation-Apps match their manifest and the engine
+        run: python3 SheepShaver/tools/tests/test_guest_shared_headers.py

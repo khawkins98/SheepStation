@@ -4025,7 +4025,8 @@ class HostCppTierScope(unittest.TestCase):
             )
             marker_dir = root / ".git/markers"
             marker_dir.mkdir(parents=True, exist_ok=True)
-            for module in ("test_make_guest_tools_disc", "test_guest_tools_host_guard"):
+            for module in ("test_make_guest_tools_disc", "test_guest_tools_host_guard",
+                           "test_guest_shared_headers"):
                 (root / "SheepShaver/tools/tests" / (module + ".py")).write_text(
                     "import unittest\nfrom pathlib import Path\n"
                     "class GuestTools(unittest.TestCase):\n"
@@ -4068,7 +4069,8 @@ class HostCppTierScope(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(markers_present, [
             "build-vde-guest-peer", "guest-agent-unit-test", "guest-settings-unit-test", "poke",
-            "printer-unit-test", "sheepssl", "station-disk-unit-test", "test_guest_tools_host_guard",
+            "printer-unit-test", "sheepssl", "station-disk-unit-test", "test_guest_shared_headers",
+            "test_guest_tools_host_guard",
             "test_make_guest_tools_disc", "vde",
         ])
         self.assertIn("check_test_references.py", doc_log)
@@ -4393,7 +4395,7 @@ class LeafQosClampTests(unittest.TestCase):
                 "print('lane-visibility-audit: all 1 declared instruments match their derived call sites, hosts and gating')\n"
             )
             for mod in ("test_env_catalogue_parity.py", "test_make_guest_tools_disc.py",
-                        "test_guest_tools_host_guard.py"):
+                        "test_guest_tools_host_guard.py", "test_guest_shared_headers.py"):
                 (ns_tools / "tests" / mod).write_text(
                     "import unittest\n"
                     "class T(unittest.TestCase):\n"

@@ -1972,7 +1972,7 @@ fi
 
 # ---- host-cpp tier (standalone host C++/tooling targets; NO build-ss, NO boot) -
 gates_host_cpp_guest_tools() {
-    (cd "$NS_DIR/tools/tests" && ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 -m unittest -v test_make_guest_tools_disc test_guest_tools_host_guard)
+    (cd "$NS_DIR/tools/tests" && ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 -m unittest -v test_make_guest_tools_disc test_guest_tools_host_guard test_guest_shared_headers)
 }
 gates_host_cpp_env_catalogue_parity() {
     (cd "$NS_DIR/tools/tests" && ${GATES_LEAF_QOS_CMD[@]+"${GATES_LEAF_QOS_CMD[@]}"} python3 -m unittest -v test_env_catalogue_parity)
