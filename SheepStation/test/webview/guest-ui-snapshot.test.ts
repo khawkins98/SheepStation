@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { finderContext, waitForGuestUiSnapshot } from "./guest-ui-snapshot";
+import { finderContext, guardedFinderOpen, waitForGuestUiSnapshot } from "./guest-ui-snapshot";
 
 describe("guest UI snapshot publication", () => {
   let dir: string;
@@ -58,3 +58,52 @@ describe("Finder Open input context", () => {
     expect(() => finderContext(fresh, false, "Desktop", previous)).toThrow(/refused/);
   });
 });
+
+for (const [target, parent] of [
+  ["Exchange", "Desktop"], ["optical", "Desktop"],
+  ["Software Center", "UnClassic"], ["Firefox", "UnClassic"],
+] as const) {
+  describe(`packaged Finder dispatch for ${target}`, () => {
+    const observe = (nonce: string, qualified = true, ptr = "0x1234") => ({
+      snapshot: { nonce, ticks: 20, frontWindowIndex: 0,
+        windows: [{ index: 0, title: parent, visible: true, active: true, ptr }] },
+      qualified,
+    });
+
+    it("replays refusals without input and sends the normal actions in order", async () => {
+      const events: string[] = [];
+      const samples = [observe("before"), observe("after")];
+      const result = await guardedFinderOpen(target, async () => {
+        events.push("read");
+        return samples.shift()!;
+      }, async () => events.push("type"), async () => events.push("open"));
+      expect(events).toEqual(["read", "type", "read", "open"]);
+      expect(result).toEqual({ parent, target, controls: [
+        { before: "selection", reason: "unqualified-owner", inputs: 0 },
+        { before: "open", reason: "stale-nonce", inputs: 0 },
+        { before: "open", reason: "replaced-parent", inputs: 0 },
+      ] });
+    });
+
+    it("withholds both selection and Open if the owner is unqualified", async () => {
+      const type = vi.fn(), open = vi.fn();
+      await expect(guardedFinderOpen(target, async () => observe("before", false), type, open))
+        .rejects.toThrow("unqualified-owner");
+      expect(type).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["stale-nonce", observe("before")],
+      ["replaced-parent", observe("after", true, "0x5678")],
+      ["unqualified-owner", observe("after", false)],
+    ] as const)("withholds Open after selection on %s", async (reason, after) => {
+      const type = vi.fn(), open = vi.fn();
+      const samples = [observe("before"), after];
+      await expect(guardedFinderOpen(target, async () => samples.shift()!, type, open))
+        .rejects.toThrow(reason);
+      expect(type).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+    });
+  });
+}

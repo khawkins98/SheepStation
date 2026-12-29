@@ -41,7 +41,7 @@ import { manualResizeSize, offeredManualResizeChoice } from "../manual-resize-ch
 import { nativeGoldenGuest } from "../native-guest-contract.ts";
 import { nativeServiceWitness } from "../native-nvram-witness.ts";
 import { defaultProductVmFailures } from "../vm-policy.ts";
-import { finderContext, waitForGuestUiSnapshot } from "../guest-ui-snapshot.ts";
+import { type FinderTarget, finderContext, guardedFinderOpen, waitForGuestUiSnapshot } from "../guest-ui-snapshot.ts";
 import {
   freshAttr, freshClick, freshEnabled, freshSetValue, freshText, freshValue, waitForFreshDisplayed, waitForFreshEnabled,
 } from "../fresh-element.ts";
@@ -553,14 +553,24 @@ async function readFinderContext(
 }
 
 async function openFromFinder(
-  vmId: string, dump: string, parent: string, select: () => Promise<unknown>, log?: string,
+  vmId: string, dump: string, target: FinderTarget,
+  select: () => Promise<unknown>, log?: string,
 ): Promise<number> {
-  const context = await readFinderContext(dump, parent);
-  await select();
-  await readFinderContext(dump, parent, context);
-  // Only APP and paired key evidence from this dispatch may witness a successful Open.
-  const cursor = log ? fs.readFileSync(log, "utf8").length : 0;
-  await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+  let cursor = 0;
+  const receipt = await guardedFinderOpen(target, async () => {
+    const snapshot = await requestGuestUiSnapshot(dump, 10_000, true);
+    return { snapshot, qualified: qualifiedFinderOwnsGuest(snapshot) };
+  }, select, async () => {
+    // Only APP and paired key evidence from this dispatch may witness a successful Open.
+    cursor = log ? fs.readFileSync(log, "utf8").length : 0;
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+  });
+  // This is a dispatch receipt only. Each caller still needs its own outcome witness.
+  fs.appendFileSync(path.join(path.dirname(dump), "finder-open-controls.jsonl"),
+    JSON.stringify({
+      phase: process.env.NS_SILICONSHEEP_UI_TEST_PHASE, vmId,
+      dispatchedAt: new Date().toISOString(), transport: requestedConsoleTransport(), ...receipt,
+    }) + "\n");
   return cursor;
 }
 
@@ -1867,7 +1877,7 @@ describe("SheepStation packaged WebView", () => {
       let finderOpenedExchange = false;
       let openStart = 0;
       for (let attempt = 0; attempt < 3 && !finderOpenedExchange; attempt += 1) {
-        openStart = await openFromFinder(vmId, nativeDump, "Desktop", async () => {
+        openStart = await openFromFinder(vmId, nativeDump, "Exchange", async () => {
           await typeGuestText(vmId, "NewSheep Exchange");
           await browser.pause(2_000); // Finder type-to-select pacing, no selection acknowledgement
         }, activeLog);
@@ -2259,7 +2269,7 @@ describe("SheepStation packaged WebView", () => {
       // guest-owned persistent state and differ across equally valid installed disks. A coordinate
       // click made this named runner fail before Command-O even though the disc was mounted and
       // readable.
-      const openGuestLogStart = await openFromFinder(vmId, nativeDump, "Desktop", async () => {
+      const openGuestLogStart = await openFromFinder(vmId, nativeDump, "optical", async () => {
         await typeGuestText(vmId, "Mac OS 9.2.2");
         await browser.pause(750); // Finder type-to-select pacing
       }, activeLog);
@@ -4554,7 +4564,7 @@ describe("SheepStation packaged WebView", () => {
       return window.contentBounds;
     };
     await browser.waitUntil(async () => !!await front(), { timeout: 45_000, timeoutMsg: "UnClassic volume window did not open" });
-    await openFromFinder(vmId, dump, "UnClassic", () => typeSdl3Text(vmId, "s", 200));
+    await openFromFinder(vmId, dump, "Software Center", () => typeSdl3Text(vmId, "s", 200));
     const scBounds = await browser.waitUntil(() => front("Software Center"), { timeout: 45_000, timeoutMsg: "Software Center did not open" });
     const frame = await captureSdl3FramePixels(vmId, { targetWidth: 8, targetHeight: 8 });
     const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
@@ -4571,7 +4581,7 @@ describe("SheepStation packaged WebView", () => {
     await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
     await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Software Center did not return to Finder" });
 
-    await openFromFinder(vmId, dump, "UnClassic", () => typeSdl3Text(vmId, "f", 200));
+    await openFromFinder(vmId, dump, "Firefox", () => typeSdl3Text(vmId, "f", 200));
     const ffBounds = await browser.waitUntil(() => front("Firefox"), { timeout: 60_000, timeoutMsg: "Firefox shortcut did not open" });
     const ffContent = box(ffBounds.left + 8, ffBounds.top + 8, ffBounds.right - 8, ffBounds.bottom - 24);
     await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, ffContent)).hasPixels,
