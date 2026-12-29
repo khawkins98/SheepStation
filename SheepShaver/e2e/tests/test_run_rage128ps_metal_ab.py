@@ -456,3 +456,37 @@ def test_normalize_busy_claim_class_preserves_narrow_claim_only():
 
 def test_metal_uses_existing_census_driver():
     assert metal_ab.CENSUS.is_file()
+
+
+def test_metal_delegates_to_census_and_refuses_missing_frame_receipts(tmp_path, monkeypatch):
+    """Run the actual argument handoff without admitting a boot or staging media."""
+    import sys
+    from unittest.mock import MagicMock
+
+    out = tmp_path / "measurement"
+    monkeypatch.setattr(sys, "argv", ["metal", "--aa-calibration", "--artifact-dir", str(out)])
+    monkeypatch.setattr(metal_ab, "BINARY", Path(__file__))
+    lease = MagicMock(evidence={})
+    monkeypatch.setattr(metal_ab, "HostExclusiveLease", lambda **kwargs: lease)
+    monkeypatch.setattr(metal_ab, "apply_host_exclusive_evidence", lambda *_: "")
+    # If census loses its preflight refusal, an absent disk still forbids a boot.
+    monkeypatch.setenv("NS_RAGE128PS_GAMES_DISK", str(tmp_path / "absent.dsk"))
+    popen = metal_ab.subprocess.Popen
+
+    def census_child(command, **kwargs):
+        assert command[:3] == [sys.executable, str(metal_ab.CENSUS), "deus-ex"]
+        assert "--close-game-before-shutdown" in command
+        assert "--fast-iteration" in command
+        assert float(command[command.index("--frame-pacing-seconds") + 1]) == 10.0
+        assert kwargs["cwd"] == metal_ab.SHEEPSHAVER.parent
+        assert kwargs["env"]["NS_M18_RAGE128PS_FRAME_LIFECYCLE"] == "1"
+        return popen(command, **kwargs)
+
+    monkeypatch.setattr(metal_ab.subprocess, "Popen", census_child)
+    assert metal_ab.main() == 4
+    summary = json.loads((out / "summary.json").read_text())
+    assert len(summary["attempts"]) == 1
+    assert summary["attempts"][0]["exit"] == 2
+    assert not summary["complete"] and not summary["viewport_pacing_claim"]
+    assert summary["baseline_qualification"] == "non_qualifying"
+    assert "requires the retired VNC frame-receipt" in next(out.glob("*.log")).read_text()

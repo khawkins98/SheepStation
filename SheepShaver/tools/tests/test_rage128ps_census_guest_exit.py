@@ -839,5 +839,128 @@ class CensusMainLeaseTest(CensusMainCase):
         self.assertNotIn("RAGE128PS_WORK_RETAINED", text)
 
 
+class CensusDispatchTest(unittest.TestCase):
+    """Drive the production APP parser, timeouts and WindowPtr checks offline."""
+
+    def setUp(self):
+        self.now = 0.0
+        self.delays = []
+        self.rows = []
+        self.runner = mock.Mock(log_text=lambda: "\n".join(self.rows))
+        self.console = mock.Mock()
+        self.window("Sacrifice", 0x1234)
+        for obj, attr, value in (
+                (census.time, "monotonic", lambda: self.now),
+                (census.time, "sleep", self.advance),
+                (census.uidump, "snapshot", lambda *_a, **_kw: self.snapshot)):
+            patch = mock.patch.object(obj, attr, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def advance(self, seconds):
+        self.delays.append(seconds)
+        self.now += seconds
+
+    def window(self, name, ptr):
+        front = mock.Mock(title=name, _d={"ptr": f"0x{ptr:08x}"}, active=True,
+                          visible=True, is_dialog=False, collapsed=False, suspect=False)
+        self.snapshot = mock.Mock(modal_active=False, windows=[front], front_window=lambda: front)
+
+    def event(self, app, name, ptr):
+        self.rows.append(f"[APP] frontApp='{app}' modal=0 win=0x{ptr:x} title='{name}' ticks=42")
+
+    def launch(self):
+        return census.open_selected(
+            self.runner, self.console, Path("ui"), "Sacrifice", expect_finder=False,
+            parent_title="Sacrifice", parent_window_ptr="0x00001234", timeout_scale=3.0)
+
+    def test_retained_parent_and_scaled_pacing(self):
+        self.console.type_text.side_effect = lambda *a, **k: self.event("Sacrifice", "", 0x9876)
+        self.console.key.side_effect = lambda key: self.event("Sacrifice", "", 0x5555)
+        self.assertEqual(self.launch(), 1)
+        self.assertEqual(self.delays, [6.0, 2.0])
+        self.console.type_text.assert_called_once_with("Sacrifice", delay=0.06)
+        self.console.key.assert_called_once_with("super-o")
+        self.console.key_up.assert_called_once_with("meta")
+
+    def test_optical_namesake_or_displaced_parent_during_typing_refuses_open(self):
+        for title in ("Sacrifice", "E2E Games"):
+            with self.subTest(title=title):
+                self.window("Sacrifice", 0x1234)
+                self.console.type_text.side_effect = lambda *a, **k: self.window(title, 0xABCD)
+                with self.assertRaisesRegex(RuntimeError, "window identity"):
+                    self.launch()
+                self.console.key.assert_not_called()
+
+    def test_interrupted_chord_releases_meta(self):
+        self.console.key.side_effect = OSError("interrupted")
+        with self.assertRaises(OSError):
+            self.launch()
+        self.console.key_up.assert_called_once_with("meta")
+
+    def test_folder_requires_post_open_event_and_same_pointer(self):
+        for when, ptr, succeeds in (("open", 0x9876, True), ("typing", 0x9876, False),
+                                    ("open", 0xBBBB, False)):
+            with self.subTest(when=when, ptr=ptr):
+                self.window("E2E Games", 0x1234)
+                def typing(*args, **kwargs):
+                    if when == "typing":
+                        self.event("Finder", "Sacrifice", ptr)
+                def key(chord):
+                    self.assertEqual(chord, "super-o")
+                    if when == "open":
+                        self.event("Finder", "Sacrifice", ptr)
+                    self.window("Sacrifice", 0x9876)
+                self.console.type_text.side_effect = typing
+                self.console.key.side_effect = key
+                def open_folder():
+                    return census.open_selected(
+                        self.runner, self.console, Path("ui"), "Sacrifice",
+                        parent_title="E2E Games", parent_window_ptr="0x00001234")
+                # A retry cannot contribute fresh evidence in this single-dispatch control.
+                with mock.patch.object(census, "recover_finder_parent",
+                                       side_effect=RuntimeError("retry")):
+                    if succeeds:
+                        self.assertIs(open_folder(), self.snapshot)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "retry"):
+                            open_folder()
+
+    def test_viewport_retry_also_requires_fresh_front_app(self):
+        self.window("Deus Ex", 0x1234)
+        self.console.type_text.side_effect = lambda *a, **k: self.event("Deus Ex", "", 0x4321)
+        for delivered in (False, True):
+            with (self.subTest(delivered=delivered), tempfile.TemporaryDirectory() as work,
+                  mock.patch.object(census.drive, "quit_app"),
+                  mock.patch.object(census.drive, "_await_front_app", return_value=0.0),
+                  mock.patch.object(census, "await_deus_ex_viewport",
+                                    side_effect=[RuntimeError("no viewport"), None])):
+                self.console.key.side_effect = (
+                    (lambda key: self.event("Deus Ex", "", 0x4321)) if delivered else None)
+
+                def retry():
+                    return census.await_deus_ex_viewport_or_retry(
+                        self.runner, self.console, Path("ui"), Path(work), app="Deus Ex",
+                        folder="Deus Ex", timeout_scale=1.0, launch_stage=mock.Mock(),
+                        parent_window_ptr="0x00001234")
+
+                if delivered:
+                    self.assertIsInstance(retry(), float)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "retry did not become frontmost"):
+                        retry()
+
+    def test_relaunch_cannot_reuse_matching_event_from_typing(self):
+        self.console.type_text.side_effect = lambda *a, **k: self.event("Sacrifice", "", 0x4321)
+        for delivered in (False, True):
+            with self.subTest(delivered=delivered):
+                self.console.key.side_effect = (
+                    (lambda key: self.event("Sacrifice", "", 0x4321)) if delivered else None)
+                self.assertEqual(census.relaunch_game(
+                    self.runner, self.console, Path("ui"), Path("artifacts"),
+                    app="Sacrifice", folder="Sacrifice", game="sacrifice",
+                    parent_window_ptr="0x00001234", timeout_scale=1.0), delivered)
+
+
 if __name__ == "__main__":
     unittest.main()

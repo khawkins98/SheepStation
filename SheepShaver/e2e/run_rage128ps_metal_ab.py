@@ -806,7 +806,8 @@ def main() -> int:
                         lease.evidence.get("runtime_sample_count", 0))
                     with child_log.open("w") as output:
                         process = subprocess.Popen(
-                            command, cwd=SHEEPSHAVER, env=env,
+                            # Match game-lifecycle-gate's ROM and Trampoline lookup.
+                            command, cwd=SHEEPSHAVER.parent, env=env,
                             stdout=output, stderr=subprocess.STDOUT,
                             start_new_session=True,
                         )
