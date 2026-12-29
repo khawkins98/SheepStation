@@ -92,6 +92,42 @@ Macintosh Software at 6462. The runner stopped at the Welcome screen
 before license or copy. Both boots powered down authentically. The
 plain waits do not exclude an already open namesake.
 
+### Packaged follow-up (#325)
+
+On 29 December 2026 the following runs used engine `97fbcbd6b64c` built
+from `f2e77b6c1`, private packaged libraries, Mac OS 9.2.2, ROM v02.28,
+256 MiB and the native shared-memory console. All used guest-controlled
+VM policy. The installed images reported VM start. The installer reported
+policy only. Host load excludes timing claims.
+
+* `run_siliconsheep_install.py --inspect-installer` with CLI `ff6571c54b94`
+  initialized a blank 2 GiB target on the combined disk, powered down,
+  relaunched and reached Install Macintosh Software with Continue enabled.
+  Preflight allows the declared final writable target during installer
+  boot only when its whole extent is zero. Nonempty and truncated
+  targets with missing signatures still fail.
+* `run_siliconsheep_optical.py` with CLI `d6cd718ca2d4` imported
+  `macos922-import-source.dsk`. An unrelated process received
+  `RPC_MESSAGE_FAILURE` on Get Stats. The owner inserted `iso-922`
+  through the packaged CLI. A prior experiment handing the writer
+  descriptor to the child failed because Darwin reported the child as
+  the peer. The owner now writes each request and the CLI reads the
+  engine reply. The guest launched Mac OS Install, powered down, then
+  read 158 blocks from retained media on the next boot. Guest ejection
+  preceded host reconciliation. Desktop region distance returned to
+  zero, the profile remained clear after powerdown and both source
+  hashes stayed unchanged.
+* A separate existing-target control with that CLI used a private copy
+  of the installed HFS partition from the same import medium, grafted
+  alongside the installer. Mark as Installed swapped the partition
+  roles. The installed-target portion of the combined runner opened
+  the reinserted installer, observed the guest eject count rise from
+  zero to one and measured desktop restoration of 1.0 before clearing
+  the drive. The profile stayed clear through powerdown. This control
+  omitted the absent Setup Assistant and stopped before the two Restart
+  cycles. No license was accepted. A full fresh OS copy and reinsertion
+  on that same newly installed disk remain unmeasured.
+
 ## Legacy launchers
 
 The comparisons below used the native shared-memory console, no VNC or

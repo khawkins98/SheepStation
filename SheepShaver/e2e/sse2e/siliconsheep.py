@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
+import struct
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -75,7 +78,6 @@ class PackagedAcceptance:
         ]
 
     def environment(self) -> dict[str, str]:
-        import os
         return {
             **os.environ,
             "NS_SLOT_BINARY": str(self.emulator),
@@ -201,11 +203,60 @@ class PackagedAcceptance:
             "--destination", str(destination),
         )
 
+    def _optical(self, vm_id: str, path: Path | None) -> dict[str, Any]:
+        action = "insert-optical" if path is not None else "eject-optical"
+        args = ("--path", str(path)) if path is not None else ()
+        if self.console_owner_pid is None:
+            return self.one_shot(action, "--id", vm_id, *args)
+        if self.console_owner_pid != os.getpid() or not vm_id or Path(vm_id).name != vm_id or vm_id == "..":
+            raise AcceptanceError("invalid optical console owner or VM identifier")
+        from ._rpc_schema import METHOD_GET_STATS, METHOD_OPTICAL_EJECT, METHOD_OPTICAL_INSERT
+        from .rpc import RPC_MESSAGE_START, RPC_MESSAGE_END
+        from .volumes import _string_arg
+
+        # Darwin uses the writer PID for LOCAL_PEERPID. Write only the
+        # product preflight, requested operation and possible rollback.
+        # The CLI consumes the replies directly on this dedicated channel.
+        previous = self.profile(vm_id)["profile"].get("runtime_optical_media")
+        if path is not None:
+            expected = [("opticalStats", None)] * 2 + [("opticalInsert", str(path))]
+            success = "opticalInserted"
+        else:
+            expected = [("opticalEject", None)]
+            success = "opticalEjected"
+        expected.append(("opticalInsert", previous) if previous else ("opticalEject", None))
+        methods = {"opticalStats": METHOD_GET_STATS, "opticalEject": METHOD_OPTICAL_EJECT,
+                   "opticalInsert": METHOD_OPTICAL_INSERT}
+        cmd = self.command(action, "--id", vm_id, *args, "--console-owner-pid", str(self.console_owner_pid))
+        endpoint = (self.library / vm_id / "rpc_socket").read_text().strip()
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.connect(endpoint)
+            with subprocess.Popen(cmd, stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, env=self.environment(), **self.child_options()) as child:
+                assert child.stdout is not None
+                result = None
+                for line in child.stdout:
+                    for event in parse_events(line):
+                        name = event["event"]
+                        if result is not None:
+                            raise AcceptanceError("unexpected optical event after terminal reply")
+                        if name not in methods:
+                            result = event
+                            continue
+                        if not expected or expected.pop(0) != (name, event.get("path")):
+                            raise AcceptanceError(f"unexpected optical request {name}")
+                        value = _string_arg(event["path"]) if name == "opticalInsert" else b""
+                        stream.sendall(struct.pack("!2i", RPC_MESSAGE_START, methods[name]) +
+                                       value + struct.pack("!i", RPC_MESSAGE_END))
+                if child.wait() or not result or len(expected) != 1 or result["event"] != success:
+                    raise AcceptanceError(f"packaged acceptance {action} failed: {result}")
+                return result
+
     def insert_optical(self, vm_id: str, path: Path) -> dict[str, Any]:
-        return self.one_shot("insert-optical", "--id", vm_id, "--path", str(path))
+        return self._optical(vm_id, path)
 
     def eject_optical(self, vm_id: str) -> dict[str, Any]:
-        return self.one_shot("eject-optical", "--id", vm_id)
+        return self._optical(vm_id, None)
 
     def launch(self, vm_id: str, overlays: dict[str, str], *, launcher=None) -> subprocess.Popen[str]:
         args: list[str] = ["--id", vm_id]

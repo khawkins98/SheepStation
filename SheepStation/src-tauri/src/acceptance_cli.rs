@@ -391,6 +391,56 @@ pub(crate) fn write_install_claim_receipt(
     })
 }
 
+// Darwin checks the last writer PID. The owner writes one bounded request
+// at a time. Only this CLI reads the real engine reply, on a dedicated
+// connection authenticated against the launch receipt before dispatch.
+#[cfg(feature = "ui-test")]
+struct OwnerDrive(rpc_client::RpcClient);
+
+#[cfg(feature = "ui-test")]
+impl OpticalDrive for OwnerDrive {
+    fn stats(&mut self) -> Result<String, String> {
+        acceptance_emit(serde_json::json!({"event": "opticalStats"}));
+        self.0.read_owner_reply(rpc_client::METHOD_GET_STATS)
+    }
+    fn insert(&mut self, path: &str) -> Result<String, String> {
+        acceptance_emit(serde_json::json!({"event": "opticalInsert", "path": path}));
+        self.0.read_owner_reply(rpc_client::METHOD_OPTICAL_INSERT)
+    }
+    fn eject(&mut self) -> Result<String, String> {
+        acceptance_emit(serde_json::json!({"event": "opticalEject"}));
+        self.0.read_owner_reply(rpc_client::METHOD_OPTICAL_EJECT)
+    }
+}
+
+// Only the two optical commands can borrow a dedicated, already connected
+// socket from the UI harness. Never change the running engine's owner.
+// Bind the endpoint to this live launch before trusting even an eject reply.
+fn optical_client(
+    args: &[String], id: &str, insert: bool,
+) -> Result<(Box<dyn OpticalDrive>, Option<vm::MediaRom>), String> {
+    let dir = vm::vm_dir_for(id);
+    if acceptance_console_owner(args)?.is_some() {
+        #[cfg(feature = "ui-test")]
+        {
+            use std::os::fd::AsFd;
+            let fd = std::io::stdin().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+            let stream = std::os::unix::net::UnixStream::from(fd);
+            let path = std::fs::read_to_string(dir.join("rpc_socket")).map_err(|e| e.to_string())?;
+            let peer = stream.peer_addr().map_err(|e| e.to_string())?;
+            if peer.as_pathname() != Some(std::path::Path::new(path.trim())) {
+                return Err("Optical socket does not belong to this VM".into());
+            }
+            let client = rpc_client::RpcClient::from_console_owner(stream)?;
+            let rom = external_live_rom(id, &client)?;
+            return Ok((Box::new(OwnerDrive(client)), Some(rom)));
+        }
+    }
+    let client = rpc_client::RpcClient::connect_from_vm(&dir)?;
+    let rom = if insert { Some(external_live_rom(id, &client)?) } else { None };
+    Ok((Box::new(client), rom))
+}
+
 /// Explicit non-GUI surface for #475's packaged lifecycle gate. It calls the same production
 /// create/launch/restart/mark-installed functions as Tauri commands, but keeps all VM state under
 /// a caller-supplied isolated library. Guest interaction is authentic ADB, driven over RPC input
@@ -685,13 +735,12 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         "insert-optical" => {
             let id = acceptance_arg(args, "--id")?;
             let path = acceptance_arg(args, "--path")?;
-            let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
-            let selection = external_live_rom(&id, &client)?;
+            let (mut client, selection) = optical_client(args, &id, true)?;
             let profile = insert_runtime_optical_impl(
                 &id,
                 &path,
-                Some(&mut client),
-                Some(&selection),
+                Some(client.as_mut()),
+                selection.as_ref(),
                 None,
                 None,
             )?;
@@ -731,8 +780,8 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         }
         "eject-optical" => {
             let id = acceptance_arg(args, "--id")?;
-            let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
-            let profile = eject_runtime_optical_impl(&id, Some(&mut client))?;
+            let (mut client, _) = optical_client(args, &id, false)?;
+            let profile = eject_runtime_optical_impl(&id, Some(client.as_mut()))?;
             acceptance_emit(serde_json::json!({"event": "opticalEjected", "profile": profile}));
             Ok(0)
         }
