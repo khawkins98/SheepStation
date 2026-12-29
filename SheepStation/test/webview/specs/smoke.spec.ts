@@ -3676,7 +3676,15 @@ describe("SheepStation packaged WebView", () => {
       }));
       const bounded = (wanted: number, available: number, minimum: number) =>
         Math.max(Math.min(wanted, available), minimum);
-      const resizeSequence = ["ati-resize", "standard-resize"].includes(phase) ? [
+      const resizeSequence = phase === "standard-resize" ? [
+        // The Mac starts at its Startup Resolution (800x600), and 900x800 also selects 800x600,
+        // so a first step to 900x800 would offer nothing to confirm. Start larger instead; each
+        // step differs from its neighbours and the last matches the ATI sweep.
+        { width: bounded(1150, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
+        { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
+        { width: CONSOLE_MIN_WIDTH, height: CONSOLE_MIN_HEIGHT },
+        { width: bounded(1150, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
+      ] : phase === "ati-resize" ? [
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
         { width: bounded(1150, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(950, workArea.height, CONSOLE_MIN_HEIGHT) },
         { width: bounded(900, workArea.width, CONSOLE_MIN_WIDTH), height: bounded(800, workArea.height, CONSOLE_MIN_HEIGHT) },
