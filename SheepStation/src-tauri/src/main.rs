@@ -249,6 +249,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::rpc::read_file_contents,
             commands::rpc::save_profile_session,
             commands::rpc::generate_bug_report,
+            commands::rpc::bug_report_summary,
             commands::volumes::open_vm_logs_folder,
             commands::volumes::reveal_vm_in_finder,
             commands::snapshots::get_vm_backup_plan,

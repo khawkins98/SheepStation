@@ -5943,7 +5943,8 @@ bool VideoInit(bool classic)
 	// host display, with the configured geometry leading as the boot mode.
 	// Escape hatch: the longer list is a BEHAVIOUR CHANGE for an existing VM --
 	// with more modes on offer the guest can pick a different one at startup
-	// than it used to (measured: 9.2.1 moves itself to 1152x900). Anyone who
+	// than it used to. (It moved itself to 1152x900 until cscGetConnection stopped
+	// naming a 21-inch monitor; the leading entry is now its default.) Anyone who
 	// needs the previous geometry back, or who is bisecting against an older
 	// build, can restore the old capped policy without a rebuild.
 	const char *pref_policy = PrefsFindString("video_mode_list");

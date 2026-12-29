@@ -693,6 +693,10 @@ prefs with `<redacted-path>` (including media paths and filenames), masks the em
 looks for recognised paths in the boot log, graphics summary, inspector snapshot and other text.
 Your original profile, prefs and logs are not changed.
 
+**Copy Summary**, in the same **Actions** menu, copies just the app and macOS versions and the Mac's
+Mac OS target, graphics and memory, ready to paste into an issue. It leaves out file paths, logs,
+pictures and the Mac's name.
+
 **Review the whole ZIP before attaching it.** Paths it doesn't recognise, escaped or encoded paths,
 VM and volume labels, other log content, and anything visible in screenshots can still reveal
 personal information. Logs opened through **Machine → Show Files in Finder** in SheepStation's
