@@ -103,10 +103,10 @@ e2e-ati-pixel-witness: build-ss guest-testbench e2e/.venv/.installed $(NS_NVRAM_
 e2e-host-opengl-pixel: build-ss e2e/.venv/.installed
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python -u run_host_opengl_pixel.py --system "$(if $(SYSTEM),$(abspath $(SYSTEM)))" $(E2E_HOST_OPENGL_ARGS)
 
-# Quake III demo lives on a separately prepared local clone of the ATI games disk.
-# SYSTEM must point to the installed demo fixture. Every launch clones it again.
+# Quake III demo lives on the unified 9.2.2 reference disk (disk-ref-922) by default;
+# pass SYSTEM=<path> to override. Every launch clones it again.
 e2e-quake3-demo bench-quake3-demo: build-ss e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
-	cd e2e && $(if $(filter bench-quake3-demo,$@),$(NS_E2E_ADMIT_EXCLUSIVE),$(NS_E2E_ADMIT)) .venv/bin/python -u run_quake3_demo.py --system "$(if $(SYSTEM),$(abspath $(SYSTEM)))" --native-nvram $(if $(filter off,$(NATIVE_NVRAM)),off,on) $(if $(filter bench-quake3-demo,$@),--benchmark --runs $(or $(RUNS),3),) $(E2E_QUAKE3_ARGS)
+	cd e2e && $(if $(filter bench-quake3-demo,$@),$(NS_E2E_ADMIT_EXCLUSIVE),$(NS_E2E_ADMIT)) .venv/bin/python -u run_quake3_demo.py $(if $(SYSTEM),--system "$(abspath $(SYSTEM))",) --native-nvram $(if $(filter off,$(NATIVE_NVRAM)),off,on) $(if $(filter bench-quake3-demo,$@),--benchmark --runs $(or $(RUNS),3),) $(E2E_QUAKE3_ARGS)
 
 # In-guest 9.2.2 PEF ISA conformance capsule (JIT vs NS_JIT_INTERP_RANGE, Wave 3 WB-7).
 e2e-isa-conformance: build-ss guest-testbench e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)

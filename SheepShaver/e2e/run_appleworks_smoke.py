@@ -53,8 +53,7 @@ PROFILE = "newworld-e2e-v0228"
 # runner's product-only witnesses ([VM-STATE] policy, GMAC, cutover) apply to newclassic;
 # a failure on those is a contract mismatch, not a guest result.
 PROFILE = os.environ.get("NS_E2E_CENSUS_PROFILE") or PROFILE
-DEFAULT_DISK = Path(
-    "/Users/Shared/macemu/macos922-productivity-photoshop701-appleworks62.dsk")
+DEFAULT_DISK = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 SEED_OCCURRENCES = 10
 EXPANSION_ROUNDS = 12
 EXPECTED_REPLACEMENTS = SEED_OCCURRENCES * (2 ** EXPANSION_ROUNDS)

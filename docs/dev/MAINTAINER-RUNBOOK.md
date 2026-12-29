@@ -200,7 +200,7 @@ prepare and check, then stop. Run every live check on the final commit; a check 
       the real RC3 assets. Build in a separate checkout and delete the output afterwards.
 - [ ] `tools/gates.sh golden` and `tools/gates.sh product-smoke`
 - [ ] `make -C SheepShaver test-powerpc` (0 failures)
-- [ ] `NVRAM_SYSTEM=<installed 9.2.2 disk> tools/gates.sh nvram`
+- [ ] `NVRAM_SYSTEM=<single-HFS installed 9.2.2 disk, e.g. macos922-import-source.dsk> tools/gates.sh nvram` (multi-HFS `disk-ref-922` is refused by `sheep boot --system` ROM discovery)
 - [ ] Packaged app: Suspend & Close, quit SheepStation, reopen, Resume.
 - [ ] Packaged app: open a session suspended in RC3, using a copy of the Mac
       ([upgrade steps](RELEASE-CLEAN-MAC-TEST.md#8b-upgrade-from-v100-rc3-to-v100-rc4-u1-u2)).

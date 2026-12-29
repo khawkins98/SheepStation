@@ -292,19 +292,24 @@ def test_pass_path_records_pass_before_result_json():
 
 
 @pytest.mark.skipif(not __import__("run_appleworks_smoke").DEFAULT_DISK.is_file(),
-                    reason="productivity disk asset not staged")
+                    reason="reference disk asset not staged")
 def test_saved_document_reader_sees_embedded_hfsplus_and_refuses_absence():
     # #2058: the classic-HFS reader saw only the wrapper of this disk. The HFS+
     # reader must resolve the Desktop Folder file even when another folder holds
-    # the same name (the Desktop alias "Mail"), and refuse a missing one.
+    # the same name (the Desktop alias "Adobe Photoshop 7.0"), and refuse a missing one.
     from run_appleworks_smoke import DEFAULT_DISK, _read_saved_document
-    path, cnid, data, same = _read_saved_document(DEFAULT_DISK, "Mail")
-    assert path == "/Desktop Folder/Mail" and cnid > 16 and data == b""
-    assert same == ["/Applications (Mac OS 9)/Internet Utilities/Mail", "/Desktop Folder/Mail"]
+    path, cnid, data, same = _read_saved_document(DEFAULT_DISK, "Adobe Photoshop 7.0")
+    assert path == "/Desktop Folder/Adobe Photoshop 7.0" and cnid > 16 and data == b""
+    assert same == [
+        "/Applications (Mac OS 9)/Adobe Photoshop 7/Adobe Photoshop 7.0/Adobe Photoshop 7.0",
+        "/Applications (Mac OS 9)/Adobe Photoshop 7/Adobe Photoshop 7.0/Contents/MacOS/Adobe Photoshop 7.0",
+        "/Applications (Mac OS 9)/Adobe Photoshop 7/Adobe Photoshop 7.0/Contents/MacOSClassic/Adobe Photoshop 7.0",
+        "/Desktop Folder/Adobe Photoshop 7.0",
+    ]
     with pytest.raises(RuntimeError, match="found 0"):
         _read_saved_document(DEFAULT_DISK, "NSAWSmoke.cwk")
     with pytest.raises(RuntimeError, match="found 0"):
-        _read_saved_document(DEFAULT_DISK, "Mail", folder="/Applications (Mac OS 9)")
+        _read_saved_document(DEFAULT_DISK, "Adobe Photoshop 7.0", folder="/Applications (Mac OS 9)")
 
 
 def test_window_restoration_needs_finder_restore_after_ready():

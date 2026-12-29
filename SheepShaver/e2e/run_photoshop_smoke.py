@@ -168,7 +168,7 @@ register_smoke_owner(sys.modules[__name__])
 
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_DISK = Path("/Users/Shared/macemu/photoshop701-clean-benchmark-v2.dsk")
+DEFAULT_DISK = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 LEGACY_DIRTY_DISK = Path(
     "/Users/Shared/macemu/photoshop701-installed-treatment-crash-20260730.dsk")
 PROFILE = "newworld-e2e-v0228"

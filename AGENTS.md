@@ -147,10 +147,22 @@ Supported (Mac OS 9.2.2, v02.28 — default for `sheep boot`, `make e2e`, SheepS
   ISO: universal Mac OS 9.2.2 installer   # [iso-922], supplies own v02.28 ROM
   ROM: Mac OS ROM 9.2.2 Universal.rom       # [rom-newworld-922], pinned profiles
 
+Maintainer two-image Mac OS 9.2.2 test layout (optional; cloned per run):
+  HD:  macos922-ref-20261229.dsk            # [disk-ref-922] (preferred by [disk-apps-922]):
+                                            #   unified 11-partition image (apps, benchmarks,
+                                            #   OpenGL, Quake 3 Demo, p8..p11 Deus Ex & Sacrifice,
+                                            #   CarbonLib 1.6, blueprint diagnostic wallpaper
+                                            #   `SheepStation Reference`, 6 Desktop shortcuts)
+  HD:  macos922-import-source.dsk           # [disk-bench-clean]: clean 2 GiB baseline (stock
+                                            #   wallpaper, 1,855 System Folder items) for startup,
+                                            #   finder-copy, clean-install, and single-HFS
+                                            #   sheep boot --system lanes (e2e-hilite-persistence,
+                                            #   e2e-nvram)
+
 Advanced / diagnostic (best effort; name profile explicitly):
   ROM: 2001-12-19 - Mac OS ROM 9.0.1.rom    # [rom-newworld] v02.27 dev/perf baseline
   ISO: Mac OS 9.2.1 installer + q314 ATA    # [iso-921, disk-ata-921] heavy-finder 9.2.1
-  HD:  photoshop701-clean-benchmark-v2.dsk  # 9.2.x Photoshop VM-on/off & benchmark medium
+  HD:  photoshop701-clean-benchmark-v2.dsk  # legacy v02.27 VM-on Photoshop baseline
   ELF: newworld-roms/…9.0.1.rom.src/MacOS.elf  # optional Trampoline override
 
 Advanced / OldWorld (softly deprecated; `make e2e-oldworld`, direct ./SheepShaver):

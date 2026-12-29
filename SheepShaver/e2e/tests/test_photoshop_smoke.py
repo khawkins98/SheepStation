@@ -503,7 +503,7 @@ def test_slot_runner_keeps_default_exclusive_and_allows_opt_in_shared(tmp_path, 
 
 def test_default_disk_is_normalized_v2_master():
     assert DEFAULT_DISK == Path(
-        "/Users/Shared/macemu/photoshop701-clean-benchmark-v2.dsk")
+        "/Users/Shared/macemu/macos922-ref-20261229.dsk")
 
 
 def test_optional_relaunch_has_distinct_exact_ledger_artifact():

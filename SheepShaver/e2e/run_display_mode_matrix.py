@@ -57,7 +57,7 @@ TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
 BUILD_IDENTITY = TOOLS / "core" / "build-identity"
 SS_FASTPATH = TOOLS / "diagnostics" / "ss-fastpath.py"
-DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
+DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 DEFAULT_PROBE = SHEEPSHAVER / "build" / "mode-qual-probe" / "ModeQualProbe.bin"
 PROFILE = "newworld-native-product-v0228"
 

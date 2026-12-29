@@ -40,8 +40,16 @@ from sse2e import (  # noqa: E402
 from sse2e.driver import UiDriver  # noqa: E402
 
 PROFILE = "newworld-e2e-v0228"
+DEFAULT_DISC_ASSET = "disc-audion-302"
 DEFAULT_DISC_IMAGE = Path("/Users/Shared/macemu/workloads/audion/audion-302-disc.img")
-DEFAULT_DISK_ASSET = "disk-apps-922"
+DEFAULT_DISK_ASSET = "disk-ref-922"
+
+
+def _resolve_default_disc_image() -> Path:
+    try:
+        return app_runner.resolve_disk_asset(DEFAULT_DISC_ASSET)
+    except Exception:
+        return DEFAULT_DISC_IMAGE
 ENCODERS = ("default", "pmlame")
 CPU_MODELS = ("g4", "g3")
 CPU_MODEL_RECEIPT_PREFIX = {
@@ -442,16 +450,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--skip-opc4", action="store_true", help="Force opcode-4 (AltiVec) to C++ interpreter via NS_JIT_SKIP_OPC=4")
     parser.add_argument("--verify-playback", action="store_true")
-    parser.add_argument("--disc", type=Path, default=DEFAULT_DISC_IMAGE)
+    parser.add_argument("--disc", type=Path, default=None)
     return app_runner.add_common_args(parser, default_disk_asset=DEFAULT_DISK_ASSET, default_timeout=360)
 
 
 def _config_from_namespace(args: argparse.Namespace) -> tuple[AudionConfig, Path | None]:
     common = app_runner.AppRunnerConfig.from_namespace(args)
+    disc_image = args.disc if args.disc is not None else _resolve_default_disc_image()
     cfg = AudionConfig(
         encoder=args.encoder, altivec=(args.altivec == "on"), cpu_model=args.cpu_model,
         skip_opc4=bool(args.skip_opc4), verify_playback=bool(args.verify_playback),
-        disc_image=args.disc, disk_asset=common.disk_asset, slot=common.slot,
+        disc_image=disc_image, disk_asset=common.disk_asset, slot=common.slot,
         timeout=common.timeout, disk=common.disk, json_out=common.json_out,
         keep_workdir=common.keep_workdir, shared_slot=common.shared_slot,
     )

@@ -142,14 +142,9 @@ import run_siliconsheep_install as installer  # noqa: E402
 PROFILE = "newworld-native-product-v0228"
 DEFAULT_ARTIFACTS = dumps_root() / "w3-qualification-20261220"
 
-CANONICAL_FIXTURE = Path(
-    "/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk"
-)
-ARCHIVE_FIXTURE = Path(
-    "/Users/Shared/macemu/workloads/quake3-demo/archive-2026-12-18/quake3-installed.dsk"
-)
+CANONICAL_FIXTURE = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 EXPECTED_FIXTURE_SHA256 = (
-    "3b63bc5f7ab9605fb6cd479204f7addfead3d063eb20d7b8603a79957f82983f"
+    "ed8809c50dbb7cd2adfd266997a8bd35779a78959697db76a219fde693dcdff3"
 )
 
 MODE_QUAL_PROBE_BIN = SHEEPSHAVER / "build" / "mode-qual-probe" / "ModeQualProbe.bin"
@@ -305,12 +300,9 @@ def compute_binary_identity(binary_path: Path = EMULATOR_BIN) -> dict[str, str]:
 
 
 def verify_canonical_fixtures(*, compute_sha256: bool = True) -> dict[str, Any]:
-    """Verify both canonical and archive quake3-installed.dsk fixtures remain untouched."""
+    """Verify the canonical reference disk fixture remains untouched."""
     report: dict[str, Any] = {}
-    for label, path in (
-        ("canonical_fixture", CANONICAL_FIXTURE),
-        ("archive_2026_12_18_fixture", ARCHIVE_FIXTURE),
-    ):
+    for label, path in (("canonical_fixture", CANONICAL_FIXTURE),):
         if not path.is_file():
             raise FileNotFoundError(f"missing required read-only fixture {path}")
         st = path.stat()

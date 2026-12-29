@@ -65,7 +65,7 @@ from sse2e.driver import UiDriver  # noqa: E402
 from sse2e.session import GuestSession, file_sha256  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
-DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
+DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 DEFAULT_PROBE_BIN = SHEEPSHAVER / "build" / "qd-baseline-probe" / "QdBaselineProbe.bin"
 
 # Keep every non-adapter flag identical to newworld-native-product-v0228 so

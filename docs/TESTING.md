@@ -91,6 +91,15 @@ not equal starting points.
 | **Variations** (advanced) | Run a named `e2e-*` target below, for example `make e2e-oldworld` for the softly deprecated OldWorld 8.6 lifecycle | Depends on variation; `sheep doctor` reports local readiness | Contract for that target: ROM choice, storage topology, application, peripheral, or treatment change. | A variation is not the default product route and cannot replace the golden path or `make e2e`. |
 | **Complete offline drift** | `cd SheepShaver && make test-all-offline` | No proprietary assets or GUI; longer than product smoke | JIT equivalence plus tooling, policy, and harness gates; SheepStation units run when dependencies are installed. | No live guest; missing SheepStation install is incomplete and never an all-gates pass. |
 
+Installed-disk Mac OS 9.2.2 suites use a two-image layout pinned in
+[`SheepShaver/tools/assets.toml`](../SheepShaver/tools/assets.toml): `disk-ref-922`
+(`macos922-ref-20261229.dsk`) holds apps, benchmarks, OpenGL, Quake 3 Demo, and `p8..p11` games
+partitions, while `disk-bench-clean` (`macos922-import-source.dsk`) stays separate for `startup`,
+`finder-copy`, clean-install, and single-HFS `sheep boot --system` lanes (`e2e-hilite-persistence`,
+`e2e-nvram`). See
+[Mac OS 9.2.2 reference test images](../SheepShaver/e2e/README.md#mac-os-922-reference-test-images-two-image-layout)
+and run `SheepShaver/tools/sheep doctor` to verify which image each lane resolves.
+
 The `e2e-offline`, `task*`, and `full*` gates and `make test-all-offline`
 include both offline harness stages on macOS. Linux runs one full collection
 with platform skips. The standalone `make e2e-test` is the fast macOS
@@ -194,6 +203,10 @@ stores and Reset PRAM. It is the "native NVRAM product regression" gate in
 NVRAM_SYSTEM=<installed universal 9.2.2 disk> tools/gates.sh nvram
 ```
 
+`NVRAM_SYSTEM` must be a single-HFS 9.2.2 disk such as `macos922-import-source.dsk`
+(`disk-bench-clean`), because `sheep boot --system` automatic ROM discovery refuses multi-HFS
+`macos922-ref-20261229.dsk` (`disk-ref-922`).
+
 Add `NVRAM_ARGS="--backend app"` to create and launch through the production app. Use
 `NVRAM_ARGS="--stages health green"` for a quick subset. Details follow.
 
@@ -278,7 +291,7 @@ formats genesis and the guest writes its own defaults.
 | `make e2e-hilite-persistence` | on (private device across Appearance, same-PID Restart and fresh relaunch, with `OWNER admitted` / restart-retention and stopped-Store witnesses; caller-owned `-- --nvram-*` handoffs kept for `e2e-nvram`; wire-off without `--negative-control` refuses `UNMEASURED`) | `NATIVE_NVRAM=off E2E_HILITE_ARGS="--negative-control"` |
 | `make e2e-net-fetch-922` | on (token-bound local HTTP on a private installed disk; OWNER and stopped-bank witnesses) | `NATIVE_NVRAM=off` |
 | `make e2e-audio-922` | on (`run_audio_922.py` forwards it to `run_newworld.py`, which owns the device and witnesses; a scored run with a different arm is FATAL-HARNESS) | `NATIVE_NVRAM=off` |
-| `make e2e-sound-panel-922`, `make e2e-simpletext-922`, `make e2e-clipboard-922` | on (`run_apps_922.py` on a private clone of `disk-apps-922`; the device reaches `SlotRunner` as `native=`) | `NATIVE_NVRAM=off` |
+| `make e2e-sound-panel-922`, `make e2e-simpletext-922`, `make e2e-clipboard-922` | on (`run_apps_922.py` on a private clone of `disk-apps-922`, which prefers `disk-ref-922`; the device reaches `SlotRunner` as `native=`) | `NATIVE_NVRAM=off` |
 | `make e2e-ati-video` | `auto`: on for the default `newworld-ati-cursor-v0228` profile, off for `--profile newworld-ati-cursor` (v02.27) | `NATIVE_NVRAM=off` |
 | `make e2e-newworld-native-install` | `auto`: a 9.2.2 run resolves to the v02.28 ROM with one device shared by the installer boot and the installed-target boot (the app's install path); 9.2.1, an explicit `--rom v02.27`, or `NATIVE_NVRAM=off` keep the earlier v02.27 wire-off journey; `--packaged` runs take the app's own device | `NATIVE_NVRAM=off` |
 | `make e2e-newworld-coherent-vmon` | on (Coherent VM-on lifecycle, `run_newworld_virtual_memory.py --coherent-vmon-lifecycle`; one device covers legs 1–3 across same-PID Restart and leg 4's fresh persistence launch, with OWNER and restart-retention witnesses) | `NATIVE_NVRAM=off` |

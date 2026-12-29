@@ -113,6 +113,7 @@ HOST_WINDOW_TIMING = re.compile(
     r"^\[OPENGL-SPIKE\] window-timing count=(\d+) swap-us=(\d+) readback-us=(\d+)$", re.M,
 )
 DEMO001_FRAMES = 1346
+DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 STANDARD_DISPLAY_PROFILE = "newworld-native-product-v0228"
 STANDARD_DISPLAY_ENV = dict.fromkeys((
     "NS_M18_DEV_ATI", "NS_M18_ATI_APERTURES", "NS_M18_ATI_AGP_TOPOLOGY",
@@ -533,7 +534,8 @@ def run(args, artifacts: Path, report: dict) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--system", type=Path, required=True, help="Prepared Quake III demo system disk")
+    parser.add_argument("--system", type=Path, default=DEFAULT_SYSTEM,
+                        help="Prepared Quake III demo system disk (default: %(default)s)")
     parser.add_argument("--volume", default="untitled", help="Finder name of the system volume")
     parser.add_argument("--folder", action="append", help="Each folder under the volume, top-down (default: Quake 3 Demo)")
     parser.add_argument("--app", default="MacQuake3", help="Finder name of the installed demo")

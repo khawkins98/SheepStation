@@ -98,12 +98,10 @@ RETRO68_IMAGE = (
     "ghcr.io/autc04/retro68@"
     "sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b"
 )
-CANONICAL_FIXTURE = Path(
-    "/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk"
-)
+CANONICAL_FIXTURE = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 CANONICAL_SIZE = 7794071040
-CANONICAL_MTIME_NS = 1797628621784963602
-CANONICAL_SHA256 = "3b63bc5f7ab9605fb6cd479204f7addfead3d063eb20d7b8603a79957f82983f"
+CANONICAL_MTIME_NS = 1798564081592254680
+CANONICAL_SHA256 = "ed8809c50dbb7cd2adfd266997a8bd35779a78959697db76a219fde693dcdff3"
 
 APPLE_OPENGL_FORKS = (
     "cea05c5980ac6e98164af5e71334cf4b2576128182b655076553ff154d8c0d13",
@@ -114,11 +112,25 @@ HOSTED_OPENGL_FORKS = (
     "f973402ae80bc6f4c9df68175a000c7dd961496061a78d6bc1b90f376eaeacec",
 )
 
-CLASSIC_BENCH_CDR = Path(
-    "/Users/Shared/macemu/workloads/quake3-demo/gl-spike.q4PrHt/no-ati.G46MYh/ClassicBench.cdr"
+
+def _resolve_media_asset(asset_name: str, fallback: Path) -> Path:
+    try:
+        from sheeplib import assets as sheep_assets
+        resolved = sheep_assets.resolve(asset_name)
+        if resolved.ok and resolved.path is not None and Path(resolved.path).is_file():
+            return Path(resolved.path).resolve()
+    except Exception:
+        pass
+    return fallback
+
+
+CLASSIC_BENCH_CDR = _resolve_media_asset(
+    "disc-bench-cinebench",
+    Path("/Users/Shared/macemu/bench-media/classicbench-cinebench-2003.cdr"),
 )
-GLTRON_STOCK_DMG = Path(
-    "/Users/Shared/macemu/workloads/quake3-demo/gl-spike.q4PrHt/no-ati.G46MYh/strict/GLTronStock.dmg"
+GLTRON_STOCK_DMG = _resolve_media_asset(
+    "disc-gltron-070",
+    Path("/Users/Shared/macemu/bench-media/GLTronStock.dmg"),
 )
 GUEST_TOOLS_DISC = SHEEPSHAVER_DIR / "build" / "guest-tools" / "sheepstation-guest-tools.img"
 HOSTED_OPENGL_SETUP_ISO = (

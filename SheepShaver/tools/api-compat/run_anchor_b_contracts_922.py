@@ -43,7 +43,7 @@ for _p in (HERE, TOOLS, E2E):
 
 PROFILE = "newworld-native-product-v0228"
 RTC_EPOCH = "3879103029"
-DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
+DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
 DEFAULT_PROBE_BIN = SHEEPSHAVER / "build" / "api-compat-admission-probe" / "AnchorBContractProbe.bin"
 APP_NAME = "AnchorBContractProbe"
 JOURNAL_NAME = "anchor_b_contract_probe.txt"
