@@ -41,7 +41,9 @@ import { manualResizeSize, offeredManualResizeChoice } from "../manual-resize-ch
 import { nativeGoldenGuest } from "../native-guest-contract.ts";
 import { nativeServiceWitness } from "../native-nvram-witness.ts";
 import { defaultProductVmFailures } from "../vm-policy.ts";
-import { type FinderTarget, finderContext, guardedFinderOpen, waitForGuestUiSnapshot } from "../guest-ui-snapshot.ts";
+import {
+  type FinderTarget, finderContext, guardedFinderOpen, qualifiedFinderOwnsGuest, qualifiedOwner, waitForGuestUiSnapshot,
+} from "../guest-ui-snapshot.ts";
 import {
   freshAttr, freshClick, freshEnabled, freshSetValue, freshText, freshValue, waitForFreshDisplayed, waitForFreshEnabled,
 } from "../fresh-element.ts";
@@ -523,28 +525,6 @@ async function requestGuestUiSnapshot(dumpDir: string, timeoutMs = 3_000, foregr
   return waitForGuestUiSnapshot<GuestUiSnapshot>(dumpDir, nonce, timeoutMs, (ms) => browser.pause(ms));
 }
 
-// Reuse the fail-closed Python consumer rather than implementing a weaker
-// second Process Manager validator in this WebDriver client. Run it only before
-// the workload: synchronous guest observations must not charge the pacing clock.
-function qualifiedOwner(snapshot: GuestUiSnapshot, name: string, type: string, signature = ""): boolean {
-  const e2e = path.resolve("../SheepShaver/e2e");
-  const result = spawnSync(path.join(e2e, ".venv/bin/python"), ["-c", [
-    "import json,sys",
-    "from sse2e.uidump import validate_foreground",
-    "d=json.load(sys.stdin)",
-    "p=validate_foreground(d,d['nonce'])",
-    "print(json.dumps(p.named(sys.argv[1]) and p.type_hex==sys.argv[2] and (not sys.argv[3] or p.signature_hex==sys.argv[3])))",
-  ].join("\n"), name, type, signature], { cwd: e2e, input: JSON.stringify(snapshot), encoding: "utf8", timeout: 5_000 });
-  if (result.status !== 0) throw new Error(`Foreground UI qualification refused: ${result.stderr || result.error}`);
-  return JSON.parse(result.stdout) === true && snapshot.modalActive === false
-    && snapshot.frontWindowIsDialogRecord === false;
-}
-
-function qualifiedFinderOwnsGuest(snapshot: GuestUiSnapshot): boolean {
-  return qualifiedOwner(snapshot, "Finder", "464e4452", "4d414353")
-    && ["File", "Special"].every((title) => snapshot.menuBar?.menus?.some((menu) => menu.title === title));
-}
-
 async function readFinderContext(
   dump: string, parent: string, previous?: ReturnType<typeof finderContext>,
 ) {
@@ -557,10 +537,8 @@ async function openFromFinder(
   select: () => Promise<unknown>, log?: string,
 ): Promise<number> {
   let cursor = 0;
-  const receipt = await guardedFinderOpen(target, async () => {
-    const snapshot = await requestGuestUiSnapshot(dump, 10_000, true);
-    return { snapshot, qualified: qualifiedFinderOwnsGuest(snapshot) };
-  }, select, async () => {
+  const read = () => requestGuestUiSnapshot(dump, 10_000, true);
+  const receipt = await guardedFinderOpen(target, read, select, async () => {
     // Only APP and paired key evidence from this dispatch may witness a successful Open.
     cursor = log ? fs.readFileSync(log, "utf8").length : 0;
     await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
