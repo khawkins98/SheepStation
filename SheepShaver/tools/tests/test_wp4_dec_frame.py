@@ -88,6 +88,7 @@ static uint32 vm_wrap_address(uint32 a){return a;}
 static bool vm_is_mmio(uint32){return false;}
 static bool ns_host_span_readable(uintptr_t,size_t){return readable;}
 static uint32 vm_phys_read_memory_4(uint32 a){++reads;return memory[a];}
+static bool ns_nk_phys_read32(uint32 a,uint32 *out,void *){if((a&3u)||a<RAMBase||a-RAMBase>RAMSize-4u||vm_is_mmio(a)||vm_is_mmio(a+3u)||!ns_host_span_readable(VMBaseDiff+vm_wrap_address(a),4))return false;*out=vm_phys_read_memory_4(a);return true;}
 static uint32 nk_kdp_read32(uint32 a,void *){++reads;return memory[a];}
 
 static void pml_live_notify_msr(uint32){}

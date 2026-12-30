@@ -6063,16 +6063,24 @@ void ns_unavail_gate_reset_for_test(int vec_override, int fp_override)
 	ns_vec_gate::fp_override_for_test() = fp_override;
 }
 
+#include "nk_phys_read.h"
 /* Guest-physical main-RAM word, or false. The tables, handler prefixes, the
  * KDP context word and the save-area pointer all live in main RAM on the
  * NewWorld arm (KDP 0x0fdfe000, handlers 0x00f1xxxx in the i1608a2 image), so a
- * miss here is a refusal, never a host fault. */
+ * miss here is a refusal, never a host fault. Uses vm_phys_read_memory_4 (raw
+ * physical NATMEM, never vm_read_memory_4 translation) because the 0x800/0xF20
+ * stubs run with translation off. CPU thread only. */
+static NkPhysPageCache s_vec_gate_ok_pages;
+
 static bool ns_vec_gate_read32(uint32_t a, uint32_t *out, void *)
 {
-	if ((a & 3u) || a < RAMBase || a - RAMBase > RAMSize - 4u)
-		return false;
-	*out = vm_read_memory_4(a);
-	return true;
+	return nk_phys_checked_read32(
+		a, out, NkPhysScope::MainRamOnly, (uint32_t)RAMBase, (uint32_t)RAMSize,
+		[](uint32_t addr) { return vm_is_mmio(addr); },
+		[](uint32_t addr) { return (uintptr_t)(VMBaseDiff + vm_wrap_address(addr)); },
+		[](uintptr_t host, size_t len) { return ns_host_span_readable(host, len); },
+		&s_vec_gate_ok_pages,
+		[](uint32_t addr) { return (uint32_t)vm_phys_read_memory_4(addr); });
 }
 
 /* Diagnostic-only reader for the receipt's ctx/vsave fields. The NK's MixedMode
