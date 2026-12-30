@@ -49,6 +49,14 @@ enum {
 	NS_GA_POLL_SELECTION    = 0x53454c31u, /* SEL1 */
 	NS_GA_MAX_WINDOW_NAME   = 127u,
 
+	/* Capability report in D3 of a poll (#353): NS_GA_POLL_CAPS in the top byte, then one bit
+	 * per verb id in the low 24. Unknown bits are ignored, so a newer agent works here. The
+	 * top byte must differ from NS_GA_POLL_SELECTION's ('S'). */
+	NS_GA_POLL_CAPS         = 0x43000000u, /* 'C' */
+	NS_GA_POLL_VERBS_MASK   = 0x00ffffffu,
+	/* Verbs of an agent that polls with D3 = 0 (Guest Tools 14 and 15): 1 to 4. */
+	NS_GA_LEGACY_VERBS      = 0x0000001eu,
+
 	/* Pre-queue rate limits & timeouts */
 	NS_GA_POLL_COOLDOWN_MS     = 10,
 	NS_GA_RPC_BUCKET_CAP       = 4,
@@ -76,6 +84,8 @@ typedef enum {
 	NS_GA_VERB_ACTIVATE            = 3u,
 	NS_GA_VERB_LIST_FINDER_WINDOWS = 4u,
 	NS_GA_VERB_GET_FINDER_SELECTION = 5u,
+	/* Answered by the host from the agent's last poll; never sent to the guest. */
+	NS_GA_VERB_AGENT_INFO = 0xffffu,
 } NsGaVerbId;
 
 typedef enum {

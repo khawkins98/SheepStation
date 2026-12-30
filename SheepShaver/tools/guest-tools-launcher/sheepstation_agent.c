@@ -50,6 +50,15 @@ enum {
     kGaVerbActivate = 3U,
     kGaVerbListFinderWindows = 4U,
     kGaVerbGetFinderSelection = 5U,
+
+    /* What this build supports, sent with every poll: 'C', then one bit per verb id. Add the bit
+     * when adding a verb: the host refuses a verb whose bit is missing and never sends it. */
+    kGaPollCaps = 0x43000000UL |
+                  (1UL << kGaVerbOpen) | (1UL << kGaVerbQuit) | (1UL << kGaVerbActivate) |
+#ifdef NS_FINDER_SELECTION_SPIKE
+                  (1UL << kGaVerbGetFinderSelection) |
+#endif
+                  (1UL << kGaVerbListFinderWindows),
     kGaMaxSelection = 32U,
 
     kGaOpenApp = 0U,
@@ -989,11 +998,10 @@ int main(void)
             __asm__ volatile("" ::: "memory");
 
             snprintf(poll_cmd, sizeof poll_cmd, "[SHEEPSTATION-AGENT]poll nonce=%s", g_nonce);
-#ifdef NS_FINDER_SELECTION_SPIKE
-            /* Old hosts reject SEL1 before touching the buffer or mailbox. */
-            call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0x53454c31UL, poll_cmd, regs);
+            /* SheepStation RC4 and earlier reject a poll with capabilities before touching the
+             * buffer or mailbox, so ask again the way they know. */
+            call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, kGaPollCaps, poll_cmd, regs);
             if (regs[0] == kGaResultRejected)
-#endif
                 call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0UL, poll_cmd, regs);
 
             if (regs[0] == kGaResultOk) {

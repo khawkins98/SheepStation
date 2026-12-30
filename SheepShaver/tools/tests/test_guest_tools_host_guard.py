@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline unit tests for Guest Tools host-presence guard and testbench_bridge.h."""
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -231,6 +232,21 @@ class GuestToolsHostGuardTest(unittest.TestCase):
         ):
             text = (LAUNCHER / rel).read_text(encoding="utf-8")
             self.assertIn(sym, text, f"{rel} missing host-presence guard {sym}")
+
+    def test_agent_reports_exactly_the_verbs_it_handles(self):
+        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+        spike = re.compile(r"#ifdef NS_FINDER_SELECTION_SPIKE\n.*?#endif\n", re.S)
+        for build, source in (("standard", spike.sub("", text)), ("selection", text)):
+            handled = set(re.findall(r"case (kGaVerb\w+):", source))
+            reported = set(re.findall(r"1UL << (kGaVerb\w+)", source))
+            self.assertGreaterEqual(len(handled), 4, build)
+            self.assertEqual(reported, handled, build)
+        # The mark the engine looks for, and the plain poll that RC4 and earlier need.
+        engine = (SHAVER / "src" / "guest_agent_bridge.h").read_text(encoding="utf-8")
+        self.assertIn("kGaPollCaps = 0x43000000UL", text)
+        self.assertRegex(engine, r"NS_GA_POLL_CAPS\s+= 0x43000000u")
+        self.assertRegex(text, r"kGaPollCaps, poll_cmd, regs\);\s+if \(regs\[0\] == kGaResultRejected\)"
+                               r"\s+call_0xfe67\([^;]*kGaBufMaxLen, 0UL, poll_cmd, regs\);")
 
     def test_offline_guard_refuses_without_signature_and_testbench_bridge(self):
         with tempfile.TemporaryDirectory() as tmp:

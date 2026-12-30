@@ -672,6 +672,14 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 		out->verb = NS_GA_VERB_GET_FINDER_SELECTION;
 		out->verb_name = "get_finder_selection";
 		out->flags = 0u;
+	} else if (verb == "agent_info") {
+		if (seen_args) {
+			*err_detail = "agent_info takes no args";
+			return false;
+		}
+		out->verb = NS_GA_VERB_AGENT_INFO;
+		out->verb_name = "agent_info";
+		return true;
 	} else if (verb == "list_finder_windows" || verb == "list Finder windows") {
 		if (has_kind || has_name || has_creator || has_hfs_path || has_app_name || has_app_creator) {
 			*err_detail = "list_finder_windows takes no target args";
@@ -820,6 +828,10 @@ struct BridgeState {
 	bool agent_present = false;
 	bool has_last_seen_poll = false;
 	int64_t last_seen_poll_ms = 0;
+	/* From the last accepted poll, so valid only while agent_present. Only for agent_info:
+	 * delivery uses the poll in hand. */
+	bool agent_reports_verbs = false;
+	uint32_t agent_verbs = 0;
 
 	bool has_last_poll_rate = false;
 	int64_t last_poll_rate_ms = 0;
@@ -848,6 +860,47 @@ struct BridgeState {
 };
 
 BridgeState g_bridge;
+
+bool poll_reports_verbs(uint32_t d3) {
+	return (d3 & ~static_cast<uint32_t>(NS_GA_POLL_VERBS_MASK)) == NS_GA_POLL_CAPS;
+}
+
+/* Verbs the polling agent can run, one bit per verb id. */
+uint32_t poll_verbs(uint32_t d3) {
+	if (poll_reports_verbs(d3))
+		return d3 & NS_GA_POLL_VERBS_MASK;
+	return NS_GA_LEGACY_VERBS |
+	       (d3 == NS_GA_POLL_SELECTION ? 1u << NS_GA_VERB_GET_FINDER_SELECTION : 0u);
+}
+
+bool agent_seen_recently_locked(int64_t now_ms) {
+	return g_bridge.agent_present && g_bridge.has_last_seen_poll &&
+	       now_ms - g_bridge.last_seen_poll_ms <= NS_GA_HEARTBEAT_STALE_MS;
+}
+
+/* The agent's own claim, so as cooperative as its replies. */
+std::string agent_info_json_locked() {
+	static const struct { NsGaVerbId id; const char *name; } kVerbs[] = {
+		{ NS_GA_VERB_OPEN, "open" },
+		{ NS_GA_VERB_QUIT, "quit" },
+		{ NS_GA_VERB_ACTIVATE, "activate" },
+		{ NS_GA_VERB_LIST_FINDER_WINDOWS, "list_finder_windows" },
+		{ NS_GA_VERB_GET_FINDER_SELECTION, "get_finder_selection" },
+	};
+	std::string out = "{\"reported\":";
+	out += g_bridge.agent_reports_verbs ? "true" : "false";
+	out += ",\"verbs\":[";
+	bool first = true;
+	for (const auto &verb : kVerbs) {
+		if (!(g_bridge.agent_verbs & (1u << verb.id)))
+			continue;
+		if (!first)
+			out += ",";
+		first = false;
+		out += std::string("\"") + verb.name + "\"";
+	}
+	return out + "]}";
+}
 
 bool rpc_rate_allow_locked(int64_t now_ms) {
 	if (!g_bridge.has_rpc_clock) {
@@ -1060,7 +1113,8 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			out_regs[0] = NS_GA_RESULT_UNARMED;
 			return 1;
 		}
-		if (in_d0 != NS_GA_PROTO_MAGIC || (in_d3 != 0u && in_d3 != NS_GA_POLL_SELECTION)) {
+		if (in_d0 != NS_GA_PROTO_MAGIC || (in_d3 != 0u && in_d3 != NS_GA_POLL_SELECTION &&
+		                                    !poll_reports_verbs(in_d3))) {
 			out_regs[0] = NS_GA_RESULT_REJECTED;
 			return 1;
 		}
@@ -1099,19 +1153,22 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 		g_bridge.agent_present = true;
 		g_bridge.has_last_seen_poll = true;
 		g_bridge.last_seen_poll_ms = now_ms;
+		g_bridge.agent_reports_verbs = poll_reports_verbs(in_d3);
+		g_bridge.agent_verbs = poll_verbs(in_d3);
 
 		if (g_bridge.state == BridgeState::MailboxState::Pending) {
 			/* Bind capability to the actual recipient, not a previous heartbeat.
 			 * An old agent's unknown-verb paramErr would be indistinguishable
 			 * from Finder's own blank-desktop error. */
-			if (g_bridge.active_verb == NS_GA_VERB_GET_FINDER_SELECTION &&
-			    in_d3 != NS_GA_POLL_SELECTION) {
+			if (!(poll_verbs(in_d3) & (1u << g_bridge.active_verb))) {
 				g_bridge.state = BridgeState::MailboxState::Completed;
 				g_bridge.done_ok = false;
 				g_bridge.done_outcome = "refused";
 				g_bridge.done_has_os_err = false;
 				g_bridge.done_result_json.clear();
-				g_bridge.done_detail = "selection-unsupported";
+				/* No released agent has the selection verb, so an update would not add it. */
+				g_bridge.done_detail = g_bridge.active_verb == NS_GA_VERB_GET_FINDER_SELECTION
+					? "selection-unsupported" : "agent-outdated";
 				g_bridge.cv.notify_all();
 				out_regs[0] = NS_GA_RESULT_IDLE;
 				return 1;
@@ -1296,11 +1353,26 @@ extern "C" int64_t ns_guest_agent_now_ms(void) {
 			.count());
 }
 
+/* Costs the guest nothing and leaves the mailbox alone, so it takes no rate-limit token: asking
+ * must not use up a client's agent requests. */
+static std::string agent_info_reply(const std::string &nonce, int64_t now_ms) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	if (!g_bridge.armed)
+		return format_rpc_reply(false, nonce, "refused", false, 0, "", "agent-unarmed");
+	/* An agent that is running a request does not poll, but it is there. */
+	if (!agent_seen_recently_locked(now_ms) && g_bridge.state != BridgeState::MailboxState::InFlight)
+		return format_rpc_reply(false, nonce, "agent-absent", false, 0, "",
+		                        "no guest agent poll observed in current boot generation");
+	return format_rpc_reply(true, nonce, "ok", false, 0, agent_info_json_locked(), "ok");
+}
+
 std::string ns_guest_agent_rpc_busy(const std::string &request_json)
 {
 	ParsedAgentRequest req;
 	std::string err;
 	const bool valid = parse_rpc_request_json(request_json, &req, &err);
+	if (valid && req.verb == NS_GA_VERB_AGENT_INFO)
+		return agent_info_reply(req.has_nonce ? req.caller_nonce : "", ns_guest_agent_now_ms());
 	return format_rpc_reply(false, valid && req.has_nonce ? req.caller_nonce : "",
 	                        "agent-busy", false, 0, "", "guest agent worker pool busy");
 }
@@ -1317,6 +1389,9 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 	const bool parsed_ok = parse_rpc_request_json(request_json, &req, &parse_err);
 	const std::string echo_nonce = req.has_nonce ? req.caller_nonce : "";
 
+	if (parsed_ok && req.verb == NS_GA_VERB_AGENT_INFO)
+		return agent_info_reply(echo_nonce, now_ms);
+
 	{
 		std::unique_lock<std::mutex> lk(g_bridge.mu);
 
@@ -1329,8 +1404,7 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		if (!parsed_ok) {
 			return format_rpc_reply(false, echo_nonce, "refused", false, 0, "", parse_err);
 		}
-		if (!g_bridge.agent_present || !g_bridge.has_last_seen_poll ||
-		    (now_ms - g_bridge.last_seen_poll_ms) > NS_GA_HEARTBEAT_STALE_MS) {
+		if (!agent_seen_recently_locked(now_ms)) {
 			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "",
 			                        "no guest agent poll observed in current boot generation");
 		}

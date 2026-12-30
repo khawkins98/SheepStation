@@ -740,6 +740,102 @@ void test_reply_refreshes_heartbeat_after_long_verb() {
 	assert(res2.find("\"outcome\":\"ok\"") != std::string::npos);
 }
 
+/* What an agent supports comes from D3 of its poll, and an agent that says nothing is one from
+ * Guest Tools 14 or 15. */
+void test_agent_info_and_outdated_agents() {
+	ns_guest_agent_test_reset_all();
+	MockGuestMem mem;
+	const GuestAgentMemOps ops = make_ops(&mem);
+	FakeClock clk;
+	uint32_t regs[4] = {};
+	const std::string poll_cmd = std::string("[SHEEPSTATION-AGENT]poll nonce=") + kNonceA;
+	const uint32_t kStandard = NS_GA_POLL_CAPS | 0x1eu;
+
+	auto poll = [&](uint32_t d3) {
+		clk.now_ms += 20;
+		assert(ns_guest_agent_dispatch_0xfe67(poll_cmd.c_str(), poll_cmd.size(),
+		                                      NS_GA_PROTO_MAGIC, 0x2000u, 2048u, d3,
+		                                      clk.now_ms, &ops, regs) == 1);
+		return regs[0];
+	};
+	auto info = [&] {
+		return ns_guest_agent_rpc_request(R"({"nonce":"i","verb":"agent_info"})",
+		                                  nullptr, nullptr, fake_now_ms, &clk);
+	};
+	auto says = [](const std::string &reply, const char *part) {
+		return reply.find(part) != std::string::npos;
+	};
+	const char *four = R"("verbs":["open","quit","activate","list_finder_windows"]})";
+
+	assert(says(info(), "agent-unarmed"));
+	ns_guest_agent_configure(true, kNonceA);
+	assert(says(info(), R"("outcome":"agent-absent")"));
+
+	/* Old agent: accepted as before, reported as saying nothing about itself. */
+	assert(poll(0u) == NS_GA_RESULT_IDLE);
+	assert(says(info(), R"("reported":false)") && says(info(), four));
+	/* Current agent. A bit from a newer agent is ignored and does not break the poll. */
+	for (uint32_t d3 : {kStandard, kStandard | 0x00800040u}) {
+		assert(poll(d3) == NS_GA_RESULT_IDLE);
+		assert(says(info(), R"("reported":true)") && says(info(), four));
+	}
+	assert(poll(kStandard | 0x20u) == NS_GA_RESULT_IDLE);
+	assert(says(info(), R"("list_finder_windows","get_finder_selection"])"));
+	/* The last poll decides, so putting the old agent back shows at once. */
+	assert(poll(0u) == NS_GA_RESULT_IDLE && says(info(), R"("reported":false)"));
+	/* A refused poll changes nothing. */
+	assert(poll(0x44000000u) == NS_GA_RESULT_REJECTED);
+	assert(says(info(), R"("reported":false)"));
+	assert(says(ns_guest_agent_rpc_request(R"({"verb":"agent_info","args":{}})",
+	                                       nullptr, nullptr, fake_now_ms, &clk),
+	            "agent_info takes no args"));
+	/* The worker-pool-busy path answers too. It uses the real clock, so the agent is stale here. */
+	assert(says(ns_guest_agent_rpc_busy(R"({"nonce":"i","verb":"agent_info"})"), R"("nonce":"i")"));
+	assert(!says(ns_guest_agent_rpc_busy(R"({"nonce":"i","verb":"agent_info"})"), "agent-busy"));
+
+	/* More questions than the bucket holds, at one instant, and a real request still gets in. A
+	 * verb missing from the poll that would take it is refused before the guest sees it. */
+	clk.now_ms += 5000;
+	poll(kStandard);
+	for (int i = 0; i < 2 * NS_GA_RPC_BUCKET_CAP; ++i)
+		assert(says(info(), R"("ok":true)"));
+	auto quit_from = [&](uint32_t d3, bool delivered) {
+		auto service = [&] {
+			memset(mem.ram + 0x2000u, 0, 64);
+			assert(poll(d3) == (delivered ? NS_GA_RESULT_OK : NS_GA_RESULT_IDLE));
+			assert((be32(mem.ram + 0x2000u) == NS_GA_REQ_PACKET_MAGIC) == delivered);
+			if (!delivered)
+				return;
+			/* Busy with a request, so it does not poll, but it is not absent. */
+			clk.now_ms += NS_GA_HEARTBEAT_STALE_MS + 1;
+			assert(says(info(), R"("ok":true)"));
+			char reply[128];
+			uint32_t out[4];
+			snprintf(reply, sizeof(reply),
+			         "[SHEEPSTATION-AGENT]reply seq=%u status=ok oserr=0 nonce=%s",
+			         (unsigned)regs[1], kNonceA);
+			ns_guest_agent_dispatch_0xfe67(reply, strlen(reply), NS_GA_PROTO_MAGIC,
+			                               0u, 0u, regs[1], clk.now_ms, &ops, out);
+			assert(out[0] == NS_GA_RESULT_OK);
+		};
+		return ns_guest_agent_rpc_request(
+			R"({"nonce":"q","verb":"quit","args":{"creator":"ttxt"},"timeout_ms":1000})",
+			[](void *ctx) { (*static_cast<decltype(service) *>(ctx))(); return true; },
+			&service, fake_now_ms, &clk);
+	};
+	const std::string outdated = quit_from(NS_GA_POLL_CAPS | 0x1au, false);
+	assert(says(outdated, R"("outcome":"refused")") && says(outdated, "agent-outdated"));
+	assert(says(quit_from(kStandard, true), R"("ok":true)"));
+	assert(says(quit_from(0u, true), R"("ok":true)"));
+
+	/* A restart or a restore may bring another agent, so nothing is remembered. */
+	for (auto forget : {ns_guest_agent_reset_guest_session, ns_guest_agent_on_snapshot_restore}) {
+		assert(poll(kStandard) == NS_GA_RESULT_IDLE && says(info(), R"("ok":true)"));
+		forget();
+		assert(says(info(), "agent-absent") && !says(info(), "verbs"));
+	}
+}
+
 } // namespace
 
 int main() {
@@ -749,6 +845,7 @@ int main() {
 	test_verbs_roundtrip_canaries_and_errors();
 	test_restart_hibernate_and_snapshot_restore();
 	test_reply_refreshes_heartbeat_after_long_verb();
+	test_agent_info_and_outdated_agents();
 	printf("guest_agent_bridge_test: ALL PASS\n");
 	return 0;
 }
