@@ -35,6 +35,7 @@ pub const SHEEPPKG_TRUST_STORE_SCHEMA: &str = "sheepstation-sheeppkg-trust/1";
 pub const SHEEPPKG_TRUST_UPDATE_CONTEXT: &str = "SSPKG-V2-TRUST-STORE-UPDATE";
 pub const UPGRADE_DISC_SCHEMA: &str = "sheepstation-upgrade-disc/1";
 pub const UPGRADE_DISC_SIGNING_CONTEXT: &str = "SSPKG-UPGRADE-DISC-V1";
+pub const UPGRADE_DISC_PINNED_SHA256_KEY_ID: &str = "release-pinned-sha256";
 pub const SHEEPSTATION_OS_PACKAGE_ID: &str = "org.sheepstation.os";
 pub const SHEEPBATCHIMAGE_PACKAGE_ID: &str = "org.sheepstation.sheepbatchimage";
 pub const SHEEPBATCHIMAGE_FILE_TYPE: &str = "APPL";
@@ -1515,6 +1516,75 @@ pub fn verify_detached_upgrade_disc(
     Ok((catalog, sig.key_id))
 }
 
+/// Verifies an Upgrade Disc catalog against an exact release-pinned lowercase SHA-256 digest
+/// without requiring any ECDSA P-256 signing key.
+pub fn verify_pinned_upgrade_disc_catalog(
+    catalog_bytes: &[u8],
+    expected_catalog_sha256: &str,
+) -> Result<UpgradeDiscCatalog, String> {
+    if catalog_bytes.is_empty() || catalog_bytes.len() > MAX_MANIFEST_BYTES {
+        return Err("Upgrade Disc catalog is empty or exceeds size bound".into());
+    }
+    if !is_valid_sha256_hex(expected_catalog_sha256) {
+        return Err(
+            "expected Upgrade Disc catalog SHA-256 must be 64 lowercase hex characters".into(),
+        );
+    }
+    let actual_sha = sha256_hex(catalog_bytes);
+    if actual_sha != expected_catalog_sha256 {
+        return Err(format!(
+            "Upgrade Disc catalog SHA-256 mismatch: expected {expected_catalog_sha256}, got {actual_sha}"
+        ));
+    }
+    let catalog: UpgradeDiscCatalog = serde_json::from_slice(catalog_bytes)
+        .map_err(|e| format!("Upgrade Disc catalog is unreadable: {e}"))?;
+    validate_upgrade_disc_catalog(&catalog)?;
+    Ok(catalog)
+}
+
+fn build_disc_admission_manifest(catalog: &UpgradeDiscCatalog) -> PackageManifest {
+    PackageManifest {
+        package_id: catalog.disc_id.clone(),
+        version: catalog.disc_version.clone(),
+        min_os_version: Some(OS_VERSION_9_2_2.to_string()),
+        requires_profile: catalog.requires_profile.clone(),
+        requires_host_caps: catalog.requires_host_caps.clone(),
+        restart_mode: Some(package_admission::RESTART_NONE.to_string()),
+        data_fork_sha256: None,
+        resource_fork_sha256: None,
+    }
+}
+
+/// Full host-side verification, forward-only OS upgrade admission, offline payload
+/// inspection, and TOCTOU-free read-only pinning of a release-pinned SHA-256
+/// SheepStation Upgrade Disc (zero ECDSA P-256 private keys required).
+pub fn verify_and_pin_pinned_upgrade_disc(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    media_path: &Path,
+    catalog_bytes: &[u8],
+    expected_catalog_sha256: &str,
+    ctx: &PackageAdmissionContext,
+    sealed_dir: &Path,
+) -> Result<VerifiedUpgradeDisc, String> {
+    let catalog = verify_pinned_upgrade_disc_catalog(catalog_bytes, expected_catalog_sha256)?;
+    let (current_os, target_os) = precheck_upgrade_disc_target(profile, vm_dir, &catalog)?;
+    let disc_admission_manifest = build_disc_admission_manifest(&catalog);
+    let admission =
+        package_admission::admit_package(profile, &disc_admission_manifest, &ctx.host_caps)?;
+    verify_and_pin_upgrade_disc_verified(
+        profile,
+        media_path,
+        catalog,
+        current_os,
+        target_os,
+        UPGRADE_DISC_PINNED_SHA256_KEY_ID.to_string(),
+        admission,
+        ctx,
+        sealed_dir,
+    )
+}
+
 /// Full host-side verification, forward-only OS upgrade admission, offline payload
 /// inspection, and TOCTOU-free read-only pinning of a signed SheepStation Upgrade Disc.
 pub fn verify_and_pin_upgrade_disc(
@@ -1533,7 +1603,33 @@ pub fn verify_and_pin_upgrade_disc(
         .unwrap_or(UPGRADE_DISC_SIGNING_CONTEXT);
     let (catalog, key_id) =
         verify_detached_upgrade_disc(catalog_bytes, sig_bytes, Some(expected_ctx), trust_store)?;
+    let (current_os, target_os) = precheck_upgrade_disc_target(profile, vm_dir, &catalog)?;
+    let disc_admission_manifest = build_disc_admission_manifest(&catalog);
+    let admission = admit_package_with_trust(
+        profile,
+        &disc_admission_manifest,
+        &ctx.host_caps,
+        &key_id,
+        trust_store,
+    )?;
+    verify_and_pin_upgrade_disc_verified(
+        profile,
+        media_path,
+        catalog,
+        current_os,
+        target_os,
+        key_id,
+        admission,
+        ctx,
+        sealed_dir,
+    )
+}
 
+fn precheck_upgrade_disc_target(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    catalog: &UpgradeDiscCatalog,
+) -> Result<(SheepStationOsVersion, SheepStationOsVersion), String> {
     if crate::machine_capability::effective(profile) != crate::machine_capability::ENHANCED {
         return Err(
             "SheepStation Upgrade Disc requires the enhanced capability profile on this Mac. Opt in under Mac Settings before installing."
@@ -1552,24 +1648,21 @@ pub fn verify_and_pin_upgrade_disc(
         ));
     }
     validate_forward_os_upgrade(current_os, target_os)?;
+    Ok((current_os, target_os))
+}
 
-    let disc_admission_manifest = PackageManifest {
-        package_id: catalog.disc_id.clone(),
-        version: catalog.disc_version.clone(),
-        min_os_version: Some(OS_VERSION_9_2_2.to_string()),
-        requires_profile: catalog.requires_profile.clone(),
-        requires_host_caps: catalog.requires_host_caps.clone(),
-        restart_mode: Some(package_admission::RESTART_NONE.to_string()),
-        data_fork_sha256: None,
-        resource_fork_sha256: None,
-    };
-    let admission = admit_package_with_trust(
-        profile,
-        &disc_admission_manifest,
-        &ctx.host_caps,
-        &key_id,
-        trust_store,
-    )?;
+#[allow(clippy::too_many_arguments)]
+fn verify_and_pin_upgrade_disc_verified(
+    profile: &VmProfile,
+    media_path: &Path,
+    catalog: UpgradeDiscCatalog,
+    current_os: SheepStationOsVersion,
+    target_os: SheepStationOsVersion,
+    key_id: String,
+    admission: PackageAdmissionDecision,
+    ctx: &PackageAdmissionContext,
+    sealed_dir: &Path,
+) -> Result<VerifiedUpgradeDisc, String> {
 
     let media_bytes =
         read_regular_file_nofollow_bounded(media_path, catalog.media.image_size_bytes)?;
@@ -3846,6 +3939,267 @@ mod tests {
             &cat_extra_bytes,
             &sig_extra,
             &store,
+            &PackageAdmissionContext::default(),
+            &sealed,
+        )
+        .is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn upgrade_disc_pinned_sha256_zero_key_verification_and_controls() {
+        let dir = crate::test_support::TempDir::new("ss-upgrade-disc-pinned-sha256");
+        let vm_dir = dir.path().join("mac.sheepvm");
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let disk_path = vm_dir.join("system.dsk");
+        crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image(&disk_path);
+
+        let enhanced_mac: VmProfile = serde_json::from_value(serde_json::json!({
+            "id": "mac.sheepvm",
+            "name": "Pinned Upgrade Test Mac",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [disk_path.to_string_lossy()],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "storage_topology": "native-separate-v1",
+            "system_disk": disk_path.to_string_lossy(),
+            "newworld_boot_role": "installed",
+            "os_target": "macos922",
+            "machine_capability": "enhanced",
+        }))
+        .unwrap();
+        let faithful_mac: VmProfile = serde_json::from_value(serde_json::json!({
+            "id": "mac-faithful.sheepvm",
+            "name": "Faithful Mac",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [disk_path.to_string_lossy()],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "storage_topology": "native-separate-v1",
+            "system_disk": disk_path.to_string_lossy(),
+            "newworld_boot_role": "installed",
+            "os_target": "macos922",
+        }))
+        .unwrap();
+
+        let readme_df = b"SheepStation OS 9.3 Beta 1 pinned\r".to_vec();
+        let app_df = b"SampleTool pinned PEF payload".to_vec();
+        let app_rf = b"SampleTool pinned RSRC payload".to_vec();
+        let disc_img = dir.path().join("UpgradeDisc-9.3-pinned.dsk");
+        test_support::build_test_upgrade_disc_image(
+            &disc_img,
+            &[
+                crate::hfsplus_pkg_fs::HfsPlusFileSpec {
+                    install_path: "/Read Me (OS 9.3 Beta 1)",
+                    data_fork: &readme_df,
+                    resource_fork: b"",
+                    file_type: *b"TEXT",
+                    file_creator: *b"ttxt",
+                    fd_flags: 0,
+                },
+                crate::hfsplus_pkg_fs::HfsPlusFileSpec {
+                    install_path: "/Applications/SampleTool",
+                    data_fork: &app_df,
+                    resource_fork: &app_rf,
+                    file_type: *b"APPL",
+                    file_creator: *b"SmT1",
+                    fd_flags: 0,
+                },
+            ],
+        )
+        .unwrap();
+        let img_bytes = std::fs::read(&disc_img).unwrap();
+        let img_sha = sha256_hex(&img_bytes);
+
+        let make_catalog = |target_os: &str, min_os: &str, ver: &str| UpgradeDiscCatalog {
+            schema: UPGRADE_DISC_SCHEMA.into(),
+            disc_id: "org.sheepstation.upgrade-disc".into(),
+            disc_version: ver.into(),
+            target_os_version: target_os.into(),
+            min_os_version: min_os.into(),
+            requires_profile: "enhanced".into(),
+            requires_host_caps: vec![],
+            media: PackageMediaDescriptor {
+                image_sha256: img_sha.clone(),
+                image_size_bytes: img_bytes.len() as u64,
+                volume_name: "SheepStation Upgrade Disc".into(),
+            },
+            guest_tools: Some(UpgradeDiscGuestToolsHook {
+                disc_version: 14,
+                disc_path: None,
+                guest_apps_lock_commit: GUEST_TOOLS_V14_LOCK_COMMIT.into(),
+                optional: true,
+            }),
+            packages: vec![
+                UpgradeDiscEntry {
+                    package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+                    version: ver.into(),
+                    kind: UPGRADE_KIND_OS.into(),
+                    requires_profile: "enhanced".into(),
+                    requires_host_caps: vec![],
+                    restart_mode: package_admission::RESTART_NONE.into(),
+                    dependencies: vec![],
+                    payloads: vec![PackagePayloadDescriptor {
+                        source_path: "/Read Me (OS 9.3 Beta 1)".into(),
+                        install_path: "/Applications (Mac OS 9)/SheepStation OS 9.3 Beta 1 Read Me"
+                            .into(),
+                        data_fork_sha256: sha256_hex(&readme_df),
+                        data_fork_bytes: readme_df.len() as u64,
+                        resource_fork_sha256: sha256_hex(b""),
+                        resource_fork_bytes: 0,
+                        finder_metadata: FinderMetadata {
+                            file_type: "TEXT".into(),
+                            creator: "ttxt".into(),
+                            fd_flags: 0,
+                        },
+                    }],
+                },
+                UpgradeDiscEntry {
+                    package_id: "org.sheepstation.sample-tool".into(),
+                    version: "1.0.0".into(),
+                    kind: UPGRADE_KIND_APP.into(),
+                    requires_profile: "enhanced".into(),
+                    requires_host_caps: vec![],
+                    restart_mode: package_admission::RESTART_NONE.into(),
+                    dependencies: vec![],
+                    payloads: vec![PackagePayloadDescriptor {
+                        source_path: "/Applications/SampleTool".into(),
+                        install_path: "/Applications (Mac OS 9)/SampleTool".into(),
+                        data_fork_sha256: sha256_hex(&app_df),
+                        data_fork_bytes: app_df.len() as u64,
+                        resource_fork_sha256: sha256_hex(&app_rf),
+                        resource_fork_bytes: app_rf.len() as u64,
+                        finder_metadata: FinderMetadata {
+                            file_type: "APPL".into(),
+                            creator: "SmT1".into(),
+                            fd_flags: 0,
+                        },
+                    }],
+                },
+            ],
+        };
+
+        let cat_93_bytes = serde_json::to_vec_pretty(&make_catalog("9.3", "9.2.2", "9.3.0")).unwrap();
+        let cat_93_sha = sha256_hex(&cat_93_bytes);
+        let sealed = dir.path().join("sealed");
+
+        // 1. Happy path with zero P-256 keys.
+        let verified = verify_and_pin_pinned_upgrade_disc(
+            &enhanced_mac,
+            &vm_dir,
+            &disc_img,
+            &cat_93_bytes,
+            &cat_93_sha,
+            &PackageAdmissionContext::default(),
+            &sealed,
+        )
+        .unwrap();
+        assert_eq!(verified.key_id, UPGRADE_DISC_PINNED_SHA256_KEY_ID);
+        assert_eq!(verified.image_sha256, img_sha);
+        assert_eq!(verified.packages.len(), 2);
+        assert!(verified.pinned_media_path.exists());
+
+        // 2. Reject empty catalog and malformed expected SHA-256 digests.
+        assert!(verify_pinned_upgrade_disc_catalog(b"", &sha256_hex(b"")).is_err());
+        for bad_sha in [
+            "",
+            "deadbeef",
+            &cat_93_sha.to_uppercase(),
+            &"g".repeat(64),
+        ] {
+            assert!(
+                verify_pinned_upgrade_disc_catalog(&cat_93_bytes, bad_sha).is_err(),
+                "expected digest {bad_sha:?} to be rejected"
+            );
+        }
+
+        // 3. Reject 1-byte catalog tamper.
+        let mut tampered_cat = cat_93_bytes.clone();
+        tampered_cat[0] ^= 0x01;
+        assert!(verify_and_pin_pinned_upgrade_disc(
+            &enhanced_mac,
+            &vm_dir,
+            &disc_img,
+            &tampered_cat,
+            &cat_93_sha,
+            &PackageAdmissionContext::default(),
+            &sealed,
+        )
+        .is_err());
+
+        // 4. Reject 1-byte media tamper.
+        let tampered_img = dir.path().join("UpgradeDisc-9.3-tampered.dsk");
+        let mut tampered_img_bytes = img_bytes.clone();
+        let mid = tampered_img_bytes.len() / 2;
+        tampered_img_bytes[mid] ^= 0x01;
+        std::fs::write(&tampered_img, &tampered_img_bytes).unwrap();
+        assert!(verify_and_pin_pinned_upgrade_disc(
+            &enhanced_mac,
+            &vm_dir,
+            &tampered_img,
+            &cat_93_bytes,
+            &cat_93_sha,
+            &PackageAdmissionContext::default(),
+            &sealed,
+        )
+        .is_err());
+
+        // 5. Faithful Mac refused before insertion.
+        assert!(verify_and_pin_pinned_upgrade_disc(
+            &faithful_mac,
+            &vm_dir,
+            &disc_img,
+            &cat_93_bytes,
+            &cat_93_sha,
+            &PackageAdmissionContext::default(),
+            &sealed,
+        )
+        .is_err());
+
+        // 6. OS same-version (9.3 -> 9.3) and downgrade (9.3 -> 9.2.2) refused.
+        let rdir = crate::package_install::installed_receipts_dir(&vm_dir);
+        std::fs::create_dir_all(&rdir).unwrap();
+        let os_receipt = crate::package_install::PackageInstalledReceipt {
+            schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
+            vm_id: "mac.sheepvm".into(),
+            disk_name: "system.dsk".into(),
+            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+            version: "9.3".into(),
+            key_id: UPGRADE_DISC_PINNED_SHA256_KEY_ID.into(),
+            image_sha256: img_sha.clone(),
+            installed_at: "2026-12-30T00:00:00Z".into(),
+            payloads: vec![],
+        };
+        std::fs::write(
+            crate::package_install::installed_receipt_path(&vm_dir, SHEEPSTATION_OS_PACKAGE_ID)
+                .unwrap(),
+            serde_json::to_vec_pretty(&os_receipt).unwrap(),
+        )
+        .unwrap();
+        assert!(verify_and_pin_pinned_upgrade_disc(
+            &enhanced_mac,
+            &vm_dir,
+            &disc_img,
+            &cat_93_bytes,
+            &cat_93_sha,
+            &PackageAdmissionContext::default(),
+            &sealed,
+        )
+        .is_err());
+
+        let cat_922_bytes =
+            serde_json::to_vec_pretty(&make_catalog("9.2.2", "9.2.2", "9.2.2")).unwrap();
+        let cat_922_sha = sha256_hex(&cat_922_bytes);
+        assert!(verify_and_pin_pinned_upgrade_disc(
+            &enhanced_mac,
+            &vm_dir,
+            &disc_img,
+            &cat_922_bytes,
+            &cat_922_sha,
             &PackageAdmissionContext::default(),
             &sealed,
         )

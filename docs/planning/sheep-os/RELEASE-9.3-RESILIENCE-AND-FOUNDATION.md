@@ -170,8 +170,9 @@ Use the [SheepMonitor trial](../../dev/SOFTWARE-UPDATE.md) as a rollback
 reference. Keep its results separate from signed-disc acceptance.
 Classify the v14 manifest by install, run and interactive actions. Keep certificate trust, Hosted OpenGL and service activation separate.
 
-For release delivery, assemble one unified signed **SheepStation Upgrade Disc** (`SheepPkg v2`) that:
+For release delivery, assemble one unified **SheepStation Upgrade Disc** (`SheepPkg v2`) that:
 
+- **Defaults to release-pinned SHA-256 for OS 9.3 Beta 1** (`verify_and_pin_pinned_upgrade_disc`, zero private keys required), keeping ECDSA P-256 detached signing and the persistent trust store optional for future standalone out-of-band discs.
 - **Detects the guest's current OS or SheepStation OS version** (`9.2.2`, `9.3`, and schema-ready for `9.5` and `9.6`).
 - **Offers forward-only upgrades** from any earlier supported version to a newer upgrade version, refusing in-place OS downgrades and pointing users to Clone/Duplicate instead.
 - **Provides clean hooks and catalog structure** for Guest Tools installation alongside OS upgrade payloads and native Rust apps.
