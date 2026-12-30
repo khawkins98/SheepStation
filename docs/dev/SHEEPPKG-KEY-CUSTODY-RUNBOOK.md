@@ -1,9 +1,18 @@
 # SheepPkg v2 Key Custody and Operator Recovery Runbook
 
-> **Status:** Active
-> **Scope:** Operational procedures, trust boundaries, and offline-host limits for SheepPkg v2 package signing keys and the persisted `"sheepstation-sheeppkg-trust/1"` trust store (`#333`, `#361`).
+> **Status:** Active (Beta 1 default: release-pinned SHA-256; ECDSA P-256 signing optional)
+> **Scope:** Default release-pinned SHA-256 Upgrade Disc verification for OS 9.3 Beta 1, plus optional operational procedures for ECDSA P-256 package signing keys and the persisted `"sheepstation-sheeppkg-trust/1"` trust store (`#333`, `#361`).
 
-## 1. Custody Boundary and Production Key Ownership
+## 0. Release-Pinned SHA-256 (Default for OS 9.3 Beta 1)
+
+For **OS 9.3 Beta 1**, SheepStation verifies Upgrade Discs using **release-pinned SHA-256 digests** embedded in each SheepStation release (zero private keys to generate, store, or rotate):
+
+- `verify_and_pin_pinned_upgrade_disc` (`SheepStation/core/src/sheeppkg_v2.rs`) verifies the catalog JSON bytes against an exact 64-character lowercase SHA-256 digest (`key_id = "release-pinned-sha256"`), then runs the exact same checks as the signed path: `enhanced` profile admission, forward-only OS version check, full media image SHA-256 check, offline data/resource fork and Finder metadata verification, dependency checks, and TOCTOU-free immutable pinning.
+- This keeps authenticity tied to the SheepStation release itself (the same lightweight model used for Guest Tools v14 via `guest-apps.lock.json`) while preserving full fork-integrity and downgrade protections.
+
+The ECDSA P-256 signing and persistent trust-store sections below remain implemented and tested, and are **optional (deferred until/unless standalone out-of-band Upgrade Discs are distributed independently of SheepStation releases)**.
+
+## 1. Optional ECDSA P-256 Custody Boundary and Key Ownership
 
 SheepPkg v2 separates **out-of-band root trust authority** from **package signing keys**:
 

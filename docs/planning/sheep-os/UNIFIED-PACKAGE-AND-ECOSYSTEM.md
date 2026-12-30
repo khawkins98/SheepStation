@@ -78,6 +78,14 @@ ATA-3/IDE (`ata-3@20000`) supports only two devices: Master (`@0`) and Slave (`@
 
 Building on [`docs/dev/SOFTWARE-UPDATE.md`](../../dev/SOFTWARE-UPDATE.md), red-team review identified a critical limitation of purely guest-stored SHA-256 receipts: any Classic app can overwrite `Preferences:SheepStation Receipts:`. `SheepPkg` v2 therefore separates **host-side authenticity** from **guest-side staging**:
 
+**OS 9.3 Beta 1 default (release-pinned SHA-256).**
+For Beta 1, Upgrade Discs ship pinned by exact catalog, image, and fork SHA-256
+digests inside each SheepStation release (`verify_and_pin_pinned_upgrade_disc`,
+zero private keys required), matching the lightweight model used for Guest Tools
+v14. The detached ECDSA P-256 signing and persistent trust-store path below
+remains available as an **optional** mode if standalone out-of-band Upgrade Discs
+are ever published independently of SheepStation releases.
+
 **V2 decision for [#330](https://github.com/khawkins98/SheepStation/issues/330).**
 Use ECDSA P-256 with SHA-256 for the detached manifest covering each immutable
 disc or update catalog. Define versioned, package-specific signed bytes and a
