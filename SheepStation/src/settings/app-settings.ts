@@ -23,6 +23,7 @@ import type {
   McpPairedClientView,
 } from "../shared/ipc-types.ts";
 import { formatDigestShort } from "../shared/hybrid-approval-ui.ts";
+import { MCP_CONSENT_CAPABILITY_LABELS } from "../shared/mcp-consent.ts";
 
 export interface EmulatorEngineStatus {
   found: boolean;
@@ -306,17 +307,21 @@ function renderMcpAutomationGroup(context: AppSettingsContext): string {
     : `<ul class="mcp-client-list" aria-label="Paired MCP clients">${mcp.clients.map((client) => {
         const grantsHtml = client.grants.length === 0
           ? '<span class="ss-text-muted">No permissions</span>'
-          : client.grants.map((g) => g.capabilities.map((cap) => `
+          : client.grants.map((g) => g.capabilities.map((cap) => {
+            const label = MCP_CONSENT_CAPABILITY_LABELS[cap] ?? cap;
+            return `
               <span class="mcp-grant-chip">
-                <span>${escapeHtml(g.vmName)}: ${escapeHtml(cap)}${g.sessionOnly ? " (until the Mac stops)" : ""}</span>
+                <span>${escapeHtml(g.vmName)}: ${escapeHtml(label)}${g.sessionOnly ? " (until the Mac stops)" : ""}</span>
                 <button type="button"
                         class="btn-link mcp-grant-chip__revoke"
-                        aria-label="Revoke ${escapeAttr(cap)} permission for ${escapeAttr(client.name)} on ${escapeAttr(g.vmName)}"
+                        title="Revoke"
+                        aria-label="Revoke permission for ${escapeAttr(client.name)} on ${escapeAttr(g.vmName)}: ${escapeAttr(label)}"
                         data-action="mcp-revoke-grant"
                         data-client-id="${escapeAttr(client.clientId)}"
                         data-vm-id="${escapeAttr(g.vmId)}"
                         data-capability="${escapeAttr(cap)}">×</button>
-              </span>`).join("")).join("");
+              </span>`;
+          }).join("")).join("");
         return `
           <li class="mcp-client-row">
             <div class="mcp-client-row__top">

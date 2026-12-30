@@ -191,10 +191,10 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(html).toContain('aria-label="Filter audit log by client"');
     expect(html).toContain('aria-label="Filter audit log by Mac"');
     expect(html).toContain("ui_snapshot");
-    expect(html).toContain('aria-label="Revoke observe_ui permission for Claude Desktop on Mac OS 9.2.2"');
-    expect(html).toContain("<span>Mac OS 9.2.2: observe_ui</span>");
+    expect(html).toContain('aria-label="Revoke permission for Claude Desktop on Mac OS 9.2.2: Observe UI structure"');
+    expect(html).toContain("<span>Mac OS 9.2.2: Observe UI structure</span>");
     // A session permission can be seen and withdrawn too.
-    expect(html).toContain("<span>Mac OS 9.2.2: read_files (until the Mac stops)</span>");
+    expect(html).toContain("<span>Mac OS 9.2.2: Read files in Mac OS 9 (until the Mac stops)</span>");
     expect(html).toMatch(/data-action="mcp-revoke-grant"[^>]*data-capability="read_files"/);
     ctx.mcp!.clients[0].grants = [];
     expect(renderAppSettings(ctx)).toContain("No permissions");
