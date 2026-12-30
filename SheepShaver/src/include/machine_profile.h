@@ -113,6 +113,9 @@ struct MachineConfig {
 	// and controlled synthetic junction temperature (0..127 C, default 45 C).
 	bool experimental_tau;
 	uint8_t experimental_tau_temp_c;
+	// Default-off #329 single-CPU Core99 G4 lab topology switch. Strictly
+	// gated on profile == MACHINE_NEWWORLD && capability == MACHINE_CAPABILITY_ENHANCED.
+	bool experimental_core99_g4;
 };
 
 // Pure helpers + latched accessors for ATA/ATAPI and OF-CI config switches.
@@ -440,6 +443,18 @@ extern uint8_t MachineExperimentalTauTempParse(const char *env_value,
                                                const char **warning);
 extern bool MachineExperimentalTauEnabled(void);
 extern uint8_t MachineExperimentalTauTempC(void);
+
+// Default-off #329 single-CPU Core99 G4 lab switch (NS_EXPERIMENTAL_CORE99_G4=1).
+// Strictly double-gated under #328: requires profile == MACHINE_NEWWORLD &&
+// capability == MACHINE_CAPABILITY_ENHANCED; any other profile or faithful
+// capability forces it off with a warning. Establishes only the one-CPU
+// Core99 DT/UniNorth/GPIO contract (no CPU 1, no SMP IPIs, no guest patching).
+extern bool MachineExperimentalCore99G4Parse(const char *env_value,
+                                             MachineProfile profile,
+                                             MachineCapabilityProfile capability,
+                                             const char **warning);
+extern bool MachineExperimentalCore99G4Enabled(void);
+extern void MachineConfigForceDisableCore99G4(const char *reason);
 
 // M11: framebuffer aperture state (set by main_unix.cpp at init time).
 // ns_m11_fb:        NS_M11_FB=1 gate is active.

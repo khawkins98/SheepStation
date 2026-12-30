@@ -1499,6 +1499,46 @@ void TestExperimentalTauPolicy()
 	std::printf("  PASS test_experimental_tau_policy\n");
 }
 
+void TestExperimentalCore99G4Policy()
+{
+	unsetenv("NS_MACHINE");
+	unsetenv("NS_NW_TRAMPOLINE");
+	unsetenv("NS_ARCHITECTURE");
+	unsetenv("NS_MACHINE_CAPABILITY");
+	unsetenv("NS_EXPERIMENTAL_CORE99_G4");
+	unsetenv("NS_EXPERIMENTAL_TAU");
+	CHECK(MachineExperimentalCore99G4Enabled() == false);
+
+	// Double-gate: faithful or unset capability refuses Core99 G4 and keeps TAU off.
+	setenv("NS_MACHINE", "newworld", 1);
+	setenv("NS_EXPERIMENTAL_CORE99_G4", "1", 1);
+	CHECK(MachineExperimentalCore99G4Enabled() == false);
+	CHECK(MachineExperimentalTauEnabled() == false);
+	setenv("NS_MACHINE_CAPABILITY", "faithful", 1);
+	CHECK(MachineExperimentalCore99G4Enabled() == false);
+
+	// Enhanced + lab switch enables Core99 G4 (and coupled TAU) for snapshot guards.
+	setenv("NS_MACHINE_CAPABILITY", "enhanced", 1);
+	CHECK(MachineExperimentalCore99G4Enabled() == true);
+	CHECK(MachineExperimentalTauEnabled() == true);
+
+	// NewClassic refuses Core99 G4 even with enhanced + lab switch.
+	setenv("NS_ARCHITECTURE", "newclassic", 1);
+	CHECK(MachineExperimentalCore99G4Enabled() == false);
+	unsetenv("NS_ARCHITECTURE");
+
+	setenv("NS_EXPERIMENTAL_CORE99_G4", "0", 1);
+	CHECK(MachineExperimentalCore99G4Enabled() == false);
+	CHECK(MachineExperimentalTauEnabled() == false);
+
+	unsetenv("NS_MACHINE");
+	unsetenv("NS_MACHINE_CAPABILITY");
+	unsetenv("NS_EXPERIMENTAL_CORE99_G4");
+
+	++g_passed;
+	std::printf("  PASS test_experimental_core99_g4_policy\n");
+}
+
 void TestMachineCapabilityCompat()
 {
 	using namespace vm_snapshot;
@@ -1610,6 +1650,7 @@ int main()
 	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
 	TestGraphicsAdapterAndCapabilityCompat();
 	TestExperimentalTauPolicy();
+	TestExperimentalCore99G4Policy();
 	TestMachineCapabilityCompat();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;

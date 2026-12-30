@@ -699,6 +699,20 @@ int main()
 		CHECK(!OpenPICSourcePending(NULL, 0));
 		CHECK(!OpenPICSourceServicing(NULL, 0));
 		CHECK(!OpenPICTryRaiseEdge(NULL, 0));
+
+		// #329 one-CPU Core99 contract: FRR advertises 1 CPU, WHOAMI=0, CPU1
+		// bank and IPI registers remain refused/absent cleanly without abort.
+		CHECK(rd(0x1000u) == OPENPIC_FRR_VALUE);
+		CHECK(((rd(0x1000u) >> 8) & 0x1Fu) == 0u);
+		CHECK(rd(0x20090u) == 0u);
+		const uint64_t unk_before = pic.unknown_accesses;
+		const uint64_t ipi_before = pic.ipi_touches;
+		CHECK(rd(0x21090u) == 0xFFFFFFFFu); // CPU1 WHOAMI refused
+		wr(0x21080u, 0u);                  // CPU1 CTPR ignored
+		CHECK(pic.unknown_accesses == unk_before + 2u);
+		CHECK(rd(0x20040u) == 0xFFFFFFFFu); // IPIDR0 absent
+		wr(0x10A0u, 0u);                   // IPI0 IVPR absent
+		CHECK(pic.ipi_touches == ipi_before + 2u);
 	}
 
 	printf("test_dev_openpic: RESULT: ALL PASS (%d checks)\n", n_pass);

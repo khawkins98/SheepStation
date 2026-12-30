@@ -30,7 +30,8 @@ static MachineConfig g_config = {
 	false, true, true, false,
 	"", "", "", "",
 	false, "",
-	false, kMachineExperimentalTauDefaultTempC
+	false, kMachineExperimentalTauDefaultTempC,
+	false
 };
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
 static bool g_config_initialized = false;
@@ -232,7 +233,8 @@ MachineCapabilityProfile MachineCapabilityParse(const char *pref,
 MachineProfile MachineProfileParse(const char *pref, const char *env_machine,
                                    bool legacy_nw_trampoline, const char **warning)
 {
-	*warning = NULL;
+	if (warning)
+		*warning = NULL;
 	MachineProfile p;
 
 	// 1. NS_MACHINE env: explicit, wins over everything.
@@ -1292,9 +1294,9 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	                         lookup_env(inputs, "NS_GUEST_AGENT_NONCE"),
 	                         &config.guest_agent_armed,
 	                         config.guest_agent_nonce);
+	const char *tau_env = lookup_env(inputs, "NS_EXPERIMENTAL_TAU");
 	const char *tau_warning = NULL;
-	config.experimental_tau = MachineExperimentalTauParse(
-	    lookup_env(inputs, "NS_EXPERIMENTAL_TAU"), &tau_warning);
+	config.experimental_tau = MachineExperimentalTauParse(tau_env, &tau_warning);
 	if (warning && *warning == NULL && tau_warning != NULL)
 		*warning = tau_warning;
 	const char *tau_temp_warning = NULL;
@@ -1303,7 +1305,55 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	if (warning && *warning == NULL && tau_temp_warning != NULL)
 		*warning = tau_temp_warning;
 
+	const char *core99_warning = NULL;
+	config.experimental_core99_g4 = MachineExperimentalCore99G4Parse(
+	    lookup_env(inputs, "NS_EXPERIMENTAL_CORE99_G4"),
+	    config.profile, config.capability, &core99_warning);
+	if (warning && *warning == NULL && core99_warning != NULL)
+		*warning = core99_warning;
+	// Core99 UniNorth uses the 4th sparse MMIO slot (ATI BAR2 + ATI BAR1 + GMAC
+	// already consume 3 of MMIO_MAX_SPARSE=4). Native NVRAM wire also reserves a
+	// sparse slot at 0xff004000, so fail closed before DT/MMIO bringup unless
+	// MMIO_MAX_SPARSE is raised in a dedicated kpx_cpu/ change.
+	if (config.experimental_core99_g4 &&
+	    input_flag(inputs, "NS_NVRAM_NATIVE_WIRE")) {
+		config.experimental_core99_g4 = false;
+		if (warning && *warning == NULL)
+			*warning = "NS_EXPERIMENTAL_CORE99_G4 is incompatible with NS_NVRAM_NATIVE_WIRE=1 (MMIO_MAX_SPARSE=4) - forcing off";
+	}
+	// #329: The stock 9.2.2 Core99 CPU driver polls the MPC7400 TAU sensor
+	// (SPRs 1020..1022) with MSR[EE]=0 (#323). Couple TAU automatically when
+	// the single-CPU Core99 lab switch is armed and NS_EXPERIMENTAL_TAU was
+	// not explicitly specified, so callers do not need two flags while explicit
+	// NS_EXPERIMENTAL_TAU=0/off still disables TAU for falsification.
+	if (config.experimental_core99_g4 && (tau_env == NULL || *tau_env == '\0'))
+		config.experimental_tau = true;
+
 	return config;
+}
+
+bool MachineExperimentalCore99G4Parse(const char *env_value,
+                                      MachineProfile profile,
+                                      MachineCapabilityProfile capability,
+                                      const char **warning)
+{
+	if (warning)
+		*warning = NULL;
+	if (env_value == NULL || *env_value == '\0')
+		return false;
+	if (MachineEnvValueIsOff(env_value))
+		return false;
+	if (strcmp(env_value, "1") != 0) {
+		if (warning)
+			*warning = "NS_EXPERIMENTAL_CORE99_G4 has an unknown value (expected 0|1|off) - forcing off";
+		return false;
+	}
+	if (profile != MACHINE_NEWWORLD || capability != MACHINE_CAPABILITY_ENHANCED) {
+		if (warning)
+			*warning = "NS_EXPERIMENTAL_CORE99_G4 requires NewWorld with machine_capability=enhanced - forcing off";
+		return false;
+	}
+	return true;
 }
 
 bool MachineExperimentalTauParse(const char *env_value, const char **warning)
@@ -1375,6 +1425,8 @@ static const char *process_env_lookup(const char *name, void *)
 	return getenv(name);
 }
 
+static bool g_tau_auto_coupled_by_core99 = false;
+
 void MachineConfigInit(void)
 {
 	if (g_config_initialized)
@@ -1386,6 +1438,9 @@ void MachineConfigInit(void)
 		PrefsFindString("machine_capability")
 	};
 	g_config = MachineConfigResolve(inputs, &warning);
+	const char *tau_env = getenv("NS_EXPERIMENTAL_TAU");
+	g_tau_auto_coupled_by_core99 =
+	    g_config.experimental_core99_g4 && (tau_env == NULL || *tau_env == '\0');
 	g_config_initialized = true;
 	if (warning)
 		fprintf(stderr, "[MACHINE] WARNING: %s\n", warning);
@@ -1446,6 +1501,12 @@ void MachineConfigInit(void)
 	if (g_config.experimental_tau)
 		fprintf(stderr, "[TAU] experimental MPC7400 TAU enabled (synthetic temp=%uC)\n",
 		        (unsigned)g_config.experimental_tau_temp_c);
+	if (g_config.experimental_core99_g4)
+		fprintf(stderr, "[CORE99-G4] single-CPU Core99 G4 lab topology armed "
+		        "(profile=%s capability=%s uni-n=0xf8000000 gpio=0xf3000050 tau=%s)\n",
+		        MachineProfileName(g_config.profile),
+		        MachineCapabilityName(g_config.capability),
+		        g_config.experimental_tau ? "on" : "off");
 }
 #endif
 
@@ -1504,13 +1565,61 @@ const char *MachineGuestAgentNonce(void)
 bool MachineExperimentalTauEnabled(void)
 {
 #ifdef MACHINE_PROFILE_STANDALONE_TEST
-	return MachineExperimentalTauParse(getenv("NS_EXPERIMENTAL_TAU"), NULL);
+	if (MachineExperimentalTauParse(getenv("NS_EXPERIMENTAL_TAU"), NULL))
+		return true;
+	const char *tau_env = getenv("NS_EXPERIMENTAL_TAU");
+	return (tau_env == NULL || *tau_env == '\0') &&
+	       MachineExperimentalCore99G4Enabled();
 #else
 	// ss_snapshot_prepare_restore_early() runs before PrefsInit()/MachineConfigInit().
 	// Once MachineConfigInit() completes, return the resolved immutable config.
 	if (g_config_initialized)
 		return g_config.experimental_tau;
-	return MachineExperimentalTauParse(getenv("NS_EXPERIMENTAL_TAU"), NULL);
+	if (MachineExperimentalTauParse(getenv("NS_EXPERIMENTAL_TAU"), NULL))
+		return true;
+	const char *tau_env = getenv("NS_EXPERIMENTAL_TAU");
+	return (tau_env == NULL || *tau_env == '\0') &&
+	       MachineExperimentalCore99G4Enabled();
+#endif
+}
+
+bool MachineExperimentalCore99G4Enabled(void)
+{
+#ifndef MACHINE_PROFILE_STANDALONE_TEST
+	if (g_config_initialized)
+		return g_config.experimental_core99_g4;
+#endif
+	// Standalone fixtures and pre-PrefsInit snapshot restore checks evaluate
+	// environment inputs through the exact same double-gating contract.
+	if (MachineEnvFlag("NS_NVRAM_NATIVE_WIRE"))
+		return false;
+	const char *arch = getenv("NS_ARCHITECTURE");
+	const char *ignored_warning = NULL;
+	MachineProfile prof = MachineProfileParse(
+	    NULL, getenv("NS_MACHINE"),
+	    MachineEnvFlag("NS_NW_TRAMPOLINE"), &ignored_warning);
+	if (arch != NULL && strcmp(arch, "newclassic") == 0)
+		prof = MACHINE_NEWCLASSIC;
+	const MachineCapabilityProfile cap = MachineCapabilityParse(
+	    NULL, getenv("NS_MACHINE_CAPABILITY"), prof, NULL);
+	return MachineExperimentalCore99G4Parse(
+	    getenv("NS_EXPERIMENTAL_CORE99_G4"), prof, cap, NULL);
+}
+
+void MachineConfigForceDisableCore99G4(const char *reason)
+{
+#ifndef MACHINE_PROFILE_STANDALONE_TEST
+	if (!g_config_initialized || !g_config.experimental_core99_g4)
+		return;
+	g_config.experimental_core99_g4 = false;
+	if (g_tau_auto_coupled_by_core99) {
+		g_config.experimental_tau = false;
+		g_tau_auto_coupled_by_core99 = false;
+	}
+	fprintf(stderr, "[MACHINE] WARNING: NS_EXPERIMENTAL_CORE99_G4 is incompatible with %s - forcing off\n",
+	        reason ? reason : "current configuration");
+#else
+	(void)reason;
 #endif
 }
 

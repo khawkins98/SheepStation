@@ -2115,6 +2115,105 @@ int main(int argc, char **argv)
 		else unsetenv("NS_M18_DEV_AWACS");
 	}
 
+	/* #329: single-CPU Core99 G4 OF device-tree contract (double-gated). */
+	{
+		const char *prev_mach = getenv("NS_MACHINE");
+		const char *prev_cap = getenv("NS_MACHINE_CAPABILITY");
+		const char *prev_c99 = getenv("NS_EXPERIMENTAL_CORE99_G4");
+		auto restore_env = [&](const char *k, const char *v) {
+			if (v) setenv(k, v, 1);
+			else unsetenv(k);
+		};
+
+		// 1. Lab switch alone on faithful MUST leave DT free of Core99 additions.
+		setenv("NS_MACHINE", "newworld", 1);
+		setenv("NS_MACHINE_CAPABILITY", "faithful", 1);
+		setenv("NS_EXPERIMENTAL_CORE99_G4", "1", 1);
+		of_ci_context *faith = of_ci_create_core99_for_form(false, false, false);
+		CHECK(faith != NULL);
+		CHECK(of_dt_finddevice(faith, "/uni-n@f8000000") == OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(faith, "/pci/mac-io/gpio") == OF_INVALID_PHANDLE);
+		of_phandle cpu_f = of_dt_finddevice(faith, "/cpus/PowerPC,G4@0");
+		CHECK(cpu_f != OF_INVALID_PHANDLE);
+		CHECK(of_dt_getproplen(faith, cpu_f, "state") == -1);
+		CHECK(of_dt_getproplen(faith, cpu_f, "soft-reset") == -1);
+		CHECK(of_dt_getproplen(faith, cpu_f, "timebase-enable") == -1);
+		CHECK(of_dt_getproplen(faith, cpu_f, "cpu-interrupt-enable") == -1);
+		CHECK(of_dt_getproplen(faith, cpu_f, "gpio-parent") == -1);
+		of_ci_destroy(faith);
+
+		// 2. Ordinary enhanced (lab switch off) MUST also stay free of Core99 additions.
+		setenv("NS_MACHINE_CAPABILITY", "enhanced", 1);
+		unsetenv("NS_EXPERIMENTAL_CORE99_G4");
+		of_ci_context *enh_off = of_ci_create_core99_for_form(false, false, false);
+		CHECK(enh_off != NULL);
+		CHECK(of_dt_finddevice(enh_off, "/uni-n@f8000000") == OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(enh_off, "/pci/mac-io/gpio") == OF_INVALID_PHANDLE);
+		of_ci_destroy(enh_off);
+
+		// 3. Enhanced + NS_EXPERIMENTAL_CORE99_G4=1 publishes single-CPU Core99 contract.
+		setenv("NS_EXPERIMENTAL_CORE99_G4", "1", 1);
+		of_ci_context *c99 = of_ci_create_core99_for_form(false, false, false);
+		CHECK(c99 != NULL);
+		of_phandle unin = of_dt_finddevice(c99, "/uni-n@f8000000");
+		CHECK(unin != OF_INVALID_PHANDLE);
+		char buf[128];
+		int rc = -1;
+		memset(buf, 0, sizeof(buf));
+		ci(c99, "getprop", 4, 1, unin, P("compatible"), P(buf), sizeof(buf), &rc);
+		CHECK(rc == OF_CI_OK && strcmp(buf, "uni-north") == 0);
+		unsigned char ureg[8] = {};
+		of_cell ulen = ci(c99, "getprop", 4, 1, unin, P("reg"), P(ureg), sizeof(ureg), &rc);
+		CHECK(rc == OF_CI_OK && ulen == 8 &&
+		      get_be32(ureg) == 0xF8000000u && get_be32(ureg + 4) == 0x01000000u);
+		unsigned char rev[4] = {};
+		ci(c99, "getprop", 4, 1, unin, P("device-rev"), P(rev), sizeof(rev), &rc);
+		CHECK(rc == OF_CI_OK && get_be32(rev) == 7u);
+
+		of_phandle gpio = of_dt_finddevice(c99, "/pci/mac-io/gpio@50");
+		CHECK(gpio != OF_INVALID_PHANDLE);
+		of_phandle cpu0 = of_dt_finddevice(c99, "/cpus/PowerPC,G4@0");
+		CHECK(cpu0 != OF_INVALID_PHANDLE);
+		CHECK(of_dt_finddevice(c99, "/cpus/PowerPC,G4@1") == OF_INVALID_PHANDLE);
+		memset(buf, 0, sizeof(buf));
+		ci(c99, "getprop", 4, 1, cpu0, P("state"), P(buf), sizeof(buf), &rc);
+		CHECK(rc == OF_CI_OK && strcmp(buf, "running") == 0);
+
+		unsigned char cell[4] = {};
+		ci(c99, "getprop", 4, 1, cpu0, P("gpio-parent"), P(cell), sizeof(cell), &rc);
+		CHECK(rc == OF_CI_OK && get_be32(cell) == (uint32_t)gpio);
+		ci(c99, "getprop", 4, 1, cpu0, P("soft-reset"), P(cell), sizeof(cell), &rc);
+		CHECK(rc == OF_CI_OK && get_be32(cell) == 0x5bu);
+		ci(c99, "getprop", 4, 1, cpu0, P("timebase-enable"), P(cell), sizeof(cell), &rc);
+		CHECK(rc == OF_CI_OK && get_be32(cell) == 0x73u);
+		ci(c99, "getprop", 4, 1, cpu0, P("cpu-interrupt-enable"), P(cell), sizeof(cell), &rc);
+		CHECK(rc == OF_CI_OK && get_be32(cell) == 0x74u);
+
+		of_phandle aliases = of_dt_finddevice(c99, "/aliases");
+		CHECK(aliases != OF_INVALID_PHANDLE);
+		memset(buf, 0, sizeof(buf));
+		ci(c99, "getprop", 4, 1, aliases, P("uni-n"), P(buf), sizeof(buf), &rc);
+		CHECK(rc == OF_CI_OK && strcmp(buf, "/uni-n@f8000000") == 0);
+		of_ci_destroy(c99);
+
+		// 4. Laptop (is_laptop=true) + Core99 G4 preserves PMU extint-gpio1 & publishes uni-n + cpu0.
+		of_ci_context *c99_lap = of_ci_create_core99_for_form(true, false, false);
+		CHECK(c99_lap != NULL);
+		of_phandle lap_unin = of_dt_finddevice(c99_lap, "/uni-n@f8000000");
+		of_phandle lap_gpio = of_dt_finddevice(c99_lap, "/pci/mac-io/gpio@50");
+		of_phandle lap_ext1 = of_dt_finddevice(c99_lap, "/pci/mac-io/gpio@50/extint-gpio1");
+		of_phandle lap_cpu0 = of_dt_finddevice(c99_lap, "/cpus/PowerPC,G4@0");
+		CHECK(lap_unin != OF_INVALID_PHANDLE && lap_gpio != OF_INVALID_PHANDLE &&
+		      lap_ext1 != OF_INVALID_PHANDLE && lap_cpu0 != OF_INVALID_PHANDLE);
+		ci(c99_lap, "getprop", 4, 1, lap_cpu0, P("gpio-parent"), P(cell), sizeof(cell), &rc);
+		CHECK(rc == OF_CI_OK && get_be32(cell) == (uint32_t)lap_gpio);
+		of_ci_destroy(c99_lap);
+
+		restore_env("NS_MACHINE", prev_mach);
+		restore_env("NS_MACHINE_CAPABILITY", prev_cap);
+		restore_env("NS_EXPERIMENTAL_CORE99_G4", prev_c99);
+	}
+
 	printf("test_openfirmware_ci: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

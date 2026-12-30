@@ -5283,6 +5283,10 @@ int main(int argc, char **argv)
 	// Resolve the machine profile (MACHINE-LAYER-PLAN.md M0): pref + env,
 	// before anything consults it (ROM patching, sigsegv policy, NW gates).
 	MachineConfigInit();
+	// --nvram-device can arm native NVRAM without NS_NVRAM_NATIVE_WIRE=1 in env;
+	// force Core99 G4 off before architecture preflight, OF-CI DT creation, or MMIO bringup.
+	if (MachineExperimentalCore99G4Enabled() && ns_nvram::native_wire_enabled())
+		MachineConfigForceDisableCore99G4("NS_NVRAM_NATIVE_WIRE / --nvram-device (MMIO_MAX_SPARSE=4)");
 	/* #2871: refuse a reserved architecture (newclassic) before anything is built. */
 	ns_architecture_preflight();
 
