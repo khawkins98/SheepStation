@@ -57,7 +57,8 @@ Built in Stage 1. The exact calls are in
   `stopped: false` means the guest did not confirm. Neither MCP nor the engine ever repeats a request.
 - **After an unconfirmed stop** the engine answers `agent-busy` until the agent polls again. Today it
   frees the slot at once and the next request waits behind the old work.
-- **Agent or Mac restarts:** `stale-session`, with `started`. Temporary files are removed when the agent
+- **Mac restarts or is restored:** `stale-session`, with `started`. **Agent restarts:** `interrupted`, which
+  MCP shows as `agent-interrupted`; the client keeps its session. Temporary files are removed when the agent
   next starts. Saving a snapshot during a script is refused.
 
 ## Permissions
@@ -85,7 +86,8 @@ Three tools, one per permission. All replies are marked as untrusted guest conte
 
 **`agent_read`** (`read_files`, Stage 2; dictionaries in Stage 3)
 
-- Takes `vm_id`, `path`, `fork?` (`data` or `resource`), `dictionary?`, `offset?`, `limit?`.
+- Takes `vm_id`, `path`, `fork?` (`data` or `resource`), `offset?`, `limit?`, `encoding?` (`base64`, to get
+  text as exact bytes) and, from Stage 3, `dictionary?`. Any other argument is refused.
 - A folder returns `entries`: name, kind, type, creator, both fork sizes, modified date.
 - A file returns `text` or, if it is not plain text, `data_base64`, with type, creator and fork sizes.
 - `dictionary: true` returns an application's commands without starting it. It reads the static `aete`

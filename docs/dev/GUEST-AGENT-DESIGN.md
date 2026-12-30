@@ -337,7 +337,8 @@ an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build contains a
   `refused` and nothing from the reply.
 - **Text.** The data fork comes back as `text` if it holds only printable Mac Roman, tabs and line
   breaks, otherwise as `data_base64`. This is decided for each page, so a file can mix both. In `text`,
-  CR and CRLF both become LF, so it does not show which one the file has.
+  CR and CRLF both become LF, so it does not show which one the file has. With `args.encoding: "base64"` text
+  comes as `data_base64` too. The engine handles this; the agent is not told.
 - **Changes.** `modified` has a resolution of one second, and may not move while an application still has the file open.
   The agent compares date and sizes before and after each page, and answers -47 (`fBsyErr`) if they differ.
 
