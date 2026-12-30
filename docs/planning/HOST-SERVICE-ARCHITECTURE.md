@@ -170,10 +170,10 @@ IPC commands registered in `SheepStation/src-tauri/src/main.rs` and mirrored in 
 
 ### Release `.app` Helper Bundling
 
-`SheepStation/tools/package-release.py` parameterizes optional sibling host-service helper discovery, staging, Mach-O rewriting, bottom-up signing, and verification via `HOST_SERVICE_HELPERS`. It stages optional `sheepstation-web-helper` and `sheepstation-hybrid-worker` (plus its required sibling `hybrid_worker.sb`) into `Contents/Helpers/SheepStation Machine.app/Contents/MacOS/`:
+`SheepStation/tools/package-release.py` parameterizes optional sibling host-service helper discovery, staging, Mach-O rewriting, bottom-up signing, and verification via `HOST_SERVICE_HELPERS`. It stages optional `sheepstation-web-helper` and `sheepstation-hybrid-worker` executables into `Contents/Helpers/SheepStation Machine.app/Contents/MacOS/`, and stages required non-Mach-O helper data files (`hybrid_worker.sb`) into `Contents/Helpers/SheepStation Machine.app/Contents/Resources/` (`HELPER_RESOURCES_REL`, rejecting any non-Mach-O data file placed under `Contents/MacOS/` because Apple `codesign` forbids non-Mach-O files there). `HybridBroker::resolve_worker_sb()` preserves sibling `hybrid_worker.sb` next to the executable for dev/build-tree runs and falls back to `../Resources/hybrid_worker.sb` when running from the packaged helper bundle:
 
 - Signed bottom-up with `SheepShaver/src/webview_helper.entitlements` and `SheepShaver/src/hybrid_worker.entitlements`. Helpers carry `com.apple.security.cs.allow-jit` only where required and must not carry `com.apple.security.cs.allow-unsigned-executable-memory`, `com.apple.security.hypervisor`, or media entitlements.
-- Participates in closure, `minos`, GPLv2 dylib, and strict `codesign --verify` checks with no `--deep` signing.
+- Participates in closure, `minos`, GPLv2 dylib, helper layout, and strict `codesign --verify` checks with no `--deep` signing.
 
 ## Offline Tests
 

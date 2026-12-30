@@ -29,6 +29,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_set>
@@ -990,13 +991,28 @@ std::string HybridBroker::resolve_worker_bin() const {
 	return std::string();
 }
 
-std::string HybridBroker::resolve_worker_sb() const {
-	if (!worker_sb_override_.empty()) return worker_sb_override_;
-	const char *env = std::getenv("NS_HYBRID_WORKER_SB");
-	if (env && *env) return std::string(env);
-	std::string dir = ns_host_executable_dir();
-	if (!dir.empty()) return dir + "/hybrid_worker.sb";
+std::string HybridBroker::resolve_worker_sb_for_dir(const std::string &override_path,
+                                                    const char *env_val,
+                                                    const std::string &exec_dir) {
+	if (!override_path.empty()) return override_path;
+	if (env_val && *env_val) return std::string(env_val);
+	if (exec_dir.empty()) return std::string();
+	auto is_regular_file = [](const std::string &path) {
+		struct stat st {};
+		return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+	};
+	// Prefer sibling hybrid_worker.sb in dev/build trees; fall back to
+	// Contents/Resources/hybrid_worker.sb in packaged macOS helper bundles.
+	const std::string sibling = exec_dir + "/hybrid_worker.sb";
+	if (is_regular_file(sibling)) return sibling;
+	const std::string resources = exec_dir + "/../Resources/hybrid_worker.sb";
+	if (is_regular_file(resources)) return resources;
 	return std::string();
+}
+
+std::string HybridBroker::resolve_worker_sb() const {
+	return resolve_worker_sb_for_dir(
+	    worker_sb_override_, std::getenv("NS_HYBRID_WORKER_SB"), ns_host_executable_dir());
 }
 
 uint32_t HybridBroker::current_boot_epoch() const {
