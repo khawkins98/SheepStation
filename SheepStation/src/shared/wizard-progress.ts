@@ -6,11 +6,13 @@
  * only recommended card. Old World stays in the Advanced fold, unchanged.
  */
 
-/** The target the wizard preselects when it opens. */
+/** The target and capability the wizard preselects when it opens. */
 export const DEFAULT_WIZARD_TARGET = "newworld" as const;
+export const DEFAULT_WIZARD_CAPABILITY = "enhanced" as const;
 
 export interface WizardProgressState {
   machineTarget: string;
+  machineCapability?: "faithful" | "enhanced";
   romPath: string;
   romOverride: boolean;
   diskPath: string;
@@ -51,4 +53,19 @@ export function isWizardTargetReselect(
   requested: string,
 ): boolean {
   return current === requested && targetReady !== false;
+}
+
+/**
+ * Whether choosing the same experience tier (`machineTarget` + `machineCapability`) has nothing to do.
+ */
+export function isWizardExperienceReselect(
+  currentTarget: string,
+  currentCapability: "faithful" | "enhanced",
+  targetReady: boolean | null,
+  requestedTarget: string,
+  requestedCapability: "faithful" | "enhanced",
+): boolean {
+  return currentTarget === requestedTarget
+    && currentCapability === requestedCapability
+    && targetReady !== false;
 }

@@ -233,11 +233,11 @@ describe("SheepStation confirmations", () => {
     // re-renders #app, which detaches any element captured just before.
     await browser.waitUntil(async () => {
       try {
-        return (await $('[data-action="target-system"][data-target="newworld"]').getAttribute("aria-checked")) === "true";
+        return (await $('[data-action="experience-tier"][data-tier="os93"]').getAttribute("aria-checked")) === "true";
       } catch {
         return false;
       }
-    }, { timeout: 10_000, timeoutMsg: "The wizard did not open with Mac OS 9.2.2 preselected (#2530)" });
+    }, { timeout: 10_000, timeoutMsg: "The wizard did not open with SheepStation OS 9.3 preselected (#360)" });
     await browser.waitUntil(async () => {
       try {
         return (await $(".assistant-methods").getAttribute("aria-busy")) !== "true";
@@ -245,18 +245,25 @@ describe("SheepStation confirmations", () => {
         return false;
       }
     }, { timeout: 20_000 }).catch(() => undefined);
+    // Switching experience tier on step 0 does not count as progress (#360).
+    await freshClick('[data-action="experience-tier"][data-tier="faithful922"]');
+    await browser.waitUntil(async () => {
+      try {
+        return (await $('[data-action="experience-tier"][data-tier="faithful922"]').getAttribute("aria-checked")) === "true";
+      } catch {
+        return false;
+      }
+    }, { timeout: 10_000, timeoutMsg: "Switching to Classic Mac OS 9.2.2 did not update selection" });
     await freshClick('[data-action="wizard-cancel"]');
     await waitForAssistantClosed();
     expect(await $("#cancel-wizard-confirm").isExisting()).toBe(false);
     await expectBackInLibrary("cancelling an untouched wizard");
 
-    // Now give it progress. Old World is the one target that becomes ready with no media, so
-    // this stays asset-free.
+    // Now give it progress. Legacy Old World is the one target that becomes ready with no media,
+    // so this stays asset-free.
     await openAssistant();
     await $(".assistant-methods").waitForExist({ timeout: 10_000 });
-    // Old World lives in the closed Advanced fold since #2503; open it like a user would.
-    await freshClick("[data-wizard-advanced-targets] > summary");
-    await freshClick('[data-action="target-system"][data-target="oldworld"]');
+    await freshClick('[data-action="experience-tier"][data-tier="legacy"]');
     // Choosing a target re-renders the step, so a Next handle taken now would go stale (#2559).
     await waitForFreshEnabled('[data-action="wizard-next"]', {
       timeout: 10_000,

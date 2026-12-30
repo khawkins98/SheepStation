@@ -2,6 +2,7 @@ import { nativeSystemTarget } from "./native-system-target.ts";
 
 interface WizardTargetState {
   machineTarget: string;
+  machineCapability?: "faithful" | "enhanced";
   osTarget: string;
   ramMb: number;
   screen: string;
@@ -30,6 +31,9 @@ export function bindWizardSystemTarget(select: HTMLSelectElement, state: WizardT
 export function changeWizardSystemTarget(state: WizardTargetState, value: string, render: () => void): void {
   state.osTarget = state.machineTarget === "newworld" ? nativeSystemTarget(value).id : value;
   if (state.machineTarget === "newworld") {
+    if (state.osTarget !== "macos922" && state.machineCapability === "enhanced") {
+      state.machineCapability = "faithful";
+    }
     render();
     return;
   }

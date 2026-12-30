@@ -22,7 +22,12 @@ import { pickFile } from "../shared/pick-file.ts";
 import { replaceCapacitySummary } from "../shared/system-disk-size.ts";
 import { errorsDismissed } from "../shared/error-modal.ts";
 import { showToast } from "../shared/toast.ts";
-import { DEFAULT_WIZARD_TARGET, isWizardTargetReselect, wizardHasProgress } from "../shared/wizard-progress.ts";
+import {
+  DEFAULT_WIZARD_CAPABILITY,
+  DEFAULT_WIZARD_TARGET,
+  isWizardExperienceReselect,
+  wizardHasProgress,
+} from "../shared/wizard-progress.ts";
 import { setupCanRevisit, setupStepMove } from "../shared/wizard-chrome.ts";
 import { offersUnclassic, wantsUnclassic, type Kit } from "../shared/wizard-unclassic.ts";
 import { store } from "../state/app-store.ts";
@@ -233,10 +238,29 @@ export async function refreshNewWorldSupport(): Promise<void> {
   store.requestRender();
 }
 
-export async function selectWizardTarget(machineTarget: "oldworld" | "newworld"): Promise<void> {
-  if (isWizardTargetReselect(store.wizardState.machineTarget, store.wizardState.targetReady, machineTarget)) return;
+export async function selectWizardExperience(
+  machineTarget: "oldworld" | "newworld",
+  machineCapability: "faithful" | "enhanced" = machineTarget === "newworld" ? DEFAULT_WIZARD_CAPABILITY : "faithful",
+): Promise<void> {
+  const effectiveCapability: "faithful" | "enhanced" =
+    machineTarget === "newworld" ? machineCapability : "faithful";
   const w = store.wizardState;
+  if (isWizardExperienceReselect(w.machineTarget, w.machineCapability, w.targetReady, machineTarget, effectiveCapability)) {
+    return;
+  }
+  if (w.machineTarget === "newworld" && machineTarget === "newworld") {
+    w.machineCapability = effectiveCapability;
+    if (effectiveCapability === "enhanced") {
+      w.osTarget = "macos922";
+    }
+    store.requestRender();
+    if (w.targetReady === null || w.targetReady === false) {
+      await refreshNewWorldSupport();
+    }
+    return;
+  }
   w.machineTarget = machineTarget;
+  w.machineCapability = effectiveCapability;
   w.targetReady = machineTarget === "oldworld" ? true : null;
   w.targetDetail = machineTarget === "newworld" ? "Checking that this computer is ready for Mac OS 9.2.2…" : "";
   w.romPath = "";
@@ -258,6 +282,13 @@ export async function selectWizardTarget(machineTarget: "oldworld" | "newworld")
   if (machineTarget === "newworld") {
     await refreshNewWorldSupport();
   }
+}
+
+export async function selectWizardTarget(machineTarget: "oldworld" | "newworld"): Promise<void> {
+  await selectWizardExperience(
+    machineTarget,
+    machineTarget === "newworld" ? DEFAULT_WIZARD_CAPABILITY : "faithful",
+  );
 }
 
 export async function cancelWizard(): Promise<void> {
@@ -296,8 +327,15 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       store.wizardError = "";
       store.resetWizardState();
       store.wizardState.kit = await invoke<Kit>("unclassic_availability").catch(() => "absent" as const);
-      await selectWizardTarget(DEFAULT_WIZARD_TARGET);
+      await selectWizardExperience(DEFAULT_WIZARD_TARGET, DEFAULT_WIZARD_CAPABILITY);
       return true;
+
+    case "experience-tier": {
+      const nextTarget = target.dataset.target === "oldworld" ? "oldworld" : "newworld";
+      const nextCap = target.dataset.capability === "faithful" ? "faithful" : "enhanced";
+      await selectWizardExperience(nextTarget, nextCap);
+      return true;
+    }
 
     case "target-system":
       await selectWizardTarget(target.dataset.target as "oldworld" | "newworld");
@@ -530,6 +568,9 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
             systemDiskGib: wizardState.machineTarget === "newworld" && wizardState.targetDiskMode === "create" ? wizardState.systemDiskGiB : null,
             installUnclassic: wantsUnclassic(wizardState),
             nativeNvram: nativeNvramRequestValue(wizardState, wizardState.nativeNvram),
+            machineCapability: wizardState.machineTarget === "newworld" && wizardState.osTarget !== "macos921"
+              ? wizardState.machineCapability
+              : null,
           },
         });
         store.vms = await store.hooks.loadVms();

@@ -11323,6 +11323,20 @@ fn update_vm_setting_machine_capability_idle_guards_and_status_running_as() {
         assert_eq!(final_status.configured, "faithful");
         assert_eq!(final_status.effective_next_start, "faithful");
         assert_eq!(final_status.running_as, None);
+
+        // Suspended snapshot refuses capability toggle at the backend too.
+        let snaps_root = crate::snapshots::snapshots_root(&lib.join(nw_id));
+        fs::create_dir_all(snaps_root.join("snap-susp")).unwrap();
+        crate::snapshots::set_snapshot_label(
+            &snaps_root,
+            "snap-susp",
+            crate::snapshots::SUSPENDED_SNAPSHOT_NAME,
+        )
+        .unwrap();
+        let susp_err = update_vm_setting_for_state(nw_id, "machine_capability", "enhanced", &state)
+            .unwrap_err();
+        assert!(susp_err.to_lowercase().contains("suspended"), "{susp_err}");
+        fs::remove_dir_all(&snaps_root).unwrap();
     });
 
     let _ = fs::remove_dir_all(&base);

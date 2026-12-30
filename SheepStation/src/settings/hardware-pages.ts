@@ -11,6 +11,7 @@ import { hasPersistentNewWorldDisk, newWorldInstallPhase, startupInstallerPath }
 import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
+import { renderMachineCapabilityControl } from "./machine-capability.ts";
 import { renderMachineTypeControl } from "./machine-type.ts";
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { renderGuestToolsGroup, renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
@@ -248,6 +249,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       </div>`;
     }
     case "compatibility": return `${shutdown}
+      ${renderMachineCapabilityControl(vm, running, context.machineCapability)}
       <div class="form-group"><span class="form-label">Mac ROM</span>
         <span class="file-path">${escapeHtml(vm.machine_target === "newworld" ? vm.rom_override || "Automatic from the selected boot CD or system disk" : vm.rom_path || "Not set")}</span>
         <div class="hardware-page-actions"><button class="btn btn-secondary" data-action="pick-setting-rom" ${locked}>Choose ROM…</button>

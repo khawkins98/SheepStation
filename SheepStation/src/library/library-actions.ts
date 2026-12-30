@@ -68,6 +68,7 @@ import type {
   SnapshotSummary,
   VmProfile,
 } from "../shared/ipc-types.ts";
+import { invokeIpc } from "../shared/ipc-types.ts";
 import { openModal, rememberOpener, wireModalChoice } from "../shared/modal-shell.ts";
 import { NATIVE_NVRAM_DUPLICATE_NOTE, NATIVE_NVRAM_RESTORE_NOTE } from "../shared/native-nvram-choice.ts";
 import { classifyOpenedPath, dispatchSpecialOpenedPath, type MacPointerOpenResult, type SheepvmImportResult, type SheepvmInspectResult } from "../shared/open-dispatch.ts";
@@ -104,6 +105,7 @@ import {
   copyFilesOntoVolume,
   guestToolsReadinessFor,
   insertGuestTools,
+  invalidateMachineCapabilityStatus,
   invalidateMachineTypeStatus,
   notifyIfUnclassicOpticalBlocked,
   refreshGuestToolsStatus,
@@ -496,6 +498,7 @@ export const runningPoller = new RunningPoller({
       }
       store.vdeLaunchNoticesByVm.delete(id);
       invalidateMachineTypeStatus(id);
+      invalidateMachineCapabilityStatus(id);
       store.vmMediaHealth.delete(id);
       if (store.selectedVmId === id) {
         syncAdmissionCountdown();
@@ -507,6 +510,7 @@ export const runningPoller = new RunningPoller({
       store.runningVmIds = next;
       for (const id of startedIds) {
         invalidateMachineTypeStatus(id);
+        invalidateMachineCapabilityStatus(id);
         void refreshMediaCaptureStatus(id);
       }
       if (store.runningVmIds.size === 0) {
@@ -757,6 +761,17 @@ export function showDeviceMenu(
   if (kind === "work-disk") store.openWorkDiskMenu = { vmId, html, refresh };
 }
 
+export function isEligibleFaithful922ForCloneUpgrade(vm: VmProfile): boolean {
+  return !vm.disposable
+    && vm.machine_target === "newworld"
+    && vm.storage_topology === "native-separate-v1"
+    && vm.newworld_boot_role === "installed"
+    && vm.system_architecture !== "newclassic"
+    && (!vm.os_target || vm.os_target === "macos922")
+    && (!vm.os_version || vm.os_version === "Mac OS 9.2.2")
+    && vm.machine_capability !== "enhanced";
+}
+
 export function showVmActionsMenu(
   x: number,
   y: number,
@@ -778,6 +793,7 @@ export function showVmActionsMenu(
   }
 
   const isRunning = store.runningVmIds.has(vmId);
+  const isStarting = store.pendingStarts.has(vmId);
   const vmForMenu = store.vms.find((vm) => vm.id === vmId);
   const hasUnresolvedVolumeOwnership = Boolean(
     vmForMenu?.writable_volumes?.some(
@@ -790,6 +806,8 @@ export function showVmActionsMenu(
       && vmForMenu.newworld_boot_role === "installer")
       || (vmForMenu?.installed_partition != null
         && vmForMenu.active_boot_partition !== vmForMenu.installed_partition));
+  const canCloneUpgrade = Boolean(vmForMenu && isEligibleFaithful922ForCloneUpgrade(vmForMenu));
+  const hasSuspendedSnapshot = Boolean(findActiveSuspendedSnapshot(store.snapshotsByVm.get(vmId) ?? []));
   setPopupExpanded(returnFocus.opener, true);
   const menu = document.createElement("div");
   menu.id = "context-menu";
@@ -817,6 +835,7 @@ export function showVmActionsMenu(
       : ""}
     <button class="context-menu__item" data-action="rename" data-id="${escapeAttr(vmId)}">${workspaceIcon("rename", 16)} Rename…</button>
     <button class="context-menu__item" data-action="duplicate" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("duplicate", 16)} Duplicate</button>
+    ${canCloneUpgrade ? `<button class="context-menu__item" data-action="clone-and-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning || isStarting || hasSuspendedSnapshot ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before cloning and upgrading it to OS 9.3." : isStarting ? "Wait for startup to finish before cloning and upgrading this Mac to OS 9.3." : hasSuspendedSnapshot ? "Resume and shut down this Mac, or delete its Suspended snapshot, before cloning and upgrading." : "Create an enhanced SheepStation OS 9.3 copy while keeping this Mac untouched as a backup."}">${workspaceIcon("duplicate", 16)} Clone &amp; Upgrade to OS 9.3…</button>` : ""}
     <button class="context-menu__item" data-action="create-spare" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before creating a Spare Mac." : "Create a disposable cold-boot copy with camera, microphone, networking, clipboard, shared folders, and automation disabled."}">${workspaceIcon("duplicate", 16)} New Spare Mac…</button>
     <button class="context-menu__item" data-action="reveal" data-id="${escapeAttr(vmId)}">${workspaceIcon("shared-folder", 16)} Show Files</button>
     <div class="context-menu__sep"></div>
@@ -1976,6 +1995,83 @@ export async function handleLibraryAction(
           }
         }
         return true;
+
+      case "clone-and-upgrade": {
+        if (!id) return true;
+        const sourceVm = store.vms.find((vm) => vm.id === id);
+        const vmName = target.dataset.name || sourceVm?.name || "Mac";
+        if (store.runningVmIds.has(id) || store.pendingStarts.has(id)) {
+          showToast(
+            store.pendingStarts.has(id)
+              ? `Wait for “${vmName}” to finish starting, then shut it down before cloning and upgrading to OS 9.3.`
+              : `Shut down “${vmName}” first, then clone and upgrade it to OS 9.3.`,
+            "info",
+            6000,
+          );
+          return true;
+        }
+        if (!sourceVm || !isEligibleFaithful922ForCloneUpgrade(sourceVm)) {
+          showToast("Clone & Upgrade to OS 9.3 is available only for installed Faithful Mac OS 9.2.2 Macs.", "info", 6000);
+          return true;
+        }
+        if (!store.snapshotsLoadedForVm.has(id)) {
+          try {
+            const list = await invoke<SnapshotSummary[]>("list_vm_snapshots", { id });
+            store.snapshotsByVm.set(id, list);
+            store.snapshotsLoadedForVm.add(id);
+          } catch (err) {
+            showToast(`Could not inspect saved snapshots before cloning: ${errorMessage(err)}`, "error", 6000);
+            return true;
+          }
+        }
+        if (findActiveSuspendedSnapshot(store.snapshotsByVm.get(id) ?? [])) {
+          showToast("Resume and shut down this Mac, or delete its Suspended snapshot, before cloning and upgrading.", "error", 8000);
+          return true;
+        }
+        const proposedName = await askText({
+          id: "clone-and-upgrade-confirm",
+          title: "Clone & Upgrade to OS 9.3",
+          label: "Name for the OS 9.3 copy",
+          initial: `${vmName} (OS 9.3)`,
+          confirmLabel: "Clone & Upgrade",
+          opener: target,
+          busy: () => store.storageBusy,
+          body: `
+            <p>Creates a separate copy of <strong>${escapeHtml(vmName)}</strong> set to
+              <strong>SheepStation OS 9.3 (Enhanced)</strong>.</p>
+            <p class="ss-text-muted">Your original Mac OS 9.2.2 Mac and its disk are left untouched
+              as a backup. Start the copy and insert the SheepStation Upgrade Disc when ready.</p>`,
+          validate: (value) => {
+            if ([...value].some((ch) => ch.charCodeAt(0) < 32)) {
+              return "Mac name cannot contain control characters.";
+            }
+            return null;
+          },
+        });
+        if (!proposedName) return true;
+        try {
+          const upgraded = await withStorageBusy(id, `Cloning and upgrading ${vmName}`, () =>
+            invokeIpc("clone_and_upgrade_vm", { id, newName: proposedName }));
+          store.vms = await loadVms();
+          store.revealLibraryMac(upgraded.id);
+          await loadVmPrefs(upgraded.id);
+          void refreshSnapshotsForVm(upgraded.id, false);
+          await emit("vm-updated", { id: upgraded.id });
+          if (upgraded.shared_disk_warning) {
+            showToast(upgraded.shared_disk_warning, "error", 10000);
+          } else {
+            showToast(
+              `Created SheepStation OS 9.3 copy “${upgraded.name}”. Your original Mac is untouched.`,
+              "success",
+              8000,
+            );
+          }
+          store.requestRender();
+        } catch (err) {
+          showToast(`Failed to clone and upgrade: ${errorMessage(err)}`, "error", 10000);
+        }
+        return true;
+      }
 
       case "mark-installed":
         if (id) {
