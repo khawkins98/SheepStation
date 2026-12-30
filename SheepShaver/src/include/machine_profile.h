@@ -109,6 +109,10 @@ struct MachineConfig {
 	char disk_iso_path[1024];
 	bool guest_agent_armed;
 	char guest_agent_nonce[33];
+	// Default-off #323 experimental MPC7400 Thermal Assist Unit (TAU) switch
+	// and controlled synthetic junction temperature (0..127 C, default 45 C).
+	bool experimental_tau;
+	uint8_t experimental_tau_temp_c;
 };
 
 // Pure helpers + latched accessors for ATA/ATAPI and OF-CI config switches.
@@ -423,6 +427,19 @@ extern void MachineGuestAgentResolve(const char *env_arm,
                                      char out_nonce[33]);
 extern bool MachineGuestAgentArmed(void);
 extern const char *MachineGuestAgentNonce(void);
+
+// Default-off #323 experimental MPC7400 Thermal Assist Unit (TAU).
+// kMachineExperimentalTauDefaultTempC is a documented synthetic die temperature
+// (not a calibrated hardware reading); NS_EXPERIMENTAL_TAU_TEMP_C overrides it
+// within 0..127 C at MachineConfigResolve() / MachineConfigInit() time.
+static const uint8_t kMachineExperimentalTauDefaultTempC = 45u;
+static const uint8_t kMachineExperimentalTauMaxTempC     = 127u;
+extern bool MachineExperimentalTauParse(const char *env_value,
+                                        const char **warning);
+extern uint8_t MachineExperimentalTauTempParse(const char *env_value,
+                                               const char **warning);
+extern bool MachineExperimentalTauEnabled(void);
+extern uint8_t MachineExperimentalTauTempC(void);
 
 // M11: framebuffer aperture state (set by main_unix.cpp at init time).
 // ns_m11_fb:        NS_M11_FB=1 gate is active.

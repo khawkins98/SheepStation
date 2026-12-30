@@ -14840,7 +14840,7 @@ void powerpc_cpu::execute_mtmsr(uint32 opcode)
 bool powerpc_cpu::represent_msr_irq(uint32 old_msr, uint32 new_msr, MsrIrqSite site)
 {
 	if (!MachineProfileIsNewWorld() || !ns_vclk_active() ||
-	    !ExcEdgeReRaise(old_msr, new_msr, ExcAsyncPending()))
+	    !ExcEdgeReRaise(old_msr, new_msr, ExcAsyncPending() || tau_async_pending()))
 		return false;
 
 	/* M8 slot-4 consumption Task A (NS_NW_IRQ_CONSUME, default OFF):
@@ -15157,6 +15157,21 @@ void powerpc_cpu::execute_mfspr(uint32 opcode)
 		if (ns_stub_on()) ns_stub_mfspr[ns_stub_phase][spr & 1023]++;
 		break;
 	}
+	case powerpc_registers::SPR_THRM1:
+	case powerpc_registers::SPR_THRM2:
+	case powerpc_registers::SPR_THRM3:
+		// #323: Read ONLY resolved MachineConfig (never getenv per instruction).
+		// Switch OFF retains exact legacy read-0 + ns_ct_spr behaviour.
+		if (CurrentMachineConfig().experimental_tau) {
+			d = (spr == powerpc_registers::SPR_THRM3)
+				? regs().thrm3
+				: tau_read_thrm((int)(spr - powerpc_registers::SPR_THRM1));
+			break;
+		}
+		d = 0;
+		if (ns_stub_on()) ns_stub_mfspr[ns_stub_phase][spr & 1023]++;
+		ns_ct_spr(0, spr, pc());
+		break;
 	case powerpc_registers::SPR_HID0:	/* stored state, see ns_hid0_model_armed */
 		if (ns_hid0_model_armed()) {
 			d = regs().hid0;
@@ -15446,6 +15461,21 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 			break;
 		}
 		if (ns_stub_on()) ns_stub_mtspr[ns_stub_phase][spr & 1023]++;
+		break;
+	case powerpc_registers::SPR_THRM1:
+	case powerpc_registers::SPR_THRM2:
+	case powerpc_registers::SPR_THRM3:
+		// #323: Read ONLY resolved MachineConfig (never getenv per instruction).
+		// Switch OFF retains exact legacy drop-write + ns_ct_spr behaviour.
+		if (CurrentMachineConfig().experimental_tau) {
+			if (spr == powerpc_registers::SPR_THRM3)
+				tau_write_thrm3(s);
+			else
+				tau_write_thrm((int)(spr - powerpc_registers::SPR_THRM1), s);
+			break;
+		}
+		if (ns_stub_on()) ns_stub_mtspr[ns_stub_phase][spr & 1023]++;
+		ns_ct_spr(1, spr, pc());
 		break;
 	case powerpc_registers::SPR_HID0:	/* stored state only, see ns_hid0_model_armed */
 		if (ns_hid0_model_armed()) {

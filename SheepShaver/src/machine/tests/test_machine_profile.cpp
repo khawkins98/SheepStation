@@ -1113,6 +1113,7 @@ int main()
 		MachineConfigInputs base_in = { "newworld", lookup_list, (void *)empty_env, NULL, "desktop", NULL };
 		MachineConfig def_cfg = MachineConfigResolve(base_in, &cw);
 		CHECK(cw == NULL && def_cfg.capability == MACHINE_CAPABILITY_FAITHFUL);
+		CHECK(!def_cfg.experimental_tau);
 
 		MachineConfigInputs enh_desktop_in = { "newworld", lookup_list, (void *)empty_env, NULL, "desktop", "enhanced" };
 		MachineConfig enh_desktop = MachineConfigResolve(enh_desktop_in, &cw);
@@ -1125,6 +1126,7 @@ int main()
 		CHECK(!enh_desktop.ati_r100_identity && !enh_desktop.ati_rage128ps_identity);
 		CHECK(!enh_desktop.sheepstation_display && enh_desktop.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
 		CHECK(!enh_desktop.guest_agent_armed);
+		CHECK(!enh_desktop.experimental_tau);
 
 		MachineConfigInputs enh_laptop_in = { "newworld", lookup_list, (void *)empty_env, NULL, "laptop", "enhanced" };
 		MachineConfig enh_laptop = MachineConfigResolve(enh_laptop_in, &cw);
@@ -1136,6 +1138,128 @@ int main()
 		MachineConfig nc_enh = MachineConfigResolve(nc_enh_in, &cw);
 		CHECK(cw != NULL && nc_enh.profile == MACHINE_NEWCLASSIC);
 		CHECK(nc_enh.capability == MACHINE_CAPABILITY_FAITHFUL);
+	}
+
+	// --- #323: Experimental MPC7400 TAU switch & synthetic temperature resolution ---
+	{
+		struct LocalEnv { const char *k; const char *v; };
+		auto lookup_list = [](const char *name, void *opaque) -> const char * {
+			const LocalEnv *items = (const LocalEnv *)opaque;
+			for (int i = 0; items[i].k; ++i)
+				if (strcmp(items[i].k, name) == 0)
+					return items[i].v;
+			return NULL;
+		};
+		const char *w = NULL;
+
+		// Default-off across paravirtual, newworld, and newclassic; default synthetic temp = 45 C.
+		for (const char *prof : { "paravirtual", "newworld", "newclassic" }) {
+			const LocalEnv empty_env[] = { {NULL, NULL} };
+			MachineConfigInputs in = {};
+			in.machine_pref = prof;
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)empty_env;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.experimental_tau == false);
+			CHECK(c.experimental_tau_temp_c == kMachineExperimentalTauDefaultTempC);
+			CHECK(c.experimental_tau_temp_c == 45u);
+		}
+
+		// Explicit NS_EXPERIMENTAL_TAU=1 enables it; off spellings disable without warning.
+		{
+			const LocalEnv on_env[] = {
+				{"NS_EXPERIMENTAL_TAU", "1"},
+				{"NS_EXPERIMENTAL_TAU_TEMP_C", "60"},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)on_env;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.experimental_tau == true);
+			CHECK(c.experimental_tau_temp_c == 60u);
+		}
+
+		for (const char *off_val : { "0", "off", "false", "no", "" }) {
+			const LocalEnv off_env[] = {
+				{"NS_EXPERIMENTAL_TAU", off_val},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)off_env;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.experimental_tau == false);
+		}
+
+		// Unknown NS_EXPERIMENTAL_TAU values force off with a warning.
+		for (const char *bad_tau : { "true", "on", "yes", "bogus" }) {
+			const LocalEnv bad_env[] = {
+				{"NS_EXPERIMENTAL_TAU", bad_tau},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)bad_env;
+			w = NULL;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w != NULL);
+			CHECK(c.experimental_tau == false);
+		}
+
+		// Boundary temperatures 0 and 127 succeed cleanly; out-of-range/malformed fall back to 45 with warning.
+		for (const char *valid_t : { "0", "45", "60", "127" }) {
+			const LocalEnv t_env[] = {
+				{"NS_EXPERIMENTAL_TAU", "1"},
+				{"NS_EXPERIMENTAL_TAU_TEMP_C", valid_t},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)t_env;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.experimental_tau == true);
+			CHECK(c.experimental_tau_temp_c == (uint8_t)strtoul(valid_t, NULL, 10));
+		}
+		for (const char *bad_t : { "-1", "128", "999", "45C", "abc", "+45" }) {
+			const LocalEnv t_env[] = {
+				{"NS_EXPERIMENTAL_TAU", "1"},
+				{"NS_EXPERIMENTAL_TAU_TEMP_C", bad_t},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)t_env;
+			w = NULL;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w != NULL);
+			CHECK(c.experimental_tau_temp_c == kMachineExperimentalTauDefaultTempC);
+		}
+
+		// Standalone accessors honor env.
+		unsetenv("NS_EXPERIMENTAL_TAU");
+		unsetenv("NS_EXPERIMENTAL_TAU_TEMP_C");
+		CHECK(MachineExperimentalTauEnabled() == false);
+		CHECK(MachineExperimentalTauTempC() == 45u);
+		setenv("NS_EXPERIMENTAL_TAU", "1", 1);
+		setenv("NS_EXPERIMENTAL_TAU_TEMP_C", "60", 1);
+		CHECK(MachineExperimentalTauEnabled() == true);
+		CHECK(MachineExperimentalTauTempC() == 60u);
+		unsetenv("NS_EXPERIMENTAL_TAU");
+		unsetenv("NS_EXPERIMENTAL_TAU_TEMP_C");
 	}
 
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);

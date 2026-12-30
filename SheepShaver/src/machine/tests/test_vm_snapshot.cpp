@@ -6,6 +6,7 @@
  */
 
 #include "vm_snapshot.h"
+#include "machine_profile.h"
 #include "device_state_codec.h"
 #include "dev_ata.h"
 #include "dev_awacs.h"
@@ -1478,6 +1479,26 @@ void TestGraphicsAdapterAndCapabilityCompat()
 	std::printf("  PASS test_graphics_adapter_and_capability_compat\n");
 }
 
+void TestExperimentalTauPolicy()
+{
+	unsetenv("NS_EXPERIMENTAL_TAU");
+	CHECK(MachineExperimentalTauEnabled() == false);
+
+	// Enabling TAU policy via env is visible to snapshot runtime guards even
+	// before MachineConfigInit().
+	setenv("NS_EXPERIMENTAL_TAU", "1", 1);
+	CHECK(MachineExperimentalTauEnabled() == true);
+
+	setenv("NS_EXPERIMENTAL_TAU", "0", 1);
+	CHECK(MachineExperimentalTauEnabled() == false);
+
+	unsetenv("NS_EXPERIMENTAL_TAU");
+	CHECK(MachineExperimentalTauEnabled() == false);
+
+	++g_passed;
+	std::printf("  PASS test_experimental_tau_policy\n");
+}
+
 void TestMachineCapabilityCompat()
 {
 	using namespace vm_snapshot;
@@ -1588,6 +1609,7 @@ int main()
 	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
 	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
 	TestGraphicsAdapterAndCapabilityCompat();
+	TestExperimentalTauPolicy();
 	TestMachineCapabilityCompat();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
