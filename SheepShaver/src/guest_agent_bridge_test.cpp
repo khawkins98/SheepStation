@@ -1432,6 +1432,7 @@ void test_read_request() {
 		"{}", "{\"path\":\"\"}", "{\"path\":\"NoDisk\"}", "{\"path\":\":Partial\"}", "{\"path\":\"/etc/passwd\"}",
 		"{\"path\":\"/a:b\"}", "{\"path\":\"HD:a\\nb\"}", "{\"path\":\"HD:\\u0000\"}", "{\"path\":\"HD:\xe6\xbc\xa2\"}",
 		"{\"path\":\"" + long_path + "\"}", "{\"path\":\"HD:\",\"fork\":\"both\"}",
+		"{\"path\":\"HD:\",\"encoding\":\"text\"}", "{\"path\":\"HD:\",\"encoding\":\"base64\",\"encoding\":\"base64\"}",
 		"{\"path\":\"HD:\",\"offset\":-1}", "{\"path\":\"HD:\",\"offset\":2147483648}",
 		"{\"path\":\"HD:\",\"limit\":0}", "{\"path\":\"HD:\",\"limit\":65537}",
 		"{\"path\":\"HD:\",\"name\":\"x\"}", "{\"path\":\"HD:\",\"text\":\"x\"}", "{\"path\":\"HD:\",\"path\":\"HD:\"}",
@@ -1468,6 +1469,10 @@ void test_read_file_reply() {
 	r = answer_read("{\"path\":\"HD:a\",\"fork\":\"resource\",\"limit\":2}", read_header(2, 20, 3) + "ab");
 	assert(has(r, "\"total\":3,\"next_offset\":2,\"eof\":false,\"data_base64\":\"YWI=\""));
 	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 1, 0) + "\x01"), "\"data_base64\":\"AQ==\""));
+	/* Text as bytes if the client asks, so that it gets the CR. The next request is on its own. */
+	r = answer_read("{\"path\":\"HD:a\",\"encoding\":\"base64\"}", read_header(2, 3, 0) + "a\rb");
+	assert(has(r, "\"eof\":true,\"data_base64\":\"YQ1i\"}"));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 3, 0) + "a\rb"), "\"text\":\"a\\nb\""));
 	std::string odd = read_header(2, 0, 0);
 	odd[1] = 1;
 	odd[4] = 0x01;

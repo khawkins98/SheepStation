@@ -453,6 +453,8 @@ struct ParsedAgentRequest {
 	/* Whole content of a long request; the packet holds its first bytes. */
 	std::vector<uint8_t> content;
 	std::string cancel_nonce;
+	/* The client wants bytes, not text. Only for the reply; the agent is not told. */
+	bool base64 = false;
 };
 
 /* Verbs from #353 on: requests and replies in parts, and work that can be stopped. */
@@ -512,7 +514,8 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	std::string text, request_nonce;
 	int64_t work_ms = 0, reply_bytes = 0, ignore_stop = 0, exit_agent = 0;
 	bool has_path = false, has_fork = false, has_offset = false, has_limit = false;
-	std::string path, fork;
+	bool has_encoding = false;
+	std::string path, fork, encoding;
 	int64_t read_offset = 0, read_limit = NS_GA_READ_DEFAULT_LEN;
 
 	if (!jp.consume('}')) {
@@ -596,6 +599,9 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 						} else if (akey == "fork") {
 							if (has_fork || !jp.parse_string(&fork) || (fork != "data" && fork != "resource")) { *err_detail = "invalid args.fork"; return false; }
 							has_fork = true;
+						} else if (akey == "encoding") {
+							if (has_encoding || !jp.parse_string(&encoding) || encoding != "base64") { *err_detail = "invalid args.encoding"; return false; }
+							has_encoding = true;
 						} else if (akey == "offset") {
 							if (has_offset || !jp.parse_int64(&read_offset) || read_offset < 0 || read_offset > 0x7fffffff) { *err_detail = "invalid args.offset"; return false; }
 							has_offset = true;
@@ -657,7 +663,7 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	const bool has_old_args = has_kind || has_name || has_creator || has_hfs_path || has_app_name ||
 	                          has_app_creator || has_max_windows;
 	const bool has_test_args = has_text || has_work_ms || has_reply_bytes || has_ignore_stop || has_exit;
-	const bool has_read_args = has_path || has_fork || has_offset || has_limit;
+	const bool has_read_args = has_path || has_fork || has_offset || has_limit || has_encoding;
 	if ((has_test_args && verb != "test_work") || (has_read_args && verb != "read") || (has_request && verb != "cancel")) {
 		*err_detail = "unknown args field";
 		return false;
@@ -683,6 +689,7 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 		}
 		out->verb = NS_GA_VERB_READ;
 		out->verb_name = "read";
+		out->base64 = has_encoding;
 		out->flags = fork == "resource" ? NS_GA_READ_RESOURCE_FORK : NS_GA_READ_DATA_FORK;
 		write_be32(out->content, static_cast<uint32_t>(read_offset));
 		write_be32(out->content, static_cast<uint32_t>(read_limit));
@@ -960,7 +967,7 @@ std::string page_json(uint64_t total, uint64_t next, bool eof, uint32_t last) {
 /* Header: kind (1 folder, 2 file), alias flag, two zero bytes, type, creator, data fork size or number
  * of items, resource fork size, modification date. Then the bytes asked for, or folder entries:
  * kind (0 file, 1 folder, 2 alias), name length, type, creator, both sizes, date, name. */
-bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags,
+bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags, bool base64,
                       const std::vector<uint8_t> &reply, std::string *out, std::string *err) {
 	const uint32_t offset = read_be32(request.data());
 	const uint32_t limit = read_be32(request.data() + 4);
@@ -985,7 +992,7 @@ bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags,
 		       ",\"resource_size\":" + std::to_string(size_b) + modified + "," +
 		       page_json(total, static_cast<uint64_t>(offset) + body, body == left,
 		                 NS_GA_READ_LAST_BYTE) + "," +
-		       contents_json(p + NS_GA_READ_HEADER_LEN, body, flags == NS_GA_READ_DATA_FORK) + "}";
+		       contents_json(p + NS_GA_READ_HEADER_LEN, body, flags == NS_GA_READ_DATA_FORK && !base64) + "}";
 		return true;
 	}
 
@@ -1018,10 +1025,10 @@ bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags,
 
 /* The long reply of a verb as JSON. The bytes are the guest's, so check every one that has a
  * meaning before using it. */
-bool parse_long_reply(NsGaVerbId verb, const std::vector<uint8_t> &request, uint16_t flags,
+bool parse_long_reply(NsGaVerbId verb, const std::vector<uint8_t> &request, uint16_t flags, bool base64,
                       const std::vector<uint8_t> &reply, std::string *out, std::string *err) {
 	if (verb == NS_GA_VERB_READ)
-		return parse_read_reply(request, flags, reply, out, err);
+		return parse_read_reply(request, flags, base64, reply, out, err);
 	*out = "{\"total\":" + std::to_string(reply.size()) + "," +
 	       contents_json(reply.data(), reply.size(), true) + "}";
 	return true;
@@ -1148,6 +1155,7 @@ struct BridgeState {
 	NsGaVerbId active_verb = NS_GA_VERB_NONE;
 	std::string active_verb_name;
 	uint16_t active_flags = 0;
+	bool active_base64 = false;
 	std::vector<uint8_t> active_packet;
 	std::string active_nonce;
 	std::vector<uint8_t> active_content;
@@ -1753,8 +1761,8 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			} else if (status_ok && oserr == 0) {
 				std::string result_json, parse_err;
 				if (!parse_long_reply(g_bridge.active_verb, g_bridge.active_content,
-				                      g_bridge.active_flags, g_bridge.reply_content,
-				                      &result_json, &parse_err)) {
+				                      g_bridge.active_flags, g_bridge.active_base64,
+				                      g_bridge.reply_content, &result_json, &parse_err)) {
 					complete_locked("refused", false, 0, "", parse_err);
 					return 1;
 				}
@@ -1922,6 +1930,7 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		g_bridge.active_verb = req.verb;
 		g_bridge.active_verb_name = req.verb_name;
 		g_bridge.active_flags = req.flags;
+		g_bridge.active_base64 = req.base64;
 		g_bridge.active_packet = std::move(req.packet);
 		g_bridge.active_nonce = echo_nonce;
 		g_bridge.active_content = std::move(req.content);
@@ -2008,6 +2017,7 @@ void ns_guest_agent_test_reset_all(void) {
 	g_bridge.active_verb = NS_GA_VERB_NONE;
 	g_bridge.active_verb_name.clear();
 	g_bridge.active_flags = 0;
+	g_bridge.active_base64 = false;
 	g_bridge.done_ok = false;
 	g_bridge.done_outcome.clear();
 	g_bridge.done_has_os_err = false;

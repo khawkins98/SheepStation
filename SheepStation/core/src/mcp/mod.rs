@@ -1615,7 +1615,7 @@ mod tests {
     /// A tool added without a permission, or missing from the permission table, fails here.
     #[test]
     fn every_tool_but_list_macs_needs_permission() {
-        let mut mac = ControlOnly::new(|_| {});
+        let mut mac = ControlOnly::new(|vm| vm.summary.guest_agent_armed = true);
         mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
         for cap in [McpCapability::ObserveUi, McpCapability::ShareScreen, McpCapability::ControlInput,
                     McpCapability::AgentVerbs, McpCapability::ReadFiles, McpCapability::Lifecycle] {
@@ -1624,7 +1624,9 @@ mod tests {
         let payload = list_tools_payload();
         for tool in payload["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
-            let reason = mac.call(name, &json!({}))["error"]["data"]["reason"].clone();
+            // Only this one looks at the call before it asks.
+            let args = if name == "agent_read" { json!({ "path": "HD:" }) } else { json!({}) };
+            let reason = mac.call(name, &args)["error"]["data"]["reason"].clone();
             let expected = if name == "list_macs" { Value::Null } else { json!("consent-denied") };
             assert_eq!(reason, expected, "{name}");
         }
@@ -2808,10 +2810,15 @@ mod tests {
             json!({ "path": format!("HD:{}", "x".repeat(253)) }), json!({ "path": "HD:", "fork": "both" }),
             json!({ "path": "HD:", "offset": -1 }), json!({ "path": "HD:", "offset": 2147483648u64 }),
             json!({ "path": "HD:", "limit": 0 }), json!({ "path": "HD:", "limit": 65537 }),
-            json!({ "path": "HD:", "limit": "9" }),
+            json!({ "path": "HD:", "limit": "9" }), json!({ "path": "HD:", "encoding": "text" }),
+            json!({ "path": "HD:", "dictionary": true }), json!({ "path": "HD:", "Hunter2": 5 }),
         ] {
-            assert_eq!(mac2.call("agent_read", &bad)["error"]["code"], -32602, "{bad}");
+            let got = mac2.call("agent_read", &bad);
+            assert_eq!(got["error"]["code"], -32602, "{bad}");
+            assert!(!got.to_string().contains("Hunter2"), "{got}");
         }
+        let log = mac2.rt.audit.query(&AuditQuery::default()).unwrap();
+        assert!(!format!("{log:?}").contains("Hunter2") && !format!("{log:?}").contains("dictionary"), "{log:?}");
         for mac in [&mac, &mac2] {
             assert!(mac.vm(|vm| vm.agent_requests.is_empty()));
         }
@@ -2830,6 +2837,11 @@ mod tests {
             assert_eq!(got["error"]["data"]["reason"], reason, "{got}");
             assert_eq!(got["error"]["data"]["os_err"], os_err);
             assert_eq!(got["error"]["data"]["content_trust"], "untrusted-guest-content");
+        }
+        // An engine that sends nothing to read must not pass for an empty file.
+        for odd in [json!({}), json!({ "result": {} }), json!({ "result": { "kind": "disk" } })] {
+            let mut mac = reader(move |_| Some(agent_reply("ok", odd.clone())));
+            assert_eq!(mac.call("agent_read", &json!({ "path": "HD:x" }))["error"]["data"]["reason"], "internal-error");
         }
         let mut old = reader(|_| Some(agent_reply("refused", json!({ "detail": "agent-outdated" }))));
         let got = old.call("agent_read", &json!({ "path": "HD:x" }));
@@ -2880,7 +2892,7 @@ mod tests {
                     .unwrap();
                 assert!(*count >= 2, "never cancelled");
                 // The guest was done before the cancel got there, so contents came back after all.
-                Some(agent_reply("ok", json!({ "result": { "text": "SECRET" }, "started": true, "stopped": true })))
+                Some(agent_reply("ok", json!({ "result": { "kind": "file", "text": "SECRET" }, "started": true, "stopped": true })))
             });
             *target.lock().unwrap() = Some((Arc::downgrade(&mac.rt), mac.client_id.clone()));
             let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
@@ -2930,11 +2942,187 @@ mod tests {
             let (rt, id) = hook.lock().unwrap().clone().unwrap();
             rt.upgrade().unwrap().pause_vm_control("mac-1");
             let _ = id;
-            Some(agent_reply("ok", json!({ "result": { "text": "SECRET" } })))
+            Some(agent_reply("ok", json!({ "result": { "kind": "file", "text": "SECRET" } })))
         });
         *target.lock().unwrap() = Some((Arc::downgrade(&mac.rt), mac.client_id.clone()));
         let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
         assert_eq!(got["error"]["data"]["reason"], "paused-by-user", "{got}");
+    }
+
+    /// Checking the session takes several engine calls, and the user can act during them.
+    #[test]
+    fn taking_control_back_just_after_a_read_drops_it() {
+        let cases: [(&str, fn(&McpRuntime, &str, &UnixStream)); 3] = [
+            ("paused-by-user", |rt, _, _| rt.pause_vm_control("mac-1")),
+            ("paused-by-user", |rt, _, _| rt.on_user_input("mac-1", None)),
+            ("consent-revoked", |rt, id, _| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ReadFiles).unwrap();
+            }),
+        ];
+        for (index, (reason, act)) in cases.into_iter().enumerate() {
+            let mut mac = reader(|_| None);
+            let (backend, act) = (Arc::downgrade(&mac.backend), Arc::new(mac.user_does(act)));
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request =
+                Some(Arc::new(move |_| {
+                    let backend = backend.upgrade().unwrap();
+                    backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_session_read = Some(act.clone());
+                    Some(agent_reply("ok", json!({ "result": { "kind": "file", "text": "SECRET" } })))
+                }));
+            let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+            assert!(mac.vm(|vm| vm.on_session_read.is_none()), "{index}: nobody acted");
+            assert_eq!(got["error"]["data"]["reason"], reason, "{index}: {got}");
+            assert!(!got.to_string().contains("SECRET"), "{index}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_read_can_ask_for_bytes() {
+        let mut mac = reader(|_| Some(agent_reply("ok", json!({ "result": { "kind": "file" } }))));
+        for args in [json!({ "path": "HD:x" }), json!({ "path": "HD:x", "encoding": "base64" })] {
+            assert!(mac.call("agent_read", &args)["result"].is_object());
+            let sent = mac.vm(|vm| vm.agent_requests.last().unwrap().args.clone().unwrap());
+            assert_eq!(sent.get("encoding"), args.get("encoding"));
+        }
+    }
+
+    /// Only the engine knows that the Mac restarted. An agent that restarted or a connection that
+    /// broke must not cost the client its session.
+    #[test]
+    fn only_a_restart_of_the_mac_ends_the_session_after_an_agent_request() {
+        let calls = [
+            ("agent_read", json!({ "path": "HD:x" })), ("agent_open", json!({ "kind": "app", "creator": "ttxt" })),
+            ("agent_quit", json!({ "name": "A" })), ("agent_activate", json!({ "name": "A" })),
+            ("agent_list_finder_windows", json!({})),
+        ];
+        for (tool, args) in calls {
+            for (outcome, started, reason, ends) in [
+                ("interrupted", true, "agent-interrupted", false),
+                // As `map_agent_rpc_err` reports a broken connection.
+                ("stale-session", false, "stale-session", false),
+                ("stale-session", true, "stale-session", true),
+            ] {
+                let mut mac = reader(move |_| {
+                    let more = if started { json!({ "started": true, "stopped": true }) } else { json!({}) };
+                    Some(agent_reply(outcome, more))
+                });
+                mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
+                mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+                let got = mac.call(tool, &args);
+                assert_eq!(got["error"]["data"]["reason"], reason, "{tool}: {got}");
+                let next = mac.call("get_vm_status", &json!({}));
+                assert_eq!(next["error"].is_object(), ends, "{tool} {outcome} {started}: {next}");
+            }
+        }
+    }
+
+    fn wait_for_prompt(mac: &ControlOnly) -> crate::mcp::consent::PendingConsentPrompt {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(p) = mac.rt.consent.pending_prompts().pop() { break p; }
+            assert!(std::time::Instant::now() < deadline, "nobody was asked");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn read_line(mac: &ControlOnly) -> String {
+        let mut line = String::new();
+        BufReader::new(mac.stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn the_user_is_not_asked_about_a_read_that_cannot_work() {
+        let ready = || ControlOnly::new(|vm| vm.summary.guest_agent_armed = true);
+        let mut off = ready();
+        off.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().summary.running = false;
+        let mut unarmed = ControlOnly::new(|_| {});
+        let mut bad = ready();
+        for (mac, args, reason) in [
+            (&mut off, json!({ "path": "HD:" }), "stale-session"),
+            (&mut unarmed, json!({ "path": "HD:" }), "refused"),
+            (&mut bad, json!({ "path": "/etc" }), "invalid-params"),
+        ] {
+            // Asking would block until the answer.
+            mac.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let got = mac.call("agent_read", &args);
+            assert_eq!(got["error"]["data"]["reason"], reason, "{got}");
+            assert!(mac.rt.consent.pending_prompts().is_empty());
+        }
+    }
+
+    /// The Mac ended between the look at it and the answer, but the prompt itself outlived that.
+    #[test]
+    fn an_answer_about_an_earlier_run_gives_no_grant() {
+        for decision in [ConsentDecision::AllowSession, ConsentDecision::DenySession, ConsentDecision::AllowAlways] {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.send("process_list", &json!({}));
+            let prompt = wait_for_prompt(&mac);
+            mac.rt.clients.clear_session_grants_for_vm("mac-1");
+            mac.rt.consent.respond(&prompt.request_id, decision).unwrap();
+            let line = read_line(&mac);
+            let status = mac.rt.clients.check_grant(&mac.client_id, "mac-1", McpCapability::ObserveUi);
+            if decision == ConsentDecision::AllowAlways {
+                assert!(line.contains("\"result\""), "{line}");
+                assert_eq!(status, GrantStatus::Allowed);
+            } else {
+                assert!(line.contains("stale-session"), "{line}");
+                assert_eq!(status, GrantStatus::PromptRequired);
+            }
+        }
+        // Another Mac's run does not matter.
+        let mut mac = ControlOnly::new(|_| {});
+        mac.send("process_list", &json!({}));
+        let prompt = wait_for_prompt(&mac);
+        mac.rt.clients.clear_session_grants_for_vm("mac-2");
+        mac.rt.consent.respond(&prompt.request_id, ConsentDecision::AllowSession).unwrap();
+        assert!(read_line(&mac).contains("\"result\""));
+    }
+
+    #[test]
+    fn every_end_of_a_run_counts_as_one() {
+        let mac = ControlOnly::new(|_| {});
+        for end in [
+            (|rt| rt.on_vm_stopped_or_restarted("mac-1")) as fn(&McpRuntime),
+            |rt| rt.on_vm_disabled("mac-1", true),
+        ] {
+            let run = mac.rt.clients.vm_run("mac-1");
+            end(&mac.rt);
+            assert_ne!(mac.rt.clients.vm_run("mac-1"), run);
+        }
+    }
+
+    #[test]
+    fn session_grants_are_listed_and_the_app_hears_of_them() {
+        let mut mac = ControlOnly::new(|_| {});
+        let heard = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = heard.clone();
+        mac.rt.control.set_on_change(move || { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
+        mac.send("process_list", &json!({}));
+        let prompt = wait_for_prompt(&mac);
+        let before = heard.load(std::sync::atomic::Ordering::SeqCst);
+        mac.rt.consent.respond(&prompt.request_id, ConsentDecision::AllowSession).unwrap();
+        assert!(read_line(&mac).contains("\"result\""));
+        assert!(heard.load(std::sync::atomic::Ordering::SeqCst) > before);
+        let listed = mac.rt.clients.session_grants(&mac.client_id);
+        assert_eq!(listed["mac-1"], [McpCapability::ObserveUi, McpCapability::ControlInput].into());
+        assert!(mac.rt.clients.session_grants("someone-else").is_empty());
+        for cap in [McpCapability::ObserveUi, McpCapability::ControlInput] {
+            mac.rt.revoke_client_grant(&mac.client_id, "mac-1", cap).unwrap();
+        }
+        assert!(mac.rt.clients.session_grants(&mac.client_id).is_empty());
+    }
+
+    #[test]
+    fn stop_control_ends_permission_to_read_files_only() {
+        let mac = reader(|_| None);
+        mac.rt.clients.record_decision(&mac.client_id, "mac-2", McpCapability::ReadFiles,
+            ConsentDecision::AllowSession).unwrap();
+        mac.rt.stop_vm_control("mac-1");
+        mac.rt.resume_vm_control("mac-1");
+        let status = |vm, cap| mac.rt.clients.check_grant(&mac.client_id, vm, cap);
+        assert_eq!(status("mac-1", McpCapability::ReadFiles), GrantStatus::PromptRequired);
+        assert_eq!(status("mac-1", McpCapability::ControlInput), GrantStatus::Allowed);
+        assert_eq!(status("mac-2", McpCapability::ReadFiles), GrantStatus::Allowed);
     }
 
     #[test]
@@ -5277,7 +5465,8 @@ mod tests {
         };
         let input = json!({ "vm_id": "mac-1", "x": 1, "y": 1 });
         let agent = json!({ "vm_id": "mac-1", "name": "SimpleText" });
-        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent)] {
+        let read = json!({ "vm_id": "mac-1", "path": "HD:" });
+        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent), ("agent_read", &read)] {
             let refused = call(name, args.clone());
             assert_eq!(refused["error"]["data"]["reason"], "input-observer-unavailable", "{refused}");
             assert_eq!(refused["error"]["data"]["retryable"], true);

@@ -51,6 +51,9 @@ pub enum GrantStatus {
     PromptRequired,
 }
 
+/// From `record_live_decision`: the run the user was asked about has ended.
+pub(super) const RUN_ENDED: &str = "run-ended";
+
 struct StoreInner {
     dir: PathBuf,
     clients: Vec<PairedClientRecord>,
@@ -58,6 +61,9 @@ struct StoreInner {
     session_grants: HashMap<(String, String), BTreeSet<McpCapability>>,
     /// In-memory "Deny This Session" grants: `(client_id, vm_id) -> set(cap)`.
     session_denies: HashMap<(String, String), BTreeSet<McpCapability>>,
+    /// Goes up whenever the session grants of a Mac end, so a late answer to a prompt cannot give one
+    /// to the next run.
+    runs: HashMap<String, u64>,
     /// Short per-session deny cooldown to stop prompt spam (`#160` D1 §6).
     deny_cooldowns: HashMap<(String, String, McpCapability), Instant>,
 }
@@ -100,6 +106,7 @@ impl ClientStore {
                 dir: dir.to_path_buf(),
                 clients,
                 session_grants: HashMap::new(),
+                runs: HashMap::new(),
                 session_denies: HashMap::new(),
                 deny_cooldowns: HashMap::new(),
             }),
@@ -232,8 +239,40 @@ impl ClientStore {
         Ok(())
     }
 
+    /// The "Allow This Session" grants of a client, by Mac.
+    pub fn session_grants(&self, client_id: &str) -> BTreeMap<String, BTreeSet<McpCapability>> {
+        self.inner.lock().map_or_else(
+            |_| BTreeMap::new(),
+            |guard| {
+                guard
+                    .session_grants
+                    .iter()
+                    .filter(|((client, _), caps)| client == client_id && !caps.is_empty())
+                    .map(|((_, vm_id), caps)| (vm_id.clone(), caps.clone()))
+                    .collect()
+            },
+        )
+    }
+
+    /// Withdraw one permission from every client for the rest of this session.
+    pub fn end_session_capability(&self, vm_id: &str, capability: McpCapability) {
+        if let Ok(mut guard) = self.inner.lock() {
+            for ((_, granted_vm), caps) in &mut guard.session_grants {
+                if granted_vm == vm_id {
+                    caps.remove(&capability);
+                }
+            }
+        }
+    }
+
+    pub(super) fn vm_run(&self, vm_id: &str) -> u64 {
+        self.inner.lock().map_or(0, |guard| guard.runs.get(vm_id).copied().unwrap_or(0))
+    }
+
+    /// Call when a run of the Mac ends or it is restarted in place.
     pub fn clear_session_grants_for_vm(&self, vm_id: &str) {
         if let Ok(mut guard) = self.inner.lock() {
+            *guard.runs.entry(vm_id.to_string()).or_default() += 1;
             guard.session_grants.retain(|(_, vid), _| vid != vm_id);
             guard.session_denies.retain(|(_, vid), _| vid != vm_id);
             guard.deny_cooldowns.retain(|(_, vid, _), _| vid != vm_id);
@@ -335,7 +374,7 @@ impl ClientStore {
         capability: McpCapability,
         decision: crate::mcp::consent::ConsentDecision,
     ) -> Result<(), String> {
-        self.record_live_decision(client_id, vm_id, capability, decision, &|| false)
+        self.record_live_decision(client_id, vm_id, capability, decision, self.vm_run(vm_id), &|| false)
     }
 
     pub(super) fn record_live_decision(
@@ -344,6 +383,7 @@ impl ClientStore {
         vm_id: &str,
         capability: McpCapability,
         decision: crate::mcp::consent::ConsentDecision,
+        run: u64,
         disconnected: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         use crate::mcp::consent::ConsentDecision;
@@ -355,6 +395,10 @@ impl ClientStore {
         // A waiter blocked behind pruning must not restore a deleted grant.
         if disconnected() {
             return Err("client-disconnected".into());
+        }
+        // Always Allow is for every run, so it does not matter which one was asked about.
+        if decision != ConsentDecision::AllowAlways && guard.runs.get(vm_id).copied().unwrap_or(0) != run {
+            return Err(RUN_ENDED.into());
         }
         let key = (client_id.to_string(), vm_id.to_string());
         let cd_key = (client_id.to_string(), vm_id.to_string(), capability);

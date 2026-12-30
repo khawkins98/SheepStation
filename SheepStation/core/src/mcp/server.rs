@@ -1236,13 +1236,13 @@ impl McpRuntime {
 
     pub fn on_vm_disabled(&self, vm_id: &str, any_other_enabled: bool) {
         self.consent.cancel_for_vm(vm_id);
+        self.clients.clear_session_grants_for_vm(vm_id);
         self.halt_vm_control(vm_id, self.cleanup_grace, ControlCoordinator::stop_vm_control);
         if let Ok(guard) = self.server.lock() {
             if let Some(ref handle) = *guard {
                 handle.close_vm(vm_id);
             }
         }
-        self.clients.clear_session_grants_for_vm(vm_id);
         if !any_other_enabled {
             let _ = self.sync_listener(false);
         }
@@ -1255,6 +1255,8 @@ impl McpRuntime {
         self.consent.cancel_for_vm(vm_id);
         self.clients.clear_session_grants_for_vm(vm_id);
         self.halt_vm_control(vm_id, self.cleanup_grace, ControlCoordinator::stop_vm_control);
+        // The app lists session grants, and these are gone.
+        self.control.notify_change();
     }
 
     /// Cancel, release and redraw on another thread, waiting at most `grace`. Callers include the
@@ -1295,8 +1297,10 @@ impl McpRuntime {
     }
 
     /// The user's Stop Control. Leaves the Mac paused until `resume_vm_control` or the end of
-    /// the run, so a client that still holds a grant cannot resume by reconnecting.
+    /// the run, so a client that still holds a grant cannot resume by reconnecting. Permission to
+    /// read files ends here and must be given again: stopping withdraws it, unlike the others.
     pub fn stop_vm_control(&self, vm_id: &str) -> bool {
+        self.clients.end_session_capability(vm_id, McpCapability::ReadFiles);
         let stopped = self.halt_vm_control(vm_id, self.cleanup_grace, ControlCoordinator::stop_and_pause);
         if let Ok(guard) = self.server.lock() {
             if let Some(ref handle) = *guard {

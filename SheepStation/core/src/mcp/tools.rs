@@ -8,7 +8,7 @@ use crate::driver::observe::{
     control_effect, menu_effect, popup_effect, Condition, Effect, Judgement,
 };
 use crate::mcp::audit::{summarize_tool_args, AuditSink};
-use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
+use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus, RUN_ENDED};
 use crate::mcp::capture::{capture_reply, CaptureOptions};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PendingCleanup, PressedInputState, ReleasePoint};
@@ -193,7 +193,7 @@ pub trait McpBackend: Send + Sync {
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError>;
     fn sync_chrome_indicator(&self, vm_id: &str);
-    /// Checked before `control_input` and `agent_verbs` tools start. Backends must also check it
+    /// Checked before `control_input`, `agent_verbs` and `read_files` tools start. Backends must also check it
     /// in the calls that send input, because the observer can be lost part way through a tool.
     fn input_observer_ready(&self, _vm_id: &str) -> Result<(), ToolError> {
         Ok(())
@@ -950,7 +950,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "agent_read",
-            "description": "[guest-cooperative; setup/convenience only, never a verdict] List a folder or read a file on the Mac's own disks through the Guest Agent. path is a full Mac OS path: 'Disk:', 'Disk:Folder:' or 'Disk:Folder:File'. A folder gives result.entries. A file gives result.text, read as Mac Roman with line breaks as LF, or result.data_base64 if it is not plain text; the resource fork is always data_base64. If eof is false, call again with offset = next_offset. If modified changes between pages, start again. limit counts bytes (default 16384) or folder entries (at most 200). An alias is reported, not followed. Shared Folders, file servers and non-Mac disks are refused.",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] List a folder or read a file on the Mac's own disks through the Guest Agent. path is a full Mac OS path: 'Disk:', 'Disk:Folder:' or 'Disk:Folder:File'. A folder gives result.entries. A file gives result.text, read as Mac Roman with line breaks as LF, or result.data_base64 if it is not plain text; the resource fork is always data_base64. This is decided for each page, so one file can switch between them, and text no longer shows which line breaks the file has: use encoding 'base64' to get the exact bytes throughout. If eof is false, call again with offset = next_offset; if that is null, truncated says why the rest cannot be read. If modified changes between pages, start again. limit counts bytes (default 16384) or folder entries (at most 200). An alias is reported, not followed. Shared Folders, file servers and non-Mac disks are refused.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -958,7 +958,8 @@ pub fn list_tools_payload() -> Value {
                     "path": { "type": "string" },
                     "fork": { "type": "string", "enum": ["data", "resource"] },
                     "offset": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 65536 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 65536 },
+                    "encoding": { "type": "string", "enum": ["base64"] }
                 },
                 "required": ["vm_id", "path"]
             }
@@ -1085,6 +1086,8 @@ pub fn dispatch_tool_call(
         if meta.requires_vm_id {
             let vm_id = vm_id_arg
                 .ok_or_else(|| ToolError::invalid_params("Missing required parameter 'vm_id'"))?;
+            // Before the summary, so that a Mac it calls running has not stopped since.
+            let run = services.clients.vm_run(vm_id);
             let summary = services.backend.get_mac_summary(vm_id)?;
             vm_id_for_audit = summary.vm_id.clone();
             vm_name_for_audit = summary.name.clone();
@@ -1112,8 +1115,17 @@ pub fn dispatch_tool_call(
                 effective_tier = McpCapabilityTier::HostInitiatedGuestQuery;
             }
             let verify = verify?;
+            if meta.name == "agent_read" {
+                // Do not ask the user about a call that cannot work. Without permission this tells
+                // a client no more than `list_macs` does.
+                build_agent_read_request(arguments)?;
+                if !summary.running {
+                    return Err(ToolError::stale("stale-session", "Mac is not running"));
+                }
+                check_agent_armed(&summary)?;
+            }
             for &cap in &capabilities {
-                ensure_consent(services, client, &summary, cap, disconnected)?;
+                ensure_consent(services, client, &summary, run, cap, disconnected)?;
             }
             check_connection(disconnected)?;
             let reply = execute_mac_tool(
@@ -1131,8 +1143,9 @@ pub fn dispatch_tool_call(
                     granted => granted?,
                 }
             }
-            if meta.capability == Some(McpCapability::ShareScreen) {
-                check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
+            // Nor if they took control back after it was read.
+            if let Some(cap @ (McpCapability::ShareScreen | McpCapability::ReadFiles)) = meta.capability {
+                check_not_paused(services, vm_id, cap)?;
             }
             Ok(reply)
         } else {
@@ -1168,6 +1181,7 @@ fn ensure_consent(
     services: &ToolServices,
     client: &AuthenticatedClient,
     summary: &MacSummary,
+    run: u64,
     capability: McpCapability,
     disconnected: &dyn Fn() -> bool,
 ) -> Result<(), ToolError> {
@@ -1208,8 +1222,17 @@ fn ensure_consent(
                         &summary.vm_id,
                         capability,
                         decision,
+                        run,
                         disconnected,
-                    ).map_err(ToolError::internal)?;
+                    ).map_err(|err| match err.as_str() {
+                        RUN_ENDED => ToolError::stale(
+                            "stale-session",
+                            "The Mac stopped or restarted before permission was given",
+                        ),
+                        _ => ToolError::internal(err),
+                    })?;
+                    // The app lists session grants.
+                    services.control.notify_change();
                     match decision {
                         ConsentDecision::AllowSession | ConsentDecision::AllowAlways => Ok(()),
                         ConsentDecision::Deny | ConsentDecision::DenySession => Err(ToolError::new(
@@ -2734,24 +2757,11 @@ fn execute_mac_tool(
             check_agent_armed(summary)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             may_act()?;
-            let raw_reply = match services.backend.agent_request(vm_id, &req) {
-                Ok(r) => r,
-                Err(err) => {
-                    if err.code == MCP_ERR_STALE_SESSION {
-                        session.invalidate_vm(vm_id);
-                    }
-                    return Err(err);
-                }
-            };
-            let reply = match map_guest_agent_reply(raw_reply) {
-                Ok(r) => r,
-                Err(err) => {
-                    if err.code == MCP_ERR_STALE_SESSION {
-                        session.invalidate_vm(vm_id);
-                    }
-                    return Err(err);
-                }
-            };
+            let reply = services
+                .backend
+                .agent_request(vm_id, &req)
+                .and_then(map_guest_agent_reply)
+                .inspect_err(|err| invalidate_if_over(session, vm_id, err))?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let scrubbed_result = reply.result.as_ref().map(sanitize_json_value);
             let scrubbed_detail = scrub_host_paths(&reply.detail);
@@ -2769,15 +2779,11 @@ fn execute_mac_tool(
         }
         "agent_read" => {
             let req = build_agent_read_request(arguments)?;
-            check_agent_armed(summary)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             may_act()?;
-            let reply = agent_request_while_allowed(&*services.backend, vm_id, req, &may_act)
-                .and_then(map_agent_read_reply);
-            if reply.as_ref().is_err_and(|err| err.code == MCP_ERR_STALE_SESSION) {
-                session.invalidate_vm(vm_id);
-            }
-            let contents = reply?;
+            let contents = agent_request_while_allowed(&*services.backend, vm_id, req, &may_act)
+                .and_then(map_agent_read_reply)
+                .inspect_err(|err| invalidate_if_over(session, vm_id, err))?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             Ok(text_tool_result(&mark_guest_content(json!({
                 "ok": true,
@@ -2926,7 +2932,24 @@ fn check_agent_armed(summary: &MacSummary) -> Result<(), ToolError> {
     .with_agent_outcome("refused", None))
 }
 
+/// End the client's session with this Mac if the engine said that it is over, after a restart or a
+/// restore. Its answers always have `started`. A lost connection gives the same error code but
+/// proves nothing, and the next call compares sessions anyway.
+fn invalidate_if_over(session: &ClientSessionState, vm_id: &str, err: &ToolError) {
+    let from_engine = err.data.as_ref().is_some_and(|data| data.contains_key("started"));
+    if err.code == MCP_ERR_STALE_SESSION && from_engine {
+        session.invalidate_vm(vm_id);
+    }
+}
+
 fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, ToolError> {
+    // A misspelt offset would read from the start again. The name may be private, so leave it out.
+    let known = ["vm_id", "path", "fork", "offset", "limit", "encoding"];
+    if arguments.as_object().is_some_and(|args| args.keys().any(|key| !known.contains(&key.as_str()))) {
+        return Err(ToolError::invalid_params(
+            "Unknown argument; agent_read takes vm_id, path, fork, offset, limit and encoding",
+        ));
+    }
     // Not trimmed: a Mac file name may begin or end with a space.
     let path = arguments.get("path").and_then(Value::as_str)
         .ok_or_else(|| ToolError::invalid_params("Parameter 'path' must be a string"))?;
@@ -2934,13 +2957,18 @@ fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, Tool
         || path.chars().count() > 255 || path.chars().any(char::is_control)
     {
         return Err(ToolError::invalid_params(
-            "Parameter 'path' must be a full Mac OS path that starts with the disk name, such as 'Macintosh HD:Folder:File', of at most 255 characters",
+            "Parameter 'path' must be a full Mac OS path that starts with the disk name, such as 'Macintosh HD:Folder:File', of at most 255 characters. Names with control characters, such as 'Icon\\r', cannot be read",
         ));
     }
     let resource_fork = match optional_nonempty_str(arguments, "fork")? {
         None | Some("data") => false,
         Some("resource") => true,
         Some(_) => return Err(ToolError::invalid_params("Parameter 'fork' must be 'data' or 'resource'")),
+    };
+    let base64 = match optional_nonempty_str(arguments, "encoding")? {
+        None => false,
+        Some("base64") => true,
+        Some(_) => return Err(ToolError::invalid_params("Parameter 'encoding' can only be 'base64'")),
     };
     let number = |key: &str, least: u64, most: u64| match arguments.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -2954,7 +2982,7 @@ fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, Tool
     };
     let offset = number("offset", 0, i32::MAX as u64)?.unwrap_or(0);
     let limit = number("limit", 1, 65_536)?;
-    Ok(GuestAgentRequest::read(path, resource_fork, offset, limit).with_timeout_ms(AGENT_READ_TIMEOUT_MS))
+    Ok(GuestAgentRequest::read(path, resource_fork, offset, limit, base64).with_timeout_ms(AGENT_READ_TIMEOUT_MS))
 }
 
 /// Long enough for a slow disc. The user can stop it at any time.
@@ -3018,7 +3046,11 @@ fn agent_request_while_allowed(
 fn map_agent_read_reply(mut reply: GuestAgentReply) -> Result<Value, ToolError> {
     let contents = reply.result.take();
     let mut err = match map_guest_agent_reply(reply) {
-        Ok(_) => return contents.ok_or_else(|| ToolError::internal("The Guest Agent sent no result")),
+        Ok(_) => {
+            return contents
+                .filter(|c| matches!(c["kind"].as_str(), Some("file" | "folder")))
+                .ok_or_else(|| ToolError::internal("The engine sent no file or folder"))
+        }
         Err(err) => err,
     };
     if err.reason == "guest-error" {

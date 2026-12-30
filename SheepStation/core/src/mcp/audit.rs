@@ -277,7 +277,7 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         Some("wait_for") => Some(&["vm_id", "condition", "timeout_ms"]),
         // Only what was asked for, never what was read. Whether paths belong here is still open
         // (#353, decision 6); agent_open logs them too.
-        Some("agent_read") => Some(&["vm_id", "path", "fork", "offset", "limit"]),
+        Some("agent_read") => Some(&["vm_id", "path", "fork", "offset", "limit", "encoding"]),
         _ => None,
     };
     if let Some(shown) = shown {
@@ -290,12 +290,13 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
             "condition" => v.as_str().is_some_and(|c| Condition::NAMES.contains(&c)),
             "timeout_ms" | "offset" | "limit" => v.is_u64(),
             "fork" => matches!(v.as_str(), Some("data" | "resource")),
+            "encoding" => v == "base64",
             "verify" => v.is_boolean(),
             _ => v.is_string(),
         };
         let kept = map.iter().filter_map(|(k, v)| match k.as_str() {
             key if shown.contains(&key) && well_formed(key, v) => Some((k.clone(), v.clone())),
-            key if hidden.contains(&key) => Some((k.clone(), "<redacted>".into())),
+            key if hidden.contains(&key) && known_tool != Some("agent_read") => Some((k.clone(), "<redacted>".into())),
             // Perhaps a misspelt one of these.
             _ => None,
         });
@@ -716,14 +717,17 @@ mod tests {
     fn a_read_logs_a_fixed_list_of_arguments() {
         let good = summarize_tool_args(Some("agent_read"), &serde_json::json!({
             "vm_id": "mac-1", "path": "HD:Note", "fork": "data", "offset": 5, "limit": 9,
+            "encoding": "base64",
         }));
-        for shown in ["mac-1", "HD:Note", "\"fork\":\"data\"", "\"offset\":5", "\"limit\":9"] {
+        for shown in ["mac-1", "HD:Note", "\"fork\":\"data\"", "\"offset\":5", "\"limit\":9", "\"encoding\":\"base64\""] {
             assert!(good.contains(shown), "{shown}: {good}");
         }
         let odd = summarize_tool_args(Some("agent_read"), &serde_json::json!({
             "vm_id": "mac-1", "fork": "hunter2", "offset": "hunter2", "limit": ["hunter2"],
             "path": { "hunter2": "hunter2" }, "patth": "hunter2", "hunter2": 1, "note": "hunter2",
+            "title": "x", "choice": "x", "encoding": "hunter2",
         }));
+        assert!(!odd.contains("title") && !odd.contains("choice"), "{odd}");
         assert!(!odd.contains("hunter2") && odd.contains("mac-1"), "{odd}");
     }
 

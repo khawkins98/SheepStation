@@ -246,8 +246,8 @@ impl ControlCoordinator {
 
     /// Acquire or re-validate the single-writer control lease for `vm_id`.
     ///
-    /// Called before any `control_input`, `agent_verbs`, or `share_screen` tool runs.
-    /// `enforce_user_pause` pauses `control_input` and `agent_verbs` when the user is
+    /// Called before any `control_input`, `agent_verbs`, `read_files` or `share_screen` tool runs.
+    /// `enforce_user_pause` pauses all of them but `share_screen` when the user is
     /// interacting with the Mac (`#160` D1 §7). A manual pause refuses every caller.
     pub fn acquire_for_tool(
         &self,

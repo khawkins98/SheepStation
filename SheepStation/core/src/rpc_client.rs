@@ -545,8 +545,9 @@ impl GuestAgentRequest {
         Self { verb: "agent_info".to_string(), nonce: None, timeout_ms: None, args: None }
     }
 
-    /// List a folder or read part of a file. `limit` is bytes or folder entries.
-    pub fn read(path: &str, resource_fork: bool, offset: u32, limit: Option<u32>) -> Self {
+    /// List a folder or read part of a file. `limit` is bytes or folder entries. With `base64`,
+    /// text comes as bytes too, with its own line breaks.
+    pub fn read(path: &str, resource_fork: bool, offset: u32, limit: Option<u32>, base64: bool) -> Self {
         let mut args = serde_json::json!({
             "path": path,
             "fork": if resource_fork { "resource" } else { "data" },
@@ -554,6 +555,9 @@ impl GuestAgentRequest {
         });
         if let Some(limit) = limit {
             args["limit"] = limit.into();
+        }
+        if base64 {
+            args["encoding"] = "base64".into();
         }
         Self { verb: "read".to_string(), nonce: None, timeout_ms: None, args: Some(args) }
     }

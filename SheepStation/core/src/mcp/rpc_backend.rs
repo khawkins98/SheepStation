@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(err9.code, MCP_ERR_AGENT);
         assert_eq!(err9.reason, "refused");
 
-        let read = GuestAgentRequest::read("HD:x", false, 0, None);
+        let read = GuestAgentRequest::read("HD:x", false, 0, None, false);
         let contents = agent_request_with_client(&mut client, &read).unwrap();
         assert_eq!(
             contents.result,
