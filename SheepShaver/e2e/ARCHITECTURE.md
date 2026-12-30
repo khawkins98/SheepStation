@@ -32,7 +32,8 @@ Layer 2: Guards, Evidence & Waits       sse2e/guards.py, failure_bundle.py, wait
 Layer 1: Session, Transport & Observers sse2e/session.py, vnc.py, rpc.py, uidump.py,
                                         ports.py, observe.py, native_nvram.py,
                                         vm_policy.py, shutdown_wait.py, audio_receipt.py,
-                                        altivec_census.py, hfs_extract.py, hfs_replace.py, ...
+                                        altivec_census.py, hfs_extract.py, hfs_replace.py,
+                                        shared_driver.py, ...
 ```
 
 ### Hard Import Invariants
@@ -246,6 +247,15 @@ Named menu, submenu, and popup selection — **never blind Y-index math**:
 - **Closed-loop held selection:** uses `Vnc.held_menu_review_select()` (single authentic held-drag
   gesture with frame review while button 1 is down and safe origin-cancel on exception) for menus
   and submenus, ensuring coordinates match guest pixels via `sync_guest_geometry()`.
+- **Drag path:** from the title straight down, then across. A diagonal path to a top row crosses the
+  next menu title, which opens that menu and selects from it (seen live on 9.2.2: File > New Folder
+  chose View > as Icons). `menu_title_drag` in `console-gesture-contract-v1.json` holds `RpcConsole`
+  and MCP to this. The legacy `Vnc` transport still drags diagonally.
+- **Shared row locator ([#343](https://github.com/khawkins98/SheepStation/issues/343)):** rows are
+  measured in the captured frame, never estimated. The same logic exists in Rust
+  (`SheepStation/core/src/driver/menu.rs`), which MCP uses. Set `NS_SHARED_DRIVER_LIB` to the built
+  `libsheepstation_driver_ffi.dylib` to run it here too; a library that does not load is an error.
+  Change both copies together: `tests/test_menu_locator_contract.py` compares them.
 - **Generalized popup CDEF driver:** drives classic Popup Menu controls using `Item.rect`,
   `Item.popup` (`PopupInventory`), and visual/readback convergence (replacing per-runner popup
   loops such as `run_hilite_persistence.py` index clicking).

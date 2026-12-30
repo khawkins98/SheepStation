@@ -1,6 +1,7 @@
 //! Shared console gesture, region-capture, pointer-convergence, held-menu, and stale-session
 //! mechanics matching `SheepShaver/e2e/tests/fixtures/console-gesture-contract-v1.json` (#156, #161).
 
+use crate::driver::menu::{locate_row, GuestImage, LocateError, MenuPlace};
 use serde_json::Value;
 
 pub const MENU_DRAG_MAX_STEPS: usize = 20;
@@ -505,6 +506,20 @@ pub fn interpolate_drag(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
     points
 }
 
+/// Drag from a menu title to a point in its menu: straight down, then across.
+///
+/// A diagonal path to one of the top rows runs along the menu bar. It crosses the next title,
+/// opens that menu, and the release then chooses from the wrong menu.
+fn drag_from_title(title: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+    if to.0 == title.0 || to.1 == title.1 {
+        return interpolate_drag(title, to);
+    }
+    let corner = (title.0, to.1);
+    let mut points = interpolate_drag(title, corner);
+    points.extend(interpolate_drag(corner, to));
+    points
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GestureStep {
     Pointer(i32, i32),
@@ -514,7 +529,7 @@ pub enum GestureStep {
 
 pub fn plan_menu_select(menu: (i32, i32), item: (i32, i32)) -> Vec<GestureStep> {
     let mut steps = vec![GestureStep::Pointer(menu.0, menu.1), GestureStep::Button(0, true)];
-    for pt in interpolate_drag(menu, item) {
+    for pt in drag_from_title(menu, item) {
         steps.push(GestureStep::Pointer(pt.0, pt.1));
     }
     steps.push(GestureStep::Button(0, false));
@@ -541,7 +556,7 @@ pub fn plan_held_click(target: (i32, i32)) -> Vec<GestureStep> {
 
 pub fn plan_open_submenu_and_capture(menu: (i32, i32), item: (i32, i32)) -> Vec<GestureStep> {
     let mut steps = vec![GestureStep::Pointer(menu.0, menu.1), GestureStep::Button(0, true)];
-    for pt in interpolate_drag(menu, item) {
+    for pt in drag_from_title(menu, item) {
         steps.push(GestureStep::Pointer(pt.0, pt.1));
     }
     steps.push(GestureStep::Capture(1));
@@ -580,7 +595,7 @@ pub fn plan_held_menu_review_select(
                 GestureStep::Button(0, true),
                 GestureStep::Capture(1),
             ];
-            for pt in interpolate_drag(origin, target) {
+            for pt in drag_from_title(origin, target) {
                 steps.push(GestureStep::Pointer(pt.0, pt.1));
             }
             steps.push(GestureStep::Button(0, false));
@@ -601,8 +616,9 @@ pub fn plan_submenu_select(
     let waypoints = [menu, parent, (item.0, parent.1), item];
     let mut steps = vec![GestureStep::Pointer(menu.0, menu.1), GestureStep::Button(0, true)];
     let mut cur = menu;
-    for &wp in &waypoints[1..] {
-        for pt in interpolate_drag(cur, wp) {
+    for (leg, &wp) in waypoints[1..].iter().enumerate() {
+        let points = if leg == 0 { drag_from_title(cur, wp) } else { interpolate_drag(cur, wp) };
+        for pt in points {
             steps.push(GestureStep::Pointer(pt.0, pt.1));
         }
         cur = wp;
@@ -680,7 +696,6 @@ pub struct MenuTargetInfo {
     pub menu_height: Option<i32>,
     pub target_item_index: usize,
     pub items_is_separator: Vec<bool>,
-    pub explicit_item_bounds: Option<[i32; 4]>,
 }
 
 fn menu_title_matches(menu: &Value, target: &str) -> bool {
@@ -713,6 +728,10 @@ pub fn resolve_menu_target(
         .map(|h| h as i32)
         .filter(|&h| h > 0)
         .unwrap_or(20);
+    let last_right = menu_bar
+        .and_then(|mb| mb.get("lastRight"))
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32);
     let menus = menu_bar
         .and_then(|mb| mb.get("menus"))
         .or_else(|| snapshot.get("menus"))
@@ -731,7 +750,13 @@ pub fn resolve_menu_target(
         let menu_title_right_opt = menu
             .get("menuTitleRight")
             .and_then(|v| v.as_i64())
-            .map(|v| v as i32);
+            .map(|v| v as i32)
+            // The last left-hand menu reports the far-right application menu as its neighbour.
+            // Its title really ends at lastRight; the space between is empty menu bar.
+            .map(|right| match (menu_left_opt, last_right) {
+                (Some(left), Some(last)) if left < last => right.min(last),
+                _ => right,
+            });
         let title_center = match (menu_left_opt, menu_title_right_opt) {
             (Some(l), Some(r)) if r > l => ((l + r) / 2, bar_height / 2),
             _ => extract_bounds_center(menu)
@@ -756,7 +781,6 @@ pub fn resolve_menu_target(
             .ok_or_else(|| format!("Menu '{target_menu}' has no items"))?;
         let mut items_is_separator = Vec::with_capacity(items.len());
         let mut matched_idx = None;
-        let mut explicit_item_bounds = None;
         for (idx, item) in items.iter().enumerate() {
             let text = item
                 .get("text")
@@ -764,7 +788,8 @@ pub fn resolve_menu_target(
                 .or_else(|| item.get("name"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let trimmed = text.trim();
+            // Finder puts NULs before some names, such as the Apple menu's own items.
+            let trimmed = text.trim_start_matches('\0').trim();
             items_is_separator.push(trimmed == "-" || trimmed.starts_with("(-"));
             if trimmed.eq_ignore_ascii_case(target_item) {
                 if items_is_separator[idx] {
@@ -777,7 +802,6 @@ pub fn resolve_menu_target(
                     ));
                 }
                 matched_idx = Some(idx);
-                explicit_item_bounds = extract_bounds_rect(item);
             }
         }
         let target_item_index = matched_idx.ok_or_else(|| {
@@ -802,265 +826,28 @@ pub fn resolve_menu_target(
             menu_height,
             target_item_index,
             items_is_separator,
-            explicit_item_bounds,
         });
     }
     Err(format!("Menu '{target_menu}' was not found in menu bar"))
 }
 
-pub fn locate_menu_item_bounds_from_frame_or_geometry(
+/// Find the target's row in a capture of the open menu. Every failure is the same to the
+/// caller: there is no row to release over. There is deliberately no estimate to fall back on.
+pub fn locate_menu_target(
     target: &MenuTargetInfo,
-    png_bytes: Option<&[u8]>,
+    png: &[u8],
     guest_size: Option<(i32, i32)>,
-) -> Result<[i32; 4], String> {
-    if let Some(bounds) = target.explicit_item_bounds {
-        return Ok(bounds);
-    }
-    if let Some(bytes) = png_bytes {
-        if let Some(bounds) = locate_menu_item_bounds_visual(target, bytes, guest_size) {
-            return Ok(bounds);
-        }
-    }
-    compute_menu_item_bounds_from_geometry(target)
-}
-
-pub fn compute_menu_item_bounds_from_geometry(target: &MenuTargetInfo) -> Result<[i32; 4], String> {
-    if target.items_is_separator.is_empty()
-        || target.target_item_index >= target.items_is_separator.len()
-    {
-        return Err("Menu target has no items".to_string());
-    }
-    let width = target.menu_width.unwrap_or(140).max(24);
-    let weights: Vec<i32> = target
-        .items_is_separator
-        .iter()
-        .map(|&sep| if sep { 10 } else { 18 })
-        .collect();
-    let total_weight: i32 = weights.iter().sum();
-    let height = target.menu_height.unwrap_or(total_weight + 2).max(16);
-    let inner_left = target.menu_left + 1;
-    let inner_right = target.menu_left + width - 1;
-    let inner_top = target.bar_height + 1;
-    let inner_bottom = target.bar_height + height - 1;
-    let inner_h = (inner_bottom - inner_top).max(target.items_is_separator.len() as i32 * 4);
-
-    let mut acc = 0i32;
-    for (idx, &w) in weights.iter().enumerate() {
-        let next_acc = acc + w;
-        if idx == target.target_item_index {
-            let y0 = inner_top + (acc * inner_h) / total_weight;
-            let y1 = inner_top + (next_acc * inner_h) / total_weight;
-            let safe_y1 = y1.max(y0 + 4);
-            return Ok([inner_left, y0, inner_right, safe_y1]);
-        }
-        acc = next_acc;
-    }
-    Err("Menu item index out of range".to_string())
-}
-
-fn is_dark_border_rgb(r: u8, g: u8, b: u8) -> bool {
-    (r as i32) <= 95 && (g as i32) <= 95 && (b as i32) <= 95
-}
-
-fn is_light_bg_rgb(r: u8, g: u8, b: u8) -> bool {
-    (r as i32) >= 145 && (g as i32) >= 145 && (b as i32) >= 145
-}
-
-fn locate_menu_item_bounds_visual(
-    target: &MenuTargetInfo,
-    png_bytes: &[u8],
-    guest_size: Option<(i32, i32)>,
-) -> Option<[i32; 4]> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
-    let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let src_w = info.width as i32;
-    let src_h = info.height as i32;
-    let channels = match info.color_type {
-        png::ColorType::Rgba => 4usize,
-        png::ColorType::Rgb => 3usize,
-        _ => return None,
-    };
-    let (gw, gh) = guest_size.unwrap_or((src_w, src_h));
-    if gw <= 0 || gh <= 0 || src_w <= 0 || src_h <= 0 {
-        return None;
-    }
-    let pixel = |gx: i32, gy: i32| -> (u8, u8, u8) {
-        let sx = map_display_axis(gx, gw, src_w).clamp(0, src_w - 1) as usize;
-        let sy = map_display_axis(gy, gh, src_h).clamp(0, src_h - 1) as usize;
-        let idx = sy * info.line_size + sx * channels;
-        (buf[idx], buf[idx + 1], buf[idx + 2])
-    };
-
-    let min_x = (target.menu_left - 8).max(0);
-    let max_x = (target.menu_left + 8).min(gw - 20);
-    let min_y = (target.bar_height - 4).max(0);
-    let max_y = (target.bar_height + 4).min(gh - 20);
-
-    let mut best_box: Option<(i32, [i32; 4])> = None;
-    if let (Some(exp_w), Some(exp_h)) = (target.menu_width, target.menu_height) {
-        for y_top in min_y..=max_y {
-            for left in min_x..=max_x {
-                let right_border = left + exp_w - 1;
-                let y_bot = y_top + exp_h - 1;
-                if right_border >= gw
-                    || y_bot >= gh
-                    || right_border <= left + 16
-                    || y_bot <= y_top + 12
-                {
-                    continue;
-                }
-                let (tl_r, tl_g, tl_b) = pixel(left, y_top);
-                let (tr_r, tr_g, tr_b) = pixel(right_border, y_top);
-                let (bl_r, bl_g, bl_b) = pixel(left, y_bot);
-                let (br_r, br_g, br_b) = pixel(right_border, y_bot);
-                if !is_dark_border_rgb(tl_r, tl_g, tl_b)
-                    || !is_dark_border_rgb(tr_r, tr_g, tr_b)
-                    || !is_dark_border_rgb(bl_r, bl_g, bl_b)
-                    || !is_dark_border_rgb(br_r, br_g, br_b)
-                {
-                    continue;
-                }
-                let mid = pixel((left + right_border) / 2, (y_top + y_bot) / 2);
-                if !is_light_bg_rgb(mid.0, mid.1, mid.2) {
-                    continue;
-                }
-                let penalty = (left - target.menu_left).abs() + (y_top - target.bar_height).abs();
-                if best_box.is_none_or(|(best_p, _)| penalty < best_p) {
-                    best_box = Some((penalty, [left, y_top, right_border + 1, y_bot + 1]));
-                }
-            }
-        }
-    } else {
-        // When Classic Mac OS reports sentinel -1 for unmeasured menuWidth/menuHeight, scan
-        // the captured framebuffer from the top-left corner near (menu_left, bar_height)
-        // for the drawn 1px dark Platinum border enclosing a light menu interior.
-        for y_top in min_y..=max_y {
-            for left in min_x..=max_x {
-                let tl = pixel(left, y_top);
-                let side = pixel(left, y_top + 4);
-                let inside = pixel(left + 2, y_top + 4);
-                if !is_dark_border_rgb(tl.0, tl.1, tl.2)
-                    || !is_dark_border_rgb(side.0, side.1, side.2)
-                    || !is_light_bg_rgb(inside.0, inside.1, inside.2)
-                {
-                    continue;
-                }
-                let max_r = (gw - 1).min(left + 380);
-                let mut found_right = None;
-                for rx in (left + 24)..=max_r {
-                    let rb = pixel(rx, y_top + 4);
-                    let r_top = pixel(rx, y_top);
-                    let r_in = pixel(rx - 1, y_top + 4);
-                    if is_dark_border_rgb(rb.0, rb.1, rb.2)
-                        && is_dark_border_rgb(r_top.0, r_top.1, r_top.2)
-                        && is_light_bg_rgb(r_in.0, r_in.1, r_in.2)
-                    {
-                        found_right = Some(rx);
-                        break;
-                    }
-                }
-                let Some(right_border) = found_right else {
-                    continue;
-                };
-                if let Some(exp_w) = target.menu_width {
-                    if (right_border - left + 1 - exp_w).abs() > 8 {
-                        continue;
-                    }
-                }
-                let max_b = (gh - 1).min(y_top + 460);
-                let mid_x = (left + right_border) / 2;
-                let mut found_bot = None;
-                for by in (y_top + 16)..=max_b {
-                    let b_l = pixel(left, by);
-                    let b_l2 = pixel(left + 2, by);
-                    let b_m = pixel(mid_x, by);
-                    let b_r2 = pixel(right_border - 2, by);
-                    let b_r = pixel(right_border, by);
-                    let above = pixel(left + 2, by - 1);
-                    if is_dark_border_rgb(b_l.0, b_l.1, b_l.2)
-                        && is_dark_border_rgb(b_l2.0, b_l2.1, b_l2.2)
-                        && is_dark_border_rgb(b_m.0, b_m.1, b_m.2)
-                        && is_dark_border_rgb(b_r2.0, b_r2.1, b_r2.2)
-                        && is_dark_border_rgb(b_r.0, b_r.1, b_r.2)
-                        && is_light_bg_rgb(above.0, above.1, above.2)
-                    {
-                        found_bot = Some(by);
-                        break;
-                    }
-                }
-                let Some(y_bot) = found_bot else {
-                    continue;
-                };
-                let penalty = (left - target.menu_left).abs() + (y_top - target.bar_height).abs();
-                if best_box.is_none_or(|(best_p, _)| penalty < best_p) {
-                    best_box = Some((penalty, [left, y_top, right_border + 1, y_bot + 1]));
-                }
-            }
-        }
-    }
-
-    let [bl, bt, br, bb] = best_box?.1;
-    let inner_left = bl + 1;
-    let inner_right = br - 1;
-    let inner_top = bt + 1;
-    let inner_bottom = bb - 1;
-    let inner_h = (inner_bottom - inner_top).max(1);
-    let weights: Vec<i32> = target
-        .items_is_separator
-        .iter()
-        .map(|&sep| if sep { 10 } else { 18 })
-        .collect();
-    let total_weight: i32 = weights.iter().sum::<i32>().max(1);
-    let mut acc = 0i32;
-    for (idx, &w) in weights.iter().enumerate() {
-        let next_acc = acc + w;
-        if idx == target.target_item_index {
-            let y0 = inner_top + (acc * inner_h) / total_weight;
-            let y1 = inner_top + (next_acc * inner_h) / total_weight;
-            return Some([inner_left, y0, inner_right, y1.max(y0 + 4)]);
-        }
-        acc = next_acc;
-    }
-    None
-}
-
-pub fn find_menu_center(snapshot: &Value, menu_title: &str) -> Result<(i32, i32), String> {
-    let menu_bar = snapshot.get("menuBar");
-    let bar_height = menu_bar
-        .and_then(|mb| mb.get("height"))
-        .and_then(|v| v.as_i64())
-        .map(|h| h as i32)
-        .filter(|&h| h > 0)
-        .unwrap_or(20);
-    let menus = menu_bar
-        .and_then(|mb| mb.get("menus"))
-        .or_else(|| snapshot.get("menus"))
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "UI snapshot does not contain menuBar.menus".to_string())?;
-    let target = menu_title.trim();
-    for menu in menus {
-        if menu_title_matches(menu, target) {
-            if let (Some(l), Some(r)) = (
-                menu.get("menuLeft").and_then(|v| v.as_i64()).map(|v| v as i32),
-                menu.get("menuTitleRight").and_then(|v| v.as_i64()).map(|v| v as i32),
-            ) {
-                if r > l {
-                    return Ok(((l + r) / 2, bar_height / 2));
-                }
-            }
-            if let Some((cx, cy)) = extract_bounds_center(menu) {
-                return Ok((cx, cy));
-            }
-        }
-    }
-    Err(format!("Menu '{target}' was not found in menu bar"))
-}
-
-pub fn find_menu_item_bounds(snapshot: &Value, menu_title: &str, item_title: &str) -> Option<[i32; 4]> {
-    let target = resolve_menu_target(snapshot, menu_title, item_title).ok()?;
-    locate_menu_item_bounds_from_frame_or_geometry(&target, None, None).ok()
+) -> Result<[i32; 4], LocateError> {
+    let image = GuestImage::from_png(png, guest_size)?;
+    let place = MenuPlace::MenuBar { left: Some(target.menu_left), bar_height: target.bar_height };
+    locate_row(
+        &image,
+        &place,
+        target.menu_width,
+        target.menu_height,
+        &target.items_is_separator,
+        target.target_item_index,
+    )
 }
 
 fn extract_bounds_rect(obj: &Value) -> Option<[i32; 4]> {
@@ -1341,6 +1128,31 @@ mod tests {
         );
         assert_eq!(buttons, vec![(0, true), (0, false)]);
 
+        // Crossing a neighbouring title with the button down opens that menu instead.
+        let td = &fix["held_menu_and_drag_cases"]["menu_title_drag"];
+        let at = |key: &str| {
+            (td[key][0].as_i64().unwrap() as i32, td[key][1].as_i64().unwrap() as i32)
+        };
+        let (title, item, corner) = (at("menu"), at("item"), at("expected_corner"));
+        let bounds = [item.0 - 5, item.1 - 5, item.0 + 5, item.1 + 5];
+        for steps in [
+            plan_menu_select(title, item),
+            plan_held_menu_review_select(title, bounds, None).unwrap().0,
+            plan_open_submenu_and_capture(title, item),
+            plan_submenu_select(title, item, (item.0 + 80, item.1 + 40)),
+        ] {
+            let points: Vec<_> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    GestureStep::Pointer(x, y) => Some((*x, *y)),
+                    _ => None,
+                })
+                .collect();
+            assert!(points.contains(&corner) && points.contains(&item), "{points:?}");
+            let bar = td["bar_height"].as_i64().unwrap() as i32;
+            assert!(points.iter().all(|p| p.1 >= bar || p.0 == title.0), "{points:?}");
+        }
+
         let om = &fix["held_menu_and_drag_cases"]["open_menu_and_capture"];
         let om_steps = plan_open_menu_and_capture((
             om["menu"][0].as_i64().unwrap() as i32,
@@ -1558,6 +1370,23 @@ mod tests {
         assert!(refused("Same Name").contains("more than one"));
     }
 
+    /// Shapes seen on a live 9.2.2 Finder: names with leading NULs, and Help reporting the
+    /// far-right application menu's left edge as the end of its own title.
+    #[test]
+    fn menu_target_handles_live_finder_records() {
+        let snap = serde_json::json!({ "menuBar": { "height": 20, "lastRight": 318, "menus": [
+            { "id": 256, "menuLeft": 10, "menuTitleRight": 38, "role": "apple", "title": "\u{f8ff}",
+              "items": [{ "enabled": true, "text": "\u{0}\u{0}AirPort" }] },
+            { "id": -16490, "menuLeft": 277, "menuTitleRight": 556, "title": "Help",
+              "items": [{ "enabled": true, "text": "Help Center" }] },
+            { "id": -16489, "menuLeft": 556, "menuTitleRight": 318, "title": "Finder",
+              "items": [{ "enabled": true, "text": "Hide Finder" }] }
+        ] } });
+        assert_eq!(resolve_menu_target(&snap, "Apple", "AirPort").unwrap().title_center, (24, 10));
+        assert_eq!(resolve_menu_target(&snap, "Help", "Help Center").unwrap().title_center, (297, 10));
+        assert!(resolve_menu_target(&snap, "Finder", "Hide Finder").is_err());
+    }
+
     #[test]
     fn ui_introspect_menu_bar_schema_and_visual_frame_hit_testing() {
         let snap = serde_json::json!({
@@ -1609,52 +1438,35 @@ mod tests {
         // Real ui_introspect.cpp menuBar fields produce exact inner item bounds.
         let open_target = resolve_menu_target(&snap, "File", "Open").unwrap();
         assert_eq!(open_target.title_center, (53, 10));
-        let geom_bounds = locate_menu_item_bounds_from_frame_or_geometry(&open_target, None, None).unwrap();
-        assert_eq!(geom_bounds[0], 37);
-        assert_eq!(geom_bounds[2], 155);
-        assert!(geom_bounds[1] >= 40 && geom_bounds[3] <= 101 && geom_bounds[3] > geom_bounds[1]);
 
-        // Visual frame with 1px dark Platinum box + light interior aligns cleanly too.
-        let w = 240u32;
-        let h = 140u32;
-        let mut rgba = vec![0x88u8; (w * h * 4) as usize];
-        for y in 20..102 {
-            for x in 36..156 {
-                let border = x == 36 || x == 155 || y == 20 || y == 101;
-                let c = if border { 0x10 } else { 0xdd };
-                let idx = ((y * w + x) * 4) as usize;
-                rgba[idx] = c;
-                rgba[idx + 1] = c;
-                rgba[idx + 2] = c;
-                rgba[idx + 3] = 0xff;
-            }
-        }
-        let mut png_bytes = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut png_bytes, w, h);
+        let (w, h) = (240, 140);
+        let png = |menu_open: bool| {
+            let mut rgba = vec![0x88u8; (w * h * 4) as usize];
+            let rows = if menu_open {
+                crate::driver::menu::tests::draw_menu(
+                    &mut rgba, w, [36, 20, 156, 102], &[false, true, false, false],
+                )
+            } else {
+                Vec::new()
+            };
+            let mut bytes = Vec::new();
+            let mut enc = png::Encoder::new(&mut bytes, w as u32, h as u32);
             enc.set_color(png::ColorType::Rgba);
             enc.set_depth(png::BitDepth::Eight);
             enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+            (bytes, rows)
+        };
+        let (open, rows) = png(true);
+        let mut unmeasured = open_target.clone();
+        unmeasured.menu_width = None;
+        unmeasured.menu_height = None;
+        for target in [&open_target, &unmeasured] {
+            let [l, t, r, b] = locate_menu_target(target, &open, Some((w, h))).unwrap();
+            assert_eq!((l, r), (37, 155));
+            assert!(rows[2].0 <= t && t < b && b <= rows[2].1, "{t}..{b} is not in {:?}", rows[2]);
         }
-        let vis_bounds = locate_menu_item_bounds_from_frame_or_geometry(
-            &open_target,
-            Some(&png_bytes),
-            Some((240, 140)),
-        )
-        .unwrap();
-        assert_eq!(vis_bounds, geom_bounds);
-
-        // Also verify sentinel menuWidth/menuHeight = -1 resolves exact visual bounds from PNG.
-        let mut unmeasured_target = open_target.clone();
-        unmeasured_target.menu_width = None;
-        unmeasured_target.menu_height = None;
-        let scanned_bounds = locate_menu_item_bounds_from_frame_or_geometry(
-            &unmeasured_target,
-            Some(&png_bytes),
-            Some((240, 140)),
-        )
-        .unwrap();
-        assert_eq!(scanned_bounds, vis_bounds);
+        // A menu that is not on screen has no row, whatever its record says.
+        assert!(locate_menu_target(&open_target, &png(false).0, Some((w, h))).is_err());
 
         // Initial 0 -> 1 attachment passes pinned continuity; 1 -> 2 fails as Resize.
         let before_untracked = SessionSnapshot {

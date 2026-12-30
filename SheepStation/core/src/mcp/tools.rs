@@ -5,9 +5,9 @@ use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState};
 use crate::mcp::gestures::{
-    crop_png_region, evaluate_pointer_convergence, locate_menu_item_bounds_from_frame_or_geometry,
+    crop_png_region, evaluate_pointer_convergence, locate_menu_target,
     map_guest_to_canvas, map_region_to_canvas, plan_held_menu_review_select,
-    plan_open_menu_and_capture, resolve_menu_target, type_text_events,
+    plan_open_menu_and_capture, resolve_menu_target, type_text_events, MenuTargetInfo,
     validate_session_continuity, GestureStep, SessionSnapshot, CONVERGED_CLICK_SETTLE_MS,
     DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX, MAX_COORDINATE,
 };
@@ -1052,6 +1052,10 @@ fn check_not_paused(
 
 /// Long enough for an engine that stalls once. A longer clean-up is refused as retryable.
 const CLEANUP_WAIT: Duration = Duration::from_secs(4);
+/// How long to wait for a snapshot of the front application rather than a background one.
+const FOREGROUND_MENU_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long an opened menu may take to be drawn. Matches the Python driver's settle time.
+const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 fn acquire_control_if_needed(
     services: &ToolServices,
@@ -1965,13 +1969,11 @@ fn execute_mac_tool(
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             // Internal hit-testing ONLY (`ui_introspect.cpp` menuBar schema + optional internal frame);
             // never return UI text or screen content to caller.
-            let menu_snap = services.backend.ui_snapshot(vm_id, "plain", None)?;
-            let target = resolve_menu_target(&menu_snap, menu_title, item_title)
-                .map_err(ToolError::invalid_params)?;
+            let (menu_snap, target) =
+                foreground_menu_target(services, vm_id, menu_title, item_title, disconnected)?;
             let menu_pt = target.title_center;
 
             let open_steps = plan_open_menu_and_capture(menu_pt);
-            let mut captured_png: Option<Vec<u8>> = None;
             let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
             let mut input_guard = PressedInputGuard::new(
                 &*services.backend,
@@ -2015,14 +2017,8 @@ fn execute_mac_tool(
                         // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
                         thread::sleep(Duration::from_millis(150));
                     }
-                    GestureStep::Capture(_) => {
-                        if target.explicit_item_bounds.is_none() {
-                            if let Ok(frame) = services.backend.capture_frame(vm_id) {
-                                captured_png = Some(frame.png_bytes);
-                            }
-                        }
-                        break;
-                    }
+                    // The menu is located below, where a slow draw can be waited out.
+                    GestureStep::Capture(_) => break,
                     GestureStep::Button(b, false) => {
                         input_guard.release_button(*b)?;
                     }
@@ -2036,12 +2032,42 @@ fn execute_mac_tool(
                 (s.window_width > 0 && s.window_height > 0)
                     .then_some((s.window_width, s.window_height))
             });
-            let bounds = locate_menu_item_bounds_from_frame_or_geometry(
-                &target,
-                captured_png.as_deref(),
-                guest_size,
-            )
-            .map_err(ToolError::invalid_params)?;
+            // The guard releases the button wherever the pointer is, which could choose some
+            // other item. Go back to the title first, as the Python driver does. Not after the
+            // user took over or the display changed: then the pointer is not ours or the
+            // coordinates no longer hold.
+            let retreat_to_title = || {
+                if abort_if_paused_or_stale(services, client, vm_id, &before, true).is_ok() {
+                    if let Ok((hx, hy)) = map_guest_to_canvas(guest_dims, canvas_dims, menu_pt) {
+                        let _ = services.backend.input_pointer(vm_id, hx, hy);
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            };
+            let visible_deadline = Instant::now() + MENU_VISIBLE_TIMEOUT;
+            let bounds = loop {
+                check_connection(disconnected)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                let found = services
+                    .backend
+                    .capture_frame(vm_id)
+                    .ok()
+                    .and_then(|f| locate_menu_target(&target, &f.png_bytes, guest_size).ok());
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                if let Some(bounds) = found {
+                    break bounds;
+                }
+                if Instant::now() >= visible_deadline {
+                    retreat_to_title();
+                    // Say nothing about what was on screen: consent here does not cover it.
+                    return Err(ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "menu-not-visible",
+                        "The menu item was not found on screen, so nothing was chosen",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(100));
+            };
             match plan_held_menu_review_select(menu_pt, bounds, guest_size) {
                 Ok((review_steps, _)) => {
                     let tail: Vec<GestureStep> = review_steps
@@ -2052,18 +2078,7 @@ fn execute_mac_tool(
                     if let Err(err) = run_gesture_steps(
                         services, client, vm_id, &before, &tail, &mut input_guard, disconnected,
                     ) {
-                        // The guard releases the button wherever the pointer is, which could
-                        // choose some other item. Go back to the title first, as the Python
-                        // driver does. Not after the user took over or the display changed:
-                        // then the pointer is not ours or the coordinates no longer hold.
-                        if abort_if_paused_or_stale(services, client, vm_id, &before, true).is_ok() {
-                            if let Ok((hx, hy)) =
-                                map_guest_to_canvas(guest_dims, canvas_dims, menu_pt)
-                            {
-                                let _ = services.backend.input_pointer(vm_id, hx, hy);
-                                thread::sleep(Duration::from_millis(50));
-                            }
-                        }
+                        retreat_to_title();
                         return Err(err);
                     }
                 }
@@ -2913,6 +2928,49 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
         err.with_data_field("content_trust", json!(GUEST_CONTENT_TRUST))
             .with_data_field("content_trust_note", json!(GUEST_CONTENT_NOTE))
     })
+}
+
+/// Find the item in the front application's menus.
+///
+/// A plain snapshot can catch a background process, which has other menus or none, so ask for
+/// a foreground one and wait briefly for it to qualify. A Mac started before automation was
+/// allowed has that query disabled; there, retry plain snapshots until the item turns up.
+fn foreground_menu_target(
+    services: &ToolServices,
+    vm_id: &str,
+    menu_title: &str,
+    item_title: &str,
+    disconnected: &dyn Fn() -> bool,
+) -> Result<(Value, MenuTargetInfo), ToolError> {
+    let deadline = Instant::now() + FOREGROUND_MENU_TIMEOUT;
+    let mut mode = "foreground";
+    loop {
+        check_connection(disconnected)?;
+        let snap = services.backend.ui_snapshot(vm_id, mode, None)?;
+        let owner = |key: &str| snap["uiOwnership"][key].as_str().unwrap_or_default();
+        let qualified = owner("status") == "QUALIFIED";
+        if mode == "foreground" && !qualified && owner("reason") == "disabled" {
+            mode = "plain";
+            continue;
+        }
+        let failure = if mode == "plain" || qualified {
+            match resolve_menu_target(&snap, menu_title, item_title) {
+                Ok(target) => return Ok((snap, target)),
+                Err(e) if qualified => return Err(ToolError::invalid_params(e)),
+                Err(e) => ToolError::invalid_params(e),
+            }
+        } else {
+            ToolError::new(
+                MCP_ERR_INTERNAL,
+                "foreground-unqualified",
+                "Could not read the front application's menus",
+            )
+        };
+        if Instant::now() >= deadline {
+            return Err(failure);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn run_gesture_steps(

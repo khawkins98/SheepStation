@@ -366,3 +366,16 @@ def test_rpc_ui_snapshot_zero_arg_and_nonce_echo_and_large_payload():
                 client.ui_snapshot(nonce="fresh-1")
     finally:
         t3.join(timeout=2.0)
+
+
+def test_last_left_hand_title_ends_at_last_right_not_at_the_application_menu():
+    """Live 9.2.2 Finder: Help reports the far-right application menu's left as its own right."""
+    raw = {"height": 20, "lastRight": 318, "menus": [
+        {"id": 260, "menuLeft": 218, "menuTitleRight": 277, "title": "Special", "items": []},
+        {"id": -16490, "menuLeft": 277, "menuTitleRight": 556, "title": "Help", "items": []},
+        {"id": -16489, "menuLeft": 556, "menuTitleRight": 318, "title": "Finder", "items": []},
+    ]}
+    mb = uidump.MenuBar(raw)
+    assert mb.title_bounds_for(mb.menus[0]) == uidump.Rect(218, 0, 277, 20)
+    assert mb.title_bounds_for(mb.menus[1]) == uidump.Rect(277, 0, 318, 20)
+    assert mb.title_bounds_for(mb.menus[2]) is None

@@ -55,6 +55,12 @@ mod tests {
         pressed_buttons: Vec<(i32, bool)>,
         /// Last pointer target sent, even if the cursor never got there.
         pointer_sent: (i32, i32),
+        /// How many captures miss the menu after it opens, before it is drawn.
+        menu_draws_after: u32,
+        /// How many snapshots catch a background process, which has no menus.
+        background_snapshots: u32,
+        /// The Mac was started without foreground snapshots, so only plain ones work.
+        foreground_disabled: bool,
         pressed_keys: Vec<(i32, bool)>,
         cursor: (i32, i32),
         stall_cursor: bool,
@@ -149,6 +155,9 @@ mod tests {
                     sleeping: false,
                     pressed_buttons: Vec::new(),
                     pointer_sent: (0, 0),
+                    menu_draws_after: 0,
+                    background_snapshots: 0,
+                    foreground_disabled: false,
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
                     disconnect_on_cursor: None,
@@ -211,6 +220,9 @@ mod tests {
                     sleeping: false,
                     pressed_buttons: Vec::new(),
                     pointer_sent: (0, 0),
+                    menu_draws_after: 0,
+                    background_snapshots: 0,
+                    foreground_disabled: false,
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
                     disconnect_on_cursor: None,
@@ -331,7 +343,7 @@ mod tests {
                         "id": 2,
                         "menuLeft": 20,
                         "menuWidth": 110,
-                        "menuHeight": 64,
+                        "menuHeight": 72,
                         "menuTitleRight": 60,
                         "enabled": true,
                         "title": "File",
@@ -345,6 +357,11 @@ mod tests {
                     "submenus": []
                 }
             });
+            let background = vm.background_snapshots > 0;
+            if background {
+                vm.background_snapshots -= 1;
+                out["menuBar"]["menus"] = json!([]);
+            }
             if let Some(screen) = screen_json {
                 out.as_object_mut()
                     .unwrap()
@@ -352,11 +369,18 @@ mod tests {
             }
             if mode == "foreground" {
                 let ownership = vm.ownership_override.clone().unwrap_or_else(|| {
+                    let (status, reason) = if vm.foreground_disabled {
+                        ("UNAVAILABLE", "disabled")
+                    } else if background {
+                        ("UNQUALIFIED", "background-context")
+                    } else {
+                        ("QUALIFIED", "stable-foreground")
+                    };
                     json!({
                         "schemaVersion": 1,
                         "source": "ProcessManager",
-                        "status": "QUALIFIED",
-                        "reason": "stable-foreground"
+                        "status": status,
+                        "reason": reason
                     })
                 });
                 out.as_object_mut()
@@ -434,9 +458,18 @@ mod tests {
                 enc.set_color(png::ColorType::Rgba);
                 enc.set_depth(png::BitDepth::Eight);
                 let mut writer = enc.write_header().unwrap();
-                writer
-                    .write_image_data(&vec![0xaa; (w * h * 4) as usize])
-                    .unwrap();
+                let mut rgba = vec![0xaa; (w * h * 4) as usize];
+                // The File menu of `ui_snapshot`, while the button holds it open.
+                if vm.pressed_buttons.last().is_some_and(|&(_, down)| down) {
+                    if vm.menu_draws_after > 0 {
+                        vm.menu_draws_after -= 1;
+                    } else {
+                        crate::driver::menu::tests::draw_menu(
+                            &mut rgba, w as i32, [20, 20, 130, 92], &[false, true, false, false],
+                        );
+                    }
+                }
+                writer.write_image_data(&rgba).unwrap();
             }
             Ok(CapturedFrame {
                 width: w as i32,
@@ -897,6 +930,81 @@ mod tests {
             // File's title spans x 20..60 in a 20 px bar. Its first item starts below y 20.
             assert_eq!(vms["mac-1"].pointer_sent, (40, 10));
             drop(vms);
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn held_menu_select_waits_for_the_menu_and_refuses_when_it_never_appears() {
+        for (menu_draws_after, appears) in [(3, true), (u32::MAX, false)] {
+            let dir = temp_mcp_dir("menu-visible");
+            let rt = McpRuntime::open(&dir).unwrap();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            backend.vms.lock().unwrap().get_mut("mac-1").unwrap().menu_draws_after = menu_draws_after;
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+            }));
+            let vms = backend.vms.lock().unwrap();
+            let (sent, pressed) = (vms["mac-1"].pointer_sent, vms["mac-1"].pressed_buttons.clone());
+            drop(vms);
+            if appears {
+                assert_eq!(reply["result"]["structuredContent"]["gesture"], "sent", "{reply}");
+                // Rows start at y 24: New Folder 18 px, separator 10 px, then Open at 52..70.
+                assert!((52..70).contains(&sent.1), "released at {sent:?}, not over Open");
+            } else {
+                assert_eq!(reply["error"]["data"]["reason"], "menu-not-visible", "{reply}");
+                assert_eq!(sent, (40, 10), "the button must come up over the menu title");
+            }
+            assert_eq!(pressed.last().map(|p| p.1), Some(false), "the button must not stay down");
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// On a live 9.2.2 guest a snapshot often catches a background process with no menus.
+    #[test]
+    fn held_menu_select_waits_out_background_process_snapshots() {
+        for (background, foreground_disabled, reason) in [
+            (3, false, None),
+            (3, true, None),
+            (u32::MAX, false, Some("foreground-unqualified")),
+        ] {
+            let dir = temp_mcp_dir("menu-fg");
+            let rt = McpRuntime::open(&dir).unwrap();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                vm.background_snapshots = background;
+                vm.foreground_disabled = foreground_disabled;
+            }
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+            }));
+            let presses = backend.vms.lock().unwrap()["mac-1"].button_call_count;
+            if let Some(reason) = reason {
+                assert_eq!(reply["error"]["data"]["reason"], reason, "{reply}");
+                assert_eq!(presses, 0);
+            } else {
+                assert_eq!(reply["result"]["structuredContent"]["gesture"], "sent", "{reply}");
+            }
             rt.shutdown();
             let _ = std::fs::remove_dir_all(dir);
         }

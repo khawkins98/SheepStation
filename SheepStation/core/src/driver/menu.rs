@@ -126,8 +126,17 @@ pub fn locate_row(
     let exp_w = width.filter(|&v| v > 0);
     let exp_h = height.filter(|&v| v > 0);
     let frame = find_frame(image, place, exp_w, exp_h).ok_or(LocateError::FrameNotFound)?;
-    let bands = segment_rows(image, frame);
+    let bands = segment_rows(image, frame, 0);
     match_row(&bands, separators, frame, target)
+        .or_else(|| {
+            // Apple menu icons sit 2 px apart and join their rows into one band. Look again at
+            // the labels alone. The rows must still match the items one to one, so this cannot
+            // guess.
+            if frame[2] - frame[0] < 2 * ICON_COLUMN {
+                return None;
+            }
+            match_row(&segment_rows(image, frame, ICON_COLUMN), separators, frame, target)
+        })
         .ok_or(LocateError::RowsMismatch { bands: bands.len(), items: separators.len() })
 }
 
@@ -366,8 +375,12 @@ fn background(im: &GuestImage, l: i32, t: i32, r: i32, b: i32) -> Rgb {
     })
 }
 
-/// Split the frame's interior into `(is_separator, top, bottom)` bands.
-fn segment_rows(im: &GuestImage, frame: Bounds) -> Vec<(bool, i32, i32)> {
+/// Width of the mark and icon columns before a label, measured on the live 9.2.2 Apple menu.
+const ICON_COLUMN: i32 = 34;
+
+/// Split the frame's interior into `(is_separator, top, bottom)` bands, leaving out `skip`
+/// pixels at the left of each row.
+fn segment_rows(im: &GuestImage, frame: Bounds, skip: i32) -> Vec<(bool, i32, i32)> {
     let [l, t, r, b] = [frame[0] + 1, frame[1] + 1, frame[2] - 1, frame[3] - 1];
     if r - l < 8 || b - t < 6 {
         return Vec::new();
@@ -378,7 +391,7 @@ fn segment_rows(im: &GuestImage, frame: Bounds) -> Vec<(bool, i32, i32)> {
         (0..3).any(|c| px[c].abs_diff(bg[c]) > 28)
     };
     let (m0, m1) = (l + 1, (r - 1).min(l + 5));
-    let (b0, b1) = (l + 2, r - 2);
+    let (b0, b1) = (l + 2 + skip, r - 2);
     let bw = 1.max(b1 - b0);
 
     let mut lines: Vec<Line> = (t..b)

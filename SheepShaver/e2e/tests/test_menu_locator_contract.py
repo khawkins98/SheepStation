@@ -35,7 +35,8 @@ def _locate(case: dict, png: Path):
 
 
 def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Image, list]:
-    """Draw one frame. ``kind``: plain, closed, extra-row, unmeasured, window-below or scaled."""
+    """Draw one frame. ``kind``: plain, closed, extra-row, unmeasured, window-below, scaled
+    or icons."""
     from test_menus import _draw_menu_box
 
     seps = [False]
@@ -43,7 +44,7 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
         seps.append(not seps[-1] and rng.random() < 0.25)
     seps[-1] = False
     body = sum(10 if s else 18 for s in seps)
-    w, h = rng.randint(90, 230), body + 8 + rng.choice((0, 0, 4, 10))
+    w, h = rng.randint(120 if kind == "icons" else 90, 230), body + 8 + rng.choice((0, 0, 4, 10))
     guest = (640, 480)
     anchor = None
     if mode == "menubar":
@@ -68,7 +69,7 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
         rows = _draw_menu_box(
             image, (left, top, left + w, top + h),
             [(f"Item name {i}"[: rng.randint(4, 11)], s) for i, s in enumerate(drawn)],
-            platinum_bevels=rng.random() < 0.5, drop_shadow=rng.random() < 0.5,
+            platinum_bevels=rng.random() < 0.5, drop_shadow=rng.random() < 0.5, icons=kind == "icons",
             hilite_row=rng.choice(live) if rng.random() < 0.3 else None,
         )
     if kind == "scaled":
@@ -82,7 +83,7 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
     return case, image, rows
 
 
-KINDS = ("plain", "closed", "extra-row", "unmeasured", "window-below", "scaled")
+KINDS = ("plain", "closed", "extra-row", "unmeasured", "window-below", "scaled", "icons")
 
 
 def _cases() -> list[dict]:

@@ -733,8 +733,12 @@ def _estimate_menu_bg(
 def _segment_menu_rows(
     image: Image.Image,
     box: tuple[int, int, int, int],
+    skip: int = 0,
 ) -> list[tuple[str, int, int]]:
-    """Segment the interior of ``box`` into ``("item"|"sep", y0, y1)`` bands."""
+    """Segment the interior of ``box`` into ``("item"|"sep", y0, y1)`` bands.
+
+    ``skip`` leaves out that many pixels at the left of each row.
+    """
     pixels = image.load()
     inner_left = box[0] + 1
     inner_top = box[1] + 1
@@ -746,7 +750,7 @@ def _segment_menu_rows(
     bg = _estimate_menu_bg(pixels, inner_left, inner_top, inner_right, inner_bottom)
     margin_start = inner_left + 1
     margin_end = min(inner_right - 1, inner_left + 5)
-    body_start = inner_left + 2
+    body_start = inner_left + 2 + skip
     body_end = inner_right - 2
     body_width = max(1, body_end - body_start)
 
@@ -906,6 +910,10 @@ def _match_visual_bands_to_items(
     return None
 
 
+# Width of the mark and icon columns before a label, measured on the live 9.2.2 Apple menu.
+_ICON_COLUMN = 34
+
+
 def _locate_row(
     png_path: str | Path,
     guest_size: tuple[int, int] | None,
@@ -954,6 +962,12 @@ def _locate_row(
         raise MenuReviewError(frame_missing)
     bands = _segment_menu_rows(image, box)
     bounds = _match_visual_bands_to_items(bands, separators, box, target_index)
+    if bounds is None and box[2] - box[0] >= 2 * _ICON_COLUMN:
+        # Apple menu icons sit 2 px apart and join their rows into one band. Look again at the
+        # labels alone. The rows must still match the items one to one, so this cannot guess.
+        bounds = _match_visual_bands_to_items(
+            _segment_menu_rows(image, box, skip=_ICON_COLUMN), separators, box, target_index
+        )
     if bounds is None:
         raise MenuReviewError(
             f"{rows_mismatch}: could not align visual rows ({len(bands)} band(s)) "
