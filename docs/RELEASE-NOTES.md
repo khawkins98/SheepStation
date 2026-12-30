@@ -228,6 +228,12 @@ SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.4-macos-arm64
 
 Other limits:
 
+- **Hybrid Applications and Host Web Service are not ready for general use.** **SheepStation →
+  Settings…** has a section for each. They are unfinished groundwork for future Mac OS 9 apps, RC4
+  includes no apps that use them, and both are off by default. Leave them off. While **Hybrid
+  Applications** is on, SheepStation can refuse to save a snapshot or suspend a Mac; to undo that,
+  turn it off, shut down the Mac and start it again. Progress is tracked in
+  [#278](https://github.com/khawkins98/SheepStation/issues/278).
 - **UnClassic limits.** Requires an installed Mac OS 9.2.2 Mac with Coherent Memory, automatic
   `v02.28` ROM, and at least 128 MB RAM. One UnClassic Mac runs at a time, whole-machine snapshots
   and Hibernate stay off while UnClassic is enabled, right-click uses **Control-click**, and while
@@ -287,6 +293,7 @@ if you needed to.
 | Graphics adapter (Follow Window Size, SheepStation Display, or deprecated ATI) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Standard Display** |
 | 16-bit USB mouse axes | **Mac Settings → Mouse & Keyboard**, set **USB Mouse Movement** to **8-bit (compatibility)** (shut down first; match the saved width when resuming a snapshot) |
 | Automation (MCP) | **Mac Settings → Automation (MCP)**, toggle **Allow automation (MCP)** off (or revoke clients in **SheepStation → Settings… → Automation (MCP)**) |
+| Hybrid Applications or Host Web Service (not ready for general use) | **SheepStation → Settings…**, clear **Enable Hybrid Applications** or **Enable Host Web Service** (applies the next time a Mac starts) |
 | Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
 | Simplified secure pages | **Mac Settings → Networking**, set **Simplify modern web pages** to **Off** |
 | UnClassic (Linux apps) | **Mac Settings → UnClassic**, toggle **Enable UnClassic on this Mac** off |
