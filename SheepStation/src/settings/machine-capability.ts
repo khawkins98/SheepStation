@@ -121,7 +121,7 @@ export function renderMachineCapabilityControl(
   const enhancedOptions = selected === "enhanced" && !unavailable
     ? `<div class="setup-callout" data-enhanced-capability-options>
         <strong>SheepStation OS 9.3 capabilities enabled</strong>
-        <p class="ss-text-muted">Ready for the signed SheepStation Upgrade Disc, native Rust apps, and Spare Mac. Hybrid, WebView, Automation (MCP), and Shared Folders remain separately opt-in.</p>
+        <p class="ss-text-muted">Ready for the release-pinned SheepStation Upgrade Disc (OS 9.3 Beta 1 Upgrade), native Rust apps, and Spare Mac. Hybrid, WebView, Automation (MCP), and Shared Folders remain separately opt-in.</p>
       </div>`
     : `<p class="ss-text-muted" data-faithful-capability-note>OS 9.3 enhanced features are hidden while in Faithful mode. Installed guest files and disks remain intact.</p>`;
   return `

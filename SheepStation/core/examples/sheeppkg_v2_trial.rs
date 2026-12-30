@@ -1085,6 +1085,30 @@ fn cmd_inspect_file(disk: &Path, path: &str, extract_data: Option<&Path>) -> Res
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn cmd_write_synthetic_hfsplus(dest: &Path, total_blocks: u32) -> Result<(), String> {
+    if total_blocks < 256 {
+        return Err(format!("total_blocks must be >= 256 (got {total_blocks})"));
+    }
+    if let Some(parent) = dest.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(dest, total_blocks);
+    println!(
+        "{}",
+        serde_json::json!({
+            "dest": dest.to_string_lossy(),
+            "total_blocks": total_blocks,
+        })
+    );
+    Ok(())
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn cmd_write_synthetic_hfsplus(_dest: &Path, _total_blocks: u32) -> Result<(), String> {
+    Err("write-synthetic-hfsplus requires --features test-support".into())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let res = match args.get(1).map(String::as_str) {
@@ -1151,8 +1175,21 @@ fn main() {
         Some("inspect-file") if args.len() == 6 && args[4] == "--extract-data" => {
             cmd_inspect_file(Path::new(&args[2]), &args[3], Some(Path::new(&args[5])))
         }
+        Some("write-synthetic-hfsplus") if args.len() == 3 || args.len() == 4 => {
+            let total_blocks = if args.len() == 4 {
+                args[3]
+                    .parse::<u32>()
+                    .map_err(|e| format!("invalid total_blocks {:?}: {e}", args[3]))
+            } else {
+                Ok(2048)
+            };
+            match total_blocks {
+                Ok(blocks) => cmd_write_synthetic_hfsplus(Path::new(&args[2]), blocks),
+                Err(e) => Err(e),
+            }
+        }
         _ => Err(
-            "usage: sheeppkg_v2_trial <prepare-fixture|install|inspect|remove|prepare-upgrade-disc|install-upgrade-disc|recover|detect-os|seed-batch-work|remove-package|inspect-file> ...".to_string(),
+            "usage: sheeppkg_v2_trial <prepare-fixture|install|inspect|remove|prepare-upgrade-disc|install-upgrade-disc|recover|detect-os|seed-batch-work|remove-package|inspect-file|write-synthetic-hfsplus> ...".to_string(),
         ),
     };
     if let Err(e) = res {

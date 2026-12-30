@@ -35,6 +35,7 @@ import { machineTargetSummary, newWorldInstallPhase, opticalDeviceReadiness } fr
 import { workspaceIcon } from "../shared/workspace-icons.ts";
 import { store } from "../state/app-store.ts";
 import { workDiskVolume, writableVolumesFor } from "./media-modals.ts";
+import { refreshUpgradeDiscStatus } from "./upgrade-wizard.ts";
 
 export const EMULATOR_BUILD_GUIDE_URL = projectFileUrl(
   "SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app",
@@ -69,6 +70,12 @@ export function renderVmRow(vm: VmProfile): string {
   const screenshotSrc = store.vmScreenshots.get(vm.id);
   const detected = vm.os_version ? escapeHtml(vm.os_version) : "";
   const targetLabel = detected || machineTargetSummary(vm);
+  const upgradeStatus = store.upgradeDiscStatusByVm.get(vm.id);
+  const isOs93 = Boolean(upgradeStatus?.alreadyUpgraded || upgradeStatus?.currentOsVersion === "9.3");
+  const badges = [
+    isOs93 ? '<span class="vm-row__badge vm-row__badge--os93">OS 9.3 Beta 1</span>' : "",
+    vm.disposable ? '<span class="vm-row__badge">Spare</span>' : "",
+  ].filter(Boolean).join(" ");
   const launchTs = store.vmLaunchTimestamps.get(vm.id);
   const elapsed = isRunning && launchTs ? formatElapsed(launchTs) : "";
   const stateLabel = !isRunning
@@ -92,7 +99,7 @@ export function renderVmRow(vm: VmProfile): string {
         ${isRunning ? '<span class="vm-row__live-dot"></span>' : ""}
       </div>
       <div class="vm-row__info">
-        <span class="vm-row__name" title="${escapeAttr(vm.name)}">${escapeHtml(vm.name)}${vm.disposable ? ' <span class="vm-row__badge">Spare</span>' : ""}</span>
+        <span class="vm-row__name" title="${escapeAttr(vm.name)}">${escapeHtml(vm.name)}${badges ? ` ${badges}` : ""}</span>
         <span class="vm-row__meta">${targetLabel}${vm.disposable ? " · Disposable copy" : ""}</span>
         <span class="vm-row__state">${stateLabel}</span>
       </div>
@@ -237,6 +244,10 @@ export function renderDetailPane(): string {
     resyncRtc: store.snapshotResyncRtcByVm.get(vm.id) ?? false,
     loaded: store.snapshotsLoadedForVm.has(vm.id),
   });
+  const upgradeStatus = store.upgradeDiscStatusByVm.get(vm.id);
+  if (!upgradeStatus) {
+    void refreshUpgradeDiscStatus(vm.id);
+  }
   if (!running) {
     refreshMediaHealthForVm(vm.id);
     const mediaHealthHtml = renderMediaHealthBadge(
@@ -253,10 +264,33 @@ export function renderDetailPane(): string {
           <button class="btn btn-secondary btn-sm" data-action="discard-spare" data-id="${id}">Discard Spare Mac…</button>
         </div>`
       : "";
+    let upgradeCallout = "";
+    if (upgradeStatus?.alreadyUpgraded) {
+      const removableApps = upgradeStatus.packages.filter((pkg) => pkg.installed && pkg.kind === "app");
+      const removeButtons = removableApps
+        .map((pkg) => `<button class="btn btn-secondary btn-sm" data-action="remove-upgrade-package" data-id="${id}" data-package-id="${escapeAttr(pkg.packageId)}">Remove ${escapeHtml(pkg.title)}…</button>`)
+        .join("");
+      const stagedNote = upgradeStatus.guestToolsStagedOnNextBoot
+        ? `<p class="ss-text-muted" data-guest-tools-staged-note>Guest Tools ${escapeHtml(String(upgradeStatus.guestToolsDiscVersion ?? 16))} will insert on next boot once Finder finishes starting up.</p>`
+        : "";
+      upgradeCallout = `<div class="setup-callout upgrade-status-callout" role="note" data-os93-upgraded-notice>
+        <strong>OS 9.3 Beta 1</strong>
+        <p>SheepStation OS 9.3 Beta 1 is installed on this Mac.</p>
+        ${stagedNote}
+        ${removeButtons ? `<div class="upgrade-status-callout__actions">${removeButtons}</div>` : ""}
+        <p class="ss-text-muted" data-os93-downgrade-note>In-place OS downgrade is disabled. Use Clone &amp; Upgrade or Duplicate beforehand to keep a separate Mac OS 9.2.2 copy.</p>
+      </div>`;
+    } else if (upgradeStatus?.bundledAvailable && upgradeStatus.eligible && !upgradeStatus.alreadyUpgraded) {
+      upgradeCallout = `<div class="setup-callout upgrade-status-callout" role="note" data-os93-upgrade-offer>
+        <strong>OS 9.3 Beta 1 Upgrade Available</strong>
+        <p>Install the release-pinned SheepStation OS 9.3 Beta 1 Upgrade Disc while keeping your existing files intact.</p>
+        <button class="btn btn-secondary btn-sm" data-action="install-os93-upgrade" data-id="${id}">Install OS 9.3 Beta 1 Upgrade…</button>
+      </div>`;
+    }
     return `<div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
       <button class="btn btn-primary" data-action="launch" data-id="${id}"${launchDisabled}>${launchLabel}</button>
-    </div></div>${spareBanner}${mediaHealthHtml}${snapshotsHtml}`;
+    </div></div>${spareBanner}${upgradeCallout}${mediaHealthHtml}${snapshotsHtml}`;
   }
   const frontApp = formatFrontAppDisplay(store.consoleFrontAppByVm.get(vm.id));
   const quiet = store.sdl3HostAudioQuietByVm.get(vm.id) ?? false;

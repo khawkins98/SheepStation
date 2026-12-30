@@ -5,7 +5,7 @@ pub use sheepstation_core::{
     media_ops, native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
     nvram_reset, package_admission, package_install, prefs, printer, ram_policy, rpc_client,
     sheeppkg_v2, sheepvm_import, shutdown_watch, snapshots,
-    software_update, staging_ops, system_architecture, unclassic_model, unclassic_runtime,
+    software_update, staging_ops, system_architecture, unclassic_model, unclassic_runtime, upgrade_disc,
     vde_setup, volumes,
 };
 

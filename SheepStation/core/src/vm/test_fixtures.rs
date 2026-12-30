@@ -148,6 +148,7 @@ pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
         guest_tools_seen: None,
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
+        stage_guest_tools_on_next_boot: false,
         console_transport: None,
         disposable: false,
         spare_source_id: None,

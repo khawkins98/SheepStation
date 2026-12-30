@@ -208,6 +208,7 @@ export interface VmProfile {
   guest_tools_seen?: SeenGuestTools | null;
   guest_tools_installed?: InstalledGuestTools | null;
   guest_tools_prompt_dismissed?: boolean;
+  stage_guest_tools_on_next_boot?: boolean;
   console_transport?: ConsoleTransport | null;
   allow_mcp_automation?: boolean;
   disposable?: boolean;
@@ -982,6 +983,44 @@ export interface HybridPendingApproval {
   allowTiles: boolean;
 }
 
+export interface UpgradeDiscPackageStatus {
+  packageId: string;
+  title: string;
+  description: string;
+  category: string;
+  version: string;
+  kind: string;
+  defaultSelected: boolean;
+  installed: boolean;
+  installedVersion: string | null;
+}
+
+export interface UpgradeDiscStatus {
+  bundledAvailable: boolean;
+  unavailableReason: string | null;
+  discId: string | null;
+  discVersion: string | null;
+  targetOsVersion: string | null;
+  catalogSha256: string | null;
+  currentOsVersion: string;
+  alreadyUpgraded: boolean;
+  eligible: boolean;
+  ineligibleReason: string | null;
+  readMeText: string | null;
+  guestToolsDiscVersion: number | null;
+  guestToolsAvailable: boolean;
+  guestToolsStagedOnNextBoot: boolean;
+  packages: UpgradeDiscPackageStatus[];
+}
+
+export interface UpgradeInstallResult {
+  vmId: string;
+  newOsVersion: string;
+  installedPackages: string[];
+  catalogSha256: string;
+  guestToolsStaged: boolean;
+}
+
 export interface IpcCommandMap {
   list_vms: { args: void; result: VmProfile[] };
   get_vm_media_health: { args: { id: string }; result: MediaHealthSummary };
@@ -1058,6 +1097,9 @@ export interface IpcCommandMap {
   guest_tools_status: { args: { id: string }; result: GuestToolsStatus };
   insert_guest_tools: { args: { id: string; expectedRunId?: number | null }; result: VmProfile };
   set_guest_tools_prompt_dismissed: { args: { id: string; dismissed: boolean }; result: VmProfile };
+  get_upgrade_disc_status: { args: { id: string }; result: UpgradeDiscStatus };
+  install_bundled_os93_upgrade: { args: { id: string; selectedPackageIds: string[]; stageGuestTools: boolean }; result: UpgradeInstallResult };
+  remove_upgrade_package: { args: { id: string; packageId: string }; result: UpgradeDiscStatus };
   get_writable_volumes: { args: { id: string }; result: WritableVolumesStatus };
   resolve_writable_volume_path: { args: { id: string; sourcePath: string; label: string }; result: string };
   create_work_disk: { args: { id: string; name: string; sizeMb: number }; result: VolumeActionResult };

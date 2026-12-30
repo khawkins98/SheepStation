@@ -1130,6 +1130,7 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         guest_tools_seen: source.guest_tools_seen,
         guest_tools_installed: spare_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
+        stage_guest_tools_on_next_boot: false,
         console_transport: source.console_transport,
         disposable: true,
         spare_source_id: Some(source.id),

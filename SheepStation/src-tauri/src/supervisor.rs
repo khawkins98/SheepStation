@@ -3709,6 +3709,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let launch_queue_for_reader = Arc::clone(&launch_queue);
     let shutdown_watch = Arc::new(Mutex::new(shutdown_watch::ShutdownWatch::default()));
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
+    let stage_guest_tools_at_launch = profile.stage_guest_tools_on_next_boot;
+    let staged_gt_attempted_run = Arc::new(AtomicU64::new(0));
+    let staged_gt_attempted_for_reader = Arc::clone(&staged_gt_attempted_run);
     let app_handle = app;
     let app_for_sdl3_launch = app_handle.clone();
     let app_for_printer_watcher = app_handle.clone();
@@ -3936,6 +3939,17 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             log_file.as_mut(),
                         );
                     }
+                    if line.contains("[READY]") && line.contains("desktop settled") {
+                        if let Some(app) = app_handle.as_ref() {
+                            maybe_spawn_staged_guest_tools_after_boot(
+                                app,
+                                &vm_id,
+                                stage_guest_tools_at_launch,
+                                &run_id_for_reader,
+                                &staged_gt_attempted_for_reader,
+                            );
+                        }
+                    }
 
                     observe_samepid_restart(
                         &line,
@@ -4061,6 +4075,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 vm_dir.clone(),
                 thumbnail_stop.clone(),
                 app_for_sdl3.clone(),
+                stage_guest_tools_at_launch,
+                Arc::clone(&run_id),
+                Arc::clone(&staged_gt_attempted_run),
             );
             let thumb_thread = spawn_sdl3_thumbnail_thread(
                 id.to_string(),
@@ -5332,11 +5349,68 @@ fn drive_sdl3_events(
     ever_connected
 }
 
+pub(crate) fn claim_staged_guest_tools_attempt(
+    stage_guest_tools_at_launch: bool,
+    run_id: &Arc<AtomicU64>,
+    attempted_run_id: &Arc<AtomicU64>,
+) -> Option<u64> {
+    if !stage_guest_tools_at_launch {
+        return None;
+    }
+    let expected = run_id.load(Ordering::Acquire);
+    if expected == 0 {
+        return None;
+    }
+    let prev = attempted_run_id.load(Ordering::Acquire);
+    if prev == expected {
+        return None;
+    }
+    attempted_run_id
+        .compare_exchange(prev, expected, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| expected)
+}
+
+fn maybe_spawn_staged_guest_tools_after_boot(
+    app: &tauri::AppHandle,
+    mac_id: &str,
+    stage_guest_tools_at_launch: bool,
+    run_id: &Arc<AtomicU64>,
+    attempted_run_id: &Arc<AtomicU64>,
+) {
+    let Some(expected) = claim_staged_guest_tools_attempt(
+        stage_guest_tools_at_launch,
+        run_id,
+        attempted_run_id,
+    ) else {
+        return;
+    };
+    let app_cloned = app.clone();
+    let id_cloned = mac_id.to_string();
+    let _ = std::thread::Builder::new()
+        .name(format!("staged-gt-{}", mac_id))
+        .spawn(move || {
+            if let Err(err) = crate::commands::optical::insert_staged_guest_tools_after_boot(
+                &app_cloned,
+                &id_cloned,
+                expected,
+            ) {
+                eprintln!(
+                    "Deferred Guest Tools insertion for {} (run {}): {}",
+                    id_cloned, expected, err
+                );
+            }
+        });
+}
+
 pub(crate) fn spawn_sdl3_event_thread(
     vm_id: String,
     vm_dir: std::path::PathBuf,
     stop_signal: ThumbnailStopSignal,
     app: tauri::AppHandle,
+    stage_guest_tools_at_launch: bool,
+    run_id: Arc<AtomicU64>,
+    staged_gt_attempted_run: Arc<AtomicU64>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use tauri::{Emitter, Manager};
@@ -5518,6 +5592,15 @@ pub(crate) fn spawn_sdl3_event_thread(
                         } else {
                             return;
                         }
+                    }
+                    rpc_client::ConsoleEvent::GuestReady { .. } => {
+                        maybe_spawn_staged_guest_tools_after_boot(
+                            &app,
+                            &vm_id,
+                            stage_guest_tools_at_launch,
+                            &run_id,
+                            &staged_gt_attempted_run,
+                        );
                     }
                     // The pause is handled in `drive_sdl3_events`; skip forwarding these
                     // high-rate events to the WebView.
@@ -7607,5 +7690,22 @@ mod sdl3_event_stream_tests {
         let started = Instant::now();
         let _ = stream.next();
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+    #[test]
+    fn claim_staged_guest_tools_attempt_deduplicates_per_run_id() {
+        let run_id = Arc::new(AtomicU64::new(0));
+        let attempted = Arc::new(AtomicU64::new(0));
+        assert_eq!(claim_staged_guest_tools_attempt(false, &run_id, &attempted), None);
+        assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), None);
+
+        run_id.store(1, Ordering::Release);
+        assert_eq!(claim_staged_guest_tools_attempt(false, &run_id, &attempted), None);
+        assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), Some(1));
+        assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), None);
+
+        // Same-PID restart bumps run_id and allows one new attempt.
+        run_id.store(2, Ordering::Release);
+        assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), Some(2));
+        assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), None);
     }
 }

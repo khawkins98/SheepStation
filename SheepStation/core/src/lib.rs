@@ -52,6 +52,7 @@ pub mod staging_ops;
 pub mod system_architecture;
 pub mod unclassic_model;
 pub mod unclassic_runtime;
+pub mod upgrade_disc;
 pub mod vde_setup;
 pub mod vm;
 pub mod volumes;

@@ -1,0 +1,1383 @@
+//! Tauri-free loader, metadata mapper, and eligibility logic for the bundled
+//! release-pinned SHA-256 SheepStation Upgrade Disc (`sheepstation-upgrade-disc/1`).
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use crate::mac_roman;
+use crate::machine_capability;
+use crate::native_target::NativeTarget;
+use crate::nvram_ownership;
+use crate::package_admission::{is_valid_package_id, is_valid_sha256_hex};
+use crate::package_install;
+use crate::sheeppkg_v2::{
+    self, SheepStationOsVersion, UpgradeDiscCatalog, UpgradeDiscEntry, MAX_MANIFEST_BYTES,
+    MAX_PACKAGE_MEDIA_BYTES, SHEEPBATCHIMAGE_PACKAGE_ID, SHEEPSTATION_OS_PACKAGE_ID,
+    UPGRADE_DISC_PINNED_SHA256_KEY_ID, UPGRADE_KIND_APP, UPGRADE_KIND_OS,
+};
+use crate::vm::{self, VmProfile};
+
+pub const UPGRADE_DISC_PIN_SCHEMA: &str = "sheepstation-upgrade-disc-pin/1";
+pub const UPGRADE_DISC_PIN_FILENAME: &str = "upgrade-disc-pin.json";
+pub const UPGRADE_DISC_CATALOG_FILENAME: &str = "upgrade-disc.json";
+pub const UPGRADE_DISC_README_PATH: &str = "/Read Me (OS 9.3 Beta 1)";
+pub const MAX_UPGRADE_DISC_README_BYTES: usize = 64 * 1024;
+pub const UPGRADE_DISC_BUNDLE_ENV: &str = "NS_UPGRADE_DISC_BUNDLE";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeDiscPin {
+    pub schema: String,
+    pub disc_id: String,
+    pub target_os_version: String,
+    pub verification: String,
+    pub catalog_sha256: String,
+    pub image_sha256: String,
+    pub image_filename: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedUpgradeDiscBundle {
+    pub dir: PathBuf,
+    pub pin: UpgradeDiscPin,
+    pub catalog: UpgradeDiscCatalog,
+    pub catalog_bytes: Vec<u8>,
+    pub media_path: PathBuf,
+    pub read_me_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeDiscPackageStatus {
+    pub package_id: String,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub version: String,
+    pub kind: String,
+    pub default_selected: bool,
+    pub installed: bool,
+    pub installed_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeDiscStatus {
+    pub bundled_available: bool,
+    pub unavailable_reason: Option<String>,
+    pub disc_id: Option<String>,
+    pub disc_version: Option<String>,
+    pub target_os_version: Option<String>,
+    pub catalog_sha256: Option<String>,
+    pub current_os_version: String,
+    pub already_upgraded: bool,
+    pub eligible: bool,
+    pub ineligible_reason: Option<String>,
+    pub read_me_text: Option<String>,
+    pub guest_tools_disc_version: Option<u32>,
+    pub guest_tools_available: bool,
+    pub guest_tools_staged_on_next_boot: bool,
+    pub packages: Vec<UpgradeDiscPackageStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeInstallResult {
+    pub vm_id: String,
+    pub new_os_version: String,
+    pub installed_packages: Vec<String>,
+    pub catalog_sha256: String,
+    pub guest_tools_staged: bool,
+}
+
+fn exe_inside_dir(exe: &Path, dir: &Path) -> bool {
+    if exe.starts_with(dir) {
+        return true;
+    }
+    match (std::fs::canonicalize(exe), std::fs::canonicalize(dir)) {
+        (Ok(exe_canon), Ok(dir_canon)) => exe_canon.starts_with(dir_canon),
+        _ => false,
+    }
+}
+
+pub fn locate_bundle_dir_with_resource_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let explicit = std::env::var(UPGRADE_DISC_BUNDLE_ENV).ok();
+    let exe = std::env::current_exe().ok();
+    let repo_root = crate::runtime_repo_root();
+    locate_bundle_dir_with(
+        explicit.as_deref(),
+        resource_dir,
+        exe.as_deref(),
+        repo_root.as_deref(),
+        cfg!(any(test, debug_assertions)),
+    )
+}
+
+pub fn locate_bundle_dir_with(
+    explicit: Option<&str>,
+    resource_dir: Option<&Path>,
+    exe: Option<&Path>,
+    repo_root: Option<&Path>,
+    allow_dev_fallback: bool,
+) -> Option<PathBuf> {
+    if let Some(explicit) = explicit {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(res_dir) = resource_dir {
+        candidates.push(res_dir.join("upgrade-disc"));
+    }
+    if let Some(exe) = exe {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../Resources/upgrade-disc"));
+        }
+    }
+    if let Some(root) = repo_root {
+        let target_dir = root.join("SheepStation/src-tauri/target");
+        let in_checkout_target = exe.is_some_and(|p| exe_inside_dir(p, &target_dir));
+        if allow_dev_fallback || in_checkout_target {
+            candidates.push(root.join("SheepStation/build/upgrade-disc"));
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|dir| dir.join(UPGRADE_DISC_PIN_FILENAME).is_file())
+}
+
+fn read_regular_file_bounded(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Cannot open {label} ({}): {e}", path.display()))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!("{label} ({}) is not a regular file.", path.display()));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!("{label} exceeds maximum size ({max_bytes} bytes)."));
+    }
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {label}: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("{label} exceeds maximum size ({max_bytes} bytes)."));
+    }
+    Ok(buf)
+}
+
+fn is_safe_single_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+}
+
+fn extract_clean_room_readme(catalog: &UpgradeDiscCatalog, media_path: &Path) -> Option<String> {
+    let source_path = catalog
+        .packages
+        .iter()
+        .find(|entry| entry.package_id == SHEEPSTATION_OS_PACKAGE_ID)
+        .and_then(|entry| {
+            entry
+                .payloads
+                .iter()
+                .find(|p| p.source_path == UPGRADE_DISC_README_PATH)
+                .or_else(|| {
+                    entry
+                        .payloads
+                        .iter()
+                        .find(|p| p.finder_metadata.file_type == "TEXT")
+                })
+                .map(|p| p.source_path.as_str())
+        })
+        .unwrap_or(UPGRADE_DISC_README_PATH);
+    let payload = sheeppkg_v2::inspect_offline_payload_file(media_path, source_path).ok()?;
+    if payload.data_fork.len() > MAX_UPGRADE_DISC_README_BYTES {
+        return None;
+    }
+    let decoded = mac_roman::decode(&payload.data_fork);
+    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    Some(normalized)
+}
+
+pub fn load_pinned_upgrade_disc_bundle(dir: &Path) -> Result<LoadedUpgradeDiscBundle, String> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "Bundled Upgrade Disc directory does not exist: {}",
+            dir.display()
+        ));
+    }
+    let pin_path = dir.join(UPGRADE_DISC_PIN_FILENAME);
+    let pin_bytes = read_regular_file_bounded(&pin_path, MAX_MANIFEST_BYTES, "Upgrade Disc pin")?;
+    let pin: UpgradeDiscPin = serde_json::from_slice(&pin_bytes)
+        .map_err(|e| format!("Upgrade Disc pin is unreadable: {e}"))?;
+    if pin.schema != UPGRADE_DISC_PIN_SCHEMA {
+        return Err(format!(
+            "Unsupported Upgrade Disc pin schema {:?} (expected {UPGRADE_DISC_PIN_SCHEMA:?}).",
+            pin.schema
+        ));
+    }
+    if pin.verification != UPGRADE_DISC_PINNED_SHA256_KEY_ID {
+        return Err(format!(
+            "Unsupported Upgrade Disc verification mode {:?} (expected {UPGRADE_DISC_PINNED_SHA256_KEY_ID:?}).",
+            pin.verification
+        ));
+    }
+    if !is_valid_package_id(&pin.disc_id) {
+        return Err(format!("Invalid Upgrade Disc pin disc_id {:?}.", pin.disc_id));
+    }
+    SheepStationOsVersion::parse(&pin.target_os_version)?;
+    if !is_valid_sha256_hex(&pin.catalog_sha256) || !is_valid_sha256_hex(&pin.image_sha256) {
+        return Err("Upgrade Disc pin contains an invalid SHA-256 digest.".into());
+    }
+    if !is_safe_single_filename(&pin.image_filename) {
+        return Err(format!(
+            "Upgrade Disc pin specifies an unsafe image_filename {:?}.",
+            pin.image_filename
+        ));
+    }
+
+    let catalog_path = dir.join(UPGRADE_DISC_CATALOG_FILENAME);
+    let catalog_bytes =
+        read_regular_file_bounded(&catalog_path, MAX_MANIFEST_BYTES, "Upgrade Disc catalog")?;
+    let catalog =
+        sheeppkg_v2::verify_pinned_upgrade_disc_catalog(&catalog_bytes, &pin.catalog_sha256)?;
+    if catalog.disc_id != pin.disc_id {
+        return Err(format!(
+            "Upgrade Disc catalog disc_id {:?} does not match pin {:?}.",
+            catalog.disc_id, pin.disc_id
+        ));
+    }
+    if catalog.target_os_version != pin.target_os_version {
+        return Err(format!(
+            "Upgrade Disc catalog target_os_version {:?} does not match pin {:?}.",
+            catalog.target_os_version, pin.target_os_version
+        ));
+    }
+    if catalog.media.image_sha256 != pin.image_sha256 {
+        return Err(format!(
+            "Upgrade Disc catalog image_sha256 {} does not match pin {}.",
+            catalog.media.image_sha256, pin.image_sha256
+        ));
+    }
+    if catalog.media.image_size_bytes == 0
+        || catalog.media.image_size_bytes > MAX_PACKAGE_MEDIA_BYTES
+    {
+        return Err("Upgrade Disc catalog media size is out of bounds.".into());
+    }
+
+    let media_path = dir.join(&pin.image_filename);
+    let media_meta = std::fs::symlink_metadata(&media_path)
+        .map_err(|e| format!("Upgrade Disc media {} is missing: {e}", media_path.display()))?;
+    if media_meta.file_type().is_symlink() || !media_meta.is_file() {
+        return Err(format!(
+            "Upgrade Disc media {} must be a regular file.",
+            media_path.display()
+        ));
+    }
+    if media_meta.len() != catalog.media.image_size_bytes {
+        return Err(format!(
+            "Upgrade Disc media size mismatch: got {} bytes, catalog expects {}.",
+            media_meta.len(),
+            catalog.media.image_size_bytes
+        ));
+    }
+
+    let read_me_text = extract_clean_room_readme(&catalog, &media_path);
+
+    Ok(LoadedUpgradeDiscBundle {
+        dir: dir.to_path_buf(),
+        pin,
+        catalog,
+        catalog_bytes,
+        media_path,
+        read_me_text,
+    })
+}
+
+fn title_case_slug(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut s = first.to_uppercase().to_string();
+                    s.push_str(chars.as_str());
+                    s
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn metadata_for_package_id(package_id: &str, kind: &str) -> (String, String, String, bool) {
+    if package_id == SHEEPSTATION_OS_PACKAGE_ID {
+        (
+            "OS 9.3 Core".to_string(),
+            "Adds the SheepStation OS 9.3 Beta 1 startup splash screen and Read Me.".to_string(),
+            "os_core".to_string(),
+            true,
+        )
+    } else if package_id == SHEEPBATCHIMAGE_PACKAGE_ID {
+        (
+            "SheepBatchImage (Native Rust)".to_string(),
+            "Native no_std PowerPC batch image processor from SheepStation-Apps.".to_string(),
+            "native_rust_app".to_string(),
+            true,
+        )
+    } else if kind == UPGRADE_KIND_APP {
+        let leaf = package_id.rsplit('.').next().unwrap_or(package_id);
+        let title = title_case_slug(leaf);
+        let display_title = if title.is_empty() {
+            package_id.to_string()
+        } else {
+            title
+        };
+        (
+            display_title,
+            "Optional Classic Mac OS application included on the Upgrade Disc.".to_string(),
+            "classic_sheep_app".to_string(),
+            false,
+        )
+    } else {
+        let leaf = package_id.rsplit('.').next().unwrap_or(package_id);
+        let title = title_case_slug(leaf);
+        let display_title = if title.is_empty() {
+            package_id.to_string()
+        } else {
+            title
+        };
+        (
+            display_title,
+            "Upgrade Disc system package.".to_string(),
+            kind.to_string(),
+            false,
+        )
+    }
+}
+
+pub fn package_status_from_entry(
+    entry: &UpgradeDiscEntry,
+    installed_versions: &BTreeMap<String, String>,
+) -> UpgradeDiscPackageStatus {
+    let (title, description, category, default_selected) =
+        metadata_for_package_id(&entry.package_id, &entry.kind);
+    let installed_version = installed_versions.get(&entry.package_id).cloned();
+    let installed = installed_version.is_some();
+    UpgradeDiscPackageStatus {
+        package_id: entry.package_id.clone(),
+        title,
+        description,
+        category,
+        version: entry.version.clone(),
+        kind: entry.kind.clone(),
+        default_selected,
+        installed,
+        installed_version,
+    }
+}
+
+pub fn package_statuses_from_receipts(
+    installed_versions: &BTreeMap<String, String>,
+) -> Vec<UpgradeDiscPackageStatus> {
+    installed_versions
+        .iter()
+        .map(|(package_id, version)| {
+            let kind = if package_id == SHEEPSTATION_OS_PACKAGE_ID {
+                UPGRADE_KIND_OS
+            } else {
+                UPGRADE_KIND_APP
+            };
+            let (title, description, category, default_selected) =
+                metadata_for_package_id(package_id, kind);
+            UpgradeDiscPackageStatus {
+                package_id: package_id.clone(),
+                title,
+                description,
+                category,
+                version: version.clone(),
+                kind: kind.to_string(),
+                default_selected,
+                installed: true,
+                installed_version: Some(version.clone()),
+            }
+        })
+        .collect()
+}
+
+pub fn require_nvram_settled(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    operation: &str,
+) -> Result<(), String> {
+    if profile.native_nvram_device.is_some() {
+        nvram_ownership::require_settled_bundle(vm_dir, operation)
+    } else {
+        nvram_ownership::require_legacy_bundle(vm_dir, operation)
+    }
+}
+
+fn baseline_os_label(profile: &VmProfile) -> String {
+    profile
+        .os_version
+        .as_deref()
+        .map(|ver| ver.strip_prefix("Mac OS ").unwrap_or(ver).to_string())
+        .or_else(|| match profile.os_target.as_deref() {
+            Some("macos921") => Some("9.2.1".to_string()),
+            Some("macos922") => Some("9.2.2".to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "9.2.2".to_string())
+}
+
+pub fn evaluate_upgrade_disc_status(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    bundle_result: Result<&LoadedUpgradeDiscBundle, String>,
+    guest_tools_available: bool,
+    runtime_busy_reason: Option<&str>,
+    has_suspended_snapshot: bool,
+) -> UpgradeDiscStatus {
+    // Strict evaluation order: determine current OS version, alreadyUpgraded,
+    // next-boot Guest Tools flag, and installed receipts FIRST so badges and
+    // receipts never disappear while running, suspended, Faithful, or unpackaged.
+    let installed_versions = package_install::list_installed_versions(vm_dir).unwrap_or_default();
+    let detected_os = sheeppkg_v2::detect_installed_os_version(profile, vm_dir);
+    let (current_os_version, detected_os_enum, already_upgraded) = match detected_os {
+        Ok(os) => (
+            os.as_str().to_string(),
+            Some(os),
+            os >= SheepStationOsVersion::V9_3,
+        ),
+        Err(_) => (baseline_os_label(profile), None, false),
+    };
+    let guest_tools_staged_on_next_boot = profile.stage_guest_tools_on_next_boot;
+
+    let bundle = match bundle_result {
+        Ok(bundle) => bundle,
+        Err(reason) => {
+            return UpgradeDiscStatus {
+                bundled_available: false,
+                unavailable_reason: Some(reason),
+                disc_id: None,
+                disc_version: None,
+                target_os_version: None,
+                catalog_sha256: None,
+                current_os_version,
+                already_upgraded,
+                eligible: false,
+                ineligible_reason: None,
+                read_me_text: None,
+                guest_tools_disc_version: None,
+                guest_tools_available,
+                guest_tools_staged_on_next_boot,
+                packages: package_statuses_from_receipts(&installed_versions),
+            };
+        }
+    };
+
+    let mut packages: Vec<UpgradeDiscPackageStatus> = bundle
+        .catalog
+        .packages
+        .iter()
+        .map(|entry| package_status_from_entry(entry, &installed_versions))
+        .collect();
+    for (pkg_id, ver) in &installed_versions {
+        if !packages.iter().any(|p| &p.package_id == pkg_id) {
+            let kind = if pkg_id == SHEEPSTATION_OS_PACKAGE_ID {
+                UPGRADE_KIND_OS
+            } else {
+                UPGRADE_KIND_APP
+            };
+            let (title, description, category, default_selected) =
+                metadata_for_package_id(pkg_id, kind);
+            packages.push(UpgradeDiscPackageStatus {
+                package_id: pkg_id.clone(),
+                title,
+                description,
+                category,
+                version: ver.clone(),
+                kind: kind.to_string(),
+                default_selected,
+                installed: true,
+                installed_version: Some(ver.clone()),
+            });
+        }
+    }
+
+    let ineligible_reason = compute_ineligibility_reason(
+        profile,
+        vm_dir,
+        &bundle.catalog,
+        detected_os_enum,
+        &current_os_version,
+        already_upgraded,
+        runtime_busy_reason,
+        has_suspended_snapshot,
+    );
+
+    UpgradeDiscStatus {
+        bundled_available: true,
+        unavailable_reason: None,
+        disc_id: Some(bundle.catalog.disc_id.clone()),
+        disc_version: Some(bundle.catalog.disc_version.clone()),
+        target_os_version: Some(bundle.catalog.target_os_version.clone()),
+        catalog_sha256: Some(bundle.pin.catalog_sha256.clone()),
+        current_os_version,
+        already_upgraded,
+        eligible: ineligible_reason.is_none(),
+        ineligible_reason,
+        read_me_text: bundle.read_me_text.clone(),
+        guest_tools_disc_version: bundle.catalog.guest_tools.as_ref().map(|g| g.disc_version),
+        guest_tools_available,
+        guest_tools_staged_on_next_boot,
+        packages,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_ineligibility_reason(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    catalog: &UpgradeDiscCatalog,
+    detected_os_enum: Option<SheepStationOsVersion>,
+    current_os_version: &str,
+    already_upgraded: bool,
+    runtime_busy_reason: Option<&str>,
+    has_suspended_snapshot: bool,
+) -> Option<String> {
+    if profile.disposable {
+        return Some("Disposable Spare Macs cannot install OS upgrades.".to_string());
+    }
+    if !profile.is_native_separate_newworld() {
+        return Some(
+            "OS 9.3 upgrades require a NewWorld Mac with its own standalone system disk."
+                .to_string(),
+        );
+    }
+    if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+        return Some(
+            "This Mac's last startup did not finish cleanly. Repair or start it cleanly before upgrading."
+                .to_string(),
+        );
+    }
+    if !profile.is_installed_newworld() {
+        return Some(
+            "Finish installing Mac OS 9.2.2 and start this Mac once before upgrading.".to_string(),
+        );
+    }
+    if NativeTarget::declared(profile.os_target.as_deref()) != Ok(NativeTarget::MacOs922) {
+        return Some("OS 9.3 upgrades require a Mac OS 9.2.2 Mac.".to_string());
+    }
+    if let Some(observed) = profile.os_version.as_deref() {
+        if observed != "Mac OS 9.2.2" {
+            return Some(format!(
+                "OS 9.3 upgrades require a Mac OS 9.2.2 baseline (observed {observed:?})."
+            ));
+        }
+    }
+    if already_upgraded {
+        return Some(format!(
+            "This Mac is already running SheepStation OS {}. Use Clone & Upgrade or Duplicate to create a separate copy instead.",
+            current_os_version
+        ));
+    }
+    if let Some(cur) = detected_os_enum {
+        if let Ok(target) = SheepStationOsVersion::parse(&catalog.target_os_version) {
+            if let Err(err) = sheeppkg_v2::validate_forward_os_upgrade(cur, target) {
+                return Some(err);
+            }
+        }
+        if let Ok(min_os) = SheepStationOsVersion::parse(&catalog.min_os_version) {
+            if cur < min_os {
+                return Some(format!(
+                    "Mac OS baseline {} is below Upgrade Disc minimum {}.",
+                    cur.as_str(),
+                    min_os.as_str()
+                ));
+            }
+        }
+    } else {
+        return Some("OS 9.3 upgrades require an installed Mac OS 9.2.2 Mac.".to_string());
+    }
+    if machine_capability::effective(profile) != machine_capability::ENHANCED {
+        return Some(
+            "Opt into Enhanced capability in Mac Settings or use Clone & Upgrade to OS 9.3 first."
+                .to_string(),
+        );
+    }
+    if let Some(busy) = runtime_busy_reason {
+        return Some(busy.to_string());
+    }
+    if has_suspended_snapshot {
+        return Some(
+            "Resume and shut down this Mac, or delete its Suspended snapshot, before installing an OS upgrade."
+                .to_string(),
+        );
+    }
+    if let Err(err) = vm::require_no_policy_marker(vm_dir) {
+        return Some(err);
+    }
+    if let Err(err) = require_nvram_settled(profile, vm_dir, "install the OS 9.3 upgrade") {
+        return Some(err);
+    }
+    None
+}
+
+pub fn require_upgrade_install_eligible(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    has_suspended_snapshot: bool,
+) -> Result<(), String> {
+    if profile.disposable {
+        return Err("Disposable Spare Macs cannot install OS upgrades.".into());
+    }
+    if !profile.is_native_separate_newworld() {
+        return Err(
+            "OS 9.3 upgrades require a NewWorld Mac with its own standalone system disk.".into(),
+        );
+    }
+    if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+        return Err(
+            "This Mac's last startup did not finish cleanly. Repair or start it cleanly before upgrading."
+                .into(),
+        );
+    }
+    if !profile.is_installed_newworld() {
+        return Err(
+            "Finish installing Mac OS 9.2.2 and start this Mac once before upgrading.".into(),
+        );
+    }
+    vm::require_no_policy_marker(vm_dir)?;
+    require_nvram_settled(profile, vm_dir, "install the OS 9.3 upgrade")?;
+    if has_suspended_snapshot {
+        return Err(
+            "Resume and shut down this Mac, or delete its Suspended snapshot, before installing an OS upgrade."
+                .into(),
+        );
+    }
+    if machine_capability::effective(profile) != machine_capability::ENHANCED {
+        return Err(
+            "Opt into Enhanced capability in Mac Settings or use Clone & Upgrade to OS 9.3 first."
+                .into(),
+        );
+    }
+    let current_os = sheeppkg_v2::detect_installed_os_version(profile, vm_dir)?;
+    if current_os != SheepStationOsVersion::V9_2_2 {
+        return Err(format!(
+            "This Mac is already at SheepStation OS {}. Only Mac OS 9.2.2 Macs can install this upgrade.",
+            current_os.as_str()
+        ));
+    }
+    Ok(())
+}
+
+pub fn require_package_removal_eligible(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    has_suspended_snapshot: bool,
+) -> Result<(), String> {
+    if profile.disposable {
+        return Err("Disposable Spare Macs cannot modify installed upgrade packages.".into());
+    }
+    if !profile.is_native_separate_newworld() {
+        return Err(
+            "Removing upgrade packages requires a NewWorld Mac with its own standalone system disk."
+                .into(),
+        );
+    }
+    if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+        return Err(
+            "This Mac's last startup did not finish cleanly. Repair or start it cleanly before removing packages."
+                .into(),
+        );
+    }
+    if !profile.is_installed_newworld() {
+        return Err("This Mac has not finished Mac OS installation.".into());
+    }
+    vm::require_no_policy_marker(vm_dir)?;
+    require_nvram_settled(profile, vm_dir, "remove an upgrade package")?;
+    if has_suspended_snapshot {
+        return Err(
+            "Resume and shut down this Mac, or delete its Suspended snapshot, before removing an upgrade package."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_selected_packages(
+    catalog: &UpgradeDiscCatalog,
+    selected_package_ids: &[String],
+) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(selected_package_ids.len());
+    for pkg_id in selected_package_ids {
+        if !seen.insert(pkg_id.as_str()) {
+            return Err(format!(
+                "Duplicate package selection {:?} in Upgrade Disc request.",
+                pkg_id
+            ));
+        }
+        if !catalog.packages.iter().any(|p| &p.package_id == pkg_id) {
+            return Err(format!(
+                "Requested package {:?} is not present in this Upgrade Disc catalog.",
+                pkg_id
+            ));
+        }
+        out.push(pkg_id.clone());
+    }
+    if catalog
+        .packages
+        .iter()
+        .any(|p| p.package_id == SHEEPSTATION_OS_PACKAGE_ID)
+        && !seen.contains(SHEEPSTATION_OS_PACKAGE_ID)
+    {
+        return Err(format!(
+            "The base OS package ({}) must be selected to install the OS upgrade.",
+            SHEEPSTATION_OS_PACKAGE_ID
+        ));
+    }
+    Ok(out)
+}
+
+pub fn validate_package_removal(
+    package_id: &str,
+    catalog: Option<&UpgradeDiscCatalog>,
+) -> Result<(), String> {
+    if package_id == SHEEPSTATION_OS_PACKAGE_ID {
+        return Err(
+            "In-place OS downgrades are not supported; use Clone & Upgrade or Duplicate to keep an earlier Mac OS copy instead."
+                .into(),
+        );
+    }
+    if !is_valid_package_id(package_id) {
+        return Err(format!("Invalid package identifier {package_id:?}."));
+    }
+    if let Some(cat) = catalog {
+        if let Some(entry) = cat.packages.iter().find(|p| p.package_id == package_id) {
+            if entry.kind != UPGRADE_KIND_APP {
+                return Err(format!(
+                    "Package {:?} cannot be removed individually.",
+                    package_id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hfsplus_pkg_fs::HfsPlusFileSpec;
+    use crate::package_install::{
+        install_verified_upgrade_disc, list_installed_versions, remove_installed_package,
+    };
+    use crate::sheeppkg_v2::{
+        test_support as pkg_test, FinderMetadata, PackageAdmissionContext, PackageMediaDescriptor,
+        PackagePayloadDescriptor, UpgradeDiscGuestToolsHook, GUEST_TOOLS_V14_LOCK_COMMIT,
+        SHEEPBATCHIMAGE_CREATOR, SHEEPBATCHIMAGE_FILE_TYPE, SHEEPBATCHIMAGE_PEF_SHA256,
+        SHEEPBATCHIMAGE_RESOURCE_SHA256, UPGRADE_DISC_SCHEMA, UPGRADE_KIND_CORE_SYSTEM,
+    };
+
+    fn make_test_profile(id: &str, disk: &Path, capability: Option<&str>) -> VmProfile {
+        let mut v = serde_json::json!({
+            "id": id,
+            "name": "Upgrade Unit Mac",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [disk.to_string_lossy()],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "storage_topology": "native-separate-v1",
+            "system_disk": disk.to_string_lossy(),
+            "newworld_boot_role": "installed",
+            "os_target": "macos922",
+        });
+        if let Some(cap) = capability {
+            v["machine_capability"] = serde_json::json!(cap);
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn build_pinned_bundle(dir: &Path, include_classic_app: bool) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let disc_img = dir.join("SheepStation-OS-9.3-Beta-1-Upgrade-Disc.dsk");
+        let startup_rsrc = b"synthetic-c2-pict-rsrc".to_vec();
+        let readme_bytes = b"SheepStation OS 9.3 Beta 1\rClean-room Read Me.\rLine two.\r".to_vec();
+        let batch_df = vec![0x42u8; 64];
+        let batch_rf = vec![0x43u8; 16];
+        let classic_df = b"ClassicAppDF".to_vec();
+
+        let mut files = vec![
+            HfsPlusFileSpec {
+                install_path: "/StartupScreen",
+                data_fork: b"",
+                resource_fork: &startup_rsrc,
+                file_type: *b"PICT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+            HfsPlusFileSpec {
+                install_path: UPGRADE_DISC_README_PATH,
+                data_fork: &readme_bytes,
+                resource_fork: b"",
+                file_type: *b"TEXT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+            HfsPlusFileSpec {
+                install_path: "/Applications/SampleTool",
+                data_fork: &batch_df,
+                resource_fork: &batch_rf,
+                file_type: *b"APPL",
+                file_creator: *b"SmT1",
+                fd_flags: 0,
+            },
+        ];
+        if include_classic_app {
+            files.push(HfsPlusFileSpec {
+                install_path: "/Applications/ClassicTool",
+                data_fork: &classic_df,
+                resource_fork: b"",
+                file_type: *b"APPL",
+                file_creator: *b"ClT1",
+                fd_flags: 0,
+            });
+        }
+        pkg_test::build_test_upgrade_disc_image(&disc_img, &files).unwrap();
+        let img_bytes = std::fs::read(&disc_img).unwrap();
+        let img_sha = sheeppkg_v2::sha256_hex(&img_bytes);
+
+        let mut packages = vec![
+            UpgradeDiscEntry {
+                package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+                version: "9.3.0-beta.1".into(),
+                kind: UPGRADE_KIND_OS.into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                restart_mode: crate::package_admission::RESTART_NONE.into(),
+                dependencies: vec![],
+                payloads: vec![
+                    PackagePayloadDescriptor {
+                        source_path: "/StartupScreen".into(),
+                        install_path: "/System Folder/StartupScreen".into(),
+                        data_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                        data_fork_bytes: 0,
+                        resource_fork_sha256: sheeppkg_v2::sha256_hex(&startup_rsrc),
+                        resource_fork_bytes: startup_rsrc.len() as u64,
+                        finder_metadata: FinderMetadata {
+                            file_type: "PICT".into(),
+                            creator: "ttxt".into(),
+                            fd_flags: 0,
+                        },
+                    },
+                    PackagePayloadDescriptor {
+                        source_path: UPGRADE_DISC_README_PATH.into(),
+                        install_path: "/Applications (Mac OS 9)/SheepStation OS 9.3 Beta 1 Read Me"
+                            .into(),
+                        data_fork_sha256: sheeppkg_v2::sha256_hex(&readme_bytes),
+                        data_fork_bytes: readme_bytes.len() as u64,
+                        resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                        resource_fork_bytes: 0,
+                        finder_metadata: FinderMetadata {
+                            file_type: "TEXT".into(),
+                            creator: "ttxt".into(),
+                            fd_flags: 0,
+                        },
+                    },
+                ],
+            },
+            UpgradeDiscEntry {
+                package_id: "org.sheepstation.sample-tool".into(),
+                version: "1.0.0".into(),
+                kind: UPGRADE_KIND_APP.into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                restart_mode: crate::package_admission::RESTART_NONE.into(),
+                dependencies: vec![],
+                payloads: vec![PackagePayloadDescriptor {
+                    source_path: "/Applications/SampleTool".into(),
+                    install_path: "/Applications (Mac OS 9)/SampleTool".into(),
+                    data_fork_sha256: sheeppkg_v2::sha256_hex(&batch_df),
+                    data_fork_bytes: batch_df.len() as u64,
+                    resource_fork_sha256: sheeppkg_v2::sha256_hex(&batch_rf),
+                    resource_fork_bytes: batch_rf.len() as u64,
+                    finder_metadata: FinderMetadata {
+                        file_type: "APPL".into(),
+                        creator: "SmT1".into(),
+                        fd_flags: 0,
+                    },
+                }],
+            },
+        ];
+        if include_classic_app {
+            packages.push(UpgradeDiscEntry {
+                package_id: "org.sheepstation.classic-tool".into(),
+                version: "1.2.0".into(),
+                kind: UPGRADE_KIND_APP.into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                restart_mode: crate::package_admission::RESTART_NONE.into(),
+                dependencies: vec![],
+                payloads: vec![PackagePayloadDescriptor {
+                    source_path: "/Applications/ClassicTool".into(),
+                    install_path: "/Applications (Mac OS 9)/ClassicTool".into(),
+                    data_fork_sha256: sheeppkg_v2::sha256_hex(&classic_df),
+                    data_fork_bytes: classic_df.len() as u64,
+                    resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                    resource_fork_bytes: 0,
+                    finder_metadata: FinderMetadata {
+                        file_type: "APPL".into(),
+                        creator: "ClT1".into(),
+                        fd_flags: 0,
+                    },
+                }],
+            });
+        }
+
+        let catalog = UpgradeDiscCatalog {
+            schema: UPGRADE_DISC_SCHEMA.into(),
+            disc_id: "org.sheepstation.upgrade-disc".into(),
+            disc_version: "9.3.0-beta.1".into(),
+            target_os_version: "9.3".into(),
+            min_os_version: "9.2.2".into(),
+            requires_profile: "enhanced".into(),
+            requires_host_caps: vec![],
+            media: PackageMediaDescriptor {
+                image_sha256: img_sha.clone(),
+                image_size_bytes: img_bytes.len() as u64,
+                volume_name: "SheepStation Upgrade Disc".into(),
+            },
+            guest_tools: Some(UpgradeDiscGuestToolsHook {
+                disc_version: 15,
+                disc_path: None,
+                guest_apps_lock_commit: GUEST_TOOLS_V14_LOCK_COMMIT.into(),
+                optional: true,
+            }),
+            packages,
+        };
+        let cat_bytes = serde_json::to_vec_pretty(&catalog).unwrap();
+        let cat_sha = sheeppkg_v2::sha256_hex(&cat_bytes);
+        let pin = UpgradeDiscPin {
+            schema: UPGRADE_DISC_PIN_SCHEMA.into(),
+            disc_id: catalog.disc_id.clone(),
+            target_os_version: catalog.target_os_version.clone(),
+            verification: UPGRADE_DISC_PINNED_SHA256_KEY_ID.into(),
+            catalog_sha256: cat_sha,
+            image_sha256: img_sha,
+            image_filename: "SheepStation-OS-9.3-Beta-1-Upgrade-Disc.dsk".into(),
+        };
+        std::fs::write(dir.join(UPGRADE_DISC_CATALOG_FILENAME), &cat_bytes).unwrap();
+        std::fs::write(
+            dir.join(UPGRADE_DISC_PIN_FILENAME),
+            serde_json::to_vec_pretty(&pin).unwrap(),
+        )
+        .unwrap();
+        dir.to_path_buf()
+    }
+
+    #[test]
+    fn locate_bundle_respects_packaged_and_dev_fallback_boundaries() {
+        let tmp = crate::test_support::TempDir::new("ss-upgrade-locate");
+        let res_dir = tmp.path().join("Resources");
+        let res_bundle = res_dir.join("upgrade-disc");
+        std::fs::create_dir_all(&res_bundle).unwrap();
+        std::fs::write(res_bundle.join(UPGRADE_DISC_PIN_FILENAME), b"{}").unwrap();
+
+        let repo = tmp.path().join("repo");
+        let dev_bundle = repo.join("SheepStation/build/upgrade-disc");
+        std::fs::create_dir_all(&dev_bundle).unwrap();
+        std::fs::write(dev_bundle.join(UPGRADE_DISC_PIN_FILENAME), b"{}").unwrap();
+
+        // Explicit override wins over everything.
+        assert_eq!(
+            locate_bundle_dir_with(
+                Some("/custom/upgrade-disc"),
+                Some(&res_dir),
+                None,
+                Some(&repo),
+                true,
+            ),
+            Some(PathBuf::from("/custom/upgrade-disc"))
+        );
+
+        // Resource dir wins over dev fallback.
+        assert_eq!(
+            locate_bundle_dir_with(None, Some(&res_dir), None, Some(&repo), true),
+            Some(res_bundle.clone())
+        );
+
+        // Relocated release build (allow_dev_fallback=false, exe outside target/) NEVER falls back to checkout.
+        let relocated_exe = tmp.path().join("Applications/SheepStation.app/Contents/MacOS/silicon-sheep");
+        std::fs::create_dir_all(relocated_exe.parent().unwrap()).unwrap();
+        std::fs::write(&relocated_exe, b"").unwrap();
+        assert_eq!(
+            locate_bundle_dir_with(None, None, Some(&relocated_exe), Some(&repo), false),
+            None
+        );
+
+        // Checkout target/ binary falls back to dev bundle even when allow_dev_fallback=false.
+        let target_exe = repo.join("SheepStation/src-tauri/target/release/silicon-sheep");
+        std::fs::create_dir_all(target_exe.parent().unwrap()).unwrap();
+        std::fs::write(&target_exe, b"").unwrap();
+        assert_eq!(
+            locate_bundle_dir_with(None, None, Some(&target_exe), Some(&repo), false),
+            Some(dev_bundle)
+        );
+    }
+
+    #[test]
+    fn load_bundle_extracts_readme_and_fails_closed_on_tampering() {
+        let tmp = crate::test_support::TempDir::new("ss-upgrade-load");
+        let dir = build_pinned_bundle(tmp.path(), true);
+
+        let loaded = load_pinned_upgrade_disc_bundle(&dir).unwrap();
+        assert_eq!(loaded.pin.verification, UPGRADE_DISC_PINNED_SHA256_KEY_ID);
+        assert_eq!(
+            loaded.read_me_text.as_deref(),
+            Some("SheepStation OS 9.3 Beta 1\nClean-room Read Me.\nLine two.\n")
+        );
+        assert_eq!(loaded.catalog.guest_tools.as_ref().unwrap().disc_version, 15);
+
+        // Tamper with catalog -> SHA-256 pin mismatch fails closed.
+        let orig_cat = std::fs::read(dir.join(UPGRADE_DISC_CATALOG_FILENAME)).unwrap();
+        let mut tampered_cat = orig_cat.clone();
+        tampered_cat.push(b' ');
+        std::fs::write(dir.join(UPGRADE_DISC_CATALOG_FILENAME), &tampered_cat).unwrap();
+        assert!(load_pinned_upgrade_disc_bundle(&dir)
+            .unwrap_err()
+            .contains("SHA-256 mismatch"));
+        std::fs::write(dir.join(UPGRADE_DISC_CATALOG_FILENAME), &orig_cat).unwrap();
+
+        // Unknown pin field rejected by deny_unknown_fields.
+        let orig_pin = std::fs::read(dir.join(UPGRADE_DISC_PIN_FILENAME)).unwrap();
+        let mut pin_val: serde_json::Value = serde_json::from_slice(&orig_pin).unwrap();
+        pin_val["extra"] = serde_json::json!(true);
+        std::fs::write(
+            dir.join(UPGRADE_DISC_PIN_FILENAME),
+            serde_json::to_vec(&pin_val).unwrap(),
+        )
+        .unwrap();
+        assert!(load_pinned_upgrade_disc_bundle(&dir).is_err());
+        std::fs::write(dir.join(UPGRADE_DISC_PIN_FILENAME), &orig_pin).unwrap();
+
+        // Path traversal in image_filename rejected.
+        let mut bad_pin: UpgradeDiscPin = serde_json::from_slice(&orig_pin).unwrap();
+        bad_pin.image_filename = "../evil.dsk".into();
+        std::fs::write(
+            dir.join(UPGRADE_DISC_PIN_FILENAME),
+            serde_json::to_vec(&bad_pin).unwrap(),
+        )
+        .unwrap();
+        assert!(load_pinned_upgrade_disc_bundle(&dir).is_err());
+    }
+
+    #[test]
+    fn metadata_mapping_assigns_expected_categories_and_defaults() {
+        let mut installed = BTreeMap::new();
+        installed.insert(SHEEPBATCHIMAGE_PACKAGE_ID.to_string(), "1.0.0".to_string());
+
+        let os_entry = UpgradeDiscEntry {
+            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+            version: "9.3.0-beta.1".into(),
+            kind: UPGRADE_KIND_OS.into(),
+            requires_profile: "enhanced".into(),
+            requires_host_caps: vec![],
+            restart_mode: "none".into(),
+            dependencies: vec![],
+            payloads: vec![],
+        };
+        let os_status = package_status_from_entry(&os_entry, &installed);
+        assert_eq!(os_status.category, "os_core");
+        assert_eq!(os_status.title, "OS 9.3 Core");
+        assert!(os_status.default_selected);
+        assert!(!os_status.installed);
+
+        let batch_entry = UpgradeDiscEntry {
+            package_id: SHEEPBATCHIMAGE_PACKAGE_ID.into(),
+            version: "1.0.0".into(),
+            kind: UPGRADE_KIND_APP.into(),
+            requires_profile: "enhanced".into(),
+            requires_host_caps: vec![],
+            restart_mode: "none".into(),
+            dependencies: vec![],
+            payloads: vec![],
+        };
+        let batch_status = package_status_from_entry(&batch_entry, &installed);
+        assert_eq!(batch_status.category, "native_rust_app");
+        assert_eq!(batch_status.title, "SheepBatchImage (Native Rust)");
+        assert!(batch_status.default_selected);
+        assert!(batch_status.installed);
+        assert_eq!(batch_status.installed_version.as_deref(), Some("1.0.0"));
+
+        let classic_entry = UpgradeDiscEntry {
+            package_id: "org.sheepstation.sheep-paint".into(),
+            version: "1.0.0".into(),
+            kind: UPGRADE_KIND_APP.into(),
+            requires_profile: "enhanced".into(),
+            requires_host_caps: vec![],
+            restart_mode: "none".into(),
+            dependencies: vec![],
+            payloads: vec![],
+        };
+        let classic_status = package_status_from_entry(&classic_entry, &installed);
+        assert_eq!(classic_status.category, "classic_sheep_app");
+        assert_eq!(classic_status.title, "Sheep Paint");
+        assert!(!classic_status.default_selected);
+        assert!(!classic_status.installed);
+    }
+
+    #[test]
+    fn status_ordering_preserves_os93_badge_across_running_suspended_faithful_and_missing_bundle() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-status-order");
+        crate::vm::test_with_library_root(root.path(), || {
+            let bundle_dir = build_pinned_bundle(&root.path().join("bundle"), false);
+            let loaded = load_pinned_upgrade_disc_bundle(&bundle_dir).unwrap();
+
+            let id = "status-order-mac";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(
+                &disk, 1024,
+            );
+
+            // 1. Before upgrade: Faithful vs Enhanced eligibility.
+            let faithful = make_test_profile(id, &disk, None);
+            vm::save_test_manifest(&[faithful.clone()]).unwrap();
+            let st_faithful = evaluate_upgrade_disc_status(
+                &faithful,
+                &vm_dir,
+                Ok(&loaded),
+                true,
+                None,
+                false,
+            );
+            assert_eq!(st_faithful.current_os_version, "9.2.2");
+            assert!(!st_faithful.already_upgraded);
+            assert!(!st_faithful.eligible);
+            assert!(st_faithful
+                .ineligible_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("Enhanced")));
+
+            // Enhanced + stopped + clean => eligible!
+            let mut enhanced = make_test_profile(id, &disk, Some("enhanced"));
+            vm::save_test_manifest(&[enhanced.clone()]).unwrap();
+            let st_eligible = evaluate_upgrade_disc_status(
+                &enhanced,
+                &vm_dir,
+                Ok(&loaded),
+                true,
+                None,
+                false,
+            );
+            assert!(st_eligible.eligible);
+            assert_eq!(st_eligible.current_os_version, "9.2.2");
+            assert!(!st_eligible.already_upgraded);
+            assert_eq!(st_eligible.guest_tools_disc_version, Some(15));
+            assert!(st_eligible.guest_tools_available);
+
+            // Install OS + SampleTool using selective install + release-pinned verification.
+            let verified = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
+                &enhanced,
+                &vm_dir,
+                &loaded.media_path,
+                &loaded.catalog_bytes,
+                &loaded.pin.catalog_sha256,
+                &PackageAdmissionContext::default(),
+                &root.path().join("sealed"),
+            )
+            .unwrap();
+            let lease = vm::lock_storage(id).unwrap();
+            install_verified_upgrade_disc(&enhanced, &vm_dir, &lease, &verified, None, None)
+                .unwrap();
+            drop(lease);
+
+            // 2. Upgraded Mac switched back to Faithful, running, suspended, AND missing bundle:
+            //    `currentOsVersion` = "9.3", `alreadyUpgraded` = true, and installed receipts MUST stay visible!
+            enhanced.machine_capability = None;
+            enhanced.stage_guest_tools_on_next_boot = true;
+            let st_badge_preserved = evaluate_upgrade_disc_status(
+                &enhanced,
+                &vm_dir,
+                Err("bundle missing in dev build".into()),
+                false,
+                Some("Shut down this Mac before installing an OS upgrade."),
+                true,
+            );
+            assert!(!st_badge_preserved.bundled_available);
+            assert_eq!(st_badge_preserved.current_os_version, "9.3");
+            assert!(st_badge_preserved.already_upgraded);
+            assert!(st_badge_preserved.guest_tools_staged_on_next_boot);
+            assert!(!st_badge_preserved.eligible);
+            assert!(st_badge_preserved
+                .packages
+                .iter()
+                .any(|p| p.package_id == "org.sheepstation.sample-tool" && p.installed));
+        });
+    }
+
+    #[test]
+    fn selective_install_omits_unchecked_app_and_removal_works_without_bundle() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-selective");
+        crate::vm::test_with_library_root(root.path(), || {
+            let bundle_dir = build_pinned_bundle(&root.path().join("bundle"), true);
+            let loaded = load_pinned_upgrade_disc_bundle(&bundle_dir).unwrap();
+
+            // Validate selected_package_ids rules.
+            assert!(validate_selected_packages(
+                &loaded.catalog,
+                &["org.sheepstation.sample-tool".into()]
+            )
+            .unwrap_err()
+            .contains(SHEEPSTATION_OS_PACKAGE_ID));
+            assert!(validate_selected_packages(
+                &loaded.catalog,
+                &[SHEEPSTATION_OS_PACKAGE_ID.into(), "org.sheepstation.bogus".into()]
+            )
+            .unwrap_err()
+            .contains("not present"));
+            assert!(validate_selected_packages(
+                &loaded.catalog,
+                &[
+                    SHEEPSTATION_OS_PACKAGE_ID.into(),
+                    SHEEPSTATION_OS_PACKAGE_ID.into()
+                ]
+            )
+            .unwrap_err()
+            .contains("Duplicate"));
+
+            let selected = validate_selected_packages(
+                &loaded.catalog,
+                &[
+                    SHEEPSTATION_OS_PACKAGE_ID.into(),
+                    "org.sheepstation.sample-tool".into(),
+                ],
+            )
+            .unwrap();
+            let selected_refs: Vec<&str> = selected.iter().map(String::as_str).collect();
+
+            let id = "selective-mac";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(
+                &disk, 1024,
+            );
+            let profile = make_test_profile(id, &disk, Some("enhanced"));
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+
+            let verified = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &loaded.media_path,
+                &loaded.catalog_bytes,
+                &loaded.pin.catalog_sha256,
+                &PackageAdmissionContext::default(),
+                &root.path().join("sealed"),
+            )
+            .unwrap();
+            let lease = vm::lock_storage(id).unwrap();
+            install_verified_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &lease,
+                &verified,
+                Some(&selected_refs),
+                None,
+            )
+            .unwrap();
+
+            // StartupScreen + Read Me + SampleTool installed; unchecked ClassicTool NOT installed.
+            assert!(sheeppkg_v2::inspect_offline_payload_file(
+                &disk,
+                "/System Folder/StartupScreen"
+            )
+            .is_ok());
+            assert!(sheeppkg_v2::inspect_offline_payload_file(
+                &disk,
+                "/Applications (Mac OS 9)/SampleTool"
+            )
+            .is_ok());
+            assert!(sheeppkg_v2::inspect_offline_payload_file(
+                &disk,
+                "/Applications (Mac OS 9)/ClassicTool"
+            )
+            .is_err());
+
+            let installed = list_installed_versions(&vm_dir).unwrap();
+            assert_eq!(installed.get(SHEEPSTATION_OS_PACKAGE_ID).map(String::as_str), Some("9.3"));
+            assert_eq!(installed.get("org.sheepstation.sample-tool").map(String::as_str), Some("1.0.0"));
+            assert!(!installed.contains_key("org.sheepstation.classic-tool"));
+
+            // OS removal refused; non-app catalog entry refused; app removal succeeds even with catalog=None.
+            assert!(validate_package_removal(SHEEPSTATION_OS_PACKAGE_ID, Some(&loaded.catalog))
+                .unwrap_err()
+                .contains("Clone & Upgrade"));
+            let mut core_cat = loaded.catalog.clone();
+            core_cat.packages.push(UpgradeDiscEntry {
+                package_id: "org.sheepstation.core-sys".into(),
+                version: "1.0.0".into(),
+                kind: UPGRADE_KIND_CORE_SYSTEM.into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                restart_mode: "none".into(),
+                dependencies: vec![],
+                payloads: vec![],
+            });
+            assert!(validate_package_removal("org.sheepstation.core-sys", Some(&core_cat)).is_err());
+
+            validate_package_removal("org.sheepstation.sample-tool", None).unwrap();
+            remove_installed_package(&profile, &vm_dir, &lease, "org.sheepstation.sample-tool", None)
+                .unwrap();
+            assert!(sheeppkg_v2::inspect_offline_payload_file(
+                &disk,
+                "/Applications (Mac OS 9)/SampleTool"
+            )
+            .is_err());
+            assert_eq!(
+                sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
+                SheepStationOsVersion::V9_3
+            );
+        });
+    }
+
+    #[test]
+    fn sheepbatchimage_validation_pins_real_metadata() {
+        let desc = PackagePayloadDescriptor {
+            source_path: "/Applications/SheepBatchImage".into(),
+            install_path: "/Applications (Mac OS 9)/SheepBatchImage".into(),
+            data_fork_sha256: SHEEPBATCHIMAGE_PEF_SHA256.into(),
+            data_fork_bytes: 171793,
+            resource_fork_sha256: SHEEPBATCHIMAGE_RESOURCE_SHA256.into(),
+            resource_fork_bytes: 436,
+            finder_metadata: FinderMetadata {
+                file_type: SHEEPBATCHIMAGE_FILE_TYPE.into(),
+                creator: SHEEPBATCHIMAGE_CREATOR.into(),
+                fd_flags: 0,
+            },
+        };
+        sheeppkg_v2::validate_pinned_sheepbatchimage_payload(&desc).unwrap();
+    }
+}

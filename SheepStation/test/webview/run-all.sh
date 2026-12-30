@@ -16,8 +16,10 @@
 #   ./run-all.sh              # build, then run every assets-free phase
 #   ./run-all.sh --no-build   # reuse the app already built
 #
-# NOT INCLUDED: the `smoke` phase. It installs Mac OS and needs real media, so it cannot run
-# assets-free; run it yourself when a change touches the install or Console lifecycle. Saying so
+# NOT INCLUDED: the `smoke` phase or `run-upgrade-disc.sh`. `smoke` installs Mac OS and needs real
+# media; `run-upgrade-disc.sh` builds an Upgrade Disc requiring cached `SheepBatchImage.bin`. Both
+# stay outside the assets-free phases; run them directly when a change touches install, Upgrade Disc,
+# or Console lifecycle. Saying so
 # here rather than quietly running three phases and calling it "all".
 set -euo pipefail
 

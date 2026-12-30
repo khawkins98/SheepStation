@@ -602,6 +602,162 @@ pub(crate) fn insert_guest_tools_for_state(
     .ok_or_else(|| GUEST_TOOLS_NOT_RUNNING.to_string())
 }
 
+const STAGED_GUEST_TOOLS_MAX_ATTEMPTS: usize = 6;
+const STAGED_GUEST_TOOLS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
+
+#[derive(Debug, Clone)]
+pub(crate) enum StagedGuestToolsOutcome {
+    Inserted(VmProfile),
+    SlotOccupiedCleared(VmProfile),
+    Skipped,
+}
+
+fn is_transient_staged_guest_tools_error(err: &str) -> bool {
+    RpcOpError::classify(err).is_busy()
+        || err.contains("reading the system disk")
+        || err.contains("Finder desktop to finish loading")
+        || err.contains("Cannot read rpc_socket")
+        || err.contains("RPC connect failed")
+}
+
+pub(crate) fn insert_staged_guest_tools_once_with(
+    id: &str,
+    unclassic_disk_attached: bool,
+    storage_lock: &vm::StorageLock,
+    disc: &guest_tools::EnsuredDisc,
+    rpc: &mut dyn OpticalDrive,
+    guard: Option<OpticalGuard<'_>>,
+    insert_fn: impl FnOnce(&str, &Path, &mut dyn OpticalDrive) -> Result<VmProfile, String>,
+) -> Result<StagedGuestToolsOutcome, String> {
+    if let Some(OpticalGuard::Startup(current, expected)) = guard {
+        if current.load(Ordering::Acquire) != expected {
+            return Ok(StagedGuestToolsOutcome::Skipped);
+        }
+    }
+    let profile = vm::get_profile(id)?;
+    if !profile.stage_guest_tools_on_next_boot {
+        return Ok(StagedGuestToolsOutcome::Skipped);
+    }
+    if profile.runtime_optical_media.is_some()
+        || profile.exchange_disk.is_some()
+        || unclassic_disk_attached
+    {
+        let updated = vm::set_stage_guest_tools_on_next_boot_with_lock(id, false, storage_lock)?;
+        return Ok(StagedGuestToolsOutcome::SlotOccupiedCleared(updated));
+    }
+    insert_fn(id, &disc.path, rpc)?;
+    vm::set_guest_tools_seen(id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))?;
+    let updated = vm::set_stage_guest_tools_on_next_boot_with_lock(id, false, storage_lock)?;
+    Ok(StagedGuestToolsOutcome::Inserted(updated))
+}
+
+/// Insert Guest Tools on the next settled boot after an OS 9.3 upgrade staged it.
+/// Never auto-enables Hosted OpenGL, Agent, MCP, Hybrid, or WebView (`prepare_guest_tools_disc(false)`),
+/// never displaces occupied slot-1 media, and clears `stage_guest_tools_on_next_boot` only on
+/// confirmed insertion or genuine slot-1 occupancy.
+pub(crate) fn insert_staged_guest_tools_after_boot(
+    app: &tauri::AppHandle,
+    id: &str,
+    expected_run_id: u64,
+) -> Result<bool, String> {
+    if expected_run_id == 0 {
+        return Ok(false);
+    }
+    let state = app.state::<AppState>();
+    let (storage_lock, unclassic_disk_attached, run_id_arc) = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        let Some(rv) = running.get(id) else {
+            return Ok(false);
+        };
+        if rv.run_id.load(Ordering::Acquire) != expected_run_id {
+            return Ok(false);
+        }
+        (
+            rv._storage_lock.clone(),
+            rv.unclassic_disk_attached,
+            Arc::clone(&rv.run_id),
+        )
+    };
+    let profile = vm::get_profile(id)?;
+    if !profile.stage_guest_tools_on_next_boot {
+        return Ok(false);
+    }
+    if profile.runtime_optical_media.is_some()
+        || profile.exchange_disk.is_some()
+        || unclassic_disk_attached
+    {
+        vm::set_stage_guest_tools_on_next_boot_with_lock(id, false, &storage_lock)?;
+        let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+        return Ok(false);
+    }
+    let disc = prepare_guest_tools_disc(false)?;
+    for attempt in 0..STAGED_GUEST_TOOLS_MAX_ATTEMPTS {
+        if run_id_arc.load(Ordering::Acquire) != expected_run_id {
+            return Ok(false);
+        }
+        let outcome = with_checked_rpc_context(
+            &state,
+            id,
+            |current| {
+                if current.run_id.load(Ordering::Acquire) != expected_run_id {
+                    return Err("Guest session changed.".into());
+                }
+                Ok((
+                    current.unclassic_disk_attached,
+                    current.rom_selection.clone(),
+                    Arc::clone(&current.run_id),
+                    current._storage_lock.clone(),
+                ))
+            },
+            |client, (unclassic_now, live_rom, run_arc, lock_now)| {
+                insert_staged_guest_tools_once_with(
+                    id,
+                    unclassic_now,
+                    &lock_now,
+                    &disc,
+                    client,
+                    Some(OpticalGuard::Startup(&run_arc, expected_run_id)),
+                    |mac_id, disc_path, drv| {
+                        insert_runtime_optical_impl(
+                            mac_id,
+                            &disc_path.to_string_lossy(),
+                            Some(drv),
+                            live_rom.as_ref(),
+                            Some(OpticalGuard::Startup(&run_arc, expected_run_id)),
+                            Some(SessionOpticalOwner {
+                                state: &state,
+                                run_id: &run_arc,
+                                epoch: expected_run_id,
+                            }),
+                        )
+                    },
+                )
+            },
+        );
+        match outcome {
+            Ok(None) => return Ok(false),
+            Ok(Some(StagedGuestToolsOutcome::Inserted(_))) => {
+                let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+                return Ok(true);
+            }
+            Ok(Some(StagedGuestToolsOutcome::SlotOccupiedCleared(_))) => {
+                let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+                return Ok(false);
+            }
+            Ok(Some(StagedGuestToolsOutcome::Skipped)) => return Ok(false),
+            Err(err) if err == "Guest session changed." => return Ok(false),
+            Err(err)
+                if attempt + 1 < STAGED_GUEST_TOOLS_MAX_ATTEMPTS
+                    && is_transient_staged_guest_tools_error(&err) =>
+            {
+                std::thread::sleep(STAGED_GUEST_TOOLS_RETRY_DELAY);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
+}
+
 /// Build (or reuse) this host's Guest Tools disc and put it in the running Mac's drive through
 /// the same runtime optical-insert path the Software Library uses.
 #[tauri::command]
@@ -1109,6 +1265,164 @@ mod tests {
             assert!(!err.is_empty());
             assert_eq!(drive.ejected, 0);
             assert!(drive.inserted.is_empty());
+        });
+    }
+
+    #[test]
+    fn staged_guest_tools_after_boot_insertion_occupancy_transient_and_run_id_guard() {
+        let dir = sheepstation_core::test_support::TempDir::new("ss-staged-gt");
+        vm::test_with_library_root(dir.path(), || {
+            let id = "staged-gt-mac";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let sys_disk = vm_dir.join("system.dsk");
+            std::fs::write(&sys_disk, vec![0u8; 4096]).unwrap();
+            let disc_iso = dir.path().join("guest-tools-15.iso");
+            std::fs::write(&disc_iso, b"iso-bytes").unwrap();
+            let ensured = guest_tools::EnsuredDisc {
+                path: disc_iso.clone(),
+                rebuilt: true,
+                stamp: guest_tools::Stamp {
+                    schema: "guest-tools-stamp/1".into(),
+                    disc_version: 15,
+                    components: Default::default(),
+                    template_sha256: "abc".into(),
+                    tools_digest: None,
+                    host_inputs: Default::default(),
+                    image: "guest-tools-15.iso".into(),
+                    image_sha256: "abc123".into(),
+                },
+            };
+
+            let make_profile = |staged: bool, runtime_opt: Option<&str>, exchange: Option<&str>| {
+                serde_json::from_value::<VmProfile>(serde_json::json!({
+                    "id": id,
+                    "name": "Staged GT Mac",
+                    "rom_path": "",
+                    "ram_mb": 256,
+                    "disk_paths": [sys_disk.to_string_lossy()],
+                    "cd_path": "",
+                    "screen": "win/800/600",
+                    "machine_target": "newworld",
+                    "storage_topology": "native-separate-v1",
+                    "system_disk": sys_disk.to_string_lossy(),
+                    "newworld_boot_role": "installed",
+                    "os_target": "macos922",
+                    "stage_guest_tools_on_next_boot": staged,
+                    "runtime_optical_media": runtime_opt,
+                    "exchange_disk": exchange,
+                }))
+                .unwrap()
+            };
+
+            // 1. Confirmed insertion clears stage_guest_tools_on_next_boot and records seen.
+            vm::save_test_manifest(&[make_profile(true, None, None)]).unwrap();
+            let lock = vm::lock_storage(id).unwrap();
+            let run_id = AtomicU64::new(7);
+            let mut drive = MockOpticalDrive {
+                inserted: vec![],
+                ejected: 0,
+            };
+            let outcome = insert_staged_guest_tools_once_with(
+                id,
+                false,
+                &lock,
+                &ensured,
+                &mut drive,
+                Some(OpticalGuard::Startup(&run_id, 7)),
+                |mac_id, path, drv| {
+                    drv.insert(&path.to_string_lossy())?;
+                    vm::set_runtime_optical_media(mac_id, Some(path.to_string_lossy().into_owned()))
+                },
+            )
+            .unwrap();
+            match outcome {
+                StagedGuestToolsOutcome::Inserted(updated) => {
+                    assert!(!updated.stage_guest_tools_on_next_boot);
+                    assert_eq!(
+                        updated.guest_tools_seen.as_ref().map(|s| s.disc_version),
+                        Some(15)
+                    );
+                }
+                other => panic!("expected Inserted, got {other:?}"),
+            }
+            assert_eq!(drive.inserted.len(), 1);
+            drop(lock);
+
+            // 2. Genuine slot-1 occupancy (optical, exchange, unclassic) clears flag WITHOUT inserting or ejecting.
+            for (label, runtime_opt, exchange, unclassic) in [
+                ("optical", Some("/tmp/user.iso"), None, false),
+                ("exchange", None, Some("/tmp/user-exch.dsk"), false),
+                ("unclassic", None, None, true),
+            ] {
+                vm::save_test_manifest(&[make_profile(true, runtime_opt, exchange)]).unwrap();
+                let lock = vm::lock_storage(id).unwrap();
+                let mut drive = MockOpticalDrive {
+                    inserted: vec![],
+                    ejected: 0,
+                };
+                let mut insert_called = false;
+                let outcome = insert_staged_guest_tools_once_with(
+                    id,
+                    unclassic,
+                    &lock,
+                    &ensured,
+                    &mut drive,
+                    Some(OpticalGuard::Startup(&run_id, 7)),
+                    |_mac_id, _path, _drv| {
+                        insert_called = true;
+                        unreachable!("slot-1 occupied must not insert")
+                    },
+                )
+                .unwrap();
+                assert!(!insert_called, "{label} must not call insert");
+                assert_eq!(drive.ejected, 0, "{label} must not eject");
+                assert!(drive.inserted.is_empty(), "{label} must not insert");
+                assert!(matches!(
+                    outcome,
+                    StagedGuestToolsOutcome::SlotOccupiedCleared(ref p) if !p.stage_guest_tools_on_next_boot
+                ));
+                assert!(!vm::get_profile(id).unwrap().stage_guest_tools_on_next_boot);
+                drop(lock);
+            }
+
+            // 3. Transient failure preserves stage_guest_tools_on_next_boot == true.
+            vm::save_test_manifest(&[make_profile(true, None, None)]).unwrap();
+            let lock = vm::lock_storage(id).unwrap();
+            let mut drive = MockOpticalDrive {
+                inserted: vec![],
+                ejected: 0,
+            };
+            let err = insert_staged_guest_tools_once_with(
+                id,
+                false,
+                &lock,
+                &ensured,
+                &mut drive,
+                Some(OpticalGuard::Startup(&run_id, 7)),
+                |_mac_id, _path, _drv| {
+                    Err("Mac OS is reading the system disk. Wait for disk activity to stop, then insert the disc again.".into())
+                },
+            )
+            .unwrap_err();
+            assert!(is_transient_staged_guest_tools_error(&err));
+            assert!(vm::get_profile(id).unwrap().stage_guest_tools_on_next_boot);
+
+            // 4. Stale run_id returns Skipped and preserves stage_guest_tools_on_next_boot == true.
+            let stale_run = AtomicU64::new(8);
+            let outcome = insert_staged_guest_tools_once_with(
+                id,
+                false,
+                &lock,
+                &ensured,
+                &mut drive,
+                Some(OpticalGuard::Startup(&stale_run, 7)),
+                |_mac_id, _path, _drv| unreachable!("stale run_id must skip"),
+            )
+            .unwrap();
+            assert!(matches!(outcome, StagedGuestToolsOutcome::Skipped));
+            assert!(vm::get_profile(id).unwrap().stage_guest_tools_on_next_boot);
+            drop(lock);
         });
     }
 }
