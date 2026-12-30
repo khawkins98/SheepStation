@@ -19,7 +19,7 @@
 
 static MachineConfig g_config = {
 	MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false,
-	MACHINE_FORM_DESKTOP, false, MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF,
+	MACHINE_FORM_DESKTOP, MACHINE_CAPABILITY_FAITHFUL, false, MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF,
 	false, false,
 	{true, MACHINE_SWITCH_DEFAULT, "default"},
 	{true, MACHINE_SWITCH_DEFAULT, "default"},
@@ -171,6 +171,60 @@ MachineFormFactor MachineFormFactorParse(const char *pref,
 		return MACHINE_FORM_DESKTOP;
 	}
 	return form;
+}
+
+static bool parse_capability_one(const char *s, MachineCapabilityProfile *out)
+{
+	if (s == NULL)
+		return false;
+	if (strcmp(s, "faithful") == 0) {
+		*out = MACHINE_CAPABILITY_FAITHFUL;
+		return true;
+	}
+	if (strcmp(s, "enhanced") == 0) {
+		*out = MACHINE_CAPABILITY_ENHANCED;
+		return true;
+	}
+	return false;
+}
+
+const char *MachineCapabilityName(MachineCapabilityProfile capability)
+{
+	return capability == MACHINE_CAPABILITY_ENHANCED ? "enhanced" : "faithful";
+}
+
+MachineCapabilityProfile MachineCapabilityParse(const char *pref,
+                                                const char *env_capability,
+                                                MachineProfile profile,
+                                                const char **warning)
+{
+	if (warning)
+		*warning = NULL;
+	MachineCapabilityProfile cap = MACHINE_CAPABILITY_FAITHFUL;
+
+	// Missing and malformed values never opt in: a non-empty malformed env
+	// overrides pref and fails closed to faithful rather than falling through
+	// to a persisted enhanced pref.
+	if (env_capability != NULL && *env_capability != '\0') {
+		if (!parse_capability_one(env_capability, &cap)) {
+			if (warning)
+				*warning = "NS_MACHINE_CAPABILITY has an unknown value (expected faithful|enhanced) - using faithful";
+			return MACHINE_CAPABILITY_FAITHFUL;
+		}
+	} else if (pref != NULL && *pref != '\0') {
+		if (!parse_capability_one(pref, &cap)) {
+			if (warning)
+				*warning = "machine_capability pref has an unknown value (expected faithful|enhanced) - using faithful";
+			return MACHINE_CAPABILITY_FAITHFUL;
+		}
+	}
+
+	if (cap == MACHINE_CAPABILITY_ENHANCED && profile != MACHINE_NEWWORLD) {
+		if (warning)
+			*warning = "enhanced machine_capability requires newworld profile - forcing faithful";
+		return MACHINE_CAPABILITY_FAITHFUL;
+	}
+	return cap;
 }
 
 MachineProfile MachineProfileParse(const char *pref, const char *env_machine,
@@ -1114,6 +1168,7 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	MachineConfig config = {};
 	config.profile = MACHINE_PARAVIRTUAL;
 	config.form_factor = MACHINE_FORM_DESKTOP;
+	config.capability = MACHINE_CAPABILITY_FAITHFUL;
 	config.sheepstation_display_accel = MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF;
 	config.profile = MachineProfileParse(
 	        inputs.machine_pref, lookup_env(inputs, "NS_MACHINE"),
@@ -1174,6 +1229,15 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	        config.profile, &form_warning);
 	if (warning && *warning == NULL && form_warning != NULL)
 		*warning = form_warning;
+	const char *cap_warning = NULL;
+	config.capability = MachineCapabilityParse(
+	        inputs.machine_capability_pref,
+	        lookup_env(inputs, "NS_MACHINE_CAPABILITY"),
+	        config.profile, &cap_warning);
+	// Preserve any earlier first-failure warning on `*warning`; MachineConfigInit
+	// still emits `[MACHINE-CAPABILITY] ... source=refused` unconditionally.
+	if (warning && *warning == NULL && cap_warning != NULL)
+		*warning = cap_warning;
 	const char *display_warning = NULL;
 	MachineSheepStationDisplayResolve(
 	        config.profile,
@@ -1270,7 +1334,8 @@ void MachineConfigInit(void)
 	const char *warning = NULL;
 	MachineConfigInputs inputs = {
 		PrefsFindString("machine"), process_env_lookup, NULL,
-		PrefsFindString("architecture"), PrefsFindString("machine_form_factor")
+		PrefsFindString("architecture"), PrefsFindString("machine_form_factor"),
+		PrefsFindString("machine_capability")
 	};
 	g_config = MachineConfigResolve(inputs, &warning);
 	g_config_initialized = true;
@@ -1279,6 +1344,20 @@ void MachineConfigInit(void)
 	fprintf(stderr, "[MACHINE] profile=%s mmio_bus=%s\n",
 	        MachineProfileName(g_config.profile),
 	        g_config.uses_mmio_bus ? "yes" : "no");
+	{
+		const char *ce = getenv("NS_MACHINE_CAPABILITY");
+		const char *cp = PrefsFindString("machine_capability");
+		const char *cap_warn = NULL;
+		(void)MachineCapabilityParse(cp, ce, g_config.profile, &cap_warn);
+		const char *csrc = cap_warn ? "refused"
+		                 : (ce && *ce) ? "env"
+		                 : (cp && *cp) ? "pref"
+		                 : "default";
+		fprintf(stderr, "[MACHINE-CAPABILITY] capability=%s profile=%s source=%s\n",
+		        MachineCapabilityName(g_config.capability),
+		        MachineProfileName(g_config.profile),
+		        csrc);
+	}
 	if (g_config.profile == MACHINE_NEWWORLD) {
 		const char *fe = getenv("NS_MACHINE_FORM_FACTOR");
 		const char *fp = PrefsFindString("machine_form_factor");
@@ -1348,6 +1427,17 @@ bool MachineIsLaptop(void)
 {
 	return g_config.profile == MACHINE_NEWWORLD &&
 	       g_config.form_factor == MACHINE_FORM_LAPTOP;
+}
+
+MachineCapabilityProfile CurrentMachineCapability(void)
+{
+	return g_config.capability;
+}
+
+bool MachineCapabilityIsEnhanced(void)
+{
+	return g_config.profile == MACHINE_NEWWORLD &&
+	       g_config.capability == MACHINE_CAPABILITY_ENHANCED;
 }
 
 bool MachineGuestAgentArmed(void)

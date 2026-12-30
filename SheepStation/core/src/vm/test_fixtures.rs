@@ -117,6 +117,7 @@ pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
         guest_virtual_memory: None,
         system_architecture: None,
         machine_type: None,
+        machine_capability: None,
         newclassic_snapshot: None,
         description: None,
         created_at: Some(now_timestamp()),

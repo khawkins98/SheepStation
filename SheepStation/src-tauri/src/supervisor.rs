@@ -13,7 +13,7 @@ use crate::PROJECT_REPO_URL;
 use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
-    mac_pointer, machine_type, manifest_store, media_devices, media_health, media_ops,
+    mac_pointer, machine_capability, machine_type, manifest_store, media_devices, media_health, media_ops,
     native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
     nvram_reset, prefs, printer, ram_policy, rpc_client, sheepvm_import, shutdown_watch,
     snapshots, software_update, system_architecture, unclassic, unclassic_mac, unclassic_runtime,
@@ -61,6 +61,7 @@ pub(crate) fn set_child_session_env(
     for key in [
         SHEEPSTATION_DISPLAY_ENV,
         SHEEPSTATION_DISPLAY_ACCEL_ENV,
+        machine_capability::ENV_KEY,
         "NS_RESTORE_SNAPSHOT",
     ] {
         if let Some(value) = resolved.and_then(|vars| vars.get(key)) {
@@ -1050,6 +1051,8 @@ pub struct RunningVm {
     pub(crate) env_vars: Option<HashMap<String, String>>,
     /// Form factor pinned once at launch (`"desktop"` | `"laptop"`), invariant across host power transitions.
     pub(crate) resolved_machine_type: Option<String>,
+    /// Capability profile pinned once at launch (`"faithful"` | `"enhanced"`).
+    pub(crate) resolved_machine_capability: Option<String>,
     pub(crate) guest_vm_runtime_status: Arc<Mutex<GuestVmRuntimeStatus>>,
     pub(crate) launch_queue: Arc<Mutex<LaunchQueueState>>,
     /// #3013: this run's pending Shut Down and what the guest was seen running since. A new
@@ -3120,6 +3123,15 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     }
     system_architecture::scrub_env(&mut resolved_env_vars);
     machine_type::scrub_env(&mut resolved_env_vars);
+    machine_capability::scrub_env(&mut resolved_env_vars);
+    let resolved_machine_capability = (profile.machine_target == "newworld")
+        .then(|| machine_capability::effective(&profile).to_string());
+    if resolved_machine_capability.as_deref() == Some(machine_capability::ENHANCED) {
+        resolved_env_vars.insert(
+            machine_capability::ENV_KEY.to_string(),
+            machine_capability::ENHANCED.to_string(),
+        );
+    }
     let resolved_machine_type = if profile.machine_target == "newworld" && !newclassic {
         let resolved =
             machine_type::resolve_for_startup(&profile, machine_type::host_has_internal_battery());
@@ -4042,6 +4054,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         guest_services,
         env_vars,
         resolved_machine_type,
+        resolved_machine_capability,
         guest_vm_runtime_status,
         launch_queue,
         shutdown_watch,

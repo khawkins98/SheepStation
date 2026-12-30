@@ -1302,6 +1302,7 @@ mod tests {
             rom_digest_sha256: zero_sha.clone(),
             rom_version: "v02.28".to_string(),
             machine_form_factor: "desktop".to_string(),
+            machine_capability: None,
             pvr: 0x000c_0000,
             graphics_adapter: None,
             graphics_capability_version: None,

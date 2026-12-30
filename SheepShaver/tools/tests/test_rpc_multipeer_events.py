@@ -202,8 +202,16 @@ inline void NsVolumeRequestWindowClose(uint64_t, const char *, unsigned, NsVolum
 """,
     "timer.h": "#pragma once\n",
     "machine_profile.h": r"""#pragma once
+enum MachineCapabilityProfile {
+    MACHINE_CAPABILITY_FAITHFUL = 0,
+    MACHINE_CAPABILITY_ENHANCED = 1,
+};
 inline bool MachineProfileIsNewWorld(void) { return true; }
 inline bool MachineProfileIsNewClassic(void) { return false; }
+inline MachineCapabilityProfile CurrentMachineCapability(void) { return MACHINE_CAPABILITY_FAITHFUL; }
+inline const char *MachineCapabilityName(MachineCapabilityProfile cap) {
+    return cap == MACHINE_CAPABILITY_ENHANCED ? "enhanced" : "faithful";
+}
 inline bool MachineGuestAgentArmed(void) { return false; }
 inline const char *MachineGuestAgentNonce(void) { return ""; }
 """,

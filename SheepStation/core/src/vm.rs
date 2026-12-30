@@ -594,6 +594,12 @@ pub struct VmProfile {
     /// newly created NewWorld Macs default to `Some("auto")`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_type: Option<String>,
+    /// Per-Mac capability profile (`faithful` | `enhanced`, #328).
+    /// `None` (default and pre-existing manifests) resolves to `faithful`.
+    /// `Some("enhanced")` opts an eligible NewWorld Coherent Memory Mac into
+    /// SheepStation OS upgrades without enabling Core99 experiments or host grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_capability: Option<String>,
     /// #2871: the APFS snapshot of the system disk taken before the latest New Classic session
     /// (`newclassic-snapshot.dsk` in the bundle; newclassic_snapshot.rs). `None` when there is
     /// none. Not copied by Duplicate and not a full-state restore field: it describes this
@@ -1613,6 +1619,7 @@ pub fn normalize_newworld_prefs(pf: &mut crate::prefs::PrefsFile) {
     }
     migrate_branch_era_sheepssl(pf);
     pf.remove_all("machine_form_factor");
+    pf.remove_all("machine_capability");
 }
 
 pub(crate) fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profile: &VmProfile) {    normalize_newworld_prefs(pf);
@@ -1630,6 +1637,7 @@ pub(crate) fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsF
     }
     // #2871: the manifest owns the system architecture; the prefs file only carries it.
     crate::system_architecture::apply_pref(pf, profile);
+    crate::machine_capability::apply_pref(pf, profile);
     apply_camera_prefs_from_profile(pf, profile);
 }
 
@@ -1646,8 +1654,12 @@ pub fn apply_camera_prefs_from_profile(pf: &mut crate::prefs::PrefsFile, profile
 
 pub fn is_newworld_profile_owned_pref(key: &str) -> bool {
     // `architecture` is written from the manifest's system_architecture at launch (#2871), so
-    // the generic prefs editor must not write a second, disagreeing copy. Same for `machine_form_factor`.
-    matches!(key, "rom" | "machine" | "disk" | "cdrom" | "architecture" | "machine_form_factor")
+    // the generic prefs editor must not write a second, disagreeing copy. Same for `machine_form_factor`
+    // and `machine_capability`.
+    matches!(
+        key,
+        "rom" | "machine" | "disk" | "cdrom" | "architecture" | "machine_form_factor" | "machine_capability"
+    )
         || NEWWORLD_PROFILE_OWNED_PREFS
             .iter()
             .any(|(owned, _)| *owned == key)
@@ -2547,6 +2559,7 @@ pub fn create_profile_with_installer(
         guest_virtual_memory: None,
         system_architecture: None,
         machine_type,
+        machine_capability: None,
         newclassic_snapshot: None,
         description: None,
         created_at: Some(now_timestamp()),
@@ -2792,6 +2805,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         guest_virtual_memory: None,
         system_architecture: None,
         machine_type: None,
+        machine_capability: None,
         newclassic_snapshot: None,
         description: None,
         created_at: Some(now_timestamp()),
@@ -2912,6 +2926,48 @@ pub fn set_machine_type(id: &str, value: Option<String>) -> Result<(), String> {
     update_metadata(id, |vm| vm.machine_type = validated.clone())
 }
 
+/// Store the per-Mac capability profile (`faithful` or `enhanced`, #328).
+/// `None` / `"faithful"` stores as absence (`None`). Changing this setting never
+/// deletes or modifies installed guest files.
+pub fn set_machine_capability(id: &str, value: Option<String>) -> Result<(), String> {
+    let _storage = lock_storage(id)?;
+    let profile = get_profile(id)?;
+    let normalized = match value.as_deref() {
+        Some(v) => crate::machine_capability::parse_setting(v)?,
+        None => None,
+    };
+    if normalized.is_some() {
+        if let Some(reason) = crate::machine_capability::unavailable_reason(&profile) {
+            return Err(reason.to_string());
+        }
+    }
+    let previous_cap = profile.machine_capability.clone();
+    let mut updated = profile;
+    updated.machine_capability = normalized.clone();
+    // Load and prepare the prefs update before committing `vms.json`, then roll
+    // `vms.json` back if saving `prefs` fails so manifest and prefs never diverge.
+    let pending_prefs = if updated.machine_target == "newworld" {
+        let prefs_path = vm_dir_for(id).join("prefs");
+        if prefs_path.is_file() {
+            let mut pf = crate::prefs::load_prefs(&prefs_path)?;
+            crate::machine_capability::apply_pref(&mut pf, &updated);
+            Some((prefs_path, pf))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    update_metadata(id, |vm| vm.machine_capability = normalized.clone())?;
+    if let Some((prefs_path, pf)) = pending_prefs {
+        if let Err(err) = crate::prefs::save_prefs(&prefs_path, &pf) {
+            let _ = update_metadata(id, |vm| vm.machine_capability = previous_cap.clone());
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
 /// Store the per-Mac system architecture (#2871). `value` is already parsed: `None` is
 /// Coherent Memory (the default, stored as absence). New Classic is refused for a Mac that
 /// cannot run it, with the same words the Settings UI shows.
@@ -2932,6 +2988,11 @@ pub fn set_system_architecture(id: &str, value: Option<String>) -> Result<(), St
         return Err("System architecture can be changed only for Mac OS 9.2.2 (New World) Macs.".to_string());
     }
     if value.as_deref() == Some(crate::system_architecture::NEWCLASSIC) {
+        if crate::machine_capability::effective(&profile) == crate::machine_capability::ENHANCED {
+            return Err(
+                "Switch capability back to faithful before switching to New Classic.".to_string(),
+            );
+        }
         if let Some(reason) = crate::system_architecture::newclassic_unavailable_reason(&profile) {
             return Err(reason.to_string());
         }
@@ -3631,6 +3692,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         pf.set("title", &display_title(new_name));
         if source.machine_target == "newworld" {
             normalize_newworld_prefs(&mut pf);
+            crate::machine_capability::apply_pref(&mut pf, &source);
             if source.is_native_separate_newworld() {
                 pf.set("nocdrom", "true");
             }
@@ -3657,6 +3719,9 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     } else {
         source.guest_tools_installed.clone()
     };
+    let duplicated_machine_capability = (crate::machine_capability::effective(&source)
+        == crate::machine_capability::ENHANCED)
+        .then(|| crate::machine_capability::ENHANCED.to_string());
 
     let new_profile = VmProfile {
         id: new_id,
@@ -3702,6 +3767,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         // Same rule: a copy runs on the same system architecture.
         system_architecture: source.system_architecture.clone(),
         machine_type: source.machine_type.clone(),
+        machine_capability: duplicated_machine_capability,
         // #2871: the snapshot is this bundle's file and is not copied (copy_dir_recursive).
         newclassic_snapshot: None,
         description: source.description,
