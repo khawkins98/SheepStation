@@ -13890,3 +13890,17 @@ records:
     added: "2026-12-28"
     superseded_by: null
     receipt: "hybrid-broker-unit-test / hybrid-e2e-bridge-broker-unit-test"
+  - name: "NS_MACHINE_CAPABILITY"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigInit"
+    purpose: "Selects per-Mac NewWorld capability profile: faithful (default, stock Mac OS 9.2.2 behaviour) or enhanced (opt-in for SheepStation OS package admission). Missing/malformed values and non-NewWorld profiles force faithful; grants no Core99/CPU experiments or host service permissions."
+    default: "unset (resolves pref machine_capability, else faithful)"
+    off_state: "printed-with-status"
+    couples_behaviour: "false"
+    output_marker: "[MACHINE-CAPABILITY]"
+    output_marker_source_file: "SheepShaver/src/machine/machine_profile.cpp"
+    lane_visibility: "All MachineConfigInit launches"
+    blind_to: "Standalone unit fixtures compiled with MACHINE_PROFILE_STANDALONE_TEST"
+    issue: "#328"
+    added: "2026-12-29"
+    superseded_by: null
+    receipt: "[MACHINE-CAPABILITY] capability=faithful|enhanced profile=newworld|paravirtual|newclassic source=env|pref|default|refused"

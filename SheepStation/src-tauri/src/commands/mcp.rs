@@ -831,6 +831,7 @@ mod tests {
             rom_version: "v02.28".to_string(),
             profile: "newworld-native-product-v0228".to_string(),
             machine_form_factor: "desktop".to_string(),
+            machine_capability: None,
             clock_policy_mode: "host".to_string(),
             mac_address: "02:00:00:00:00:01".to_string(),
             disk_count: 1,

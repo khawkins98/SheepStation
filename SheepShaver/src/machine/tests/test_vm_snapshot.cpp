@@ -1478,6 +1478,94 @@ void TestGraphicsAdapterAndCapabilityCompat()
 	std::printf("  PASS test_graphics_adapter_and_capability_compat\n");
 }
 
+void TestMachineCapabilityCompat()
+{
+	using namespace vm_snapshot;
+
+	TempDirGuard tmp;
+	const std::string disk_path = tmp.path + "/disk0.img";
+	std::vector<uint8_t> disk_bytes(4096, 0x3cu);
+	WriteBytesFile(disk_path, disk_bytes);
+	std::string disk_sha, err;
+	uint64_t disk_size = 0;
+	CHECK(Sha256File(disk_path, &disk_sha, &disk_size, &err));
+
+	// 1. Legacy/faithful bundle omits machine_capability and preserves canonical digest.
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput legacy_in = MakeSampleBundleInput(disk_path, disk_sha, disk_size,
+	                                                   ram, emu, nvram, vram);
+	CHECK(legacy_in.manifest_template.machine_capability.empty());
+	const std::string legacy_dir = tmp.path + "/snap-faithful";
+	SnapshotManifest legacy_written;
+	CHECK(VmSnapshotWriteBundle(legacy_dir, legacy_in, &legacy_written, &err));
+	CHECK(legacy_written.machine_capability.empty());
+
+	std::string legacy_json;
+	CHECK(SerializeManifestJson(legacy_written, &legacy_json, &err));
+	CHECK(legacy_json.find("machine_capability") == std::string::npos);
+
+	RuntimeCompatExpectation exp;
+	exp.build_id = legacy_written.build_id;
+	exp.profile = legacy_written.profile;
+	exp.rom_digest_sha256 = legacy_written.rom_digest_sha256;
+	exp.rom_version = legacy_written.rom_version;
+	exp.machine_form_factor = legacy_written.machine_form_factor;
+	exp.pvr = legacy_written.pvr;
+	exp.ram_size_bytes = legacy_written.ram_size_bytes;
+	exp.ram_offset = legacy_written.ram_offset;
+	exp.check_ram_offset = true;
+	exp.host_page_size = legacy_written.ram_page_size;
+	exp.network_mode = legacy_written.network.mode;
+	exp.disks = legacy_written.disks;
+
+	// Legacy/faithful save restores on unspecified and explicit faithful, refuses enhanced.
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.machine_capability = "faithful";
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.machine_capability = "enhanced";
+	CHECK(!VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	CHECK(err.find("machine_capability mismatch") != std::string::npos);
+	CHECK(VmSnapshotVerifyBundleIntegrity(legacy_dir, nullptr, nullptr, &err));
+
+	// 2. Enhanced bundle records machine_capability="enhanced" and changes canonical digest.
+	BundleWriteInput enh_in = legacy_in;
+	enh_in.manifest_template.machine_capability = "enhanced";
+	const std::string enh_dir = tmp.path + "/snap-enhanced";
+	SnapshotManifest enh_written;
+	CHECK(VmSnapshotWriteBundle(enh_dir, enh_in, &enh_written, &err));
+	CHECK(enh_written.machine_capability == "enhanced");
+	CHECK(enh_written.snapshot_digest != legacy_written.snapshot_digest);
+
+	exp.machine_capability = "enhanced";
+	CHECK(VmSnapshotVerifyCompat(enh_written, exp, &err));
+	for (const char *other : {"", "faithful"}) {
+		exp.machine_capability = other;
+		CHECK(!VmSnapshotVerifyCompat(enh_written, exp, &err));
+		CHECK(err.find("machine_capability mismatch") != std::string::npos);
+	}
+	CHECK(VmSnapshotVerifyBundleIntegrity(enh_dir, nullptr, nullptr, &err));
+
+	// 3. Tampering with machine_capability invalidates snapshot_digest.
+	SnapshotManifest tampered = enh_written;
+	tampered.machine_capability = "faithful";
+	exp.machine_capability = "faithful";
+	CHECK(!VmSnapshotVerifyCompat(tampered, exp, &err));
+	CHECK(err.find("snapshot_digest") != std::string::npos);
+
+	// 4. Malformed machine_capability in manifest JSON is rejected on parse.
+	std::string enh_json;
+	CHECK(SerializeManifestJson(enh_written, &enh_json, &err));
+	const size_t pos = enh_json.find("\"enhanced\"");
+	CHECK(pos != std::string::npos);
+	std::string bad_json = enh_json;
+	bad_json.replace(pos, std::strlen("\"enhanced\""), "\"bogus\"");
+	SnapshotManifest parsed;
+	CHECK(!ParseManifestJson(bad_json, &parsed, &err));
+
+	++g_passed;
+	std::printf("  PASS test_machine_capability_compat\n");
+}
+
 } // namespace
 
 int main()
@@ -1498,6 +1586,7 @@ int main()
 	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
 	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
 	TestGraphicsAdapterAndCapabilityCompat();
+	TestMachineCapabilityCompat();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

@@ -629,6 +629,7 @@ pub fn import_sheepvm_bundle(
             guest_virtual_memory: None,
             system_architecture: None,
             machine_type: None,
+            machine_capability: None,
             newclassic_snapshot: None,
             description: None,
             created_at: Some(crate::vm::now_timestamp()),
