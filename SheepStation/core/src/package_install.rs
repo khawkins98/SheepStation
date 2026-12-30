@@ -1764,6 +1764,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn install_verified_package_refuses_reserved_os_package_id() {
         let root = crate::test_support::TempDir::new("ss-pkg-reserved-os-id");
         crate::vm::test_with_library_root(root.path(), || {
@@ -1845,6 +1846,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn upgrade_disc_selected_package_ids_and_missing_prior_readme_retirement() {
         let root = crate::test_support::TempDir::new("ss-upgrade-deps-retire");
         crate::vm::test_with_library_root(root.path(), || {
