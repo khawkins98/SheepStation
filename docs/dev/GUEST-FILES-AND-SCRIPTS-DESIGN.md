@@ -196,14 +196,23 @@ Mac OS 9.2.2 on private clones, 2026-12-30:
 - **Agent lost.** A test build of the agent quit in the middle of a request. The request timed out
   with `stopped: false`. About 15 s later requests and `get_vm_status` said that the agent was gone, and
   requests also said how to start it again. After it was opened from the Finder, requests worked.
+- **Taking control back.** A real read is over too soon to interrupt, so `mcp-headless --slow-reads` sent
+  the test agent's `test_work` in its place, through the same permission checks, cancel, engine and agent.
+  Pause, Stop Control and simulated input each ended a request of 6 s within 0.35 s, with `stopped: true`
+  from the guest, and the agent took the next request. After Stop Control and Resume the client had to ask
+  again. This does not cover stopping inside the agent's file calls, which check after every entry or piece.
+- **Restart during a request.** Mac OS waits for the agent, so the request finishes first and the next one gets
+  `stale-session`. A killed engine ends the request at once.
+- **Ejected disks.** Reading a disk that was ejected but still on the desktop stopped the whole Mac behind a request
+  to insert it. The agent now answers -53 without touching the disk, and MCP says `disk-ejected`.
+- **Renaming the `Unix` disk** is refused by Shared Folders (-44), so it cannot take a local disk's name.
 - **Speed.** Reading 64 KB held the agent for at most 35 ms. A 200-entry page in a folder of 4,000 files took
   at most 110 ms. These are engine times, on a Mac whose disk image was probably cached. Nobody watched the
   mouse. The agent therefore does not pause within a page.
 - **Found only live.** Host paths were removed from file contents, which damaged base64 that happened to
   look like a path. A busy agent was reported as absent.
-- **Not tried live.** A Mac restarted in the middle of a request, a file changed during a page, a renamed `Unix` disk, a real AppleShare
-  server, a foreign disk, an ejected disk that is still on the desktop, forks over 2 GB, folders of more than
-  32,767 items, and Pause or Stop Control during a read. Unit tests cover the cancel rules.
+- **Not tried live.** A file changed during a page, a disk ejected during a page, a real AppleShare server, a foreign
+  disk, forks over 2 GB, and folders of more than 32,767 items.
 
 Differences from the plan above: the agent asks `check` for the time left and keeps no deadline of its
 own; a cancelled request has its own outcome, `cancelled`; the slot rule after an unconfirmed stop also
