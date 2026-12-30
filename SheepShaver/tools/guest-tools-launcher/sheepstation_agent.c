@@ -399,10 +399,14 @@ static OSErr open_doc_explicit_timeout(OSType creator, const FSSpec *app_spec, c
 
     if (err == noErr) err = gt_build_open_docs_event(&target, doc, &event);
     if (err == noErr && (running || app_spec == NULL)) {
+        /* The Finder may answer by launching an application or passing the document to one, which
+         * must end up in front. So bring the Finder forward before it opens the item, not after. */
+        Boolean via_finder = (creator == kGaFinderCreator);
+        if (running && via_finder) (void)SetFrontProcess(&psn);
         err = AESend(&event, &reply, kAEWaitReply | kAECanSwitchLayer, kAENormalPriority,
                      kGaAesendTimeoutTicks, NULL, NULL);
         if (err == noErr) err = ae_reply_error(&reply);
-        if (err == noErr && running) (void)SetFrontProcess(&psn);
+        if (err == noErr && running && !via_finder) (void)SetFrontProcess(&psn);
     } else if (err == noErr) {
         AEDesc params = {typeNull, NULL};
         LaunchParamBlockRec lp;

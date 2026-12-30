@@ -223,7 +223,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 15)
+        self.assertEqual(MANIFEST["disc_version"], 16)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -916,7 +916,7 @@ class Build(unittest.TestCase):
             "get-classic-software": 2,
             "sheepstation-settings": 1,
             "sheepstation-dock": 2,
-            "guest-agent": 1,
+            "guest-agent": 2,
             "pointer": 1,
             "webcam": 2,
         })

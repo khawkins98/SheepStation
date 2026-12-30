@@ -20,6 +20,7 @@ import select
 import signal
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -29,7 +30,7 @@ sys.path.insert(0, str(REPO / "SheepStation/tools"))
 import mcp_guest
 from sse2e import bootvol, fast_path, hfs_extract, process_census, session, uidump
 
-STEPS = ("menu", "submenu", "popup", "click", "save", "shutdown")
+STEPS = ("menu", "interrupt", "submenu", "popup", "click", "save", "shutdown")
 # Refusals caused by the host or a lost guest, not by what was asked.
 HOST_REASONS = {"paused-by-user": "someone used the mouse or keyboard in the guest window",
                 "stale-session": "MCP lost its session with the guest",
@@ -49,9 +50,10 @@ class Unmeasured(Exception):
 class Mcp:
     def __init__(self, work: Path, drop: str | None):
         self.drop, self.serial, self.dropped = drop, 0, False
-        self.server = mcp_guest.start_server(work, "mcp-live", 600)
+        self.user_input = work / "user-input"
+        self.server = mcp_guest.start_server(work, "mcp-live", 600, "--user-input-file", str(self.user_input))
 
-    def do(self, tool: str, *, step: str | None = None, **arguments) -> None:
+    def do(self, tool: str, *, step: str | None = None, interrupted: bool = False, **arguments) -> None:
         """Ask for one action. Its reply is printed for the log and deliberately not returned."""
         if step is not None and step == self.drop:
             self.dropped = True
@@ -74,12 +76,32 @@ class Mcp:
             reply = json.loads(line)
             if reply.get("id") == self.serial:
                 break
+        if interrupted:
+            print(f"  mcp {tool}: ended, {'refused' if 'error' in reply else 'accepted'}", flush=True)
+            return                          # only the guest can say whether it stopped
         if "error" in reply:
             reason = (reply["error"].get("data") or {}).get("reason")
             if reason in HOST_REASONS:
                 raise Unmeasured(f"{tool}: {HOST_REASONS[reason]}")
             raise Failed(f"{tool} {arguments} refused: {reason}: {reply['error']['message']}")
         print(f"  mcp {tool} {arguments}", flush=True)
+
+    def drag_until_interrupted(self, x: int, y: int, down: int) -> None:
+        """Drag straight down, pausing half way. The user "touches the mouse" during that pause."""
+        touch = threading.Timer(2.5, self.user_input.touch)
+        if self.drop == "interrupt":
+            self.dropped = True
+            print("  DROPPED the user's touch", flush=True)
+        else:
+            touch.start()
+        try:
+            self.do("input_gesture", interrupted=True, wall_timeout_ms=20000, stall_timeout_ms=8000, steps=[
+                {"x": x, "y": y, "buttons": 1, "dwell_ticks": 20},
+                {"x": x, "y": y + down // 2, "buttons": 1, "dwell_ticks": 300},
+                {"x": x, "y": y + down, "buttons": 1, "dwell_ticks": 20},
+                {"x": x, "y": y + down, "buttons": 0, "dwell_ticks": 0}])
+        finally:
+            touch.cancel()
 
     def close(self) -> None:
         mcp_guest.stop_server(self.server)
@@ -171,6 +193,15 @@ def journey(mcp: Mcp, guest: Guest, volume: str, name: str, text: str) -> None:
 
     menu("Apple", "Control Panels", step="menu")
     expect("menu opened a folder", lambda: guest.front_is("Control Panels"))
+
+    # The user takes over in the middle of a drag. The window must drop where the pointer was: at its
+    # old place the button never came up, and at the far end MCP carried on.
+    was = guest.front().content_bounds
+    mcp.drag_until_interrupted((was.left + was.right) // 2, was.top - 10, 120)
+    expect("drag stopped half way", lambda: (now := guest.front()) is not None
+           and now.title == "Control Panels" and abs(now.content_bounds.top - was.top - 60) < 15)
+    time.sleep(6)                           # MCP waits 5 s after the user's last input
+
     choose("General Controls")
     menu("File", "Get Info", "General Information", step="submenu")
     expect("submenu opened Get Info", lambda: guest.front_is("General Controls Info"))

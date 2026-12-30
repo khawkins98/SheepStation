@@ -194,7 +194,7 @@ The evidence that an action worked stays outside the shared code as well: a test
 
 No tool is specific to the Finder or to file dialogs. Checked live on Mac OS 9.2.2 (v02.28):
 
-- **Open a disk, folder, document or app by path:** `agent_open` with `kind: "doc"`, `hfs_path` and no app. A disk is `Name:`. The Finder does the opening and stays in front, so follow with `agent_activate` for an app or document, or name the app in the first call. This needs the Guest Agent and `agent_verbs`.
+- **Open a disk, folder, document or app by path:** `agent_open` with `kind: "doc"`, `hfs_path` and no app. A disk is `Name:`. The Finder does the opening, and the app comes to the front. The Guest Agent from Guest Tools 15 or earlier leaves the Finder in front: follow with `agent_activate`, or run Setup Agent from the current disc. This needs the Guest Agent and `agent_verbs`.
 - **Without the Guest Agent:** `type_text` the first letters of the name, then `held_menu_select` File > Open, then `wait_for` the window. Nothing reports which icon is selected, so check the window.
 - **Save:** choose Save As, `wait_for` `control_actionable` `Save`, `type_text` the name, `click_control` `Save`. A `Replace` button appears if the name is taken. `Desktop` is dimmed when the dialog is already there.
 - **Open:** choose Open, `type_text` the name, `click_control` `Open`, then `wait_for` the window.

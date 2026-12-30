@@ -318,7 +318,16 @@ fn find_frame(
                         }
                         penalty += 0.5 * (y_top - bar_height).abs() as f64;
                     }
-                    MenuPlace::Submenu { parent } => penalty += 0.25 * (y_top - parent[1]).abs() as f64,
+                    MenuPlace::Submenu { parent: [pl, pt, pr, _] } => {
+                        penalty += 0.25 * (y_top - pt).abs() as f64;
+                        // A submenu overlaps its parent, so the parent's own border (and shadow)
+                        // is not its edge. With a window behind, that border can make a taller
+                        // frame, which would win while the submenu's height is unknown. This
+                        // only ranks: such a frame still counts when there is no other.
+                        if l == pr || l == pr + 1 || r == pl {
+                            penalty += 20.0;
+                        }
+                    }
                     MenuPlace::Popup { left, .. } => penalty += 0.5 * (l - left).abs() as f64,
                 }
                 if best.is_none_or(|(p, _)| penalty < p) {
@@ -631,6 +640,26 @@ pub(crate) mod tests {
                 (top, y)
             })
             .collect()
+    }
+
+    /// Live 9.2.2: Finder's File > Get Info over a folder window, opened for the first time, so
+    /// that Mac OS had not measured the submenu yet.
+    #[test]
+    fn an_unmeasured_submenu_is_found_in_front_of_a_window() {
+        let (w, h) = (640, 480);
+        let mut rgba = [99, 99, 156, 255].repeat((w * h) as usize);
+        draw_menu(&mut rgba, w, [7, 86, 423, 331], &[]);
+        draw_menu(&mut rgba, w, [12, 106, 418, 311], &[]);
+        draw_menu(&mut rgba, w, [37, 19, 217, 311], &[]);
+        let rows = draw_menu(&mut rgba, w, [211, 105, 410, 167], &[false; 3]);
+        let px = rgba.chunks(4).map(|c| [c[0], c[1], c[2]]).collect();
+        let image = GuestImage { w, h, px };
+        let place = MenuPlace::Submenu { parent: [38, 108, 216, 119] };
+        for size in [Some(-1), None] {
+            let [l, t, r, b] = locate_row(&image, &place, size, size, &[false; 3], 1).unwrap();
+            assert_eq!((l, r), (212, 409));
+            assert!(rows[1].0 <= t && b <= rows[1].1, "{t}..{b} is not in {:?}", rows[1]);
+        }
     }
 
     #[test]
