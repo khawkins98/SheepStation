@@ -818,6 +818,11 @@ explicit consent.
   foreground window details (`ui_snapshot`) need settings that are applied when the Mac starts. Choose
   **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
   process keeps running.
+- **Moving files:** MCP has no file tools. Use **Mac Settings → Shared Folders** and put files in the
+  shared folder on your computer; they appear on the `Unix` volume in Mac OS 9. Changes and deletions
+  made there affect the real files at once, and symlinks may lead outside the folder. Classic resource
+  forks and Finder metadata may not survive, and only the first 2 GiB or so of a larger file can be
+  read. See [Shared Folders in the FAQ](../docs/FAQ.md#does-the-unix-disk-expose-my-whole-mac).
 - **Optional Guest Agent component:** **SheepStation Agent** is unchecked by default in Guest Tools.
   To remove the agent from Mac OS 9, delete
   `SheepStation Agent` from `System Folder:Startup Items` or run **Setup Agent** and choose **Remove**.
