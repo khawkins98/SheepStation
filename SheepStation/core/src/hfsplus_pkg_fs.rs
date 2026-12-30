@@ -8,7 +8,7 @@
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -1155,6 +1155,28 @@ fn open_rw_volume(image: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+fn sync_volume_headers(rw: &mut std::fs::File, vol: &HfsPlusVolume, vh: &[u8]) -> Result<(), String> {
+    rw.seek(SeekFrom::Start(vol.base + 2 * SECTOR))
+        .map_err(|e| e.to_string())?;
+    rw.write_all(vh).map_err(|e| e.to_string())?;
+
+    // Sync alternate Volume Header (`altVH`) at `volume_end - 1024` per TN1150 when present.
+    if let Some(alt_off) = vol.volume_end.checked_sub(2 * SECTOR) {
+        if alt_off >= vol.base + 3 * SECTOR {
+            let mut alt_hdr = [0u8; 4];
+            rw.seek(SeekFrom::Start(alt_off)).map_err(|e| e.to_string())?;
+            if rw.read_exact(&mut alt_hdr).is_ok()
+                && be16(&alt_hdr, 0)? == HFSPLUS_SIG
+                && be16(&alt_hdr, 2)? == HFSPLUS_VERSION
+            {
+                rw.seek(SeekFrom::Start(alt_off)).map_err(|e| e.to_string())?;
+                rw.write_all(vh).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_volume_writable_header(
     reader: &mut FileDiskReader,
     part_start: u64,
@@ -1257,25 +1279,28 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
     let data_blocks = if spec.data_fork.is_empty() {
         0
     } else {
-        (spec.data_fork.len() as u64).div_ceil(bs as u64) as u32
+        u32::try_from((spec.data_fork.len() as u64).div_ceil(bs as u64))
+            .map_err(|_| "data fork block count overflow".to_string())?
     };
     let rsrc_blocks = if spec.resource_fork.is_empty() {
         0
     } else {
-        (spec.resource_fork.len() as u64).div_ceil(bs as u64) as u32
+        u32::try_from((spec.resource_fork.len() as u64).div_ceil(bs as u64))
+            .map_err(|_| "resource fork block count overflow".to_string())?
     };
 
-    let mut free_blocks = be32(&vh, 48)?;
-    let total_needed = data_blocks + rsrc_blocks;
-    if total_needed > free_blocks {
-        return Err("insufficient freeBlocks in HFS+ volume header".into());
-    }
+    let free_blocks_before = be32(&vh, 48)?;
+    let total_needed = data_blocks
+        .checked_add(rsrc_blocks)
+        .ok_or_else(|| "total needed block count overflow".to_string())?;
+    let free_blocks = free_blocks_before
+        .checked_sub(total_needed)
+        .ok_or_else(|| "insufficient freeBlocks in HFS+ volume header".to_string())?;
     let next_alloc_hint = be32(&vh, 52)?;
     let (data_extents, hint_after_data) =
         allocate_blocks(&mut alloc_bytes, vol.total_blocks, next_alloc_hint, data_blocks)?;
     let (rsrc_extents, hint_after_rsrc) =
         allocate_blocks(&mut alloc_bytes, vol.total_blocks, hint_after_data, rsrc_blocks)?;
-    free_blocks -= total_needed;
 
     let now = now_mac_time();
     let file_rec = build_file_record(
@@ -1342,15 +1367,18 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
             btree.node_size,
         )?;
 
-        let file_count = be32(&vh, 32)? + 1;
+        let file_count = be32(&vh, 32)?
+            .checked_add(1)
+            .ok_or_else(|| "fileCount overflow".to_string())?;
+        let next_cnid_after = new_cnid
+            .checked_add(1)
+            .ok_or_else(|| "nextCatalogID overflow".to_string())?;
         put_be32(&mut vh, 20, now); // modifyDate
         put_be32(&mut vh, 32, file_count);
         put_be32(&mut vh, 48, free_blocks);
         put_be32(&mut vh, 52, hint_after_rsrc);
-        put_be32(&mut vh, 64, new_cnid + 1);
-        rw.seek(SeekFrom::Start(vol.base + 2 * SECTOR))
-            .map_err(|e| e.to_string())?;
-        rw.write_all(&vh).map_err(|e| e.to_string())?;
+        put_be32(&mut vh, 64, next_cnid_after);
+        sync_volume_headers(&mut rw, &vol, &vh)?;
         rw.sync_all().map_err(|e| e.to_string())?;
     }
 
@@ -1478,7 +1506,10 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
 
     let freed_data = free_blocks_in_bitmap(&mut alloc_bytes, vol.total_blocks, &df_resolved.extents)?;
     let freed_rsrc = free_blocks_in_bitmap(&mut alloc_bytes, vol.total_blocks, &rf_resolved.extents)?;
-    let free_blocks = be32(&vh, 48)? + freed_data + freed_rsrc;
+    let free_blocks = be32(&vh, 48)?
+        .checked_add(freed_data)
+        .and_then(|v| v.checked_add(freed_rsrc))
+        .ok_or_else(|| "freeBlocks overflow".to_string())?;
 
     let mut btree = CatalogBTree::from_bytes(&cat_bytes)?;
     let file_key = CatalogKey {
@@ -1523,9 +1554,7 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
         put_be32(&mut vh, 20, now_mac_time());
         put_be32(&mut vh, 32, file_count);
         put_be32(&mut vh, 48, free_blocks);
-        rw.seek(SeekFrom::Start(vol.base + 2 * SECTOR))
-            .map_err(|e| e.to_string())?;
-        rw.write_all(&vh).map_err(|e| e.to_string())?;
+        sync_volume_headers(&mut rw, &vol, &vh)?;
         rw.sync_all().map_err(|e| e.to_string())?;
     }
 
@@ -1690,6 +1719,11 @@ pub mod test_support {
         img[cat_base..cat_base + cat_node_size].copy_from_slice(&cat_n0);
         img[cat_base + cat_node_size..cat_base + 2 * cat_node_size].copy_from_slice(&cat_n1);
 
+        // Mirror VH to altVH at volume_end - 1024 per TN1150.
+        let alt_vh = img.len() - 1024;
+        let vh_copy = img[vh..vh + 512].to_vec();
+        img[alt_vh..alt_vh + 512].copy_from_slice(&vh_copy);
+
         std::fs::write(path, img).unwrap();
     }
 }
@@ -1830,5 +1864,15 @@ mod tests {
             .read_fork_fact(&mut reader, user_item.cnid, 0, &df, "user")
             .unwrap();
         assert_eq!(read_user, b"User notes kept safe");
+
+        // Primary VH and alternate VH must stay identical after install + removal.
+        let raw_img = std::fs::read(&img).unwrap();
+        let vh_off = 64 * SECTOR as usize + 1024;
+        let alt_off = raw_img.len() - 1024;
+        assert_eq!(
+            &raw_img[vh_off..vh_off + 512],
+            &raw_img[alt_off..alt_off + 512],
+            "altVH must stay synchronized with primary VH"
+        );
     }
 }

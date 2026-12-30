@@ -53,11 +53,32 @@ from sse2e.driver import UiDriver  # noqa: E402
 PROFILE = "newworld-native-product-v0228"
 RTC_EPOCH_PIN = "3879103029"  # Thu 2026-12-03 00:37:09 (avoids Sat 18:07 SU stall)
 DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-import-source.dsk")
-DEFAULT_BIN = Path(
-    "/Users/khawkins/orca/workspaces/SheepStation-Apps/rez-build/build/SheepCount.bin"
-)
 DEFAULT_ARTIFACTS = Path("/Users/Shared/macemu/dumps/os332-wave1-20261230/ss-330")
 POWERDOWN = "[CUDA] authentic guest POWERDOWN acknowledged"
+
+
+def _discover_sheepcount_bin(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit.resolve(strict=True)
+    env_bin = os.environ.get("NS_SHEEPCOUNT_BIN")
+    if env_bin:
+        return Path(env_bin).expanduser().resolve(strict=True)
+    candidates: list[Path] = []
+    bundle_env = os.environ.get("NS_GUEST_APPS_BUNDLE")
+    if bundle_env:
+        candidates.append(Path(bundle_env).expanduser() / "SheepCount.bin")
+    cache_root = Path.home() / "Library" / "Caches" / "SheepStation" / "guest-apps"
+    if cache_root.is_dir():
+        candidates.extend(sorted(cache_root.glob("**/SheepCount.bin"), reverse=True))
+    candidates.append(REPO.parent / "SheepStation-Apps" / "rez-build" / "build" / "SheepCount.bin")
+    candidates.append(REPO.parents[1] / "SheepStation-Apps" / "rez-build" / "build" / "SheepCount.bin")
+    candidates.append(Path("/Users/Shared/macemu/SheepCount.bin"))
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve(strict=True)
+    raise FileNotFoundError(
+        "SheepCount.bin not found; pass --sheepcount-bin PATH or set NS_SHEEPCOUNT_BIN"
+    )
 
 
 def _run_trial_tool(*args: str) -> dict[str, Any]:
@@ -146,6 +167,24 @@ def _launch_and_increment_sheepcount(
     snap_finder = finder_ui.quit_to_finder(
         driver, app_name="SheepCount", timeout=45.0, qualified=True
     )
+    finder_frames: list[dict[str, str]] = []
+    for idx in range(3):
+        fpath = artifacts / f"finder_settled_{idx}.png"
+        console.capture(fpath)
+        finder_frames.append({"file": fpath.name, "sha256": _sha256_file(fpath)})
+        if idx < 2:
+            time.sleep(0.35)
+    manifest_frames = [
+        {"file": before_png.name, "sha256": before_sha},
+        {"file": after_png.name, "sha256": after_sha},
+        *finder_frames,
+    ]
+    manifest_path = artifacts / "screen_manifest.json"
+    manifest_path.write_text(
+        json.dumps({"frames": manifest_frames}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
     fg = snap_finder.foreground_process
     fg_name = ""
     if fg is not None and getattr(fg, "name_hex", None):
@@ -160,6 +199,7 @@ def _launch_and_increment_sheepcount(
         "before_png_sha256": before_sha,
         "after_png": str(after_png),
         "after_png_sha256": after_sha,
+        "screen_manifest": str(manifest_path),
         "pixels_changed": before_sha != after_sha,
         "finder_front_after_quit": fg_name,
     }
@@ -206,7 +246,7 @@ def run_trial(args: argparse.Namespace) -> int:
     artifacts = args.artifacts.resolve()
     artifacts.mkdir(parents=True, exist_ok=True)
     source = args.system.resolve(strict=True)
-    sheepcount_bin = args.sheepcount_bin.resolve(strict=True)
+    sheepcount_bin = _discover_sheepcount_bin(args.sheepcount_bin)
 
     run_id = f"g93-2-{secrets.token_hex(4)}"
     work = artifacts / f"run-{run_id}"
@@ -333,18 +373,41 @@ def run_trial(args: argparse.Namespace) -> int:
         orig_sha_after = _sha256_file(orig_copy)
         summary["original_sha256_after"] = orig_sha_after
 
-        # Run ss-screen-verdict.py on retained boot.log for canonical 3-part verdict.
+        # Run ss-screen-verdict.py against the captured visual manifest + retained boot.log.
         boot_log_path = artifacts / "boot.log"
+        manifest_path = Path(summary["sheepcount_live"]["screen_manifest"])
         sv = subprocess.run(
-            [sys.executable, str(TOOLS / "core" / "ss-screen-verdict.py"), str(boot_log_path)],
+            [
+                sys.executable,
+                str(TOOLS / "core" / "ss-screen-verdict.py"),
+                str(manifest_path),
+                "--log",
+                str(boot_log_path),
+                "--profile",
+                PROFILE,
+                "--expect",
+                "FINDER",
+                "--json",
+            ],
             capture_output=True,
             text=True,
             check=False,
         )
-        summary["screen_verdict_stdout"] = sv.stdout.strip()
+        sv_stdout = sv.stdout.strip()
+        sv_stderr = sv.stderr.strip()
+        summary["screen_verdict_rc"] = sv.returncode
+        summary["screen_verdict_stdout"] = sv_stdout
+        summary["screen_verdict_stderr"] = sv_stderr
+        sv_ok = (
+            sv.returncode == 0
+            and "SCREEN-VERDICT: FINDER" in sv_stdout
+            and "SCREEN-VERDICT: UNMEASURED" not in sv_stdout
+            and "SCREEN-VERDICT-DSERR: status=clean" in sv_stderr
+        )
 
         all_ok = (
-            dserr_v.status == "clean"
+            sv_ok
+            and dserr_v.status == "clean"
             and shutdown_info["powerdown"]
             and summary["sheepcount_live"]["pixels_changed"]
             and offline_post_boot.get("present") is True
@@ -354,6 +417,7 @@ def run_trial(args: argparse.Namespace) -> int:
             == admission_report["resource_fork_sha256"]
             and offline_post_boot.get("file_type") == "APPL"
             and offline_post_boot.get("creator") == "Sct1"
+            and offline_post_boot.get("fd_flags") in ("0x0000", "0x0100")
             and remove_report.get("removed") is True
             and remove_report.get("app_gone") is True
             and remove_report.get("user_file_preserved") is True
@@ -376,7 +440,7 @@ def run_trial(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--system", type=Path, default=DEFAULT_SYSTEM)
-    parser.add_argument("--sheepcount-bin", type=Path, default=DEFAULT_BIN)
+    parser.add_argument("--sheepcount-bin", type=Path, default=None)
     parser.add_argument("--artifacts", type=Path, default=DEFAULT_ARTIFACTS)
     return run_trial(parser.parse_args())
 
