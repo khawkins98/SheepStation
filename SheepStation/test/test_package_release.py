@@ -2471,7 +2471,8 @@ class Gplv2LicenceGuard(unittest.TestCase):
                     patch.object(pr, "mcp_packaging_problems", side_effect=lambda a: orig_mcp_problems(a, inspector=insp, runner=run_subproc)), \
                     patch.object(pr, "entitlement_problems", side_effect=lambda a: orig_entitlement_problems(a, runner=run_subproc)), \
                     patch.object(pr, "app_dependency_problems", return_value=[]), \
-                    patch.object(pr, "guest_tools_problems", return_value=[]):
+                    patch.object(pr, "guest_tools_problems", return_value=[]), \
+                    patch.object(pr, "upgrade_disc_problems", return_value=[]):
                 return pr.verify_app(app)
 
         # Clean --without-vnc bundle passes verify_app().
@@ -3034,6 +3035,260 @@ class HostServiceHelperStagingTests(unittest.TestCase):
         with self.assertRaises(pr.PackagingError):
             pr.sign_app_bottom_up(app, identity="-")
 
+
+
+class UpgradeDiscTests(unittest.TestCase):
+    """OS 9.3 Beta 1 Upgrade Disc builder, C2 volume icon, staging, and --verify gates."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ss-upgrade-disc-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        spec = importlib.util.spec_from_file_location(
+            "build_upgrade_disc", HERE.parent / "tools" / "build-upgrade-disc.py"
+        )
+        assert spec and spec.loader
+        self.bud = importlib.util.module_from_spec(spec)
+        sys.modules["build_upgrade_disc"] = self.bud
+        spec.loader.exec_module(self.bud)
+
+    def _make_synthetic_batchimage(self) -> tuple[Path, bytes, bytes, dict]:
+        import hashlib
+        import startup_screen_pict
+
+        df = b"PEF-SYNTHETIC-BATCHIMAGE-DATA" * 8
+        rf = b"RSRC-SYNTHETIC-BATCHIMAGE" * 4
+        mb = startup_screen_pict.build_macbinary_ii(
+            "SheepBatchImage", df, rf, file_type=b"APPL", creator=b"SbI1", fd_flags=0
+        )
+        bin_path = self.tmp / "SheepBatchImage.bin"
+        bin_path.write_bytes(mb)
+        pins = {
+            "SHEEPBATCHIMAGE_PEF_BYTES": len(df),
+            "SHEEPBATCHIMAGE_PEF_SHA256": hashlib.sha256(df).hexdigest(),
+            "SHEEPBATCHIMAGE_RESOURCE_BYTES": len(rf),
+            "SHEEPBATCHIMAGE_RESOURCE_SHA256": hashlib.sha256(rf).hexdigest(),
+        }
+        return bin_path, df, rf, pins
+
+    def test_offline_resolution_order_and_macbinary_validation(self):
+        import startup_screen_pict
+
+        # Missing everywhere fails fast naming expected cache path and Apps commit.
+        empty_home = self.tmp / "home"
+        with self.assertRaises(self.bud.UpgradeDiscBuildError) as caught:
+            self.bud.resolve_sheepbatchimage_bin(
+                None,
+                environ={},
+                home=empty_home,
+                shared_dump=self.tmp / "missing-dump.bin",
+                apps_dir=self.tmp / "missing-apps",
+            )
+        self.assertIn(self.bud.SHEEPBATCHIMAGE_APPS_REV, str(caught.exception))
+        self.assertIn("Library/Caches/SheepStation/upgrade-disc", str(caught.exception))
+
+        # Bad CRC, wrong creator, or non-zero fd_flags are rejected fail-closed.
+        df = b"A" * self.bud.SHEEPBATCHIMAGE_PEF_BYTES
+        rf = b"B" * self.bud.SHEEPBATCHIMAGE_RESOURCE_BYTES
+        bad_flags = startup_screen_pict.build_macbinary_ii(
+            "SheepBatchImage", df, rf, file_type=b"APPL", creator=b"SbI1", fd_flags=0x0400
+        )
+        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "fd_flags"):
+            self.bud.parse_and_verify_sheepbatchimage_macbinary(bad_flags)
+
+        bad_crc = bytearray(
+            startup_screen_pict.build_macbinary_ii(
+                "SheepBatchImage", df, rf, file_type=b"APPL", creator=b"SbI1", fd_flags=0
+            )
+        )
+        bad_crc[124] ^= 0xFF
+        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "CRC-16"):
+            self.bud.parse_and_verify_sheepbatchimage_macbinary(bytes(bad_crc))
+
+        # Cache path is preferred ahead of shared dump when present and valid.
+        bin_path, _, _, pins = self._make_synthetic_batchimage()
+        cache_bin = self.bud.expected_cache_sheepbatchimage_path(empty_home)
+        cache_bin.parent.mkdir(parents=True)
+        shutil.copyfile(bin_path, cache_bin)
+        with patch.multiple(self.bud, **pins):
+            resolved, _, _ = self.bud.resolve_sheepbatchimage_bin(
+                None,
+                environ={},
+                home=empty_home,
+                shared_dump=self.tmp / "missing-dump.bin",
+                apps_dir=self.tmp / "missing-apps",
+            )
+        self.assertEqual(resolved, cache_bin)
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_build_stage_verify_and_fail_closed_mutations(self):
+        import hashlib
+        import io
+        from PIL import Image
+        from core import apm
+        from sheeplib import hfs
+
+        bin_path, _df, _rf, pins = self._make_synthetic_batchimage()
+        pr_pins = {
+            "UPGRADE_BATCHIMAGE_PEF_BYTES": pins["SHEEPBATCHIMAGE_PEF_BYTES"],
+            "UPGRADE_BATCHIMAGE_PEF_SHA256": pins["SHEEPBATCHIMAGE_PEF_SHA256"],
+            "UPGRADE_BATCHIMAGE_RESOURCE_BYTES": pins["SHEEPBATCHIMAGE_RESOURCE_BYTES"],
+            "UPGRADE_BATCHIMAGE_RESOURCE_SHA256": pins["SHEEPBATCHIMAGE_RESOURCE_SHA256"],
+        }
+        bundle = self.tmp / "upgrade-disc-bundle"
+        with patch.multiple(self.bud, **pins), patch.multiple(pr, **pr_pins):
+            info = self.bud.build_upgrade_disc_bundle(bundle, sheepbatchimage_bin=bin_path)
+            self.assertEqual(pr.upgrade_disc_bundle_problems(bundle), [])
+
+            gt_version = json.loads(
+                (pr.REPO_ROOT / "SheepShaver/tools/guest-tools/guest-tools.json").read_text()
+            )["disc_version"]
+            self.assertEqual(info["guest_tools_disc_version"], gt_version)
+
+            catalog = json.loads((bundle / "upgrade-disc.json").read_text())
+            self.assertEqual(catalog["disc_version"], "9.3.0-beta.1")
+            self.assertEqual(catalog["target_os_version"], "9.3")
+            self.assertEqual(catalog["guest_tools"]["disc_version"], gt_version)
+            self.assertEqual(
+                catalog["guest_tools"]["guest_apps_lock_commit"],
+                pr.UPGRADE_GUEST_APPS_LOCK_COMMIT,
+            )
+
+            # Verify FolderRec.fd_flags and :Icon\r directly via sheeplib.hfs.
+            disc_path = bundle / pr.UPGRADE_IMAGE_FILENAME
+            disc_bytes = disc_path.read_bytes()
+            _, parts = apm.parse(disc_bytes)
+            hfs_part = [p for p in parts if p.type == "Apple_HFS"][0]
+            vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=hfs_part.start * apm.BS)
+            files, folders = vol.catalog_records()
+            root_dir = next(f for f in folders if f.parent == 1 and f.dirid == 2)
+            self.assertTrue(root_dir.fd_flags & 0x0400)
+            icon_rec = next(f for f in files if f.parent == 2 and f.name == "Icon\r")
+            self.assertEqual(icon_rec.ftype, b"icon")
+            self.assertEqual(icon_rec.creator, b"MACS")
+            self.assertTrue(icon_rec.fd_flags & 0x4000)
+            rsrc = hfs.parse_resource_fork(vol.read_fork(icon_rec, resource=True))
+            for rtype in ("ICN#", "icl4", "icl8", "ics#", "ics4", "ics8", "icns"):
+                self.assertIn((rtype, -16455), rsrc)
+            with Image.open(io.BytesIO(rsrc[("icns", -16455)][1])) as icns_img:
+                self.assertEqual(icns_img.size, (32, 32))
+
+            # Stage and audit README + Licenses/upgrade-disc/NOTICE.txt.
+            stage = self.tmp / "stage"
+            (stage / "Licenses").mkdir(parents=True)
+            (stage / "Licenses" / pr.LICENCE_INDEX).write_text(
+                "NewSheep/\n  Provides: MacOS/SheepStation\n"
+            )
+            staged = pr.stage_upgrade_disc(bundle, stage)
+            self.assertIn(f"{pr.UPGRADE_DISC_DIR}/{pr.UPGRADE_IMAGE_FILENAME}", staged)
+            self.assertIn(f"{pr.UPGRADE_DISC_LICENCE_DIR}/NOTICE.txt", staged)
+
+            app = self.tmp / "SheepStation.app"
+            for rel, src in staged.items():
+                dest = app / "Contents" / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dest)
+            index_dest = app / "Contents" / pr.LICENCE_DIR / pr.LICENCE_INDEX
+            shutil.copyfile(stage / "Licenses" / pr.LICENCE_INDEX, index_dest)
+
+            self.assertEqual(pr.upgrade_disc_problems(app), [])
+            self.assertEqual(pr._audit_readme_homebrew_spdx(app, index_dest, sources=[]), [])
+
+            # Mutation 1: missing NOTICE.txt or missing README entry fails closed.
+            notice_file = app / "Contents" / pr.UPGRADE_DISC_LICENCE_DIR / "NOTICE.txt"
+            orig_notice = notice_file.read_text()
+            notice_file.write_text(orig_notice.replace("libretrocrt", "removed"))
+            self.assertTrue(any("libretrocrt" in p for p in pr.upgrade_disc_problems(app)))
+            notice_file.unlink()
+            self.assertTrue(any("NOTICE.txt" in p for p in pr.upgrade_disc_problems(app)))
+            notice_file.write_text(orig_notice)
+
+            orig_index = index_dest.read_text()
+            index_dest.write_text("NewSheep/\n  Provides: MacOS/SheepStation\n")
+            self.assertTrue(any("upgrade-disc/" in p for p in pr.upgrade_disc_problems(app)))
+
+            # Spoofed or non-exact upgrade-disc/ Provides or SPDX lines must be rejected
+            # by BOTH upgrade_disc_problems() and gplv2_licence_problems() / _audit_readme_homebrew_spdx().
+            spoofed_cases = (
+                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/spoofed\n",
+                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/spoofed\n  SPDX: MIT\n",
+                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/upgrade-disc/evil\n",
+                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/upgrade-disc\n  SPDX: MIT\n",
+            )
+            for bad_readme in spoofed_cases:
+                with self.subTest(bad_readme=bad_readme):
+                    index_dest.write_text(bad_readme)
+                    self.assertTrue(
+                        any("upgrade-disc/" in p for p in pr.upgrade_disc_problems(app)),
+                        pr.upgrade_disc_problems(app),
+                    )
+                    self.assertTrue(
+                        any("upgrade-disc/" in p for p in pr._audit_readme_homebrew_spdx(app, index_dest, sources=[])),
+                        pr._audit_readme_homebrew_spdx(app, index_dest, sources=[]),
+                    )
+                    self.assertTrue(
+                        any("upgrade-disc/" in p for p in pr.gplv2_licence_problems(app, inspector=lambda _: pr.MachO([], None, [], "26.2"), sources=[])),
+                        pr.gplv2_licence_problems(app, inspector=lambda _: pr.MachO([], None, [], "26.2"), sources=[]),
+                    )
+
+            index_dest.write_text(orig_index)
+
+            # Mutation 2: tampered pin hash fails.
+            pin_path = app / "Contents" / pr.UPGRADE_DISC_DIR / "upgrade-disc-pin.json"
+            orig_pin = pin_path.read_bytes()
+            pin_obj = json.loads(orig_pin)
+            pin_obj["catalog_sha256"] = "0" * 64
+            pin_path.write_text(json.dumps(pin_obj))
+            self.assertTrue(any("catalog_sha256 mismatch" in p for p in pr.upgrade_disc_problems(app)))
+            pin_path.write_bytes(orig_pin)
+
+            # Mutation 3: mutually consistent pin+catalog tamper (e.g. requires_profile=faithful)
+            # is still caught by pinned Beta 1 invariants in package-release.py.
+            cat_path = app / "Contents" / pr.UPGRADE_DISC_DIR / "upgrade-disc.json"
+            orig_cat = cat_path.read_bytes()
+            tampered_cat = json.loads(orig_cat)
+            tampered_cat["requires_profile"] = "faithful"
+            tampered_cat_bytes = json.dumps(tampered_cat, indent=2).encode("utf-8")
+            cat_path.write_bytes(tampered_cat_bytes)
+            pin_obj = json.loads(orig_pin)
+            pin_obj["catalog_sha256"] = hashlib.sha256(tampered_cat_bytes).hexdigest()
+            pin_path.write_text(json.dumps(pin_obj))
+            self.assertTrue(any("requires_profile" in p for p in pr.upgrade_disc_problems(app)))
+            cat_path.write_bytes(orig_cat)
+            pin_path.write_bytes(orig_pin)
+
+            # Mutation 4: stripping kHasCustomIcon (0x0400) with updated hashes still fails.
+            app_disc = app / "Contents" / pr.UPGRADE_DISC_DIR / pr.UPGRADE_IMAGE_FILENAME
+            raw_disc = bytearray(disc_bytes)
+            # Clear kHasCustomIcon byte on root directory record inside HFS catalog leaf.
+            hfs_base = hfs_part.start * apm.BS
+            block = int.from_bytes(raw_disc[hfs_base + 1044 : hfs_base + 1048], "big")
+            tree = (
+                hfs_base
+                + int.from_bytes(raw_disc[hfs_base + 1052 : hfs_base + 1054], "big") * 512
+                + int.from_bytes(raw_disc[hfs_base + 1174 : hfs_base + 1176], "big") * block
+            )
+            leaf = int.from_bytes(raw_disc[tree + 24 : tree + 28], "big")
+            start = tree + leaf * 512
+            key = start + int.from_bytes(raw_disc[start + 510 : start + 512], "big")
+            record = key + ((raw_disc[key] + 2) & ~1)
+            raw_disc[record + 30] &= ~0x04
+            app_disc.write_bytes(bytes(raw_disc))
+            new_img_sha = hashlib.sha256(bytes(raw_disc)).hexdigest()
+            cat_obj = json.loads(orig_cat)
+            cat_obj["media"]["image_sha256"] = new_img_sha
+            cat_bytes2 = json.dumps(cat_obj, indent=2).encode("utf-8")
+            cat_path.write_bytes(cat_bytes2)
+            pin_obj = json.loads(orig_pin)
+            pin_obj["image_sha256"] = new_img_sha
+            pin_obj["catalog_sha256"] = hashlib.sha256(cat_bytes2).hexdigest()
+            pin_path.write_text(json.dumps(pin_obj))
+            self.assertTrue(any("kHasCustomIcon" in p for p in pr.upgrade_disc_problems(app)))
+
+    def test_build_release_wires_upgrade_disc(self):
+        script = (HERE.parent / "tools" / "build-release.sh").read_text()
+        self.assertIn("build-upgrade-disc.py", script)
+        self.assertIn("NS_UPGRADE_DISC_DIR", script)
+        self.assertIn("--upgrade-disc-bundle", script)
 
 if __name__ == "__main__":
     unittest.main()

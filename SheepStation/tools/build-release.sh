@@ -35,6 +35,15 @@ else
 fi
 guest_tools_bundle="$PWD/build/guest-tools/bundle"
 
+# SheepStation OS 9.3 Beta 1 Upgrade Disc: release-pinned SHA-256 bundle staged into
+# Contents/Resources/upgrade-disc/ (zero P-256 keys, Guest Tools v14 lock untouched).
+upgrade_disc_bundle="${NS_UPGRADE_DISC_DIR:-$app_root/build/upgrade-disc}"
+if [[ -n "${NS_UPGRADE_DISC_DIR:-}" ]]; then
+  echo "Upgrade Disc: using pre-staged directory $upgrade_disc_bundle"
+else
+  python3 "$app_root/tools/build-upgrade-disc.py" --out-dir "$upgrade_disc_bundle"
+fi
+
 # SheepSSL (#3757): release engines ship the HTTPS bridge, linked statically against the pinned,
 # patched GnuTLS stack (SheepShaver/src/sheepssl/build-gnutls.sh). The development cache
 # (`--with-sheepssl` with no PREFIX) is built with the host's default target, e.g. minos 27.0 on
@@ -101,4 +110,5 @@ fi
 
 cd "$app_root"
 exec python3 tools/package-release.py --sheepssl-prefix "$sheepssl_prefix" \
-  --sheepssl-sources "$sheepssl_root/dl" --guest-tools-bundle "$guest_tools_bundle" "$@"
+  --sheepssl-sources "$sheepssl_root/dl" --guest-tools-bundle "$guest_tools_bundle" \
+  --upgrade-disc-bundle "$upgrade_disc_bundle" "$@"

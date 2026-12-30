@@ -138,6 +138,7 @@ class FolderRec:
     parent: int
     name: str
     dirid: int
+    fd_flags: int = 0
     raw_name: bytes = b""
 
 
@@ -161,10 +162,17 @@ def decode_catalog_record(rec: bytes) -> FileRec | FolderRec | None:
     if dstart >= len(rec):
         raise HfsError("catalog record has no data payload")
     rtype = rec[dstart]
-    if rtype == 1:  # CdrDirRec: dirDirID @ +6
+    if rtype == 1:  # CdrDirRec: dirDirID @ +6, DInfo.frFlags @ +30
         if dstart + 10 > len(rec):
             raise HfsError("short HFS folder record")
-        return FolderRec(parent=parent, name=name, dirid=_u32(rec, dstart + 6), raw_name=raw_name)
+        fd_flags = _u16(rec, dstart + 30) if dstart + 32 <= len(rec) else 0
+        return FolderRec(
+            parent=parent,
+            name=name,
+            dirid=_u32(rec, dstart + 6),
+            fd_flags=fd_flags,
+            raw_name=raw_name,
+        )
     if rtype == 2:  # CdrFilRec, through filRExtRec @ +86
         if dstart + 98 > len(rec):
             raise HfsError("short HFS file record")

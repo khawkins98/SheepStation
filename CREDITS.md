@@ -615,10 +615,12 @@ to profiling instruction sequences and eliminating redundant work across them.
 ## Software that ships with SheepStation
 
 - **Wolfgang Thaller and the [Retro68](https://github.com/autc04/Retro68) contributors** made the
-  compiler we use to build Guest Tools. The [Guest Tools notice](SheepShaver/tools/guest-tools-launcher/NOTICE.txt)
-  covers the programs built here; the
+  compiler we use to build Guest Tools and `SheepBatchImage`. The
+  [Guest Tools notice](SheepShaver/tools/guest-tools-launcher/NOTICE.txt) covers the programs built
+  here; the
   [SheepStation-Apps notice](https://github.com/khawkins98/SheepStation-Apps/blob/main/guest-tools/NOTICE.txt)
-  covers the rest of that disc.
+  covers the rest of that disc, and the Upgrade Disc bundles its own `NOTICE.txt` for
+  `SheepBatchImage` (from `SheepStation-Apps`, GPL-2.0-or-later).
 - The app includes many open-source libraries. Choose **Help → Third-Party Acknowledgements…** to
   see their names and licenses, or read the
   [bundled component list](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure).
