@@ -840,6 +840,16 @@ fn parse_semver(raw: &str) -> Result<SemVer, UpdaterError> {
     })
 }
 
+pub(crate) fn validate_semver(raw: &str) -> Result<(), String> {
+    parse_semver(raw).map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub(crate) fn compare_semver(lhs: &str, rhs: &str) -> Result<std::cmp::Ordering, String> {
+    let a = parse_semver(lhs).map_err(|e| e.to_string())?;
+    let b = parse_semver(rhs).map_err(|e| e.to_string())?;
+    Ok(a.cmp(&b))
+}
+
 fn is_lower_hex_sha256(s: &str) -> bool {
     s.len() == 64
         && s.bytes()

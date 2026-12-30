@@ -12,8 +12,8 @@ use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
     mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
-    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer,
-    ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
+    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, package_install, prefs, printer,
+    ram_policy, rpc_client, sheeppkg_v2, sheepvm_import, shutdown_watch, snapshots, software_update,
     system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
 };
 use std::collections::{HashMap, HashSet};
@@ -280,6 +280,47 @@ pub(crate) fn insert_runtime_optical_impl(
         }
         Err(error) => Err(error),
     }
+}
+
+/// Pre-insertion host admission for signed SheepPkg v2 optical media (#330).
+/// Refuses occupied ATA slot 1 (`runtime_optical_media`, `exchange_disk`, `unclassic_disk_attached`)
+/// without ejecting anything, verifies ECDSA P-256 signature + admission policy + offline forks
+/// + Finder metadata, pins a read-only copy to prevent path-replacement TOCTOU, and attaches
+/// ONLY the verified pinned media path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_verified_package_optical_impl(
+    id: &str,
+    media_path: &Path,
+    manifest_bytes: &[u8],
+    sig_bytes: &[u8],
+    trust_store: &sheeppkg_v2::PackageTrustStore,
+    ctx: &sheeppkg_v2::PackageAdmissionContext,
+    sealed_dir: &Path,
+    rpc: Option<&mut dyn OpticalDrive>,
+    live_rom: Option<&vm::MediaRom>,
+    guard: Option<OpticalGuard<'_>>,
+    session_owner: Option<SessionOpticalOwner<'_>>,
+) -> Result<(VmProfile, sheeppkg_v2::VerifiedPackageMedia), String> {
+    let profile = vm::get_profile(id)?;
+    sheeppkg_v2::ensure_optical_slot_available(&profile, ctx.unclassic_disk_attached)?;
+    let mut ctx_with_installed = ctx.clone();
+    if ctx_with_installed.installed_versions.is_empty() {
+        ctx_with_installed.installed_versions =
+            package_install::list_installed_versions(&vm::vm_dir_for(id))?;
+    }
+    let verified = sheeppkg_v2::verify_and_pin_package_media(
+        &profile,
+        media_path,
+        manifest_bytes,
+        sig_bytes,
+        trust_store,
+        &ctx_with_installed,
+        sealed_dir,
+    )?;
+    let pinned_str = verified.pinned_media_path.to_string_lossy().into_owned();
+    let updated =
+        insert_runtime_optical_impl(id, &pinned_str, rpc, live_rom, guard, session_owner)?;
+    Ok((updated, verified))
 }
 
 // ------------------------------------------------------------------ Guest Tools (#3757)
@@ -841,4 +882,233 @@ pub fn set_newworld_media(
         vm::set_newworld_media_source(&id, path)
     })();
     result.map_err(crate::error::CommandError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(target_os = "macos")]
+    use sheepstation_core::sheeppkg_v2::{
+        self, test_support as pkg_test, FinderMetadata, PackageAdmissionContext,
+        PackageMediaDescriptor, PackagePayloadDescriptor, PackageTrustStore, SheepPkgV2Manifest,
+        SHEEPPKG_V2_SCHEMA, SHEEPPKG_V2_SIGNING_CONTEXT,
+    };
+    #[cfg(not(target_os = "macos"))]
+    use sheepstation_core::sheeppkg_v2::{PackageAdmissionContext, PackageTrustStore};
+
+    struct MockOpticalDrive {
+        inserted: Vec<String>,
+        ejected: usize,
+    }
+
+    impl OpticalDrive for MockOpticalDrive {
+        fn stats(&mut self) -> Result<String, String> {
+            Ok("ready=true system_reads=0".to_string())
+        }
+        fn insert(&mut self, path: &str) -> Result<String, String> {
+            self.inserted.push(path.to_string());
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        fn eject(&mut self) -> Result<String, String> {
+            self.ejected += 1;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn verified_package_optical_refuses_occupied_drive_and_tampered_inputs_without_ejecting() {
+        let dir = sheepstation_core::test_support::TempDir::new("ss-optical-pkg");
+        vm::test_with_library_root(dir.path(), || {
+            let id = "opt-pkg-mac";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let sys_disk = vm_dir.join("system.dsk");
+            std::fs::write(&sys_disk, vec![0u8; 4096]).unwrap();
+
+            let make_profile = |runtime_opt: Option<&str>, exchange: Option<&str>, cap: Option<&str>| {
+                let mut v = serde_json::json!({
+                    "id": id,
+                    "name": "OptPkg",
+                    "rom_path": "",
+                    "ram_mb": 256,
+                    "disk_paths": [sys_disk.to_string_lossy()],
+                    "cd_path": "",
+                    "screen": "win/800/600",
+                    "machine_target": "newworld",
+                    "storage_topology": "native-separate-v1",
+                    "system_disk": sys_disk.to_string_lossy(),
+                    "newworld_boot_role": "installed",
+                    "os_target": "macos922",
+                    "runtime_optical_media": runtime_opt,
+                    "exchange_disk": exchange,
+                });
+                if let Some(c) = cap {
+                    v["machine_capability"] = serde_json::json!(c);
+                }
+                serde_json::from_value::<VmProfile>(v).unwrap()
+            };
+
+            let kp = pkg_test::EphemeralTestKeypair::generate("ephemeral-opt").unwrap();
+            let mut store = PackageTrustStore::new();
+            store.insert(kp.trusted_key(None)).unwrap();
+
+            let data_fork = b"SheepCount PEF payload".to_vec();
+            let rsrc_fork = b"SheepCount RSRC".to_vec();
+            let pkg_img = dir.path().join("pkg.dsk");
+            pkg_test::build_test_package_image(
+                &pkg_img,
+                "/SheepCount",
+                &data_fork,
+                &rsrc_fork,
+                *b"APPL",
+                *b"Sct1",
+                0x0100,
+            )
+            .unwrap();
+            let img_bytes = std::fs::read(&pkg_img).unwrap();
+            let manifest = SheepPkgV2Manifest {
+                schema: SHEEPPKG_V2_SCHEMA.into(),
+                package_id: "org.sheepstation.sheepcount".into(),
+                version: "1.0.0".into(),
+                min_os_version: "9.2.2".into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                restart_mode: "none".into(),
+                dependencies: vec![],
+                media: PackageMediaDescriptor {
+                    image_sha256: sheeppkg_v2::sha256_hex(&img_bytes),
+                    image_size_bytes: img_bytes.len() as u64,
+                    volume_name: "MacHD".into(),
+                },
+                payloads: vec![PackagePayloadDescriptor {
+                    source_path: "/SheepCount".into(),
+                    install_path: "/Applications (Mac OS 9)/SheepCount".into(),
+                    data_fork_sha256: sheeppkg_v2::sha256_hex(&data_fork),
+                    data_fork_bytes: data_fork.len() as u64,
+                    resource_fork_sha256: sheeppkg_v2::sha256_hex(&rsrc_fork),
+                    resource_fork_bytes: rsrc_fork.len() as u64,
+                    finder_metadata: FinderMetadata {
+                        file_type: "APPL".into(),
+                        creator: "Sct1".into(),
+                        fd_flags: 0x0100,
+                    },
+                }],
+            };
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+            let sig_bytes = kp
+                .sign_manifest(SHEEPPKG_V2_SIGNING_CONTEXT, &manifest_bytes)
+                .unwrap();
+            let sealed = dir.path().join("sealed");
+
+            for (label, profile, unclassic_busy) in [
+                ("optical", make_profile(Some("/tmp/existing.iso"), None, Some("enhanced")), false),
+                ("exchange", make_profile(None, Some("/tmp/exchange.dsk"), Some("enhanced")), false),
+                ("unclassic", make_profile(None, None, Some("enhanced")), true),
+            ] {
+                vm::save_test_manifest(&[profile]).unwrap();
+                let mut drive = MockOpticalDrive {
+                    inserted: vec![],
+                    ejected: 0,
+                };
+                let ctx = PackageAdmissionContext {
+                    unclassic_disk_attached: unclassic_busy,
+                    ..Default::default()
+                };
+                let err = insert_verified_package_optical_impl(
+                    id,
+                    &pkg_img,
+                    &manifest_bytes,
+                    &sig_bytes,
+                    &store,
+                    &ctx,
+                    &sealed,
+                    Some(&mut drive),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap_err();
+                assert!(!err.is_empty(), "{label} should refuse");
+                assert_eq!(drive.ejected, 0, "{label} must NEVER eject existing media");
+                assert!(drive.inserted.is_empty(), "{label} must NEVER insert over busy slot");
+            }
+
+            // Unsupported profile (faithful) refuses BEFORE ROM/emulator preflight or insertion.
+            vm::save_test_manifest(&[make_profile(None, None, None)]).unwrap();
+            let mut drive = MockOpticalDrive {
+                inserted: vec![],
+                ejected: 0,
+            };
+            assert!(insert_verified_package_optical_impl(
+                id,
+                &pkg_img,
+                &manifest_bytes,
+                &sig_bytes,
+                &store,
+                &PackageAdmissionContext::default(),
+                &sealed,
+                Some(&mut drive),
+                None,
+                None,
+                None,
+            )
+            .is_err());
+            assert_eq!(drive.ejected, 0);
+            assert!(drive.inserted.is_empty());
+        });
+    }
+
+    #[test]
+    fn verified_package_optical_refuses_occupied_drive_cross_platform() {
+        let dir = sheepstation_core::test_support::TempDir::new("ss-optical-pkg-xplat");
+        vm::test_with_library_root(dir.path(), || {
+            let id = "opt-pkg-xplat";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let sys_disk = vm_dir.join("system.dsk");
+            std::fs::write(&sys_disk, vec![0u8; 4096]).unwrap();
+            let profile: VmProfile = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": "OptPkg",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [sys_disk.to_string_lossy()],
+                "cd_path": "",
+                "screen": "win/800/600",
+                "machine_target": "newworld",
+                "storage_topology": "native-separate-v1",
+                "system_disk": sys_disk.to_string_lossy(),
+                "newworld_boot_role": "installed",
+                "os_target": "macos922",
+                "runtime_optical_media": "/tmp/existing.iso",
+                "machine_capability": "enhanced",
+            }))
+            .unwrap();
+            vm::save_test_manifest(&[profile]).unwrap();
+            let mut drive = MockOpticalDrive {
+                inserted: vec![],
+                ejected: 0,
+            };
+            let fake_pkg = dir.path().join("fake.dsk");
+            std::fs::write(&fake_pkg, vec![0u8; 1024]).unwrap();
+            let err = insert_verified_package_optical_impl(
+                id,
+                &fake_pkg,
+                b"{}",
+                b"{}",
+                &PackageTrustStore::new(),
+                &PackageAdmissionContext::default(),
+                &dir.path().join("sealed"),
+                Some(&mut drive),
+                None,
+                None,
+                None,
+            )
+            .unwrap_err();
+            assert!(!err.is_empty());
+            assert_eq!(drive.ejected, 0);
+            assert!(drive.inserted.is_empty());
+        });
+    }
 }

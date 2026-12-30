@@ -58,6 +58,10 @@ fn main() {
         cc::Build::new()
             .file("src/host_power.c")
             .compile("host_power");
+        println!("cargo:rerun-if-changed=src/sheeppkg_sec_macos.c");
+        cc::Build::new()
+            .file("src/sheeppkg_sec_macos.c")
+            .compile("sheeppkg_sec_macos");
         println!("cargo:rerun-if-changed=src/media_devices_macos.mm");
         cc::Build::new()
             .cpp(true)
@@ -68,6 +72,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
+        println!("cargo:rustc-link-lib=framework=Security");
     }
 }
 

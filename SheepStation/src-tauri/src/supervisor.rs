@@ -15,7 +15,7 @@ use crate::{
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
     mac_pointer, machine_capability, machine_type, manifest_store, media_devices, media_health, media_ops,
     native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
-    nvram_reset, prefs, printer, ram_policy, rpc_client, sheepvm_import, shutdown_watch,
+    nvram_reset, package_install, prefs, printer, ram_policy, rpc_client, sheeppkg_v2, sheepvm_import, shutdown_watch,
     snapshots, software_update, system_architecture, unclassic, unclassic_mac, unclassic_runtime,
     vde_setup, vm, volumes,
 };
@@ -3083,9 +3083,11 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     storage_lock
         .owns_bundle(&vm::vm_dir_for(id))
         .map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
-    // Resolve interrupted setting edits and scrub any stale session-only disks left by a
-    // crash or Force Stop before reading launch profile state or attaching volumes.
+    // Resolve interrupted setting edits and SheepPkg v2 transactions, and scrub any stale
+    // session-only disks left by a crash or Force Stop before reading launch profile state
+    // or attaching volumes.
     software_update::recover_before_start(id, &storage_lock)?;
+    package_install::recover_before_start(id, &storage_lock)?;
     // #3757: clear leftovers from interrupted teardown before the ROM can try to boot them.
     let mut profile =
         prune_session_optical_media(vm::prune_session_only_volumes_with_lock(id, &storage_lock)?)?;
