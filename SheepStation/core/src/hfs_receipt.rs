@@ -71,6 +71,7 @@ pub struct CatalogItem {
     pub path: String,
     pub file_type: [u8; 4],
     pub file_creator: [u8; 4],
+    pub fd_flags: u16,
     pub data_fork: Option<ForkFact>,
     pub resource_fork: Option<ForkFact>,
     pub record_span: BTreeRecordSpan,
@@ -680,9 +681,11 @@ impl HfsPlusVolume {
             }
             let mut file_type = [0u8; 4];
             let mut file_creator = [0u8; 4];
+            let mut fd_flags = 0u16;
             let (data_fork, resource_fork) = if record_type == 2 {
                 file_type.copy_from_slice(&rec[value_at + 48..value_at + 52]);
                 file_creator.copy_from_slice(&rec[value_at + 52..value_at + 56]);
+                fd_flags = be16(rec, value_at + 56)?;
                 (
                     Some(fork_fact(rec, value_at + 88, &format!("{name} data fork"))?),
                     Some(fork_fact(
@@ -711,6 +714,7 @@ impl HfsPlusVolume {
                 path: String::new(),
                 file_type,
                 file_creator,
+                fd_flags,
                 data_fork,
                 resource_fork,
                 record_span: span,
@@ -770,6 +774,27 @@ impl HfsPlusVolume {
         Ok(items
             .into_iter()
             .find(|item| !item.is_folder && item.path == target_path))
+    }
+
+    pub fn read_fork_fact<R: DiskReader>(
+        &mut self,
+        reader: &mut R,
+        cnid: u32,
+        fork_type: u8,
+        fact: &ForkFact,
+        what: &str,
+    ) -> Result<Vec<u8>, String> {
+        let base_fork = Fork {
+            logical_size: fact.size,
+            total_blocks: fact.total_blocks,
+            extents: fact.extents.clone(),
+        };
+        let resolved = if fact.extent_coverage_full {
+            base_fork
+        } else {
+            self.resolve_fork(reader, &base_fork, cnid, fork_type)?
+        };
+        self.read_fork(reader, &resolved, what)
     }
 
     /// Find `Mac OS ROM` inside the System Folder (blessed CNID or fallback `/System Folder/Mac OS ROM`).

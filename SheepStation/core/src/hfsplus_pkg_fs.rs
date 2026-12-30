@@ -1,0 +1,1834 @@
+//! Clean-room offline HFS+ file installer & remover for SheepPkg v2 (#330).
+//!
+//! Operates strictly on unmounted, stopped disk images (bare HFS+, APM+HFS+, or
+//! HFS-wrapped HFS+ such as `macos922-import-source.dsk`) per Apple TN1150, without
+//! calling `hdiutil attach`. Always re-verifies the mutated volume read-only through
+//! `hfs_receipt::HfsPlusVolume` before returning.
+
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::{Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use crate::apm;
+use crate::hfs_receipt::{be16, be32, DiskReader, FileDiskReader, Fork, HfsPlusVolume, SECTOR};
+use crate::mac_roman;
+
+const MAC_EPOCH_DELTA: u32 = 2_082_844_800;
+const HFSPLUS_SIG: u16 = 0x482B;
+const HFSPLUS_VERSION: u16 = 4;
+const HFSPLUS_ATTR_UNMOUNTED: u32 = 1 << 8;
+const HFSPLUS_ATTR_JOURNALED: u32 = 1 << 13;
+
+const BT_NODE_LEAF: i8 = -1;
+const BT_NODE_INDEX: i8 = 0;
+const BT_NODE_HEADER: i8 = 1;
+const BT_NODE_MAP: i8 = 2;
+
+const CAT_FOLDER_RECORD: u16 = 1;
+const CAT_FILE_RECORD: u16 = 2;
+const CAT_FILE_THREAD_RECORD: u16 = 4;
+
+const MAX_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct HfsPlusFileSpec<'a> {
+    pub install_path: &'a str,
+    pub data_fork: &'a [u8],
+    pub resource_fork: &'a [u8],
+    pub file_type: [u8; 4],
+    pub file_creator: [u8; 4],
+    pub fd_flags: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfsPlusInstalledResult {
+    pub cnid: u32,
+    pub parent_cnid: u32,
+    pub path: String,
+    pub data_fork_bytes: u64,
+    pub resource_fork_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfsPlusExpectedRemoval {
+    pub install_path: String,
+    pub expected_data_sha256: String,
+    pub expected_resource_sha256: String,
+    pub expected_file_type: [u8; 4],
+    pub expected_file_creator: [u8; 4],
+    pub expected_fd_flags: u16,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn put_be16(buf: &mut [u8], off: usize, v: u16) {
+    buf[off..off + 2].copy_from_slice(&v.to_be_bytes());
+}
+
+fn put_be32(buf: &mut [u8], off: usize, v: u32) {
+    buf[off..off + 4].copy_from_slice(&v.to_be_bytes());
+}
+
+fn put_be64(buf: &mut [u8], off: usize, v: u64) {
+    buf[off..off + 8].copy_from_slice(&v.to_be_bytes());
+}
+
+fn now_mac_time() -> u32 {
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0);
+    unix.saturating_add(MAC_EPOCH_DELTA)
+}
+
+/// Validates and splits an HFS+ destination path like `"/Applications (Mac OS 9)/SheepCount"`.
+/// Refuses protected Apple system folders and special volume metadata files.
+pub fn validate_install_target_path(path: &str) -> Result<Vec<String>, String> {
+    if !path.starts_with('/') {
+        return Err(format!(
+            "Package install path {path:?} must start with '/'."
+        ));
+    }
+    let segments: Vec<String> = path[1..].split('/').map(str::to_string).collect();
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+        return Err(format!(
+            "Package install path {path:?} contains empty path segments."
+        ));
+    }
+    for seg in &segments {
+        if seg == "." || seg == ".." || seg.contains(':') || seg.contains('\0') {
+            return Err(format!(
+                "Package install path {path:?} contains forbidden component {seg:?}."
+            ));
+        }
+        let utf16_len = seg.encode_utf16().count();
+        if utf16_len == 0 || utf16_len > 255 {
+            return Err(format!(
+                "Package path component {seg:?} exceeds HFS+ 255-character limit."
+            ));
+        }
+    }
+    let first_folded = mac_roman::hfsplus_fold_name(&segments[0]);
+    const PROTECTED_TOP_LEVEL: &[&str] = &[
+        "system folder",
+        "system",
+        "finder",
+        "mac os rom",
+        "desktop db",
+        "desktop df",
+        "thevolumesettingsfolder",
+        "trash",
+        "sheepstation receipts",
+    ];
+    if PROTECTED_TOP_LEVEL.contains(&first_folded.as_str()) {
+        return Err(format!(
+            "Refusing to modify protected Apple system path {path:?}."
+        ));
+    }
+    Ok(segments)
+}
+
+/// Locate the single HFS+ partition `[part_start_sector, part_sector_count]` in `image`.
+fn locate_hfsplus_partition<R: DiskReader>(reader: &mut R) -> Result<(u64, u64), String> {
+    let size = reader.size();
+    if size < 3 * SECTOR {
+        return Err("disk image too small for HFS+ volume".into());
+    }
+    let head_len = (64 * SECTOR as usize).min(size as usize);
+    let head = reader.read_at(0, head_len, "APM header")?;
+    if head.len() >= 2 && &head[0..2] == b"ER" {
+        let (_, parts) = apm::parse(&head)?;
+        let hfs_parts: Vec<_> = parts
+            .into_iter()
+            .filter(|p| p.ptype == "Apple_HFS" || p.ptype == "Apple_HFSX")
+            .collect();
+        if hfs_parts.len() != 1 {
+            return Err(format!(
+                "expected exactly one Apple_HFS partition, found {}",
+                hfs_parts.len()
+            ));
+        }
+        let part = &hfs_parts[0];
+        if part.ptype == "Apple_HFSX" {
+            return Err("HFSX case-sensitive volumes are unsupported".into());
+        }
+        Ok((part.start as u64, part.count as u64))
+    } else {
+        Ok((0, size / SECTOR))
+    }
+}
+
+/// TN1150 `FastUnicodeCompare` character folding for case-insensitive HFS+ (`0x482B`).
+fn hfsplus_fold_unit(u: u16) -> Option<u16> {
+    // Ignorable formatting/directionality characters per TN1150.
+    if matches!(u, 0x200C..=0x200F | 0x202A..=0x202E | 0x206A..=0x206F | 0xFEFF) {
+        return None;
+    }
+    let folded = match u {
+        0x0041..=0x005A => u + 0x20,
+        0x00C0..=0x00D6 => u + 0x20,
+        0x00D8..=0x00DE => u + 0x20,
+        0x0100..=0x0136 if u % 2 == 0 => u + 1,
+        0x0139..=0x0147 if u % 2 == 1 => u + 1,
+        0x014A..=0x0176 if u % 2 == 0 => u + 1,
+        0x0178 => 0x00FF,
+        0x0179..=0x017D if u % 2 == 1 => u + 1,
+        0x0181 => 0x0253,
+        0x0182 => 0x0183,
+        0x0184 => 0x0185,
+        0x0186 => 0x0254,
+        0x0187 => 0x0188,
+        0x0189 => 0x0256,
+        0x018A => 0x0257,
+        0x018B => 0x018C,
+        0x018E => 0x01DD,
+        0x018F => 0x0259,
+        0x0190 => 0x025B,
+        0x0191 => 0x0192,
+        0x0193 => 0x0260,
+        0x0194 => 0x0263,
+        0x0196 => 0x0269,
+        0x0197 => 0x0268,
+        0x0198 => 0x0199,
+        0x019C => 0x026F,
+        0x019D => 0x0272,
+        0x019F => 0x0275,
+        0x01A0..=0x01A4 if u % 2 == 0 => u + 1,
+        0x01A7 => 0x01A8,
+        0x01A9 => 0x0283,
+        0x01AC => 0x01AD,
+        0x01AE => 0x0288,
+        0x01AF => 0x01B0,
+        0x01B1 => 0x028A,
+        0x01B2 => 0x028B,
+        0x01B3 => 0x01B4,
+        0x01B5 => 0x01B6,
+        0x01B7 => 0x0292,
+        0x01B8 => 0x01B9,
+        0x01BC => 0x01BD,
+        0x01CD..=0x01DB if u % 2 == 1 => u + 1,
+        0x01DE..=0x01EE if u % 2 == 0 => u + 1,
+        0x01F4 => 0x01F5,
+        0x01FA..=0x0216 if u % 2 == 0 => u + 1,
+        0x0386 => 0x03AC,
+        0x0388..=0x038A => u + 0x25,
+        0x038C => 0x03CC,
+        0x038E..=0x038F => u + 0x3F,
+        0x0391..=0x03A1 => u + 0x20,
+        0x03A3..=0x03AB => u + 0x20,
+        0x0401..=0x040C => u + 0x50,
+        0x040E..=0x040F => u + 0x50,
+        0x0410..=0x042F => u + 0x20,
+        0x0531..=0x0556 => u + 0x30,
+        0x10A0..=0x10C5 => u + 0x30,
+        0xFF21..=0xFF3A => u + 0x20,
+        _ => u,
+    };
+    Some(folded)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CatalogKey {
+    parent_id: u32,
+    name_units: Vec<u16>,
+}
+
+impl CatalogKey {
+    fn from_record(rec: &[u8]) -> Result<(Self, usize), String> {
+        if rec.len() < 8 {
+            return Err("short catalog key".into());
+        }
+        let key_len = be16(rec, 0)? as usize;
+        if key_len < 6 || 2 + key_len > rec.len() {
+            return Err("invalid catalog keyLength".into());
+        }
+        let parent_id = be32(rec, 2)?;
+        let nchars = be16(rec, 6)? as usize;
+        if 6 + nchars * 2 > key_len {
+            return Err("catalog key name exceeds keyLength".into());
+        }
+        let mut name_units = Vec::with_capacity(nchars);
+        for i in 0..nchars {
+            name_units.push(be16(rec, 8 + i * 2)?);
+        }
+        let data_off = 2 + key_len + (key_len & 1);
+        Ok((
+            Self {
+                parent_id,
+                name_units,
+            },
+            data_off,
+        ))
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let key_len = 6 + self.name_units.len() * 2;
+        let pad = key_len & 1;
+        let mut out = vec![0u8; 2 + key_len + pad];
+        put_be16(&mut out, 0, key_len as u16);
+        put_be32(&mut out, 2, self.parent_id);
+        put_be16(&mut out, 6, self.name_units.len() as u16);
+        for (i, &u) in self.name_units.iter().enumerate() {
+            put_be16(&mut out, 8 + i * 2, u);
+        }
+        out
+    }
+
+    fn cmp_hfsplus(&self, other: &Self) -> std::cmp::Ordering {
+        match self.parent_id.cmp(&other.parent_id) {
+            std::cmp::Ordering::Equal => {
+                let mut it_a = self.name_units.iter().copied().filter_map(hfsplus_fold_unit);
+                let mut it_b = other.name_units.iter().copied().filter_map(hfsplus_fold_unit);
+                loop {
+                    match (it_a.next(), it_b.next()) {
+                        (None, None) => return std::cmp::Ordering::Equal,
+                        (None, Some(_)) => return std::cmp::Ordering::Less,
+                        (Some(_), None) => return std::cmp::Ordering::Greater,
+                        (Some(a), Some(b)) if a != b => return a.cmp(&b),
+                        (Some(_), Some(_)) => {}
+                    }
+                }
+            }
+            ord => ord,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BTreeNode {
+    flink: u32,
+    blink: u32,
+    kind: i8,
+    height: u8,
+    records: Vec<Vec<u8>>,
+}
+
+impl BTreeNode {
+    fn parse(raw: &[u8]) -> Result<Self, String> {
+        let ns = raw.len();
+        if ns < 512 {
+            return Err("short B-tree node".into());
+        }
+        let flink = be32(raw, 0)?;
+        let blink = be32(raw, 4)?;
+        let kind = raw[8] as i8;
+        let height = raw[9];
+        let count = be16(raw, 10)? as usize;
+        if count > (ns - 14) / 2 {
+            return Err("invalid B-tree record count".into());
+        }
+        let mut offsets = Vec::with_capacity(count + 1);
+        for i in 0..=count {
+            let off = be16(raw, ns - 2 * (i + 1))? as usize;
+            if off < 14 || off > ns {
+                return Err("invalid B-tree record offset".into());
+            }
+            offsets.push(off);
+        }
+        if offsets[0] != 14 || *offsets.last().unwrap() > ns - 2 * (count + 1) {
+            return Err("invalid B-tree node layout".into());
+        }
+        if offsets.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("overlapping B-tree records".into());
+        }
+        let mut records = Vec::with_capacity(count);
+        for w in offsets.windows(2) {
+            records.push(raw[w[0]..w[1]].to_vec());
+        }
+        Ok(Self {
+            flink,
+            blink,
+            kind,
+            height,
+            records,
+        })
+    }
+
+    fn used_bytes_for(records: &[Vec<u8>]) -> usize {
+        14 + records.iter().map(|r| r.len() + 2).sum::<usize>() + 2
+    }
+
+    fn can_fit(&self, node_size: usize, extra_rec_len: usize) -> bool {
+        Self::used_bytes_for(&self.records) + extra_rec_len + 2 <= node_size
+    }
+
+    fn serialize(&self, node_size: usize) -> Result<Vec<u8>, String> {
+        if Self::used_bytes_for(&self.records) > node_size {
+            return Err("B-tree node overflow".into());
+        }
+        let mut out = vec![0u8; node_size];
+        put_be32(&mut out, 0, self.flink);
+        put_be32(&mut out, 4, self.blink);
+        out[8] = self.kind as u8;
+        out[9] = self.height;
+        put_be16(&mut out, 10, self.records.len() as u16);
+        let mut pos = 14usize;
+        let mut offsets = Vec::with_capacity(self.records.len() + 1);
+        offsets.push(pos);
+        for rec in &self.records {
+            out[pos..pos + rec.len()].copy_from_slice(rec);
+            pos += rec.len();
+            offsets.push(pos);
+        }
+        for (i, off) in offsets.into_iter().enumerate() {
+            put_be16(&mut out, node_size - 2 * (i + 1), off as u16);
+        }
+        Ok(out)
+    }
+}
+
+struct CatalogBTree {
+    node_size: usize,
+    tree_depth: u16,
+    root_node: u32,
+    leaf_records: u32,
+    first_leaf: u32,
+    last_leaf: u32,
+    total_nodes: u32,
+    free_nodes: u32,
+    nodes: Vec<Vec<u8>>,
+    dirty_nodes: HashSet<u32>,
+}
+
+impl CatalogBTree {
+    fn from_bytes(raw: &[u8]) -> Result<Self, String> {
+        if raw.len() < 512 {
+            return Err("short catalog B-tree".into());
+        }
+        let node_size = be16(raw, 14 + 18)? as usize;
+        if !(512..=32768).contains(&node_size) || !node_size.is_power_of_two() {
+            return Err("invalid catalog B-tree node size".into());
+        }
+        if raw.len() % node_size != 0 {
+            return Err("catalog B-tree size is not a multiple of nodeSize".into());
+        }
+        let total_nodes = be32(raw, 14 + 22)?;
+        let available = (raw.len() / node_size) as u32;
+        if total_nodes == 0 || total_nodes > available {
+            return Err("invalid catalog B-tree totalNodes".into());
+        }
+        let tree_depth = be16(raw, 14)?;
+        let root_node = be32(raw, 14 + 2)?;
+        let leaf_records = be32(raw, 14 + 6)?;
+        let first_leaf = be32(raw, 14 + 10)?;
+        let last_leaf = be32(raw, 14 + 14)?;
+        let free_nodes = be32(raw, 14 + 26)?;
+
+        let mut nodes = Vec::with_capacity(total_nodes as usize);
+        for i in 0..total_nodes as usize {
+            nodes.push(raw[i * node_size..(i + 1) * node_size].to_vec());
+        }
+        Ok(Self {
+            node_size,
+            tree_depth,
+            root_node,
+            leaf_records,
+            first_leaf,
+            last_leaf,
+            total_nodes,
+            free_nodes,
+            nodes,
+            dirty_nodes: HashSet::new(),
+        })
+    }
+
+    fn read_node(&self, idx: u32) -> Result<BTreeNode, String> {
+        let raw = self
+            .nodes
+            .get(idx as usize)
+            .ok_or_else(|| format!("catalog B-tree node {idx} out of range"))?;
+        BTreeNode::parse(raw)
+    }
+
+    fn write_node(&mut self, idx: u32, node: &BTreeNode) -> Result<(), String> {
+        let serialized = node.serialize(self.node_size)?;
+        let slot = self
+            .nodes
+            .get_mut(idx as usize)
+            .ok_or_else(|| format!("catalog B-tree node {idx} out of range"))?;
+        *slot = serialized;
+        self.dirty_nodes.insert(idx);
+        Ok(())
+    }
+
+    fn sync_header(&mut self) -> Result<(), String> {
+        let mut hdr_node = self.read_node(0)?;
+        if hdr_node.kind != BT_NODE_HEADER || hdr_node.records.len() != 3 {
+            return Err("invalid catalog B-tree header node".into());
+        }
+        let hdr = &mut hdr_node.records[0];
+        if hdr.len() != 106 {
+            return Err("invalid catalog B-tree header record length".into());
+        }
+        put_be16(hdr, 0, self.tree_depth);
+        put_be32(hdr, 2, self.root_node);
+        put_be32(hdr, 6, self.leaf_records);
+        put_be32(hdr, 10, self.first_leaf);
+        put_be32(hdr, 14, self.last_leaf);
+        put_be32(hdr, 22, self.total_nodes);
+        put_be32(hdr, 26, self.free_nodes);
+        self.write_node(0, &hdr_node)
+    }
+
+    /// Locate a free node in the B-tree map bitmap (header node record 2 + optional map nodes).
+    fn alloc_node(&mut self) -> Result<u32, String> {
+        if self.free_nodes == 0 {
+            return Err(
+                "catalog B-tree has no free nodes left; growing catalog fork is unsupported"
+                    .into(),
+            );
+        }
+        let mut hdr_node = self.read_node(0)?;
+        let hdr_map_len = hdr_node.records[2].len();
+        for bit in 0..self.total_nodes as usize {
+            let byte_idx = bit / 8;
+            let mask = 0x80u8 >> (bit % 8);
+            if byte_idx < hdr_map_len {
+                if (hdr_node.records[2][byte_idx] & mask) == 0 {
+                    hdr_node.records[2][byte_idx] |= mask;
+                    self.free_nodes -= 1;
+                    self.write_node(0, &hdr_node)?;
+                    self.sync_header()?;
+                    return Ok(bit as u32);
+                }
+            } else {
+                // Walk map node chain if catalog > ~30k nodes.
+                let mut rel_byte = byte_idx - hdr_map_len;
+                let mut map_idx = hdr_node.flink;
+                while map_idx != 0 {
+                    let mut map_node = self.read_node(map_idx)?;
+                    if map_node.kind != BT_NODE_MAP || map_node.records.len() != 1 {
+                        return Err("invalid catalog B-tree map node".into());
+                    }
+                    let mlen = map_node.records[0].len();
+                    if rel_byte < mlen {
+                        if (map_node.records[0][rel_byte] & mask) == 0 {
+                            map_node.records[0][rel_byte] |= mask;
+                            self.free_nodes -= 1;
+                            self.write_node(map_idx, &map_node)?;
+                            self.sync_header()?;
+                            return Ok(bit as u32);
+                        }
+                        break;
+                    }
+                    rel_byte -= mlen;
+                    map_idx = map_node.flink;
+                }
+            }
+        }
+        Err("catalog B-tree freeNodes inconsistent with bitmap".into())
+    }
+
+    fn free_node(&mut self, idx: u32) -> Result<(), String> {
+        if idx == 0 || idx >= self.total_nodes {
+            return Err(format!("cannot free catalog B-tree node {idx}"));
+        }
+        let bit = idx as usize;
+        let byte_idx = bit / 8;
+        let mask = 0x80u8 >> (bit % 8);
+        let mut hdr_node = self.read_node(0)?;
+        let hdr_map_len = hdr_node.records[2].len();
+        if byte_idx < hdr_map_len {
+            if (hdr_node.records[2][byte_idx] & mask) == 0 {
+                return Err(format!("catalog B-tree node {idx} already marked free"));
+            }
+            hdr_node.records[2][byte_idx] &= !mask;
+            self.free_nodes += 1;
+            self.write_node(0, &hdr_node)?;
+        } else {
+            let mut rel_byte = byte_idx - hdr_map_len;
+            let mut map_idx = hdr_node.flink;
+            let mut cleared = false;
+            while map_idx != 0 {
+                let mut map_node = self.read_node(map_idx)?;
+                let mlen = map_node.records[0].len();
+                if rel_byte < mlen {
+                    if (map_node.records[0][rel_byte] & mask) == 0 {
+                        return Err(format!("catalog B-tree node {idx} already marked free"));
+                    }
+                    map_node.records[0][rel_byte] &= !mask;
+                    self.free_nodes += 1;
+                    self.write_node(map_idx, &map_node)?;
+                    cleared = true;
+                    break;
+                }
+                rel_byte -= mlen;
+                map_idx = map_node.flink;
+            }
+            if !cleared {
+                return Err(format!("catalog B-tree node {idx} outside map chain"));
+            }
+        }
+        let empty = vec![0u8; self.node_size];
+        self.nodes[idx as usize] = empty;
+        self.dirty_nodes.insert(idx);
+        self.sync_header()
+    }
+
+    fn make_index_record(key: &CatalogKey, child_node: u32) -> Vec<u8> {
+        let mut rec = key.encode();
+        rec.extend_from_slice(&child_node.to_be_bytes());
+        rec
+    }
+
+    fn index_record_child(rec: &[u8]) -> Result<(CatalogKey, u32), String> {
+        let (key, data_off) = CatalogKey::from_record(rec)?;
+        if data_off + 4 > rec.len() {
+            return Err("truncated B-tree index record".into());
+        }
+        let child = be32(rec, data_off)?;
+        Ok((key, child))
+    }
+
+    /// Descend from `root_node` to the target leaf node, returning the path `(node_idx, chosen_rec_idx)`.
+    fn search_path(&self, target: &CatalogKey) -> Result<(Vec<(u32, usize)>, u32), String> {
+        if self.root_node == 0 {
+            return Err("empty catalog B-tree has no root node".into());
+        }
+        let mut path = Vec::new();
+        let mut cur = self.root_node;
+        for _ in 0..=self.tree_depth {
+            let node = self.read_node(cur)?;
+            if node.kind == BT_NODE_LEAF {
+                return Ok((path, cur));
+            }
+            if node.kind != BT_NODE_INDEX || node.records.is_empty() {
+                return Err(format!("corrupt catalog B-tree index node {cur}"));
+            }
+            let mut chosen = 0usize;
+            for (i, rec) in node.records.iter().enumerate() {
+                let (k, _) = Self::index_record_child(rec)?;
+                if k.cmp_hfsplus(target) != std::cmp::Ordering::Greater {
+                    chosen = i;
+                } else {
+                    break;
+                }
+            }
+            let (_, child) = Self::index_record_child(&node.records[chosen])?;
+            path.push((cur, chosen));
+            cur = child;
+        }
+        Err("catalog B-tree depth exceeded".into())
+    }
+
+    /// Update the separator key pointing to `child_rec_idx` in `parent_node_idx` (and propagate
+    /// upward if `child_rec_idx == 0`). May split an index node if the updated key is longer.
+    fn update_parent_first_key(
+        &mut self,
+        path: &[(u32, usize)],
+        new_first_key: CatalogKey,
+    ) -> Result<(), String> {
+        let mut cur_key = new_first_key;
+        for depth_pos in (0..path.len()).rev() {
+            let (parent_idx, rec_idx) = path[depth_pos];
+            let mut pnode = self.read_node(parent_idx)?;
+            let (_, child_id) = Self::index_record_child(&pnode.records[rec_idx])?;
+            let replacement = Self::make_index_record(&cur_key, child_id);
+            let old_len = pnode.records[rec_idx].len();
+            let extra = replacement.len().saturating_sub(old_len);
+            if pnode.can_fit(self.node_size, extra) {
+                pnode.records[rec_idx] = replacement;
+                self.write_node(parent_idx, &pnode)?;
+                if rec_idx != 0 {
+                    break;
+                }
+                let (first_k, _) = Self::index_record_child(&pnode.records[0])?;
+                cur_key = first_k;
+            } else {
+                pnode.records[rec_idx] = replacement;
+                self.split_and_propagate(&path[..depth_pos], parent_idx, pnode)?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Split an overfull node (leaf or index) and propagate the promoted key up `ancestors`.
+    fn split_and_propagate(
+        &mut self,
+        ancestors: &[(u32, usize)],
+        mut node_idx: u32,
+        mut node: BTreeNode,
+    ) -> Result<(), String> {
+        let mut depth_pos = ancestors.len();
+        loop {
+            let total = node.records.len();
+            if total < 2 {
+                return Err("single B-tree record exceeds node size".into());
+            }
+            // Find split point keeping both halves <= node_size.
+            let mut split = total / 2;
+            while split > 1 && BTreeNode::used_bytes_for(&node.records[..split]) > self.node_size {
+                split -= 1;
+            }
+            if BTreeNode::used_bytes_for(&node.records[..split]) > self.node_size
+                || BTreeNode::used_bytes_for(&node.records[split..]) > self.node_size
+            {
+                // Try scanning for any valid split point.
+                let mut found = None;
+                for s in 1..total {
+                    if BTreeNode::used_bytes_for(&node.records[..s]) <= self.node_size
+                        && BTreeNode::used_bytes_for(&node.records[s..]) <= self.node_size
+                    {
+                        found = Some(s);
+                        break;
+                    }
+                }
+                split = found.ok_or_else(|| "cannot split overfull B-tree node".to_string())?;
+            }
+
+            let right_records = node.records.split_off(split);
+            let right_idx = self.alloc_node()?;
+            let right_node = BTreeNode {
+                flink: node.flink,
+                blink: node_idx,
+                kind: node.kind,
+                height: node.height,
+                records: right_records,
+            };
+            let old_flink = node.flink;
+            node.flink = right_idx;
+            self.write_node(node_idx, &node)?;
+            self.write_node(right_idx, &right_node)?;
+
+            if old_flink != 0 {
+                let mut next_node = self.read_node(old_flink)?;
+                next_node.blink = right_idx;
+                self.write_node(old_flink, &next_node)?;
+            } else if node.kind == BT_NODE_LEAF && self.last_leaf == node_idx {
+                self.last_leaf = right_idx;
+            }
+
+            let (left_first_key, _) = CatalogKey::from_record(&node.records[0])?;
+            let (right_first_key, _) = CatalogKey::from_record(&right_node.records[0])?;
+
+            if depth_pos == 0 {
+                // Root split -> create new root index node above node_idx and right_idx.
+                let new_root_idx = self.alloc_node()?;
+                let new_root = BTreeNode {
+                    flink: 0,
+                    blink: 0,
+                    kind: BT_NODE_INDEX,
+                    height: node.height + 1,
+                    records: vec![
+                        Self::make_index_record(&left_first_key, node_idx),
+                        Self::make_index_record(&right_first_key, right_idx),
+                    ],
+                };
+                self.write_node(new_root_idx, &new_root)?;
+                self.root_node = new_root_idx;
+                self.tree_depth += 1;
+                self.sync_header()?;
+                return Ok(());
+            }
+
+            depth_pos -= 1;
+            let (parent_idx, rec_idx) = ancestors[depth_pos];
+            let mut pnode = self.read_node(parent_idx)?;
+            pnode.records[rec_idx] = Self::make_index_record(&left_first_key, node_idx);
+            let new_idx_rec = Self::make_index_record(&right_first_key, right_idx);
+            pnode.records.insert(rec_idx + 1, new_idx_rec);
+
+            if BTreeNode::used_bytes_for(&pnode.records) <= self.node_size {
+                self.write_node(parent_idx, &pnode)?;
+                if rec_idx == 0 {
+                    self.update_parent_first_key(&ancestors[..depth_pos], left_first_key)?;
+                }
+                self.sync_header()?;
+                return Ok(());
+            }
+
+            node_idx = parent_idx;
+            node = pnode;
+        }
+    }
+
+    fn insert_record(&mut self, rec: Vec<u8>) -> Result<(), String> {
+        let (key, _) = CatalogKey::from_record(&rec)?;
+        let (path, leaf_idx) = self.search_path(&key)?;
+        let mut leaf = self.read_node(leaf_idx)?;
+        let mut pos = leaf.records.len();
+        for (i, existing) in leaf.records.iter().enumerate() {
+            let (ek, _) = CatalogKey::from_record(existing)?;
+            match ek.cmp_hfsplus(&key) {
+                std::cmp::Ordering::Equal => {
+                    return Err(format!(
+                        "catalog key collision under parent {}",
+                        key.parent_id
+                    ));
+                }
+                std::cmp::Ordering::Greater => {
+                    pos = i;
+                    break;
+                }
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        leaf.records.insert(pos, rec);
+        self.leaf_records += 1;
+
+        if BTreeNode::used_bytes_for(&leaf.records) <= self.node_size {
+            self.write_node(leaf_idx, &leaf)?;
+            if pos == 0 {
+                self.update_parent_first_key(&path, key)?;
+            }
+            self.sync_header()?;
+            return Ok(());
+        }
+        self.split_and_propagate(&path, leaf_idx, leaf)
+    }
+
+    fn delete_record(&mut self, target: &CatalogKey) -> Result<(), String> {
+        let (path, leaf_idx) = self.search_path(target)?;
+        let mut leaf = self.read_node(leaf_idx)?;
+        let Some(pos) = leaf.records.iter().position(|rec| {
+            CatalogKey::from_record(rec)
+                .map(|(k, _)| k.cmp_hfsplus(target) == std::cmp::Ordering::Equal)
+                .unwrap_or(false)
+        }) else {
+            return Err("catalog record not found for deletion".into());
+        };
+        leaf.records.remove(pos);
+        self.leaf_records = self
+            .leaf_records
+            .checked_sub(1)
+            .ok_or_else(|| "catalog leafRecords underflow".to_string())?;
+
+        if !leaf.records.is_empty() {
+            self.write_node(leaf_idx, &leaf)?;
+            if pos == 0 {
+                let (new_first, _) = CatalogKey::from_record(&leaf.records[0])?;
+                self.update_parent_first_key(&path, new_first)?;
+            }
+            self.sync_header()?;
+            return Ok(());
+        }
+
+        // Leaf became empty. If it is the sole root leaf, keep it empty.
+        if path.is_empty() {
+            self.write_node(leaf_idx, &leaf)?;
+            self.sync_header()?;
+            return Ok(());
+        }
+
+        // Unlink empty leaf from doubly-linked leaf list.
+        if leaf.blink != 0 {
+            let mut prev = self.read_node(leaf.blink)?;
+            prev.flink = leaf.flink;
+            self.write_node(leaf.blink, &prev)?;
+        } else if self.first_leaf == leaf_idx {
+            self.first_leaf = leaf.flink;
+        }
+        if leaf.flink != 0 {
+            let mut next = self.read_node(leaf.flink)?;
+            next.blink = leaf.blink;
+            self.write_node(leaf.flink, &next)?;
+        } else if self.last_leaf == leaf_idx {
+            self.last_leaf = leaf.blink;
+        }
+        self.free_node(leaf_idx)?;
+
+        // Remove empty child entry from ancestor index nodes up to root.
+        let mut depth_pos = path.len();
+        while depth_pos > 0 {
+            depth_pos -= 1;
+            let (parent_idx, rec_idx) = path[depth_pos];
+            let mut pnode = self.read_node(parent_idx)?;
+            pnode.records.remove(rec_idx);
+            if !pnode.records.is_empty() {
+                self.write_node(parent_idx, &pnode)?;
+                if rec_idx == 0 {
+                    let (new_first, _) = Self::index_record_child(&pnode.records[0])?;
+                    self.update_parent_first_key(&path[..depth_pos], new_first)?;
+                }
+                break;
+            }
+            if depth_pos == 0 {
+                // Root index became empty (unlikely unless tree became empty).
+                self.write_node(parent_idx, &pnode)?;
+                break;
+            }
+            if pnode.blink != 0 {
+                let mut prev = self.read_node(pnode.blink)?;
+                prev.flink = pnode.flink;
+                self.write_node(pnode.blink, &prev)?;
+            }
+            if pnode.flink != 0 {
+                let mut next = self.read_node(pnode.flink)?;
+                next.blink = pnode.blink;
+                self.write_node(pnode.flink, &next)?;
+            }
+            self.free_node(parent_idx)?;
+        }
+        self.sync_header()
+    }
+
+    fn adjust_folder_valence(&mut self, parent_cnid: u32, delta: i32) -> Result<(), String> {
+        // Locate folder record by scanning leaf nodes (guaranteed exact regardless of parent's parent).
+        let mut cur = self.first_leaf;
+        let mut seen = HashSet::new();
+        while cur != 0 {
+            if !seen.insert(cur) {
+                return Err("cycle in catalog leaf chain".into());
+            }
+            let mut leaf = self.read_node(cur)?;
+            for rec in &mut leaf.records {
+                let (_, data_off) = CatalogKey::from_record(rec)?;
+                if data_off + 88 <= rec.len() && be16(rec, data_off)? == CAT_FOLDER_RECORD {
+                    let folder_id = be32(rec, data_off + 8)?;
+                    if folder_id == parent_cnid {
+                        let old_val = be32(rec, data_off + 4)?;
+                        let new_val = if delta >= 0 {
+                            old_val
+                                .checked_add(delta as u32)
+                                .ok_or_else(|| "folder valence overflow".to_string())?
+                        } else {
+                            old_val
+                                .checked_sub((-delta) as u32)
+                                .ok_or_else(|| "folder valence underflow".to_string())?
+                        };
+                        put_be32(rec, data_off + 4, new_val);
+                        put_be32(rec, data_off + 16, now_mac_time());
+                        self.write_node(cur, &leaf)?;
+                        return Ok(());
+                    }
+                }
+            }
+            cur = leaf.flink;
+        }
+        Err(format!("parent folder CNID {parent_cnid} not found in catalog"))
+    }
+}
+
+fn build_file_record(
+    parent_cnid: u32,
+    name: &str,
+    cnid: u32,
+    spec: &HfsPlusFileSpec<'_>,
+    data_extents: &[(u32, u32)],
+    data_total_blocks: u32,
+    rsrc_extents: &[(u32, u32)],
+    rsrc_total_blocks: u32,
+    now: u32,
+) -> Result<Vec<u8>, String> {
+    if data_extents.len() > 8 || rsrc_extents.len() > 8 {
+        return Err("file requires >8 extents per fork (extents overflow write unsupported)".into());
+    }
+    let key = CatalogKey {
+        parent_id: parent_cnid,
+        name_units: name.encode_utf16().collect(),
+    };
+    let mut rec = key.encode();
+    let v = rec.len();
+    rec.resize(v + 248, 0);
+    put_be16(&mut rec, v, CAT_FILE_RECORD);
+    put_be16(&mut rec, v + 2, 0x0002); // kHFSThreadExistsMask
+    put_be32(&mut rec, v + 8, cnid);
+    put_be32(&mut rec, v + 12, now); // createDate
+    put_be32(&mut rec, v + 16, now); // contentModDate
+    put_be32(&mut rec, v + 20, now); // attributeModDate
+    put_be32(&mut rec, v + 24, now); // accessDate
+    rec[v + 48..v + 52].copy_from_slice(&spec.file_type);
+    rec[v + 52..v + 56].copy_from_slice(&spec.file_creator);
+    put_be16(&mut rec, v + 56, spec.fd_flags);
+
+    let write_fork = |buf: &mut [u8], off: usize, size: u64, total_blks: u32, exts: &[(u32, u32)]| {
+        put_be64(buf, off, size);
+        put_be32(buf, off + 12, total_blks);
+        for (i, &(s, c)) in exts.iter().enumerate() {
+            put_be32(buf, off + 16 + i * 8, s);
+            put_be32(buf, off + 16 + i * 8 + 4, c);
+        }
+    };
+    write_fork(
+        &mut rec,
+        v + 88,
+        spec.data_fork.len() as u64,
+        data_total_blocks,
+        data_extents,
+    );
+    write_fork(
+        &mut rec,
+        v + 168,
+        spec.resource_fork.len() as u64,
+        rsrc_total_blocks,
+        rsrc_extents,
+    );
+    Ok(rec)
+}
+
+fn build_file_thread_record(cnid: u32, parent_cnid: u32, name: &str) -> Vec<u8> {
+    let key = CatalogKey {
+        parent_id: cnid,
+        name_units: Vec::new(),
+    };
+    let mut rec = key.encode();
+    let v = rec.len();
+    let units: Vec<u16> = name.encode_utf16().collect();
+    rec.resize(v + 10 + units.len() * 2, 0);
+    put_be16(&mut rec, v, CAT_FILE_THREAD_RECORD);
+    put_be16(&mut rec, v + 2, 0);
+    put_be32(&mut rec, v + 4, parent_cnid);
+    put_be16(&mut rec, v + 8, units.len() as u16);
+    for (i, &u) in units.iter().enumerate() {
+        put_be16(&mut rec, v + 10 + i * 2, u);
+    }
+    rec
+}
+
+fn write_fork_bytes(
+    file: &mut std::fs::File,
+    vol_base: u64,
+    block_size: u32,
+    fork: &Fork,
+    data: &[u8],
+    dirty_offsets: Option<&HashSet<u32>>,
+    node_size: usize,
+) -> Result<(), String> {
+    if let Some(dirty) = dirty_offsets {
+        for &node_idx in dirty {
+            let log_start = node_idx as u64 * node_size as u64;
+            let log_end = log_start + node_size as u64;
+            let mut written = 0usize;
+            let mut pos = log_start;
+            let mut ext_log = 0u64;
+            for ext in &fork.extents {
+                let ext_bytes = ext.count as u64 * block_size as u64;
+                let ext_end = ext_log + ext_bytes;
+                if pos < ext_end && log_end > ext_log {
+                    let s = pos.max(ext_log);
+                    let e = log_end.min(ext_end);
+                    let phys = vol_base + ext.start as u64 * block_size as u64 + (s - ext_log);
+                    let len = (e - s) as usize;
+                    file.seek(SeekFrom::Start(phys)).map_err(|err| err.to_string())?;
+                    file.write_all(&data[s as usize..s as usize + len])
+                        .map_err(|err| err.to_string())?;
+                    written += len;
+                    pos = e;
+                }
+                ext_log = ext_end;
+            }
+            if written != node_size {
+                return Err("failed writing full B-tree node across fork extents".into());
+            }
+        }
+        return Ok(());
+    }
+
+    let mut offset = 0usize;
+    for ext in &fork.extents {
+        if offset >= data.len() {
+            break;
+        }
+        let ext_bytes = ext.count as usize * block_size as usize;
+        let take = ext_bytes.min(data.len() - offset);
+        let phys = vol_base + ext.start as u64 * block_size as u64;
+        file.seek(SeekFrom::Start(phys)).map_err(|e| e.to_string())?;
+        file.write_all(&data[offset..offset + take])
+            .map_err(|e| e.to_string())?;
+        offset += take;
+    }
+    Ok(())
+}
+
+fn allocate_blocks(
+    bitmap: &mut [u8],
+    total_blocks: u32,
+    hint: u32,
+    needed: u32,
+) -> Result<(Vec<(u32, u32)>, u32), String> {
+    if needed == 0 {
+        return Ok((Vec::new(), hint));
+    }
+    if (bitmap.len() * 8) < total_blocks as usize {
+        return Err("allocation bitmap smaller than volume totalBlocks".into());
+    }
+    let is_free = |bm: &[u8], blk: u32| -> bool {
+        let b = blk as usize;
+        (bm[b / 8] & (0x80 >> (b % 8))) == 0
+    };
+    let mark_used = |bm: &mut [u8], blk: u32| {
+        let b = blk as usize;
+        bm[b / 8] |= 0x80 >> (b % 8);
+    };
+
+    // First pass: look for one contiguous run starting from hint (or block 1) so forks stay single-extent.
+    let start_hint = hint.max(1).min(total_blocks.saturating_sub(1));
+    let search_ranges = [start_hint..total_blocks, 1..start_hint];
+    for range in search_ranges {
+        let mut run_start = 0u32;
+        let mut run_len = 0u32;
+        for blk in range {
+            if is_free(bitmap, blk) {
+                if run_len == 0 {
+                    run_start = blk;
+                }
+                run_len += 1;
+                if run_len == needed {
+                    for b in run_start..run_start + run_len {
+                        mark_used(bitmap, b);
+                    }
+                    let next_alloc = (run_start + run_len) % total_blocks;
+                    return Ok((vec![(run_start, run_len)], next_alloc));
+                }
+            } else {
+                run_len = 0;
+            }
+        }
+    }
+
+    // Fallback: collect up to 8 runs.
+    let mut extents = Vec::new();
+    let mut remaining = needed;
+    let mut blk = 1u32;
+    let mut last_alloc = hint;
+    while blk < total_blocks && remaining > 0 {
+        if is_free(bitmap, blk) {
+            let s = blk;
+            let mut c = 0u32;
+            while blk < total_blocks && remaining > 0 && is_free(bitmap, blk) {
+                mark_used(bitmap, blk);
+                blk += 1;
+                c += 1;
+                remaining -= 1;
+            }
+            extents.push((s, c));
+            last_alloc = blk % total_blocks;
+            if extents.len() == 8 && remaining > 0 {
+                return Err("volume too fragmented (>8 extents needed for fork)".into());
+            }
+        } else {
+            blk += 1;
+        }
+    }
+    if remaining > 0 {
+        return Err("insufficient free space on HFS+ volume".into());
+    }
+    Ok((extents, last_alloc))
+}
+
+fn free_blocks_in_bitmap(
+    bitmap: &mut [u8],
+    total_blocks: u32,
+    extents: &[crate::hfs_receipt::Extent],
+) -> Result<u32, String> {
+    let mut freed = 0u32;
+    for ext in extents {
+        if ext.start as u64 + ext.count as u64 > total_blocks as u64 {
+            return Err("extent out of volume bounds during free".into());
+        }
+        for blk in ext.start..ext.start + ext.count {
+            let b = blk as usize;
+            let mask = 0x80u8 >> (b % 8);
+            if (bitmap[b / 8] & mask) == 0 {
+                return Err(format!("block {blk} already marked free in allocation bitmap"));
+            }
+            bitmap[b / 8] &= !mask;
+            freed += 1;
+        }
+    }
+    Ok(freed)
+}
+
+fn open_rw_volume(image: &Path) -> Result<std::fs::File, String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = opts
+        .open(image)
+        .map_err(|e| format!("cannot open disk image {}: {e}", image.display()))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("disk image is not a regular file".into());
+    }
+    Ok(file)
+}
+
+fn check_volume_writable_header(
+    reader: &mut FileDiskReader,
+    part_start: u64,
+    part_count: u64,
+) -> Result<(HfsPlusVolume, Vec<u8>), String> {
+    let mut vol = HfsPlusVolume::open(reader, part_start, part_count, true)?;
+    let vh_off = vol.base + 2 * SECTOR;
+    let vh = reader.read_at(vh_off, SECTOR as usize, "HFS+ volume header")?;
+    let sig = be16(&vh, 0)?;
+    let ver = be16(&vh, 2)?;
+    let attrs = be32(&vh, 4)?;
+    if sig != HFSPLUS_SIG || ver != HFSPLUS_VERSION {
+        return Err("offline package installer requires standard HFS+ (0x482B v4)".into());
+    }
+    if (attrs & HFSPLUS_ATTR_JOURNALED) != 0 {
+        return Err("refusing journaled HFS+ volume".into());
+    }
+    if (attrs & HFSPLUS_ATTR_UNMOUNTED) == 0 {
+        return Err("refusing HFS+ volume that was not cleanly unmounted".into());
+    }
+    if vol.allocation.logical_size > MAX_ALLOC_BYTES
+        || vol.catalog.logical_size > MAX_CATALOG_BYTES
+    {
+        return Err("HFS+ allocation or catalog fork exceeds safety bound".into());
+    }
+    let resolved_alloc = vol.resolve_fork(reader, &vol.allocation.clone(), 6, 0)?;
+    vol.allocation = resolved_alloc;
+    Ok((vol, vh))
+}
+
+/// Install one verified payload onto a stopped HFS+ disk image without mounting.
+/// Refuses system paths, collisions, fragmented/dirty/journaled volumes, and
+/// reads back both forks + Finder metadata after syncing to verify persistence.
+pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusInstalledResult, String> {
+    let segments = validate_install_target_path(spec.install_path)?;
+    let (part_start, part_count, mut vol, mut vh, mut alloc_bytes, cat_bytes) = {
+        let mut reader = FileDiskReader::open(image)?;
+        let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
+        let (vol, vh) = check_volume_writable_header(&mut reader, ps, pc)?;
+        let alloc_bytes = vol.read_fork(&mut reader, &vol.allocation, "allocation bitmap")?;
+        let cat_bytes = vol.read_fork(&mut reader, &vol.catalog, "catalog")?;
+        (ps, pc, vol, vh, alloc_bytes, cat_bytes)
+    };
+
+    let items = {
+        let mut reader = FileDiskReader::open(image)?;
+        vol.catalog_inventory(&mut reader)?
+    };
+
+    // Resolve parent directory path (parent folders must already exist and never be blessed System Folder).
+    let (parent_segments, file_name) = (&segments[..segments.len() - 1], &segments[segments.len() - 1]);
+    let mut parent_cnid = 2u32;
+    for seg in parent_segments {
+        let folded = mac_roman::hfsplus_fold_name(seg);
+        let found = items
+            .iter()
+            .find(|i| {
+                i.parent_cnid == parent_cnid
+                    && i.is_folder
+                    && mac_roman::hfsplus_fold_name(&i.name) == folded
+            })
+            .ok_or_else(|| {
+                format!(
+                    "destination parent folder {:?} does not exist on volume",
+                    parent_segments.join("/")
+                )
+            })?;
+        if (vol.finder_system_cnid >= 2 && found.cnid == vol.finder_system_cnid)
+            || (vol.finder_osx_system_cnid >= 2 && found.cnid == vol.finder_osx_system_cnid)
+        {
+            return Err(format!(
+                "refusing to install inside blessed System Folder ({:?})",
+                found.path
+            ));
+        }
+        parent_cnid = found.cnid;
+    }
+
+    // Refuse collision if any existing file or folder matches folded name under parent.
+    let target_folded = mac_roman::hfsplus_fold_name(file_name);
+    if items
+        .iter()
+        .any(|i| i.parent_cnid == parent_cnid && mac_roman::hfsplus_fold_name(&i.name) == target_folded)
+    {
+        return Err(format!(
+            "destination {:?} already exists on volume (refusing collision)",
+            spec.install_path
+        ));
+    }
+
+    let existing_cnids: HashSet<u32> = items.iter().map(|i| i.cnid).collect();
+    let mut new_cnid = be32(&vh, 64)?.max(16);
+    while existing_cnids.contains(&new_cnid) {
+        new_cnid = new_cnid
+            .checked_add(1)
+            .ok_or_else(|| "nextCatalogID overflow".to_string())?;
+    }
+
+    let bs = vol.block_size as usize;
+    let data_blocks = if spec.data_fork.is_empty() {
+        0
+    } else {
+        (spec.data_fork.len() as u64).div_ceil(bs as u64) as u32
+    };
+    let rsrc_blocks = if spec.resource_fork.is_empty() {
+        0
+    } else {
+        (spec.resource_fork.len() as u64).div_ceil(bs as u64) as u32
+    };
+
+    let mut free_blocks = be32(&vh, 48)?;
+    let total_needed = data_blocks + rsrc_blocks;
+    if total_needed > free_blocks {
+        return Err("insufficient freeBlocks in HFS+ volume header".into());
+    }
+    let next_alloc_hint = be32(&vh, 52)?;
+    let (data_extents, hint_after_data) =
+        allocate_blocks(&mut alloc_bytes, vol.total_blocks, next_alloc_hint, data_blocks)?;
+    let (rsrc_extents, hint_after_rsrc) =
+        allocate_blocks(&mut alloc_bytes, vol.total_blocks, hint_after_data, rsrc_blocks)?;
+    free_blocks -= total_needed;
+
+    let now = now_mac_time();
+    let file_rec = build_file_record(
+        parent_cnid,
+        file_name,
+        new_cnid,
+        spec,
+        &data_extents,
+        data_blocks,
+        &rsrc_extents,
+        rsrc_blocks,
+        now,
+    )?;
+    let thread_rec = build_file_thread_record(new_cnid, parent_cnid, file_name);
+
+    let mut btree = CatalogBTree::from_bytes(&cat_bytes)?;
+    btree.insert_record(file_rec)?;
+    btree.insert_record(thread_rec)?;
+    btree.adjust_folder_valence(parent_cnid, 1)?;
+
+    // Write back fork payloads, allocation bitmap, dirty catalog B-tree nodes, and volume header.
+    {
+        let mut rw = open_rw_volume(image)?;
+        let write_padded = |f: &mut std::fs::File, exts: &[(u32, u32)], payload: &[u8]| -> Result<(), String> {
+            let mut off = 0usize;
+            for &(start_blk, blk_cnt) in exts {
+                let cap = blk_cnt as usize * bs;
+                let phys = vol.base + start_blk as u64 * bs as u64;
+                let mut chunk = vec![0u8; cap];
+                let take = cap.min(payload.len().saturating_sub(off));
+                if take > 0 {
+                    chunk[..take].copy_from_slice(&payload[off..off + take]);
+                    off += take;
+                }
+                f.seek(SeekFrom::Start(phys)).map_err(|e| e.to_string())?;
+                f.write_all(&chunk).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        write_padded(&mut rw, &data_extents, spec.data_fork)?;
+        write_padded(&mut rw, &rsrc_extents, spec.resource_fork)?;
+
+        write_fork_bytes(
+            &mut rw,
+            vol.base,
+            vol.block_size,
+            &vol.allocation,
+            &alloc_bytes,
+            None,
+            btree.node_size,
+        )?;
+
+        let mut flat_cat = Vec::with_capacity(btree.nodes.len() * btree.node_size);
+        for n in &btree.nodes {
+            flat_cat.extend_from_slice(n);
+        }
+        write_fork_bytes(
+            &mut rw,
+            vol.base,
+            vol.block_size,
+            &vol.catalog,
+            &flat_cat,
+            Some(&btree.dirty_nodes),
+            btree.node_size,
+        )?;
+
+        let file_count = be32(&vh, 32)? + 1;
+        put_be32(&mut vh, 20, now); // modifyDate
+        put_be32(&mut vh, 32, file_count);
+        put_be32(&mut vh, 48, free_blocks);
+        put_be32(&mut vh, 52, hint_after_rsrc);
+        put_be32(&mut vh, 64, new_cnid + 1);
+        rw.seek(SeekFrom::Start(vol.base + 2 * SECTOR))
+            .map_err(|e| e.to_string())?;
+        rw.write_all(&vh).map_err(|e| e.to_string())?;
+        rw.sync_all().map_err(|e| e.to_string())?;
+    }
+
+    // Re-open read-only and verify both forks + Finder metadata match byte-for-byte.
+    let canonical_path = format!("/{}", segments.join("/"));
+    let mut verify_reader = FileDiskReader::open(image)?;
+    let mut verify_vol = HfsPlusVolume::open(&mut verify_reader, part_start, part_count, true)?;
+    let item = verify_vol
+        .find_file_by_path(&mut verify_reader, &canonical_path)?
+        .ok_or_else(|| "post-install readback could not locate installed file".to_string())?;
+    if item.file_type != spec.file_type
+        || item.file_creator != spec.file_creator
+        || item.fd_flags != spec.fd_flags
+    {
+        return Err("post-install Finder metadata verification failed".into());
+    }
+    let df = item
+        .data_fork
+        .as_ref()
+        .ok_or_else(|| "missing data fork after install".to_string())?;
+    let rf = item
+        .resource_fork
+        .as_ref()
+        .ok_or_else(|| "missing resource fork after install".to_string())?;
+    let read_df = verify_vol.read_fork_fact(&mut verify_reader, item.cnid, 0, df, "verify data fork")?;
+    let read_rf = verify_vol.read_fork_fact(&mut verify_reader, item.cnid, 255, rf, "verify resource fork")?;
+    if read_df != spec.data_fork || read_rf != spec.resource_fork {
+        return Err("post-install fork readback bytes differ from verified payload".into());
+    }
+
+    Ok(HfsPlusInstalledResult {
+        cnid: item.cnid,
+        parent_cnid: item.parent_cnid,
+        path: item.path,
+        data_fork_bytes: read_df.len() as u64,
+        resource_fork_bytes: read_rf.len() as u64,
+    })
+}
+
+/// Remove an exact package-owned file from a stopped HFS+ disk image without mounting.
+/// Refuses if target is missing, system-protected, or modified in either fork or Finder metadata.
+pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<(), String> {
+    let _segments = validate_install_target_path(&expected.install_path)?;
+    let (part_start, part_count, vol, mut vh, mut alloc_bytes, cat_bytes, item, df_resolved, rf_resolved) = {
+        let mut reader = FileDiskReader::open(image)?;
+        let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
+        let (mut vol, vh) = check_volume_writable_header(&mut reader, ps, pc)?;
+        let item = vol
+            .find_file_by_path(&mut reader, &expected.install_path)?
+            .ok_or_else(|| {
+                format!(
+                    "target file {:?} is absent; refusing ambiguous removal",
+                    expected.install_path
+                )
+            })?;
+        if (vol.finder_system_cnid >= 2 && item.parent_cnid == vol.finder_system_cnid)
+            || (vol.finder_osx_system_cnid >= 2 && item.parent_cnid == vol.finder_osx_system_cnid)
+        {
+            return Err("refusing removal inside blessed System Folder".into());
+        }
+        // Mac OS Finder sets kHasBeenInited (0x0100) in fd_flags the first time a folder is displayed.
+        // Permit only that 0->1 bit transition during removal while preserving files whose type,
+        // creator, fork digests, or any other Finder flag bit changed after install.
+        const K_HAS_BEEN_INITED: u16 = 0x0100;
+        let fd_flags_match = item.fd_flags == expected.expected_fd_flags
+            || item.fd_flags == (expected.expected_fd_flags | K_HAS_BEEN_INITED);
+        if item.file_type != expected.expected_file_type
+            || item.file_creator != expected.expected_file_creator
+            || !fd_flags_match
+        {
+            return Err(format!(
+                "target {:?} Finder metadata changed after install; preserving modified destination",
+                expected.install_path
+            ));
+        }
+        let df_fact = item
+            .data_fork
+            .as_ref()
+            .ok_or_else(|| "target missing data fork".to_string())?;
+        let rf_fact = item
+            .resource_fork
+            .as_ref()
+            .ok_or_else(|| "target missing resource fork".to_string())?;
+        let df_resolved = vol.resolve_fork(
+            &mut reader,
+            &Fork {
+                logical_size: df_fact.size,
+                total_blocks: df_fact.total_blocks,
+                extents: df_fact.extents.clone(),
+            },
+            item.cnid,
+            0,
+        )?;
+        let rf_resolved = vol.resolve_fork(
+            &mut reader,
+            &Fork {
+                logical_size: rf_fact.size,
+                total_blocks: rf_fact.total_blocks,
+                extents: rf_fact.extents.clone(),
+            },
+            item.cnid,
+            255,
+        )?;
+        let df_bytes = vol.read_fork(&mut reader, &df_resolved, "verify removal data fork")?;
+        let rf_bytes = vol.read_fork(&mut reader, &rf_resolved, "verify removal resource fork")?;
+        if sha256_hex(&df_bytes) != expected.expected_data_sha256
+            || sha256_hex(&rf_bytes) != expected.expected_resource_sha256
+        {
+            return Err(format!(
+                "target {:?} contents were modified after install; preserving modified destination",
+                expected.install_path
+            ));
+        }
+        let alloc_bytes = vol.read_fork(&mut reader, &vol.allocation, "allocation bitmap")?;
+        let cat_bytes = vol.read_fork(&mut reader, &vol.catalog, "catalog")?;
+        (ps, pc, vol, vh, alloc_bytes, cat_bytes, item, df_resolved, rf_resolved)
+    };
+
+    if !vol.extents.extents.is_empty() {
+        // Ensure target had no extents overflow records (if resolved > 8 extents, refuse cleanly).
+        if df_resolved.extents.len() > 8 || rf_resolved.extents.len() > 8 {
+            return Err("removing files with extents overflow records is unsupported".into());
+        }
+    }
+
+    let freed_data = free_blocks_in_bitmap(&mut alloc_bytes, vol.total_blocks, &df_resolved.extents)?;
+    let freed_rsrc = free_blocks_in_bitmap(&mut alloc_bytes, vol.total_blocks, &rf_resolved.extents)?;
+    let free_blocks = be32(&vh, 48)? + freed_data + freed_rsrc;
+
+    let mut btree = CatalogBTree::from_bytes(&cat_bytes)?;
+    let file_key = CatalogKey {
+        parent_id: item.parent_cnid,
+        name_units: item.name.encode_utf16().collect(),
+    };
+    let thread_key = CatalogKey {
+        parent_id: item.cnid,
+        name_units: Vec::new(),
+    };
+    btree.delete_record(&file_key)?;
+    btree.delete_record(&thread_key)?;
+    btree.adjust_folder_valence(item.parent_cnid, -1)?;
+
+    {
+        let mut rw = open_rw_volume(image)?;
+        write_fork_bytes(
+            &mut rw,
+            vol.base,
+            vol.block_size,
+            &vol.allocation,
+            &alloc_bytes,
+            None,
+            btree.node_size,
+        )?;
+        let mut flat_cat = Vec::with_capacity(btree.nodes.len() * btree.node_size);
+        for n in &btree.nodes {
+            flat_cat.extend_from_slice(n);
+        }
+        write_fork_bytes(
+            &mut rw,
+            vol.base,
+            vol.block_size,
+            &vol.catalog,
+            &flat_cat,
+            Some(&btree.dirty_nodes),
+            btree.node_size,
+        )?;
+        let file_count = be32(&vh, 32)?
+            .checked_sub(1)
+            .ok_or_else(|| "fileCount underflow".to_string())?;
+        put_be32(&mut vh, 20, now_mac_time());
+        put_be32(&mut vh, 32, file_count);
+        put_be32(&mut vh, 48, free_blocks);
+        rw.seek(SeekFrom::Start(vol.base + 2 * SECTOR))
+            .map_err(|e| e.to_string())?;
+        rw.write_all(&vh).map_err(|e| e.to_string())?;
+        rw.sync_all().map_err(|e| e.to_string())?;
+    }
+
+    let mut verify_reader = FileDiskReader::open(image)?;
+    let mut verify_vol = HfsPlusVolume::open(&mut verify_reader, part_start, part_count, true)?;
+    if verify_vol
+        .find_file_by_path(&mut verify_reader, &expected.install_path)?
+        .is_some()
+    {
+        return Err("post-removal verification found file still present".into());
+    }
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::*;
+
+    fn build_node(node_size: usize, flink: u32, blink: u32, kind: i8, height: u8, recs: &[Vec<u8>]) -> Vec<u8> {
+        let mut node = vec![0u8; node_size];
+        put_be32(&mut node, 0, flink);
+        put_be32(&mut node, 4, blink);
+        node[8] = kind as u8;
+        node[9] = height;
+        put_be16(&mut node, 10, recs.len() as u16);
+        let mut pos = 14usize;
+        let mut offs = vec![pos];
+        for r in recs {
+            node[pos..pos + r.len()].copy_from_slice(r);
+            pos += r.len();
+            offs.push(pos);
+        }
+        for (i, o) in offs.into_iter().enumerate() {
+            put_be16(&mut node, node_size - 2 * (i + 1), o as u16);
+        }
+        node
+    }
+
+    pub fn cat_folder_rec(cnid: u32, parent: u32, name: &str, valence: u32) -> Vec<u8> {
+        let u16b = mac_roman::encode_utf16be(name);
+        let klen = 6 + u16b.len();
+        let pad = klen & 1;
+        let mut r = vec![0u8; 2 + klen + pad + 88];
+        put_be16(&mut r, 0, klen as u16);
+        put_be32(&mut r, 2, parent);
+        put_be16(&mut r, 6, name.encode_utf16().count() as u16);
+        r[8..8 + u16b.len()].copy_from_slice(&u16b);
+        let v = 2 + klen + pad;
+        put_be16(&mut r, v, 1);
+        put_be32(&mut r, v + 4, valence);
+        put_be32(&mut r, v + 8, cnid);
+        r
+    }
+
+    /// Build a clean, unmounted synthetic APM + HFS-wrapped HFS+ volume image with a root,
+    /// `Applications (Mac OS 9)`, and `System Folder` (CNID 10), plus `total_cat_nodes`
+    /// catalog B-tree nodes so both normal inserts and node-split tests work cleanly.
+    pub fn write_synthetic_hfsplus_system_image(path: &Path) {
+        let bs = 4096usize; // 8 sectors per allocation block
+        let apm_sectors = 64u64;
+        let total_blocks = 256u32;
+        let part_sectors = (total_blocks as u64) * 8;
+        let total_sectors = apm_sectors + part_sectors;
+        let mut img = vec![0u8; total_sectors as usize * SECTOR as usize];
+
+        // DDM + APM
+        put_be16(&mut img, 0, apm::DDM_SIG);
+        put_be16(&mut img, 2, SECTOR as u16);
+        put_be32(&mut img, 4, total_sectors as u32);
+        apm::set_pm_entry(&mut img, 1, 2, 1, 2, b"Apple", "Apple_partition_map", 0x3F, 0, None);
+        apm::set_pm_entry(
+            &mut img,
+            2,
+            2,
+            apm_sectors as u32,
+            part_sectors as u32,
+            b"MacHD",
+            "Apple_HFS",
+            apm::STATUS_WRITABLE,
+            0,
+            None,
+        );
+
+        let base = apm_sectors as usize * SECTOR as usize;
+        // HFS+ VolumeHeader at base + 1024
+        let vh = base + 1024;
+        put_be16(&mut img, vh, HFSPLUS_SIG);
+        put_be16(&mut img, vh + 2, HFSPLUS_VERSION);
+        put_be32(&mut img, vh + 4, HFSPLUS_ATTR_UNMOUNTED);
+        put_be32(&mut img, vh + 32, 0); // fileCount
+        put_be32(&mut img, vh + 36, 2); // folderCount (excluding root)
+        put_be32(&mut img, vh + 40, bs as u32);
+        put_be32(&mut img, vh + 44, total_blocks);
+        // Reserve blocks 0..16 for system/allocation/extents/catalog
+        put_be32(&mut img, vh + 48, total_blocks - 16); // freeBlocks
+        put_be32(&mut img, vh + 52, 16); // nextAllocation
+        put_be32(&mut img, vh + 64, 100); // nextCatalogID
+        put_be32(&mut img, vh + 80, 10); // finderInfo[0] = blessed System Folder CNID
+
+        // Allocation fork @ block 1 (1 block = 4096 bytes)
+        put_be64(&mut img, vh + 112, bs as u64);
+        put_be32(&mut img, vh + 112 + 12, 1);
+        put_be32(&mut img, vh + 112 + 16, 1);
+        put_be32(&mut img, vh + 112 + 20, 1);
+        // Mark blocks 0..16 used (0xFF, 0xFF)
+        img[base + bs] = 0xFF;
+        img[base + bs + 1] = 0xFF;
+
+        // Extents fork @ block 2 (1 block, 1 empty header node of 512 bytes)
+        put_be64(&mut img, vh + 192, 512);
+        put_be32(&mut img, vh + 192 + 12, 1);
+        put_be32(&mut img, vh + 192 + 16, 2);
+        put_be32(&mut img, vh + 192 + 20, 1);
+        let mut ext_hdr = vec![0u8; 106];
+        put_be16(&mut ext_hdr, 18, 512);
+        put_be32(&mut ext_hdr, 22, 1);
+        put_be32(&mut ext_hdr, 26, 0);
+        let mut ext_map = vec![0u8; 512 - 256];
+        ext_map[0] = 0x80;
+        let ext_n0 = build_node(512, 0, 0, BT_NODE_HEADER, 0, &[ext_hdr, vec![0u8; 128], ext_map]);
+        img[base + 2 * bs..base + 2 * bs + 512].copy_from_slice(&ext_n0);
+
+        // Catalog fork @ block 4 (8 blocks = 32768 bytes = 16 nodes of 2048 bytes? Use node_size=1024 -> 32 nodes)
+        let cat_node_size = 1024usize;
+        let cat_blocks = 8u32;
+        let total_cat_nodes = (cat_blocks as usize * bs / cat_node_size) as u32; // 32 nodes
+        put_be64(&mut img, vh + 272, cat_blocks as u64 * bs as u64);
+        put_be32(&mut img, vh + 272 + 12, cat_blocks);
+        put_be32(&mut img, vh + 272 + 16, 4);
+        put_be32(&mut img, vh + 272 + 20, cat_blocks);
+
+        let mut cat_hdr = vec![0u8; 106];
+        put_be16(&mut cat_hdr, 0, 1); // treeDepth
+        put_be32(&mut cat_hdr, 2, 1); // rootNode
+        put_be32(&mut cat_hdr, 6, 3); // leafRecords
+        put_be32(&mut cat_hdr, 10, 1); // firstLeafNode
+        put_be32(&mut cat_hdr, 14, 1); // lastLeafNode
+        put_be16(&mut cat_hdr, 18, cat_node_size as u16);
+        put_be16(&mut cat_hdr, 20, 516);
+        put_be32(&mut cat_hdr, 22, total_cat_nodes);
+        put_be32(&mut cat_hdr, 26, total_cat_nodes - 2);
+        put_be32(&mut cat_hdr, 38, 6); // kBTBigKeysMask | kBTVariableIndexKeysMask
+
+        let mut cat_map = vec![0u8; cat_node_size - 256];
+        cat_map[0] = 0xC0; // node 0 & node 1 allocated
+        let cat_n0 = build_node(
+            cat_node_size,
+            0,
+            0,
+            BT_NODE_HEADER,
+            0,
+            &[cat_hdr, vec![0u8; 128], cat_map],
+        );
+
+        let r_root = cat_folder_rec(2, 1, "MacHD", 2);
+        let r_sys = cat_folder_rec(10, 2, "System Folder", 0);
+        let r_apps = cat_folder_rec(20, 2, "Applications (Mac OS 9)", 0);
+        // Sorted by (parent, folded_name): (1, "MacHD"), (2, "Applications (Mac OS 9)"), (2, "System Folder")
+        let cat_n1 = build_node(cat_node_size, 0, 0, BT_NODE_LEAF, 1, &[r_root, r_apps, r_sys]);
+
+        let cat_base = base + 4 * bs;
+        img[cat_base..cat_base + cat_node_size].copy_from_slice(&cat_n0);
+        img[cat_base + cat_node_size..cat_base + 2 * cat_node_size].copy_from_slice(&cat_n1);
+
+        std::fs::write(path, img).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_and_remove_preserves_user_files_and_triggers_btree_splits() {
+        let dir = crate::test_support::TempDir::new("ss-hfsplus-rw");
+        let img = dir.path().join("sys.dsk");
+        test_support::write_synthetic_hfsplus_system_image(&img);
+
+        // Install a user file first that must remain untouched when package is removed.
+        let user_spec = HfsPlusFileSpec {
+            install_path: "/Applications (Mac OS 9)/UserNotes",
+            data_fork: b"User notes kept safe",
+            resource_fork: b"",
+            file_type: *b"TEXT",
+            file_creator: *b"ttxt",
+            fd_flags: 0x0000,
+        };
+        install_file(&img, &user_spec).unwrap();
+
+        // Install 12 files (enough to force B-tree leaf + index node splits with 1024B nodes!).
+        for idx in 0..12 {
+            let path = format!("/Applications (Mac OS 9)/PkgApp_{idx:02}");
+            let data = format!("data-payload-{idx:02}-{}", "x".repeat(512));
+            let rsrc = format!("rsrc-payload-{idx:02}-{}", "y".repeat(64));
+            let spec = HfsPlusFileSpec {
+                install_path: &path,
+                data_fork: data.as_bytes(),
+                resource_fork: rsrc.as_bytes(),
+                file_type: *b"APPL",
+                file_creator: *b"Sct1",
+                fd_flags: 0x0100,
+            };
+            install_file(&img, &spec).unwrap();
+        }
+
+        // Protected System paths and collisions must fail closed.
+        assert!(install_file(
+            &img,
+            &HfsPlusFileSpec {
+                install_path: "/System Folder/EvilInit",
+                data_fork: b"x",
+                resource_fork: b"",
+                file_type: *b"INIT",
+                file_creator: *b"evil",
+                fd_flags: 0,
+            }
+        )
+        .is_err());
+        assert!(install_file(
+            &img,
+            &HfsPlusFileSpec {
+                install_path: "/Applications (Mac OS 9)/PkgApp_00",
+                data_fork: b"dup",
+                resource_fork: b"",
+                file_type: *b"APPL",
+                file_creator: *b"Sct1",
+                fd_flags: 0,
+            }
+        )
+        .is_err());
+
+        // Modified target (fork bytes or non-kHasBeenInited Finder flag bit) must refuse removal.
+        let data0 = format!("data-payload-00-{}", "x".repeat(512));
+        let rsrc0 = format!("rsrc-payload-00-{}", "y".repeat(64));
+        assert!(remove_file(
+            &img,
+            &HfsPlusExpectedRemoval {
+                install_path: "/Applications (Mac OS 9)/PkgApp_00".into(),
+                expected_data_sha256: sha256_hex(b"wrong-data"),
+                expected_resource_sha256: sha256_hex(rsrc0.as_bytes()),
+                expected_file_type: *b"APPL",
+                expected_file_creator: *b"Sct1",
+                expected_fd_flags: 0x0100,
+            }
+        )
+        .is_err());
+        assert!(remove_file(
+            &img,
+            &HfsPlusExpectedRemoval {
+                install_path: "/Applications (Mac OS 9)/PkgApp_00".into(),
+                expected_data_sha256: sha256_hex(data0.as_bytes()),
+                expected_resource_sha256: sha256_hex(rsrc0.as_bytes()),
+                expected_file_type: *b"APPL",
+                expected_file_creator: *b"Sct1",
+                expected_fd_flags: 0x0400,
+            }
+        )
+        .is_err());
+        // If expected fd_flags was 0x0000 and Mac OS Finder set kHasBeenInited (0x0100), removal
+        // must still succeed when forks, type, creator, and all other bits match.
+        remove_file(
+            &img,
+            &HfsPlusExpectedRemoval {
+                install_path: "/Applications (Mac OS 9)/PkgApp_00".into(),
+                expected_data_sha256: sha256_hex(data0.as_bytes()),
+                expected_resource_sha256: sha256_hex(rsrc0.as_bytes()),
+                expected_file_type: *b"APPL",
+                expected_file_creator: *b"Sct1",
+                expected_fd_flags: 0x0000,
+            },
+        )
+        .unwrap();
+
+        // Remove the remaining 11 package files cleanly.
+        for idx in 1..12 {
+            let path = format!("/Applications (Mac OS 9)/PkgApp_{idx:02}");
+            let data = format!("data-payload-{idx:02}-{}", "x".repeat(512));
+            let rsrc = format!("rsrc-payload-{idx:02}-{}", "y".repeat(64));
+            remove_file(
+                &img,
+                &HfsPlusExpectedRemoval {
+                    install_path: path,
+                    expected_data_sha256: sha256_hex(data.as_bytes()),
+                    expected_resource_sha256: sha256_hex(rsrc.as_bytes()),
+                    expected_file_type: *b"APPL",
+                    expected_file_creator: *b"Sct1",
+                    expected_fd_flags: 0x0100,
+                },
+            )
+            .unwrap();
+        }
+
+        // User file must remain byte-identical.
+        let mut reader = FileDiskReader::open(&img).unwrap();
+        let mut vol = HfsPlusVolume::open(&mut reader, 64, 256 * 8, true).unwrap();
+        let user_item = vol
+            .find_file_by_path(&mut reader, "/Applications (Mac OS 9)/UserNotes")
+            .unwrap()
+            .unwrap();
+        let df = user_item.data_fork.unwrap();
+        let read_user = vol
+            .read_fork_fact(&mut reader, user_item.cnid, 0, &df, "user")
+            .unwrap();
+        assert_eq!(read_user, b"User notes kept safe");
+    }
+}

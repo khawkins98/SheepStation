@@ -69,7 +69,7 @@ pub struct PackageAdmissionDecision {
 
 /// Validates dot-separated lowercase identifier segments (`org.sheepstation.pkg-1`).
 /// Rejects empty, overly long, leading/trailing dot, and `..` segments.
-fn is_valid_package_id(id: &str) -> bool {
+pub(crate) fn is_valid_package_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id.split('.').all(|seg| {
@@ -80,7 +80,7 @@ fn is_valid_package_id(id: &str) -> bool {
         })
 }
 
-fn is_valid_sha256_hex(digest: &str) -> bool {
+pub(crate) fn is_valid_sha256_hex(digest: &str) -> bool {
     digest.len() == 64
         && digest
             .bytes()

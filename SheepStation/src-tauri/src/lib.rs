@@ -1,9 +1,10 @@
 pub use sheepstation_core::{
     app_updater, boot_admission, bug_report, console_frame, emulator_locator, engine_identity,
-    error, full_state, guest_services, guest_settings, guest_tools,
+    error, full_state, guest_services, guest_settings, guest_tools, hfsplus_pkg_fs,
     mac_pointer, machine_capability, machine_type, manifest_store, mcp, media_devices, media_health,
     media_ops, native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
-    nvram_reset, package_admission, prefs, printer, ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots,
+    nvram_reset, package_admission, package_install, prefs, printer, ram_policy, rpc_client,
+    sheeppkg_v2, sheepvm_import, shutdown_watch, snapshots,
     software_update, staging_ops, system_architecture, unclassic_model, unclassic_runtime,
     vde_setup, volumes,
 };
