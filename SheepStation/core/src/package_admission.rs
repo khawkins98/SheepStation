@@ -227,6 +227,20 @@ pub fn admit_package(
     })
 }
 
+/// Evaluates `admit_package` together with the persisted `PackageTrustStore` so
+/// revoked or unauthorized signing keys fail closed even for previously cached media.
+pub fn admit_package_with_trust(
+    profile: &VmProfile,
+    manifest: &PackageManifest,
+    host_caps: &HostCapabilityGrants,
+    signing_key_id: &str,
+    trust_store: &crate::sheeppkg_v2::PackageTrustStore,
+) -> Result<PackageAdmissionDecision, String> {
+    validate_manifest(manifest)?;
+    trust_store.get_active(signing_key_id, &manifest.package_id)?;
+    admit_package(profile, manifest, host_caps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +400,52 @@ mod tests {
                 "invalid package_id {bad_id:?} must fail validation"
             );
         }
+    }
+
+    #[test]
+    fn admit_package_with_trust_rejects_revoked_untrusted_and_unscoped_keys() {
+        use crate::sheeppkg_v2::{
+            PackageTrustStore, PersistedPackageTrustStore, PersistedTrustedKey,
+            TrustedPackageKey, SHEEPPKG_TRUST_STORE_SCHEMA,
+        };
+
+        let opted_in = profile(serde_json::json!({"machine_capability": "enhanced"}));
+        let pkg = manifest("enhanced", &[]);
+        let grants = HostCapabilityGrants::default();
+
+        let mut pub_a = [0x11u8; 65];
+        pub_a[0] = 0x04;
+        let pub_a_hex: String = pub_a.iter().map(|b| format!("{b:02x}")).collect();
+
+        let persisted = PersistedPackageTrustStore {
+            schema: SHEEPPKG_TRUST_STORE_SCHEMA.to_string(),
+            epoch: 2,
+            keys: vec![PersistedTrustedKey {
+                key_id: "scoped-key".to_string(),
+                pubkey_x963_hex: pub_a_hex,
+                allowed_packages: Some(vec!["org.sheepstation.other".to_string()]),
+                added_epoch: 1,
+            }],
+            revoked_key_ids: vec!["revoked-key".to_string()],
+        };
+        let mut store = PackageTrustStore::from_persisted(persisted).unwrap();
+
+        assert!(admit_package_with_trust(&opted_in, &pkg, &grants, "revoked-key", &store).is_err());
+        assert!(admit_package_with_trust(&opted_in, &pkg, &grants, "unknown-key", &store).is_err());
+        assert!(admit_package_with_trust(&opted_in, &pkg, &grants, "scoped-key", &store).is_err());
+
+        let mut pub_b = [0x22u8; 65];
+        pub_b[0] = 0x04;
+        store
+            .insert(TrustedPackageKey {
+                key_id: "active-key".to_string(),
+                pubkey_x963: pub_b,
+                allowed_packages: Some(vec![pkg.package_id.clone()]),
+                revoked: false,
+            })
+            .unwrap();
+        let decision =
+            admit_package_with_trust(&opted_in, &pkg, &grants, "active-key", &store).unwrap();
+        assert_eq!(decision.effective_capability, "enhanced");
     }
 }

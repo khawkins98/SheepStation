@@ -105,6 +105,26 @@ class FormatVersionCheckTests(unittest.TestCase):
             errs = cfv.validate_fixtures(root)
             self.assertTrue(any("mac-pointer-v1.json" in e for e in errs), errs)
 
+            # Corrupt SheepPkg trust store fixture (bad schema, uppercase pubkey, duplicate key_id)
+            trust_path = root / cfv.FIXTURES_REL_DIR / "sheeppkg-trust-v1.json"
+            trust_orig = json.loads(trust_path.read_text(encoding="utf-8"))
+            trust_bad_schema = dict(trust_orig, schema="sheepstation-sheeppkg-trust/99")
+            trust_path.write_text(json.dumps(trust_bad_schema), encoding="utf-8")
+            errs = cfv.validate_fixtures(root)
+            self.assertTrue(any("sheeppkg-trust-v1.json" in e for e in errs), errs)
+
+            trust_bad_hex = json.loads(json.dumps(trust_orig))
+            trust_bad_hex["keys"][0]["pubkey_x963_hex"] = trust_bad_hex["keys"][0]["pubkey_x963_hex"].upper()
+            trust_path.write_text(json.dumps(trust_bad_hex), encoding="utf-8")
+            errs = cfv.validate_fixtures(root)
+            self.assertTrue(any("sheeppkg-trust-v1.json" in e for e in errs), errs)
+
+            trust_dup = json.loads(json.dumps(trust_orig))
+            trust_dup["keys"].append(dict(trust_dup["keys"][0]))
+            trust_path.write_text(json.dumps(trust_dup), encoding="utf-8")
+            errs = cfv.validate_fixtures(root)
+            self.assertTrue(any("sheeppkg-trust-v1.json" in e for e in errs), errs)
+
     def test_version_drift_without_doc_updates_fails(self):
         mutations = (
             (
@@ -208,6 +228,12 @@ class FormatVersionCheckTests(unittest.TestCase):
                 'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/1";',
                 'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/2";',
                 "mac_pointer_schema_rs",
+            ),
+            (
+                "SheepStation/core/src/sheeppkg_v2.rs",
+                'pub const SHEEPPKG_TRUST_STORE_SCHEMA: &str = "sheepstation-sheeppkg-trust/1";',
+                'pub const SHEEPPKG_TRUST_STORE_SCHEMA: &str = "sheepstation-sheeppkg-trust/2";',
+                "sheeppkg_trust_store_schema_rs",
             ),
             (
                 "SheepShaver/src/extfs.cpp",

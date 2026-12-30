@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import posixpath
 import re
 import struct
 import subprocess
@@ -28,6 +29,7 @@ REQUIRED_FIXTURES = (
     "software-update-schema2.json",
     "guest-tools-v1.json",
     "mac-pointer-v1.json",
+    "sheeppkg-trust-v1.json",
     "snapshot-manifest-v1.json",
     "nvram-store-v1.bin",
     "state-header-v1.bin",
@@ -45,6 +47,7 @@ ROW_GUEST_TOOLS = "| **Guest Tools manifest, bundle & stamp** |"
 ROW_SNAPSHOT = "| **Whole-machine snapshot bundle (`#50`, `#74`)** |"
 ROW_PDF_CONVERTER = "| **PDF converter manifest (`pdf-converter.json`)** |"
 ROW_MAC_POINTER = "| **Mac pointer document (`.sheepstation`)** |"
+ROW_SHEEPPKG_TRUST = "| **SheepPkg v2 trust store (`sheeppkg-v2-trust.json`)** |"
 ROW_EXTFS_CNID = "| **ExtFS CNID snapshot (`kHleDrivers` ExtFS CNID table)** |"
 
 
@@ -402,6 +405,16 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         compat_tokens=("`sheepstation-mac-pointer/1`",),
     ),
     FormatSpec(
+        format_id="sheeppkg_trust_store_schema_rs",
+        source_path="SheepStation/core/src/sheeppkg_v2.rs",
+        pattern=r'pub const SHEEPPKG_TRUST_STORE_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
+        expected="sheepstation-sheeppkg-trust/1",
+        row_prefix=ROW_SHEEPPKG_TRUST,
+        row_column="stamp",
+        inventory_tokens=('"sheepstation-sheeppkg-trust/1"', "sheeppkg_v2.rs"),
+        compat_tokens=("`sheepstation-sheeppkg-trust/1`",),
+    ),
+    FormatSpec(
         format_id="extfs_cnid_save_version",
         source_path="SheepShaver/src/extfs.cpp",
         pattern=r"extfs_put_u32\(buf,\s*&pos,\s*use_v2\s*\?\s*(\d+)u\s*:\s*1u\);",
@@ -512,6 +525,36 @@ def _validate_mac_pointer(path: Path) -> None:
         raise ValueError("mac-pointer-v1.json: unexpected schema")
     if not isinstance(data.get("id"), str) or not data["id"]:
         raise ValueError("mac-pointer-v1.json: missing non-empty string 'id'")
+
+
+def _validate_sheeppkg_trust(path: Path) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != "sheepstation-sheeppkg-trust/1":
+        raise ValueError("sheeppkg-trust-v1.json: unexpected schema")
+    epoch = data.get("epoch")
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
+        raise ValueError("sheeppkg-trust-v1.json: invalid epoch")
+    keys = data.get("keys")
+    revoked = data.get("revoked_key_ids")
+    if not isinstance(keys, list) or not isinstance(revoked, list):
+        raise ValueError("sheeppkg-trust-v1.json: keys and revoked_key_ids must be lists")
+    seen_ids: set[str] = set()
+    for idx, entry in enumerate(keys):
+        if not isinstance(entry, dict):
+            raise ValueError(f"sheeppkg-trust-v1.json: keys[{idx}] must be an object")
+        kid = entry.get("key_id")
+        if not isinstance(kid, str) or not kid or kid in seen_ids:
+            raise ValueError(f"sheeppkg-trust-v1.json: invalid or duplicate key_id at keys[{idx}]")
+        seen_ids.add(kid)
+        pub = entry.get("pubkey_x963_hex")
+        if not isinstance(pub, str) or not re.fullmatch(r"04[0-9a-f]{128}", pub):
+            raise ValueError(f"sheeppkg-trust-v1.json: invalid pubkey_x963_hex at keys[{idx}]")
+        added = entry.get("added_epoch")
+        if not isinstance(added, int) or isinstance(added, bool) or added < 0 or added > epoch:
+            raise ValueError(f"sheeppkg-trust-v1.json: invalid added_epoch at keys[{idx}]")
+    for idx, rkid in enumerate(revoked):
+        if not isinstance(rkid, str) or not rkid:
+            raise ValueError(f"sheeppkg-trust-v1.json: invalid revoked_key_ids[{idx}]")
 
 
 def _validate_snapshot_manifest(path: Path) -> None:
@@ -639,6 +682,7 @@ FIXTURE_VALIDATORS: dict[str, Callable[[Path], None]] = {
     "software-update-schema2.json": _validate_software_update(2),
     "guest-tools-v1.json": _validate_guest_tools,
     "mac-pointer-v1.json": _validate_mac_pointer,
+    "sheeppkg-trust-v1.json": _validate_sheeppkg_trust,
     "snapshot-manifest-v1.json": _validate_snapshot_manifest,
     "nvram-store-v1.bin": _validate_nvram_store,
     "state-header-v1.bin": _validate_state_header,
@@ -785,7 +829,17 @@ def check_docs_sync(root: Path, specs: tuple[FormatSpec, ...] = FORMAT_SPECS) ->
     return errors
 
 
-def _git_show(root: Path, rev: str, rel_path: str) -> str | None:
+def _git_show(root: Path, rev: str, rel_path: str, _depth: int = 0) -> str | None:
+    if _depth > 5:
+        return None
+    tree_proc = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", rev, "--", rel_path],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    is_symlink = tree_proc.returncode == 0 and tree_proc.stdout.startswith("120000 ")
     proc = subprocess.run(
         ["git", "-C", str(root), "show", f"{rev}:{rel_path}"],
         capture_output=True,
@@ -795,6 +849,11 @@ def _git_show(root: Path, rev: str, rel_path: str) -> str | None:
     )
     if proc.returncode != 0:
         return None
+    if is_symlink:
+        target = posixpath.normpath(
+            posixpath.join(posixpath.dirname(rel_path), proc.stdout.strip())
+        )
+        return _git_show(root, rev, target, _depth + 1)
     return proc.stdout
 
 

@@ -186,8 +186,10 @@ certificate rather than the site's, and complex modern web apps still need a mod
   Before upgrading, shut down Mac OS and back up the stopped Mac.
 - **Library and bundle formats:** `vms.json` uses `schema: 2`, native NVRAM uses `NSNVRAM1` v1,
   full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use
-  `schema: 2`, Guest Tools uses `sheepstation-guest-tools/1`, and `.sheepstation` Mac pointer
-  documents use `sheepstation-mac-pointer/1`. See [`PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md).
+  `schema: 2`, Guest Tools uses `sheepstation-guest-tools/1`, `.sheepstation` Mac pointer
+  documents use `sheepstation-mac-pointer/1`, and the SheepPkg v2 trust store uses
+  `sheepstation-sheeppkg-trust/1` with monotonic epoch and revocation enforcement. See
+  [`PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md).
 
 ## Opening the app the first time
 

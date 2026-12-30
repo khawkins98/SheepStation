@@ -1,0 +1,17 @@
+{
+  "schema": "sheepstation-sheeppkg-trust/1",
+  "epoch": 2,
+  "keys": [
+    {
+      "key_id": "prod-fixture-example-2027",
+      "pubkey_x963_hex": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+      "allowed_packages": [
+        "org.sheepstation.sheepcount"
+      ],
+      "added_epoch": 2
+    }
+  ],
+  "revoked_key_ids": [
+    "revoked-fixture-example-2026"
+  ]
+}
