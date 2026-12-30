@@ -8,6 +8,7 @@
 #include "vm_guest_buffer.h"
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cctype>
@@ -506,9 +507,10 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	std::string kind, name, creator_str, hfs_path, app_name, app_creator_str;
 	int64_t max_windows = NS_GA_MAX_WINDOWS;
 	bool has_text = false, has_work_ms = false, has_reply_bytes = false, has_ignore_stop = false;
+	bool has_exit = false;
 	bool has_request = false;
 	std::string text, request_nonce;
-	int64_t work_ms = 0, reply_bytes = 0, ignore_stop = 0;
+	int64_t work_ms = 0, reply_bytes = 0, ignore_stop = 0, exit_agent = 0;
 	bool has_path = false, has_fork = false, has_offset = false, has_limit = false;
 	std::string path, fork;
 	int64_t read_offset = 0, read_limit = NS_GA_READ_DEFAULT_LEN;
@@ -612,6 +614,9 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 						} else if (akey == "ignore_stop") {
 							if (has_ignore_stop || !jp.parse_int64(&ignore_stop) || ignore_stop < 0 || ignore_stop > 1) { *err_detail = "invalid args.ignore_stop"; return false; }
 							has_ignore_stop = true;
+						} else if (akey == "exit") {
+							if (has_exit || !jp.parse_int64(&exit_agent) || exit_agent < 0 || exit_agent > 1) { *err_detail = "invalid args.exit"; return false; }
+							has_exit = true;
 						} else {
 							*err_detail = "unknown args field";
 							return false;
@@ -651,7 +656,7 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 
 	const bool has_old_args = has_kind || has_name || has_creator || has_hfs_path || has_app_name ||
 	                          has_app_creator || has_max_windows;
-	const bool has_test_args = has_text || has_work_ms || has_reply_bytes || has_ignore_stop;
+	const bool has_test_args = has_text || has_work_ms || has_reply_bytes || has_ignore_stop || has_exit;
 	const bool has_read_args = has_path || has_fork || has_offset || has_limit;
 	if ((has_test_args && verb != "test_work") || (has_read_args && verb != "read") || (has_request && verb != "cancel")) {
 		*err_detail = "unknown args field";
@@ -696,7 +701,7 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 		}
 		out->verb = NS_GA_VERB_TEST_WORK;
 		out->verb_name = "test_work";
-		out->flags = static_cast<uint16_t>(ignore_stop);
+		out->flags = static_cast<uint16_t>(ignore_stop | exit_agent << 1);
 		write_be32(out->content, static_cast<uint32_t>(work_ms));
 		write_be32(out->content, static_cast<uint32_t>(has_text ? text_mr.size() : reply_bytes));
 		out->content.insert(out->content.end(), text_mr.begin(), text_mr.end());
@@ -944,9 +949,12 @@ std::string mac_time_json(uint32_t secs) {
 	return buf;
 }
 
-std::string page_json(uint64_t total, uint64_t next, bool eof) {
+/* Never give out an offset past `last`: the next request could not use it. */
+std::string page_json(uint64_t total, uint64_t next, bool eof, uint32_t last) {
+	const bool cut = !eof && next > last;
 	return "\"total\":" + std::to_string(total) + ",\"next_offset\":" +
-	       (eof ? "null" : std::to_string(next)) + ",\"eof\":" + (eof ? "true" : "false");
+	       (eof || cut ? "null" : std::to_string(next)) + ",\"eof\":" + (eof ? "true" : "false") +
+	       (cut ? ",\"truncated\":\"too-large-to-page\"" : "");
 }
 
 /* Header: kind (1 folder, 2 file), alias flag, two zero bytes, type, creator, data fork size or number
@@ -975,7 +983,8 @@ bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags,
 		       ",\"type\":" + ostype_json(p + 4) + ",\"creator\":" + ostype_json(p + 8) +
 		       ",\"data_size\":" + std::to_string(size_a) +
 		       ",\"resource_size\":" + std::to_string(size_b) + modified + "," +
-		       page_json(total, static_cast<uint64_t>(offset) + body, body == left) + "," +
+		       page_json(total, static_cast<uint64_t>(offset) + body, body == left,
+		                 NS_GA_READ_LAST_BYTE) + "," +
 		       contents_json(p + NS_GA_READ_HEADER_LEN, body, flags == NS_GA_READ_DATA_FORK) + "}";
 		return true;
 	}
@@ -998,10 +1007,12 @@ bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags,
 		entries += ",\"modified\":" + mac_time_json(read_be32(e + 18)) + "}";
 		at += NS_GA_READ_ENTRY_LEN + e[1];
 	}
-	/* A short page is the last one: the folder has shrunk if it held more. */
+	/* A short page is the last one: the folder has shrunk if it held more. Unless the page is short
+	 * because the agent cannot count any further. */
 	const uint64_t next = static_cast<uint64_t>(offset) + count;
+	const bool eof = next >= size_a || (count < most && next <= NS_GA_READ_LAST_ITEM);
 	*out = "{\"kind\":\"folder\"" + modified + "," +
-	       page_json(size_a, next, count < most || next >= size_a) + ",\"entries\":[" + entries + "]}";
+	       page_json(size_a, next, eof, NS_GA_READ_LAST_ITEM) + ",\"entries\":[" + entries + "]}";
 	return true;
 }
 
@@ -1147,6 +1158,7 @@ struct BridgeState {
 	/* The host gave up on a request the guest had taken, and the agent has not polled since. It
 	 * runs one request at a time, so only a poll shows that the old one is over. */
 	bool unconfirmed_stop = false;
+	int64_t unconfirmed_since_ms = 0;
 	uint32_t stop_grace_ms = NS_GA_STOP_GRACE_MS;
 
 	bool done_ok = false;
@@ -1216,6 +1228,23 @@ bool agent_seen_recently_locked(int64_t now_ms) {
 	       now_ms - g_bridge.last_seen_poll_ms <= NS_GA_HEARTBEAT_STALE_MS;
 }
 
+const char *const kAgentAbsent = "no guest agent poll observed in current boot generation";
+const char *const kAgentLost =
+	"SheepStation Agent stopped responding during an earlier request. In Mac OS 9, open it from the "
+	"Startup Items folder in the System Folder, run Setup Agent, or restart";
+
+/* Whether an agent is there, the same for every caller: nullptr, or why not. An agent at work does not
+ * poll, so for a while silence proves nothing. */
+const char *agent_missing_locked(int64_t now_ms) {
+	if (g_bridge.state == BridgeState::MailboxState::InFlight)
+		return nullptr;
+	if (g_bridge.agent_present && g_bridge.unconfirmed_stop) {
+		const int64_t quiet_since = std::max(g_bridge.last_seen_poll_ms, g_bridge.unconfirmed_since_ms);
+		return now_ms - quiet_since > NS_GA_LOST_MS ? kAgentLost : nullptr;
+	}
+	return agent_seen_recently_locked(now_ms) ? nullptr : kAgentAbsent;
+}
+
 /* The agent's own claim, so as cooperative as its replies. */
 std::string agent_info_json_locked() {
 	static const struct { NsGaVerbId id; const char *name; } kVerbs[] = {
@@ -1261,10 +1290,12 @@ bool rpc_rate_allow_locked(int64_t now_ms) {
 	return true;
 }
 
-void cancel_active_to_stale_locked(const char *detail, bool stopped) {
+/* "stale-session" says that this is no longer the same Mac session, so clients must start again.
+ * "interrupted" is for a request that ended early in a session that goes on. */
+void end_active_locked(const char *outcome, const char *detail, bool stopped) {
 	if (g_bridge.state == BridgeState::MailboxState::Pending ||
 	    g_bridge.state == BridgeState::MailboxState::InFlight)
-		complete_locked("stale-session", false, 0, "", detail, stopped);
+		complete_locked(outcome, false, 0, "", detail, stopped);
 }
 
 /* "seq=<u32> [off=<u32> ]nonce=<32-hex>" after the command word. */
@@ -1305,8 +1336,12 @@ void dispatch_transfer(char command, uint32_t seq, uint32_t off, const char *non
 		out_regs[0] = NS_GA_RESULT_BAD_NONCE;
 		return;
 	}
+	/* Still there, even if its request is over. After a restore only a poll shows which agent it is. */
+	if (g_bridge.agent_present)
+		g_bridge.last_seen_poll_ms = now_ms;
+	/* A new session ends the active request, so its state covers the epoch too. */
 	if (g_bridge.state != BridgeState::MailboxState::InFlight || seq != g_bridge.active_seq ||
-	    g_bridge.active_epoch != g_bridge.host_epoch || !is_long_verb(g_bridge.active_verb))
+	    !is_long_verb(g_bridge.active_verb))
 		return;
 	if (should_stop_locked(now_ms)) {
 		out_regs[0] = NS_GA_RESULT_STOP;
@@ -1415,13 +1450,13 @@ extern "C" void ns_guest_agent_reset_guest_session(void) {
 	if (g_bridge.host_epoch == 0u)
 		g_bridge.host_epoch = 1u;
 	g_bridge.unconfirmed_stop = false;
-	cancel_active_to_stale_locked("guest session reset", true);
+	end_active_locked("stale-session", "guest session reset", true);
 }
 
 extern "C" void ns_guest_agent_prepare_snapshot_quiesce(void) {
 	std::lock_guard<std::mutex> lk(g_bridge.mu);
-	/* The Mac runs on after a save, and so does the work. */
-	cancel_active_to_stale_locked("snapshot save quiesce", false);
+	/* The Mac runs on after a save, or until it hibernates, and so does the work. */
+	end_active_locked("interrupted", "the Mac was being saved; try again", false);
 }
 
 extern "C" void ns_guest_agent_on_snapshot_restore(void) {
@@ -1434,7 +1469,7 @@ extern "C" void ns_guest_agent_on_snapshot_restore(void) {
 	++g_bridge.host_epoch;
 	if (g_bridge.host_epoch == 0u)
 		g_bridge.host_epoch = 1u;
-	cancel_active_to_stale_locked("snapshot restore invalidated session", false);
+	end_active_locked("stale-session", "snapshot restore invalidated session", false);
 }
 
 extern "C" bool ns_guest_agent_is_armed(void) {
@@ -1579,7 +1614,7 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 
 		/* The agent polls only between requests, so it gave this one up, or was started again. */
 		if (g_bridge.state == BridgeState::MailboxState::InFlight)
-			complete_locked("stale-session", false, 0, "", "agent polled without replying");
+			complete_locked("interrupted", false, 0, "", "SheepStation Agent gave up the request or was started again");
 
 		if (g_bridge.state == BridgeState::MailboxState::Pending) {
 			/* Bind capability to the actual recipient, not a previous heartbeat.
@@ -1793,10 +1828,8 @@ static std::string agent_info_reply(const std::string &nonce, int64_t now_ms) {
 	std::lock_guard<std::mutex> lk(g_bridge.mu);
 	if (!g_bridge.armed)
 		return format_rpc_reply(false, nonce, "refused", false, 0, "", "agent-unarmed");
-	/* An agent that is running a request does not poll, but it is there. */
-	if (!agent_seen_recently_locked(now_ms) && g_bridge.state != BridgeState::MailboxState::InFlight)
-		return format_rpc_reply(false, nonce, "agent-absent", false, 0, "",
-		                        "no guest agent poll observed in current boot generation");
+	if (const char *missing = agent_missing_locked(now_ms))
+		return format_rpc_reply(false, nonce, "agent-absent", false, 0, "", missing);
 	return format_rpc_reply(true, nonce, "ok", false, 0, agent_info_json_locked(), "ok");
 }
 
@@ -1862,7 +1895,8 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		if (!parsed_ok) {
 			return format_rpc_reply(false, echo_nonce, "refused", false, 0, "", parse_err);
 		}
-		/* Both busy cases come before agent-absent: a working agent does not poll either. */
+		if (const char *missing = agent_missing_locked(now_ms))
+			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "", missing);
 		if (g_bridge.unconfirmed_stop) {
 			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
 			                        "an earlier request may still be running in Mac OS 9; try again shortly");
@@ -1870,10 +1904,6 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		if (g_bridge.state != BridgeState::MailboxState::Idle) {
 			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
 			                        "another guest agent request is already in flight");
-		}
-		if (!agent_seen_recently_locked(now_ms)) {
-			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "",
-			                        "no guest agent poll observed in current boot generation");
 		}
 
 		const uint32_t seq = g_bridge.next_seq++;
@@ -1933,6 +1963,8 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 			g_bridge.cv.wait_until(lk, limit);
 		}
 
+		if (g_bridge.unconfirmed_stop)
+			g_bridge.unconfirmed_since_ms = now_ms_fn ? now_ms_fn(now_opaque) : ns_guest_agent_now_ms();
 		const std::string reply = format_rpc_reply(
 			g_bridge.done_ok,
 			echo_nonce,

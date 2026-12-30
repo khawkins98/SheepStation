@@ -69,6 +69,9 @@ enum {
 	NS_GA_MIN_TIMEOUT_MS       = 100u,
 	/* How long to wait, after a deadline or a cancel, for the guest to say it stopped. */
 	NS_GA_STOP_GRACE_MS        = 3000u,
+	/* After an unconfirmed stop, how long the agent may stay silent before it counts as lost. Longer
+	 * than a slow disc or a held menu takes. */
+	NS_GA_LOST_MS              = 15000,
 
 	/* Requests and replies in parts (#353). */
 	NS_GA_LONG_HEADER_LEN   = 4u,       /* total content length, before the first bytes */
@@ -78,6 +81,10 @@ enum {
 	NS_GA_READ_DEFAULT_LEN  = 16384u,
 	NS_GA_READ_MAX_LEN      = 65536u,
 	NS_GA_READ_MAX_ENTRIES  = 200u,
+	/* The last offsets a page can start at. The File Manager counts folder items from 1 to 32,767
+	 * and positions in a file as signed 32-bit numbers. */
+	NS_GA_READ_LAST_ITEM    = 32766u,
+	NS_GA_READ_LAST_BYTE    = 0x7fffffffu,
 	NS_GA_MAX_LONG_TEXT     = 65536u,
 	NS_GA_MAX_LONG_REPLY    = 65536u + 64u,
 };

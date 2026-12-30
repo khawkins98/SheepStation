@@ -167,7 +167,7 @@ If maintainer review or future policy rejects **all** host writes to guest RAM o
   - When restored later (possibly in a new host PID with a **new** 32-hex `NS_GUEST_AGENT_NONCE`), the agent cannot keep a stale pre-snapshot nonce hardcoded forever, yet an unarmed session must never reveal a nonce:
     1. **Chunked nonce resync (`[SHEEPSTATION-AGENT]nonce part=<0|1|2>`):** Because `ns_testbench_pack_nonce_regs()` (`SheepShaver/src/include/testbench_bridge.h:29, 70-84`) enforces `NS_TB_NONCE_REG_MAX_LEN = 12u` and zeroes `out_regs[0..3]` for `len > 12`, the full 128-bit (`32`-hex) `NS_GUEST_AGENT_NONCE` is read across 3 zero-RAM register calls (`part=0` bytes `0..11`, `part=1` bytes `12..23`, `part=2` bytes `24..31`). On startup, and whenever a `poll` returns `NS_GA_RESULT_BAD_NONCE (3)` after a snapshot restore, the agent queries `part=0..2`; if `NS_GUEST_AGENT_ARM != 1`, all three calls return `0` (`refused`) without revealing anything.
     2. **Epoch / sequence fencing across snapshot restore:** Host bridge tracks a monotonic `host_epoch` (random 32-bit epoch generated at host process start and bumped on `ss_vm_snapshot_restore_status` completion) and `request_seq` starting from a fresh counter. Any guest `reply` whose `seq` does not match the currently active `in_flight_seq` (for example, a pre-snapshot `reply` arriving right after restore) is discarded cleanly as `NS_GA_RESULT_REJECTED (6)` without completing any new request.
-    3. **In-flight RPC during snapshot save:** Before `ss_vm_snapshot_save()` quiesces the guest, any pending agent RPC is either drained or cancelled with `stale-session` / `timeout` so no pre-snapshot RPC blocks indefinitely across save/restore.
+    3. **In-flight RPC during snapshot save:** Before `ss_vm_snapshot_save()` quiesces the guest, any pending agent RPC is either drained or ended with `interrupted` / `timeout` so no pre-snapshot RPC blocks indefinitely across save/restore.
 
 ---
 
@@ -302,11 +302,18 @@ Having the capability bit of such a verb means the agent also knows these calls.
 - **`started` and `stopped`** are in every answer. `started: false` means the guest never took the request.
   `stopped: false` means it may still be running. Then, also for verbs `1` to `5`, new requests get
   `agent-busy` until the agent polls: it runs one request at a time, so a poll proves the old one is over.
+- **A lost agent.** If nothing is heard from the agent for 15 s after that (`NS_GA_LOST_MS`), the answer
+  becomes `agent-absent`, saying that it stopped responding and how to start it again. New requests stay
+  refused. `agent_info` gives the same answer at every moment. `more`, `part`, `check` and a late
+  reply count as signs of life.
+- **`interrupted`** means the request ended early but the Mac session goes on: the agent polled without
+  replying, or the Mac was being saved or hibernated. `stale-session` is only for a restart or a restore.
 - **Text.** Only the field `text` may hold tabs and line breaks. LF and CRLF become CR in the guest, and CR
   and CRLF become LF on the way out. A character Mac Roman lacks is refused.
 
 `test_work` (verb `23`) waits and returns text or a pattern, to test all this. The engine knows it, but only
-an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build is never on the Guest Tools disc.
+an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build contains a marker, and
+`make-guest-tools-disc.py` refuses any program with it, for development discs too.
 
 ### Reading folders and files (#353)
 
@@ -323,6 +330,9 @@ an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build is never o
 - **After the header.** For a file, the bytes asked for. For a folder, one record per item:
   `kind: uint8_t` (`0` file, `1` folder, `2` alias), `name_len: uint8_t`, `uint32_t` each for type, creator,
   data size, resource size and modified, then the name.
+- **Too large to page.** The File Manager numbers folder items up to 32,767, and file positions are signed
+  32-bit numbers. A page that ends there with more to come has `eof: false`, `next_offset: null` and
+  `truncated: "too-large-to-page"`.
 - **Checked by the engine.** Kind, lengths, counts and names must fit the request exactly, or the caller gets
   `refused` and nothing from the reply.
 - **Text.** The data fork comes back as `text` if it holds only printable Mac Roman, tabs and line
@@ -386,7 +396,8 @@ Defined `outcome` values (exhaustive for v1):
 | `agent-busy` | Another `GUEST_AGENT_REQUEST` is currently `Pending` or `InFlight` in the depth-1 mailbox, or an earlier one may still be running in the guest. Caller should retry rather than queuing behind an unknown backlog. |
 | `timeout` | Request was queued (or claimed by the agent), and `timeout_ms` (default `5000`, capped at `15000`) elapsed without a matching `reply` from the agent (e.g., guest hung in a modal dialog, VM paused, or agent stalled). See `started` and `stopped` for what is known about the work. |
 | `guest-error(OSErr)` | Agent claimed and executed the request, and Mac OS 9 returned a non-zero `OSErr` (e.g., `-600` `procNotFound`, `-43` `fnfErr`, `-1712` `errAETimeout` such as a dirty-document "Save changes?" modal blocking `quit` past the explicit `120`-tick `AESend` timeout, `-1700` `errAECoercionFail`). JSON carries `"outcome": "guest-error"`, `"os_err": <int16>`, and human-readable `"detail"` (on `-1712` during `quit`, callers should inspect `UI_SNAPSHOT` for modal dialogs). |
-| `stale-session` | Guest Restart (`EmulOpResetGuestServices`), snapshot save/restore, or VM exit occurred while the request was pending/in-flight, or the agent polled again without replying to it. |
+| `stale-session` | Guest Restart (`EmulOpResetGuestServices`), snapshot restore, or VM exit occurred while the request was pending/in-flight. |
+| `interrupted` | The agent polled again without replying to the request, or the Mac was being saved or hibernated. The Mac session goes on. |
 | `cancelled` | A `cancel` named this request. |
 
 ---

@@ -102,7 +102,8 @@ GuestAgentMemOps make_ops(MockGuestMem *m) {
 }
 
 struct FakeClock {
-	int64_t now_ms = 10000;
+	/* Read by the caller's thread while the test moves it on. */
+	std::atomic<int64_t> now_ms{10000};
 };
 
 int64_t fake_now_ms(void *opaque) {
@@ -610,7 +611,7 @@ void test_restart_hibernate_and_snapshot_restore() {
 	                                      NS_GA_PROTO_MAGIC, 0x2000u, 2048u, 0u,
 	                                      clk.now_ms, &ops, regs) == 1);
 
-	/* 1. Restart / Hibernate resets pending request to stale-session. */
+	/* 1. Restart resets pending request to stale-session. */
 	std::string rst_res;
 	std::thread t_rst([&] {
 		rst_res = ns_guest_agent_rpc_request(
@@ -1161,11 +1162,15 @@ void test_cancel() {
 		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && !has(rig.reply, "secret"));
 	}
 	{
-		/* No answer: busy until the agent polls, even once it counts as absent. */
+		/* No answer: over after the grace, not at the deadline 15 s away, and busy until the agent
+		 * polls, even once it counts as absent. */
 		Rig rig;
 		rig.start_work();
+		const auto began = std::chrono::steady_clock::now();
 		assert(has(rig.rpc(cancel), "\"found\":true"));
-		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		rig.result();
+		assert(std::chrono::steady_clock::now() - began < std::chrono::seconds(5));
+		assert(has(rig.reply, "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
 		rig.clk.now_ms += 500;
 		assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-busy\""));
 		rig.clk.now_ms += 6000;
@@ -1197,6 +1202,81 @@ void test_cancel() {
 		Rig rig;
 		assert(has(rig.rpc(json), "\"outcome\":\"refused\""));
 	}
+}
+
+/* An agent that never comes back from a request, or does so late. */
+void test_lost_agent() {
+	const char *info = "{\"verb\":\"agent_info\"}", *list = "{\"verb\":\"list_finder_windows\"}";
+	const char *lost = "stopped responding during an earlier request";
+	for (const char *verb : { "test_work", "list_finder_windows" }) {
+		Rig rig;
+		auto agree = [&](const char *expected) {
+			const std::string a = rig.rpc(info), b = rig.rpc(list);
+			assert(has(b, expected) && has(b, "\"ok\":false"));
+			/* Busy means there, and anything else is the same answer. */
+			assert(has(a, has(b, "\"outcome\":\"agent-busy\"") ? "\"ok\":true" : expected));
+		};
+		rig.start(std::string("{\"nonce\":\"w1\",\"verb\":\"") + verb + "\",\"timeout_ms\":100}");
+		rig.clk.now_ms += 14000; /* silent, but the request is still running */
+		assert(has(rig.rpc(info), "\"ok\":true"));
+		assert(has(rig.result(), "\"started\":true,\"stopped\":false"));
+		agree("\"outcome\":\"agent-busy\"");
+		rig.clk.now_ms += NS_GA_LOST_MS;
+		agree("\"outcome\":\"agent-busy\"");
+		rig.clk.now_ms += 1000;
+		agree(lost);
+		agree("\"outcome\":\"agent-absent\"");
+		rig.clk.now_ms += 3600000;
+		agree(lost);
+		/* A late reply counts for nothing but shows it is there. A poll makes it free again. */
+		rig.finish(0);
+		assert(rig.regs[0] == NS_GA_RESULT_REJECTED);
+		agree("\"outcome\":\"agent-busy\"");
+		rig.clk.now_ms += NS_GA_LOST_MS + 1000;
+		agree(lost);
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+		assert(has(rig.rpc(info), "\"ok\":true"));
+		rig.start_work();
+		assert(rig.finish(0) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+	}
+	{
+		/* It ignores the stop but goes on asking, so it is not lost, however long it takes. */
+		Rig rig;
+		rig.start_work("{}", 100);
+		rig.result();
+		for (int i = 0; i < 10; ++i) {
+			rig.clk.now_ms += 10000;
+			assert(rig.check() == NS_GA_RESULT_REJECTED);
+			assert(has(rig.rpc(list), "\"outcome\":\"agent-busy\"") && has(rig.rpc(info), "\"ok\":true"));
+		}
+	}
+	{
+		/* After a restore only a poll says that there is an agent, and which. */
+		Rig rig;
+		rig.start_work();
+		ns_guest_agent_on_snapshot_restore();
+		assert(has(rig.result(), "\"stopped\":false"));
+		assert(rig.check() == NS_GA_RESULT_REJECTED);
+		assert(has(rig.rpc(list), "\"outcome\":\"agent-absent\"") && has(rig.rpc(info), "\"outcome\":\"agent-absent\""));
+	}
+}
+
+/* The host writes to the guest's page for more, and only reads it for part. */
+void test_parts_ask_for_the_right_access() {
+	Rig rig;
+	rig.mem.paged_vm = rig.mem.high_va_mapped = true;
+	rig.ops = make_ops(&rig.mem);
+	const uint32_t page = rig.mem.high_va_addr;
+	rig.start_work(("{\"text\":\"" + std::string(3000, 'x') + "\"}").c_str());
+	rig.mem.high_va_writable = true;
+	assert(rig.more(2028, page) == NS_GA_RESULT_OK);
+	rig.mem.high_va_writable = false;
+	assert(rig.more(2028, page) == NS_GA_RESULT_INVALID_BUF);
+	memcpy(rig.mem.ram + rig.mem.high_va_ram_off, "hello", 5);
+	assert(rig.part_at(0, page, 5) == NS_GA_RESULT_OK);
+	assert(rig.finish(5) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"text\":\"hello\""));
 }
 
 /* The engine log gets nothing of a request or reply, good or bad. */
@@ -1249,7 +1329,10 @@ void test_session_changes_during_parts() {
 		} else {
 			assert(rig.poll() == NS_GA_RESULT_IDLE);
 		}
-		assert(has(rig.result(), "\"outcome\":\"stale-session\"") && !has(rig.reply, "secret"));
+		/* Only a restart or a restore makes another session of the Mac. */
+		assert(has(rig.result(), what == Restart || what == Restore ? "\"outcome\":\"stale-session\""
+		                                                            : "\"outcome\":\"interrupted\""));
+		assert(!has(rig.reply, "secret"));
 		const bool over = what == Restart || what == AgentRestart;
 		assert(has(rig.reply, over ? "\"started\":true,\"stopped\":true" : "\"started\":true,\"stopped\":false"));
 
@@ -1391,6 +1474,11 @@ void test_read_file_reply() {
 	r = answer_read("{\"path\":\"HD:a\"}", odd);
 	assert(has(r, "\"alias\":true,\"type\":\"0x01455854\",\"creator\":\"ttxt\""));
 	const std::string page(65536, 'p');
+	/* No offset that the next request could not use. */
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":2147483647,\"limit\":1}", read_header(2, 0x80000010u, 0) + "x");
+	assert(has(r, "\"next_offset\":null,\"eof\":false,\"truncated\":\"too-large-to-page\""));
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":2147483646,\"limit\":1}", read_header(2, 0x80000010u, 0) + "x");
+	assert(has(r, "\"next_offset\":2147483647,\"eof\":false,\"text\""));
 	assert(has(answer_read("{\"path\":\"HD:a\",\"limit\":65536}", read_header(2, 65537, 0) + page), page.c_str()));
 
 	/* Sizes that do not add up, and headers that are not ours. */
@@ -1429,6 +1517,22 @@ void test_read_folder_reply() {
 		many += read_entry(0, std::string(31, 'n'));
 	assert(has(answer_read("{\"path\":\"HD:\"}", read_header(1, 201, 0) + many), "\"next_offset\":200,\"eof\":false"));
 
+	/* The File Manager cannot count past item 32,767. */
+	struct { int offset; uint32_t total; const char *page; } far_pages[] = {
+		{ 32763, 32767, "\"next_offset\":32766,\"eof\":false,\"entries\"" },
+		{ 32764, 32767, "\"next_offset\":null,\"eof\":true,\"entries\"" },
+		{ 32764, 32768, "\"next_offset\":null,\"eof\":false,\"truncated\":\"too-large-to-page\"" },
+	};
+	for (const auto &f : far_pages) {
+		r = answer_read(("{\"path\":\"HD:\",\"limit\":" + std::string(f.total == 32768 ? "4" : "3") + ",\"offset\":" +
+		                 std::to_string(f.offset) + "}").c_str(), read_header(1, f.total, 0) + three);
+		assert(has(r, f.page));
+	}
+	r = answer_read("{\"path\":\"HD:\",\"offset\":40000}", read_header(1, 50000, 0));
+	assert(has(r, "\"eof\":false,\"truncated\":\"too-large-to-page\""));
+	r = answer_read("{\"path\":\"HD:\",\"offset\":40000}", read_header(1, 3, 0));
+	assert(has(r, "\"next_offset\":null,\"eof\":true"));
+
 	std::string long_name = read_entry(0, "x");
 	long_name[1] = 64;
 	const std::string bad[] = {
@@ -1458,6 +1562,8 @@ int main() {
 	test_parts_need_a_long_request();
 	test_check_deadline_and_heartbeat();
 	test_cancel();
+	test_lost_agent();
+	test_parts_ask_for_the_right_access();
 	test_contents_stay_out_of_the_log();
 	test_session_changes_during_parts();
 	test_line_breaks_only_in_text();

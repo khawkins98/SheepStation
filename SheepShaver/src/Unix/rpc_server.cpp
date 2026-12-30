@@ -2278,7 +2278,8 @@ extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
 			expected, due_ms, std::memory_order_acq_rel)) {
 		return;
 	}
-	ns_guest_agent_reset_guest_session();
+	/* The Mac still runs until then, and goes on if hibernating fails: no request has stopped. */
+	ns_guest_agent_prepare_snapshot_quiesce();
 	std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
 	ns_rpc_wake_poll_locked();
 }

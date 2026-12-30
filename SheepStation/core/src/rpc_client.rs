@@ -460,6 +460,9 @@ pub enum GuestAgentOutcome {
     GuestError,
     #[serde(rename = "stale-session")]
     StaleSession,
+    /// The request ended early, but this is still the same session of the Mac.
+    #[serde(rename = "interrupted")]
+    Interrupted,
     #[serde(rename = "cancelled")]
     Cancelled,
 }

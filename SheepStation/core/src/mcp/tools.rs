@@ -3300,6 +3300,12 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
             detail_or("guest session reset across restart or snapshot restore"),
         )
         .with_agent_outcome("stale-session", reply.os_err)),
+        GuestAgentOutcome::Interrupted => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "agent-interrupted",
+            detail_or("the request was interrupted"),
+        )
+        .with_agent_outcome("interrupted", reply.os_err)),
         GuestAgentOutcome::Cancelled => Err(ToolError::new(
             MCP_ERR_AGENT,
             "cancelled",
