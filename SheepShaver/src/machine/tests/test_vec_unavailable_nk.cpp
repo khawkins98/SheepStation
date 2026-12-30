@@ -1,11 +1,13 @@
 /* #1286 prototype: pure checks for the NS_VEC_GATE opcode set and F20 plan.
  * No ROM, no guest: a synthetic table and handler prefix in a local array. */
 #include "vec_unavailable_nk.h"
+#include "nk_phys_read.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <initializer_list>
+#include <map>
 
 static unsigned checks;
 static void check(bool ok, int line)
@@ -224,6 +226,103 @@ int main()
 	CHECK(prepare(Kind::Fp, pc, fmsr, r1, lr, sprg3, rd, nullptr).outcome == Outcome::UnknownHandler);
 	put(sprg3 + 0x3cu, fph);
 	CHECK(prepare(Kind::Vector, pc, fmsr, r1, lr, sprg3, rd, nullptr).outcome == Outcome::UnknownHandler);
+
+	/* #322: Audit 0x800 (FP) and 0xF20 (AltiVec) with nk_phys_read.h RAM-only
+	 * limits and differing physical vs logical slot + handler-prefix views. */
+	{
+		struct SplitRam {
+			uint32_t ram_base = 0x10000000u;
+			uint32_t ram_size = 0x00100000u;
+			uint32_t mmio_addr = 0x10050000u;
+			uint32_t unreadable_page = 0x10060000u;
+			std::map<uint32_t, uint32_t> phys;
+			std::map<uint32_t, uint32_t> log;
+			NkPhysPageCache cache;
+			unsigned mmio_calls = 0;
+			unsigned raw_reads = 0;
+		} sr;
+
+		auto phys_rd = [](uint32_t pa, uint32_t *out, void *ctx) -> bool {
+			SplitRam *s = static_cast<SplitRam *>(ctx);
+			return nk_phys_checked_read32(
+				pa, out, NkPhysScope::MainRamOnly, s->ram_base, s->ram_size,
+				[&](uint32_t a) { s->mmio_calls++; return a == s->mmio_addr; },
+				[](uint32_t a) { return static_cast<uintptr_t>(a); },
+				[&](uintptr_t h, size_t) {
+					return (h & ~uintptr_t(0xfffu)) != s->unreadable_page;
+				},
+				&s->cache,
+				[&](uint32_t a) {
+					s->raw_reads++;
+					auto it = s->phys.find(a);
+					return it == s->phys.end() ? 0u : it->second;
+				});
+		};
+		auto log_rd = [](uint32_t ea, uint32_t *out, void *ctx) -> bool {
+			const SplitRam *s = static_cast<const SplitRam *>(ctx);
+			if ((ea & 3u) != 0u) return false;
+			auto it = s->log.find(ea);
+			if (it == s->log.end()) return false;
+			*out = it->second;
+			return true;
+		};
+
+		const uint32_t tbl = 0x10010000u;
+		const uint32_t phys_fp = 0x10020000u;
+		const uint32_t phys_vec = 0x10021000u;
+		const uint32_t stale_fp = 0x10022000u;
+		const uint32_t stale_vec = 0x10023000u;
+		for (unsigned i = 0; i < kPrefixWords; ++i) {
+			sr.phys[phys_fp + 4u * i] = kFpUnavailPrefix[i];
+			sr.phys[phys_vec + 4u * i] = kSharedEntryPrefix[i];
+			/* Logical view at the same handler EA has corrupted/zero words. */
+			sr.log[phys_fp + 4u * i] = (i == 0) ? 0u : kFpUnavailPrefix[i];
+			sr.log[phys_vec + 4u * i] = (i == 6) ? 0x2c080f00u : kSharedEntryPrefix[i];
+			/* Stale logical target carries its own prefix (distinct handler PC). */
+			sr.log[stale_fp + 4u * i] = kFpUnavailPrefix[i];
+			sr.log[stale_vec + 4u * i] = kSharedEntryPrefix[i];
+		}
+
+		/* (a) Differing logical slot = 0, (b) differing stale nonzero logical slot,
+		 * (c) equal slot with differing logical handler-prefix words. */
+		sr.phys[tbl + 0x20u] = phys_fp;
+		sr.phys[tbl + 0x3cu] = phys_vec;
+		for (uint32_t log_fp_slot : { 0u, stale_fp, phys_fp }) {
+			sr.log[tbl + 0x20u] = log_fp_slot;
+			const Plan p_phys = prepare(Kind::Fp, pc, fmsr, r1, lr, tbl, phys_rd, &sr);
+			CHECK(p_phys.outcome == Outcome::Resolved && p_phys.handler_kind == Handler::FpUnavail);
+			CHECK(p_phys.handler == phys_fp && p_phys.gpr1 == phys_fp && p_phys.lr == kFpStubReturn);
+			const Plan p_log = prepare(Kind::Fp, pc, fmsr, r1, lr, tbl, log_rd, &sr);
+			if (log_fp_slot == stale_fp)
+				CHECK(p_log.outcome == Outcome::Resolved && p_log.handler == stale_fp);
+			else
+				CHECK(p_log.outcome != Outcome::Resolved);
+		}
+		for (uint32_t log_vec_slot : { 0u, stale_vec, phys_vec }) {
+			sr.log[tbl + 0x3cu] = log_vec_slot;
+			const Plan p_phys = prepare(Kind::Vector, pc, msr, r1, lr, tbl, phys_rd, &sr);
+			CHECK(p_phys.outcome == Outcome::Resolved && p_phys.handler_kind == Handler::SharedEntry);
+			CHECK(p_phys.handler == phys_vec && p_phys.gpr1 == kVectorOffset && p_phys.lr == phys_vec);
+			const Plan p_log = prepare(Kind::Vector, pc, msr, r1, lr, tbl, log_rd, &sr);
+			if (log_vec_slot == stale_vec)
+				CHECK(p_log.outcome == Outcome::Resolved && p_log.handler == stale_vec);
+			else
+				CHECK(p_log.outcome != Outcome::Resolved);
+		}
+
+		/* RAM-only limit: kernel-data window [0x68ffe000, 0x69000000) is refused
+		 * even if populated, unlike sc/DEC/EXT. */
+		sr.phys[kNkKernelDataBase + 0x20u] = phys_fp;
+		sr.phys[kNkKernelDataBase + 0x3cu] = phys_vec;
+		CHECK(prepare(Kind::Fp, pc, fmsr, r1, lr, kNkKernelDataBase, phys_rd, &sr).outcome == Outcome::NoHandler);
+		CHECK(prepare(Kind::Vector, pc, msr, r1, lr, kNkKernelDataBase, phys_rd, &sr).outcome == Outcome::NoHandler);
+
+		/* MMIO and host-unreadable pages refuse cleanly without raw reads. */
+		const unsigned reads_before = sr.raw_reads;
+		CHECK(prepare(Kind::Fp, pc, fmsr, r1, lr, sr.mmio_addr - 0x20u, phys_rd, &sr).outcome == Outcome::NoHandler);
+		CHECK(prepare(Kind::Vector, pc, msr, r1, lr, sr.unreadable_page, phys_rd, &sr).outcome == Outcome::NoHandler);
+		CHECK(sr.raw_reads == reads_before);
+	}
 
 	printf("test_vec_unavailable_nk: %u checks passed\n", checks);
 	return 0;
