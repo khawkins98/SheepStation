@@ -342,14 +342,20 @@ static OSErr handle_test_work_verb(UInt16 flags, const unsigned char *body, UInt
 }
 #endif
 
-/* Find the disk a path starts with, and refuse any but local HFS and HFS Plus disks. The File Manager
- * itself serves those as file system 0. Shared Folders, file servers and foreign disks have their own
- * number, even where they claim an HFS signature. This looks at the disk only, never at the path. */
-static OSErr find_local_volume(const unsigned char *path, UInt16 name_len, short *vref)
+/* Ejected, but still on the desktop. Any further call on such a disk makes Mac OS ask for it, and that
+ * alert stops the whole Mac. The File Manager then clears the drive number and keeps it in ioVDRefNum,
+ * where a driver number, below zero, was before. Servers may have no drive either, so for other file
+ * systems both must say so. Its own disks always have a drive. */
+static Boolean is_ejected(const HParamBlockRec *pb)
 {
-    HParamBlockRec pb;
+    return pb->volumeParam.ioVDrvInfo == 0 &&
+           (pb->volumeParam.ioVDRefNum > 0 || pb->volumeParam.ioVFSID == 0);
+}
+
+/* Look up the disk with this name in the list of mounted ones. That does not touch the disk. */
+static OSErr find_volume(const unsigned char *path, UInt16 name_len, HParamBlockRec *pb)
+{
     Str255 name, wanted;
-    unsigned char parms[32];
     OSErr err;
 
     if (name_len == 0U || name_len > 27U) return nsvErr;
@@ -358,20 +364,31 @@ static OSErr find_local_volume(const unsigned char *path, UInt16 name_len, short
     wanted[0] = (unsigned char)name_len;
     memcpy(wanted + 1, path, name_len);
 
-    memset(&pb, 0, sizeof pb);
-    pb.volumeParam.ioNamePtr = name;
-    pb.volumeParam.ioVolIndex = -1;
-    err = PBHGetVInfoSync(&pb);
+    memset(pb, 0, sizeof *pb);
+    pb->volumeParam.ioNamePtr = name;
+    pb->volumeParam.ioVolIndex = -1;
+    err = PBHGetVInfoSync(pb);
     if (err != noErr) return err;
-    if (!EqualString(name, wanted, false, true)) return nsvErr;
+    pb->volumeParam.ioNamePtr = NULL; /* the name ends with this function */
+    return EqualString(name, wanted, false, true) ? noErr : nsvErr;
+}
+
+/* Find the disk a path starts with, and refuse any but local HFS and HFS Plus disks. The File Manager
+ * itself serves those as file system 0. Shared Folders, file servers and foreign disks have their own
+ * number, even where they claim an HFS signature. This looks at the disk only, never at the path. */
+static OSErr find_local_volume(const unsigned char *path, UInt16 name_len, short *vref)
+{
+    HParamBlockRec pb;
+    unsigned char parms[32];
+    OSErr err = find_volume(path, name_len, &pb);
+
+    if (err != noErr) return err;
     if (pb.volumeParam.ioVFSID != 0 ||
         ((UInt16)pb.volumeParam.ioVSigWord != kGaSigHFS &&
          (UInt16)pb.volumeParam.ioVSigWord != kGaSigHFSPlus)) {
         return kGaErrWrongVolume;
     }
-    /* Ejected, but still on the desktop: no drive. Any further call on it makes Mac OS ask for the
-     * disk, and that alert stops the whole Mac. */
-    if (pb.volumeParam.ioVDrvInfo == 0) return volOffLinErr;
+    if (is_ejected(&pb)) return volOffLinErr;
     *vref = pb.volumeParam.ioVRefNum;
 
     memset(&pb, 0, sizeof pb);
@@ -692,6 +709,7 @@ static Boolean find_app_by_name(const char *name_mr, size_t name_len, FSSpec *ou
         vp.volumeParam.ioNamePtr = vname;
         vp.volumeParam.ioVolIndex = idx;
         if (PBHGetVInfoSync(&vp) != noErr) break;
+        if (is_ejected(&vp)) continue;
 
         if (FSMakeFSSpec(vp.volumeParam.ioVRefNum, 2, pname, &cand) == noErr &&
             FSpGetFInfo(&cand, &finfo) == noErr && finfo.fdType == 'APPL') {
@@ -723,6 +741,30 @@ static Boolean find_app_by_name(const char *name_mr, size_t name_len, FSSpec *ou
     return false;
 }
 
+/* As gt_find_app, but passing over ejected disks. */
+static Boolean find_app_by_creator(OSType creator, FSSpec *out)
+{
+    short pass, idx;
+
+    for (pass = 0; pass < 2; ++pass) {
+        for (idx = 1; ; ++idx) {
+            HParamBlockRec vp;
+            Str255 vname;
+
+            memset(&vp, 0, sizeof vp);
+            vp.volumeParam.ioNamePtr = vname;
+            vp.volumeParam.ioVolIndex = idx;
+            if (PBHGetVInfoSync(&vp) != noErr) break;
+            if (is_ejected(&vp)) continue;
+            if (pass == 0 ? gt_find_in_desktop_db(vp.volumeParam.ioVRefNum, creator, out)
+                          : gt_find_by_catalog_search(vp.volumeParam.ioVRefNum, creator, out)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static Boolean find_app_spec(OSType creator, const char *name_mr, size_t name_len, FSSpec *out_spec)
 {
     FSSpec spec;
@@ -730,7 +772,7 @@ static Boolean find_app_spec(OSType creator, const char *name_mr, size_t name_le
         *out_spec = spec;
         return true;
     }
-    if (creator != 0 && gt_find_app(creator, &spec)) {
+    if (creator != 0 && find_app_by_creator(creator, &spec)) {
         if (name_len == 0 || pstr_eq_ci_bytes(spec.name, name_mr, name_len)) {
             *out_spec = spec;
             return true;
@@ -860,6 +902,8 @@ static OSErr handle_open_verb(UInt16 flags, const unsigned char *body, size_t bo
         const char *path_mr;
         Str255 p_path;
         FSSpec doc_spec;
+        HParamBlockRec volume;
+        UInt16 colon;
         OSErr err;
 
         if (body_len < 6U) return paramErr;
@@ -873,6 +917,12 @@ static OSErr handle_open_verb(UInt16 flags, const unsigned char *body, size_t bo
         app_name_mr = (const char *)(body + 6);
         path_mr = (const char *)(body + 6 + app_name_len);
         if (path_mr[0] == '/' || memchr(path_mr, ':', path_len) == NULL) return paramErr;
+
+        /* Any kind of disk will do here, as long as it is in its drive. */
+        for (colon = 0U; path_mr[colon] != ':'; ++colon) {}
+        if (find_volume((const unsigned char *)path_mr, colon, &volume) == noErr && is_ejected(&volume)) {
+            return volOffLinErr;
+        }
 
         p_path[0] = (unsigned char)path_len;
         memcpy(p_path + 1, path_mr, path_len);

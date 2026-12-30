@@ -204,7 +204,9 @@ Mac OS 9.2.2 on private clones, 2026-12-30:
 - **Restart during a request.** Mac OS waits for the agent, so the request finishes first and the next one gets
   `stale-session`. A killed engine ends the request at once.
 - **Ejected disks.** Reading a disk that was ejected but still on the desktop stopped the whole Mac behind a request
-  to insert it. The agent now answers -53 without touching the disk, and MCP says `disk-ejected`.
+  to insert it. So did opening an item on it, with or without a named application, and looking for any application
+  that is not running, on any disk. The agent now answers -53 without touching the disk, which MCP shows as
+  `disk-ejected`, and leaves ejected disks out of the search.
 - **Renaming the `Unix` disk** is refused by Shared Folders (-44), so it cannot take a local disk's name.
 - **Speed.** Reading 64 KB held the agent for at most 35 ms. A 200-entry page in a folder of 4,000 files took
   at most 110 ms. These are engine times, on a Mac whose disk image was probably cached. Nobody watched the

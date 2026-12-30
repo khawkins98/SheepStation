@@ -233,19 +233,59 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             text = (LAUNCHER / rel).read_text(encoding="utf-8")
             self.assertIn(sym, text, f"{rel} missing host-presence guard {sym}")
 
-    def test_agent_refuses_an_ejected_disk_before_touching_it(self):
-        """Seen live: reading a disk that is ejected but still on the desktop stopped the Mac behind a
-        request to insert it. Only the look at the volume list is safe before the check."""
+    def test_agent_never_touches_an_ejected_disk(self):
+        """Seen live: reading, opening or searching a disk that is ejected but still on the desktop
+        stopped the Mac behind a request to insert it. Only the volume list is safe before the check."""
         text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
-        body = text[text.index("static OSErr find_local_volume("):]
-        body = body[:body.index("\n}\n")]
-        check = "if (pb.volumeParam.ioVDrvInfo == 0) return volOffLinErr;"
-        self.assertEqual(body.count(check), 1)
-        before, after = body.split(check)
-        self.assertEqual(re.findall(r"\b(?:PB|FS|H)\w+\(", before), ["PBHGetVInfoSync("])
-        self.assertIn("PBHGetVolParmsSync(", after)
-        read = text[text.index("static OSErr handle_read_verb("):]
-        self.assertLess(read.index("find_local_volume("), read.index("FSMakeFSSpec("))
+
+        def body(start):
+            rest = text[text.index(start):]
+            return rest[:rest.index("\n}\n")]
+
+        def disk_calls(code):
+            return re.findall(r"\b((?:PB|FS|gt_find)\w+)\(", code)
+
+        self.assertEqual(disk_calls(body("static OSErr find_volume(")), ["PBHGetVInfoSync"])
+        checks = {
+            "static OSErr find_local_volume(": ("if (is_ejected(&pb)) return volOffLinErr;", []),
+            "static Boolean find_app_by_creator(": ("if (is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
+            "    /* Catalog search across mounted": ("if (is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
+            "    if (flags == kGaOpenDoc) {": ("is_ejected(&volume)) {\n            return volOffLinErr;", []),
+        }
+        for start, (check, allowed) in checks.items():
+            code = body(start)
+            self.assertEqual(code.count(check), 1, start)
+            before, after = code.split(check)
+            self.assertEqual(disk_calls(before), allowed, start)
+            self.assertTrue(disk_calls(after), start)
+        read = body("static OSErr handle_read_verb(")
+        self.assertEqual(disk_calls(read[:read.index("find_local_volume(")]), [])
+        # It searches every disk, ejected ones too.
+        self.assertNotIn("gt_find_app(", text)
+
+    def test_ejected_is_told_from_a_disk_without_a_drive(self):
+        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+        rule = re.search(r"static Boolean is_ejected\(.*?return (.*?);", text, re.S).group(1)
+        program = """
+            #include <assert.h>
+            typedef struct { struct { short ioVDrvInfo, ioVDRefNum, ioVFSID; } volumeParam; } HParamBlockRec;
+            static int is_ejected(const HParamBlockRec *pb) { return %s; }
+            static int t(short drv, short dref, short fs) { HParamBlockRec p = {{drv, dref, fs}}; return is_ejected(&p); }
+            int main(void) {
+                assert(!t(4, -65, 0));      /* in its drive, seen live */
+                assert(t(0, 4, 0));         /* ejected, seen live */
+                assert(t(0, -4, 0));        /* taken offline */
+                assert(!t(1, -63, 25185));  /* Shared Folders, seen live */
+                assert(!t(0, -50, 26985));  /* a server without a drive */
+                assert(!t(0, 0, 26985));
+                assert(t(0, 4, 18504));     /* an ejected foreign disc */
+                return 0;
+            }""" % rule
+        with tempfile.TemporaryDirectory() as tmp:
+            source, binary = Path(tmp) / "t.c", Path(tmp) / "t"
+            source.write_text(program, encoding="utf-8")
+            subprocess.run(["cc", "-o", str(binary), str(source)], check=True)
+            subprocess.run([str(binary)], check=True)
 
     def test_agent_reports_exactly_the_verbs_it_handles(self):
         text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
