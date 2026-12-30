@@ -1234,6 +1234,8 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	        inputs.machine_capability_pref,
 	        lookup_env(inputs, "NS_MACHINE_CAPABILITY"),
 	        config.profile, &cap_warning);
+	// Preserve any earlier first-failure warning on `*warning`; MachineConfigInit
+	// still emits `[MACHINE-CAPABILITY] ... source=refused` unconditionally.
 	if (warning && *warning == NULL && cap_warning != NULL)
 		*warning = cap_warning;
 	const char *display_warning = NULL;

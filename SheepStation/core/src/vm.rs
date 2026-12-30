@@ -2941,15 +2941,28 @@ pub fn set_machine_capability(id: &str, value: Option<String>) -> Result<(), Str
             return Err(reason.to_string());
         }
     }
+    let previous_cap = profile.machine_capability.clone();
     let mut updated = profile;
     updated.machine_capability = normalized.clone();
-    update_metadata(id, |vm| vm.machine_capability = normalized.clone())?;
-    if updated.machine_target == "newworld" {
+    // Load and prepare the prefs update before committing `vms.json`, then roll
+    // `vms.json` back if saving `prefs` fails so manifest and prefs never diverge.
+    let pending_prefs = if updated.machine_target == "newworld" {
         let prefs_path = vm_dir_for(id).join("prefs");
         if prefs_path.is_file() {
             let mut pf = crate::prefs::load_prefs(&prefs_path)?;
             crate::machine_capability::apply_pref(&mut pf, &updated);
-            crate::prefs::save_prefs(&prefs_path, &pf)?;
+            Some((prefs_path, pf))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    update_metadata(id, |vm| vm.machine_capability = normalized.clone())?;
+    if let Some((prefs_path, pf)) = pending_prefs {
+        if let Err(err) = crate::prefs::save_prefs(&prefs_path, &pf) {
+            let _ = update_metadata(id, |vm| vm.machine_capability = previous_cap.clone());
+            return Err(err);
         }
     }
     Ok(())

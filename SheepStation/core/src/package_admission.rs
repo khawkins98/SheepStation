@@ -13,6 +13,7 @@ pub const RESTART_BATCH_SINGLE: &str = "batch_single";
 pub const RESTART_IMMEDIATE: &str = "immediate";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PackageManifest {
     pub package_id: String,
     pub version: String,
@@ -66,12 +67,17 @@ pub struct PackageAdmissionDecision {
     pub requires_profile: String,
 }
 
+/// Validates dot-separated lowercase identifier segments (`org.sheepstation.pkg-1`).
+/// Rejects empty, overly long, leading/trailing dot, and `..` segments.
 fn is_valid_package_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+        && id.split('.').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        })
 }
 
 fn is_valid_sha256_hex(digest: &str) -> bool {
@@ -88,6 +94,8 @@ pub fn parse_manifest_json(raw: &str) -> Result<PackageManifest, String> {
     Ok(manifest)
 }
 
+/// Validates manifest structural invariants independently of any Mac profile so
+/// malformed or unsupported-format manifests fail deterministically at parse time.
 pub fn validate_manifest(manifest: &PackageManifest) -> Result<(), String> {
     if !is_valid_package_id(&manifest.package_id) {
         return Err(format!(
@@ -174,6 +182,9 @@ pub fn admit_package(
         }
         let target_is_922 =
             NativeTarget::declared(profile.os_target.as_deref()) == Ok(NativeTarget::MacOs922);
+        // `profile.os_version` is populated only after boot observation; when `None`
+        // (freshly created/imported 9.2.2 Mac before first boot inspection), rely on
+        // the validated `os_target == "macos922"` while rejecting any non-9.2.2 value.
         let observed_ok = profile
             .os_version
             .as_deref()
@@ -352,5 +363,28 @@ mod tests {
             "os_target": "macos921",
         }));
         assert!(admit_package(&os921, &manifest("enhanced", &[]), &grants).is_err());
+    }
+
+    #[test]
+    fn manifest_rejects_unknown_fields_and_invalid_package_ids() {
+        for bad_json in [
+            r#"{"package_id":"org.sheepstation.p","version":"1.0","requires_profile":"enhanced","require_host_caps":["hybrid"]}"#,
+            r#"{"package_id":"org.sheepstation.p","version":"1.0","requires_profile":"enhanced","min_os":"9.2.2"}"#,
+        ] {
+            assert!(
+                parse_manifest_json(bad_json).is_err(),
+                "unknown field must fail deserialization: {bad_json}"
+            );
+        }
+
+        for bad_id in ["", ".", "..", ".pkg", "a..b", "pkg.", "Org.Bad"] {
+            let json = format!(
+                r#"{{"package_id":"{bad_id}","version":"1.0","requires_profile":"faithful"}}"#
+            );
+            assert!(
+                parse_manifest_json(&json).is_err(),
+                "invalid package_id {bad_id:?} must fail validation"
+            );
+        }
     }
 }

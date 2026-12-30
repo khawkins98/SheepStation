@@ -1552,15 +1552,17 @@ void TestMachineCapabilityCompat()
 	CHECK(!VmSnapshotVerifyCompat(tampered, exp, &err));
 	CHECK(err.find("snapshot_digest") != std::string::npos);
 
-	// 4. Malformed machine_capability in manifest JSON is rejected on parse.
+	// 4. Malformed or non-string machine_capability in manifest JSON is rejected on parse.
 	std::string enh_json;
 	CHECK(SerializeManifestJson(enh_written, &enh_json, &err));
 	const size_t pos = enh_json.find("\"enhanced\"");
 	CHECK(pos != std::string::npos);
-	std::string bad_json = enh_json;
-	bad_json.replace(pos, std::strlen("\"enhanced\""), "\"bogus\"");
-	SnapshotManifest parsed;
-	CHECK(!ParseManifestJson(bad_json, &parsed, &err));
+	for (const char *bad_tok : {"\"bogus\"", "\"\"", "null", "1"}) {
+		std::string bad_json = enh_json;
+		bad_json.replace(pos, std::strlen("\"enhanced\""), bad_tok);
+		SnapshotManifest parsed;
+		CHECK(!ParseManifestJson(bad_json, &parsed, &err));
+	}
 
 	++g_passed;
 	std::printf("  PASS test_machine_capability_compat\n");
