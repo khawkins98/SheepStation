@@ -493,12 +493,16 @@ fn parse_region(arguments: &Value) -> Result<Option<[i32; 4]>, ToolError> {
 struct StatusExtras {
     volumes: bool,
     shared_folders: bool,
+    guest_agent: bool,
 }
 
 impl StatusExtras {
     fn parse(arguments: &Value) -> Result<Self, ToolError> {
-        let invalid =
-            || ToolError::invalid_params("Parameter 'include' must list 'volumes' or 'shared_folders'");
+        let invalid = || {
+            ToolError::invalid_params(
+                "Parameter 'include' must list 'volumes', 'shared_folders' or 'guest_agent'",
+            )
+        };
         let mut extras = Self::default();
         let Some(include) = arguments.get("include") else {
             return Ok(extras);
@@ -507,11 +511,50 @@ impl StatusExtras {
             match name.as_str() {
                 Some("volumes") => extras.volumes = true,
                 Some("shared_folders") => extras.shared_folders = true,
+                Some("guest_agent") => extras.guest_agent = true,
                 _ => return Err(invalid()),
             }
         }
         Ok(extras)
     }
+}
+
+/// The verbs this app sends. An agent that does not report all of them needs an update.
+const AGENT_VERBS: [&str; 4] = ["open", "quit", "activate", "list_finder_windows"];
+
+const AGENT_OUTDATED: &str = "The Guest Agent in this Mac is from an older Guest Tools disc. Update Guest Tools: open the Guest Tools disc of this SheepStation version in Mac OS 9, run Setup Agent and click Update.";
+
+/// `guest_agent` in `get_vm_status`. The agent describes itself, so this is no better than its
+/// other replies. Agents from Guest Tools 15 and earlier report nothing, and all have these verbs.
+fn guest_agent_status(
+    backend: &dyn McpBackend,
+    vm_id: &str,
+    armed: bool,
+) -> Result<Value, ToolError> {
+    let state = |state: &str, verbs: Value| {
+        json!({ "state": state, "trust": "guest-cooperative", "verbs": verbs })
+    };
+    if !armed {
+        return Ok(state("not-armed", json!([])));
+    }
+    let reply = backend
+        .agent_request(vm_id, &GuestAgentRequest::agent_info())
+        .and_then(map_guest_agent_reply);
+    let info = match reply {
+        Ok(reply) => reply.result.unwrap_or_default(),
+        Err(err) if err.reason == "agent-absent" => return Ok(state("absent", json!([]))),
+        Err(err) => return Err(err),
+    };
+    let (Some(reported), Some(verbs)) = (info["reported"].as_bool(), info["verbs"].as_array())
+    else {
+        return Err(ToolError::internal("The engine gave no Guest Agent information"));
+    };
+    if reported && AGENT_VERBS.iter().all(|verb| verbs.iter().any(|v| v.as_str() == Some(verb))) {
+        return Ok(state("current", json!(verbs)));
+    }
+    let mut outdated = state("outdated", json!(verbs));
+    outdated["message"] = json!(AGENT_OUTDATED);
+    Ok(outdated)
 }
 
 /// Marker carried by every result whose strings or pixels come from inside the emulated Mac.
@@ -636,14 +679,14 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "get_vm_status",
-            "description": "Read running state, sleep state, snapshot restore status, seamless mode, and window dimensions. include adds the attached volumes or the shared folders, with host filesystem paths redacted.",
+            "description": "Read running state, sleep state, snapshot restore status, seamless mode, and window dimensions. include adds the attached volumes or the shared folders, with host filesystem paths redacted, or whether the Guest Agent runs and needs an update.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "include": {
                         "type": "array",
-                        "items": { "type": "string", "enum": ["volumes", "shared_folders"] }
+                        "items": { "type": "string", "enum": ["volumes", "shared_folders", "guest_agent"] }
                     }
                 },
                 "required": ["vm_id"]
@@ -1870,6 +1913,10 @@ fn execute_mac_tool(
                 include.volumes.then(|| services.backend.volume_list(vm_id)).transpose()?;
             let shared_folders =
                 include.shared_folders.then(|| services.backend.extfs_list_roots(vm_id)).transpose()?;
+            let guest_agent = include
+                .guest_agent
+                .then(|| guest_agent_status(&*services.backend, vm_id, summary.guest_agent_armed))
+                .transpose()?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let mut payload = json!({
                 "vm_id": vm_id,
@@ -1888,7 +1935,10 @@ fn execute_mac_tool(
             if let Some(raw) = shared_folders {
                 payload["shared_folders"] = sanitize_extfs_roots(&raw);
             }
-            // Only volume names come from inside the Mac.
+            if let Some(status) = guest_agent {
+                payload["guest_agent"] = status;
+            }
+            // Of these, only volume names are text from inside the Mac.
             if let Some(raw) = volumes {
                 payload["volumes"] = sanitize_volume_list(&raw);
                 payload = mark_guest_content(payload);
@@ -3060,6 +3110,11 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
             detail_or("guest agent did not reply before timeout"),
         )
         .with_agent_outcome("timeout", reply.os_err)),
+        // From the engine: the agent that would have taken the request does not know the verb.
+        GuestAgentOutcome::Refused if reply.detail == "agent-outdated" => {
+            Err(ToolError::new(MCP_ERR_AGENT, "agent-outdated", AGENT_OUTDATED)
+                .with_agent_outcome("refused", reply.os_err))
+        }
         GuestAgentOutcome::Refused => Err(ToolError::new(
             MCP_ERR_AGENT,
             "refused",

@@ -2630,6 +2630,77 @@ mod tests {
     }
 
     #[test]
+    fn status_says_whether_the_guest_agent_needs_an_update() {
+        let ask = json!({ "include": ["guest_agent"] });
+        let reply = |outcome: &str, detail: &str, result: Value| -> GuestAgentReply {
+            serde_json::from_value(json!({
+                "ok": outcome == "ok", "trust": "guest-cooperative", "outcome": outcome,
+                "detail": detail, "result": result,
+            }))
+            .unwrap()
+        };
+        // Only `observe_ui` is granted: asking about the agent needs no `agent_verbs`.
+        let mut mac = observer();
+        let got = mac.call("get_vm_status", &ask);
+        assert_eq!(got["result"]["structuredContent"]["guest_agent"]["state"], "not-armed", "{got}");
+        assert!(mac.vm(|vm| vm.agent_requests.is_empty()));
+
+        let set = |mac: &ControlOnly, reply: GuestAgentReply| {
+            let mut vms = mac.backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.summary.guest_agent_armed = true;
+            vm.agent_replies.push_back(reply);
+        };
+        let four = json!(["open", "quit", "activate", "list_finder_windows"]);
+        for (reported, verbs, state) in [
+            (false, four.clone(), "outdated"),
+            (true, four.clone(), "current"),
+            (true, json!(["open", "quit"]), "outdated"),
+            (true, json!(["open", "quit", "activate", "list_finder_windows", "later"]), "current"),
+        ] {
+            set(&mac, reply("ok", "ok", json!({ "reported": reported, "verbs": verbs })));
+            let got = mac.call("get_vm_status", &ask);
+            let agent = &got["result"]["structuredContent"]["guest_agent"];
+            assert_eq!(agent["state"], state, "{got}");
+            assert_eq!(agent["verbs"], verbs);
+            assert_eq!(agent["trust"], "guest-cooperative");
+            let says_how = agent["message"].as_str().is_some_and(|m| m.contains("Setup Agent"));
+            assert_eq!(says_how, state == "outdated", "{got}");
+        }
+        assert!(mac.vm(|vm| vm.agent_requests.iter().all(|r| r.verb == "agent_info")));
+
+        set(&mac, reply("agent-absent", "no poll", Value::Null));
+        let got = mac.call("get_vm_status", &ask);
+        assert_eq!(got["result"]["structuredContent"]["guest_agent"]["state"], "absent", "{got}");
+
+        // No answer must not pass for a healthy or an old agent.
+        for bad in [reply("refused", "unlisted verb", Value::Null), reply("ok", "ok", json!({}))] {
+            set(&mac, bad);
+            let got = mac.call("get_vm_status", &ask);
+            assert!(got["error"].is_object(), "{got}");
+        }
+    }
+
+    #[test]
+    fn a_verb_the_agent_lacks_says_to_update_guest_tools() {
+        let mut mac = ControlOnly::new(|vm| {
+            vm.summary.guest_agent_armed = true;
+            vm.agent_replies.push_back(
+                serde_json::from_value(json!({
+                    "ok": false, "trust": "guest-cooperative", "outcome": "refused",
+                    "detail": "agent-outdated",
+                }))
+                .unwrap(),
+            );
+        });
+        mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
+        let got = mac.call("agent_quit", &json!({ "name": "SimpleText" }));
+        assert_eq!(got["error"]["data"]["reason"], "agent-outdated", "{got}");
+        assert_eq!(got["error"]["data"]["outcome"], "refused");
+        assert!(got["error"]["message"].as_str().unwrap().contains("Update Guest Tools"), "{got}");
+    }
+
+    #[test]
     fn a_pointer_call_moves_or_clicks_but_never_both() {
         let mut mac = ControlOnly::new(|_| {});
         for bad in [

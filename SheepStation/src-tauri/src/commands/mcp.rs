@@ -297,7 +297,9 @@ impl McpBackend for AppMcpBackend {
         vm_id: &str,
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError> {
-        self.input_observer_ready(vm_id)?;
+        if request.reaches_guest() {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::agent_request_for_dir(&vm::vm_dir_for(vm_id), request)
     }
 

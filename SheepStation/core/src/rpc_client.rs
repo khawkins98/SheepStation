@@ -534,6 +534,17 @@ impl GuestAgentRequest {
         }
     }
 
+    /// Which verbs the Guest Agent says it supports. The engine answers from the agent's last
+    /// poll, so nothing is sent into the guest and no rate limit applies.
+    pub fn agent_info() -> Self {
+        Self { verb: "agent_info".to_string(), nonce: None, timeout_ms: None, args: None }
+    }
+
+    /// Whether the guest does anything for this request.
+    pub fn reaches_guest(&self) -> bool {
+        self.verb != "agent_info"
+    }
+
     pub fn list_finder_windows(max_windows: Option<u8>) -> Self {
         let args = max_windows.map(|m| {
             let mut map = serde_json::Map::new();
