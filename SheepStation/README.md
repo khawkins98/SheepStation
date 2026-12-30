@@ -808,14 +808,14 @@ explicit consent.
   pauses client control. After **Pause** or **Stop Control**, clients cannot type, click, run Guest
   Agent actions, capture the screen or change the Mac's state (snapshot, restart, shut down) until
   you click **Resume**, even if they reconnect. They can still read window and menu structure if you
-  allowed that.
+  allowed that, but not wait for changes to it.
 - **Audit log and revocation:** **SheepStation → Settings… → Automation (MCP)** logs every tool
   call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
   Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation
   (MCP)** off disconnects active sessions immediately. Revoking one permission stops any work using it.
 - **Turning automation on while a Mac is running:** Screenshots, input and most other host-side
   tools work immediately. **SheepStation Agent** actions, the process list (`process_list`) and
-  foreground window details (`ui_snapshot`) need settings that are applied when the Mac starts. Choose
+  foreground window details (`ui_snapshot`, `wait_for` and `verify`) need settings that are applied when the Mac starts. Choose
   **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
   process keeps running.
 - **Moving files:** MCP has no file tools. Use **Mac Settings → Shared Folders** and put files in the
