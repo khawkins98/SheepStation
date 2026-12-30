@@ -53,7 +53,6 @@ from sse2e.driver import UiDriver  # noqa: E402
 PROFILE = "newworld-native-product-v0228"
 RTC_EPOCH_PIN = "3879103029"  # Thu 2026-12-03 00:37:09 (avoids Sat 18:07 SU stall)
 DEFAULT_SYSTEM = Path("/Users/Shared/macemu/macos922-import-source.dsk")
-DEFAULT_ARTIFACTS = Path("/Users/Shared/macemu/dumps/os332-wave1-20261230/ss-330")
 POWERDOWN = "[CUDA] authentic guest POWERDOWN acknowledged"
 
 
@@ -441,8 +440,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--system", type=Path, default=DEFAULT_SYSTEM)
     parser.add_argument("--sheepcount-bin", type=Path, default=None)
-    parser.add_argument("--artifacts", type=Path, default=DEFAULT_ARTIFACTS)
-    return run_trial(parser.parse_args())
+    parser.add_argument("--artifacts", type=Path, default=None)
+    args = parser.parse_args()
+    if args.artifacts is None:
+        from sheeplib.dumps import dumps_root
+
+        args.artifacts = dumps_root() / "os332-wave1-20261230" / "ss-330"
+    return run_trial(args)
 
 
 if __name__ == "__main__":
