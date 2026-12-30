@@ -1,0 +1,1181 @@
+{
+"contract_id": "ui-lookup-contract-v1",
+"snapshots": {
+"dialog": {
+ "schemaVersion": 1,
+ "screen": {
+  "width": 800,
+  "height": 600,
+  "depth": 32
+ },
+ "menuBar": {
+  "height": 20,
+  "lastRight": 140,
+  "menus": [
+   {
+    "id": 2,
+    "menuLeft": 20,
+    "menuWidth": 110,
+    "menuHeight": 72,
+    "menuTitleRight": 60,
+    "enabled": true,
+    "title": "File",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "New Folder",
+      "cmdKey": "N"
+     },
+     {
+      "index": 2,
+      "enabled": true,
+      "text": "-"
+     },
+     {
+      "index": 3,
+      "enabled": true,
+      "text": "Open",
+      "cmdKey": "O"
+     },
+     {
+      "index": 4,
+      "enabled": true,
+      "text": "Open Recent",
+      "submenu": 200
+     },
+     {
+      "index": 5,
+      "enabled": false,
+      "text": "Print"
+     },
+     {
+      "index": 6,
+      "enabled": true,
+      "text": "\u0000\u0000AirPort"
+     },
+     {
+      "index": 7,
+      "enabled": true,
+      "text": "Twin"
+     },
+     {
+      "index": 8,
+      "enabled": true,
+      "text": "Twin "
+     },
+     {
+      "index": 9,
+      "enabled": true,
+      "text": "Locked",
+      "submenu": 202
+     },
+     {
+      "index": 10,
+      "enabled": true,
+      "text": "Lost",
+      "submenu": 203
+     }
+    ]
+   },
+   {
+    "id": 3,
+    "menuLeft": 60,
+    "menuWidth": 110,
+    "menuHeight": 72,
+    "menuTitleRight": 100,
+    "enabled": false,
+    "title": "Edit",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Undo"
+     }
+    ]
+   }
+  ],
+  "submenus": [
+   {
+    "id": 200,
+    "menuWidth": 120,
+    "menuHeight": 90,
+    "enabled": true,
+    "title": "Open Recent",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Letter"
+     },
+     {
+      "index": 2,
+      "enabled": true,
+      "text": "-"
+     },
+     {
+      "index": 3,
+      "enabled": true,
+      "text": "Notes"
+     },
+     {
+      "index": 4,
+      "enabled": false,
+      "text": "Old"
+     },
+     {
+      "index": 5,
+      "enabled": true,
+      "text": "More",
+      "submenu": 201
+     }
+    ]
+   },
+   {
+    "id": 202,
+    "menuWidth": 120,
+    "menuHeight": 26,
+    "enabled": false,
+    "title": "Locked",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Letter"
+     }
+    ]
+   }
+  ]
+ },
+ "modalActive": true,
+ "frontWindowIndex": 0,
+ "windows": [
+  {
+   "index": 0,
+   "ptr": "0x00100000",
+   "title": "Save As",
+   "windowClass": "dialog",
+   "modality": "modal",
+   "isDialog": true,
+   "active": true,
+   "visible": true,
+   "collapsed": false,
+   "contentBounds": {
+    "left": 200,
+    "top": 200,
+    "right": 600,
+    "bottom": 460
+   },
+   "structBounds": {
+    "left": 194,
+    "top": 180,
+    "right": 606,
+    "bottom": 466
+   },
+   "items": [
+    {
+     "index": 1,
+     "type": "button",
+     "rect": {
+      "left": 16600,
+      "top": 220,
+      "right": 16680,
+      "bottom": 240
+     },
+     "enabled": true,
+     "text": "Replace",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": true,
+     "onScreen": false,
+     "actionable": false
+    },
+    {
+     "index": 2,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 220,
+      "right": 290,
+      "bottom": 240
+     },
+     "enabled": true,
+     "text": "Save",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true,
+     "default": true
+    },
+    {
+     "index": 3,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 250,
+      "right": 290,
+      "bottom": 270
+     },
+     "enabled": true,
+     "text": "Cancel",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 4,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 280,
+      "right": 290,
+      "bottom": 300
+     },
+     "enabled": true,
+     "text": "Eject",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": false
+    },
+    {
+     "index": 5,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 310,
+      "right": 290,
+      "bottom": 330
+     },
+     "enabled": true,
+     "text": "Replace",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 6,
+     "type": "checkbox",
+     "rect": {
+      "left": 210,
+      "top": 340,
+      "right": 290,
+      "bottom": 360
+     },
+     "enabled": true,
+     "text": "Stationery",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 7,
+     "type": "staticText",
+     "rect": {
+      "left": 210,
+      "top": 370,
+      "right": 290,
+      "bottom": 390
+     },
+     "enabled": true,
+     "text": "Save as:",
+     "hidden": false,
+     "actionable": null
+    },
+    {
+     "index": 8,
+     "type": "popupMenu",
+     "rect": {
+      "left": 300,
+      "top": 300,
+      "right": 420,
+      "bottom": 320
+     },
+     "enabled": true,
+     "text": "Plain Text",
+     "popup": {
+      "state": "available",
+      "menuID": 108,
+      "selectedIndex": 1,
+      "selectedLabel": "Plain Text",
+      "menuWidth": 120,
+      "menuHeight": 100,
+      "items": [
+       {
+        "index": 1,
+        "label": "Plain Text",
+        "enabled": true
+       },
+       {
+        "index": 2,
+        "label": "-",
+        "enabled": false
+       },
+       {
+        "index": 3,
+        "label": "Rich Text",
+        "enabled": true
+       },
+       {
+        "index": 4,
+        "label": "Locked",
+        "enabled": false
+       },
+       {
+        "index": 5,
+        "label": "Twin",
+        "enabled": true
+       },
+       {
+        "index": 6,
+        "label": "Twin",
+        "enabled": true
+       }
+      ]
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 9,
+     "type": "popupMenu",
+     "rect": {
+      "left": 300,
+      "top": 400,
+      "right": 420,
+      "bottom": 420
+     },
+     "enabled": true,
+     "text": "Low",
+     "popup": {
+      "state": "available",
+      "menuID": 109,
+      "selectedIndex": 1,
+      "selectedLabel": "Low",
+      "menuWidth": 120,
+      "menuHeight": 44,
+      "items": [
+       {
+        "index": 1,
+        "label": "Low",
+        "enabled": true
+       },
+       {
+        "index": 2,
+        "label": "High",
+        "enabled": true
+       }
+      ]
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    }
+   ]
+  },
+  {
+   "index": 1,
+   "ptr": "0x00100001",
+   "title": "Behind",
+   "windowClass": "dialog",
+   "modality": "none",
+   "isDialog": true,
+   "active": false,
+   "visible": true,
+   "collapsed": false,
+   "contentBounds": {
+    "left": 200,
+    "top": 200,
+    "right": 600,
+    "bottom": 460
+   },
+   "structBounds": {
+    "left": 194,
+    "top": 180,
+    "right": 606,
+    "bottom": 466
+   },
+   "items": [
+    {
+     "index": 1,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 220,
+      "right": 290,
+      "bottom": 240
+     },
+     "enabled": true,
+     "text": "Continue",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    }
+   ]
+  }
+ ]
+},
+"one-popup": {
+ "schemaVersion": 1,
+ "screen": {
+  "width": 800,
+  "height": 600,
+  "depth": 32
+ },
+ "menuBar": {
+  "height": 20,
+  "lastRight": 140,
+  "menus": [
+   {
+    "id": 2,
+    "menuLeft": 20,
+    "menuWidth": 110,
+    "menuHeight": 72,
+    "menuTitleRight": 60,
+    "enabled": true,
+    "title": "File",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "New Folder",
+      "cmdKey": "N"
+     },
+     {
+      "index": 2,
+      "enabled": true,
+      "text": "-"
+     },
+     {
+      "index": 3,
+      "enabled": true,
+      "text": "Open",
+      "cmdKey": "O"
+     },
+     {
+      "index": 4,
+      "enabled": true,
+      "text": "Open Recent",
+      "submenu": 200
+     },
+     {
+      "index": 5,
+      "enabled": false,
+      "text": "Print"
+     },
+     {
+      "index": 6,
+      "enabled": true,
+      "text": "\u0000\u0000AirPort"
+     },
+     {
+      "index": 7,
+      "enabled": true,
+      "text": "Twin"
+     },
+     {
+      "index": 8,
+      "enabled": true,
+      "text": "Twin "
+     },
+     {
+      "index": 9,
+      "enabled": true,
+      "text": "Locked",
+      "submenu": 202
+     },
+     {
+      "index": 10,
+      "enabled": true,
+      "text": "Lost",
+      "submenu": 203
+     }
+    ]
+   },
+   {
+    "id": 3,
+    "menuLeft": 60,
+    "menuWidth": 110,
+    "menuHeight": 72,
+    "menuTitleRight": 100,
+    "enabled": false,
+    "title": "Edit",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Undo"
+     }
+    ]
+   }
+  ],
+  "submenus": [
+   {
+    "id": 200,
+    "menuWidth": 120,
+    "menuHeight": 90,
+    "enabled": true,
+    "title": "Open Recent",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Letter"
+     },
+     {
+      "index": 2,
+      "enabled": true,
+      "text": "-"
+     },
+     {
+      "index": 3,
+      "enabled": true,
+      "text": "Notes"
+     },
+     {
+      "index": 4,
+      "enabled": false,
+      "text": "Old"
+     },
+     {
+      "index": 5,
+      "enabled": true,
+      "text": "More",
+      "submenu": 201
+     }
+    ]
+   },
+   {
+    "id": 202,
+    "menuWidth": 120,
+    "menuHeight": 26,
+    "enabled": false,
+    "title": "Locked",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Letter"
+     }
+    ]
+   }
+  ]
+ },
+ "modalActive": false,
+ "frontWindowIndex": 0,
+ "windows": [
+  {
+   "index": 0,
+   "ptr": "0x00100000",
+   "title": "Options",
+   "windowClass": "dialog",
+   "modality": "modal",
+   "isDialog": true,
+   "active": true,
+   "visible": true,
+   "collapsed": false,
+   "contentBounds": {
+    "left": 200,
+    "top": 200,
+    "right": 600,
+    "bottom": 460
+   },
+   "structBounds": {
+    "left": 194,
+    "top": 180,
+    "right": 606,
+    "bottom": 466
+   },
+   "items": [
+    {
+     "index": 1,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 220,
+      "right": 290,
+      "bottom": 240
+     },
+     "enabled": true,
+     "text": "OK",
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 8,
+     "type": "popupMenu",
+     "rect": {
+      "left": 300,
+      "top": 300,
+      "right": 420,
+      "bottom": 320
+     },
+     "enabled": true,
+     "text": "Plain Text",
+     "popup": {
+      "state": "available",
+      "menuID": 108,
+      "selectedIndex": 1,
+      "selectedLabel": "Plain Text",
+      "menuWidth": 120,
+      "menuHeight": 100,
+      "items": [
+       {
+        "index": 1,
+        "label": "Plain Text",
+        "enabled": true
+       },
+       {
+        "index": 2,
+        "label": "-",
+        "enabled": false
+       },
+       {
+        "index": 3,
+        "label": "Rich Text",
+        "enabled": true
+       },
+       {
+        "index": 4,
+        "label": "Locked",
+        "enabled": false
+       },
+       {
+        "index": 5,
+        "label": "Twin",
+        "enabled": true
+       },
+       {
+        "index": 6,
+        "label": "Twin",
+        "enabled": true
+       }
+      ]
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    }
+   ]
+  }
+ ]
+},
+"modal-in-the-way": {
+ "schemaVersion": 1,
+ "screen": {
+  "width": 800,
+  "height": 600,
+  "depth": 32
+ },
+ "menuBar": {
+  "height": 20,
+  "lastRight": 140,
+  "menus": [
+   {
+    "id": 2,
+    "menuLeft": 20,
+    "menuWidth": 110,
+    "menuHeight": 72,
+    "menuTitleRight": 60,
+    "enabled": true,
+    "title": "File",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "New Folder",
+      "cmdKey": "N"
+     },
+     {
+      "index": 2,
+      "enabled": true,
+      "text": "-"
+     },
+     {
+      "index": 3,
+      "enabled": true,
+      "text": "Open",
+      "cmdKey": "O"
+     },
+     {
+      "index": 4,
+      "enabled": true,
+      "text": "Open Recent",
+      "submenu": 200
+     },
+     {
+      "index": 5,
+      "enabled": false,
+      "text": "Print"
+     },
+     {
+      "index": 6,
+      "enabled": true,
+      "text": "\u0000\u0000AirPort"
+     },
+     {
+      "index": 7,
+      "enabled": true,
+      "text": "Twin"
+     },
+     {
+      "index": 8,
+      "enabled": true,
+      "text": "Twin "
+     },
+     {
+      "index": 9,
+      "enabled": true,
+      "text": "Locked",
+      "submenu": 202
+     },
+     {
+      "index": 10,
+      "enabled": true,
+      "text": "Lost",
+      "submenu": 203
+     }
+    ]
+   },
+   {
+    "id": 3,
+    "menuLeft": 60,
+    "menuWidth": 110,
+    "menuHeight": 72,
+    "menuTitleRight": 100,
+    "enabled": false,
+    "title": "Edit",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Undo"
+     }
+    ]
+   }
+  ],
+  "submenus": [
+   {
+    "id": 200,
+    "menuWidth": 120,
+    "menuHeight": 90,
+    "enabled": true,
+    "title": "Open Recent",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Letter"
+     },
+     {
+      "index": 2,
+      "enabled": true,
+      "text": "-"
+     },
+     {
+      "index": 3,
+      "enabled": true,
+      "text": "Notes"
+     },
+     {
+      "index": 4,
+      "enabled": false,
+      "text": "Old"
+     },
+     {
+      "index": 5,
+      "enabled": true,
+      "text": "More",
+      "submenu": 201
+     }
+    ]
+   },
+   {
+    "id": 202,
+    "menuWidth": 120,
+    "menuHeight": 26,
+    "enabled": false,
+    "title": "Locked",
+    "items": [
+     {
+      "index": 1,
+      "enabled": true,
+      "text": "Letter"
+     }
+    ]
+   }
+  ]
+ },
+ "modalActive": true,
+ "frontWindowIndex": 1,
+ "windows": [
+  {
+   "index": 0,
+   "ptr": "0x00100000",
+   "title": "Save As",
+   "windowClass": "dialog",
+   "modality": "modal",
+   "isDialog": true,
+   "active": true,
+   "visible": true,
+   "collapsed": false,
+   "contentBounds": {
+    "left": 200,
+    "top": 200,
+    "right": 600,
+    "bottom": 460
+   },
+   "structBounds": {
+    "left": 194,
+    "top": 180,
+    "right": 606,
+    "bottom": 466
+   },
+   "items": [
+    {
+     "index": 1,
+     "type": "button",
+     "rect": {
+      "left": 16600,
+      "top": 220,
+      "right": 16680,
+      "bottom": 240
+     },
+     "enabled": true,
+     "text": "Replace",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": true,
+     "onScreen": false,
+     "actionable": false
+    },
+    {
+     "index": 2,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 220,
+      "right": 290,
+      "bottom": 240
+     },
+     "enabled": true,
+     "text": "Save",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true,
+     "default": true
+    },
+    {
+     "index": 3,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 250,
+      "right": 290,
+      "bottom": 270
+     },
+     "enabled": true,
+     "text": "Cancel",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 4,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 280,
+      "right": 290,
+      "bottom": 300
+     },
+     "enabled": true,
+     "text": "Eject",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": false
+    },
+    {
+     "index": 5,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 310,
+      "right": 290,
+      "bottom": 330
+     },
+     "enabled": true,
+     "text": "Replace",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 6,
+     "type": "checkbox",
+     "rect": {
+      "left": 210,
+      "top": 340,
+      "right": 290,
+      "bottom": 360
+     },
+     "enabled": true,
+     "text": "Stationery",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 7,
+     "type": "staticText",
+     "rect": {
+      "left": 210,
+      "top": 370,
+      "right": 290,
+      "bottom": 390
+     },
+     "enabled": true,
+     "text": "Save as:",
+     "hidden": false,
+     "actionable": null
+    },
+    {
+     "index": 8,
+     "type": "popupMenu",
+     "rect": {
+      "left": 300,
+      "top": 300,
+      "right": 420,
+      "bottom": 320
+     },
+     "enabled": true,
+     "text": "Plain Text",
+     "popup": {
+      "state": "available",
+      "menuID": 108,
+      "selectedIndex": 1,
+      "selectedLabel": "Plain Text",
+      "menuWidth": 120,
+      "menuHeight": 100,
+      "items": [
+       {
+        "index": 1,
+        "label": "Plain Text",
+        "enabled": true
+       },
+       {
+        "index": 2,
+        "label": "-",
+        "enabled": false
+       },
+       {
+        "index": 3,
+        "label": "Rich Text",
+        "enabled": true
+       },
+       {
+        "index": 4,
+        "label": "Locked",
+        "enabled": false
+       },
+       {
+        "index": 5,
+        "label": "Twin",
+        "enabled": true
+       },
+       {
+        "index": 6,
+        "label": "Twin",
+        "enabled": true
+       }
+      ]
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    },
+    {
+     "index": 9,
+     "type": "popupMenu",
+     "rect": {
+      "left": 300,
+      "top": 400,
+      "right": 420,
+      "bottom": 420
+     },
+     "enabled": true,
+     "text": "Low",
+     "popup": {
+      "state": "available",
+      "menuID": 109,
+      "selectedIndex": 1,
+      "selectedLabel": "Low",
+      "menuWidth": 120,
+      "menuHeight": 44,
+      "items": [
+       {
+        "index": 1,
+        "label": "Low",
+        "enabled": true
+       },
+       {
+        "index": 2,
+        "label": "High",
+        "enabled": true
+       }
+      ]
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    }
+   ]
+  },
+  {
+   "index": 1,
+   "ptr": "0x00100001",
+   "title": "Behind",
+   "windowClass": "dialog",
+   "modality": "none",
+   "isDialog": true,
+   "active": false,
+   "visible": true,
+   "collapsed": false,
+   "contentBounds": {
+    "left": 200,
+    "top": 200,
+    "right": 600,
+    "bottom": 460
+   },
+   "structBounds": {
+    "left": 194,
+    "top": 180,
+    "right": 606,
+    "bottom": 466
+   },
+   "items": [
+    {
+     "index": 1,
+     "type": "button",
+     "rect": {
+      "left": 210,
+      "top": 220,
+      "right": 290,
+      "bottom": 240
+     },
+     "enabled": true,
+     "text": "Continue",
+     "popup": {
+      "state": "unavailable",
+      "reason": "wild-data-handle"
+     },
+     "liveState": "live",
+     "hidden": false,
+     "onScreen": true,
+     "actionable": true
+    }
+   ]
+  }
+ ]
+}
+},
+"cases": [
+{"name": "menu item", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Open", "expect": {"row": 2}},
+{"name": "leading NULs", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "AirPort", "expect": {"row": 5}},
+{"name": "submenu parent", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Open Recent", "expect": null},
+{"name": "disabled item", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Print", "expect": null},
+{"name": "duplicate items after trimming", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Twin  ", "expect": null},
+{"name": "missing item", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Quit", "expect": null},
+{"name": "disabled menu", "find": "menu_item", "snapshot": "dialog", "menu": "Edit", "item": "Undo", "expect": null},
+{"name": "missing menu", "find": "menu_item", "snapshot": "dialog", "menu": "View", "item": "Open", "expect": null},
+{"name": "submenu item", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Open Recent", "submenu_item": "Letter", "expect": {"row": 0}},
+{"name": "submenu item below a separator", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Open Recent", "submenu_item": "Notes", "expect": {"row": 2}},
+{"name": "disabled submenu item", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Open Recent", "submenu_item": "Old", "expect": null},
+{"name": "missing submenu item", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Open Recent", "submenu_item": "Memo", "expect": null},
+{"name": "item without a submenu", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Open", "submenu_item": "Letter", "expect": null},
+{"name": "disabled submenu", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Locked", "submenu_item": "Letter", "expect": null},
+{"name": "submenu not in the menu list", "find": "menu_item", "snapshot": "dialog", "menu": "File", "item": "Lost", "submenu_item": "Letter", "expect": null},
+{"name": "only pop-up", "find": "popup", "snapshot": "one-popup", "choice": "Rich Text", "expect": {"control": 8, "row": 2}},
+{"name": "choice already selected", "find": "popup", "snapshot": "one-popup", "choice": "Plain Text", "expect": {"control": 8, "row": 0}},
+{"name": "disabled choice", "find": "popup", "snapshot": "one-popup", "choice": "Locked", "expect": null},
+{"name": "duplicate choices", "find": "popup", "snapshot": "one-popup", "choice": "Twin", "expect": null},
+{"name": "missing choice", "find": "popup", "snapshot": "one-popup", "choice": "PDF", "expect": null},
+{"name": "several pop-ups", "find": "popup", "snapshot": "dialog", "choice": "High", "expect": null},
+{"name": "pop-up by current value", "find": "popup", "snapshot": "dialog", "choice": "High", "current": "Low", "expect": {"control": 9, "row": 1}},
+{"name": "no pop-up with that value", "find": "popup", "snapshot": "dialog", "choice": "High", "current": "Medium", "expect": null},
+{"name": "button", "find": "control", "snapshot": "dialog", "text": "Save", "expect": {"control": 2}},
+{"name": "checkbox", "find": "control", "snapshot": "dialog", "text": "Stationery", "expect": {"control": 6}},
+{"name": "hidden double", "find": "control", "snapshot": "dialog", "text": "Replace", "expect": {"control": 5}},
+{"name": "dimmed button", "find": "control", "snapshot": "dialog", "text": "Eject", "expect": null},
+{"name": "missing button", "find": "control", "snapshot": "dialog", "text": "Print", "expect": null},
+{"name": "static text", "find": "control", "snapshot": "dialog", "text": "Save as:", "expect": null},
+{"name": "window behind a modal dialog", "find": "control", "snapshot": "modal-in-the-way", "text": "Continue", "expect": null}
+]
+}
