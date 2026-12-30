@@ -1721,18 +1721,18 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		if (!parsed_ok) {
 			return format_rpc_reply(false, echo_nonce, "refused", false, 0, "", parse_err);
 		}
-		/* Before agent-absent: an agent stuck in the old request does not poll either. */
+		/* Both busy cases come before agent-absent: a working agent does not poll either. */
 		if (g_bridge.unconfirmed_stop) {
 			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
 			                        "an earlier request may still be running in Mac OS 9; try again shortly");
 		}
-		if (!agent_seen_recently_locked(now_ms)) {
-			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "",
-			                        "no guest agent poll observed in current boot generation");
-		}
 		if (g_bridge.state != BridgeState::MailboxState::Idle) {
 			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
 			                        "another guest agent request is already in flight");
+		}
+		if (!agent_seen_recently_locked(now_ms)) {
+			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "",
+			                        "no guest agent poll observed in current boot generation");
 		}
 
 		const uint32_t seq = g_bridge.next_seq++;

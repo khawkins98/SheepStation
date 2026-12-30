@@ -1086,6 +1086,7 @@ void test_check_deadline_and_heartbeat() {
 	rig.clk.now_ms += 5500; /* longer than a heartbeat */
 	assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] == left - 5500u);
 	assert(has(rig.rpc("{\"verb\":\"agent_info\"}"), "\"ok\":true"));
+	assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-busy\""));
 	rig.clk.now_ms += left - 5500;
 	assert(rig.check() == NS_GA_RESULT_STOP);
 	assert(rig.more(0) == NS_GA_RESULT_STOP);
