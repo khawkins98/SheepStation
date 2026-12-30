@@ -1598,6 +1598,26 @@ mod tests {
         [r["effect"].as_str().unwrap(), r["evidence"].as_str().unwrap()]
     }
 
+    /// A tool added without a permission, or missing from the permission table, fails here.
+    #[test]
+    fn every_tool_but_list_macs_needs_permission() {
+        let mut mac = ControlOnly::new(|_| {});
+        mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
+        for cap in [McpCapability::ObserveUi, McpCapability::ShareScreen, McpCapability::ControlInput,
+                    McpCapability::AgentVerbs, McpCapability::Lifecycle] {
+            mac.decide(cap, ConsentDecision::DenySession);
+        }
+        let payload = list_tools_payload();
+        for tool in payload["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let reason = mac.call(name, &json!({}))["error"]["data"]["reason"].clone();
+            let expected = if name == "list_macs" { Value::Null } else { json!("consent-denied") };
+            assert_eq!(reason, expected, "{name}");
+        }
+        assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor, vm.ui_snapshot_calls,
+            vm.restart_calls + vm.shutdown_calls, vm.agent_requests.len())), (0, (100, 100), 0, 0, 0));
+    }
+
     #[test]
     fn verify_without_permission_to_observe_presses_nothing() {
         for (tool, args) in verifying_calls() {
