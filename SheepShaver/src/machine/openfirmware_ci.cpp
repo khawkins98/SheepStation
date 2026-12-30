@@ -556,6 +556,18 @@ static const uint8_t REG_GPIO[8]     = {0xF3,0x00,0x00,0x50, 0,0,0,0x30};  /* (0
 static const uint8_t GPIO_ADDR[4]    = {0xF3,0x00,0x00,0x50};
 static const uint8_t GPIO1_ADDR[4]   = {0xF3,0x00,0x00,0x59};
 static const uint8_t REG_GPIO1[4]    = {0,0,0,9};
+/* #329 Core99 UniNorth host bridge (0xF8000000, 16 MiB window) and KeyLargo
+ * CPU/timebase/interrupt GPIO offsets relative to mac-io (0xF3000000), from
+ * Linux arch/powerpc/include/asm/{keylargo.h,uninorth.h} and feature.c/smp.c:
+ *   soft-reset CPU0 = 0x5b (KEYLARGO_GPIO_EXTINT_0 + 0x03)
+ *   timebase-enable = 0x73 (KEYLARGO_GPIO_0 + 0x09)
+ *   cpu-interrupt-enable = 0x74 (KEYLARGO_GPIO_0 + 0x0a)
+ *   UNI_N_VERSION_10A = 7. */
+static const uint8_t REG_UNINORTH[8] = {0xF8,0,0,0, 0x01,0,0,0};
+static const uint32_t kCore99GpioSoftResetCpu0   = 0x5bu;
+static const uint32_t kCore99GpioTimebaseEnable  = 0x73u;
+static const uint32_t kCore99GpioCpuIntEnable    = 0x74u;
+static const uint32_t kCore99UniNorthDeviceRev   = 7u;
 static const uint8_t PMU_VERSION_KL[4] = {0x00,0xd0,0x74,0x0c};
 static const uint8_t KBD_FN_KEYS[4]  = {0xff,0xf0,0x00,0x00};
 static const uint8_t BACKLIGHT_REG[4] = {0,0,0xf3,0x00};
@@ -2115,6 +2127,7 @@ static void disk_serve_selftest(void)
 
 static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bool raw_nvram = false)
 {
+	const bool core99_g4 = MachineExperimentalCore99G4Enabled();
 	of_ci_context *ctx = (of_ci_context *)calloc(1, sizeof(*ctx));
 	ctx->next_phandle = 1; /* 0 reserved as OF_INVALID_PHANDLE */
 
@@ -2281,6 +2294,8 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		/* lwarx/stwcx. reservation granule = one 32-byte cache line. */
 		node_add_cell32(cpu0, "reservation-granule-size", 32);
 	}
+	if (core99_g4)
+		node_add_str(cpu0, "state", "running");
 
 	/* l2-cache node (#212, CLOSED 2026-07-11 -- was DEFERRED, now sourced).
 	 *
@@ -2602,8 +2617,9 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 	if (ofci_adb_on())
 		node_add_cells(escc, "AAPL,address", ESCC_ADDR, 4);   /* 0xF3012000 */
 
+	struct of_node *gpio = NULL;
 	if (is_laptop) {
-		struct of_node *gpio = node_add_child(macio, node_new(ctx, "gpio@50"));
+		gpio = node_add_child(macio, node_new(ctx, "gpio@50"));
 		node_add_str(gpio, "name", "gpio");
 		node_add_str(gpio, "device_type", "gpio");
 		node_add_str(gpio, "compatible", "mac-io-gpio");
@@ -2711,6 +2727,20 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 			attach_parcel_pef_props(bl, "backlight", "backlight",
 			                        "driver,AAPL,MacOS,PowerPC", true);
 	} else {
+	if (core99_g4) {
+		/* Desktop Core99 shares KeyLargo's mac-io-gpio bank for CPU reset,
+		 * timebase-enable, and CPU interrupt-enable lines. Omit laptop-only
+		 * extint-gpio1 / PMU nodes here. */
+		gpio = node_add_child(macio, node_new(ctx, "gpio@50"));
+		node_add_str(gpio, "name", "gpio");
+		node_add_str(gpio, "device_type", "gpio");
+		node_add_str(gpio, "compatible", "mac-io-gpio");
+		node_add_cells(gpio, "reg", REG_GPIO, 8);
+		node_add_cells(gpio, "AAPL,address", GPIO_ADDR, 4);
+		node_add_cells(gpio, "#address-cells", CELL_ONE, 4);
+		node_add_cells(gpio, "#size-cells", CELL_ZERO_PLACEHOLDER(), 4);
+		node_add_prop(gpio, "built-in", "", 0, false);
+	}
 	struct of_node *cuda = node_add_child(macio, node_new(ctx, "via-cuda@16000"));
 	node_add_str(cuda, "name", "via-cuda");
 	node_add_str(cuda, "device_type", "via-cuda");
@@ -3932,6 +3962,34 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 			of_ihandle ih_pic = ihandle_open(ctx, pic);
 			node_add_ihandle(chosen, "interrupt-controller", ih_pic);
 		}
+	}
+
+	if (core99_g4) {
+		if (gpio)
+			node_add_cell32(cpu0, "gpio-parent", gpio->phandle);
+		node_add_cell32(cpu0, "soft-reset", kCore99GpioSoftResetCpu0);
+		node_add_cell32(cpu0, "timebase-enable", kCore99GpioTimebaseEnable);
+		node_add_cell32(cpu0, "cpu-interrupt-enable", kCore99GpioCpuIntEnable);
+
+		struct of_node *unin = node_add_child(root, node_new(ctx, "uni-n@f8000000"));
+		node_add_str(unin, "name", "uni-n");
+		node_add_str(unin, "device_type", "memory-controller");
+		node_add_str(unin, "compatible", "uni-north");
+		node_add_str(unin, "model", "AAPL,UniNorth");
+		node_add_cells(unin, "reg", REG_UNINORTH, sizeof(REG_UNINORTH));
+		node_add_cells(unin, "#address-cells", CELL_ONE, 4);
+		node_add_cells(unin, "#size-cells", CELL_ONE, 4);
+		node_add_cell32(unin, "device-rev", kCore99UniNorthDeviceRev);
+		node_add_str(aliases, "uni-n", "/uni-n@f8000000");
+
+		fprintf(stderr, "[OFCI-CORE99-G4] published /uni-n@f8000000 (rev=%u) + "
+		        "cpu0{state=running,gpio-parent=0x%x,soft-reset=0x%x,"
+		        "timebase-enable=0x%x,cpu-interrupt-enable=0x%x} + mac-io/gpio@50\n",
+		        kCore99UniNorthDeviceRev,
+		        gpio ? (unsigned)gpio->phandle : 0u,
+		        kCore99GpioSoftResetCpu0,
+		        kCore99GpioTimebaseEnable,
+		        kCore99GpioCpuIntEnable);
 	}
 
 	disk_serve_selftest();   /* #194 L1 gate; self-guards on NS_M18_DISK_SELFTEST */

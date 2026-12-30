@@ -1262,6 +1262,213 @@ int main()
 		unsetenv("NS_EXPERIMENTAL_TAU_TEMP_C");
 	}
 
+	// --- #329: Double-gated single-CPU Core99 G4 lab switch ---
+	{
+		struct LocalEnv { const char *k; const char *v; };
+		auto lookup_list = [](const char *name, void *opaque) -> const char * {
+			const LocalEnv *items = (const LocalEnv *)opaque;
+			for (int i = 0; items[i].k; ++i)
+				if (strcmp(items[i].k, name) == 0)
+					return items[i].v;
+			return NULL;
+		};
+		const char *w = NULL;
+
+		// Default-off across paravirtual, newworld (faithful/enhanced), and newclassic.
+		for (const char *prof : { "paravirtual", "newworld", "newclassic" }) {
+			const LocalEnv empty_env[] = { {NULL, NULL} };
+			MachineConfigInputs in = {};
+			in.machine_pref = prof;
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)empty_env;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.experimental_core99_g4 == false);
+		}
+		{
+			const LocalEnv empty_env[] = { {NULL, NULL} };
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.machine_capability_pref = "enhanced";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)empty_env;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.capability == MACHINE_CAPABILITY_ENHANCED);
+			CHECK(c.experimental_core99_g4 == false);
+			CHECK(c.experimental_tau == false);
+		}
+
+		// Setting NS_EXPERIMENTAL_CORE99_G4=1 on faithful, paravirtual, or newclassic
+		// MUST warn and keep Core99 G4 (and coupled TAU) OFF.
+		{
+			const LocalEnv env1[] = { {"NS_EXPERIMENTAL_CORE99_G4", "1"}, {NULL, NULL} };
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.machine_capability_pref = "faithful";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)env1;
+			w = NULL;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w != NULL);
+			CHECK(c.capability == MACHINE_CAPABILITY_FAITHFUL);
+			CHECK(c.experimental_core99_g4 == false);
+			CHECK(c.experimental_tau == false);
+		}
+		for (const char *bad_prof : { "paravirtual", "newclassic" }) {
+			const LocalEnv env1[] = {
+				{"NS_MACHINE_CAPABILITY", "enhanced"},
+				{"NS_EXPERIMENTAL_CORE99_G4", "1"},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = bad_prof;
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)env1;
+			w = NULL;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w != NULL);
+			CHECK(c.experimental_core99_g4 == false);
+			CHECK(c.experimental_tau == false);
+		}
+
+		// NewWorld + enhanced + NS_EXPERIMENTAL_CORE99_G4=1 enables Core99 G4 and couples TAU.
+		{
+			const LocalEnv env1[] = {
+				{"NS_MACHINE_CAPABILITY", "enhanced"},
+				{"NS_EXPERIMENTAL_CORE99_G4", "1"},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)env1;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.capability == MACHINE_CAPABILITY_ENHANCED);
+			CHECK(c.experimental_core99_g4 == true);
+			CHECK(c.experimental_tau == true);
+		}
+
+		// NS_NVRAM_NATIVE_WIRE=1 conflicts with Core99 G4 (MMIO_MAX_SPARSE=4):
+		// must warn, force Core99 G4 off, and NOT auto-couple TAU.
+		{
+			const LocalEnv wire_env[] = {
+				{"NS_MACHINE_CAPABILITY", "enhanced"},
+				{"NS_EXPERIMENTAL_CORE99_G4", "1"},
+				{"NS_NVRAM_NATIVE_WIRE", "1"},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)wire_env;
+			w = NULL;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w != NULL);
+			CHECK(c.experimental_core99_g4 == false);
+			CHECK(c.experimental_tau == false);
+		}
+		{
+			const LocalEnv wire_tau_env[] = {
+				{"NS_MACHINE_CAPABILITY", "enhanced"},
+				{"NS_EXPERIMENTAL_CORE99_G4", "1"},
+				{"NS_NVRAM_NATIVE_WIRE", "1"},
+				{"NS_EXPERIMENTAL_TAU", "1"},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)wire_tau_env;
+			w = NULL;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w != NULL);
+			CHECK(c.experimental_core99_g4 == false);
+			CHECK(c.experimental_tau == true);
+		}
+
+		// Explicit NS_EXPERIMENTAL_TAU=0 disables TAU while keeping Core99 G4 active.
+		{
+			const LocalEnv env1[] = {
+				{"NS_MACHINE_CAPABILITY", "enhanced"},
+				{"NS_EXPERIMENTAL_CORE99_G4", "1"},
+				{"NS_EXPERIMENTAL_TAU", "0"},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)env1;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.experimental_core99_g4 == true);
+			CHECK(c.experimental_tau == false);
+		}
+
+		// Off spellings disable without warning; malformed values warn and force off.
+		for (const char *off_val : { "0", "off", "false", "no", "" }) {
+			const LocalEnv off_env[] = {
+				{"NS_MACHINE_CAPABILITY", "enhanced"},
+				{"NS_EXPERIMENTAL_CORE99_G4", off_val},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)off_env;
+			w = (const char *)1;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w == NULL);
+			CHECK(c.experimental_core99_g4 == false);
+		}
+		for (const char *bad_val : { "true", "on", "yes", "bogus" }) {
+			const LocalEnv bad_env[] = {
+				{"NS_MACHINE_CAPABILITY", "enhanced"},
+				{"NS_EXPERIMENTAL_CORE99_G4", bad_val},
+				{NULL, NULL}
+			};
+			MachineConfigInputs in = {};
+			in.machine_pref = "newworld";
+			in.env_lookup = lookup_list;
+			in.env_opaque = (void *)bad_env;
+			w = NULL;
+			MachineConfig c = MachineConfigResolve(in, &w);
+			CHECK(w != NULL);
+			CHECK(c.experimental_core99_g4 == false);
+		}
+
+		// Standalone accessor respects double-gating and NS_NVRAM_NATIVE_WIRE=1 too.
+		unsetenv("NS_MACHINE");
+		unsetenv("NS_NW_TRAMPOLINE");
+		unsetenv("NS_ARCHITECTURE");
+		unsetenv("NS_MACHINE_CAPABILITY");
+		unsetenv("NS_EXPERIMENTAL_CORE99_G4");
+		unsetenv("NS_NVRAM_NATIVE_WIRE");
+		CHECK(MachineExperimentalCore99G4Enabled() == false);
+		setenv("NS_MACHINE", "newworld", 1);
+		setenv("NS_EXPERIMENTAL_CORE99_G4", "1", 1);
+		CHECK(MachineExperimentalCore99G4Enabled() == false);
+		setenv("NS_MACHINE_CAPABILITY", "faithful", 1);
+		CHECK(MachineExperimentalCore99G4Enabled() == false);
+		setenv("NS_MACHINE_CAPABILITY", "enhanced", 1);
+		CHECK(MachineExperimentalCore99G4Enabled() == true);
+		setenv("NS_NVRAM_NATIVE_WIRE", "1", 1);
+		CHECK(MachineExperimentalCore99G4Enabled() == false);
+		unsetenv("NS_NVRAM_NATIVE_WIRE");
+		CHECK(MachineExperimentalCore99G4Enabled() == true);
+		setenv("NS_ARCHITECTURE", "newclassic", 1);
+		CHECK(MachineExperimentalCore99G4Enabled() == false);
+		unsetenv("NS_ARCHITECTURE");
+		unsetenv("NS_MACHINE_CAPABILITY");
+		unsetenv("NS_EXPERIMENTAL_CORE99_G4");
+		unsetenv("NS_MACHINE");
+	}
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }
