@@ -1,0 +1,45 @@
+{
+  "schema": "sheepstation-upgrade-disc/1",
+  "disc_id": "org.sheepstation.upgrade-disc",
+  "disc_version": "9.3.0",
+  "target_os_version": "9.3",
+  "min_os_version": "9.2.2",
+  "requires_profile": "enhanced",
+  "requires_host_caps": [],
+  "media": {
+    "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "image_size_bytes": 2097152,
+    "volume_name": "SheepStation Upgrade Disc"
+  },
+  "guest_tools": {
+    "disc_version": 14,
+    "guest_apps_lock_commit": "c53454be6d9624bb30b78d9287f8d08b438ad9e",
+    "optional": true
+  },
+  "packages": [
+    {
+      "package_id": "org.sheepstation.sheepbatchimage",
+      "version": "1.0.0",
+      "kind": "app",
+      "requires_profile": "enhanced",
+      "requires_host_caps": [],
+      "restart_mode": "none",
+      "dependencies": [],
+      "payloads": [
+        {
+          "source_path": "/Applications/SheepBatchImage",
+          "install_path": "/Applications (Mac OS 9)/SheepBatchImage",
+          "data_fork_sha256": "6d62fd93f1874f48a6202788b304273960203fe52c7b7ff9f6e7df54151da2f9",
+          "data_fork_bytes": 171793,
+          "resource_fork_sha256": "fb42566898c00f61d6d623558935bf839076e7307f051251a755852298e3e955",
+          "resource_fork_bytes": 436,
+          "finder_metadata": {
+            "file_type": "APPL",
+            "creator": "SbI1",
+            "fd_flags": 0
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -30,6 +30,7 @@ REQUIRED_FIXTURES = (
     "guest-tools-v1.json",
     "mac-pointer-v1.json",
     "sheeppkg-trust-v1.json",
+    "upgrade-disc-v1.json",
     "snapshot-manifest-v1.json",
     "nvram-store-v1.bin",
     "state-header-v1.bin",
@@ -48,6 +49,7 @@ ROW_SNAPSHOT = "| **Whole-machine snapshot bundle (`#50`, `#74`)** |"
 ROW_PDF_CONVERTER = "| **PDF converter manifest (`pdf-converter.json`)** |"
 ROW_MAC_POINTER = "| **Mac pointer document (`.sheepstation`)** |"
 ROW_SHEEPPKG_TRUST = "| **SheepPkg v2 trust store (`sheeppkg-v2-trust.json`)** |"
+ROW_UPGRADE_DISC = "| **SheepStation Upgrade Disc catalog (`*.sheeppkg.json`)** |"
 ROW_EXTFS_CNID = "| **ExtFS CNID snapshot (`kHleDrivers` ExtFS CNID table)** |"
 
 
@@ -415,6 +417,16 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         compat_tokens=("`sheepstation-sheeppkg-trust/1`",),
     ),
     FormatSpec(
+        format_id="upgrade_disc_schema_rs",
+        source_path="SheepStation/core/src/sheeppkg_v2.rs",
+        pattern=r'pub const UPGRADE_DISC_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
+        expected="sheepstation-upgrade-disc/1",
+        row_prefix=ROW_UPGRADE_DISC,
+        row_column="stamp",
+        inventory_tokens=('"sheepstation-upgrade-disc/1"', "sheeppkg_v2.rs"),
+        compat_tokens=("`sheepstation-upgrade-disc/1`",),
+    ),
+    FormatSpec(
         format_id="extfs_cnid_save_version",
         source_path="SheepShaver/src/extfs.cpp",
         pattern=r"extfs_put_u32\(buf,\s*&pos,\s*use_v2\s*\?\s*(\d+)u\s*:\s*1u\);",
@@ -557,6 +569,23 @@ def _validate_sheeppkg_trust(path: Path) -> None:
             raise ValueError(f"sheeppkg-trust-v1.json: invalid revoked_key_ids[{idx}]")
 
 
+def _validate_upgrade_disc(path: Path) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != "sheepstation-upgrade-disc/1":
+        raise ValueError("upgrade-disc-v1.json: unexpected schema")
+    valid_os = ("9.2.2", "9.3", "9.5", "9.6")
+    if data.get("target_os_version") not in valid_os or data.get("min_os_version") not in valid_os:
+        raise ValueError("upgrade-disc-v1.json: invalid OS version")
+    if data.get("requires_profile") not in ("faithful", "enhanced"):
+        raise ValueError("upgrade-disc-v1.json: invalid requires_profile")
+    media = data.get("media")
+    if not isinstance(media, dict) or not _is_hex64(media.get("image_sha256")):
+        raise ValueError("upgrade-disc-v1.json: invalid media descriptor")
+    pkgs = data.get("packages")
+    if not isinstance(pkgs, list) or not pkgs:
+        raise ValueError("upgrade-disc-v1.json: packages must be non-empty")
+
+
 def _validate_snapshot_manifest(path: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("format_version") != 1:
@@ -683,6 +712,7 @@ FIXTURE_VALIDATORS: dict[str, Callable[[Path], None]] = {
     "guest-tools-v1.json": _validate_guest_tools,
     "mac-pointer-v1.json": _validate_mac_pointer,
     "sheeppkg-trust-v1.json": _validate_sheeppkg_trust,
+    "upgrade-disc-v1.json": _validate_upgrade_disc,
     "snapshot-manifest-v1.json": _validate_snapshot_manifest,
     "nvram-store-v1.bin": _validate_nvram_store,
     "state-header-v1.bin": _validate_state_header,

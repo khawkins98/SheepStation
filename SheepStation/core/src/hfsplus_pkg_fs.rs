@@ -30,6 +30,7 @@ const BT_NODE_MAP: i8 = 2;
 
 const CAT_FOLDER_RECORD: u16 = 1;
 const CAT_FILE_RECORD: u16 = 2;
+const CAT_FOLDER_THREAD_RECORD: u16 = 3;
 const CAT_FILE_THREAD_RECORD: u16 = 4;
 
 const MAX_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
@@ -967,7 +968,12 @@ fn build_file_record(
     Ok(rec)
 }
 
-fn build_file_thread_record(cnid: u32, parent_cnid: u32, name: &str) -> Vec<u8> {
+fn build_thread_record(
+    record_type: u16,
+    cnid: u32,
+    parent_cnid: u32,
+    name: &str,
+) -> Vec<u8> {
     let key = CatalogKey {
         parent_id: cnid,
         name_units: Vec::new(),
@@ -976,7 +982,7 @@ fn build_file_thread_record(cnid: u32, parent_cnid: u32, name: &str) -> Vec<u8> 
     let v = rec.len();
     let units: Vec<u16> = name.encode_utf16().collect();
     rec.resize(v + 10 + units.len() * 2, 0);
-    put_be16(&mut rec, v, CAT_FILE_THREAD_RECORD);
+    put_be16(&mut rec, v, record_type);
     put_be16(&mut rec, v + 2, 0);
     put_be32(&mut rec, v + 4, parent_cnid);
     put_be16(&mut rec, v + 8, units.len() as u16);
@@ -984,6 +990,29 @@ fn build_file_thread_record(cnid: u32, parent_cnid: u32, name: &str) -> Vec<u8> 
         put_be16(&mut rec, v + 10 + i * 2, u);
     }
     rec
+}
+
+fn build_folder_record(parent_cnid: u32, name: &str, cnid: u32, now: u32) -> Vec<u8> {
+    let key = CatalogKey {
+        parent_id: parent_cnid,
+        name_units: name.encode_utf16().collect(),
+    };
+    let mut rec = key.encode();
+    let v = rec.len();
+    rec.resize(v + 88, 0);
+    put_be16(&mut rec, v, CAT_FOLDER_RECORD);
+    put_be16(&mut rec, v + 2, 0x0000);
+    put_be32(&mut rec, v + 4, 0); // valence
+    put_be32(&mut rec, v + 8, cnid);
+    put_be32(&mut rec, v + 12, now); // createDate
+    put_be32(&mut rec, v + 16, now); // contentModDate
+    put_be32(&mut rec, v + 20, now); // attributeModDate
+    put_be32(&mut rec, v + 24, now); // accessDate
+    rec
+}
+
+fn build_file_thread_record(cnid: u32, parent_cnid: u32, name: &str) -> Vec<u8> {
+    build_thread_record(CAT_FILE_THREAD_RECORD, cnid, parent_cnid, name)
 }
 
 fn write_fork_bytes(
@@ -1205,6 +1234,104 @@ fn check_volume_writable_header(
     let resolved_alloc = vol.resolve_fork(reader, &vol.allocation.clone(), 6, 0)?;
     vol.allocation = resolved_alloc;
     Ok((vol, vh))
+}
+
+/// Ensure a non-protected HFS+ folder exists at `folder_path` (creating missing leaf or
+/// intermediate folders cleanly without mounting). Refuses system paths and file collisions.
+pub fn ensure_folder(image: &Path, folder_path: &str) -> Result<u32, String> {
+    let segments = validate_install_target_path(folder_path)?;
+    let (part_start, part_count, vol, mut vh, cat_bytes) = {
+        let mut reader = FileDiskReader::open(image)?;
+        let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
+        let (vol, vh) = check_volume_writable_header(&mut reader, ps, pc)?;
+        let cat_bytes = vol.read_fork(&mut reader, &vol.catalog, "catalog")?;
+        (ps, pc, vol, vh, cat_bytes)
+    };
+
+    let items = {
+        let mut reader = FileDiskReader::open(image)?;
+        HfsPlusVolume::open(&mut reader, part_start, part_count, true)?.catalog_inventory(&mut reader)?
+    };
+
+    let mut parent_cnid = 2u32;
+    let mut existing_cnids: HashSet<u32> = items.iter().map(|i| i.cnid).collect();
+    let mut next_cnid = be32(&vh, 64)?.max(16);
+    let mut folder_count = be32(&vh, 36)?;
+    let mut btree = CatalogBTree::from_bytes(&cat_bytes)?;
+    let mut created_any = false;
+    let now = now_mac_time();
+
+    for (idx, seg) in segments.iter().enumerate() {
+        let folded = mac_roman::hfsplus_fold_name(seg);
+        if let Some(found) = items.iter().find(|i| {
+            i.parent_cnid == parent_cnid && mac_roman::hfsplus_fold_name(&i.name) == folded
+        }) {
+            if !found.is_folder {
+                return Err(format!(
+                    "cannot create folder {folder_path:?}: component {seg:?} is a file"
+                ));
+            }
+            if (vol.finder_system_cnid >= 2 && found.cnid == vol.finder_system_cnid)
+                || (vol.finder_osx_system_cnid >= 2 && found.cnid == vol.finder_osx_system_cnid)
+            {
+                return Err(format!(
+                    "refusing to create subfolder inside blessed System Folder ({:?})",
+                    found.path
+                ));
+            }
+            parent_cnid = found.cnid;
+            if idx + 1 == segments.len() && !created_any {
+                return Ok(parent_cnid);
+            }
+            continue;
+        }
+
+        while existing_cnids.contains(&next_cnid) {
+            next_cnid = next_cnid
+                .checked_add(1)
+                .ok_or_else(|| "nextCatalogID overflow".to_string())?;
+        }
+        let new_cnid = next_cnid;
+        existing_cnids.insert(new_cnid);
+        next_cnid = next_cnid
+            .checked_add(1)
+            .ok_or_else(|| "nextCatalogID overflow".to_string())?;
+
+        let folder_rec = build_folder_record(parent_cnid, seg, new_cnid, now);
+        let thread_rec = build_thread_record(CAT_FOLDER_THREAD_RECORD, new_cnid, parent_cnid, seg);
+        btree.insert_record(folder_rec)?;
+        btree.insert_record(thread_rec)?;
+        btree.adjust_folder_valence(parent_cnid, 1)?;
+        folder_count = folder_count
+            .checked_add(1)
+            .ok_or_else(|| "folderCount overflow".to_string())?;
+        parent_cnid = new_cnid;
+        created_any = true;
+    }
+
+    if created_any {
+        let mut rw = open_rw_volume(image)?;
+        let mut flat_cat = Vec::with_capacity(btree.nodes.len() * btree.node_size);
+        for n in &btree.nodes {
+            flat_cat.extend_from_slice(n);
+        }
+        write_fork_bytes(
+            &mut rw,
+            vol.base,
+            vol.block_size,
+            &vol.catalog,
+            &flat_cat,
+            Some(&btree.dirty_nodes),
+            btree.node_size,
+        )?;
+        put_be32(&mut vh, 20, now);
+        put_be32(&mut vh, 36, folder_count);
+        put_be32(&mut vh, 64, next_cnid);
+        sync_volume_headers(&mut rw, &vol, &vh)?;
+        rw.sync_all().map_err(|e| e.to_string())?;
+    }
+
+    Ok(parent_cnid)
 }
 
 /// Install one verified payload onto a stopped HFS+ disk image without mounting.
@@ -1610,12 +1737,12 @@ pub mod test_support {
     }
 
     /// Build a clean, unmounted synthetic APM + HFS-wrapped HFS+ volume image with a root,
-    /// `Applications (Mac OS 9)`, and `System Folder` (CNID 10), plus `total_cat_nodes`
-    /// catalog B-tree nodes so both normal inserts and node-split tests work cleanly.
-    pub fn write_synthetic_hfsplus_system_image(path: &Path) {
+    /// `Applications (Mac OS 9)`, and `System Folder` (CNID 10), sized to `total_blocks`
+    /// 4 KiB allocation blocks.
+    pub fn write_synthetic_hfsplus_system_image_sized(path: &Path, total_blocks: u32) {
         let bs = 4096usize; // 8 sectors per allocation block
         let apm_sectors = 64u64;
-        let total_blocks = 256u32;
+        let total_blocks = total_blocks.max(256);
         let part_sectors = (total_blocks as u64) * 8;
         let total_sectors = apm_sectors + part_sectors;
         let mut img = vec![0u8; total_sectors as usize * SECTOR as usize];
@@ -1725,6 +1852,10 @@ pub mod test_support {
         img[alt_vh..alt_vh + 512].copy_from_slice(&vh_copy);
 
         std::fs::write(path, img).unwrap();
+    }
+
+    pub fn write_synthetic_hfsplus_system_image(path: &Path) {
+        write_synthetic_hfsplus_system_image_sized(path, 256);
     }
 }
 
@@ -1874,5 +2005,42 @@ mod tests {
             &raw_img[alt_off..alt_off + 512],
             "altVH must stay synchronized with primary VH"
         );
+    }
+
+    #[test]
+    fn ensure_folder_creates_nested_folders_and_refuses_protected_or_file_paths() {
+        let dir = crate::test_support::TempDir::new("ss-hfsplus-folder");
+        let img = dir.path().join("sys.dsk");
+        test_support::write_synthetic_hfsplus_system_image(&img);
+
+        let cnid1 = ensure_folder(&img, "/Applications (Mac OS 9)/BatchInput").unwrap();
+        let cnid2 = ensure_folder(&img, "/Applications (Mac OS 9)/BatchInput").unwrap();
+        assert_eq!(cnid1, cnid2);
+
+        ensure_folder(&img, "/Applications (Mac OS 9)/BatchOutput/Sub").unwrap();
+        install_file(
+            &img,
+            &HfsPlusFileSpec {
+                install_path: "/Applications (Mac OS 9)/BatchInput/sample.bmp",
+                data_fork: b"BMtest",
+                resource_fork: b"",
+                file_type: *b"BMP ",
+                file_creator: *b"SbI1",
+                fd_flags: 0,
+            },
+        )
+        .unwrap();
+
+        // Refuses protected paths and colliding file paths.
+        assert!(ensure_folder(&img, "/System Folder/BadSub").is_err());
+        assert!(ensure_folder(&img, "/Applications (Mac OS 9)/BatchInput/sample.bmp").is_err());
+
+        let mut reader = FileDiskReader::open(&img).unwrap();
+        let mut vol = HfsPlusVolume::open(&mut reader, 64, 256 * 8, true).unwrap();
+        let item = vol
+            .find_file_by_path(&mut reader, "/Applications (Mac OS 9)/BatchInput/sample.bmp")
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.parent_cnid, cnid1);
     }
 }

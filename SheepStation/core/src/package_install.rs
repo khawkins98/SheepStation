@@ -34,7 +34,10 @@ extern "C" {
 }
 
 use crate::hfsplus_pkg_fs::{self, HfsPlusExpectedRemoval, HfsPlusFileSpec};
-use crate::sheeppkg_v2::{self, VerifiedPackageMedia};
+use crate::sheeppkg_v2::{
+    self, VerifiedPackageMedia, VerifiedPayload, VerifiedUpgradeDisc, SHEEPSTATION_OS_PACKAGE_ID,
+    UPGRADE_KIND_OS,
+};
 use crate::vm::{self, StorageLock, VmProfile};
 
 pub const SHEEPPKG_V2_JOURNAL_SCHEMA: u32 = 1;
@@ -83,6 +86,15 @@ pub struct PackageInstalledReceipt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
+pub struct JournalPackageReceipt {
+    pub package_id: String,
+    pub version: String,
+    pub payloads: Vec<InstalledPayloadRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct PackageJournal {
     pub schema: u32,
     pub operation_id: String,
@@ -100,6 +112,8 @@ pub struct PackageJournal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_original_sha256: Option<String>,
     pub payloads: Vec<InstalledPayloadRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch_receipts: Vec<JournalPackageReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub updated_at: String,
@@ -382,9 +396,8 @@ fn ensure_stopped_clean_clone(
     Ok((disk_path, disk_name))
 }
 
-fn payload_records_from_verified(verified: &VerifiedPackageMedia) -> Vec<InstalledPayloadRecord> {
-    verified
-        .payloads
+fn payload_records_from_slice(payloads: &[VerifiedPayload]) -> Vec<InstalledPayloadRecord> {
+    payloads
         .iter()
         .map(|p| InstalledPayloadRecord {
             install_path: p.descriptor.install_path.clone(),
@@ -397,6 +410,10 @@ fn payload_records_from_verified(verified: &VerifiedPackageMedia) -> Vec<Install
             fd_flags: p.fd_flags,
         })
         .collect()
+}
+
+fn payload_records_from_verified(verified: &VerifiedPackageMedia) -> Vec<InstalledPayloadRecord> {
+    payload_records_from_slice(&verified.payloads)
 }
 
 fn validate_staged_install_offline(
@@ -460,6 +477,12 @@ pub fn install_verified_package(
     verified: &VerifiedPackageMedia,
     retained_original: Option<(&Path, &str)>,
 ) -> Result<PackageInstalledReceipt, String> {
+    if verified.manifest.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+        return Err(format!(
+            "package '{}' is reserved for signed forward-only Upgrade Discs",
+            SHEEPSTATION_OS_PACKAGE_ID
+        ));
+    }
     recover_in_bundle(profile, vm_dir, lease)?;
     let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
     let retained_sha = verify_retained_original_distinct(&disk_path, retained_original)?;
@@ -520,6 +543,7 @@ pub fn install_verified_package(
             staged_disk_name: staged_name.clone(),
             retained_original_sha256: retained_sha,
             payloads: payload_records.clone(),
+            batch_receipts: Vec::new(),
             detail: None,
             updated_at: vm::now_timestamp(),
         };
@@ -571,6 +595,235 @@ pub fn install_verified_package(
     result
 }
 
+/// Install a verified unified Upgrade Disc onto a stopped private clone using a write-ahead
+/// journal and staged atomic rename boundaries. Enforces forward-only OS upgrades and records
+/// host-owned receipts for the upgraded OS version and every installed package.
+pub fn install_verified_upgrade_disc(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    lease: &StorageLock,
+    verified: &VerifiedUpgradeDisc,
+    selected_package_ids: Option<&[&str]>,
+    retained_original: Option<(&Path, &str)>,
+) -> Result<Vec<PackageInstalledReceipt>, String> {
+    recover_in_bundle(profile, vm_dir, lease)?;
+    let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
+    let retained_sha = verify_retained_original_distinct(&disk_path, retained_original)?;
+
+    // Re-check current OS version and strict forward-only ordering right before staging.
+    let current_os = sheeppkg_v2::detect_installed_os_version(profile, vm_dir)?;
+    sheeppkg_v2::validate_forward_os_upgrade(current_os, verified.target_os_version)?;
+
+    let mut selected_pkgs = Vec::new();
+    for pkg in &verified.packages {
+        let include = match selected_package_ids {
+            Some(ids) => {
+                pkg.entry.kind == UPGRADE_KIND_OS || ids.contains(&pkg.entry.package_id.as_str())
+            }
+            None => true,
+        };
+        if include {
+            selected_pkgs.push(pkg);
+        }
+    }
+    if selected_pkgs.is_empty() {
+        return Err("Upgrade Disc selection contains no packages to install".into());
+    }
+
+    let mut available_versions = list_installed_versions(vm_dir)?;
+    let target_os_semver = format!("{}.0", verified.target_os_version.as_str());
+    available_versions.insert(SHEEPSTATION_OS_PACKAGE_ID.to_string(), target_os_semver);
+    for pkg in &selected_pkgs {
+        available_versions.insert(pkg.entry.package_id.clone(), pkg.entry.version.clone());
+    }
+    for pkg in &selected_pkgs {
+        for dep in &pkg.entry.dependencies {
+            let Some(have) = available_versions.get(&dep.package_id) else {
+                return Err(format!(
+                    "missing required dependency '{}' (>= {}) for '{}'",
+                    dep.package_id, dep.min_version, pkg.entry.package_id
+                ));
+            };
+            if crate::app_updater::compare_semver(have, &dep.min_version)?
+                == std::cmp::Ordering::Less
+            {
+                return Err(format!(
+                    "dependency '{}' version {} is below required {} for '{}'",
+                    dep.package_id, have, dep.min_version, pkg.entry.package_id
+                ));
+            }
+        }
+    }
+
+    let prior_os_receipt = load_installed_receipt(vm_dir, SHEEPSTATION_OS_PACKAGE_ID)?;
+    for pkg in &selected_pkgs {
+        if pkg.entry.kind == UPGRADE_KIND_OS || pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+            continue;
+        }
+        if let Some(existing) = load_installed_receipt(vm_dir, &pkg.entry.package_id)? {
+            return Err(format!(
+                "package '{}' version {} is already installed (refusing collision)",
+                existing.package_id, existing.version
+            ));
+        }
+    }
+
+    let before_sha = sha256_file_stream(&disk_path)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let op_id = format!("{}-{nonce}", std::process::id());
+    let staged_name = format!(".{disk_name}.pkg-stage.{op_id}");
+    let staged_path = vm_dir.join(&staged_name);
+
+    let result = (|| -> Result<Vec<PackageInstalledReceipt>, String> {
+        clone_beside_synced(&disk_path, &staged_path)?;
+        check_fault("stage-mutate")?;
+
+        // When upgrading an already-upgraded OS (e.g. 9.3 -> 9.5), retire any prior OS receipt
+        // payloads on the staged clone before placing the newer OS payloads. Missing optional
+        // prior-OS files (e.g. a deleted Read Me) are skipped, while modified files still fail.
+        if let Some(prev_os) = &prior_os_receipt {
+            for p in &prev_os.payloads {
+                let exp_type = sheeppkg_v2::FinderMetadata::parse_fourcc(&p.file_type, "type")?;
+                let exp_creator = sheeppkg_v2::FinderMetadata::parse_fourcc(&p.creator, "creator")?;
+                match hfsplus_pkg_fs::remove_file(
+                    &staged_path,
+                    &HfsPlusExpectedRemoval {
+                        install_path: p.install_path.clone(),
+                        expected_data_sha256: p.data_fork_sha256.clone(),
+                        expected_resource_sha256: p.resource_fork_sha256.clone(),
+                        expected_file_type: exp_type,
+                        expected_file_creator: exp_creator,
+                        expected_fd_flags: p.fd_flags,
+                    },
+                ) {
+                    Ok(()) => {}
+                    Err(e) if e.contains("is absent; refusing ambiguous removal") => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        let mut all_payloads = Vec::new();
+        let mut batch_receipts = Vec::new();
+        let mut has_os_entry = false;
+
+        for pkg in &selected_pkgs {
+            for p in &pkg.payloads {
+                hfsplus_pkg_fs::install_file(
+                    &staged_path,
+                    &HfsPlusFileSpec {
+                        install_path: &p.descriptor.install_path,
+                        data_fork: &p.data_fork,
+                        resource_fork: &p.resource_fork,
+                        file_type: p.file_type,
+                        file_creator: p.creator,
+                        fd_flags: p.fd_flags,
+                    },
+                )?;
+            }
+            let recs = payload_records_from_slice(&pkg.payloads);
+            all_payloads.extend(recs.iter().cloned());
+            let receipt_version = if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+                has_os_entry = true;
+                verified.target_os_version.as_str().to_string()
+            } else {
+                pkg.entry.version.clone()
+            };
+            batch_receipts.push(JournalPackageReceipt {
+                package_id: pkg.entry.package_id.clone(),
+                version: receipt_version,
+                payloads: recs,
+            });
+        }
+        if !has_os_entry {
+            batch_receipts.push(JournalPackageReceipt {
+                package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+                version: verified.target_os_version.as_str().to_string(),
+                payloads: Vec::new(),
+            });
+        }
+
+        validate_staged_install_offline(&staged_path, &all_payloads)?;
+        check_fault("stage-sync")?;
+        File::open(&staged_path)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        let after_sha = sha256_file_stream(&staged_path)?;
+
+        let mut journal = PackageJournal {
+            schema: SHEEPPKG_V2_JOURNAL_SCHEMA,
+            operation_id: op_id.clone(),
+            vm_id: profile.id.clone(),
+            disk_name: disk_name.clone(),
+            operation: OP_INSTALL.into(),
+            phase: PHASE_PREPARED.into(),
+            package_id: verified.catalog.disc_id.clone(),
+            version: verified.catalog.disc_version.clone(),
+            key_id: verified.key_id.clone(),
+            image_sha256: verified.image_sha256.clone(),
+            before_disk_sha256: before_sha,
+            after_disk_sha256: after_sha,
+            staged_disk_name: staged_name.clone(),
+            retained_original_sha256: retained_sha,
+            payloads: all_payloads,
+            batch_receipts: batch_receipts.clone(),
+            detail: None,
+            updated_at: vm::now_timestamp(),
+        };
+        publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-prepared")?;
+
+        journal.phase = PHASE_COMMITTING.into();
+        journal.updated_at = vm::now_timestamp();
+        publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-committing")?;
+
+        check_fault("commit-rename")?;
+        std::fs::rename(&staged_path, &disk_path).map_err(|e| e.to_string())?;
+        check_fault("commit-dir-sync")?;
+        sync_dir(vm_dir)?;
+
+        let rdir = installed_receipts_dir(vm_dir);
+        let mut published = Vec::with_capacity(batch_receipts.len());
+        for entry in &batch_receipts {
+            let receipt = PackageInstalledReceipt {
+                schema: SHEEPPKG_V2_RECEIPT_SCHEMA,
+                vm_id: profile.id.clone(),
+                disk_name: disk_name.clone(),
+                package_id: entry.package_id.clone(),
+                version: entry.version.clone(),
+                key_id: verified.key_id.clone(),
+                image_sha256: verified.image_sha256.clone(),
+                installed_at: vm::now_timestamp(),
+                payloads: entry.payloads.clone(),
+            };
+            let rpath = installed_receipt_path(vm_dir, &entry.package_id)?;
+            publish_json_atomic(&rdir, &rpath, &receipt, "receipt")?;
+            published.push(receipt);
+        }
+
+        journal.phase = PHASE_COMMITTED.into();
+        journal.updated_at = vm::now_timestamp();
+        publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-final")?;
+        Ok(published)
+    })();
+
+    if result.is_err() {
+        let keep_stage = load_journal(vm_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|j| {
+                j.operation_id == op_id
+                    && matches!(j.phase.as_str(), PHASE_PREPARED | PHASE_COMMITTING)
+            });
+        if !keep_stage {
+            let _ = std::fs::remove_file(&staged_path);
+        }
+    }
+    result
+}
+
 /// Remove a previously installed SheepPkg v2 package on a stopped private clone using the
 /// host-owned receipt (never trusting guest receipts) while preserving user files and
 /// refusing to remove modified destinations.
@@ -581,6 +834,12 @@ pub fn remove_installed_package(
     package_id: &str,
     retained_original: Option<(&Path, &str)>,
 ) -> Result<(), String> {
+    if package_id == SHEEPSTATION_OS_PACKAGE_ID {
+        return Err(
+            "In-place OS downgrades are not supported; use Clone & Upgrade or Duplicate to keep an earlier Mac OS copy instead."
+                .into(),
+        );
+    }
     recover_in_bundle(profile, vm_dir, lease)?;
     let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
     let retained_sha = verify_retained_original_distinct(&disk_path, retained_original)?;
@@ -644,6 +903,7 @@ pub fn remove_installed_package(
             staged_disk_name: staged_name.clone(),
             retained_original_sha256: retained_sha,
             payloads: receipt.payloads.clone(),
+            batch_receipts: Vec::new(),
             detail: None,
             updated_at: vm::now_timestamp(),
         };
@@ -692,27 +952,40 @@ fn finalize_receipt_for_committed_journal(
     vm_dir: &Path,
     journal: &PackageJournal,
 ) -> Result<(), String> {
-    if journal.operation == OP_INSTALL {
-        let rdir = installed_receipts_dir(vm_dir);
-        let rpath = installed_receipt_path(vm_dir, &journal.package_id)?;
-        let receipt = PackageInstalledReceipt {
-            schema: SHEEPPKG_V2_RECEIPT_SCHEMA,
-            vm_id: journal.vm_id.clone(),
-            disk_name: journal.disk_name.clone(),
+    let entries: Vec<JournalPackageReceipt> = if !journal.batch_receipts.is_empty() {
+        journal.batch_receipts.clone()
+    } else {
+        vec![JournalPackageReceipt {
             package_id: journal.package_id.clone(),
             version: journal.version.clone(),
-            key_id: journal.key_id.clone(),
-            image_sha256: journal.image_sha256.clone(),
-            installed_at: vm::now_timestamp(),
             payloads: journal.payloads.clone(),
-        };
-        publish_json_atomic(&rdir, &rpath, &receipt, "recover-receipt")?;
+        }]
+    };
+    if journal.operation == OP_INSTALL {
+        let rdir = installed_receipts_dir(vm_dir);
+        for entry in entries {
+            let rpath = installed_receipt_path(vm_dir, &entry.package_id)?;
+            let receipt = PackageInstalledReceipt {
+                schema: SHEEPPKG_V2_RECEIPT_SCHEMA,
+                vm_id: journal.vm_id.clone(),
+                disk_name: journal.disk_name.clone(),
+                package_id: entry.package_id,
+                version: entry.version,
+                key_id: journal.key_id.clone(),
+                image_sha256: journal.image_sha256.clone(),
+                installed_at: vm::now_timestamp(),
+                payloads: entry.payloads,
+            };
+            publish_json_atomic(&rdir, &rpath, &receipt, "recover-receipt")?;
+        }
     } else {
-        let rpath = installed_receipt_path(vm_dir, &journal.package_id)?;
-        match std::fs::remove_file(&rpath) {
-            Ok(()) => sync_dir(&installed_receipts_dir(vm_dir))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
+        for entry in entries {
+            let rpath = installed_receipt_path(vm_dir, &entry.package_id)?;
+            match std::fs::remove_file(&rpath) {
+                Ok(()) => sync_dir(&installed_receipts_dir(vm_dir))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
         }
     }
     Ok(())
@@ -1161,11 +1434,284 @@ mod tests {
                 staged_disk_name: ".missing".into(),
                 retained_original_sha256: None,
                 payloads: vec![],
+                batch_receipts: vec![],
                 detail: None,
                 updated_at: "0".into(),
             };
             publish_json_atomic(&vm_dir, &journal_path(&vm_dir), &bad_journal, "test").unwrap();
             assert!(recover_in_bundle(&profile, &vm_dir, &lease).is_err());
+        });
+        crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn upgrade_disc_install_fault_injection_forward_only_and_app_removal() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "package_install::tests::upgrade_disc_install_isolated_worker",
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "isolated storage-lease upgrade-disc recovery matrix"]
+    fn upgrade_disc_install_isolated_worker() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-disc-faults");
+        crate::vm::test_with_library_root(root.path(), || {
+            let orig_dir = root.path().join("original");
+            std::fs::create_dir_all(&orig_dir).unwrap();
+            let orig_disk = orig_dir.join("original.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image(&orig_disk);
+            crate::hfsplus_pkg_fs::install_file(
+                &orig_disk,
+                &HfsPlusFileSpec {
+                    install_path: "/Applications (Mac OS 9)/UserDoc",
+                    data_fork: b"important user file",
+                    resource_fork: b"",
+                    file_type: *b"TEXT",
+                    file_creator: *b"ttxt",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+            let orig_sha = sha256_file_stream(&orig_disk).unwrap();
+
+            let vm_id = "upgrade-fault-vm";
+            let vm_dir = vm::vm_dir_for(vm_id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let clone_disk = vm_dir.join("system.dsk");
+            let profile = make_profile(vm_id, &clone_disk);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+            let lease = vm::lock_storage(vm_id).unwrap();
+
+            let kp = pkg_test::EphemeralTestKeypair::generate("upgrade-fault-key").unwrap();
+            let mut store = PackageTrustStore::new();
+            store.insert(kp.trusted_key(None)).unwrap();
+
+            let readme_93 = b"OS 9.3 Beta 1\r".to_vec();
+            let app_df = b"SampleTool PEF".to_vec();
+            let app_rf = b"SampleTool RSRC".to_vec();
+            let disc_dir = root.path().join("disc-93");
+            std::fs::create_dir_all(&disc_dir).unwrap();
+            let disc_img = disc_dir.join("UpgradeDisc-9.3.dsk");
+            pkg_test::build_test_upgrade_disc_image(
+                &disc_img,
+                &[
+                    HfsPlusFileSpec {
+                        install_path: "/Read Me (OS 9.3)",
+                        data_fork: &readme_93,
+                        resource_fork: b"",
+                        file_type: *b"TEXT",
+                        file_creator: *b"ttxt",
+                        fd_flags: 0,
+                    },
+                    HfsPlusFileSpec {
+                        install_path: "/Applications/SampleTool",
+                        data_fork: &app_df,
+                        resource_fork: &app_rf,
+                        file_type: *b"APPL",
+                        file_creator: *b"SmT1",
+                        fd_flags: 0,
+                    },
+                ],
+            )
+            .unwrap();
+            let img_bytes = std::fs::read(&disc_img).unwrap();
+            let cat = sheeppkg_v2::UpgradeDiscCatalog {
+                schema: sheeppkg_v2::UPGRADE_DISC_SCHEMA.into(),
+                disc_id: "org.sheepstation.upgrade-disc".into(),
+                disc_version: "9.3.0".into(),
+                target_os_version: "9.3".into(),
+                min_os_version: "9.2.2".into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                media: PackageMediaDescriptor {
+                    image_sha256: sheeppkg_v2::sha256_hex(&img_bytes),
+                    image_size_bytes: img_bytes.len() as u64,
+                    volume_name: "SheepStation Upgrade Disc".into(),
+                },
+                guest_tools: Some(sheeppkg_v2::UpgradeDiscGuestToolsHook {
+                    disc_version: 14,
+                    disc_path: None,
+                    guest_apps_lock_commit: sheeppkg_v2::GUEST_TOOLS_V14_LOCK_COMMIT.into(),
+                    optional: true,
+                }),
+                packages: vec![
+                    sheeppkg_v2::UpgradeDiscEntry {
+                        package_id: sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID.into(),
+                        version: "9.3.0".into(),
+                        kind: sheeppkg_v2::UPGRADE_KIND_OS.into(),
+                        requires_profile: "enhanced".into(),
+                        requires_host_caps: vec![],
+                        restart_mode: crate::package_admission::RESTART_NONE.into(),
+                        dependencies: vec![],
+                        payloads: vec![PackagePayloadDescriptor {
+                            source_path: "/Read Me (OS 9.3)".into(),
+                            install_path: "/Applications (Mac OS 9)/SheepStation OS 9.3 Read Me"
+                                .into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&readme_93),
+                            data_fork_bytes: readme_93.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            resource_fork_bytes: 0,
+                            finder_metadata: FinderMetadata {
+                                file_type: "TEXT".into(),
+                                creator: "ttxt".into(),
+                                fd_flags: 0,
+                            },
+                        }],
+                    },
+                    sheeppkg_v2::UpgradeDiscEntry {
+                        package_id: "org.sheepstation.sample-tool".into(),
+                        version: "1.0.0".into(),
+                        kind: sheeppkg_v2::UPGRADE_KIND_APP.into(),
+                        requires_profile: "enhanced".into(),
+                        requires_host_caps: vec![],
+                        restart_mode: crate::package_admission::RESTART_NONE.into(),
+                        dependencies: vec![],
+                        payloads: vec![PackagePayloadDescriptor {
+                            source_path: "/Applications/SampleTool".into(),
+                            install_path: "/Applications (Mac OS 9)/SampleTool".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&app_df),
+                            data_fork_bytes: app_df.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(&app_rf),
+                            resource_fork_bytes: app_rf.len() as u64,
+                            finder_metadata: FinderMetadata {
+                                file_type: "APPL".into(),
+                                creator: "SmT1".into(),
+                                fd_flags: 0,
+                            },
+                        }],
+                    },
+                ],
+            };
+            let cat_bytes = serde_json::to_vec_pretty(&cat).unwrap();
+            let sig_bytes = kp
+                .sign_manifest(sheeppkg_v2::UPGRADE_DISC_SIGNING_CONTEXT, &cat_bytes)
+                .unwrap();
+
+            // 1. Fault-inject Upgrade Disc install across commit boundaries.
+            for (fault, expect_installed) in [
+                ("journal-prepared-rename", false),
+                ("journal-committing-write", false),
+                ("journal-committing-rename", false),
+                ("journal-committing-dir-sync", true),
+                ("commit-rename", true),
+                ("receipt-write", true),
+            ] {
+                std::fs::copy(&orig_disk, &clone_disk).unwrap();
+                let _ = std::fs::remove_file(journal_path(&vm_dir));
+                let _ = std::fs::remove_dir_all(installed_receipts_dir(&vm_dir));
+
+                let verified = sheeppkg_v2::verify_and_pin_upgrade_disc(
+                    &profile,
+                    &vm_dir,
+                    &disc_img,
+                    &cat_bytes,
+                    &sig_bytes,
+                    &store,
+                    &PackageAdmissionContext::default(),
+                    &disc_dir.join("sealed"),
+                )
+                .unwrap();
+
+                set_install_fault(Some(fault));
+                let res = install_verified_upgrade_disc(
+                    &profile,
+                    &vm_dir,
+                    &lease,
+                    &verified,
+                    None,
+                    Some((&orig_disk, &orig_sha)),
+                );
+                set_install_fault(None);
+                assert!(res.is_err(), "fault {fault} must abort");
+
+                recover_in_bundle(&profile, &vm_dir, &lease).unwrap();
+                recover_in_bundle(&profile, &vm_dir, &lease).unwrap();
+
+                let disk_bytes = std::fs::read(&clone_disk).unwrap();
+                let app_present = sheeppkg_v2::inspect_offline_payload_bytes(
+                    &disk_bytes,
+                    "/Applications (Mac OS 9)/SampleTool",
+                )
+                .is_ok();
+                assert_eq!(app_present, expect_installed, "fault={fault}");
+                let expected_os = if expect_installed {
+                    sheeppkg_v2::SheepStationOsVersion::V9_3
+                } else {
+                    sheeppkg_v2::SheepStationOsVersion::V9_2_2
+                };
+                assert_eq!(
+                    sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
+                    expected_os
+                );
+                assert_eq!(sha256_file_stream(&orig_disk).unwrap(), orig_sha);
+            }
+
+            // 2. Ensure clean 9.3 installed state, refuse OS package removal, and cleanly remove app.
+            std::fs::copy(&orig_disk, &clone_disk).unwrap();
+            let _ = std::fs::remove_file(journal_path(&vm_dir));
+            let _ = std::fs::remove_dir_all(installed_receipts_dir(&vm_dir));
+            let verified = sheeppkg_v2::verify_and_pin_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &disc_img,
+                &cat_bytes,
+                &sig_bytes,
+                &store,
+                &PackageAdmissionContext::default(),
+                &disc_dir.join("sealed"),
+            )
+            .unwrap();
+            install_verified_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &lease,
+                &verified,
+                None,
+                Some((&orig_disk, &orig_sha)),
+            )
+            .unwrap();
+            assert_eq!(
+                sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
+                sheeppkg_v2::SheepStationOsVersion::V9_3
+            );
+
+            // In-place OS removal (downgrade) must fail closed.
+            assert!(remove_installed_package(
+                &profile,
+                &vm_dir,
+                &lease,
+                sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID,
+                Some((&orig_disk, &orig_sha)),
+            )
+            .is_err());
+
+            // Removing SampleTool succeeds, preserving UserDoc, OS 9.3 receipt, and original.
+            remove_installed_package(
+                &profile,
+                &vm_dir,
+                &lease,
+                "org.sheepstation.sample-tool",
+                Some((&orig_disk, &orig_sha)),
+            )
+            .unwrap();
+            let disk_bytes = std::fs::read(&clone_disk).unwrap();
+            assert!(sheeppkg_v2::inspect_offline_payload_bytes(
+                &disk_bytes,
+                "/Applications (Mac OS 9)/SampleTool",
+            )
+            .is_err());
+            assert!(sheeppkg_v2::inspect_offline_payload_bytes(
+                &disk_bytes,
+                "/Applications (Mac OS 9)/UserDoc",
+            )
+            .is_ok());
+            assert_eq!(
+                sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
+                sheeppkg_v2::SheepStationOsVersion::V9_3
+            );
+            assert_eq!(sha256_file_stream(&orig_disk).unwrap(), orig_sha);
         });
         crate::manifest_store::test_fork_control_complete();
     }
@@ -1208,11 +1754,372 @@ mod tests {
                 staged_disk_name: ".missing".into(),
                 retained_original_sha256: None,
                 payloads: vec![],
+                batch_receipts: vec![],
                 detail: None,
                 updated_at: "0".into(),
             };
             publish_json_atomic(&vm_dir, &journal_path(&vm_dir), &bad_journal, "test").unwrap();
             assert!(recover_in_bundle(&profile, &vm_dir, &lease).is_err());
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn install_verified_package_refuses_reserved_os_package_id() {
+        let root = crate::test_support::TempDir::new("ss-pkg-reserved-os-id");
+        crate::vm::test_with_library_root(root.path(), || {
+            let id = "pkg-reserved-os-vm";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image(&disk);
+            let profile = make_profile(id, &disk);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+            let lease = vm::lock_storage(id).unwrap();
+
+            let kp = pkg_test::EphemeralTestKeypair::generate("reserved-os-key").unwrap();
+            let mut store = PackageTrustStore::new();
+            store.insert(kp.trusted_key(None)).unwrap();
+
+            let payload = b"spoofed os".to_vec();
+            let pkg_dir = root.path().join("pkg");
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            let pkg_img = pkg_dir.join("SpoofOS.dsk");
+            pkg_test::build_test_package_image(
+                &pkg_img,
+                "/SpoofOS",
+                &payload,
+                b"",
+                *b"TEXT",
+                *b"ttxt",
+                0,
+            )
+            .unwrap();
+            let img_bytes = std::fs::read(&pkg_img).unwrap();
+            let manifest = sheeppkg_v2::SheepPkgV2Manifest {
+                schema: sheeppkg_v2::SHEEPPKG_V2_SCHEMA.into(),
+                package_id: sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID.into(),
+                version: "9.3.0".into(),
+                min_os_version: "9.2.2".into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                restart_mode: crate::package_admission::RESTART_NONE.into(),
+                dependencies: vec![],
+                media: PackageMediaDescriptor {
+                    image_sha256: sheeppkg_v2::sha256_hex(&img_bytes),
+                    image_size_bytes: img_bytes.len() as u64,
+                    volume_name: "MacHD".into(),
+                },
+                payloads: vec![PackagePayloadDescriptor {
+                    source_path: "/SpoofOS".into(),
+                    install_path: "/Applications (Mac OS 9)/SpoofOS".into(),
+                    data_fork_sha256: sheeppkg_v2::sha256_hex(&payload),
+                    data_fork_bytes: payload.len() as u64,
+                    resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                    resource_fork_bytes: 0,
+                    finder_metadata: FinderMetadata {
+                        file_type: "TEXT".into(),
+                        creator: "ttxt".into(),
+                        fd_flags: 0,
+                    },
+                }],
+            };
+            let m_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+            let s_bytes = kp
+                .sign_manifest(sheeppkg_v2::SHEEPPKG_V2_SIGNING_CONTEXT, &m_bytes)
+                .unwrap();
+            let verified = sheeppkg_v2::verify_and_pin_package_media(
+                &profile,
+                &pkg_img,
+                &m_bytes,
+                &s_bytes,
+                &store,
+                &PackageAdmissionContext::default(),
+                &pkg_dir.join("sealed"),
+            )
+            .unwrap();
+
+            let err = install_verified_package(&profile, &vm_dir, &lease, &verified, None)
+                .unwrap_err();
+            assert!(err.contains("reserved for signed forward-only Upgrade Discs"));
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn upgrade_disc_selected_package_ids_and_missing_prior_readme_retirement() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-deps-retire");
+        crate::vm::test_with_library_root(root.path(), || {
+            let id = "upgrade-deps-vm";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image(&disk);
+            let profile = make_profile(id, &disk);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+            let lease = vm::lock_storage(id).unwrap();
+
+            let kp = pkg_test::EphemeralTestKeypair::generate("upgrade-deps-key").unwrap();
+            let mut store = PackageTrustStore::new();
+            store.insert(kp.trusted_key(None)).unwrap();
+
+            // Disc 9.3: OS (with Read Me) + ToolA + ToolB (depends on ToolA >= 1.0.0)
+            let readme_93 = b"OS 9.3 Read Me\r".to_vec();
+            let tool_a = b"ToolA bytes".to_vec();
+            let tool_b = b"ToolB bytes".to_vec();
+            let disc93_dir = root.path().join("disc-93");
+            std::fs::create_dir_all(&disc93_dir).unwrap();
+            let disc93_img = disc93_dir.join("Upgrade-9.3.dsk");
+            pkg_test::build_test_upgrade_disc_image(
+                &disc93_img,
+                &[
+                    HfsPlusFileSpec {
+                        install_path: "/Read Me 9.3",
+                        data_fork: &readme_93,
+                        resource_fork: b"",
+                        file_type: *b"TEXT",
+                        file_creator: *b"ttxt",
+                        fd_flags: 0,
+                    },
+                    HfsPlusFileSpec {
+                        install_path: "/Applications/ToolA",
+                        data_fork: &tool_a,
+                        resource_fork: b"",
+                        file_type: *b"APPL",
+                        file_creator: *b"TlA1",
+                        fd_flags: 0,
+                    },
+                    HfsPlusFileSpec {
+                        install_path: "/Applications/ToolB",
+                        data_fork: &tool_b,
+                        resource_fork: b"",
+                        file_type: *b"APPL",
+                        file_creator: *b"TlB1",
+                        fd_flags: 0,
+                    },
+                ],
+            )
+            .unwrap();
+            let img93_bytes = std::fs::read(&disc93_img).unwrap();
+            let cat93 = sheeppkg_v2::UpgradeDiscCatalog {
+                schema: sheeppkg_v2::UPGRADE_DISC_SCHEMA.into(),
+                disc_id: "org.sheepstation.upgrade-disc".into(),
+                disc_version: "9.3.0".into(),
+                target_os_version: "9.3".into(),
+                min_os_version: "9.2.2".into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                media: PackageMediaDescriptor {
+                    image_sha256: sheeppkg_v2::sha256_hex(&img93_bytes),
+                    image_size_bytes: img93_bytes.len() as u64,
+                    volume_name: "SheepStation Upgrade 9.3".into(),
+                },
+                guest_tools: None,
+                packages: vec![
+                    sheeppkg_v2::UpgradeDiscEntry {
+                        package_id: sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID.into(),
+                        version: "9.3.0".into(),
+                        kind: sheeppkg_v2::UPGRADE_KIND_OS.into(),
+                        requires_profile: "enhanced".into(),
+                        requires_host_caps: vec![],
+                        restart_mode: crate::package_admission::RESTART_NONE.into(),
+                        dependencies: vec![],
+                        payloads: vec![PackagePayloadDescriptor {
+                            source_path: "/Read Me 9.3".into(),
+                            install_path: "/Applications (Mac OS 9)/OS 9.3 Read Me".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&readme_93),
+                            data_fork_bytes: readme_93.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            resource_fork_bytes: 0,
+                            finder_metadata: FinderMetadata {
+                                file_type: "TEXT".into(),
+                                creator: "ttxt".into(),
+                                fd_flags: 0,
+                            },
+                        }],
+                    },
+                    sheeppkg_v2::UpgradeDiscEntry {
+                        package_id: "org.sheepstation.tool-a".into(),
+                        version: "1.0.0".into(),
+                        kind: sheeppkg_v2::UPGRADE_KIND_APP.into(),
+                        requires_profile: "enhanced".into(),
+                        requires_host_caps: vec![],
+                        restart_mode: crate::package_admission::RESTART_NONE.into(),
+                        dependencies: vec![],
+                        payloads: vec![PackagePayloadDescriptor {
+                            source_path: "/Applications/ToolA".into(),
+                            install_path: "/Applications (Mac OS 9)/ToolA".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&tool_a),
+                            data_fork_bytes: tool_a.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            resource_fork_bytes: 0,
+                            finder_metadata: FinderMetadata {
+                                file_type: "APPL".into(),
+                                creator: "TlA1".into(),
+                                fd_flags: 0,
+                            },
+                        }],
+                    },
+                    sheeppkg_v2::UpgradeDiscEntry {
+                        package_id: "org.sheepstation.tool-b".into(),
+                        version: "1.0.0".into(),
+                        kind: sheeppkg_v2::UPGRADE_KIND_APP.into(),
+                        requires_profile: "enhanced".into(),
+                        requires_host_caps: vec![],
+                        restart_mode: crate::package_admission::RESTART_NONE.into(),
+                        dependencies: vec![sheeppkg_v2::PackageDependency {
+                            package_id: "org.sheepstation.tool-a".into(),
+                            min_version: "1.0.0".into(),
+                        }],
+                        payloads: vec![PackagePayloadDescriptor {
+                            source_path: "/Applications/ToolB".into(),
+                            install_path: "/Applications (Mac OS 9)/ToolB".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&tool_b),
+                            data_fork_bytes: tool_b.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            resource_fork_bytes: 0,
+                            finder_metadata: FinderMetadata {
+                                file_type: "APPL".into(),
+                                creator: "TlB1".into(),
+                                fd_flags: 0,
+                            },
+                        }],
+                    },
+                ],
+            };
+            let cat93_bytes = serde_json::to_vec_pretty(&cat93).unwrap();
+            let sig93_bytes = kp
+                .sign_manifest(sheeppkg_v2::UPGRADE_DISC_SIGNING_CONTEXT, &cat93_bytes)
+                .unwrap();
+
+            // Verify with tool-a seeded in admission context so verification succeeds; then
+            // attempt selective install omitting tool-a -> install_verified_upgrade_disc must refuse.
+            let mut admit_ctx = PackageAdmissionContext::default();
+            admit_ctx
+                .installed_versions
+                .insert("org.sheepstation.tool-a".into(), "1.0.0".into());
+            let verified93 = sheeppkg_v2::verify_and_pin_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &disc93_img,
+                &cat93_bytes,
+                &sig93_bytes,
+                &store,
+                &admit_ctx,
+                &disc93_dir.join("sealed"),
+            )
+            .unwrap();
+            let dep_err = install_verified_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &lease,
+                &verified93,
+                Some(&["org.sheepstation.tool-b"]),
+                None,
+            )
+            .unwrap_err();
+            assert!(dep_err.contains("missing required dependency 'org.sheepstation.tool-a'"));
+
+            // Installing both tool-a and tool-b succeeds.
+            install_verified_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &lease,
+                &verified93,
+                Some(&["org.sheepstation.tool-a", "org.sheepstation.tool-b"]),
+                None,
+            )
+            .unwrap();
+
+            // Simulate user deleting the optional OS 9.3 Read Me, then upgrading 9.3 -> 9.5.
+            hfsplus_pkg_fs::remove_file(
+                &disk,
+                &HfsPlusExpectedRemoval {
+                    install_path: "/Applications (Mac OS 9)/OS 9.3 Read Me".into(),
+                    expected_data_sha256: sheeppkg_v2::sha256_hex(&readme_93),
+                    expected_resource_sha256: sheeppkg_v2::sha256_hex(b""),
+                    expected_file_type: *b"TEXT",
+                    expected_file_creator: *b"ttxt",
+                    expected_fd_flags: 0,
+                },
+            )
+            .unwrap();
+
+            let readme_95 = b"OS 9.5 Read Me\r".to_vec();
+            let disc95_dir = root.path().join("disc-95");
+            std::fs::create_dir_all(&disc95_dir).unwrap();
+            let disc95_img = disc95_dir.join("Upgrade-9.5.dsk");
+            pkg_test::build_test_upgrade_disc_image(
+                &disc95_img,
+                &[HfsPlusFileSpec {
+                    install_path: "/Read Me 9.5",
+                    data_fork: &readme_95,
+                    resource_fork: b"",
+                    file_type: *b"TEXT",
+                    file_creator: *b"ttxt",
+                    fd_flags: 0,
+                }],
+            )
+            .unwrap();
+            let img95_bytes = std::fs::read(&disc95_img).unwrap();
+            let cat95 = sheeppkg_v2::UpgradeDiscCatalog {
+                schema: sheeppkg_v2::UPGRADE_DISC_SCHEMA.into(),
+                disc_id: "org.sheepstation.upgrade-disc".into(),
+                disc_version: "9.5.0".into(),
+                target_os_version: "9.5".into(),
+                min_os_version: "9.3".into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                media: PackageMediaDescriptor {
+                    image_sha256: sheeppkg_v2::sha256_hex(&img95_bytes),
+                    image_size_bytes: img95_bytes.len() as u64,
+                    volume_name: "SheepStation Upgrade 9.5".into(),
+                },
+                guest_tools: None,
+                packages: vec![sheeppkg_v2::UpgradeDiscEntry {
+                    package_id: sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID.into(),
+                    version: "9.5.0".into(),
+                    kind: sheeppkg_v2::UPGRADE_KIND_OS.into(),
+                    requires_profile: "enhanced".into(),
+                    requires_host_caps: vec![],
+                    restart_mode: crate::package_admission::RESTART_NONE.into(),
+                    dependencies: vec![],
+                    payloads: vec![PackagePayloadDescriptor {
+                        source_path: "/Read Me 9.5".into(),
+                        install_path: "/Applications (Mac OS 9)/OS 9.5 Read Me".into(),
+                        data_fork_sha256: sheeppkg_v2::sha256_hex(&readme_95),
+                        data_fork_bytes: readme_95.len() as u64,
+                        resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                        resource_fork_bytes: 0,
+                        finder_metadata: FinderMetadata {
+                            file_type: "TEXT".into(),
+                            creator: "ttxt".into(),
+                            fd_flags: 0,
+                        },
+                    }],
+                }],
+            };
+            let cat95_bytes = serde_json::to_vec_pretty(&cat95).unwrap();
+            let sig95_bytes = kp
+                .sign_manifest(sheeppkg_v2::UPGRADE_DISC_SIGNING_CONTEXT, &cat95_bytes)
+                .unwrap();
+            let verified95 = sheeppkg_v2::verify_and_pin_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &disc95_img,
+                &cat95_bytes,
+                &sig95_bytes,
+                &store,
+                &PackageAdmissionContext::default(),
+                &disc95_dir.join("sealed"),
+            )
+            .unwrap();
+            install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified95, None, None)
+                .unwrap();
+            assert_eq!(
+                sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
+                sheeppkg_v2::SheepStationOsVersion::V9_5
+            );
         });
     }
 }
