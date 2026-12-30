@@ -36,8 +36,13 @@ def _draw_menu_box(
     sep_pitch: int = 10,
     platinum_bevels: bool = False,
     drop_shadow: bool = False,
+    icons: bool = False,
 ) -> list[tuple[int, int, int, int]]:
-    """Render a classic Mac OS menu/popup box onto ``img`` and return each row's y-span."""
+    """Render a classic Mac OS menu/popup box onto ``img`` and return each row's y-span.
+
+    ``icons`` draws the 16 px icon column of the live 9.2.2 Apple menu, 2 px between icons.
+    """
+    text_x = 40 if icons else 14
     draw = ImageDraw.Draw(img)
     left, top, right, bottom = box
     draw.rectangle([left, top, right - 1, bottom - 1], fill=bg, outline=border)
@@ -68,15 +73,17 @@ def _draw_menu_box(
         if hilite_row == idx:
             draw.rectangle([left + 1, row_top, right - 2, row_bot - 1], fill=hilite_bg)
             # Draw glyph-like strokes inside the highlighted band.
-            for gx in range(left + 14, min(right - 12, left + 14 + max(24, len(label) * 6)), 4):
+            for gx in range(left + text_x, min(right - 12, left + text_x + max(24, len(label) * 6)), 4):
                 draw.line([(gx, row_top + 4), (gx, row_bot - 5)], fill=hilite_ink, width=2)
         else:
             # Draw glyph-like strokes (including a 1px dot above stem to exercise dot bridging).
             gy0 = row_top + 3
             gy1 = row_bot - 4
-            for gx in range(left + 14, min(right - 12, left + 14 + max(24, len(label) * 6)), 4):
+            for gx in range(left + text_x, min(right - 12, left + text_x + max(24, len(label) * 6)), 4):
                 draw.point((gx, gy0), fill=ink)
                 draw.line([(gx, gy0 + 2), (gx, gy1)], fill=ink, width=2)
+        if icons:
+            draw.rectangle([left + 18, row_top + 1, left + 33, row_top + 16], fill=(60, 60, 150))
         row_rects.append((left + 1, row_top, right - 1, row_bot))
         y += row_pitch
     return row_rects

@@ -500,6 +500,10 @@ class MenuBar:
         right = self.menu_title_right(menu)
         if right is None or right <= menu.left:
             return None
+        # The last left-hand menu reports the far-right application menu as its neighbour.
+        # Its title really ends at lastRight; the space between is empty menu bar.
+        if self.last_right is not None and menu.left < self.last_right < right:
+            right = self.last_right
         height = self.height if (self.height is not None and self.height > 0) else 20
         return Rect(menu.left, 0, right, height)
 

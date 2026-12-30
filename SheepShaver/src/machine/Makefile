@@ -680,7 +680,7 @@ test_exc_core: tests/test_exc_core.cpp exc_core.cpp ../include/exc_core.h ../inc
 	$(call link_with_deps,,tests/test_exc_core.cpp exc_core.cpp)
 
 # #1286 prototype (NS_VEC_GATE): opcode set, env policy, and F20 plan.
-test_vec_unavailable_nk: tests/test_vec_unavailable_nk.cpp exc_core.cpp ../include/vec_unavailable_nk.h ../include/exc_core.h
+test_vec_unavailable_nk: tests/test_vec_unavailable_nk.cpp exc_core.cpp ../include/vec_unavailable_nk.h ../include/exc_core.h ../include/nk_phys_read.h
 	$(call link_with_deps,-Wextra -Werror,tests/test_vec_unavailable_nk.cpp exc_core.cpp)
 
 # Operation NewSheep S4 (Track A TESTER): the three serial gates the NK->68k
@@ -761,8 +761,8 @@ test_adb_hle_key_ring: tests/test_adb_hle_key_ring.cpp ../include/adb_hle_key_ri
 # micro-test (G(T2) observable C1) — pure module + ExcEnter, no kpx_cpu link.
 # Also hosts the WP3 Stage 4 offline fixture (#3269): OpenPIC + HostExtInputLatch
 # composed with ExcDeliveryDecision / ExcEdgeReRaise / ExcInjectExternal.
-test_exc_inject: tests/test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp ../include/exc_inject.h ../include/exc_core.h ../include/dev_openpic.h ../include/host_ext_input.hpp
-	$(call link_with_deps,,tests/test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp)
+test_exc_inject: tests/test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp virt_clock.cpp ../include/exc_inject.h ../include/exc_core.h ../include/nk_phys_read.h ../include/dev_openpic.h ../include/host_ext_input.hpp ../include/virt_clock.h
+	$(call link_with_deps,,tests/test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp virt_clock.cpp)
 
 test_host_ext_input: tests/test_host_ext_input.cpp host_ext_input.cpp ../include/host_ext_input.hpp ../include/native_pointer_trace.h
 	$(call link_with_deps,-pthread,tests/test_host_ext_input.cpp host_ext_input.cpp)

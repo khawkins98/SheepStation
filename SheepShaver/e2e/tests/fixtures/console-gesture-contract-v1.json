@@ -311,6 +311,13 @@
         ]
       }
     ],
+    "menu_title_drag": {
+      "id": "live_922_file_new_folder_must_not_open_the_view_menu",
+      "menu": [55, 10],
+      "item": [127, 27],
+      "bar_height": 20,
+      "expected_corner": [55, 27]
+    },
     "menu_select": {
       "menu": [120, 10],
       "item": [120, 160],

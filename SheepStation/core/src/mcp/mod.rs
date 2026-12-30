@@ -53,11 +53,27 @@ mod tests {
         restoring: bool,
         sleeping: bool,
         pressed_buttons: Vec<(i32, bool)>,
+        /// Last pointer target sent, even if the cursor never got there.
+        pointer_sent: (i32, i32),
+        /// Where the cursor was each time a button came up.
+        released_at: Vec<(i32, i32)>,
+        /// How many snapshots the engine gives up on because the guest was busy.
+        snapshot_timeouts: u32,
+        /// The first two snapshots list the menu's items in another order.
+        menu_changes: bool,
+        /// How many captures miss the menu after it opens, before it is drawn.
+        menu_draws_after: u32,
+        /// How many snapshots catch a background process, which has no menus.
+        background_snapshots: u32,
+        /// The Mac was started without foreground snapshots, so only plain ones work.
+        foreground_disabled: bool,
         pressed_keys: Vec<(i32, bool)>,
         cursor: (i32, i32),
         stall_cursor: bool,
         disconnect_on_cursor: Option<UnixStream>,
+        /// Runs once, when the pointer gets to `on_pointer_from_y` or lower.
         on_pointer: Option<Arc<dyn Fn() + Send + Sync>>,
+        on_pointer_from_y: i32,
         restart_calls: u32,
         shutdown_calls: u32,
         chrome_syncs: u32,
@@ -146,10 +162,18 @@ mod tests {
                     restoring: false,
                     sleeping: false,
                     pressed_buttons: Vec::new(),
+                    pointer_sent: (0, 0),
+                    released_at: Vec::new(),
+                    snapshot_timeouts: 0,
+                    menu_changes: false,
+                    menu_draws_after: 0,
+                    background_snapshots: 0,
+                    foreground_disabled: false,
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
                     disconnect_on_cursor: None,
                     on_pointer: None,
+                    on_pointer_from_y: 0,
                     cursor: (100, 100),
                     restart_calls: 0,
                     shutdown_calls: 0,
@@ -207,10 +231,18 @@ mod tests {
                     restoring: false,
                     sleeping: false,
                     pressed_buttons: Vec::new(),
+                    pointer_sent: (0, 0),
+                    released_at: Vec::new(),
+                    snapshot_timeouts: 0,
+                    menu_changes: false,
+                    menu_draws_after: 0,
+                    background_snapshots: 0,
+                    foreground_disabled: false,
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
                     disconnect_on_cursor: None,
                     on_pointer: None,
+                    on_pointer_from_y: 0,
                     cursor: (0, 0),
                     restart_calls: 0,
                     shutdown_calls: 0,
@@ -295,6 +327,15 @@ mod tests {
                 .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
             vm.ui_snapshot_calls += 1;
             vm.last_ui_mode = Some((mode.to_string(), processes.map(|s| s.to_string())));
+            if vm.snapshot_timeouts > 0 {
+                vm.snapshot_timeouts -= 1;
+                return Err(crate::mcp::rpc_backend::map_ui_snapshot_err(
+                    crate::rpc_client::RpcReadError::Unavailable {
+                        reason: "snapshot-timeout".into(),
+                        raw: String::new(),
+                    },
+                ));
+            }
             if processes == Some("census-v1") {
                 let census = vm.census_override.clone().unwrap_or_else(|| {
                     json!({
@@ -327,19 +368,28 @@ mod tests {
                         "id": 2,
                         "menuLeft": 20,
                         "menuWidth": 110,
-                        "menuHeight": 64,
+                        "menuHeight": 72,
                         "menuTitleRight": 60,
                         "enabled": true,
                         "title": "File",
                         "items": [
                             { "index": 1, "enabled": true, "text": "New Folder", "cmdKey": "N" },
                             { "index": 2, "enabled": true, "text": "-" },
-                            { "index": 3, "enabled": true, "text": "Open", "cmdKey": "O" }
+                            { "index": 3, "enabled": true, "text": "Open", "cmdKey": "O" },
+                            { "index": 4, "enabled": true, "text": "Open Recent", "submenu": 200 }
                         ]
                     }],
                     "submenus": []
                 }
             });
+            if vm.menu_changes && vm.ui_snapshot_calls <= 2 {
+                out["menuBar"]["menus"][0]["items"].as_array_mut().unwrap().swap(0, 2);
+            }
+            let background = vm.background_snapshots > 0;
+            if background {
+                vm.background_snapshots -= 1;
+                out["menuBar"]["menus"] = json!([]);
+            }
             if let Some(screen) = screen_json {
                 out.as_object_mut()
                     .unwrap()
@@ -347,11 +397,18 @@ mod tests {
             }
             if mode == "foreground" {
                 let ownership = vm.ownership_override.clone().unwrap_or_else(|| {
+                    let (status, reason) = if vm.foreground_disabled {
+                        ("UNAVAILABLE", "disabled")
+                    } else if background {
+                        ("UNQUALIFIED", "background-context")
+                    } else {
+                        ("QUALIFIED", "stable-foreground")
+                    };
                     json!({
                         "schemaVersion": 1,
                         "source": "ProcessManager",
-                        "status": "QUALIFIED",
-                        "reason": "stable-foreground"
+                        "status": status,
+                        "reason": reason
                     })
                 });
                 out.as_object_mut()
@@ -429,9 +486,18 @@ mod tests {
                 enc.set_color(png::ColorType::Rgba);
                 enc.set_depth(png::BitDepth::Eight);
                 let mut writer = enc.write_header().unwrap();
-                writer
-                    .write_image_data(&vec![0xaa; (w * h * 4) as usize])
-                    .unwrap();
+                let mut rgba = vec![0xaa; (w * h * 4) as usize];
+                // The File menu of `ui_snapshot`, while the button holds it open.
+                if vm.pressed_buttons.last().is_some_and(|&(_, down)| down) {
+                    if vm.menu_draws_after > 0 {
+                        vm.menu_draws_after -= 1;
+                    } else {
+                        crate::driver::menu::tests::draw_menu(
+                            &mut rgba, w as i32, [20, 20, 130, 92], &[false, true, false, false],
+                        );
+                    }
+                }
+                writer.write_image_data(&rgba).unwrap();
             }
             Ok(CapturedFrame {
                 width: w as i32,
@@ -445,8 +511,12 @@ mod tests {
         fn input_pointer(&self, vm_id: &str, x: i32, y: i32) -> Result<(), ToolError> {
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
+                vm.pointer_sent = (x, y);
                 if !vm.stall_cursor {
                     vm.cursor = (x, y);
+                }
+                if y < vm.on_pointer_from_y {
+                    return Ok(());
                 }
                 if let Some(callback) = vm.on_pointer.take() {
                     drop(guard);
@@ -469,6 +539,9 @@ mod tests {
                     ));
                 }
                 vm.pressed_buttons.push((button, down));
+                if !down {
+                    vm.released_at.push(vm.cursor);
+                }
                 if down && vm.bump_epoch_after_button_down {
                     vm.session.epoch += 1;
                 }
@@ -856,6 +929,183 @@ mod tests {
         }
     }
 
+    /// Whatever ends a menu drag, letting go over an item would choose it.
+    #[test]
+    fn menu_drag_that_ends_early_releases_over_the_title_not_an_item() {
+        for ending in ["stall", "user-input", "pause", "stop", "revoke-grant", "revoke-client"] {
+            let dir = temp_mcp_dir("menu-cancel");
+            let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            let on_item = Arc::new(Mutex::new((0, 0)));
+            {
+                // The capture happens with the menu open, so the next pointer move is the drag.
+                let (fake, rt, client, on_item) =
+                    (Arc::downgrade(&backend), Arc::downgrade(&rt), rec.client_id.clone(), on_item.clone());
+                let strike: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    let (Some(fake), Some(rt)) = (fake.upgrade(), rt.upgrade()) else { return };
+                    *on_item.lock().unwrap() = fake.vms.lock().unwrap()["mac-1"].cursor;
+                    match ending {
+                        "stall" => fake.vms.lock().unwrap().get_mut("mac-1").unwrap().stall_cursor = true,
+                        "user-input" => rt.on_user_input("mac-1", None),
+                        "pause" => rt.pause_vm_control("mac-1"),
+                        "stop" => drop(rt.stop_vm_control("mac-1")),
+                        "revoke-grant" => rt.revoke_client_grant(&client, "mac-1",
+                            McpCapability::ControlInput).unwrap(),
+                        _ => drop(rt.revoke_client(&client).unwrap()),
+                    }
+                });
+                let fake = Arc::downgrade(&backend);
+                backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_capture =
+                    Some(Arc::new(move || {
+                        let Some(fake) = fake.upgrade() else { return };
+                        let mut vms = fake.vms.lock().unwrap();
+                        let vm = vms.get_mut("mac-1").unwrap();
+                        (vm.on_pointer, vm.on_pointer_from_y) = (Some(strike.clone()), 24);
+                    }));
+            }
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            writeln!(stream, "{}", json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+            })).unwrap();
+            // Stop and revoke close the connection, so there may be no reply to read.
+            let _ = BufReader::new(stream).read_line(&mut String::new());
+            for _ in 0..300 {
+                if !backend.vms.lock().unwrap()["mac-1"].released_at.is_empty() { break; }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let vms = backend.vms.lock().unwrap();
+            let vm = &vms["mac-1"];
+            // File's title spans x 20..60 in a 20 px bar. Its first item starts below y 20.
+            assert!(on_item.lock().unwrap().1 > 20, "{ending}: struck before the drag began");
+            if ending == "stall" {
+                assert_eq!(vm.pointer_sent, (40, 10), "{ending}");
+            } else {
+                assert_eq!(vm.released_at, [(40, 10)], "{ending}");
+            }
+            assert_eq!(vm.pressed_buttons.last().map(|p| p.1), Some(false), "{ending}");
+            drop(vms);
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn held_menu_select_without_foreground_snapshots_waits_for_a_settled_menu() {
+        let dir = temp_mcp_dir("menu-settle");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Client").unwrap();
+        rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowSession).unwrap();
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.foreground_disabled = true;
+            // The first call is refused as disabled. The menu changes after the next one.
+            vm.menu_changes = true;
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let reply = rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "held_menu_select",
+                "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+        }));
+        assert_eq!(reply["result"]["structuredContent"]["gesture"], "sent", "{reply}");
+        let vms = backend.vms.lock().unwrap();
+        assert!((52..70).contains(&vms["mac-1"].pointer_sent.1), "{:?}", vms["mac-1"].pointer_sent);
+        drop(vms);
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn held_menu_select_waits_for_the_menu_and_refuses_when_it_never_appears() {
+        for (menu_draws_after, appears) in [(3, true), (u32::MAX, false)] {
+            let dir = temp_mcp_dir("menu-visible");
+            let rt = McpRuntime::open(&dir).unwrap();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            backend.vms.lock().unwrap().get_mut("mac-1").unwrap().menu_draws_after = menu_draws_after;
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+            }));
+            let vms = backend.vms.lock().unwrap();
+            let (sent, pressed) = (vms["mac-1"].pointer_sent, vms["mac-1"].pressed_buttons.clone());
+            drop(vms);
+            if appears {
+                assert_eq!(reply["result"]["structuredContent"]["gesture"], "sent", "{reply}");
+                // Rows start at y 24: New Folder 18 px, separator 10 px, then Open at 52..70.
+                assert!((52..70).contains(&sent.1), "released at {sent:?}, not over Open");
+            } else {
+                assert_eq!(reply["error"]["data"]["reason"], "menu-not-visible", "{reply}");
+                assert_eq!(sent, (40, 10), "the button must come up over the menu title");
+            }
+            assert_eq!(pressed.last().map(|p| p.1), Some(false), "the button must not stay down");
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// On a live 9.2.2 guest a snapshot often catches a background process with no menus.
+    #[test]
+    fn held_menu_select_waits_out_background_process_snapshots() {
+        for (background, timeouts, foreground_disabled, reason) in [
+            (3, 0, false, None),
+            (3, 0, true, None),
+            (u32::MAX, 0, false, Some("foreground-unqualified")),
+            // A busy guest makes the engine give up on a snapshot. The session is still good.
+            (0, 2, false, None),
+            (0, u32::MAX, false, Some("foreground-unqualified")),
+        ] {
+            let dir = temp_mcp_dir("menu-fg");
+            let rt = McpRuntime::open(&dir).unwrap();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                vm.background_snapshots = background;
+                vm.snapshot_timeouts = timeouts;
+                vm.foreground_disabled = foreground_disabled;
+            }
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+            }));
+            let presses = backend.vms.lock().unwrap()["mac-1"].button_call_count;
+            if let Some(reason) = reason {
+                assert_eq!(reply["error"]["data"]["reason"], reason, "{reply}");
+                assert_eq!(presses, 0);
+            } else {
+                assert_eq!(reply["result"]["structuredContent"]["gesture"], "sent", "{reply}");
+            }
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn vm_removal_preserves_other_grants_and_listener_until_last_vm() {
         let dir = temp_mcp_dir("remove");
@@ -1025,7 +1275,7 @@ mod tests {
         let dir = temp_mcp_dir("consent");
         let rt = McpRuntime::open(&dir).unwrap();
         let backend = Arc::new(FakeBackend::new());
-        rt.set_backend(backend);
+        rt.set_backend(backend.clone());
         rt.sync_listener(true).unwrap();
 
         let (rec, token) = rt.clients.pair_client("Codex").unwrap();
@@ -1084,7 +1334,30 @@ mod tests {
                 }
             }),
         );
-        assert_eq!(menu_res["result"]["structuredContent"]["selected"], true);
+        // Releasing over the item is all the tool knows. It must not claim the app acted.
+        let menu_out = &menu_res["result"]["structuredContent"];
+        assert_eq!(menu_out["gesture"], "sent");
+        assert_eq!(menu_out["effect"], "unverified");
+        assert!(menu_out.get("selected").is_none());
+        let presses = backend.vms.lock().unwrap()["mac-1"].button_call_count;
+        assert!(presses > 0, "positive control: a selection presses the button");
+        let submenu_res = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open Recent" }
+                }
+            }),
+        );
+        assert_eq!(submenu_res["error"]["code"], crate::mcp::tools::JSONRPC_INVALID_PARAMS, "{submenu_res}");
+        assert_eq!(
+            backend.vms.lock().unwrap()["mac-1"].button_call_count, presses,
+            "a refused item must not open the menu"
+        );
         let serialized_menu = serde_json::to_string(&menu_res).unwrap();
         assert!(!serialized_menu.contains("Confidential Tax Return"));
         assert!(!serialized_menu.contains("menuBar"));

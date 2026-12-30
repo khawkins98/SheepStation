@@ -6,6 +6,7 @@ pub mod ata_driver;
 pub mod boot_admission;
 pub mod bug_report;
 pub mod console_frame;
+pub mod driver;
 pub mod emulator_locator;
 pub mod engine_identity;
 pub mod error;
