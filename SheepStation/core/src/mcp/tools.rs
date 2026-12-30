@@ -19,6 +19,7 @@ use crate::mcp::gestures::{
     CONVERGED_CLICK_SETTLE_MS, DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX,
     MAX_COORDINATE,
 };
+use crate::mac_roman;
 use crate::mcp::redact::{
     looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
     sanitize_volume_list, scrub_host_paths, scrub_host_paths_bounded,
@@ -548,7 +549,12 @@ fn guest_agent_status(
         .and_then(map_guest_agent_reply);
     let info = match reply {
         Ok(reply) => reply.result.unwrap_or_default(),
-        Err(err) if err.reason == "agent-absent" => return Ok(state("absent", json!([]))),
+        Err(err) if err.reason == "agent-absent" => {
+            // The engine's own words: a lost agent needs a restart, one that never came may not.
+            let mut absent = state("absent", json!([]));
+            absent["message"] = json!(err.message);
+            return Ok(absent);
+        }
         Err(err) => return Err(err),
     };
     let (Some(reported), Some(verbs)) = (info["reported"].as_bool(), info["verbs"].as_array())
@@ -1115,13 +1121,17 @@ pub fn dispatch_tool_call(
                 effective_tier = McpCapabilityTier::HostInitiatedGuestQuery;
             }
             let verify = verify?;
+            // Do not ask the user about a call that cannot work. Without permission this tells a
+            // client no more than `list_macs` does.
             if meta.name == "agent_read" {
-                // Do not ask the user about a call that cannot work. Without permission this tells
-                // a client no more than `list_macs` does.
                 build_agent_read_request(arguments)?;
-                if !summary.running {
-                    return Err(ToolError::stale("stale-session", "Mac is not running"));
-                }
+            }
+            // No tool can start a Mac, and all of these need a running one. Permission given now
+            // "until the Mac stops" would also carry into its next run.
+            if !summary.running {
+                return Err(ToolError::stale("stale-session", "Mac is not running"));
+            }
+            if meta.name == "agent_read" {
                 check_agent_armed(&summary)?;
             }
             for &cap in &capabilities {
@@ -2781,7 +2791,7 @@ fn execute_mac_tool(
             let req = build_agent_read_request(arguments)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             may_act()?;
-            let contents = agent_request_while_allowed(&*services.backend, vm_id, req, &may_act)
+            let contents = agent_request_while_allowed(&services.backend, vm_id, req, &may_act)
                 .and_then(map_agent_read_reply)
                 .inspect_err(|err| invalidate_if_over(session, vm_id, err))?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
@@ -2942,6 +2952,17 @@ fn invalidate_if_over(session: &ClientSessionState, vm_id: &str, err: &ToolError
     }
 }
 
+/// A path as the guest can have it: letters and accents joined, and only Mac Roman characters.
+fn guest_path(path: &str) -> Result<String, String> {
+    let path = mac_roman::compose(path);
+    match path.chars().find(|&c| mac_roman::encode_char(c).is_none()) {
+        None => Ok(path),
+        Some(c) => Err(format!(
+            "The path contains '{c}', which Mac OS 9 does not have in its Mac Roman character set"
+        )),
+    }
+}
+
 fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, ToolError> {
     // A misspelt offset would read from the start again. The name may be private, so leave it out.
     let known = ["vm_id", "path", "fork", "offset", "limit", "encoding"];
@@ -2954,12 +2975,13 @@ fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, Tool
     let path = arguments.get("path").and_then(Value::as_str)
         .ok_or_else(|| ToolError::invalid_params("Parameter 'path' must be a string"))?;
     if looks_like_host_path(path) || path.starts_with(':') || !path.contains(':')
-        || path.chars().count() > 255 || path.chars().any(char::is_control)
+        || path.chars().any(char::is_control) || mac_roman::compose(path).chars().count() > 255
     {
         return Err(ToolError::invalid_params(
             "Parameter 'path' must be a full Mac OS path that starts with the disk name, such as 'Macintosh HD:Folder:File', of at most 255 characters. Names with control characters, such as 'Icon\\r', cannot be read",
         ));
     }
+    let path = &guest_path(path).map_err(ToolError::invalid_params)?;
     let resource_fork = match optional_nonempty_str(arguments, "fork")? {
         None | Some("data") => false,
         Some("resource") => true,
@@ -2995,7 +3017,7 @@ const AGENT_CANCEL_INTERVAL: Duration = Duration::from_millis(250);
 /// user's own input, a withdrawn permission or a client that went away. The engine then ends it
 /// within its stop grace. Whatever it returned is dropped, and the error says what is known.
 fn agent_request_while_allowed(
-    backend: &dyn McpBackend,
+    backend: &Arc<dyn McpBackend>,
     vm_id: &str,
     mut request: GuestAgentRequest,
     allowed: &dyn Fn() -> Result<(), ToolError>,
@@ -3006,6 +3028,9 @@ fn agent_request_while_allowed(
     std::thread::scope(|scope| {
         let work = scope.spawn(|| backend.agent_request(vm_id, &request));
         let mut stopped: Option<(ToolError, Instant)> = None;
+        // Not in this scope: the engine may take its time over a cancel, and the reply must not wait
+        // for it. One at a time, so that a slow engine does not collect threads.
+        let mut cancelling: Option<thread::JoinHandle<()>> = None;
         while !work.is_finished() {
             let cancel = match &mut stopped {
                 None => match allowed() {
@@ -3021,16 +3046,21 @@ fn agent_request_while_allowed(
                 }
                 Some(_) => false,
             };
-            if cancel {
-                let _ = backend.agent_request(vm_id, &GuestAgentRequest::cancel(&nonce));
+            if cancel && cancelling.as_ref().is_none_or(|c| c.is_finished()) {
+                let (backend, vm_id) = (Arc::clone(backend), vm_id.to_string());
+                let request = GuestAgentRequest::cancel(&nonce);
+                cancelling = thread::Builder::new()
+                    .spawn(move || drop(backend.agent_request(&vm_id, &request)))
+                    .ok();
             }
             std::thread::sleep(AGENT_WATCH_INTERVAL);
         }
         let reply = work
             .join()
             .map_err(|_| ToolError::internal("Guest Agent request failed unexpectedly"))?;
-        // Once more: it may have finished between two looks.
-        let Some(why) = stopped.map(|(why, _)| why).or_else(|| allowed().err()) else {
+        // Once more: it may have finished between two looks. The newest reason is the best one, as the
+        // first look can fall in the middle of a Pause.
+        let Some(why) = allowed().err().or(stopped.map(|(why, _)| why)) else {
             return reply;
         };
         let known = reply.ok().map_or((None, None), |r| (r.started, r.stopped));
@@ -3144,7 +3174,11 @@ pub fn build_guest_agent_request(
                         )
                         .with_agent_outcome("refused", None));
                     }
-                    if hfs_path.len() > 255 || hfs_path.chars().any(|c| c.is_control()) {
+                    let refused = |why: String| {
+                        ToolError::new(MCP_ERR_AGENT, "refused", why).with_agent_outcome("refused", None)
+                    };
+                    let hfs_path = &guest_path(hfs_path).map_err(refused)?;
+                    if hfs_path.chars().count() > 255 || hfs_path.chars().any(|c| c.is_control()) {
                         return Err(ToolError::new(
                             MCP_ERR_AGENT,
                             "refused",

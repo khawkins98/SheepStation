@@ -43,6 +43,29 @@ struct HeadlessBackend {
     frame_tracker: RpcFrameTracker,
     child: Option<LaunchGroup>,
     observing: AtomicBool,
+    /// Tests only: how long a stand-in for `agent_read` works in the guest.
+    slow_reads_ms: Option<u32>,
+}
+
+/// A real read is over in milliseconds, too fast to interrupt. This sends the test build's
+/// `test_work` in its place, which takes as long as asked. All else is the same: permission checks,
+/// nonce, cancel, engine and agent. The result is never passed on, as it is no file.
+fn slow_stand_in(request: &GuestAgentRequest, work_ms: u32) -> GuestAgentRequest {
+    GuestAgentRequest {
+        verb: "test_work".into(),
+        args: Some(json!({ "work_ms": work_ms })),
+        ..request.clone()
+    }
+}
+
+/// What the user does, by the contents of the file given with `--user-input-file`.
+fn act_as_user(rt: &McpRuntime, vm_id: &str, action: &str) {
+    match action.trim() {
+        "pause" => rt.pause_vm_control(vm_id),
+        "stop" => drop(rt.stop_vm_control(vm_id)),
+        "resume" => drop(rt.resume_vm_control(vm_id)),
+        _ => rt.on_user_input(vm_id, Some("User input simulated")),
+    }
 }
 
 // Only --launch creates an owned group. Keep its leader unreaped until
@@ -89,7 +112,8 @@ struct InputObserver {
 
 impl InputObserver {
     /// `simulate`: creating this file has the same effect as the engine reporting physical input,
-    /// so a test can interrupt MCP without touching the host's mouse. It is removed when seen.
+    /// so a test can interrupt MCP without touching the host's mouse. It is removed when seen. With
+    /// `pause`, `stop` or `resume` in it, it acts as that button.
     fn start(
         runtime: Arc<McpRuntime>,
         backend: Arc<HeadlessBackend>,
@@ -106,8 +130,12 @@ impl InputObserver {
                         rpc.set_read_timeout(Some(Duration::from_millis(200)));
                         backend.observing.store(true, Ordering::Release);
                         while !stopping.load(Ordering::Acquire) {
-                            if simulate.as_ref().is_some_and(|f| std::fs::remove_file(f).is_ok()) {
-                                rt.on_user_input(&backend.vm_id, Some("User input simulated"));
+                            let action = simulate.as_ref().and_then(|f| {
+                                let action = std::fs::read_to_string(f).ok()?;
+                                std::fs::remove_file(f).ok().map(|()| action)
+                            });
+                            if let Some(action) = action {
+                                act_as_user(&rt, &backend.vm_id, &action);
                             }
                             match rpc.read_event_or_timeout() {
                                 Ok(Some(ConsoleEvent::UserInputObserved { .. })) => {
@@ -333,7 +361,13 @@ impl McpBackend for HeadlessBackend {
             )
             .with_agent_outcome("refused", None));
         }
-        agent_request_for_dir(&self.vm_dir, request)
+        match self.slow_reads_ms {
+            // Raw, as the reply to a read is.
+            Some(ms) if request.verb == "read" => connect_vm_rpc(&self.vm_dir)?
+                .guest_agent_request(&slow_stand_in(request, ms))
+                .map_err(|e| ToolError::stale("stale-session", format!("{e:?}"))),
+            _ => agent_request_for_dir(&self.vm_dir, request),
+        }
     }
 
     fn sync_chrome_indicator(&self, _vm_id: &str) {}
@@ -387,7 +421,9 @@ fn print_usage() {
            --launch <exe>          Optional child executable spawned with NS_CONSOLE_OWNER_PID=<self>\n\
            --launch-arg <arg>      Repeatable argument passed to --launch child\n\
            --arm-agent             Pass NS_GUEST_AGENT_ARM=1 and fresh 32-hex nonce to --launch child\n\
-           --user-input-file <path> Creating this file acts as physical user input (tests)\n\
+           --user-input-file <path> Creating this file acts as physical user input, or as the\n\
+         \x20                        button named in it: pause, stop or resume (tests)\n\
+           --slow-reads <ms>       agent_read runs the test agent's test_work this long instead (tests)\n\
            --socket                Listen on <mcp-dir>/mcp.sock instead of stdio JSON-RPC\n\
            --allow-all             Pre-grant all v1 capabilities for headless CI session\n"
     );
@@ -402,6 +438,7 @@ fn run() -> Result<(), String> {
     let mut launch_args: Vec<String> = Vec::new();
     let mut arm_agent = false;
     let mut user_input_file: Option<PathBuf> = None;
+    let mut slow_reads_ms: Option<u32> = None;
     let mut socket_mode = false;
     let mut allow_all = false;
 
@@ -453,6 +490,10 @@ fn run() -> Result<(), String> {
                     .ok_or_else(|| "--user-input-file requires a path".to_string())?;
                 user_input_file = Some(PathBuf::from(v));
             }
+            "--slow-reads" => {
+                let ms = args.next().and_then(|v| v.parse().ok());
+                slow_reads_ms = Some(ms.ok_or_else(|| "--slow-reads requires milliseconds".to_string())?);
+            }
             "--socket" => socket_mode = true,
             "--allow-all" => allow_all = true,
             other => return Err(format!("Unknown argument: {other}")),
@@ -499,6 +540,7 @@ fn run() -> Result<(), String> {
         frame_tracker: RpcFrameTracker::default(),
         child,
         observing: AtomicBool::new(false),
+        slow_reads_ms,
     });
     runtime.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
 
@@ -691,6 +733,29 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn a_slow_stand_in_keeps_the_nonce_and_time_limit() {
+        let read = GuestAgentRequest { nonce: Some("n".into()), ..GuestAgentRequest::read("HD:", false, 0, None, false) }
+            .with_timeout_ms(9);
+        let slow = slow_stand_in(&read, 700);
+        assert_eq!((slow.verb.as_str(), slow.args), ("test_work", Some(json!({ "work_ms": 700 }))));
+        assert_eq!((slow.nonce, slow.timeout_ms), (Some("n".into()), Some(9)));
+    }
+
+    #[test]
+    fn the_input_file_can_press_the_users_buttons() {
+        let dir = PathBuf::from(format!("/tmp/ss-act-{}", process::id()));
+        let rt = McpRuntime::open(&dir).unwrap();
+        for (action, manual) in [("pause\n", true), ("resume", false), ("stop", true), ("resume", false)] {
+            act_as_user(&rt, "vm", action);
+            assert_eq!(rt.control.status_for_vm("vm").is_some_and(|s| s.manually_paused), manual, "{action}");
+        }
+        act_as_user(&rt, "vm", "");
+        assert!(rt.control.is_paused_by_user("vm"));
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn launch_group_owns_and_reaps_only_its_child() {
         let (mut cmd, _) = build_launch_command(
             "/bin/sleep", &["30".into()], Path::new("/tmp"), false,
@@ -722,7 +787,7 @@ mod tests {
             vm_id: "vm".into(), vm_name: "Mac".into(), vm_dir: dir.clone(),
             guest_agent_armed: false, session_id: 1, epoch: AtomicU64::new(1),
             frame_tracker: RpcFrameTracker::default(), child: None,
-            observing: AtomicBool::new(false),
+            observing: AtomicBool::new(false), slow_reads_ms: None,
         });
         assert!(backend.require_observer().is_err());
         let observer = InputObserver::start(runtime.clone(), backend.clone(), None);
