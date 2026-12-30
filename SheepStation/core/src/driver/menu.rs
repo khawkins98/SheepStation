@@ -126,18 +126,28 @@ pub fn locate_row(
     let exp_w = width.filter(|&v| v > 0);
     let exp_h = height.filter(|&v| v > 0);
     let frame = find_frame(image, place, exp_w, exp_h).ok_or(LocateError::FrameNotFound)?;
-    let bands = segment_rows(image, frame, 0);
-    match_row(&bands, separators, frame, target)
-        .or_else(|| {
-            // Apple menu icons sit 2 px apart and join their rows into one band. Look again at
-            // the labels alone.
-            if frame[2] - frame[0] < 2 * ICON_COLUMN {
-                return None;
-            }
-            match_labels(&bands, &segment_rows(image, frame, ICON_COLUMN), separators, frame, target)
+    // Icons sit 2 px apart and join their rows into one band. So also look at the labels alone.
+    let passes: Vec<_> = std::iter::once(0)
+        .chain(ICON_COLUMNS)
+        .filter(|&skip| frame[2] - frame[0] >= 2 * skip)
+        .map(|skip| segment_rows(image, frame, skip))
+        .collect();
+    let bands = &passes[0];
+    passes
+        .iter()
+        .enumerate()
+        .filter(|&(i, rows)| !passes[i + 1..].iter().any(|labels| joins_rows(rows, labels)))
+        .find_map(|(i, rows)| match i {
+            0 => match_row(rows, separators, frame, target),
+            _ => match_labels(bands, rows, separators, frame, target),
         })
         .ok_or(LocateError::RowsMismatch { bands: bands.len(), items: separators.len() })
 }
+
+/// Limits on the search for a menu's frame. Real menus need under 1000 tries; a screen full of
+/// stripes or a grid offers millions, and the mouse button is held down meanwhile.
+const MAX_FRAMES: i32 = 20_000;
+const MAX_BORDERS: usize = 64;
 
 /// Split a wide run on the menu-bar divider at the menu's own vertical borders.
 fn vertical_spans(
@@ -154,6 +164,9 @@ fn vertical_spans(
             Some(c) if x == c.1 + 1 => c.1 = x,
             _ => clusters.push((x, x)),
         }
+    }
+    if clusters.len() > MAX_BORDERS {
+        return Vec::new();
     }
     // With a border beside its shadow, the innermost column is the border.
     let mut spans = Vec::new();
@@ -209,6 +222,8 @@ fn find_frame(
     }
 
     let mut best: Option<(f64, Bounds)> = None;
+    let mut checked = 0;
+    let dark: Vec<i32> = (0..h).map(|y| im.dark_in_row(y, x_min, x_max)).collect();
     for y_top in y_min..=y_max {
         let mut spans: Vec<(i32, i32)> = Vec::new();
         let add = |s: (i32, i32), spans: &mut Vec<(i32, i32)>| {
@@ -228,7 +243,8 @@ fn find_frame(
             }
             let open_sided =
                 p1 >= p0 && (im.edge(l, p0, p1) < 0.80 || im.edge(r - 1, p0, p1) < 0.80);
-            if !popup && (!direct || open_sided) {
+            // A pop-up's top edge can run on into the control it covers.
+            if popup || !direct || open_sided {
                 for s in vertical_spans(im, y_top, l, r, min_w, exp_h) {
                     add(s, &mut spans);
                 }
@@ -266,6 +282,14 @@ fn find_frame(
                 b_max = b_max.min(y_top + v + 28);
             }
             for y_bot in b_min..=b_max {
+                // Too little ink on the whole line for a bottom edge.
+                if (dark[y_bot as usize] as f64) < 0.85 * bw as f64 {
+                    continue;
+                }
+                checked += 1;
+                if checked > MAX_FRAMES {
+                    return None;
+                }
                 if !is_frame(im, l, r, y_top, y_bot) {
                     continue;
                 }
@@ -374,8 +398,9 @@ fn background(im: &GuestImage, l: i32, t: i32, r: i32, b: i32) -> Rgb {
     })
 }
 
-/// Width of the mark and icon columns before a label, measured on the live 9.2.2 Apple menu.
-const ICON_COLUMN: i32 = 34;
+/// Width of the mark and icon columns before a label, measured on live 9.2.2 menus: the Apple
+/// menu, and Finder's label colors.
+const ICON_COLUMNS: [i32; 2] = [34, 40];
 /// A text band this tall is several rows joined by their icons. One row, even with a 32 px
 /// icon, is shorter.
 const MERGED_BAND: i32 = 33;
@@ -441,8 +466,23 @@ fn segment_rows(im: &GuestImage, frame: Bounds, skip: i32) -> Vec<(bool, i32, i3
         })
         .collect();
 
-    // A thick rule is a highlighted row. A thin one against the frame is the bevel.
+    // White text breaks a highlighted row into rules and text. No label reaches both margins, so
+    // a run of full-width lines thicker than a rule is one highlighted row.
     let n = lines.len();
+    let full = |y: i32| {
+        let left = (m0..m1).filter(|&x| ink(x, y)).count() as f64 / 1.max(m1 - m0) as f64;
+        left >= 0.60 && (m1.max(r - 5)..r - 1).filter(|&x| ink(x, y)).count() >= 3
+    };
+    let mut i = 0;
+    while i < n {
+        let end = (i..n).find(|&k| !full(t + k as i32)).unwrap_or(n);
+        if end - i > 4 {
+            lines[i..end].fill(Line::Highlight);
+        }
+        i = end + 1;
+    }
+
+    // A thick rule is a highlighted row. A thin one against the frame is the bevel.
     let mut i = 0;
     while i < n {
         if lines[i] != Line::Rule {
@@ -488,15 +528,28 @@ fn segment_rows(im: &GuestImage, frame: Bounds, skip: i32) -> Vec<(bool, i32, i3
     bands
 }
 
+/// Whether one of `bands` holds several labels. Two compact rows are no taller than one with a
+/// large icon, so height alone cannot tell.
+fn joins_rows(bands: &[(bool, i32, i32)], labels: &[(bool, i32, i32)]) -> bool {
+    bands.iter().any(|&(sep, top, bottom)| {
+        !sep && labels.iter().filter(|b| !b.0 && b.2 > top && b.1 < bottom).count() > 1
+    })
+}
+
 /// Pick from `labels`, the bands seen when the icon column is left out.
 ///
 /// A name short enough to end inside that column vanishes with it, and a menu that gained a row
-/// then has the expected count again. So the labels must match the whole menu in order, and must
-/// account for everything in `bands`.
+/// then has the expected count again. So a single row that only `bands` shows counts as a row, the
+/// result must match the whole menu in order, and it must account for all of `bands`.
 fn match_labels(
     bands: &[(bool, i32, i32)], labels: &[(bool, i32, i32)], separators: &[bool], frame: Bounds,
     target: usize,
 ) -> Option<Bounds> {
+    let missing = bands.iter().filter(|&&(sep, y0, y1)| {
+        !sep && y1 - y0 < ROW_GAP && !labels.iter().any(|b| !b.0 && b.2 > y0 && b.1 < y1)
+    });
+    let mut labels: Vec<_> = labels.iter().chain(missing).copied().collect();
+    labels.sort_by_key(|b| b.1);
     if bands.len() >= separators.len() || !labels.iter().map(|b| b.0).eq(separators.iter().copied()) {
         return None;
     }

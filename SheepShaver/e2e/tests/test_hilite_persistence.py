@@ -96,6 +96,19 @@ def test_find_highlight_popup_prefers_an_authenticated_inventory():
     assert hp.resolve_color(popup, "Black & White") == 1
 
 
+def test_find_highlight_popup_reads_an_untitled_inventory():
+    """Live 9.2.2 since #343: the menu is read, but the control still has no title."""
+    data = snap(selected=2, count=3).raw
+    item = next(i for i in data["windows"][0]["items"] if i["index"] == 45)
+    item.update(type="popupMenu", popup={
+        "state": "available", "menuID": 2203, "selectedIndex": 2, "selectedLabel": "Two",
+        "items": [{"index": i, "label": n, "enabled": True}
+                  for i, n in enumerate(("One", "Two", "Three"), 1)]})
+    popup = hp.find_highlight_popup(uidump.Snapshot(data))
+    assert (popup.selected, popup.count, popup.source) == (2, 3, "geometry")
+    assert popup.labels == ["One", "Two", "Three"]
+
+
 def test_resolve_color_by_index_or_known_name():
     popup = hp.find_highlight_popup(snap(count=10))
     assert hp.resolve_color(popup, "3") == 3 and hp.resolve_color(popup, "Purple") == 6

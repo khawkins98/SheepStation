@@ -53,6 +53,7 @@ on:
       - "SheepStation/**"
       # Read by the Rust tests, so a change to them must run those too.
       - "SheepShaver/e2e/tests/fixtures/menu-locator-contract-v1/**"
+      - "SheepShaver/e2e/tests/fixtures/ui-lookup-contract-v1/**"
       - "SheepShaver/e2e/tests/fixtures/console-gesture-contract-v1.json"
       - ".github/workflows/siliconsheep-units.yml"
       - "tools/check_rust_lease_isolation.py"
@@ -64,6 +65,7 @@ on:
       - "SheepStation/**"
       # Read by the Rust tests, so a change to them must run those too.
       - "SheepShaver/e2e/tests/fixtures/menu-locator-contract-v1/**"
+      - "SheepShaver/e2e/tests/fixtures/ui-lookup-contract-v1/**"
       - "SheepShaver/e2e/tests/fixtures/console-gesture-contract-v1.json"
       - ".github/workflows/siliconsheep-units.yml"
       - "tools/check_rust_lease_isolation.py"

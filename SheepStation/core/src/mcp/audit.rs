@@ -1,5 +1,6 @@
 //! Persistent JSONL audit log for MCP tool calls and refusals (#160 D1 §8).
 
+use crate::driver::observe::Condition;
 use crate::mcp::redact::scrub_host_paths_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -250,6 +251,16 @@ fn holds_typed_input(lowercase_name: &str) -> bool {
         .any(|part| lowercase_name.contains(part))
 }
 
+/// Whether an argument can carry a script or file content. No tool takes one yet; matched loosely
+/// for the same reason as typed input. `since` is a capture's signature, and the pixels of a tiny
+/// region could be guessed from it.
+fn holds_content(lowercase_name: &str) -> bool {
+    lowercase_name == "since"
+        || ["script", "source", "content", "data", "body"]
+            .iter()
+            .any(|part| lowercase_name.contains(part))
+}
+
 /// Summarize the arguments of a tool call. `known_tool` is `None` for a name we do not have.
 ///
 /// A client that gets a typing tool's shape wrong still sends the text, under any name or none.
@@ -258,6 +269,34 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
     let Value::Object(map) = args else {
         return "<redacted: not an object>".to_string();
     };
+    // Names of windows, controls and choices can be private, such as a document's. The log says
+    // only that one was given. Menu and item titles stay, being the application's own.
+    let shown: Option<&[&str]> = match known_tool {
+        Some("held_menu_select") => Some(&["vm_id", "menu_title", "item_title", "verify"]),
+        Some("select_popup" | "click_control") => Some(&["vm_id", "verify"]),
+        Some("wait_for") => Some(&["vm_id", "condition", "timeout_ms"]),
+        _ => None,
+    };
+    if let Some(shown) = shown {
+        let hidden = [
+            "menu_title", "item_title", "submenu_item_title", "choice", "current_value", "title",
+            "window_title",
+        ];
+        // A name can also end up in the wrong argument.
+        let well_formed = |key: &str, v: &Value| match key {
+            "condition" => v.as_str().is_some_and(|c| Condition::NAMES.contains(&c)),
+            "timeout_ms" => v.is_u64(),
+            "verify" => v.is_boolean(),
+            _ => v.is_string(),
+        };
+        let kept = map.iter().filter_map(|(k, v)| match k.as_str() {
+            key if shown.contains(&key) && well_formed(key, v) => Some((k.clone(), v.clone())),
+            key if hidden.contains(&key) => Some((k.clone(), "<redacted>".into())),
+            // Perhaps a misspelt one of these.
+            _ => None,
+        });
+        return summarize_args(&Value::Object(kept.collect()));
+    }
     if !matches!(known_tool, None | Some("type_text" | "input_key")) {
         return summarize_args(args);
     }
@@ -293,8 +332,9 @@ fn redact_value(val: &Value, depth: usize) -> Value {
                     || lower.contains("nonce")
                 {
                     out.insert(name, Value::String("<redacted>".to_string()));
-                } else if lower == "text" {
-                    // Never persist typed guest text (e.g. passwords entered via type_text).
+                } else if lower == "text" || holds_content(&lower) {
+                    // Never persist typed guest text (e.g. passwords entered via type_text),
+                    // scripts or file content.
                     let summary = match v {
                         Value::String(s) => format!("<redacted {} chars>", s.chars().count()),
                         _ => "<redacted>".to_string(),
@@ -645,6 +685,27 @@ mod tests {
         // Not keyboard input: still useful in the log.
         let menu = summarize_args(&serde_json::json!({ "item_title": "Open", "button": 1 }));
         assert!(menu.contains("Open") && menu.contains("\"button\":1"), "{menu}");
+    }
+
+    #[test]
+    fn summarize_args_never_records_scripts_or_file_content() {
+        for name in ["script", "source", "content", "data", "body", "Script_Source", "fileData", "since"] {
+            for value in [
+                serde_json::json!("hunter2"),
+                serde_json::json!(["hunter2"]),
+                serde_json::json!({ "inner": "hunter2" }),
+            ] {
+                let args = serde_json::json!({
+                    "vm_id": "mac-1", name: value, "files": [{ "name": "a", name: value }],
+                });
+                // Refused calls are summarised the same way as accepted ones.
+                let summary = summarize_tool_args(Some("agent_open"), &args);
+                assert!(!summary.contains("hunter2"), "{summary}");
+                assert!(summary.contains("mac-1") && summary.contains("<redacted"), "{summary}");
+            }
+        }
+        let summary = summarize_args(&serde_json::json!({ "script": "beep 2" }));
+        assert!(summary.contains("<redacted 6 chars>"), "{summary}");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod auth;
 pub mod bridge;
+mod capture;
 pub mod consent;
 pub mod control;
 pub mod gestures;
@@ -11,6 +12,7 @@ pub mod redact;
 pub mod rpc_backend;
 pub mod server;
 pub mod tools;
+mod waits;
 
 #[allow(unused_imports)]
 pub use audit::{AuditQuery, AuditRecord, AuditSink};
@@ -57,8 +59,8 @@ mod tests {
         pointer_sent: (i32, i32),
         /// Where the cursor was each time a button came up.
         released_at: Vec<(i32, i32)>,
-        /// How many snapshots the engine gives up on because the guest was busy.
-        snapshot_timeouts: u32,
+        /// How many snapshots the engine cannot take, and the reason it gives.
+        snapshot_failures: (u32, &'static str),
         /// The first two snapshots list the menu's items in another order.
         menu_changes: bool,
         /// How many captures miss the menu after it opens, before it is drawn.
@@ -82,6 +84,8 @@ mod tests {
         last_ui_mode: Option<(String, Option<String>)>,
         next_capture_generation: u64,
         simulate_mid_capture_resize: bool,
+        /// One black pixel in the captured frame.
+        capture_dot: Option<(u32, u32)>,
         host_monitor_size: Option<(i32, i32)>,
         guest_screen_size: Option<(i32, i32)>,
         agent_requests: Vec<GuestAgentRequest>,
@@ -93,7 +97,12 @@ mod tests {
         on_key_down: Option<Arc<dyn Fn() + Send + Sync>>,
         button_call_count: usize,
         fail_button_on_call: Option<usize>,
+        /// The call works, but its caller gets an error.
+        lose_reply_on_call: Option<usize>,
+        /// The guest's cursor is this far from where it was sent.
+        cursor_offset: (i32, i32),
         bump_epoch_after_button_down: bool,
+        restart_on_release: bool,
         gesture_supported: bool,
         gesture_plans: Vec<Value>,
         gesture_reply_override: Option<Value>,
@@ -107,6 +116,132 @@ mod tests {
         on_session_read: Option<Arc<dyn Fn() + Send + Sync>>,
         snapshot_calls: u32,
         control: Option<Arc<ControlCoordinator>>,
+        ui: FakeUi,
+    }
+
+    /// The front window's controls and the menus of the fake Mac, and what became of the mouse.
+    #[derive(Default)]
+    struct FakeUi {
+        /// Replaces `front_window()` in snapshots.
+        window: Option<Value>,
+        /// Replaces the window once the pointer has moved.
+        window_after_move: Option<Value>,
+        pressed_at: Option<(i32, i32)>,
+        pressed_for: Option<(std::time::Instant, Duration)>,
+        submenu_open: bool,
+        /// How many captures miss the submenu after it opens.
+        submenu_draws_after: u32,
+        /// What each release chose, as the guest sees it.
+        chosen: Vec<String>,
+        /// Changes each snapshot, given how many were asked for and whether a button has come up.
+        /// Can also delay it, refuse it or do something else meanwhile.
+        on_snapshot: Option<SnapshotHook>,
+        /// Runs once, at the first event for which the condition holds.
+        strike: Option<(StrikeWhen, Arc<dyn Fn() + Send + Sync>)>,
+    }
+
+    type SnapshotHook =
+        Arc<dyn Fn(u32, bool, &mut Value) -> Result<(), ToolError> + Send + Sync>;
+    type StrikeWhen = fn(&FakeVmState, Event) -> bool;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Event {
+        Move,
+        Capture,
+        SessionRead,
+        ButtonDown,
+    }
+
+    const FILE_MENU: [i32; 4] = [20, 20, 130, 92];
+    const FILE_ROWS: [(&str, i32); 4] = [("New Folder", 18), ("-", 10), ("Open", 18), ("Open Recent", 18)];
+    const SUBMENU: [i32; 4] = [128, 70, 248, 160];
+    const SUBMENU_ROWS: [(&str, i32); 5] =
+        [("Secret Letter", 18), ("-", 10), ("Secret Plan", 18), ("Old", 18), ("More", 18)];
+    /// The pop-up's control, and the menu it opens over it.
+    const POPUP: [i32; 4] = [300, 400, 420, 420];
+    const POPUP_MENU: [i32; 4] = [300, 396, 420, 440];
+    const POPUP_ROWS: [(&str, i32); 2] = [("Secret Low", 18), ("Secret High", 18)];
+    const SAVE: [i32; 4] = [210, 220, 290, 240];
+
+    fn inside([l, t, r, b]: [i32; 4], (x, y): (i32, i32)) -> bool {
+        (l..r).contains(&x) && (t..b).contains(&y)
+    }
+
+    fn row_at(menu: [i32; 4], rows: &[(&str, i32)], point: (i32, i32)) -> Option<String> {
+        let mut y = menu[1] + 4;
+        rows.iter().find_map(|&(name, height)| {
+            y += height;
+            (inside(menu, point) && (y - height..y).contains(&point.1)).then(|| name.to_string())
+        })
+    }
+
+    fn front_window() -> Value {
+        let control = |index: i32, kind: &str, text: &str, [l, t, r, b]: [i32; 4], usable: bool| {
+            json!({
+                "index": index, "type": kind, "text": text, "enabled": true, "hidden": false,
+                "actionable": usable, "popup": { "state": "unavailable", "reason": "wild-data-handle" },
+                "rect": { "left": l, "top": t, "right": r, "bottom": b }
+            })
+        };
+        let popup = |index: i32, rect: [i32; 4], labels: [&str; 2]| {
+            let mut c = control(index, "popupMenu", labels[0], rect, true);
+            c["popup"] = json!({
+                "state": "available", "selectedIndex": 1, "selectedLabel": labels[0],
+                "menuWidth": 120, "menuHeight": 44,
+                "items": [{ "index": 1, "label": labels[0], "enabled": true },
+                          { "index": 2, "label": labels[1], "enabled": true }]
+            });
+            c
+        };
+        let mut hidden = control(6, "button", "Secret Ghost", [210, 340, 290, 360], false);
+        hidden["hidden"] = json!(true);
+        json!({
+            "index": 0, "ptr": "0x00100000", "title": "Secret Merger", "active": true,
+            "visible": true, "collapsed": false,
+            "contentBounds": { "left": 200, "top": 200, "right": 600, "bottom": 460 },
+            "items": [
+                control(1, "button", "Save", SAVE, true),
+                control(2, "button", "Eject", [210, 250, 290, 270], false),
+                control(3, "button", "Twin", [210, 280, 290, 300], true),
+                control(4, "button", "Twin", [210, 310, 290, 330], true),
+                popup(5, POPUP, ["Secret Low", "Secret High"]),
+                hidden,
+                popup(7, [300, 300, 420, 320], ["Secret Text", "Secret Picture"]),
+            ]
+        })
+    }
+
+    impl FakeVmState {
+        /// A submenu stays open while the pointer is on its parent row or inside it.
+        fn track_submenu(&mut self) {
+            let parent = row_at(FILE_MENU, &FILE_ROWS, self.cursor).as_deref() == Some("Open Recent");
+            let in_submenu = self.ui.submenu_open && inside(SUBMENU, self.cursor);
+            self.ui.submenu_open = self.ui.pressed_at.is_some_and(|p| p.1 < 20) && (parent || in_submenu);
+        }
+
+        fn button_changed(&mut self, down: bool) {
+            if down {
+                self.ui.pressed_at = Some(self.cursor);
+                self.ui.pressed_for = Some((std::time::Instant::now(), Duration::ZERO));
+                return;
+            }
+            let Some(origin) = self.ui.pressed_at.take() else { return };
+            if let Some((since, held)) = &mut self.ui.pressed_for {
+                *held = since.elapsed();
+            }
+            let chosen = if origin.1 < 20 && std::mem::take(&mut self.ui.submenu_open)
+                && inside(SUBMENU, self.cursor)
+            {
+                row_at(SUBMENU, &SUBMENU_ROWS, self.cursor)
+            } else if origin.1 < 20 {
+                row_at(FILE_MENU, &FILE_ROWS, self.cursor)
+            } else if inside(POPUP, origin) {
+                row_at(POPUP_MENU, &POPUP_ROWS, self.cursor)
+            } else {
+                (inside(SAVE, origin) && inside(SAVE, self.cursor)).then(|| "Save".to_string())
+            };
+            self.ui.chosen.extend(chosen);
+        }
     }
 
     struct FakeBackend {
@@ -121,6 +256,19 @@ mod tests {
     }
 
     impl FakeBackend {
+        fn strike(&self, vm_id: &str, event: Event) {
+            let hit = {
+                let mut vms = self.vms.lock().unwrap();
+                let Some(vm) = vms.get_mut(vm_id) else { return };
+                let due = vm.ui.pressed_at.is_some()
+                    && vm.ui.strike.as_ref().is_some_and(|(when, _)| when(vm, event));
+                due.then(|| vm.ui.strike.take()).flatten()
+            };
+            if let Some((_, act)) = hit {
+                act();
+            }
+        }
+
         fn wait_if_hung(&self, vm_id: &str) -> Result<(), ToolError> {
             if self.hang_only.lock().unwrap().is_some_and(|only| only != vm_id) {
                 return Ok(());
@@ -164,7 +312,7 @@ mod tests {
                     pressed_buttons: Vec::new(),
                     pointer_sent: (0, 0),
                     released_at: Vec::new(),
-                    snapshot_timeouts: 0,
+                    snapshot_failures: (0, ""),
                     menu_changes: false,
                     menu_draws_after: 0,
                     background_snapshots: 0,
@@ -183,6 +331,7 @@ mod tests {
                     last_ui_mode: None,
                     next_capture_generation: 1,
                     simulate_mid_capture_resize: false,
+                    capture_dot: None,
                     host_monitor_size: None,
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
@@ -194,7 +343,10 @@ mod tests {
                     on_key_down: None,
                     button_call_count: 0,
                     fail_button_on_call: None,
+                    lose_reply_on_call: None,
+                    cursor_offset: (0, 0),
                     bump_epoch_after_button_down: false,
+                    restart_on_release: false,
                     gesture_supported: true,
                     gesture_plans: Vec::new(),
                     gesture_reply_override: None,
@@ -207,6 +359,7 @@ mod tests {
                     on_session_read: None,
                     snapshot_calls: 0,
                     control: None,
+                    ui: FakeUi::default(),
                 },
             );
             vms.insert(
@@ -233,7 +386,7 @@ mod tests {
                     pressed_buttons: Vec::new(),
                     pointer_sent: (0, 0),
                     released_at: Vec::new(),
-                    snapshot_timeouts: 0,
+                    snapshot_failures: (0, ""),
                     menu_changes: false,
                     menu_draws_after: 0,
                     background_snapshots: 0,
@@ -252,6 +405,7 @@ mod tests {
                     last_ui_mode: None,
                     next_capture_generation: 1,
                     simulate_mid_capture_resize: false,
+                    capture_dot: None,
                     host_monitor_size: None,
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
@@ -263,7 +417,10 @@ mod tests {
                     on_key_down: None,
                     button_call_count: 0,
                     fail_button_on_call: None,
+                    lose_reply_on_call: None,
+                    cursor_offset: (0, 0),
                     bump_epoch_after_button_down: false,
+                    restart_on_release: false,
                     gesture_supported: true,
                     gesture_plans: Vec::new(),
                     gesture_reply_override: None,
@@ -276,6 +433,7 @@ mod tests {
                     on_session_read: None,
                     snapshot_calls: 0,
                     control: None,
+                    ui: FakeUi::default(),
                 },
             );
             Self {
@@ -308,6 +466,7 @@ mod tests {
             if let Some(callback) = callback {
                 callback();
             }
+            self.strike(vm_id, Event::SessionRead);
             let guard = self.vms.lock().unwrap();
             let vm = guard
                 .get(vm_id)
@@ -327,11 +486,11 @@ mod tests {
                 .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
             vm.ui_snapshot_calls += 1;
             vm.last_ui_mode = Some((mode.to_string(), processes.map(|s| s.to_string())));
-            if vm.snapshot_timeouts > 0 {
-                vm.snapshot_timeouts -= 1;
+            if vm.snapshot_failures.0 > 0 {
+                vm.snapshot_failures.0 -= 1;
                 return Err(crate::mcp::rpc_backend::map_ui_snapshot_err(
                     crate::rpc_client::RpcReadError::Unavailable {
-                        reason: "snapshot-timeout".into(),
+                        reason: vm.snapshot_failures.1.into(),
                         raw: String::new(),
                     },
                 ));
@@ -379,8 +538,31 @@ mod tests {
                             { "index": 4, "enabled": true, "text": "Open Recent", "submenu": 200 }
                         ]
                     }],
-                    "submenus": []
-                }
+                    "submenus": [{
+                        "id": 200, "enabled": true, "title": "Open Recent",
+                        "menuWidth": 120, "menuHeight": 90,
+                        "items": [
+                            { "index": 1, "enabled": true, "text": "Secret Letter" },
+                            { "index": 2, "enabled": true, "text": "-" },
+                            { "index": 3, "enabled": true, "text": "Secret Plan" },
+                            { "index": 4, "enabled": false, "text": "Old" },
+                            { "index": 5, "enabled": true, "text": "More", "submenu": 201 }
+                        ]
+                    }]
+                },
+                "frontWindowIndex": 0,
+                "windows": [
+                    vm.ui.window.clone().unwrap_or_else(front_window),
+                    {
+                        "index": 1, "title": "Behind", "active": false, "visible": true,
+                        "contentBounds": { "left": 0, "top": 40, "right": 700, "bottom": 500 },
+                        "items": [{
+                            "index": 1, "type": "button", "text": "Continue", "enabled": true,
+                            "hidden": false, "actionable": true,
+                            "rect": { "left": 20, "top": 60, "right": 100, "bottom": 80 }
+                        }]
+                    }
+                ]
             });
             if vm.menu_changes && vm.ui_snapshot_calls <= 2 {
                 out["menuBar"]["menus"][0]["items"].as_array_mut().unwrap().swap(0, 2);
@@ -414,6 +596,14 @@ mod tests {
                 out.as_object_mut()
                     .unwrap()
                     .insert("uiOwnership".to_string(), ownership);
+            }
+            out["nonce"] = json!(format!("rpc-{}", vm.ui_snapshot_calls));
+            out["ticks"] = json!(1000 + vm.ui_snapshot_calls);
+            let (count, released) = (vm.ui_snapshot_calls, !vm.released_at.is_empty());
+            let hook = vm.ui.on_snapshot.clone();
+            drop(guard);
+            if let Some(hook) = hook {
+                hook(count, released, &mut out)?;
             }
             Ok(out)
         }
@@ -469,6 +659,7 @@ mod tests {
             if let Some(callback) = callback {
                 callback();
             }
+            self.strike(vm_id, Event::Capture);
             let mut guard = self.vms.lock().unwrap();
             let vm = guard.get_mut(vm_id).unwrap();
             let w = vm.session.canvas_size.0 as u32;
@@ -492,10 +683,25 @@ mod tests {
                     if vm.menu_draws_after > 0 {
                         vm.menu_draws_after -= 1;
                     } else {
-                        crate::driver::menu::tests::draw_menu(
-                            &mut rgba, w as i32, [20, 20, 130, 92], &[false, true, false, false],
-                        );
+                        let mut draw = |menu, rows: &[(&str, i32)]| {
+                            let separators: Vec<bool> = rows.iter().map(|r| r.0 == "-").collect();
+                            crate::driver::menu::tests::draw_menu(&mut rgba, w as i32, menu, &separators);
+                        };
+                        if vm.ui.pressed_at.is_some_and(|p| inside(POPUP, p)) {
+                            draw(POPUP_MENU, &POPUP_ROWS);
+                        } else {
+                            draw(FILE_MENU, &FILE_ROWS);
+                        }
+                        if vm.ui.submenu_open && vm.ui.submenu_draws_after > 0 {
+                            vm.ui.submenu_draws_after -= 1;
+                        } else if vm.ui.submenu_open {
+                            draw(SUBMENU, &SUBMENU_ROWS);
+                        }
                     }
+                }
+                if let Some((x, y)) = vm.capture_dot {
+                    let at = ((y * w + x) * 4) as usize;
+                    rgba[at..at + 3].fill(0);
                 }
                 writer.write_image_data(&rgba).unwrap();
             }
@@ -514,15 +720,18 @@ mod tests {
                 vm.pointer_sent = (x, y);
                 if !vm.stall_cursor {
                     vm.cursor = (x, y);
+                    vm.track_submenu();
                 }
-                if y < vm.on_pointer_from_y {
-                    return Ok(());
+                if let Some(window) = vm.ui.window_after_move.take() {
+                    vm.ui.window = Some(window);
                 }
-                if let Some(callback) = vm.on_pointer.take() {
-                    drop(guard);
+                let callback = if y < vm.on_pointer_from_y { None } else { vm.on_pointer.take() };
+                drop(guard);
+                if let Some(callback) = callback {
                     callback();
                 }
             }
+            self.strike(vm_id, Event::Move);
             Ok(())
         }
 
@@ -541,10 +750,19 @@ mod tests {
                 vm.pressed_buttons.push((button, down));
                 if !down {
                     vm.released_at.push(vm.cursor);
+                    vm.session.epoch += u64::from(vm.restart_on_release);
                 }
+                vm.button_changed(down);
                 if down && vm.bump_epoch_after_button_down {
                     vm.session.epoch += 1;
                 }
+                if vm.lose_reply_on_call == Some(vm.button_call_count) {
+                    return Err(ToolError::new(MCP_ERR_INTERNAL, "timeout", "simulated lost reply"));
+                }
+            }
+            drop(guard);
+            if down {
+                self.strike(vm_id, Event::ButtonDown);
             }
             Ok(())
         }
@@ -582,7 +800,7 @@ mod tests {
             if let Some(peer) = vm.disconnect_on_cursor.take() {
                 peer.shutdown(std::net::Shutdown::Write).unwrap();
             }
-            Ok(vm.cursor)
+            Ok((vm.cursor.0 + vm.cursor_offset.0, vm.cursor.1 + vm.cursor_offset.1))
         }
 
         fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
@@ -1029,7 +1247,7 @@ mod tests {
 
     #[test]
     fn held_menu_select_waits_for_the_menu_and_refuses_when_it_never_appears() {
-        for (menu_draws_after, appears) in [(3, true), (u32::MAX, false)] {
+        for (menu_draws_after, appears) in [(1, true), (u32::MAX, false)] {
             let dir = temp_mcp_dir("menu-visible");
             let rt = McpRuntime::open(&dir).unwrap();
             let backend = Arc::new(FakeBackend::new());
@@ -1062,16 +1280,805 @@ mod tests {
         }
     }
 
+    /// A client that was granted `control_input` and nothing else.
+    struct ControlOnly {
+        dir: PathBuf,
+        rt: Arc<McpRuntime>,
+        backend: Arc<FakeBackend>,
+        client_id: String,
+        stream: UnixStream,
+    }
+
+    impl ControlOnly {
+        fn new(setup: impl FnOnce(&mut FakeVmState)) -> Self {
+            let dir = temp_mcp_dir("ctl");
+            let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+            let backend = Arc::new(FakeBackend::new());
+            {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                vm.guest_screen_size = Some((800, 600));
+                setup(vm);
+            }
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            let stream = connect_and_authenticate(&dir, &token).unwrap();
+            Self { dir, rt, backend, client_id: rec.client_id, stream }
+        }
+
+        fn send(&mut self, tool: &str, args: &Value) {
+            let mut args = args.clone();
+            args["vm_id"] = json!("mac-1");
+            writeln!(self.stream, "{}", json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })).unwrap();
+        }
+
+        /// The reply, or null if the connection closed first.
+        fn call(&mut self, tool: &str, args: &Value) -> Value {
+            self.send(tool, args);
+            let mut line = String::new();
+            let _ = BufReader::new(self.stream.try_clone().unwrap()).read_line(&mut line);
+            serde_json::from_str(&line).unwrap_or_default()
+        }
+
+        fn vm<T>(&self, read: impl FnOnce(&FakeVmState) -> T) -> T {
+            read(&self.backend.vms.lock().unwrap()["mac-1"])
+        }
+
+        fn decide(&self, cap: McpCapability, decision: ConsentDecision) {
+            self.rt.clients.record_decision(&self.client_id, "mac-1", cap, decision).unwrap();
+        }
+
+        fn on_snapshot(
+            &self,
+            hook: impl Fn(u32, bool, &mut Value) -> Result<(), ToolError> + Send + Sync + 'static,
+        ) {
+            self.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.on_snapshot =
+                Some(Arc::new(hook));
+        }
+
+        /// Something the user does, for use in a hook without keeping the Mac alive.
+        fn user_does(
+            &self, act: fn(&McpRuntime, &str, &UnixStream),
+        ) -> impl Fn() + Send + Sync + 'static {
+            let (rt, id) = (Arc::downgrade(&self.rt), self.client_id.clone());
+            let socket = self.stream.try_clone().unwrap();
+            move || act(&rt.upgrade().unwrap(), &id, &socket)
+        }
+    }
+
+    impl Drop for ControlOnly {
+        fn drop(&mut self) {
+            self.rt.shutdown();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A client that may only observe.
+    fn observer() -> ControlOnly {
+        let mac = ControlOnly::new(|_| {});
+        mac.decide(McpCapability::ControlInput, ConsentDecision::DenySession);
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        mac
+    }
+
+    fn wait_args(condition: &str, title: &str, timeout_ms: u64) -> Value {
+        json!({ "condition": condition, "window_title": title, "timeout_ms": timeout_ms })
+    }
+
+    /// `[met, samples, unreadable_samples]`
+    fn waited(reply: &Value) -> Value {
+        let r = &reply["result"]["structuredContent"];
+        assert!(r["elapsed_ms"].is_u64(), "{reply}");
+        json!([r["met"], r["samples"], r["unreadable_samples"]])
+    }
+
+    fn snapshot_busy() -> ToolError {
+        ToolError::new(MCP_ERR_INTERNAL, "snapshot-busy", "busy")
+    }
+
+    #[test]
+    fn wait_for_checks_once_without_a_timeout() {
+        let mut mac = observer();
+        for (args, want) in [
+            (wait_args("window_present", "Secret Merger", 0), json!([true, 1, 0])),
+            (wait_args("window_present", "Absent", 0), json!([false, 1, 0])),
+            // Absence takes two looks.
+            (wait_args("window_absent", "Absent", 0), json!([true, 2, 0])),
+            (wait_args("window_absent", "Secret Merger", 0), json!([false, 1, 0])),
+            (json!({ "condition": "menu_ready", "menu_title": "File", "item_title": "Open Recent",
+                "submenu_item_title": "Secret Plan", "timeout_ms": 0 }), json!([true, 1, 0])),
+            (json!({ "condition": "menu_ready", "menu_title": "File", "item_title": "Open Recent",
+                "timeout_ms": 0 }), json!([false, 1, 0])),
+            (json!({ "condition": "control_actionable", "title": "Save", "timeout_ms": 0 }),
+                json!([true, 1, 0])),
+            (json!({ "condition": "control_actionable", "title": "Eject", "timeout_ms": 0 }),
+                json!([false, 1, 0])),
+        ] {
+            let reply = mac.call("wait_for", &args);
+            assert_eq!(waited(&reply), want, "{args}: {reply}");
+            assert!(!reply.to_string().contains("Secret"), "{reply}");
+        }
+        assert!(!mac.rt.control.status_for_vm("mac-1").is_some_and(|s| s.active), "no lease");
+        assert_eq!(mac.vm(|vm| vm.button_call_count), 0);
+        let log = std::fs::read_to_string(mac.dir.join("audit.jsonl")).unwrap();
+        for name in ["Secret", "Absent", "Save", "Eject", "File", "Open"] {
+            assert!(!log.contains(name), "{name}: {log}");
+        }
+        assert!(log.contains("window_absent") && log.contains("observe_ui"), "{log}");
+    }
+
+    #[test]
+    fn wait_for_refuses_arguments_it_cannot_honour() {
+        let mut mac = observer();
+        for args in [
+            json!({ "condition": "Secret", "window_title": "x" }),
+            json!({ "window_title": "x" }),
+            json!({ "condition": "window_present" }),
+            json!({ "condition": "window_present", "window_title": "x", "title": "Secret" }),
+            json!({ "condition": "menu_ready", "menu_title": "File" }),
+            json!({ "condition": "control_actionable", "title": "x", "window_title": 1 }),
+            wait_args("window_present", "x", 30_001),
+            json!({ "condition": "window_present", "window_title": "x", "timeout_ms": "Secret" }),
+            json!({ "condition": "window_present", "window_title": "x", "timeout_ms": -1 }),
+        ] {
+            let reply = mac.call("wait_for", &args);
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{args}: {reply}");
+        }
+        assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 0);
+        let log = std::fs::read_to_string(mac.dir.join("audit.jsonl")).unwrap();
+        assert!(!log.contains("Secret"), "{log}");
+    }
+
+    #[test]
+    fn wait_for_sees_a_change_and_reports_running_out_of_time() {
+        let mut mac = observer();
+        mac.on_snapshot(|n, _, snap| {
+            if n >= 3 { snap["windows"][0]["title"] = json!("Later"); }
+            Ok(())
+        });
+        assert_eq!(waited(&mac.call("wait_for", &wait_args("window_present", "Later", 5000))),
+            json!([true, 3, 0]));
+
+        let started = std::time::Instant::now();
+        let reply = mac.call("wait_for", &wait_args("window_present", "Absent", 600));
+        let took = started.elapsed();
+        assert!(reply["error"].is_null() && waited(&reply)[0] == false, "{reply}");
+        // The last look comes just before the end.
+        assert!(took >= Duration::from_millis(440) && took < Duration::from_secs(5), "{took:?}");
+        assert!(waited(&reply)[1].as_u64().unwrap() >= 2, "{reply}");
+    }
+
+    #[test]
+    fn wait_for_does_not_count_what_it_could_not_read_or_saw_too_late() {
+        // It is there, but the answer comes after the deadline.
+        let mut mac = observer();
+        mac.on_snapshot(|_, _, _| { thread::sleep(Duration::from_millis(300)); Ok(()) });
+        let reply = mac.call("wait_for", &wait_args("window_present", "Secret Merger", 200));
+        assert_eq!(waited(&reply), json!([false, 1, 0]));
+
+        type Hook = fn(u32, bool, &mut Value) -> Result<(), ToolError>;
+        let unreadable: [(&str, Hook); 4] = [
+            ("busy", |_, _, _| Err(snapshot_busy())),
+            ("background", |_, _, s| { s["uiOwnership"]["status"] = json!("UNQUALIFIED"); Ok(()) }),
+            ("unstamped", |_, _, s| { s["nonce"] = Value::Null; Ok(()) }),
+            ("empty", |_, _, s| { s["windows"] = json!([]); Ok(()) }),
+        ];
+        for (name, hook) in unreadable {
+            let mut mac = observer();
+            mac.on_snapshot(hook);
+            // One look, so that a busy host cannot make it late.
+            let got = waited(&mac.call("wait_for", &wait_args("window_absent", "Absent", 0)));
+            assert_eq!(got, json!([false, 1, 1]), "{name}");
+        }
+
+        // One bad sample between two good ones starts the count again.
+        let mut mac = observer();
+        mac.on_snapshot(|n, _, _| if n == 2 { Err(snapshot_busy()) } else { Ok(()) });
+        let reply = mac.call("wait_for", &wait_args("window_absent", "Absent", 5000));
+        assert_eq!(waited(&reply), json!([true, 4, 1]));
+        // The same snapshot again is no second opinion.
+        let mut mac = observer();
+        mac.on_snapshot(|_, _, s| { s["nonce"] = json!("rpc-1"); Ok(()) });
+        let reply = mac.call("wait_for", &wait_args("window_absent", "Absent", 600));
+        assert_eq!(waited(&reply)[0], false, "{reply}");
+
+        // Waiting cannot help a Mac that was started without foreground snapshots.
+        let mut mac = observer();
+        mac.on_snapshot(|_, _, s| {
+            s["uiOwnership"] = json!({ "status": "UNAVAILABLE", "reason": "disabled" });
+            Ok(())
+        });
+        let reply = mac.call("wait_for", &wait_args("window_absent", "Absent", 5000));
+        assert_eq!(reply["error"]["data"]["reason"], "foreground-unqualified", "{reply}");
+        assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 1);
+    }
+
+    #[test]
+    fn wait_for_ends_promptly_when_the_user_or_the_session_ends_it() {
+        let endings: [(&str, fn(&McpRuntime, &str, &UnixStream)); 5] = [
+            ("paused-by-user", |rt, _, _| rt.pause_vm_control("mac-1")),
+            // Stop Control also closes the connection.
+            ("client-disconnected", |rt, _, _| drop(rt.stop_vm_control("mac-1"))),
+            ("consent-revoked", |rt, id, _| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ObserveUi).unwrap();
+            }),
+            ("", |rt, id, _| drop(rt.revoke_client(id).unwrap())),
+            ("client-disconnected", |_, _, s| s.shutdown(std::net::Shutdown::Write).unwrap()),
+        ];
+        for (n, (reason, act)) in endings.into_iter().enumerate() {
+            let mut mac = observer();
+            let act = mac.user_does(act);
+            // Between two looks, not during one.
+            mac.send("wait_for", &wait_args("window_present", "Absent", 20_000));
+            while mac.vm(|vm| vm.ui_snapshot_calls) < 2 { thread::sleep(Duration::from_millis(5)); }
+            thread::sleep(Duration::from_millis(50));
+            let started = std::time::Instant::now();
+            act();
+            let record = loop {
+                assert!(started.elapsed() < Duration::from_secs(2), "ending {n} went unnoticed");
+                let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+                if let Some(r) = records.into_iter().find(|r| r.tool == "wait_for") { break r; }
+                thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(record.outcome, "refused", "ending {n}");
+            if !reason.is_empty() {
+                assert_eq!(record.reason.as_deref(), Some(reason), "ending {n}");
+            }
+        }
+
+        let mut mac = observer();
+        let fake = Arc::downgrade(&mac.backend);
+        mac.on_snapshot(move |n, _, _| {
+            if n == 2 {
+                fake.upgrade().unwrap().vms.lock().unwrap().get_mut("mac-1").unwrap().session.epoch += 1;
+            }
+            Ok(())
+        });
+        let reply = mac.call("wait_for", &wait_args("window_present", "Absent", 20_000));
+        assert_eq!(reply["error"]["data"]["reason"], "stale-session", "{reply}");
+
+        // The user's own mouse does not get in the way of watching.
+        let mut mac = observer();
+        let act = mac.user_does(|rt, _, _| rt.on_user_input("mac-1", None));
+        mac.on_snapshot(move |n, _, s| {
+            if n == 1 { act(); } else { s["windows"][0]["title"] = json!("Later"); }
+            Ok(())
+        });
+        let reply = mac.call("wait_for", &wait_args("window_present", "Later", 5000));
+        assert_eq!(waited(&reply), json!([true, 2, 0]));
+    }
+
+    #[test]
+    fn a_wait_holds_up_no_other_client() {
+        let mut mac = observer();
+        let (_, token) = mac.rt.clients.pair_client("Other").unwrap();
+        let other = mac.rt.clients.authenticate(&token).unwrap();
+        mac.rt.clients.record_decision(&other.client_id, "mac-1", McpCapability::ControlInput,
+            ConsentDecision::AllowSession).unwrap();
+        let mut stream = connect_and_authenticate(&mac.dir, &token).unwrap();
+        mac.send("wait_for", &wait_args("window_present", "Absent", 3000));
+        while mac.vm(|vm| vm.ui_snapshot_calls) == 0 { thread::sleep(Duration::from_millis(5)); }
+        let started = std::time::Instant::now();
+        let reply = rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "input_pointer", "arguments": { "vm_id": "mac-1", "x": 5, "y": 5 } }
+        }));
+        assert!(reply["error"].is_null(), "{reply}");
+        assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// A call with `verify` to every tool that takes it.
+    fn verifying_calls() -> [(&'static str, Value); 3] {
+        [
+            ("held_menu_select", json!({ "menu_title": "File", "item_title": "Open", "verify": true })),
+            ("select_popup",
+                json!({ "choice": "Secret High", "current_value": "Secret Low", "verify": true })),
+            ("click_control", json!({ "title": "Save", "verify": true })),
+        ]
+    }
+
+    fn verifier() -> ControlOnly {
+        let mac = ControlOnly::new(|_| {});
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        mac
+    }
+
+    /// The effect and evidence of a gesture that was sent.
+    fn effect(reply: &Value) -> [&str; 2] {
+        let r = &reply["result"]["structuredContent"];
+        assert_eq!(r["gesture"], "sent", "{reply}");
+        assert_eq!(r.as_object().unwrap().len(), 6, "{reply}");
+        assert!(!reply.to_string().contains("Secret"), "{reply}");
+        [r["effect"].as_str().unwrap(), r["evidence"].as_str().unwrap()]
+    }
+
+    #[test]
+    fn verify_without_permission_to_observe_presses_nothing() {
+        for (tool, args) in verifying_calls() {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::DenySession);
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "consent-denied", "{tool}: {reply}");
+            assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor, vm.ui_snapshot_calls)),
+                (0, (100, 100), 0), "{tool}");
+            // Refused before the user is asked anything.
+            let mut bad = args.clone();
+            bad["verify"] = json!("Secret");
+            let reply = mac.call(tool, &bad);
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{tool}: {reply}");
+            // It still works without.
+            bad["verify"] = json!(false);
+            let reply = mac.call(tool, &bad);
+            assert_eq!(reply["result"]["structuredContent"]["effect"], "unverified", "{reply}");
+            assert!(reply["result"]["structuredContent"]["evidence"].is_null(), "{reply}");
+
+            let log = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+            let caps: Vec<_> = log.iter().rev().map(|r| r.capability.as_deref().unwrap()).collect();
+            assert_eq!(caps, ["control_input+observe_ui", "control_input", "control_input"]);
+            assert!(log.iter().all(|r| !r.args_summary.contains("Secret")), "{log:?}");
+            assert!(log[2].args_summary.contains(r#""verify":true"#), "{log:?}");
+        }
+    }
+
+    /// Both questions come before any input, and the second one counts as much as the first.
+    #[test]
+    fn verify_asks_for_both_permissions_first() {
+        for decision in [ConsentDecision::Deny, ConsentDecision::AllowSession] {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.send("click_control", &json!({ "title": "Save", "verify": true }));
+            let prompt = loop {
+                if let Some(p) = mac.rt.consent.pending_prompts().pop() { break p; }
+                thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(prompt.capability, McpCapability::ObserveUi);
+            assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor)), (0, (100, 100)));
+            mac.rt.consent.respond(&prompt.request_id, decision).unwrap();
+            let mut line = String::new();
+            BufReader::new(mac.stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let sent = decision == ConsentDecision::AllowSession;
+            assert_eq!(line.contains("consent-denied"), !sent, "{line}");
+            assert_eq!(mac.vm(|vm| vm.button_call_count), if sent { 2 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn verify_reports_what_was_seen_and_no_more() {
+        fn control(snap: &mut Value, index: usize) -> &mut Value {
+            &mut snap["windows"][0]["items"][index - 1]
+        }
+        fn choose(snap: &mut Value, index: i64, label: &str) {
+            control(snap, 5)["popup"]["selectedIndex"] = json!(index);
+            control(snap, 5)["popup"]["selectedLabel"] = json!(label);
+        }
+        type Edit = fn(&mut Value, bool);
+        let new_window: Edit = |s, sent| if sent { s["frontWindowIndex"] = json!(1) };
+        let popup = |choice: &str| ("select_popup",
+            json!({ "choice": choice, "current_value": "Secret Low", "verify": true }));
+        let click = |title: &str| ("click_control", json!({ "title": title, "verify": true }));
+        let menu = || verifying_calls()[0].clone();
+        let cases: [((&str, Value), Edit, [&str; 2]); 10] = [
+            (popup("Secret High"), |s, sent| if sent { choose(s, 2, "Secret High") },
+                ["observed", "choice-selected"]),
+            (popup("Secret High"), |_, _| {}, ["not-observed", "selection-unchanged"]),
+            (popup("Secret Low"), |_, _| {}, ["unknown", "already-selected"]),
+            (popup("Secret High"), new_window, ["not-observed", "selection-unchanged"]),
+            (click("Save"), |s, sent| {
+                control(s, 1)["type"] = json!("checkbox");
+                control(s, 1)["value"] = json!(i32::from(sent));
+            }, ["observed", "value-changed"]),
+            (click("Save"), |s, _| {
+                control(s, 1)["type"] = json!("checkbox");
+                control(s, 1)["value"] = json!(0);
+            }, ["not-observed", "value-unchanged"]),
+            (click("Save"), new_window, ["unknown", "front-window-changed"]),
+            (click("Save"), |_, _| {}, ["unknown", "no-change-seen"]),
+            (menu(), new_window, ["unknown", "front-window-changed"]),
+            (menu(), |s, sent| if sent { s["uiOwnership"]["status"] = json!("UNQUALIFIED") },
+                ["unknown", "ui-unreadable"]),
+        ];
+        thread::scope(|scope| {
+            for (n, ((tool, args), edit, want)) in cases.into_iter().enumerate() {
+                scope.spawn(move || {
+                    let mut mac = verifier();
+                    mac.on_snapshot(move |_, sent, snap| { edit(snap, sent); Ok(()) });
+                    let reply = mac.call(tool, &args);
+                    assert_eq!(effect(&reply), want, "case {n}, {tool}");
+                    assert_eq!(mac.vm(|vm| vm.button_call_count), 2, "case {n}, {tool}");
+                });
+            }
+        });
+        // A Mac started without foreground snapshots can still be driven, but not verified.
+        let mut mac = ControlOnly::new(|vm| vm.foreground_disabled = true);
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        assert_eq!(effect(&mac.call("click_control", &verifying_calls()[2].1)),
+            ["unknown", "ui-unreadable"]);
+    }
+
+    /// An error would make the client repeat a command that may have worked.
+    #[test]
+    fn trouble_after_the_gesture_is_not_an_error_with_verify() {
+        type Trouble = fn(&McpRuntime, &str, &UnixStream);
+        let troubles: [Trouble; 4] = [
+            |rt, id, _| rt.revoke_client_grant(id, "mac-1", McpCapability::ObserveUi).unwrap(),
+            |rt, id, _| rt.revoke_client_grant(id, "mac-1", McpCapability::ControlInput).unwrap(),
+            |rt, _, _| rt.pause_vm_control("mac-1"),
+            |rt, _, _| rt.on_user_input("mac-1", None),
+        ];
+        for (n, trouble) in troubles.into_iter().enumerate() {
+            for (tool, args) in verifying_calls() {
+                let mut mac = verifier();
+                let act = mac.user_does(trouble);
+                // The snapshot in which it happens would have shown a change.
+                mac.on_snapshot(move |_, sent, snap| {
+                    if sent {
+                        act();
+                        snap["frontWindowIndex"] = json!(1);
+                    }
+                    Ok(())
+                });
+                assert_eq!(effect(&mac.call(tool, &args)), ["unknown", "interrupted"], "{n} {tool}");
+                assert_eq!(mac.vm(|vm| vm.button_call_count), 2, "{n} {tool}");
+            }
+        }
+        for restart_at_release in [true, false] {
+            let mut mac = verifier();
+            if restart_at_release {
+                mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().restart_on_release = true;
+            } else {
+                mac.on_snapshot(|_, sent, _| {
+                    if sent { Err(ToolError::stale("stale-session", "gone")) } else { Ok(()) }
+                });
+            }
+            let reply = mac.call("click_control", &verifying_calls()[2].1);
+            assert_eq!(effect(&reply), ["unknown", "interrupted"]);
+        }
+    }
+
+    #[test]
+    fn losing_permission_to_observe_before_the_press_sends_nothing() {
+        for (tool, args) in verifying_calls() {
+            let mut mac = verifier();
+            let revoke = mac.user_does(|rt, id, _| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ObserveUi).unwrap();
+            });
+            mac.on_snapshot(move |n, _, _| { if n == 1 { revoke(); } Ok(()) });
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{tool}: {reply}");
+            assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "{tool}");
+        }
+    }
+
+    fn submenu_args() -> Value {
+        json!({ "menu_title": "File", "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })
+    }
+
+    #[test]
+    fn named_targets_are_chosen_without_telling_what_is_on_screen() {
+        let mut mac = ControlOnly::new(|_| {});
+        for (tool, args, chosen) in [
+            ("held_menu_select", submenu_args(), "Secret Plan"),
+            ("held_menu_select", json!({ "menu_title": "File", "item_title": "Open" }), "Open"),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" }), "Secret High"),
+            // Already selected: doing nothing would tell the client so.
+            ("select_popup", json!({ "choice": "Secret Low", "current_value": "Secret Low",
+                "window_title": "Secret Merger" }), "Secret Low"),
+            ("click_control", json!({ "title": "Save" }), "Save"),
+        ] {
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["result"]["structuredContent"], json!({
+                "ok": true, "vm_id": "mac-1", "tier": "host-initiated-query",
+                "gesture": "sent", "effect": "unverified",
+            }), "{tool} {args}: {reply}");
+            assert!(!reply.to_string().contains("Secret"), "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui.chosen.last().cloned()).as_deref(), Some(chosen));
+            if tool == "select_popup" {
+                let held = mac.vm(|vm| vm.ui.pressed_for.unwrap().1);
+                assert!(held >= Duration::from_secs(1), "{held:?} could pass for a click");
+            }
+        }
+        assert_eq!(mac.vm(|vm| vm.ui.chosen.len()), 5);
+        assert_eq!(mac.vm(|vm| vm.pressed_buttons.len()), 10, "one press and one release each");
+        let log = std::fs::read_to_string(mac.dir.join("audit.jsonl")).unwrap();
+        assert!(!log.contains("Secret") && !log.contains("Save"), "{log}");
+        assert!(log.contains("<redacted>") && log.contains("Open Recent"), "{log}");
+    }
+
+    #[test]
+    fn unusable_targets_are_refused_before_any_press() {
+        let mut mac = ControlOnly::new(|_| {});
+        let mut refused = std::collections::BTreeSet::new();
+        for (tool, args) in [
+            ("click_control", json!({ "title": "Absent" })),
+            ("click_control", json!({ "title": "Twin" })),
+            ("click_control", json!({ "title": "Eject" })),
+            ("click_control", json!({ "title": "Secret Ghost" })),
+            ("click_control", json!({ "title": "Secret Low" })),
+            ("click_control", json!({ "title": "Continue" })),
+            ("click_control", json!({ "title": "Continue", "window_title": "Behind" })),
+            ("click_control", json!({ "title": "Save", "window_title": "Behind" })),
+            ("select_popup", json!({ "choice": "Secret High" })),
+            ("select_popup", json!({ "choice": "Absent", "current_value": "Secret Low" })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Absent" })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Text" })),
+        ] {
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "target-unavailable", "{tool} {args}: {reply}");
+            refused.insert(reply["error"].to_string());
+        }
+        assert_eq!(refused.len(), 1, "every refusal must look the same: {refused:?}");
+        for (item, sub) in [
+            ("Open", "Secret Plan"), ("Open Recent", "Absent"), ("Open Recent", "Old"),
+            ("Open Recent", "-"), ("Open Recent", "More"),
+        ] {
+            let reply = mac.call("held_menu_select",
+                &json!({ "menu_title": "File", "item_title": item, "submenu_item_title": sub }));
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
+            assert!(!reply.to_string().contains("Letter"), "{reply}");
+        }
+        // Ignoring a malformed name could act on something the client did not mean.
+        for (tool, args) in [
+            ("click_control", json!({ "title": "Save", "window_title": 1 })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "" })),
+            ("held_menu_select",
+                json!({ "menu_title": "File", "item_title": "Open", "submenu_item_title": [] })),
+        ] {
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
+        }
+        assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor)), (0, (100, 100)));
+    }
+
+    #[test]
+    fn a_target_that_changes_or_has_no_screen_size_is_not_pressed() {
+        let calls = [
+            ("click_control", json!({ "title": "Save" })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" })),
+        ];
+        let edits: [(&str, fn(&mut Value)); 3] = [
+            ("another window", |w| w["ptr"] = json!("0x00200000")),
+            ("dimmed", |w| (0..7).for_each(|i| w["items"][i]["actionable"] = json!(false))),
+            ("moved", |w| (0..7).for_each(|i| w["items"][i]["rect"]["bottom"] = json!(450))),
+        ];
+        for (tool, args) in &calls {
+            for (name, edit) in edits {
+                let mut window = front_window();
+                edit(&mut window);
+                let mut mac = ControlOnly::new(|vm| vm.ui.window_after_move = Some(window));
+                let reply = mac.call(tool, args);
+                assert_eq!(reply["error"]["data"]["reason"], "target-unavailable", "{tool} {name}");
+                assert_ne!(mac.vm(|vm| vm.cursor), (100, 100), "{name}: the pointer got there");
+                assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "{tool} {name}");
+            }
+            let mut mac = ControlOnly::new(|vm| vm.guest_screen_size = None);
+            let reply = mac.call(tool, args);
+            assert_eq!(reply["error"]["data"]["reason"], "target-unavailable", "{tool}");
+            assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_menu_that_never_opens_is_let_go_without_choosing() {
+        for (tool, args, reason, let_go) in [
+            ("held_menu_select", submenu_args(), "menu-not-visible", (40, 10)),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" }),
+                "target-unavailable", (360, 10)),
+        ] {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.ui.submenu_draws_after = u32::MAX;
+                vm.menu_draws_after = if tool == "select_popup" { u32::MAX } else { 0 };
+            });
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], reason, "{reply}");
+            assert_eq!(mac.vm(|vm| vm.released_at.clone()), [let_go], "{tool}");
+            assert_eq!(mac.vm(|vm| vm.ui.chosen.clone()), Vec::<String>::new(), "{tool}");
+        }
+    }
+
+    /// Letting go wherever the pointer happens to be could choose an item or press a button.
+    #[test]
+    fn a_gesture_interrupted_at_any_stage_chooses_nothing() {
+        const SUB: &str = "held_menu_select";
+        let stages: [(&str, &str, StrikeWhen); 14] = [
+            (SUB, "going down", |_, e| e == Event::ButtonDown),
+            ("select_popup", "going down", |_, e| e == Event::ButtonDown),
+            ("click_control", "going down", |_, e| e == Event::ButtonDown),
+            (SUB, "menu open", |_, e| e == Event::Capture),
+            (SUB, "dragging to the parent", |vm, e| e == Event::Move && vm.cursor.1 > 40),
+            (SUB, "submenu opening", |vm, e| e == Event::Capture && vm.ui.submenu_open),
+            (SUB, "dragging along the parent", |vm, e| {
+                e == Event::Move && vm.ui.submenu_open && vm.cursor.0 > 100
+            }),
+            (SUB, "dragging inside the submenu", |vm, e| e == Event::Move && vm.cursor.1 > 95),
+            (SUB, "over the item", |vm, e| {
+                e == Event::SessionRead
+                    && row_at(SUBMENU, &SUBMENU_ROWS, vm.cursor).as_deref() == Some("Secret Plan")
+            }),
+            ("select_popup", "pressed", |_, e| e == Event::SessionRead),
+            ("select_popup", "pop-up open", |_, e| e == Event::Capture),
+            ("select_popup", "dragging", |vm, e| e == Event::Move && vm.cursor.1 > 412),
+            ("select_popup", "over the choice", |vm, e| {
+                e == Event::SessionRead
+                    && vm.ui.pressed_for.unwrap().0.elapsed() > Duration::from_millis(700)
+            }),
+            ("click_control", "pressed", |_, e| e == Event::SessionRead),
+        ];
+        for ending in ["user-input", "stop", "revoke", "restart", "disconnect"] {
+            // Each run has its own Mac, and most of its time is waiting.
+            thread::scope(|scope| {
+                for (tool, stage, when) in stages {
+                    scope.spawn(move || {
+                        let (args, let_go) = match tool {
+                            SUB => (submenu_args(), (40, 10)),
+                            "select_popup" => (json!({ "choice": "Secret High",
+                                "current_value": "Secret Low" }), (360, 10)),
+                            _ => (json!({ "title": "Save" }), (250, 10)),
+                        };
+                        let mut mac = ControlOnly::new(|_| {});
+                        let (rt, fake) = (Arc::downgrade(&mac.rt), Arc::downgrade(&mac.backend));
+                        let (client, socket) = (mac.client_id.clone(), mac.stream.try_clone().unwrap());
+                        let act: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                            let (Some(rt), Some(fake)) = (rt.upgrade(), fake.upgrade()) else { return };
+                            match ending {
+                                "user-input" => rt.on_user_input("mac-1", None),
+                                "stop" => drop(rt.stop_vm_control("mac-1")),
+                                "revoke" => drop(rt.revoke_client(&client).unwrap()),
+                                "restart" => fake.vms.lock().unwrap().get_mut("mac-1").unwrap()
+                                    .session.epoch += 1,
+                                _ => socket.shutdown(std::net::Shutdown::Write).unwrap(),
+                            }
+                        });
+                        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.strike =
+                            Some((when, act));
+                        let reply = mac.call(tool, &args);
+                        assert!(reply["result"].is_null(), "{ending}, {stage}: {reply}");
+                        for _ in 0..300 {
+                            if mac.vm(|vm| !vm.released_at.is_empty()) { break; }
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        mac.vm(|vm| {
+                            assert!(vm.ui.strike.is_none(), "{ending}, {stage}: never got there");
+                            assert_eq!(vm.released_at, [let_go], "{ending}, {stage}");
+                            assert!(vm.ui.chosen.is_empty(), "{ending}, {stage}: {:?}", vm.ui.chosen);
+                        });
+                    });
+                }
+            });
+        }
+    }
+
+    fn by_name_calls() -> [(&'static str, Value, (i32, i32)); 3] {
+        [
+            ("held_menu_select", submenu_args(), (40, 10)),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" }), (360, 10)),
+            ("click_control", json!({ "title": "Save" }), (250, 10)),
+        ]
+    }
+
+    /// The button may be down although the call failed. It must not stay down, or come up on the
+    /// control.
+    #[test]
+    fn a_lost_reply_to_the_press_lets_go_at_the_release_point() {
+        for (tool, args, let_go) in by_name_calls() {
+            let mut mac = ControlOnly::new(|vm| vm.lose_reply_on_call = Some(1));
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "timeout", "{tool}: {reply}");
+            mac.vm(|vm| {
+                assert_eq!(vm.released_at, [let_go], "{tool}");
+                assert!(vm.ui.chosen.is_empty(), "{tool}: {:?}", vm.ui.chosen);
+            });
+        }
+    }
+
+    /// Moving to the release point takes time. A client let in meanwhile could press the button and
+    /// have it let go by the one before.
+    #[test]
+    fn no_client_gets_control_while_an_interrupted_press_is_let_go() {
+        for (tool, args, let_go) in by_name_calls() {
+            let mut mac = ControlOnly::new(|_| {});
+            let (rt, fake) = (Arc::downgrade(&mac.rt), Arc::downgrade(&mac.backend));
+            let seen = Arc::new(Mutex::new(None));
+            let saw = Arc::clone(&seen);
+            let act: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let (rt, fake) = (rt.upgrade().unwrap(), fake.upgrade().unwrap());
+                rt.stop_vm_control("mac-1");
+                // The clean-up of Stop itself has nothing to let go of.
+                thread::sleep(Duration::from_millis(200));
+                let (rt, saw) = (Arc::downgrade(&rt), Arc::clone(&saw));
+                fake.vms.lock().unwrap().get_mut("mac-1").unwrap().on_pointer = Some(Arc::new(move || {
+                    *saw.lock().unwrap() =
+                        Some(rt.upgrade().unwrap().control.wait_for_cleanup("mac-1", Duration::ZERO));
+                }));
+            });
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.strike =
+                Some((|_, e| e == Event::ButtonDown, act));
+            let reply = mac.call(tool, &args);
+            assert!(reply["result"].is_null(), "{tool}: {reply}");
+            // Stop closes the connection, so the reply comes before the release.
+            for _ in 0..300 {
+                if mac.vm(|vm| !vm.released_at.is_empty()) { break; }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*seen.lock().unwrap(), Some(false), "{tool}: another client could get in");
+            assert_eq!(mac.vm(|vm| vm.released_at.clone()), [let_go], "{tool}");
+            assert!(mac.rt.control.wait_for_cleanup("mac-1", Duration::from_secs(2)), "{tool}");
+        }
+    }
+
+    /// The choice may have been made, so an error would make the client repeat it.
+    #[test]
+    fn a_lost_reply_to_the_final_release_is_not_an_error() {
+        for (tool, mut args, let_go) in by_name_calls() {
+            for verify in [false, true] {
+                args["verify"] = json!(verify);
+                let mut mac = ControlOnly::new(|vm| vm.lose_reply_on_call = Some(2));
+                mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+                let reply = mac.call(tool, &args);
+                let content = &reply["result"]["structuredContent"];
+                assert_eq!(content["gesture"], "sent", "{tool}: {reply}");
+                assert_eq!(content["effect"], if verify { "unknown" } else { "unverified" }, "{tool}");
+                mac.vm(|vm| {
+                    assert_eq!(vm.ui.chosen.len(), 1, "{tool}: {:?}", vm.ui.chosen);
+                    // And once more, in case the first never arrived.
+                    assert_eq!(vm.released_at.last(), Some(&let_go), "{tool}");
+                });
+            }
+        }
+    }
+
+    /// 8 px is close enough for a menu title, but is the neighbour of a small control or row.
+    #[test]
+    fn a_pointer_that_stops_beside_the_control_does_not_press_it() {
+        let mut mac = ControlOnly::new(|vm| {
+            let mut window = front_window();
+            for item in window["items"].as_array_mut().unwrap() {
+                if item["text"] == "Save" {
+                    let middle = 230;
+                    item["rect"]["top"] = json!(middle - 6);
+                    item["rect"]["bottom"] = json!(middle + 6);
+                }
+            }
+            vm.ui.window = Some(window);
+            vm.cursor_offset = (0, 7);
+        });
+        let reply = mac.call("click_control", &json!({ "title": "Save" }));
+        assert_eq!(reply["error"]["data"]["reason"], "pointer-not-converged", "{reply}");
+        assert_eq!(mac.vm(|vm| vm.button_call_count), 0);
+    }
+
+    #[test]
+    fn submenu_refusals_do_not_tell_which_names_exist() {
+        let refusal = |submenu_item: &str| {
+            let mut args = submenu_args();
+            args["submenu_item_title"] = json!(submenu_item);
+            ControlOnly::new(|_| {}).call("held_menu_select", &args)["error"].clone()
+        };
+        let unknown = refusal("No Such Name");
+        assert_eq!(unknown["data"]["reason"], "invalid-params");
+        for (name, _) in SUBMENU_ROWS.iter().filter(|r| ["-", "Old", "More"].contains(&r.0)) {
+            assert_eq!(refusal(name), unknown, "{name}");
+        }
+    }
+
     /// On a live 9.2.2 guest a snapshot often catches a background process with no menus.
     #[test]
     fn held_menu_select_waits_out_background_process_snapshots() {
-        for (background, timeouts, foreground_disabled, reason) in [
-            (3, 0, false, None),
-            (3, 0, true, None),
-            (u32::MAX, 0, false, Some("foreground-unqualified")),
-            // A busy guest makes the engine give up on a snapshot. The session is still good.
-            (0, 2, false, None),
-            (0, u32::MAX, false, Some("foreground-unqualified")),
+        for (background, failures, foreground_disabled, reason) in [
+            (3, (0, ""), false, None),
+            (3, (0, ""), true, None),
+            (u32::MAX, (0, ""), false, Some("foreground-unqualified")),
+            // The engine could not take a snapshot this time. The session is still good.
+            (0, (2, "snapshot-timeout"), false, None),
+            (0, (2, "snapshot-busy"), false, None),
+            (0, (2, "guest-read-refused"), false, None),
+            (0, (u32::MAX, "snapshot-timeout"), false, Some("foreground-unqualified")),
+            // Nothing is running, so waiting will not help.
+            (0, (1, "cpu-not-running"), false, Some("stale-session")),
         ] {
             let dir = temp_mcp_dir("menu-fg");
             let rt = McpRuntime::open(&dir).unwrap();
@@ -1085,7 +2092,7 @@ mod tests {
                 let mut vms = backend.vms.lock().unwrap();
                 let vm = vms.get_mut("mac-1").unwrap();
                 vm.background_snapshots = background;
-                vm.snapshot_timeouts = timeouts;
+                vm.snapshot_failures = failures;
                 vm.foreground_disabled = foreground_disabled;
             }
             let mut stream = connect_and_authenticate(&dir, &token).unwrap();
@@ -2074,6 +3081,123 @@ mod tests {
     }
 
     #[test]
+    fn captures_scale_and_skip_unchanged_pixels() {
+        let dir = temp_mcp_dir("capture-opts");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        // The console canvas is twice the size of the Mac's own screen.
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.session.canvas_size = (1280, 960);
+            vm.guest_screen_size = Some((640, 480));
+        }
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Viewer").unwrap();
+        let decide = |decision| {
+            rt.clients
+                .record_decision(&rec.client_id, "mac-1", McpCapability::ShareScreen, decision)
+                .unwrap()
+        };
+        decide(ConsentDecision::AllowSession);
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut call = |tool: &str, extra: Value| {
+            let mut args = if tool == "capture_region" {
+                json!({ "vm_id": "mac-1", "x": 100, "y": 50, "width": 200, "height": 100 })
+            } else {
+                json!({ "vm_id": "mac-1" })
+            };
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }))
+        };
+        let dot = |at| backend.vms.lock().unwrap().get_mut("mac-1").unwrap().capture_dot = at;
+        let meta = |reply: &Value| reply["result"]["structuredContent"].clone();
+
+        for (tool, size, scaled_height, guest_rect) in [
+            ("capture_frame", [1280, 960], 75, json!({ "x": 0, "y": 0, "width": 640, "height": 480 })),
+            ("capture_region", [399, 199], 50, json!({ "x": 100, "y": 50, "width": 200, "height": 100 })),
+        ] {
+            dot(None);
+            // Without the new arguments, only `signature` is new.
+            let plain = call(tool, json!({}));
+            assert_eq!(plain["result"]["content"][0]["mimeType"], "image/png", "{plain}");
+            let first = meta(&plain);
+            assert_eq!([&first["width"], &first["height"]], [&json!(size[0]), &json!(size[1])]);
+            let mut keys: Vec<&str> =
+                first.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.retain(|k| *k != "crop");
+            keys.sort_unstable();
+            assert_eq!(keys, [
+                "content_trust", "content_trust_note", "generation", "height", "mime_type",
+                "sequence", "signature", "tier", "vm_id", "width",
+            ]);
+
+            // The frame counter moves with every capture; the pixels do not.
+            let signature = first["signature"].clone();
+            let same = call(tool, json!({ "since": signature, "max_width": 100 }));
+            let same_meta = meta(&same);
+            assert_eq!(same_meta["unchanged"], true, "{same}");
+            assert_eq!(same_meta["signature"], signature);
+            assert_ne!(same_meta["sequence"], first["sequence"]);
+            assert!(!same.to_string().contains("image/png"), "{same}");
+
+            // A pixel at guest (150, 75), inside both areas.
+            dot(Some((300, 150)));
+            let changed = call(tool, json!({ "since": signature, "max_width": 100 }));
+            let scaled = meta(&changed);
+            assert_eq!(changed["result"]["content"][0]["type"], "image", "{changed}");
+            assert!(scaled.get("unchanged").is_none());
+            assert_ne!(scaled["signature"], signature);
+            assert_eq!([&scaled["width"], &scaled["height"]], [&json!(size[0]), &json!(size[1])]);
+            assert_eq!(scaled["image_width"], 100);
+            assert_eq!(scaled["image_height"], scaled_height);
+            assert_eq!(scaled["guest_rect"], guest_rect);
+            // Signed before scaling, so the size asked for makes no difference.
+            assert_eq!(meta(&call(tool, json!({})))["signature"], scaled["signature"]);
+
+            let wide = meta(&call(tool, json!({ "max_width": 4096 })));
+            assert_eq!(wide["image_width"], size[0], "never enlarged");
+
+            for bad in [
+                json!({ "max_width": 0 }), json!({ "max_width": -5 }), json!({ "max_width": "100" }),
+                json!({ "max_width": 1.5 }), json!({ "max_width": 1_i64 << 40 }),
+                json!({ "since": "" }), json!({ "since": 7 }), json!({ "since": "z".repeat(64) }),
+            ] {
+                assert_eq!(call(tool, bad.clone())["error"]["code"], -32602, "{tool} {bad}");
+            }
+        }
+
+        // Without a size from the Mac, no conversion is offered rather than a wrong one.
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().guest_screen_size = None;
+        let blind = meta(&call("capture_frame", json!({ "max_width": 100 })));
+        assert!(blind.get("guest_rect").is_none() && blind["image_width"] == 100, "{blind}");
+
+        // A call that is not allowed says nothing about the pixels, even with the right signature.
+        let since = json!({ "since": blind["signature"] });
+        let set_resize = |on| {
+            backend.vms.lock().unwrap().get_mut("mac-1").unwrap().simulate_mid_capture_resize = on
+        };
+        set_resize(true);
+        let stale = call("capture_frame", since.clone());
+        assert_eq!(stale["error"]["code"], MCP_ERR_STALE_SESSION);
+        assert!(!stale.to_string().contains("unchanged"));
+        set_resize(false);
+        rt.revoke_client_grant(&rec.client_id, "mac-1", McpCapability::ShareScreen).unwrap();
+        decide(ConsentDecision::DenySession);
+        for args in [since, json!({ "since": "0".repeat(64) }), json!({ "since": "bad" })] {
+            let refused = call("capture_frame", args);
+            assert_eq!(refused["error"]["code"], MCP_ERR_CONSENT);
+            assert!(!refused.to_string().contains("unchanged"));
+        }
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn input_pointer_and_capture_region_ignore_host_monitor_display_width() {
         let dir = temp_mcp_dir("mcp-host-monitor-vs-guest-screen");
         let backend = Arc::new(FakeBackend::new());
@@ -2176,6 +3300,29 @@ mod tests {
             res.is_ok(),
             "relay_stdio_stream hung after server closed socket with open stdin"
         );
+    }
+
+    #[test]
+    fn a_front_window_snapshot_leaves_out_other_windows_and_menu_items() {
+        let snapshot = json!({
+            "frontWindowIndex": 1,
+            "menuBar": { "height": 20, "submenus": [{ "id": 9 }],
+                "menus": [{ "title": "File", "items": [{ "text": "Open" }] }] },
+            "windows": [{ "index": 0, "title": "Behind" }, { "index": 1, "title": "Front", "items": [1] }]
+        });
+        let mut cut = snapshot.clone();
+        tools::keep_front_window(&mut cut);
+        assert_eq!(cut, json!({
+            "frontWindowIndex": 1,
+            "menuBar": { "height": 20, "menus": [{ "title": "File" }] },
+            "windows": [{ "index": 1, "title": "Front", "items": [1] }]
+        }));
+        for front in [json!(-1), Value::Null] {
+            let mut none = snapshot.clone();
+            none["frontWindowIndex"] = front;
+            tools::keep_front_window(&mut none);
+            assert_eq!(none["windows"], json!([]));
+        }
     }
 
     #[test]
@@ -3989,7 +5136,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Every tool that acts in one step, with valid arguments.
+    /// Every tool that acts in one step, and the ones that find their target by name, with valid
+    /// arguments.
     fn single_step_tools() -> Vec<(&'static str, Value)> {
         vec![
             ("restart_vm", json!({ "vm_id": "mac-1" })),
@@ -4004,6 +5152,11 @@ mod tests {
             ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": false })),
             ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
             ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
+            ("held_menu_select", json!({ "vm_id": "mac-1", "menu_title": "File",
+                "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })),
+            ("select_popup", json!({ "vm_id": "mac-1", "choice": "Secret High",
+                "current_value": "Secret Low" })),
+            ("click_control", json!({ "vm_id": "mac-1", "title": "Save" })),
         ]
     }
 
@@ -4024,6 +5177,7 @@ mod tests {
             let mut vms = backend.vms.lock().unwrap();
             let vm = vms.get_mut("mac-1").unwrap();
             vm.summary.guest_agent_armed = true;
+            vm.guest_screen_size = Some((800, 600));
             vm.sleeping = tool == "resume_vm";
             let (hook, id) = (Arc::downgrade(&rt), rec.client_id.clone());
             vm.on_session_read = Some(Arc::new(move || interrupt(&hook.upgrade().unwrap(), &id)));
@@ -4107,6 +5261,9 @@ mod tests {
             for (tool, args) in single_step_tools().iter().chain(&screen) {
                 assert_eq!(code(tool, args), Some(MCP_ERR_PAUSED_BY_USER), "{tool} stop={stop}");
             }
+            // One look is observation; a wait keeps working on the client's behalf.
+            let wait = json!({ "vm_id": "mac-1", "condition": "window_present", "window_title": "x" });
+            assert_eq!(code("wait_for", &wait), Some(MCP_ERR_PAUSED_BY_USER), "stop={stop}");
             assert!(!rt.control.status_for_vm("mac-1").unwrap().active, "no lease while paused");
             for tool in ["list_macs", "ui_snapshot", "process_list", "volume_list", "get_vm_status"] {
                 assert_eq!(code(tool, &vm), None, "{tool} stays allowed");

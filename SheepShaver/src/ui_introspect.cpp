@@ -278,9 +278,11 @@ static bool popup_extent_ok(uint32 start, uint32 bytes) {
     return ui_extent_ok(start, bytes);
 }
 
-// Decode the standard Classic popup's PopupPrivateData and its MenuInfo.  The selected title
-// cross-check is load-bearing: arbitrary CDEF private data can also begin with pointer-like bytes,
-// and presenting such bytes as a popup menu would turn a plausible heap walk into input authority.
+// Decode the standard Classic popup's PopupPrivateData and its MenuInfo.  The last cross-check is
+// load-bearing: arbitrary CDEF private data can also begin with pointer-like bytes, and presenting
+// such bytes as a popup menu would turn a plausible heap walk into input authority.  Either the
+// control shows the selected label as its title, or its range is exactly the menu's items.  Mac OS
+// 9.2.2 pop-ups need the second: Finder's Get Info gives them no title, and others a caption.
 static bool read_popup_live(uint32 cr, const ControlLive &ctrl, PopupLive &p) {
     p = PopupLive();
     if (!guest_range_ok(cr + kCtrlData + 3)) return false; // ControlRecord already passed, defensive
@@ -342,7 +344,8 @@ static bool read_popup_live(uint32 cr, const ControlLive &ctrl, PopupLive &p) {
         if (p.selectedIndex < 1 || (size_t)p.selectedIndex > p.items.size())
             return popup_fail(p, "selected-index-out-of-range");
         if (!ctrl.titleValid) return popup_fail(p, "selected-title-unavailable");
-        if (p.items[(size_t)p.selectedIndex - 1].label != ctrl.title)
+        if (p.items[(size_t)p.selectedIndex - 1].label != ctrl.title &&
+            !(ctrl.min == 1 && (size_t)ctrl.max == p.items.size() && p.items.size() > 1))
             return popup_fail(p, "selected-title-mismatch");
         p.available = true;
         return true;

@@ -367,6 +367,12 @@ def _vertical_edge_fraction(
     return hits / span
 
 
+# Limits on the search for a menu's frame. Real menus need under 1000 tries; a screen full of
+# stripes or a grid offers millions, and the mouse button is held down meanwhile.
+_MAX_FRAMES = 20_000
+_MAX_BORDERS = 64
+
+
 def _menubar_vertical_spans(
     pixels: Any,
     y_top: int,
@@ -402,6 +408,8 @@ def _menubar_vertical_spans(
             c_start = x
             c_end = x
     clusters.append((c_start, c_end))
+    if len(clusters) > _MAX_BORDERS:
+        return []
 
     # For adjacent border+shadow columns (e.g. right border at x and 1px shadow at x+1),
     # the innermost column of a cluster is c_end on the left and c_start on the right.
@@ -505,6 +513,8 @@ def _find_menu_box(
         return None
 
     best: tuple[float, tuple[int, int, int, int]] | None = None
+    checked = 0
+    dark_lines: dict[int, int] = {}
     for y_top in range(y_top_min, y_top_max + 1):
         top_runs = _dark_runs_on_row(pixels, y_top, x_min, x_max, min_w)
         candidates: list[tuple[int, int]] = []
@@ -529,8 +539,9 @@ def _find_menu_box(
                 # candidate so the right_border-1 penalty breaks the tie across all modes.
                 seen_spans.add((run_left, run_right - 1))
                 candidates.append((run_left, run_right - 1))
-            if mode in ("menubar", "submenu"):
-                needs_split = not direct_ok or (
+            # A pop-up's top edge can run on into the control it covers.
+            if mode in ("menubar", "submenu", "popup"):
+                needs_split = mode == "popup" or not direct_ok or (
                     probe_y1 >= probe_y0
                     and (
                         _vertical_edge_fraction(pixels, run_left, probe_y0, probe_y1) < 0.80
@@ -597,6 +608,15 @@ def _find_menu_box(
                 y_bot_max = min(y_bot_max, y_top + exp_h + 28)
 
             for y_bot in range(y_bot_min, y_bot_max + 1):
+                # Too little ink on the whole line for a bottom edge.
+                if y_bot not in dark_lines:
+                    dark_lines[y_bot] = sum(
+                        1 for x in range(x_min, x_max) if _is_border_dark(pixels[x, y_bot]))
+                if dark_lines[y_bot] < 0.85 * box_w:
+                    continue
+                checked += 1
+                if checked > _MAX_FRAMES:
+                    return None
                 # Require horizontal dark line across the matching span on bottom edge.
                 dark_bot = sum(1 for x in range(left, right_excl) if _is_border_dark(pixels[x, y_bot]))
                 if dark_bot / box_w < 0.85:
@@ -755,11 +775,17 @@ def _segment_menu_rows(
     body_width = max(1, body_end - body_start)
 
     scanlines: list[str] = []
+    full_width: list[bool] = []
     for y in range(inner_top, inner_bottom):
+        right_hits = sum(
+            1 for x in range(max(margin_end, inner_right - 5), inner_right - 1)
+            if _pixel_diff(pixels[x, y], bg) > 28
+        )
         margin_hits = sum(
             1 for x in range(margin_start, margin_end) if _pixel_diff(pixels[x, y], bg) > 28
         )
         margin_frac = margin_hits / max(1, margin_end - margin_start)
+        full_width.append(margin_frac >= 0.60 and right_hits >= 3)
 
         body_hits = 0
         buckets = 8
@@ -816,6 +842,16 @@ def _segment_menu_rows(
     # (Classic Mac OS 9 Platinum draws a 1px #FFFFFF top bevel at inner_top and a 1px
     # #888888/#999999 bottom bevel at inner_bottom - 1).
     resolved = list(scanlines)
+    # White text breaks a highlighted row into rules and text. No label reaches both margins, so
+    # a run of full-width lines thicker than a rule is one highlighted row.
+    idx = 0
+    while idx < len(resolved):
+        end = idx
+        while end < len(resolved) and full_width[end]:
+            end += 1
+        if end - idx > 4:
+            resolved[idx:end] = ["hilite"] * (end - idx)
+        idx = end + 1
     idx = 0
     n_rows = len(resolved)
     while idx < n_rows:
@@ -916,13 +952,25 @@ def _match_visual_bands_to_items(
     return None
 
 
-# Width of the mark and icon columns before a label, measured on the live 9.2.2 Apple menu.
-_ICON_COLUMN = 34
+# Width of the mark and icon columns before a label, measured on live 9.2.2 menus: the Apple menu,
+# and Finder's label colors.
+_ICON_COLUMNS = (34, 40)
 # A text band this tall is several rows joined by their icons. One row, even with a 32 px icon,
 # is shorter.
 _MERGED_BAND = 33
 # Labels of adjacent rows are at most about 12 px apart. A wider gap hides a row.
 _ROW_GAP = 16
+
+
+def _joins_rows(
+    bands: Sequence[tuple[str, int, int]], labels: Sequence[tuple[str, int, int]]
+) -> bool:
+    """Whether one of ``bands`` holds several labels. Two compact rows are no taller than one with
+    a large icon, so height alone cannot tell."""
+    return any(
+        kind != "sep" and sum(k != "sep" and b > top and t < bottom for k, t, b in labels) > 1
+        for kind, top, bottom in bands
+    )
 
 
 def _match_label_bands(
@@ -935,11 +983,16 @@ def _match_label_bands(
     """Pick from ``labels``, the bands seen when the icon column is left out.
 
     A name short enough to end inside that column vanishes with it, and a menu that gained a row
-    then has the expected count again. So the labels must match the whole menu in order, and
-    must account for everything in ``bands``.
+    then has the expected count again. So a single row that only ``bands`` shows counts as a row,
+    the result must match the whole menu in order, and it must account for all of ``bands``.
     """
     if len(bands) >= len(is_separators):
         return None
+    labels = sorted([*labels, *(
+        (kind, y0, y1) for kind, y0, y1 in bands
+        if kind != "sep" and y1 - y0 < _ROW_GAP
+        and not any(k != "sep" and b > y0 and t < y1 for k, t, b in labels)
+    )], key=lambda band: band[1])
     if [kind == "sep" for kind, _, _ in labels] != list(is_separators):
         return None
     for kind, top, bottom in bands:
@@ -1004,13 +1057,21 @@ def _locate_row(
     )
     if box is None:
         raise MenuReviewError(frame_missing)
-    bands = _segment_menu_rows(image, box)
-    bounds = _match_visual_bands_to_items(bands, separators, box, target_index)
-    if bounds is None and box[2] - box[0] >= 2 * _ICON_COLUMN:
-        # Apple menu icons sit 2 px apart and join their rows into one band. Look again at the
-        # labels alone.
-        bounds = _match_label_bands(
-            bands, _segment_menu_rows(image, box, skip=_ICON_COLUMN), separators, box, target_index
+    # Icons sit 2 px apart and join their rows into one band. So also look at the labels alone.
+    passes = [
+        _segment_menu_rows(image, box, skip=skip)
+        for skip in (0, *_ICON_COLUMNS) if box[2] - box[0] >= 2 * skip
+    ]
+    bands = passes[0]
+    bounds = None
+    for i, rows in enumerate(passes):
+        if bounds is not None:
+            break
+        if any(_joins_rows(rows, labels) for labels in passes[i + 1:]):
+            continue
+        bounds = (
+            _match_label_bands(bands, rows, separators, box, target_index) if i
+            else _match_visual_bands_to_items(rows, separators, box, target_index)
         )
     if bounds is None:
         raise MenuReviewError(

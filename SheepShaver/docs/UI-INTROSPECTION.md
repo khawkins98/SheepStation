@@ -472,18 +472,20 @@ asserts the controls emit as globalized `items` (`make ui-introspect-serialize-t
 **Classic popup inventory ([#1151](https://github.com/khawkins98/NewSheep/issues/1151)):** when a live control has non-nil `contrlData`, Backend A attempts
 the standard Classic `PopupPrivateData` handle (`{MenuHandle mHandle; SInt16 mID}`). It emits a
 top-level `popup` object on that item. `state:"available"` is emitted only after private `mID` equals
-`MenuInfo.menuID`, `ControlRecord.contrlValue` is a 1-based in-range item index, and that item's
-decoded label exactly equals the live `contrlTitle`. Only then does the item become
+`MenuInfo.menuID`, `ControlRecord.contrlValue` is a 1-based in-range item index, and either that
+item's decoded label exactly equals the live `contrlTitle` or the control's range is exactly
+1 to the number of menu items (at least two). Mac OS 9.2.2 needs the second: Finder's Get Info
+pop-ups have no title, and others carry a caption
+([#343](https://github.com/khawkins98/NewSheep/issues/343)). Only then does the item become
 `type:"popupMenu"`; `popup` contains `menuID`, `selectedIndex`, `selectedLabel`, MenuInfo
 `menuWidth`/`menuHeight`, and ordered `{index,label,enabled}` rows. Pointer, extent, ID, selection,
 or title failures expose `state:"unavailable"` plus a bounded `reason` and no partial rows. This is
 read-only semantic inventory; it deliberately does **not** derive item-row geometry.
 The mock-RAM serializer (`ui_introspect_serialize_test.cpp`) verifies every pointer layer, extent,
 and semantic mismatch, and `#3572` tightened `read_popup_live` bounds containment for unmapped
-CDEF `contrlData`. On live Mac OS 9.2.2 (`v02.28`), Appearance's Highlight Color popup returns
-`state:"unavailable"` (`selected-title-mismatch` — see `e2e/README.md` `e2e-hilite-persistence`),
-whereas standard Classic popup CDEFs exposing `state:"available"` are driven closed-loop by
-`sse2e.menus.select_popup`.
+CDEF `contrlData`. Before the range rule, live Mac OS 9.2.2 (`v02.28`) pop-ups such as Appearance's
+Highlight Color returned `state:"unavailable"` (`selected-title-mismatch`). Pop-ups exposing
+`state:"available"` are driven closed-loop by `sse2e.menus.select_popup`.
 
 **Not yet emitted (Plan 3 / later):** window `parts` (close/zoom/grow rects), `dialogId` (numeric
 resource id — not reliably stored in a live `DialogRecord`; use the item set + `refCon` for identity),
@@ -999,7 +1001,7 @@ fields in the request file are parsed but ignored.
 | **Plan 2c + `#3549`** | Shipped | **Menu bar & live RPC**: `MenuBar.lastRight`, `menuTitleRight`, `submenus`, 4-byte item trailers, `screen.depth`, `role:"desktop"`, and CPU-thread atomic `RPC_METHOD_UI_SNAPSHOT` (`id=17`) removing the 16 KiB RPC cap. Python `MenuBar` / `sse2e.menus`. |
 | **Control list** | Shipped (2026-06-06) | **Non-dialog window controls** as `items` (`WindowRecord.controlList` → `ControlRecord` chain, reusing Plan 2b's reads): type/rect/text/value/hilite, same schema → `find_item`/`click_item` on any window. Dogfooding fix from the CarbonLib installer (document-window Continue/Install buttons now found by name). `serialize_window_controls`, commit `ac4363a2`. |
 | **Plan 2e** | Shipped ([#1046](https://github.com/khawkins98/NewSheep/issues/1046)) | **Live item state**: `authored`/`rectSource`/`textSource`/`liveState`/`liveReason`/`live`/`hidden`/`onScreen`/`actionable` on every dialog item and non-dialog control-list item. `rect`/`text` now prefer the live ControlRecord/ParamText/focused-TERecord value over the authored DITL template. Python `default_button()`; `find_item(actionable=…)`; `click_item` refuses hidden/non-actionable items by name. Offline-verified by `ui-introspect-serialize-test`, and **live-verified** against a real booted guest (`make e2e-uidump-live` → `tests/fixtures/uidump-live-choose-disk-dialog.json`). |
-| **Popup inventory** | Implemented/offline-verified ([#1151](https://github.com/khawkins98/NewSheep/issues/1151), [#3572](https://github.com/khawkins98/NewSheep/issues/3572)) | Fail-closed Classic `PopupPrivateData` → `MenuInfo` inventory with ID/index/title authentication and `#3572` `contrlData` bounds containment; labels and enabled state only, no inferred row geometry. Appearance on 9.2.2 returns `selected-title-mismatch`. |
+| **Popup inventory** | Implemented/offline-verified ([#1151](https://github.com/khawkins98/NewSheep/issues/1151), [#3572](https://github.com/khawkins98/NewSheep/issues/3572)) | Fail-closed Classic `PopupPrivateData` → `MenuInfo` inventory with ID/index/title authentication and `#3572` `contrlData` bounds containment; labels and enabled state only, no inferred row geometry. Untitled and captioned pop-ups are accepted when the control's range matches the menu ([#343](https://github.com/khawkins98/NewSheep/issues/343)). |
 | **Plan 2d** | Deferred | Window parts/hot-zones (close/zoom/grow rects), popup/list row geometry. |
 | **Plan 3** | Partial (`inspect_ui.py` overlay shipped in `#3551`; Backend B deferred) | Dev PNG overlay (`inspect_ui.py` / `sse2e/inspect_ui.py`); Backend B (Toolbox-trap oracle via `Execute68kTrap`) + static recursion guard and `compare(A,B)` remain future work. |
 

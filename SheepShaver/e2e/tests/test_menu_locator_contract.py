@@ -10,10 +10,11 @@ import json
 import os
 import random
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -46,7 +47,8 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
     """Draw one frame and return the case, the image and the box drawn for each expected row.
 
     ``extra-row`` adds a row at the end and the ``inserted`` kinds add one anywhere, as when an
-    application changed its menu after the snapshot.
+    application changed its menu after the snapshot. ``wide-control`` and ``swatches`` are the
+    pop-ups of Finder's Get Info: the first is narrower than the control it opens over.
     """
     from test_menus import _draw_menu_box
 
@@ -70,22 +72,30 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
         row = rng.randrange(1, 4)
         anchor = [left, top + row * 12, left + w, top + row * 12 + 20]
     image = Image.new("RGB", guest, (204, 204, 220))
+    if kind in POPUP_KINDS:
+        seps = [False] * len(seps)
+        h, row = 14 * len(seps) + 8, 0
+        anchor = [left, top, left + w + rng.randint(17, 60), top + 20]
+        ImageDraw.Draw(image).rectangle(
+            [anchor[0], top, anchor[2] - 1, top + 19], fill=(221, 221, 221), outline=(0, 0, 0))
     if kind == "window-below":
         image.paste((34, 34, 34), (max(0, left - 30), top + h + 1, min(640, left + w + 60), 480))
     drawn, added = list(seps), None
-    if kind == "extra-row" or kind.endswith("inserted"):
-        added = len(seps) if kind == "extra-row" else rng.randint(0, len(seps))
+    if kind in ("extra-row", "swatches-extra") or kind.endswith("inserted"):
+        added = len(seps) if kind.startswith("extra") else rng.randint(0, len(seps))
         drawn.insert(added, False)
     rows = []
     if kind != "closed":
-        extra = 0 if added is None else 18
+        extra = 0 if added is None else 14 if kind in POPUP_KINDS else 18
         h += extra
         live = [i for i, s in enumerate(drawn) if not s]
         rows = _draw_menu_box(
             image, (left, top, left + w, top + h),
-            [(f"Item name {i}"[: rng.randint(4, 11)], s) for i, s in enumerate(drawn)],
+            [("None" if kind.startswith("swatches") and i == 0 else f"Item name {i}"[: rng.randint(4, 11)], s)
+             for i, s in enumerate(drawn)],
             platinum_bevels=rng.random() < 0.5, drop_shadow=rng.random() < 0.5, icons=icons,
-            hilite_row=rng.choice(live) if rng.random() < 0.3 else None,
+            hilite_row=rng.choice(live) if kind in POPUP_KINDS else rng.choice(live) if rng.random() < 0.3 else None,
+            swatches=kind.startswith("swatches"), row_pitch=14 if kind in POPUP_KINDS else 18,
         )
         if added is not None:
             del rows[added]
@@ -102,6 +112,11 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
 
 KINDS = ("plain", "closed", "extra-row", "unmeasured", "window-below", "scaled", "icons", "inserted",
          "icons-inserted")
+POPUP_KINDS = ("wide-control", "swatches", "swatches-extra")
+
+
+def _kinds(mode: str) -> tuple[str, ...]:
+    return KINDS + POPUP_KINDS if mode == "popup" else KINDS
 
 
 def _cases() -> list[dict]:
@@ -115,8 +130,8 @@ def test_python_locator_matches_contract(case, monkeypatch):
 
 
 def _random_case(seed: int) -> tuple[dict, Image.Image, list]:
-    return make_case(random.Random(seed), ("menubar", "submenu", "popup")[seed % 3],
-                     KINDS[seed // 3 % len(KINDS)])
+    mode = ("menubar", "submenu", "popup")[seed % 3]
+    return make_case(random.Random(seed), mode, _kinds(mode)[seed // 3 % len(_kinds(mode))])
 
 
 def test_python_locator_never_picks_a_wrong_row(tmp_path, monkeypatch):
@@ -131,6 +146,31 @@ def test_python_locator_never_picks_a_wrong_row(tmp_path, monkeypatch):
         _assert_right(got, case, rows, f"seed {seed}")
         outcomes.add(isinstance(got, list))
     assert outcomes == {True, False}, "both outcomes must be exercised"
+
+
+@pytest.mark.parametrize("pitch, lines, size", [(3, 0, 160), (8, 8, -1), (8, 8, 160), (16, 16, -1)])
+def test_a_patterned_screen_does_not_hang_the_search(tmp_path, monkeypatch, pitch, lines, size):
+    """Both copies must stop early: the mouse button is held down while they look."""
+    image = Image.new("RGB", (640, 480), (221, 221, 221))
+    draw = ImageDraw.Draw(image)
+    for x in range(0, 640, pitch):
+        draw.line([(x, 0), (x, 479)], fill=(0, 0, 0))
+    for y in range(0, 480, lines or 480):
+        draw.line([(0, y), (639, y)], fill=(0, 0, 0))
+    image.save(tmp_path / "frame.png")
+    case = {"mode": "popup", "guest": [640, 480], "left": 200, "anchor": [200, 200, 360, 220],
+            "width": size, "height": size, "separators": [False] * 9, "target": 4}
+    lib = os.environ.get(shared_driver.ENV)
+    monkeypatch.delenv(shared_driver.ENV, raising=False)
+    started = time.monotonic()
+    got = _locate(case, tmp_path / "frame.png")
+    assert isinstance(got, str), got
+    assert time.monotonic() - started < 60
+    if lib:
+        monkeypatch.setenv(shared_driver.ENV, lib)
+        started = time.monotonic()
+        assert _locate(case, tmp_path / "frame.png") == got
+        assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("icons", [False, True])
@@ -199,7 +239,7 @@ def _regenerate() -> None:
     FIXTURES.mkdir(exist_ok=True)
     cases = []
     for m, mode in enumerate(("menubar", "submenu", "popup")):
-        for k, kind in enumerate(KINDS):
+        for k, kind in enumerate(_kinds(mode)):
             for n in range(2):
                 case, image, rows = make_case(random.Random(1000 * m + 10 * k + n), mode, kind)
                 name = f"{mode}-{kind}-{n}"
@@ -208,7 +248,7 @@ def _regenerate() -> None:
                 # The recorded answer must be right, not merely what Python said.
                 _assert_right(got, case, rows, name)
                 refused = got if isinstance(got, str) else None
-                if refused and kind not in ("closed", "extra-row", "inserted", "icons-inserted"):
+                if refused and kind not in ("closed", "extra-row", "inserted", "icons-inserted", "swatches-extra"):
                     print("note: refused", name)
                 cases.append({"name": name, "png": f"{name}.png", **case,
                               "bounds": None if refused else got, "refused": refused})
