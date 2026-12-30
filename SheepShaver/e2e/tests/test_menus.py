@@ -191,6 +191,17 @@ class _MenuFakeVnc:
         self.events.append(("submenu_select", menu_x, menu_y, parent_x, parent_y, item_x, item_y))
 
 
+def _assert_rows(tmp_path, img, spans, separators, sides, **place) -> None:
+    """Every item of the menu drawn on ``img`` is found inside its own row and between its borders."""
+    png = tmp_path / "rows.png"
+    img.save(png)
+    for target in (i for i, sep in enumerate(separators) if not sep):
+        left, top, right, bottom = menus._locate_row(
+            png, None, separators, target, frame_missing="no frame", rows_mismatch="rows", **place)
+        assert (left, right) == (sides[0] + 1, sides[1] - 1), target
+        assert spans[target][0] <= top < bottom <= spans[target][1], target
+
+
 def _menu_snapshot(*, width: int = 640, height: int = 480, with_bounds: bool = True) -> uidump.Snapshot:
     file_menu = {
         "id": 257,
@@ -574,10 +585,6 @@ def test_platinum_bevels_not_misclassified_as_separators(tmp_path):
     png_path = tmp_path / "platinum-popup.png"
     img.save(png_path)
 
-    bands = menus._segment_menu_rows(img, box)
-    assert all(kind == "item" for kind, _y0, _y1 in bands), bands
-    assert len(bands) == 4
-
     snap = _popup_snapshot(1)
     popup_item = snap.front_window().items[0]
     target = popup_item.popup.items[2]  # "Green"
@@ -597,8 +604,6 @@ def test_platinum_bevels_not_misclassified_as_separators(tmp_path):
     )
     menu_png = tmp_path / "platinum-menu.png"
     img_menu.save(menu_png)
-    m_bands = menus._segment_menu_rows(img_menu, (74, 20, 74 + 140, 20 + 78))
-    assert [k for k, _y0, _y1 in m_bands] == ["item", "sep", "item", "item"]
     m_bounds = menus.locate_menu_item_bounds(menu_png, special, special.items[3], bar_height=20)
     assert menu_rows[3][1] <= m_bounds[1] < m_bounds[3] <= menu_rows[3][3]
 
@@ -629,12 +634,11 @@ def test_menubar_shared_divider_and_right_edge_clamped_menu(tmp_path):
     assert res.bounds is not None
     assert drawn_rows[2][1] <= res.bounds[1] < res.bounds[3] <= drawn_rows[2][3]
 
-    # Verify _find_menu_box also succeeds when expected_width is None on a shared divider.
+    # The frame is also found on a shared divider when the guest reports no menu width.
     probe_img = Image.new("RGB", (640, 480), (204, 204, 220))
     _draw_shared_menubar(probe_img, 104, 10)
-    assert menus._find_menu_box(
-        probe_img, mode="menubar", expected_left=74, expected_width=None, bar_height=20
-    ) == (74, 19, 214, 98)
+    _assert_rows(tmp_path, probe_img, [r[1::2] for r in drawn_rows], [False, True, False, False],
+                 (74, 214), mode="menubar", expected_left=74)
 
     # Scenario B: Right-edge clamped menu (expected_left=580, actual_left=476, shift=104px > 64px).
     help_snap = uidump.Snapshot({
@@ -851,7 +855,7 @@ def test_duplicate_cmd_key_refuses_shortcut_and_uses_held_menu_and_submenu():
     assert ("key", "super-n") in vnc.events
 
 
-def test_find_menu_box_handles_cursor_gap_decoy_submenu_icon_and_right_drop_shadow():
+def test_menu_frame_survives_cursor_gap_decoy_submenu_icon_and_right_drop_shadow(tmp_path):
     img = Image.new("RGB", (640, 480), (204, 204, 220))
     draw = ImageDraw.Draw(img)
     # Full-width shared menubar bottom border at y=19.
@@ -859,7 +863,7 @@ def test_find_menu_box_handles_cursor_gap_decoy_submenu_icon_and_right_drop_shad
     # Decoy Finder document window on the left with overlapping border column near 222.
     draw.rectangle([7, 19, 222, 240], fill=(245, 245, 245), outline=(0, 0, 0))
     # Actual Tools menu at x=(228..480) with expected_width=None and a 1px drop shadow.
-    _draw_menu_box(
+    rows = _draw_menu_box(
         img,
         (228, 19, 480, 232),
         [("Alarm Clock", False), ("Console", False), ("-", True), ("Quit Item", False)],
@@ -869,20 +873,13 @@ def test_find_menu_box_handles_cursor_gap_decoy_submenu_icon_and_right_drop_shad
     # Cursor arrow interrupting the top border row y=19 around expected_left=228.
     draw.line([(235, 19), (247, 19)], fill=(255, 255, 255), width=1)
 
-    box = menus._find_menu_box(
-        img,
-        mode="menubar",
-        expected_left=228,
-        expected_width=None,
-        expected_height=None,
-        bar_height=20,
-    )
-    assert box == (228, 19, 480, 232)
+    _assert_rows(tmp_path, img, [r[1::2] for r in rows], [False, False, True, False], (228, 480),
+                 mode="menubar", expected_left=228)
 
     # Submenu touching an adjacent dark desktop icon box along y=51.
     sub_img = Image.new("RGB", (640, 480), (204, 204, 220))
     sub_draw = ImageDraw.Draw(sub_img)
-    _draw_menu_box(
+    rows = _draw_menu_box(
         sub_img,
         (475, 51, 597, 149),
         [("Effects…", False), ("Encoders…", False), ("Visuals…", False)],
@@ -890,17 +887,11 @@ def test_find_menu_box_handles_cursor_gap_decoy_submenu_icon_and_right_drop_shad
         drop_shadow=True,
     )
     sub_draw.rectangle([597, 51, 636, 95], fill=(60, 60, 60), outline=(0, 0, 0))
-    sub_box = menus._find_menu_box(
-        sub_img,
-        mode="submenu",
-        expected_width=122,
-        expected_height=98,
-        parent_bounds=(228, 54, 480, 65),
-    )
-    assert sub_box == (475, 51, 597, 149)
+    _assert_rows(tmp_path, sub_img, [r[1::2] for r in rows], [False] * 3, (475, 597),
+                 mode="submenu", expected_width=122, expected_height=98, anchor=(228, 54, 480, 65))
 
 
-def test_segment_menu_rows_preserves_long_labels_and_detects_solid_and_dotted_separators():
+def test_long_labels_are_items_and_solid_and_dotted_rules_are_separators(tmp_path):
     img = Image.new("RGB", (340, 180), (204, 204, 220))
     draw = ImageDraw.Draw(img)
     box = (40, 19, 280, 128)
@@ -931,16 +922,16 @@ def test_segment_menu_rows_preserves_long_labels_and_detects_solid_and_dotted_se
     for x0 in range(58, 140, 5):
         draw.line([(x0, 80), (x0, 90)], fill=(0, 0, 0), width=2)
 
-    bands = menus._segment_menu_rows(img, box)
-    assert [kind for kind, _y0, _y1 in bands] == ["item", "sep", "item", "sep", "item"]
+    _assert_rows(tmp_path, img, [(19, 43), (43, 44), (45, 70), (70, 71), (72, 128)],
+                 [False, True, False, True, False], (40, 280), mode="menubar", expected_left=40)
 
 
-def test_find_menu_box_prefers_inner_border_over_full_height_right_drop_shadow():
+def test_the_inner_border_wins_over_a_full_height_right_drop_shadow(tmp_path):
     # Regression guard: when a 1px dark right drop shadow extends up to y_top so top_runs
     # includes (left, true_right + 1), both menubar and popup modes must choose true_right.
     img = Image.new("RGB", (640, 480), (204, 204, 220))
     draw = ImageDraw.Draw(img)
-    _draw_menu_box(
+    rows = _draw_menu_box(
         img,
         (220, 19, 360, 120),
         [("Open", False), ("Close", False)],
@@ -949,18 +940,12 @@ def test_find_menu_box_prefers_inner_border_over_full_height_right_drop_shadow()
     )
     # Extend the 1px right drop shadow up to y=19 so top_runs spans [220, 361).
     draw.line([(360, 19), (360, 120)], fill=(0, 0, 0), width=1)
-    assert menus._find_menu_box(
-        img,
-        mode="menubar",
-        expected_left=220,
-        expected_width=None,
-        expected_height=None,
-        bar_height=20,
-    ) == (220, 19, 360, 120)
+    _assert_rows(tmp_path, img, [r[1::2] for r in rows], [False] * 2, (220, 360),
+                 mode="menubar", expected_left=220)
 
     pop_img = Image.new("RGB", (640, 480), (204, 204, 220))
     pop_draw = ImageDraw.Draw(pop_img)
-    _draw_menu_box(
+    rows = _draw_menu_box(
         pop_img,
         (180, 140, 320, 230),
         [("Default", False), ("Custom", False)],
@@ -968,17 +953,11 @@ def test_find_menu_box_prefers_inner_border_over_full_height_right_drop_shadow()
         drop_shadow=True,
     )
     pop_draw.line([(320, 140), (320, 230)], fill=(0, 0, 0), width=1)
-    assert menus._find_menu_box(
-        pop_img,
-        mode="popup",
-        expected_left=180,
-        expected_width=140,
-        expected_height=90,
-        anchor_rect=(180, 180, 320, 200),
-    ) == (180, 140, 320, 230)
+    _assert_rows(tmp_path, pop_img, [r[1::2] for r in rows], [False] * 2, (180, 320), mode="popup",
+                 expected_left=180, expected_width=140, expected_height=90, anchor=(180, 180, 320, 200))
 
 
-def test_find_menu_box_stops_above_dark_overlapping_skin_window():
+def test_a_menu_of_unknown_height_stops_above_a_dark_overlapping_window(tmp_path):
     """Do not extend an unknown-height menu across a dark overlapping window below y_bot."""
     img = Image.new("RGB", (640, 480), (204, 204, 220))
     draw = ImageDraw.Draw(img)
@@ -988,7 +967,7 @@ def test_find_menu_box_stops_above_dark_overlapping_skin_window():
     # Shared menubar bottom border at y=19.
     draw.line([(0, 19), (639, 19)], fill=(0, 0, 0), width=1)
     # Menu overlapping the skinned window with unknown height (menuHeight=-1), dark sep + drop shadow.
-    _draw_menu_box(
+    rows = _draw_menu_box(
         img,
         (109, 19, 271, 129),
         [("Pause", False), ("Stop", False), ("-", True), ("Mute", False), ("Eject", False)],
@@ -998,14 +977,5 @@ def test_find_menu_box_stops_above_dark_overlapping_skin_window():
     # Reproduce drop shadow opening left border edge at y=129 before silver bezel y=130..133.
     img.putpixel((109, 129), (237, 237, 237))
 
-    box = menus._find_menu_box(
-        img,
-        mode="menubar",
-        expected_left=110,
-        expected_width=None,
-        expected_height=None,
-        bar_height=20,
-    )
-    assert box == (109, 19, 271, 129)
-    bands = menus._segment_menu_rows(img, box)
-    assert [kind for kind, _y0, _y1 in bands] == ["item", "item", "sep", "item", "item"]
+    _assert_rows(tmp_path, img, [r[1::2] for r in rows], [False, False, True, False, False],
+                 (109, 271), mode="menubar", expected_left=110)

@@ -2369,7 +2369,7 @@ mod tests {
         assert!(!serialized_menu.contains("Confidential Tax Return"));
         assert!(!serialized_menu.contains("menuBar"));
 
-        // Re-grant ObserveUi and verify host paths are stripped from volume_list & extfs_list_roots.
+        // Re-grant ObserveUi and verify host paths are stripped from the volumes and shared folders.
         rt.clients
             .record_decision(
                 &rec.client_id,
@@ -2384,12 +2384,13 @@ mod tests {
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": { "name": "volume_list", "arguments": { "vm_id": "mac-1" } }
+                "params": { "name": "get_vm_status", "arguments": {
+                    "vm_id": "mac-1", "include": ["volumes", "shared_folders"] } }
             }),
         );
         let vols_text = serde_json::to_string(&vols).unwrap();
         assert!(!vols_text.contains("/Users/alice"));
-        assert!(vols_text.contains("vol_"));
+        assert!(vols_text.contains("vol_") && vols_text.contains("root_"));
 
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
@@ -2506,7 +2507,7 @@ mod tests {
         let stdin_payload = concat!(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n",
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"input_button\",\"arguments\":{\"vm_id\":\"mac-1\",\"button\":0,\"down\":true}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"input_pointer\",\"arguments\":{\"vm_id\":\"mac-1\",\"button\":0,\"down\":true}}}\n"
         );
         // A finite Cursor signals EOF before the button call can execute.
         // Keep the bridge connected through both replies and the pause.
@@ -2563,9 +2564,8 @@ mod tests {
         for name in [
             "ui_snapshot",
             "process_list",
-            "volume_list",
+            "get_vm_status",
             "capture_frame",
-            "capture_region",
             "agent_open",
             "agent_quit",
             "agent_activate",
@@ -2577,6 +2577,51 @@ mod tests {
         }
         let host_only = tools.iter().find(|t| t["name"] == "list_macs").unwrap();
         assert!(!host_only["description"].as_str().unwrap().contains("untrusted"));
+    }
+
+    #[test]
+    fn status_adds_only_what_was_asked_for() {
+        let mut mac = observer();
+        let mut status = |include: Value| {
+            let mut args = json!({ "vm_id": "mac-1" });
+            if !include.is_null() {
+                args["include"] = include;
+            }
+            mac.call("get_vm_status", &args)
+        };
+        for (include, volumes, folders) in [
+            (Value::Null, false, false),
+            (json!([]), false, false),
+            (json!(["volumes"]), true, false),
+            (json!(["shared_folders"]), false, true),
+            (json!(["shared_folders", "volumes"]), true, true),
+        ] {
+            let reply = status(include);
+            let got = &reply["result"]["structuredContent"];
+            assert_eq!(got["sleeping"], false, "{reply}");
+            assert_eq!(got["volumes"]["volumes"].is_array(), volumes, "{reply}");
+            assert_eq!(got["shared_folders"]["roots"].is_array(), folders, "{reply}");
+            // Volume names come from inside the Mac, so their reader is told so.
+            assert_eq!(got["content_trust"].is_string(), volumes, "{reply}");
+        }
+        for bad in [json!("volumes"), json!(["disks"]), json!([1]), json!({})] {
+            assert_eq!(status(bad.clone())["error"]["code"], -32602, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pointer_call_moves_or_clicks_but_never_both() {
+        let mut mac = ControlOnly::new(|_| {});
+        for bad in [
+            json!({}), json!({ "x": 1 }), json!({ "y": 1 }), json!({ "button": 0 }),
+            json!({ "down": true }), json!({ "x": 1, "y": 1, "button": 0, "down": true }),
+            json!({ "x": 1, "y": 1, "down": false }), json!({ "button": 3, "down": true }),
+        ] {
+            let mut args = bad.clone();
+            args["vm_id"] = json!("mac-1");
+            assert_eq!(mac.call("input_pointer", &args)["error"]["code"], -32602, "{bad}");
+        }
+        assert!(mac.vm(|vm| vm.cursor == (100, 100) && vm.pressed_buttons.is_empty()));
     }
 
     #[test]
@@ -2647,14 +2692,14 @@ mod tests {
         );
         assert_eq!(cap1["result"]["structuredContent"]["generation"], 1);
 
-        // 2. Subsequent capture_region at generation 1 -> 1 succeeds cleanly.
+        // 2. A region capture at generation 1 -> 1 succeeds cleanly.
         let reg1 = rpc_exchange(
             &mut stream,
             &json!({
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
-                "params": { "name": "capture_region", "arguments": { "vm_id": "mac-1", "x": 10, "y": 10, "width": 40, "height": 30 } }
+                "params": { "name": "capture_frame", "arguments": { "vm_id": "mac-1", "x": 10, "y": 10, "width": 40, "height": 30 } }
             }),
         );
         assert_eq!(reg1["result"]["structuredContent"]["width"], 40);
@@ -3102,33 +3147,32 @@ mod tests {
         };
         decide(ConsentDecision::AllowSession);
         let mut stream = connect_and_authenticate(&dir, &token).unwrap();
-        let mut call = |tool: &str, extra: Value| {
-            let mut args = if tool == "capture_region" {
-                json!({ "vm_id": "mac-1", "x": 100, "y": 50, "width": 200, "height": 100 })
-            } else {
-                json!({ "vm_id": "mac-1" })
-            };
+        let whole = json!({ "vm_id": "mac-1" });
+        let region = json!({ "vm_id": "mac-1", "x": 100, "y": 50, "width": 200, "height": 100 });
+        let mut call = |area: &Value, extra: Value| {
+            let mut args = area.clone();
             args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             rpc_exchange(&mut stream, &json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": tool, "arguments": args }
+                "params": { "name": "capture_frame", "arguments": args }
             }))
         };
         let dot = |at| backend.vms.lock().unwrap().get_mut("mac-1").unwrap().capture_dot = at;
         let meta = |reply: &Value| reply["result"]["structuredContent"].clone();
 
-        for (tool, size, scaled_height, guest_rect) in [
-            ("capture_frame", [1280, 960], 75, json!({ "x": 0, "y": 0, "width": 640, "height": 480 })),
-            ("capture_region", [399, 199], 50, json!({ "x": 100, "y": 50, "width": 200, "height": 100 })),
+        for (area, size, scaled_height, guest_rect) in [
+            (&whole, [1280, 960], 75, json!({ "x": 0, "y": 0, "width": 640, "height": 480 })),
+            (&region, [399, 199], 50, json!({ "x": 100, "y": 50, "width": 200, "height": 100 })),
         ] {
             dot(None);
             // Without the new arguments, only `signature` is new.
-            let plain = call(tool, json!({}));
+            let plain = call(area, json!({}));
             assert_eq!(plain["result"]["content"][0]["mimeType"], "image/png", "{plain}");
             let first = meta(&plain);
             assert_eq!([&first["width"], &first["height"]], [&json!(size[0]), &json!(size[1])]);
             let mut keys: Vec<&str> =
                 first.as_object().unwrap().keys().map(String::as_str).collect();
+            assert_eq!(keys.contains(&"crop"), area == &region);
             keys.retain(|k| *k != "crop");
             keys.sort_unstable();
             assert_eq!(keys, [
@@ -3138,7 +3182,7 @@ mod tests {
 
             // The frame counter moves with every capture; the pixels do not.
             let signature = first["signature"].clone();
-            let same = call(tool, json!({ "since": signature, "max_width": 100 }));
+            let same = call(area, json!({ "since": signature, "max_width": 100 }));
             let same_meta = meta(&same);
             assert_eq!(same_meta["unchanged"], true, "{same}");
             assert_eq!(same_meta["signature"], signature);
@@ -3147,7 +3191,7 @@ mod tests {
 
             // A pixel at guest (150, 75), inside both areas.
             dot(Some((300, 150)));
-            let changed = call(tool, json!({ "since": signature, "max_width": 100 }));
+            let changed = call(area, json!({ "since": signature, "max_width": 100 }));
             let scaled = meta(&changed);
             assert_eq!(changed["result"]["content"][0]["type"], "image", "{changed}");
             assert!(scaled.get("unchanged").is_none());
@@ -3157,9 +3201,9 @@ mod tests {
             assert_eq!(scaled["image_height"], scaled_height);
             assert_eq!(scaled["guest_rect"], guest_rect);
             // Signed before scaling, so the size asked for makes no difference.
-            assert_eq!(meta(&call(tool, json!({})))["signature"], scaled["signature"]);
+            assert_eq!(meta(&call(area, json!({})))["signature"], scaled["signature"]);
 
-            let wide = meta(&call(tool, json!({ "max_width": 4096 })));
+            let wide = meta(&call(area, json!({ "max_width": 4096 })));
             assert_eq!(wide["image_width"], size[0], "never enlarged");
 
             for bad in [
@@ -3167,13 +3211,21 @@ mod tests {
                 json!({ "max_width": 1.5 }), json!({ "max_width": 1_i64 << 40 }),
                 json!({ "since": "" }), json!({ "since": 7 }), json!({ "since": "z".repeat(64) }),
             ] {
-                assert_eq!(call(tool, bad.clone())["error"]["code"], -32602, "{tool} {bad}");
+                assert_eq!(call(area, bad.clone())["error"]["code"], -32602, "{area} {bad}");
             }
+        }
+
+        // Part of a rectangle must not turn into the whole screen.
+        for side in ["x", "y", "width", "height"] {
+            let mut missing = region.clone();
+            missing.as_object_mut().unwrap().remove(side);
+            assert_eq!(call(&missing, json!({}))["error"]["code"], -32602, "without {side}");
+            assert_eq!(call(&whole, json!({ side: 5 }))["error"]["code"], -32602, "only {side}");
         }
 
         // Without a size from the Mac, no conversion is offered rather than a wrong one.
         backend.vms.lock().unwrap().get_mut("mac-1").unwrap().guest_screen_size = None;
-        let blind = meta(&call("capture_frame", json!({ "max_width": 100 })));
+        let blind = meta(&call(&whole, json!({ "max_width": 100 })));
         assert!(blind.get("guest_rect").is_none() && blind["image_width"] == 100, "{blind}");
 
         // A call that is not allowed says nothing about the pixels, even with the right signature.
@@ -3182,14 +3234,14 @@ mod tests {
             backend.vms.lock().unwrap().get_mut("mac-1").unwrap().simulate_mid_capture_resize = on
         };
         set_resize(true);
-        let stale = call("capture_frame", since.clone());
+        let stale = call(&whole, since.clone());
         assert_eq!(stale["error"]["code"], MCP_ERR_STALE_SESSION);
         assert!(!stale.to_string().contains("unchanged"));
         set_resize(false);
         rt.revoke_client_grant(&rec.client_id, "mac-1", McpCapability::ShareScreen).unwrap();
         decide(ConsentDecision::DenySession);
         for args in [since, json!({ "since": "0".repeat(64) }), json!({ "since": "bad" })] {
-            let refused = call("capture_frame", args);
+            let refused = call(&whole, args);
             assert_eq!(refused["error"]["code"], MCP_ERR_CONSENT);
             assert!(!refused.to_string().contains("unchanged"));
         }
@@ -3198,7 +3250,7 @@ mod tests {
     }
 
     #[test]
-    fn input_pointer_and_capture_region_ignore_host_monitor_display_width() {
+    fn input_pointer_and_region_capture_ignore_host_monitor_display_width() {
         let dir = temp_mcp_dir("mcp-host-monitor-vs-guest-screen");
         let backend = Arc::new(FakeBackend::new());
         {
@@ -3250,7 +3302,7 @@ mod tests {
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": { "name": "capture_region", "arguments": { "vm_id": "mac-1", "x": 7, "y": 25, "width": 417, "height": 247 } }
+                "params": { "name": "capture_frame", "arguments": { "vm_id": "mac-1", "x": 7, "y": 25, "width": 417, "height": 247 } }
             }),
         );
         assert_eq!(crop["result"]["structuredContent"]["crop"], json!([7, 25, 424, 272]));
@@ -5106,18 +5158,19 @@ mod tests {
         rt.sync_listener(true).unwrap();
         let hold = json!({ "vm_id": "mac-1", "button": 0, "down": true });
         let mut new = connect_and_authenticate(&dir, &token).unwrap();
-        call(&mut new, "input_button", hold.clone());
+        call(&mut new, "input_pointer", hold);
         let mut line = String::new();
         BufReader::new(new.try_clone().unwrap()).read_line(&mut line).unwrap();
         assert!(line.contains("\"result\""), "{line}");
         lock.lock().unwrap().1 = true;
         cv.notify_all();
         // The old worker drops its services last, once it has finished unwinding.
-        let audited = |tool: &str| {
-            rt.audit.query(&AuditQuery::default()).unwrap().iter().any(|r| r.tool == tool)
+        let finished_calls = || {
+            let calls = rt.audit.query(&AuditQuery::default()).unwrap();
+            calls.iter().filter(|r| r.tool == "input_pointer").count()
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !audited("input_pointer") {
+        while finished_calls() < 2 {
             assert!(std::time::Instant::now() < deadline, "old call never returned");
             thread::sleep(Duration::from_millis(10));
         }
@@ -5146,8 +5199,8 @@ mod tests {
             ("pause_vm", json!({ "vm_id": "mac-1" })),
             ("resume_vm", json!({ "vm_id": "mac-1" })),
             ("input_pointer", json!({ "vm_id": "mac-1", "x": 1, "y": 1 })),
-            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
-            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": false })),
+            ("input_pointer", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
+            ("input_pointer", json!({ "vm_id": "mac-1", "button": 0, "down": false })),
             ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": true })),
             ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": false })),
             ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
@@ -5251,7 +5304,7 @@ mod tests {
         };
         let vm = json!({ "vm_id": "mac-1" });
         let region = json!({ "vm_id": "mac-1", "x": 0, "y": 0, "width": 4, "height": 4 });
-        let screen = [("capture_frame", vm.clone()), ("capture_region", region)];
+        let screen = [("capture_frame", vm.clone()), ("capture_frame", region)];
         for stop in [false, true] {
             if stop {
                 rt.control.stop_and_pause("mac-1");
@@ -5265,7 +5318,7 @@ mod tests {
             let wait = json!({ "vm_id": "mac-1", "condition": "window_present", "window_title": "x" });
             assert_eq!(code("wait_for", &wait), Some(MCP_ERR_PAUSED_BY_USER), "stop={stop}");
             assert!(!rt.control.status_for_vm("mac-1").unwrap().active, "no lease while paused");
-            for tool in ["list_macs", "ui_snapshot", "process_list", "volume_list", "get_vm_status"] {
+            for tool in ["list_macs", "ui_snapshot", "process_list", "get_vm_status"] {
                 assert_eq!(code(tool, &vm), None, "{tool} stays allowed");
             }
             rt.resume_vm_control("mac-1");
@@ -5432,7 +5485,7 @@ mod tests {
         for (tool, args) in [
             ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": true })),
             ("input_key", json!({ "vm_id": "mac-1", "key": "b", "down": true })),
-            ("input_button", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
+            ("input_pointer", json!({ "vm_id": "mac-1", "button": 0, "down": true })),
         ] {
             let reply = rpc_exchange(&mut stream, &json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",

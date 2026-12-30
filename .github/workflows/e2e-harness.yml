@@ -23,6 +23,12 @@ on:
       - "SheepShaver/tools/native-hfsplus.py"
       - "SheepShaver/tools/core/native-hfsplus.py"
       - "SheepShaver/mk/e2e.mk"
+      # The shared driver library that the harness loads (sse2e/shared_driver.py).
+      - "SheepStation/core/src/driver/**"
+      - "SheepStation/driver-ffi/**"
+      - "SheepStation/core/Cargo.toml"
+      - "SheepStation/src-tauri/Cargo.toml"
+      - "SheepStation/src-tauri/Cargo.lock"
       - ".github/workflows/e2e-harness.yml"
       - "!**/*.md"
   push:
@@ -35,6 +41,12 @@ on:
       - "SheepShaver/tools/native-hfsplus.py"
       - "SheepShaver/tools/core/native-hfsplus.py"
       - "SheepShaver/mk/e2e.mk"
+      # The shared driver library that the harness loads (sse2e/shared_driver.py).
+      - "SheepStation/core/src/driver/**"
+      - "SheepStation/driver-ffi/**"
+      - "SheepStation/core/Cargo.toml"
+      - "SheepStation/src-tauri/Cargo.toml"
+      - "SheepStation/src-tauri/Cargo.lock"
       - ".github/workflows/e2e-harness.yml"
       - "!**/*.md"
 
@@ -86,6 +98,12 @@ jobs:
             python3 -m venv .venv
             .venv/bin/pip install -r requirements.txt
           fi
+      # A step's shell never reads the profile that puts rustup's cargo on PATH
+      # (same as siliconsheep-units.yml).
+      - name: Put cargo on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: shared driver library
+        run: cargo build --release --locked --manifest-path SheepStation/driver-ffi/Cargo.toml
       - name: offline harness units (all cases)
         run: |
           cd SheepShaver/e2e

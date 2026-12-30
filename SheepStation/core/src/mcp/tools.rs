@@ -311,18 +311,6 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::ObserveUi),
             requires_vm_id: true,
         }),
-        "volume_list" => Some(ToolMeta {
-            name: "volume_list",
-            tier: McpCapabilityTier::HostObservedReadonly,
-            capability: Some(McpCapability::ObserveUi),
-            requires_vm_id: true,
-        }),
-        "extfs_list_roots" => Some(ToolMeta {
-            name: "extfs_list_roots",
-            tier: McpCapabilityTier::HostObservedReadonly,
-            capability: Some(McpCapability::ObserveUi),
-            requires_vm_id: true,
-        }),
         "get_vm_status" => Some(ToolMeta {
             name: "get_vm_status",
             tier: McpCapabilityTier::HostObservedReadonly,
@@ -335,20 +323,8 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::ShareScreen),
             requires_vm_id: true,
         }),
-        "capture_region" => Some(ToolMeta {
-            name: "capture_region",
-            tier: McpCapabilityTier::HostObservedReadonly,
-            capability: Some(McpCapability::ShareScreen),
-            requires_vm_id: true,
-        }),
         "input_pointer" => Some(ToolMeta {
             name: "input_pointer",
-            tier: McpCapabilityTier::HostControl,
-            capability: Some(McpCapability::ControlInput),
-            requires_vm_id: true,
-        }),
-        "input_button" => Some(ToolMeta {
-            name: "input_button",
             tier: McpCapabilityTier::HostControl,
             capability: Some(McpCapability::ControlInput),
             requires_vm_id: true,
@@ -497,6 +473,47 @@ fn wants_verify(tool: &str, arguments: &Value) -> Result<bool, ToolError> {
     }
 }
 
+/// The rectangle of a partial capture as `[x, y, width, height]`. Naming only some of its sides is
+/// an error, so that a typing mistake cannot share the whole screen.
+fn parse_region(arguments: &Value) -> Result<Option<[i32; 4]>, ToolError> {
+    if !["x", "y", "width", "height"].iter().any(|side| arguments.get(side).is_some()) {
+        return Ok(None);
+    }
+    Ok(Some([
+        require_i32_range(arguments, "x", 0, MAX_COORDINATE)?,
+        require_i32_range(arguments, "y", 0, MAX_COORDINATE)?,
+        require_i32_range(arguments, "width", 1, MAX_COORDINATE)?,
+        require_i32_range(arguments, "height", 1, MAX_COORDINATE)?,
+    ]))
+}
+
+/// What `get_vm_status` was asked to add. Each one is a further engine call that can fail, so a
+/// plain status never makes them.
+#[derive(Default)]
+struct StatusExtras {
+    volumes: bool,
+    shared_folders: bool,
+}
+
+impl StatusExtras {
+    fn parse(arguments: &Value) -> Result<Self, ToolError> {
+        let invalid =
+            || ToolError::invalid_params("Parameter 'include' must list 'volumes' or 'shared_folders'");
+        let mut extras = Self::default();
+        let Some(include) = arguments.get("include") else {
+            return Ok(extras);
+        };
+        for name in include.as_array().ok_or_else(invalid)? {
+            match name.as_str() {
+                Some("volumes") => extras.volumes = true,
+                Some("shared_folders") => extras.shared_folders = true,
+                _ => return Err(invalid()),
+            }
+        }
+        Ok(extras)
+    }
+}
+
 /// Marker carried by every result whose strings or pixels come from inside the emulated Mac.
 pub const GUEST_CONTENT_TRUST: &str = "untrusted-guest-content";
 
@@ -513,9 +530,8 @@ fn returns_guest_content(tool: &str) -> bool {
         tool,
         "ui_snapshot"
             | "process_list"
-            | "volume_list"
+            | "get_vm_status"
             | "capture_frame"
-            | "capture_region"
             | "agent_open"
             | "agent_quit"
             | "agent_activate"
@@ -619,74 +635,50 @@ pub fn list_tools_payload() -> Value {
             "inputSchema": vm_only_schema.clone()
         }),
         json!({
-            "name": "volume_list",
-            "description": "List attached guest volumes with host filesystem paths redacted.",
-            "inputSchema": vm_only_schema.clone()
-        }),
-        json!({
-            "name": "extfs_list_roots",
-            "description": "List shared folder roots visible to the Mac with host filesystem paths redacted.",
-            "inputSchema": vm_only_schema.clone()
-        }),
-        json!({
             "name": "get_vm_status",
-            "description": "Read running state, sleep state, snapshot restore status, seamless mode, and window dimensions.",
-            "inputSchema": vm_only_schema.clone()
-        }),
-        json!({
-            "name": "capture_frame",
-            "description": "Capture the full screen of the Mac as a PNG image.",
+            "description": "Read running state, sleep state, snapshot restore status, seamless mode, and window dimensions. include adds the attached volumes or the shared folders, with host filesystem paths redacted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
-                    "max_width": max_width_prop.clone(),
-                    "since": since_prop.clone()
+                    "include": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["volumes", "shared_folders"] }
+                    }
                 },
                 "required": ["vm_id"]
             }
         }),
         json!({
-            "name": "capture_region",
-            "description": "Capture a guest-coordinate rectangle [x, y, width, height] from the Mac screen as a PNG image.",
+            "name": "capture_frame",
+            "description": "Capture the Mac's screen as a PNG image, or only the rectangle given by x, y, width and height in guest coordinates.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
-                    "x": { "type": "integer", "minimum": 0 },
+                    "x": { "type": "integer", "minimum": 0, "description": "Give all four of x, y, width and height, or none." },
                     "y": { "type": "integer", "minimum": 0 },
                     "width": { "type": "integer", "minimum": 1 },
                     "height": { "type": "integer", "minimum": 1 },
                     "max_width": max_width_prop,
                     "since": since_prop
                 },
-                "required": ["vm_id", "x", "y", "width", "height"]
+                "required": ["vm_id"]
             }
         }),
         json!({
             "name": "input_pointer",
-            "description": "Move the pointer on the Mac to guest coordinates (x, y).",
+            "description": "Move the pointer to guest coordinates (x, y), or press or release a mouse button where the pointer is (button and down). One or the other in each call. It does not wait for the pointer to arrive; to click, use click_control or converged_click.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "x": { "type": "integer", "minimum": 0 },
-                    "y": { "type": "integer", "minimum": 0 }
-                },
-                "required": ["vm_id", "x", "y"]
-            }
-        }),
-        json!({
-            "name": "input_button",
-            "description": "Press or release mouse button (0=left, 1=right, 2=middle) on the Mac.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "vm_id": vm_id_prop.clone(),
-                    "button": { "type": "integer", "minimum": 0, "maximum": 2 },
+                    "y": { "type": "integer", "minimum": 0 },
+                    "button": { "type": "integer", "minimum": 0, "maximum": 2, "description": "0=left, 1=right, 2=middle" },
                     "down": { "type": "boolean" }
                 },
-                "required": ["vm_id", "button", "down"]
+                "required": ["vm_id"]
             }
         }),
         json!({
@@ -1869,33 +1861,16 @@ fn execute_mac_tool(
             });
             Ok(text_tool_result(&mark_guest_content(payload)))
         }
-        "volume_list" => {
-            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
-            let raw = services.backend.volume_list(vm_id)?;
-            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
-            let mut sanitized = sanitize_volume_list(&raw);
-            if let Some(obj) = sanitized.as_object_mut() {
-                obj.insert("vm_id".to_string(), json!(vm_id));
-                obj.insert("tier".to_string(), json!(meta.tier.as_str()));
-            }
-            Ok(text_tool_result(&mark_guest_content(sanitized)))
-        }
-        "extfs_list_roots" => {
-            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
-            let raw = services.backend.extfs_list_roots(vm_id)?;
-            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
-            let mut sanitized = sanitize_extfs_roots(&raw);
-            if let Some(obj) = sanitized.as_object_mut() {
-                obj.insert("vm_id".to_string(), json!(vm_id));
-                obj.insert("tier".to_string(), json!(meta.tier.as_str()));
-            }
-            Ok(text_tool_result(&sanitized))
-        }
         "get_vm_status" => {
+            let include = StatusExtras::parse(arguments)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let status = services.backend.get_vm_status(vm_id)?;
+            let volumes =
+                include.volumes.then(|| services.backend.volume_list(vm_id)).transpose()?;
+            let shared_folders =
+                include.shared_folders.then(|| services.backend.extfs_list_roots(vm_id)).transpose()?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
-            let payload = json!({
+            let mut payload = json!({
                 "vm_id": vm_id,
                 "name": summary.name,
                 "tier": meta.tier.as_str(),
@@ -1909,16 +1884,27 @@ fn execute_mac_tool(
                 "display_width": status.display_width,
                 "display_height": status.display_height,
             });
+            if let Some(raw) = shared_folders {
+                payload["shared_folders"] = sanitize_extfs_roots(&raw);
+            }
+            // Only volume names come from inside the Mac.
+            if let Some(raw) = volumes {
+                payload["volumes"] = sanitize_volume_list(&raw);
+                payload = mark_guest_content(payload);
+            }
             Ok(text_tool_result(&payload))
         }
         "capture_frame" => {
             let options = CaptureOptions::parse(arguments)?;
-            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
-            // Only a scaled image needs it, and a busy Mac can take seconds to answer.
-            let guest_size = options.max_width.and_then(|_| {
-                let snap = services.backend.ui_snapshot(vm_id, "plain", None).ok()?;
-                screen_size(&snap)
-            });
+            let region = parse_region(arguments)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, region.is_some())?;
+            // A full, unscaled image does not need it, and a busy Mac can take seconds to answer.
+            let guest_size = if region.is_some() || options.max_width.is_some() {
+                let snap = services.backend.ui_snapshot(vm_id, "plain", None);
+                snap.ok().and_then(|snap| screen_size(&snap))
+            } else {
+                None
+            };
             let frame = services.backend.capture_frame(vm_id)?;
             let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
             if after.generation != frame.generation {
@@ -1928,7 +1914,7 @@ fn execute_mac_tool(
                 ));
             }
             session.update_snapshot(vm_id, after);
-            let meta_json = json!({
+            let mut meta_json = json!({
                 "vm_id": vm_id,
                 "tier": meta.tier.as_str(),
                 "width": frame.width,
@@ -1936,95 +1922,77 @@ fn execute_mac_tool(
                 "generation": frame.generation,
                 "sequence": frame.sequence,
             });
-            let crop = [0, 0, frame.width, frame.height];
-            let guest_rect = guest_size.map(|(w, h)| [0, 0, w, h]);
-            capture_reply(&frame, crop, &options, guest_rect, meta_json)
-        }
-        "capture_region" => {
-            let options = CaptureOptions::parse(arguments)?;
-            let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
-            let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
-            let width = require_i32_range(arguments, "width", 1, MAX_COORDINATE)?;
-            let height = require_i32_range(arguments, "height", 1, MAX_COORDINATE)?;
-            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            let guest_size = services
-                .backend
-                .ui_snapshot(vm_id, "plain", None)
-                .ok()
-                .and_then(|snap| screen_size(&snap));
-            let frame = services.backend.capture_frame(vm_id)?;
-            let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
-            if after.generation != frame.generation {
-                return Err(ToolError::stale(
-                    "stale-session",
-                    "Display generation changed during region capture",
-                ));
-            }
-            session.update_snapshot(vm_id, after);
+            let Some([x, y, width, height]) = region else {
+                let crop = [0, 0, frame.width, frame.height];
+                let guest_rect = guest_size.map(|(w, h)| [0, 0, w, h]);
+                return capture_reply(&frame, crop, &options, guest_rect, meta_json);
+            };
             let (crop, out_size) = map_region_to_canvas(
                 [x, y, x + width, y + height],
                 guest_size,
                 (frame.width, frame.height),
             )
             .map_err(ToolError::invalid_params)?;
-            let meta_json = json!({
-                "vm_id": vm_id,
-                "tier": meta.tier.as_str(),
-                "width": out_size[0],
-                "height": out_size[1],
-                "crop": crop,
-                "generation": frame.generation,
-                "sequence": frame.sequence,
-            });
+            meta_json["width"] = json!(out_size[0]);
+            meta_json["height"] = json!(out_size[1]);
+            meta_json["crop"] = json!(crop);
             let guest_rect = guest_size.map(|_| [x, y, width, height]);
             capture_reply(&frame, crop, &options, guest_rect, meta_json)
         }
         "input_pointer" => {
-            let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
-            let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
-            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            let (tx, ty) = resolve_guest_to_host(services, vm_id, x, y)?;
-            may_act()?;
-            services.backend.input_pointer(vm_id, tx, ty)?;
-            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-            Ok(text_tool_result(&json!({
-                "ok": true,
-                "vm_id": vm_id,
-                "tier": meta.tier.as_str(),
-                "x": x,
-                "y": y,
-            })))
-        }
-        "input_button" => {
-            let button = require_i32_range(arguments, "button", 0, 2)?;
-            let down = require_bool(arguments, "down")?;
-            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            if down {
-                let mut input_guard = PressedInputGuard::new(
-                    &*services.backend,
-                    &services.control,
-                    vm_id,
-                    &client.client_id,
-                );
-                may_act()?;
-                input_guard.press_button(button, None, disconnected)?;
-                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-                input_guard.disarm();
-            } else {
-                may_act()?;
-                services.backend.input_button(vm_id, button, false)?;
-                services
-                    .control
-                    .record_button_state(vm_id, &client.client_id, button, false);
-                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            let has = |name: &str| arguments.get(name).is_some();
+            let (moves, clicks) = (has("x") || has("y"), has("button") || has("down"));
+            if moves == clicks {
+                return Err(ToolError::invalid_params(
+                    "Give either x and y, or button and down",
+                ));
             }
-            Ok(text_tool_result(&json!({
-                "ok": true,
-                "vm_id": vm_id,
-                "tier": meta.tier.as_str(),
-                "button": button,
-                "down": down,
-            })))
+            if moves {
+                let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
+                let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
+                let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+                let (tx, ty) = resolve_guest_to_host(services, vm_id, x, y)?;
+                may_act()?;
+                services.backend.input_pointer(vm_id, tx, ty)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                Ok(text_tool_result(&json!({
+                    "ok": true,
+                    "vm_id": vm_id,
+                    "tier": meta.tier.as_str(),
+                    "x": x,
+                    "y": y,
+                })))
+            } else {
+                let button = require_i32_range(arguments, "button", 0, 2)?;
+                let down = require_bool(arguments, "down")?;
+                let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+                if down {
+                    let mut input_guard = PressedInputGuard::new(
+                        &*services.backend,
+                        &services.control,
+                        vm_id,
+                        &client.client_id,
+                    );
+                    may_act()?;
+                    input_guard.press_button(button, None, disconnected)?;
+                    abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                    input_guard.disarm();
+                } else {
+                    may_act()?;
+                    services.backend.input_button(vm_id, button, false)?;
+                    services
+                        .control
+                        .record_button_state(vm_id, &client.client_id, button, false);
+                    abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                }
+                Ok(text_tool_result(&json!({
+                    "ok": true,
+                    "vm_id": vm_id,
+                    "tier": meta.tier.as_str(),
+                    "button": button,
+                    "down": down,
+                })))
+            }
         }
         "input_key" => {
             let down = require_bool(arguments, "down")?;

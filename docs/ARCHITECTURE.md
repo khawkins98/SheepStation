@@ -1000,8 +1000,8 @@ replace embedding because neither AppKit nor Wayland supports general cross-proc
 embedding. Dialogs stay in the Tauri window rather than an in-SDL overlay such as Dear ImGui, which
 would add a dependency and license surface, have no VoiceOver support, and conflict with pointer
 and keyboard capture. B1's authenticated shared-memory frame snapshot (`METHOD_CONSOLE_FRAME`)
-survived the switch and feeds Library thumbnails, bug-report screenshots, MCP `capture_frame` /
-`capture_region`, and the default `shm` E2E `RpcConsole` transport (`#156`, replacing `vncdotool`).
+survived the switch and feeds Library thumbnails, bug-report screenshots, MCP `capture_frame`,
+and the default `shm` E2E `RpcConsole` transport (`#156`, replacing `vncdotool`).
 
 In the one matched comparison before the switch (2026-12-06, 9.2.2 / `v02.28` / 256 MiB Coherent,
 guest VM off, Rage128Ps at 800×600×32, a 10 s Finder title-bar drag, n=1 per arm), standalone SDL3 drew a Finder drag at 48.7 Hz against 24.9 Hz for the managed noVNC console,

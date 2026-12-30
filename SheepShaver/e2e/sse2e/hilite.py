@@ -29,6 +29,7 @@ from sse2e import (
     native_nvram,
     newworld,
     session,
+    shared_driver,
     shutdown_wait,
     uidump,
     vnc as vnc_driver,
@@ -1080,7 +1081,7 @@ class Run:
                 **self._special_select_kwargs("Shut Down"),
             )
             how = "finder-menu"
-        except vnc_driver.HeldMenuCleanupError:
+        except (vnc_driver.HeldMenuCleanupError, shared_driver.SharedDriverError):
             raise
         except Exception as exc:
             self.log("shutdown-menu-fallback", error=repr(exc))

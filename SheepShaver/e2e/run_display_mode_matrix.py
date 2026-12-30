@@ -81,6 +81,7 @@ from sse2e import (  # noqa: E402
     newworld,
     observe,
     rpc,
+    shared_driver,
     uidump,
     vm_policy,
     waits,
@@ -1644,6 +1645,8 @@ def _workload_finder_restart(
             menus.select_menu(
                 driver, "Special", "Restart", snapshot=snap_finder, allow_shortcut=False,
             )
+        except shared_driver.SharedDriverError:
+            raise
         except Exception:
             if _restart_began():
                 break

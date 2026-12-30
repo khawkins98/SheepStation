@@ -33,6 +33,7 @@ from . import (
     phase_profile,
     rpc,
     session as session_mod,
+    shared_driver,
     uidump,
     waits,
 )
@@ -861,7 +862,7 @@ class JourneyRunner:
                     bundle_dir=bundle_dir,
                     state=ctx.state,
                 )
-            except ocr.OcrUnmeasured as exc:
+            except (ocr.OcrUnmeasured, shared_driver.SharedDriverError) as exc:
                 step_results.append(
                     JourneyStepResult(
                         name=step.name,

@@ -318,6 +318,12 @@ skips the build and turns the check into a warning. `sheep doctor --fix` offers 
 interactively. The check reads only whether the binary exists and its mtime; it does not show
 that the creator builds or that a lane will pass.
 
+**Shared driver library.** The harness finds menu rows with the app's own Rust code
+([#343](https://github.com/khawkins98/SheepStation/issues/343)). Every target that uses the e2e venv
+first runs `make driver-lib`, which needs `cargo` and stops the target if the build fails. A run
+started by hand without the library, or with one older than its Rust sources, stops before pressing
+a button and names that command.
+
 **Creator cache.** `make nvram-creator` goes through
 [`SheepShaver/tools/core/ns_nvram_creator_cache.py`](../SheepShaver/tools/core/ns_nvram_creator_cache.py),
 which every checkout of one user shares. Its key is a hash of the creator's tracked inputs:
@@ -1116,7 +1122,8 @@ What this does not give: a verdict for a PR whose checks never ran. Merging whil
 still queued leaves that check UNMEASURED; run its command locally and say so on the PR
 (`make -C SheepShaver test-tools-ci`, `make -C SheepShaver test-configure-addressing`,
 `make -C SheepShaver sheepssl-unit-test`, `make -C SheepShaver/src/machine check-portable`,
-`cd SheepShaver/e2e && .venv/bin/python -m pytest -q`). `tools/gates.sh task-observer` in FAST
+`make -C SheepShaver driver-lib && cd SheepShaver/e2e && .venv/bin/python -m pytest -q`).
+`tools/gates.sh task-observer` in FAST
 mode does not run `test-tools-ci`.
 
 ## Frontier/contract acceptance gates (TDD-for-the-fix)

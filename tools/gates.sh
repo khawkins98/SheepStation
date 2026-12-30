@@ -1945,6 +1945,8 @@ gates_e2e_offline_prereqs() {
         echo "SheepShaver/e2e/.venv/.installed missing: run 'make -C SheepShaver e2e-setup'"; return 1; }
     "$NS_DIR/e2e/.venv/bin/python" -c "import pytest, xdist" >/dev/null 2>&1 || {
         echo "pytest or xdist missing in SheepShaver/e2e/.venv: refresh the offline harness venv"; return 1; }
+    command -v cargo >/dev/null 2>&1 || {
+        echo "cargo missing: the harness tests load a Rust library (make -C SheepShaver driver-lib)"; return 1; }
 }
 
 gates_run_e2e_tests() {

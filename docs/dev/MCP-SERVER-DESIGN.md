@@ -22,7 +22,7 @@ One Rust implementation lives under `SheepStation/core/src/mcp/` with **zero `ta
 
 **Gesture parity mitigation (`#156` Step 2):** `SheepShaver/e2e/sse2e/console_frame.py` keeps Python `RpcConsole` driving code for deterministic E2E gates (`click_when_converged`, `held_menu_review_select`, `capture_region`). Both `src/mcp/` and `sse2e` must pass shared behavior fixtures defined in `#156` Step 2 (`w1-console-facade`). Also, aligned with `#98` item 4D (`main.rs` decomposition), `src/mcp/` starts as a clean standalone module tree rather than adding more code to `main.rs`.
 
-**Shared driver core ([#343](https://github.com/khawkins98/SheepStation/issues/343)):** `SheepStation/core/src/driver/` holds UI decisions that both drivers need, as pure functions: a captured frame and a menu record in, a row or a refusal out. It does no I/O, so each caller keeps its own console ownership, consent, leases and test evidence. MCP calls it directly. Python can load it through the `SheepStation/driver-ffi` library by setting `NS_SHARED_DRIVER_LIB`; it uses its own copy otherwise. `menu-locator-contract-v1` holds both copies to the same answers. The library is a development tool and is not part of the app bundle.
+**Shared driver core ([#343](https://github.com/khawkins98/SheepStation/issues/343)):** `SheepStation/core/src/driver/` holds UI decisions that both drivers need, as pure functions: a captured frame and a menu record in, a row or a refusal out. It does no I/O, so each caller keeps its own console ownership, consent, leases and test evidence. MCP calls it directly. The Python harness loads it through the `SheepStation/driver-ffi` library, which `make -C SheepShaver driver-lib` builds, and has no copy of the row finder. The library is a development tool and is not part of the app bundle. Looking up a window, menu item or control by name is still written twice: the harness's version is a general query that also serves its assertions, while MCP's accepts only a target it can prove is usable. `ui-lookup-contract-v1` holds both to the rules they share.
 
 ### 0.2 Pre-Approved Defaults (binding, `#154` / `#160`)
 
@@ -96,7 +96,7 @@ Every paired client starts with **zero** capabilities granted for any Mac. Conse
 | Capability ID | User-facing name | What it covers | Risk note |
 |---|---|---|---|
 | `observe_ui` | **Observe UI structure** | Window titles/bounds, menu bar items, dialog text/items, foreground app, process list, volumes, ExtFS share names, sleep/snapshot status. | **Separated from screen content (Q2).** Text in window titles or dialog boxes may still contain document names or status text. |
-| `share_screen` | **Share screen content** | Full console framebuffer capture (`capture_frame`) and regional capture (`capture_region`). | Pixels can contain open user documents, images, email, or passwords shown on screen. |
+| `share_screen` | **Share screen content** | Full console framebuffer capture or part of it (`capture_frame`). | Pixels can contain open user documents, images, email, or passwords shown on screen. |
 | `control_input` | **Control keyboard and mouse** | Pointer moves, clicks, converged clicks, held-menu selection, key presses, typed text. | Can interact with any open classic Mac application or Finder window. |
 | `agent_verbs` | **Run Guest Agent actions** | `open`, `quit`, `activate`, `list Finder windows` (requires `"Allow automation (MCP)"` + Guest Agent installed). | Sends Apple Events to launch/quit apps or inspect Finder windows. |
 | `lifecycle` | **Control Mac lifecycle** | `pause_vm` / `resume_vm`, `save_snapshot`, `restart_vm`, `shutdown_vm`. | Can restart, suspend, or shut down the running Mac (unsaved work inside Mac OS 9 could be affected). |
@@ -122,8 +122,8 @@ When a paired client invokes a tool requiring a capability not yet granted for `
 - **Zero host paths in MCP replies:**
   - Engine RPCs such as `VOLUME_LIST` (37), `EXTFS_LIST_ROOTS` (71), and `SAVE_SNAPSHOT` (65) return host filesystem paths internally (`rpc_client.rs:125-171`, `main.rs` bundle paths).
   - The MCP serialization layer **strips/redacts all host paths** before returning any tool result or error message to an MCP client:
-    - `volume_list` returns logical volume name, drive/unit label, read-only flag, mount state, and an opaque `volume_id` (hash/index); **never** `/Users/.../*.dsk`.
-    - `extfs_list_roots` returns share `name`, `cnid`, `read_only`, `open_handles`, and opaque `root_id`; **never** host directory paths.
+    - `get_vm_status` with `include: ["volumes"]` returns logical volume name, drive/unit label, read-only flag, mount state, and an opaque `volume_id` (hash/index); **never** `/Users/.../*.dsk`.
+    - `get_vm_status` with `include: ["shared_folders"]` returns share `name`, `cnid`, `read_only`, `open_handles`, and opaque `root_id`; **never** host directory paths.
     - `save_snapshot` returns `snapshot_uuid`, `snapshot_digest`, and timestamp; **never** the host snapshot directory path.
     - Error messages scrubbed so `std::io::Error` / socket paths never leak host usernames or directory layouts.
 
@@ -139,13 +139,9 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
 | `ui_snapshot` | `{ vm_id, mode?: "plain" \| "foreground", scope?: "all" \| "front_window" }` | `plain`: Host-observed read-only; `foreground`: Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17), returning `tier` label (`host-observed` or `host-initiated-query`). `scope: "front_window"` keeps the front window with its controls, and the menu names without items |
 | `wait_for` | `{ vm_id, condition, window_title?, menu_title?, item_title?, submenu_item_title?, title?, timeout_ms? }` | Host-initiated guest query | `observe_ui` | No | repeated foreground `UI_SNAPSHOT` (17) + `driver::observe`; returns `met`, `elapsed_ms`, `samples` and `unreadable_samples`, never UI text. See [waits and verified gestures](#waits-and-verified-gestures) |
 | `process_list` | `{ vm_id }` | Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17) with `processes:"census-v1"` (`#157` B) |
-| `volume_list` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `RPC_METHOD_VOLUME_LIST` (37) (host paths stripped) |
-| `extfs_list_roots` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `RPC_METHOD_EXTFS_LIST_ROOTS` (71) (host paths stripped) |
-| `get_vm_status` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `GET_VM_SLEEP` (61), `GET_SNAPSHOT_STATUS` (66), `GET_WINDOW_FRAME` (51), `GET_SEAMLESS` (68) |
-| `capture_frame` | `{ vm_id, max_width?, since? }` | Host-observed read-only | `share_screen` | No | `RPC_METHOD_CONSOLE_FRAME` (46) + `console_frame::capture_frame_to_png`; see [scaled and unchanged captures](#scaled-and-unchanged-captures) |
-| `capture_region` | `{ vm_id, x, y, width, height, max_width?, since? }` | Host-observed read-only | `share_screen` | No | `CONSOLE_FRAME` (46) cropped to validated guest rect (`#156` Step 2 contract); see [scaled and unchanged captures](#scaled-and-unchanged-captures) |
-| `input_pointer` | `{ vm_id, x, y }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_POINTER` (56) |
-| `input_button` | `{ vm_id, button, down }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_BUTTON` (57) |
+| `get_vm_status` | `{ vm_id, include?: ["volumes" \| "shared_folders"] }` | Host-observed read-only | `observe_ui` | No | `GET_VM_SLEEP` (61), `GET_SNAPSHOT_STATUS` (66), `GET_WINDOW_FRAME` (51), `GET_SEAMLESS` (68); `include` adds `VOLUME_LIST` (37) as `volumes` and `EXTFS_LIST_ROOTS` (71) as `shared_folders` (host paths stripped). If one of those fails, the call fails |
+| `capture_frame` | `{ vm_id, x?, y?, width?, height?, max_width?, since? }` | Host-observed read-only | `share_screen` | No | `RPC_METHOD_CONSOLE_FRAME` (46) + `console_frame::capture_frame_to_png`, cropped to the validated guest rectangle if one is given (`#156` Step 2 contract). A rectangle needs all four values; naming only some is an error. See [scaled and unchanged captures](#scaled-and-unchanged-captures) |
+| `input_pointer` | `{ vm_id, x, y }` or `{ vm_id, button, down }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_POINTER` (56) or `RPC_METHOD_INPUT_BUTTON` (57). It never does both, because it does not wait for the pointer to arrive |
 | `input_key` | `{ vm_id, mac_keycode, down }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_KEY` (58) |
 | `type_text` | `{ vm_id, text }` | Host-observed action | `control_input` | No | Sequence of `INPUT_KEY` (58) using `#156` Step 2 Mac keymap |
 | `converged_click` | `{ vm_id, x, y, button? }` | Host-observed action | `control_input` | No | `INPUT_POINTER` (56) + `INPUT_CURSOR_POINT` (41) convergence + `INPUT_BUTTON` (57) (`#156` Step 2 fixture parity). If the reply to the press is lost, the button comes up in place: the tool reports an error, but the click may have worked |
@@ -162,6 +158,18 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
 | `agent_list_finder_windows` | `{ vm_id }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "list Finder windows"`, tagged `trust: "guest-cooperative"` |
 
 *(Tool edge contracts: (1) `held_menu_select` requires `control_input` alone for internal menu-bar hit-testing and returns no UI text or screen content to the client, avoiding a surprise double consent prompt (`control_input` + `observe_ui`). `select_popup` and `click_control` follow the same rule, and give every missing, ambiguous, disabled, hidden or background target the one reason `target-unavailable` with the same message, so that `control_input` cannot be used to ask what is on screen. A successful action still confirms that its target was there. Both act only on the active front window, need the snapshot's own screen size, and look the target up again just before pressing. All three compare names in one way, defined in `driver::lookup`: leading NULs, surrounding spaces and ASCII case are ignored, the whole name must match, and two matches are a refusal. (2) `restart_vm` and `shutdown_vm` validate session identity `(vm_id, engine_pid, session_id)` **before** triggering the lifecycle action and return their completion outcome cleanly instead of self-failing with `stale-session`, while invalidating the session so all subsequent calls fail with `-32004 stale-session` until the client reconnects (restarting `mcp-stdio-bridge`). (3) For all other tools, if `engine_pid` changes, `vm_id` stops, display dimensions `width`/`height` or `generation` change mid-gesture, or `GET_SNAPSHOT_STATUS` reports a restore transition, the current call fails cleanly with `-32004 stale-session`.)*
+
+### Keeping the API small
+
+[#343](https://github.com/khawkins98/SheepStation/issues/343) set these rules for new work. Follow them in order:
+
+1. **Add an option to an existing tool** when the permission and the kind of target stay the same. `verify` on the gesture tools and `include` on `get_vm_status` are examples.
+2. **Add an MCP tool** only for a different permission or a different kind of target. An option must never change which permission a tool needs without asking for both, as `verify` does.
+3. **Add an engine RPC** only when snapshots, frames and input cannot do the job. An RPC observes the Mac or sends input. It holds no policy about menus, names or consent.
+4. **Put a decision about the UI in `driver/`**, as a pure function, so that MCP and the Python harness share it.
+5. **Use the one Guest Agent channel** (`GUEST_AGENT_REQUEST`, 75) for anything that needs code inside the Mac. Do not add a second route.
+
+A tool stays if removing it would lose an ability. `input_pointer` stays beside `input_gesture`: a gesture ends with an error if the Mac does not report the pointer arriving, and it cannot release a button that an earlier gesture left down.
 
 ### Waits and verified gestures
 
