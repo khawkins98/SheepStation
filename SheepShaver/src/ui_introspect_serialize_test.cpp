@@ -677,8 +677,20 @@ int main() {
     ctl.value = 4; read_popup_live(0x7710, ctl, pop);
     check(std::string(pop.reason) == "selected-index-out-of-range", "popup rejects high selection");
     ctl.value = savedValue; std::string savedTitle = ctl.title;
-    ctl.title = "Wrong"; read_popup_live(0x7710, ctl, pop);
+    const int16 savedMin = ctl.min, savedMax = ctl.max;
+    ctl.title = "Wrong"; ctl.max = 9; read_popup_live(0x7710, ctl, pop);
     check(std::string(pop.reason) == "selected-title-mismatch", "popup rejects selected-label mismatch");
+    // Mac OS 9.2.2 Finder pop-ups have no title or a caption; a range equal to the items vouches.
+    for (const char *title : {"", "Show:"}) {
+        ctl.title = title; ctl.min = 1; ctl.max = 3;
+        check(read_popup_live(0x7710, ctl, pop) && pop.selectedIndex == 2,
+              "popup accepts a caption when the control range is exactly its items");
+        ctl.max = 4; read_popup_live(0x7710, ctl, pop);
+        check(std::string(pop.reason) == "selected-title-mismatch", "popup rejects a range past its items");
+        ctl.min = 0; ctl.max = 3; read_popup_live(0x7710, ctl, pop);
+        check(std::string(pop.reason) == "selected-title-mismatch", "popup rejects a zero-based range");
+    }
+    ctl.min = savedMin; ctl.max = savedMax;
     ctl.title = savedTitle; ctl.titleValid = false; read_popup_live(0x7710, ctl, pop);
     check(std::string(pop.reason) == "selected-title-unavailable", "popup rejects unreadable selected title");
     ctl.titleValid = true;

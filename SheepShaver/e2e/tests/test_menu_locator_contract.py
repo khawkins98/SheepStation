@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -46,7 +46,8 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
     """Draw one frame and return the case, the image and the box drawn for each expected row.
 
     ``extra-row`` adds a row at the end and the ``inserted`` kinds add one anywhere, as when an
-    application changed its menu after the snapshot.
+    application changed its menu after the snapshot. ``wide-control`` and ``swatches`` are the
+    pop-ups of Finder's Get Info: the first is narrower than the control it opens over.
     """
     from test_menus import _draw_menu_box
 
@@ -70,6 +71,12 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
         row = rng.randrange(1, 4)
         anchor = [left, top + row * 12, left + w, top + row * 12 + 20]
     image = Image.new("RGB", guest, (204, 204, 220))
+    if kind in POPUP_KINDS:
+        seps = [False] * len(seps)
+        h, row = 14 * len(seps) + 8, 0
+        anchor = [left, top, left + w + rng.randint(17, 60), top + 20]
+        ImageDraw.Draw(image).rectangle(
+            [anchor[0], top, anchor[2] - 1, top + 19], fill=(221, 221, 221), outline=(0, 0, 0))
     if kind == "window-below":
         image.paste((34, 34, 34), (max(0, left - 30), top + h + 1, min(640, left + w + 60), 480))
     drawn, added = list(seps), None
@@ -85,7 +92,8 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
             image, (left, top, left + w, top + h),
             [(f"Item name {i}"[: rng.randint(4, 11)], s) for i, s in enumerate(drawn)],
             platinum_bevels=rng.random() < 0.5, drop_shadow=rng.random() < 0.5, icons=icons,
-            hilite_row=rng.choice(live) if rng.random() < 0.3 else None,
+            hilite_row=0 if kind in POPUP_KINDS else rng.choice(live) if rng.random() < 0.3 else None,
+            swatches=kind == "swatches", row_pitch=14 if kind in POPUP_KINDS else 18,
         )
         if added is not None:
             del rows[added]
@@ -102,6 +110,11 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
 
 KINDS = ("plain", "closed", "extra-row", "unmeasured", "window-below", "scaled", "icons", "inserted",
          "icons-inserted")
+POPUP_KINDS = ("wide-control", "swatches")
+
+
+def _kinds(mode: str) -> tuple[str, ...]:
+    return KINDS + POPUP_KINDS if mode == "popup" else KINDS
 
 
 def _cases() -> list[dict]:
@@ -115,8 +128,8 @@ def test_python_locator_matches_contract(case, monkeypatch):
 
 
 def _random_case(seed: int) -> tuple[dict, Image.Image, list]:
-    return make_case(random.Random(seed), ("menubar", "submenu", "popup")[seed % 3],
-                     KINDS[seed // 3 % len(KINDS)])
+    mode = ("menubar", "submenu", "popup")[seed % 3]
+    return make_case(random.Random(seed), mode, _kinds(mode)[seed // 3 % len(_kinds(mode))])
 
 
 def test_python_locator_never_picks_a_wrong_row(tmp_path, monkeypatch):
@@ -199,7 +212,7 @@ def _regenerate() -> None:
     FIXTURES.mkdir(exist_ok=True)
     cases = []
     for m, mode in enumerate(("menubar", "submenu", "popup")):
-        for k, kind in enumerate(KINDS):
+        for k, kind in enumerate(_kinds(mode)):
             for n in range(2):
                 case, image, rows = make_case(random.Random(1000 * m + 10 * k + n), mode, kind)
                 name = f"{mode}-{kind}-{n}"

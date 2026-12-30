@@ -529,8 +529,9 @@ def _find_menu_box(
                 # candidate so the right_border-1 penalty breaks the tie across all modes.
                 seen_spans.add((run_left, run_right - 1))
                 candidates.append((run_left, run_right - 1))
-            if mode in ("menubar", "submenu"):
-                needs_split = not direct_ok or (
+            # A pop-up's top edge can run on into the control it covers.
+            if mode in ("menubar", "submenu", "popup"):
+                needs_split = mode == "popup" or not direct_ok or (
                     probe_y1 >= probe_y0
                     and (
                         _vertical_edge_fraction(pixels, run_left, probe_y0, probe_y1) < 0.80
@@ -755,11 +756,17 @@ def _segment_menu_rows(
     body_width = max(1, body_end - body_start)
 
     scanlines: list[str] = []
+    full_width: list[bool] = []
     for y in range(inner_top, inner_bottom):
+        right_hits = sum(
+            1 for x in range(max(margin_end, inner_right - 5), inner_right - 1)
+            if _pixel_diff(pixels[x, y], bg) > 28
+        )
         margin_hits = sum(
             1 for x in range(margin_start, margin_end) if _pixel_diff(pixels[x, y], bg) > 28
         )
         margin_frac = margin_hits / max(1, margin_end - margin_start)
+        full_width.append(margin_frac >= 0.60 and right_hits >= 3)
 
         body_hits = 0
         buckets = 8
@@ -816,6 +823,16 @@ def _segment_menu_rows(
     # (Classic Mac OS 9 Platinum draws a 1px #FFFFFF top bevel at inner_top and a 1px
     # #888888/#999999 bottom bevel at inner_bottom - 1).
     resolved = list(scanlines)
+    # White text breaks a highlighted row into rules and text. No label reaches both margins, so
+    # a run of full-width lines thicker than a rule is one highlighted row.
+    idx = 0
+    while idx < len(resolved):
+        end = idx
+        while end < len(resolved) and full_width[end]:
+            end += 1
+        if end - idx > 4:
+            resolved[idx:end] = ["hilite"] * (end - idx)
+        idx = end + 1
     idx = 0
     n_rows = len(resolved)
     while idx < n_rows:
@@ -916,8 +933,9 @@ def _match_visual_bands_to_items(
     return None
 
 
-# Width of the mark and icon columns before a label, measured on the live 9.2.2 Apple menu.
-_ICON_COLUMN = 34
+# Width of the mark and icon columns before a label, measured on live 9.2.2 menus: the Apple menu,
+# and Finder's label colors.
+_ICON_COLUMNS = (34, 40)
 # A text band this tall is several rows joined by their icons. One row, even with a 32 px icon,
 # is shorter.
 _MERGED_BAND = 33
@@ -1006,11 +1024,12 @@ def _locate_row(
         raise MenuReviewError(frame_missing)
     bands = _segment_menu_rows(image, box)
     bounds = _match_visual_bands_to_items(bands, separators, box, target_index)
-    if bounds is None and box[2] - box[0] >= 2 * _ICON_COLUMN:
-        # Apple menu icons sit 2 px apart and join their rows into one band. Look again at the
-        # labels alone.
+    for skip in _ICON_COLUMNS:
+        if bounds is not None or box[2] - box[0] < 2 * skip:
+            break
+        # Icons sit 2 px apart and join their rows into one band. Look again at the labels alone.
         bounds = _match_label_bands(
-            bands, _segment_menu_rows(image, box, skip=_ICON_COLUMN), separators, box, target_index
+            bands, _segment_menu_rows(image, box, skip=skip), separators, box, target_index
         )
     if bounds is None:
         raise MenuReviewError(

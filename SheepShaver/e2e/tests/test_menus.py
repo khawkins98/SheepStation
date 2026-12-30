@@ -37,12 +37,14 @@ def _draw_menu_box(
     platinum_bevels: bool = False,
     drop_shadow: bool = False,
     icons: bool = False,
+    swatches: bool = False,
 ) -> list[tuple[int, int, int, int]]:
     """Render a classic Mac OS menu/popup box onto ``img`` and return each row's y-span.
 
     ``icons`` draws the 16 px icon column of the live 9.2.2 Apple menu, 2 px between icons.
+    ``swatches`` draws the wider color column of Finder's Label pop-up.
     """
-    text_x = 40 if icons else 14
+    text_x = 43 if swatches else 40 if icons else 14
     draw = ImageDraw.Draw(img)
     left, top, right, bottom = box
     draw.rectangle([left, top, right - 1, bottom - 1], fill=bg, outline=border)
@@ -84,6 +86,8 @@ def _draw_menu_box(
                 draw.line([(gx, gy0 + 2), (gx, gy1)], fill=ink, width=2)
         if icons:
             draw.rectangle([left + 18, row_top + 1, left + 33, row_top + 16], fill=(60, 60, 150))
+        if swatches:
+            draw.rectangle([left + 14, row_top + 1, left + 38, row_bot - 2], fill=(150, 60, 60))
         row_rects.append((left + 1, row_top, right - 1, row_bot))
         y += row_pitch
     return row_rects
