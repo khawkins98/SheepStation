@@ -27,6 +27,7 @@ MCP_MODULE_NAMES = frozenset({
     "mcp",
     "mcp_stdio_bridge",
     "mcp_headless",
+    "run_mcp_live_922",
 })
 MCP_TOKEN_RE = re.compile(
     r"\bmcp-stdio-bridge\b|\bmcp_stdio_bridge\b|\bmcp-headless\b|\bmcp\.sock\b|\bssmcp_v1_"
@@ -55,6 +56,10 @@ DIAGNOSTIC_VERBS = {
         "guest_agent_get_finder_selection", "guest_agent_open_app",
     },
 }
+
+# The one runner that may start the MCP server (#343). MCP acts there and never judges: its client
+# method returns nothing, which test_mcp_live_runner_cannot_read_replies checks.
+MCP_LIVE_RUNNER = "SheepShaver/e2e/run_mcp_live_922.py"
 
 GUEST_AGENT_SHELL_RE = re.compile(
     r"\bguest_agent_request\b|\bGUEST_AGENT_REQUEST\b|\bMETHOD_GUEST_AGENT_REQUEST\b|"
@@ -196,8 +201,9 @@ def _inspect_python_file(path: Path, rel: str) -> list[BoundaryViolation]:
                     f"line {node.lineno}: references guest-agent symbol {node.id!r}",
                 ))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            m = MCP_TOKEN_RE.search(node.value)
-            if m:
+            for m in MCP_TOKEN_RE.finditer(node.value):
+                if rel == MCP_LIVE_RUNNER and m.group(0) == "mcp-headless":
+                    continue
                 violations.append(BoundaryViolation(
                     rel, "mcp-token",
                     f"line {node.lineno}: references MCP binary/socket/token {m.group(0)!r}",
@@ -373,6 +379,36 @@ class GateVerdictBoundaryTests(unittest.TestCase):
                         matching,
                         f"negative control {rel} ({expected_rule}) failed to trip: {res.violations}",
                     )
+
+    def test_mcp_live_runner_cannot_read_replies(self):
+        tree = ast.parse((REPO_ROOT / MCP_LIVE_RUNNER).read_text(encoding="utf-8"))
+        client = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Mcp")
+        returned = [n for n in ast.walk(client) if isinstance(n, ast.Return) and n.value is not None]
+        self.assertEqual(returned, [])
+        # The client keeps no reply, and the rest of the file uses only what cannot carry one.
+        kept = {n.attr for n in ast.walk(client) if isinstance(n, ast.Attribute)
+                and isinstance(n.ctx, ast.Store)}
+        self.assertEqual(kept, {"drop", "serial", "dropped", "stderr", "server"})
+        used = {ast.unparse(n) for part in tree.body if part is not client for n in ast.walk(part)
+                if isinstance(n, ast.Attribute) and ast.unparse(n).startswith("mcp.")}
+        self.assertLessEqual(used, {"mcp.do", "mcp.close", "mcp.dropped", "mcp.server",
+                                    "mcp.server.poll", "mcp.server.returncode"})
+
+    def test_mcp_live_runner_exception_is_narrow(self):
+        for rel, injection, rule in (
+            (MCP_LIVE_RUNNER, "import mcp\n", "mcp-import"),
+            (MCP_LIVE_RUNNER, "X = 'mcp-stdio-bridge'\n", "mcp-token"),
+            (MCP_LIVE_RUNNER, "X = 'mcp-headless ssmcp_v1_x'\n", "mcp-token"),
+            (MCP_LIVE_RUNNER, "client.guest_agent_open_app()\n", "guest-agent-ref"),
+            ("SheepShaver/e2e/run_other_922.py", "from run_mcp_live_922 import Mcp\n", "mcp-import"),
+            ("SheepShaver/e2e/run_other_922.py", "X = 'mcp-headless'\n", "mcp-token"),
+        ):
+            with self.subTest(rel=rel, rule=rule), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / rel
+                target.parent.mkdir(parents=True)
+                target.write_text(injection, encoding="utf-8")
+                found = check_gate_verdict_boundaries(Path(tmp)).violations
+                self.assertIn(rule, [v.rule for v in found])
 
     def test_runtime_cooperative_verdict_guard_positive_and_negative_controls(self):
         e2e_dir = str(SHEEPSHAVER_DIR / "e2e")

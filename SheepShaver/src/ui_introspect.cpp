@@ -505,6 +505,14 @@ static const char *ditl_type_name(int t) {
     }
 }
 
+// Both item walks stop here. A list that stops early, for this or an unreadable record, says so with
+// "itemsIncomplete":true, so a consumer does not take the one match it sees for the only one (#343).
+static const int kMaxWindowItems = 255;
+
+static void close_items(std::string &j, bool complete) {
+    j += complete ? "]" : "],\"itemsIncomplete\":true";
+}
+
 // Append the dialog's DITL items (globalized rects) as a JSON array `"items":[...]`. ox,oy = content
 // origin (window content-region top-left). defItem = aDefItem. winVisible/screenW/screenH feed the
 // `hidden`/`onScreen`/`actionable` computation. All guest reads are bounds-guarded.
@@ -520,17 +528,18 @@ static void serialize_dialog_items(uint32 win, int ox, int oy, int defItem, bool
     int count = 0;
     try {
         ditlH = ui_read_4(win + kDlgItems);
-        if (!ditlH || !guest_ptr_ok(ditlH) || !ui_extent_ok(ditlH, 4)) { j += "]"; return; }
+        if (!ditlH || !guest_ptr_ok(ditlH) || !ui_extent_ok(ditlH, 4)) { close_items(j, !ditlH); return; }
         ditl = ui_read_4(ditlH);
-        if (!ditl || !guest_ptr_ok(ditl) || !ui_extent_ok(ditl, 2)) { j += "]"; return; }
+        if (!ditl || !guest_ptr_ok(ditl) || !ui_extent_ok(ditl, 2)) { close_items(j, false); return; }
         count = (int16)ui_read_2(ditl) + 1;            // stored as N-1
     } catch (const UIReadRefused &) {
-        j += "]";
+        close_items(j, false);
         return;
     }
-    if (count < 0 || count > 255) { j += "]"; return; }
+    if (count < 0 || count > kMaxWindowItems) { close_items(j, false); return; }
     uint32 p = ditl + 2;
-    for (int i = 0; i < count; i++) {
+    int i = 0;
+    for (; i < count; i++) {
         int16 top = 0, left = 0, bot = 0, right = 0;
         uint8 typeByte = 0, dlen = 0;
         bool authoredEnabled = false;
@@ -727,10 +736,10 @@ static void serialize_dialog_items(uint32 win, int ox, int oy, int defItem, bool
         j += "}";
 
         uint32 adv = 14u + dlen + (dlen & 1);              // 14-byte header is even; pad dlen to even
-        if (p > 0xffffffffu - adv) break;
+        if (p > 0xffffffffu - adv) { i++; break; }          // this item was emitted
         p += adv;
     }
-    j += "]";
+    close_items(j, i == count);
 }
 
 // Walk WindowRecord.controlList -> ControlRecord chain (non-dialog windows) and emit an "items":[...]
@@ -749,11 +758,10 @@ static void serialize_window_controls(uint32 win, int ox, int oy, bool winVisibl
                                       int screenW, int screenH, std::string &j) {
     j += "\"items\":[";
     uint32 head = ui_read_4(win + kWinControlList);   // ControlHandle (head of chain; 0 = none)
-    if (!head || !guest_ptr_ok(head)) { j += "]"; return; }
 
     int emitted = 0;
     uint32 ch = head;
-    for (int guard = 0; guard < 64 && ch && guest_ptr_ok(ch) && ui_extent_ok(ch, 4); guard++) {
+    for (int guard = 0; guard < kMaxWindowItems && ch && guest_ptr_ok(ch) && ui_extent_ok(ch, 4); guard++) {
         uint32 crPeek = 0, next = 0;
         try {
             crPeek = ui_read_4(ch);
@@ -809,7 +817,7 @@ static void serialize_window_controls(uint32 win, int ox, int oy, bool winVisibl
 
         ch = next;
     }
-    j += "]";
+    close_items(j, ch == 0);                       // the chain ends in a nil handle
 }
 
 struct ParsedMenuItem {

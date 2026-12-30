@@ -328,10 +328,6 @@ class UiDriver:
             self._alert_lease = lease
         self.enforce_guards(step="expected_dialog_closed", snapshot=snap)
 
-    @classmethod
-    def from_session(cls, session: Any, **kwargs: Any) -> "UiDriver":
-        return cls(session=session, **kwargs)
-
     def close(self, *, close_session: bool | None = None) -> None:
         """Release owned VNC/RPC/transport handles (and ``session`` if requested)."""
         closed_ids: set[int] = set()

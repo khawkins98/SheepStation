@@ -19,7 +19,7 @@
 	e2e-newworld-appleworks-work-ab \
 	e2e-newworld-bench e2e-newworld-bench-ab e2e-newworld-bench-profile \
 	e2e-newworld-jit-profile e2e-newworld-work-ab e2e-newworld-restart e2e-newworld-persistence \
-	e2e-newworld-native-install e2e-installed-target e2e-hilite-persistence \
+	e2e-newworld-native-install e2e-installed-target e2e-hilite-persistence e2e-mcp-live \
 	e2e-siliconsheep-native-install e2e-siliconsheep-install e2e-installer-canary \
 	e2e-webview-variations e2e-webview-standard-resize e2e-webview-ati-resize \
 	e2e-webview-ati-settings e2e-webview-host-3d-policy e2e-webview-install-completion \
@@ -345,6 +345,14 @@ e2e-installed-target: build-ss e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
 e2e-hilite-persistence: build-ss e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-hilite-persistence SYSTEM=<installed 9.2.2 disk> [NATIVE_NVRAM=on|off] [E2E_HILITE_ARGS=...]"; exit 2; }
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_hilite_persistence.py --no-admit --system "$(abspath $(SYSTEM))" --native-nvram $(NATIVE_NVRAM) $(E2E_HILITE_ARGS)
+
+# #343: the MCP server drives a private clone of SYSTEM; UI snapshots, the boot log and the stopped
+# disk decide the result. E2E_MCP_ARGS="--drop click" must FAIL. `--bins` builds the headless server.
+e2e-mcp-live: build-ss e2e/.venv/.installed
+	@test -n "$(SYSTEM)" || { echo "usage: make e2e-mcp-live SYSTEM=<installed 9.2.2 disk> [E2E_MCP_ARGS=...]"; exit 2; }
+	env -u CARGO_BUILD_TARGET cargo build --locked --bins --manifest-path ../SheepStation/core/Cargo.toml \
+		--target-dir ../SheepStation/src-tauri/target
+	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_mcp_live_922.py --system "$(abspath $(SYSTEM))" $(E2E_MCP_ARGS)
 
 e2e-siliconsheep-install e2e-siliconsheep-native-install: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build

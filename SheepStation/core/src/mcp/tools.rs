@@ -840,7 +840,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "agent_open",
-            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to open an app or HFS document.",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to open something. kind=app launches an app by name or creator. kind=doc opens hfs_path in the app named by app_name or app_creator; with neither, the Finder opens whatever the path names: a disk ('Disk:'), folder, document or app. An app or document opened that way starts behind the Finder, so call agent_activate next.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1206,8 +1206,9 @@ const FOREGROUND_TIMEOUT: Duration = Duration::from_secs(4);
 const POINTER_TIMEOUT: Duration = Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
 /// The same, for the end of a drag.
 const DRAG_END_TIMEOUT: Duration = Duration::from_millis(1500);
-/// How long an opened menu may take to be drawn. Matches the Python driver's settle time.
-const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long an opened menu may take to be drawn. It is used as soon as it shows, so this only
+/// decides when to give up. On a busy host 1.3 s was measured, and 1.5 s was once not enough.
+const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(3000);
 /// Mac OS 8 and later keep a pop-up open after a quick press and release, taken for a click if it
 /// falls within the double-click time (0.8 s at the slowest setting). Choosing the entry already
 /// under the pointer has no movement to show that it was a drag.

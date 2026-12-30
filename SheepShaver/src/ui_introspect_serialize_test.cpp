@@ -1344,8 +1344,17 @@ int main() {
         std::string s5 = serialize_snapshot("site5-win-ctrls");
         ui_denied.clear();
         check(!has(s5, "guest-read-refused") && has(s5, "\"title\":\"Installer\",\"windowClass\":\"document\"") &&
-              has(s5, "\"title\":\"Save\""),
-              "site 5: denied controlList ControlRecord stops control walk cleanly");
+              has(s5, "\"title\":\"Save\"") && has(s5, "\"items\":[],\"itemsIncomplete\":true"),
+              "site 5: denied controlList ControlRecord stops control walk cleanly and says so");
+
+        // #343: a control chain past the item limit is cut off and says so; a complete one does not.
+        check(!has(serialize_snapshot("complete-ctrls"), "itemsIncomplete"),
+              "complete item lists carry no itemsIncomplete");
+        w32(0x2E10, 0x2E00);                         // nextControl -> itself
+        std::string cut = serialize_snapshot("cut-ctrls");
+        w32(0x2E10, 0x2F00);
+        check(has(cut, "{\"index\":255,") && !has(cut, "{\"index\":256,") && has(cut, "],\"itemsIncomplete\":true}"),
+              "a control chain past the limit stops at 255 items and is marked incomplete");
 
         // Site 6: read_dastring() / ParamText denied -> paramtext-unreadable, no abort.
         ui_denied = {{0x9010, 4}};
@@ -1365,7 +1374,7 @@ int main() {
         ui_denied = {{0x4512, 14}};
         std::string s8 = serialize_snapshot("site8-ditl");
         ui_denied.clear();
-        check(!has(s8, "guest-read-refused") && has(s8, "\"title\":\"Save\"") && has(s8, "\"items\":[]"),
+        check(!has(s8, "guest-read-refused") && has(s8, "\"title\":\"Save\"") && has(s8, "\"items\":[],\"itemsIncomplete\":true"),
               "site 8a: denied DITL item closes items array cleanly without aborting snapshot");
 
         // Site 8b: kDlgDefItem (+0xA8) bounds past 0xA0 (both end-of-RAM truncation and ui_denied).

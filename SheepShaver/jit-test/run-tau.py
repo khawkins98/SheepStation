@@ -124,8 +124,9 @@ class PPCBuilder:
         self.bc_rel(12, 0, offset_words)
 
     def emit_tb_wait(self, min_ticks, scratch_t0=28, scratch_t1=29, scratch_lim=30):
-        # Spin until mftb() - t0 >= min_ticks, then zero scratch registers so
-        # REGDUMP remains deterministic across interp and JIT runs.
+        # Spin until mftb() - t0 >= min_ticks, then reset the scratch registers and CR0 so
+        # REGDUMP remains deterministic across interp and JIT runs. CR0 is EQ when the timebase
+        # lands exactly on min_ticks and GT when it passes it.
         self.li32(scratch_lim, min_ticks)
         self.mftb(scratch_t0)
         loop_idx = len(self.words)
@@ -136,6 +137,7 @@ class PPCBuilder:
         self.li(scratch_t0, 0)
         self.li(scratch_t1, 0)
         self.li(scratch_lim, 0)
+        self.cmplw(scratch_t0, scratch_t1)
 
     def hex_str(self):
         return " ".join(f"{w:08X}" for w in self.words)
@@ -402,8 +404,8 @@ def main():
     b_sitv.li(27, 0)                             # pass counter 0 -> 1
     pass_idx = len(b_sitv.words)
     b_sitv.mtspr(SPR_THRM1, 3)
+    b_sitv.mftb(14)                # t0, before the THRM3 write that starts the interval
     b_sitv.mtspr(SPR_THRM3, 4)                   # pass 0 uses r4=SITV(1); pass 1 updates r4:=r5
-    b_sitv.mftb(14)                # t0
     b_sitv.mfspr(10, SPR_THRM1)    # immediate read: TIV MUST be 0 on pass 1
     b_sitv.li(13, 0)               # loop count
     loop_idx = len(b_sitv.words)
