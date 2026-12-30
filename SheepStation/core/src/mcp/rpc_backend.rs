@@ -359,6 +359,11 @@ pub fn agent_request_with_client(
         )
         .with_agent_outcome("refused", reply.os_err));
     }
+    if request.verb == "read" {
+        // File contents are the guest's own bytes. Scrubbing host paths would damage them, even
+        // where base64 happens to look like a path. `agent_read` checks and maps this reply.
+        return Ok(reply);
+    }
     map_guest_agent_reply(reply)
 }
 
@@ -630,6 +635,24 @@ mod tests {
                 .to_string(),
             );
 
+            // File contents that look like a path, then a read that failed.
+            for (outcome, os_err, result) in [
+                ("ok", 0, json!({ "text": "see /Users/alice/x", "data_base64": "AAAA/Users/alice/BBBB" })),
+                ("guest-error", -43, Value::Null),
+            ] {
+                let req = read_rpc_request(&mut server_stream);
+                assert_eq!(req["verb"], "read");
+                write_rpc_reply(
+                    &mut server_stream,
+                    &json!({
+                        "ok": outcome == "ok", "trust": "guest-cooperative", "nonce": req["nonce"],
+                        "outcome": outcome, "os_err": os_err, "result": result, "detail": "",
+                        "started": true, "stopped": true
+                    })
+                    .to_string(),
+                );
+            }
+
             // 10. RPC_MESSAGE_FAILURE -> refused
             let _req10 = read_rpc_request(&mut server_stream);
             server_stream
@@ -686,6 +709,16 @@ mod tests {
             .unwrap_err();
         assert_eq!(err9.code, MCP_ERR_AGENT);
         assert_eq!(err9.reason, "refused");
+
+        let read = GuestAgentRequest::read("HD:x", false, 0, None);
+        let contents = agent_request_with_client(&mut client, &read).unwrap();
+        assert_eq!(
+            contents.result,
+            Some(json!({ "text": "see /Users/alice/x", "data_base64": "AAAA/Users/alice/BBBB" }))
+        );
+        // Left for agent_read, which explains it.
+        let failed = agent_request_with_client(&mut client, &read).unwrap();
+        assert_eq!((failed.outcome, failed.os_err), (GuestAgentOutcome::GuestError, Some(-43)));
 
         let err10 = agent_request_with_client(&mut client, &GuestAgentRequest::list_finder_windows(None))
             .unwrap_err();
