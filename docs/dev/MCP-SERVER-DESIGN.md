@@ -141,8 +141,8 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
 | `volume_list` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `RPC_METHOD_VOLUME_LIST` (37) (host paths stripped) |
 | `extfs_list_roots` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `RPC_METHOD_EXTFS_LIST_ROOTS` (71) (host paths stripped) |
 | `get_vm_status` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `GET_VM_SLEEP` (61), `GET_SNAPSHOT_STATUS` (66), `GET_WINDOW_FRAME` (51), `GET_SEAMLESS` (68) |
-| `capture_frame` | `{ vm_id }` | Host-observed read-only | `share_screen` | No | `RPC_METHOD_CONSOLE_FRAME` (46) + `console_frame::capture_frame_to_png` |
-| `capture_region` | `{ vm_id, x, y, width, height }` | Host-observed read-only | `share_screen` | No | `CONSOLE_FRAME` (46) cropped to validated guest rect (`#156` Step 2 contract) |
+| `capture_frame` | `{ vm_id, max_width?, since? }` | Host-observed read-only | `share_screen` | No | `RPC_METHOD_CONSOLE_FRAME` (46) + `console_frame::capture_frame_to_png`; see [scaled and unchanged captures](#scaled-and-unchanged-captures) |
+| `capture_region` | `{ vm_id, x, y, width, height, max_width?, since? }` | Host-observed read-only | `share_screen` | No | `CONSOLE_FRAME` (46) cropped to validated guest rect (`#156` Step 2 contract); see [scaled and unchanged captures](#scaled-and-unchanged-captures) |
 | `input_pointer` | `{ vm_id, x, y }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_POINTER` (56) |
 | `input_button` | `{ vm_id, button, down }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_BUTTON` (57) |
 | `input_key` | `{ vm_id, mac_keycode, down }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_KEY` (58) |
@@ -159,6 +159,12 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
 | `agent_list_finder_windows` | `{ vm_id }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "list Finder windows"`, tagged `trust: "guest-cooperative"` |
 
 *(Tool edge contracts: (1) `held_menu_select` requires `control_input` alone for internal menu-bar hit-testing and returns no UI text or screen content to the client, avoiding a surprise double consent prompt (`control_input` + `observe_ui`). (2) `restart_vm` and `shutdown_vm` validate session identity `(vm_id, engine_pid, session_id)` **before** triggering the lifecycle action and return their completion outcome cleanly instead of self-failing with `stale-session`, while invalidating the session so all subsequent calls fail with `-32004 stale-session` until the client reconnects (restarting `mcp-stdio-bridge`). (3) For all other tools, if `engine_pid` changes, `vm_id` stops, display dimensions `width`/`height` or `generation` change mid-gesture, or `GET_SNAPSHOT_STATUS` reports a restore transition, the current call fails cleanly with `-32004 stale-session`.)*
+
+### Scaled and unchanged captures
+
+- **`signature`** is in every capture reply: a SHA-256 of the full-size, full-colour pixels, the frame size and the captured rectangle, taken before scaling. The frame counters are left out, because they move even when nothing on screen does.
+- **`since`** takes an earlier `signature`. If it still matches, the reply has `unchanged: true` and no image, whatever `max_width` is. The comparison runs only after consent, pause and session checks, so a refused or stale capture says nothing about the pixels. The server keeps no signatures.
+- **`max_width`** (1 to 4096) shrinks the PNG and never enlarges it. `width` and `height` stay the full captured size; `image_width` and `image_height` give the returned size. Input tools still take guest coordinates: `guest_x = guest_rect.x + (image_x + 0.5) * guest_rect.width / image_width`, rounded down, and likewise for `y`. `guest_rect` is left out if the Mac did not report its screen size, because a guess could send a click to the wrong place.
 
 ---
 
@@ -217,7 +223,7 @@ Every MCP tool call, including **every refusal** (unpaired, revoked, wrong token
 }
 ```
 
-- **Redaction rules:** `args_summary` is truncated to 256 bytes, never logs tokens or secrets, never logs pixel buffers, and never logs host filesystem paths. Any argument whose name contains `key`, `text` or `char` is redacted, so typed text cannot be rebuilt from key events. Every recorded field, including the tool name and `vm_id`, is length-limited and scrubbed.
+- **Redaction rules:** `args_summary` is truncated to 256 bytes, never logs tokens or secrets, never logs pixel buffers, and never logs host filesystem paths. Any argument whose name contains `key`, `text` or `char` is redacted, so typed text cannot be rebuilt from key events. Names containing `script`, `source`, `content`, `data` or `body` are redacted too. Every recorded field, including the tool name and `vm_id`, is length-limited and scrubbed.
 - **Persistence & retention:** Stored in `~/Library/Application Support/SheepStation/mcp/audit.jsonl` (`0600`), surviving app restarts. Bounded rotation: rotate at `10 MiB` (keeping 1 rotated archive `audit.1.jsonl`, max ~20 MiB total on disk) and prune entries older than `30 days` on startup.
 - **App UI (`#162` D3):** Viewable in Settings -> Automation (MCP) -> Audit Log with filters by `client_id` and `vm_id`, a **"Clear Log"** button, and **"Export as Text..."** (writing sanitized readable lines via NSSavePanel).
 

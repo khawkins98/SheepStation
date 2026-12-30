@@ -2,10 +2,11 @@
 
 use crate::mcp::audit::{summarize_tool_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
+use crate::mcp::capture::{capture_reply, CaptureOptions};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState, ReleasePoint};
 use crate::mcp::gestures::{
-    crop_png_region, evaluate_pointer_convergence, locate_menu_target,
+    evaluate_pointer_convergence, locate_menu_target,
     map_guest_to_canvas, map_region_to_canvas, plan_held_menu_review_select,
     plan_open_menu_and_capture, resolve_menu_target, type_text_events, MenuTargetInfo,
     validate_session_continuity, GestureStep, SessionSnapshot, CONVERGED_CLICK_SETTLE_MS,
@@ -480,7 +481,7 @@ fn returns_guest_content(tool: &str) -> bool {
 
 /// Add the untrusted-content marker beside the existing fields. Existing keys are left
 /// untouched so clients that read them keep working.
-fn mark_guest_content(mut payload: Value) -> Value {
+pub(super) fn mark_guest_content(mut payload: Value) -> Value {
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("content_trust".to_string(), json!(GUEST_CONTENT_TRUST));
         obj.insert("content_trust_note".to_string(), json!(GUEST_CONTENT_NOTE));
@@ -497,6 +498,14 @@ pub fn list_tools_payload() -> Value {
         "type": "object",
         "properties": { "vm_id": vm_id_prop.clone() },
         "required": ["vm_id"]
+    });
+    let max_width_prop = json!({
+        "type": "integer", "minimum": 1, "maximum": MAX_COORDINATE,
+        "description": "Shrink the image to at most this many pixels wide, keeping its shape. Input tools still take guest coordinates: guest_x = guest_rect.x + (image_x + 0.5) * guest_rect.width / image_width, rounded down, and likewise for y. guest_rect is missing if the Mac did not report its screen size; capture without max_width then."
+    });
+    let since_prop = json!({
+        "type": "string",
+        "description": "The signature from an earlier capture of the same area. If no pixel has changed, the reply has unchanged: true and no image. Leave it out to get the image again, for example at another size."
     });
     #[allow(unused_mut)]
     let mut tools = vec![
@@ -540,7 +549,15 @@ pub fn list_tools_payload() -> Value {
         json!({
             "name": "capture_frame",
             "description": "Capture the full screen of the Mac as a PNG image.",
-            "inputSchema": vm_only_schema.clone()
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "max_width": max_width_prop.clone(),
+                    "since": since_prop.clone()
+                },
+                "required": ["vm_id"]
+            }
         }),
         json!({
             "name": "capture_region",
@@ -552,7 +569,9 @@ pub fn list_tools_payload() -> Value {
                     "x": { "type": "integer", "minimum": 0 },
                     "y": { "type": "integer", "minimum": 0 },
                     "width": { "type": "integer", "minimum": 1 },
-                    "height": { "type": "integer", "minimum": 1 }
+                    "height": { "type": "integer", "minimum": 1 },
+                    "max_width": max_width_prop,
+                    "since": since_prop
                 },
                 "required": ["vm_id", "x", "y", "width", "height"]
             }
@@ -1724,7 +1743,13 @@ fn execute_mac_tool(
             Ok(text_tool_result(&payload))
         }
         "capture_frame" => {
+            let options = CaptureOptions::parse(arguments)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            // Only a scaled image needs it, and a busy Mac can take seconds to answer.
+            let guest_size = options.max_width.and_then(|_| {
+                let snap = services.backend.ui_snapshot(vm_id, "plain", None).ok()?;
+                guest_screen_size_from_snapshot(&snap)
+            });
             let frame = services.backend.capture_frame(vm_id)?;
             let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
             if after.generation != frame.generation {
@@ -1734,7 +1759,6 @@ fn execute_mac_tool(
                 ));
             }
             session.update_snapshot(vm_id, after);
-            let b64 = encode_base64(&frame.png_bytes);
             let meta_json = json!({
                 "vm_id": vm_id,
                 "tier": meta.tier.as_str(),
@@ -1742,11 +1766,13 @@ fn execute_mac_tool(
                 "height": frame.height,
                 "generation": frame.generation,
                 "sequence": frame.sequence,
-                "mime_type": "image/png",
             });
-            Ok(image_tool_result(&b64, &mark_guest_content(meta_json)))
+            let crop = [0, 0, frame.width, frame.height];
+            let guest_rect = guest_size.map(|(w, h)| [0, 0, w, h]);
+            capture_reply(&frame, crop, &options, guest_rect, meta_json)
         }
         "capture_region" => {
+            let options = CaptureOptions::parse(arguments)?;
             let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
             let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
             let width = require_i32_range(arguments, "width", 1, MAX_COORDINATE)?;
@@ -1772,8 +1798,6 @@ fn execute_mac_tool(
                 (frame.width, frame.height),
             )
             .map_err(ToolError::invalid_params)?;
-            let cropped_png = crop_png_region(&frame.png_bytes, crop).map_err(ToolError::internal)?;
-            let b64 = encode_base64(&cropped_png);
             let meta_json = json!({
                 "vm_id": vm_id,
                 "tier": meta.tier.as_str(),
@@ -1782,9 +1806,9 @@ fn execute_mac_tool(
                 "crop": crop,
                 "generation": frame.generation,
                 "sequence": frame.sequence,
-                "mime_type": "image/png",
             });
-            Ok(image_tool_result(&b64, &mark_guest_content(meta_json)))
+            let guest_rect = guest_size.map(|_| [x, y, width, height]);
+            capture_reply(&frame, crop, &options, guest_rect, meta_json)
         }
         "input_pointer" => {
             let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
@@ -3132,7 +3156,7 @@ fn resolve_guest_to_host(
         .map_err(ToolError::invalid_params)
 }
 
-fn require_i32_range(args: &Value, key: &str, min: i32, max: i32) -> Result<i32, ToolError> {
+pub(super) fn require_i32_range(args: &Value, key: &str, min: i32, max: i32) -> Result<i32, ToolError> {
     let val = args
         .get(key)
         .and_then(|v| v.as_i64())
@@ -3161,7 +3185,7 @@ fn require_u32(args: &Value, key: &str) -> Result<u32, ToolError> {
         .map_err(|_| ToolError::invalid_params(format!("Parameter '{key}' out of u32 range")))
 }
 
-fn text_tool_result(payload: &Value) -> Value {
+pub(super) fn text_tool_result(payload: &Value) -> Value {
     let text = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
     json!({
         "content": [{ "type": "text", "text": text }],
@@ -3170,7 +3194,7 @@ fn text_tool_result(payload: &Value) -> Value {
     })
 }
 
-fn image_tool_result(png_base64: &str, meta: &Value) -> Value {
+pub(super) fn image_tool_result(png_base64: &str, meta: &Value) -> Value {
     let meta_text = serde_json::to_string(meta).unwrap_or_else(|_| "{}".to_string());
     json!({
         "content": [
@@ -3182,7 +3206,7 @@ fn image_tool_result(png_base64: &str, meta: &Value) -> Value {
     })
 }
 
-fn encode_base64(input: &[u8]) -> String {
+pub(super) fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {

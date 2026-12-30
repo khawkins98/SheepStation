@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod auth;
 pub mod bridge;
+mod capture;
 pub mod consent;
 pub mod control;
 pub mod gestures;
@@ -82,6 +83,8 @@ mod tests {
         last_ui_mode: Option<(String, Option<String>)>,
         next_capture_generation: u64,
         simulate_mid_capture_resize: bool,
+        /// One black pixel in the captured frame.
+        capture_dot: Option<(u32, u32)>,
         host_monitor_size: Option<(i32, i32)>,
         guest_screen_size: Option<(i32, i32)>,
         agent_requests: Vec<GuestAgentRequest>,
@@ -183,6 +186,7 @@ mod tests {
                     last_ui_mode: None,
                     next_capture_generation: 1,
                     simulate_mid_capture_resize: false,
+                    capture_dot: None,
                     host_monitor_size: None,
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
@@ -252,6 +256,7 @@ mod tests {
                     last_ui_mode: None,
                     next_capture_generation: 1,
                     simulate_mid_capture_resize: false,
+                    capture_dot: None,
                     host_monitor_size: None,
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
@@ -496,6 +501,10 @@ mod tests {
                             &mut rgba, w as i32, [20, 20, 130, 92], &[false, true, false, false],
                         );
                     }
+                }
+                if let Some((x, y)) = vm.capture_dot {
+                    let at = ((y * w + x) * 4) as usize;
+                    rgba[at..at + 3].fill(0);
                 }
                 writer.write_image_data(&rgba).unwrap();
             }
@@ -2069,6 +2078,123 @@ mod tests {
             }
         }
 
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn captures_scale_and_skip_unchanged_pixels() {
+        let dir = temp_mcp_dir("capture-opts");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        // The console canvas is twice the size of the Mac's own screen.
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.session.canvas_size = (1280, 960);
+            vm.guest_screen_size = Some((640, 480));
+        }
+        rt.set_backend(backend.clone());
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Viewer").unwrap();
+        let decide = |decision| {
+            rt.clients
+                .record_decision(&rec.client_id, "mac-1", McpCapability::ShareScreen, decision)
+                .unwrap()
+        };
+        decide(ConsentDecision::AllowSession);
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let mut call = |tool: &str, extra: Value| {
+            let mut args = if tool == "capture_region" {
+                json!({ "vm_id": "mac-1", "x": 100, "y": 50, "width": 200, "height": 100 })
+            } else {
+                json!({ "vm_id": "mac-1" })
+            };
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }))
+        };
+        let dot = |at| backend.vms.lock().unwrap().get_mut("mac-1").unwrap().capture_dot = at;
+        let meta = |reply: &Value| reply["result"]["structuredContent"].clone();
+
+        for (tool, size, scaled_height, guest_rect) in [
+            ("capture_frame", [1280, 960], 75, json!({ "x": 0, "y": 0, "width": 640, "height": 480 })),
+            ("capture_region", [399, 199], 50, json!({ "x": 100, "y": 50, "width": 200, "height": 100 })),
+        ] {
+            dot(None);
+            // Without the new arguments, only `signature` is new.
+            let plain = call(tool, json!({}));
+            assert_eq!(plain["result"]["content"][0]["mimeType"], "image/png", "{plain}");
+            let first = meta(&plain);
+            assert_eq!([&first["width"], &first["height"]], [&json!(size[0]), &json!(size[1])]);
+            let mut keys: Vec<&str> =
+                first.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.retain(|k| *k != "crop");
+            keys.sort_unstable();
+            assert_eq!(keys, [
+                "content_trust", "content_trust_note", "generation", "height", "mime_type",
+                "sequence", "signature", "tier", "vm_id", "width",
+            ]);
+
+            // The frame counter moves with every capture; the pixels do not.
+            let signature = first["signature"].clone();
+            let same = call(tool, json!({ "since": signature, "max_width": 100 }));
+            let same_meta = meta(&same);
+            assert_eq!(same_meta["unchanged"], true, "{same}");
+            assert_eq!(same_meta["signature"], signature);
+            assert_ne!(same_meta["sequence"], first["sequence"]);
+            assert!(!same.to_string().contains("image/png"), "{same}");
+
+            // A pixel at guest (150, 75), inside both areas.
+            dot(Some((300, 150)));
+            let changed = call(tool, json!({ "since": signature, "max_width": 100 }));
+            let scaled = meta(&changed);
+            assert_eq!(changed["result"]["content"][0]["type"], "image", "{changed}");
+            assert!(scaled.get("unchanged").is_none());
+            assert_ne!(scaled["signature"], signature);
+            assert_eq!([&scaled["width"], &scaled["height"]], [&json!(size[0]), &json!(size[1])]);
+            assert_eq!(scaled["image_width"], 100);
+            assert_eq!(scaled["image_height"], scaled_height);
+            assert_eq!(scaled["guest_rect"], guest_rect);
+            // Signed before scaling, so the size asked for makes no difference.
+            assert_eq!(meta(&call(tool, json!({})))["signature"], scaled["signature"]);
+
+            let wide = meta(&call(tool, json!({ "max_width": 4096 })));
+            assert_eq!(wide["image_width"], size[0], "never enlarged");
+
+            for bad in [
+                json!({ "max_width": 0 }), json!({ "max_width": -5 }), json!({ "max_width": "100" }),
+                json!({ "max_width": 1.5 }), json!({ "max_width": 1_i64 << 40 }),
+                json!({ "since": "" }), json!({ "since": 7 }), json!({ "since": "z".repeat(64) }),
+            ] {
+                assert_eq!(call(tool, bad.clone())["error"]["code"], -32602, "{tool} {bad}");
+            }
+        }
+
+        // Without a size from the Mac, no conversion is offered rather than a wrong one.
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().guest_screen_size = None;
+        let blind = meta(&call("capture_frame", json!({ "max_width": 100 })));
+        assert!(blind.get("guest_rect").is_none() && blind["image_width"] == 100, "{blind}");
+
+        // A call that is not allowed says nothing about the pixels, even with the right signature.
+        let since = json!({ "since": blind["signature"] });
+        let set_resize = |on| {
+            backend.vms.lock().unwrap().get_mut("mac-1").unwrap().simulate_mid_capture_resize = on
+        };
+        set_resize(true);
+        let stale = call("capture_frame", since.clone());
+        assert_eq!(stale["error"]["code"], MCP_ERR_STALE_SESSION);
+        assert!(!stale.to_string().contains("unchanged"));
+        set_resize(false);
+        rt.revoke_client_grant(&rec.client_id, "mac-1", McpCapability::ShareScreen).unwrap();
+        decide(ConsentDecision::DenySession);
+        for args in [since, json!({ "since": "0".repeat(64) }), json!({ "since": "bad" })] {
+            let refused = call("capture_frame", args);
+            assert_eq!(refused["error"]["code"], MCP_ERR_CONSENT);
+            assert!(!refused.to_string().contains("unchanged"));
+        }
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
