@@ -887,11 +887,14 @@ pub fn set_newworld_media(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use sheepstation_core::sheeppkg_v2::{
         self, test_support as pkg_test, FinderMetadata, PackageAdmissionContext,
         PackageMediaDescriptor, PackagePayloadDescriptor, PackageTrustStore, SheepPkgV2Manifest,
         SHEEPPKG_V2_SCHEMA, SHEEPPKG_V2_SIGNING_CONTEXT,
     };
+    #[cfg(not(target_os = "macos"))]
+    use sheepstation_core::sheeppkg_v2::{PackageAdmissionContext, PackageTrustStore};
 
     struct MockOpticalDrive {
         inserted: Vec<String>,
@@ -913,6 +916,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn verified_package_optical_refuses_occupied_drive_and_tampered_inputs_without_ejecting() {
         let dir = sheepstation_core::test_support::TempDir::new("ss-optical-pkg");
         vm::test_with_library_root(dir.path(), || {
@@ -1050,6 +1054,59 @@ mod tests {
                 None,
             )
             .is_err());
+            assert_eq!(drive.ejected, 0);
+            assert!(drive.inserted.is_empty());
+        });
+    }
+
+    #[test]
+    fn verified_package_optical_refuses_occupied_drive_cross_platform() {
+        let dir = sheepstation_core::test_support::TempDir::new("ss-optical-pkg-xplat");
+        vm::test_with_library_root(dir.path(), || {
+            let id = "opt-pkg-xplat";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let sys_disk = vm_dir.join("system.dsk");
+            std::fs::write(&sys_disk, vec![0u8; 4096]).unwrap();
+            let profile: VmProfile = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": "OptPkg",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [sys_disk.to_string_lossy()],
+                "cd_path": "",
+                "screen": "win/800/600",
+                "machine_target": "newworld",
+                "storage_topology": "native-separate-v1",
+                "system_disk": sys_disk.to_string_lossy(),
+                "newworld_boot_role": "installed",
+                "os_target": "macos922",
+                "runtime_optical_media": "/tmp/existing.iso",
+                "machine_capability": "enhanced",
+            }))
+            .unwrap();
+            vm::save_test_manifest(&[profile]).unwrap();
+            let mut drive = MockOpticalDrive {
+                inserted: vec![],
+                ejected: 0,
+            };
+            let fake_pkg = dir.path().join("fake.dsk");
+            std::fs::write(&fake_pkg, vec![0u8; 1024]).unwrap();
+            let err = insert_verified_package_optical_impl(
+                id,
+                &fake_pkg,
+                b"{}",
+                b"{}",
+                &PackageTrustStore::new(),
+                &PackageAdmissionContext::default(),
+                &dir.path().join("sealed"),
+                Some(&mut drive),
+                None,
+                None,
+                None,
+            )
+            .unwrap_err();
+            assert!(!err.is_empty());
             assert_eq!(drive.ejected, 0);
             assert!(drive.inserted.is_empty());
         });

@@ -1015,6 +1015,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use crate::hfs_receipt::FileDiskReader;
 
     fn test_profile(capability: Option<&str>) -> VmProfile {
@@ -1038,6 +1039,7 @@ mod tests {
         serde_json::from_value(base).unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     fn build_signed_fixture(
         dir: &Path,
         kp: &test_support::EphemeralTestKeypair,
@@ -1093,6 +1095,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn verifies_signed_package_and_refuses_all_tampered_and_policy_controls() {
         let dir = crate::test_support::TempDir::new("ss-sheeppkg-v2");
         let kp_good = test_support::EphemeralTestKeypair::generate("ephemeral-test-1").unwrap();
@@ -1267,5 +1270,32 @@ mod tests {
         assert!(ensure_optical_slot_available(&busy_exchange, false).is_err());
         assert!(ensure_optical_slot_available(&enhanced_mac, true).is_err());
         assert!(ensure_optical_slot_available(&enhanced_mac, false).is_ok());
+    }
+
+    #[test]
+    fn cross_platform_occupied_drive_and_schema_controls() {
+        let enhanced_mac = test_profile(Some("enhanced"));
+        let mut busy_optical = enhanced_mac.clone();
+        busy_optical.runtime_optical_media = Some("/tmp/existing.iso".into());
+        assert!(ensure_optical_slot_available(&busy_optical, false).is_err());
+        let mut busy_exchange = enhanced_mac.clone();
+        busy_exchange.exchange_disk = Some("/tmp/exchange.dsk".into());
+        assert!(ensure_optical_slot_available(&busy_exchange, false).is_err());
+        assert!(ensure_optical_slot_available(&enhanced_mac, true).is_err());
+        assert!(ensure_optical_slot_available(&enhanced_mac, false).is_ok());
+
+        // Malformed / unknown manifest schemas refuse across platforms before ECDSA verification.
+        assert!(verify_detached_manifest(
+            b"{\"schema\":\"wrong/1\"}",
+            b"{}",
+            None,
+            &PackageTrustStore::new()
+        )
+        .is_err());
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(test_support::EphemeralTestKeypair::generate("linux-ctrl").is_err());
+        }
     }
 }

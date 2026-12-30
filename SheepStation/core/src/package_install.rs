@@ -845,7 +845,9 @@ pub fn recover_before_start(id: &str, lease: &StorageLock) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use crate::package_admission::HostCapabilityGrants;
+    #[cfg(target_os = "macos")]
     use crate::sheeppkg_v2::{
         test_support as pkg_test, FinderMetadata, PackageAdmissionContext, PackageMediaDescriptor,
         PackagePayloadDescriptor, PackageTrustStore, SheepPkgV2Manifest, SHEEPPKG_V2_SCHEMA,
@@ -871,6 +873,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     fn build_verified_sheepcount(
         work_dir: &Path,
         profile: &VmProfile,
@@ -940,6 +943,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn fault_injection_install_and_removal_converge_idempotently() {
         crate::manifest_store::test_run_isolated_fork_control(
             "package_install::tests::fault_injection_install_and_removal_isolated_worker",
@@ -947,6 +951,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     #[ignore = "isolated storage-lease recovery matrix"]
     fn fault_injection_install_and_removal_isolated_worker() {
         let root = crate::test_support::TempDir::new("ss-pkg-install-faults");
@@ -1163,5 +1168,51 @@ mod tests {
             assert!(recover_in_bundle(&profile, &vm_dir, &lease).is_err());
         });
         crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    fn cross_platform_rejects_mismatched_journal_and_missing_receipt() {
+        let root = crate::test_support::TempDir::new("ss-pkg-install-xplat");
+        crate::vm::test_with_library_root(root.path(), || {
+            let id = "pkg-xplat-vm";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image(&disk);
+            let profile = make_profile(id, &disk);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+            let lease = vm::lock_storage(id).unwrap();
+
+            assert!(remove_installed_package(
+                &profile,
+                &vm_dir,
+                &lease,
+                "org.sheepstation.sheepcount",
+                None,
+            )
+            .is_err());
+
+            let bad_journal = PackageJournal {
+                schema: SHEEPPKG_V2_JOURNAL_SCHEMA,
+                operation_id: "bogus".into(),
+                vm_id: "other-vm".into(),
+                disk_name: "system.dsk".into(),
+                operation: OP_INSTALL.into(),
+                phase: PHASE_PREPARED.into(),
+                package_id: "org.sheepstation.sheepcount".into(),
+                version: "1.0.0".into(),
+                key_id: "k".into(),
+                image_sha256: "0".repeat(64),
+                before_disk_sha256: "0".repeat(64),
+                after_disk_sha256: "0".repeat(64),
+                staged_disk_name: ".missing".into(),
+                retained_original_sha256: None,
+                payloads: vec![],
+                detail: None,
+                updated_at: "0".into(),
+            };
+            publish_json_atomic(&vm_dir, &journal_path(&vm_dir), &bad_journal, "test").unwrap();
+            assert!(recover_in_bundle(&profile, &vm_dir, &lease).is_err());
+        });
     }
 }
