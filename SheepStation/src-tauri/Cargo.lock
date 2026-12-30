@@ -3131,6 +3131,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheepstation-driver-ffi"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "sheepstation-core",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

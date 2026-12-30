@@ -25,7 +25,7 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image
 
-from . import failure_bundle, guards, session as session_mod, uidump, waits
+from . import failure_bundle, guards, session as session_mod, shared_driver, uidump, waits
 
 
 class MenuSelectionError(RuntimeError):
@@ -906,6 +906,62 @@ def _match_visual_bands_to_items(
     return None
 
 
+def _locate_row(
+    png_path: str | Path,
+    guest_size: tuple[int, int] | None,
+    separators: Sequence[bool],
+    target_index: int,
+    *,
+    frame_missing: str,
+    rows_mismatch: str,
+    mode: str,
+    expected_left: int | None = None,
+    expected_width: int | None = None,
+    expected_height: int | None = None,
+    bar_height: int = 20,
+    anchor: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """Find one row of an open menu. ``anchor`` is the submenu's parent item or the popup control.
+
+    ``menu-locator-contract-v1`` holds this and ``driver/menu.rs`` to the same answers.
+    """
+    if shared_driver.enabled():
+        reply = shared_driver.call(
+            "locate_menu_row", png=str(png_path), guest=guest_size, mode=mode,
+            left=expected_left, bar_height=bar_height, anchor=anchor, width=expected_width,
+            height=expected_height, separators=list(separators), target=target_index,
+        )
+        if "bounds" in reply:
+            return tuple(reply["bounds"])
+        if reply["refused"] == "frame-not-found":
+            raise MenuReviewError(frame_missing)
+        raise MenuReviewError(f"{rows_mismatch}: {reply['message']}")
+
+    image = _open_guest_rgb(png_path, guest_size=guest_size)
+    popup = mode == "popup"
+    box = _find_menu_box(
+        image,
+        mode=mode,
+        expected_left=expected_left,
+        expected_width=expected_width,
+        expected_height=expected_height,
+        bar_height=bar_height,
+        anchor_point=((anchor[0] + anchor[2]) // 2, (anchor[1] + anchor[3]) // 2) if popup else None,
+        anchor_rect=anchor if popup else None,
+        parent_bounds=anchor if mode == "submenu" else None,
+    )
+    if box is None:
+        raise MenuReviewError(frame_missing)
+    bands = _segment_menu_rows(image, box)
+    bounds = _match_visual_bands_to_items(bands, separators, box, target_index)
+    if bounds is None:
+        raise MenuReviewError(
+            f"{rows_mismatch}: could not align visual rows ({len(bands)} band(s)) "
+            f"with {len(separators)} item(s)"
+        )
+    return bounds
+
+
 def locate_menu_item_bounds(
     png_path: str | Path,
     menu: uidump.Menu,
@@ -915,38 +971,25 @@ def locate_menu_item_bounds(
     guest_size: tuple[int, int] | None = None,
 ) -> tuple[int, int, int, int]:
     """Locate ``target_item``'s guest-coordinate bounds inside an open menu screenshot."""
-    image = _open_guest_rgb(png_path, guest_size=guest_size)
-    box = _find_menu_box(
-        image,
-        mode="menubar",
-        expected_left=menu.left,
-        expected_width=menu.width,
-        expected_height=menu.height,
-        bar_height=bar_height,
-    )
-    if box is None:
-        raise MenuReviewError(
-            f"open menu frame for {menu.title!r} not found in {png_path}"
-        )
-    bands = _segment_menu_rows(image, box)
     target_idx = next(
         (i for i, it in enumerate(menu.items) if it is target_item or it.index == target_item.index),
         None,
     )
     if target_idx is None:
         raise MenuSelectionError(f"menu item {target_item.text!r} not in {menu.title!r}")
-    bounds = _match_visual_bands_to_items(
-        bands,
+    return _locate_row(
+        png_path,
+        guest_size,
         [it.is_separator for it in menu.items],
-        box,
         target_idx,
+        frame_missing=f"open menu frame for {menu.title!r} not found in {png_path}",
+        rows_mismatch=f"menu {menu.title!r}",
+        mode="menubar",
+        expected_left=menu.left,
+        expected_width=menu.width,
+        expected_height=menu.height,
+        bar_height=bar_height,
     )
-    if bounds is None:
-        raise MenuReviewError(
-            f"could not align visual rows ({len(bands)} band(s)) with "
-            f"{len(menu.items)} item(s) in menu {menu.title!r}"
-        )
-    return bounds
 
 
 def locate_submenu_item_bounds(
@@ -958,37 +1001,24 @@ def locate_submenu_item_bounds(
     guest_size: tuple[int, int] | None = None,
 ) -> tuple[int, int, int, int]:
     """Locate ``target_item``'s guest-coordinate bounds inside an open cascading submenu."""
-    image = _open_guest_rgb(png_path, guest_size=guest_size)
-    box = _find_menu_box(
-        image,
-        mode="submenu",
-        expected_width=submenu.width,
-        expected_height=submenu.height,
-        parent_bounds=parent_bounds,
-    )
-    if box is None:
-        raise MenuReviewError(
-            f"open submenu frame for {submenu.title!r} not found near {parent_bounds}"
-        )
-    bands = _segment_menu_rows(image, box)
     target_idx = next(
         (i for i, it in enumerate(submenu.items) if it is target_item or it.index == target_item.index),
         None,
     )
     if target_idx is None:
         raise MenuSelectionError(f"submenu item {target_item.text!r} not in {submenu.title!r}")
-    bounds = _match_visual_bands_to_items(
-        bands,
+    return _locate_row(
+        png_path,
+        guest_size,
         [it.is_separator for it in submenu.items],
-        box,
         target_idx,
+        frame_missing=f"open submenu frame for {submenu.title!r} not found near {parent_bounds}",
+        rows_mismatch=f"submenu {submenu.title!r}",
+        mode="submenu",
+        expected_width=submenu.width,
+        expected_height=submenu.height,
+        anchor=parent_bounds,
     )
-    if bounds is None:
-        raise MenuReviewError(
-            f"could not align visual rows ({len(bands)} band(s)) with "
-            f"{len(submenu.items)} item(s) in submenu {submenu.title!r}"
-        )
-    return bounds
 
 
 def locate_popup_choice_bounds(
@@ -1002,27 +1032,7 @@ def locate_popup_choice_bounds(
     popup = popup_item.popup
     if popup is None or not popup.available:
         raise PopupSelectionError("popup inventory unavailable during visual review")
-    image = _open_guest_rgb(png_path, guest_size=guest_size)
     r = popup_item.rect
-    exp_left = (
-        max(r.left, r.right - popup.menu_width)
-        if popup.menu_width and popup.menu_width > 0
-        else r.left
-    )
-    box = _find_menu_box(
-        image,
-        mode="popup",
-        expected_left=exp_left,
-        expected_width=popup.menu_width,
-        expected_height=popup.menu_height,
-        anchor_point=r.center,
-        anchor_rect=(r.left, r.top, r.right, r.bottom),
-    )
-    if box is None:
-        raise MenuReviewError(
-            f"open popup menu frame for {popup_item.text!r} not found in {png_path}"
-        )
-    bands = _segment_menu_rows(image, box)
     target_idx = next(
         (i for i, c in enumerate(popup.items) if c is target_choice or c.index == target_choice.index),
         None,
@@ -1031,18 +1041,23 @@ def locate_popup_choice_bounds(
         raise PopupSelectionError(
             f"popup choice {target_choice.label!r} (index={target_choice.index}) missing from inventory"
         )
-    bounds = _match_visual_bands_to_items(
-        bands,
+    return _locate_row(
+        png_path,
+        guest_size,
         [c.label.strip() == "-" or c.label.startswith("(-") for c in popup.items],
-        box,
         target_idx,
+        frame_missing=f"open popup menu frame for {popup_item.text!r} not found in {png_path}",
+        rows_mismatch=f"popup {popup_item.text!r}",
+        mode="popup",
+        expected_left=(
+            max(r.left, r.right - popup.menu_width)
+            if popup.menu_width and popup.menu_width > 0
+            else r.left
+        ),
+        expected_width=popup.menu_width,
+        expected_height=popup.menu_height,
+        anchor=(r.left, r.top, r.right, r.bottom),
     )
-    if bounds is None:
-        raise MenuReviewError(
-            f"could not align visual rows ({len(bands)} band(s)) with "
-            f"{len(popup.items)} popup choice(s) in {popup_item.text!r}"
-        )
-    return bounds
 
 
 # ---------------------------------------------------------------------------
