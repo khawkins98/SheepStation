@@ -437,14 +437,14 @@ release (`v1.0.0-rc.3`) to the `v1.0.0-rc.4` candidate:
    OpenGL Preview off.
    Save a document and a preference in each. Keep the startup resolution on one Mac,
    take a snapshot and shut it down. On the other, change resolution in Mac OS before
-   choosing **Suspend & Close**. Record the startup and saved resolutions for each. Quit SheepStation and back up the test library.
+   choosing **Suspend & Close**. Record the startup and saved resolutions for each. Quit SheepStation and back up the test library. (Remember that RC3 saved sessions using the 8-bit USB mouse width; see step 5 before resuming.)
 3. Replace `/Applications/SheepStation.app` with the `v1.0.0-rc.4` candidate (via Finder move from the
    extracted release zip) and open the new app.
 4. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
    upgraded from an older schema, exact original bytes are retained under `.manifest-originals/`),
    start the Mac, and verify it boots to Finder cleanly with its native NVRAM (`nvram-state/`) and
    saved `prefs` intact (including remembered PRAM settings and display/memory choices).
-5. Restore the RC3 snapshot, and choose **Resume** on the Mac suspended in RC3. Check the saved
+5. Restore the RC3 snapshot, and before resuming the Mac suspended in RC3, switch **Mac Settings → Mouse & Keyboard → USB Mouse Movement** to **8-bit (compatibility)** (`usbmouse16bit=false`) if needed (or record the exact compatibility refusal message if attempted with the stock RC4 16-bit default). Choose **Resume** on the Mac suspended in RC3. Check the saved
    document and preference in each. If either is refused, record the exact message and check that
    the saved session is still listed and that the Mac did not cold boot in its place. Verify that
    Finder draws at the saved resolution and accepts typing in SimpleText. Repeat suspend and resume, then attach a disposable writable
