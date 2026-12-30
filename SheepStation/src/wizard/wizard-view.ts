@@ -52,12 +52,27 @@ export function renderWizardStep(): string {
   let content = "";
 
   switch (wizardStep) {
-    case 0:
+    case 0: {
+      const os93Selected = wizardState.machineTarget === "newworld" && wizardState.machineCapability === "enhanced";
+      const faithful922Selected = wizardState.machineTarget === "newworld" && wizardState.machineCapability === "faithful";
+      const legacySelected = wizardState.machineTarget === "oldworld";
       content = `<div class="wizard-section">
         <h2 id="wizard-step-title" tabindex="-1">Select a Setup Method</h2>
         <p>This assistant will guide you through creating and configuring a classic Mac.</p>
-        <h3 class="assistant-question">How would you like to create your Mac?</h3>
+        <h3 class="assistant-question">Choose your Mac experience</h3>
+        <div class="assistant-methods" role="radiogroup" aria-label="Mac experience">
+          <button class="target-card assistant-method ${os93Selected ? "selected" : ""}" data-action="experience-tier" data-tier="os93" data-target="newworld" data-capability="enhanced" role="radio" aria-checked="${os93Selected}">
+            <strong>SheepStation OS 9.3 (Recommended)</strong><span>Mac OS 9.2.2 with enhanced capabilities: ready for the signed Upgrade Disc, native Rust apps, and Spare Mac. Hybrid, WebView, MCP, and folder sharing stay off by default.</span>
+          </button>
+          <button class="target-card assistant-method ${faithful922Selected ? "selected" : ""}" data-action="experience-tier" data-tier="faithful922" data-target="newworld" data-capability="faithful" role="radio" aria-checked="${faithful922Selected}">
+            <strong>Classic Mac OS 9.2.2 (Faithful / RC4 experience)</strong><span>Stock Mac OS 9.2.2 baseline without OS 9.3 upgrade capabilities. Matches RC4 behavior.</span>
+          </button>
+          <button class="target-card assistant-method ${legacySelected ? "selected" : ""}" data-action="experience-tier" data-tier="legacy" data-target="oldworld" data-capability="faithful" role="radio" aria-checked="${legacySelected}">
+            <strong>Older Classic Mac OS 8.6 / 9.0 (Legacy / Advanced)</strong><span>Old World Power Macintosh (System 7.5 to Mac OS 9.0.4). Needs a separate ROM file; less tested.</span>
+          </button>
+        </div>
         ${wizardState.machineTarget === "newworld" ? `
+        <h3 class="assistant-question">How would you like to create your Mac?</h3>
         <div class="assistant-methods" role="radiogroup" aria-label="New World setup method">
           <button class="assistant-method ${wizardState.targetDiskMode === "create" ? "selected" : ""}" data-action="target-disk-mode" data-mode="create" role="radio" aria-checked="${wizardState.targetDiskMode === "create"}">
             <strong>Install Mac OS onto a new Mac</strong><span>Use your universal Mac OS 9.2.2 install CD image. SheepStation creates a separate system disk.</span>
@@ -66,16 +81,12 @@ export function renderWizardStep(): string {
             <strong>Use an existing Mac OS system disk</strong><span>Import a disk with Mac OS 9.2.2 already installed. SheepStation makes its own verified copy.</span>
           </button>
         </div>
-        <p class="ss-text-muted">${wizardTargetSummary("Mac OS 9.2.2 · Power Mac G4", NEW_MAC_DEFAULT_GRAPHICS_ADAPTER)}</p>` : '<p>An advanced Old World Mac uses a ROM file and disk or CD image you supply.</p>'}
-        ${renderDisclosure({ className: "target-advanced", attrs: "data-wizard-advanced-targets", open: wizardState.machineTarget === "oldworld" || wizardState.advancedTargetsOpen, summary: "Advanced: older Mac OS releases (less tested)", body: `
-          <div class="assistant-methods" role="radiogroup" aria-label="Mac OS to set up">
-            <button class="target-card assistant-method ${wizardState.machineTarget === "newworld" ? "selected" : ""}" data-action="target-system" data-target="newworld" role="radio" aria-checked="${wizardState.machineTarget === "newworld"}"><strong>Mac OS 9.2.2 (recommended)</strong><span>New World Power Mac G4. The ROM comes from your boot media.</span></button>
-            <button class="target-card assistant-method ${wizardState.machineTarget === "oldworld" ? "selected" : ""}" data-action="target-system" data-target="oldworld" role="radio" aria-checked="${wizardState.machineTarget === "oldworld"}"><strong>System 7.5 to Mac OS 9.0.4</strong><span>Old World Power Macintosh. Needs a separate ROM file; less tested.</span></button>
-          </div>` })}
+        <p class="ss-text-muted">${wizardTargetSummary(os93Selected ? "SheepStation OS 9.3 (Mac OS 9.2.2 base) · Power Mac G4" : "Mac OS 9.2.2 · Power Mac G4", NEW_MAC_DEFAULT_GRAPHICS_ADAPTER)}</p>` : '<p>An advanced Old World Mac uses a ROM file and disk or CD image you supply.</p>'}
         ${wizardState.machineTarget === "newworld" && wizardState.targetReady !== true ? `<div class="setup-callout ${wizardState.targetReady === false ? "error" : ""}" role="status">${wizardState.targetReady === false ? escapeHtml(wizardState.targetDetail) : "Checking that this computer is ready for Mac OS 9.2.2…"}</div>` : ""}
         ${nav({ back: false, primary: `<button class="btn btn-primary" data-action="wizard-next" ${!wizardState.machineTarget || wizardState.targetReady !== true ? "disabled" : ""}>Continue</button>` })}
       </div>`;
       break;
+    }
 
     case 1:
       content = `
@@ -304,6 +315,12 @@ export function renderWizardStep(): string {
                 <span class="review-label">Target</span>
                 <span class="review-value">${wizardState.machineTarget === "newworld" ? wizardTargetSummary(nativeSystemTarget(wizardState.osTarget).name, NEW_MAC_DEFAULT_GRAPHICS_ADAPTER) : oldWorldTargetLabel(wizardState.osTarget)}</span>
               </div>
+              ${wizardState.machineTarget === "newworld" ? `
+              <div class="review-item">
+                <span class="review-label">Experience</span>
+                <span class="review-value">${wizardState.machineCapability === "enhanced" && wizardState.osTarget !== "macos921" ? "SheepStation OS 9.3 (Enhanced)" : wizardState.osTarget === "macos921" ? "Classic Mac OS 9.2.1 (Faithful)" : "Classic Mac OS 9.2.2 (Faithful)"}</span>
+              </div>
+              ` : ""}
               <div class="review-item">
                 <span class="review-label">ROM</span>
                 <span class="review-value">${wizardState.machineTarget === "newworld" && !wizardState.romOverride ? "Read from your selected boot media" : escapeHtml(fileName(wizardState.romPath) || "—")}</span>
@@ -431,9 +448,6 @@ export function bindWizardEvents(recheckSystemDiskCapacity: () => Promise<void>)
   });
   document.getElementById("native-nvram")?.addEventListener("change", (event) => {
     wizardState.nativeNvram = (event.currentTarget as HTMLInputElement).checked;
-  });
-  document.querySelector("[data-wizard-advanced-targets]")?.addEventListener("toggle", (event) => {
-    wizardState.advancedTargetsOpen = (event.currentTarget as HTMLDetailsElement).open;
   });
 }
 

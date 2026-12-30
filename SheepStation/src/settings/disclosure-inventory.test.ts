@@ -169,6 +169,7 @@ describe("disclosure inventory", () => {
         "advanced:setting-disk-transfer-mode",
         "advanced:setting-system-architecture",
         "automation:setting-allow-mcp-automation",
+        "compatibility:setting-machine-capability",
         "compatibility:setting-sdlrender",
         "display:setting-dynamic_resize",
         "display:setting-frameskip",

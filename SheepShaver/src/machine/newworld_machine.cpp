@@ -2,14 +2,214 @@
 #include <string.h>
 
 #include "newworld_machine.h"
+#include "machine_profile.h"
 #include "device_state_codec.h"
 #include "../include/native_pointer_trace.h"
 #include "event_sched.h"
+
+#include <stdlib.h>
 
 static const uint32_t kSccCore99Base = 0xF3012000u;
 static const uint32_t kViaCore99Base = 0xF3016000u;
 static const uint32_t kMacioCore99Base = 0xF3000000u;
 static const uint32_t kMacioCore99Span = 0x00080000u;
+static const uint32_t kUniNorthCore99Base = 0xF8000000u;
+static const uint32_t kUniNorthCore99Span = 0x00001000u;
+
+// Clean-room Core99 UniNorth system controller register model (Big-Endian 32-bit,
+// per Linux arch/powerpc/include/asm/uninorth.h and CORE99-MACHINE-DESCRIPTION.md).
+// Bounded to the single-CPU Core99 contract (#329); CPU1 flags stay clear and
+// no AGP GART or host memory remap side effects are implied.
+static const uint32_t kUniNRegVersion     = 0x0000u;
+static const uint32_t kUniNRegClockCntl   = 0x0020u;
+static const uint32_t kUniNRegArbCtrl     = 0x0040u;
+static const uint32_t kUniNRegCpuNumber   = 0x0050u;
+static const uint32_t kUniNRegHwInitState = 0x0070u;
+
+struct Core99UniNorthState {
+	uint32_t regs[kUniNorthCore99Span / 4u];
+	uint64_t reads, writes;
+	uint64_t version_reads, clock_reads, clock_writes;
+	uint64_t arb_reads, arb_writes, cpu_num_reads;
+	uint64_t hwinit_reads, hwinit_writes, other_reads, other_writes;
+};
+
+struct Core99GpioWriteEvent {
+	uint8_t off;
+	uint8_t val;
+};
+
+struct Core99GpioStats {
+	uint64_t reads, writes;
+	uint64_t soft_reset_writes, tb_enable_writes, cpu_int_en_writes;
+	uint64_t levels_reads;
+	uint8_t last_soft_reset, last_tb_enable, last_cpu_int_en;
+	uint32_t trace_count;
+	Core99GpioWriteEvent trace[16];
+};
+
+static Core99UniNorthState s_uninorth;
+static Core99GpioStats s_core99_gpio_stats;
+static bool s_core99_report_registered = false;
+
+static void Core99UniNorthReset(Core99UniNorthState *u)
+{
+	memset(u, 0, sizeof(*u));
+	u->regs[kUniNRegVersion >> 2]     = 0x00000007u; // UNI_N_VERSION_10A
+	u->regs[kUniNRegClockCntl >> 2]   = 0x00000007u; // PCI | GMAC | FW clocks enabled
+	u->regs[kUniNRegHwInitState >> 2] = 0x00000002u; // UNI_N_HWINIT_STATE_RUNNING (CPU0)
+	// UNI_N_CPU_NUMBER (+0x50) remains 0 (CPU 0).
+}
+
+static uint64_t Core99UniNorthRead(void *opaque, uint32_t addr, unsigned size)
+{
+	Core99UniNorthState *u = static_cast<Core99UniNorthState *>(opaque);
+	if (!u || addr < kUniNorthCore99Base)
+		return 0;
+	const uint32_t off = addr - kUniNorthCore99Base;
+	if (off >= kUniNorthCore99Span || (size != 1u && size != 2u && size != 4u))
+		return 0xFFFFFFFFu;
+	const uint32_t word_off = off & ~3u;
+	const uint32_t lane = off & 3u;
+	if (lane + size > 4u)
+		return 0xFFFFFFFFu;
+
+	__atomic_add_fetch(&u->reads, 1u, __ATOMIC_RELAXED);
+	switch (word_off) {
+	case kUniNRegVersion:     __atomic_add_fetch(&u->version_reads, 1u, __ATOMIC_RELAXED); break;
+	case kUniNRegClockCntl:   __atomic_add_fetch(&u->clock_reads, 1u, __ATOMIC_RELAXED); break;
+	case kUniNRegArbCtrl:     __atomic_add_fetch(&u->arb_reads, 1u, __ATOMIC_RELAXED); break;
+	case kUniNRegCpuNumber:   __atomic_add_fetch(&u->cpu_num_reads, 1u, __ATOMIC_RELAXED); break;
+	case kUniNRegHwInitState: __atomic_add_fetch(&u->hwinit_reads, 1u, __ATOMIC_RELAXED); break;
+	default:                  __atomic_add_fetch(&u->other_reads, 1u, __ATOMIC_RELAXED); break;
+	}
+
+	const uint32_t word = __atomic_load_n(&u->regs[word_off >> 2], __ATOMIC_RELAXED);
+	const unsigned shift = (4u - size - lane) * 8u;
+	const uint32_t mask = (size == 4u) ? 0xFFFFFFFFu : ((1u << (size * 8u)) - 1u);
+	return (word >> shift) & mask;
+}
+
+static void Core99UniNorthWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	Core99UniNorthState *u = static_cast<Core99UniNorthState *>(opaque);
+	if (!u || addr < kUniNorthCore99Base)
+		return;
+	const uint32_t off = addr - kUniNorthCore99Base;
+	if (off >= kUniNorthCore99Span || (size != 1u && size != 2u && size != 4u))
+		return;
+	const uint32_t word_off = off & ~3u;
+	const uint32_t lane = off & 3u;
+	if (lane + size > 4u)
+		return;
+
+	__atomic_add_fetch(&u->writes, 1u, __ATOMIC_RELAXED);
+	switch (word_off) {
+	case kUniNRegClockCntl:   __atomic_add_fetch(&u->clock_writes, 1u, __ATOMIC_RELAXED); break;
+	case kUniNRegArbCtrl:     __atomic_add_fetch(&u->arb_writes, 1u, __ATOMIC_RELAXED); break;
+	case kUniNRegHwInitState: __atomic_add_fetch(&u->hwinit_writes, 1u, __ATOMIC_RELAXED); break;
+	default:                  __atomic_add_fetch(&u->other_writes, 1u, __ATOMIC_RELAXED); break;
+	}
+
+	// Read-only hardware identity / CPU-index registers ignore guest writes.
+	if (word_off == kUniNRegVersion || word_off == kUniNRegCpuNumber)
+		return;
+
+	const unsigned shift = (4u - size - lane) * 8u;
+	const uint32_t field_mask = (size == 4u) ? 0xFFFFFFFFu : ((1u << (size * 8u)) - 1u);
+	uint32_t word = u->regs[word_off >> 2];
+	word = (word & ~(field_mask << shift)) | (((uint32_t)value & field_mask) << shift);
+	__atomic_store_n(&u->regs[word_off >> 2], word, __ATOMIC_RELAXED);
+}
+
+static MMIODevice s_uninorth_mmio = {
+	"uni-north", &s_uninorth, Core99UniNorthRead, Core99UniNorthWrite, NULL
+};
+
+static uint64_t Core99GPIORead(void *opaque, uint32_t addr, unsigned size)
+{
+	__atomic_add_fetch(&s_core99_gpio_stats.reads, 1u, __ATOMIC_RELAXED);
+	if (addr >= KEYLARGO_GPIO_BASE && addr - KEYLARGO_GPIO_BASE < 8u)
+		__atomic_add_fetch(&s_core99_gpio_stats.levels_reads, 1u, __ATOMIC_RELAXED);
+	return KeyLargoGPIORead(opaque, addr, size);
+}
+
+static void Core99GPIOWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	__atomic_add_fetch(&s_core99_gpio_stats.writes, 1u, __ATOMIC_RELAXED);
+	for (unsigned i = 0; i < size && i < 8u; ++i) {
+		const uint32_t a = addr + i;
+		if (a < KEYLARGO_GPIO_BASE)
+			continue;
+		const uint32_t macio_off = 0x50u + (a - KEYLARGO_GPIO_BASE);
+		const unsigned shift = (size > 1u) ? ((size - 1u - i) * 8u) : 0u;
+		const uint8_t b = (uint8_t)((value >> shift) & 0xffu);
+		if (macio_off == 0x5bu || macio_off == 0x5cu) {
+			__atomic_add_fetch(&s_core99_gpio_stats.soft_reset_writes, 1u, __ATOMIC_RELAXED);
+			__atomic_store_n(&s_core99_gpio_stats.last_soft_reset, b, __ATOMIC_RELAXED);
+		} else if (macio_off == 0x73u) {
+			__atomic_add_fetch(&s_core99_gpio_stats.tb_enable_writes, 1u, __ATOMIC_RELAXED);
+			__atomic_store_n(&s_core99_gpio_stats.last_tb_enable, b, __ATOMIC_RELAXED);
+		} else if (macio_off == 0x74u) {
+			__atomic_add_fetch(&s_core99_gpio_stats.cpu_int_en_writes, 1u, __ATOMIC_RELAXED);
+			__atomic_store_n(&s_core99_gpio_stats.last_cpu_int_en, b, __ATOMIC_RELAXED);
+		}
+		const uint32_t idx = __atomic_fetch_add(&s_core99_gpio_stats.trace_count, 1u, __ATOMIC_RELAXED);
+		if (idx < 16u) {
+			s_core99_gpio_stats.trace[idx].off = (uint8_t)macio_off;
+			s_core99_gpio_stats.trace[idx].val = b;
+		}
+	}
+	KeyLargoGPIOWrite(opaque, addr, size, value);
+}
+
+static void Core99G4AtexitReport(void)
+{
+	if (!MachineExperimentalCore99G4Enabled())
+		return;
+	fprintf(stderr,
+	        "[CORE99-UNIN] reads=%llu writes=%llu version_r=%llu "
+	        "clock_rw=%llu/%llu(0x%08x) arb_rw=%llu/%llu(0x%08x) "
+	        "cpu_num_r=%llu hwinit_rw=%llu/%llu(0x%08x) other_rw=%llu/%llu\n",
+	        (unsigned long long)__atomic_load_n(&s_uninorth.reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.writes, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.version_reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.clock_reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.clock_writes, __ATOMIC_RELAXED),
+	        __atomic_load_n(&s_uninorth.regs[kUniNRegClockCntl >> 2], __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.arb_reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.arb_writes, __ATOMIC_RELAXED),
+	        __atomic_load_n(&s_uninorth.regs[kUniNRegArbCtrl >> 2], __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.cpu_num_reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.hwinit_reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.hwinit_writes, __ATOMIC_RELAXED),
+	        __atomic_load_n(&s_uninorth.regs[kUniNRegHwInitState >> 2], __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.other_reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_uninorth.other_writes, __ATOMIC_RELAXED));
+	fprintf(stderr,
+	        "[CORE99-GPIO] reads=%llu writes=%llu soft_reset_w=%llu(0x%02x) "
+	        "tb_enable_w=%llu(0x%02x) cpu_int_en_w=%llu(0x%02x) levels_r=%llu",
+	        (unsigned long long)__atomic_load_n(&s_core99_gpio_stats.reads, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_core99_gpio_stats.writes, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_core99_gpio_stats.soft_reset_writes, __ATOMIC_RELAXED),
+	        (unsigned)__atomic_load_n(&s_core99_gpio_stats.last_soft_reset, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_core99_gpio_stats.tb_enable_writes, __ATOMIC_RELAXED),
+	        (unsigned)__atomic_load_n(&s_core99_gpio_stats.last_tb_enable, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_core99_gpio_stats.cpu_int_en_writes, __ATOMIC_RELAXED),
+	        (unsigned)__atomic_load_n(&s_core99_gpio_stats.last_cpu_int_en, __ATOMIC_RELAXED),
+	        (unsigned long long)__atomic_load_n(&s_core99_gpio_stats.levels_reads, __ATOMIC_RELAXED));
+	const uint32_t tc = __atomic_load_n(&s_core99_gpio_stats.trace_count, __ATOMIC_RELAXED);
+	const uint32_t shown = tc < 16u ? tc : 16u;
+	if (shown > 0u) {
+		fprintf(stderr, " writes_trace=");
+		for (uint32_t i = 0; i < shown; ++i)
+			fprintf(stderr, "%s0x%02x:0x%02x", i ? "," : "",
+			        (unsigned)s_core99_gpio_stats.trace[i].off,
+			        (unsigned)s_core99_gpio_stats.trace[i].val);
+	}
+	fprintf(stderr, "\n");
+	fflush(stderr);
+}
 static const uint64_t kDisplayVblCadenceNs = 16625000ull;
 static const uint64_t kAwacsServiceCadenceNs = AWACS_SERVICE_MS * 1000000ull;
 static const uint64_t kUsbHidCadenceNs = 100000000ull;
@@ -1343,15 +1543,26 @@ bool NewWorldMachine::RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config)
 		return false;
 	core_mmio_registration_attempted_ = true;
 
+	const bool core99_g4 = MachineExperimentalCore99G4Enabled();
 	macio_mmio_ = MMIODevice{ "macio-stub", config.macio_opaque,
 	                          config.macio_read, config.macio_write, NULL };
 	scc_mmio_ = MMIODevice{ "scc8530", &scc_, SCCRead, SCCWrite,
 	                       SCCReadIsIdle };
 	via_mmio_ = MMIODevice{ "via6522", &via_, VIARead, VIAWrite, NULL };
-	gpio_mmio_ = MMIODevice{ "keylargo-gpio", &gpio_, KeyLargoGPIORead,
-	                         KeyLargoGPIOWrite, NULL };
+	gpio_mmio_ = MMIODevice{ "keylargo-gpio", &gpio_,
+	                         core99_g4 ? Core99GPIORead : KeyLargoGPIORead,
+	                         core99_g4 ? Core99GPIOWrite : KeyLargoGPIOWrite, NULL };
 	openpic_mmio_ = MMIODevice{ "openpic", &openpic_, config.openpic_read,
 	                           config.openpic_write, NULL };
+
+	if (core99_g4) {
+		Core99UniNorthReset(&s_uninorth);
+		memset(&s_core99_gpio_stats, 0, sizeof(s_core99_gpio_stats));
+		if (!s_core99_report_registered) {
+			s_core99_report_registered = true;
+			atexit(Core99G4AtexitReport);
+		}
+	}
 
 	/* Register the broad MacIO container first. Its child regions intentionally
 	 * overlap it; MMIOBus resolves the most-specific region, so reversing this
@@ -1363,9 +1574,17 @@ bool NewWorldMachine::RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config)
 	                              MMIO_TRAPPED, &scc_mmio_) &&
 	       config.register_region(kViaCore99Base, 0x2000u,
 	                              MMIO_TRAPPED, &via_mmio_) &&
-	       (!core_config_.use_pmu ||
+	       (!(core_config_.use_pmu || core99_g4) ||
 	        config.register_region(KEYLARGO_GPIO_BASE, KEYLARGO_GPIO_SPAN,
 	                               MMIO_TRAPPED, &gpio_mmio_)) &&
+	       (!core99_g4 ||
+	        /* Sparse ceiling note: MMIO_MAX_SPARSE is 4 (mirrored in
+	         * kpx_cpu/src/cpu/vm.hpp). ATI BAR2 + ATI BAR1 IO + GMAC consume 3
+	         * slots, so UniNorth uses the 4th; incompatible with
+	         * NS_NVRAM_NATIVE_WIRE=1 (which reserves a sparse slot at 0xff004000)
+	         * until MMIO_MAX_SPARSE is raised in a dedicated kpx_cpu/ change. */
+	        config.register_region(kUniNorthCore99Base, kUniNorthCore99Span,
+	                               MMIO_TRAPPED_SPARSE, &s_uninorth_mmio)) &&
 	       (!core_openpic_enabled_ ||
 	        config.register_region(OPENPIC_CORE99_BASE, OPENPIC_REGION_SPAN,
 	                               MMIO_TRAPPED, &openpic_mmio_));
@@ -1826,6 +2045,8 @@ void NewWorldMachine::ResetConfiguredCore(bool preserve_cuda_pram,
 	CudaReset(&cuda_, c.cuda_now_mac, c.cuda_clock_opaque);
 	PmuReset(&pmu_, c.cuda_now_mac, c.cuda_clock_opaque);
 	KeyLargoGPIOReset(&gpio_, KEYLARGO_GPIO_BASE);
+	if (MachineExperimentalCore99G4Enabled())
+		Core99UniNorthReset(&s_uninorth);
 	if (preserve_cuda_pram) {
 		memcpy(cuda_.pram, pram, sizeof(pram));
 		memcpy(pmu_.pram, pmu_pram, sizeof(pmu_pram));

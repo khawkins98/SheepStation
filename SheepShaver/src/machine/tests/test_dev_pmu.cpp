@@ -516,6 +516,37 @@ int main()
 		CHECK(p.cmd_state == PMU_STATE_IDLE);
 	}
 
+	/* Core99 CPU / timebase / interrupt GPIO offsets + multi-byte BE reads/writes. */
+	KeyLargoGPIOReset(&gpio, KEYLARGO_GPIO_BASE);
+	gpio.levels[0] = 0x12u; gpio.levels[1] = 0x34u;
+	gpio.levels[2] = 0x56u; gpio.levels[3] = 0x78u;
+	CHECK(KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE, 4) == 0x12345678u);
+	KeyLargoGPIOWrite(&gpio, KEYLARGO_GPIO_BASE + 0x0bu, 1, KEYLARGO_GPIO_OUT_ENABLE); /* 0x5b */
+	CHECK((KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE + 0x0bu, 1) & KEYLARGO_GPIO_IN_DATA) == 0);
+	KeyLargoGPIOWrite(&gpio, KEYLARGO_GPIO_BASE + 0x23u, 1, KEYLARGO_GPIO_OUT_ENABLE | KEYLARGO_GPIO_OUT_DATA); /* 0x73 */
+	CHECK((KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE + 0x23u, 1) & KEYLARGO_GPIO_IN_DATA) != 0);
+	KeyLargoGPIOWrite(&gpio, KEYLARGO_GPIO_BASE + 0x24u, 1, KEYLARGO_GPIO_OUT_ENABLE); /* 0x74 */
+	CHECK((KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE + 0x24u, 1) & KEYLARGO_GPIO_IN_DATA) == 0);
+	/* Multi-byte BE write + readback across GPIO registers (0x78..0x7b, off=0x28..0x2b). */
+	KeyLargoGPIOWrite(&gpio, KEYLARGO_GPIO_BASE + 0x28u, 4,
+	                  ((uint64_t)(KEYLARGO_GPIO_OUT_ENABLE | KEYLARGO_GPIO_OUT_DATA) << 24) |
+	                  ((uint64_t)KEYLARGO_GPIO_OUT_ENABLE << 16) |
+	                  ((uint64_t)0x04u << 8) | 0x05u);
+	CHECK(KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE + 0x28u, 4) ==
+	      ((uint64_t)(KEYLARGO_GPIO_OUT_ENABLE | KEYLARGO_GPIO_OUT_DATA | KEYLARGO_GPIO_IN_DATA) << 24) |
+	      ((uint64_t)KEYLARGO_GPIO_OUT_ENABLE << 16) |
+	      ((uint64_t)(0x04u | KEYLARGO_GPIO_IN_DATA) << 8) |
+	      (0x05u | KEYLARGO_GPIO_IN_DATA));
+	KeyLargoGPIOWrite(&gpio, KEYLARGO_GPIO_BASE + 0x28u, 2,
+	                  ((uint64_t)KEYLARGO_GPIO_OUT_ENABLE << 8) |
+	                  (KEYLARGO_GPIO_OUT_ENABLE | KEYLARGO_GPIO_OUT_DATA));
+	CHECK(KeyLargoGPIORead(&gpio, KEYLARGO_GPIO_BASE + 0x28u, 2) ==
+	      (((uint64_t)KEYLARGO_GPIO_OUT_ENABLE << 8) |
+	       (KEYLARGO_GPIO_OUT_ENABLE | KEYLARGO_GPIO_OUT_DATA | KEYLARGO_GPIO_IN_DATA)));
+	/* Overflow guard when reading/writing near UINT32_MAX with base=0. */
+	CHECK(KeyLargoGPIORead(&gpio, 0xFFFFFFFCu, 8) == 0u);
+	KeyLargoGPIOWrite(&gpio, 0xFFFFFFFCu, 8, 0x1122334455667788ULL);
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }

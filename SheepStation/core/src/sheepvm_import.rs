@@ -767,6 +767,7 @@ mod tests {
                 native_nvram: None,
                 sheepssl: None,
                 machine_type: None,
+                machine_capability: None,
             })
             .unwrap();
             let foreign_disk = lib.join(&existing.id).join("owned.dsk");
@@ -856,6 +857,7 @@ mod tests {
                 native_nvram: None,
                 sheepssl: None,
                 machine_type: None,
+                machine_capability: None,
             })
             .unwrap();
             let existing_dir = lib.join(&existing.id);

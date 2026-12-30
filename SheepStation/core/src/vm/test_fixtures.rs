@@ -32,6 +32,7 @@ pub fn sample_request() -> CreateVmRequest {
         native_nvram: None,
         sheepssl: None,
         machine_type: None,
+        machine_capability: None,
     }
 }
 

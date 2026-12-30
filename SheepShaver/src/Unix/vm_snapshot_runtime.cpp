@@ -1267,6 +1267,8 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail(reason);
 	if (OpenGLSpikeEnabled())
 		return fail("Hosted OpenGL is enabled. Turn it off before saving a session.");
+	if (MachineExperimentalCore99G4Enabled())
+		return fail("Experimental single-CPU Core99 G4 topology is enabled. Turn it off before saving a session.");
 	if (MachineExperimentalTauEnabled())
 		return fail("Experimental PowerPC 7400 TAU is enabled. Turn it off before saving a session.");
 #endif
@@ -1709,6 +1711,11 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 		fflush(stderr);
 		return false;
 	}
+	if (MachineExperimentalCore99G4Enabled()) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Experimental single-CPU Core99 G4 topology is enabled. Turn it off before restoring a session.\n");
+		fflush(stderr);
+		return false;
+	}
 	if (MachineExperimentalTauEnabled()) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Experimental PowerPC 7400 TAU is enabled. Turn it off before restoring a session.\n");
 		fflush(stderr);
@@ -1869,6 +1876,11 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 	if (!g_cfg.restoring)
 		return true;
 #if EMULATED_PPC
+	if (MachineExperimentalCore99G4Enabled()) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Experimental single-CPU Core99 G4 topology is enabled. Turn it off before restoring a session.\n");
+		fflush(stderr);
+		return false;
+	}
 	if (MachineExperimentalTauEnabled()) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Experimental PowerPC 7400 TAU is enabled. Turn it off before restoring a session.\n");
 		fflush(stderr);

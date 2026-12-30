@@ -48,13 +48,8 @@ void KeyLargoGPIOSetExtInt1(KeyLargoGPIO *g, bool asserted)
 		g->irq_fn(g->irq_opaque, asserted);
 }
 
-uint64_t KeyLargoGPIORead(void *opaque, uint32_t addr, unsigned size)
+static uint8_t read_gpio_byte(const KeyLargoGPIO *g, uint32_t off)
 {
-	KeyLargoGPIO *g = (KeyLargoGPIO *)opaque;
-	(void)size;
-	if (!g || addr < g->base)
-		return 0;
-	const uint32_t off = addr - g->base;
 	if (off < 8u)
 		return g->levels[off];
 	if (off - 8u < 36u)
@@ -62,26 +57,57 @@ uint64_t KeyLargoGPIORead(void *opaque, uint32_t addr, unsigned size)
 	return 0;
 }
 
-void KeyLargoGPIOWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+static void write_gpio_byte(KeyLargoGPIO *g, uint32_t off, uint8_t val)
 {
-	KeyLargoGPIO *g = (KeyLargoGPIO *)opaque;
-	(void)size;
-	if (!g || addr < g->base)
-		return;
-	const uint32_t off = addr - g->base;
 	if (off < 8u)
 		return;
 	const uint32_t idx = off - 8u;
 	if (idx >= 36u)
 		return;
 
-	uint8_t b = (uint8_t)(value & ~KEYLARGO_GPIO_IN_DATA);
+	uint8_t b = (uint8_t)(val & ~KEYLARGO_GPIO_IN_DATA);
 	uint8_t ibit = 0;
 	if (b & KEYLARGO_GPIO_OUT_ENABLE)
 		ibit = (uint8_t)((b & KEYLARGO_GPIO_OUT_DATA) << 1);
 	else
 		ibit = g->gpio_regs[idx] & KEYLARGO_GPIO_IN_DATA;
 	g->gpio_regs[idx] = (uint8_t)(b | ibit);
+}
+
+uint64_t KeyLargoGPIORead(void *opaque, uint32_t addr, unsigned size)
+{
+	KeyLargoGPIO *g = (KeyLargoGPIO *)opaque;
+	if (!g || addr < g->base || size == 0u || size > 8u)
+		return 0;
+	const uint32_t off = addr - g->base;
+	if (size == 1u)
+		return read_gpio_byte(g, off);
+	uint64_t v = 0;
+	for (unsigned i = 0; i < size; ++i) {
+		const uint64_t byte_off = (uint64_t)off + i;
+		const uint8_t b = (byte_off < 44u) ? read_gpio_byte(g, (uint32_t)byte_off) : 0u;
+		v = (v << 8) | b;
+	}
+	return v;
+}
+
+void KeyLargoGPIOWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	KeyLargoGPIO *g = (KeyLargoGPIO *)opaque;
+	if (!g || addr < g->base || size == 0u || size > 8u)
+		return;
+	const uint32_t off = addr - g->base;
+	if (size == 1u) {
+		write_gpio_byte(g, off, (uint8_t)value);
+		return;
+	}
+	for (unsigned i = 0; i < size; ++i) {
+		const uint64_t byte_off = (uint64_t)off + i;
+		if (byte_off < 44u) {
+			const unsigned shift = (size - 1u - i) * 8u;
+			write_gpio_byte(g, (uint32_t)byte_off, (uint8_t)((value >> shift) & 0xffu));
+		}
+	}
 }
 
 static const uint32_t kKeyLargoGpioStateTag = 0x4F495047u; /* "GPIO" */

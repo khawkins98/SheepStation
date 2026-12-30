@@ -1729,5 +1729,109 @@ int main()
 	test_mmio_registration_contract();
 	test_mmio_registration(machine);
 
+	// #329: single-CPU Core99 G4 desktop UniNorth + KeyLargo GPIO registration.
+	{
+		// 1. Faithful + lab switch keeps UniNorth and desktop GPIO unmapped.
+		setenv("NS_MACHINE", "newworld", 1);
+		setenv("NS_MACHINE_CAPABILITY", "faithful", 1);
+		setenv("NS_EXPERIMENTAL_CORE99_G4", "1", 1);
+		MMIOBusReset();
+		NewWorldMachine f_m;
+		assert(f_m.ConfigureCore(core_config()));
+		assert(f_m.RegisterCoreMMIO(core_mmio_config(MMIOBusRegister)));
+		MMIOBusActivate();
+		assert(MMIOBusLookup(0xF8000000u) < 0);
+		assert(MMIOBusRead(KEYLARGO_GPIO_BASE + 0x0bu, 1) == 0x5au);
+
+		// 2. Enhanced + lab switch registers UniNorth (sparse) and KeyLargo GPIO.
+		setenv("NS_MACHINE_CAPABILITY", "enhanced", 1);
+		MMIOBusReset();
+		NewWorldMachine c99_m;
+		assert(c99_m.ConfigureCore(core_config()));
+		assert(c99_m.RegisterCoreMMIO(core_mmio_config(MMIOBusRegister)));
+		MMIOBusActivate();
+
+		assert(MMIOBusLookup(0xF8000000u) >= 0);
+		assert(MMIOBusLookup(KEYLARGO_GPIO_BASE + 0x0bu) >= 0);
+		assert(MMIOBusRead(0xF8000000u, 4) == 7u);       // UNI_N_VERSION
+		MMIOBusWrite(0xF8000000u, 4, 0x12345678u);       // RO version ignored
+		assert(MMIOBusRead(0xF8000000u, 4) == 7u);
+		assert((MMIOBusRead(0xF8000020u, 4) & 2u) != 0); // UNI_N_CLOCK_CNTL_GMAC
+		assert(MMIOBusRead(0xF8000050u, 4) == 0u);       // UNI_N_CPU_NUMBER = 0
+		MMIOBusWrite(0xF8000050u, 4, 1u);
+		assert(MMIOBusRead(0xF8000050u, 4) == 0u);       // RO CPU number stays 0
+		assert(MMIOBusRead(0xF8000070u, 4) == 2u);       // UNI_N_HWINIT_STATE_RUNNING
+		MMIOBusWrite(0xF8000040u, 4, 0x00180000u);       // UNI_N_ARB_CTRL RW
+		assert(MMIOBusRead(0xF8000040u, 4) == 0x00180000u);
+
+		// Sub-word (1/2-byte) BE lanes, unaligned cross-word rejection, and 8-byte rejection.
+		assert(MMIOBusRead(0xF8000043u, 1) == 0x00u);
+		assert(MMIOBusRead(0xF8000041u, 1) == 0x18u);
+		assert(MMIOBusRead(0xF8000040u, 2) == 0x0018u);
+		MMIOBusWrite(0xF8000042u, 2, 0xBEEFu);
+		assert(MMIOBusRead(0xF8000040u, 4) == 0x0018BEEFu);
+		MMIOBusWrite(0xF8000043u, 1, 0xAAu);
+		assert(MMIOBusRead(0xF8000040u, 4) == 0x0018BEAAu);
+		assert(MMIOBusRead(0xF8000043u, 2) == 0xFFFFFFFFu); // crosses 32-bit boundary
+		MMIOBusWrite(0xF8000043u, 2, 0x1122u);
+		assert(MMIOBusRead(0xF8000040u, 4) == 0x0018BEAAu);
+		assert(MMIOBusRead(0xF8000040u, 8) == 0xFFFFFFFFu); // size=8 rejected
+		MMIOBusWrite(0xF8000040u, 8, 0x0102030405060708ULL);
+		assert(MMIOBusRead(0xF8000040u, 4) == 0x0018BEAAu);
+
+		// KeyLargo CPU soft-reset (0x5b), timebase-enable (0x73), cpu-int-enable (0x74).
+		MMIOBusWrite(0xF300005bu, 1, KEYLARGO_GPIO_OUT_ENABLE);
+		assert((MMIOBusRead(0xF300005bu, 1) & KEYLARGO_GPIO_IN_DATA) == 0);
+		MMIOBusWrite(0xF3000073u, 1, KEYLARGO_GPIO_OUT_ENABLE | KEYLARGO_GPIO_OUT_DATA);
+		assert((MMIOBusRead(0xF3000073u, 1) & KEYLARGO_GPIO_IN_DATA) != 0);
+		MMIOBusWrite(0xF3000074u, 1, KEYLARGO_GPIO_OUT_ENABLE);
+		assert((MMIOBusRead(0xF3000074u, 1) & KEYLARGO_GPIO_IN_DATA) == 0);
+
+		c99_m.ResetCoreCold();
+		assert(MMIOBusRead(0xF8000040u, 4) == 0u);
+		assert(MMIOBusRead(0xF8000070u, 4) == 2u);
+		MMIOBusReset();
+
+		// 3. Full sparse-slot composition with ATI BAR2 + ATI BAR1 IO + GMAC (3 slots):
+		//    Core99 UniNorth fills the 4th slot so NVRAM MMIOBusReserveSparse fails;
+		//    with NS_NVRAM_NATIVE_WIRE=1 Core99 is forced off and NVRAM reserve succeeds.
+		MMIODevice sparse_stub = { "stub", NULL,
+			[](void *, uint32_t, unsigned) -> uint64_t { return 0; },
+			[](void *, uint32_t, unsigned, uint64_t) {}, NULL };
+		{
+			setenv("NS_MACHINE", "newworld", 1);
+			setenv("NS_MACHINE_CAPABILITY", "enhanced", 1);
+			setenv("NS_EXPERIMENTAL_CORE99_G4", "1", 1);
+			unsetenv("NS_NVRAM_NATIVE_WIRE");
+			MMIOBusReset();
+			NewWorldMachine sp_m;
+			assert(sp_m.ConfigureCore(core_config()));
+			assert(sp_m.RegisterCoreMMIO(core_mmio_config(MMIOBusRegister)));
+			assert(MMIOBusRegister(0x82000000u, 0x2000000u, MMIO_TRAPPED_SPARSE, &sparse_stub));
+			assert(MMIOBusRegister(0x83000000u, 0x100u, MMIO_TRAPPED_SPARSE, &sparse_stub));
+			assert(MMIOBusRegister(0x8A000000u, 0x200000u, MMIO_TRAPPED_SPARSE, &sparse_stub));
+			assert(MMIOBusReserveSparse(0xff004000u, 0x4000u, &sparse_stub) < 0);
+			MMIOBusReset();
+		}
+		{
+			setenv("NS_NVRAM_NATIVE_WIRE", "1", 1);
+			MMIOBusReset();
+			NewWorldMachine nw_m;
+			assert(nw_m.ConfigureCore(core_config()));
+			assert(nw_m.RegisterCoreMMIO(core_mmio_config(MMIOBusRegister)));
+			assert(MMIOBusLookup(0xF8000000u) < 0);
+			assert(MMIOBusRegister(0x82000000u, 0x2000000u, MMIO_TRAPPED_SPARSE, &sparse_stub));
+			assert(MMIOBusRegister(0x83000000u, 0x100u, MMIO_TRAPPED_SPARSE, &sparse_stub));
+			assert(MMIOBusRegister(0x8A000000u, 0x200000u, MMIO_TRAPPED_SPARSE, &sparse_stub));
+			assert(MMIOBusReserveSparse(0xff004000u, 0x4000u, &sparse_stub) >= 0);
+			MMIOBusReset();
+		}
+
+		unsetenv("NS_NVRAM_NATIVE_WIRE");
+		unsetenv("NS_MACHINE");
+		unsetenv("NS_MACHINE_CAPABILITY");
+		unsetenv("NS_EXPERIMENTAL_CORE99_G4");
+	}
+
 	return 0;
 }

@@ -7,6 +7,7 @@ import {
   changeSoftwareDisc,
   refreshGuestToolsStatus,
   refreshHostMediaDevices,
+  refreshMachineCapabilityStatus,
   refreshMachineTypeStatus,
   writableVolumesFor,
 } from "../library/media-modals.ts";
@@ -24,6 +25,11 @@ import {
   withoutGuestVmPair,
 } from "../settings/guest-vm-choice.ts";
 import { hardwareSummary, renderHardwarePage, unclassicSummary } from "../settings/hardware-pages.ts";
+import {
+  currentMachineCapability,
+  evaluateCapabilitySnapshotGuard,
+  type MachineCapabilitySetting,
+} from "../settings/machine-capability.ts";
 import { renderMacSettingsPanel } from "../settings/mac-settings-panel.ts";
 import { getPref, loadVmPrefs, prefsLoadedFor, setPrefsLoadedFor } from "../settings/prefs-cache.ts";
 import { bindRuntimeToggles } from "../settings/runtime-toggle.ts";
@@ -55,7 +61,7 @@ import {
 } from "../shared/debug-env.ts";
 import { escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
-import type { DiskBackup, EmulatorStatus, VmProfile } from "../shared/ipc-types.ts";
+import type { DiskBackup, EmulatorStatus, SnapshotSummary, VmProfile } from "../shared/ipc-types.ts";
 import { openModal } from "../shared/modal-shell.ts";
 import { NATIVE_NVRAM_CONFIRM, NATIVE_NVRAM_RESET_CONFIRM, nativeNvramConfirmFor, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
 import { pickFile } from "../shared/pick-file.ts";
@@ -192,10 +198,24 @@ export function ensurePrefsLoaded(): void {
   }
 }
 
+export async function refreshSnapshotsForSettings(vmId: string, rerender = true): Promise<SnapshotSummary[]> {
+  const list = await invoke<SnapshotSummary[]>("list_vm_snapshots", { id: vmId });
+  const prev = store.snapshotsByVm.get(vmId);
+  const wasLoaded = store.snapshotsLoadedForVm.has(vmId);
+  store.snapshotsByVm.set(vmId, list);
+  store.snapshotsLoadedForVm.add(vmId);
+  if (rerender && store.selectedVmId === vmId && (!wasLoaded || JSON.stringify(prev) !== JSON.stringify(list))) {
+    store.requestRender();
+  }
+  return list;
+}
+
 export function renderSettings(): string {
   const vm = store.vms.find((candidate) => candidate.id === store.selectedVmId);
   if (vm && !store.guestToolsStatusByVm.has(vm.id)) void refreshGuestToolsStatus(vm.id);
   if (vm && !store.machineTypeStatusByVm.has(vm.id)) void refreshMachineTypeStatus(vm.id);
+  if (vm && !store.machineCapabilityStatusByVm.has(vm.id)) void refreshMachineCapabilityStatus(vm.id);
+  if (vm && !store.snapshotsLoadedForVm.has(vm.id)) void refreshSnapshotsForSettings(vm.id).catch(() => {});
   if (vm && !store.vmPoliciesByVm.has(vm.id)) void store.refreshVmPolicies(vm.id);
   if (
     !store.hostMediaDevicesLoading
@@ -245,6 +265,7 @@ export function renderSettings(): string {
         defaultPrinterDir: store.engineStatus?.defaultPrinterDir,
         guestTools: store.guestToolsStatusByVm.get(vm.id) ?? null,
         machineType: store.machineTypeStatusByVm.get(vm.id) ?? null,
+        machineCapability: store.machineCapabilityStatusByVm.get(vm.id) ?? null,
         hostMediaDevices: store.hostMediaDevicesSnapshot,
         unclassicRuntimeAvailable: runtimeAvailable,
         unclassicDiskAttached: store.unclassicDiskAttachedVmIds.has(vm.id),
@@ -370,6 +391,65 @@ export async function applyMachineTypeSetting(select: HTMLSelectElement, vmId: s
   store.requestRender();
 }
 
+export async function applyMachineCapabilitySetting(select: HTMLSelectElement, vmId: string): Promise<void> {
+  const vm = store.vms.find((candidate) => candidate.id === vmId);
+  if (!vm) return;
+  if (store.runningVmIds.has(vmId) || store.pendingStarts.has(vmId)) {
+    showToast("Shut down this Mac before changing its capability profile.", "error", 6000);
+    store.requestRender();
+    return;
+  }
+  const requested: MachineCapabilitySetting = select.value === "enhanced" ? "enhanced" : "faithful";
+  if (requested === currentMachineCapability(vm)) {
+    return;
+  }
+  if (!store.snapshotsLoadedForVm.has(vmId)) {
+    try {
+      await refreshSnapshotsForSettings(vmId, false);
+    } catch (err) {
+      showToast(`Could not inspect saved snapshots before changing capability: ${errorMessage(err)}`, "error", 6000);
+      store.requestRender();
+      return;
+    }
+  }
+  const guard = evaluateCapabilitySnapshotGuard(store.snapshotsByVm.get(vmId) ?? []);
+  if (!guard.allowed) {
+    showToast(guard.reason, "error", 8000);
+    store.requestRender();
+    return;
+  }
+  if (guard.requiresConfirmation) {
+    const noun = guard.savedSnapshotCount === 1 ? "snapshot" : "snapshots";
+    const confirmed = await askConfirm({
+      id: "machine-capability-snapshot-confirm",
+      title: requested === "faithful" ? "Switch to Faithful Mode?" : "Switch to Enhanced Mode?",
+      body: `<p>This Mac has ${guard.savedSnapshotCount} saved ${noun}. Cross-capability snapshot restore is refused, so snapshots created under one capability profile cannot be restored while the other is active.</p><p class="ss-text-muted">Your saved snapshots and guest files will be kept untouched.</p>`,
+      confirmLabel: requested === "faithful" ? "Switch to Faithful" : "Switch to Enhanced",
+      cancelLabel: "Keep Current",
+      opener: select,
+      busy: () => null,
+    });
+    if (!confirmed) {
+      store.requestRender();
+      return;
+    }
+  }
+  store.pendingConfigurationSaveCount++;
+  try {
+    await invoke("update_vm_setting", { id: vmId, key: "machine_capability", value: requested });
+    store.vms = await store.hooks.loadVms();
+    await refreshMachineCapabilityStatus(vmId, false);
+    await store.refreshVmPolicies(vmId, false);
+    await emit("vm-updated", { id: vmId });
+    showToast("Saved", "success", 1600);
+  } catch (err) {
+    showToast(`Could not save capability profile: ${errorMessage(err)}`, "error", 6000);
+  } finally {
+    finishConfigurationSave();
+  }
+  store.requestRender();
+}
+
 export async function applySystemArchitectureSetting(select: HTMLSelectElement, vmId: string): Promise<void> {
   const vm = store.vms.find((candidate) => candidate.id === vmId);
   if (!vm) return;
@@ -389,6 +469,7 @@ export async function applySystemArchitectureSetting(select: HTMLSelectElement, 
     try {
       await invoke("update_vm_setting", { id: vmId, key: "system_architecture", value });
       store.vms = await store.hooks.loadVms();
+      await refreshMachineCapabilityStatus(vmId, false);
       await store.refreshVmPolicies(vmId, false);
       await emit("vm-updated", { id: vmId });
       showToast("Saved", "success", 1600);
@@ -494,6 +575,9 @@ export function bindSettingsInputEvents(): void {
   });
   document.getElementById("setting-machine-type")?.addEventListener("change", (ev) => {
     if (store.selectedVmId) void applyMachineTypeSetting(ev.currentTarget as HTMLSelectElement, store.selectedVmId);
+  });
+  document.getElementById("setting-machine-capability")?.addEventListener("change", (ev) => {
+    if (store.selectedVmId) void applyMachineCapabilitySetting(ev.currentTarget as HTMLSelectElement, store.selectedVmId);
   });
 
   const mouseGrabScaleInput = document.getElementById("setting-mousegrabscale") as HTMLInputElement | null;

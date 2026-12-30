@@ -236,6 +236,7 @@ export interface CreateVmRequest {
   nativeNvram?: boolean | null;
   sheepssl?: string | null;
   machineType?: string | null;
+  machineCapability?: "faithful" | "enhanced" | null;
 }
 
 export interface SystemDiskPreformatCheck {
@@ -1022,6 +1023,7 @@ export interface IpcCommandMap {
   create_vm: { args: { request: CreateVmRequest }; result: VmProfile };
   delete_vm: { args: { id: string }; result: void };
   duplicate_vm: { args: { id: string; newName: string }; result: VmProfile };
+  clone_and_upgrade_vm: { args: { id: string; newName: string }; result: VmProfile };
   create_spare_mac: { args: { id: string; newName?: string | null }; result: VmProfile };
   spare_mac_has_changes: { args: { id: string }; result: boolean };
   discard_spare_mac: { args: { id: string; confirmed: boolean }; result: boolean };

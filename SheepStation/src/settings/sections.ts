@@ -25,6 +25,7 @@ import type {
   DiskBackup,
   GuestVmRuntimeStatus,
   HostMediaDevicesSnapshot,
+  MachineCapabilityStatus,
   MachineTypeStatus,
   McpControlStatus,
   VmPoliciesDto,
@@ -131,6 +132,8 @@ export interface SettingsRenderContext {
   guestTools?: GuestToolsStatus | null;
   /** Resolved Machine type state (`configured`, `effectiveNextStart`, `runningAs`). */
   machineType?: MachineTypeStatus | null;
+  /** Resolved Machine capability state (`configured`, `effectiveNextStart`, `runningAs`). */
+  machineCapability?: MachineCapabilityStatus | null;
   /** Whether the managed UnClassic Linux Runtime is installed and valid on this host. */
   unclassicRuntimeAvailable?: boolean | null;
   /** Whether the UnClassic volume currently holds ATA device 1 during this run. */

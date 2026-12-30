@@ -855,6 +855,11 @@ pub struct CreateVmRequest {
     /// `auto` on NewWorld and `None` (desktop) on OldWorld.
     #[serde(default)]
     pub machine_type: Option<String>,
+    /// Per-Mac capability profile (`faithful` | `enhanced`, #360).
+    /// Absent/null defaults to `None` (`faithful`). Forced to `None` for
+    /// Old World, Mac OS 9.2.1, or any profile ineligible for `enhanced`.
+    #[serde(default)]
+    pub machine_capability: Option<String>,
 }
 
 pub(crate) fn default_machine_target() -> String {    "oldworld".to_string()
@@ -2234,6 +2239,15 @@ pub fn create_profile_with_installer(
     if let Some(choice) = req.sheepssl.as_deref() {
         parse_sheepssl_choice(choice)?;
     }
+    let requested_capability = match req.machine_capability.as_deref() {
+        Some(val) => crate::machine_capability::parse_setting(val)?,
+        None => None,
+    };
+    let machine_capability = if req.machine_target == "newworld" && req.os_target == "macos922" {
+        requested_capability
+    } else {
+        None
+    };
     // Fail before copying gigabytes. save_manifest_checked would refuse at the end anyway and the
     // bundle would be rolled back, but a damaged library is exactly when the user is most likely
     // to be told "create a Mac" -- so say no while it is still cheap.
@@ -2455,6 +2469,9 @@ pub fn create_profile_with_installer(
         if uses_native_storage {
             pf.set("nocdrom", "true");
         }
+        if let Some(cap) = machine_capability.as_deref() {
+            pf.set(crate::machine_capability::PREF_KEY, cap);
+        }
         prefs = pf.serialize();
     }
 
@@ -2566,7 +2583,7 @@ pub fn create_profile_with_installer(
         guest_virtual_memory: None,
         system_architecture: None,
         machine_type,
-        machine_capability: None,
+        machine_capability,
         newclassic_snapshot: None,
         description: None,
         created_at: Some(now_timestamp()),
@@ -2953,6 +2970,14 @@ pub fn set_machine_capability(id: &str, value: Option<String>) -> Result<(), Str
         }
     }
     let previous_cap = profile.machine_capability.clone();
+    if normalized != previous_cap
+        && crate::snapshots::has_suspended_snapshot(&crate::snapshots::snapshots_root(&vm_dir_for(id)))?
+    {
+        return Err(
+            "Resume and shut down this Mac, or delete its Suspended snapshot, before changing its capability profile."
+                .to_string(),
+        );
+    }
     let mut updated = profile;
     updated.machine_capability = normalized.clone();
     // Load and prepare the prefs update before committing `vms.json`, then roll
@@ -3638,9 +3663,78 @@ pub fn rename_profile(id: &str, new_name: &str) -> Result<(), String> {
 }
 
 pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> {
+    clone_bundle_profile(id, new_name, false)
+}
+
+/// Clone a stopped, settled Mac OS 9.2.2 Mac into a new independent copy opted into
+/// `enhanced` capability (`SheepStation OS 9.3`), leaving the original Mac untouched as a
+/// backup (#360). Refuses disposable, suspended, Old World, New Classic, and non-9.2.2 Macs.
+pub fn clone_and_upgrade_profile(id: &str, new_name: &str) -> Result<VmProfile, String> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err("Mac name cannot be empty.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Mac name cannot contain control characters.".to_string());
+    }
+    clone_bundle_profile(id, trimmed, true)
+}
+
+fn clone_bundle_profile(
+    id: &str,
+    new_name: &str,
+    upgrade_to_enhanced: bool,
+) -> Result<VmProfile, String> {
     let _lock = lock_storage(id)?;
     settle_disks_for_duplicate(id)?;
     let source = get_profile(id)?;
+    let source_dir = vm_library_dir().join(id);
+    if upgrade_to_enhanced {
+        if source.disposable {
+            return Err("A disposable Spare Mac cannot be cloned and upgraded to OS 9.3.".to_string());
+        }
+        if let Some(reason) = crate::machine_capability::unavailable_reason(&source) {
+            return Err(reason.to_string());
+        }
+        if crate::machine_capability::effective(&source) == crate::machine_capability::ENHANCED {
+            return Err(
+                "This Mac is already configured for SheepStation OS 9.3 (enhanced).".to_string(),
+            );
+        }
+        if !source.is_native_separate_newworld() {
+            return Err(
+                "Clone & Upgrade to OS 9.3 requires a Mac with its own standalone NewWorld system disk."
+                    .to_string(),
+            );
+        }
+        if source.newworld_boot_role.as_deref() == Some(NEWWORLD_BOOT_TARGET_FAILED) {
+            return Err(
+                "This Mac's last startup did not finish cleanly. Repair or start it cleanly before cloning and upgrading."
+                    .to_string(),
+            );
+        }
+        if !source.is_installed_newworld() {
+            return Err(
+                "Finish installing Mac OS 9.2.2 and start this Mac once before cloning and upgrading to OS 9.3."
+                    .to_string(),
+            );
+        }
+        let target_is_922 = crate::native_target::NativeTarget::declared(source.os_target.as_deref())
+            == Ok(crate::native_target::NativeTarget::MacOs922);
+        let observed_ok = source
+            .os_version
+            .as_deref()
+            .is_none_or(|ver| ver == "Mac OS 9.2.2");
+        if !target_is_922 || !observed_ok {
+            return Err("Clone & Upgrade to OS 9.3 is available only for Mac OS 9.2.2 Macs.".to_string());
+        }
+        if crate::snapshots::has_suspended_snapshot(&crate::snapshots::snapshots_root(&source_dir))? {
+            return Err(
+                "Cannot clone and upgrade a suspended Mac. Resume and shut down this Mac first, or delete its Suspended snapshot."
+                    .to_string(),
+            );
+        }
+    }
     // #2681: a Mac with an NVRAM device may be duplicated, but its store is NEVER copied
     // (copy_dir_recursive skips `nvram-state`): one device id must name exactly one Store.
     // The copy gets a FRESH device when the source has Remember PRAM settings on, so Mac
@@ -3656,7 +3750,6 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     let mut vms = load_manifest();
     let new_id = make_vm_id(new_name);
 
-    let source_dir = vm_library_dir().join(id);
     let dest_dir = vm_library_dir().join(&new_id);
     let duplicate_transport = effective_console_transport(&source);
 
@@ -3696,22 +3789,6 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
 
     let new_cd_path = source.cd_path.replace(&source_dir_str, &dest_dir_str);
 
-    let prefs_path = dest_dir.join("prefs");
-    if let Ok(content) = fs::read_to_string(&prefs_path) {
-        let updated = content.replace(&source_dir_str, &dest_dir_str);
-        let mut pf = crate::prefs::PrefsFile::parse(&updated);
-        pf.set("title", &display_title(new_name));
-        if source.machine_target == "newworld" {
-            normalize_newworld_prefs(&mut pf);
-            crate::machine_capability::apply_pref(&mut pf, &source);
-            if source.is_native_separate_newworld() {
-                pf.set("nocdrom", "true");
-            }
-        }
-        apply_console_transport_prefs(&mut pf, duplicate_transport);
-        crate::prefs::save_prefs(&prefs_path, &pf)?;
-    }
-
     // A duplicated Mac with its own fresh PRAM resets Mac OS time zone state, so do
     // not carry over tz_installed when creating a fresh NVRAM device.
     let duplicated_installed = if copy_device.is_some() {
@@ -3730,9 +3807,13 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     } else {
         source.guest_tools_installed.clone()
     };
-    let duplicated_machine_capability = (crate::machine_capability::effective(&source)
-        == crate::machine_capability::ENHANCED)
-        .then(|| crate::machine_capability::ENHANCED.to_string());
+    let clone_machine_capability = if upgrade_to_enhanced {
+        Some(crate::machine_capability::ENHANCED.to_string())
+    } else {
+        (crate::machine_capability::effective(&source) == crate::machine_capability::ENHANCED)
+            .then(|| crate::machine_capability::ENHANCED.to_string())
+    };
+    let is_native_separate = source.is_native_separate_newworld();
 
     let new_profile = VmProfile {
         id: new_id,
@@ -3778,7 +3859,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         // Same rule: a copy runs on the same system architecture.
         system_architecture: source.system_architecture.clone(),
         machine_type: source.machine_type.clone(),
-        machine_capability: duplicated_machine_capability,
+        machine_capability: clone_machine_capability,
         // #2871: the snapshot is this bundle's file and is not copied (copy_dir_recursive).
         newclassic_snapshot: None,
         description: source.description,
@@ -3821,6 +3902,22 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         disposable: false,
         spare_source_id: None,
     };
+
+    let prefs_path = dest_dir.join("prefs");
+    if let Ok(content) = fs::read_to_string(&prefs_path) {
+        let updated = content.replace(&source_dir_str, &dest_dir_str);
+        let mut pf = crate::prefs::PrefsFile::parse(&updated);
+        pf.set("title", &display_title(new_name));
+        if new_profile.machine_target == "newworld" {
+            normalize_newworld_prefs(&mut pf);
+            crate::machine_capability::apply_pref(&mut pf, &new_profile);
+            if is_native_separate {
+                pf.set("nocdrom", "true");
+            }
+        }
+        apply_console_transport_prefs(&mut pf, duplicate_transport);
+        crate::prefs::save_prefs(&prefs_path, &pf)?;
+    }
 
     vms.push(new_profile.clone());
     if let Err(error) = save_manifest_checked(&vms) {

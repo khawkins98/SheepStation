@@ -18,6 +18,7 @@ import {
   type HybridPendingApproval,
   type HybridPolicyView,
   type ImportPlan,
+  type MachineCapabilityStatus,
   type MachineTypeStatus,
   type McpAuditEntry,
   type McpControlStatus,
@@ -62,6 +63,7 @@ export interface WizardFormState {
   kit: Kit;
   installUnclassic: boolean;
   machineTarget: "" | "oldworld" | "newworld";
+  machineCapability: "faithful" | "enhanced";
   targetReady: boolean | null;
   targetDetail: string;
   mediaReady: boolean | null;
@@ -94,6 +96,7 @@ export function createDefaultWizardState(): WizardFormState {
     kit: "absent",
     installUnclassic: true,
     machineTarget: "",
+    machineCapability: "enhanced",
     targetReady: null,
     targetDetail: "",
     mediaReady: null,
@@ -269,6 +272,8 @@ export class AppStore {
   readonly guestToolsStatusSeq = new Map<string, number>();
   readonly machineTypeStatusByVm = new Map<string, MachineTypeStatus>();
   readonly machineTypeStatusSeq = new Map<string, number>();
+  readonly machineCapabilityStatusByVm = new Map<string, MachineCapabilityStatus>();
+  readonly machineCapabilityStatusSeq = new Map<string, number>();
   readonly guestToolsPromptedThisSession = new Set<string>();
   readonly toolsAfterInstall = new GuestToolsAfterInstall();
   guestToolsPromptOpen = false;

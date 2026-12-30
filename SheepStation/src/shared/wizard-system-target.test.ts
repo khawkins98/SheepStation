@@ -3,11 +3,18 @@ import { nativeSystemTarget } from "./native-system-target.ts";
 import { bindWizardSystemTarget, changeWizardSystemTarget, oldWorldTargetLabel } from "./wizard-system-target.ts";
 
 describe("wizard target change event", () => {
-  it("renders both native selections using changed intent without changing hardware", () => {
-    const state = { machineTarget: "newworld", osTarget: "macos922", ramMb: 384, screen: "win/1024/768" };
+  it("renders both native selections using changed intent without changing hardware and forces faithful on 9.2.1", () => {
+    const state = {
+      machineTarget: "newworld",
+      machineCapability: "enhanced" as "faithful" | "enhanced",
+      osTarget: "macos922",
+      ramMb: 384,
+      screen: "win/1024/768",
+    };
     const rendered: string[] = [];
     const render = () => rendered.push(nativeSystemTarget(state.osTarget).name);
     changeWizardSystemTarget(state, "macos921", render);
+    expect(state.machineCapability).toBe("faithful");
     changeWizardSystemTarget(state, "macos922", render);
     expect(rendered).toEqual(["Mac OS 9.2.1", "Mac OS 9.2.2"]);
     expect(state.ramMb).toBe(384);

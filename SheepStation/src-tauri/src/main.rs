@@ -122,6 +122,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::lifecycle::create_vm,
             commands::lifecycle::delete_vm,
             commands::lifecycle::duplicate_vm,
+            commands::lifecycle::clone_and_upgrade_vm,
             commands::lifecycle::create_spare_mac,
             commands::lifecycle::spare_mac_has_changes,
             commands::lifecycle::discard_spare_mac,
