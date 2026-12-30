@@ -12,6 +12,8 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
   It can now choose submenu items (`submenu_item_title`), and two new tools, `select_popup` and `click_control`, choose pop-up entries and click controls by name. None of them returns UI text or logs the names of controls, windows, choices or submenu items.
 - **Smaller MCP screenshots** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). `capture_frame` and `capture_region` accept `max_width`, which shrinks the returned image, and `since`, which skips the image when no pixel has changed since an earlier capture. Every capture reply now includes a `signature` to pass as `since`. The MCP audit log also leaves out arguments that could hold a script or file content.
 - **MCP waits and verified actions** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). The new tool `wait_for` waits for a window, menu item or control, and `verify` makes `held_menu_select`, `select_popup` and `click_control` report what changed, which also needs **Observe UI structure**.
+- **Smaller UI snapshots** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). `ui_snapshot` accepts `scope: "front_window"`, which returns only the front window with its controls and the menu names.
+- **Pop-up menus on Mac OS 9.2.2** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). UI snapshots now recognise pop-up menus that have no title or carry a caption, such as those in Finder's Get Info window, and list their choices.
 
 ## [v1.0.0-rc.4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4) (2026-12-30)
 

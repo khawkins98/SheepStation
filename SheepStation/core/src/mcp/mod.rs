@@ -3170,6 +3170,29 @@ mod tests {
     }
 
     #[test]
+    fn a_front_window_snapshot_leaves_out_other_windows_and_menu_items() {
+        let snapshot = json!({
+            "frontWindowIndex": 1,
+            "menuBar": { "height": 20, "submenus": [{ "id": 9 }],
+                "menus": [{ "title": "File", "items": [{ "text": "Open" }] }] },
+            "windows": [{ "index": 0, "title": "Behind" }, { "index": 1, "title": "Front", "items": [1] }]
+        });
+        let mut cut = snapshot.clone();
+        tools::keep_front_window(&mut cut);
+        assert_eq!(cut, json!({
+            "frontWindowIndex": 1,
+            "menuBar": { "height": 20, "menus": [{ "title": "File" }] },
+            "windows": [{ "index": 1, "title": "Front", "items": [1] }]
+        }));
+        for front in [json!(-1), Value::Null] {
+            let mut none = snapshot.clone();
+            none["frontWindowIndex"] = front;
+            tools::keep_front_window(&mut none);
+            assert_eq!(none["windows"], json!([]));
+        }
+    }
+
+    #[test]
     fn process_list_and_foreground_ui_snapshot_fail_closed_when_unqualified() {
         let dir = temp_mcp_dir("fail_closed_introspect");
         let rt = McpRuntime::open(&dir).unwrap();

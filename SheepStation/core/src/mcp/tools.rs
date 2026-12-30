@@ -533,6 +533,23 @@ pub(super) fn mark_guest_content(mut payload: Value) -> Value {
     payload
 }
 
+/// Cut a snapshot down to its front window and the menu names. `frontWindowIndex` still matches
+/// the window's own `index`. No window is left when the engine reports none in front.
+pub(super) fn keep_front_window(snapshot: &mut Value) {
+    let front = snapshot["frontWindowIndex"].as_i64();
+    if let Some(windows) = snapshot["windows"].as_array_mut() {
+        windows.retain(|w| front.is_some() && w["index"].as_i64() == front);
+    }
+    if let Some(bar) = snapshot.get_mut("menuBar").and_then(Value::as_object_mut) {
+        bar.remove("submenus");
+        for menu in bar.get_mut("menus").and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(menu) = menu.as_object_mut() {
+                menu.remove("items");
+            }
+        }
+    }
+}
+
 pub fn list_tools_payload() -> Value {
     let vm_id_prop = json!({
         "type": "string",
@@ -569,7 +586,11 @@ pub fn list_tools_payload() -> Value {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
-                    "mode": { "type": "string", "enum": ["plain", "foreground"] }
+                    "mode": { "type": "string", "enum": ["plain", "foreground"] },
+                    "scope": {
+                        "type": "string", "enum": ["all", "front_window"], "default": "all",
+                        "description": "front_window keeps only the front window, with its controls, and the names of the menus without their items. Much smaller."
+                    }
                 },
                 "required": ["vm_id"]
             }
@@ -1725,9 +1746,21 @@ fn execute_mac_tool(
                     "Parameter 'mode' must be 'plain' or 'foreground'",
                 ));
             }
+            let front_only = match arguments.get("scope").map(|v| v.as_str()) {
+                None | Some(Some("all")) => false,
+                Some(Some("front_window")) => true,
+                _ => {
+                    return Err(ToolError::invalid_params(
+                        "Parameter 'scope' must be 'all' or 'front_window'",
+                    ));
+                }
+            };
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let raw = services.backend.ui_snapshot(vm_id, mode, None)?;
-            let raw = sanitize_json_value(&raw);
+            let mut raw = sanitize_json_value(&raw);
+            if front_only {
+                keep_front_window(&mut raw);
+            }
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             if mode == "foreground" {
                 let ownership = raw.get("uiOwnership").ok_or_else(|| {

@@ -136,7 +136,7 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
 | MCP Tool Name | Inputs (summary) | Capability Tier | Consent Capability | Needs Guest Agent? | Underlying Engine / App Seam |
 |---|---|---|---|---|---|
 | `list_macs` | `{}` | Host-observed read-only | *(none: only lists VMs with MCP enabled & running/available, no host paths)* | No | App library metadata (sanitized: `vm_id`, `name`, `state`, `mcp_enabled`) |
-| `ui_snapshot` | `{ vm_id, mode?: "plain" \| "foreground" }` | `plain`: Host-observed read-only; `foreground`: Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17), returning `tier` label (`host-observed` or `host-initiated-query`) |
+| `ui_snapshot` | `{ vm_id, mode?: "plain" \| "foreground", scope?: "all" \| "front_window" }` | `plain`: Host-observed read-only; `foreground`: Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17), returning `tier` label (`host-observed` or `host-initiated-query`). `scope: "front_window"` keeps the front window with its controls, and the menu names without items |
 | `wait_for` | `{ vm_id, condition, window_title?, menu_title?, item_title?, submenu_item_title?, title?, timeout_ms? }` | Host-initiated guest query | `observe_ui` | No | repeated foreground `UI_SNAPSHOT` (17) + `driver::observe`; returns `met`, `elapsed_ms`, `samples` and `unreadable_samples`, never UI text. See [waits and verified gestures](#waits-and-verified-gestures) |
 | `process_list` | `{ vm_id }` | Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17) with `processes:"census-v1"` (`#157` B) |
 | `volume_list` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `RPC_METHOD_VOLUME_LIST` (37) (host paths stripped) |
