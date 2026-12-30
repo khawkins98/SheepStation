@@ -1,4 +1,4 @@
-//! Repeated looks at the front application: `wait_for`. What a snapshot means is decided in
+//! Repeated looks at the front application: `wait_for`, and `verify` after a gesture. What a snapshot means is decided in
 //! `driver::observe`.
 
 use super::auth::AuthenticatedClient;
@@ -9,17 +9,21 @@ use super::tools::{
     required_name, text_tool_result, verify_bound_after, ClientSessionState, ToolError,
     ToolServices, MCP_ERR_INTERNAL, TEMPORARY_SNAPSHOT_REASONS,
 };
-use crate::driver::observe::{Condition, Progress, Wait};
+use crate::driver::observe::{Condition, Effect, Fresh, Judgement, Progress, Wait};
 use serde_json::{json, Value};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const FOREGROUND_UNQUALIFIED: &str = "foreground-unqualified";
 pub(super) const DEFAULT_WAIT_MS: u64 = 10_000;
 pub(super) const MAX_WAIT_MS: u64 = 30_000;
 /// Also how long a pause, revocation or disconnect can go unnoticed between two looks.
 const POLL: Duration = Duration::from_millis(250);
 /// The last look starts this long before the deadline, or it could not be back in time.
 const LAST_LOOK_LEAD: Duration = Duration::from_millis(250);
+
+/// How long a gesture's effect may take to show.
+const EFFECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct Watched {
@@ -35,7 +39,7 @@ fn look(services: &ToolServices, vm_id: &str) -> Result<Option<Value>, ToolError
         // would look like a window that closed.
         Ok(snap) if snap["uiOwnership"]["reason"] == "disabled" => Err(ToolError::new(
             MCP_ERR_INTERNAL,
-            "foreground-unqualified",
+            FOREGROUND_UNQUALIFIED,
             "This Mac was started without foreground snapshots; use Shut Down, then Start",
         )),
         Ok(snap) => Ok(Some(snap)),
@@ -168,4 +172,33 @@ pub(super) fn wait_for(
         // Without this, a guest too busy to answer would look like a condition that is false.
         "unreadable_samples": watched.unreadable,
     })))
+}
+
+/// What a gesture changed, with the evidence. Never an error, as the gesture was already sent.
+pub(super) fn watch_effect(
+    services: &ToolServices,
+    vm_id: &str,
+    session: &SessionSnapshot,
+    before: &Value,
+    check: &dyn Fn() -> Result<(), ToolError>,
+    judge: &dyn Fn(&Value) -> Judgement,
+) -> (Effect, &'static str) {
+    const UNREADABLE: (Effect, &str) = (Effect::Unknown, "ui-unreadable");
+    let mut fresh = Fresh::after(before);
+    let mut seen = UNREADABLE;
+    let watched = watch(services, vm_id, session, EFFECT_TIMEOUT, check, &mut |snap| {
+        let Some(snap) = fresh.admit(snap) else {
+            // The change may have come since the last good look.
+            seen = UNREADABLE;
+            return Progress::Unreadable;
+        };
+        let judgement = judge(snap);
+        seen = (judgement.effect, judgement.evidence);
+        if judgement.settled { Progress::Met } else { Progress::NotMet }
+    });
+    match watched {
+        Ok(_) => seen,
+        Err(e) if e.reason == FOREGROUND_UNQUALIFIED => UNREADABLE,
+        Err(_) => (Effect::Unknown, "interrupted"),
+    }
 }

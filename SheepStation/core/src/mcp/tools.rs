@@ -4,7 +4,9 @@ use crate::driver::lookup::{
     resolve_control, resolve_menu_target, resolve_popup, screen_size, ControlTarget,
 };
 use crate::driver::menu::{Bounds, MenuPlace};
-use crate::driver::observe::Condition;
+use crate::driver::observe::{
+    control_effect, menu_effect, popup_effect, Condition, Effect, Judgement,
+};
 use crate::mcp::audit::{summarize_tool_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::capture::{capture_reply, CaptureOptions};
@@ -479,6 +481,22 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
     }
 }
 
+/// The tools that can look at the result of their gesture.
+const VERIFYING_TOOLS: [&str; 3] = ["held_menu_select", "select_popup", "click_control"];
+
+/// Whether this call also reports what its gesture changed, which takes `observe_ui` as well.
+fn wants_verify(tool: &str, arguments: &Value) -> Result<bool, ToolError> {
+    if !VERIFYING_TOOLS.contains(&tool) {
+        return Ok(false);
+    }
+    match &arguments["verify"] {
+        Value::Null => Ok(false),
+        v => v.as_bool().ok_or_else(|| {
+            ToolError::invalid_params("Parameter 'verify' must be true or false")
+        }),
+    }
+}
+
 /// Marker carried by every result whose strings or pixels come from inside the emulated Mac.
 pub const GUEST_CONTENT_TRUST: &str = "untrusted-guest-content";
 
@@ -532,6 +550,10 @@ pub fn list_tools_payload() -> Value {
     let since_prop = json!({
         "type": "string",
         "description": "The signature from an earlier capture of the same area. If no pixel has changed, the reply has unchanged: true and no image. Leave it out to get the image again, for example at another size."
+    });
+    let verify_prop = json!({
+        "type": "boolean", "default": false,
+        "description": "Also look at the UI for up to 3 s afterwards. Needs the Observe UI structure permission as well; without it nothing is pressed. effect is then observed (the pop-up shows the choice, or the control's value changed), not-observed, or unknown, and evidence says what was seen. A menu item or push button always gives unknown: evidence such as front-window-changed is a hint, not proof that the command worked. The gesture was sent in every case, so do not repeat it because of unknown."
     });
     #[allow(unused_mut)]
     let mut tools = vec![
@@ -689,41 +711,44 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "held_menu_select",
-            "description": "Choose an item from the front application's menus with a held mouse gesture, without returning UI text. For an item inside a submenu, name the item that opens it in item_title and the one to choose in submenu_item_title. Refuses disabled items, duplicate names and items that only open a submenu. Success means the gesture was sent; check its effect with ui_snapshot or a capture.",
+            "description": "Choose an item from the front application's menus with a held mouse gesture, without returning UI text. For an item inside a submenu, name the item that opens it in item_title and the one to choose in submenu_item_title. Refuses disabled items, duplicate names and items that only open a submenu. Success means the gesture was sent; check its effect with verify, ui_snapshot or a capture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "menu_title": { "type": "string" },
                     "item_title": { "type": "string" },
-                    "submenu_item_title": { "type": "string" }
+                    "submenu_item_title": { "type": "string" },
+                    "verify": verify_prop.clone()
                 },
                 "required": ["vm_id", "menu_title", "item_title"]
             }
         }),
         json!({
             "name": "select_popup",
-            "description": "Choose an entry of a pop-up menu in the front window, without returning UI text. If the window has several pop-ups, name the entry it shows now in current_value. Success means the gesture was sent, even if the choice was already selected; check its effect with ui_snapshot or a capture.",
+            "description": "Choose an entry of a pop-up menu in the front window, without returning UI text. If the window has several pop-ups, name the entry it shows now in current_value. Success means the gesture was sent, even if the choice was already selected; check its effect with verify, ui_snapshot or a capture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "choice": { "type": "string" },
                     "current_value": { "type": "string" },
-                    "window_title": { "type": "string" }
+                    "window_title": { "type": "string" },
+                    "verify": verify_prop.clone()
                 },
                 "required": ["vm_id", "choice"]
             }
         }),
         json!({
             "name": "click_control",
-            "description": "Click a button, checkbox or radio button in the front window by its title, without returning UI text. Success means the click was sent; check its effect with ui_snapshot or a capture.",
+            "description": "Click a button, checkbox or radio button in the front window by its title, without returning UI text. Success means the click was sent; check its effect with verify, ui_snapshot or a capture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "title": { "type": "string" },
-                    "window_title": { "type": "string" }
+                    "window_title": { "type": "string" },
+                    "verify": verify_prop
                 },
                 "required": ["vm_id", "title"]
             }
@@ -974,6 +999,9 @@ pub fn dispatch_tool_call(
     let mut vm_id_for_audit = vm_id_arg.unwrap_or("-").to_string();
     let mut vm_name_for_audit = "-".to_string();
     let mut effective_tier = meta.tier;
+    let verify = wants_verify(meta.name, arguments);
+    let observe_too = matches!(verify, Ok(true)).then_some(McpCapability::ObserveUi);
+    let capabilities: Vec<McpCapability> = meta.capability.into_iter().chain(observe_too).collect();
 
     let result = (|| -> Result<Value, ToolError> {
         if meta.requires_vm_id {
@@ -996,7 +1024,7 @@ pub fn dispatch_tool_call(
                 ));
             }
             // All ask the guest which application is in front.
-            if matches!(meta.name, "held_menu_select" | "select_popup" | "click_control")
+            if VERIFYING_TOOLS.contains(&meta.name)
                 || meta.name == "ui_snapshot"
                     && arguments
                         .get("mode")
@@ -1005,17 +1033,25 @@ pub fn dispatch_tool_call(
             {
                 effective_tier = McpCapabilityTier::HostInitiatedGuestQuery;
             }
-            if let Some(cap) = meta.capability {
+            let verify = verify?;
+            for &cap in &capabilities {
                 ensure_consent(services, client, &summary, cap, disconnected)?;
             }
             check_connection(disconnected)?;
-            let reply =
-                execute_mac_tool(services, client, session, &meta, &summary, arguments, disconnected)?;
+            let reply = execute_mac_tool(
+                services, client, session, &meta, &summary, arguments, verify, disconnected,
+            )?;
             // Do not hand over what was read if the user withdrew permission meanwhile.
             // Lifecycle is exempt: restart and shutdown themselves clear session grants, and the
             // client should still learn that they were done.
-            if let Some(cap) = meta.capability.filter(|cap| *cap != McpCapability::Lifecycle) {
-                check_still_granted(services, client, vm_id, cap)?;
+            for &cap in capabilities.iter().filter(|cap| **cap != McpCapability::Lifecycle) {
+                match check_still_granted(services, client, vm_id, cap) {
+                    // The gesture was made. An error would invite the client to make it again.
+                    Err(_) if verify => {
+                        return Ok(gesture_reply(vm_id, Some((Effect::Unknown, "interrupted"))));
+                    }
+                    granted => granted?,
+                }
             }
             if meta.capability == Some(McpCapability::ShareScreen) {
                 check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
@@ -1038,7 +1074,9 @@ pub fn dispatch_tool_call(
         &vm_name_for_audit,
         meta.name,
         effective_tier.as_str(),
-        meta.capability.map(|c| c.as_str()),
+        (!capabilities.is_empty())
+            .then(|| capabilities.iter().map(|c| c.as_str()).collect::<Vec<_>>().join("+"))
+            .as_deref(),
         summarize_tool_args(Some(meta.name), arguments),
         outcome,
         reason.as_deref(),
@@ -1624,6 +1662,7 @@ fn execute_mac_tool(
     meta: &ToolMeta,
     summary: &MacSummary,
     arguments: &Value,
+    verify: bool,
     disconnected: &dyn Fn() -> bool,
 ) -> Result<Value, ToolError> {
     let vm_id = &summary.vm_id;
@@ -2127,7 +2166,7 @@ fn execute_mac_tool(
             };
             let guest_size = screen_size(&snap).unwrap_or(before.canvas_size);
             let mut mouse =
-                HeldMouse::new(services, client, vm_id, &before, guest_size, disconnected);
+                HeldMouse::new(services, client, vm_id, &before, guest_size, verify, disconnected);
             mouse.move_to(title, POINTER_TIMEOUT)?;
             // Letting go anywhere but the title could choose an item.
             mouse.press(Some(title))?;
@@ -2148,7 +2187,7 @@ fn execute_mac_tool(
                 mouse.drag(&interpolate_drag(corner, end))?;
             }
             mouse.release()?;
-            mouse.finish(session)
+            mouse.finish(session, &snap, &|after| menu_effect(&snap, after))
         }
         "select_popup" => {
             let choice = required_name(arguments, "choice")?;
@@ -2161,9 +2200,9 @@ fn execute_mac_tool(
             let (_, popup) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             let control = &popup.control;
             let mut mouse =
-                HeldMouse::new(services, client, vm_id, &before, control.guest_size, disconnected);
+                HeldMouse::new(services, client, vm_id, &before, control.guest_size, verify, disconnected);
             mouse.move_to(control.point, POINTER_TIMEOUT)?;
-            let (_, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
+            let (snap, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             if now != popup {
                 return Err(target_unavailable());
             }
@@ -2183,7 +2222,7 @@ fn execute_mac_tool(
                 thread::sleep(Duration::from_millis(50));
             }
             mouse.release()?;
-            mouse.finish(session)
+            mouse.finish(session, &snap, &|after| popup_effect(&popup, &snap, after))
         }
         "click_control" => {
             let title = required_name(arguments, "title")?;
@@ -2194,9 +2233,9 @@ fn execute_mac_tool(
             };
             let (_, control) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             let mut mouse =
-                HeldMouse::new(services, client, vm_id, &before, control.guest_size, disconnected);
+                HeldMouse::new(services, client, vm_id, &before, control.guest_size, verify, disconnected);
             mouse.move_to(control.point, POINTER_TIMEOUT)?;
-            let (_, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
+            let (snap, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             if now != control {
                 return Err(target_unavailable());
             }
@@ -2204,7 +2243,7 @@ fn execute_mac_tool(
             mouse.press(control.release)?;
             mouse.check()?;
             mouse.release()?;
-            mouse.finish(session)
+            mouse.finish(session, &snap, &|after| control_effect(&control, &snap, after))
         }
         "input_gesture" => {
             let action = match arguments.get("action") {
@@ -3126,6 +3165,7 @@ struct HeldMouse<'a> {
     vm_id: &'a str,
     before: &'a SessionSnapshot,
     guest_size: (i32, i32),
+    verify: bool,
     disconnected: &'a dyn Fn() -> bool,
     input: PressedInputGuard<'a>,
 }
@@ -3137,12 +3177,13 @@ impl<'a> HeldMouse<'a> {
         vm_id: &'a str,
         before: &'a SessionSnapshot,
         guest_size: (i32, i32),
+        verify: bool,
         disconnected: &'a dyn Fn() -> bool,
     ) -> Self {
         let input = PressedInputGuard::new(
             &*services.backend, &services.control, vm_id, &client.client_id,
         );
-        Self { services, client, vm_id, before, guest_size, disconnected, input }
+        Self { services, client, vm_id, before, guest_size, verify, disconnected, input }
     }
 
     fn check(&self) -> Result<(), ToolError> {
@@ -3203,6 +3244,9 @@ impl<'a> HeldMouse<'a> {
             None => None,
         };
         self.check()?;
+        if self.verify {
+            check_still_granted(self.services, self.client, self.vm_id, McpCapability::ObserveUi)?;
+        }
         self.input.press_button(0, self.disconnected)?;
         if let Some(point) = release_at {
             self.input.release_early_at(point);
@@ -3235,20 +3279,54 @@ impl<'a> HeldMouse<'a> {
         Ok(())
     }
 
-    fn finish(mut self, session: &ClientSessionState) -> Result<Value, ToolError> {
-        let after = verify_bound_after(&*self.services.backend, self.before, self.vm_id, true)?;
+    /// Reply that the gesture was sent and, if asked, what `judge` makes of the UI after it.
+    /// `snap` shows the UI before it.
+    fn finish(
+        mut self,
+        session: &ClientSessionState,
+        snap: &Value,
+        judge: &dyn Fn(&Value) -> Judgement,
+    ) -> Result<Value, ToolError> {
+        // The button is up, so whatever happens from here on, there is nothing to let go of.
         self.input.disarm();
-        session.update_snapshot(self.vm_id, after);
-        Ok(text_tool_result(&json!({
-            "ok": true,
-            "vm_id": self.vm_id,
-            "tier": McpCapabilityTier::HostInitiatedGuestQuery.as_str(),
-            // The tool saw the pointer arrive and released the button. It never looked at what
-            // the app did, and consent for these tools does not cover returning UI state.
-            "gesture": "sent",
-            "effect": "unverified",
-        })))
+        let after = verify_bound_after(&*self.services.backend, self.before, self.vm_id, true);
+        if !self.verify {
+            session.update_snapshot(self.vm_id, after?);
+            return Ok(gesture_reply(self.vm_id, None));
+        }
+        // From here on nothing may fail: the client would take an error to mean it should retry.
+        let Ok(after) = after else {
+            return Ok(gesture_reply(self.vm_id, Some((Effect::Unknown, "interrupted"))));
+        };
+        session.update_snapshot(self.vm_id, after.clone());
+        let check = || {
+            // Includes the user stepping in, whose own click would pass for the effect.
+            check_may_act(
+                self.services, self.client, self.vm_id, McpCapability::ControlInput,
+                self.disconnected,
+            )?;
+            check_still_granted(self.services, self.client, self.vm_id, McpCapability::ObserveUi)
+        };
+        let seen = waits::watch_effect(self.services, self.vm_id, &after, snap, &check, judge);
+        Ok(gesture_reply(self.vm_id, Some(seen)))
     }
+}
+
+/// `seen` is only for a client that may observe the UI. For others, "unverified" is all there is
+/// to say: the tool saw the pointer arrive and released the button, but not what the app did.
+fn gesture_reply(vm_id: &str, seen: Option<(Effect, &str)>) -> Value {
+    let mut reply = json!({
+        "ok": true,
+        "vm_id": vm_id,
+        "tier": McpCapabilityTier::HostInitiatedGuestQuery.as_str(),
+        "gesture": "sent",
+        "effect": "unverified",
+    });
+    if let Some((effect, evidence)) = seen {
+        reply["effect"] = json!(effect.as_str());
+        reply["evidence"] = json!(evidence);
+    }
+    text_tool_result(&reply)
 }
 
 fn resolve_guest_canvas_dims(

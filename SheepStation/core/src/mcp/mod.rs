@@ -98,6 +98,7 @@ mod tests {
         button_call_count: usize,
         fail_button_on_call: Option<usize>,
         bump_epoch_after_button_down: bool,
+        restart_on_release: bool,
         gesture_supported: bool,
         gesture_plans: Vec<Value>,
         gesture_reply_override: Option<Value>,
@@ -338,6 +339,7 @@ mod tests {
                     button_call_count: 0,
                     fail_button_on_call: None,
                     bump_epoch_after_button_down: false,
+                    restart_on_release: false,
                     gesture_supported: true,
                     gesture_plans: Vec::new(),
                     gesture_reply_override: None,
@@ -409,6 +411,7 @@ mod tests {
                     button_call_count: 0,
                     fail_button_on_call: None,
                     bump_epoch_after_button_down: false,
+                    restart_on_release: false,
                     gesture_supported: true,
                     gesture_plans: Vec::new(),
                     gesture_reply_override: None,
@@ -738,6 +741,7 @@ mod tests {
                 vm.pressed_buttons.push((button, down));
                 if !down {
                     vm.released_at.push(vm.cursor);
+                    vm.session.epoch += u64::from(vm.restart_on_release);
                 }
                 vm.button_changed(down);
                 if down && vm.bump_epoch_after_button_down {
@@ -1550,6 +1554,187 @@ mod tests {
         }));
         assert!(reply["error"].is_null(), "{reply}");
         assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// A call with `verify` to every tool that takes it.
+    fn verifying_calls() -> [(&'static str, Value); 3] {
+        [
+            ("held_menu_select", json!({ "menu_title": "File", "item_title": "Open", "verify": true })),
+            ("select_popup",
+                json!({ "choice": "Secret High", "current_value": "Secret Low", "verify": true })),
+            ("click_control", json!({ "title": "Save", "verify": true })),
+        ]
+    }
+
+    fn verifier() -> ControlOnly {
+        let mac = ControlOnly::new(|_| {});
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        mac
+    }
+
+    /// The effect and evidence of a gesture that was sent.
+    fn effect(reply: &Value) -> [&str; 2] {
+        let r = &reply["result"]["structuredContent"];
+        assert_eq!(r["gesture"], "sent", "{reply}");
+        assert_eq!(r.as_object().unwrap().len(), 6, "{reply}");
+        assert!(!reply.to_string().contains("Secret"), "{reply}");
+        [r["effect"].as_str().unwrap(), r["evidence"].as_str().unwrap()]
+    }
+
+    #[test]
+    fn verify_without_permission_to_observe_presses_nothing() {
+        for (tool, args) in verifying_calls() {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::DenySession);
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "consent-denied", "{tool}: {reply}");
+            assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor, vm.ui_snapshot_calls)),
+                (0, (100, 100), 0), "{tool}");
+            // Refused before the user is asked anything.
+            let mut bad = args.clone();
+            bad["verify"] = json!("Secret");
+            let reply = mac.call(tool, &bad);
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{tool}: {reply}");
+            // It still works without.
+            bad["verify"] = json!(false);
+            let reply = mac.call(tool, &bad);
+            assert_eq!(reply["result"]["structuredContent"]["effect"], "unverified", "{reply}");
+            assert!(reply["result"]["structuredContent"]["evidence"].is_null(), "{reply}");
+
+            let log = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+            let caps: Vec<_> = log.iter().rev().map(|r| r.capability.as_deref().unwrap()).collect();
+            assert_eq!(caps, ["control_input+observe_ui", "control_input", "control_input"]);
+            assert!(log.iter().all(|r| !r.args_summary.contains("Secret")), "{log:?}");
+            assert!(log[2].args_summary.contains(r#""verify":true"#), "{log:?}");
+        }
+    }
+
+    /// Both questions come before any input, and the second one counts as much as the first.
+    #[test]
+    fn verify_asks_for_both_permissions_first() {
+        for decision in [ConsentDecision::Deny, ConsentDecision::AllowSession] {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.send("click_control", &json!({ "title": "Save", "verify": true }));
+            let prompt = loop {
+                if let Some(p) = mac.rt.consent.pending_prompts().pop() { break p; }
+                thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(prompt.capability, McpCapability::ObserveUi);
+            assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor)), (0, (100, 100)));
+            mac.rt.consent.respond(&prompt.request_id, decision).unwrap();
+            let mut line = String::new();
+            BufReader::new(mac.stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let sent = decision == ConsentDecision::AllowSession;
+            assert_eq!(line.contains("consent-denied"), !sent, "{line}");
+            assert_eq!(mac.vm(|vm| vm.button_call_count), if sent { 2 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn verify_reports_what_was_seen_and_no_more() {
+        fn control(snap: &mut Value, index: usize) -> &mut Value {
+            &mut snap["windows"][0]["items"][index - 1]
+        }
+        fn choose(snap: &mut Value, index: i64, label: &str) {
+            control(snap, 5)["popup"]["selectedIndex"] = json!(index);
+            control(snap, 5)["popup"]["selectedLabel"] = json!(label);
+        }
+        type Edit = fn(&mut Value, bool);
+        let new_window: Edit = |s, sent| if sent { s["frontWindowIndex"] = json!(1) };
+        let popup = |choice: &str| ("select_popup",
+            json!({ "choice": choice, "current_value": "Secret Low", "verify": true }));
+        let click = |title: &str| ("click_control", json!({ "title": title, "verify": true }));
+        let menu = || verifying_calls()[0].clone();
+        let cases: [((&str, Value), Edit, [&str; 2]); 10] = [
+            (popup("Secret High"), |s, sent| if sent { choose(s, 2, "Secret High") },
+                ["observed", "choice-selected"]),
+            (popup("Secret High"), |_, _| {}, ["not-observed", "selection-unchanged"]),
+            (popup("Secret Low"), |_, _| {}, ["unknown", "already-selected"]),
+            (popup("Secret High"), new_window, ["not-observed", "selection-unchanged"]),
+            (click("Save"), |s, sent| {
+                control(s, 1)["type"] = json!("checkbox");
+                control(s, 1)["value"] = json!(i32::from(sent));
+            }, ["observed", "value-changed"]),
+            (click("Save"), |s, _| {
+                control(s, 1)["type"] = json!("checkbox");
+                control(s, 1)["value"] = json!(0);
+            }, ["not-observed", "value-unchanged"]),
+            (click("Save"), new_window, ["unknown", "front-window-changed"]),
+            (click("Save"), |_, _| {}, ["unknown", "no-change-seen"]),
+            (menu(), new_window, ["unknown", "front-window-changed"]),
+            (menu(), |s, sent| if sent { s["uiOwnership"]["status"] = json!("UNQUALIFIED") },
+                ["unknown", "ui-unreadable"]),
+        ];
+        thread::scope(|scope| {
+            for (n, ((tool, args), edit, want)) in cases.into_iter().enumerate() {
+                scope.spawn(move || {
+                    let mut mac = verifier();
+                    mac.on_snapshot(move |_, sent, snap| { edit(snap, sent); Ok(()) });
+                    let reply = mac.call(tool, &args);
+                    assert_eq!(effect(&reply), want, "case {n}, {tool}");
+                    assert_eq!(mac.vm(|vm| vm.button_call_count), 2, "case {n}, {tool}");
+                });
+            }
+        });
+        // A Mac started without foreground snapshots can still be driven, but not verified.
+        let mut mac = ControlOnly::new(|vm| vm.foreground_disabled = true);
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        assert_eq!(effect(&mac.call("click_control", &verifying_calls()[2].1)),
+            ["unknown", "ui-unreadable"]);
+    }
+
+    /// An error would make the client repeat a command that may have worked.
+    #[test]
+    fn trouble_after_the_gesture_is_not_an_error_with_verify() {
+        type Trouble = fn(&McpRuntime, &str, &UnixStream);
+        let troubles: [Trouble; 4] = [
+            |rt, id, _| rt.revoke_client_grant(id, "mac-1", McpCapability::ObserveUi).unwrap(),
+            |rt, id, _| rt.revoke_client_grant(id, "mac-1", McpCapability::ControlInput).unwrap(),
+            |rt, _, _| rt.pause_vm_control("mac-1"),
+            |rt, _, _| rt.on_user_input("mac-1", None),
+        ];
+        for (n, trouble) in troubles.into_iter().enumerate() {
+            for (tool, args) in verifying_calls() {
+                let mut mac = verifier();
+                let act = mac.user_does(trouble);
+                // The snapshot in which it happens would have shown a change.
+                mac.on_snapshot(move |_, sent, snap| {
+                    if sent {
+                        act();
+                        snap["frontWindowIndex"] = json!(1);
+                    }
+                    Ok(())
+                });
+                assert_eq!(effect(&mac.call(tool, &args)), ["unknown", "interrupted"], "{n} {tool}");
+                assert_eq!(mac.vm(|vm| vm.button_call_count), 2, "{n} {tool}");
+            }
+        }
+        for restart_at_release in [true, false] {
+            let mut mac = verifier();
+            if restart_at_release {
+                mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().restart_on_release = true;
+            } else {
+                mac.on_snapshot(|_, sent, _| {
+                    if sent { Err(ToolError::stale("stale-session", "gone")) } else { Ok(()) }
+                });
+            }
+            let reply = mac.call("click_control", &verifying_calls()[2].1);
+            assert_eq!(effect(&reply), ["unknown", "interrupted"]);
+        }
+    }
+
+    #[test]
+    fn losing_permission_to_observe_before_the_press_sends_nothing() {
+        for (tool, args) in verifying_calls() {
+            let mut mac = verifier();
+            let revoke = mac.user_does(|rt, id, _| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ObserveUi).unwrap();
+            });
+            mac.on_snapshot(move |n, _, _| { if n == 1 { revoke(); } Ok(()) });
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{tool}: {reply}");
+            assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "{tool}");
+        }
     }
 
     fn submenu_args() -> Value {
