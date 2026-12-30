@@ -33,14 +33,22 @@
 #define NK_VECTOR_DEC_SLOT_OFFSET  (9u * 4u)
 #define NK_KDP_EXT_VECTOR_OFFSET  0x374u
 
-/* Caller-supplied 32-bit big-endian guest reader (the emulator passes a
- * ReadMacInt32 wrapper; the standalone test plants a synthetic table). ctx is
- * forwarded verbatim. */
+/* Caller-supplied checked 32-bit big-endian physical reader (returns false when
+ * the address is unaligned, out-of-bounds, MMIO, or unbacked on the host,
+ * distinguishing a failed read from a slot word equal to 0). ctx is forwarded
+ * verbatim. */
+typedef bool (*ExcCheckedRead32)(uint32_t guest_addr, uint32_t *out, void *ctx);
+
+/* Legacy unchecked 32-bit big-endian guest reader retained for existing KDP
+ * callers outside the physical SPRG3 table routes. ctx is forwarded verbatim. */
 typedef uint32_t (*ExcGuestRead32)(uint32_t guest_addr, void *ctx);
 
 /* Resolve the NK's REAL EXT vector from the current SPRG3-selected vector table.
- * Sentinels mapped to 0 (Stop-rule #6): a null/poisoned table base or a slot value
- * of 0x00000000, 0xDEADBEEF, 0xFFFFFFFF. */
+ * Sentinels mapped to 0 (Stop-rule #6): a null/poisoned table base, an
+ * overflowing base + slot offset, a failed checked read, or a slot value of
+ * 0x00000000, 0xDEADBEEF, 0xFFFFFFFF. */
+uint32_t ExcResolveNkCurrentExtVector(uint32_t vector_table_base,
+                                     ExcCheckedRead32 read32, void *ctx);
 uint32_t ExcResolveNkCurrentExtVector(uint32_t vector_table_base,
                                      ExcGuestRead32 read32, void *ctx);
 
@@ -52,6 +60,10 @@ uint32_t ExcResolveNkCurrentExtVector(uint32_t vector_table_base,
  * *out_vector receives the resolved vector (0 on unresolved). On unresolved the
  * returned transition has pc == EXC_PC_UNRESOLVED (caller STOPs, does NOT
  * deliver). */
+ExcTransition ExcInjectExternal(uint32_t restart_pc, uint32_t cur_msr,
+                                uint32_t vector_table_base,
+                                ExcCheckedRead32 read32, void *ctx,
+                                uint32_t *out_vector);
 ExcTransition ExcInjectExternal(uint32_t restart_pc, uint32_t cur_msr,
                                 uint32_t vector_table_base,
                                 ExcGuestRead32 read32, void *ctx,
@@ -71,12 +83,20 @@ ExcTransition ExcInjectExternal(uint32_t restart_pc, uint32_t cur_msr,
 #define NK_VECTOR_DSI_SLOT_OFFSET     (3u * 4u)
 
 uint32_t ExcResolveNkVector(uint32_t kdp_base, uint32_t slot_offset,
+                            ExcCheckedRead32 read32, void *ctx);
+uint32_t ExcResolveNkVector(uint32_t kdp_base, uint32_t slot_offset,
                             ExcGuestRead32 read32, void *ctx);
 
+ExcTransition ExcInjectSyscall(uint32_t restart_pc, uint32_t cur_msr,
+                               uint32_t kdp_base, ExcCheckedRead32 read32, void *ctx,
+                               uint32_t *out_vector);
 ExcTransition ExcInjectSyscall(uint32_t restart_pc, uint32_t cur_msr,
                                uint32_t kdp_base, ExcGuestRead32 read32, void *ctx,
                                uint32_t *out_vector);
 
+ExcTransition ExcInjectProgram(uint32_t restart_pc, uint32_t cur_msr,
+                               uint32_t kdp_base, ExcCheckedRead32 read32, void *ctx,
+                               uint32_t *out_vector);
 ExcTransition ExcInjectProgram(uint32_t restart_pc, uint32_t cur_msr,
                                uint32_t kdp_base, ExcGuestRead32 read32, void *ctx,
                                uint32_t *out_vector);
@@ -84,6 +104,10 @@ ExcTransition ExcInjectProgram(uint32_t restart_pc, uint32_t cur_msr,
 /* Resolve the DSI handler from the current SPRG3-selected vector table and
  * compose a restartable data-storage transition. The vector table is an input:
  * System, Alternate, and MemRetry contexts may select different handlers. */
+ExcTransition ExcInjectDataStorage(uint32_t restart_pc, uint32_t cur_msr,
+                                   uint32_t vector_table_base,
+                                   ExcCheckedRead32 read32, void *ctx,
+                                   uint32_t *out_vector);
 ExcTransition ExcInjectDataStorage(uint32_t restart_pc, uint32_t cur_msr,
                                    uint32_t vector_table_base,
                                    ExcGuestRead32 read32, void *ctx,

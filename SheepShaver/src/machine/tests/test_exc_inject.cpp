@@ -11,11 +11,15 @@
  * Build: make -C SheepShaver/src/machine test_exc_inject */
 #include "exc_inject.h"
 #include "exc_core.h"
+#include "nk_phys_read.h"
 #include "dev_openpic.h"
 #include "host_ext_input.hpp"
+#include "virt_clock.h"
 #include <stdio.h>
 #include <assert.h>
 #include <stdint.h>
+#include <string.h>
+#include <initializer_list>
 
 static int n_pass = 0;
 #define CHECK(cond) do { assert(cond); n_pass++; } while (0)
@@ -560,6 +564,391 @@ static void test_stage4_pic_owned_producer()
 	CHECK(!f.async_pending());
 }
 
+/* ==========================================================================
+ * #322: Checked physical word reader (nk_phys_read.h), overflow guards,
+ * split-view DEC/EXT resolution, and pending-across-failure single-delivery
+ * retry controls.
+ * ========================================================================== */
+static void test_checked_phys_reader_and_overflow_guards(void)
+{
+	struct PhysEnv {
+		uint32_t ram_base = 0x10000000u;
+		uint32_t ram_size = 0x00100000u;
+		uint32_t mmio_lo = 0x10020000u;
+		uint32_t mmio_hi = 0x10020100u;
+		uint32_t unreadable_page = 0x10030000u;
+		unsigned mmio_checks = 0;
+		unsigned host_probes = 0;
+		unsigned raw_reads = 0;
+		uint32_t ram_word = 0x50314880u;
+		uint32_t kd_word = 0x50319dfcu;
+	} env;
+
+	auto read_with_scope = [&](uint32_t pa, uint32_t *out, NkPhysScope scope,
+	                           NkPhysPageCache *cache) -> bool {
+		return nk_phys_checked_read32(
+			pa, out, scope, env.ram_base, env.ram_size,
+			[&](uint32_t a) {
+				env.mmio_checks++;
+				return a >= env.mmio_lo && a < env.mmio_hi;
+			},
+			[](uint32_t a) { return (uintptr_t)a; },
+			[&](uintptr_t h, size_t) {
+				env.host_probes++;
+				return (h & ~uintptr_t(0xfffu)) != env.unreadable_page;
+			},
+			cache,
+			[&](uint32_t a) {
+				env.raw_reads++;
+				if (a >= kNkKernelDataBase && a < kNkKernelDataBase + kNkKernelDataSize)
+					return env.kd_word;
+				return env.ram_word;
+			});
+	};
+
+	NkPhysPageCache cache;
+	uint32_t out = 0xCAFEBABEu;
+
+	/* 1. Null output pointer and misalignment refused before MMIO/probe/raw. */
+	CHECK(!read_with_scope(0x10001000u, nullptr, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(!read_with_scope(0x10001002u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(out == 0xCAFEBABEu);
+	CHECK(env.mmio_checks == 0 && env.host_probes == 0 && env.raw_reads == 0);
+
+	/* 2. Out-of-bounds and size < 4 refused before MMIO/probe/raw (no wrap). */
+	CHECK(!read_with_scope(0x0ffffffcu, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(!read_with_scope(0x10100000u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(!read_with_scope(0xfffffffcu, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	uint32_t tiny_out = 0;
+	CHECK(!nk_phys_in_span32(0x10000000u, 0x10000000u, 3u));
+	CHECK(nk_phys_in_span32(0xfffffffcu, 0x80000000u, 0x80000000u));
+	CHECK(!nk_phys_in_span32(0x7ffffffcu, 0x80000000u, 0x80000000u));
+	(void)tiny_out;
+	CHECK(env.mmio_checks == 0 && env.host_probes == 0 && env.raw_reads == 0);
+
+	/* 3. Kernel-data window [0x68ffe000, 0x69000000) admitted for sc/DEC/EXT,
+	 *    refused for MainRamOnly (0x800/0xF20). */
+	CHECK(!read_with_scope(kNkKernelDataBase + 0x384u, &out, NkPhysScope::MainRamOnly, &cache));
+	CHECK(env.mmio_checks == 0 && env.host_probes == 0 && env.raw_reads == 0);
+	CHECK(read_with_scope(kNkKernelDataBase + 0x384u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(out == env.kd_word && env.raw_reads == 1 && env.host_probes == 1);
+	/* Second read on same page hits cache (no new host probe). */
+	CHECK(read_with_scope(kNkKernelDataBase + 0x390u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(env.raw_reads == 2 && env.host_probes == 1);
+
+	/* 4. MMIO refusal across [pa, pa+3] with zero host probes or raw reads. */
+	CHECK(!read_with_scope(env.mmio_lo, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(!read_with_scope(env.mmio_hi - 4u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(env.host_probes == 1 && env.raw_reads == 2);
+
+	/* 5. Unreadable host page refused without raw read or caching. */
+	CHECK(!read_with_scope(env.unreadable_page + 0x14u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(env.host_probes == 2 && env.raw_reads == 2);
+	CHECK(!read_with_scope(env.unreadable_page + 0x24u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(env.host_probes == 3 && env.raw_reads == 2);
+
+	/* 6. Valid main-RAM word succeeds; zero word succeeds with *out = 0. */
+	CHECK(read_with_scope(0x10010000u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(out == env.ram_word && env.raw_reads == 3);
+	env.ram_word = 0u;
+	out = 0x12345678u;
+	CHECK(read_with_scope(0x10010000u, &out, NkPhysScope::MainRamOrKernelData, &cache));
+	CHECK(out == 0u && env.raw_reads == 4);
+
+	/* 7. Checked resolver distinguishes failed read (even if *out left nonzero)
+	 *    from valid word, and guards overflow BEFORE calling read32. */
+	struct ResolverProbe {
+		bool fail_read;
+		uint32_t word;
+		unsigned calls;
+	} rp = { true, 0x50314880u, 0 };
+
+	auto checked_rd = [](uint32_t, uint32_t *v, void *ctx) -> bool {
+		ResolverProbe *p = (ResolverProbe *)ctx;
+		p->calls++;
+		*v = p->word; /* poison *v even on failure to prove return value controls */
+		return !p->fail_read;
+	};
+	auto legacy_rd = [](uint32_t, void *ctx) -> uint32_t {
+		ResolverProbe *p = (ResolverProbe *)ctx;
+		p->calls++;
+		return p->word;
+	};
+
+	/* Failed read returns 0 / EXC_PC_UNRESOLVED despite *v being nonzero. */
+	CHECK(ExcResolveNkCurrentExtVector(PLANTED_VECBASE, checked_rd, &rp) == 0u);
+	CHECK(rp.calls == 1);
+	CHECK(ExcResolveNkVector(PLANTED_VECBASE, NK_VECTOR_DEC_SLOT_OFFSET, checked_rd, &rp) == 0u);
+	CHECK(rp.calls == 2);
+	uint32_t out_vec = 0x99999999u;
+	ExcTransition tu = ExcInjectExternal(0x90001000u, 0x0000f072u,
+	                                     PLANTED_VECBASE, checked_rd, &rp, &out_vec);
+	CHECK(out_vec == 0u && tu.pc == EXC_PC_UNRESOLVED && rp.calls == 3);
+
+	/* Overflow guard before addition: base + offset > 0xffffffffu never calls reader. */
+	rp.fail_read = false;
+	rp.calls = 0;
+	const uint32_t ext_overflow_bases[] = { 0xfffffff0u, 0xffffffecu, 0xfffffffcu, 0xffffffffu, 0u, 0xdeadbeefu };
+	for (uint32_t base : ext_overflow_bases) {
+		CHECK(ExcResolveNkCurrentExtVector(base, checked_rd, &rp) == 0u);
+		CHECK(ExcResolveNkCurrentExtVector(base, legacy_rd, &rp) == 0u);
+		CHECK(ExcInjectExternal(0x90001000u, 0x0000f072u, base, checked_rd, &rp, &out_vec).pc == EXC_PC_UNRESOLVED);
+	}
+	const uint32_t dec_overflow_bases[] = { 0xffffffe0u, 0xffffffdcu, 0xfffffffcu, 0xffffffffu, 0u, 0xdeadbeefu };
+	for (uint32_t base : dec_overflow_bases) {
+		CHECK(ExcResolveNkVector(base, NK_VECTOR_DEC_SLOT_OFFSET, checked_rd, &rp) == 0u);
+		CHECK(ExcResolveNkVector(base, NK_VECTOR_DEC_SLOT_OFFSET, legacy_rd, &rp) == 0u);
+	}
+	CHECK(ExcResolveNkVector(0xfffffc8cu, NK_KDP_SC_VECTOR_OFFSET, checked_rd, &rp) == 0u);
+	CHECK(ExcResolveNkVector(0xfffffc8cu, NK_KDP_SC_VECTOR_OFFSET, legacy_rd, &rp) == 0u);
+	CHECK(rp.calls == 0);
+	/* Highest non-overflowing base 0xffffffffu - offset DOES call the reader. */
+	CHECK(ExcResolveNkCurrentExtVector(0xffffffffu - NK_VECTOR_EXT_SLOT_OFFSET, checked_rd, &rp) == rp.word);
+	CHECK(rp.calls == 1);
+	CHECK(ExcResolveNkVector(0xffffffffu - NK_VECTOR_DEC_SLOT_OFFSET, NK_VECTOR_DEC_SLOT_OFFSET, checked_rd, &rp) == rp.word);
+	CHECK(rp.calls == 2);
+}
+
+static void test_split_view_dec_and_ext(void)
+{
+	struct SplitMemory {
+		uint32_t sprg3_base;
+		uint32_t phys_ext;
+		uint32_t phys_dec;
+		uint32_t log_ext;
+		uint32_t log_dec;
+	};
+	auto phys_rd = [](uint32_t pa, uint32_t *out, void *ctx) -> bool {
+		const SplitMemory *m = (const SplitMemory *)ctx;
+		if (pa == m->sprg3_base + NK_VECTOR_EXT_SLOT_OFFSET) { *out = m->phys_ext; return true; }
+		if (pa == m->sprg3_base + NK_VECTOR_DEC_SLOT_OFFSET) { *out = m->phys_dec; return true; }
+		return false;
+	};
+	auto log_rd = [](uint32_t ea, uint32_t *out, void *ctx) -> bool {
+		const SplitMemory *m = (const SplitMemory *)ctx;
+		if (ea == m->sprg3_base + NK_VECTOR_EXT_SLOT_OFFSET) { *out = m->log_ext; return true; }
+		if (ea == m->sprg3_base + NK_VECTOR_DEC_SLOT_OFFSET) { *out = m->log_dec; return true; }
+		return false;
+	};
+
+	const uint32_t sprg3 = 0x10200000u;
+	const uint32_t phys_ext_pc = 0x00f14880u;
+	const uint32_t phys_dec_pc = 0x00f13200u;
+	const uint32_t stale_ext_pc = 0x50410500u;
+	const uint32_t stale_dec_pc = 0x50412b1cu;
+	const uint32_t restart_pc = 0x6806c4f4u;
+	const uint32_t cur_msr = 0x0000f072u;
+
+	struct Case { const char *name; uint32_t log_ext; uint32_t log_dec; } cases[] = {
+		{ "equal-views", phys_ext_pc, phys_dec_pc },
+		{ "zero-logical-slot", 0u, 0u },
+		{ "stale-nonzero-logical-slot", stale_ext_pc, stale_dec_pc },
+	};
+	for (const auto &c : cases) {
+		SplitMemory mem = { sprg3, phys_ext_pc, phys_dec_pc, c.log_ext, c.log_dec };
+		uint32_t ext_vec = 0;
+		ExcTransition ext_tr = ExcInjectExternal(restart_pc, cur_msr, sprg3, phys_rd, &mem, &ext_vec);
+		CHECK(ext_vec == phys_ext_pc);
+		CHECK(ext_tr.pc == phys_ext_pc);
+		CHECK(ext_tr.srr0 == restart_pc);
+		CHECK(ext_tr.srr1 == (cur_msr & EXC_SRR1_KEEP_MASK));
+		CHECK(ext_tr.msr == (cur_msr & ~EXC_MSR_CLEAR_MASK));
+		CHECK(!ExcDeliverable(ext_tr.msr));
+
+		uint32_t dec_vec = ExcResolveNkVector(sprg3, NK_VECTOR_DEC_SLOT_OFFSET, phys_rd, &mem);
+		CHECK(dec_vec == phys_dec_pc);
+		ExcEntryTable dec_tbl = {};
+		dec_tbl.interrupt_entry = dec_vec;
+		ExcTransition dec_tr = ExcEnter(restart_pc, cur_msr, EXC_DECREMENTER, &dec_tbl);
+		CHECK(dec_tr.pc == phys_dec_pc);
+		CHECK(dec_tr.srr0 == restart_pc);
+		CHECK(dec_tr.srr1 == (cur_msr & EXC_SRR1_KEEP_MASK));
+		CHECK(dec_tr.msr == (cur_msr & ~EXC_MSR_CLEAR_MASK));
+
+		/* Deliberately logical reader exposes the mismatch in split-view arms. */
+		uint32_t log_ext_vec = 0;
+		ExcTransition log_ext_tr = ExcInjectExternal(restart_pc, cur_msr, sprg3, log_rd, &mem, &log_ext_vec);
+		uint32_t log_dec_vec = ExcResolveNkVector(sprg3, NK_VECTOR_DEC_SLOT_OFFSET, log_rd, &mem);
+		if (c.log_ext == phys_ext_pc) {
+			CHECK(log_ext_tr.pc == phys_ext_pc && log_dec_vec == phys_dec_pc);
+		} else {
+			CHECK(log_ext_tr.pc != phys_ext_pc && log_dec_vec != phys_dec_pc);
+		}
+	}
+}
+
+static uint64_t g_test_now_ns = 1000000000ull;
+static uint64_t test_clock_now_ns(void *) { return g_test_now_ns; }
+
+static void test_pending_across_failure_single_delivery_retry(void)
+{
+	/* A. EXT retry across failed lookups: both HostExtInputLatch and OpenPIC
+	 *    level stay intact across bad SPRG3 / MMIO / unreadable / sentinel
+	 *    failures, then deliver ONCE on recovery without duplicate delivery. */
+	{
+		struct Mem {
+			uint32_t sprg3 = 0u;
+			uint32_t slot = 0u;
+			bool readable = false;
+			bool is_mmio = false;
+		} mem;
+		auto rd = [](uint32_t pa, uint32_t *out, void *ctx) -> bool {
+			const Mem *m = (const Mem *)ctx;
+			if (!m->readable || m->is_mmio)
+				return false;
+			if (pa == m->sprg3 + NK_VECTOR_EXT_SLOT_OFFSET) {
+				*out = m->slot;
+				return true;
+			}
+			return false;
+		};
+
+		Stage4PicJoinedFixture f;
+		f.init(/*join_pic=*/true, /*level_sense=*/false);
+		const uint32_t msr_ee1 = 0x0000f072u;
+		const uint32_t valid_sprg3 = 0x10200000u;
+		const uint32_t valid_handler = 0x00f14880u;
+
+		/* Assert one host edge receipt + one PIC input. */
+		f.host_latch.assert_edge();
+		const newsheep::HostExtInputReceipt original_receipt = f.host_latch.acquire_pending();
+		CHECK(original_receipt.valid());
+		f.set_interrupt_flag();
+		CHECK(f.pic_ext_pending == 1);
+
+		ExcDecision dec = EXC_DECIDE_NONE;
+		ExcTransition tr = { 0u, 0u, 0u, EXC_PC_UNRESOLVED };
+		uint32_t vec = 0x12345678u;
+
+		/* Failure 1: SPRG3 = 0 (pre-install). */
+		mem.sprg3 = 0u;
+		CHECK(!f.poll_ext(0x90008000u, msr_ee1, 1, mem.sprg3,
+		                  nullptr, nullptr, &dec, &tr, &vec));
+		/* Use checked ExcInjectExternal directly with f's state for failures. */
+		auto attempt_ext = [&](uint32_t restart_pc, ExcTransition *out_tr, uint32_t *out_vec) -> bool {
+			const newsheep::HostExtInputReceipt hi = f.host_latch.acquire_pending();
+			const int ext_pending = (hi.valid() ? 1 : 0) | (f.pic_ext_pending ? 1 : 0);
+			if (ExcDeliveryDecision(ext_pending, 1, msr_ee1, 0u) != EXC_DECIDE_DELIVER)
+				return false;
+			ExcTransition t = ExcInjectExternal(restart_pc, msr_ee1, mem.sprg3, rd, &mem, out_vec);
+			if (t.pc == EXC_PC_UNRESOLVED)
+				return false;
+			if (f.host_latch.consume(hi))
+				f.host_latch_consumes++;
+			*out_tr = t;
+			return true;
+		};
+
+		/* Failure 1: bad base (0, DEADBEEF, overflow). */
+		for (uint32_t bad_base : { 0u, 0xDEADBEEFu, 0xfffffffcu }) {
+			mem.sprg3 = bad_base;
+			CHECK(!attempt_ext(0x90008000u, &tr, &vec));
+			CHECK(tr.pc == EXC_PC_UNRESOLVED);
+			CHECK(f.host_latch.acquire_pending().generation == original_receipt.generation);
+			CHECK(f.host_latch_consumes == 0);
+			CHECK(f.pic_ext_pending == 1);
+			CHECK(f.pic.iacks_total == 0);
+		}
+
+		/* Failure 2: valid SPRG3, unreadable page -> MMIO -> sentinel slot. */
+		mem.sprg3 = valid_sprg3;
+		mem.readable = false;
+		CHECK(!attempt_ext(0x90008004u, &tr, &vec));
+		mem.readable = true;
+		mem.is_mmio = true;
+		CHECK(!attempt_ext(0x90008008u, &tr, &vec));
+		mem.is_mmio = false;
+		mem.slot = 0xDEADBEEFu;
+		CHECK(!attempt_ext(0x9000800cu, &tr, &vec));
+		CHECK(f.host_latch.acquire_pending().generation == original_receipt.generation);
+		CHECK(f.host_latch_consumes == 0);
+		CHECK(f.pic_ext_pending == 1);
+		CHECK(f.pic.iacks_total == 0);
+
+		/* Recovery: valid physical slot restored -> retries and delivers ONCE. */
+		mem.slot = valid_handler;
+		CHECK(attempt_ext(0x90008010u, &tr, &vec));
+		CHECK(vec == valid_handler);
+		CHECK(tr.pc == valid_handler);
+		CHECK(tr.srr0 == 0x90008010u);
+		CHECK(f.host_latch_consumes == 1);
+		CHECK(!f.host_latch.acquire_pending().valid());
+		CHECK(f.iack() == OPENPIC_HOST_VECTOR);
+		f.eoi();
+		CHECK(f.pic_ext_pending == 0);
+		CHECK(f.pic.iacks[OPENPIC_IRQ_HOST] == 1);
+		CHECK(f.pic.eois[OPENPIC_IRQ_HOST] == 1);
+
+		/* Next poll delivers ZERO duplicates. */
+		CHECK(!attempt_ext(0x90008014u, &tr, &vec));
+		CHECK(f.host_latch_consumes == 1);
+		CHECK(f.pic.iacks[OPENPIC_IRQ_HOST] == 1);
+	}
+
+	/* B. DEC retry across failed lookups using real VirtClock latch. */
+	{
+		VirtClock vc;
+		VirtClockInit(&vc, 25000000u, test_clock_now_ns, nullptr);
+		VirtClockWriteDEC(&vc, 10u);
+		const uint32_t gen = (uint32_t)(vc.dec_arm_word >> 1);
+		CHECK(VirtClockDECExpire(&vc, gen));
+		CHECK(VirtClockDECPending(&vc));
+		const uint32_t pending_gen = VirtClockDECPendingGeneration(&vc);
+
+		struct DecMem {
+			uint32_t sprg3 = 0u;
+			uint32_t slot = 0u;
+			bool readable = false;
+		} dmem;
+		auto rd = [](uint32_t pa, uint32_t *out, void *ctx) -> bool {
+			const DecMem *m = (const DecMem *)ctx;
+			if (!m->readable || pa != m->sprg3 + NK_VECTOR_DEC_SLOT_OFFSET)
+				return false;
+			*out = m->slot;
+			return true;
+		};
+
+		unsigned deliveries = 0;
+		unsigned repolls = 0;
+		uint32_t delivered_pc = 0;
+		auto attempt_dec = [&](uint32_t restart_pc) -> bool {
+			if (!VirtClockDECPending(&vc))
+				return false;
+			const uint32_t vec = ExcResolveNkVector(dmem.sprg3, NK_VECTOR_DEC_SLOT_OFFSET, rd, &dmem);
+			if (vec == 0u) {
+				repolls++;
+				return false;   /* latch stays intact for retry */
+			}
+			ExcEntryTable tbl = {};
+			tbl.interrupt_entry = vec;
+			ExcTransition t = ExcEnter(restart_pc, 0x0000f072u, EXC_DECREMENTER, &tbl);
+			VirtClockClearDECPending(&vc);
+			deliveries++;
+			delivered_pc = t.pc;
+			return true;
+		};
+
+		CHECK(!attempt_dec(0x90009000u));
+		dmem.sprg3 = 0x10200000u;
+		CHECK(!attempt_dec(0x90009004u));   /* unreadable */
+		dmem.readable = true;
+		dmem.slot = 0u;
+		CHECK(!attempt_dec(0x90009008u));   /* zero slot */
+		CHECK(repolls == 3);
+		CHECK(VirtClockDECPending(&vc));
+		CHECK(VirtClockDECPendingGeneration(&vc) == pending_gen);
+		CHECK(deliveries == 0);
+
+		/* Restore valid slot -> single delivery + clear, no duplicate on retry. */
+		dmem.slot = 0x00f13200u;
+		CHECK(attempt_dec(0x9000900cu));
+		CHECK(deliveries == 1 && delivered_pc == 0x00f13200u);
+		CHECK(!VirtClockDECPending(&vc));
+		CHECK(!attempt_dec(0x90009010u));
+		CHECK(deliveries == 1);
+	}
+}
+
 int main()
 {
 	/* (a) resolve reads the EXT slot from the current planted vector table. */
@@ -636,8 +1025,9 @@ int main()
 	CHECK(out_vec == 0u);
 	CHECK(tu.pc == EXC_PC_UNRESOLVED);
 
-	/* A null reader is also UNRESOLVED (defensive). */
-	CHECK(ExcResolveNkCurrentExtVector(PLANTED_VECBASE, NULL, &slot) == 0u);
+	/* A null reader is also UNRESOLVED (defensive) on both checked and legacy overloads. */
+	CHECK(ExcResolveNkCurrentExtVector(PLANTED_VECBASE, static_cast<ExcCheckedRead32>(nullptr), &slot) == 0u);
+	CHECK(ExcResolveNkCurrentExtVector(PLANTED_VECBASE, static_cast<ExcGuestRead32>(nullptr), &slot) == 0u);
 
 	/* ============================================================
 	 * NS_M18 S3-impl T4 — sc / program injectors (same planted-table
@@ -761,12 +1151,18 @@ int main()
 		      == EXC_PC_UNRESOLVED);
 		CHECK(g_read_count == 0);
 		CHECK(ExcInjectDataStorage(fault_pc, msr_in, table_bases[0],
-		                           NULL, &valid, &dout).pc
+		                           static_cast<ExcCheckedRead32>(nullptr), &valid, &dout).pc
+		      == EXC_PC_UNRESOLVED);
+		CHECK(ExcInjectDataStorage(fault_pc, msr_in, table_bases[0],
+		                           static_cast<ExcGuestRead32>(nullptr), &valid, &dout).pc
 		      == EXC_PC_UNRESOLVED);
 	}
 
 	test_stage4_pic_joined_without_host_latch();
 	test_stage4_pic_owned_producer();
+	test_checked_phys_reader_and_overflow_guards();
+	test_split_view_dec_and_ext();
+	test_pending_across_failure_single_delivery_retry();
 
 	printf("test_exc_inject: %d checks passed\n", n_pass);
 	return 0;
