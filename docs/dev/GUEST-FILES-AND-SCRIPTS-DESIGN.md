@@ -1,7 +1,7 @@
 # Guest files and AppleScript for MCP (#353)
 
 > **Decisions 1 to 5 approved on 2026-12-30.** Stages 1 and 2 (messages and cancel, then reading) are
-> built and await review. Scripts (Stage 3) and creating files (Stage 4) are not built, and each waits for its own
+> built. Scripts (Stage 3) and creating files (Stage 4) are not built, and each waits for its own
 > review. Decision 6 is provisional; 7 and 8 are open. See [Decisions](#decisions).
 
 An AI client could see and drive Mac OS 9 but not read a file in it or run a script. This adds both
