@@ -72,6 +72,7 @@ mod codegen {
             HybridPublisherPolicyView,
         },
         mcp::{McpCapability, McpControlStatus, PendingConsentPrompt},
+        upgrade_disc::{UpgradeDiscPackageStatus, UpgradeDiscStatus, UpgradeInstallResult},
     };
 
     /// Compile-time exhaustive destructuring for every exported IPC struct/enum (no `..` wildcards).
@@ -173,6 +174,9 @@ mod codegen {
         hybrid_pub: HybridPublisherPolicyView,
         hybrid_policy: HybridPolicyView,
         hybrid_pending: HybridPendingApproval,
+        upgrade_pkg: UpgradeDiscPackageStatus,
+        upgrade_status: UpgradeDiscStatus,
+        upgrade_install: UpgradeInstallResult,
     ) {
         let MediaRom {
             path: _, family: _, asset: _, sha256: _, md5: _, source_path: _, source_size: _,
@@ -210,7 +214,8 @@ mod codegen {
             system_disk_bytes: _, unclassic: _, startup_sound: _, startup_sound_name: _,
             writable_volumes: _, native_nvram_device: _, native_nvram_disabled: _,
             guest_tools_seen: _, guest_tools_installed: _, guest_tools_prompt_dismissed: _,
-            console_transport: _, disposable: _, spare_source_id: _,
+            stage_guest_tools_on_next_boot: _, console_transport: _, disposable: _,
+            spare_source_id: _,
         } = vm_profile;
         let SystemDiskPreformatCheck { ready: _, reason: _ } = preformat;
         let VmConsoleTransport { console_transport: _ } = vm_transport;
@@ -534,6 +539,21 @@ mod codegen {
             vm_id: _, package_digest: _, package_id: _, has_valid_sig: _,
             publisher_id: _, pubkey_sha256: _, requested_mem_mib: _, allow_tiles: _,
         } = hybrid_pending;
+        let UpgradeDiscPackageStatus {
+            package_id: _, title: _, description: _, category: _, version: _, kind: _,
+            default_selected: _, installed: _, installed_version: _,
+        } = upgrade_pkg;
+        let UpgradeDiscStatus {
+            bundled_available: _, unavailable_reason: _, disc_id: _, disc_version: _,
+            target_os_version: _, catalog_sha256: _, current_os_version: _,
+            already_upgraded: _, eligible: _, ineligible_reason: _, read_me_text: _,
+            guest_tools_disc_version: _, guest_tools_available: _,
+            guest_tools_staged_on_next_boot: _, packages: _,
+        } = upgrade_status;
+        let UpgradeInstallResult {
+            vm_id: _, new_os_version: _, installed_packages: _, catalog_sha256: _,
+            guest_tools_staged: _,
+        } = upgrade_install;
     }
 
     #[cfg(feature = "ui-test")]
@@ -623,6 +643,9 @@ mod codegen {
         CommandDef { name: "guest_tools_status", args_ts: "{ id: string }", result_ts: "GuestToolsStatus" },
         CommandDef { name: "insert_guest_tools", args_ts: "{ id: string; expectedRunId?: number | null }", result_ts: "VmProfile" },
         CommandDef { name: "set_guest_tools_prompt_dismissed", args_ts: "{ id: string; dismissed: boolean }", result_ts: "VmProfile" },
+        CommandDef { name: "get_upgrade_disc_status", args_ts: "{ id: string }", result_ts: "UpgradeDiscStatus" },
+        CommandDef { name: "install_bundled_os93_upgrade", args_ts: "{ id: string; selectedPackageIds: string[]; stageGuestTools: boolean }", result_ts: "UpgradeInstallResult" },
+        CommandDef { name: "remove_upgrade_package", args_ts: "{ id: string; packageId: string }", result_ts: "UpgradeDiscStatus" },
         CommandDef { name: "get_writable_volumes", args_ts: "{ id: string }", result_ts: "WritableVolumesStatus" },
         CommandDef { name: "resolve_writable_volume_path", args_ts: "{ id: string; sourcePath: string; label: string }", result_ts: "string" },
         CommandDef { name: "create_work_disk", args_ts: "{ id: string; name: string; sizeMb: number }", result_ts: "VolumeActionResult" },
@@ -987,6 +1010,7 @@ export interface VmProfile {
   guest_tools_seen?: SeenGuestTools | null;
   guest_tools_installed?: InstalledGuestTools | null;
   guest_tools_prompt_dismissed?: boolean;
+  stage_guest_tools_on_next_boot?: boolean;
   console_transport?: ConsoleTransport | null;
   allow_mcp_automation?: boolean;
   disposable?: boolean;
@@ -1759,6 +1783,44 @@ export interface HybridPendingApproval {
   pubkeySha256: string;
   requestedMemMib: number;
   allowTiles: boolean;
+}
+
+export interface UpgradeDiscPackageStatus {
+  packageId: string;
+  title: string;
+  description: string;
+  category: string;
+  version: string;
+  kind: string;
+  defaultSelected: boolean;
+  installed: boolean;
+  installedVersion: string | null;
+}
+
+export interface UpgradeDiscStatus {
+  bundledAvailable: boolean;
+  unavailableReason: string | null;
+  discId: string | null;
+  discVersion: string | null;
+  targetOsVersion: string | null;
+  catalogSha256: string | null;
+  currentOsVersion: string;
+  alreadyUpgraded: boolean;
+  eligible: boolean;
+  ineligibleReason: string | null;
+  readMeText: string | null;
+  guestToolsDiscVersion: number | null;
+  guestToolsAvailable: boolean;
+  guestToolsStagedOnNextBoot: boolean;
+  packages: UpgradeDiscPackageStatus[];
+}
+
+export interface UpgradeInstallResult {
+  vmId: string;
+  newOsVersion: string;
+  installedPackages: string[];
+  catalogSha256: string;
+  guestToolsStaged: boolean;
 }
 
 export interface IpcCommandMap {

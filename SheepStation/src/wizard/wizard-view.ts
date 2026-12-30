@@ -62,7 +62,7 @@ export function renderWizardStep(): string {
         <h3 class="assistant-question">Choose your Mac experience</h3>
         <div class="assistant-methods" role="radiogroup" aria-label="Mac experience">
           <button class="target-card assistant-method ${os93Selected ? "selected" : ""}" data-action="experience-tier" data-tier="os93" data-target="newworld" data-capability="enhanced" role="radio" aria-checked="${os93Selected}">
-            <strong>SheepStation OS 9.3 (Recommended)</strong><span>Mac OS 9.2.2 with enhanced capabilities: ready for the signed Upgrade Disc, native Rust apps, and Spare Mac. Hybrid, WebView, MCP, and folder sharing stay off by default.</span>
+            <strong>SheepStation OS 9.3 (Recommended)</strong><span>Mac OS 9.2.2 with enhanced capabilities: ready for the release-pinned SheepStation Upgrade Disc (OS 9.3 Beta 1 Upgrade), native Rust apps, and Spare Mac. Hybrid, WebView, MCP, and folder sharing stay off by default.</span>
           </button>
           <button class="target-card assistant-method ${faithful922Selected ? "selected" : ""}" data-action="experience-tier" data-tier="faithful922" data-target="newworld" data-capability="faithful" role="radio" aria-checked="${faithful922Selected}">
             <strong>Classic Mac OS 9.2.2 (Faithful / RC4 experience)</strong><span>Stock Mac OS 9.2.2 baseline without OS 9.3 upgrade capabilities. Matches RC4 behavior.</span>

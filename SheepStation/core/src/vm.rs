@@ -714,6 +714,11 @@ pub struct VmProfile {
     /// Written as absence when false so older manifests remain untouched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guest_tools_prompt_dismissed: bool,
+    /// Queued by the OS 9.3 Upgrade Wizard to insert Guest Tools 15 once after
+    /// the next boot settles at the Finder desktop (`[READY] desktop settled`).
+    /// Written as absence when false so existing manifests stay untouched.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stage_guest_tools_on_next_boot: bool,
     /// #3814/#3815: per-profile console transport field kept for manifest compatibility;
     /// legacy `"novnc"` values deserialize onto `ConsoleTransport::Sdl3`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2612,6 +2617,7 @@ pub fn create_profile_with_installer(
         guest_tools_seen: None,
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
+        stage_guest_tools_on_next_boot: false,
         console_transport: None,
         disposable: false,
         spare_source_id: None,
@@ -2861,6 +2867,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         guest_tools_seen: None,
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
+        stage_guest_tools_on_next_boot: false,
         console_transport: None,
         disposable: false,
         spare_source_id: None,
@@ -3628,6 +3635,22 @@ pub fn set_guest_tools_prompt_dismissed(id: &str, dismissed: bool) -> Result<VmP
     Ok(updated)
 }
 
+pub fn set_stage_guest_tools_on_next_boot_with_lock(
+    id: &str,
+    staged: bool,
+    lease: &StorageLock,
+) -> Result<VmProfile, String> {
+    require_plain_vm_id(id)?;
+    lease.owns_bundle(&vm_dir_for(id)).map_err(|e| e.to_string())?;
+    update_metadata(id, |vm| vm.stage_guest_tools_on_next_boot = staged)?;
+    get_profile(id)
+}
+
+pub fn set_stage_guest_tools_on_next_boot(id: &str, staged: bool) -> Result<VmProfile, String> {
+    let lease = lock_storage(id)?;
+    set_stage_guest_tools_on_next_boot_with_lock(id, staged, &lease)
+}
+
 /// Replace the immutable source of a plain NewWorld media VM. Installer/installed VMs own a
 /// persistent combined disk whose partition-role metadata is specific to that exact file; changing
 /// only `disk_paths` would disconnect the installed system and leave internally inconsistent state.
@@ -3898,6 +3921,7 @@ fn clone_bundle_profile(
         guest_tools_seen: source.guest_tools_seen,
         guest_tools_installed: duplicated_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
+        stage_guest_tools_on_next_boot: false,
         console_transport: source.console_transport,
         disposable: false,
         spare_source_id: None,

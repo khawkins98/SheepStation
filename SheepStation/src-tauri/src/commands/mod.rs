@@ -8,4 +8,5 @@ pub mod optical;
 pub mod rpc;
 pub mod snapshots;
 pub mod staging;
+pub mod upgrade_disc;
 pub mod volumes;

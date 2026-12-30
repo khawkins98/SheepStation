@@ -75,6 +75,8 @@ describe("machine capability settings", () => {
     );
     expect(enhancedHtml).toContain('id="setting-machine-capability"');
     expect(enhancedHtml).toContain("data-enhanced-capability-options");
+    expect(enhancedHtml).toContain("release-pinned SheepStation Upgrade Disc");
+    expect(enhancedHtml).not.toContain("signed");
     expect(enhancedHtml).not.toContain("data-faithful-capability-note");
 
     const faithfulHtml = renderMachineCapabilityControl(makeVm(), false);

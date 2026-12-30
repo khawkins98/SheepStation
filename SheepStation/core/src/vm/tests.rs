@@ -6664,3 +6664,44 @@ fn clone_and_upgrade_profile_isolates_bundle_and_refuses_ineligible() {
         assert!(clone_and_upgrade_profile(&ow.id, "OldWorld Clone").is_err());
     });
 }
+
+
+#[test]
+fn stage_guest_tools_on_next_boot_persists_and_resets_on_clones() {
+    with_temp_dir(|_lib| {
+        let mut req = native_nvram_request();
+        req.name = "Stage GT Source".to_string();
+        req.native_nvram = Some(true);
+        let src = create_profile(&req).unwrap();
+        update_metadata(&src.id, |vm| {
+            vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+        })
+        .unwrap();
+        assert!(!src.stage_guest_tools_on_next_boot);
+        let raw_before = fs::read_to_string(manifest_path()).unwrap();
+        assert!(!raw_before.contains("stage_guest_tools_on_next_boot"));
+
+        let staged = set_stage_guest_tools_on_next_boot(&src.id, true).unwrap();
+        assert!(staged.stage_guest_tools_on_next_boot);
+        assert!(get_profile(&src.id).unwrap().stage_guest_tools_on_next_boot);
+        let raw_staged = fs::read_to_string(manifest_path()).unwrap();
+        assert!(raw_staged.contains("stage_guest_tools_on_next_boot"));
+
+        let dup = duplicate_profile(&src.id, "Duplicate Mac").unwrap();
+        assert!(!dup.stage_guest_tools_on_next_boot);
+
+        let upgraded = clone_and_upgrade_profile(&src.id, "Upgrade Clone").unwrap();
+        assert!(!upgraded.stage_guest_tools_on_next_boot);
+
+        let spare = create_spare_mac_profile(&src.id, None).unwrap();
+        assert!(!spare.stage_guest_tools_on_next_boot);
+        assert!(discard_spare_mac_profile(&spare.id, true).unwrap());
+
+        assert!(get_profile(&src.id).unwrap().stage_guest_tools_on_next_boot);
+
+        let cleared = set_stage_guest_tools_on_next_boot(&src.id, false).unwrap();
+        assert!(!cleared.stage_guest_tools_on_next_boot);
+        let raw_after = fs::read_to_string(manifest_path()).unwrap();
+        assert!(!raw_after.contains("stage_guest_tools_on_next_boot"));
+    });
+}

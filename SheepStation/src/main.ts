@@ -27,6 +27,11 @@ import {
 } from "./library/library-actions.ts";
 import { bindLibraryEvents, refreshSnapshotsForVm, renderLibrary, refreshShutdownWatch } from "./library/library-view.ts";
 import {
+  clearUpgradeDiscStatusCache,
+  refreshAllUpgradeDiscStatuses,
+  refreshUpgradeDiscStatus,
+} from "./library/upgrade-wizard.ts";
+import {
   changeSoftwareDisc,
   copyFilesOntoVolume,
   highlightVolumeDropRow,
@@ -341,6 +346,8 @@ function render(): void {
     case "app-settings":
       app.innerHTML = renderAppSettingsView();
       break;
+    case "inspector":
+      return;
   }
   bindEvents();
   for (const saved of scrollPositions) {
@@ -640,6 +647,14 @@ async function init(): Promise<void> {
     if (!enabled && store.settingsSection === "debug") store.settingsSection = "general";
     render();
   });
+
+  const initParams = new URLSearchParams(window.location.search);
+  store.isAssistantWindow = initParams.get("assistant") === "1";
+  store.isSettingsWindow = Boolean(initParams.get("settings"));
+  store.isInspectorWindow = Boolean(initParams.get("inspector"));
+  if (store.isInspectorWindow) {
+    store.currentView = "inspector";
+  }
 
   store.vms = await loadVms();
   store.runningVmIds = await checkRunning();
@@ -1044,11 +1059,21 @@ async function init(): Promise<void> {
     if (store.selectedVmId && (!updatedId || updatedId === store.selectedVmId)) {
       await loadVmPrefs(store.selectedVmId);
     }
+    if (updatedId) {
+      void refreshUpgradeDiscStatus(updatedId);
+    } else {
+      void refreshAllUpgradeDiscStatuses(store.vms);
+    }
     if (updatedId && store.runningVmIds.has(updatedId)) {
       void refreshGuestToolsStatus(updatedId, false);
       void syncSdl3ChromeForVm(updatedId, true);
     }
     render();
+  });
+
+  void listen("vm-deleted", (event) => {
+    const deletedId = (event.payload as { id?: string })?.id;
+    clearUpgradeDiscStatusCache(deletedId);
   });
 
   void listen("vm-samepid-restarted", async (event) => {

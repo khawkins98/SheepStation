@@ -37,6 +37,7 @@ const phaseSpecs: Record<string, string> = {
   "software-cancellation": "./specs/software-cancellation.spec.ts",
   "tour": "./specs/tour.spec.ts",
   "unclassic": "./specs/smoke.spec.ts",
+  "upgrade-disc": "./specs/upgrade-disc.spec.ts",
 };
 
 if (!binary || !library || !iso) {
@@ -150,7 +151,7 @@ export const config: Options.Testrunner = {
         // hfsutils and install-hfs-tree.py. That is minutes on a slow disk, and at the
         // 60s "ordinary UI phase" default it would die on the mocha envelope with no
         // assertion to point at. Every wait inside it stays independently bounded.
-        : ["ati-resize", "standard-resize", "console-interaction", "console-close", "return", "tour", "launch-recovery", "host-3d-policy", "dialogs"].includes(phase)
+        : ["ati-resize", "standard-resize", "console-interaction", "console-close", "return", "tour", "launch-recovery", "host-3d-policy", "dialogs", "upgrade-disc"].includes(phase)
           ? 240_000 : 60_000,
   },
 };

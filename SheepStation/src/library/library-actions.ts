@@ -95,6 +95,13 @@ import {
 import { openMacList, validateNewWorldMedia, validateNewWorldSystemDisk } from "../wizard/wizard-actions.ts";
 import { showCatalogModal } from "./catalog-modal.ts";
 import {
+  clearUpgradeDiscStatusCache,
+  isValidUpgradeDiscStatus,
+  refreshAllUpgradeDiscStatuses,
+  refreshUpgradeDiscStatus,
+  showUpgradeWizardModal,
+} from "./upgrade-wizard.ts";
+import {
   blockedWhenNoEngine,
   refreshShutdownWatch,
   refreshSnapshotsForVm,
@@ -141,6 +148,9 @@ export async function loadVms(): Promise<VmProfile[]> {
     store.libraryLoadError = profiles.length === 0
       ? (await invoke<string | null>("library_load_error"))
       : null;
+    if (!store.isInspectorWindow && !store.isSettingsWindow && !store.isAssistantWindow && store.currentView === "library" && Array.isArray(profiles)) {
+      void refreshAllUpgradeDiscStatuses(profiles);
+    }
     return profiles;
   } catch (err) {
     store.libraryLoadError = `Your Macs could not be read: ${errorMessage(err)}`;
@@ -807,6 +817,10 @@ export function showVmActionsMenu(
       || (vmForMenu?.installed_partition != null
         && vmForMenu.active_boot_partition !== vmForMenu.installed_partition));
   const canCloneUpgrade = Boolean(vmForMenu && isEligibleFaithful922ForCloneUpgrade(vmForMenu));
+  const upgradeStatus = store.upgradeDiscStatusByVm.get(vmId);
+  const canInstallOs93Upgrade = Boolean(
+    upgradeStatus?.bundledAvailable && upgradeStatus.eligible && !upgradeStatus.alreadyUpgraded,
+  );
   const hasSuspendedSnapshot = Boolean(findActiveSuspendedSnapshot(store.snapshotsByVm.get(vmId) ?? []));
   setPopupExpanded(returnFocus.opener, true);
   const menu = document.createElement("div");
@@ -835,6 +849,7 @@ export function showVmActionsMenu(
       : ""}
     <button class="context-menu__item" data-action="rename" data-id="${escapeAttr(vmId)}">${workspaceIcon("rename", 16)} Rename…</button>
     <button class="context-menu__item" data-action="duplicate" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("duplicate", 16)} Duplicate</button>
+    ${canInstallOs93Upgrade ? `<button class="context-menu__item" data-action="install-os93-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("check", 16)} Install OS 9.3 Beta 1 Upgrade…</button>` : ""}
     ${canCloneUpgrade ? `<button class="context-menu__item" data-action="clone-and-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning || isStarting || hasSuspendedSnapshot ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before cloning and upgrading it to OS 9.3." : isStarting ? "Wait for startup to finish before cloning and upgrading this Mac to OS 9.3." : hasSuspendedSnapshot ? "Resume and shut down this Mac, or delete its Suspended snapshot, before cloning and upgrading." : "Create an enhanced SheepStation OS 9.3 copy while keeping this Mac untouched as a backup."}">${workspaceIcon("duplicate", 16)} Clone &amp; Upgrade to OS 9.3…</button>` : ""}
     <button class="context-menu__item" data-action="create-spare" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before creating a Spare Mac." : "Create a disposable cold-boot copy with camera, microphone, networking, clipboard, shared folders, and automation disabled."}">${workspaceIcon("duplicate", 16)} New Spare Mac…</button>
     <button class="context-menu__item" data-action="reveal" data-id="${escapeAttr(vmId)}">${workspaceIcon("shared-folder", 16)} Show Files</button>
@@ -1186,6 +1201,7 @@ export async function handleLibraryAction(
           store.selectedVmId = id;
           await loadVmPrefs(id);
           void refreshSnapshotsForVm(id);
+          void refreshUpgradeDiscStatus(id);
           if (store.runningVmIds.has(id)) {
             void refreshWritableVolumes(id);
           }
@@ -2040,7 +2056,7 @@ export async function handleLibraryAction(
             <p>Creates a separate copy of <strong>${escapeHtml(vmName)}</strong> set to
               <strong>SheepStation OS 9.3 (Enhanced)</strong>.</p>
             <p class="ss-text-muted">Your original Mac OS 9.2.2 Mac and its disk are left untouched
-              as a backup. Start the copy and insert the SheepStation Upgrade Disc when ready.</p>`,
+              as a backup. Select the copy and run the OS 9.3 Beta 1 Upgrade Wizard when ready.</p>`,
           validate: (value) => {
             if ([...value].some((ch) => ch.charCodeAt(0) < 32)) {
               return "Mac name cannot contain control characters.";
@@ -2069,6 +2085,81 @@ export async function handleLibraryAction(
           store.requestRender();
         } catch (err) {
           showToast(`Failed to clone and upgrade: ${errorMessage(err)}`, "error", 10000);
+        }
+        return true;
+      }
+
+      case "install-os93-upgrade": {
+        if (!id) return true;
+        const upgradeVm = store.vms.find((vm) => vm.id === id);
+        if (!upgradeVm) return true;
+        const freshStatus = await refreshUpgradeDiscStatus(id, false);
+        if (!freshStatus) {
+          showToast("Could not inspect the bundled OS 9.3 Upgrade Disc.", "error", 8000);
+          return true;
+        }
+        if (freshStatus.alreadyUpgraded) {
+          showToast(
+            "This Mac already has SheepStation OS 9.3 Beta 1 installed. In-place OS downgrades are disabled.",
+            "info",
+            8000,
+          );
+          return true;
+        }
+        if (!freshStatus.bundledAvailable) {
+          showToast(
+            freshStatus.unavailableReason ?? "No bundled SheepStation OS 9.3 Upgrade Disc was found in this build.",
+            "error",
+            8000,
+          );
+          return true;
+        }
+        if (!freshStatus.eligible) {
+          showToast(
+            freshStatus.ineligibleReason ?? "This Mac is not eligible for the OS 9.3 Beta 1 upgrade.",
+            "info",
+            8000,
+          );
+          return true;
+        }
+        const outcome = await showUpgradeWizardModal(upgradeVm, freshStatus, target);
+        if (outcome === "start") {
+          await startMac(upgradeVm.id);
+        }
+        return true;
+      }
+
+      case "remove-upgrade-package": {
+        const packageId = target.dataset.packageId;
+        if (!id || !packageId) return true;
+        const cachedStatus = store.upgradeDiscStatusByVm.get(id);
+        const pkgTitle = cachedStatus?.packages.find((pkg) => pkg.packageId === packageId)?.title ?? packageId;
+        const confirmed = await askConfirm({
+          id: "remove-upgrade-package-confirm",
+          title: `Remove “${pkgTitle}”?`,
+          confirmLabel: "Remove Package",
+          destructive: true,
+          opener: target,
+          busy: () => store.storageBusy,
+          body: `
+            <p>Removes <strong>${escapeHtml(pkgTitle)}</strong> from this Mac's Applications folder while keeping your own files intact.</p>
+            <p class="ss-text-muted">Because OS upgrades are forward-only (9.2.2 to 9.3), removed optional apps cannot be re-installed from the Beta 1 Upgrade Disc once OS 9.3 is installed. Use <strong>Duplicate</strong> first if you want a backup copy.</p>`,
+        });
+        if (!confirmed) return true;
+        try {
+          const nextStatus = await withStorageBusy(id, `Removing ${pkgTitle}`, () =>
+            invokeIpc("remove_upgrade_package", { id, packageId }));
+          if (isValidUpgradeDiscStatus(nextStatus)) {
+            store.upgradeDiscStatusByVm.set(id, nextStatus);
+          } else {
+            await refreshUpgradeDiscStatus(id, false);
+          }
+          store.vms = await loadVms();
+          await emit("vm-updated", { id });
+          showToast(`Removed ${pkgTitle}.`, "success", 5000);
+          store.requestRender();
+        } catch (err) {
+          showToast(`Could not remove ${pkgTitle}: ${errorMessage(err)}`, "error", 10000);
         }
         return true;
       }
@@ -2198,6 +2289,7 @@ export async function handleLibraryAction(
                 await emit("vm-deleted", { id });
                 store.debugEnvVarsByVm.delete(id);
                 store.vmPoliciesByVm.delete(id);
+                clearUpgradeDiscStatusCache(id);
                 try { localStorage.removeItem(debugEnvStorageKey(id)); } catch { /* best effort */ }
                 forgetConsoleWindowState(id);
                 store.vms = await loadVms();
@@ -2229,6 +2321,7 @@ export async function handleLibraryAction(
                 await emit("vm-deleted", { id });
                 store.debugEnvVarsByVm.delete(id);
                 store.vmPoliciesByVm.delete(id);
+                clearUpgradeDiscStatusCache(id);
                 try { localStorage.removeItem(debugEnvStorageKey(id)); } catch { /* best effort */ }
                 forgetConsoleWindowState(id);
                 store.vms = await loadVms();

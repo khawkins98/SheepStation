@@ -614,6 +614,23 @@ pub fn install_verified_upgrade_disc(
     let current_os = sheeppkg_v2::detect_installed_os_version(profile, vm_dir)?;
     sheeppkg_v2::validate_forward_os_upgrade(current_os, verified.target_os_version)?;
 
+    if let Some(ids) = selected_package_ids {
+        let mut seen = std::collections::HashSet::new();
+        for &req_id in ids {
+            if !seen.insert(req_id) {
+                return Err(format!("duplicate package selection {req_id:?}"));
+            }
+            if !verified
+                .packages
+                .iter()
+                .any(|pkg| pkg.entry.package_id == req_id)
+            {
+                return Err(format!(
+                    "selected package {req_id:?} is not present in Upgrade Disc catalog"
+                ));
+            }
+        }
+    }
     let mut selected_pkgs = Vec::new();
     for pkg in &verified.packages {
         let include = match selected_package_ids {

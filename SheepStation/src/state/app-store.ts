@@ -28,6 +28,7 @@ import {
   type MediaHealthSummary,
   type PendingConsentPrompt,
   type SnapshotSummary,
+  type UpgradeDiscStatus,
   type VmPoliciesDto,
   type VmProfile,
 } from "../shared/ipc-types.ts";
@@ -43,7 +44,7 @@ import type { Kit } from "../shared/wizard-unclassic.ts";
 import type { WritableVolumesStatus } from "../shared/writable-volumes.ts";
 import { DEFAULT_SYSTEM_DISK_GIB } from "../shared/system-disk-size.ts";
 
-export type AppView = "library" | "wizard" | "settings" | "app-settings";
+export type AppView = "library" | "wizard" | "settings" | "app-settings" | "inspector";
 
 /**
  * Scroll a focused settings section tab into view only when switching sections.
@@ -244,6 +245,7 @@ export class AppStore {
   assistantCloseAuthorized = false;
   assistantInitialized = false;
   isSettingsWindow = false;
+  isInspectorWindow = false;
   settingsSection = "general";
   pendingConfigurationSaveCount = 0;
   pendingConfigurationSaveWaiters: Array<() => void> = [];
@@ -274,6 +276,8 @@ export class AppStore {
   readonly machineTypeStatusSeq = new Map<string, number>();
   readonly machineCapabilityStatusByVm = new Map<string, MachineCapabilityStatus>();
   readonly machineCapabilityStatusSeq = new Map<string, number>();
+  readonly upgradeDiscStatusByVm = new Map<string, UpgradeDiscStatus>();
+  readonly upgradeDiscStatusSeq = new Map<string, number>();
   readonly guestToolsPromptedThisSession = new Set<string>();
   readonly toolsAfterInstall = new GuestToolsAfterInstall();
   guestToolsPromptOpen = false;
