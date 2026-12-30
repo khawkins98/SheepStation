@@ -619,11 +619,9 @@ static void test_checked_phys_reader_and_overflow_guards(void)
 	CHECK(!read_with_scope(0x0ffffffcu, &out, NkPhysScope::MainRamOrKernelData, &cache));
 	CHECK(!read_with_scope(0x10100000u, &out, NkPhysScope::MainRamOrKernelData, &cache));
 	CHECK(!read_with_scope(0xfffffffcu, &out, NkPhysScope::MainRamOrKernelData, &cache));
-	uint32_t tiny_out = 0;
 	CHECK(!nk_phys_in_span32(0x10000000u, 0x10000000u, 3u));
 	CHECK(nk_phys_in_span32(0xfffffffcu, 0x80000000u, 0x80000000u));
 	CHECK(!nk_phys_in_span32(0x7ffffffcu, 0x80000000u, 0x80000000u));
-	(void)tiny_out;
 	CHECK(env.mmio_checks == 0 && env.host_probes == 0 && env.raw_reads == 0);
 
 	/* 3. Kernel-data window [0x68ffe000, 0x69000000) admitted for sc/DEC/EXT,
@@ -820,7 +818,7 @@ static void test_pending_across_failure_single_delivery_retry(void)
 		ExcTransition tr = { 0u, 0u, 0u, EXC_PC_UNRESOLVED };
 		uint32_t vec = 0x12345678u;
 
-		/* Failure 1: SPRG3 = 0 (pre-install). */
+		/* Pre-check: CoreFixture::poll_ext leaves pending state untouched on SPRG3=0. */
 		mem.sprg3 = 0u;
 		CHECK(!f.poll_ext(0x90008000u, msr_ee1, 1, mem.sprg3,
 		                  nullptr, nullptr, &dec, &tr, &vec));

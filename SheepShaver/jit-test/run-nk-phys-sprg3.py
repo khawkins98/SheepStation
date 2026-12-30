@@ -117,9 +117,9 @@ def emit_store_words(base_reg, offset, words, val_reg=10):
         out += li32(val_reg, w) + [stw(val_reg, offset + 4 * i, base_reg)]
     return out
 
-def handler_stub(tag_val, incr_reg=None):
+def handler_stub(tag_val, incr_reg=None, use_rfi=False):
     """Capture MSR/SRR0/SRR1/SPRG1/SPRG2/r1/LR, mark r25=tag_val (or r25+=1),
-    restore r1=SPRG1 and return via SPRG2."""
+    restore r1=SPRG1 and return via SPRG2 (or rfi restoring SRR1, e.g. EE=1)."""
     seq = [
         mr(28, 1),                 # r28 = entry r1
         mfspr(29, SPR_LR),         # r29 = entry LR
@@ -133,11 +133,19 @@ def handler_stub(tag_val, incr_reg=None):
         seq.append(addi(incr_reg, incr_reg, 1))
     else:
         seq += li32(25, tag_val)
-    seq += [
-        mr(1, 23),                 # restore caller r1
-        mtspr(SPR_LR, 24),         # return through SPRG2 (continuation)
-        blr(),
-    ]
+    if use_rfi:
+        seq += [
+            mr(1, 23),                 # restore caller r1
+            mtspr(SPR_SRR0, 24),       # return through SPRG2 (continuation)
+            mtspr(SPR_SRR1, 22),       # restore interrupted MSR (keeps EE=1 active)
+            rfi(),
+        ]
+    else:
+        seq += [
+            mr(1, 23),                 # restore caller r1
+            mtspr(SPR_LR, 24),         # return through SPRG2 (continuation)
+            blr(),
+        ]
     return seq
 
 def setup_bats():
@@ -308,7 +316,7 @@ def build_retry_program(is_ext: bool) -> tuple[list[int], int]:
     p += li32(11, 0x10050000) + [mtspr(25, 11)]
     p += li32(11, 0x1004E000) + [mtspr(SPR_SPRG0, 11)]
     p += li32(25, 0)  # delivery counter = 0
-    p += li32(12, phys_hnd) + emit_store_words(12, 0, handler_stub(0, incr_reg=25))
+    p += li32(12, phys_hnd) + emit_store_words(12, 0, handler_stub(0, incr_reg=25, use_rfi=True))
     # Phase 1: poisoned SPRG3 = 0xDEADBEEF, raise EE=1 across nops -> must log STOP
     # and advance without livelocking on either interpreter or AArch64 JIT.
     p += li32(12, 0xDEADBEEF) + [mtspr(SPR_SPRG3, 12)]
@@ -318,9 +326,10 @@ def build_retry_program(is_ext: bool) -> tuple[list[int], int]:
     p += li32(10, 0x00001032) + [mtmsr(10), isync()]
     p += li32(12, PHYS_TBL) + li32(10, 0) + [stw(10, slot_off, 12), mtspr(SPR_SPRG3, 12)]
     p += li32(10, 0x00009032) + [mtmsr(10), isync(), nop(), nop(), nop()]
-    # Phase 3: repair physical slot while EE=1 (DEC re-arms via mtdec while EE stays 1;
-    # EXT re-raises via EE 0->1 edge) and spin on `b .`; handler increments r25 once
-    # and returns via SPRG2 to continuation.
+    # Phase 3: repair physical slot while EE=1. In the NS_TEST_HEX harness without the
+    # host sched_pump timer thread running, mtdec supplies the retry kick for DEC while
+    # EXT retries on the EE 0->1 edge. Spin on `b .`; handler increments r25 once and
+    # returns via rfi (restoring EE=1 in MSR) to continuation.
     if is_ext:
         p += li32(10, 0x00001032) + [mtmsr(10), isync()]
         p += li32(10, phys_hnd) + [stw(10, slot_off, 12)]
@@ -332,8 +341,10 @@ def build_retry_program(is_ext: bool) -> tuple[list[int], int]:
         p += li32(10, 0x80000010) + [mtspr(22, 10), isync()]
     b_self_pc = CODE_BASE + 4 * len(p)
     p += [b_rel(0)]
-    # Continuation (EE=1 still active for 3 nops to confirm zero duplicate delivery!)
-    p += [nop(), nop(), nop()]
+    # Continuation: rfi restored EE=1 (also re-assert EE=1 via mtmsr) across trailing
+    # nops so an unacknowledged/re-latched interrupt would fire a duplicate, then
+    # snapshot MSR into r19 to prove EE=1 was live during the trailing window.
+    p += li32(10, 0x00009032) + [mtmsr(10), isync(), nop(), nop(), nop(), mfmsr(19)]
     p += li32(10, 0x00001000) + [mtmsr(10), isync(), mtspr(SPR_LR, 31), blr()]
     return p, b_self_pc
 
@@ -460,17 +471,26 @@ def main():
             ("dec-retry", False, "NS_TEST_DEC_PENDING"),
         ):
             prog, b_self = build_retry_program(is_ext)
-            rc, regs, out = run_ss(home, prog, jit, {knob: "1"})
+            rc, regs, out = run_ss(home, prog, jit, {knob: "1", "NS_TEST_EXC_STATS": "1"})
             stop_tok = "EXT-injection STOP" if is_ext else "DEC-injection STOP"
+            # Note: OpenPIC IACK/EOI acknowledgement is unit-tested in test_exc_inject.cpp;
+            # here EXCSTAT proves host-irq latch consumption (edges=1 consumed=1 pending=0).
+            stats_ok = (
+                ("delivered_ext=1" in out and "edges=1 consumed=1" in out and "pending=0" in out)
+                if is_ext else ("delivered_dec=1" in out)
+            )
             ok = (
                 rc == 0
                 and regs
                 and gpr(regs, 25) == 1
                 and gpr(regs, 21) in (b_self - 4, b_self)
+                and (gpr(regs, 19) & 0x8000) == 0x8000
                 and out.count(stop_tok) >= 2
+                and stats_ok
             )
             check(f"{kind}.{mode}", ok,
-                  f"rc={rc} deliveries(r25)={regs.get('GPR25')} srr0={regs.get('GPR21')} stops={out.count(stop_tok)}")
+                  f"rc={rc} deliveries(r25)={regs.get('GPR25')} cont_msr(r19)={regs.get('GPR19')} "
+                  f"srr0={regs.get('GPR21')} stops={out.count(stop_tok)}")
 
         # 5. Live bad-base / overflow / unaligned SPRG3 refusal controls (no jump to junk)
         for bad_name, bad_sprg3 in (
@@ -482,10 +502,22 @@ def main():
         ):
             p_bad = [mfspr(31, SPR_LR)]
             p_bad += li32(11, 0x10050000) + [mtspr(25, 11)]
-            p_bad += li32(11, 0x1004E000) + [mtspr(SPR_SPRG0, 11)]
+            p_bad += li32(11, 0x1004E000) + li32(10, 0x10051000) + [stw(11, -4, 11), stw(10, -0x14, 11), mtspr(SPR_SPRG0, 11)]
             p_bad += li32(25, 0)
             p_bad += li32(12, PHYS_EXT_HND) + emit_store_words(12, 0, handler_stub(0, incr_reg=25))
-            # Even if low-memory / wrap target [0x0] were nonzero, bad SPRG3 must never jump
+            # Populate valid FP/VEC handler prefixes + stubs at PHYS_HND / PHYS_HND+0x1000
+            fp_bad_words = list(FP_PREFIX) + [b_rel(0x40 - 4 * len(FP_PREFIX))]
+            vec_bad_words = list(VEC_PREFIX) + [b_rel(0x40 - 4 * len(VEC_PREFIX))]
+            p_bad += li32(12, PHYS_HND) + emit_store_words(12, 0, fp_bad_words)
+            p_bad += emit_store_words(12, 0x40, handler_stub(0, incr_reg=25))
+            p_bad += li32(12, PHYS_HND + 0x1000) + emit_store_words(12, 0, vec_bad_words)
+            p_bad += emit_store_words(12, 0x40, handler_stub(0, incr_reg=25))
+            # Plant nonzero valid handler pointers at low-memory [0x0] (wrap target for
+            # 0xFFFFFFEC+0x14), [0x14] (SPRG3=0 EXT), [0x20] (SPRG3=0 FP), and [0x3c]
+            # (SPRG3=0 VEC) so refusal must reject before dereferencing low memory.
+            p_bad += li32(10, PHYS_EXT_HND) + [stw(10, 0x0, 0), stw(10, 0x14, 0)]
+            p_bad += li32(10, PHYS_HND) + [stw(10, 0x20, 0)]
+            p_bad += li32(10, PHYS_HND + 0x1000) + [stw(10, 0x3C, 0)]
             p_bad += li32(12, bad_sprg3) + [mtspr(SPR_SPRG3, 12)]
             p_bad += li32(10, 0x00009032) + [mtmsr(10), isync(), nop(), nop()]
             # Also verify FP/VEC unavailable with bad SPRG3 refuses cleanly without jumping

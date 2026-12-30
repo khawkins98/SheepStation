@@ -37,14 +37,12 @@ static constexpr uint32_t kNkKernelDataSize = 0x2000u;
 /* Overflow-free 4-byte aligned word containment inside [base, base + size). */
 inline bool nk_phys_in_span32(uint32_t pa, uint32_t base, uint32_t size)
 {
-	return size >= 4u && pa >= base && (pa - base) <= (size - 4u);
+	return (pa & 3u) == 0u && size >= 4u && pa >= base && (pa - base) <= (size - 4u);
 }
 
 inline bool nk_phys_in_scope(uint32_t pa, NkPhysScope scope,
                              uint32_t ram_base, uint32_t ram_size)
 {
-	if ((pa & 3u) != 0u)
-		return false;
 	if (nk_phys_in_span32(pa, ram_base, ram_size))
 		return true;
 	if (scope == NkPhysScope::MainRamOrKernelData)

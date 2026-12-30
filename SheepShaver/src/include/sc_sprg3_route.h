@@ -30,8 +30,10 @@
  *  reader enforces alignment, RAM/kernel-window bounds, MMIO refusal and host backing.
  *  There is NO handler prefix check: the point is to enter a handler we have not read
  *  (the guest's hook). Every non-Resolved outcome makes the caller keep the KDP+0x390
- *  route. exc_inject.cpp's ExcResolveNkVector (used by EXT/DEC) is not reused: its reader
- *  cannot report a refused read and it has no overflow check, and both are receipts here.
+ *  route. Shares ns_nk_phys_read32 (nk_phys_read.h: status-returning checked physical
+ *  word reader enforcing alignment, RAM/kernel-window scope, MMIO refusal, and host
+ *  backing, alongside overflow-guarded slot addition) with EXT/DEC and ExcResolveNkVector,
+ *  while keeping its StubMismatch / NoTable / NoHandler outcome mapping.
  *
  *  REGISTER CONTRACT ON ENTRY (routed only). SPRG1 = caller r1, SPRG2 = caller LR, and
  *  SRR0/SRR1/MSR as for every sc. The handler address is in r1. LR is the
