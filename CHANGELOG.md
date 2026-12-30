@@ -99,8 +99,9 @@ Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-
   arrays, preserving original bytes in `.manifest-originals/`), native NVRAM uses `NSNVRAM1` v1
   (`NSNVI001` / `NSNVRC01` / `NSNVRAI1` / `NSNVRCM1` v1), full-state archive/restore uses
   `NSFSAR01`/`NSFSRS01` v1, the Software Update schedule receipt uses `schema: 2` (reads `1` and
-  `2`), Guest Tools uses `sheepstation-guest-tools/1`, and `.sheepstation` Mac pointer documents
-  use `sheepstation-mac-pointer/1`. See
+  `2`), Guest Tools uses `sheepstation-guest-tools/1`, `.sheepstation` Mac pointer documents
+  use `sheepstation-mac-pointer/1`, and the SheepPkg v2 trust store uses
+  `sheepstation-sheeppkg-trust/1` with monotonic rollback epoch and explicit `revoked_key_ids`. See
   [`docs/dev/PERSISTENT-FORMATS.md`](docs/dev/PERSISTENT-FORMATS.md).
 
 ## v1.0.0-rc.1 — 2026-12-10

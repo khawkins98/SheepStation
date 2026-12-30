@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
@@ -22,7 +22,7 @@ use crate::app_updater;
 use crate::hfs_classic::{self, HfsClassicVolume};
 use crate::hfs_receipt::{be16, BytesDiskReader, DiskReader, FileDiskReader, HfsPlusVolume, SECTOR};
 use crate::package_admission::{
-    self, admit_package, is_valid_package_id, is_valid_sha256_hex, HostCapabilityGrants,
+    self, admit_package_with_trust, is_valid_package_id, is_valid_sha256_hex, HostCapabilityGrants,
     PackageAdmissionDecision, PackageManifest,
 };
 use crate::vm::VmProfile;
@@ -31,8 +31,11 @@ pub const SHEEPPKG_V2_SCHEMA: &str = "sheepstation-sheeppkg-v2/1";
 pub const SHEEPPKG_V2_SIG_SCHEMA: &str = "sheepstation-sheeppkg-v2-sig/1";
 pub const SHEEPPKG_V2_SIGNING_CONTEXT: &str = "SSPKG-V2-MANIFEST";
 pub const SHEEPPKG_V2_SIG_ALGORITHM: &str = "ecdsa-p256-sha256";
+pub const SHEEPPKG_TRUST_STORE_SCHEMA: &str = "sheepstation-sheeppkg-trust/1";
+pub const SHEEPPKG_TRUST_UPDATE_CONTEXT: &str = "SSPKG-V2-TRUST-STORE-UPDATE";
 pub const MAX_PACKAGE_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+pub const MAX_TRUST_STORE_BYTES: usize = 256 * 1024;
 
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -146,6 +149,118 @@ pub struct SheepPkgV2Signature {
     pub signature_der_b64: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedTrustedKey {
+    pub key_id: String,
+    pub pubkey_x963_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_packages: Option<Vec<String>>,
+    pub added_epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedPackageTrustStore {
+    pub schema: String,
+    pub epoch: u64,
+    pub keys: Vec<PersistedTrustedKey>,
+    pub revoked_key_ids: Vec<String>,
+}
+
+/// Out-of-band / maintainer root trust authority public key used exclusively to
+/// authorize trust-store updates (never package manifests or discs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustUpdateRootAuthority {
+    pub root_key_id: String,
+    pub pubkey_x963: [u8; 65],
+}
+
+/// Provenance of a proposed trust-store update. Only explicit out-of-band root-signed
+/// updates are accepted; package discs and retiring/compromised package keys are refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustUpdateSource<'a> {
+    OutOfBandRoot {
+        authority: &'a TrustUpdateRootAuthority,
+        sig_bytes: &'a [u8],
+    },
+    PackageDisc {
+        disc_package_id: &'a str,
+    },
+    PackageSigningKey {
+        signer_key_id: &'a str,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustStoreUpdateReport {
+    pub previous_epoch: u64,
+    pub new_epoch: u64,
+    pub added_key_ids: Vec<String>,
+    pub retired_key_ids: Vec<String>,
+    pub newly_revoked_key_ids: Vec<String>,
+    pub active_key_ids: Vec<String>,
+    pub revoked_key_ids: Vec<String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TRUST_STORE_FAULT: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_trust_store_fault(stage: Option<&'static str>) {
+    TRUST_STORE_FAULT.with(|f| *f.borrow_mut() = stage);
+}
+
+fn check_trust_fault(stage: &str) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        if TRUST_STORE_FAULT.with(|f| *f.borrow() == Some(stage)) {
+            return Err(format!("injected trust-store fault at {stage}"));
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = stage;
+    Ok(())
+}
+
+fn is_valid_key_id(key_id: &str) -> bool {
+    !key_id.is_empty()
+        && key_id.len() <= 128
+        && key_id
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'/' && b != b'\\')
+}
+
+pub fn encode_pubkey_x963_lower_hex(pubkey_x963: &[u8; 65]) -> String {
+    pubkey_x963.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn parse_pubkey_x963_lower_hex(hex: &str) -> Result<[u8; 65], String> {
+    if hex.len() != 130 {
+        return Err(format!(
+            "P-256 X9.63 pubkey hex must be 130 lowercase hex chars (got {})",
+            hex.len()
+        ));
+    }
+    if !hex
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("P-256 X9.63 pubkey hex must use lowercase hexadecimal digits only".into());
+    }
+    let mut out = [0u8; 65];
+    for i in 0..65 {
+        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
+            .map_err(|e| format!("invalid pubkey hex byte: {e}"))?;
+    }
+    if out[0] != 0x04 {
+        return Err("P-256 public key must be uncompressed X9.63 (04 prefix)".into());
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedPackageKey {
     pub key_id: String,
@@ -156,9 +271,12 @@ pub struct TrustedPackageKey {
     pub revoked: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageTrustStore {
+    epoch: u64,
     keys: BTreeMap<String, TrustedPackageKey>,
+    added_epochs: BTreeMap<String, u64>,
+    revoked_key_ids: BTreeSet<String>,
 }
 
 impl PackageTrustStore {
@@ -166,18 +284,66 @@ impl PackageTrustStore {
         Self::default()
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn revoked_key_ids(&self) -> &BTreeSet<String> {
+        &self.revoked_key_ids
+    }
+
+    pub fn is_revoked(&self, key_id: &str) -> bool {
+        self.revoked_key_ids.contains(key_id)
+            || self.keys.get(key_id).is_some_and(|k| k.revoked)
+    }
+
+    pub fn keys(&self) -> &BTreeMap<String, TrustedPackageKey> {
+        &self.keys
+    }
+
+    pub fn added_epoch(&self, key_id: &str) -> Option<u64> {
+        self.added_epochs.get(key_id).copied()
+    }
+
     pub fn insert(&mut self, key: TrustedPackageKey) -> Result<(), String> {
-        if key.key_id.trim().is_empty() {
-            return Err("trusted package key_id cannot be empty".into());
+        if !is_valid_key_id(&key.key_id) {
+            return Err(format!("invalid trusted package key_id {:?}", key.key_id));
         }
         if key.pubkey_x963[0] != 0x04 {
             return Err("P-256 public key must be uncompressed X9.63 (0x04 prefix)".into());
+        }
+        if let Some(allowed) = &key.allowed_packages {
+            for pkg in allowed {
+                if !is_valid_package_id(pkg) {
+                    return Err(format!(
+                        "invalid allowed_packages entry {pkg:?} for key {:?}",
+                        key.key_id
+                    ));
+                }
+            }
+        }
+        if self.revoked_key_ids.contains(&key.key_id) {
+            return Err(format!(
+                "cannot insert revoked package signing key {:?}",
+                key.key_id
+            ));
+        }
+        if self.keys.contains_key(&key.key_id) {
+            return Err(format!("duplicate trusted package key_id {:?}", key.key_id));
+        }
+        if key.revoked {
+            self.revoked_key_ids.insert(key.key_id.clone());
+        } else {
+            self.added_epochs.insert(key.key_id.clone(), self.epoch);
         }
         self.keys.insert(key.key_id.clone(), key);
         Ok(())
     }
 
     pub fn get_active(&self, key_id: &str, package_id: &str) -> Result<&TrustedPackageKey, String> {
+        if self.revoked_key_ids.contains(key_id) {
+            return Err(format!("package signing key {key_id:?} is revoked"));
+        }
         let key = self
             .keys
             .get(key_id)
@@ -194,6 +360,419 @@ impl PackageTrustStore {
         }
         Ok(key)
     }
+
+    pub fn to_persisted(&self) -> Result<PersistedPackageTrustStore, String> {
+        let mut keys = Vec::new();
+        for (key_id, key) in &self.keys {
+            if key.revoked || self.revoked_key_ids.contains(key_id) {
+                continue;
+            }
+            if !is_valid_key_id(key_id) {
+                return Err(format!("invalid key_id {key_id:?}"));
+            }
+            if key.pubkey_x963[0] != 0x04 {
+                return Err(format!("key {key_id:?} is not uncompressed X9.63"));
+            }
+            let added_epoch = self.added_epochs.get(key_id).copied().unwrap_or(self.epoch);
+            if added_epoch > self.epoch {
+                return Err(format!(
+                    "key {key_id:?} added_epoch {added_epoch} exceeds store epoch {}",
+                    self.epoch
+                ));
+            }
+            keys.push(PersistedTrustedKey {
+                key_id: key_id.clone(),
+                pubkey_x963_hex: encode_pubkey_x963_lower_hex(&key.pubkey_x963),
+                allowed_packages: key.allowed_packages.clone(),
+                added_epoch,
+            });
+        }
+        Ok(PersistedPackageTrustStore {
+            schema: SHEEPPKG_TRUST_STORE_SCHEMA.to_string(),
+            epoch: self.epoch,
+            keys,
+            revoked_key_ids: self.revoked_key_ids.iter().cloned().collect(),
+        })
+    }
+
+    pub fn from_persisted(persisted: PersistedPackageTrustStore) -> Result<Self, String> {
+        if persisted.schema != SHEEPPKG_TRUST_STORE_SCHEMA {
+            return Err(format!(
+                "unsupported SheepPkg trust store schema {:?} (expected {SHEEPPKG_TRUST_STORE_SCHEMA:?})",
+                persisted.schema
+            ));
+        }
+
+        let mut revoked_key_ids = BTreeSet::new();
+        for id in persisted.revoked_key_ids {
+            if !is_valid_key_id(&id) {
+                return Err(format!("invalid revoked key_id {id:?}"));
+            }
+            if !revoked_key_ids.insert(id.clone()) {
+                return Err(format!("duplicate revoked key_id {id:?} in trust store"));
+            }
+        }
+
+        let mut keys = BTreeMap::new();
+        let mut added_epochs = BTreeMap::new();
+        for k in persisted.keys {
+            if !is_valid_key_id(&k.key_id) {
+                return Err(format!("invalid trusted key_id {:?}", k.key_id));
+            }
+            if keys.contains_key(&k.key_id) {
+                return Err(format!("duplicate key_id {:?} in trust store", k.key_id));
+            }
+            if k.added_epoch > persisted.epoch {
+                return Err(format!(
+                    "trusted key {:?} added_epoch {} exceeds store epoch {}",
+                    k.key_id, k.added_epoch, persisted.epoch
+                ));
+            }
+            let pubkey_x963 = parse_pubkey_x963_lower_hex(&k.pubkey_x963_hex)?;
+            if let Some(allowed) = &k.allowed_packages {
+                for pkg in allowed {
+                    if !is_valid_package_id(pkg) {
+                        return Err(format!(
+                            "invalid allowed_packages entry {pkg:?} for key {:?}",
+                            k.key_id
+                        ));
+                    }
+                }
+            }
+            let is_revoked = revoked_key_ids.contains(&k.key_id);
+            added_epochs.insert(k.key_id.clone(), k.added_epoch);
+            keys.insert(
+                k.key_id.clone(),
+                TrustedPackageKey {
+                    key_id: k.key_id,
+                    pubkey_x963,
+                    allowed_packages: k.allowed_packages,
+                    revoked: is_revoked,
+                },
+            );
+        }
+
+        Ok(Self {
+            epoch: persisted.epoch,
+            keys,
+            added_epochs,
+            revoked_key_ids,
+        })
+    }
+
+    pub fn load_from_file(path: &Path) -> Result<Self, String> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = opts
+            .open(path)
+            .map_err(|e| format!("cannot open trust store {}: {e}", path.display()))?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("trust store path is not a regular file".into());
+        }
+        if meta.len() > MAX_TRUST_STORE_BYTES as u64 {
+            return Err("trust store exceeds maximum allowed size".into());
+        }
+        let mut buf = Vec::with_capacity(meta.len() as usize);
+        file.take(MAX_TRUST_STORE_BYTES as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("failed reading trust store: {e}"))?;
+        if buf.len() > MAX_TRUST_STORE_BYTES {
+            return Err("trust store exceeds maximum allowed size".into());
+        }
+        let persisted: PersistedPackageTrustStore = serde_json::from_slice(&buf)
+            .map_err(|e| format!("SheepPkg trust store is unreadable: {e}"))?;
+        Self::from_persisted(persisted)
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<(), String> {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| format!("trust store path {} has no parent directory", path.display()))?;
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(format!(
+                        "refusing to overwrite non-regular trust store path {}",
+                        path.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot inspect trust store {}: {e}", path.display())),
+        }
+
+        let persisted = self.to_persisted()?;
+        let body = serde_json::to_vec_pretty(&persisted).map_err(|e| e.to_string())?;
+        if body.len() + 1 > MAX_TRUST_STORE_BYTES {
+            return Err("serialized trust store exceeds maximum allowed size".into());
+        }
+
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("trust-store.json");
+        let tmp = dir.join(format!(".{fname}.{}.{nonce}.tmp", std::process::id()));
+
+        let mut leave_partial_tmp = false;
+        let mut created = false;
+        let res = (|| -> Result<(), String> {
+            check_trust_fault("trust-write")?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            opts.mode(0o600);
+            let mut file = opts.open(&tmp).map_err(|e| e.to_string())?;
+            created = true;
+            if check_trust_fault("trust-crash-mid-write").is_err() {
+                let half = (body.len() / 2).max(1);
+                let _ = file.write_all(&body[..half]);
+                let _ = file.flush();
+                leave_partial_tmp = true;
+                return Err("injected trust-store fault at trust-crash-mid-write".into());
+            }
+            if check_trust_fault("trust-truncate-write").is_err() {
+                let half = (body.len() / 2).max(1);
+                let _ = file.write_all(&body[..half]);
+                let _ = file.flush();
+                return Err("injected trust-store fault at trust-truncate-write".into());
+            }
+            file.write_all(&body).map_err(|e| e.to_string())?;
+            file.write_all(b"\n").map_err(|e| e.to_string())?;
+            check_trust_fault("trust-sync")?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            check_trust_fault("trust-rename")?;
+            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+            check_trust_fault("trust-dir-sync")?;
+            let dir_handle = File::open(dir).map_err(|e| e.to_string())?;
+            dir_handle.sync_all().map_err(|e| e.to_string())
+        })();
+        if res.is_err() && created && !leave_partial_tmp {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res
+    }
+
+    pub fn save_atomic_monotonic(&self, path: &Path) -> Result<(), String> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(format!(
+                        "refusing non-regular trust store path {}",
+                        path.display()
+                    ));
+                }
+                let existing = Self::load_from_file(path)?;
+                self.validate_successor_of(&existing)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot inspect trust store {}: {e}", path.display())),
+        }
+        self.save_atomic(path)
+    }
+
+    fn validate_successor_of(&self, previous: &Self) -> Result<(), String> {
+        if self.epoch < previous.epoch {
+            return Err(format!(
+                "refusing trust store rollback from epoch {} to {}",
+                previous.epoch, self.epoch
+            ));
+        }
+        for revoked in &previous.revoked_key_ids {
+            if !self.revoked_key_ids.contains(revoked) {
+                return Err(format!(
+                    "refusing trust store update that drops revoked key_id {revoked:?}"
+                ));
+            }
+        }
+        for (key_id, prev_key) in &previous.keys {
+            if let Some(next_key) = self.keys.get(key_id) {
+                if prev_key.pubkey_x963 != next_key.pubkey_x963
+                    || prev_key.allowed_packages != next_key.allowed_packages
+                    || previous.added_epochs.get(key_id) != self.added_epochs.get(key_id)
+                {
+                    return Err(format!(
+                        "refusing in-place mutation of trusted key {key_id:?}; allocate a new key_id instead"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply an explicit trust-store update. Fail-closed rules:
+    /// - Refuses updates sourced from a package disc or signed solely by a retiring/compromised package key.
+    /// - Verifies ECDSA P-256 signature under `SSPKG-V2-TRUST-STORE-UPDATE` against an independent root authority.
+    /// - Refuses `epoch < current_epoch`, dropped revocations, active entries in `revoked_key_ids`,
+    ///   and in-place key material mutations under an existing `key_id`.
+    pub fn apply_authorized_update(
+        &mut self,
+        update_bytes: &[u8],
+        source: TrustUpdateSource<'_>,
+    ) -> Result<TrustStoreUpdateReport, String> {
+        let (authority, sig_bytes) = match source {
+            TrustUpdateSource::OutOfBandRoot {
+                authority,
+                sig_bytes,
+            } => (authority, sig_bytes),
+            TrustUpdateSource::PackageDisc { disc_package_id } => {
+                return Err(format!(
+                    "refusing trust store update sourced from package disc {disc_package_id:?}; out-of-band root authorization required"
+                ));
+            }
+            TrustUpdateSource::PackageSigningKey { signer_key_id } => {
+                return Err(format!(
+                    "refusing trust store update signed solely by package key {signer_key_id:?}; out-of-band root authorization required"
+                ));
+            }
+        };
+
+        if update_bytes.len() > MAX_TRUST_STORE_BYTES || sig_bytes.len() > MAX_TRUST_STORE_BYTES {
+            return Err("trust store update or signature exceeds size bound".into());
+        }
+        if !is_valid_key_id(&authority.root_key_id) || authority.pubkey_x963[0] != 0x04 {
+            return Err("invalid out-of-band root trust authority key".into());
+        }
+
+        let sig: SheepPkgV2Signature = serde_json::from_slice(sig_bytes)
+            .map_err(|e| format!("trust store signature envelope is unreadable: {e}"))?;
+        if sig.schema != SHEEPPKG_V2_SIG_SCHEMA {
+            return Err(format!(
+                "unsupported trust store signature schema {:?}",
+                sig.schema
+            ));
+        }
+        if sig.algorithm != SHEEPPKG_V2_SIG_ALGORITHM {
+            return Err(format!(
+                "unsupported trust store signature algorithm {:?}",
+                sig.algorithm
+            ));
+        }
+        if sig.context != SHEEPPKG_TRUST_UPDATE_CONTEXT {
+            return Err(format!(
+                "trust store signature context mismatch: got {:?}, expected {SHEEPPKG_TRUST_UPDATE_CONTEXT:?}",
+                sig.context
+            ));
+        }
+        if sig.key_id != authority.root_key_id {
+            return Err(format!(
+                "trust store update signed by {:?}, expected root authority {:?}",
+                sig.key_id, authority.root_key_id
+            ));
+        }
+        if sig.manifest_sha256 != sha256_hex(update_bytes) {
+            return Err("trust store signature manifest_sha256 does not match payload bytes".into());
+        }
+
+        let der_sig = decode_base64_standard(&sig.signature_der_b64)?;
+        let digest = signing_digest(
+            SHEEPPKG_TRUST_UPDATE_CONTEXT,
+            &authority.root_key_id,
+            update_bytes,
+        );
+        verify_p256_sha256_digest(&authority.pubkey_x963, &digest, &der_sig)?;
+
+        let persisted: PersistedPackageTrustStore = serde_json::from_slice(update_bytes)
+            .map_err(|e| format!("trust store update payload is unreadable: {e}"))?;
+        let next = Self::from_persisted(persisted)?;
+
+        // Strict authority separation: the out-of-band root authority key must not collide
+        // with any package signing key (active, retired, or revoked).
+        if self.revoked_key_ids.contains(&authority.root_key_id)
+            || next.revoked_key_ids.contains(&authority.root_key_id)
+            || self.keys.contains_key(&authority.root_key_id)
+            || next.keys.contains_key(&authority.root_key_id)
+            || self
+                .keys
+                .values()
+                .chain(next.keys.values())
+                .any(|k| k.pubkey_x963 == authority.pubkey_x963)
+        {
+            return Err(
+                "trust store update root authority must remain strictly distinct from package signing keys"
+                    .into(),
+            );
+        }
+
+        for revoked in &next.revoked_key_ids {
+            if next.keys.contains_key(revoked) {
+                return Err(format!(
+                    "trust store update must remove revoked key_id {revoked:?} from active keys"
+                ));
+            }
+        }
+
+        next.validate_successor_of(self)?;
+
+        let added_key_ids: Vec<String> = next
+            .keys
+            .keys()
+            .filter(|id| !self.keys.contains_key(*id))
+            .cloned()
+            .collect();
+        let newly_revoked_key_ids: Vec<String> = next
+            .revoked_key_ids
+            .iter()
+            .filter(|id| !self.revoked_key_ids.contains(*id))
+            .cloned()
+            .collect();
+        let retired_key_ids: Vec<String> = self
+            .keys
+            .keys()
+            .filter(|id| !next.keys.contains_key(*id) && !next.revoked_key_ids.contains(*id))
+            .cloned()
+            .collect();
+
+        let report = TrustStoreUpdateReport {
+            previous_epoch: self.epoch,
+            new_epoch: next.epoch,
+            added_key_ids,
+            retired_key_ids,
+            newly_revoked_key_ids,
+            active_key_ids: next.keys.keys().cloned().collect(),
+            revoked_key_ids: next.revoked_key_ids.iter().cloned().collect(),
+        };
+        *self = next;
+        Ok(report)
+    }
+}
+
+/// Load the persisted trust store (if present), apply an out-of-band authorized update
+/// fail-closed, and persist atomically (`0o600` temp -> `fsync` -> `rename` -> dir `fsync`).
+pub fn update_persisted_trust_store(
+    store_path: &Path,
+    update_bytes: &[u8],
+    source: TrustUpdateSource<'_>,
+) -> Result<(PackageTrustStore, TrustStoreUpdateReport), String> {
+    let mut store = match std::fs::symlink_metadata(store_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "refusing non-regular trust store path {}",
+                    store_path.display()
+                ));
+            }
+            PackageTrustStore::load_from_file(store_path)?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PackageTrustStore::new(),
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect trust store {}: {e}",
+                store_path.display()
+            ))
+        }
+    };
+    let report = store.apply_authorized_update(update_bytes, source)?;
+    store.save_atomic_monotonic(store_path)?;
+    Ok((store, report))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +803,16 @@ pub struct VerifiedPackageMedia {
     pub payloads: Vec<VerifiedPayload>,
     pub pinned_media_path: PathBuf,
     pub image_sha256: String,
+}
+
+impl VerifiedPackageMedia {
+    /// Re-check trust-store validity (including revocation) before acting on a
+    /// previously verified or pinned package.
+    pub fn reverify_trust(&self, trust_store: &PackageTrustStore) -> Result<(), String> {
+        trust_store
+            .get_active(&self.key_id, &self.manifest.package_id)
+            .map(|_| ())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -750,7 +1339,13 @@ pub fn verify_and_pin_package_media(
             .first()
             .map(|p| p.resource_fork_sha256.clone()),
     };
-    let admission = admit_package(profile, &admission_manifest, &ctx.host_caps)?;
+    let admission = admit_package_with_trust(
+        profile,
+        &admission_manifest,
+        &ctx.host_caps,
+        &key_id,
+        trust_store,
+    )?;
 
     // Downgrade and dependency checks.
     if let Some(installed_ver) = ctx.installed_versions.get(&manifest.package_id) {
@@ -913,6 +1508,35 @@ pub mod test_support {
                 allowed_packages,
                 revoked: false,
             }
+        }
+
+        pub fn persisted_key(
+            &self,
+            added_epoch: u64,
+            allowed_packages: Option<Vec<String>>,
+        ) -> PersistedTrustedKey {
+            PersistedTrustedKey {
+                key_id: self.key_id.clone(),
+                pubkey_x963_hex: encode_pubkey_x963_lower_hex(&self.pub_x963),
+                allowed_packages,
+                added_epoch,
+            }
+        }
+
+        pub fn root_authority(&self) -> TrustUpdateRootAuthority {
+            TrustUpdateRootAuthority {
+                root_key_id: self.key_id.clone(),
+                pubkey_x963: self.pub_x963,
+            }
+        }
+
+        pub fn sign_trust_store(
+            &self,
+            store: &PersistedPackageTrustStore,
+        ) -> Result<(Vec<u8>, Vec<u8>), String> {
+            let bytes = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+            let sig = self.sign_manifest(SHEEPPKG_TRUST_UPDATE_CONTEXT, &bytes)?;
+            Ok((bytes, sig))
         }
 
         pub fn sign_manifest(&self, context: &str, manifest_bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -1296,6 +1920,796 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         {
             assert!(test_support::EphemeralTestKeypair::generate("linux-ctrl").is_err());
+        }
+    }
+
+    #[test]
+    fn trust_store_schema_validation_rollback_and_fault_injection_controls() {
+        let dir = crate::test_support::TempDir::new("ss-trust-store-xplat");
+        let store_path = dir.path().join("sheeppkg-v2-trust.json");
+
+        let mut raw_pub_a = [0xabu8; 65];
+        raw_pub_a[0] = 0x04;
+        let hex_a = encode_pubkey_x963_lower_hex(&raw_pub_a);
+        assert_eq!(hex_a.len(), 130);
+        assert!(hex_a.starts_with("04"));
+
+        // 1. Valid schema persists atomically with 0o600 permissions and round-trips cleanly.
+        let mut store = PackageTrustStore::from_persisted(PersistedPackageTrustStore {
+            schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+            epoch: 2,
+            keys: vec![PersistedTrustedKey {
+                key_id: "prod-k1".into(),
+                pubkey_x963_hex: hex_a.clone(),
+                allowed_packages: Some(vec!["org.sheepstation.sheepcount".into()]),
+                added_epoch: 1,
+            }],
+            revoked_key_ids: vec!["compromised-k0".into()],
+        })
+        .unwrap();
+        store.save_atomic_monotonic(&store_path).unwrap();
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "trust store file must be 0o600");
+        }
+        let reloaded = PackageTrustStore::load_from_file(&store_path).unwrap();
+        assert_eq!(reloaded.epoch(), 2);
+        assert!(reloaded.is_revoked("compromised-k0"));
+        assert!(reloaded
+            .get_active("prod-k1", "org.sheepstation.sheepcount")
+            .is_ok());
+        assert!(reloaded
+            .get_active("prod-k1", "org.sheepstation.other")
+            .is_err());
+        assert!(reloaded
+            .get_active("compromised-k0", "org.sheepstation.sheepcount")
+            .is_err());
+
+        // 2. Rollback to epoch < current_epoch and dropping revoked_key_ids fail closed.
+        let rollback_store = PackageTrustStore::from_persisted(PersistedPackageTrustStore {
+            schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+            epoch: 1,
+            keys: vec![],
+            revoked_key_ids: vec!["compromised-k0".into()],
+        })
+        .unwrap();
+        assert!(rollback_store.save_atomic_monotonic(&store_path).is_err());
+
+        let unrevoke_store = PackageTrustStore::from_persisted(PersistedPackageTrustStore {
+            schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+            epoch: 3,
+            keys: vec![],
+            revoked_key_ids: vec![],
+        })
+        .unwrap();
+        assert!(unrevoke_store.save_atomic_monotonic(&store_path).is_err());
+
+        // Re-inserting a revoked key_id in memory also fails closed.
+        assert!(store
+            .insert(TrustedPackageKey {
+                key_id: "compromised-k0".into(),
+                pubkey_x963: raw_pub_a,
+                allowed_packages: None,
+                revoked: false,
+            })
+            .is_err());
+
+        // 3. Reject unknown fields, unknown schema, truncated/corrupt JSON, duplicate key_id,
+        // uppercase hex, wrong prefix, and added_epoch > epoch.
+        let bad_payloads = [
+            // Unknown top-level field
+            format!(
+                r#"{{"schema":"{SHEEPPKG_TRUST_STORE_SCHEMA}","epoch":2,"keys":[],"revoked_key_ids":[],"extra":true}}"#
+            ),
+            // Unknown nested key field
+            format!(
+                r#"{{"schema":"{SHEEPPKG_TRUST_STORE_SCHEMA}","epoch":2,"keys":[{{"key_id":"k","pubkey_x963_hex":"{hex_a}","added_epoch":1,"note":"x"}}],"revoked_key_ids":[]}}"#
+            ),
+            // Unknown schema
+            r#"{"schema":"sheepstation-sheeppkg-trust/99","epoch":2,"keys":[],"revoked_key_ids":[]}"#.into(),
+            // Truncated JSON
+            format!(r#"{{"schema":"{SHEEPPKG_TRUST_STORE_SCHEMA}","epoch":2,"ke"#),
+            // Duplicate key_id
+            format!(
+                r#"{{"schema":"{SHEEPPKG_TRUST_STORE_SCHEMA}","epoch":2,"keys":[{{"key_id":"dup","pubkey_x963_hex":"{hex_a}","added_epoch":1}},{{"key_id":"dup","pubkey_x963_hex":"{hex_a}","added_epoch":2}}],"revoked_key_ids":[]}}"#
+            ),
+            // Uppercase hex rejected
+            format!(
+                r#"{{"schema":"{SHEEPPKG_TRUST_STORE_SCHEMA}","epoch":2,"keys":[{{"key_id":"upper","pubkey_x963_hex":"{}","added_epoch":1}}],"revoked_key_ids":[]}}"#,
+                hex_a.to_ascii_uppercase()
+            ),
+            // Wrong prefix (02 instead of 04) rejected
+            format!(
+                r#"{{"schema":"{SHEEPPKG_TRUST_STORE_SCHEMA}","epoch":2,"keys":[{{"key_id":"comp","pubkey_x963_hex":"02{}","added_epoch":1}}],"revoked_key_ids":[]}}"#,
+                &hex_a[2..]
+            ),
+            // added_epoch > epoch rejected
+            format!(
+                r#"{{"schema":"{SHEEPPKG_TRUST_STORE_SCHEMA}","epoch":2,"keys":[{{"key_id":"future","pubkey_x963_hex":"{hex_a}","added_epoch":9}}],"revoked_key_ids":[]}}"#
+            ),
+        ];
+        for (idx, bad_json) in bad_payloads.iter().enumerate() {
+            let bad_path = dir.path().join(format!("bad-{idx}.json"));
+            std::fs::write(&bad_path, bad_json).unwrap();
+            assert!(
+                PackageTrustStore::load_from_file(&bad_path).is_err(),
+                "bad payload #{idx} must fail closed: {bad_json}"
+            );
+        }
+
+        // 4. Reject package-disc or package-key update sources fail-closed.
+        let mut s_copy = reloaded.clone();
+        assert!(s_copy
+            .apply_authorized_update(
+                b"{}",
+                TrustUpdateSource::PackageDisc {
+                    disc_package_id: "org.sheepstation.sheepcount",
+                },
+            )
+            .is_err());
+        assert!(s_copy
+            .apply_authorized_update(
+                b"{}",
+                TrustUpdateSource::PackageSigningKey {
+                    signer_key_id: "prod-k1",
+                },
+            )
+            .is_err());
+
+        // 5. Interrupted trust store save fault-injection leaves original intact and fail-closed.
+        let before_bytes = std::fs::read(&store_path).unwrap();
+        let next_store = PackageTrustStore::from_persisted(PersistedPackageTrustStore {
+            schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+            epoch: 3,
+            keys: vec![PersistedTrustedKey {
+                key_id: "prod-k1".into(),
+                pubkey_x963_hex: hex_a,
+                allowed_packages: Some(vec!["org.sheepstation.sheepcount".into()]),
+                added_epoch: 1,
+            }],
+            revoked_key_ids: vec!["compromised-k0".into()],
+        })
+        .unwrap();
+
+        for stage in [
+            "trust-write",
+            "trust-truncate-write",
+            "trust-crash-mid-write",
+            "trust-sync",
+            "trust-rename",
+            "trust-dir-sync",
+        ] {
+            set_trust_store_fault(Some(stage));
+            let res = next_store.save_atomic_monotonic(&store_path);
+            set_trust_store_fault(None);
+            if stage == "trust-dir-sync" {
+                // Rename already happened before dir-sync fault; restore epoch 2 store for next check.
+                assert!(res.is_err());
+                let loaded = PackageTrustStore::load_from_file(&store_path).unwrap();
+                assert_eq!(loaded.epoch(), 3);
+                std::fs::write(&store_path, &before_bytes).unwrap();
+                continue;
+            }
+            assert!(res.is_err(), "stage {stage} should abort save");
+            assert_eq!(
+                std::fs::read(&store_path).unwrap(),
+                before_bytes,
+                "stage {stage} must leave live trust store untouched"
+            );
+            assert_eq!(
+                PackageTrustStore::load_from_file(&store_path)
+                    .unwrap()
+                    .epoch(),
+                2
+            );
+        }
+
+        // Verify the leftover truncated .tmp file from trust-crash-mid-write itself fails closed!
+        let leftover_tmps: Vec<PathBuf> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with(".sheeppkg-v2-trust.json.") && s.ends_with(".tmp"))
+            })
+            .collect();
+        assert_eq!(leftover_tmps.len(), 1);
+        assert!(PackageTrustStore::load_from_file(&leftover_tmps[0]).is_err());
+
+        // Symlink trust store path must also be refused.
+        #[cfg(unix)]
+        {
+            let link_path = dir.path().join("link-trust.json");
+            std::os::unix::fs::symlink(&store_path, &link_path).unwrap();
+            assert!(PackageTrustStore::load_from_file(&link_path).is_err());
+            assert!(next_store.save_atomic(&link_path).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn key_custody_rehearsals_rotation_lost_compromise_and_offline_mac() {
+        let dir = crate::test_support::TempDir::new("ss-key-custody-rehearsals");
+        let enhanced_mac = test_profile(Some("enhanced"));
+
+        // Ephemeral out-of-band root authority (maintainer ceremony stand-in for test ONLY).
+        let root_kp = test_support::EphemeralTestKeypair::generate("ephemeral-root-auth").unwrap();
+        let root_auth = root_kp.root_authority();
+
+        let mut transcript = Vec::<serde_json::Value>::new();
+
+        // ------------------------------------------------------------------
+        // Rehearsal 1: Planned Key Rotation (Epoch 1 -> Epoch 2 overlap -> Epoch 3 retire)
+        // ------------------------------------------------------------------
+        {
+            let rdir = dir.path().join("rehearsal-1-planned-rotation");
+            std::fs::create_dir_all(&rdir).unwrap();
+            let trust_path = rdir.join("sheeppkg-v2-trust.json");
+            let sealed = rdir.join("sealed");
+
+            let k_old = test_support::EphemeralTestKeypair::generate("pkg-2026-q4").unwrap();
+            let k_new = test_support::EphemeralTestKeypair::generate("pkg-2027-q1").unwrap();
+
+            std::fs::create_dir_all(rdir.join("pkg-old")).unwrap();
+            std::fs::create_dir_all(rdir.join("pkg-new")).unwrap();
+            let (img_old, m_old, sig_old, _, _) =
+                build_signed_fixture(&rdir.join("pkg-old"), &k_old, "enhanced", "9.3.0", vec![]);
+            let (img_new, m_new, sig_new, _, _) =
+                build_signed_fixture(&rdir.join("pkg-new"), &k_new, "enhanced", "9.3.1", vec![]);
+
+            // Epoch 1: k_old active
+            let p1 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 1,
+                keys: vec![k_old.persisted_key(1, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u1, su1) = root_kp.sign_trust_store(&p1).unwrap();
+            let (s1, rep1) = update_persisted_trust_store(
+                &trust_path,
+                &u1,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su1,
+                },
+            )
+            .unwrap();
+            assert_eq!(rep1.new_epoch, 1);
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_old,
+                &m_old,
+                &sig_old,
+                &s1,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_ok());
+
+            // Epoch 2: dual-key overlap (k_old + k_new)
+            let p2 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 2,
+                keys: vec![k_old.persisted_key(1, None), k_new.persisted_key(2, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u2, su2) = root_kp.sign_trust_store(&p2).unwrap();
+            let (s2, rep2) = update_persisted_trust_store(
+                &trust_path,
+                &u2,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su2,
+                },
+            )
+            .unwrap();
+            assert_eq!(rep2.added_key_ids, vec!["pkg-2027-q1"]);
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_old,
+                &m_old,
+                &sig_old,
+                &s2,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_ok());
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_new,
+                &m_new,
+                &sig_new,
+                &s2,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_ok());
+
+            // Epoch 3: retire k_old cleanly (not revoked, just retired)
+            let p3 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 3,
+                keys: vec![k_new.persisted_key(2, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u3, su3) = root_kp.sign_trust_store(&p3).unwrap();
+            let (s3, rep3) = update_persisted_trust_store(
+                &trust_path,
+                &u3,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su3,
+                },
+            )
+            .unwrap();
+            assert_eq!(rep3.retired_key_ids, vec!["pkg-2026-q4"]);
+            assert!(rep3.revoked_key_ids.is_empty());
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_old,
+                &m_old,
+                &sig_old,
+                &s3,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_err());
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_new,
+                &m_new,
+                &sig_new,
+                &s3,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_ok());
+            transcript.push(serde_json::json!({
+                "rehearsal": "planned_rotation",
+                "status": "PASS",
+                "final_epoch": s3.epoch(),
+                "retired_key_ids": rep3.retired_key_ids,
+                "active_key_ids": rep3.active_key_ids,
+            }));
+        }
+
+        // ------------------------------------------------------------------
+        // Rehearsal 2: Lost Key Recovery (Epoch 1 -> Epoch 2 replacement without old sig)
+        // ------------------------------------------------------------------
+        {
+            let rdir = dir.path().join("rehearsal-2-lost-key");
+            std::fs::create_dir_all(&rdir).unwrap();
+            let trust_path = rdir.join("sheeppkg-v2-trust.json");
+            let sealed = rdir.join("sealed");
+
+            let k_lost = test_support::EphemeralTestKeypair::generate("pkg-lost-key").unwrap();
+            let k_rec = test_support::EphemeralTestKeypair::generate("pkg-recovery-key").unwrap();
+
+            let p1 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 1,
+                keys: vec![k_lost.persisted_key(1, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u1, su1) = root_kp.sign_trust_store(&p1).unwrap();
+            update_persisted_trust_store(
+                &trust_path,
+                &u1,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su1,
+                },
+            )
+            .unwrap();
+
+            // Lost key cannot sign anything anymore; out-of-band root installs k_rec and retires k_lost.
+            let p2 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 2,
+                keys: vec![k_rec.persisted_key(2, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u2, su2) = root_kp.sign_trust_store(&p2).unwrap();
+            let (s2, rep2) = update_persisted_trust_store(
+                &trust_path,
+                &u2,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su2,
+                },
+            )
+            .unwrap();
+            std::fs::create_dir_all(rdir.join("pkg-rec")).unwrap();
+            std::fs::create_dir_all(rdir.join("pkg-lost")).unwrap();
+            let (img_rec, m_rec, sig_rec, _, _) =
+                build_signed_fixture(&rdir.join("pkg-rec"), &k_rec, "enhanced", "9.3.1", vec![]);
+            let (img_lost, m_lost, sig_lost, _, _) =
+                build_signed_fixture(&rdir.join("pkg-lost"), &k_lost, "enhanced", "9.3.0", vec![]);
+
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_rec,
+                &m_rec,
+                &sig_rec,
+                &s2,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_ok());
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_lost,
+                &m_lost,
+                &sig_lost,
+                &s2,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_err());
+            // Rollback to epoch 1 must be refused.
+            assert!(update_persisted_trust_store(
+                &trust_path,
+                &u1,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su1,
+                },
+            )
+            .is_err());
+            transcript.push(serde_json::json!({
+                "rehearsal": "lost_key_recovery",
+                "status": "PASS",
+                "final_epoch": s2.epoch(),
+                "retired_key_ids": rep2.retired_key_ids,
+                "active_key_ids": rep2.active_key_ids,
+            }));
+        }
+
+        // ------------------------------------------------------------------
+        // Rehearsal 3: Suspected Compromise + Revocation (including cached/pinned rejection)
+        // ------------------------------------------------------------------
+        {
+            let rdir = dir.path().join("rehearsal-3-compromise");
+            std::fs::create_dir_all(&rdir).unwrap();
+            let trust_path = rdir.join("sheeppkg-v2-trust.json");
+            let sealed = rdir.join("sealed");
+
+            let k_bad = test_support::EphemeralTestKeypair::generate("pkg-compromised").unwrap();
+            let k_clean = test_support::EphemeralTestKeypair::generate("pkg-clean-2027").unwrap();
+
+            let p1 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 1,
+                keys: vec![k_bad.persisted_key(1, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u1, su1) = root_kp.sign_trust_store(&p1).unwrap();
+            let (s1, _) = update_persisted_trust_store(
+                &trust_path,
+                &u1,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su1,
+                },
+            )
+            .unwrap();
+
+            // Verify & pin media BEFORE compromise is discovered, populating `sealed/<sha>.img`.
+            std::fs::create_dir_all(rdir.join("pkg-bad")).unwrap();
+            let (img_bad, m_bad, sig_bad, _, _) =
+                build_signed_fixture(&rdir.join("pkg-bad"), &k_bad, "enhanced", "9.3.0", vec![]);
+            let pinned_before_revocation = verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_bad,
+                &m_bad,
+                &sig_bad,
+                &s1,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .unwrap();
+            assert!(pinned_before_revocation.pinned_media_path.exists());
+
+            // Attacker tries: (a) disc-sourced trust update, (b) package-key-signed update,
+            // (c) self-signed PersistedPackageTrustStore signed by k_bad, (d) wrong context.
+            let p_evil = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 2,
+                keys: vec![k_bad.persisted_key(1, None), k_clean.persisted_key(2, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u_evil, su_evil_self) = k_bad.sign_trust_store(&p_evil).unwrap();
+            assert!(update_persisted_trust_store(
+                &trust_path,
+                &u_evil,
+                TrustUpdateSource::PackageDisc {
+                    disc_package_id: "org.sheepstation.sheepcount",
+                },
+            )
+            .is_err());
+            assert!(update_persisted_trust_store(
+                &trust_path,
+                &u_evil,
+                TrustUpdateSource::PackageSigningKey {
+                    signer_key_id: "pkg-compromised",
+                },
+            )
+            .is_err());
+            // Even when wrapped in OutOfBandRoot pointing at k_bad's signature or key, must refuse!
+            let fake_root = k_bad.root_authority();
+            assert!(update_persisted_trust_store(
+                &trust_path,
+                &u_evil,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &fake_root,
+                    sig_bytes: &su_evil_self,
+                },
+            )
+            .is_err());
+            assert!(update_persisted_trust_store(
+                &trust_path,
+                &u_evil,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su_evil_self,
+                },
+            )
+            .is_err());
+            let wrong_ctx_sig = root_kp
+                .sign_manifest(SHEEPPKG_V2_SIGNING_CONTEXT, &u_evil)
+                .unwrap();
+            assert!(update_persisted_trust_store(
+                &trust_path,
+                &u_evil,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &wrong_ctx_sig,
+                },
+            )
+            .is_err());
+
+            // Root authority revokes k_bad and installs k_clean in Epoch 2.
+            let p2 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 2,
+                keys: vec![k_clean.persisted_key(2, None)],
+                revoked_key_ids: vec!["pkg-compromised".into()],
+            };
+            let (u2, su2) = root_kp.sign_trust_store(&p2).unwrap();
+            let (s2, rep2) = update_persisted_trust_store(
+                &trust_path,
+                &u2,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su2,
+                },
+            )
+            .unwrap();
+            assert_eq!(rep2.newly_revoked_key_ids, vec!["pkg-compromised"]);
+
+            // Cached/pinned media signed by revoked key MUST be rejected!
+            let err_cached = verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_bad,
+                &m_bad,
+                &sig_bad,
+                &s2,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .unwrap_err();
+            assert!(err_cached.contains("revoked"), "unexpected err: {err_cached}");
+            assert!(pinned_before_revocation.reverify_trust(&s2).is_err());
+
+            // Package signed by k_clean verifies and pins cleanly.
+            std::fs::create_dir_all(rdir.join("pkg-clean")).unwrap();
+            let (img_clean, m_clean, sig_clean, _, _) =
+                build_signed_fixture(&rdir.join("pkg-clean"), &k_clean, "enhanced", "9.3.2", vec![]);
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_clean,
+                &m_clean,
+                &sig_clean,
+                &s2,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_ok());
+            transcript.push(serde_json::json!({
+                "rehearsal": "compromise_and_revocation",
+                "status": "PASS",
+                "final_epoch": s2.epoch(),
+                "revoked_key_ids": rep2.revoked_key_ids,
+                "cached_pinned_rejected": true,
+            }));
+        }
+
+        // ------------------------------------------------------------------
+        // Rehearsal 4: Stale Offline Mac Returning With Outdated Epoch + Fault Injection
+        // ------------------------------------------------------------------
+        {
+            let rdir = dir.path().join("rehearsal-4-offline-mac");
+            let vm_dir = rdir.join("offline-mac.sheepvm");
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let trust_path = rdir.join("sheeppkg-v2-trust.json");
+            let sealed = vm_dir.join("sealed");
+
+            let k_v1 = test_support::EphemeralTestKeypair::generate("pkg-offline-v1").unwrap();
+            let k_v3 = test_support::EphemeralTestKeypair::generate("pkg-fleet-v3").unwrap();
+
+            // Seed offline Mac with Epoch 1 trust store, pinned media, installed user data & receipt.
+            let p1 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 1,
+                keys: vec![k_v1.persisted_key(1, None)],
+                revoked_key_ids: vec![],
+            };
+            let (u1, su1) = root_kp.sign_trust_store(&p1).unwrap();
+            let (s1, _) = update_persisted_trust_store(
+                &trust_path,
+                &u1,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su1,
+                },
+            )
+            .unwrap();
+
+            let disk_path = vm_dir.join("system.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image(&disk_path);
+            crate::hfsplus_pkg_fs::install_file(
+                &disk_path,
+                &crate::hfsplus_pkg_fs::HfsPlusFileSpec {
+                    install_path: "/Applications (Mac OS 9)/UserNote.txt",
+                    data_fork: b"offline mac user work",
+                    resource_fork: b"",
+                    file_type: *b"TEXT",
+                    file_creator: *b"ttxt",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+            let user_before = inspect_offline_payload_file(
+                &disk_path,
+                "/Applications (Mac OS 9)/UserNote.txt",
+            )
+            .unwrap();
+
+            // Install a receipt on the offline Mac from before it went offline.
+            std::fs::create_dir_all(rdir.join("pkg-v1")).unwrap();
+            let (img_v1, m_v1, sig_v1, _, _) =
+                build_signed_fixture(&rdir.join("pkg-v1"), &k_v1, "enhanced", "9.3.0", vec![]);
+            let pinned_v1 = verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_v1,
+                &m_v1,
+                &sig_v1,
+                &s1,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .unwrap();
+            let receipt_dir = crate::package_install::installed_receipts_dir(&vm_dir);
+            std::fs::create_dir_all(&receipt_dir).unwrap();
+            let receipt_path =
+                crate::package_install::installed_receipt_path(&vm_dir, "org.sheepstation.sheepcount")
+                    .unwrap();
+            let offline_receipt = crate::package_install::PackageInstalledReceipt {
+                schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
+                vm_id: "offline-mac.sheepvm".into(),
+                disk_name: "system.dsk".into(),
+                package_id: "org.sheepstation.sheepcount".into(),
+                version: "9.3.0".into(),
+                key_id: "pkg-offline-v1".into(),
+                image_sha256: pinned_v1.image_sha256.clone(),
+                installed_at: "2026-12-30T00:00:00Z".into(),
+                payloads: vec![],
+            };
+            std::fs::write(
+                &receipt_path,
+                serde_json::to_vec_pretty(&offline_receipt).unwrap(),
+            )
+            .unwrap();
+            let receipt_before = std::fs::read(&receipt_path).unwrap();
+
+            // Mac returns from offline while fleet is at Epoch 4 (k_v1 revoked, k_v3 active).
+            let p4 = PersistedPackageTrustStore {
+                schema: SHEEPPKG_TRUST_STORE_SCHEMA.into(),
+                epoch: 4,
+                keys: vec![k_v3.persisted_key(4, None)],
+                revoked_key_ids: vec!["pkg-offline-v1".into()],
+            };
+            let (u4, su4) = root_kp.sign_trust_store(&p4).unwrap();
+
+            // Simulate interrupted update before atomic update succeeds.
+            set_trust_store_fault(Some("trust-crash-mid-write"));
+            assert!(update_persisted_trust_store(
+                &trust_path,
+                &u4,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su4,
+                },
+            )
+            .is_err());
+            set_trust_store_fault(None);
+            assert_eq!(
+                PackageTrustStore::load_from_file(&trust_path)
+                    .unwrap()
+                    .epoch(),
+                1
+            );
+
+            // Clean reconnect update to Epoch 4 succeeds.
+            let (s4, rep4) = update_persisted_trust_store(
+                &trust_path,
+                &u4,
+                TrustUpdateSource::OutOfBandRoot {
+                    authority: &root_auth,
+                    sig_bytes: &su4,
+                },
+            )
+            .unwrap();
+            assert_eq!(rep4.previous_epoch, 1);
+            assert_eq!(rep4.new_epoch, 4);
+
+            // User data and installed receipts are preserved untouched.
+            let user_after = inspect_offline_payload_file(
+                &disk_path,
+                "/Applications (Mac OS 9)/UserNote.txt",
+            )
+            .unwrap();
+            assert_eq!(user_after, user_before);
+            assert_eq!(std::fs::read(&receipt_path).unwrap(), receipt_before);
+
+            // Previously pinned media from k_v1 is now refused; k_v3 media is admitted.
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_v1,
+                &m_v1,
+                &sig_v1,
+                &s4,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_err());
+            std::fs::create_dir_all(rdir.join("pkg-v3")).unwrap();
+            let (img_v3, m_v3, sig_v3, _, _) =
+                build_signed_fixture(&rdir.join("pkg-v3"), &k_v3, "enhanced", "9.3.3", vec![]);
+            assert!(verify_and_pin_package_media(
+                &enhanced_mac,
+                &img_v3,
+                &m_v3,
+                &sig_v3,
+                &s4,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .is_ok());
+            transcript.push(serde_json::json!({
+                "rehearsal": "stale_offline_mac_recovery",
+                "status": "PASS",
+                "previous_epoch": rep4.previous_epoch,
+                "new_epoch": rep4.new_epoch,
+                "user_data_preserved": true,
+                "receipts_preserved": true,
+                "revoked_pinned_media_rejected": true,
+            }));
+        }
+
+        if let Ok(report_path) = std::env::var("NS_TRUST_REHEARSAL_REPORT_PATH") {
+            let p = PathBuf::from(report_path);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            let payload = serde_json::json!({
+                "schema": SHEEPPKG_TRUST_STORE_SCHEMA,
+                "ephemeral_keys_only": true,
+                "rehearsals": transcript,
+            });
+            std::fs::write(&p, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
         }
     }
 }
