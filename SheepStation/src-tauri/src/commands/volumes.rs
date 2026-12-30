@@ -665,6 +665,9 @@ pub(crate) fn attach_writable_volume_for_state(
 ) -> Result<volumes::VolumeActionResult, String> {
     with_vm_storage_lease(state, id, |_| {
         let profile = vm::get_profile(id)?;
+        if profile.disposable {
+            return Err("A disposable Spare Mac cannot attach or share host volumes.".into());
+        }
         let record = vm::find_writable_volume(&profile, path)?;
         let vm_dir = vm::vm_dir_for(id);
         let mut record = prepare_explicit_volume_attach(
@@ -1050,6 +1053,9 @@ pub(crate) fn drop_files_on_volume_for_state(
     state: &AppState,
 ) -> Result<volumes::VolumeActionResult, String> {
     let profile = vm::get_profile(id)?;
+    if profile.disposable {
+        return Err("A disposable Spare Mac cannot receive files from the host computer.".into());
+    }
     let record = vm::find_writable_volume(&profile, path)?;
     ensure_drop_allowed(&record)?;
     if files.is_empty() {
@@ -2980,6 +2986,27 @@ pub async fn request_media_permission(kind: String) -> Result<String, crate::err
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn set_vm_media_capture_for_state(
+    id: &str,
+    mic_enabled: bool,
+    mic_device: Option<String>,
+    camera_enabled: bool,
+    camera_device: Option<String>,
+    state: &AppState,
+) -> Result<rpc_client::MediaCaptureStatus, String> {
+    if vm::get_profile(id)?.disposable {
+        return Err("Camera and microphone capture stay disabled on a disposable Spare Mac.".into());
+    }
+    let mic_dev = mic_device.unwrap_or_default();
+    let cam_dev = camera_device.unwrap_or_default();
+    match with_borrowed_rpc(state, id, |client| {
+        client.set_media_capture(mic_enabled, &mic_dev, camera_enabled, &cam_dev)
+    })? {
+        Some(status) => Ok(status),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn set_vm_media_capture(
     id: String,
@@ -2993,14 +3020,14 @@ pub async fn set_vm_media_capture(
     let result: Result<_, String> = async move {
         let _ = &state;
         run_blocking_state(app, "Set media capture RPC", move |s| {
-            let mic_dev = mic_device.unwrap_or_default();
-            let cam_dev = camera_device.unwrap_or_default();
-            match with_borrowed_rpc(s, &id, |client| {
-                client.set_media_capture(mic_enabled, &mic_dev, camera_enabled, &cam_dev)
-            })? {
-                Some(status) => Ok(status),
-                None => Err("That Mac is not running".to_string()),
-            }
+            set_vm_media_capture_for_state(
+                &id,
+                mic_enabled,
+                mic_device,
+                camera_enabled,
+                camera_device,
+                s,
+            )
         })
         .await
     }
@@ -3376,7 +3403,13 @@ pub async fn import_exchange_file(
         "Wait for startup to finish before importing to its Exchange Disk.",
         "Wait for the current disk operation on this Mac to finish before importing to its Exchange Disk.",
         move |vm_id| {
-            if let Some(disk) = vm::get_profile(vm_id)?.exchange_disk {
+            let profile = vm::get_profile(vm_id)?;
+            if profile.disposable {
+                return Err(
+                    "Exchange Disk host transfers are disabled on a disposable Spare Mac.".into(),
+                );
+            }
+            if let Some(disk) = profile.exchange_disk {
                 if let Some(refusal) = suspended_disk_refusal(vm_id, Path::new(&disk))? {
                     return Err(refusal);
                 }
@@ -3406,7 +3439,14 @@ pub async fn export_exchange_file(
         "Shut down this Mac before exporting from its Exchange Disk.",
         "Wait for startup to finish before exporting from its Exchange Disk.",
         "Wait for the current disk operation on this Mac to finish before exporting from its Exchange Disk.",
-        move |vm_id| vm::export_exchange_file(vm_id, &guest_name, Path::new(&destination)),
+        move |vm_id| {
+            if vm::get_profile(vm_id)?.disposable {
+                return Err(
+                    "Exchange Disk host transfers are disabled on a disposable Spare Mac.".into(),
+                );
+            }
+            vm::export_exchange_file(vm_id, &guest_name, Path::new(&destination))
+        },
     )
     .await
     }.await;

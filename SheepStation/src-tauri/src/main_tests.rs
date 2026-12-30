@@ -10901,6 +10901,7 @@ fn spare_mac_launch_isolation_overrides_host_services_and_ambient_env() {
             ("NS_WEBVIEW_ALLOW_LOOPBACK".to_string(), "1".to_string()),
             ("NS_WEBVIEW_PROFILE_ID".to_string(), "profile-1".to_string()),
             ("NS_HYBRID".to_string(), "1".to_string()),
+            ("NS_SEAMLESS".to_string(), "1".to_string()),
             ("NS_GUEST_AGENT_ARM".to_string(), "1".to_string()),
             ("NS_GUEST_AGENT_NONCE".to_string(), "secret-nonce".to_string()),
             ("NS_STATION_INBOX".to_string(), "/tmp/inbox".to_string()),
@@ -10967,6 +10968,7 @@ fn spare_mac_launch_isolation_overrides_host_services_and_ambient_env() {
         Some("")
     );
     assert_eq!(spare_vars.get("NS_HYBRID").map(String::as_str), Some("0"));
+    assert_eq!(spare_vars.get("NS_SEAMLESS").map(String::as_str), Some("0"));
     assert_eq!(
         spare_vars.get("NS_KEEP_BENIGN").map(String::as_str),
         Some("yes")
@@ -10993,6 +10995,7 @@ fn spare_mac_launch_isolation_overrides_host_services_and_ambient_env() {
         .collect();
     assert_eq!(cmd_envs.get("NS_WEBCAM"), Some(&Some("0".to_string())));
     assert_eq!(cmd_envs.get("NS_HYBRID"), Some(&Some("0".to_string())));
+    assert_eq!(cmd_envs.get("NS_SEAMLESS"), Some(&Some("0".to_string())));
     assert_eq!(
         cmd_envs.get("NS_GUEST_AGENT_ARM"),
         Some(&None),
@@ -11003,10 +11006,14 @@ fn spare_mac_launch_isolation_overrides_host_services_and_ambient_env() {
 
 #[test]
 fn spare_mac_commands_refuse_host_grants_and_require_confirm_on_changed_discard() {
-    use crate::commands::lifecycle::{discard_spare_mac_for_state, update_vm_setting_for_state};
+    use crate::commands::lifecycle::{
+        delete_vm_for_state, discard_spare_mac_for_state, set_vm_seamless_for_state,
+        update_vm_setting_for_state,
+    };
     use crate::commands::volumes::{
-        add_shared_folder_root_prefs_impl, add_vm_disk_for_state, hand_over_volume_for_state,
-        set_shared_folder_impl,
+        add_shared_folder_root_prefs_impl, add_vm_disk_for_state,
+        attach_writable_volume_for_state, drop_files_on_volume_for_state,
+        hand_over_volume_for_state, set_shared_folder_impl, set_vm_media_capture_for_state,
     };
 
     let base = std::env::temp_dir().join(format!("ss-spare-cmds-{}", std::process::id()));
@@ -11076,7 +11083,35 @@ fn spare_mac_commands_refuse_host_grants_and_require_confirm_on_changed_discard(
         assert!(add_shared_folder_root_prefs_impl(vm_id, &shared_dir, None, false, &lock).is_err());
         drop(lock);
         assert!(hand_over_volume_for_state(vm_id, disk_path.to_str().unwrap(), &state).is_err());
+        assert!(attach_writable_volume_for_state(vm_id, disk_path.to_str().unwrap(), &state).is_err());
+        assert!(
+            drop_files_on_volume_for_state(
+                vm_id,
+                disk_path.to_str().unwrap(),
+                &["file.txt".to_string()],
+                &state
+            )
+            .is_err()
+        );
         assert!(add_vm_disk_for_state(vm_id, extra_disk.to_str().unwrap(), false, &state).is_err());
+
+        // Runtime media capture and seamless RPC seams refuse on a Spare Mac before RPC.
+        let cap_err = set_vm_media_capture_for_state(
+            vm_id,
+            true,
+            Some("Mic".to_string()),
+            true,
+            Some("Cam".to_string()),
+            &state,
+        )
+        .unwrap_err();
+        assert!(cap_err.contains("Spare Mac"), "{cap_err}");
+        let seamless_err = set_vm_seamless_for_state(vm_id, Some(true), &state).unwrap_err();
+        assert!(seamless_err.contains("Seamless mode"), "{seamless_err}");
+
+        // Direct delete_vm IPC also refuses to silently destroy a changed Spare Mac.
+        assert!(delete_vm_for_state(vm_id, &state).is_err());
+        assert!(vm_dir.exists());
 
         // Changed Spare Mac refuses unconfirmed discard and preserves its bundle.
         assert!(!discard_spare_mac_for_state(vm_id, false, &state).unwrap());

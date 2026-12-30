@@ -319,7 +319,7 @@ export function renderDetailPane(): string {
         ${snapshotButtons}
         <button class="btn btn-secondary" data-action="toggle-sdl3-resolution-lock" data-id="${id}" aria-pressed="${resLocked ? "true" : "false"}">${resLocked ? "Unlock Resolution" : "Lock Resolution"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-fullscreen" data-id="${id}">${fullscreen ? "Exit Full Screen" : "Full Screen"}</button>
-        <button class="btn btn-secondary" data-action="toggle-sdl3-seamless" data-id="${id}" aria-pressed="${seamless ? "true" : "false"}">${seamless ? "Exit Seamless" : "Seamless Mode"}</button>
+        ${vm.disposable ? "" : `<button class="btn btn-secondary" data-action="toggle-sdl3-seamless" data-id="${id}" aria-pressed="${seamless ? "true" : "false"}">${seamless ? "Exit Seamless" : "Seamless Mode"}</button>`}
         <button class="btn btn-secondary" data-action="toggle-sdl3-audio" data-id="${id}">${quiet ? "Unmute Sound" : "Mute Sound"}</button>
         ${micLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-mic" data-id="${id}">Disconnect Microphone</button>` : ""}
         ${camLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-camera" data-id="${id}">Disconnect Camera</button>` : ""}

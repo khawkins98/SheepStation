@@ -69,10 +69,15 @@ vi.mock("../shared/modal-shell.ts", async () => {
   };
 });
 
-vi.mock("../settings/prefs-cache.ts", () => ({
-  getPref: vi.fn(() => ""),
-  getPrefs: vi.fn(() => []),
-}));
+vi.mock("../settings/prefs-cache.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../settings/prefs-cache.ts")>();
+  return {
+    ...actual,
+    getPref: vi.fn(() => ""),
+    getPrefs: vi.fn(() => []),
+    prefsLoadedFor: vi.fn(() => null),
+  };
+});
 
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { store } from "../state/app-store.ts";
@@ -317,5 +322,31 @@ describe("Spare Mac UI and Settings integration", () => {
     const automationHtml = renderMacAutomationPage(spare, false, null);
     expect(automationHtml).toContain("Disabled on a disposable Spare Mac.");
     expect(automationHtml).not.toContain('data-setting="allow_mcp_automation"');
+
+    const displayHtml = renderSettingsSectionContent(spare, false, "display", settingsContext);
+    expect(displayHtml).toContain('id="setting-seamless" disabled');
+    expect(displayHtml).toContain("Seamless mode is disabled on a disposable Spare Mac.");
+  });
+
+  it("hides and blocks seamless mode controls for a running Spare Mac", async () => {
+    const normal = makeMac({ id: "mac-1", name: "Normal Mac", disposable: false });
+    const spare = makeMac({
+      id: "spare-1",
+      name: "Normal Mac (Spare)",
+      disposable: true,
+      spare_source_id: "mac-1",
+    });
+    store.vms = [normal, spare];
+    store.runningVmIds = new Set(["mac-1", "spare-1"]);
+
+    store.selectedVmId = "mac-1";
+    expect(renderDetailPane()).toContain('data-action="toggle-sdl3-seamless"');
+
+    store.selectedVmId = "spare-1";
+    expect(renderDetailPane()).not.toContain('data-action="toggle-sdl3-seamless"');
+
+    const target = { dataset: {} } as unknown as HTMLElement;
+    await handleLibraryAction("toggle-sdl3-seamless", target, "spare-1", vi.fn());
+    expect(invokeMock).not.toHaveBeenCalledWith("set_vm_seamless", expect.anything());
   });
 });

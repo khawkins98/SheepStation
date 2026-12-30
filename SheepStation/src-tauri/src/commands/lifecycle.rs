@@ -109,6 +109,14 @@ pub(crate) fn delete_vm_for_state(id: &str, state: &AppState) -> Result<(), Stri
         "This Mac is starting. Wait for startup to finish before deleting it.",
         "Wait for the current disk operation on this Mac to finish before deleting it.",
         |id| {
+            if let Ok(profile) = vm::get_profile(id) {
+                if profile.disposable && vm::spare_mac_has_changes(id)? {
+                    return Err(
+                        "This Spare Mac has changes. Confirm discard before removing it."
+                            .into(),
+                    );
+                }
+            }
             let deletion = vm::delete_profile(id);
             // Staged file cleanup can fail after manifest removal. Revoke
             // access in that case too, preserving the original cleanup error.
@@ -1620,6 +1628,20 @@ pub async fn set_vm_fullscreen(
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn set_vm_seamless_for_state(
+    id: &str,
+    want: Option<bool>,
+    state: &AppState,
+) -> Result<bool, String> {
+    if vm::get_profile(id)?.disposable {
+        return Err("Seamless mode stays disabled on a disposable Spare Mac.".into());
+    }
+    match with_borrowed_rpc(state, id, |client| client.set_seamless(want))? {
+        Some(active) => Ok(active),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
 pub async fn set_vm_seamless_impl(
     id: String,
     want: Option<bool>,
@@ -1628,19 +1650,16 @@ pub async fn set_vm_seamless_impl(
 ) -> Result<bool, crate::error::CommandError> {
     let _ = &state;
     let app_for_emit = app.clone();
-    let result: Result<bool, String> =
-        run_blocking_state(
-            app,
-            "Set seamless mode RPC",
-            move |s| match with_borrowed_rpc(s, &id, |client| client.set_seamless(want))? {
-                Some(active) => {
-                    emit_sdl3_window_frame_changed(&app_for_emit, &id);
-                    Ok(active)
-                }
-                None => Err("That Mac is not running".to_string()),
-            },
-        )
-        .await;
+    let result: Result<bool, String> = run_blocking_state(
+        app,
+        "Set seamless mode RPC",
+        move |s| {
+            let active = set_vm_seamless_for_state(&id, want, s)?;
+            emit_sdl3_window_frame_changed(&app_for_emit, &id);
+            Ok(active)
+        },
+    )
+    .await;
     result.map_err(crate::error::CommandError::from)
 }
 

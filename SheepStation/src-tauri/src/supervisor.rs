@@ -2307,6 +2307,7 @@ pub(crate) fn apply_spare_mac_launch_isolation(
         ("NS_WEBVIEW", "0"),
         ("NS_WEBVIEW_ALLOW_LOOPBACK", "0"),
         ("NS_HYBRID", "0"),
+        ("NS_SEAMLESS", "0"),
     ];
     for &(key, val) in FORCED_VALUES {
         vars.insert(key.to_string(), val.to_string());

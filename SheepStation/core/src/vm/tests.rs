@@ -6009,6 +6009,7 @@ fn test_spare_mac_strips_grants_and_preserves_duplicate_isolated_worker() {
             assert_eq!(spare_pf.get("printer"), Some("off"));
             assert_eq!(spare_pf.get("hybrid"), Some("false"));
             assert_eq!(spare_pf.get("webview"), Some("false"));
+            assert_eq!(spare_pf.get("seamless"), Some("false"));
             assert_eq!(spare_pf.get("seriala"), Some("/dev/null"));
             assert_eq!(spare_pf.get("serialb"), Some("/dev/null"));
             for stripped in [
@@ -6195,6 +6196,48 @@ fn test_spare_mac_recheck_at_launch_blocks_aliases_and_grants_isolated_worker() 
             bad_pf.set("disk", external.to_str().unwrap());
             assert!(recheck_spare_mac_at_launch(&spare, &spare_dir, &bad_pf).is_err());
 
+            // Reject parent traversal (`..`) inside lexical bundle prefix.
+            let traversal_path = spare_dir.join("..").join("external-writable.dsk");
+            let mut trav_prof = spare.clone();
+            trav_prof.disk_paths = vec![traversal_path.to_string_lossy().into_owned()];
+            assert!(
+                recheck_spare_mac_at_launch(&trav_prof, &spare_dir, &spare_pf).is_err(),
+                "recheck must reject parent-directory traversal"
+            );
+
+            // Reject symlinked intermediate directory pointing outside bundle.
+            let outside_subdir = root.join("outside-subdir");
+            fs::create_dir_all(&outside_subdir).unwrap();
+            let outside_leaf = outside_subdir.join("leaf.dsk");
+            fs::write(&outside_leaf, b"outside-leaf").unwrap();
+            let symlink_dir = spare_dir.join("escape_dir");
+            std::os::unix::fs::symlink(&outside_subdir, &symlink_dir).unwrap();
+            let escaped_leaf = symlink_dir.join("leaf.dsk");
+            let mut symdir_prof = spare.clone();
+            symdir_prof.disk_paths = vec![escaped_leaf.to_string_lossy().into_owned()];
+            assert!(
+                recheck_spare_mac_at_launch(&symdir_prof, &spare_dir, &spare_pf).is_err(),
+                "recheck must reject symlinked intermediate directory escaping bundle"
+            );
+            fs::remove_file(&symlink_dir).unwrap();
+
+            // Reject aliasing a file in a subdirectory of the source bundle.
+            let src_dir = vm_dir_for(&src.id);
+            let src_sub = src_dir.join("disks");
+            fs::create_dir_all(&src_sub).unwrap();
+            let src_sub_file = src_sub.join("sub.dsk");
+            fs::write(&src_sub_file, b"sub-disk").unwrap();
+            let spare_disk_sub = spare_dir.join("sub-alias.dsk");
+            fs::hard_link(&src_sub_file, &spare_disk_sub).unwrap();
+            let mut sub_prof = spare.clone();
+            sub_prof.disk_paths = vec![spare_disk_sub.to_string_lossy().into_owned()];
+            assert!(
+                recheck_spare_mac_at_launch(&sub_prof, &spare_dir, &spare_pf).is_err(),
+                "recheck must reject hardlink to file in source bundle subdirectory"
+            );
+            fs::remove_file(&spare_disk_sub).unwrap();
+            fs::remove_dir_all(&src_sub).unwrap();
+
             // Reject symlinked or hardlinked disk pointing back to source.
             let spare_disk = PathBuf::from(&spare.disk_paths[0]);
             let src_disk = PathBuf::from(&src.disk_paths[0]);
@@ -6221,6 +6264,10 @@ fn test_spare_mac_recheck_at_launch_blocks_aliases_and_grants_isolated_worker() 
             mcp_prof.allow_mcp_automation = true;
             assert!(recheck_spare_mac_at_launch(&mcp_prof, &spare_dir, &spare_pf).is_err());
 
+            let mut seamless_prof = spare.clone();
+            seamless_prof.seamless = true;
+            assert!(recheck_spare_mac_at_launch(&seamless_prof, &spare_dir, &spare_pf).is_err());
+
             for (key, val) in [
                 ("extfs", "true"),
                 ("nonet", "false"),
@@ -6230,6 +6277,7 @@ fn test_spare_mac_recheck_at_launch_blocks_aliases_and_grants_isolated_worker() 
                 ("printer", "on"),
                 ("hybrid", "true"),
                 ("webview", "true"),
+                ("seamless", "true"),
             ] {
                 let mut pf_grant = spare_pf.clone();
                 pf_grant.set(key, val);

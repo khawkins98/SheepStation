@@ -1436,6 +1436,10 @@ export async function handleLibraryAction(
 
       case "toggle-sdl3-seamless":
         if (id) {
+          if (store.vms.find((candidate) => candidate.id === id)?.disposable) {
+            showToast("Seamless mode stays disabled on a disposable Spare Mac.", "info", 6000);
+            return true;
+          }
           try {
             let current = store.sdl3SeamlessByVm.get(id);
             if (current === undefined) {

@@ -155,6 +155,63 @@ fn other_profile_media_identities(
     (other_bundles, other_inodes, other_paths)
 }
 
+fn verify_bundle_ancestors_no_symlinks_or_parent(
+    path: &Path,
+    expected_bundle: &Path,
+) -> Result<(), String> {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "Refusing parent-traversal writable disk path '{}'.",
+            path.display()
+        ));
+    }
+    let rel = path.strip_prefix(expected_bundle).map_err(|_| {
+        format!(
+            "Refusing external writable disk '{}' outside Mac bundle '{}'.",
+            path.display(),
+            expected_bundle.display()
+        )
+    })?;
+    let bundle_meta = fs::symlink_metadata(expected_bundle).map_err(|e| {
+        format!(
+            "Could not inspect Spare Mac bundle '{}': {}",
+            expected_bundle.display(),
+            e
+        )
+    })?;
+    if bundle_meta.file_type().is_symlink() || !bundle_meta.is_dir() {
+        return Err(format!(
+            "Refusing non-directory or symlinked Spare Mac bundle '{}'.",
+            expected_bundle.display()
+        ));
+    }
+    let mut cur = expected_bundle.to_path_buf();
+    let comps: Vec<_> = rel.components().collect();
+    if comps.len() > 1 {
+        for comp in &comps[..comps.len() - 1] {
+            cur.push(comp);
+            let meta = fs::symlink_metadata(&cur).map_err(|e| {
+                format!(
+                    "Could not inspect directory '{}' in writable disk path: {}",
+                    cur.display(),
+                    e
+                )
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "Refusing symlinked directory '{}' in writable disk path '{}'.",
+                    cur.display(),
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_private_writable_path(
     path: &Path,
     expected_bundle: &Path,
@@ -165,6 +222,7 @@ fn verify_private_writable_path(
     seen_inodes: &mut HashMap<(u64, u64), PathBuf>,
     check_flock: bool,
 ) -> Result<(), String> {
+    verify_bundle_ancestors_no_symlinks_or_parent(path, expected_bundle)?;
     let sym_meta = fs::symlink_metadata(path).map_err(|e| {
         format!(
             "Writable disk '{}' is missing or inaccessible: {}",
@@ -198,7 +256,7 @@ fn verify_private_writable_path(
             e
         )
     })?;
-    if !canon.starts_with(expected_bundle_canon) && !path.starts_with(expected_bundle) {
+    if !canon.starts_with(expected_bundle_canon) {
         return Err(format!(
             "Refusing external writable disk '{}' outside Mac bundle '{}'.",
             path.display(),
@@ -556,10 +614,11 @@ pub fn strip_spare_prefs(
     pf.set("extfs", "false");
     pf.remove_all("extfs_root");
 
-    // Inherited host services
+    // Inherited host services & Seamless Desktop window sharing
     pf.set("hybrid", "false");
     pf.set("webview", "false");
     pf.remove_all("webview_profile");
+    pf.set("seamless", "false");
 }
 
 fn verify_spare_prefs_isolated(pf: &crate::prefs::PrefsFile) -> Result<(), String> {
@@ -611,6 +670,9 @@ fn verify_spare_prefs_isolated(pf: &crate::prefs::PrefsFile) -> Result<(), Strin
     {
         return Err("Spare Mac refused: host service bridges must be disabled.".into());
     }
+    if pf.get_bool("seamless") == Some(true) {
+        return Err("Spare Mac refused: seamless mode must be disabled.".into());
+    }
     Ok(())
 }
 
@@ -639,6 +701,33 @@ fn verify_spare_profile_capabilities_disabled(profile: &VmProfile) -> Result<(),
     Ok(())
 }
 
+fn collect_bundle_files_recursive(
+    dir: &Path,
+    other_paths: &mut HashSet<PathBuf>,
+    other_inodes: &mut HashSet<(u64, u64)>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(canon) = p.canonicalize() {
+            other_paths.insert(canon);
+        }
+        if let Ok(sym_meta) = fs::symlink_metadata(&p) {
+            if sym_meta.is_dir() && !sym_meta.file_type().is_symlink() {
+                collect_bundle_files_recursive(&p, other_paths, other_inodes);
+                continue;
+            }
+        }
+        if let Ok(meta) = fs::metadata(&p) {
+            if meta.is_file() {
+                other_inodes.insert((meta.dev(), meta.ino()));
+            }
+        }
+    }
+}
+
 fn verify_spare_isolation(
     profile: &VmProfile,
     bundle_dir: &Path,
@@ -649,9 +738,13 @@ fn verify_spare_isolation(
     verify_spare_profile_capabilities_disabled(profile)?;
     verify_spare_prefs_isolated(pf)?;
 
-    let bundle_canon = bundle_dir
-        .canonicalize()
-        .unwrap_or_else(|_| bundle_dir.to_path_buf());
+    let bundle_canon = bundle_dir.canonicalize().map_err(|e| {
+        format!(
+            "Could not resolve Spare Mac bundle '{}': {}",
+            bundle_dir.display(),
+            e
+        )
+    })?;
     let exclude_ids = [profile.id.as_str()];
     let (mut other_bundles, mut other_inodes, mut other_paths) =
         other_profile_media_identities(&exclude_ids, profiles);
@@ -663,6 +756,7 @@ fn verify_spare_isolation(
         if !other_bundles.contains(&src_canon) {
             other_bundles.push(src_canon.clone());
         }
+        collect_bundle_files_recursive(&src_canon, &mut other_paths, &mut other_inodes);
     }
     if let Some(src_id) = profile.spare_source_id.as_deref() {
         let src_dir = vm_dir_for(src_id);
@@ -670,21 +764,9 @@ fn verify_spare_isolation(
         if !other_bundles.contains(&src_canon) {
             other_bundles.push(src_canon.clone());
         }
-        // Also collect every file directly inside source bundle so even unreferenced
-        // files in the source bundle cannot be aliased via hardlink or symlink.
-        if let Ok(entries) = fs::read_dir(&src_canon) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Ok(canon) = p.canonicalize() {
-                    other_paths.insert(canon);
-                }
-                if let Ok(meta) = fs::metadata(&p) {
-                    if meta.is_file() {
-                        other_inodes.insert((meta.dev(), meta.ino()));
-                    }
-                }
-            }
-        }
+        // Collect every file inside source bundle (including subdirectories like disks/ and
+        // volumes/) so even unreferenced files cannot be aliased via hardlink or symlink.
+        collect_bundle_files_recursive(&src_canon, &mut other_paths, &mut other_inodes);
     }
 
     let mut seen_inodes = HashMap::new();
