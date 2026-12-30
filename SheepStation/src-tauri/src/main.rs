@@ -121,6 +121,9 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::lifecycle::create_vm,
             commands::lifecycle::delete_vm,
             commands::lifecycle::duplicate_vm,
+            commands::lifecycle::create_spare_mac,
+            commands::lifecycle::spare_mac_has_changes,
+            commands::lifecycle::discard_spare_mac,
             commands::lifecycle::mark_vm_installed,
             commands::lifecycle::boot_native_installer_again,
             commands::lifecycle::locate_native_installer,
@@ -486,6 +489,7 @@ fn main() {
             let open_mac = MenuItemBuilder::with_id("file.openmac", "Open Mac").build(app)?;
             let rename = MenuItemBuilder::with_id("mac.rename", "Rename\u{2026}").build(app)?;
             let duplicate = MenuItemBuilder::with_id("mac.duplicate", "Duplicate").build(app)?;
+            let create_spare = MenuItemBuilder::with_id("mac.createspare", "New Spare Mac\u{2026}").build(app)?;
             let show_files =
                 MenuItemBuilder::with_id("mac.showfiles", "Show Files in Finder").build(app)?;
             let mark_installed =
@@ -539,6 +543,7 @@ fn main() {
                 .item(&configure)
                 .item(&rename)
                 .item(&duplicate)
+                .item(&create_spare)
                 .item(&show_files)
                 .separator()
                 .item(&mark_installed)
@@ -689,6 +694,7 @@ fn main() {
                 open_mac,
                 rename,
                 duplicate,
+                create_spare,
                 show_files,
                 mark_installed,
                 boot_installer,

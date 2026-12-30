@@ -5900,3 +5900,394 @@ fn storage_admission_and_locks_refuse_traversal_vm_ids() {
         let _ = fs::remove_dir_all(&outside);
     });
 }
+
+#[test]
+fn test_spare_mac_strips_grants_and_preserves_duplicate() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::test_spare_mac_strips_grants_and_preserves_duplicate_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn test_spare_mac_strips_grants_and_preserves_duplicate_isolated_worker() {
+    (|| {
+        with_temp_dir(|_| {
+            let mut req = sample_request();
+            req.name = "Source Hostful Mac".to_string();
+            let src = create_profile(&req).unwrap();
+            let src_dir = vm_dir_for(&src.id);
+            update_metadata(&src.id, |m| {
+                m.camera_enabled = true;
+                m.camera_device = Some("FaceTime HD".to_string());
+                m.microphone_enabled = true;
+                m.microphone_device = Some("Built-in Mic".to_string());
+                m.allow_mcp_automation = true;
+                m.seamless = true;
+                m.printer_open_preview = Some(true);
+                m.unclassic = Some(crate::unclassic_model::Installation {
+                    enabled: true,
+                    token: "0123456789abcdef0123456789abcdef".to_string(),
+                });
+            })
+            .unwrap();
+
+            let src_prefs_path = src_dir.join("prefs");
+            let mut src_pf = crate::prefs::load_prefs(&src_prefs_path).unwrap();
+            src_pf.set("extfs", "true");
+            src_pf.set("extfs_root", "/Users/test/shared");
+            src_pf.set("noclipboard", "false");
+            src_pf.set("ether", "slirp");
+            src_pf.set("nonet", "false");
+            src_pf.set("redir", "tcp:8080:80");
+            src_pf.set("seriala", "/dev/tty.usb1");
+            src_pf.set("serialb", "/dev/tty.usb2");
+            src_pf.set("camera", "true");
+            src_pf.set("cameradevice", "FaceTime HD");
+            src_pf.set("soundin", "true");
+            src_pf.set("soundindevice", "Built-in Mic");
+            src_pf.set("soundingain", "0.8");
+            src_pf.set("sheepssl", "on");
+            src_pf.set("sheepssl_simplify", "true");
+            src_pf.set("printer", "on");
+            src_pf.set("printer_dir", "/tmp/printer-inbox");
+            src_pf.set("hybrid", "true");
+            src_pf.set("webview", "true");
+            src_pf.set("webview_profile", "main-profile");
+            src_pf.set("ethernet_adapter", "en0");
+            crate::prefs::save_prefs(&src_prefs_path, &src_pf).unwrap();
+
+            // Ordinary Duplicate preserves user grants and custom prefs.
+            let normal_copy = duplicate_profile(&src.id, "Ordinary Copy").unwrap();
+            assert!(!normal_copy.disposable);
+            assert!(normal_copy.camera_enabled);
+            assert!(normal_copy.microphone_enabled);
+            assert!(normal_copy.allow_mcp_automation);
+            let normal_pf = crate::prefs::load_prefs(&vm_dir_for(&normal_copy.id).join("prefs")).unwrap();
+            assert_eq!(normal_pf.get("extfs"), Some("true"));
+            assert_eq!(normal_pf.get("extfs_root"), Some("/Users/test/shared"));
+            assert_eq!(normal_pf.get("redir"), Some("tcp:8080:80"));
+            assert_eq!(normal_pf.get("ether"), Some("slirp"));
+
+            // Disposable Spare Mac strips all host capability grants.
+            let spare = create_spare_mac_profile(&src.id, Some("Isolated Spare")).unwrap();
+            assert!(spare.disposable);
+            assert_eq!(spare.spare_source_id.as_deref(), Some(src.id.as_str()));
+            assert_ne!(spare.id, src.id);
+            assert!(!spare.camera_enabled);
+            assert!(spare.camera_device.is_none());
+            assert!(!spare.microphone_enabled);
+            assert!(spare.microphone_device.is_none());
+            assert!(!spare.allow_mcp_automation);
+            assert!(!spare.seamless);
+            assert_eq!(spare.printer_open_preview, Some(false));
+            assert!(spare.unclassic.is_none());
+            assert!(spare.shared_disk_warning.is_none());
+
+            let spare_dir = vm_dir_for(&spare.id);
+            assert!(!spare.disk_paths.is_empty());
+            for disk in &spare.disk_paths {
+                let p = PathBuf::from(disk);
+                assert!(
+                    p.starts_with(&spare_dir),
+                    "spare disk {disk} must live inside {}",
+                    spare_dir.display()
+                );
+                assert!(!p.starts_with(&src_dir));
+            }
+            // Modifying the spare disk leaves the source disk intact.
+            let spare_disk = PathBuf::from(&spare.disk_paths[0]);
+            let src_disk = PathBuf::from(&src.disk_paths[0]);
+            let src_before = fs::read(&src_disk).unwrap();
+            fs::write(&spare_disk, b"spare-only-mutation").unwrap();
+            assert_eq!(fs::read(&src_disk).unwrap(), src_before);
+
+            let spare_pf = crate::prefs::load_prefs(&spare_dir.join("prefs")).unwrap();
+            assert_eq!(spare_pf.get("nonet"), Some("true"));
+            assert_eq!(spare_pf.get("ether"), Some(""));
+            assert_eq!(spare_pf.get("extfs"), Some("false"));
+            assert_eq!(spare_pf.get("noclipboard"), Some("true"));
+            assert_eq!(spare_pf.get("printer"), Some("off"));
+            assert_eq!(spare_pf.get("hybrid"), Some("false"));
+            assert_eq!(spare_pf.get("webview"), Some("false"));
+            assert_eq!(spare_pf.get("seriala"), Some("/dev/null"));
+            assert_eq!(spare_pf.get("serialb"), Some("/dev/null"));
+            for stripped in [
+                "extfs_root",
+                "redir",
+                "camera",
+                "cameradevice",
+                "soundin",
+                "soundindevice",
+                "soundingain",
+                "sheepssl",
+                "sheepssl_simplify",
+                "ethernet_adapter",
+                "printer_dir",
+                "webview_profile",
+            ] {
+                assert_eq!(spare_pf.get(stripped), None, "{stripped} should be removed");
+            }
+
+            // Clean up.
+            assert!(discard_spare_mac_profile(&spare.id, true).unwrap());
+            assert!(!spare_dir.exists());
+            assert!(src_dir.exists());
+            delete_profile(&normal_copy.id).unwrap();
+            delete_profile(&src.id).unwrap();
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
+fn test_spare_mac_refuses_dirty_leased_suspended_shared_sources() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::test_spare_mac_refuses_dirty_leased_suspended_shared_sources_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn test_spare_mac_refuses_dirty_leased_suspended_shared_sources_isolated_worker() {
+    (|| {
+        with_temp_dir(|root| {
+            let src = create_profile(&sample_request()).unwrap();
+            let src_dir = vm_dir_for(&src.id);
+
+            let assert_no_spare_left = || {
+                let ids: Vec<String> = load_manifest().into_iter().map(|m| m.id).collect();
+                assert_eq!(ids, vec![src.id.clone()]);
+                let dirs: Vec<String> = fs::read_dir(vm_library_dir())
+                    .unwrap()
+                    .flatten()
+                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                    .filter(|name| name.starts_with("vm-") || name.ends_with(".sheepvm"))
+                    .collect();
+                assert_eq!(dirs.len(), 1, "unexpected leftover dirs: {dirs:?}");
+            };
+
+            // 1. Active transition lease refuses Spare Mac creation.
+            {
+                let _lease = crate::nvram_ownership::TransitionLease::acquire(&src_dir).unwrap();
+                assert!(create_spare_mac_profile(&src.id, None).is_err());
+            }
+            assert_no_spare_left();
+
+            // 2. Suspended snapshot refuses Spare Mac creation.
+            let snaps_root = crate::snapshots::snapshots_root(&src_dir);
+            let snap_dir = snaps_root.join("snap-suspended");
+            fs::create_dir_all(&snap_dir).unwrap();
+            crate::snapshots::set_snapshot_label(
+                &snaps_root,
+                "snap-suspended",
+                crate::snapshots::SUSPENDED_SNAPSHOT_NAME,
+            )
+            .unwrap();
+            assert!(create_spare_mac_profile(&src.id, None)
+                .unwrap_err()
+                .to_lowercase()
+                .contains("suspended"));
+            fs::remove_dir_all(&snaps_root).unwrap();
+            assert_no_spare_left();
+
+            // 3. Unclean boot target or dirty markers refuse Spare Mac creation.
+            update_metadata(&src.id, |m| {
+                m.newworld_boot_role = Some(NEWWORLD_BOOT_TARGET_FAILED.to_string());
+            })
+            .unwrap();
+            assert!(create_spare_mac_profile(&src.id, None).is_err());
+            update_metadata(&src.id, |m| m.newworld_boot_role = None).unwrap();
+            assert_no_spare_left();
+
+            fs::write(src_dir.join(".exchange.dsk.importing"), b"wip").unwrap();
+            assert!(create_spare_mac_profile(&src.id, None).is_err());
+            fs::remove_file(src_dir.join(".exchange.dsk.importing")).unwrap();
+            assert_no_spare_left();
+
+            fs::write(src_dir.join(crate::native_launcher::LAUNCH_RECEIPT_FILE), b"{}").unwrap();
+            assert!(create_spare_mac_profile(&src.id, None).is_err());
+            fs::remove_file(src_dir.join(crate::native_launcher::LAUNCH_RECEIPT_FILE)).unwrap();
+            assert_no_spare_left();
+
+            // 4. Handed-over / retained-recovery volume refuses Spare Mac creation.
+            fs::create_dir_all(src_dir.join("volumes")).unwrap();
+            let work_path = src_dir.join("volumes").join("work.dsk");
+            fs::write(&work_path, b"disk").unwrap();
+            let handed: crate::vm::WritableVolume = serde_json::from_value(serde_json::json!({
+                "path": work_path.to_string_lossy(),
+                "kind": "work-disk",
+                "label": "Work",
+                "handover_dir": src_dir.join("handover").join("Work").to_string_lossy(),
+                "bytes": 4
+            }))
+            .unwrap();
+            update_metadata(&src.id, |m| m.writable_volumes = vec![handed.clone()]).unwrap();
+            assert!(create_spare_mac_profile(&src.id, None).is_err());
+            update_metadata(&src.id, |m| m.writable_volumes.clear()).unwrap();
+            fs::remove_dir_all(src_dir.join("volumes")).unwrap();
+            assert_no_spare_left();
+
+            // 5. External shared writable disk refuses Spare Mac creation.
+            let outside_disk = root.join("outside.dsk");
+            fs::write(&outside_disk, b"shared").unwrap();
+            let orig_disks = src.disk_paths.clone();
+            update_metadata(&src.id, |m| {
+                m.disk_paths = vec![outside_disk.to_string_lossy().into_owned()];
+            })
+            .unwrap();
+            assert!(create_spare_mac_profile(&src.id, None).is_err());
+            assert_no_spare_left();
+
+            // 6. Symlinked disk inside source bundle refuses Spare Mac creation.
+            let sym_disk = src_dir.join("sym.dsk");
+            std::os::unix::fs::symlink(&outside_disk, &sym_disk).unwrap();
+            update_metadata(&src.id, |m| {
+                m.disk_paths = vec![sym_disk.to_string_lossy().into_owned()];
+            })
+            .unwrap();
+            assert!(create_spare_mac_profile(&src.id, None).is_err());
+            fs::remove_file(&sym_disk).unwrap();
+            assert_no_spare_left();
+
+            // 7. Hardlinked disk inside source bundle refuses Spare Mac creation.
+            let hard_disk = src_dir.join("hard.dsk");
+            fs::hard_link(&outside_disk, &hard_disk).unwrap();
+            update_metadata(&src.id, |m| {
+                m.disk_paths = vec![hard_disk.to_string_lossy().into_owned()];
+            })
+            .unwrap();
+            assert!(create_spare_mac_profile(&src.id, None).is_err());
+            fs::remove_file(&hard_disk).unwrap();
+            update_metadata(&src.id, |m| m.disk_paths = orig_disks).unwrap();
+            assert_no_spare_left();
+
+            delete_profile(&src.id).unwrap();
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
+fn test_spare_mac_recheck_at_launch_blocks_aliases_and_grants() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::test_spare_mac_recheck_at_launch_blocks_aliases_and_grants_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn test_spare_mac_recheck_at_launch_blocks_aliases_and_grants_isolated_worker() {
+    (|| {
+        with_temp_dir(|root| {
+            let src = create_profile(&sample_request()).unwrap();
+            let spare = create_spare_mac_profile(&src.id, None).unwrap();
+            let spare_dir = vm_dir_for(&spare.id);
+            let spare_pf = crate::prefs::load_prefs(&spare_dir.join("prefs")).unwrap();
+
+            assert!(recheck_spare_mac_at_launch(&spare, &spare_dir, &spare_pf).is_ok());
+
+            // Reject external writable disk in profile or prefs.
+            let external = root.join("external-writable.dsk");
+            fs::write(&external, b"ext").unwrap();
+            let mut bad_prof = spare.clone();
+            bad_prof.disk_paths = vec![external.to_string_lossy().into_owned()];
+            assert!(recheck_spare_mac_at_launch(&bad_prof, &spare_dir, &spare_pf).is_err());
+
+            let mut bad_pf = spare_pf.clone();
+            bad_pf.set("disk", external.to_str().unwrap());
+            assert!(recheck_spare_mac_at_launch(&spare, &spare_dir, &bad_pf).is_err());
+
+            // Reject symlinked or hardlinked disk pointing back to source.
+            let spare_disk = PathBuf::from(&spare.disk_paths[0]);
+            let src_disk = PathBuf::from(&src.disk_paths[0]);
+            let backup_bytes = fs::read(&spare_disk).unwrap();
+
+            fs::remove_file(&spare_disk).unwrap();
+            std::os::unix::fs::symlink(&src_disk, &spare_disk).unwrap();
+            assert!(recheck_spare_mac_at_launch(&spare, &spare_dir, &spare_pf).is_err());
+
+            fs::remove_file(&spare_disk).unwrap();
+            fs::hard_link(&src_disk, &spare_disk).unwrap();
+            assert!(recheck_spare_mac_at_launch(&spare, &spare_dir, &spare_pf).is_err());
+
+            fs::remove_file(&spare_disk).unwrap();
+            fs::write(&spare_disk, backup_bytes).unwrap();
+            assert!(recheck_spare_mac_at_launch(&spare, &spare_dir, &spare_pf).is_ok());
+
+            // Reject re-enabled host capability grants in profile or prefs.
+            let mut cam_prof = spare.clone();
+            cam_prof.camera_enabled = true;
+            assert!(recheck_spare_mac_at_launch(&cam_prof, &spare_dir, &spare_pf).is_err());
+
+            let mut mcp_prof = spare.clone();
+            mcp_prof.allow_mcp_automation = true;
+            assert!(recheck_spare_mac_at_launch(&mcp_prof, &spare_dir, &spare_pf).is_err());
+
+            for (key, val) in [
+                ("extfs", "true"),
+                ("nonet", "false"),
+                ("ether", "slirp"),
+                ("noclipboard", "false"),
+                ("redir", "tcp:2222:22"),
+                ("printer", "on"),
+                ("hybrid", "true"),
+                ("webview", "true"),
+            ] {
+                let mut pf_grant = spare_pf.clone();
+                pf_grant.set(key, val);
+                assert!(
+                    recheck_spare_mac_at_launch(&spare, &spare_dir, &pf_grant).is_err(),
+                    "recheck should reject {key}={val}"
+                );
+            }
+
+            assert!(discard_spare_mac_profile(&spare.id, true).unwrap());
+            delete_profile(&src.id).unwrap();
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
+fn test_spare_mac_discard_prompts_on_changes_and_preserves_on_cancel() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::test_spare_mac_discard_prompts_on_changes_and_preserves_on_cancel_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn test_spare_mac_discard_prompts_on_changes_and_preserves_on_cancel_isolated_worker() {
+    (|| {
+        with_temp_dir(|_| {
+            let src = create_profile(&sample_request()).unwrap();
+            let src_dir = vm_dir_for(&src.id);
+            let src_disk = PathBuf::from(&src.disk_paths[0]);
+            let src_disk_before = fs::read(&src_disk).unwrap();
+
+            let spare = create_spare_mac_profile(&src.id, Some("Change Check")).unwrap();
+            let spare_dir = vm_dir_for(&spare.id);
+            assert!(!spare_mac_has_changes(&spare.id).unwrap());
+
+            // Simulate a boot/write inside the disposable copy.
+            let spare_disk = PathBuf::from(&spare.disk_paths[0]);
+            fs::write(&spare_disk, b"guest wrote something").unwrap();
+            assert!(spare_mac_has_changes(&spare.id).unwrap());
+
+            // Cancel discard (confirmed=false): must refuse removal and keep copy intact.
+            assert!(!discard_spare_mac_profile(&spare.id, false).unwrap());
+            assert!(spare_dir.exists());
+            assert!(get_profile(&spare.id).is_ok());
+
+            // Confirm discard (confirmed=true): removes only the Spare Mac.
+            assert!(discard_spare_mac_profile(&spare.id, true).unwrap());
+            assert!(!spare_dir.exists());
+            assert!(get_profile(&spare.id).is_err());
+
+            // Original Mac and its disk bytes are completely untouched.
+            assert!(src_dir.exists());
+            assert!(get_profile(&src.id).is_ok());
+            assert_eq!(fs::read(&src_disk).unwrap(), src_disk_before);
+
+            delete_profile(&src.id).unwrap();
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}

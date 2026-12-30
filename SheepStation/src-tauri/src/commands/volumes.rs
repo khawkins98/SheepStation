@@ -711,6 +711,9 @@ pub(crate) fn detach_writable_volume_for_state(
     state: &AppState,
 ) -> Result<volumes::VolumeActionResult, String> {
     let profile = vm::get_profile(id)?;
+    if profile.disposable {
+        return Err("A disposable Spare Mac cannot share volumes with the host computer.".into());
+    }
     let mut record = vm::find_writable_volume(&profile, path)?;
     let result: volumes::VolumeActionResult =
         match volume_verb(state, id, rpc_client::METHOD_VOLUME_DETACH, path, None)? {
@@ -1285,6 +1288,9 @@ pub(crate) fn hand_over_volume_for_state(
     state: &AppState,
 ) -> Result<volumes::VolumeActionResult, String> {
     let profile = vm::get_profile(id)?;
+    if profile.disposable {
+        return Err("A disposable Spare Mac cannot share volumes with the host computer.".into());
+    }
     let mut record = vm::find_writable_volume(&profile, path)?;
     ensure_volume_handover_allowed(&record)?;
     if record.is_handed_over() {
@@ -1460,6 +1466,9 @@ pub(crate) fn put_volume_back_for_state(
     state: &AppState,
 ) -> Result<volumes::VolumeActionResult, String> {
     let profile = vm::get_profile(id)?;
+    if profile.disposable {
+        return Err("A disposable Spare Mac cannot share volumes with the host computer.".into());
+    }
     let mut record = vm::find_writable_volume(&profile, path)?;
     let folder = match record.handover_dir.as_deref() {
         Some(folder) => std::path::PathBuf::from(folder),
@@ -1742,6 +1751,9 @@ pub(crate) fn retry_retained_put_back_for_state(
     state: &AppState,
 ) -> Result<volumes::VolumeActionResult, String> {
     let profile = vm::get_profile(id)?;
+    if profile.disposable {
+        return Err("A disposable Spare Mac cannot share volumes with the host computer.".into());
+    }
     let mut record = vm::find_writable_volume(&profile, path)?;
     let folder = record
         .retained_handover_dir
@@ -2108,6 +2120,39 @@ pub fn get_vde_host_status(
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn add_vm_disk_for_state(
+    id: &str,
+    path: &str,
+    is_cdrom: bool,
+    state: &AppState,
+) -> Result<(), String> {
+    vm::require_plain_vm_id(id)?;
+    let _running = state.ensure_vm_idle(
+        id,
+        "Shut down this Mac before attaching disks or CDs.",
+        "Wait for startup to finish before attaching disks or CDs.",
+    )?;
+    let _storage = vm::lock_storage(id)?;
+    let current = vm::get_profile(id)?;
+    if current.disposable {
+        return Err("A disposable Spare Mac cannot attach external disks.".into());
+    }
+    if current.machine_target == "newworld" {
+        return Err(
+            "NewWorld storage is managed as one immutable boot-media source. Use Replace Media."
+                .to_string(),
+        );
+    }
+    let vm_dir = vm::vm_dir_for(id);
+    let prefs_path = vm_dir.join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    vm::require_reference_not_foreign(id, std::path::Path::new(path))?;
+    let key = if is_cdrom { "cdrom" } else { "disk" };
+    pf.add(key, path);
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)
+}
+
 #[tauri::command]
 pub fn add_vm_disk(
     id: String,
@@ -2115,30 +2160,7 @@ pub fn add_vm_disk(
     is_cdrom: bool,
     state: State<AppState>,
 ) -> Result<(), crate::error::CommandError> {
-    let result: Result<_, String> = (|| {
-        vm::require_plain_vm_id(&id)?;
-        let _running = state.ensure_vm_idle(
-            &id,
-            "Shut down this Mac before attaching disks or CDs.",
-            "Wait for startup to finish before attaching disks or CDs.",
-        )?;
-        let _storage = vm::lock_storage(&id)?;
-        if vm::get_profile(&id)?.machine_target == "newworld" {
-            return Err(
-            "NewWorld storage is managed as one immutable boot-media source. Use Replace Media."
-                .to_string(),
-        );
-        }
-        let vm_dir = vm::vm_dir_for(&id);
-        let prefs_path = vm_dir.join("prefs");
-        let mut pf = prefs::load_prefs(&prefs_path)?;
-        vm::require_reference_not_foreign(&id, std::path::Path::new(&path))?;
-        let key = if is_cdrom { "cdrom" } else { "disk" };
-        pf.add(key, &path);
-        prefs::save_prefs(&prefs_path, &pf)?;
-        vm::sync_profile_from_prefs(&id)
-    })();
-    result.map_err(crate::error::CommandError::from)
+    add_vm_disk_for_state(&id, &path, is_cdrom, &state).map_err(crate::error::CommandError::from)
 }
 
 #[tauri::command]
@@ -2192,7 +2214,11 @@ pub fn remove_vm_disk(
             "Wait for startup to finish before removing a disk.",
         )?;
         let _storage = vm::lock_storage(&id)?;
-        if vm::get_profile(&id)?.machine_target == "newworld" {
+        let current = vm::get_profile(&id)?;
+        if current.disposable {
+            return Err("A disposable Spare Mac cannot attach external disks.".into());
+        }
+        if current.machine_target == "newworld" {
             return Err(
             "NewWorld storage is managed as one immutable boot-media source. Use Replace Media."
                 .to_string(),
@@ -2451,6 +2477,9 @@ pub(crate) fn set_shared_folder_impl(
 ) -> Result<SharedFolderSetting, String> {
     vm::require_plain_vm_id(id)?;
     let _storage = vm::lock_storage(id)?;
+    if path.is_some() && vm::get_profile(id).is_ok_and(|p| p.disposable) {
+        return Err("Shared folders are disabled on a disposable Spare Mac.".into());
+    }
     let prefs_path = vm::vm_dir_for(id).join("prefs");
     let mut pf = prefs::load_prefs(&prefs_path)?;
     let canonical = match path {
@@ -2712,6 +2741,9 @@ pub(crate) fn add_shared_folder_root_prefs_impl(
     _storage: &vm::StorageLock,
 ) -> Result<(String, String), String> {
     vm::require_plain_vm_id(id)?;
+    if vm::get_profile(id).is_ok_and(|p| p.disposable) {
+        return Err("Shared folders are disabled on a disposable Spare Mac.".into());
+    }
     let canonical = preflight_shared_folder_with_mode(path, read_only)?;
     let canonical_str = canonical.to_string_lossy().into_owned();
     let spec = format_extfs_root_spec(&canonical, label, read_only)?;

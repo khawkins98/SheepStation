@@ -7616,7 +7616,7 @@ mod tests {
         assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+0\")"));
     }
 
-    fn test_app_state() -> AppState {
+    pub(super) fn test_app_state() -> AppState {
         AppState {
             running: Mutex::new(HashMap::new()),
             inspector: Arc::new(Mutex::new(HashMap::new())),
@@ -10872,4 +10872,222 @@ fn unarmed_mac_is_told_to_shut_down_not_to_wait_for_the_desktop() {
         explain_unarmed_driver(refusal(missing), Some(&unarmed), reason).message,
         "switch first"
     );
+}
+
+#[test]
+fn spare_mac_launch_isolation_overrides_host_services_and_ambient_env() {
+    use std::ffi::OsStr;
+    let spare = profile_from_json(serde_json::json!({
+        "id": "spare-iso-1",
+        "name": "Spare Isolation",
+        "machine_target": "newworld",
+        "disposable": true
+    }));
+    let normal = profile_from_json(serde_json::json!({
+        "id": "normal-iso-1",
+        "name": "Normal Mac",
+        "machine_target": "newworld",
+        "disposable": false
+    }));
+
+    let seed = || {
+        let vars = HashMap::from([
+            ("NS_WEBCAM".to_string(), "1".to_string()),
+            ("NS_SOUND_INPUT".to_string(), "1".to_string()),
+            ("NS_SHEEPSSL".to_string(), "on".to_string()),
+            ("NS_PRINTER".to_string(), "on".to_string()),
+            ("NS_SLIRP_ALLOW_HOST_LOOPBACK".to_string(), "1".to_string()),
+            ("NS_WEBVIEW".to_string(), "1".to_string()),
+            ("NS_WEBVIEW_ALLOW_LOOPBACK".to_string(), "1".to_string()),
+            ("NS_WEBVIEW_PROFILE_ID".to_string(), "profile-1".to_string()),
+            ("NS_HYBRID".to_string(), "1".to_string()),
+            ("NS_GUEST_AGENT_ARM".to_string(), "1".to_string()),
+            ("NS_GUEST_AGENT_NONCE".to_string(), "secret-nonce".to_string()),
+            ("NS_STATION_INBOX".to_string(), "/tmp/inbox".to_string()),
+            ("NS_PK_ETHER".to_string(), "1".to_string()),
+            ("NS_UNCLASSIC_DIR".to_string(), "/tmp/unc".to_string()),
+            ("NS_CLIPBOARD_PASTEBOARD_NAME".to_string(), "pb".to_string()),
+            ("NS_KEEP_BENIGN".to_string(), "yes".to_string()),
+        ]);
+        let mut cmd = std::process::Command::new("/usr/bin/true");
+        for (k, v) in &vars {
+            cmd.env(k, v);
+        }
+        (vars, cmd)
+    };
+
+    // Normal Mac keeps existing launch environment intact.
+    let (mut normal_vars, mut normal_cmd) = seed();
+    crate::supervisor::apply_spare_mac_launch_isolation(
+        &normal,
+        &mut normal_vars,
+        &mut normal_cmd,
+    );
+    assert_eq!(normal_vars.get("NS_WEBCAM").map(String::as_str), Some("1"));
+    assert_eq!(
+        normal_vars.get("NS_GUEST_AGENT_ARM").map(String::as_str),
+        Some("1")
+    );
+
+    // Disposable Spare Mac forces capability isolation in both map and Command env.
+    let (mut spare_vars, mut spare_cmd) = seed();
+    crate::supervisor::apply_spare_mac_launch_isolation(
+        &spare,
+        &mut spare_vars,
+        &mut spare_cmd,
+    );
+    assert_eq!(spare_vars.get("NS_WEBCAM").map(String::as_str), Some("0"));
+    assert_eq!(
+        spare_vars.get("NS_SOUND_INPUT").map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        spare_vars.get("NS_SHEEPSSL").map(String::as_str),
+        Some("off")
+    );
+    assert_eq!(
+        spare_vars.get("NS_PRINTER").map(String::as_str),
+        Some("off")
+    );
+    assert_eq!(
+        spare_vars
+            .get("NS_SLIRP_ALLOW_HOST_LOOPBACK")
+            .map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(spare_vars.get("NS_WEBVIEW").map(String::as_str), Some("0"));
+    assert_eq!(
+        spare_vars
+            .get("NS_WEBVIEW_ALLOW_LOOPBACK")
+            .map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        spare_vars.get("NS_WEBVIEW_PROFILE_ID").map(String::as_str),
+        Some("")
+    );
+    assert_eq!(spare_vars.get("NS_HYBRID").map(String::as_str), Some("0"));
+    assert_eq!(
+        spare_vars.get("NS_KEEP_BENIGN").map(String::as_str),
+        Some("yes")
+    );
+    for removed in [
+        "NS_GUEST_AGENT_ARM",
+        "NS_GUEST_AGENT_NONCE",
+        "NS_STATION_INBOX",
+        "NS_PK_ETHER",
+        "NS_UNCLASSIC_DIR",
+        "NS_CLIPBOARD_PASTEBOARD_NAME",
+    ] {
+        assert!(!spare_vars.contains_key(removed), "{removed} should be removed");
+    }
+
+    let cmd_envs: HashMap<String, Option<String>> = spare_cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(cmd_envs.get("NS_WEBCAM"), Some(&Some("0".to_string())));
+    assert_eq!(cmd_envs.get("NS_HYBRID"), Some(&Some("0".to_string())));
+    assert_eq!(
+        cmd_envs.get("NS_GUEST_AGENT_ARM"),
+        Some(&None),
+        "Command env must explicitly unset removed grant vars"
+    );
+    let _ = OsStr::new("");
+}
+
+#[test]
+fn spare_mac_commands_refuse_host_grants_and_require_confirm_on_changed_discard() {
+    use crate::commands::lifecycle::{discard_spare_mac_for_state, update_vm_setting_for_state};
+    use crate::commands::volumes::{
+        add_shared_folder_root_prefs_impl, add_vm_disk_for_state, hand_over_volume_for_state,
+        set_shared_folder_impl,
+    };
+
+    let base = std::env::temp_dir().join(format!("ss-spare-cmds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let lib = base.join("library");
+    let vm_id = "spare-cmd-mac";
+    let vm_dir = lib.join(vm_id);
+    std::fs::create_dir_all(&vm_dir).unwrap();
+    let disk_path = vm_dir.join("system.dsk");
+    let extra_disk = base.join("extra.dsk");
+    let shared_dir = base.join("shared");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    std::fs::write(&disk_path, b"disk").unwrap();
+    std::fs::write(&extra_disk, b"extra").unwrap();
+    std::fs::write(
+        vm_dir.join("prefs"),
+        "nonet true\nether \nextfs false\nnoclipboard true\nprinter off\nhybrid false\nwebview false\n",
+    )
+    .unwrap();
+
+    let spare = profile_from_json(serde_json::json!({
+        "id": vm_id,
+        "name": "Spare Command Mac",
+        "machine_target": "newworld",
+        "disk_paths": [disk_path.to_string_lossy()],
+        "last_booted": "2026-01-01T00:00:00Z",
+        "disposable": true
+    }));
+    std::fs::write(lib.join("vms.json"), serde_json::to_vec(&vec![spare]).unwrap()).unwrap();
+
+    vm::test_with_library_root(&lib, || {
+        let state = tests::test_app_state();
+
+        for (k, v) in [
+            ("camera_enabled", "true"),
+            ("microphone_enabled", "true"),
+            ("allow_mcp_automation", "true"),
+            ("seamless", "true"),
+            ("printer_open_preview", "true"),
+            ("unclassic", "on"),
+            ("extfs", "true"),
+            ("extfs_root", "/tmp"),
+            ("noclipboard", "false"),
+            ("ether", "slirp"),
+            ("nonet", "false"),
+            ("redir", "tcp:80:80"),
+            ("printer", "on"),
+            ("hybrid", "true"),
+            ("webview", "true"),
+            ("sheepssl", "on"),
+            ("seriala", "/dev/ttyS0"),
+        ] {
+            let err = update_vm_setting_for_state(vm_id, k, v, &state)
+                .expect_err(&format!("Spare Mac must refuse setting {k}={v}"));
+            assert!(
+                err.to_lowercase().contains("spare mac") || err.to_lowercase().contains("disposable"),
+                "unexpected error for {k}: {err}"
+            );
+        }
+
+        // Benign settings like screen resolution remain editable.
+        assert!(update_vm_setting_for_state(vm_id, "screen", "win/1024/768", &state).is_ok());
+
+        // Host sharing, disk handover, and adding disks are blocked on Spare Macs.
+        assert!(set_shared_folder_impl(vm_id, Some(shared_dir.as_path())).is_err());
+        let lock = vm::lock_storage(vm_id).unwrap();
+        assert!(add_shared_folder_root_prefs_impl(vm_id, &shared_dir, None, false, &lock).is_err());
+        drop(lock);
+        assert!(hand_over_volume_for_state(vm_id, disk_path.to_str().unwrap(), &state).is_err());
+        assert!(add_vm_disk_for_state(vm_id, extra_disk.to_str().unwrap(), false, &state).is_err());
+
+        // Changed Spare Mac refuses unconfirmed discard and preserves its bundle.
+        assert!(!discard_spare_mac_for_state(vm_id, false, &state).unwrap());
+        assert!(vm_dir.exists());
+        assert!(vm::get_profile(vm_id).is_ok());
+
+        // Confirmed discard removes the Spare Mac.
+        assert!(discard_spare_mac_for_state(vm_id, true, &state).unwrap());
+        assert!(!vm_dir.exists());
+        assert!(vm::get_profile(vm_id).is_err());
+    });
+
+    let _ = std::fs::remove_dir_all(&base);
 }

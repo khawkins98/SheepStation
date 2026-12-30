@@ -147,6 +147,8 @@ pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
+        disposable: false,
+        spare_source_id: None,
     };
     save_test_manifest(&[profile.clone()]).unwrap();
     profile

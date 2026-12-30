@@ -712,6 +712,13 @@ pub struct VmProfile {
     /// legacy `"novnc"` values deserialize onto `ConsoleTransport::Sdl3`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_transport: Option<ConsoleTransport>,
+    /// #331: disposable cold-boot Spare Mac cloned from a stopped private Mac.
+    /// Absent (false) on ordinary Macs and ordinary Duplicates.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disposable: bool,
+    /// #331: optional provenance id of the source Mac for a disposable Spare Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spare_source_id: Option<String>,
 }
 
 impl VmProfile {
@@ -2576,6 +2583,8 @@ pub fn create_profile_with_installer(
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
+        disposable: false,
+        spare_source_id: None,
     };
 
     vms.push(profile.clone());
@@ -2822,6 +2831,8 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
+        disposable: false,
+        spare_source_id: None,
     };
 
     vms.push(profile.clone());
@@ -3741,6 +3752,8 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         guest_tools_installed: duplicated_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
         console_transport: source.console_transport,
+        disposable: false,
+        spare_source_id: None,
     };
 
     vms.push(new_profile.clone());
@@ -4144,6 +4157,10 @@ pub use exchange::*;
 #[path = "vm/backups.rs"]
 mod backups;
 pub use backups::*;
+
+#[path = "vm/spare.rs"]
+mod spare;
+pub use spare::*;
 
 pub fn delete_profile(id: &str) -> Result<(), String> {
     // Whole-Mac deletion removes the bundle that owns handover/recovery artifacts. Use the same

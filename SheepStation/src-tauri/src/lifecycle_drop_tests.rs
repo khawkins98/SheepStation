@@ -281,6 +281,8 @@ fn make_in_memory_native_profile(id: &str, name: &str, boot_role: &str) -> VmPro
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
+        disposable: false,
+        spare_source_id: None,
     }
 }
 

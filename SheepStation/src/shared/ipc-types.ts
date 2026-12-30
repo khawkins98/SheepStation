@@ -209,6 +209,8 @@ export interface VmProfile {
   guest_tools_prompt_dismissed?: boolean;
   console_transport?: ConsoleTransport | null;
   allow_mcp_automation?: boolean;
+  disposable?: boolean;
+  spare_source_id?: string | null;
 }
 
 export interface CreateVmRequest {
@@ -1009,6 +1011,9 @@ export interface IpcCommandMap {
   create_vm: { args: { request: CreateVmRequest }; result: VmProfile };
   delete_vm: { args: { id: string }; result: void };
   duplicate_vm: { args: { id: string; newName: string }; result: VmProfile };
+  create_spare_mac: { args: { id: string; newName?: string | null }; result: VmProfile };
+  spare_mac_has_changes: { args: { id: string }; result: boolean };
+  discard_spare_mac: { args: { id: string; confirmed: boolean }; result: boolean };
   mark_vm_installed: { args: { id: string }; result: VmProfile };
   boot_native_installer_again: { args: { id: string }; result: VmProfile };
   locate_native_installer: { args: { id: string; path: string }; result: VmProfile };

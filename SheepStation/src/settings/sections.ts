@@ -1054,6 +1054,12 @@ export function renderSettingsSectionContent(
     `;
     })(),
     network: (() => {
+      if (vm.disposable) {
+        return `<div class="setup-callout" role="note" data-spare-network-notice>
+          <strong>Disabled on a disposable Spare Mac.</strong>
+          <p>Networking, SheepSSL, redirects, and the host PDF printer stay off on a disposable Spare Mac.</p>
+        </div>`;
+      }
       const ether = getPref("ether");
       const vde = ether === "vde" || ether?.startsWith("vde:");
       const endpoint = vde && ether?.startsWith("vde:") ? ether.slice(4) : "";
@@ -1247,32 +1253,36 @@ export function renderSettingsSectionContent(
       </div>
       <div class="form-group">
         <label for="setting-soundin">Microphone Input</label>
-        <select class="input" id="setting-soundin">
+        <select class="input" id="setting-soundin" ${vm.disposable ? "disabled" : ""}>
           <option value="false" ${!micEnabled ? "selected" : ""}>Disabled</option>
           <option value="true" ${micEnabled ? "selected" : ""}>Enabled (.AppleSoundInput)</option>
         </select>
-        <p class="ss-text-muted">Exposes your host microphone to Classic Mac OS Sound Input Manager and apps like SimpleSound. Permission: <strong>${escapeHtml(formatPerm(micPerm))}</strong>.
-          ${micPerm !== "authorized" && micPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-mic-permission" data-id="${escapeAttr(vm.id)}">Allow Microphone Access…</button>` : ""}</p>
+        <p class="ss-text-muted">${vm.disposable
+          ? "Disabled on a disposable Spare Mac."
+          : `Exposes your host microphone to Classic Mac OS Sound Input Manager and apps like SimpleSound. Permission: <strong>${escapeHtml(formatPerm(micPerm))}</strong>.
+          ${micPerm !== "authorized" && micPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-mic-permission" data-id="${escapeAttr(vm.id)}">Allow Microphone Access…</button>` : ""}`}</p>
       </div>
       <div class="form-group">
         <label for="setting-soundindevice">Microphone Device</label>
-        <select class="input" id="setting-soundindevice">
+        <select class="input" id="setting-soundindevice" ${vm.disposable ? "disabled" : ""}>
           <option value="" ${!micDevice ? "selected" : ""}>System Default Microphone</option>
           ${micOptions.join("")}
         </select>
       </div>
       <div class="form-group">
         <label for="setting-camera_enabled">Camera Input</label>
-        <select class="input" id="setting-camera_enabled">
+        <select class="input" id="setting-camera_enabled" ${vm.disposable ? "disabled" : ""}>
           <option value="false" ${!camEnabled ? "selected" : ""}>Disabled</option>
           <option value="true" ${camEnabled ? "selected" : ""}>Enabled (QuickTime Camera)</option>
         </select>
-        <p class="ss-text-muted">Exposes a host camera or Test Pattern to Classic Mac OS QuickTime camera apps after installing Setup Webcam from the Guest Tools disc. Permission: <strong>${escapeHtml(formatPerm(camPerm))}</strong>.
-          ${camPerm !== "authorized" && camPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-camera-permission" data-id="${escapeAttr(vm.id)}">Allow Camera Access…</button>` : ""}</p>
+        <p class="ss-text-muted">${vm.disposable
+          ? "Disabled on a disposable Spare Mac."
+          : `Exposes a host camera or Test Pattern to Classic Mac OS QuickTime camera apps after installing Setup Webcam from the Guest Tools disc. Permission: <strong>${escapeHtml(formatPerm(camPerm))}</strong>.
+          ${camPerm !== "authorized" && camPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-camera-permission" data-id="${escapeAttr(vm.id)}">Allow Camera Access…</button>` : ""}`}</p>
       </div>
       <div class="form-group">
         <label for="setting-camera_device">Camera Device</label>
-        <select class="input" id="setting-camera_device">
+        <select class="input" id="setting-camera_device" ${vm.disposable ? "disabled" : ""}>
           <option value="" ${!camDevice ? "selected" : ""}>System Default Camera</option>
           <option value="__test_pattern__" ${camDevice === "__test_pattern__" ? "selected" : ""}>Test Pattern (Color Bars)</option>
           ${camOptions.join("")}
