@@ -514,6 +514,7 @@ def _find_menu_box(
 
     best: tuple[float, tuple[int, int, int, int]] | None = None
     checked = 0
+    dark_lines: dict[int, int] = {}
     for y_top in range(y_top_min, y_top_max + 1):
         top_runs = _dark_runs_on_row(pixels, y_top, x_min, x_max, min_w)
         candidates: list[tuple[int, int]] = []
@@ -606,10 +607,16 @@ def _find_menu_box(
                 y_bot_min = max(y_bot_min, y_top + max(12, exp_h - 28))
                 y_bot_max = min(y_bot_max, y_top + exp_h + 28)
 
-            checked += 1 + max(0, y_bot_max + 1 - y_bot_min)
-            if checked > _MAX_FRAMES:
-                return None
             for y_bot in range(y_bot_min, y_bot_max + 1):
+                # Too little ink on the whole line for a bottom edge.
+                if y_bot not in dark_lines:
+                    dark_lines[y_bot] = sum(
+                        1 for x in range(x_min, x_max) if _is_border_dark(pixels[x, y_bot]))
+                if dark_lines[y_bot] < 0.85 * box_w:
+                    continue
+                checked += 1
+                if checked > _MAX_FRAMES:
+                    return None
                 # Require horizontal dark line across the matching span on bottom edge.
                 dark_bot = sum(1 for x in range(left, right_excl) if _is_border_dark(pixels[x, y_bot]))
                 if dark_bot / box_w < 0.85:

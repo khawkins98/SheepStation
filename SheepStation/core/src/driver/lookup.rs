@@ -240,9 +240,16 @@ pub struct ControlTarget {
     /// The control itself would not do: a release there clicks it, or picks the choice that an
     /// open pop-up draws on top of it. `None` when there is no menu bar above the control.
     pub release: Option<(i32, i32)>,
+    /// Other controls that lie over parts of this one and take the clicks there.
+    over: Vec<Bounds>,
 }
 
 impl ControlTarget {
+    /// Whether a click at `point` lands on this control.
+    pub fn takes(&self, point: (i32, i32)) -> bool {
+        contains(self.bounds, point) && !self.over.iter().any(|&o| contains(o, point))
+    }
+
     /// This control in a later snapshot, if its window still has it in the same place.
     pub(super) fn find_in<'a>(&self, snapshot: &'a Value) -> Option<&'a Value> {
         let window = snapshot["windows"].as_array()?.iter().find(|w| {
@@ -329,31 +336,34 @@ fn usable(snapshot: &Value, window: &Value, item: &Value) -> Result<ControlTarge
         return refuse("no-geometry", "The control has no usable position");
     };
     let point = center(bounds);
-    let within = |[l, t, r, b]: Bounds| (l..r).contains(&point.0) && (t..b).contains(&point.1);
     // Beyond the window's edge the press would land on whatever is behind it.
-    if !within(content) || !within([0, 0, guest_size.0, guest_size.1]) {
+    if !contains(content, point) || !contains([0, 0, guest_size.0, guest_size.1], point) {
         return refuse("no-geometry", "The control is not inside its window");
     }
-    // Another control under that point would take the click, as one inside a titled group box
-    // does. One that encloses this control is the group box around it.
-    let covered = visible_controls(window).filter(|i| !std::ptr::eq(*i, item)).any(|other| {
-        rect(&other["rect"]).is_some_and(|o| {
-            let encloses = o != bounds
+    // Controls inside a titled group box take the clicks on it. A control that encloses this one
+    // is the group box around it.
+    let over = visible_controls(window)
+        .filter(|i| !std::ptr::eq(*i, item))
+        .filter_map(|other| rect(&other["rect"]))
+        .filter(|o| {
+            let encloses = *o != bounds
                 && o[0] <= bounds[0] && o[1] <= bounds[1] && o[2] >= bounds[2] && o[3] >= bounds[3];
-            within(o) && !encloses
+            !encloses
+                && o[0] < bounds[2] && o[2] > bounds[0] && o[1] < bounds[3] && o[3] > bounds[1]
         })
-    });
-    if covered {
-        return refuse("covered", "Another control lies over this one");
-    }
+        .collect();
     let release = int(&snapshot["menuBar"]["height"])
         .filter(|&h| h > 0 && bounds[1] >= h)
         .map(|h| (point.0, h / 2));
-    Ok(ControlTarget {
+    let target = ControlTarget {
         window: window_identity(window),
         index: item["index"].clone(),
-        bounds, point, guest_size, release,
-    })
+        bounds, point, guest_size, release, over,
+    };
+    if !target.takes(point) {
+        return refuse("covered", "Another control lies over this one");
+    }
+    Ok(target)
 }
 
 /// Find a button, checkbox, radio button or other titled control in the front window.
@@ -366,7 +376,11 @@ pub fn resolve_control(
     if item["type"] == "popupMenu" {
         return refuse("wrong-type", "The control is a pop-up menu");
     }
-    usable(snapshot, window, item)
+    let control = usable(snapshot, window, item)?;
+    if control.release.is_none() {
+        return refuse("no-geometry", "An interrupted click could not be let go safely");
+    }
+    Ok(control)
 }
 
 /// Find `choice` in the front window's pop-up menu. `current` is the choice it shows now, and is
@@ -421,6 +435,10 @@ fn rect(b: &Value) -> Option<Bounds> {
         }
     };
     (r[2] > r[0] && r[3] > r[1]).then_some(r)
+}
+
+pub fn contains([l, t, r, b]: Bounds, (x, y): (i32, i32)) -> bool {
+    (l..r).contains(&x) && (t..b).contains(&y)
 }
 
 fn center([l, t, r, b]: Bounds) -> (i32, i32) {
@@ -535,6 +553,25 @@ mod tests {
         let click = |title| code(resolve_control(&snapshot, title, None).map(|_| ()));
         assert_eq!(click("Options"), "covered");
         assert_eq!(click("Save"), "found");
+
+        // Off the middle, it takes only the clicks that are not on the group box.
+        let snapshot = dialog(|s| {
+            let [l, t, r, b] = rect(&item(s, "Save")["rect"]).unwrap();
+            let mut other = item(s, "Save").clone();
+            other["index"] = json!(900);
+            other["text"] = json!("Options");
+            other["rect"] = json!({ "left": l, "top": (t + b) / 2 + 3, "right": r, "bottom": b + 20 });
+            s["windows"][0]["items"].as_array_mut().unwrap().push(other);
+        });
+        let save = resolve_control(&snapshot, "Save", None).unwrap();
+        let (x, y) = save.point;
+        assert!(save.takes((x, y + 2)) && !save.takes((x, y + 3)));
+    }
+
+    #[test]
+    fn a_control_with_no_menu_bar_above_it_is_refused() {
+        let snapshot = dialog(|s| s["menuBar"]["height"] = json!(0));
+        assert_eq!(code(resolve_control(&snapshot, "Save", None)), "no-geometry");
     }
 
     #[test]

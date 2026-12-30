@@ -1,7 +1,7 @@
 //! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
 
 use crate::driver::lookup::{
-    resolve_control, resolve_menu_target, resolve_popup, screen_size, ControlTarget,
+    contains, resolve_control, resolve_menu_target, resolve_popup, screen_size, ControlTarget,
 };
 use crate::driver::menu::{Bounds, MenuPlace};
 use crate::driver::observe::{
@@ -11,7 +11,7 @@ use crate::mcp::audit::{summarize_tool_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::capture::{capture_reply, CaptureOptions};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
-use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState, ReleasePoint};
+use crate::mcp::control::{ControlConflict, ControlCoordinator, PendingCleanup, PressedInputState, ReleasePoint};
 use crate::mcp::gestures::{
     drag_from_title, evaluate_pointer_convergence, interpolate_drag,
     map_guest_to_canvas, map_region_to_canvas, pointer_within_tolerance, submenu_waypoints,
@@ -1428,20 +1428,23 @@ pub fn release_pressed_inputs(backend: &dyn McpBackend, vm_id: &str, pressed: Pr
 /// newer client's lease or the physical user.
 struct PressedInputGuard<'a> {
     backend: &'a dyn McpBackend,
-    control: &'a ControlCoordinator,
+    control: &'a Arc<ControlCoordinator>,
     vm_id: &'a str,
     client_id: &'a str,
     lease_epoch: u64,
     local_keys: BTreeSet<i32>,
     local_buttons: BTreeSet<i32>,
     release_at: Option<ReleasePoint>,
+    /// Keeps the next client out until this one's button is up. Letting go early first moves the
+    /// pointer, which takes long enough for that client to press the button itself.
+    pending: Option<PendingCleanup>,
     disarmed: bool,
 }
 
 impl<'a> PressedInputGuard<'a> {
     fn new(
         backend: &'a dyn McpBackend,
-        control: &'a ControlCoordinator,
+        control: &'a Arc<ControlCoordinator>,
         vm_id: &'a str,
         client_id: &'a str,
     ) -> Self {
@@ -1455,6 +1458,7 @@ impl<'a> PressedInputGuard<'a> {
             local_keys: BTreeSet::new(),
             local_buttons: BTreeSet::new(),
             release_at: None,
+            pending: None,
             disarmed: false,
         }
     }
@@ -1500,6 +1504,8 @@ impl<'a> PressedInputGuard<'a> {
     fn press_button(
         &mut self, button: i32, release_at: Option<ReleasePoint>, disconnected: &dyn Fn() -> bool,
     ) -> Result<(), ToolError> {
+        // Before control can be lost, so that whoever gets it next sees it.
+        self.pending = Some(self.control.begin_cleanup(self.vm_id));
         let Some(token) =
             self.control
                 .begin_button_down(self.vm_id, self.client_id, self.lease_epoch, button)
@@ -1554,6 +1560,7 @@ impl<'a> PressedInputGuard<'a> {
 
     fn disarm(&mut self) {
         self.disarmed = true;
+        self.pending = None;
     }
 }
 
@@ -2213,7 +2220,7 @@ fn execute_mac_tool(
             let guest_size = screen_size(&snap).unwrap_or(before.canvas_size);
             let mut mouse =
                 HeldMouse::new(services, client, vm_id, &before, guest_size, verify, disconnected);
-            mouse.move_to(title, None, POINTER_TIMEOUT)?;
+            mouse.move_to(title, &|_| true, POINTER_TIMEOUT)?;
             // Letting go anywhere but the title could choose an item.
             mouse.press(Some(title))?;
             let row = mouse
@@ -2247,14 +2254,14 @@ fn execute_mac_tool(
             let control = &popup.control;
             let mut mouse =
                 HeldMouse::new(services, client, vm_id, &before, control.guest_size, verify, disconnected);
-            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, &|p| control.takes(p), POINTER_TIMEOUT)?;
             let (snap, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             if now != popup {
                 return Err(target_unavailable());
             }
             // Nothing is skipped when the choice is already selected: the reply would then tell
             // what the pop-up shows.
-            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, &|p| control.takes(p), POINTER_TIMEOUT)?;
             mouse.press(Some(popup.release))?;
             let pressed = Instant::now();
             let row = mouse
@@ -2267,7 +2274,7 @@ fn execute_mac_tool(
                 mouse.check()?;
                 thread::sleep(Duration::from_millis(50));
             }
-            mouse.move_to(point, Some(row), DRAG_END_TIMEOUT)?;
+            mouse.move_to(point, &|p| contains(row, p), DRAG_END_TIMEOUT)?;
             mouse.release()?;
             mouse.finish(session, &snap, &|after| popup_effect(&popup, &snap, after))
         }
@@ -2276,21 +2283,17 @@ fn execute_mac_tool(
             let window = optional_name(arguments, "window_title")?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             let resolve = |snap: &Value| -> Result<ControlTarget, ToolError> {
-                resolve_control(snap, title, window)
-                    .ok()
-                    // Without a place to let go, an interrupted click would go through.
-                    .filter(|control| control.release.is_some())
-                    .ok_or_else(target_unavailable)
+                resolve_control(snap, title, window).map_err(|_| target_unavailable())
             };
             let (_, control) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             let mut mouse =
                 HeldMouse::new(services, client, vm_id, &before, control.guest_size, verify, disconnected);
-            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, &|p| control.takes(p), POINTER_TIMEOUT)?;
             let (snap, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             if now != control {
                 return Err(target_unavailable());
             }
-            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, &|p| control.takes(p), POINTER_TIMEOUT)?;
             mouse.press(control.release)?;
             mouse.check()?;
             mouse.release()?;
@@ -3254,11 +3257,11 @@ impl<'a> HeldMouse<'a> {
             .map_err(ToolError::invalid_params)
     }
 
-    /// Move there and wait until the guest's own cursor has followed, and is inside `target` if
-    /// one is given: a button or menu row can be smaller than the pointer tolerance. The point is
-    /// sent again each time because the USB mouse drops the first motion.
+    /// Move there and wait until the guest's own cursor has followed, and is somewhere that
+    /// `target` accepts: a button or menu row can be smaller than the pointer tolerance. The point
+    /// is sent again each time because the USB mouse drops the first motion.
     fn move_to(
-        &self, point: (i32, i32), target: Option<Bounds>, timeout: Duration,
+        &self, point: (i32, i32), target: &dyn Fn((i32, i32)) -> bool, timeout: Duration,
     ) -> Result<(), ToolError> {
         let (x, y) = self.canvas(point)?;
         let deadline = Instant::now() + timeout;
@@ -3266,10 +3269,9 @@ impl<'a> HeldMouse<'a> {
             self.check()?;
             self.services.backend.input_pointer(self.vm_id, x, y)?;
             if let Ok(cursor) = self.services.backend.input_cursor_point(self.vm_id) {
-                let inside = target.is_none_or(|[l, t, r, b]| {
-                    (l..r).contains(&cursor.0) && (t..b).contains(&cursor.1)
-                });
-                if inside && pointer_within_tolerance(cursor, point, DEFAULT_POINTER_TOLERANCE_PX) {
+                if target(cursor)
+                    && pointer_within_tolerance(cursor, point, DEFAULT_POINTER_TOLERANCE_PX)
+                {
                     return Ok(());
                 }
             }
@@ -3292,7 +3294,7 @@ impl<'a> HeldMouse<'a> {
             self.services.backend.input_pointer(self.vm_id, x, y)?;
             thread::sleep(Duration::from_millis(8));
         }
-        self.move_to(last, target, DRAG_END_TIMEOUT)
+        self.move_to(last, &|p| target.is_none_or(|t| contains(t, p)), DRAG_END_TIMEOUT)
     }
 
     fn press(&mut self, release_at: Option<(i32, i32)>) -> Result<(), ToolError> {

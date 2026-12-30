@@ -223,6 +223,7 @@ fn find_frame(
 
     let mut best: Option<(f64, Bounds)> = None;
     let mut checked = 0;
+    let dark: Vec<i32> = (0..h).map(|y| im.dark_in_row(y, x_min, x_max)).collect();
     for y_top in y_min..=y_max {
         let mut spans: Vec<(i32, i32)> = Vec::new();
         let add = |s: (i32, i32), spans: &mut Vec<(i32, i32)>| {
@@ -280,11 +281,15 @@ fn find_frame(
                 b_min = b_min.max(y_top + 12.max(v - 28));
                 b_max = b_max.min(y_top + v + 28);
             }
-            checked += 1 + 0.max(b_max + 1 - b_min);
-            if checked > MAX_FRAMES {
-                return None;
-            }
             for y_bot in b_min..=b_max {
+                // Too little ink on the whole line for a bottom edge.
+                if (dark[y_bot as usize] as f64) < 0.85 * bw as f64 {
+                    continue;
+                }
+                checked += 1;
+                if checked > MAX_FRAMES {
+                    return None;
+                }
                 if !is_frame(im, l, r, y_top, y_bot) {
                     continue;
                 }

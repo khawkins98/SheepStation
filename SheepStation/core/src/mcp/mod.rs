@@ -1974,6 +1974,41 @@ mod tests {
         }
     }
 
+    /// Moving to the release point takes time. A client let in meanwhile could press the button and
+    /// have it let go by the one before.
+    #[test]
+    fn no_client_gets_control_while_an_interrupted_press_is_let_go() {
+        for (tool, args, let_go) in by_name_calls() {
+            let mut mac = ControlOnly::new(|_| {});
+            let (rt, fake) = (Arc::downgrade(&mac.rt), Arc::downgrade(&mac.backend));
+            let seen = Arc::new(Mutex::new(None));
+            let saw = Arc::clone(&seen);
+            let act: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let (rt, fake) = (rt.upgrade().unwrap(), fake.upgrade().unwrap());
+                rt.stop_vm_control("mac-1");
+                // The clean-up of Stop itself has nothing to let go of.
+                thread::sleep(Duration::from_millis(200));
+                let (rt, saw) = (Arc::downgrade(&rt), Arc::clone(&saw));
+                fake.vms.lock().unwrap().get_mut("mac-1").unwrap().on_pointer = Some(Arc::new(move || {
+                    *saw.lock().unwrap() =
+                        Some(rt.upgrade().unwrap().control.wait_for_cleanup("mac-1", Duration::ZERO));
+                }));
+            });
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.strike =
+                Some((|_, e| e == Event::ButtonDown, act));
+            let reply = mac.call(tool, &args);
+            assert!(reply["result"].is_null(), "{tool}: {reply}");
+            // Stop closes the connection, so the reply comes before the release.
+            for _ in 0..300 {
+                if mac.vm(|vm| !vm.released_at.is_empty()) { break; }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*seen.lock().unwrap(), Some(false), "{tool}: another client could get in");
+            assert_eq!(mac.vm(|vm| vm.released_at.clone()), [let_go], "{tool}");
+            assert!(mac.rt.control.wait_for_cleanup("mac-1", Duration::from_secs(2)), "{tool}");
+        }
+    }
+
     /// The choice may have been made, so an error would make the client repeat it.
     #[test]
     fn a_lost_reply_to_the_final_release_is_not_an_error() {
