@@ -712,6 +712,14 @@ pub fn install_verified_upgrade_disc(
 
         for pkg in &selected_pkgs {
             for p in &pkg.payloads {
+                if let Some(slash) = p.descriptor.install_path.rfind('/') {
+                    if slash > 0 {
+                        let parent_path = &p.descriptor.install_path[..slash];
+                        if crate::mac_roman::hfsplus_fold_name(parent_path) != "/system folder" {
+                            hfsplus_pkg_fs::ensure_folder(&staged_path, parent_path)?;
+                        }
+                    }
+                }
                 hfsplus_pkg_fs::install_file(
                     &staged_path,
                     &HfsPlusFileSpec {
@@ -2119,6 +2127,255 @@ mod tests {
             assert_eq!(
                 sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
                 sheeppkg_v2::SheepStationOsVersion::V9_5
+            );
+        });
+    }
+
+    #[test]
+    fn upgrade_disc_install_creates_missing_apps_folder_and_installs_startup_screen_cross_platform() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-startup-and-apps");
+        crate::vm::test_with_library_root(root.path(), || {
+            let id = "upgrade-apps-folder-vm";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+
+            // Build a synthetic HFS+ disk that has ONLY "System folder" (mixed case, blessed
+            // CNID 10) and intentionally lacks "/Applications (Mac OS 9)".
+            let bs = 4096usize;
+            let apm_sectors = 64u64;
+            let total_blocks = 256u32;
+            let mut raw =
+                vec![0u8; (apm_sectors as usize + total_blocks as usize * 8) * crate::hfs_receipt::SECTOR as usize];
+            raw[0..2].copy_from_slice(&crate::apm::DDM_SIG.to_be_bytes());
+            raw[2..4].copy_from_slice(&(crate::hfs_receipt::SECTOR as u16).to_be_bytes());
+            raw[4..8].copy_from_slice(&(apm_sectors as u32 + total_blocks * 8).to_be_bytes());
+            crate::apm::set_pm_entry(&mut raw, 1, 2, 1, 2, b"Apple", "Apple_partition_map", 0x3F, 0, None);
+            crate::apm::set_pm_entry(
+                &mut raw,
+                2,
+                2,
+                apm_sectors as u32,
+                total_blocks * 8,
+                b"MacHD",
+                "Apple_HFS",
+                crate::apm::STATUS_WRITABLE,
+                0,
+                None,
+            );
+            let base = apm_sectors as usize * crate::hfs_receipt::SECTOR as usize;
+            let vh = base + 1024;
+            raw[vh..vh + 2].copy_from_slice(&0x482Bu16.to_be_bytes());
+            raw[vh + 2..vh + 4].copy_from_slice(&4u16.to_be_bytes());
+            raw[vh + 4..vh + 8].copy_from_slice(&(1u32 << 8).to_be_bytes());
+            raw[vh + 36..vh + 40].copy_from_slice(&1u32.to_be_bytes());
+            raw[vh + 40..vh + 44].copy_from_slice(&(bs as u32).to_be_bytes());
+            raw[vh + 44..vh + 48].copy_from_slice(&total_blocks.to_be_bytes());
+            raw[vh + 48..vh + 52].copy_from_slice(&(total_blocks - 16).to_be_bytes());
+            raw[vh + 52..vh + 56].copy_from_slice(&16u32.to_be_bytes());
+            raw[vh + 64..vh + 68].copy_from_slice(&100u32.to_be_bytes());
+            raw[vh + 80..vh + 84].copy_from_slice(&10u32.to_be_bytes());
+            raw[vh + 112..vh + 120].copy_from_slice(&(bs as u64).to_be_bytes());
+            raw[vh + 124..vh + 128].copy_from_slice(&1u32.to_be_bytes());
+            raw[vh + 128..vh + 132].copy_from_slice(&1u32.to_be_bytes());
+            raw[vh + 132..vh + 136].copy_from_slice(&1u32.to_be_bytes());
+            raw[base + bs] = 0xFF;
+            raw[base + bs + 1] = 0xFF;
+            raw[vh + 192..vh + 200].copy_from_slice(&512u64.to_be_bytes());
+            raw[vh + 204..vh + 208].copy_from_slice(&1u32.to_be_bytes());
+            raw[vh + 208..vh + 212].copy_from_slice(&2u32.to_be_bytes());
+            raw[vh + 212..vh + 216].copy_from_slice(&1u32.to_be_bytes());
+            let mut ext_hdr = vec![0u8; 106];
+            ext_hdr[18..20].copy_from_slice(&512u16.to_be_bytes());
+            ext_hdr[22..26].copy_from_slice(&1u32.to_be_bytes());
+            let mut ext_map = vec![0u8; 512 - 256];
+            ext_map[0] = 0x80;
+            let build_node = |ns: usize, kind: i8, height: u8, recs: &[Vec<u8>]| -> Vec<u8> {
+                let mut n = vec![0u8; ns];
+                n[8] = kind as u8;
+                n[9] = height;
+                n[10..12].copy_from_slice(&(recs.len() as u16).to_be_bytes());
+                let mut p = 14usize;
+                let mut o = vec![p];
+                for r in recs {
+                    n[p..p + r.len()].copy_from_slice(r);
+                    p += r.len();
+                    o.push(p);
+                }
+                for (i, off) in o.into_iter().enumerate() {
+                    let at = ns - 2 * (i + 1);
+                    n[at..at + 2].copy_from_slice(&(off as u16).to_be_bytes());
+                }
+                n
+            };
+            let ext_n0 = build_node(512, 1, 0, &[ext_hdr, vec![0u8; 128], ext_map]);
+            raw[base + 2 * bs..base + 2 * bs + 512].copy_from_slice(&ext_n0);
+
+            let cat_node_size = 1024usize;
+            let cat_blocks = 8u32;
+            let total_cat_nodes = (cat_blocks as usize * bs / cat_node_size) as u32;
+            raw[vh + 272..vh + 280].copy_from_slice(&(cat_blocks as u64 * bs as u64).to_be_bytes());
+            raw[vh + 284..vh + 288].copy_from_slice(&cat_blocks.to_be_bytes());
+            raw[vh + 288..vh + 292].copy_from_slice(&4u32.to_be_bytes());
+            raw[vh + 292..vh + 296].copy_from_slice(&cat_blocks.to_be_bytes());
+            let mut cat_hdr = vec![0u8; 106];
+            cat_hdr[0..2].copy_from_slice(&1u16.to_be_bytes());
+            cat_hdr[2..6].copy_from_slice(&1u32.to_be_bytes());
+            cat_hdr[6..10].copy_from_slice(&2u32.to_be_bytes());
+            cat_hdr[10..14].copy_from_slice(&1u32.to_be_bytes());
+            cat_hdr[14..18].copy_from_slice(&1u32.to_be_bytes());
+            cat_hdr[18..20].copy_from_slice(&(cat_node_size as u16).to_be_bytes());
+            cat_hdr[20..22].copy_from_slice(&516u16.to_be_bytes());
+            cat_hdr[22..26].copy_from_slice(&total_cat_nodes.to_be_bytes());
+            cat_hdr[26..30].copy_from_slice(&(total_cat_nodes - 2).to_be_bytes());
+            cat_hdr[38..42].copy_from_slice(&6u32.to_be_bytes());
+            let mut cat_map = vec![0u8; cat_node_size - 256];
+            cat_map[0] = 0xC0;
+            let cat_n0 = build_node(cat_node_size, 1, 0, &[cat_hdr, vec![0u8; 128], cat_map]);
+            let r_root = crate::hfsplus_pkg_fs::test_support::cat_folder_rec(2, 1, "MacHD", 1);
+            let r_sys = crate::hfsplus_pkg_fs::test_support::cat_folder_rec(10, 2, "System folder", 0);
+            let cat_n1 = build_node(cat_node_size, -1, 1, &[r_root, r_sys]);
+            let cat_base = base + 4 * bs;
+            raw[cat_base..cat_base + cat_node_size].copy_from_slice(&cat_n0);
+            raw[cat_base + cat_node_size..cat_base + 2 * cat_node_size].copy_from_slice(&cat_n1);
+            let alt_vh = raw.len() - 1024;
+            let vh_copy = raw[vh..vh + 512].to_vec();
+            raw[alt_vh..alt_vh + 512].copy_from_slice(&vh_copy);
+            std::fs::write(&disk, &raw).unwrap();
+
+            let profile = make_profile(id, &disk);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+            let lease = vm::lock_storage(id).unwrap();
+
+            // Verify /Applications (Mac OS 9) does NOT exist yet.
+            assert!(sheeppkg_v2::inspect_offline_payload_file(&disk, "/Applications (Mac OS 9)/SampleTool").is_err());
+
+            let startup_rsrc = b"synthetic-startup-pict-rsrc".to_vec();
+            let app_df = b"synthetic-app-pef".to_vec();
+            let app_rf = b"synthetic-app-rsrc".to_vec();
+            let disc_dir = root.path().join("disc-93-pinned");
+            std::fs::create_dir_all(&disc_dir).unwrap();
+            let disc_img = disc_dir.join("Upgrade-9.3.dsk");
+            sheeppkg_v2::test_support::build_test_upgrade_disc_image(
+                &disc_img,
+                &[
+                    HfsPlusFileSpec {
+                        install_path: "/StartupScreen",
+                        data_fork: b"",
+                        resource_fork: &startup_rsrc,
+                        file_type: *b"PICT",
+                        file_creator: *b"ttxt",
+                        fd_flags: 0,
+                    },
+                    HfsPlusFileSpec {
+                        install_path: "/Applications/SampleTool",
+                        data_fork: &app_df,
+                        resource_fork: &app_rf,
+                        file_type: *b"APPL",
+                        file_creator: *b"SmT1",
+                        fd_flags: 0,
+                    },
+                ],
+            )
+            .unwrap();
+            let img_bytes = std::fs::read(&disc_img).unwrap();
+            let cat = sheeppkg_v2::UpgradeDiscCatalog {
+                schema: sheeppkg_v2::UPGRADE_DISC_SCHEMA.into(),
+                disc_id: "org.sheepstation.upgrade-disc".into(),
+                disc_version: "9.3.0-beta.1".into(),
+                target_os_version: "9.3".into(),
+                min_os_version: "9.2.2".into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                media: sheeppkg_v2::PackageMediaDescriptor {
+                    image_sha256: sheeppkg_v2::sha256_hex(&img_bytes),
+                    image_size_bytes: img_bytes.len() as u64,
+                    volume_name: "SheepStation Upgrade Disc".into(),
+                },
+                guest_tools: None,
+                packages: vec![
+                    sheeppkg_v2::UpgradeDiscEntry {
+                        package_id: sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID.into(),
+                        version: "9.3.0-beta.1".into(),
+                        kind: sheeppkg_v2::UPGRADE_KIND_OS.into(),
+                        requires_profile: "enhanced".into(),
+                        requires_host_caps: vec![],
+                        restart_mode: crate::package_admission::RESTART_NONE.into(),
+                        dependencies: vec![],
+                        payloads: vec![sheeppkg_v2::PackagePayloadDescriptor {
+                            source_path: "/StartupScreen".into(),
+                            install_path: "/System Folder/StartupScreen".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            data_fork_bytes: 0,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(&startup_rsrc),
+                            resource_fork_bytes: startup_rsrc.len() as u64,
+                            finder_metadata: sheeppkg_v2::FinderMetadata {
+                                file_type: "PICT".into(),
+                                creator: "ttxt".into(),
+                                fd_flags: 0,
+                            },
+                        }],
+                    },
+                    sheeppkg_v2::UpgradeDiscEntry {
+                        package_id: "org.sheepstation.sample-tool".into(),
+                        version: "1.0.0".into(),
+                        kind: sheeppkg_v2::UPGRADE_KIND_APP.into(),
+                        requires_profile: "enhanced".into(),
+                        requires_host_caps: vec![],
+                        restart_mode: crate::package_admission::RESTART_NONE.into(),
+                        dependencies: vec![],
+                        payloads: vec![sheeppkg_v2::PackagePayloadDescriptor {
+                            source_path: "/Applications/SampleTool".into(),
+                            install_path: "/Applications (Mac OS 9)/SampleTool".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&app_df),
+                            data_fork_bytes: app_df.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(&app_rf),
+                            resource_fork_bytes: app_rf.len() as u64,
+                            finder_metadata: sheeppkg_v2::FinderMetadata {
+                                file_type: "APPL".into(),
+                                creator: "SmT1".into(),
+                                fd_flags: 0,
+                            },
+                        }],
+                    },
+                ],
+            };
+            let cat_bytes = serde_json::to_vec_pretty(&cat).unwrap();
+            let cat_sha = sheeppkg_v2::sha256_hex(&cat_bytes);
+            let verified = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &disc_img,
+                &cat_bytes,
+                &cat_sha,
+                &sheeppkg_v2::PackageAdmissionContext::default(),
+                &disc_dir.join("sealed"),
+            )
+            .unwrap();
+
+            install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, None, None)
+                .unwrap();
+
+            let screen = sheeppkg_v2::inspect_offline_payload_file(
+                &disk,
+                "/System Folder/StartupScreen",
+            )
+            .unwrap();
+            assert_eq!(screen.data_fork, b"");
+            assert_eq!(screen.resource_fork, startup_rsrc);
+            assert_eq!(&screen.file_type, b"PICT");
+            assert_eq!(&screen.creator, b"ttxt");
+
+            let app = sheeppkg_v2::inspect_offline_payload_file(
+                &disk,
+                "/Applications (Mac OS 9)/SampleTool",
+            )
+            .unwrap();
+            assert_eq!(app.data_fork, app_df);
+            assert_eq!(app.resource_fork, app_rf);
+            assert_eq!(
+                sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
+                sheeppkg_v2::SheepStationOsVersion::V9_3
             );
         });
     }

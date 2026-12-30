@@ -92,8 +92,17 @@ fn now_mac_time() -> u32 {
     unix.saturating_add(MAC_EPOCH_DELTA)
 }
 
+/// Returns `true` only for `/System Folder/StartupScreen` (HFS+ case-folded).
+/// All other paths inside `/System Folder` remain strictly forbidden.
+fn is_allowed_startup_screen_segments(segments: &[String]) -> bool {
+    segments.len() == 2
+        && mac_roman::hfsplus_fold_name(&segments[0]) == "system folder"
+        && mac_roman::hfsplus_fold_name(&segments[1]) == "startupscreen"
+}
+
 /// Validates and splits an HFS+ destination path like `"/Applications (Mac OS 9)/SheepCount"`.
-/// Refuses protected Apple system folders and special volume metadata files.
+/// Refuses protected Apple system folders and special volume metadata files, except
+/// `/System Folder/StartupScreen`.
 pub fn validate_install_target_path(path: &str) -> Result<Vec<String>, String> {
     if !path.starts_with('/') {
         return Err(format!(
@@ -131,12 +140,48 @@ pub fn validate_install_target_path(path: &str) -> Result<Vec<String>, String> {
         "trash",
         "sheepstation receipts",
     ];
-    if PROTECTED_TOP_LEVEL.contains(&first_folded.as_str()) {
+    if PROTECTED_TOP_LEVEL.contains(&first_folded.as_str())
+        && !is_allowed_startup_screen_segments(&segments)
+    {
         return Err(format!(
             "Refusing to modify protected Apple system path {path:?}."
         ));
     }
     Ok(segments)
+}
+
+/// Locate an HFS+ catalog file by case-folded component traversal (`(parent_cnid, folded_name)`).
+pub(crate) fn find_hfsplus_file_folded<R: DiskReader>(
+    vol: &mut HfsPlusVolume,
+    reader: &mut R,
+    target_path: &str,
+) -> Result<Option<crate::hfs_receipt::CatalogItem>, String> {
+    if !target_path.starts_with('/') || target_path.len() < 2 {
+        return Ok(None);
+    }
+    let segments: Vec<&str> = target_path[1..].split('/').collect();
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+        return Ok(None);
+    }
+    let items = vol.catalog_inventory(reader)?;
+    let mut parent_cnid = 2u32;
+    for seg in &segments[..segments.len() - 1] {
+        let folded = mac_roman::hfsplus_fold_name(seg);
+        let Some(found) = items.iter().find(|i| {
+            i.parent_cnid == parent_cnid
+                && i.is_folder
+                && mac_roman::hfsplus_fold_name(&i.name) == folded
+        }) else {
+            return Ok(None);
+        };
+        parent_cnid = found.cnid;
+    }
+    let target_folded = mac_roman::hfsplus_fold_name(segments[segments.len() - 1]);
+    Ok(items.into_iter().find(|i| {
+        i.parent_cnid == parent_cnid
+            && !i.is_folder
+            && mac_roman::hfsplus_fold_name(&i.name) == target_folded
+    }))
 }
 
 /// Locate the single HFS+ partition `[part_start_sector, part_sector_count]` in `image`.
@@ -1240,6 +1285,11 @@ fn check_volume_writable_header(
 /// intermediate folders cleanly without mounting). Refuses system paths and file collisions.
 pub fn ensure_folder(image: &Path, folder_path: &str) -> Result<u32, String> {
     let segments = validate_install_target_path(folder_path)?;
+    if is_allowed_startup_screen_segments(&segments) {
+        return Err(format!(
+            "Refusing to create folder inside protected Apple system path {folder_path:?}."
+        ));
+    }
     let (part_start, part_count, vol, mut vh, cat_bytes) = {
         let mut reader = FileDiskReader::open(image)?;
         let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
@@ -1335,10 +1385,12 @@ pub fn ensure_folder(image: &Path, folder_path: &str) -> Result<u32, String> {
 }
 
 /// Install one verified payload onto a stopped HFS+ disk image without mounting.
-/// Refuses system paths, collisions, fragmented/dirty/journaled volumes, and
-/// reads back both forks + Finder metadata after syncing to verify persistence.
+/// Refuses system paths (except `/System Folder/StartupScreen`), collisions,
+/// fragmented/dirty/journaled volumes, and reads back both forks + Finder metadata
+/// after syncing to verify persistence.
 pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusInstalledResult, String> {
     let segments = validate_install_target_path(spec.install_path)?;
+    let allow_startup_screen = is_allowed_startup_screen_segments(&segments);
     let (part_start, part_count, mut vol, mut vh, mut alloc_bytes, cat_bytes) = {
         let mut reader = FileDiskReader::open(image)?;
         let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
@@ -1353,7 +1405,8 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
         vol.catalog_inventory(&mut reader)?
     };
 
-    // Resolve parent directory path (parent folders must already exist and never be blessed System Folder).
+    // Resolve parent directory path (parent folders must already exist and never be OS X System
+    // Folder, or blessed System Folder except for `/System Folder/StartupScreen`).
     let (parent_segments, file_name) = (&segments[..segments.len() - 1], &segments[segments.len() - 1]);
     let mut parent_cnid = 2u32;
     for seg in parent_segments {
@@ -1371,8 +1424,18 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
                     parent_segments.join("/")
                 )
             })?;
-        if (vol.finder_system_cnid >= 2 && found.cnid == vol.finder_system_cnid)
-            || (vol.finder_osx_system_cnid >= 2 && found.cnid == vol.finder_osx_system_cnid)
+        if vol.finder_osx_system_cnid >= 2
+            && found.cnid == vol.finder_osx_system_cnid
+            && vol.finder_osx_system_cnid != vol.finder_system_cnid
+        {
+            return Err(format!(
+                "refusing to install inside OS X System Folder ({:?})",
+                found.path
+            ));
+        }
+        if vol.finder_system_cnid >= 2
+            && found.cnid == vol.finder_system_cnid
+            && !allow_startup_screen
         {
             return Err(format!(
                 "refusing to install inside blessed System Folder ({:?})",
@@ -1513,8 +1576,7 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
     let canonical_path = format!("/{}", segments.join("/"));
     let mut verify_reader = FileDiskReader::open(image)?;
     let mut verify_vol = HfsPlusVolume::open(&mut verify_reader, part_start, part_count, true)?;
-    let item = verify_vol
-        .find_file_by_path(&mut verify_reader, &canonical_path)?
+    let item = find_hfsplus_file_folded(&mut verify_vol, &mut verify_reader, &canonical_path)?
         .ok_or_else(|| "post-install readback could not locate installed file".to_string())?;
     if item.file_type != spec.file_type
         || item.file_creator != spec.file_creator
@@ -1548,21 +1610,28 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
 /// Remove an exact package-owned file from a stopped HFS+ disk image without mounting.
 /// Refuses if target is missing, system-protected, or modified in either fork or Finder metadata.
 pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<(), String> {
-    let _segments = validate_install_target_path(&expected.install_path)?;
+    let segments = validate_install_target_path(&expected.install_path)?;
+    let allow_startup_screen = is_allowed_startup_screen_segments(&segments);
     let (part_start, part_count, vol, mut vh, mut alloc_bytes, cat_bytes, item, df_resolved, rf_resolved) = {
         let mut reader = FileDiskReader::open(image)?;
         let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
         let (mut vol, vh) = check_volume_writable_header(&mut reader, ps, pc)?;
-        let item = vol
-            .find_file_by_path(&mut reader, &expected.install_path)?
+        let item = find_hfsplus_file_folded(&mut vol, &mut reader, &expected.install_path)?
             .ok_or_else(|| {
                 format!(
                     "target file {:?} is absent; refusing ambiguous removal",
                     expected.install_path
                 )
             })?;
-        if (vol.finder_system_cnid >= 2 && item.parent_cnid == vol.finder_system_cnid)
-            || (vol.finder_osx_system_cnid >= 2 && item.parent_cnid == vol.finder_osx_system_cnid)
+        if vol.finder_osx_system_cnid >= 2
+            && item.parent_cnid == vol.finder_osx_system_cnid
+            && vol.finder_osx_system_cnid != vol.finder_system_cnid
+        {
+            return Err("refusing removal inside OS X System Folder".into());
+        }
+        if vol.finder_system_cnid >= 2
+            && item.parent_cnid == vol.finder_system_cnid
+            && !allow_startup_screen
         {
             return Err("refusing removal inside blessed System Folder".into());
         }
@@ -1687,8 +1756,7 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
 
     let mut verify_reader = FileDiskReader::open(image)?;
     let mut verify_vol = HfsPlusVolume::open(&mut verify_reader, part_start, part_count, true)?;
-    if verify_vol
-        .find_file_by_path(&mut verify_reader, &expected.install_path)?
+    if find_hfsplus_file_folded(&mut verify_vol, &mut verify_reader, &expected.install_path)?
         .is_some()
     {
         return Err("post-removal verification found file still present".into());
@@ -2042,5 +2110,233 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(item.parent_cnid, cnid1);
+    }
+
+    #[test]
+    fn startup_screen_allowlist_permits_only_startup_screen_and_handles_folded_lookup() {
+        let dir = crate::test_support::TempDir::new("ss-hfsplus-startupscreen");
+        let img = dir.path().join("sys.dsk");
+        test_support::write_synthetic_hfsplus_system_image(&img);
+
+        // Protected System Folder paths and malformed StartupScreen paths remain refused.
+        for bad in [
+            "/System Folder/System",
+            "/System Folder/Finder",
+            "/System Folder/EvilInit",
+            "/System Folder/Extensions/SomeInit",
+            "/Mac OS ROM",
+            "/System Folder/StartupScreen/",
+            "/System Folder/../System Folder/StartupScreen",
+            "/System Folder/StartupScreen/sub",
+            "/System/Library/CoreServices/StartupScreen",
+        ] {
+            assert!(validate_install_target_path(bad).is_err(), "{bad} must fail");
+            assert!(
+                install_file(
+                    &img,
+                    &HfsPlusFileSpec {
+                        install_path: bad,
+                        data_fork: b"x",
+                        resource_fork: b"",
+                        file_type: *b"INIT",
+                        file_creator: *b"evil",
+                        fd_flags: 0,
+                    },
+                )
+                .is_err(),
+                "{bad} install must fail"
+            );
+            assert!(ensure_folder(&img, bad).is_err(), "{bad} ensure_folder must fail");
+        }
+
+        // ensure_folder still refuses System Folder unconditionally, including StartupScreen.
+        assert!(ensure_folder(&img, "/System Folder").is_err());
+        assert!(ensure_folder(&img, "/System Folder/StartupScreen").is_err());
+        assert!(ensure_folder(&img, "/System Folder/Sub").is_err());
+
+        // Rename System Folder -> "System folder" (mixed case) in a fresh synthetic catalog
+        // to prove folded HFS+ lookup works for install_file and remove_file.
+        let mixed_img = dir.path().join("sys-mixed.dsk");
+        let bs = 4096usize;
+        let apm_sectors = 64u64;
+        let total_blocks = 256u32;
+        let mut raw = vec![0u8; (apm_sectors as usize + total_blocks as usize * 8) * SECTOR as usize];
+        put_be16(&mut raw, 0, apm::DDM_SIG);
+        put_be16(&mut raw, 2, SECTOR as u16);
+        put_be32(&mut raw, 4, apm_sectors as u32 + total_blocks * 8);
+        apm::set_pm_entry(&mut raw, 1, 2, 1, 2, b"Apple", "Apple_partition_map", 0x3F, 0, None);
+        apm::set_pm_entry(
+            &mut raw,
+            2,
+            2,
+            apm_sectors as u32,
+            total_blocks * 8,
+            b"MacHD",
+            "Apple_HFS",
+            apm::STATUS_WRITABLE,
+            0,
+            None,
+        );
+        let base = apm_sectors as usize * SECTOR as usize;
+        let vh = base + 1024;
+        put_be16(&mut raw, vh, HFSPLUS_SIG);
+        put_be16(&mut raw, vh + 2, HFSPLUS_VERSION);
+        put_be32(&mut raw, vh + 4, HFSPLUS_ATTR_UNMOUNTED);
+        put_be32(&mut raw, vh + 36, 1);
+        put_be32(&mut raw, vh + 40, bs as u32);
+        put_be32(&mut raw, vh + 44, total_blocks);
+        put_be32(&mut raw, vh + 48, total_blocks - 16);
+        put_be32(&mut raw, vh + 52, 16);
+        put_be32(&mut raw, vh + 64, 100);
+        put_be32(&mut raw, vh + 80, 10); // finder_system_cnid = 10
+        put_be64(&mut raw, vh + 112, bs as u64);
+        put_be32(&mut raw, vh + 112 + 12, 1);
+        put_be32(&mut raw, vh + 112 + 16, 1);
+        put_be32(&mut raw, vh + 112 + 20, 1);
+        raw[base + bs] = 0xFF;
+        raw[base + bs + 1] = 0xFF;
+        put_be64(&mut raw, vh + 192, 512);
+        put_be32(&mut raw, vh + 192 + 12, 1);
+        put_be32(&mut raw, vh + 192 + 16, 2);
+        put_be32(&mut raw, vh + 192 + 20, 1);
+        let mut ext_hdr = vec![0u8; 106];
+        put_be16(&mut ext_hdr, 18, 512);
+        put_be32(&mut ext_hdr, 22, 1);
+        let mut ext_map = vec![0u8; 512 - 256];
+        ext_map[0] = 0x80;
+        let mut ext_n0 = vec![0u8; 512];
+        put_be16(&mut ext_n0, 8, BT_NODE_HEADER as u16);
+        ext_n0[8] = BT_NODE_HEADER as u8;
+        put_be16(&mut ext_n0, 10, 3);
+        let empty_rec = vec![0u8; 128];
+        let mut pos = 14usize;
+        let mut offs = vec![pos];
+        for r in [&ext_hdr, &empty_rec, &ext_map] {
+            ext_n0[pos..pos + r.len()].copy_from_slice(r);
+            pos += r.len();
+            offs.push(pos);
+        }
+        for (i, o) in offs.into_iter().enumerate() {
+            put_be16(&mut ext_n0, 512 - 2 * (i + 1), o as u16);
+        }
+        raw[base + 2 * bs..base + 2 * bs + 512].copy_from_slice(&ext_n0);
+
+        let cat_node_size = 1024usize;
+        let cat_blocks = 8u32;
+        let total_cat_nodes = (cat_blocks as usize * bs / cat_node_size) as u32;
+        put_be64(&mut raw, vh + 272, cat_blocks as u64 * bs as u64);
+        put_be32(&mut raw, vh + 272 + 12, cat_blocks);
+        put_be32(&mut raw, vh + 272 + 16, 4);
+        put_be32(&mut raw, vh + 272 + 20, cat_blocks);
+        let mut cat_hdr = vec![0u8; 106];
+        put_be16(&mut cat_hdr, 0, 1);
+        put_be32(&mut cat_hdr, 2, 1);
+        put_be32(&mut cat_hdr, 6, 2);
+        put_be32(&mut cat_hdr, 10, 1);
+        put_be32(&mut cat_hdr, 14, 1);
+        put_be16(&mut cat_hdr, 18, cat_node_size as u16);
+        put_be16(&mut cat_hdr, 20, 516);
+        put_be32(&mut cat_hdr, 22, total_cat_nodes);
+        put_be32(&mut cat_hdr, 26, total_cat_nodes - 2);
+        put_be32(&mut cat_hdr, 38, 6);
+        let mut cat_map = vec![0u8; cat_node_size - 256];
+        cat_map[0] = 0xC0;
+        let build_cat_node = |kind: i8, height: u8, recs: &[Vec<u8>]| -> Vec<u8> {
+            let mut n = vec![0u8; cat_node_size];
+            n[8] = kind as u8;
+            n[9] = height;
+            put_be16(&mut n, 10, recs.len() as u16);
+            let mut p = 14usize;
+            let mut o = vec![p];
+            for r in recs {
+                n[p..p + r.len()].copy_from_slice(r);
+                p += r.len();
+                o.push(p);
+            }
+            for (i, off) in o.into_iter().enumerate() {
+                put_be16(&mut n, cat_node_size - 2 * (i + 1), off as u16);
+            }
+            n
+        };
+        let cat_n0 = build_cat_node(BT_NODE_HEADER, 0, &[cat_hdr, vec![0u8; 128], cat_map]);
+        let r_root = test_support::cat_folder_rec(2, 1, "MacHD", 1);
+        let r_sys = test_support::cat_folder_rec(10, 2, "System folder", 0);
+        let cat_n1 = build_cat_node(BT_NODE_LEAF, 1, &[r_root, r_sys]);
+        let cat_base = base + 4 * bs;
+        raw[cat_base..cat_base + cat_node_size].copy_from_slice(&cat_n0);
+        raw[cat_base + cat_node_size..cat_base + 2 * cat_node_size].copy_from_slice(&cat_n1);
+        let alt_vh = raw.len() - 1024;
+        let vh_copy = raw[vh..vh + 512].to_vec();
+        raw[alt_vh..alt_vh + 512].copy_from_slice(&vh_copy);
+        std::fs::write(&mixed_img, &raw).unwrap();
+
+        // Install /System Folder/StartupScreen into mixed-case "System folder"
+        let rsrc_payload = b"synthetic-pict-resource-fork";
+        let installed = install_file(
+            &mixed_img,
+            &HfsPlusFileSpec {
+                install_path: "/System Folder/StartupScreen",
+                data_fork: b"",
+                resource_fork: rsrc_payload,
+                file_type: *b"PICT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(installed.parent_cnid, 10);
+        assert_eq!(installed.resource_fork_bytes, rsrc_payload.len() as u64);
+
+        // Collision on existing /System Folder/StartupScreen must fail closed.
+        let dup_err = install_file(
+            &mixed_img,
+            &HfsPlusFileSpec {
+                install_path: "/System Folder/StartupScreen",
+                data_fork: b"",
+                resource_fork: b"overwrite",
+                file_type: *b"PICT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+        )
+        .unwrap_err();
+        assert!(dup_err.contains("already exists"), "{dup_err}");
+
+        // Removal via folded path works when hashes/metadata match.
+        remove_file(
+            &mixed_img,
+            &HfsPlusExpectedRemoval {
+                install_path: "/System Folder/StartupScreen".into(),
+                expected_data_sha256: sha256_hex(b""),
+                expected_resource_sha256: sha256_hex(rsrc_payload),
+                expected_file_type: *b"PICT",
+                expected_file_creator: *b"ttxt",
+                expected_fd_flags: 0,
+            },
+        )
+        .unwrap();
+
+        // OS X System Folder (finder_osx_system_cnid != finder_system_cnid) must always refuse,
+        // even if named "System Folder".
+        let osx_img = dir.path().join("sys-osx.dsk");
+        let mut osx_raw = raw.clone();
+        put_be32(&mut osx_raw, vh + 80, 0); // finder_system_cnid = 0
+        put_be32(&mut osx_raw, vh + 92, 10); // finder_osx_system_cnid = 10
+        let osx_vh_copy = osx_raw[vh..vh + 512].to_vec();
+        osx_raw[alt_vh..alt_vh + 512].copy_from_slice(&osx_vh_copy);
+        std::fs::write(&osx_img, &osx_raw).unwrap();
+        let osx_err = install_file(
+            &osx_img,
+            &HfsPlusFileSpec {
+                install_path: "/System Folder/StartupScreen",
+                data_fork: b"",
+                resource_fork: rsrc_payload,
+                file_type: *b"PICT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+        )
+        .unwrap_err();
+        assert!(osx_err.contains("OS X System Folder"), "{osx_err}");
     }
 }
