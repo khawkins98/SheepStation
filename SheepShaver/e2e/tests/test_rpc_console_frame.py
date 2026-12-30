@@ -1675,6 +1675,23 @@ def test_shared_gesture_contract_keyboard_convergence_and_held_menus(tmp_path):
         assert m_pts[-1] == menu_cfg["expected_last_pointer"]
         assert m_btns == menu_cfg["expected_buttons"]
 
+        # Crossing a neighbouring title with the button down opens that menu instead.
+        title_drag = held_cases["menu_title_drag"]
+        (tx, ty), (ix, iy) = title_drag["menu"], title_drag["item"]
+        bounds = (ix - 5, iy - 5, ix + 5, iy + 5)
+        title_png = str(tmp_path / "title-drag.png")
+        for gesture in (
+            lambda: console.menu_select(tx, ix, iy, menu_y=ty, settle=0.0),
+            lambda: console.held_menu_review_select(tx, ty, title_png, lambda _p: bounds, settle=0.0),
+            lambda: console.open_submenu_and_capture(tx, ix, iy, title_png, menu_y=ty, settle=0.0),
+            lambda: console.submenu_select(tx, ix, iy, ix + 80, iy + 40, menu_y=ty, settle=0.0),
+        ):
+            drag_rpc.events.clear()
+            gesture()
+            t_pts = [list(ev[1:]) for ev in drag_rpc.events if ev[0] == "pointer"]
+            assert title_drag["expected_corner"] in t_pts and title_drag["item"] in t_pts
+            assert all(x == tx for x, y in t_pts if y < title_drag["bar_height"]), t_pts
+
         open_cfg = held_cases["open_menu_and_capture"]
         drag_rpc.events.clear()
         menu_png = tmp_path / "open-menu.png"

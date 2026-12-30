@@ -27,10 +27,31 @@ pub enum ControlConflict {
     PausedByUser { reason: String },
 }
 
+/// Where a held button can come up without doing anything, such as an open menu's title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleasePoint {
+    pub canvas: (i32, i32),
+    pub guest: (i32, i32),
+    /// The point means nothing once either of these changes.
+    pub canvas_size: (i32, i32),
+    pub peer_pid: u32,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct PressedInputState {
     pub buttons: BTreeSet<i32>,
     pub keys: BTreeSet<i32>,
+    pub release_at: Option<ReleasePoint>,
+}
+
+impl PressedInputState {
+    fn remove_button(&mut self, button: i32) -> bool {
+        let removed = self.buttons.remove(&button);
+        if self.buttons.is_empty() {
+            self.release_at = None;
+        }
+        removed
+    }
 }
 
 struct LeaseEntry {
@@ -378,7 +399,7 @@ impl ControlCoordinator {
                 if down {
                     entry.pressed.buttons.insert(button);
                 } else {
-                    entry.pressed.buttons.remove(&button);
+                    entry.pressed.remove_button(button);
                 }
             }
         }
@@ -521,7 +542,7 @@ impl ControlCoordinator {
         {
             entry.in_flight_buttons.remove(&token);
             if !succeeded {
-                entry.pressed.buttons.remove(&button);
+                entry.pressed.remove_button(button);
                 return false;
             }
         }
@@ -534,6 +555,17 @@ impl ControlCoordinator {
         false
     }
 
+    /// Say where the button this client holds must come up if anything cuts the gesture short.
+    pub fn set_release_point(&self, vm_id: &str, client_id: &str, epoch: u64, point: ReleasePoint) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(entry) = st.leases.get_mut(vm_id).filter(|e| {
+                e.client_id == client_id && e.lease_epoch == epoch && !e.pressed.buttons.is_empty()
+            }) {
+                entry.pressed.release_at = Some(point);
+            }
+        }
+    }
+
     pub fn release_button_for_epoch(&self, vm_id: &str, client_id: &str, epoch: u64, button: i32) {
         if let Ok(mut st) = self.state.lock() {
             if let Some(entry) = st
@@ -541,7 +573,7 @@ impl ControlCoordinator {
                 .get_mut(vm_id)
                 .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
             {
-                entry.pressed.buttons.remove(&button);
+                entry.pressed.remove_button(button);
             }
         }
     }
@@ -559,7 +591,7 @@ impl ControlCoordinator {
         st.leases
             .get_mut(vm_id)
             .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
-            .is_some_and(|e| e.pressed.buttons.remove(&button))
+            .is_some_and(|e| e.pressed.remove_button(button))
     }
 
     pub fn take_pressed_inputs(&self, vm_id: &str) -> PressedInputState {
