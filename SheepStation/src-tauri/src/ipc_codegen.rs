@@ -210,7 +210,7 @@ mod codegen {
             system_disk_bytes: _, unclassic: _, startup_sound: _, startup_sound_name: _,
             writable_volumes: _, native_nvram_device: _, native_nvram_disabled: _,
             guest_tools_seen: _, guest_tools_installed: _, guest_tools_prompt_dismissed: _,
-            console_transport: _,
+            console_transport: _, disposable: _, spare_source_id: _,
         } = vm_profile;
         let SystemDiskPreformatCheck { ready: _, reason: _ } = preformat;
         let VmConsoleTransport { console_transport: _ } = vm_transport;
@@ -587,6 +587,9 @@ mod codegen {
         CommandDef { name: "create_vm", args_ts: "{ request: CreateVmRequest }", result_ts: "VmProfile" },
         CommandDef { name: "delete_vm", args_ts: "{ id: string }", result_ts: "void" },
         CommandDef { name: "duplicate_vm", args_ts: "{ id: string; newName: string }", result_ts: "VmProfile" },
+        CommandDef { name: "create_spare_mac", args_ts: "{ id: string; newName?: string | null }", result_ts: "VmProfile" },
+        CommandDef { name: "spare_mac_has_changes", args_ts: "{ id: string }", result_ts: "boolean" },
+        CommandDef { name: "discard_spare_mac", args_ts: "{ id: string; confirmed: boolean }", result_ts: "boolean" },
         CommandDef { name: "mark_vm_installed", args_ts: "{ id: string }", result_ts: "VmProfile" },
         CommandDef { name: "boot_native_installer_again", args_ts: "{ id: string }", result_ts: "VmProfile" },
         CommandDef { name: "locate_native_installer", args_ts: "{ id: string; path: string }", result_ts: "VmProfile" },
@@ -984,6 +987,8 @@ export interface VmProfile {
   guest_tools_prompt_dismissed?: boolean;
   console_transport?: ConsoleTransport | null;
   allow_mcp_automation?: boolean;
+  disposable?: boolean;
+  spare_source_id?: string | null;
 }
 
 export interface CreateVmRequest {

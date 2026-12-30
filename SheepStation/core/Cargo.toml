@@ -28,3 +28,7 @@ test-support = []
 
 [build-dependencies]
 cc = "1.2.63"
+
+[[example]]
+name = "sheeppkg_v2_trial"
+required-features = ["test-support"]

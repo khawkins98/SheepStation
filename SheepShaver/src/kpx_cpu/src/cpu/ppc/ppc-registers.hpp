@@ -258,7 +258,27 @@ struct powerpc_registers
 		SPR_IBAT0U	= 528,
 		SPR_DBAT3L	= 543,
 		SPR_HID0	= 1008,
+		SPR_THRM1	= 1020,
+		SPR_THRM2	= 1021,
+		SPR_THRM3	= 1022,
 	};
+
+	// MPC7400 RISC Microprocessor User's Manual Section 2.1.5.4 (Tables 2-12..2-14)
+	// & Section 10.5 (Thermal Assist Unit). IBM bit numbering (0 = MSB, 31 = LSB).
+	static const uint32 TAU_THRM_TIN          = 0x80000000u; // bit 0 (RO): threshold crossed
+	static const uint32 TAU_THRM_TIV          = 0x40000000u; // bit 1 (RO): TIN is valid
+	static const uint32 TAU_THRM_THRESH_MASK  = 0x3F800000u; // bits 2..8: 7-bit temp (0..127 C)
+	static const uint32 TAU_THRM_THRESH_SHIFT = 23u;
+	static const uint32 TAU_THRM_TID          = 0x00000004u; // bit 29: 0=temp>thresh, 1=temp<thresh
+	static const uint32 TAU_THRM_TIE          = 0x00000002u; // bit 30: thermal interrupt enable
+	static const uint32 TAU_THRM_V            = 0x00000001u; // bit 31: threshold valid
+	static const uint32 TAU_THRM_RW_MASK      = TAU_THRM_THRESH_MASK | TAU_THRM_TID |
+	                                            TAU_THRM_TIE | TAU_THRM_V; // 0x3F800007u
+
+	static const uint32 TAU_THRM3_SITV_MASK   = 0x00003FFEu; // bits 18..30: sample interval cycles
+	static const uint32 TAU_THRM3_SITV_SHIFT  = 1u;
+	static const uint32 TAU_THRM3_E           = 0x00000001u; // bit 31: TAU enable
+	static const uint32 TAU_THRM3_RW_MASK     = TAU_THRM3_SITV_MASK | TAU_THRM3_E; // 0x00003FFFu
 
 	static inline int GPR(int r) { return GPR_BASE + r; }
 	static inline int FPR(int r) { return FPR_BASE + r; }
@@ -343,6 +363,24 @@ struct powerpc_registers
 	};
 	uint32 ras_top;             // offset 1308: 0 = empty; top slot = (ras_top - 1) & 63
 	jit_ras_entry ras_ring[64]; // offset 1312..3359 (64 x 32B = 2048B)
+	// Per-CPU MPC7400 Thermal Assist Unit (TAU) state (#323). Placed strictly
+	// after ras_ring so no JIT-addressed offset (0..3359) shifts.
+	uint32 thrm1;               // SPR 1020 (THRM1)
+	uint32 thrm2;               // SPR 1021 (THRM2)
+	uint32 thrm3;               // SPR 1022 (THRM3)
+	uint32 tau_pad0;
+	uint64 tau_sample_start_tb[2]; // guest TB at sample arm for THRM1 [0], THRM2 [1]
+	uint8  tau_sample_armed[2];    // 1 while interval timer is counting down
+	uint8  tau_irq_pending;        // 1 while TIE=1 && TIV=1 && TIN=1 thermal IRQ pending
+	uint8  tau_pad1[5];
+
+	bool tau_needs_poll(uint32 cur_msr, int cur_execute_depth) const {
+		if ((thrm3 & TAU_THRM3_E) != 0u &&
+		    ((tau_sample_armed[0] && (thrm1 & (TAU_THRM_TIE | TAU_THRM_V)) == (TAU_THRM_TIE | TAU_THRM_V)) ||
+		     (tau_sample_armed[1] && (thrm2 & (TAU_THRM_TIE | TAU_THRM_V)) == (TAU_THRM_TIE | TAU_THRM_V))))
+			return true;
+		return tau_irq_pending != 0u && (cur_msr & 0x8000u) != 0u && cur_execute_depth == 1;
+	}
 };
 
 #endif /* PPC_REGISTERS_H */

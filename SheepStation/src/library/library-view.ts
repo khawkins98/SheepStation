@@ -92,8 +92,8 @@ export function renderVmRow(vm: VmProfile): string {
         ${isRunning ? '<span class="vm-row__live-dot"></span>' : ""}
       </div>
       <div class="vm-row__info">
-        <span class="vm-row__name" title="${escapeAttr(vm.name)}">${escapeHtml(vm.name)}</span>
-        <span class="vm-row__meta">${targetLabel}</span>
+        <span class="vm-row__name" title="${escapeAttr(vm.name)}">${escapeHtml(vm.name)}${vm.disposable ? ' <span class="vm-row__badge">Spare</span>' : ""}</span>
+        <span class="vm-row__meta">${targetLabel}${vm.disposable ? " · Disposable copy" : ""}</span>
         <span class="vm-row__state">${stateLabel}</span>
       </div>
     </div>
@@ -246,10 +246,17 @@ export function renderDetailPane(): string {
     const hasSuspended = Boolean(findActiveSuspendedSnapshot(store.snapshotsByVm.get(vm.id) ?? []));
     const launchLabel = escapeHtml(primaryLaunchButtonLabel(hasSuspended));
     const launchDisabled = snapshotBusy ? " disabled" : blockedWhenNoEngine();
+    const spareBanner = vm.disposable
+      ? `<div class="setup-callout" role="note" data-spare-mac-notice>
+          <strong>Disposable Spare Mac</strong>
+          <p>This is a disposable copy with camera, microphone, networking, redirects, automation, clipboard, and host shares turned off. Changes stay on this copy only; it is not a security sandbox.</p>
+          <button class="btn btn-secondary btn-sm" data-action="discard-spare" data-id="${id}">Discard Spare Mac…</button>
+        </div>`
+      : "";
     return `<div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
       <button class="btn btn-primary" data-action="launch" data-id="${id}"${launchDisabled}>${launchLabel}</button>
-    </div></div>${mediaHealthHtml}${snapshotsHtml}`;
+    </div></div>${spareBanner}${mediaHealthHtml}${snapshotsHtml}`;
   }
   const frontApp = formatFrontAppDisplay(store.consoleFrontAppByVm.get(vm.id));
   const quiet = store.sdl3HostAudioQuietByVm.get(vm.id) ?? false;
@@ -312,7 +319,7 @@ export function renderDetailPane(): string {
         ${snapshotButtons}
         <button class="btn btn-secondary" data-action="toggle-sdl3-resolution-lock" data-id="${id}" aria-pressed="${resLocked ? "true" : "false"}">${resLocked ? "Unlock Resolution" : "Lock Resolution"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-fullscreen" data-id="${id}">${fullscreen ? "Exit Full Screen" : "Full Screen"}</button>
-        <button class="btn btn-secondary" data-action="toggle-sdl3-seamless" data-id="${id}" aria-pressed="${seamless ? "true" : "false"}">${seamless ? "Exit Seamless" : "Seamless Mode"}</button>
+        ${vm.disposable ? "" : `<button class="btn btn-secondary" data-action="toggle-sdl3-seamless" data-id="${id}" aria-pressed="${seamless ? "true" : "false"}">${seamless ? "Exit Seamless" : "Seamless Mode"}</button>`}
         <button class="btn btn-secondary" data-action="toggle-sdl3-audio" data-id="${id}">${quiet ? "Unmute Sound" : "Mute Sound"}</button>
         ${micLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-mic" data-id="${id}">Disconnect Microphone</button>` : ""}
         ${camLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-camera" data-id="${id}">Disconnect Camera</button>` : ""}

@@ -153,6 +153,7 @@ body .vm-row--selected .vm-row__thumb { background: rgba(255, 255, 255, 0.16); }
 body .vm-row--selected .vm-row__thumb > .workspace-icon { color: white; }
 body .vm-row__info { gap: 2px; }
 body .vm-row__name { font-size: 13px; }
+body .vm-row__badge { display: inline-block; margin-left: 4px; padding: 1px 5px; font-size: 10px; font-weight: 600; border-radius: 4px; background: var(--ss-surface-alt); color: var(--ss-text-muted); vertical-align: middle; }
 body .vm-row__meta,
 body .vm-row__state { font-size: 11px; }
 /* Scrolling clips outlines outside its bounds. Reserve the 2px focus outline

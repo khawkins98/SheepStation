@@ -523,6 +523,15 @@ public:
 	/* The same stub check, returning `arch` re-pointed at the physical vector without
 	 * applying it, for a caller that applies its own plan (DAR/DSISR). */
 	ExcTransition guest_vector_route(uint32 vec, const ExcTransition &arch, const char *site);
+
+	// #323 MPC7400 Thermal Assist Unit (TAU, default-off via MachineConfig).
+	void tau_reset();
+	void tau_update();
+	uint32 tau_read_thrm(int idx);
+	void tau_write_thrm(int idx, uint32 val);
+	void tau_write_thrm3(uint32 val);
+	bool tau_async_pending();
+	void deliver_thermal_interrupt();
 #endif
 	uint32 & dsisr_reg() { return regs().dsisr; }
 	uint32 & dar_reg() { return regs().dar; }

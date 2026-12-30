@@ -10,7 +10,13 @@ export function renderMacAutomationPage(
   running: boolean,
   controlStatus: McpControlStatus | null,
 ): string {
-  const enabled = Boolean(vm.allow_mcp_automation);
+  const enabled = Boolean(vm.allow_mcp_automation) && !vm.disposable;
+  const spareNotice = vm.disposable
+    ? `<div class="setup-callout" role="note" data-spare-automation-notice>
+         <strong>Disabled on a disposable Spare Mac.</strong>
+         <p>Automation (MCP) and inherited client grants are stripped so this disposable copy cannot be driven by external clients.</p>
+       </div>`
+    : "";
   const runningNotice = running && enabled
     ? `<div class="setup-callout" role="status" data-mcp-running-notice>
          <strong>Host-side MCP tools are active immediately.</strong>
@@ -20,6 +26,7 @@ export function renderMacAutomationPage(
 
   return `
     <div class="mcp-mac-page">
+      ${spareNotice}
       <div class="unclassic-mac-card">
         <label class="unclassic-toggle-row" for="setting-allow-mcp-automation">
           <span class="unclassic-toggle-copy">
@@ -31,7 +38,8 @@ export function renderMacAutomationPage(
                  id="setting-allow-mcp-automation"
                  role="switch"
                  aria-describedby="mcp-automation-help"
-                 ${enabled ? "checked" : ""} />
+                 ${enabled ? "checked" : ""}
+                 ${vm.disposable ? "disabled" : ""} />
         </label>
         ${runningNotice}
       </div>

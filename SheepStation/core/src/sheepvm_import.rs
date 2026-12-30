@@ -660,6 +660,8 @@ pub fn import_sheepvm_bundle(
             guest_tools_installed: None,
             guest_tools_prompt_dismissed: false,
             console_transport: None,
+            disposable: false,
+            spare_source_id: None,
         };
 
         vms.push(profile.clone());
