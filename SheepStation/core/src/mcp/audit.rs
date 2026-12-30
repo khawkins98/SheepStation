@@ -1,5 +1,6 @@
 //! Persistent JSONL audit log for MCP tool calls and refusals (#160 D1 §8).
 
+use crate::driver::observe::Condition;
 use crate::mcp::redact::scrub_host_paths_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -271,14 +272,25 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
     // Names of windows, controls and choices can be private, such as a document's. The log says
     // only that one was given. Menu and item titles stay, being the application's own.
     let shown: Option<&[&str]> = match known_tool {
-        Some("held_menu_select") => Some(&["vm_id", "menu_title", "item_title"]),
-        Some("select_popup" | "click_control") => Some(&["vm_id"]),
+        Some("held_menu_select") => Some(&["vm_id", "menu_title", "item_title", "verify"]),
+        Some("select_popup" | "click_control") => Some(&["vm_id", "verify"]),
+        Some("wait_for") => Some(&["vm_id", "condition", "timeout_ms"]),
         _ => None,
     };
     if let Some(shown) = shown {
-        let hidden = ["submenu_item_title", "choice", "current_value", "title", "window_title"];
+        let hidden = [
+            "menu_title", "item_title", "submenu_item_title", "choice", "current_value", "title",
+            "window_title",
+        ];
+        // A name can also end up in the wrong argument.
+        let well_formed = |key: &str, v: &Value| match key {
+            "condition" => v.as_str().is_some_and(|c| Condition::NAMES.contains(&c)),
+            "timeout_ms" => v.is_u64(),
+            "verify" => v.is_boolean(),
+            _ => v.is_string(),
+        };
         let kept = map.iter().filter_map(|(k, v)| match k.as_str() {
-            key if shown.contains(&key) && v.is_string() => Some((k.clone(), v.clone())),
+            key if shown.contains(&key) && well_formed(key, v) => Some((k.clone(), v.clone())),
             key if hidden.contains(&key) => Some((k.clone(), "<redacted>".into())),
             // Perhaps a misspelt one of these.
             _ => None,

@@ -6,3 +6,4 @@
 
 pub mod lookup;
 pub mod menu;
+pub mod observe;

@@ -29,12 +29,12 @@ fn clean(name: &str) -> &str {
 
 /// Leading NULs and surrounding spaces are ignored, and so is the case of ASCII letters. The
 /// whole name must match, and an empty name matches nothing.
-fn names_match(name: &str, wanted: &str) -> bool {
+pub(super) fn names_match(name: &str, wanted: &str) -> bool {
     let wanted = clean(wanted);
     !wanted.is_empty() && clean(name).eq_ignore_ascii_case(wanted)
 }
 
-fn name_of(record: &Value) -> &str {
+pub(super) fn name_of(record: &Value) -> &str {
     ["text", "title", "name", "label"].iter().find_map(|k| record[*k].as_str()).unwrap_or("")
 }
 
@@ -242,6 +242,22 @@ pub struct ControlTarget {
     pub release: Option<(i32, i32)>,
 }
 
+impl ControlTarget {
+    /// This control in a later snapshot, if its window still has it in the same place.
+    pub(super) fn find_in<'a>(&self, snapshot: &'a Value) -> Option<&'a Value> {
+        let window = snapshot["windows"].as_array()?.iter().find(|w| {
+            w["visible"] == true && w["suspect"] != true && window_identity(w) == self.window
+        })?;
+        visible_controls(window)
+            .find(|i| i["index"] == self.index && rect(&i["rect"]) == Some(self.bounds))
+    }
+}
+
+/// A closed window's address can be used again, so the title is part of it.
+pub(super) fn window_identity(window: &Value) -> Value {
+    serde_json::json!([window["ptr"], window["title"]])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PopupTarget {
     pub control: ControlTarget,
@@ -254,6 +270,11 @@ impl PopupTarget {
     pub fn locate(&self, png: &[u8]) -> Result<Bounds, LocateError> {
         let place = MenuPlace::Popup { left: self.menu_left, control: self.control.bounds };
         self.rows.locate(png, Some(self.control.guest_size), &place)
+    }
+
+    /// Position of the wanted choice, from 0.
+    pub(super) fn choice(&self) -> usize {
+        self.rows.target
     }
 }
 
@@ -317,7 +338,7 @@ fn usable(snapshot: &Value, window: &Value, item: &Value) -> Result<ControlTarge
         .filter(|&h| h > 0 && bounds[1] >= h)
         .map(|h| (point.0, h / 2));
     Ok(ControlTarget {
-        window: serde_json::json!([window["ptr"], window["title"]]),
+        window: window_identity(window),
         index: item["index"].clone(),
         bounds, point, guest_size, release,
     })
