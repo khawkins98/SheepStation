@@ -251,11 +251,13 @@ fn holds_typed_input(lowercase_name: &str) -> bool {
 }
 
 /// Whether an argument can carry a script or file content. No tool takes one yet; matched loosely
-/// for the same reason as typed input.
+/// for the same reason as typed input. `since` is a capture's signature, and the pixels of a tiny
+/// region could be guessed from it.
 fn holds_content(lowercase_name: &str) -> bool {
-    ["script", "source", "content", "data", "body"]
-        .iter()
-        .any(|part| lowercase_name.contains(part))
+    lowercase_name == "since"
+        || ["script", "source", "content", "data", "body"]
+            .iter()
+            .any(|part| lowercase_name.contains(part))
 }
 
 /// Summarize the arguments of a tool call. `known_tool` is `None` for a name we do not have.
@@ -658,7 +660,7 @@ mod tests {
 
     #[test]
     fn summarize_args_never_records_scripts_or_file_content() {
-        for name in ["script", "source", "content", "data", "body", "Script_Source", "fileData"] {
+        for name in ["script", "source", "content", "data", "body", "Script_Source", "fileData", "since"] {
             for value in [
                 serde_json::json!("hunter2"),
                 serde_json::json!(["hunter2"]),
