@@ -1803,7 +1803,7 @@ fn execute_mac_tool(
             // Only a scaled image needs it, and a busy Mac can take seconds to answer.
             let guest_size = options.max_width.and_then(|_| {
                 let snap = services.backend.ui_snapshot(vm_id, "plain", None).ok()?;
-                guest_screen_size_from_snapshot(&snap)
+                screen_size(&snap)
             });
             let frame = services.backend.capture_frame(vm_id)?;
             let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
