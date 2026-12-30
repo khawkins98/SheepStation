@@ -996,7 +996,7 @@ bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags, bool 
 		return true;
 	}
 
-	const uint32_t most = limit < NS_GA_READ_MAX_ENTRIES ? limit : NS_GA_READ_MAX_ENTRIES;
+	const uint32_t most = std::min<uint32_t>(limit, NS_GA_READ_MAX_ENTRIES);
 	uint32_t count = 0;
 	std::string entries;
 	for (size_t at = NS_GA_READ_HEADER_LEN; at < len; ++count) {
