@@ -387,10 +387,12 @@ class GateVerdictBoundaryTests(unittest.TestCase):
         # The client keeps no reply, and the rest of the file uses only what cannot carry one.
         kept = {n.attr for n in ast.walk(client) if isinstance(n, ast.Attribute)
                 and isinstance(n.ctx, ast.Store)}
-        self.assertEqual(kept, {"drop", "serial", "dropped", "server"})
+        # `user_input` is the path of the file that simulates the user's touch.
+        self.assertEqual(kept, {"drop", "serial", "dropped", "server", "user_input"})
         used = {ast.unparse(n) for part in tree.body if part is not client for n in ast.walk(part)
                 if isinstance(n, ast.Attribute) and ast.unparse(n).startswith("mcp.")}
         self.assertLessEqual(used, {"mcp.do", "mcp.close", "mcp.dropped", "mcp.server",
+                                    "mcp.drag_until_interrupted",
                                     "mcp.server.poll", "mcp.server.returncode"})
 
     def test_mcp_live_runner_exception_is_narrow(self):

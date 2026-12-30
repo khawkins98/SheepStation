@@ -88,7 +88,13 @@ struct InputObserver {
 }
 
 impl InputObserver {
-    fn start(runtime: Arc<McpRuntime>, backend: Arc<HeadlessBackend>) -> Self {
+    /// `simulate`: creating this file has the same effect as the engine reporting physical input,
+    /// so a test can interrupt MCP without touching the host's mouse. It is removed when seen.
+    fn start(
+        runtime: Arc<McpRuntime>,
+        backend: Arc<HeadlessBackend>,
+        simulate: Option<PathBuf>,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let rt = runtime.clone();
@@ -100,6 +106,9 @@ impl InputObserver {
                         rpc.set_read_timeout(Some(Duration::from_millis(200)));
                         backend.observing.store(true, Ordering::Release);
                         while !stopping.load(Ordering::Acquire) {
+                            if simulate.as_ref().is_some_and(|f| std::fs::remove_file(f).is_ok()) {
+                                rt.on_user_input(&backend.vm_id, Some("User input simulated"));
+                            }
                             match rpc.read_event_or_timeout() {
                                 Ok(Some(ConsoleEvent::UserInputObserved { .. })) => {
                                     rt.on_user_input(&backend.vm_id, Some("User input observed"));
@@ -378,6 +387,7 @@ fn print_usage() {
            --launch <exe>          Optional child executable spawned with NS_CONSOLE_OWNER_PID=<self>\n\
            --launch-arg <arg>      Repeatable argument passed to --launch child\n\
            --arm-agent             Pass NS_GUEST_AGENT_ARM=1 and fresh 32-hex nonce to --launch child\n\
+           --user-input-file <path> Creating this file acts as physical user input (tests)\n\
            --socket                Listen on <mcp-dir>/mcp.sock instead of stdio JSON-RPC\n\
            --allow-all             Pre-grant all v1 capabilities for headless CI session\n"
     );
@@ -391,6 +401,7 @@ fn run() -> Result<(), String> {
     let mut launch_exe: Option<String> = None;
     let mut launch_args: Vec<String> = Vec::new();
     let mut arm_agent = false;
+    let mut user_input_file: Option<PathBuf> = None;
     let mut socket_mode = false;
     let mut allow_all = false;
 
@@ -436,6 +447,12 @@ fn run() -> Result<(), String> {
                 );
             }
             "--arm-agent" => arm_agent = true,
+            "--user-input-file" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| "--user-input-file requires a path".to_string())?;
+                user_input_file = Some(PathBuf::from(v));
+            }
             "--socket" => socket_mode = true,
             "--allow-all" => allow_all = true,
             other => return Err(format!("Unknown argument: {other}")),
@@ -497,7 +514,7 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let observer = InputObserver::start(runtime.clone(), backend.clone());
+    let observer = InputObserver::start(runtime.clone(), backend.clone(), user_input_file);
     if socket_mode {
         runtime.sync_listener(true)?;
         let (_, sock_path) = runtime.endpoint_info()?;
@@ -708,7 +725,7 @@ mod tests {
             observing: AtomicBool::new(false),
         });
         assert!(backend.require_observer().is_err());
-        let observer = InputObserver::start(runtime.clone(), backend.clone());
+        let observer = InputObserver::start(runtime.clone(), backend.clone(), None);
         listener.set_nonblocking(true).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut peer = loop {
