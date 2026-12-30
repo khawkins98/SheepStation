@@ -125,6 +125,19 @@ class FormatVersionCheckTests(unittest.TestCase):
             errs = cfv.validate_fixtures(root)
             self.assertTrue(any("sheeppkg-trust-v1.json" in e for e in errs), errs)
 
+            # Corrupt Upgrade Disc catalog fixture (bad schema, bad OS version)
+            ud_path = root / cfv.FIXTURES_REL_DIR / "upgrade-disc-v1.json"
+            ud_orig = json.loads(ud_path.read_text(encoding="utf-8"))
+            ud_bad_schema = dict(ud_orig, schema="sheepstation-upgrade-disc/99")
+            ud_path.write_text(json.dumps(ud_bad_schema), encoding="utf-8")
+            errs = cfv.validate_fixtures(root)
+            self.assertTrue(any("upgrade-disc-v1.json" in e for e in errs), errs)
+
+            ud_bad_os = dict(ud_orig, target_os_version="8.6")
+            ud_path.write_text(json.dumps(ud_bad_os), encoding="utf-8")
+            errs = cfv.validate_fixtures(root)
+            self.assertTrue(any("upgrade-disc-v1.json" in e for e in errs), errs)
+
     def test_version_drift_without_doc_updates_fails(self):
         mutations = (
             (
@@ -234,6 +247,12 @@ class FormatVersionCheckTests(unittest.TestCase):
                 'pub const SHEEPPKG_TRUST_STORE_SCHEMA: &str = "sheepstation-sheeppkg-trust/1";',
                 'pub const SHEEPPKG_TRUST_STORE_SCHEMA: &str = "sheepstation-sheeppkg-trust/2";',
                 "sheeppkg_trust_store_schema_rs",
+            ),
+            (
+                "SheepStation/core/src/sheeppkg_v2.rs",
+                'pub const UPGRADE_DISC_SCHEMA: &str = "sheepstation-upgrade-disc/1";',
+                'pub const UPGRADE_DISC_SCHEMA: &str = "sheepstation-upgrade-disc/2";',
+                "upgrade_disc_schema_rs",
             ),
             (
                 "SheepShaver/src/extfs.cpp",
