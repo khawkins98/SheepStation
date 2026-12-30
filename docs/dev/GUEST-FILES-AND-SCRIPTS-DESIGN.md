@@ -1,9 +1,8 @@
-# Guest files and AppleScript for MCP (#353, Stage 0)
+# Guest files and AppleScript for MCP (#353)
 
-> **Proposed: not approved.** Nothing below is built, except the
-> [capability report](GUEST-AGENT-DESIGN.md#capability-report-353), which gives no new power.
-> The rules in [GUEST-AGENT-DESIGN.md](GUEST-AGENT-DESIGN.md) still apply: no AppleScript and no file
-> transfer. [Edits after approval](#edits-after-approval) lists what would change.
+> **Decisions 1 to 5 approved on 2026-12-30.** Stages 1 and 2 (messages and cancel, then reading) are
+> being built. Scripts (Stage 3) and creating files (Stage 4) are not built, and each waits for its own
+> review. Decision 6 is provisional; 7 and 8 are open. See [Decisions](#decisions).
 
 An AI client can see and drive Mac OS 9 but cannot read a file in it or run a script. This adds both
 through the one Guest Agent channel, with three new permissions and three new MCP tools.
@@ -177,30 +176,33 @@ Offline tests cover part order, limits, cancel in every state, the permission ru
 permissions file and the log contents. `test_gate_verdict_boundaries.py` keeps agent replies out of every
 other test. Comparing a read with its fixture tests the tool and says nothing about the state of the Mac.
 
-## Decisions needed from the maintainer
+## Decisions
 
-1. **Reverse the "no AppleScript, no file transfer" rule?** *Recommend yes*, for these three tools only.
-   Trade-off: much less clicking, but a script has no real sandbox. Declining keeps today's safety.
-2. **Always Allow for the new permissions?** *Recommend no*, session only. Trade-off: one more click per
-   session, but no lasting access and no change to the permissions file.
-3. **How much can be read?** *Recommend every local disk, System Folder included*, with a prompt that says
-   mail and saved passwords may be in there. Trade-off: blocking the System Folder would hide the
-   preferences and extensions that help with troubleshooting, and still leave documents readable.
-4. **Scripts and Shared Folders?** *Recommend refusing while a writable one is mounted.* Trade-off: users
-   who keep one connected must make it read-only or remove it first.
-5. **Ask for each script, showing its text?** *Recommend no*, one permission per session. Trade-off: showing
-   it is safer, but people stop reading after a few, and it makes unattended work impossible.
-6. **Paths in the audit log?** *Recommend yes*, as `agent_open` does now. Trade-off: you can see what was
-   read, but file names can be private.
-7. **Run scripts inside the agent, or in a separate helper app?** *Recommend inside*, if the memory
-   measurement allows. Trade-off: a helper would keep the agent alive after a script crash, but in Mac OS 9
-   a crash often takes everything down anyway, and it is one more thing to install.
-8. **Is Stage 4 wanted?** *Recommend deciding after Stage 3.* Scripts can already write small files, so it
-   may not be worth its review.
+Approved on 2026-12-30:
+
+1. **Reverse the "no AppleScript, no file transfer" rule**, for these three tools only. A script has no
+   real sandbox.
+2. **No Always Allow for the new permissions.** Session only, refused in the backend too.
+3. **Reading covers every local HFS and HFS Plus disk, System Folder included.** The prompt warns that
+   mail and saved passwords may be in there. Blocking the System Folder would hide the preferences and
+   extensions that help with troubleshooting, and still leave documents readable.
+4. **Scripts are refused while a writable shared folder is mounted**, and adding one is refused while a
+   script runs.
+5. **One permission per session, no approval for each script.** People stop reading after a few, and it
+   would make unattended work impossible.
+
+Not answered:
+
+6. **Paths in the audit log.** Provisional: logged, as `agent_open` does. You can see what was read, but
+   file names can be private.
+7. **Run scripts inside the agent, or in a separate helper app?** Recommended: inside, if the memory
+   measurement allows. A helper would keep the agent alive after a script crash, but in Mac OS 9 a crash
+   often takes everything down anyway, and it is one more thing to install.
+8. **Is Stage 4 wanted?** Recommended: decide after Stage 3. Scripts can already write small files.
 
 ## Edits after approval
 
-Only the parts approved. Until then these texts stay as they are.
+Each edit is made when the part it describes ships. Until then the text stays as it is.
 
 | File | Edit |
 |---|---|

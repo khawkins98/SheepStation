@@ -3,7 +3,7 @@
 > **Status** The original four-verb design (#158) is implemented (#159).
 > The [selection experiment](FINDER-SELECTION-SPIKE.md) adds an optional
 > diagnostic extension (#289). Standard Guest Tools retain four verbs.
-> A [proposal for guest files and AppleScript](GUEST-FILES-AND-SCRIPTS-DESIGN.md) (#353) is not approved.
+> [Guest files and AppleScript](GUEST-FILES-AND-SCRIPTS-DESIGN.md) (#353) extends it, in stages.
 > **Parent epic:** `#154` (guest-driving API) under `#98`.
 > **Product target:** Universal Mac OS 9.2.2 with `v02.28` ROM on Coherent Memory (`NS_M18_XLATE=1`).
 
@@ -268,6 +268,10 @@ With each poll the agent says which verbs it has, in `D3`:
   in `get_vm_status` with `include: ["guest_agent"]`.
 
 This is the agent's own word, like its replies. It is never a gate verdict.
+
+Seen in a live Mac OS 9.2.2 guest on 2026-12-30: `get_vm_status` said `absent`, then `outdated` with the
+RC4 agent, whose four verbs still worked, then `current` after **Setup Agent > Update**. The new agent
+under a released RC4 app has not been tried; only RC4's engine source was tested, offline.
 
 ### Optional Finder selection diagnostics (#289)
 
