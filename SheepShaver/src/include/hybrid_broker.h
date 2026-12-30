@@ -218,6 +218,7 @@ public:
 	int32_t worker_pid_for_test(uint32_t session_id, uint32_t session_gen) const;
 	uint32_t max_upload_bytes() const { return max_upload_bytes_; }
 	uint32_t current_boot_epoch() const;
+	std::string resolve_worker_sb() const;
 
 /* Parsed SHSG v1 publisher signature block. */
 struct HybridParsedSignature {
@@ -228,7 +229,10 @@ struct HybridParsedSignature {
 	std::vector<uint8_t> der_sig;
 };
 
-/* Static helpers reused by tests */
+	/* Static helpers reused by tests */
+	static std::string resolve_worker_sb_for_dir(const std::string &override_path,
+	                                             const char *env_val,
+	                                             const std::string &exec_dir);
 	static uint32_t parse_max_upload_bytes_env(const char *env_val);
 	static uint32_t parse_manifest_02(const uint8_t manifest[220], HybridParsedManifest &out);
 	static uint32_t parse_shsg_v1(const uint8_t *buf, size_t len, HybridParsedSignature &out);
@@ -265,7 +269,6 @@ private:
 	struct Session;
 	uint32_t resolve_upload_cap(uint32_t explicit_cap);
 	std::string resolve_worker_bin() const;
-	std::string resolve_worker_sb() const;
 	std::shared_ptr<Session> find_session_locked(uint32_t session_id, uint32_t session_gen) const;
 	void teardown_session(const std::shared_ptr<Session> &s, bool emit_closed_evt);
 	void run_session_worker(std::shared_ptr<Session> s, std::vector<uint8_t> wasm_bytes);
