@@ -28,7 +28,9 @@ static MachineConfig g_config = {
 	true, {false, MACHINE_SWITCH_DEFAULT, "default"},
 	false, false, false, false, false, false, false, false, false, false,
 	false, true, true, false,
-	"", "", "", ""
+	"", "", "", "",
+	false, "",
+	false, kMachineExperimentalTauDefaultTempC
 };
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
 static bool g_config_initialized = false;
@@ -1226,8 +1228,54 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	                         lookup_env(inputs, "NS_GUEST_AGENT_NONCE"),
 	                         &config.guest_agent_armed,
 	                         config.guest_agent_nonce);
+	const char *tau_warning = NULL;
+	config.experimental_tau = MachineExperimentalTauParse(
+	    lookup_env(inputs, "NS_EXPERIMENTAL_TAU"), &tau_warning);
+	if (warning && *warning == NULL && tau_warning != NULL)
+		*warning = tau_warning;
+	const char *tau_temp_warning = NULL;
+	config.experimental_tau_temp_c = MachineExperimentalTauTempParse(
+	    lookup_env(inputs, "NS_EXPERIMENTAL_TAU_TEMP_C"), &tau_temp_warning);
+	if (warning && *warning == NULL && tau_temp_warning != NULL)
+		*warning = tau_temp_warning;
 
 	return config;
+}
+
+bool MachineExperimentalTauParse(const char *env_value, const char **warning)
+{
+	if (warning)
+		*warning = NULL;
+	if (env_value == NULL || *env_value == '\0')
+		return false;
+	if (strcmp(env_value, "1") == 0)
+		return true;
+	if (MachineEnvValueIsOff(env_value))
+		return false;
+	if (warning)
+		*warning = "NS_EXPERIMENTAL_TAU has an unknown value (expected 0|1|off) - forcing off";
+	return false;
+}
+
+uint8_t MachineExperimentalTauTempParse(const char *env_value, const char **warning)
+{
+	if (warning)
+		*warning = NULL;
+	if (env_value == NULL || *env_value == '\0')
+		return kMachineExperimentalTauDefaultTempC;
+	if (env_value[0] < '0' || env_value[0] > '9') {
+		if (warning)
+			*warning = "NS_EXPERIMENTAL_TAU_TEMP_C has an invalid value (expected 0..127 C) - using default 45";
+		return kMachineExperimentalTauDefaultTempC;
+	}
+	char *end = NULL;
+	const unsigned long v = strtoul(env_value, &end, 10);
+	if (!end || *end != '\0' || v > kMachineExperimentalTauMaxTempC) {
+		if (warning)
+			*warning = "NS_EXPERIMENTAL_TAU_TEMP_C has an invalid value (expected 0..127 C) - using default 45";
+		return kMachineExperimentalTauDefaultTempC;
+	}
+	return (uint8_t)v;
 }
 
 void MachineGuestAgentResolve(const char *env_arm,
@@ -1316,6 +1364,9 @@ void MachineConfigInit(void)
 		        "(ati_probe=0)\n",
 		        g_config.sheepstation_display ? "SheepStation,Display" : "standard",
 		        MachineSheepStationDisplayAccelName(g_config.sheepstation_display_accel));
+	if (g_config.experimental_tau)
+		fprintf(stderr, "[TAU] experimental MPC7400 TAU enabled (synthetic temp=%uC)\n",
+		        (unsigned)g_config.experimental_tau_temp_c);
 }
 #endif
 
@@ -1358,4 +1409,28 @@ bool MachineGuestAgentArmed(void)
 const char *MachineGuestAgentNonce(void)
 {
 	return g_config.guest_agent_nonce;
+}
+
+bool MachineExperimentalTauEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineExperimentalTauParse(getenv("NS_EXPERIMENTAL_TAU"), NULL);
+#else
+	// ss_snapshot_prepare_restore_early() runs before PrefsInit()/MachineConfigInit().
+	// Once MachineConfigInit() completes, return the resolved immutable config.
+	if (g_config_initialized)
+		return g_config.experimental_tau;
+	return MachineExperimentalTauParse(getenv("NS_EXPERIMENTAL_TAU"), NULL);
+#endif
+}
+
+uint8_t MachineExperimentalTauTempC(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineExperimentalTauTempParse(getenv("NS_EXPERIMENTAL_TAU_TEMP_C"), NULL);
+#else
+	if (g_config_initialized)
+		return g_config.experimental_tau_temp_c;
+	return MachineExperimentalTauTempParse(getenv("NS_EXPERIMENTAL_TAU_TEMP_C"), NULL);
+#endif
 }

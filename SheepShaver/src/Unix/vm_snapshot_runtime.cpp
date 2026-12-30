@@ -1267,6 +1267,8 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail(reason);
 	if (OpenGLSpikeEnabled())
 		return fail("Hosted OpenGL is enabled. Turn it off before saving a session.");
+	if (MachineExperimentalTauEnabled())
+		return fail("Experimental PowerPC 7400 TAU is enabled. Turn it off before saving a session.");
 #endif
 	const bool resync_rtc = (clock_policy_mode & 1) != 0;
 	const bool keep_quiesced = (clock_policy_mode & 2) != 0;
@@ -1704,6 +1706,11 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 		fflush(stderr);
 		return false;
 	}
+	if (MachineExperimentalTauEnabled()) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Experimental PowerPC 7400 TAU is enabled. Turn it off before restoring a session.\n");
+		fflush(stderr);
+		return false;
+	}
 #endif
 
 	g_restore.restore_start = std::chrono::steady_clock::now();
@@ -1858,6 +1865,13 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 {
 	if (!g_cfg.restoring)
 		return true;
+#if EMULATED_PPC
+	if (MachineExperimentalTauEnabled()) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Experimental PowerPC 7400 TAU is enabled. Turn it off before restoring a session.\n");
+		fflush(stderr);
+		return false;
+	}
+#endif
 	if (!g_restore.loaded) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=bundle not loaded\n");
 		fflush(stderr);

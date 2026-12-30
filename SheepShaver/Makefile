@@ -1290,13 +1290,19 @@ test-xer-compare: build-ss
 
 # test-hid0-model (#2927): HID0 read-back VALUES in both engines plus the NS_HID0_MODEL=0
 # control. run.sh's equivalence table cannot see this: both engines bridge HID0 to one handler.
-test-jit: test-hid0-model
+test-jit: test-hid0-model test-tau
 
 .PHONY: test-hid0-model
 test-hid0-model: build-ss
 	@echo ""
 	@echo "=== HID0 stored-state lane (#2927) ==="
 	@bash jit-test/run-hid0.sh
+
+.PHONY: test-tau
+test-tau: build-ss
+	@echo ""
+	@echo "=== MPC7400 TAU lane (#323) ==="
+	@python3 jit-test/run-tau.py
 
 # test-exc-vectors: the Wave-2 W2-1 deliverability lane (H1–H5) — real
 # mtmsr/rfi EE edges driving real DEC deliveries + the sc class, harness-only

@@ -75,6 +75,8 @@ extern "C" void ns_jit_exit_census_xlate_slow_dump(void);
 #include "wp4_ext_trial.h"
 #include "ns_wp3.h"
 extern uint32 PVR; // Actual model returned by mfspr PVR (main_unix.cpp).
+extern int64 CPUClockSpeed; // Processor clock speed Hz (main_unix.cpp).
+extern int64 TimebaseSpeed; // Timebase clock speed Hz (main_unix.cpp).
 extern "C" int ns_ui_snapshot_mailbox_pending(void);
 extern "C" void ns_ui_snapshot_mailbox_service(void);
 extern "C" uint32_t ns_xlate_hle_scope_enter(uint32_t trapping_msr);
@@ -5704,7 +5706,19 @@ void powerpc_cpu::init_registers()
 	// before the guest's first write is unchanged. Not a claim about Apple firmware's hand-off.
 	regs().hid0 = 0;
 #ifdef SHEEPSHAVER
+	tau_reset();
 	ns_m18_2337_history_init();
+#else
+	regs().thrm1 = 0;
+	regs().thrm2 = 0;
+	regs().thrm3 = 0;
+	regs().tau_pad0 = 0;
+	regs().tau_sample_start_tb[0] = 0;
+	regs().tau_sample_start_tb[1] = 0;
+	regs().tau_sample_armed[0] = 0;
+	regs().tau_sample_armed[1] = 0;
+	regs().tau_irq_pending = 0;
+	memset(regs().tau_pad1, 0, sizeof(regs().tau_pad1));
 #endif
 }
 
@@ -7466,6 +7480,199 @@ void powerpc_cpu::present_exact_msr_irq()
 	spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);
 	ns_wp3_line_witness::line_post("msr-handle", execute_depth);
 }
+
+// --- #323: Experimental MPC7400 Thermal Assist Unit (TAU), default OFF ---
+// References: MPC7400 RISC Microprocessor User's Manual (MPC7400UM):
+//   - Section 2.1.5.4 (Tables 2-12..2-14): THRM1 (SPR 1020), THRM2 (SPR 1021),
+//     THRM3 (SPR 1022) bit definitions (TIN, TIV, THRESHOLD, TID, TIE, V, SITV, E).
+//   - Section 4.5.16: Thermal Management Interrupt (vector 0x01700, IP prefix).
+//   - Section 10.5.1-10.5.2: TAU operation, SITV settling interval, and TIV/TIN
+//     latching/clearing on mtspr THRMn / mtspr THRM3.
+static inline uint64 tau_now_tb_ticks(void)
+{
+	if (VirtClockReady(&g_virt_clock))
+		return VirtClockRawTB(&g_virt_clock);
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const uint64 ns = (uint64)ts.tv_sec * 1000000000ull + (uint64)ts.tv_nsec;
+	const uint64 tb_hz = (TimebaseSpeed > 0) ? (uint64)TimebaseSpeed : 25000000ull;
+	return (uint64)(((unsigned __int128)ns * tb_hz) / 1000000000ull);
+}
+
+static inline uint64 tau_interval_tb_ticks(uint32 thrm3)
+{
+	const uint32 sitv = (thrm3 & powerpc_registers::TAU_THRM3_SITV_MASK) >>
+	                    powerpc_registers::TAU_THRM3_SITV_SHIFT;
+	if (sitv == 0u)
+		return 0ull;
+	// MPC7400UM Section 10.5.1/10.5.2: SITV counts processor clock cycles;
+	// convert to guest timebase ticks (ceiling so any nonzero SITV >= 1 TB tick).
+	const uint64 tb_hz = VirtClockReady(&g_virt_clock)
+		? (uint64)g_virt_clock.tb_freq_hz
+		: (TimebaseSpeed > 0 ? (uint64)TimebaseSpeed : 25000000ull);
+	const uint64 cpu_hz = (CPUClockSpeed > 0) ? (uint64)CPUClockSpeed : (tb_hz * 36ull);
+	return ((uint64)sitv * tb_hz + cpu_hz - 1ull) / cpu_hz;
+}
+
+static inline bool tau_compare_temp(uint32 thrm_val, uint8 temp_c)
+{
+	const uint32 threshold = (thrm_val & powerpc_registers::TAU_THRM_THRESH_MASK) >>
+	                         powerpc_registers::TAU_THRM_THRESH_SHIFT;
+	// MPC7400UM Section 2.1.5.4 & 10.5.1:
+	//   TID == 0: TIN set when sensor output > threshold
+	//   TID == 1: TIN set when sensor output < threshold
+	if (thrm_val & powerpc_registers::TAU_THRM_TID)
+		return (uint32)temp_c < threshold;
+	return (uint32)temp_c > threshold;
+}
+
+void powerpc_cpu::tau_reset()
+{
+	regs().thrm1 = 0;
+	regs().thrm2 = 0;
+	regs().thrm3 = 0;
+	regs().tau_pad0 = 0;
+	regs().tau_sample_start_tb[0] = 0;
+	regs().tau_sample_start_tb[1] = 0;
+	regs().tau_sample_armed[0] = 0;
+	regs().tau_sample_armed[1] = 0;
+	regs().tau_irq_pending = 0;
+	memset(regs().tau_pad1, 0, sizeof(regs().tau_pad1));
+}
+
+void powerpc_cpu::tau_update()
+{
+	const MachineConfig &cfg = CurrentMachineConfig();
+	if (!cfg.experimental_tau)
+		return;
+	const uint32 thrm3 = regs().thrm3;
+	if ((thrm3 & powerpc_registers::TAU_THRM3_E) == 0u) {
+		regs().thrm1 &= ~(powerpc_registers::TAU_THRM_TIN | powerpc_registers::TAU_THRM_TIV);
+		regs().thrm2 &= ~(powerpc_registers::TAU_THRM_TIN | powerpc_registers::TAU_THRM_TIV);
+		regs().tau_sample_armed[0] = 0;
+		regs().tau_sample_armed[1] = 0;
+		regs().tau_irq_pending = 0;
+		return;
+	}
+	const bool any_armed = (regs().tau_sample_armed[0] != 0u) || (regs().tau_sample_armed[1] != 0u);
+	if (any_armed) {
+		const uint64 now_tb = tau_now_tb_ticks();
+		const uint64 interval_tb = tau_interval_tb_ticks(thrm3);
+		const uint8 temp_c = cfg.experimental_tau_temp_c;
+		uint32 *ch[2] = { &regs().thrm1, &regs().thrm2 };
+		for (int i = 0; i < 2; i++) {
+			if ((*ch[i] & powerpc_registers::TAU_THRM_V) == 0u) {
+				*ch[i] &= ~(powerpc_registers::TAU_THRM_TIN | powerpc_registers::TAU_THRM_TIV);
+				regs().tau_sample_armed[i] = 0;
+				continue;
+			}
+			if (regs().tau_sample_armed[i] &&
+			    (uint64)(now_tb - regs().tau_sample_start_tb[i]) >= interval_tb) {
+				regs().tau_sample_armed[i] = 0;
+				*ch[i] |= powerpc_registers::TAU_THRM_TIV;
+				if (tau_compare_temp(*ch[i], temp_c))
+					*ch[i] |= powerpc_registers::TAU_THRM_TIN;
+				else
+					*ch[i] &= ~powerpc_registers::TAU_THRM_TIN;
+			}
+		}
+	}
+	const uint32 irq_bits = powerpc_registers::TAU_THRM_V |
+	                        powerpc_registers::TAU_THRM_TIE |
+	                        powerpc_registers::TAU_THRM_TIV |
+	                        powerpc_registers::TAU_THRM_TIN;
+	const bool irq_now = ((regs().thrm1 & irq_bits) == irq_bits) ||
+	                     ((regs().thrm2 & irq_bits) == irq_bits);
+	const bool was_pending = (regs().tau_irq_pending != 0u);
+	regs().tau_irq_pending = irq_now ? 1u : 0u;
+	if (irq_now && !was_pending &&
+	    MachineProfileIsNewWorld() &&
+	    execute_depth == 1 &&
+	    (regs().msr & 0x8000u) != 0u) {
+		spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);
+	}
+}
+
+uint32 powerpc_cpu::tau_read_thrm(int idx)
+{
+	tau_update();
+	return (idx == 0) ? regs().thrm1 : regs().thrm2;
+}
+
+void powerpc_cpu::tau_write_thrm(int idx, uint32 val)
+{
+	// MPC7400UM Section 10.5.2: mtspr THRMn clears TIV (and TIN) for THRMn
+	// and restarts sampling if THRM3[E] and THRMn[V] are both set.
+	uint32 &reg = (idx == 0) ? regs().thrm1 : regs().thrm2;
+	const uint32 written = val & powerpc_registers::TAU_THRM_RW_MASK;
+	reg = written;
+	if ((regs().thrm3 & powerpc_registers::TAU_THRM3_E) != 0u &&
+	    (written & powerpc_registers::TAU_THRM_V) != 0u) {
+		regs().tau_sample_start_tb[idx] = tau_now_tb_ticks();
+		regs().tau_sample_armed[idx] = 1u;
+	} else {
+		regs().tau_sample_armed[idx] = 0u;
+	}
+	const uint32 irq_bits = powerpc_registers::TAU_THRM_V |
+	                        powerpc_registers::TAU_THRM_TIE |
+	                        powerpc_registers::TAU_THRM_TIV |
+	                        powerpc_registers::TAU_THRM_TIN;
+	regs().tau_irq_pending = (((regs().thrm1 & irq_bits) == irq_bits) ||
+	                          ((regs().thrm2 & irq_bits) == irq_bits)) ? 1u : 0u;
+}
+
+void powerpc_cpu::tau_write_thrm3(uint32 val)
+{
+	// MPC7400UM Section 10.5.2: mtspr THRM3 clears TIV (and TIN) of BOTH
+	// THRM1 and THRM2 and restarts comparison for valid channels if E == 1.
+	const uint32 written = val & powerpc_registers::TAU_THRM3_RW_MASK;
+	regs().thrm3 = written;
+	regs().thrm1 &= ~(powerpc_registers::TAU_THRM_TIN | powerpc_registers::TAU_THRM_TIV);
+	regs().thrm2 &= ~(powerpc_registers::TAU_THRM_TIN | powerpc_registers::TAU_THRM_TIV);
+	regs().tau_irq_pending = 0u;
+	if ((written & powerpc_registers::TAU_THRM3_E) != 0u) {
+		const bool v1 = (regs().thrm1 & powerpc_registers::TAU_THRM_V) != 0u;
+		const bool v2 = (regs().thrm2 & powerpc_registers::TAU_THRM_V) != 0u;
+		if (v1 || v2) {
+			const uint64 now_tb = tau_now_tb_ticks();
+			if (v1) {
+				regs().tau_sample_start_tb[0] = now_tb;
+				regs().tau_sample_armed[0] = 1u;
+			} else {
+				regs().tau_sample_armed[0] = 0u;
+			}
+			if (v2) {
+				regs().tau_sample_start_tb[1] = now_tb;
+				regs().tau_sample_armed[1] = 1u;
+			} else {
+				regs().tau_sample_armed[1] = 0u;
+			}
+			return;
+		}
+	}
+	regs().tau_sample_armed[0] = 0u;
+	regs().tau_sample_armed[1] = 0u;
+}
+
+bool powerpc_cpu::tau_async_pending()
+{
+	if (!CurrentMachineConfig().experimental_tau)
+		return false;
+	tau_update();
+	return regs().tau_irq_pending != 0u;
+}
+
+void powerpc_cpu::deliver_thermal_interrupt()
+{
+	// MPC7400UM Section 4.5.16: Thermal Management Interrupt enters vector 0x01700
+	// (or 0xFFF01700 when MSR[IP]=1) with SRR0 = next instruction PC, SRR1 = masked
+	// MSR, and handler MSR = interrupted MSR & ~EXC_MSR_CLEAR_MASK (LE <- ILE).
+	ExcEntryTable table = {};
+	table.interrupt_entry = ((regs().msr & 0x40u) ? 0xFFF00000u : 0x00000000u) + 0x01700u;
+	const ExcTransition t = ExcEnter(pc(), regs().msr, EXC_DECREMENTER, &table);
+	NS_EXC_RING_HINT(0x1700u);
+	apply_exception_entry(ExcEntryPlan(t), "HOST_THERMAL", "tau_0x1700");
+}
 #endif
 
 /* Fast-path guard before calling check_spcflags(): SPCFLAG_JIT_EXEC_RETURN stays
@@ -7482,6 +7689,9 @@ inline bool powerpc_cpu::spcflags_needs_check() const
 {
 	const uint32 flags = spcflags().get();
 	return !((flags & ~(uint32)SPCFLAG_JIT_EXEC_RETURN) == 0 &&
+#ifdef SHEEPSHAVER
+	         !regs().tau_needs_poll(regs().msr, execute_depth) &&
+#endif
 	         s_exec_depth_receipt <= 0
 #if defined(SHEEPSHAVER) && defined(USE_SDL_VIDEO) && defined(USE_SDL3)
 	         && g_video_host_pump_active == 0
@@ -7688,6 +7898,17 @@ bool powerpc_cpu::check_spcflags()
 		return false;
 	}
 #ifdef SHEEPSHAVER
+	if (__builtin_expect(CurrentMachineConfig().experimental_tau, 0)) {
+		tau_update();
+		if (MachineProfileIsNewWorld() &&
+		    regs().tau_irq_pending &&
+		    execute_depth == 1 &&
+		    (regs().msr & 0x8000u) != 0u &&
+		    !spcflags().test(SPCFLAG_CPU_HANDLE_INTERRUPT) &&
+		    !spcflags().test(SPCFLAG_CPU_TRIGGER_INTERRUPT)) {
+			spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);
+		}
+	}
 	if (spcflags().test(SPCFLAG_CPU_HANDLE_INTERRUPT)) {
 		/* #1938 Stage A (NS_DETLOG, default off): this is the CONSUMING poll -- the one
 		 * point where a pending interrupt meets a guest instruction boundary.  Host threads
@@ -7867,6 +8088,13 @@ bool powerpc_cpu::check_spcflags()
 			 * DEFER_DEPTH) keep today's single legacy fall-through. Paravirtual
 			 * path byte-identical (outer profile gate). */
 			if (spcflags().test(SPCFLAG_CPU_HANDLE_INTERRUPT)) {
+				return true;
+			}
+			if (__builtin_expect(CurrentMachineConfig().experimental_tau, 0) &&
+			    regs().tau_irq_pending &&
+			    execute_depth == 1 &&
+			    (regs().msr & 0x8000u) != 0u) {
+				deliver_thermal_interrupt();
 				return true;
 			}
 		}
@@ -14040,7 +14268,7 @@ void powerpc_cpu::execute(uint32 entry)
 	 * passes, not extra deliveries (by reading, not counted; installed host work
 	 * stayed within run-to-run spread, #3116). */
 	if (execute_depth == 1 &&
-	    MachineProfileIsNewWorld() && ExcAsyncPending()) {
+	    MachineProfileIsNewWorld() && (ExcAsyncPending() || tau_async_pending())) {
 		trigger_interrupt();
 		ns_wp3_line_witness::line_post("depth-trigger", execute_depth);
 	}

@@ -276,3 +276,39 @@ immutable executable ownership and a bounded dependency reducer; see the
 [validation record](PPC-DIFFERENTIAL-VALIDATION.md) for audited corpus,
 dependency-control and replay identities.
 It does not certify canonical IJIT, runtime, FP/VMX or OS execution.
+
+## Experimental MPC7400 TAU lane (`test-tau`)
+
+`SheepShaver/jit-test/run-tau.py` (`make -C SheepShaver test-tau`, included in
+`make test-jit`) verifies the default-OFF experimental PowerPC 7400 Thermal
+Assist Unit (TAU) model (`#323`) derived from the MPC7400 RISC Microprocessor
+User's Manual (Sections 2.1.5.4, 4.5.16, 10.5.1, and 10.5.2):
+
+- **Switch & synthetic temperature:** `NS_EXPERIMENTAL_TAU=1` enables `THRM1`
+  (SPR 1020), `THRM2` (SPR 1021), and `THRM3` (SPR 1022); when unset or `0`
+  (ordinary `faithful` and `enhanced` profiles), reads return `0` and writes are
+  dropped (`ns_ct_spr`). `NS_EXPERIMENTAL_TAU_TEMP_C` (default `45`, range
+  `0..127`) sets the synthetic die temperature in degrees C. Both controls are
+  resolved once in `MachineConfigResolve` / `MachineConfigInit` and stored in
+  `MachineConfig` (per-instruction SPR handlers never call `getenv()`).
+- **Comparison polarity & guest-time polling:** `TID=0` sets `TIN=1` when
+  `temp > threshold`; `TID=1` sets `TIN=1` when `temp < threshold`; equality
+  yields `TIN=0` in both directions. `TIV` becomes `1` only after `SITV`
+  processor cycles converted to guest timebase ticks (`VirtClockRawTB`) elapse
+  while `THRM3[E]=1` and `THRMn[V]=1`. `mtspr THRMn` clears `TIV`/`TIN` on
+  `THRMn`; `mtspr THRM3` clears `TIV`/`TIN` on both `THRM1` and `THRM2`.
+- **Interrupt lifecycle & single model:** When `THRM3[E]=1`, `THRMn[V]=1`,
+  `THRMn[TIE]=1`, `THRMn[TIV]=1`, and `THRMn[TIN]=1`, thermal IRQ state latches
+  and enters `0x01700` (`0xFFF01700` if `MSR[IP]=1`) once `MSR[EE]=1` and
+  `execute_depth == 1`. `ppc-jit-alu.cpp` delegates SPRs `1020..1022` via
+  `FALLBACK->inline-interp` to the single interpreter model in
+  `ppc-execute.cpp`.
+- **Reset & snapshot refusal:** `powerpc_cpu::init_registers()` /
+  `tau_reset()` zeroes all per-CPU TAU state. When `NS_EXPERIMENTAL_TAU=1`,
+  `vm_snapshot_runtime.cpp` refuses both snapshot save/suspend and restore
+  before creating or modifying any storage directory or bundle files.
+- **Limitations:** Synthetic temperature only (no host sensor polling), no
+  Core99 device-tree thermal node advertisement, no SMP/CPU 1, and supervisor
+  privilege (`spr & 0x10u`) remains enforced.
+- **Test commands:** `make -C SheepShaver test-tau`,
+  `make -C SheepShaver/src/machine test_machine_profile test_vm_snapshot && ./SheepShaver/src/machine/test_machine_profile && ./SheepShaver/src/machine/test_vm_snapshot`.
