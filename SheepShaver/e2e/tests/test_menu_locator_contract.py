@@ -212,8 +212,8 @@ def test_a_missing_or_stale_build_is_refused(monkeypatch, tmp_path):
         built()
 
 
-def test_an_unusable_library_is_noticed_before_the_mouse_moves(monkeypatch, tmp_path):
-    from test_menus import _menu_snapshot, _MenuFakeVnc
+def test_an_unusable_library_is_noticed_before_a_button_is_pressed(monkeypatch, tmp_path):
+    from test_menus import _menu_snapshot, _MenuFakeVnc, _popup_snapshot
 
     monkeypatch.setenv(shared_driver.ENV, str(tmp_path / "absent.dylib"))
     snap, vnc = _menu_snapshot(), _MenuFakeVnc()
@@ -221,6 +221,8 @@ def test_an_unusable_library_is_noticed_before_the_mouse_moves(monkeypatch, tmp_
         menus.select_menu(vnc, "Special", "Restart", snapshot=snap, allow_shortcut=False)
     with pytest.raises(shared_driver.SharedDriverError):
         menus.select_submenu(vnc, "File", "Label", "Essential", snapshot=snap, allow_shortcut=False)
+    with pytest.raises(shared_driver.SharedDriverError):
+        menus.select_popup(vnc, "Green", snapshot=_popup_snapshot(1))
     assert vnc.events == []
 
 

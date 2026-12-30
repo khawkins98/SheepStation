@@ -255,7 +255,7 @@ Named menu, submenu, and popup selection — **never blind Y-index math**:
   measured in the captured frame, never estimated. `SheepStation/core/src/driver/menu.rs` does it for
   the harness and for MCP. `sse2e/shared_driver.py` loads it from a library that every target using
   the e2e venv builds first; by hand, run `make -C SheepShaver driver-lib` (needs `cargo`). A
-  missing or stale library stops the step as `UNMEASURED` before the mouse moves. To compare another
+  missing or stale library is an error before a button is pressed, and is never reported as a guest failure. To compare another
   build, name it in `NS_SHARED_DRIVER_LIB`.
 - **Generalized popup CDEF driver:** drives classic Popup Menu controls using `Item.rect`,
   `Item.popup` (`PopupInventory`), and visual/readback convergence (replacing per-runner popup

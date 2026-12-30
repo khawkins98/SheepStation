@@ -36,6 +36,7 @@ from . import (
     journey,
     ocr,
     session as session_mod,
+    shared_driver,
     vm_policy,
     waits,
 )
@@ -414,6 +415,7 @@ def run_app_workload(
         session_mod.BootAdmissionError,
         session_mod.HostExclusiveError,
         session_mod.CloneRefused,
+        shared_driver.SharedDriverError,
     ) as exc:
         if not log_recorded:
             with suppress(Exception):

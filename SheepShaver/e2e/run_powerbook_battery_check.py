@@ -41,6 +41,7 @@ from sse2e import (  # noqa: E402
     newworld,
     runner,
     session,
+    shared_driver,
     uidump,
 )
 from sse2e.vnc import Vnc
@@ -562,6 +563,10 @@ def main(argv: list[str] | None = None) -> int:
             _run_desktop(source_disk, work_dir)
         print(f"POWERBOOK-E2E: PASS (mode={args.mode}, artifacts={work_dir})", flush=True)
         return 0
+    except shared_driver.SharedDriverError as exc:
+        failed = True
+        print(f"POWERBOOK-E2E: UNMEASURED ({exc})", file=sys.stderr)
+        return 4
     except Exception as exc:
         failed = True
         print(f"POWERBOOK-E2E: FAIL ({exc}) [artifacts kept at {work_dir}]", file=sys.stderr)

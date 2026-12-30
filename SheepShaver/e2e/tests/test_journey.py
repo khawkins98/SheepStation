@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from sse2e import driver as driver_mod, failure_bundle, guards, journey, ocr, session as session_mod, uidump, waits
+from sse2e import driver as driver_mod, failure_bundle, guards, journey, ocr, session as session_mod
+from sse2e import shared_driver, uidump, waits
 import test_newworld_benchmark as bench_tests
 
 
@@ -298,6 +299,14 @@ def test_journey_runner_handles_guard_trip_ocr_unmeasured_and_step_bundle(tmp_pa
     res_ocr = journey.JourneyRunner().run(spec_ocr, ctx)
     assert res_ocr.verdict == "UNMEASURED"
     assert res_ocr.exit_code == 4
+
+    # A missing driver library is about this checkout, not the guest.
+    def _no_library(_c):
+        raise shared_driver.SharedDriverError("library missing")
+
+    res_lib = journey.JourneyRunner().run(
+        journey.JourneySpec(name="lib", steps=(journey.JourneyStep("menu", _no_library),)), ctx)
+    assert (res_lib.verdict, res_lib.exit_code) == ("UNMEASURED", 4)
 
     # 3. Generic RuntimeError captures a failure bundle via UiDriver.capture_failure
     spec_err = journey.JourneySpec(
