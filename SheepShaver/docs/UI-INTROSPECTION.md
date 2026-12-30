@@ -921,19 +921,23 @@ the Memory Manager relocates handles. Do not use it as a persistent window key; 
 
 ### 8.3 Silent caps and skips
 
-All of these short-change the output **without any error field**, so a short list is
-indistinguishable from a complete one. Assert on the item you want, never on a count.
+Except for window items, these short-change the output **without any error field**, so a short list
+is indistinguishable from a complete one. Assert on the item you want, never on a count.
+
+A window whose `items` stopped early, for either limit below or an unreadable record, carries
+`"itemsIncomplete":true` (#343). MCP refuses to pick a control by name there. The Python harness does
+not look at the flag.
 
 Note the two different failure modes — **truncate** stops partway and keeps what it had;
 **reject** discards the entire collection and emits an empty array. A reject is the more
-confusing one: an over-large dialog reports `"items":[]`, which reads exactly like a dialog with
-no items.
+confusing one: an over-large dialog reports `"items":[]`, and only `itemsIncomplete` tells it from a
+dialog with no items.
 
 | Guard | Behaviour | Where |
 |-------|-----------|-------|
 | Windows walked | **Truncate** past ~256 (`idx > 256`) | `serialize_snapshot` runaway guard |
-| Controls per non-dialog window | **Truncate** after 64 chain nodes *visited* — skipped controls still consume a slot | `serialize_window_controls` |
-| DITL item count > 255 | **Reject** — emits `"items":[]` for that dialog | `serialize_dialog_items` |
+| Controls per non-dialog window | **Truncate** after 255 chain nodes *visited* — skipped controls still consume a slot; sets `itemsIncomplete` | `serialize_window_controls` |
+| DITL item count > 255 | **Reject** — emits `"items":[]` for that dialog; sets `itemsIncomplete` | `serialize_dialog_items` |
 | Menu count > 64 | **Reject** — emits `"menus":[]` for the whole bar | `serialize_menu_bar` |
 | Menu items per menu | **Truncate** past 256 (`k > 255`) | `serialize_menu_bar` |
 | Menu title > 63 chars, or an unreadable `MenuInfo` | **Truncate the whole menu bar** — the walk stops at that menu (handle-anchoring) | `serialize_menu_bar` |

@@ -317,6 +317,15 @@ fn visible_controls(window: &Value) -> impl Iterator<Item = &Value> {
     })
 }
 
+/// The engine stops at 255 controls or at one it cannot read. A name could then match one it left
+/// out, or a control left out could lie over the target.
+fn all_listed(window: &Value) -> Result<(), Refusal> {
+    if window["itemsIncomplete"] == true {
+        return refuse("incomplete", "Not all of the window's controls could be listed");
+    }
+    Ok(())
+}
+
 fn only<'a>(mut found: impl Iterator<Item = &'a Value>) -> Result<&'a Value, Refusal> {
     match (found.next(), found.next()) {
         (Some(one), None) => Ok(one),
@@ -371,6 +380,7 @@ pub fn resolve_control(
     snapshot: &Value, title: &str, window_title: Option<&str>,
 ) -> Result<ControlTarget, Refusal> {
     let window = front_window(snapshot, window_title)?;
+    all_listed(window)?;
     let item = only(visible_controls(window).filter(|i| names_match(name_of(i), title)))?;
     // A pop-up's text is its current choice, and a click would only open and close it.
     if item["type"] == "popupMenu" {
@@ -389,6 +399,7 @@ pub fn resolve_popup(
     snapshot: &Value, choice: &str, current: Option<&str>, window_title: Option<&str>,
 ) -> Result<PopupTarget, Refusal> {
     let window = front_window(snapshot, window_title)?;
+    all_listed(window)?;
     let item = only(visible_controls(window).filter(|i| {
         // Ordinary buttons carry a `popup` record too, with the state "unavailable".
         i["type"] == "popupMenu"
@@ -511,7 +522,8 @@ mod tests {
     fn a_control_without_proof_is_refused() {
         let press = |s: &Value| code(resolve_control(s, "Save", None));
         assert_eq!(press(&dialog(|_| {})), "found");
-        let cases: [(&str, fn(&mut Value)); 12] = [
+        let cases: [(&str, fn(&mut Value)); 13] = [
+            ("incomplete", |s| s["windows"][0]["itemsIncomplete"] = json!(true)),
             ("not-actionable", |s| item(s, "Save")["actionable"] = Value::Null),
             ("not-actionable", |s| item(s, "Save")["enabled"] = json!(false)),
             ("not-actionable", |s| s["windows"][0]["active"] = json!(false)),
