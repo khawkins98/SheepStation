@@ -5636,6 +5636,10 @@ pub(crate) fn spawn_sdl3_event_thread(
         // Nothing else was set up for a run that never connected, and the chrome sync below
         // takes `state.running`, which a failed launch may hold while joining this thread.
         if !ever_connected {
+            // Permission given while it was starting must not wait for the next run. Takes no other lock.
+            if let Some(app_state) = app.try_state::<AppState>() {
+                app_state.mcp.clients.clear_session_grants_for_vm(&vm_id);
+            }
             return;
         }
         if let Some(app_state) = app.try_state::<AppState>() {

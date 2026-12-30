@@ -233,6 +233,20 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             text = (LAUNCHER / rel).read_text(encoding="utf-8")
             self.assertIn(sym, text, f"{rel} missing host-presence guard {sym}")
 
+    def test_agent_refuses_an_ejected_disk_before_touching_it(self):
+        """Seen live: reading a disk that is ejected but still on the desktop stopped the Mac behind a
+        request to insert it. Only the look at the volume list is safe before the check."""
+        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+        body = text[text.index("static OSErr find_local_volume("):]
+        body = body[:body.index("\n}\n")]
+        check = "if (pb.volumeParam.ioVDrvInfo == 0) return volOffLinErr;"
+        self.assertEqual(body.count(check), 1)
+        before, after = body.split(check)
+        self.assertEqual(re.findall(r"\b(?:PB|FS|H)\w+\(", before), ["PBHGetVInfoSync("])
+        self.assertIn("PBHGetVolParmsSync(", after)
+        read = text[text.index("static OSErr handle_read_verb("):]
+        self.assertLess(read.index("find_local_volume("), read.index("FSMakeFSSpec("))
+
     def test_agent_reports_exactly_the_verbs_it_handles(self):
         text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
         optional = re.compile(r"#ifdef (?:NS_FINDER_SELECTION_SPIKE|NS_GUEST_AGENT_TEST_VERB)\n.*?#endif\n", re.S)

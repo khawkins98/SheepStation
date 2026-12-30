@@ -369,6 +369,9 @@ static OSErr find_local_volume(const unsigned char *path, UInt16 name_len, short
          (UInt16)pb.volumeParam.ioVSigWord != kGaSigHFSPlus)) {
         return kGaErrWrongVolume;
     }
+    /* Ejected, but still on the desktop: no drive. Any further call on it makes Mac OS ask for the
+     * disk, and that alert stops the whole Mac. */
+    if (pb.volumeParam.ioVDrvInfo == 0) return volOffLinErr;
     *vref = pb.volumeParam.ioVRefNum;
 
     memset(&pb, 0, sizeof pb);

@@ -2834,7 +2834,7 @@ mod tests {
     #[test]
     fn agent_read_errors_say_what_to_do() {
         for (os_err, reason) in [
-            (-35, "not-found"), (-43, "not-found"), (-120, "not-found"), (-123, "unsupported-disk"),
+            (-35, "not-found"), (-43, "not-found"), (-120, "not-found"), (-123, "unsupported-disk"), (-53, "disk-ejected"),
             (-47, "changed"), (-39, "changed"), (-36, "guest-error"),
         ] {
             let mut mac = reader(move |_| {

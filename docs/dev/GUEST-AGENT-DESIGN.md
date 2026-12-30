@@ -323,7 +323,9 @@ an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build contains a
   (`uint32_t` each), `path_len: uint8_t` and the path in Mac Roman. `limit` counts bytes (16,384 by default,
   65,536 at most) or folder entries (200 at most).
 - **Which disks.** The agent finds the mounted disk with that name, ignoring case. It must have file system ID 0, an HFS
-  or HFS Plus signature and no server address. Otherwise the answer is -123 (`wrgVolTypErr`). The rest of
+  or HFS Plus signature and no server address. Otherwise the answer is -123 (`wrgVolTypErr`). A disk that is
+  ejected but still on the desktop has no drive and gets -53 (`volOffLinErr`): touching it would make
+  Mac OS ask for the disk, and that alert stops the whole Mac. The rest of
   the path is looked up on that disk only.
 - **Reply header (24 bytes).** `kind: uint8_t` (`1` folder, `2` file), `alias: uint8_t`, two zero bytes,
   then `uint32_t` each: type, creator, data size (or the number of items in a folder), resource size, modified.

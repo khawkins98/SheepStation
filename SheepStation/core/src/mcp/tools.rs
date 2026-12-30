@@ -3088,6 +3088,10 @@ fn map_agent_read_reply(mut reply: GuestAgentReply) -> Result<Value, ToolError> 
         let (reason, message) = match os_err {
             Some(-35) => ("not-found", "No disk with that name is mounted"),
             Some(-43 | -120) => ("not-found", "No file or folder at that path"),
+            Some(-53) => (
+                "disk-ejected",
+                "That disk is ejected, although it is still on the desktop. Insert it again to read it",
+            ),
             Some(-123) => (
                 "unsupported-disk",
                 "Only the Mac's own HFS and HFS Plus disks can be read, not Shared Folders, file servers or other formats",
