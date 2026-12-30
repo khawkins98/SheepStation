@@ -90,8 +90,8 @@ pub fn map_region_to_canvas(
     Ok((crop, size))
 }
 
-/// Crop an RGBA/RGB PNG image to `[left, top, right, bottom]` and re-encode as RGBA PNG.
-pub fn crop_png_region(png_bytes: &[u8], crop: [i32; 4]) -> Result<Vec<u8>, String> {
+/// Decode `[left, top, right, bottom]` of an RGBA/RGB PNG image to RGBA pixels.
+pub fn decode_png_region(png_bytes: &[u8], crop: [i32; 4]) -> Result<Vec<u8>, String> {
     let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     let mut reader = decoder
         .read_info()
@@ -130,17 +130,21 @@ pub fn crop_png_region(png_bytes: &[u8], crop: [i32; 4]) -> Result<Vec<u8>, Stri
             }
         }
     }
+    Ok(out_rgba)
+}
+
+pub fn encode_rgba_png(rgba: &[u8], [width, height]: [usize; 2]) -> Result<Vec<u8>, String> {
     let mut encoded = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut encoded, out_w as u32, out_h as u32);
+        let mut encoder = png::Encoder::new(&mut encoded, width as u32, height as u32);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
-            .map_err(|e| format!("PNG crop header error: {e}"))?;
+            .map_err(|e| format!("PNG header error: {e}"))?;
         writer
-            .write_image_data(&out_rgba)
-            .map_err(|e| format!("PNG crop write error: {e}"))?;
+            .write_image_data(rgba)
+            .map_err(|e| format!("PNG write error: {e}"))?;
     }
     Ok(encoded)
 }

@@ -250,6 +250,16 @@ fn holds_typed_input(lowercase_name: &str) -> bool {
         .any(|part| lowercase_name.contains(part))
 }
 
+/// Whether an argument can carry a script or file content. No tool takes one yet; matched loosely
+/// for the same reason as typed input. `since` is a capture's signature, and the pixels of a tiny
+/// region could be guessed from it.
+fn holds_content(lowercase_name: &str) -> bool {
+    lowercase_name == "since"
+        || ["script", "source", "content", "data", "body"]
+            .iter()
+            .any(|part| lowercase_name.contains(part))
+}
+
 /// Summarize the arguments of a tool call. `known_tool` is `None` for a name we do not have.
 ///
 /// A client that gets a typing tool's shape wrong still sends the text, under any name or none.
@@ -310,8 +320,9 @@ fn redact_value(val: &Value, depth: usize) -> Value {
                     || lower.contains("nonce")
                 {
                     out.insert(name, Value::String("<redacted>".to_string()));
-                } else if lower == "text" {
-                    // Never persist typed guest text (e.g. passwords entered via type_text).
+                } else if lower == "text" || holds_content(&lower) {
+                    // Never persist typed guest text (e.g. passwords entered via type_text),
+                    // scripts or file content.
                     let summary = match v {
                         Value::String(s) => format!("<redacted {} chars>", s.chars().count()),
                         _ => "<redacted>".to_string(),
@@ -662,6 +673,27 @@ mod tests {
         // Not keyboard input: still useful in the log.
         let menu = summarize_args(&serde_json::json!({ "item_title": "Open", "button": 1 }));
         assert!(menu.contains("Open") && menu.contains("\"button\":1"), "{menu}");
+    }
+
+    #[test]
+    fn summarize_args_never_records_scripts_or_file_content() {
+        for name in ["script", "source", "content", "data", "body", "Script_Source", "fileData", "since"] {
+            for value in [
+                serde_json::json!("hunter2"),
+                serde_json::json!(["hunter2"]),
+                serde_json::json!({ "inner": "hunter2" }),
+            ] {
+                let args = serde_json::json!({
+                    "vm_id": "mac-1", name: value, "files": [{ "name": "a", name: value }],
+                });
+                // Refused calls are summarised the same way as accepted ones.
+                let summary = summarize_tool_args(Some("agent_open"), &args);
+                assert!(!summary.contains("hunter2"), "{summary}");
+                assert!(summary.contains("mac-1") && summary.contains("<redacted"), "{summary}");
+            }
+        }
+        let summary = summarize_args(&serde_json::json!({ "script": "beep 2" }));
+        assert!(summary.contains("<redacted 6 chars>"), "{summary}");
     }
 
     #[test]
