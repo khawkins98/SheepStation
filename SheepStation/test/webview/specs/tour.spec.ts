@@ -536,21 +536,19 @@ describe("SheepStation surface tour", () => {
       }
       // Nonbootable files exercise only the advanced UI's explicit proceed-anyway path.
       // No profile is created and no guest is launched or accepted by this fixture.
-      await freshClick("[data-wizard-advanced-targets] > summary");
-      await freshClick('[data-action="target-system"][data-target="oldworld"]');
+      await freshClick('[data-action="experience-tier"][data-tier="legacy"]');
       await freshClick('[data-action="wizard-next"]');
       expect(await freshText("#wizard-step-title")).toBe("Macintosh ROM File");
       if (ready) {
         await freshClick('[data-action="wizard-back"]');
-        await freshClick('[data-target="newworld"]');
+        await freshClick('[data-action="experience-tier"][data-tier="os93"]');
         await freshClick('[data-action="target-disk-mode"][data-mode="existing"]');
         await browser.waitUntil(async () => freshEnabled('[data-action="wizard-next"]'));
         await freshClick('[data-action="wizard-next"]');
         await waitShown('[data-action="pick-target-disk"]');
         expect(await $('[data-action="clear-rom-override"]').isExisting()).toBe(false);
         await freshClick('[data-action="wizard-back"]');
-        if (!await $('[data-target="oldworld"]').isDisplayed()) await freshClick("[data-wizard-advanced-targets] > summary");
-        await freshClick('[data-target="oldworld"]');
+        await freshClick('[data-action="experience-tier"][data-tier="legacy"]');
         await freshClick('[data-action="wizard-next"]');
       }
       const rom = path.join(artifacts, "ui-only-invalid.rom");

@@ -871,10 +871,11 @@ describe("SheepStation packaged WebView", () => {
       }
     }, { timeout: 10_000, interval: 100, timeoutMsg: "the wizard never showed step 1 (Select a Setup Method)" });
     await waitForFreshEnabled('button[data-action="wizard-next"]');
-    // #2503: step 1 leads with Mac OS 9.2.2; Old World sits in a closed Advanced fold.
+    // #360: step 0 offers the 3-tier experience selector with SheepStation OS 9.3 preselected.
     await expect($("#wizard-step-title")).toHaveText("Select a Setup Method");
-    await expect($("[data-wizard-advanced-targets]")).not.toHaveAttribute("open");
-    await expect($('button[data-target="newworld"]')).toHaveAttribute("aria-checked", "true");
+    await expect($('button[data-action="experience-tier"][data-tier="os93"]')).toHaveAttribute("aria-checked", "true");
+    await expect($('button[data-action="experience-tier"][data-tier="faithful922"]')).toHaveAttribute("aria-checked", "false");
+    await expect($('button[data-action="experience-tier"][data-tier="legacy"]')).toHaveAttribute("aria-checked", "false");
     // The explicit click still exercises the user's selection path; on an already-selected,
     // ready card it is a no-op, so Next stays enabled.
     await freshClick('button[data-action="target-disk-mode"][data-mode="create"]');
@@ -1041,6 +1042,7 @@ describe("SheepStation packaged WebView", () => {
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
     expect(manifest[0].machine_type).toBe("auto");
+    expect(manifest[0].machine_capability).toBe(guest.release === "922" ? "enhanced" : undefined);
     const createdId = manifest[0].id as string;
     await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
     await focusMacSettings(createdId);

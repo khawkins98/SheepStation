@@ -6484,3 +6484,183 @@ fn newworld_normalization_and_prefs_import_scrub_stale_machine_capability() {
         );
     });
 }
+
+#[test]
+fn create_profile_machine_capability_defaults_and_forces_faithful_on_ineligible() {
+    with_temp_dir(|_lib| {
+        // 1. Omitted machine_capability defaults to None (faithful).
+        let mut req_default = native_nvram_request();
+        req_default.name = "Default Faithful".to_string();
+        req_default.native_nvram = Some(false);
+        req_default.machine_capability = None;
+        let default_mac = create_profile(&req_default).unwrap();
+        assert_eq!(default_mac.machine_capability, None);
+        assert_eq!(crate::machine_capability::effective(&default_mac), "faithful");
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&default_mac.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            None
+        );
+
+        // 2. Explicit "faithful" also normalizes to None (faithful).
+        let mut req_faithful = native_nvram_request();
+        req_faithful.name = "Explicit Faithful".to_string();
+        req_faithful.native_nvram = Some(false);
+        req_faithful.machine_capability = Some("faithful".to_string());
+        let faithful_mac = create_profile(&req_faithful).unwrap();
+        assert_eq!(faithful_mac.machine_capability, None);
+        assert_eq!(crate::machine_capability::effective(&faithful_mac), "faithful");
+
+        // 3. Eligible NewWorld 9.2.2 with "enhanced" persists capability & pref with zero host grants.
+        let mut req_enh = native_nvram_request();
+        req_enh.name = "OS 9.3 Enhanced".to_string();
+        req_enh.native_nvram = Some(false);
+        req_enh.machine_capability = Some("enhanced".to_string());
+        let enh_mac = create_profile(&req_enh).unwrap();
+        assert_eq!(enh_mac.machine_capability.as_deref(), Some("enhanced"));
+        assert_eq!(crate::machine_capability::effective(&enh_mac), "enhanced");
+        assert!(!enh_mac.allow_mcp_automation);
+        assert!(enh_mac.unclassic.is_none());
+        let enh_pf = crate::prefs::load_prefs(&vm_dir_for(&enh_mac.id).join("prefs")).unwrap();
+        assert_eq!(enh_pf.get("machine_capability"), Some("enhanced"));
+        assert_eq!(enh_pf.get("extfs"), Some("false"));
+
+        // 4. OldWorld and macos921 deterministically force None (faithful), even if "enhanced" requested.
+        let mut ow_req = sample_request();
+        ow_req.name = "OldWorld Forced Faithful".to_string();
+        ow_req.machine_capability = Some("enhanced".to_string());
+        let ow_mac = create_profile(&ow_req).unwrap();
+        assert_eq!(ow_mac.machine_capability, None);
+        assert_eq!(crate::machine_capability::effective(&ow_mac), "faithful");
+
+        let mut req_921 = native_nvram_request();
+        req_921.name = "921 Forced Faithful".to_string();
+        req_921.os_target = "macos921".to_string();
+        req_921.native_nvram = Some(false);
+        req_921.machine_capability = Some("enhanced".to_string());
+        let mac_921 = create_profile(&req_921).unwrap();
+        assert_eq!(mac_921.machine_capability, None);
+        assert_eq!(crate::machine_capability::effective(&mac_921), "faithful");
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&mac_921.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            None
+        );
+
+        // 5. Malformed capability string is rejected.
+        let mut req_bad = native_nvram_request();
+        req_bad.name = "Malformed Cap".to_string();
+        req_bad.native_nvram = Some(false);
+        req_bad.machine_capability = Some("Enhanced".to_string());
+        assert!(create_profile(&req_bad).is_err());
+    });
+}
+
+#[test]
+fn clone_and_upgrade_profile_isolates_bundle_and_refuses_ineligible() {
+    with_temp_dir(|_lib| {
+        let mut req = native_nvram_request();
+        req.name = "Stock 9.2.2".to_string();
+        req.native_nvram = Some(true);
+        let src = create_profile(&req).unwrap();
+        update_metadata(&src.id, |vm| {
+            vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+        })
+        .unwrap();
+        let src_disk = PathBuf::from(get_profile(&src.id).unwrap().system_disk.unwrap());
+        let sentinel = b"stock-922-disk-bytes-must-not-change";
+        fs::write(&src_disk, sentinel).unwrap();
+
+        // Eligible installed faithful 9.2.2 Mac clones into an enhanced OS 9.3 copy.
+        let upgraded = clone_and_upgrade_profile(&src.id, "  Upgraded 9.3  ").unwrap();
+        assert_ne!(upgraded.id, src.id);
+        assert_eq!(upgraded.name, "Upgraded 9.3");
+        assert_eq!(upgraded.machine_capability.as_deref(), Some("enhanced"));
+        assert_eq!(crate::machine_capability::effective(&upgraded), "enhanced");
+        assert!(!upgraded.disposable);
+        assert!(upgraded.native_nvram_device.is_some());
+        assert_ne!(upgraded.native_nvram_device, src.native_nvram_device);
+
+        let up_disk = PathBuf::from(upgraded.system_disk.as_ref().unwrap());
+        assert_ne!(up_disk, src_disk);
+        assert_eq!(fs::read(&up_disk).unwrap(), sentinel);
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&upgraded.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            Some("enhanced")
+        );
+
+        // Original Mac remains completely untouched as faithful backup.
+        let src_after = get_profile(&src.id).unwrap();
+        assert_eq!(src_after.machine_capability, None);
+        assert_eq!(crate::machine_capability::effective(&src_after), "faithful");
+        assert_eq!(fs::read(&src_disk).unwrap(), sentinel);
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&src.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            None
+        );
+
+        // Already-enhanced Mac is refused with a clear message.
+        let already_enhanced_err =
+            clone_and_upgrade_profile(&upgraded.id, "Duplicate Enhanced").unwrap_err();
+        assert!(
+            already_enhanced_err.contains("already configured for SheepStation OS 9.3 (enhanced)"),
+            "unexpected error: {already_enhanced_err}"
+        );
+
+        // Invalid names are rejected.
+        assert!(clone_and_upgrade_profile(&src.id, "   ").is_err());
+        assert!(clone_and_upgrade_profile(&src.id, "Bad\nName").is_err());
+
+        // Disposable Spare Mac is refused.
+        let spare = create_spare_mac_profile(&src.id, None).unwrap();
+        assert!(clone_and_upgrade_profile(&spare.id, "Upgrade Spare")
+            .unwrap_err()
+            .contains("Spare Mac"));
+        assert!(discard_spare_mac_profile(&spare.id, true).unwrap());
+
+        // Suspended snapshot refuses clone-and-upgrade and set_machine_capability.
+        let snaps_root = crate::snapshots::snapshots_root(&vm_dir_for(&src.id));
+        fs::create_dir_all(snaps_root.join("snap-susp")).unwrap();
+        crate::snapshots::set_snapshot_label(
+            &snaps_root,
+            "snap-susp",
+            crate::snapshots::SUSPENDED_SNAPSHOT_NAME,
+        )
+        .unwrap();
+        assert!(clone_and_upgrade_profile(&src.id, "Suspended Clone")
+            .unwrap_err()
+            .to_lowercase()
+            .contains("suspended"));
+        assert!(set_machine_capability(&src.id, Some("enhanced".to_string()))
+            .unwrap_err()
+            .to_lowercase()
+            .contains("suspended"));
+        fs::remove_dir_all(&snaps_root).unwrap();
+
+        // New Classic, 9.2.1, installer-role, and OldWorld Macs are refused.
+        set_system_architecture(&src.id, Some("newclassic".to_string())).unwrap();
+        assert!(clone_and_upgrade_profile(&src.id, "NewClassic Clone").is_err());
+        set_system_architecture(&src.id, None).unwrap();
+
+        update_metadata(&src.id, |vm| vm.os_target = Some("macos921".to_string())).unwrap();
+        assert!(clone_and_upgrade_profile(&src.id, "921 Clone").is_err());
+        update_metadata(&src.id, |vm| vm.os_target = Some("macos922".to_string())).unwrap();
+
+        update_metadata(&src.id, |vm| {
+            vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLER.to_string());
+        })
+        .unwrap();
+        assert!(clone_and_upgrade_profile(&src.id, "Installer Clone").is_err());
+
+        let mut ow_req = sample_request();
+        ow_req.name = "OldWorld Src".to_string();
+        let ow = create_profile(&ow_req).unwrap();
+        assert!(clone_and_upgrade_profile(&ow.id, "OldWorld Clone").is_err());
+    });
+}

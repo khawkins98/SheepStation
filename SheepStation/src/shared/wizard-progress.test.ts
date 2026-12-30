@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_WIZARD_TARGET, isWizardTargetReselect, wizardHasProgress } from "./wizard-progress.ts";
+import {
+  DEFAULT_WIZARD_CAPABILITY,
+  DEFAULT_WIZARD_TARGET,
+  isWizardExperienceReselect,
+  isWizardTargetReselect,
+  wizardHasProgress,
+} from "./wizard-progress.ts";
 
 const untouched = {
   machineTarget: DEFAULT_WIZARD_TARGET as string,
+  machineCapability: DEFAULT_WIZARD_CAPABILITY,
   romPath: "",
   romOverride: false,
   diskPath: "",
@@ -10,9 +17,10 @@ const untouched = {
   targetDiskPath: "",
 };
 
-describe("wizard default target (#2530)", () => {
-  it("preselects Mac OS 9.2.2 (New World)", () => {
+describe("wizard default target (#2530, #360)", () => {
+  it("preselects SheepStation OS 9.3 (New World enhanced)", () => {
     expect(DEFAULT_WIZARD_TARGET).toBe("newworld");
+    expect(DEFAULT_WIZARD_CAPABILITY).toBe("enhanced");
   });
 });
 
@@ -41,8 +49,18 @@ describe("wizardHasProgress", () => {
     expect(wizardHasProgress(0, { ...untouched, targetDiskPath: "/c.dsk" })).toBe(true);
   });
 
-  it("treats choosing Old World with no ROM yet as untouched, as before", () => {
-    expect(wizardHasProgress(0, { ...untouched, machineTarget: "oldworld" })).toBe(false);
+  it("treats choosing Old World or switching experience tier on step 0 as untouched", () => {
+    expect(wizardHasProgress(0, { ...untouched, machineCapability: "faithful" })).toBe(false);
+    expect(wizardHasProgress(0, { ...untouched, machineTarget: "oldworld", machineCapability: "faithful" })).toBe(false);
+  });
+});
+
+describe("isWizardExperienceReselect", () => {
+  it("treats switching between enhanced and faithful on New World as a distinct change", () => {
+    expect(isWizardExperienceReselect("newworld", "enhanced", true, "newworld", "enhanced")).toBe(true);
+    expect(isWizardExperienceReselect("newworld", "enhanced", true, "newworld", "faithful")).toBe(false);
+    expect(isWizardExperienceReselect("newworld", "faithful", true, "newworld", "enhanced")).toBe(false);
+    expect(isWizardExperienceReselect("newworld", "enhanced", false, "newworld", "enhanced")).toBe(false);
   });
 });
 

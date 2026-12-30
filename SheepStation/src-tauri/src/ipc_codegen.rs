@@ -353,6 +353,7 @@ mod codegen {
             target_disk_mode: _, target_disk_size_gb: _, target_disk_path: _,
             storage_topology: _, confirmed_full_copy: _, system_disk_gib: _,
             install_unclassic: _, native_nvram: _, sheepssl: _, machine_type: _,
+            machine_capability: _,
         } = create_req;
         let PrefEntry { key: _, value: _, comment: _ } = pref_entry;
         match media_health_status {
@@ -587,6 +588,7 @@ mod codegen {
         CommandDef { name: "create_vm", args_ts: "{ request: CreateVmRequest }", result_ts: "VmProfile" },
         CommandDef { name: "delete_vm", args_ts: "{ id: string }", result_ts: "void" },
         CommandDef { name: "duplicate_vm", args_ts: "{ id: string; newName: string }", result_ts: "VmProfile" },
+        CommandDef { name: "clone_and_upgrade_vm", args_ts: "{ id: string; newName: string }", result_ts: "VmProfile" },
         CommandDef { name: "create_spare_mac", args_ts: "{ id: string; newName?: string | null }", result_ts: "VmProfile" },
         CommandDef { name: "spare_mac_has_changes", args_ts: "{ id: string }", result_ts: "boolean" },
         CommandDef { name: "discard_spare_mac", args_ts: "{ id: string; confirmed: boolean }", result_ts: "boolean" },
@@ -1013,6 +1015,7 @@ export interface CreateVmRequest {
   nativeNvram?: boolean | null;
   sheepssl?: string | null;
   machineType?: string | null;
+  machineCapability?: "faithful" | "enhanced" | null;
 }
 
 export interface SystemDiskPreformatCheck {

@@ -205,6 +205,30 @@ pub async fn duplicate_vm(
 }
 
 #[tauri::command]
+pub async fn clone_and_upgrade_vm(
+    id: String,
+    new_name: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_stopped_vm_op(
+            app,
+            "Clone & Upgrade Mac",
+            id,
+            "Shut down this Mac before cloning and upgrading it.",
+            "Wait for startup to finish before cloning and upgrading this Mac.",
+            "Wait for the current disk operation on this Mac to finish before cloning and upgrading it.",
+            move |vm_id| vm::clone_and_upgrade_profile(vm_id, &new_name),
+        )
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
 pub async fn create_spare_mac(
     id: String,
     new_name: Option<String>,

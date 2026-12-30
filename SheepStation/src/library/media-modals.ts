@@ -20,7 +20,13 @@ import {
   stagedRenameReport,
   type NameChange,
 } from "../shared/hfs-names.ts";
-import type { HostMediaDevicesSnapshot, MachineTypeStatus, MediaCaptureStatus, VmProfile } from "../shared/ipc-types.ts";
+import type {
+  HostMediaDevicesSnapshot,
+  MachineCapabilityStatus,
+  MachineTypeStatus,
+  MediaCaptureStatus,
+  VmProfile,
+} from "../shared/ipc-types.ts";
 import { openModal, wireModalChoice, type ModalShell } from "../shared/modal-shell.ts";
 import { REFUSALS } from "../shared/refusals.ts";
 import { askConfirm } from "../shared/ask.ts";
@@ -403,6 +409,34 @@ export async function refreshMachineTypeStatus(vmId: string, rerender = true): P
     if (store.machineTypeStatusSeq.get(vmId) !== seq) return store.machineTypeStatusByVm.get(vmId) ?? null;
     const before = JSON.stringify(store.machineTypeStatusByVm.get(vmId) ?? null);
     store.machineTypeStatusByVm.set(vmId, status);
+    const changed = before !== JSON.stringify(status);
+    if (rerender && changed) store.requestRender();
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+export function invalidateMachineCapabilityStatus(vmId: string): void {
+  store.machineCapabilityStatusByVm.delete(vmId);
+  if (store.currentView === "settings" && store.selectedVmId === vmId) {
+    void refreshMachineCapabilityStatus(vmId);
+  }
+}
+
+export async function refreshMachineCapabilityStatus(
+  vmId: string,
+  rerender = true,
+): Promise<MachineCapabilityStatus | null> {
+  const seq = (store.machineCapabilityStatusSeq.get(vmId) ?? 0) + 1;
+  store.machineCapabilityStatusSeq.set(vmId, seq);
+  try {
+    const status = await invoke<MachineCapabilityStatus>("get_machine_capability_status", { id: vmId });
+    if (store.machineCapabilityStatusSeq.get(vmId) !== seq) {
+      return store.machineCapabilityStatusByVm.get(vmId) ?? null;
+    }
+    const before = JSON.stringify(store.machineCapabilityStatusByVm.get(vmId) ?? null);
+    store.machineCapabilityStatusByVm.set(vmId, status);
     const changed = before !== JSON.stringify(status);
     if (rerender && changed) store.requestRender();
     return status;
