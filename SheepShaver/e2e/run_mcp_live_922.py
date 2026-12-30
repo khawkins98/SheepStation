@@ -76,11 +76,11 @@ class Mcp:
             reply = json.loads(line)
             if reply.get("id") == self.serial:
                 break
-        if interrupted:
-            print(f"  mcp {tool}: ended, {'refused' if 'error' in reply else 'accepted'}", flush=True)
-            return                          # only the guest can say whether it stopped
         if "error" in reply:
             reason = (reply["error"].get("data") or {}).get("reason")
+            if interrupted and self.drop != "interrupt" and reason == "paused-by-user":
+                print(f"  mcp {tool}: interrupted", flush=True)
+                return                      # only the guest can say whether it stopped
             if reason in HOST_REASONS:
                 raise Unmeasured(f"{tool}: {HOST_REASONS[reason]}")
             raise Failed(f"{tool} {arguments} refused: {reason}: {reply['error']['message']}")

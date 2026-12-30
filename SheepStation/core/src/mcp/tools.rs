@@ -840,7 +840,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "agent_open",
-            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to open something. kind=app launches an app by name or creator. kind=doc opens hfs_path in the app named by app_name or app_creator; with neither, the Finder opens whatever the path names: a disk ('Disk:'), folder, document or app. If the Finder stays in front of the app, the installed Guest Agent is an older one: call agent_activate.",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to open something. kind=app launches an app by name or creator. kind=doc opens hfs_path in the app named by app_name or app_creator; with neither, the Finder opens whatever the path names: a disk ('Disk:'), folder, document or app. If the Finder stays in front of the app, call agent_activate: Guest Agents from Guest Tools 15 or earlier leave it there.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
