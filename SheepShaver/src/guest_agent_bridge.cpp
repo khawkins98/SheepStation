@@ -11,11 +11,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cctype>
+#include <cstddef>
+#include <initializer_list>
 #include <limits>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -73,6 +76,52 @@ std::string macroman_to_utf8(const uint8_t *bytes, size_t len) {
 	return out;
 }
 
+/* File contents and script text: Mac line breaks become LF, tabs stay. */
+std::string macroman_text_to_utf8(const uint8_t *bytes, size_t len) {
+	std::string out;
+	out.reserve(len);
+	for (size_t i = 0; i < len; ++i) {
+		const uint8_t b = bytes[i];
+		if (b == '\r') {
+			out.push_back('\n');
+			if (i + 1 < len && bytes[i + 1] == '\n')
+				++i;
+		} else if (b < 0x80u) {
+			out.push_back(static_cast<char>(b));
+		} else {
+			append_utf8(out, kMacRomanToUnicode[b - 0x80u]);
+		}
+	}
+	return out;
+}
+
+/* Text has no control characters except tab, CR and LF. */
+bool is_plain_text(const uint8_t *bytes, size_t len) {
+	for (size_t i = 0; i < len; ++i) {
+		const uint8_t b = bytes[i];
+		if ((b < 0x20u && b != '\t' && b != '\r' && b != '\n') || b == 0x7fu)
+			return false;
+	}
+	return true;
+}
+
+std::string base64_encode(const uint8_t *bytes, size_t len) {
+	static const char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	out.reserve((len + 2) / 3 * 4);
+	for (size_t i = 0; i < len; i += 3) {
+		const size_t left = len - i;
+		const uint32_t v = (static_cast<uint32_t>(bytes[i]) << 16) |
+		                   (left > 1 ? static_cast<uint32_t>(bytes[i + 1]) << 8 : 0u) |
+		                   (left > 2 ? static_cast<uint32_t>(bytes[i + 2]) : 0u);
+		out.push_back(kTable[(v >> 18) & 63u]);
+		out.push_back(kTable[(v >> 12) & 63u]);
+		out.push_back(left > 1 ? kTable[(v >> 6) & 63u] : '=');
+		out.push_back(left > 2 ? kTable[v & 63u] : '=');
+	}
+	return out;
+}
+
 bool unicode_to_macroman_strict(uint32_t cp, uint8_t *out) {
 	if (cp >= 0x20u && cp <= 0x7eu) {
 		*out = static_cast<uint8_t>(cp);
@@ -87,7 +136,9 @@ bool unicode_to_macroman_strict(uint32_t cp, uint8_t *out) {
 	return false;
 }
 
-bool utf8_to_macroman_strict(const std::string &utf8, std::vector<uint8_t> *out, size_t max_len) {
+/* line_breaks: allow tabs and line breaks, and turn LF and CRLF into CR. Only for text fields. */
+bool utf8_to_macroman_strict(const std::string &utf8, std::vector<uint8_t> *out, size_t max_len,
+                             bool line_breaks = false) {
 	out->clear();
 	const unsigned char *p = reinterpret_cast<const unsigned char *>(utf8.data());
 	const size_t n = utf8.size();
@@ -122,11 +173,14 @@ bool utf8_to_macroman_strict(const std::string &utf8, std::vector<uint8_t> *out,
 		} else {
 			return false;
 		}
-		if (cp < 0x20u || cp == 0x7fu)
-			return false;
 		uint8_t mr = 0;
-		if (!unicode_to_macroman_strict(cp, &mr))
+		if (line_breaks && (cp == '\t' || cp == '\r' || cp == '\n')) {
+			if (cp == '\n' && i >= 2 && p[i - 2] == '\r')
+				continue; /* the CR of this CRLF is already there */
+			mr = cp == '\t' ? '\t' : '\r';
+		} else if (cp < 0x20u || cp == 0x7fu || !unicode_to_macroman_strict(cp, &mr)) {
 			return false;
+		}
 		if (out->size() >= max_len)
 			return false;
 		out->push_back(mr);
@@ -302,7 +356,8 @@ struct JsonParser {
 		return false;
 	}
 
-	bool parse_string(std::string *out) {
+	/* line_breaks: accept escaped tabs and line breaks. Raw control characters are never JSON. */
+	bool parse_string(std::string *out, bool line_breaks = false) {
 		skip_ws();
 		if (p >= end || *p != '"')
 			return false;
@@ -324,9 +379,9 @@ struct JsonParser {
 				case '/':  out->push_back('/'); break;
 				case 'b':  return false; /* control chars disallowed */
 				case 'f':  return false;
-				case 'n':  return false;
-				case 'r':  return false;
-				case 't':  return false;
+				case 'n':  if (!line_breaks) return false; out->push_back('\n'); break;
+				case 'r':  if (!line_breaks) return false; out->push_back('\r'); break;
+				case 't':  if (!line_breaks) return false; out->push_back('\t'); break;
 				case 'u': {
 					if (end - p < 4)
 						return false;
@@ -340,7 +395,9 @@ struct JsonParser {
 						else return false;
 					}
 					p += 4;
-					if (cp < 0x20u || cp == 0x7fu || (cp >= 0xd800u && cp <= 0xdfffu))
+					const bool is_break = cp == '\t' || cp == '\r' || cp == '\n';
+					if ((cp < 0x20u && !(line_breaks && is_break)) || cp == 0x7fu ||
+					    (cp >= 0xd800u && cp <= 0xdfffu))
 						return false;
 					append_utf8(*out, cp);
 					break;
@@ -392,7 +449,15 @@ struct ParsedAgentRequest {
 	uint32_t timeout_ms = NS_GA_DEFAULT_TIMEOUT_MS;
 	uint8_t max_windows = NS_GA_MAX_WINDOWS;
 	std::vector<uint8_t> packet;
+	/* Whole content of a long request; the packet holds its first bytes. */
+	std::vector<uint8_t> content;
+	std::string cancel_nonce;
 };
+
+/* Verbs from #353 on: requests and replies in parts, and work that can be stopped. */
+bool is_long_verb(NsGaVerbId verb) {
+	return verb == NS_GA_VERB_TEST_WORK;
+}
 
 bool build_packet(uint16_t verb_id, uint32_t seq, uint16_t flags,
                   const std::vector<uint8_t> &body, std::vector<uint8_t> *out) {
@@ -408,6 +473,16 @@ bool build_packet(uint16_t verb_id, uint32_t seq, uint16_t flags,
 	write_be16(*out, static_cast<uint16_t>(body.size()));
 	out->insert(out->end(), body.begin(), body.end());
 	return true;
+}
+
+bool build_long_packet(ParsedAgentRequest *req) {
+	const size_t room = NS_GA_BUF_MAX_LEN - NS_GA_REQ_HEADER_LEN - NS_GA_LONG_HEADER_LEN;
+	const size_t first = req->content.size() < room ? req->content.size() : room;
+	std::vector<uint8_t> body;
+	write_be32(body, static_cast<uint32_t>(req->content.size()));
+	body.insert(body.end(), req->content.begin(),
+	            req->content.begin() + static_cast<std::ptrdiff_t>(first));
+	return build_packet(static_cast<uint16_t>(req->verb), 0u, req->flags, body, &req->packet);
 }
 
 bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, std::string *err_detail) {
@@ -430,6 +505,10 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	bool has_max_windows = false;
 	std::string kind, name, creator_str, hfs_path, app_name, app_creator_str;
 	int64_t max_windows = NS_GA_MAX_WINDOWS;
+	bool has_text = false, has_work_ms = false, has_reply_bytes = false, has_ignore_stop = false;
+	bool has_request = false;
+	std::string text, request_nonce;
+	int64_t work_ms = 0, reply_bytes = 0, ignore_stop = 0;
 
 	if (!jp.consume('}')) {
 		while (true) {
@@ -503,6 +582,21 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 								return false;
 							}
 							has_max_windows = true;
+						} else if (akey == "text") {
+							if (has_text || !jp.parse_string(&text, true)) { *err_detail = "invalid args.text"; return false; }
+							has_text = true;
+						} else if (akey == "request") {
+							if (has_request || !jp.parse_string(&request_nonce) || !valid_rpc_nonce(request_nonce)) { *err_detail = "invalid args.request"; return false; }
+							has_request = true;
+						} else if (akey == "work_ms") {
+							if (has_work_ms || !jp.parse_int64(&work_ms) || work_ms < 0 || work_ms > 60000) { *err_detail = "invalid args.work_ms"; return false; }
+							has_work_ms = true;
+						} else if (akey == "reply_bytes") {
+							if (has_reply_bytes || !jp.parse_int64(&reply_bytes) || reply_bytes < 0 || reply_bytes > 1000000) { *err_detail = "invalid args.reply_bytes"; return false; }
+							has_reply_bytes = true;
+						} else if (akey == "ignore_stop") {
+							if (has_ignore_stop || !jp.parse_int64(&ignore_stop) || ignore_stop < 0 || ignore_stop > 1) { *err_detail = "invalid args.ignore_stop"; return false; }
+							has_ignore_stop = true;
 						} else {
 							*err_detail = "unknown args field";
 							return false;
@@ -540,7 +634,41 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	out->timeout_ms = timeout_ms;
 	std::vector<uint8_t> body;
 
-	if (verb == "open") {
+	const bool has_old_args = has_kind || has_name || has_creator || has_hfs_path || has_app_name ||
+	                          has_app_creator || has_max_windows;
+	const bool has_test_args = has_text || has_work_ms || has_reply_bytes || has_ignore_stop;
+	if ((has_test_args && verb != "test_work") || (has_request && verb != "cancel")) {
+		*err_detail = "unknown args field";
+		return false;
+	}
+
+	if (verb == "cancel") {
+		if (has_old_args || !has_request) {
+			*err_detail = "cancel takes args.request only";
+			return false;
+		}
+		out->verb = NS_GA_VERB_CANCEL;
+		out->verb_name = "cancel";
+		out->cancel_nonce = request_nonce;
+		return true;
+	} else if (verb == "test_work") {
+		if (has_old_args || (has_text && has_reply_bytes)) {
+			*err_detail = "invalid args for test_work";
+			return false;
+		}
+		std::vector<uint8_t> text_mr;
+		if (!utf8_to_macroman_strict(text, &text_mr, NS_GA_MAX_LONG_TEXT, true)) {
+			*err_detail = "invalid or oversized text";
+			return false;
+		}
+		out->verb = NS_GA_VERB_TEST_WORK;
+		out->verb_name = "test_work";
+		out->flags = static_cast<uint16_t>(ignore_stop);
+		write_be32(out->content, static_cast<uint32_t>(work_ms));
+		write_be32(out->content, static_cast<uint32_t>(has_text ? text_mr.size() : reply_bytes));
+		out->content.insert(out->content.end(), text_mr.begin(), text_mr.end());
+		return build_long_packet(out);
+	} else if (verb == "open") {
 		if (!seen_args || !has_kind) {
 			*err_detail = "open requires args.kind";
 			return false;
@@ -705,7 +833,9 @@ std::string format_rpc_reply(bool ok,
                              bool has_os_err,
                              int16_t os_err,
                              const std::string &result_json,
-                             const std::string &detail) {
+                             const std::string &detail,
+                             bool started = false,
+                             bool stopped = true) {
 	std::string out = "{\"ok\":";
 	out += ok ? "true" : "false";
 	out += ",\"trust\":\"guest-cooperative\",\"nonce\":\"";
@@ -724,8 +854,27 @@ std::string format_rpc_reply(bool ok,
 	out += result_json.empty() ? "null" : result_json;
 	out += ",\"detail\":\"";
 	out += json_escape(detail);
-	out += "\"}";
+	out += "\",\"started\":";
+	out += started ? "true" : "false";
+	out += ",\"stopped\":";
+	out += stopped ? "true" : "false";
+	out += "}";
 	return out;
+}
+
+/* The long reply of a verb as JSON. The bytes are the guest's, so check every one that has a
+ * meaning before using it. */
+bool parse_long_reply(NsGaVerbId verb, const std::vector<uint8_t> &content,
+                      std::string *result_json_out, std::string *err) {
+	(void)verb;
+	(void)err;
+	const uint8_t *bytes = content.data();
+	const size_t len = content.size();
+	const bool text = is_plain_text(bytes, len);
+	*result_json_out = "{\"total\":" + std::to_string(len) +
+		(text ? ",\"text\":\"" + json_escape(macroman_text_to_utf8(bytes, len))
+		      : ",\"data_base64\":\"" + base64_encode(bytes, len)) + "\"}";
+	return true;
 }
 
 bool parse_finder_reply(bool selection, const uint8_t *buf, size_t len, std::string *result_json_out, std::string *err) {
@@ -850,6 +999,16 @@ struct BridgeState {
 	std::string active_verb_name;
 	uint16_t active_flags = 0;
 	std::vector<uint8_t> active_packet;
+	std::string active_nonce;
+	std::vector<uint8_t> active_content;
+	std::vector<uint8_t> reply_content;
+	int64_t active_deadline_ms = 0;
+	bool cancel_requested = false;
+
+	/* The host gave up on a request the guest had taken, and the agent has not polled since. It
+	 * runs one request at a time, so only a poll shows that the old one is over. */
+	bool unconfirmed_stop = false;
+	uint32_t stop_grace_ms = NS_GA_STOP_GRACE_MS;
 
 	bool done_ok = false;
 	std::string done_outcome;
@@ -857,9 +1016,49 @@ struct BridgeState {
 	int16_t done_os_err = 0;
 	std::string done_result_json;
 	std::string done_detail;
+	bool done_started = false;
+	bool done_stopped = true;
 };
 
 BridgeState g_bridge;
+
+/* End the active request. The caller of ns_guest_agent_rpc_request wakes up and frees the slot. */
+void complete_locked(const char *outcome, bool has_os_err, int16_t os_err,
+                     std::string result_json, const std::string &detail, bool stopped = true) {
+	g_bridge.done_started = g_bridge.state == BridgeState::MailboxState::InFlight;
+	g_bridge.done_stopped = stopped || !g_bridge.done_started;
+	if (!g_bridge.done_stopped)
+		g_bridge.unconfirmed_stop = true;
+	g_bridge.state = BridgeState::MailboxState::Completed;
+	g_bridge.done_ok = strcmp(outcome, "ok") == 0;
+	g_bridge.done_outcome = outcome;
+	g_bridge.done_has_os_err = has_os_err;
+	g_bridge.done_os_err = os_err;
+	g_bridge.done_result_json = std::move(result_json);
+	g_bridge.done_detail = detail;
+	g_bridge.cv.notify_all();
+}
+
+void free_mailbox_locked() {
+	g_bridge.state = BridgeState::MailboxState::Idle;
+	g_bridge.active_seq = 0u;
+	g_bridge.active_nonce.clear();
+	g_bridge.active_packet.clear();
+	std::vector<uint8_t>().swap(g_bridge.active_content);
+	std::vector<uint8_t>().swap(g_bridge.reply_content);
+	g_bridge.done_result_json.clear();
+	g_bridge.cancel_requested = false;
+}
+
+void agent_alive_locked(int64_t now_ms) {
+	g_bridge.agent_present = true;
+	g_bridge.has_last_seen_poll = true;
+	g_bridge.last_seen_poll_ms = now_ms;
+}
+
+bool should_stop_locked(int64_t now_ms) {
+	return g_bridge.cancel_requested || now_ms >= g_bridge.active_deadline_ms;
+}
 
 bool poll_reports_verbs(uint32_t d3) {
 	return (d3 & ~static_cast<uint32_t>(NS_GA_POLL_VERBS_MASK)) == NS_GA_POLL_CAPS;
@@ -922,18 +1121,99 @@ bool rpc_rate_allow_locked(int64_t now_ms) {
 	return true;
 }
 
-void cancel_active_to_stale_locked(const char *detail) {
+void cancel_active_to_stale_locked(const char *detail, bool stopped) {
 	if (g_bridge.state == BridgeState::MailboxState::Pending ||
-	    g_bridge.state == BridgeState::MailboxState::InFlight) {
-		g_bridge.state = BridgeState::MailboxState::Completed;
-		g_bridge.done_ok = false;
-		g_bridge.done_outcome = "stale-session";
-		g_bridge.done_has_os_err = false;
-		g_bridge.done_os_err = 0;
-		g_bridge.done_result_json.clear();
-		g_bridge.done_detail = detail;
-		g_bridge.cv.notify_all();
+	    g_bridge.state == BridgeState::MailboxState::InFlight)
+		complete_locked("stale-session", false, 0, "", detail, stopped);
+}
+
+/* "seq=<u32> [off=<u32> ]nonce=<32-hex>" after the command word. */
+bool parse_transfer_args(const char *cur, const char *end, uint32_t *seq, uint32_t *off,
+                         const char **nonce) {
+	const char *const names[] = { "seq=", off ? "off=" : nullptr };
+	uint32_t *const values[] = { seq, off };
+	for (int i = 0; i < 2; ++i) {
+		if (!names[i])
+			continue;
+		if (end - cur < 4 || memcmp(cur, names[i], 4) != 0)
+			return false;
+		cur += 4;
+		const char *sp = static_cast<const char *>(memchr(cur, ' ', static_cast<size_t>(end - cur)));
+		if (!sp || !parse_u32_strict(cur, static_cast<size_t>(sp - cur), values[i]))
+			return false;
+		cur = sp + 1;
 	}
+	if (static_cast<size_t>(end - cur) != 6u + NS_GA_NONCE_HEX_LEN || memcmp(cur, "nonce=", 6) != 0)
+		return false;
+	*nonce = cur + 6;
+	return ns_guest_agent_nonce_valid(*nonce, NS_GA_NONCE_HEX_LEN) != 0;
+}
+
+/* more, part and check: what an agent calls while it runs a long verb (#353). Anything but
+ * NS_GA_RESULT_OK tells it to stop. Never log the bytes: they can be file contents. */
+void dispatch_transfer(char command, uint32_t seq, uint32_t off, const char *nonce,
+                       const uint32_t in[4], int64_t now_ms, const GuestAgentMemOps *mem_ops,
+                       uint32_t out_regs[4]) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	if (!g_bridge.armed) {
+		out_regs[0] = NS_GA_RESULT_UNARMED;
+		return;
+	}
+	if (in[0] != NS_GA_PROTO_MAGIC || in[3] != seq)
+		return;
+	if (memcmp(nonce, g_bridge.nonce, NS_GA_NONCE_HEX_LEN) != 0) {
+		out_regs[0] = NS_GA_RESULT_BAD_NONCE;
+		return;
+	}
+	if (g_bridge.state != BridgeState::MailboxState::InFlight || seq != g_bridge.active_seq ||
+	    g_bridge.active_epoch != g_bridge.host_epoch || !is_long_verb(g_bridge.active_verb))
+		return;
+	if (should_stop_locked(now_ms)) {
+		out_regs[0] = NS_GA_RESULT_STOP;
+		return;
+	}
+
+	if (command == 'c') {
+		out_regs[0] = NS_GA_RESULT_OK;
+		out_regs[1] = static_cast<uint32_t>(g_bridge.active_deadline_ms - now_ms);
+		return;
+	}
+
+	if (command == 'm') {
+		const size_t total = g_bridge.active_content.size();
+		if (off >= total)
+			return;
+		uint8_t *const buf = ns_guest_agent_validate_span(
+			in[1], in[2], NS_GA_BUF_MIN_LEN, NS_GA_BUF_MAX_LEN, VMGB_ACCESS_WRITE, mem_ops);
+		if (!buf) {
+			out_regs[0] = NS_GA_RESULT_INVALID_BUF;
+			return;
+		}
+		const size_t len = total - off < in[2] ? total - off : in[2];
+		memcpy(buf, g_bridge.active_content.data() + off, len);
+		out_regs[0] = NS_GA_RESULT_OK;
+		out_regs[1] = off;
+		out_regs[2] = static_cast<uint32_t>(len);
+		return;
+	}
+
+	const uint8_t *const buf = ns_guest_agent_validate_span(
+		in[1], in[2], 1u, NS_GA_BUF_MAX_LEN, VMGB_ACCESS_READ, mem_ops);
+	if (!buf) {
+		out_regs[0] = NS_GA_RESULT_INVALID_BUF;
+		return;
+	}
+	/* The agent learns from this call that its request is over, but it may still be working. */
+	if (off != g_bridge.reply_content.size()) {
+		complete_locked("refused", false, 0, "", "reply-out-of-order", false);
+		return;
+	}
+	if (in[2] > NS_GA_MAX_LONG_REPLY - g_bridge.reply_content.size()) {
+		complete_locked("refused", false, 0, "", "reply-too-long", false);
+		return;
+	}
+	g_bridge.reply_content.insert(g_bridge.reply_content.end(), buf, buf + in[2]);
+	out_regs[0] = NS_GA_RESULT_OK;
 }
 
 } // namespace
@@ -994,12 +1274,14 @@ extern "C" void ns_guest_agent_reset_guest_session(void) {
 	++g_bridge.host_epoch;
 	if (g_bridge.host_epoch == 0u)
 		g_bridge.host_epoch = 1u;
-	cancel_active_to_stale_locked("guest session reset");
+	g_bridge.unconfirmed_stop = false;
+	cancel_active_to_stale_locked("guest session reset", true);
 }
 
 extern "C" void ns_guest_agent_prepare_snapshot_quiesce(void) {
 	std::lock_guard<std::mutex> lk(g_bridge.mu);
-	cancel_active_to_stale_locked("snapshot save quiesce");
+	/* The Mac runs on after a save, and so does the work. */
+	cancel_active_to_stale_locked("snapshot save quiesce", false);
 }
 
 extern "C" void ns_guest_agent_on_snapshot_restore(void) {
@@ -1012,7 +1294,7 @@ extern "C" void ns_guest_agent_on_snapshot_restore(void) {
 	++g_bridge.host_epoch;
 	if (g_bridge.host_epoch == 0u)
 		g_bridge.host_epoch = 1u;
-	cancel_active_to_stale_locked("snapshot restore invalidated session");
+	cancel_active_to_stale_locked("snapshot restore invalidated session", false);
 }
 
 extern "C" bool ns_guest_agent_is_armed(void) {
@@ -1150,26 +1432,24 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			return 1;
 		}
 
-		g_bridge.agent_present = true;
-		g_bridge.has_last_seen_poll = true;
-		g_bridge.last_seen_poll_ms = now_ms;
+		agent_alive_locked(now_ms);
+		g_bridge.unconfirmed_stop = false;
 		g_bridge.agent_reports_verbs = poll_reports_verbs(in_d3);
 		g_bridge.agent_verbs = poll_verbs(in_d3);
+
+		/* The agent polls only between requests, so it gave this one up, or was started again. */
+		if (g_bridge.state == BridgeState::MailboxState::InFlight)
+			complete_locked("stale-session", false, 0, "", "agent polled without replying");
 
 		if (g_bridge.state == BridgeState::MailboxState::Pending) {
 			/* Bind capability to the actual recipient, not a previous heartbeat.
 			 * An old agent's unknown-verb paramErr would be indistinguishable
 			 * from Finder's own blank-desktop error. */
 			if (!(poll_verbs(in_d3) & (1u << g_bridge.active_verb))) {
-				g_bridge.state = BridgeState::MailboxState::Completed;
-				g_bridge.done_ok = false;
-				g_bridge.done_outcome = "refused";
-				g_bridge.done_has_os_err = false;
-				g_bridge.done_result_json.clear();
 				/* No released agent has the selection verb, so an update would not add it. */
-				g_bridge.done_detail = g_bridge.active_verb == NS_GA_VERB_GET_FINDER_SELECTION
-					? "selection-unsupported" : "agent-outdated";
-				g_bridge.cv.notify_all();
+				complete_locked("refused", false, 0, "",
+				                g_bridge.active_verb == NS_GA_VERB_GET_FINDER_SELECTION
+				                    ? "selection-unsupported" : "agent-outdated");
 				out_regs[0] = NS_GA_RESULT_IDLE;
 				return 1;
 			}
@@ -1192,7 +1472,20 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 		return 1;
 	}
 
-	/* 3. "[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<32-hex>" */
+	/* 3. "[SHEEPSTATION-AGENT]more|part seq=<u32> off=<u32> nonce=<32-hex>" and "check seq= nonce=" */
+	for (const char *word : { "more ", "part ", "check " }) {
+		const size_t n = strlen(word);
+		if (rem <= n || memcmp(p, word, n) != 0)
+			continue;
+		uint32_t seq = 0, off = 0;
+		const char *nonce_tok = nullptr;
+		const uint32_t in[4] = { in_d0, in_d1, in_d2, in_d3 };
+		if (parse_transfer_args(p + n, p + rem, &seq, word[0] == 'c' ? nullptr : &off, &nonce_tok))
+			dispatch_transfer(word[0], seq, off, nonce_tok, in, now_ms, mem_ops, out_regs);
+		return 1;
+	}
+
+	/* 4. "[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<32-hex>" */
 	if (rem > 10u && memcmp(p, "reply seq=", 10u) == 0) {
 		const char *cur = p + 10u;
 		const char *end = p + rem;
@@ -1263,13 +1556,39 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 		/* An authenticated reply proves the cooperative agent is alive right now;
 		 * refresh the heartbeat timestamp so verbs taking >5s do not leave the very
 		 * next RPC falsely seeing stale last_seen_poll_ms -> agent-absent. */
-		g_bridge.agent_present = true;
-		g_bridge.has_last_seen_poll = true;
-		g_bridge.last_seen_poll_ms = now_ms;
+		agent_alive_locked(now_ms);
 		if (g_bridge.state != BridgeState::MailboxState::InFlight ||
 		    seq != g_bridge.active_seq ||
 		    g_bridge.active_epoch != g_bridge.host_epoch) {
 			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+
+		if (is_long_verb(g_bridge.active_verb)) {
+			/* D2 repeats the length, so a lost part cannot pass for a short reply. */
+			if (in_d1 != 0u || in_d2 != (status_ok ? g_bridge.reply_content.size() : 0u)) {
+				complete_locked("refused", false, 0, "", "reply-length-mismatch");
+				return 1;
+			}
+			if (g_bridge.cancel_requested) {
+				complete_locked("cancelled", false, 0, "",
+				                status_ok ? "finished before it could stop" : "stopped");
+			} else if (oserr == NS_GA_ERR_STOPPED && now_ms >= g_bridge.active_deadline_ms) {
+				complete_locked("timeout", false, 0, "", "stopped at the time limit");
+			} else if (status_ok && oserr == 0) {
+				std::string result_json, parse_err;
+				if (!parse_long_reply(g_bridge.active_verb, g_bridge.reply_content,
+				                      &result_json, &parse_err)) {
+					complete_locked("refused", false, 0, "", parse_err);
+					return 1;
+				}
+				complete_locked("ok", true, 0, std::move(result_json), "ok");
+			} else {
+				const int16_t code = oserr != 0 ? oserr : -1;
+				complete_locked("guest-error", true, code, "",
+				                "guest-error(" + std::to_string(code) + ")");
+			}
+			out_regs[0] = NS_GA_RESULT_OK;
 			return 1;
 		}
 
@@ -1290,25 +1609,11 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			std::string result_json;
 			std::string parse_err;
 			if (!parse_finder_reply(selection, guest_buf, in_d2, &result_json, &parse_err)) {
-				g_bridge.state = BridgeState::MailboxState::Completed;
-				g_bridge.done_ok = false;
-				g_bridge.done_outcome = "refused";
-				g_bridge.done_has_os_err = false;
-				g_bridge.done_os_err = 0;
-				g_bridge.done_result_json.clear();
-				g_bridge.done_detail = parse_err;
-				g_bridge.cv.notify_all();
+				complete_locked("refused", false, 0, "", parse_err);
 				out_regs[0] = NS_GA_RESULT_REJECTED;
 				return 1;
 			}
-			g_bridge.state = BridgeState::MailboxState::Completed;
-			g_bridge.done_ok = true;
-			g_bridge.done_outcome = "ok";
-			g_bridge.done_has_os_err = true;
-			g_bridge.done_os_err = 0;
-			g_bridge.done_result_json = std::move(result_json);
-			g_bridge.done_detail = "ok";
-			g_bridge.cv.notify_all();
+			complete_locked("ok", true, 0, std::move(result_json), "ok");
 			out_regs[0] = NS_GA_RESULT_OK;
 			return 1;
 		}
@@ -1319,25 +1624,13 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			return 1;
 		}
 
-		g_bridge.state = BridgeState::MailboxState::Completed;
 		if (status_ok && oserr == 0) {
-			g_bridge.done_ok = true;
-			g_bridge.done_outcome = "ok";
-			g_bridge.done_has_os_err = true;
-			g_bridge.done_os_err = 0;
-			g_bridge.done_result_json = "{\"verb\":\"" + g_bridge.active_verb_name + "\"}";
-			g_bridge.done_detail = "ok";
+			complete_locked("ok", true, 0, "{\"verb\":\"" + g_bridge.active_verb_name + "\"}", "ok");
 		} else {
-			g_bridge.done_ok = false;
-			g_bridge.done_outcome = "guest-error";
-			g_bridge.done_has_os_err = true;
-			g_bridge.done_os_err = oserr != 0 ? oserr : -1;
-			g_bridge.done_result_json.clear();
-			char dbuf[64];
-			snprintf(dbuf, sizeof(dbuf), "guest-error(%d)", static_cast<int>(g_bridge.done_os_err));
-			g_bridge.done_detail = dbuf;
+			const int16_t code = oserr != 0 ? oserr : -1;
+			complete_locked("guest-error", true, code, "",
+			                "guest-error(" + std::to_string(code) + ")");
 		}
-		g_bridge.cv.notify_all();
 		out_regs[0] = NS_GA_RESULT_OK;
 		return 1;
 	}
@@ -1366,6 +1659,26 @@ static std::string agent_info_reply(const std::string &nonce, int64_t now_ms) {
 	return format_rpc_reply(true, nonce, "ok", false, 0, agent_info_json_locked(), "ok");
 }
 
+/* Like agent_info, no token and no slot: a cancel must get through while the slot is taken. It names
+ * its request, so it cannot stop someone else's. found=false can also mean "not here yet". */
+static std::string cancel_reply(const std::string &nonce, const std::string &target) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	if (!g_bridge.armed)
+		return format_rpc_reply(false, nonce, "refused", false, 0, "", "agent-unarmed");
+	const bool pending = g_bridge.state == BridgeState::MailboxState::Pending;
+	const bool found = (pending || (g_bridge.state == BridgeState::MailboxState::InFlight &&
+	                                is_long_verb(g_bridge.active_verb))) &&
+	                   g_bridge.active_nonce == target;
+	if (found) {
+		g_bridge.cancel_requested = true;
+		if (pending)
+			complete_locked("cancelled", false, 0, "", "cancelled before it started");
+		g_bridge.cv.notify_all();
+	}
+	return format_rpc_reply(true, nonce, "ok", false, 0,
+	                        found ? "{\"found\":true}" : "{\"found\":false}", "ok");
+}
+
 std::string ns_guest_agent_rpc_busy(const std::string &request_json)
 {
 	ParsedAgentRequest req;
@@ -1373,6 +1686,8 @@ std::string ns_guest_agent_rpc_busy(const std::string &request_json)
 	const bool valid = parse_rpc_request_json(request_json, &req, &err);
 	if (valid && req.verb == NS_GA_VERB_AGENT_INFO)
 		return agent_info_reply(req.has_nonce ? req.caller_nonce : "", ns_guest_agent_now_ms());
+	if (valid && req.verb == NS_GA_VERB_CANCEL)
+		return cancel_reply(req.has_nonce ? req.caller_nonce : "", req.cancel_nonce);
 	return format_rpc_reply(false, valid && req.has_nonce ? req.caller_nonce : "",
 	                        "agent-busy", false, 0, "", "guest agent worker pool busy");
 }
@@ -1391,6 +1706,8 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 
 	if (parsed_ok && req.verb == NS_GA_VERB_AGENT_INFO)
 		return agent_info_reply(echo_nonce, now_ms);
+	if (parsed_ok && req.verb == NS_GA_VERB_CANCEL)
+		return cancel_reply(echo_nonce, req.cancel_nonce);
 
 	{
 		std::unique_lock<std::mutex> lk(g_bridge.mu);
@@ -1403,6 +1720,11 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		}
 		if (!parsed_ok) {
 			return format_rpc_reply(false, echo_nonce, "refused", false, 0, "", parse_err);
+		}
+		/* Before agent-absent: an agent stuck in the old request does not poll either. */
+		if (g_bridge.unconfirmed_stop) {
+			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
+			                        "an earlier request may still be running in Mac OS 9; try again shortly");
 		}
 		if (!agent_seen_recently_locked(now_ms)) {
 			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "",
@@ -1430,6 +1752,9 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		g_bridge.active_verb_name = req.verb_name;
 		g_bridge.active_flags = req.flags;
 		g_bridge.active_packet = std::move(req.packet);
+		g_bridge.active_nonce = echo_nonce;
+		g_bridge.active_content = std::move(req.content);
+		g_bridge.active_deadline_ms = now_ms + req.timeout_ms;
 		g_bridge.done_ok = false;
 		g_bridge.done_outcome.clear();
 		g_bridge.done_has_os_err = false;
@@ -1442,22 +1767,29 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 			(void)wake_cpu(wake_opaque);
 		lk.lock();
 
-		const auto deadline = std::chrono::steady_clock::now() +
-		                      std::chrono::milliseconds(req.timeout_ms);
-		const bool finished = g_bridge.cv.wait_until(lk, deadline, [seq] {
-			return g_bridge.state == BridgeState::MailboxState::Completed &&
-			       g_bridge.active_seq == seq;
-		});
-
-		if (!finished) {
-			/* Clear mailbox so stale late replies for `seq` are rejected. */
-			if (g_bridge.active_seq == seq) {
-				g_bridge.state = BridgeState::MailboxState::Idle;
-				g_bridge.active_seq = 0u;
-				g_bridge.active_packet.clear();
+		/* The slot is ours until we free it. Wait to the deadline, or a little longer if the guest is
+		 * running something it can stop, so that its own answer normally gets here. */
+		typedef std::chrono::steady_clock Clock;
+		const auto grace = std::chrono::milliseconds(g_bridge.stop_grace_ms);
+		const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(req.timeout_ms);
+		Clock::time_point cancel_limit = Clock::time_point::max();
+		while (g_bridge.state != BridgeState::MailboxState::Completed) {
+			const bool stoppable = g_bridge.state == BridgeState::MailboxState::InFlight &&
+			                       is_long_verb(req.verb);
+			Clock::time_point limit = stoppable ? deadline + grace : deadline;
+			if (g_bridge.cancel_requested && cancel_limit == Clock::time_point::max())
+				cancel_limit = Clock::now() + grace;
+			if (cancel_limit < limit)
+				limit = cancel_limit;
+			if (Clock::now() >= limit) {
+				if (g_bridge.cancel_requested)
+					complete_locked("cancelled", false, 0, "", "the guest did not confirm it stopped", false);
+				else
+					complete_locked("timeout", false, 0, "",
+					                "guest agent did not reply before timeout", false);
+				break;
 			}
-			return format_rpc_reply(false, echo_nonce, "timeout", false, 0, "",
-			                        "guest agent did not reply before timeout");
+			g_bridge.cv.wait_until(lk, limit);
 		}
 
 		const std::string reply = format_rpc_reply(
@@ -1467,13 +1799,17 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 			g_bridge.done_has_os_err,
 			g_bridge.done_os_err,
 			g_bridge.done_result_json,
-			g_bridge.done_detail);
-
-		g_bridge.state = BridgeState::MailboxState::Idle;
-		g_bridge.active_seq = 0u;
-		g_bridge.active_packet.clear();
+			g_bridge.done_detail,
+			g_bridge.done_started,
+			g_bridge.done_stopped);
+		free_mailbox_locked();
 		return reply;
 	}
+}
+
+void ns_guest_agent_test_set_stop_grace_ms(uint32_t ms) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	g_bridge.stop_grace_ms = ms;
 }
 
 void ns_guest_agent_test_reset_all(void) {
@@ -1492,17 +1828,16 @@ void ns_guest_agent_test_reset_all(void) {
 	g_bridge.rpc_tokens = NS_GA_RPC_BUCKET_CAP;
 	g_bridge.invalid_buf_refusals = 0;
 	g_bridge.bad_nonce_refusals = 0;
-	g_bridge.state = BridgeState::MailboxState::Idle;
-	g_bridge.active_seq = 0;
+	free_mailbox_locked();
+	g_bridge.unconfirmed_stop = false;
+	g_bridge.stop_grace_ms = NS_GA_STOP_GRACE_MS;
 	g_bridge.active_epoch = 0;
 	g_bridge.active_verb = NS_GA_VERB_NONE;
 	g_bridge.active_verb_name.clear();
 	g_bridge.active_flags = 0;
-	g_bridge.active_packet.clear();
 	g_bridge.done_ok = false;
 	g_bridge.done_outcome.clear();
 	g_bridge.done_has_os_err = false;
 	g_bridge.done_os_err = 0;
-	g_bridge.done_result_json.clear();
 	g_bridge.done_detail.clear();
 }

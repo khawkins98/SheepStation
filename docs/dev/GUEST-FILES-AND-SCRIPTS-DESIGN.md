@@ -28,7 +28,10 @@ Checked in the source on 2026-12-30. Several points add to or correct the issue 
 Existing verbs keep their format. New verbs send and return long content in parts, using the same trap,
 nonce, sequence number and 2,048-byte buffer.
 
-- **Request.** The first packet arrives by `poll` as now, with a flag and the total length. The agent
+Built in Stage 1. The exact calls are in
+[GUEST-AGENT-DESIGN.md](GUEST-AGENT-DESIGN.md#requests-and-replies-in-parts-353).
+
+- **Request.** The first packet arrives by `poll` as now, with the total length. The agent
   fetches the rest with `more seq= off= nonce=`. The engine copies the bytes at that offset, so asking
   twice is harmless.
 - **Reply.** The agent sends `part seq= off= nonce=` with its buffer, in order, then the usual `reply`,
@@ -43,13 +46,13 @@ nonce, sequence number and 2,048-byte buffer.
 ### Cancel, timeout and restart
 
 - **`check seq= nonce=`** is a new call the agent makes at least every 250 ms while it works. It answers
-  continue or stop, and counts as a sign of life. Any answer except continue means stop, including a
+  continue, with the time left, or stop. Any answer except continue means stop, including a
   wrong nonce after a snapshot is restored.
 - **Who cancels.** Stop Control, Pause, a withdrawn permission, the user's own input, a client that
   disconnects, or the deadline. There is no cancel tool: a client's connection is busy during its call.
   The app sends the cancel on a second engine connection.
-- **Deadline.** The guest gets the time limit and stops itself. The engine waits 3 s longer, so normally
-  the guest's own "timed out" arrives.
+- **Deadline.** The engine keeps the time, and `check` passes it on, so there is one clock. The engine
+  waits 3 s longer for the guest to confirm.
 - **Replies say what is known.** `started: false` means nothing ran. `started: true` with
   `stopped: false` means the guest did not confirm. Neither MCP nor the engine ever repeats a request.
 - **After an unconfirmed stop** the engine answers `agent-busy` until the agent polls again. Today it

@@ -3136,8 +3136,20 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
             detail_or("guest session reset across restart or snapshot restore"),
         )
         .with_agent_outcome("stale-session", reply.os_err)),
+        GuestAgentOutcome::Cancelled => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "cancelled",
+            detail_or("the request was cancelled"),
+        )
+        .with_agent_outcome("cancelled", reply.os_err)),
     };
-    outcome.map_err(|err| {
+    let known = [("started", reply.started), ("stopped", reply.stopped)];
+    outcome.map_err(|mut err| {
+        for (key, value) in known {
+            if let Some(value) = value {
+                err = err.with_data_field(key, json!(value));
+            }
+        }
         err.with_data_field("content_trust", json!(GUEST_CONTENT_TRUST))
             .with_data_field("content_trust_note", json!(GUEST_CONTENT_NOTE))
     })

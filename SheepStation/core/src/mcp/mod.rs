@@ -1005,6 +1005,8 @@ mod tests {
                 os_err: Some(0),
                 result,
                 detail: "ok".to_string(),
+                started: Some(true),
+                stopped: Some(true),
             })
         }
 
@@ -2630,6 +2632,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_errors_say_what_is_known_about_the_work() {
+        let reply = |body: Value| serde_json::from_value::<GuestAgentReply>(body).unwrap();
+        for (outcome, reason) in [
+            ("cancelled", "cancelled"), ("timeout", "timeout"), ("stale-session", "stale-session"),
+            ("agent-busy", "agent-busy"), ("guest-error", "guest-error"), ("refused", "refused"),
+        ] {
+            let err = crate::mcp::tools::map_guest_agent_reply(reply(json!({
+                "ok": false, "trust": "guest-cooperative", "outcome": outcome, "detail": "d",
+                "started": true, "stopped": false,
+            })))
+            .unwrap_err();
+            assert_eq!(err.reason, reason);
+            let data = err.into_jsonrpc_data();
+            assert_eq!((&data["started"], &data["stopped"]), (&json!(true), &json!(false)), "{outcome}");
+        }
+        // An engine that does not say is not taken to have said no.
+        let err = crate::mcp::tools::map_guest_agent_reply(reply(json!({
+            "ok": false, "trust": "guest-cooperative", "outcome": "timeout", "detail": "d",
+        })))
+        .unwrap_err();
+        assert!(err.into_jsonrpc_data().get("stopped").is_none());
+    }
+
+    #[test]
     fn status_says_whether_the_guest_agent_needs_an_update() {
         let ask = json!({ "include": ["guest_agent"] });
         let reply = |outcome: &str, detail: &str, result: Value| -> GuestAgentReply {
@@ -3118,6 +3144,8 @@ mod tests {
                     os_err,
                     result: None,
                     detail: detail.to_string(),
+                    started: Some(false),
+                    stopped: Some(true),
                 });
             }
             q.push_back(GuestAgentReply {
@@ -3128,6 +3156,8 @@ mod tests {
                 os_err: None,
                 result: None,
                 detail: "guest session reset".to_string(),
+                started: Some(true),
+                stopped: Some(false),
             });
         }
 

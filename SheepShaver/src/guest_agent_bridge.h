@@ -9,6 +9,8 @@
  *   request/reply buffer (64..2048 bytes), validated on every 0xfe67 trap via
  *   guest_ptr_bounds.h + hle_guest_span.h (VMGB_ACCESS_WRITE / VMGB_ACCESS_READ)
  *   without faulting on unmapped or paged-out RAM.
+ * - Long requests and replies move in parts through the same buffer (#353). Every offset and
+ *   length from the guest is checked, and nothing reaches the caller until the reply is whole.
  * - Depth-1 mailbox (agent-busy when occupied), pre-queue token-bucket rate
  *   limiter, strict allowlist (including the experimental Finder selection read),
  *   and cooperative-only trust ("guest-cooperative"; never a gate verdict).
@@ -65,6 +67,14 @@ enum {
 	NS_GA_DEFAULT_TIMEOUT_MS   = 5000u,
 	NS_GA_MAX_TIMEOUT_MS       = 15000u,
 	NS_GA_MIN_TIMEOUT_MS       = 100u,
+	/* How long to wait, after a deadline or a cancel, for the guest to say it stopped. */
+	NS_GA_STOP_GRACE_MS        = 3000u,
+
+	/* Requests and replies in parts (#353). */
+	NS_GA_LONG_HEADER_LEN   = 4u,       /* total content length, before the first bytes */
+	NS_GA_ERR_STOPPED       = -128,     /* userCanceledErr: the agent stopped because it was told to */
+	NS_GA_MAX_LONG_TEXT     = 65536u,
+	NS_GA_MAX_LONG_REPLY    = 65536u + 64u,
 };
 
 typedef enum {
@@ -75,6 +85,7 @@ typedef enum {
 	NS_GA_RESULT_RATE_LIMITED = 4u,
 	NS_GA_RESULT_INVALID_BUF  = 5u,
 	NS_GA_RESULT_REJECTED     = 6u,
+	NS_GA_RESULT_STOP         = 7u, /* more, part, check: give up and reply */
 } NsGaResult;
 
 typedef enum {
@@ -84,7 +95,10 @@ typedef enum {
 	NS_GA_VERB_ACTIVATE            = 3u,
 	NS_GA_VERB_LIST_FINDER_WINDOWS = 4u,
 	NS_GA_VERB_GET_FINDER_SELECTION = 5u,
-	/* Answered by the host from the agent's last poll; never sent to the guest. */
+	/* Only a test build of the agent has this verb, so any other agent is refused it. */
+	NS_GA_VERB_TEST_WORK           = 23u,
+	/* Answered by the host; never sent to the guest. */
+	NS_GA_VERB_CANCEL = 0xfffeu,
 	NS_GA_VERB_AGENT_INFO = 0xffffu,
 } NsGaVerbId;
 
@@ -158,7 +172,8 @@ std::string ns_guest_agent_rpc_busy(const std::string &request_json);
 
 /* Host RPC handler for RPC_METHOD_GUEST_AGENT_REQUEST (75).
  * Always returns a structured JSON object containing:
- *   ok, trust="guest-cooperative", nonce, outcome, os_err, result, detail. */
+ *   ok, trust="guest-cooperative", nonce, outcome, os_err, result, detail, started, stopped.
+ * started: the guest took the request. stopped: nothing of it is still running. */
 std::string ns_guest_agent_rpc_request(const std::string &request_json,
                                        GuestAgentWakeCpuFn wake_cpu = nullptr,
                                        void *wake_opaque = nullptr,
@@ -167,6 +182,7 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 
 /* Standalone bridge instance helpers for unit tests (resetting state cleanly). */
 void ns_guest_agent_test_reset_all(void);
+void ns_guest_agent_test_set_stop_grace_ms(uint32_t ms);
 #endif
 
 #endif /* GUEST_AGENT_BRIDGE_H */

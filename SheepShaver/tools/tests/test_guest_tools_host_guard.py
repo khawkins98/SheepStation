@@ -235,8 +235,12 @@ class GuestToolsHostGuardTest(unittest.TestCase):
 
     def test_agent_reports_exactly_the_verbs_it_handles(self):
         text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
-        spike = re.compile(r"#ifdef NS_FINDER_SELECTION_SPIKE\n.*?#endif\n", re.S)
-        for build, source in (("standard", spike.sub("", text)), ("selection", text)):
+        optional = re.compile(r"#ifdef (?:NS_FINDER_SELECTION_SPIKE|NS_GUEST_AGENT_TEST_VERB)\n.*?#endif\n", re.S)
+        standard = optional.sub("", text)
+        self.assertNotIn("TestWork", re.sub(r"kGaVerbTestWork = 23U,", "", standard))
+        cmake = (LAUNCHER / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(cmake, r'option\(NS_GUEST_AGENT_TEST_VERB "[^"]*" OFF\)')
+        for build, source in (("standard", standard), ("all options", text)):
             handled = set(re.findall(r"case (kGaVerb\w+):", source))
             reported = set(re.findall(r"1UL << (kGaVerb\w+)", source))
             self.assertGreaterEqual(len(handled), 4, build)

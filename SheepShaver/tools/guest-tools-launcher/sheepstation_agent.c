@@ -13,7 +13,8 @@
  * - Never passes kAEDefaultTimeout (-1 = 60 s in AppleEvents.h) on AESend:
  *   every AESend uses an explicit 120-tick (2 s) timeout.
  * - Strictly enforces the v1 verb allowlist (open, quit, activate,
- *   list_finder_windows, plus get_finder_selection in spike builds), refusing Finder ('MACS') and
+ *   list_finder_windows, plus get_finder_selection and test_work in builds made
+ *   for them), refusing Finder ('MACS') and
  *   self ('NSGA') on quit.
  */
 #include "guest_tools_common.h"
@@ -44,12 +45,14 @@ enum {
     kGaResultRateLimited = 4UL,
     kGaResultInvalidBuf = 5UL,
     kGaResultRejected = 6UL,
+    kGaResultStop = 7UL,
 
     kGaVerbOpen = 1U,
     kGaVerbQuit = 2U,
     kGaVerbActivate = 3U,
     kGaVerbListFinderWindows = 4U,
     kGaVerbGetFinderSelection = 5U,
+    kGaVerbTestWork = 23U,              /* NS_GUEST_AGENT_TEST_VERB builds only */
 
     /* What this build supports, sent with every poll: 'C', then one bit per verb id. Add the bit
      * when adding a verb: the host refuses a verb whose bit is missing and never sends it. */
@@ -57,6 +60,9 @@ enum {
                   (1UL << kGaVerbOpen) | (1UL << kGaVerbQuit) | (1UL << kGaVerbActivate) |
 #ifdef NS_FINDER_SELECTION_SPIKE
                   (1UL << kGaVerbGetFinderSelection) |
+#endif
+#ifdef NS_GUEST_AGENT_TEST_VERB
+                  (1UL << kGaVerbTestWork) |
 #endif
                   (1UL << kGaVerbListFinderWindows),
     kGaMaxSelection = 32U,
@@ -66,6 +72,8 @@ enum {
 
     kGaBufMaxLen = 2048U,
     kGaReqHeaderLen = 16U,
+    kGaLongHeaderLen = 4U,        /* total content length, in a request that may need more */
+    kGaCheckTicks = 15UL,         /* 250 ms between checks during long work */
     kGaReplyHeaderLen = 8U,
     kGaMaxWindows = 32U,
     kGaMaxWindowName = 127U,
@@ -183,6 +191,140 @@ static void call_0xfe67(UInt32 d0, UInt32 d1, UInt32 d2, UInt32 d3,
     (void)CallUniversalProc(g_fe67_upp, (ProcInfoType)kGaProcInfo,
                             d0, d1, d2, d3, pstr, out_regs);
 }
+
+/* Long requests and replies (#353). One request runs at a time, so its state is global.
+ *
+ * The one buffer holds the request first and then each piece of the reply, so a verb must be done
+ * with the request bytes before it sends. Any answer from the host except OK means stop: the request
+ * was cancelled, ran out of time, or belongs to a session that is over. */
+static unsigned char *g_buf = NULL;
+static UInt32 g_seq = 0UL;
+static UInt32 g_fill = 0UL;       /* reply bytes waiting in the buffer */
+static UInt32 g_sent = 0UL;       /* reply bytes the host has */
+static UInt32 g_next_check = 0UL;
+
+#ifdef NS_GUEST_AGENT_TEST_VERB
+static UInt32 transfer(const char *word, Boolean has_off, UInt32 off, UInt32 len, UInt32 regs[4])
+{
+    char cmd[128];
+    char where[24];
+
+    where[0] = '\0';
+    if (has_off) snprintf(where, sizeof where, " off=%lu", (unsigned long)off);
+    snprintf(cmd, sizeof cmd, "[SHEEPSTATION-AGENT]%s seq=%lu%s nonce=%s",
+             word, (unsigned long)g_seq, where, g_nonce);
+    call_0xfe67(kGaProtoMagic, len > 0UL ? (UInt32)(uintptr_t)g_buf : 0UL, len, g_seq, cmd, regs);
+    return regs[0];
+}
+
+/* Call often during long work. */
+static OSErr check_continue(void)
+{
+    UInt32 regs[4];
+
+    if (g_should_quit) return userCanceledErr;
+    if ((long)(TickCount() - g_next_check) < 0) return noErr;
+    g_next_check = TickCount() + kGaCheckTicks;
+    return transfer("check", false, 0UL, 0UL, regs) == kGaResultOk ? noErr : userCanceledErr;
+}
+
+static OSErr send_pending(void)
+{
+    UInt32 regs[4];
+
+    if (g_fill == 0UL) return noErr;
+    if (transfer("part", true, g_sent, g_fill, regs) != kGaResultOk) return userCanceledErr;
+    g_sent += g_fill;
+    g_fill = 0UL;
+    return noErr;
+}
+
+static OSErr send_bytes(const void *bytes, UInt32 len)
+{
+    const unsigned char *p = (const unsigned char *)bytes;
+
+    while (len > 0UL) {
+        UInt32 n = kGaBufMaxLen - g_fill;
+        if (n > len) n = len;
+        memcpy(g_buf + g_fill, p, n);
+        g_fill += n;
+        p += n;
+        len -= n;
+        if (g_fill == kGaBufMaxLen) {
+            OSErr err = send_pending();
+            if (err != noErr) return err;
+        }
+    }
+    return noErr;
+}
+
+/* Fetch the whole content of a long request. Uses the buffer. Dispose of the result. */
+static OSErr fetch_content(const unsigned char *body, UInt32 body_len, Ptr *out, UInt32 *out_len)
+{
+    UInt32 total, have;
+    Ptr copy;
+
+    if (body_len < kGaLongHeaderLen) return paramErr;
+    total = read_be32(body);
+    have = body_len - kGaLongHeaderLen;
+    if (have > total) return paramErr;
+    copy = NewPtr((Size)total);
+    if (copy == NULL) return memFullErr;
+    memcpy(copy, body + kGaLongHeaderLen, have);
+    while (have < total) {
+        UInt32 regs[4];
+
+        /* Touch the page first, as before a poll: the host writes to it. */
+        *(volatile UInt32 *)(void *)g_buf = 0UL;
+        if (transfer("more", true, have, kGaBufMaxLen, regs) != kGaResultOk) {
+            DisposePtr(copy);
+            return userCanceledErr;
+        }
+        if (regs[1] != have || regs[2] == 0UL || regs[2] > total - have || regs[2] > kGaBufMaxLen) {
+            DisposePtr(copy);
+            return paramErr;
+        }
+        memcpy(copy + have, g_buf, regs[2]);
+        have += regs[2];
+    }
+    *out = copy;
+    *out_len = total;
+    return noErr;
+}
+
+/* Work for a while, then answer with the text that came in, or with a known pattern. flags = 1 stands
+ * for work that never checks: it cannot be stopped. */
+static OSErr handle_test_work_verb(UInt16 flags, const unsigned char *body, UInt32 body_len)
+{
+    Ptr content = NULL;
+    UInt32 len = 0UL, reply_len, until, i;
+    OSErr err = fetch_content(body, body_len, &content, &len);
+
+    if (err != noErr) return err;
+    if (len < 8UL) {
+        DisposePtr(content);
+        return paramErr;
+    }
+    until = TickCount() + read_be32((unsigned char *)content) * 60UL / 1000UL;
+    reply_len = read_be32((unsigned char *)content + 4);
+    while (err == noErr && (long)(TickCount() - until) < 0) {
+        EventRecord ev;
+        (void)WaitNextEvent(0, &ev, 2UL, NULL);
+        if (flags != 1U) err = check_continue();
+    }
+    if (len > 8UL) {
+        if (err == noErr) err = send_bytes(content + 8, len - 8UL);
+    } else {
+        for (i = 0UL; err == noErr && i < reply_len; ++i) {
+            unsigned char c = (unsigned char)(i * 7UL ^ (i >> 8));
+            err = send_bytes(&c, 1UL);
+        }
+    }
+    if (err == noErr) err = send_pending();
+    DisposePtr(content);
+    return err;
+}
+#endif
 
 static Boolean another_nsga_running(void)
 {
@@ -851,6 +993,11 @@ static void execute_request_and_reply(unsigned char *buf, UInt32 payload_len, UI
     char reply_cmd[160];
     UInt32 rep_regs[4];
 
+    g_seq = expected_seq;
+    g_fill = 0UL;
+    g_sent = 0UL;
+    g_next_check = TickCount();
+
     if (payload_len < kGaReqHeaderLen || payload_len > kGaBufMaxLen) {
         snprintf(reply_cmd, sizeof reply_cmd,
                  "[SHEEPSTATION-AGENT]reply seq=%u status=err oserr=%d nonce=%s",
@@ -901,6 +1048,12 @@ static void execute_request_and_reply(unsigned char *buf, UInt32 payload_len, UI
             }
             break;
         }
+#ifdef NS_GUEST_AGENT_TEST_VERB
+        case kGaVerbTestWork:
+            oserr = handle_test_work_verb(flags, body, body_len);
+            reply_len = g_sent;
+            break;
+#endif
         default:
             oserr = paramErr;
             break;
@@ -947,6 +1100,7 @@ int main(void)
         return 0;
     }
     buf = (unsigned char *)(((uintptr_t)raw_mem + 0xfffUL) & ~(uintptr_t)0xfffUL);
+    g_buf = buf;
 
     MakeDataExecutable(g_fe67_stub, sizeof g_fe67_stub);
     g_fe67_upp = NewRoutineDescriptor((ProcPtr)g_fe67_stub,

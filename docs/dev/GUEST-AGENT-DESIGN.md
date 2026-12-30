@@ -47,6 +47,7 @@ The guest agent constructs a 68k Mixed Mode stub identical in calling convention
   - `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"` (zero guest RAM writes; returns up to 12 ASCII hex chars per part of the 32-char `NS_GUEST_AGENT_NONCE` in `D1..D3` when `NS_GUEST_AGENT_ARM=1`, else `0`).
   - `"[SHEEPSTATION-AGENT]poll nonce=<32-hex>"`
   - `"[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<32-hex>"`
+  - `more`, `part` and `check`: see [Requests and replies in parts](#requests-and-replies-in-parts-353)
 
 #### Exact `D0..D3` Output Register Contract
 
@@ -61,6 +62,7 @@ Numeric status constants (`NS_GA_RESULT_*` returned in `D0`):
 | `NS_GA_RESULT_RATE_LIMITED` | `4` | Guest polled faster than `10 ms` or over-rate reply; zero guest RAM written (`D1=D2=D3=0`). |
 | `NS_GA_RESULT_INVALID_BUF` | `5` | Invalid `(ptr, max_len)` or VM/bounds/span check failed; zero guest RAM written (`D1=D2=D3=0`). |
 | `NS_GA_RESULT_REJECTED` | `6` | Malformed Pascal string, unknown subcommand, or stale/unmatched `reply` `seq` (`D1=D2=D3=0`). |
+| `NS_GA_RESULT_STOP` | `7` | On `more`, `part` and `check`: the request was cancelled or its time is up. |
 
 For `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"`:
 - When `NS_GUEST_AGENT_ARM=1` and `part` is `0`, `1`, or `2`: `D0 = 0x47410000u | (part << 8) | chunk_len` (`chunk_len` is `12` for parts `0` and `1`, `8` for part `2` of the 32-hex nonce), and `D1..D3` hold 4 big-endian ASCII bytes per register (matching `ns_testbench_pack_nonce_regs()` in `testbench_bridge.h:69-84`, zero-padded in `D3` for `part=2`).
@@ -273,6 +275,38 @@ Seen in a live Mac OS 9.2.2 guest on 2026-12-30: `get_vm_status` said `absent`, 
 RC4 agent, whose four verbs still worked, then `current` after **Setup Agent > Update**. The new agent
 under a released RC4 app has not been tried; only RC4's engine source was tested, offline.
 
+### Requests and replies in parts (#353)
+
+Verbs `1` to `5` fit in one buffer each way. Later verbs can send and return more, and can be stopped.
+Having the capability bit of such a verb means the agent also knows these calls.
+
+- **Request.** `poll` delivers the usual packet. Its body starts with the total length of the content
+  (`uint32_t`), then the first bytes of it. The agent fetches the rest with
+  `more seq=<u32> off=<u32> nonce=<32-hex>` and its buffer; the engine copies what fits and answers with
+  `D1` = offset, `D2` = length. Asking twice is harmless.
+- **Reply.** `part seq=<u32> off=<u32> nonce=<32-hex>` hands over the next `D2` bytes of the buffer, in
+  order. The final `reply` has `D1 = 0` and repeats the total length in `D2`. Until then the caller sees
+  nothing. A gap, an overlap, a repeat, more than 65,600 bytes or a different total ends the request with
+  `refused`, and an error `reply` drops the parts.
+- **`check seq=<u32> nonce=<32-hex>`** asks whether to go on, at least every 250 ms during long work.
+  `D1` is the time left in ms.
+- **Stop.** Any answer other than `NS_GA_RESULT_OK` to these calls means stop: cancelled, out of time, a
+  new session after a restart or snapshot restore, or a request that is no longer active. The agent then
+  replies with -128 (`userCanceledErr`).
+- **Cancel.** The host verb `cancel` with `args.request`, the nonce of the request to stop, goes over a
+  second connection. The engine answers it, without a rate-limit token and also while all its agent
+  workers are busy. `found: false` means that request is not waiting or running, perhaps not yet.
+- **Time limit.** The engine alone keeps the time. After the limit or a cancel it waits 3 s
+  (`NS_GA_STOP_GRACE_MS`) for the agent to confirm that it stopped.
+- **`started` and `stopped`** are in every answer. `started: false` means the guest never took the request.
+  `stopped: false` means it may still be running. Then, also for verbs `1` to `5`, new requests get
+  `agent-busy` until the agent polls: it runs one request at a time, so a poll proves the old one is over.
+- **Text.** Only the field `text` may hold tabs and line breaks. LF and CRLF become CR in the guest, and CR
+  and CRLF become LF on the way out. A character Mac Roman lacks is refused.
+
+`test_work` (verb `23`) waits and returns text or a pattern, to test all this. The engine knows it, but only
+an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build is never on the Guest Tools disc.
+
 ### Optional Finder selection diagnostics (#289)
 
 Only a guest compiled with `NS_FINDER_SELECTION_SPIKE=ON` reports
@@ -325,10 +359,11 @@ Defined `outcome` values (exhaustive for v1):
 | `ok` | Verb executed and agent returned `os_err == 0` (`noErr`) with valid matching `seq` and `nonce`. |
 | `refused` | Host-side policy/validation refusal: `NS_GUEST_AGENT_ARM != 1` (`agent-unarmed`), unauthorized RPC peer (`NS_CONSOLE_OWNER_PID` mismatch), unlisted verb, disallowed target (e.g. `quit` Finder `'MACS'`), a verb the running agent does not have (`agent-outdated`), malformed args, rate limit exceeded, or invalid guest buffer `(ptr, max_len)`. Nothing queued to guest. |
 | `agent-absent` | Channel is armed, but no valid authenticated `poll` from `SheepStation Agent` has been seen in the current boot generation (agent not installed, not running, or Finder has not finished launching `Startup Items`), OR last poll was > `NS_GA_HEARTBEAT_STALE_MS` (e.g., `5000` ms) ago while CPU was running. |
-| `agent-busy` | Another `GUEST_AGENT_REQUEST` is currently `Pending` or `InFlight` in the depth-1 mailbox. Caller should retry rather than queuing behind an unknown backlog. |
-| `timeout` | Request was queued (or claimed by the agent), and `timeout_ms` (default `5000`, capped at `15000`) elapsed without a matching `reply` from the agent (e.g., guest hung in a modal dialog, VM paused, or agent stalled). Mailbox resets cleanly after cancelling the expired `seq`. |
+| `agent-busy` | Another `GUEST_AGENT_REQUEST` is currently `Pending` or `InFlight` in the depth-1 mailbox, or an earlier one may still be running in the guest. Caller should retry rather than queuing behind an unknown backlog. |
+| `timeout` | Request was queued (or claimed by the agent), and `timeout_ms` (default `5000`, capped at `15000`) elapsed without a matching `reply` from the agent (e.g., guest hung in a modal dialog, VM paused, or agent stalled). See `started` and `stopped` for what is known about the work. |
 | `guest-error(OSErr)` | Agent claimed and executed the request, and Mac OS 9 returned a non-zero `OSErr` (e.g., `-600` `procNotFound`, `-43` `fnfErr`, `-1712` `errAETimeout` such as a dirty-document "Save changes?" modal blocking `quit` past the explicit `120`-tick `AESend` timeout, `-1700` `errAECoercionFail`). JSON carries `"outcome": "guest-error"`, `"os_err": <int16>`, and human-readable `"detail"` (on `-1712` during `quit`, callers should inspect `UI_SNAPSHOT` for modal dialogs). |
-| `stale-session` | Guest Restart (`EmulOpResetGuestServices`), snapshot save/restore, or VM exit occurred while the request was pending/in-flight. |
+| `stale-session` | Guest Restart (`EmulOpResetGuestServices`), snapshot save/restore, or VM exit occurred while the request was pending/in-flight, or the agent polled again without replying to it. |
+| `cancelled` | A `cancel` named this request. |
 
 ---
 

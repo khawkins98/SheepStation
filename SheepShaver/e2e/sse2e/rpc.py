@@ -912,7 +912,8 @@ class RpcClient:
         if args is not None:
             req["args"] = dict(args)
         effective_ms = min(30000, max(1, int(timeout_ms))) if timeout_ms is not None else 5000
-        needed_s = effective_ms / 1000.0 + 2.0
+        # The engine waits 3 s more (NS_GA_STOP_GRACE_MS) for the guest to say it stopped.
+        needed_s = effective_ms / 1000.0 + 5.0
         prev_timeout = self._stream.gettimeout()
         raised_timeout = False
         # Extend default connect()/multi-second socket timeouts to cover the host bridge wait,
@@ -1025,6 +1026,7 @@ GUEST_AGENT_OUTCOMES = frozenset({
     "refused",
     "guest-error",
     "stale-session",
+    "cancelled",
 })
 
 
@@ -1045,6 +1047,9 @@ class GuestAgentReply:
     result: dict[str, Any] | None
     detail: str
     cooperative_only: bool = True
+    # The guest took the request / nothing of it is still running. None: the engine did not say.
+    started: bool | None = None
+    stopped: bool | None = None
 
     @classmethod
     def parse(cls, payload: str) -> "GuestAgentReply":
@@ -1089,7 +1094,12 @@ class GuestAgentReply:
         detail = data.get("detail", "")
         if not isinstance(detail, str):
             raise RpcRefusalError("RPC guest_agent_request invalid 'detail'")
+        for key in ("started", "stopped"):
+            if data.get(key) is not None and not isinstance(data[key], bool):
+                raise RpcRefusalError(f"RPC guest_agent_request invalid {key!r}")
         return cls(
+            started=data.get("started"),
+            stopped=data.get("stopped"),
             ok=ok,
             trust=trust,
             nonce=nonce,
