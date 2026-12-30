@@ -77,3 +77,26 @@ def test_python_lookup_matches_contract(case, monkeypatch):
         assert "no row was looked for" not in str(refused.value)
     else:
         assert find(snap, case) == case["expect"]
+
+
+@pytest.mark.parametrize("case", CONTRACT["waits"], ids=lambda c: c["name"])
+def test_python_waits_match_contract(case, monkeypatch):
+    samples = list(case["samples"])
+    if case["find"] == "window_present":
+        snap = uidump.Snapshot(CONTRACT["snapshots"][samples[0]])
+        assert uidump.window_ready(snap, title=case["title"], visible=True) is case["expect"]
+        return
+
+    def snapshot(_dump_dir, **_kwargs):
+        name = samples.pop(0)
+        if name is None:
+            raise TimeoutError("unreadable")
+        return uidump.Snapshot(CONTRACT["snapshots"][name])
+
+    monkeypatch.setattr(uidump, "snapshot", snapshot)
+    wait = lambda: uidump.wait_window_absent("", case["title"], alive=lambda: bool(samples), poll=0)
+    if case["expect"]:
+        wait()
+    else:
+        with pytest.raises(uidump.WindowAbsenceUnproven):
+            wait()

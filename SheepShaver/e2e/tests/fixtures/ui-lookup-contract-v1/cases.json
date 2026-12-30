@@ -1,6 +1,7 @@
 {
 "contract_id": "ui-lookup-contract-v1",
 "snapshots": {
+"no-windows": {"schemaVersion": 1, "frontWindowIndex": -1, "windows": []},
 "dialog": {
  "schemaVersion": 1,
  "screen": {
@@ -1177,5 +1178,18 @@
 {"name": "missing button", "find": "control", "snapshot": "dialog", "text": "Print", "expect": null},
 {"name": "static text", "find": "control", "snapshot": "dialog", "text": "Save as:", "expect": null},
 {"name": "window behind a modal dialog", "find": "control", "snapshot": "modal-in-the-way", "text": "Continue", "expect": null}
+],
+"waits": [
+{"name": "window present", "find": "window_present", "samples": ["dialog"], "title": "Save As", "expect": true},
+{"name": "window behind", "find": "window_present", "samples": ["dialog"], "title": "Behind", "expect": true},
+{"name": "no such window", "find": "window_present", "samples": ["dialog"], "title": "Print", "expect": false},
+{"name": "window gone twice", "find": "window_absent", "samples": ["dialog", "dialog"], "title": "Print", "expect": true},
+{"name": "window gone once", "find": "window_absent", "samples": ["dialog"], "title": "Print", "expect": false},
+{"name": "window still there", "find": "window_absent", "samples": ["dialog", "dialog"], "title": "Save As", "expect": false},
+{"name": "unreadable sample resets the count", "find": "window_absent", "samples": ["dialog", null, "dialog"], "title": "Print", "expect": false},
+{"name": "unreadable samples are not absence", "find": "window_absent", "samples": [null, null, null], "title": "Print", "expect": false},
+{"name": "empty window lists are not absence", "find": "window_absent", "samples": ["no-windows", "no-windows"], "title": "Print", "expect": false},
+{"name": "window seen again resets the count", "find": "window_absent", "samples": ["one-popup", "dialog", "one-popup"], "title": "Save As", "expect": false},
+{"name": "gone after being seen", "find": "window_absent", "samples": ["dialog", "one-popup", "one-popup"], "title": "Save As", "expect": true}
 ]
 }
