@@ -25,7 +25,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from sse2e import bootvol, hfs_extract, process_census, session, uidump
+from sse2e import bootvol, fast_path, hfs_extract, process_census, session, uidump
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -269,8 +269,11 @@ def main(argv: list[str] | None = None) -> int:
         if not boot.is_hfs or boot.system_version != "9.2.2" or not boot.volume_name:
             raise Unmeasured(f"{args.system} is not an installed Mac OS 9.2.2 disk")
         mcp = Mcp(work, args.drop)
-        journey(mcp, Guest(work), boot.volume_name, name, text)
+        guest = Guest(work)
+        journey(mcp, guest, boot.volume_name, name, text)
         mcp.close()
+        speed = fast_path.receipts(guest.log(), runner="mcp-live-922")
+        print(f"JIT fast path: {speed['jitFastPathState'] or 'not recorded'}")
         try:
             path, _, data, _ = hfs_extract.extract_saved_file(disk, name)
         except RuntimeError as exc:
