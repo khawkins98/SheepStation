@@ -26,7 +26,7 @@ coordinate translation, screenshots, or OCR.
 
 **Three consumers (current + future):**
 1. **E2E test harness** — click an element by name; assert which dialog is showing; check
-   z-order clickability. Used by `run_uidump_smoke.py` and `sse2e/uidump.py`.
+   z-order clickability. Used by `run_finder_open_smoke.py` and `sse2e/uidump.py`.
 2. **Ad-hoc human debugging** — "dump what's on screen" while diagnosing a live boot.
 3. **SheepStation** (future, Track C) — host-side knowledge of guest windows for
    coherence-lite: guest WindowList polling at 0x9D6 is already proven in the E2E code.
@@ -241,7 +241,7 @@ qualification is recorded in [Live 9.2.2 x v02.28 Qualification & Armed Release 
 | `SheepShaver/e2e/sse2e/uidump.py` | Python | `snapshot()` handshake + `Snapshot`/`Window`/`MenuBar`/`Rect` |
 | `SheepShaver/e2e/sse2e/driver.py` | Python | `UiDriver` facade over `NS_UI_DUMP_DIR` and `RPC_METHOD_UI_SNAPSHOT` |
 | `SheepShaver/e2e/inspect_ui.py`, `SheepShaver/e2e/sse2e/inspect_ui.py` | Python | Read-only live UI dump + annotated PNG overlay CLI |
-| `SheepShaver/e2e/run_uidump_smoke.py` | Python | Working end-to-end example (boots + requests + prints) |
+| `SheepShaver/e2e/run_finder_open_smoke.py` | Python | End-to-end gate: boots 8.6 (OldWorld), opens a volume by name and reads the resulting window |
 | `ns_ui.req` | artifact | Request file written by the Python consumer |
 | `ns_ui.A.json` | artifact | Backend-A window-list snapshot |
 | `ns_ui.done` | artifact | Nonce-stamped sentinel (written last) |
@@ -256,7 +256,7 @@ the child env). When enabled, the emulator checks `$NS_UI_DUMP_DIR/ns_ui.req` on
 `OP_IDLE_TIME`; leaving the variable unset is the zero-cost path.
 
 **Important:** do not create the request file until **after** `[READY]`. The service may be enabled
-in the child environment from launch, as the smoke runner does; the boot-time hazard is polling an
+in the child environment from launch, as the e2e runners do; the boot-time hazard is polling an
 already-present request at the wrong guest phase. See §8 for details.
 
 ```bash
@@ -284,17 +284,13 @@ for native frame overlays from the console owner, optional foreground and
 Finder diagnostics, and offline use. A separate CLI process can read a plain
 snapshot where authorized but cannot inherit the launching process's control.
 
-**Python quick start** — run the included smoke (or drive via `sse2e.driver.UiDriver` / `inspect_ui.py`):
-
-```bash
-cd SheepShaver/e2e
-.venv/bin/python run_uidump_smoke.py
-```
-
-The smoke boots an isolated config with `NS_UI_DUMP_DIR` set and waits up to 45 seconds for
-`[READY]` before requesting a snapshot. Its current legacy fallback proceeds when READY is absent,
-so a returned snapshot alone is introspection coverage, not proof of a settled Finder. Manual
-acceptance must require READY before creating the request.
+**Python quick start:** with a guest already running and its desktop settled, read its
+windows with `inspect_ui.py --slot`, as above. To start a private 9.2.2 guest and work it by
+name, use `SheepStation/tools/mcp_guest.py`
+([how](../../docs/dev/AGENT-CONTEXT.md#trying-things-in-a-live-guest)). In a test, use
+`sse2e.driver.UiDriver`. A returned snapshot alone does not prove a settled Finder: require
+`[READY]` before the first request. In summary (not literal tool output), a clean
+9.2.2 desktop holds:
 
 ```
 snapshot: backend=A schema=1 sysVersion=9.2.2 screen={'width': 800, 'height': 600, 'depth': 32} windows=2 modal=False frontWindowIsDialogRecord=False front=0
@@ -964,7 +960,7 @@ modal spin loop, a hung app — will not service the request, and `snapshot()` r
 **A timeout means "the guest did not idle", not "there are no windows".** Do not treat it as an
 empty snapshot.
 
-`NS_UI_DUMP_DIR` may be present from launch, as it is in the shipped smoke runner. Keep the unique
+`NS_UI_DUMP_DIR` may be present from launch, as it is in the e2e runners. Keep the unique
 directory free of `ns_ui.req` until `[READY]`; an early request can be serviced during the VBL
 spin-wait at `0x5031040c` and perturb that boot phase.
 
@@ -1071,10 +1067,9 @@ make -C SheepShaver ui-introspect-test
 # Output: ui_introspect_text: ALL OK
 ```
 
-**Integration smoke (requires boot, isolated config — ask user before running on agent):**
+**Integration gate (boots a guest; ask before running it as an agent):**
 ```bash
-cd SheepShaver/e2e
-.venv/bin/python run_uidump_smoke.py
+make -C SheepShaver e2e-finder-open   # OldWorld/8.6 media; not 9.2.2 evidence
 ```
 
 

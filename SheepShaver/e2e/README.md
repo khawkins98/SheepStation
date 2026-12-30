@@ -569,11 +569,8 @@ For offline harness verification without building C++, run `tools/gates.sh e2e-o
 | `run_siliconsheep_shared_folder.py` | `make e2e-siliconsheep-shared-folder` | packaged direct-folder byte round trip across Restart gate |
 | `run_benchmark.py` | `make e2e-bench` | durable gate (Speedometer perf) |
 | `run_workload.py` | `make e2e-workload` | durable gate (real-app render) |
-| `run_uidump_smoke.py` | — | introspection smoke / manual |
 | `run_finder_open_smoke.py` | `make e2e-finder-open` | durable gate (Finder open-by-name converges; fails loudly on a missing item) |
 | `run_mcp_live_922.py` | `make e2e-mcp-live SYSTEM=<disk>` | MCP server test: MCP acts, snapshots, boot log and the stopped disk judge; `E2E_MCP_ARGS="--drop <step>"` must fail |
-| `run_fc_discover.py` | — | **one-off example** (discovery pattern) |
-| `run_carbonlib_install.py` | — | **one-off example** (installer-driving) |
 
 The ordinary install runner holds one shared boot-pool admission across installer and target
 boots. Each launch owns its slot and VNC port, and the journey creates a private ATA disk,
@@ -1192,45 +1189,6 @@ alone does not qualify its contents. The source is cloned before launch and neve
 Missing media retains `result.json` with a clear `missing asset` reason and UNMEASURED/exit 4;
 clone or guest failures retain their existing failure classification.
 Exit codes: 0 PASS, 1 FAIL, 4 UNMEASURED or INCONCLUSIVE.
-
-**WP3 DEC-copy acceptance ([#3116](https://github.com/khawkins98/NewSheep/issues/3116)).** On a reviewed, freshly built checkout that includes
-the WP3 phase observer, run from `SheepShaver/e2e`:
-
-```sh
-.venv/bin/python run_wp3_stage1.py --artifact-dir /path/to/fresh-evidence-dir \
-  --binary-sha256 <whole-file-SHA-256> --revision <full-Git-HEAD>
-```
-
-The driver holds the supported `newworld-native-product-v0228` arm fixed and reuses the SimpleText
-save/Quit and stopped-catalog readback. In this lane, Finder requires a fresh lease-bound
-foreground receipt before selection text and again before Cmd-O, starting on the Desktop.
-The guarded Cmd-O records a log boundary before sending the key. A later complete Finder and
-Control Strip pair can authenticate the opened folder even when the first row arrives during
-the key call. Continued input requires its own fresh Finder receipt within the dispatch deadline.
-A retry requires the same prior parent window and a log without evidence of the requested open.
-The installed WP3 control in [#3132](https://github.com/khawkins98/NewSheep/pull/3132)
-verified foreground reacquisition, both Finder opens, the SimpleText save, and authentic
-shutdown on Mac OS 9.2.2 / v02.28 / Coherent Memory / guest VM off with private installed
-media. The historical one-tick Finder and Control Strip sequence from
-[#3127](https://github.com/khawkins98/NewSheep/issues/3127) was verified by offline replay.
-
-Each boot creates a private disk clone with the Software
-Update schedule disabled and a fresh native NVRAM device. The decision sequence is control,
-treatment, control, treatment, with a six-attempt total cap including harness nulls. A DEC
-difference stops the campaign. Each claimed interval requires live DEC comparisons and a distinct
-RFI pair witness on matching stable cell identities. The application check requires both
-witnesses between authenticated SimpleText foreground snapshots before typing and after saving.
-The wider interval through Quit is also scored. Shutdown requires live comparisons from the
-request to the qualified Return dispatch and from that dispatch to authentic POWERDOWN. The
-Return receipt identifies the one expected dialog, and Notification Manager coverage extends
-through POWERDOWN. That coverage counts notifications installed and removed again between guest
-idles, so WP3 keeps `NS_NM_TRACE` (not the `NS_NM_QUEUE` reader) and every WP3 boot runs with the
-JIT fast path OFF by design; `result.json` records the `[JIT-FASTPATH]` line with
-`jitFastPathOffByDesign`, and no WP3 timing is a product speed figure ([#3175](https://github.com/khawkins98/NewSheep/issues/3175)). Both arms carry the
-same overlay. Actual dialog dismissal remains UNMEASURED. After four qualifying decision runs, two
-lifecycle runs repeat the same treatments with the contract and save-record instrumentation off.
-Keep `campaign.json`, per-run results, and raw phase, launch and emulator records together.
-Exit codes are 0 PASS, 1 FAIL or FALSIFIED, 2 FATAL-HARNESS and 4 UNMEASURED.
 
 **Guest Software Update and Shut Down ([#3011](https://github.com/khawkins98/NewSheep/issues/3011)).** Mac OS 9.2.2 schedules a weekly Software Update
 check at first boot, stored in `System Folder:Preferences:Software Update Preferences` ('scpp'
@@ -2104,13 +2062,12 @@ failed with both readers naming the same record, and a default `make e2e` run th
 `LIVE` with about half the host instructions of the same run on the trace (139 G against 267 G,
 n=1 each). What the queue cannot see is a notification
 installed and removed again between two idle polls; it was never outstanding at the request, so
-neither verdict depends on it, but WP3 stage 1, which counts such transients through POWERDOWN,
-keeps the trace and records its run as fast path OFF by design.
+neither verdict depends on it.
 
 Each of these runners, and the packaged install runner, records the boot's exit
 `[JIT-FASTPATH]` line under `bootLogReceipts` (`jitFastPathLine`, `jitFastPathState`,
 `jitFastPathHeld`) in its JSON (`timing.json` for `make e2e`, `installed-target-check.json`,
-`installer-run-evidence.json`, WP3's `result.json`) and prints a stderr line when a run was OFF
+`installer-run-evidence.json`) and prints a stderr line when a run was OFF
 ([`sse2e/fast_path.py`](sse2e/fast_path.py)).
 
 **The offline suite cannot start a guest.** `tests/conftest.py` sets `NS_E2E_OFFLINE=1`, and
@@ -2159,10 +2116,10 @@ Native captures and ADB diagnostics are supplemental. The version 2 JSON
 report labels the two observations `initial_position` and `final_position`.
 An explicit VNC request is unmeasured.
 
-The historical `e2e-layout-fidelity` target tested disagreeing keysyms and
-physical positions on the RFB wire. The engine VNC server has been removed.
-Do not run that target against current builds. The native consumer test cannot
-establish QEMU Extended Key Event negotiation or legacy keysym fallback.
+The former `e2e-layout-fidelity` target tested disagreeing keysyms and physical
+positions on the RFB wire. It was deleted after the engine VNC server was removed.
+The native consumer test cannot establish QEMU Extended Key Event negotiation or
+legacy keysym fallback.
 
 **Workload runner (`make e2e-workload`).** Boots the workload boot disk + attaches the apps disk, launches
 a real app by Finder type-select, and times its render via the **screenshot perceptual hash** — a
@@ -2339,7 +2296,7 @@ provide an alternate successful launch route.
 | `NS_E2E_SOUND` | unset (silent) | `1` (exactly) turns guest audio on: rendered prefs and `ss-slot-boot.sh` template runs get `nosound false`. The templates stay `nosound true` so routine runs are silent on a shared host; pair it with `SDL_AUDIODRIVER=disk` or `dummy` for a silent sound-on run | every template-rendered e2e run and slot-wrapper boot |
 | `NS_E2E_RUNS` | `1` | Run the benchmark N times and print a median ± per-metric CV% batch summary | `make e2e-bench` |
 | `NS_E2E_SHUTDOWN_TIMEOUT` | `60` | Seconds to wait for the post-benchmark shutdown before force-killing (raise it to watch a stuck shutdown on screen) | `make e2e-bench` |
-| `NS_UI_DUMP_DIR` | unset (feature off) | Enables on-demand guest UI introspection. When set to a directory, the emulator's idle hook services a request file (`ns_ui.req`) and writes a Backend-A window-list snapshot (`ns_ui.A.json`) + a nonce-stamped `ns_ui.done` sentinel. Consumed by `sse2e/uidump.py`. **Canonical reference:** `SheepShaver/docs/UI-INTROSPECTION.md`. Try it: `.venv/bin/python run_uidump_smoke.py`. | both |
+| `NS_UI_DUMP_DIR` | unset (feature off) | Enables on-demand guest UI introspection. When set to a directory, the emulator's idle hook services a request file (`ns_ui.req`) and writes a Backend-A window-list snapshot (`ns_ui.A.json`) + a nonce-stamped `ns_ui.done` sentinel. Consumed by `sse2e/uidump.py`. **Canonical reference:** `SheepShaver/docs/UI-INTROSPECTION.md`. Try it: `inspect_ui.py --dump-dir <dir>` on a running guest. | both |
 
 A smoke run is ~1 min (boot ~5 s, shutdown flush ~20–30 s). The SDL window appears on your screen; watch that to follow a run live. The engine-side VNC server was removed (#173), so nothing listens on the per-run port (5960–5999) that the runner still reserves and prints as `[e2e] VNC on port N`; `NS_E2E_VNCPORT` and `NS_E2E_FIXED_VNCPORT=1` only choose that reserved number. Every run, **PASS included**, keeps its
 merged emulator log at `artifacts/emulator.log` ([#1938](https://github.com/khawkins98/NewSheep/issues/1938)). An armed pass (`NS_GUEST_CLOCK`,

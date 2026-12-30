@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import run_fc_discover as fractal
 import run_finder_open_smoke as finder
 import run_guest_layout_fidelity as layout
 import run_installed_target_check as installed
@@ -73,12 +72,10 @@ class GuestUI:
 
 
 @pytest.mark.parametrize("runner,outcome", [
-    (runner, outcome) for runner in (fractal, finder, layout)
+    (runner, outcome) for runner in (finder, layout)
     for outcome in ("success", "failure", "exception", "shutdown-timeout",
                     "cleanup-verdict", "cleanup-exception")
-] + [(fractal, outcome) for outcome in (
-    "stale-app", "stale-ui", "no-markers", "no-ready", "power-fractal", "wrong-creator")]
-  + [(runner, outcome) for runner in (finder, layout)
+] + [(runner, outcome) for runner in (finder, layout)
      for outcome in ("client-exception", "cleanup-after-success")])
 def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, capsys, runner, outcome):
     guest = OwnedGuest()
@@ -175,67 +172,20 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
     else:
         monkeypatch.setattr(runner.harness, "check_preconditions", lambda **kw: assets)
         monkeypatch.setattr(runner.scenario, "_await_boot_ready", lambda *a: True)
-        monkeypatch.setattr(runner.scenario, "_await_ready", lambda *a: outcome != "no-ready")
-        if runner is fractal:
-            app_name = "Power Fractal" if outcome == "power-fractal" else "AltiVec Fractal Carbon"
-            app = f"[APP] frontApp='{app_name}' modal=0 ticks=50\n"
-            output = [app if outcome == "stale-app" else ""]
-            open_count = 0
+        monkeypatch.setattr(runner.scenario, "_await_ready", lambda *a: True)
+        volume = SimpleNamespace(title="Install CD", window_class="document", role="volume")
+        snap = SimpleNamespace(windows=[volume], find=lambda **kw: [volume])
+        monkeypatch.setattr(finder.uidump, "snapshot", lambda *a, **kw: snap)
+        monkeypatch.setattr(finder, "_close_window", lambda *a: True)
 
-            def key(key_name):
-                nonlocal open_count
-                assert key_name == "super-o"
-                open_count += 1
-                if open_count == 2 and outcome not in ("failure", "stale-app", "cleanup-verdict"):
-                    output.append(app)
+        def open_item(client, path, title, **kwargs):
+            if title == volume.title:
+                return fail_or(snap)
+            if outcome in ("failure", "cleanup-verdict"):
+                return snap  # The expected negative check unexpectedly succeeded.
+            raise TimeoutError("Install CD is on screen")
 
-            def log():
-                markers = (OwnedGuest.log_text(guest)
-                           if guest.poll() == 0 and outcome != "no-markers" else "")
-                return "".join(output) + markers
-
-            await_since = fractal.scenario._await_since
-            ticks = iter((0.0, 0.0, 40.0))
-            monkeypatch.setattr(fractal.drive, "time", SimpleNamespace(
-                monotonic=lambda: next(ticks), sleep=lambda seconds: None))
-            monkeypatch.setattr(fractal.scenario, "_await_since",
-                                lambda *args: fail_or(None) or await_since(*args))
-            def open_fractal_vnc(**kwargs):
-                client = open_vnc(**kwargs)
-                client.key = key
-                return client
-
-            def dispatch(ui, name, *, cursor, **kwargs):
-                mark = cursor()
-                ui.key("super-o")
-                return mark
-
-            monkeypatch.setattr(fractal.finder, "close_to_desktop", lambda ui: None)
-            monkeypatch.setattr(fractal.finder, "open_volume", lambda ui, *a, **k: ui.key("super-o"))
-            monkeypatch.setattr(fractal.finder, "dispatch_open", dispatch)
-            monkeypatch.setattr(fractal, "Vnc", open_fractal_vnc)
-            monkeypatch.setattr(guest, "log_text", log)
-            owner_name = "Finder" if outcome == "stale-ui" else app_name
-            owner_hex = owner_name.encode("mac_roman").hex()
-            creator = b"????" if outcome == "wrong-creator" else b"ddPF"
-            monkeypatch.setattr(fractal, "_dump", lambda *a: SimpleNamespace(
-                raw={}, modal_active=False,
-                foreground_process=Process((0, 3), owner_hex, b"APPL".hex(), creator.hex(),
-                                           100, -1, 2, owner_hex)))
-        else:
-            volume = SimpleNamespace(title="Install CD", window_class="document", role="volume")
-            snap = SimpleNamespace(windows=[volume], find=lambda **kw: [volume])
-            monkeypatch.setattr(finder.uidump, "snapshot", lambda *a, **kw: snap)
-            monkeypatch.setattr(finder, "_close_window", lambda *a: True)
-
-            def open_item(client, path, title, **kwargs):
-                if title == volume.title:
-                    return fail_or(snap)
-                if outcome in ("failure", "cleanup-verdict"):
-                    return snap  # The expected negative check unexpectedly succeeded.
-                raise TimeoutError("Install CD is on screen")
-
-            monkeypatch.setattr(finder.uidump, "finder_open_and_wait", open_item)
+        monkeypatch.setattr(finder.uidump, "finder_open_and_wait", open_item)
 
     if outcome in ("exception", "cleanup-exception", "client-exception"):
         with pytest.raises(RuntimeError, match="guest journey went wrong"):
@@ -245,23 +195,21 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
 
     assert guest.events[0] == "start"
     assert guest.events.count("terminate-attempt") == 1
-    assert guest.events.count("vnc-close") == int(outcome != "no-ready")
-    if outcome == "no-ready":
-        assert "vnc-open" not in guest.events
+    assert guest.events.count("vnc-close") == 1
     assert receipts
-    if outcome in ("success", "shutdown-timeout", "no-markers", "cleanup-after-success"):
+    if outcome in ("success", "shutdown-timeout", "cleanup-after-success"):
         assert guest.events.count("guest-shutdown") == 1
         assert guest.events.index("guest-shutdown") < guest.events.index("wait")
     else:
         assert "guest-shutdown" not in guest.events
         assert "wait" not in guest.events
     assert ("host-terminate" in guest.events) is (
-        outcome not in ("success", "no-markers", "cleanup-after-success"))
+        outcome not in ("success", "cleanup-after-success"))
     if outcome.startswith("cleanup-"):
         output = capsys.readouterr().out
         assert "secondary cleanup failure" in output
         if outcome == "cleanup-verdict":
-            failure = {fractal: "did not become frontmost", finder: "nonexistent item did not raise",
+            failure = {finder: "nonexistent item did not raise",
                        layout: "Finder desktop not confirmed"}
             assert failure[runner] in output
     if runner is finder and (outcome.startswith("cleanup-") or outcome == "client-exception"):

@@ -303,7 +303,7 @@ records:
     couples_behaviour: "false"
     output_marker: "[NM-TRACE]"
     output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
-    lane_visibility: "DR dispatch hook beside NS_PROBE_68K (both execute sites); r24 must be a plausible 68k PC. Armed by --nm-reader trace on run_newworld or run_installed_target_check (run_newworld's auto choice off the *-v0228 profiles) and by WP3 stage 1 by design; holds dispatch observer bit NM_TRACE, so the JIT fast path is OFF ([#3175](https://github.com/khawkins98/NewSheep/issues/3175)). atexit summary installs= is the liveness witness."
+    lane_visibility: "DR dispatch hook beside NS_PROBE_68K (both execute sites); r24 must be a plausible 68k PC. Armed by --nm-reader trace on run_newworld or run_installed_target_check (run_newworld's auto choice off the *-v0228 profiles); holds dispatch observer bit NM_TRACE, so the JIT fast path is OFF ([#3175](https://github.com/khawkins98/NewSheep/issues/3175)). atexit summary installs= is the liveness witness."
     blind_to: "Lanes whose 68k dispatch bypasses the hook (VM-on post-publish); what was drawn, user dismissal, or alerts posted by other means. Removal is matched to install by NMRec address only."
     issue: null
     added: "2026-11-01"

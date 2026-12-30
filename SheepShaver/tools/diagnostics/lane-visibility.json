@@ -2994,7 +2994,7 @@
           "env": [
             "NS_NM_TRACE"
           ],
-          "precondition": "Nonzero NS_NM_TRACE at launch (set by --nm-reader trace on run_newworld / run_installed_target_check functional runs, run_newworld's auto choice off the *-v0228 profiles, and WP3 stage 1; the default make e2e and installed-target runs use NS_NM_QUEUE instead, #3175); the handler must be entered as 68k code through these dispatch hooks."
+          "precondition": "Nonzero NS_NM_TRACE at launch (set by --nm-reader trace on run_newworld / run_installed_target_check functional runs, and run_newworld's auto choice off the *-v0228 profiles; the default make e2e and installed-target runs use NS_NM_QUEUE instead, #3175); the handler must be entered as 68k code through these dispatch hooks."
         },
         "blind_when": "A handler entered on a path that bypasses these legacy-JIT dispatch sites (the interpreter lane, a VM-on post-publish lane, a native PPC NMInstall), or an alert posted without _NMInstall. summary installs=0 is the declared blind signal, not a count of zero alerts."
       }

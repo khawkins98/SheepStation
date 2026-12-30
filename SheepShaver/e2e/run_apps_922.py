@@ -1689,8 +1689,6 @@ def _simpletext_readback(media: Path, result: dict) -> None:
 def run_simpletext(artifacts: Path, result: dict, ctx: dict) -> int:
     # Arm foreground-v1 at boot for _simpletext_save_and_quit (#3753); launch/typing
     # stay unqualified (qualified_launch=False, matching run_clipboard #3748).
-    # run_wp3_stage1.py calls _simpletext_activity() without qualified_quit=True and
-    # keeps its measurement Quit scope untouched by design.
     runner, media, _ = _boot("simpletext", artifacts, result,
                              {"NS_UI_FOREGROUND_SNAPSHOT": "1"},
                              native=ctx["native"], su_mode=ctx["su_mode"],

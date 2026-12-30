@@ -1721,7 +1721,7 @@ def test_run_simpletext_qualifies_quit_check_and_keeps_launch_unqualified(monkey
         "qualified_quit": True,
     }
 
-    # Default _simpletext_activity() keeps qualified_quit=False so run_wp3_stage1.py stays unchanged.
+    # Default _simpletext_activity() keeps qualified_quit=False unless a caller opts in.
     runner, vnc, quit_seen = _save_and_quit_harness(
         monkeypatch, tmp_path, {"NS_UI_FOREGROUND_SNAPSHOT": "1"}
     )

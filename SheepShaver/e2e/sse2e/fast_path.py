@@ -47,7 +47,7 @@ def receipts(text: str, *, runner: str, expected_off: str | None = None,
     """``bootLogReceipts`` fields for one boot log, printing a stderr line when it was OFF.
 
     ``runner`` names the run in that line. ``expected_off`` is the reason a runner arms an
-    observer on purpose (WP3 stage 1 keeps NS_NM_TRACE); it is recorded and printed, and the
+    observer on purpose (for example NS_NM_TRACE); it is recorded and printed, and the
     line still goes to stderr, so the cost stays visible. Journey publishers can
     make stderr additive, so an unavailable warning stream cannot lose the receipt."""
     line = exit_line(text)

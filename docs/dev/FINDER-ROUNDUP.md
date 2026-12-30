@@ -137,7 +137,7 @@ start claim. The engine at `97f8de3d5` had SHA-256 prefix `8bae6810eb20`.
 
 ### CarbonLib image
 
-[run_carbonlib_install.py](../../SheepShaver/e2e/run_carbonlib_install.py)
+[run_carbonlib_install.py](https://github.com/khawkins98/SheepStation/blob/88e7e884a/SheepShaver/e2e/run_carbonlib_install.py)
 used direct test prefs, ROM v1.1, Mac OS 9.0.4 and separate private
 `macos9_fresh.dsk` and `e2e-apps.dsk` copies. Withholding Command-O in
 `finder.dispatch_open` after typing CarbonLib left Finder at E2E Apps.
@@ -146,9 +146,9 @@ with Software License Agreement at tick 1474. The live Agree button
 passed the owner, window pointer and actionability checks. The wrapper
 stopped there before accepting terms.
 
-The [offline installer controls](../../SheepShaver/e2e/tests/test_finder_launch_refusals.py)
+The [offline installer controls](https://github.com/khawkins98/SheepStation/blob/88e7e884a/SheepShaver/e2e/tests/test_finder_launch_refusals.py)
 reject a modal at either launch, including the later Apple SW Install
-step. [Panel tests](../../SheepShaver/e2e/tests/test_carbonlib_install.py)
+step. [Panel tests](https://github.com/khawkins98/SheepStation/blob/88e7e884a/SheepShaver/e2e/tests/test_carbonlib_install.py)
 reject stale events and mismatched pointers. The custom installer panel
 and a new installation remain unmeasured. As a separate fixture check,
 read-only `machfs` inspection of a stopped copy of

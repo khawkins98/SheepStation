@@ -201,7 +201,9 @@ assert reply["ok"] and reply["release_confirmed"]
   `rpc.require_host_observed_verdict()` always refuse cooperative replies. Confirm every agent
   action using host-observed witnesses (`UI_SNAPSHOT`, `processes:"census-v1"`, `CONSOLE_FRAME`,
   `DSErrCode [$AF0]`). `SheepShaver/tools/tests/test_gate_verdict_boundaries.py` enforces in CI
-  that no gate runner or verdict helper imports MCP or consumes agent replies.
+  that no gate runner or verdict helper imports MCP or consumes agent replies. The one exception
+  is `run_mcp_live_922.py` (`make e2e-mcp-live`), which tests MCP itself and never judges by an
+  MCP reply.
 - **In-app MCP server:** External MCP clients (Claude Desktop, Cursor, Codex) connect through
   `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` using a per-client pairing token and per-Mac /
   per-capability consent (`observe_ui`, `share_screen`, `control_input`, `agent_verbs`,

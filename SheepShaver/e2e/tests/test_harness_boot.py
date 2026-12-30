@@ -61,9 +61,9 @@ _LAUNCH = re.compile(
 
 KNOWN_LAUNCHERS = {
     "session.py", "run_newworld.py", "run_ati_video.py", "run_disk_repair.py",
-    "run_input_at_failure.py", "run_hle_disk.py", "run_installed_target_check.py",
+    "run_hle_disk.py", "run_installed_target_check.py",
     "run_newclassic_volumes.py", "run_newworld_922_coexistence.py",
-    "run_newworld_persistence.py", "run_pointer_transport.py",
+    "run_newworld_persistence.py",
     "run_newworld_restart.py", "install_lifecycle.py", "run_newworld_virtual_memory.py",
     "run_volume_rust_client.py", "run_writable_volumes.py", "hilite.py",
 }

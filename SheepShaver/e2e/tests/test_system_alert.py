@@ -659,3 +659,23 @@ def test_live_positive_control_refusals_stay_unmeasured():
         'instead."', "request-record rec=00b5f6fc qtype=8 alert=1 str=00b5f7a3 text=<unreadable>")
     assert unreadable != APPLETALK_LIVE
     assert system_alert.scan_nm_queue(unreadable).status == "unmeasured"
+
+
+def test_nm_scan_through_poweroff_counts_shutdown_alerts_up_to_the_marker():
+    poweroff = "[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete."
+    summary = "[NM-TRACE] summary installs=2 alerts=1 removes=1 refused=0"
+    alert = '[NM-TRACE] install rec=01020304 qtype=8 alert=1 text="Unexpected shutdown alert"'
+    remove = "[NM-TRACE] remove rec=01020304 qtype=8"
+
+    def scan(*lines, marker=poweroff):
+        text = "\n".join((system_alert.SHUTDOWN_MARKER, *lines))
+        return system_alert.scan_nm(text, through_poweroff=marker).status
+
+    assert scan(poweroff, summary) == "clear"
+    # Installed and removed again during shutdown: still an alert, but only in this mode.
+    assert scan(alert, remove, poweroff, summary) == "alert"
+    assert scan(alert, remove, poweroff, summary, marker=None) == "clear"
+    # Anything after power-off is outside the check.
+    assert scan(poweroff, alert, summary) == "clear"
+    # Without the exit summary nothing proves the tracer was live.
+    assert scan(poweroff) == "unmeasured"
