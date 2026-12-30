@@ -1858,7 +1858,9 @@ fn inspect_offline_payload_reader<R: DiskReader>(
 
         if is_hfsplus {
             let mut vol = HfsPlusVolume::open(reader, part_start, part_count, true)?;
-            if let Some(item) = vol.find_file_by_path(reader, target_path)? {
+            if let Some(item) =
+                crate::hfsplus_pkg_fs::find_hfsplus_file_folded(&mut vol, reader, target_path)?
+            {
                 let df = item
                     .data_fork
                     .as_ref()
