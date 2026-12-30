@@ -218,7 +218,9 @@ def _finder_opened(events: list[observe.AppEvent], snap: uidump.Snapshot,
 
 
 def _actionable_finder_window(log: str, snap: uidump.Snapshot, *,
-                              observing_open: bool = False, read: dict | None = None) -> int | None:
+                              observing_open: bool = False,
+                              ignore_utility_apps: bool = False,
+                              read: dict | None = None) -> int | None:
     if read is not None:
         read.update(end_chars=len(log), reason=None, first_conflicting_app_row=None,
                     pending_app_fragment=None)
@@ -255,6 +257,15 @@ def _actionable_finder_window(log: str, snap: uidump.Snapshot, *,
         # cadence varies between runs (#3127); it still vetoes keyboard input.
         if (observing_open and event.app == "Control Strip Extension" and not event.modal
                 and event.win and int(event.win, 16) not in (0, window)):
+            continue
+        # Only _prepare_photoshop_open enables ignore_utility_apps: on
+        # macos922-ref-20261229.dsk, non-modal blank-titled Control Strip
+        # Extension and Folder Actions utility churn interleaves with Finder's
+        # idle ticks while Finder remains the qualified foreground owner.
+        if (ignore_utility_apps and not event.modal
+                and event.app in ("Control Strip Extension", "Folder Actions")
+                and event.title == "" and event.win
+                and int(event.win, 16) not in (0, window)):
             continue
         if (event.app != "Finder" or event.modal or event.title != front.title
                 or not event.win or int(event.win, 16) != window):
@@ -339,7 +350,8 @@ class _FinderOpenEvidence:
 
 def _finder_input(runner: SlotRunner, vnc: Vnc, title: str, send, *,
                   window: int | None = None, retry: _FinderOpenEvidence | None = None,
-                  timeout: float = 5.0) -> tuple[uidump.Snapshot, int, str | None]:
+                  timeout: float = 5.0,
+                  ignore_utility_apps: bool = False) -> tuple[uidump.Snapshot, int, str | None]:
     """Send once with current Finder authority, or observe an already-open retry target."""
     deadline = _s().time.monotonic() + timeout
     with _s().uidump.lease_bound_snapshots(runner.verify), _s().uidump.foreground_snapshots():
@@ -360,11 +372,13 @@ def _finder_input(runner: SlotRunner, vnc: Vnc, title: str, send, *,
                     if current is not None and _s().time.monotonic() < deadline:
                         return snap, current, None
                 elif front.title == title:
-                    current = _s()._actionable_finder_window("", snap)
+                    current = _s()._actionable_finder_window(
+                        "", snap, ignore_utility_apps=ignore_utility_apps)
                     if current is not None and window in (None, current):
                         try:
                             log = _s()._dispatch_finder_input(
-                                runner, vnc, snap, current, send, deadline=deadline, retry=retry)
+                                runner, vnc, snap, current, send, deadline=deadline, retry=retry,
+                                ignore_utility_apps=ignore_utility_apps)
                         except _s()._FinderInputRefused:
                             # A final APP veto precedes transport. A fresh receipt
                             # can try again within the same deadline.
@@ -381,7 +395,8 @@ class _FinderInputRefused(RuntimeError):
 
 def _dispatch_finder_input(runner: SlotRunner, vnc: Vnc, snap: uidump.Snapshot,
                            window: int, send, *, deadline: float,
-                           retry: _FinderOpenEvidence | None = None, close: dict | None = None) -> str:
+                           retry: _FinderOpenEvidence | None = None, close: dict | None = None,
+                           ignore_utility_apps: bool = False) -> str:
     # Use the existing outer lease action exactly once. Calling the wrapped
     # VNC method here would add another lease check after the final APP veto.
     if isinstance(vnc, LeaseBoundClient):
@@ -394,7 +409,8 @@ def _dispatch_finder_input(runner: SlotRunner, vnc: Vnc, snap: uidump.Snapshot,
         if close is not None:
             read = close["final_guard"] = {}
         reason = None
-        if _s()._actionable_finder_window(log, snap, read=read) != window:
+        if _s()._actionable_finder_window(
+                log, snap, ignore_utility_apps=ignore_utility_apps, read=read) != window:
             reason = "final-window-refused"
         elif retry is not None and retry.saw_target(log):
             reason = "retry-target-observed"
@@ -423,13 +439,16 @@ def _prepare_photoshop_open(runner: SlotRunner, vnc: Vnc, artifacts: Path) -> No
     qualified = runner.extra_env.get("NS_UI_FOREGROUND_SNAPSHOT") == "1"
 
     if qualified:
-        # Use the same lease-bound APP veto as folder navigation. A separate
-        # driver snapshot and log read can span many idle context switches.
+        # Use the same lease-bound APP veto as folder navigation, tolerating
+        # non-modal blank-titled Control Strip / Folder Actions idle churn
+        # across the host snapshot round-trip.
         before, ptr, _ = _s()._finder_input(
-            runner, vnc, title, lambda client: client.type_text(_s().PHOTOSHOP.app, delay=0.06), timeout=15.0)
+            runner, vnc, title, lambda client: client.type_text(_s().PHOTOSHOP.app, delay=0.06),
+            timeout=15.0, ignore_utility_apps=True)
         _s().time.sleep(_s().uidump.FINDER_SELECT_SETTLE)
         selected, _, _ = _s()._finder_input(
-            runner, vnc, title, lambda client: None, window=ptr, timeout=15.0)
+            runner, vnc, title, lambda client: None, window=ptr,
+            timeout=15.0, ignore_utility_apps=True)
     else:
         ui = _s()._make_driver(runner, vnc, artifacts)
 
