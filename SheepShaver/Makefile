@@ -1421,12 +1421,23 @@ nw-northstar: build-ss
 # e2e / e2e-bench need a logged-in macOS GUI session (SDL opens a real window). See e2e/README.md.
 
 # One-time venv bootstrap: a marker file, regenerated only when requirements.txt changes.
-e2e/.venv/.installed: e2e/requirements.txt
+# Order-only: every target that uses the venv also gets the shared driver library, and building
+# the library never rebuilds the venv.
+e2e/.venv/.installed: e2e/requirements.txt | driver-lib
 	@echo "=== Setting up the e2e Python venv (one-time; ~30s) ==="
 	@cd e2e && python3 -m venv .venv \
 		&& .venv/bin/pip install -q --upgrade pip \
 		&& .venv/bin/pip install -q -r requirements.txt
 	@touch $@
+
+# The Rust guest-driving logic the harness loads (#343, sse2e/shared_driver.py). Lenient like
+# nvram-creator: most lanes never open a menu, and those that do refuse a missing or stale
+# library before they touch the mouse.
+.PHONY: driver-lib
+driver-lib:
+	@out=$$(cargo build --release --locked --manifest-path ../SheepStation/driver-ffi/Cargo.toml \
+		--target-dir ../SheepStation/src-tauri/target 2>&1) || { echo "$$out"; \
+		echo "DRIVER-LIB: NOT built (needs cargo; its error is above): menu, submenu and pop-up steps will stop as unmeasured."; }
 
 # `sheep doctor` IS the doctor -- there is no separate e2e/doctor.py any more. This target keeps
 # working (it is in muscle memory and in the docs) as the SETUP mode of that one tool: --fix adds

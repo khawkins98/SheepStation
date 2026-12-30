@@ -1,6 +1,7 @@
 //! Find a row of an open classic Mac OS menu, submenu or pop-up in a captured frame.
 //!
-//! Ported from `sse2e/menus.py`; `menu-locator-contract-v1` holds both to the same answers.
+//! MCP and the Python harness both use it. `menu-locator-contract-v1` records its answers, and the
+//! harness's tests check them against menus whose rows they drew themselves.
 //! It measures drawn rows and never estimates them from item counts, and it refuses when the
 //! menu is not visible. An estimate can land on a neighbouring item.
 
@@ -633,7 +634,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn shared_contract_cases_match_the_python_driver() {
+    fn recorded_contract_cases_still_get_the_same_answers() {
         let dir = crate::test_support::repo_root()
             .join("SheepShaver/e2e/tests/fixtures/menu-locator-contract-v1");
         let cases: serde_json::Value =

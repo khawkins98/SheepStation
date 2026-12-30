@@ -252,10 +252,11 @@ Named menu, submenu, and popup selection — **never blind Y-index math**:
   chose View > as Icons). `menu_title_drag` in `console-gesture-contract-v1.json` holds `RpcConsole`
   and MCP to this. The legacy `Vnc` transport still drags diagonally.
 - **Shared row locator ([#343](https://github.com/khawkins98/SheepStation/issues/343)):** rows are
-  measured in the captured frame, never estimated. The same logic exists in Rust
-  (`SheepStation/core/src/driver/menu.rs`), which MCP uses. Set `NS_SHARED_DRIVER_LIB` to the built
-  `libsheepstation_driver_ffi.dylib` to run it here too; a library that does not load is an error.
-  Change both copies together: `tests/test_menu_locator_contract.py` compares them.
+  measured in the captured frame, never estimated. `SheepStation/core/src/driver/menu.rs` does it for
+  the harness and for MCP. `sse2e/shared_driver.py` loads it from a library that every target using
+  the e2e venv builds first; by hand, run `make -C SheepShaver driver-lib` (needs `cargo`). A
+  missing or stale library stops the step as `UNMEASURED` before the mouse moves. To compare another
+  build, name it in `NS_SHARED_DRIVER_LIB`.
 - **Generalized popup CDEF driver:** drives classic Popup Menu controls using `Item.rect`,
   `Item.popup` (`PopupInventory`), and visual/readback convergence (replacing per-runner popup
   loops such as `run_hilite_persistence.py` index clicking).

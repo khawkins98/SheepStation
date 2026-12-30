@@ -1,7 +1,8 @@
-"""Hold the Python and Rust menu locators to one set of answers (#343).
+"""Hold the shared menu locator to recorded and freshly drawn answers (#343).
 
 ``menu-locator-contract-v1`` stores drawn frames and the row each must resolve to, or null for
-a refusal. ``driver/menu.rs`` reads the same files. Regenerate after a deliberate change with
+a refusal. ``driver/menu.rs`` has a test on the same files; here they go through the library that
+the harness loads. The rows are known because the test drew them, not because the locator said so. Regenerate after a deliberate change with
 ``python tests/test_menu_locator_contract.py`` and review every bounds that moves.
 """
 from __future__ import annotations
@@ -124,8 +125,7 @@ def _cases() -> list[dict]:
 
 
 @pytest.mark.parametrize("case", [] if __name__ == "__main__" else _cases(), ids=lambda c: c["name"])
-def test_python_locator_matches_contract(case, monkeypatch):
-    monkeypatch.delenv(shared_driver.ENV, raising=False)
+def test_locator_matches_contract(case):
     assert _locate(case, FIXTURES / case["png"]) == (case["bounds"] or case["refused"])
 
 
@@ -134,10 +134,8 @@ def _random_case(seed: int) -> tuple[dict, Image.Image, list]:
     return make_case(random.Random(seed), mode, _kinds(mode)[seed // 3 % len(_kinds(mode))])
 
 
-def test_python_locator_never_picks_a_wrong_row(tmp_path, monkeypatch):
-    """Agreement between the two copies is not enough: both could be wrong."""
-    monkeypatch.delenv(shared_driver.ENV, raising=False)
-    start, count = map(int, os.environ.get("NS_LOCATOR_FUZZ", "0:54").split(":"))
+def test_locator_never_picks_a_wrong_row(tmp_path):
+    start, count = map(int, os.environ.get("NS_LOCATOR_FUZZ", "0:180").split(":"))
     outcomes = set()
     for seed in range(start, start + count):
         case, image, rows = _random_case(seed)
@@ -149,8 +147,8 @@ def test_python_locator_never_picks_a_wrong_row(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("pitch, lines, size", [(3, 0, 160), (8, 8, -1), (8, 8, 160), (16, 16, -1)])
-def test_a_patterned_screen_does_not_hang_the_search(tmp_path, monkeypatch, pitch, lines, size):
-    """Both copies must stop early: the mouse button is held down while they look."""
+def test_a_patterned_screen_does_not_hang_the_search(tmp_path, pitch, lines, size):
+    """It must stop early: the mouse button is held down while they look."""
     image = Image.new("RGB", (640, 480), (221, 221, 221))
     draw = ImageDraw.Draw(image)
     for x in range(0, 640, pitch):
@@ -160,17 +158,10 @@ def test_a_patterned_screen_does_not_hang_the_search(tmp_path, monkeypatch, pitc
     image.save(tmp_path / "frame.png")
     case = {"mode": "popup", "guest": [640, 480], "left": 200, "anchor": [200, 200, 360, 220],
             "width": size, "height": size, "separators": [False] * 9, "target": 4}
-    lib = os.environ.get(shared_driver.ENV)
-    monkeypatch.delenv(shared_driver.ENV, raising=False)
     started = time.monotonic()
     got = _locate(case, tmp_path / "frame.png")
     assert isinstance(got, str), got
-    assert time.monotonic() - started < 60
-    if lib:
-        monkeypatch.setenv(shared_driver.ENV, lib)
-        started = time.monotonic()
-        assert _locate(case, tmp_path / "frame.png") == got
-        assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("icons", [False, True])
@@ -180,10 +171,9 @@ def test_a_patterned_screen_does_not_hang_the_search(tmp_path, monkeypatch, pitc
     # A row was removed and a separator added: the counts still agree.
     ([False, False, True, False], ["Open", "", "Close", "Quit"], [False, True, False, False]),
 ])
-def test_a_menu_that_changed_shape_is_refused(tmp_path, monkeypatch, expected, labels, drawn, icons):
+def test_a_menu_that_changed_shape_is_refused(tmp_path, expected, labels, drawn, icons):
     from test_menus import _draw_menu_box
 
-    monkeypatch.delenv(shared_driver.ENV, raising=False)
     h = sum(10 if s else 18 for s in drawn) + 8
     image = Image.new("RGB", (640, 480), (204, 204, 220))
     _draw_menu_box(image, (40, 20, 200, 20 + h), list(zip(labels, drawn)), icons=icons)
@@ -195,47 +185,54 @@ def test_a_menu_that_changed_shape_is_refused(tmp_path, monkeypatch, expected, l
         assert got == "rows-mismatch", (target, got)
 
 
-@pytest.mark.skipif(not shared_driver.enabled(), reason=f"{shared_driver.ENV} not set: UNMEASURED")
-def test_shared_driver_matches_python_on_random_frames(tmp_path, monkeypatch):
-    lib = os.environ[shared_driver.ENV]
-    found = refused = 0
-    start, count = map(int, os.environ.get("NS_LOCATOR_FUZZ", "0:120").split(":"))
-    for seed in range(start, start + count):
-        case, image, rows = _random_case(seed)
-        png = tmp_path / "frame.png"
-        image.save(png)
-        monkeypatch.setenv(shared_driver.ENV, lib)
-        rust = _locate(case, png)
-        monkeypatch.delenv(shared_driver.ENV)
-        assert rust == _locate(case, png), f"seed {seed}: {case}"
-        _assert_right(rust, case, rows, f"seed {seed}")
-        found, refused = found + isinstance(rust, list), refused + isinstance(rust, str)
-    assert found and refused, "both outcomes must be exercised"
-
-
-def test_a_named_library_that_cannot_load_is_an_error(monkeypatch, tmp_path):
+def test_an_unusable_library_is_an_error_and_never_a_finding(monkeypatch, tmp_path):
     monkeypatch.setenv(shared_driver.ENV, str(tmp_path / "absent.dylib"))
-    with pytest.raises(shared_driver.SharedDriverError):
+    with pytest.raises(shared_driver.SharedDriverError) as named:
         shared_driver.call("locate_menu_row")
+    assert not isinstance(named.value, menus.MenuSelectionError)
+    assert menus._verdict_for_exc(named.value) == "UNMEASURED"
 
 
-def test_an_unreadable_frame_is_an_error_not_a_refusal(tmp_path, monkeypatch):
+def test_a_missing_or_stale_build_is_refused(monkeypatch, tmp_path):
+    monkeypatch.delenv(shared_driver.ENV, raising=False)
+    source = tmp_path / "core/src/driver/menu.rs"
+    source.parent.mkdir(parents=True)
+    source.write_text("")
+    lib = tmp_path / "lib"
+    monkeypatch.setattr(shared_driver, "APP", tmp_path)
+    monkeypatch.setattr(shared_driver, "DEFAULT_LIB", lib)
+    built = shared_driver._built.__wrapped__
+    with pytest.raises(shared_driver.SharedDriverError, match="missing.*driver-lib"):
+        built()
+    lib.write_text("")
+    os.utime(source, (1, 1))
+    assert built() == str(lib)
+    os.utime(lib, (0, 0))
+    with pytest.raises(shared_driver.SharedDriverError, match="older than.*driver-lib"):
+        built()
+
+
+def test_an_unusable_library_is_noticed_before_the_mouse_moves(monkeypatch, tmp_path):
+    from test_menus import _menu_snapshot, _MenuFakeVnc
+
+    monkeypatch.setenv(shared_driver.ENV, str(tmp_path / "absent.dylib"))
+    snap, vnc = _menu_snapshot(), _MenuFakeVnc()
+    with pytest.raises(shared_driver.SharedDriverError):
+        menus.select_menu(vnc, "Special", "Restart", snapshot=snap, allow_shortcut=False)
+    with pytest.raises(shared_driver.SharedDriverError):
+        menus.select_submenu(vnc, "File", "Label", "Essential", snapshot=snap, allow_shortcut=False)
+    assert vnc.events == []
+
+
+def test_an_unreadable_frame_is_an_error_not_a_refusal(tmp_path):
     """A broken capture says nothing about the guest, so it must not read as "menu not open"."""
     bad = tmp_path / "frame.png"
     bad.write_bytes(b"not a png")
-    case = _cases()[0]
-    if shared_driver.enabled():
-        with pytest.raises(shared_driver.SharedDriverError):
-            _locate(case, bad)
-    monkeypatch.setattr(shared_driver, "enabled", lambda: True)
-    monkeypatch.setattr(shared_driver, "call",
-                        lambda *_a, **_k: {"refused": "bad-image", "message": "truncated"})
     with pytest.raises(shared_driver.SharedDriverError):
-        _locate(case, bad)
+        _locate(_cases()[0], bad)
 
 
 def _regenerate() -> None:
-    os.environ.pop(shared_driver.ENV, None)
     FIXTURES.mkdir(exist_ok=True)
     cases = []
     for m, mode in enumerate(("menubar", "submenu", "popup")):
@@ -245,7 +242,7 @@ def _regenerate() -> None:
                 name = f"{mode}-{kind}-{n}"
                 image.save(FIXTURES / f"{name}.png", optimize=True)
                 got = _locate(case, FIXTURES / f"{name}.png")
-                # The recorded answer must be right, not merely what Python said.
+                # The recorded answer must be right, not merely what the locator said.
                 _assert_right(got, case, rows, name)
                 refused = got if isinstance(got, str) else None
                 if refused and kind not in ("closed", "extra-row", "inserted", "icons-inserted", "swatches-extra"):
