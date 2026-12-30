@@ -1472,10 +1472,9 @@ mod tests {
         for (name, hook) in unreadable {
             let mut mac = observer();
             mac.on_snapshot(hook);
-            let got = waited(&mac.call("wait_for", &wait_args("window_absent", "Absent", 600)));
-            // On a busy host the last sample can come after the deadline, and is then not judged.
-            let (samples, unreadable) = (got[1].as_u64().unwrap(), got[2].as_u64().unwrap());
-            assert!(got[0] == false && unreadable >= 1 && samples - unreadable <= 1, "{name}: {got}");
+            // One look, so that a busy host cannot make it late.
+            let got = waited(&mac.call("wait_for", &wait_args("window_absent", "Absent", 0)));
+            assert_eq!(got, json!([false, 1, 1]), "{name}");
         }
 
         // One bad sample between two good ones starts the count again.
