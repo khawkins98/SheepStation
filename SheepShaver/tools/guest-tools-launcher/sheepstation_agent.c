@@ -303,8 +303,12 @@ static OSErr fetch_content(const unsigned char *body, UInt32 body_len, Ptr *out,
     return noErr;
 }
 
-/* Work for a while, then answer with the text that came in, or with a known pattern. flags = 1 stands
- * for work that never checks: it cannot be stopped. */
+/* make-guest-tools-disc.py refuses any program that contains this text. Keep it in step with
+ * TEST_BUILD_MARKER there. Volatile, so that the compiler keeps it. */
+static const volatile char g_test_build[] = "NS-TEST-BUILD-NOT-FOR-GUEST-TOOLS-DISC";
+
+/* Work for a while, then answer with the text that came in, or with a known pattern. Flag 1 stands for
+ * work that never checks: it cannot be stopped. Flag 2 stands for a crash: the agent is gone. */
 static OSErr handle_test_work_verb(UInt16 flags, const unsigned char *body, UInt32 body_len)
 {
     Ptr content = NULL;
@@ -312,7 +316,7 @@ static OSErr handle_test_work_verb(UInt16 flags, const unsigned char *body, UInt
     OSErr err = fetch_content(body, body_len, &content, &len);
 
     if (err != noErr) return err;
-    if (len < 8UL) {
+    if (len < 8UL || g_test_build[0] != 'N') {
         DisposePtr(content);
         return paramErr;
     }
@@ -321,8 +325,9 @@ static OSErr handle_test_work_verb(UInt16 flags, const unsigned char *body, UInt
     while (err == noErr && (long)(TickCount() - until) < 0) {
         EventRecord ev;
         (void)WaitNextEvent(0, &ev, 2UL, NULL);
-        if (flags != 1U) err = check_continue();
+        if ((flags & 1U) == 0U) err = check_continue();
     }
+    if ((flags & 2U) != 0U) ExitToShell();
     if (len > 8UL) {
         if (err == noErr) err = send_bytes(content + 8, len - 8UL);
     } else {
@@ -413,8 +418,10 @@ static OSErr read_folder(short vref, long dir_id, const CInfoPBRec *folder, UInt
     write_be32(header + 12, folder->dirInfo.ioDrNmFls);
     err = send_bytes(header, sizeof header);
     if (limit > kGaReadMaxEntries) limit = kGaReadMaxEntries;
-    /* ioFDirIndex is 16 bits wide. */
-    if (offset > 32767UL - kGaReadMaxEntries) return err == noErr ? paramErr : err;
+    /* ioFDirIndex ends at 32,767, so a page past that is short or empty. The host knows the limit too
+     * and says that the folder is too large. */
+    if (offset > 32767UL) offset = 32767UL;
+    if (limit > 32767UL - offset) limit = 32767UL - offset;
     for (i = 1UL; err == noErr && i <= limit; ++i) {
         CInfoPBRec info;
         Str255 name;
