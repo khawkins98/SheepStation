@@ -73,6 +73,11 @@ enum {
 	/* Requests and replies in parts (#353). */
 	NS_GA_LONG_HEADER_LEN   = 4u,       /* total content length, before the first bytes */
 	NS_GA_ERR_STOPPED       = -128,     /* userCanceledErr: the agent stopped because it was told to */
+	NS_GA_READ_HEADER_LEN   = 24u,
+	NS_GA_READ_ENTRY_LEN    = 22u,      /* one folder entry, without its name */
+	NS_GA_READ_DEFAULT_LEN  = 16384u,
+	NS_GA_READ_MAX_LEN      = 65536u,
+	NS_GA_READ_MAX_ENTRIES  = 200u,
 	NS_GA_MAX_LONG_TEXT     = 65536u,
 	NS_GA_MAX_LONG_REPLY    = 65536u + 64u,
 };
@@ -95,6 +100,7 @@ typedef enum {
 	NS_GA_VERB_ACTIVATE            = 3u,
 	NS_GA_VERB_LIST_FINDER_WINDOWS = 4u,
 	NS_GA_VERB_GET_FINDER_SELECTION = 5u,
+	NS_GA_VERB_READ                = 6u, /* list a folder or read part of a file (#353) */
 	/* Only a test build of the agent has this verb, so any other agent is refused it. */
 	NS_GA_VERB_TEST_WORK           = 23u,
 	/* Answered by the host; never sent to the guest. */
@@ -106,6 +112,11 @@ typedef enum {
 	NS_GA_OPEN_APP = 0u,
 	NS_GA_OPEN_DOC = 1u,
 } NsGaOpenFlags;
+
+typedef enum {
+	NS_GA_READ_DATA_FORK     = 0u,
+	NS_GA_READ_RESOURCE_FORK = 1u,
+} NsGaReadFlags;
 
 typedef struct {
 	uint32_t ram_base;

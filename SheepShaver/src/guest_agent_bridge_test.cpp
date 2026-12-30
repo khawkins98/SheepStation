@@ -777,10 +777,12 @@ void test_agent_info_and_outdated_agents() {
 	assert(poll(0u) == NS_GA_RESULT_IDLE);
 	assert(says(info(), R"("reported":false)") && says(info(), four));
 	/* Current agent. A bit from a newer agent is ignored and does not break the poll. */
-	for (uint32_t d3 : {kStandard, kStandard | 0x00800040u}) {
+	for (uint32_t d3 : {kStandard, kStandard | 0x00c00000u}) {
 		assert(poll(d3) == NS_GA_RESULT_IDLE);
 		assert(says(info(), R"("reported":true)") && says(info(), four));
 	}
+	assert(poll(kStandard | 0x40u) == NS_GA_RESULT_IDLE);
+	assert(says(info(), R"("list_finder_windows","read"])"));
 	assert(poll(kStandard | 0x20u) == NS_GA_RESULT_IDLE);
 	assert(says(info(), R"("list_finder_windows","get_finder_selection"])"));
 	/* The last poll decides, so putting the old agent back shows at once. */
@@ -1302,6 +1304,145 @@ void test_line_breaks_only_in_text() {
 	           "invalid or oversized text"));
 }
 
+std::string read_header(uint8_t kind, uint32_t size_a, uint32_t size_b, uint32_t date = 0) {
+	uint8_t h[24] = { kind, 0, 0, 0, 'T', 'E', 'X', 'T', 't', 't', 'x', 't' };
+	write_be32_raw(h + 12, size_a);
+	write_be32_raw(h + 16, size_b);
+	write_be32_raw(h + 20, date);
+	return std::string(reinterpret_cast<char *>(h), sizeof(h));
+}
+
+std::string read_entry(uint8_t kind, const std::string &name) {
+	uint8_t e[22] = { kind, static_cast<uint8_t>(name.size()), 'A', 'P', 'P', 'L', 0, 0, 0, 1 };
+	write_be32_raw(e + 10, 5u);
+	write_be32_raw(e + 14, 6u);
+	return std::string(reinterpret_cast<char *>(e), sizeof(e)) + name;
+}
+
+std::string answer_read(const char *args, const std::string &bytes) {
+	Rig rig;
+	rig.start(std::string("{\"nonce\":\"r1\",\"verb\":\"read\",\"args\":") + args + "}");
+	uint32_t off = 0;
+	while (off < bytes.size()) {
+		const std::string piece = bytes.substr(off, 2048);
+		assert(rig.part(off, piece) == NS_GA_RESULT_OK);
+		off += static_cast<uint32_t>(piece.size());
+	}
+	rig.finish(off);
+	return rig.result();
+}
+
+void test_read_request() {
+	Rig rig;
+	rig.start("{\"nonce\":\"r1\",\"verb\":\"read\",\"args\":{\"path\":\"HD:Caf\xc3\xa9\",\"fork\":\"resource\","
+	          "\"offset\":70000,\"limit\":65536}}");
+	assert(rig.regs[3] == ((6u << 16) | 1u));
+	uint32_t total = 0;
+	const std::string got = content_of_first_packet(rig, &total);
+	assert(total == got.size());
+	assert(got == std::string("\x00\x01\x11\x70\x00\x01\x00\x00\x07HD:Caf\x8e", 16));
+	assert(rig.finish(0, -43) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"os_err\":-43"));
+
+	const std::string long_path = "HD:" + std::string(253, 'x');
+	const std::string bad[] = {
+		"{}", "{\"path\":\"\"}", "{\"path\":\"NoDisk\"}", "{\"path\":\":Partial\"}", "{\"path\":\"/etc/passwd\"}",
+		"{\"path\":\"/a:b\"}", "{\"path\":\"HD:a\\nb\"}", "{\"path\":\"HD:\\u0000\"}", "{\"path\":\"HD:\xe6\xbc\xa2\"}",
+		"{\"path\":\"" + long_path + "\"}", "{\"path\":\"HD:\",\"fork\":\"both\"}",
+		"{\"path\":\"HD:\",\"offset\":-1}", "{\"path\":\"HD:\",\"offset\":2147483648}",
+		"{\"path\":\"HD:\",\"limit\":0}", "{\"path\":\"HD:\",\"limit\":65537}",
+		"{\"path\":\"HD:\",\"name\":\"x\"}", "{\"path\":\"HD:\",\"text\":\"x\"}", "{\"path\":\"HD:\",\"path\":\"HD:\"}",
+	};
+	for (const std::string &args : bad) {
+		rig.clk.now_ms += 600;
+		rig.poll();
+		assert(has(rig.rpc("{\"verb\":\"read\",\"args\":" + args + "}"), "\"outcome\":\"refused\""));
+	}
+	rig.clk.now_ms += 600;
+	rig.poll();
+	assert(has(rig.rpc("{\"verb\":\"activate\",\"args\":{\"name\":\"x\",\"path\":\"HD:\"}}"), "\"outcome\":\"refused\""));
+}
+
+void test_read_file_reply() {
+	/* 3869987445 is 2026-08-19 12:30:45 in Mac OS time. */
+	std::string r = answer_read("{\"path\":\"HD:a\"}", read_header(2, 3, 9, 3869987445u) + "a\r\x8e");
+	assert(has(r, "\"result\":{\"kind\":\"file\",\"alias\":false,\"type\":\"TEXT\",\"creator\":\"ttxt\","
+	              "\"data_size\":3,\"resource_size\":9,\"modified\":\"2026-08-19T12:30:45\",\"total\":3,"
+	              "\"next_offset\":null,\"eof\":true,\"text\":\"a\\n\xc3\xa9\"}"));
+	/* Dates at the ends of the range and on a leap day. */
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 0)), "\"1904-01-01T00:00:00\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 0xffffffffu)), "\"2040-02-06T06:28:15\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 3034627199u)), "\"2000-02-28T23:59:59\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 3034627200u)), "\"2000-02-29T00:00:00\""));
+
+	/* A page in the middle, a short last one, one past the end, and the resource fork as bytes. */
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":10,\"limit\":4}", read_header(2, 20, 0) + "wxyz");
+	assert(has(r, "\"total\":20,\"next_offset\":14,\"eof\":false,\"text\":\"wxyz\""));
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":18,\"limit\":4}", read_header(2, 20, 0) + "yz");
+	assert(has(r, "\"next_offset\":null,\"eof\":true,\"text\":\"yz\""));
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":30}", read_header(2, 20, 0));
+	assert(has(r, "\"next_offset\":null,\"eof\":true,\"text\":\"\""));
+	r = answer_read("{\"path\":\"HD:a\",\"fork\":\"resource\",\"limit\":2}", read_header(2, 20, 3) + "ab");
+	assert(has(r, "\"total\":3,\"next_offset\":2,\"eof\":false,\"data_base64\":\"YWI=\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 1, 0) + "\x01"), "\"data_base64\":\"AQ==\""));
+	std::string odd = read_header(2, 0, 0);
+	odd[1] = 1;
+	odd[4] = 0x01;
+	r = answer_read("{\"path\":\"HD:a\"}", odd);
+	assert(has(r, "\"alias\":true,\"type\":\"0x01455854\",\"creator\":\"ttxt\""));
+	const std::string page(65536, 'p');
+	assert(has(answer_read("{\"path\":\"HD:a\",\"limit\":65536}", read_header(2, 65537, 0) + page), page.c_str()));
+
+	/* Sizes that do not add up, and headers that are not ours. */
+	std::string flag = read_header(2, 1, 0) + "s", zero = flag;
+	flag[1] = 2;
+	zero[3] = 1;
+	const std::string bad[] = {
+		"", "s", read_header(2, 1, 0).substr(0, 23), read_header(0, 1, 0) + "s", read_header(3, 1, 0) + "s", flag, zero,
+		read_header(2, 6, 0) + "secre", read_header(2, 5, 0) + "secret", read_header(2, 0, 6) + "secret",
+		read_header(2, 0xffffffffu, 0) + "secret",
+	};
+	for (const std::string &bytes : bad) {
+		r = answer_read("{\"path\":\"HD:a\"}", bytes);
+		assert(has(r, "\"outcome\":\"refused\"") && has(r, "\"result\":null") && has(r, "invalid read reply"));
+	}
+	r = answer_read("{\"path\":\"HD:a\",\"limit\":4}", read_header(2, 6, 0) + "secret");
+	assert(has(r, "invalid read reply"));
+}
+
+void test_read_folder_reply() {
+	const std::string three = read_entry(0, "Caf\x8e") + read_entry(1, "Sub") + read_entry(2, "Icon\r");
+	std::string r = answer_read("{\"path\":\"HD:\"}", read_header(1, 3, 0) + three);
+	assert(has(r, "\"result\":{\"kind\":\"folder\",\"modified\":\"1904-01-01T00:00:00\",\"total\":3,"
+	              "\"next_offset\":null,\"eof\":true,\"entries\":[{\"name\":\"Caf\xc3\xa9\",\"kind\":\"file\","
+	              "\"type\":\"APPL\",\"creator\":\"0x00000001\",\"data_size\":5,\"resource_size\":6,"));
+	assert(has(r, "{\"name\":\"Sub\",\"kind\":\"folder\",\"modified\"") && has(r, "{\"name\":\"Icon\\r\",\"kind\":\"alias\""));
+	r = answer_read("{\"path\":\"HD:\",\"limit\":3}", read_header(1, 9, 0) + three);
+	assert(has(r, "\"total\":9,\"next_offset\":3,\"eof\":false"));
+	/* The folder shrank: the page is short, so it is the last, or a client would ask for ever. */
+	r = answer_read("{\"path\":\"HD:\",\"offset\":5,\"limit\":4}", read_header(1, 9, 0) + three);
+	assert(has(r, "\"next_offset\":null,\"eof\":true"));
+	r = answer_read("{\"path\":\"HD:\"}", read_header(1, 9, 0));
+	assert(has(r, "\"next_offset\":null,\"eof\":true,\"entries\":[]"));
+	std::string many;
+	for (int i = 0; i < 200; ++i)
+		many += read_entry(0, std::string(31, 'n'));
+	assert(has(answer_read("{\"path\":\"HD:\"}", read_header(1, 201, 0) + many), "\"next_offset\":200,\"eof\":false"));
+
+	std::string long_name = read_entry(0, "x");
+	long_name[1] = 64;
+	const std::string bad[] = {
+		three.substr(0, three.size() - 1), three + "x", read_entry(3, "x"), read_entry(0, ""),
+		long_name + std::string(63, 'x'), read_entry(0, "x").substr(0, 21), many + read_entry(0, "x"),
+	};
+	for (const std::string &bytes : bad) {
+		r = answer_read("{\"path\":\"HD:\"}", read_header(1, 300, 0) + bytes);
+		assert(has(r, "invalid read reply") && has(r, "\"result\":null"));
+	}
+	assert(has(answer_read("{\"path\":\"HD:\"}", read_header(3, 0, 0)), "invalid read reply"));
+	assert(has(answer_read("{\"path\":\"HD:\",\"limit\":2}", read_header(1, 3, 0) + three), "invalid read reply"));
+}
+
 } // namespace
 
 int main() {
@@ -1320,6 +1461,9 @@ int main() {
 	test_contents_stay_out_of_the_log();
 	test_session_changes_during_parts();
 	test_line_breaks_only_in_text();
+	test_read_request();
+	test_read_file_reply();
+	test_read_folder_reply();
 	printf("guest_agent_bridge_test: ALL PASS\n");
 	return 0;
 }

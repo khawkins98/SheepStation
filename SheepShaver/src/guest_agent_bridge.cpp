@@ -456,7 +456,7 @@ struct ParsedAgentRequest {
 
 /* Verbs from #353 on: requests and replies in parts, and work that can be stopped. */
 bool is_long_verb(NsGaVerbId verb) {
-	return verb == NS_GA_VERB_TEST_WORK;
+	return verb == NS_GA_VERB_READ || verb == NS_GA_VERB_TEST_WORK;
 }
 
 bool build_packet(uint16_t verb_id, uint32_t seq, uint16_t flags,
@@ -509,6 +509,9 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	bool has_request = false;
 	std::string text, request_nonce;
 	int64_t work_ms = 0, reply_bytes = 0, ignore_stop = 0;
+	bool has_path = false, has_fork = false, has_offset = false, has_limit = false;
+	std::string path, fork;
+	int64_t read_offset = 0, read_limit = NS_GA_READ_DEFAULT_LEN;
 
 	if (!jp.consume('}')) {
 		while (true) {
@@ -585,6 +588,18 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 						} else if (akey == "text") {
 							if (has_text || !jp.parse_string(&text, true)) { *err_detail = "invalid args.text"; return false; }
 							has_text = true;
+						} else if (akey == "path") {
+							if (has_path || !jp.parse_string(&path)) { *err_detail = "invalid args.path"; return false; }
+							has_path = true;
+						} else if (akey == "fork") {
+							if (has_fork || !jp.parse_string(&fork) || (fork != "data" && fork != "resource")) { *err_detail = "invalid args.fork"; return false; }
+							has_fork = true;
+						} else if (akey == "offset") {
+							if (has_offset || !jp.parse_int64(&read_offset) || read_offset < 0 || read_offset > 0x7fffffff) { *err_detail = "invalid args.offset"; return false; }
+							has_offset = true;
+						} else if (akey == "limit") {
+							if (has_limit || !jp.parse_int64(&read_limit) || read_limit < 1 || read_limit > NS_GA_READ_MAX_LEN) { *err_detail = "invalid args.limit"; return false; }
+							has_limit = true;
 						} else if (akey == "request") {
 							if (has_request || !jp.parse_string(&request_nonce) || !valid_rpc_nonce(request_nonce)) { *err_detail = "invalid args.request"; return false; }
 							has_request = true;
@@ -637,7 +652,8 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	const bool has_old_args = has_kind || has_name || has_creator || has_hfs_path || has_app_name ||
 	                          has_app_creator || has_max_windows;
 	const bool has_test_args = has_text || has_work_ms || has_reply_bytes || has_ignore_stop;
-	if ((has_test_args && verb != "test_work") || (has_request && verb != "cancel")) {
+	const bool has_read_args = has_path || has_fork || has_offset || has_limit;
+	if ((has_test_args && verb != "test_work") || (has_read_args && verb != "read") || (has_request && verb != "cancel")) {
 		*err_detail = "unknown args field";
 		return false;
 	}
@@ -651,6 +667,23 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 		out->verb_name = "cancel";
 		out->cancel_nonce = request_nonce;
 		return true;
+	} else if (verb == "read") {
+		/* The agent finds the disk by the first part of the path and checks what kind it is. */
+		std::vector<uint8_t> path_mr;
+		const size_t colon = path.find(':');
+		if (has_old_args || path.empty() || path[0] == '/' || colon == 0 || colon == std::string::npos ||
+		    !utf8_to_macroman_strict(path, &path_mr, NS_GA_MAX_HFS_PATH_LEN)) {
+			*err_detail = "read requires a full Mac OS path, starting with the disk name and ':'";
+			return false;
+		}
+		out->verb = NS_GA_VERB_READ;
+		out->verb_name = "read";
+		out->flags = fork == "resource" ? NS_GA_READ_RESOURCE_FORK : NS_GA_READ_DATA_FORK;
+		write_be32(out->content, static_cast<uint32_t>(read_offset));
+		write_be32(out->content, static_cast<uint32_t>(read_limit));
+		out->content.push_back(static_cast<uint8_t>(path_mr.size()));
+		out->content.insert(out->content.end(), path_mr.begin(), path_mr.end());
+		return build_long_packet(out);
 	} else if (verb == "test_work") {
 		if (has_old_args || (has_text && has_reply_bytes)) {
 			*err_detail = "invalid args for test_work";
@@ -862,18 +895,124 @@ std::string format_rpc_reply(bool ok,
 	return out;
 }
 
+/* File contents, as text if they are text. */
+std::string contents_json(const uint8_t *bytes, size_t len, bool may_be_text) {
+	if (may_be_text && is_plain_text(bytes, len))
+		return "\"text\":\"" + json_escape(macroman_text_to_utf8(bytes, len)) + "\"";
+	return "\"data_base64\":\"" + base64_encode(bytes, len) + "\"";
+}
+
+/* A name as it is on disk. Some hold control characters, such as the custom icon file's CR. */
+std::string name_json(const uint8_t *bytes, size_t len) {
+	std::string utf8;
+	for (size_t i = 0; i < len; ++i)
+		append_utf8(utf8, bytes[i] < 0x80u ? bytes[i] : kMacRomanToUnicode[bytes[i] - 0x80u]);
+	return "\"" + json_escape(utf8) + "\"";
+}
+
+/* A type or creator code. Codes that do not print, such as 0, come out as a number. */
+std::string ostype_json(const uint8_t *p) {
+	for (int i = 0; i < 4; ++i) {
+		if (p[i] < 0x20u || p[i] == 0x7fu) {
+			char hex[16];
+			snprintf(hex, sizeof(hex), "\"0x%08X\"", static_cast<unsigned>(read_be32(p)));
+			return hex;
+		}
+	}
+	return name_json(p, 4);
+}
+
+/* Mac OS local time, in seconds since 1904, without a zone because the disk does not have one. */
+std::string mac_time_json(uint32_t secs) {
+	int64_t days = secs / 86400u;
+	const unsigned rest = secs % 86400u;
+	int year = 1904;
+	for (;; ++year) {
+		const int len = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 366 : 365;
+		if (days < len)
+			break;
+		days -= len;
+	}
+	const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+	const int months[] = { 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	int month = 0;
+	while (days >= months[month])
+		days -= months[month++];
+	char buf[80];
+	snprintf(buf, sizeof(buf), "\"%04d-%02d-%02dT%02u:%02u:%02u\"", year, month + 1,
+	         static_cast<int>(days) + 1, rest / 3600u, rest / 60u % 60u, rest % 60u);
+	return buf;
+}
+
+std::string page_json(uint64_t total, uint64_t next, bool eof) {
+	return "\"total\":" + std::to_string(total) + ",\"next_offset\":" +
+	       (eof ? "null" : std::to_string(next)) + ",\"eof\":" + (eof ? "true" : "false");
+}
+
+/* Header: kind (1 folder, 2 file), alias flag, two zero bytes, type, creator, data fork size or number
+ * of items, resource fork size, modification date. Then the bytes asked for, or folder entries:
+ * kind (0 file, 1 folder, 2 alias), name length, type, creator, both sizes, date, name. */
+bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags,
+                      const std::vector<uint8_t> &reply, std::string *out, std::string *err) {
+	const uint32_t offset = read_be32(request.data());
+	const uint32_t limit = read_be32(request.data() + 4);
+	const uint8_t *p = reply.data();
+	const size_t len = reply.size();
+	*err = "invalid read reply";
+	if (len < NS_GA_READ_HEADER_LEN || p[0] < 1u || p[0] > 2u || p[1] > 1u || p[2] || p[3])
+		return false;
+	const uint32_t size_a = read_be32(p + 12), size_b = read_be32(p + 16);
+	const std::string modified = ",\"modified\":" + mac_time_json(read_be32(p + 20));
+	const size_t body = len - NS_GA_READ_HEADER_LEN;
+
+	if (p[0] == 2u) {
+		const uint32_t total = flags == NS_GA_READ_RESOURCE_FORK ? size_b : size_a;
+		const uint32_t left = offset < total ? total - offset : 0u;
+		/* All that was asked for, so that a client that follows next_offset always gets on. */
+		if (body != (left < limit ? left : limit))
+			return false;
+		*out = std::string("{\"kind\":\"file\",\"alias\":") + (p[1] ? "true" : "false") +
+		       ",\"type\":" + ostype_json(p + 4) + ",\"creator\":" + ostype_json(p + 8) +
+		       ",\"data_size\":" + std::to_string(size_a) +
+		       ",\"resource_size\":" + std::to_string(size_b) + modified + "," +
+		       page_json(total, static_cast<uint64_t>(offset) + body, body == left) + "," +
+		       contents_json(p + NS_GA_READ_HEADER_LEN, body, flags == NS_GA_READ_DATA_FORK) + "}";
+		return true;
+	}
+
+	const uint32_t most = limit < NS_GA_READ_MAX_ENTRIES ? limit : NS_GA_READ_MAX_ENTRIES;
+	uint32_t count = 0;
+	std::string entries;
+	for (size_t at = NS_GA_READ_HEADER_LEN; at < len; ++count) {
+		static const char *const kKinds[] = { "file", "folder", "alias" };
+		const uint8_t *e = p + at;
+		if (count == most || len - at < NS_GA_READ_ENTRY_LEN || e[0] > 2u || e[1] == 0u ||
+		    e[1] > NS_GA_MAX_NAME_LEN || len - at - NS_GA_READ_ENTRY_LEN < e[1])
+			return false;
+		entries += std::string(count ? "," : "") + "{\"name\":" + name_json(e + NS_GA_READ_ENTRY_LEN, e[1]) +
+		           ",\"kind\":\"" + kKinds[e[0]] + "\"";
+		if (e[0] != 1u)
+			entries += ",\"type\":" + ostype_json(e + 2) + ",\"creator\":" + ostype_json(e + 6) +
+			           ",\"data_size\":" + std::to_string(read_be32(e + 10)) +
+			           ",\"resource_size\":" + std::to_string(read_be32(e + 14));
+		entries += ",\"modified\":" + mac_time_json(read_be32(e + 18)) + "}";
+		at += NS_GA_READ_ENTRY_LEN + e[1];
+	}
+	/* A short page is the last one: the folder has shrunk if it held more. */
+	const uint64_t next = static_cast<uint64_t>(offset) + count;
+	*out = "{\"kind\":\"folder\"" + modified + "," +
+	       page_json(size_a, next, count < most || next >= size_a) + ",\"entries\":[" + entries + "]}";
+	return true;
+}
+
 /* The long reply of a verb as JSON. The bytes are the guest's, so check every one that has a
  * meaning before using it. */
-bool parse_long_reply(NsGaVerbId verb, const std::vector<uint8_t> &content,
-                      std::string *result_json_out, std::string *err) {
-	(void)verb;
-	(void)err;
-	const uint8_t *bytes = content.data();
-	const size_t len = content.size();
-	const bool text = is_plain_text(bytes, len);
-	*result_json_out = "{\"total\":" + std::to_string(len) +
-		(text ? ",\"text\":\"" + json_escape(macroman_text_to_utf8(bytes, len))
-		      : ",\"data_base64\":\"" + base64_encode(bytes, len)) + "\"}";
+bool parse_long_reply(NsGaVerbId verb, const std::vector<uint8_t> &request, uint16_t flags,
+                      const std::vector<uint8_t> &reply, std::string *out, std::string *err) {
+	if (verb == NS_GA_VERB_READ)
+		return parse_read_reply(request, flags, reply, out, err);
+	*out = "{\"total\":" + std::to_string(reply.size()) + "," +
+	       contents_json(reply.data(), reply.size(), true) + "}";
 	return true;
 }
 
@@ -1085,6 +1224,7 @@ std::string agent_info_json_locked() {
 		{ NS_GA_VERB_ACTIVATE, "activate" },
 		{ NS_GA_VERB_LIST_FINDER_WINDOWS, "list_finder_windows" },
 		{ NS_GA_VERB_GET_FINDER_SELECTION, "get_finder_selection" },
+		{ NS_GA_VERB_READ, "read" },
 	};
 	std::string out = "{\"reported\":";
 	out += g_bridge.agent_reports_verbs ? "true" : "false";
@@ -1577,7 +1717,8 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 				complete_locked("timeout", false, 0, "", "stopped at the time limit");
 			} else if (status_ok && oserr == 0) {
 				std::string result_json, parse_err;
-				if (!parse_long_reply(g_bridge.active_verb, g_bridge.reply_content,
+				if (!parse_long_reply(g_bridge.active_verb, g_bridge.active_content,
+				                      g_bridge.active_flags, g_bridge.reply_content,
 				                      &result_json, &parse_err)) {
 					complete_locked("refused", false, 0, "", parse_err);
 					return 1;

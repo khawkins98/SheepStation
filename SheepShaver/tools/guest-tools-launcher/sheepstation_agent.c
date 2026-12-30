@@ -13,7 +13,7 @@
  * - Never passes kAEDefaultTimeout (-1 = 60 s in AppleEvents.h) on AESend:
  *   every AESend uses an explicit 120-tick (2 s) timeout.
  * - Strictly enforces the v1 verb allowlist (open, quit, activate,
- *   list_finder_windows, plus get_finder_selection and test_work in builds made
+ *   list_finder_windows, read, plus get_finder_selection and test_work in builds made
  *   for them), refusing Finder ('MACS') and
  *   self ('NSGA') on quit.
  */
@@ -52,6 +52,7 @@ enum {
     kGaVerbActivate = 3U,
     kGaVerbListFinderWindows = 4U,
     kGaVerbGetFinderSelection = 5U,
+    kGaVerbRead = 6U,
     kGaVerbTestWork = 23U,              /* NS_GUEST_AGENT_TEST_VERB builds only */
 
     /* What this build supports, sent with every poll: 'C', then one bit per verb id. Add the bit
@@ -64,7 +65,7 @@ enum {
 #ifdef NS_GUEST_AGENT_TEST_VERB
                   (1UL << kGaVerbTestWork) |
 #endif
-                  (1UL << kGaVerbListFinderWindows),
+                  (1UL << kGaVerbListFinderWindows) | (1UL << kGaVerbRead),
     kGaMaxSelection = 32U,
 
     kGaOpenApp = 0U,
@@ -73,6 +74,16 @@ enum {
     kGaBufMaxLen = 2048U,
     kGaReqHeaderLen = 16U,
     kGaLongHeaderLen = 4U,        /* total content length, in a request that may need more */
+    kGaReadResourceFork = 1U,     /* request flag */
+    kGaReadMaxEntries = 200U,
+    kGaKindFile = 0U,             /* of a folder entry */
+    kGaKindFolder = 1U,
+    kGaKindAlias = 2U,
+    kGaRootDirID = 2L,
+    kGaSigHFS = 0x4244U,
+    kGaSigHFSPlus = 0x482bU,
+    kGaErrWrongVolume = -123,     /* wrgVolTypErr: not a local Mac OS disk */
+
     kGaCheckTicks = 15UL,         /* 250 ms between checks during long work */
     kGaReplyHeaderLen = 8U,
     kGaMaxWindows = 32U,
@@ -203,7 +214,6 @@ static UInt32 g_fill = 0UL;       /* reply bytes waiting in the buffer */
 static UInt32 g_sent = 0UL;       /* reply bytes the host has */
 static UInt32 g_next_check = 0UL;
 
-#ifdef NS_GUEST_AGENT_TEST_VERB
 static UInt32 transfer(const char *word, Boolean has_off, UInt32 off, UInt32 len, UInt32 regs[4])
 {
     char cmd[128];
@@ -258,6 +268,7 @@ static OSErr send_bytes(const void *bytes, UInt32 len)
     return noErr;
 }
 
+#ifdef NS_GUEST_AGENT_TEST_VERB
 /* Fetch the whole content of a long request. Uses the buffer. Dispose of the result. */
 static OSErr fetch_content(const unsigned char *body, UInt32 body_len, Ptr *out, UInt32 *out_len)
 {
@@ -325,6 +336,222 @@ static OSErr handle_test_work_verb(UInt16 flags, const unsigned char *body, UInt
     return err;
 }
 #endif
+
+/* Find the disk a path starts with, and refuse any but local HFS and HFS Plus disks. The File Manager
+ * itself serves those as file system 0. Shared Folders, file servers and foreign disks have their own
+ * number, even where they claim an HFS signature. This looks at the disk only, never at the path. */
+static OSErr find_local_volume(const unsigned char *path, UInt16 name_len, short *vref)
+{
+    HParamBlockRec pb;
+    Str255 name, wanted;
+    unsigned char parms[32];
+    OSErr err;
+
+    if (name_len == 0U || name_len > 27U) return nsvErr;
+    name[0] = (unsigned char)(name_len + 1U);
+    memcpy(name + 1, path, name_len + 1U); /* with its colon, or it is not a disk name */
+    wanted[0] = (unsigned char)name_len;
+    memcpy(wanted + 1, path, name_len);
+
+    memset(&pb, 0, sizeof pb);
+    pb.volumeParam.ioNamePtr = name;
+    pb.volumeParam.ioVolIndex = -1;
+    err = PBHGetVInfoSync(&pb);
+    if (err != noErr) return err;
+    if (!EqualString(name, wanted, false, true)) return nsvErr;
+    if (pb.volumeParam.ioVFSID != 0 ||
+        ((UInt16)pb.volumeParam.ioVSigWord != kGaSigHFS &&
+         (UInt16)pb.volumeParam.ioVSigWord != kGaSigHFSPlus)) {
+        return kGaErrWrongVolume;
+    }
+    *vref = pb.volumeParam.ioVRefNum;
+
+    memset(&pb, 0, sizeof pb);
+    memset(parms, 0, sizeof parms);
+    pb.ioParam.ioVRefNum = *vref;
+    pb.ioParam.ioBuffer = (Ptr)parms;
+    pb.ioParam.ioReqCount = sizeof parms;
+    /* Bytes 10 to 13 are vMServerAdr, set for a disk on a server. */
+    if (PBHGetVolParmsSync(&pb) == noErr && read_be32(parms + 10) != 0UL) return kGaErrWrongVolume;
+    return noErr;
+}
+
+static Boolean is_folder(const CInfoPBRec *info)
+{
+    return (info->hFileInfo.ioFlAttrib & 0x10) != 0;
+}
+
+static Boolean is_alias(const CInfoPBRec *info)
+{
+    return !is_folder(info) && (info->hFileInfo.ioFlFndrInfo.fdFlags & 0x8000) != 0;
+}
+
+/* Type, creator, both sizes and the date, as the header and the folder entries hold them. */
+static void write_info(unsigned char *p, const CInfoPBRec *info)
+{
+    if (is_folder(info)) {
+        memset(p, 0, 16);
+        write_be32(p + 16, info->dirInfo.ioDrMdDat);
+        return;
+    }
+    write_be32(p, info->hFileInfo.ioFlFndrInfo.fdType);
+    write_be32(p + 4, info->hFileInfo.ioFlFndrInfo.fdCreator);
+    write_be32(p + 8, (UInt32)info->hFileInfo.ioFlLgLen);
+    write_be32(p + 12, (UInt32)info->hFileInfo.ioFlRLgLen);
+    write_be32(p + 16, info->hFileInfo.ioFlMdDat);
+}
+
+static OSErr read_folder(short vref, long dir_id, const CInfoPBRec *folder, UInt32 offset, UInt32 limit)
+{
+    unsigned char header[24];
+    UInt32 i;
+    OSErr err;
+
+    memset(header, 0, sizeof header);
+    header[0] = 1U;
+    write_info(header + 4, folder);
+    write_be32(header + 12, folder->dirInfo.ioDrNmFls);
+    err = send_bytes(header, sizeof header);
+    if (limit > kGaReadMaxEntries) limit = kGaReadMaxEntries;
+    /* ioFDirIndex is 16 bits wide. */
+    if (offset > 32767UL - kGaReadMaxEntries) return err == noErr ? paramErr : err;
+    for (i = 1UL; err == noErr && i <= limit; ++i) {
+        CInfoPBRec info;
+        Str255 name;
+        unsigned char entry[22];
+
+        memset(&info, 0, sizeof info);
+        info.hFileInfo.ioNamePtr = name;
+        info.hFileInfo.ioVRefNum = vref;
+        info.hFileInfo.ioDirID = dir_id;
+        info.hFileInfo.ioFDirIndex = (short)(offset + i);
+        err = PBGetCatInfoSync(&info);
+        if (err == fnfErr) {
+            err = noErr;
+            break;
+        }
+        if (err != noErr) break;
+        entry[0] = is_folder(&info) ? kGaKindFolder : is_alias(&info) ? kGaKindAlias : kGaKindFile;
+        entry[1] = name[0];
+        write_info(entry + 2, &info);
+        err = send_bytes(entry, sizeof entry);
+        if (err == noErr) err = send_bytes(name + 1, name[0]);
+        if (err == noErr) err = check_continue();
+    }
+    return err;
+}
+
+static OSErr read_file(const FSSpec *spec, const CInfoPBRec *info, UInt16 flags, UInt32 offset, UInt32 limit)
+{
+    unsigned char header[24];
+    CInfoPBRec after;
+    Str255 name;
+    UInt32 left;
+    short ref = 0;
+    Boolean opened = false;
+    OSErr err;
+
+    memset(header, 0, sizeof header);
+    header[0] = 2U;
+    header[1] = is_alias(info) ? 1U : 0U;
+    write_info(header + 4, info);
+    err = send_bytes(header, sizeof header);
+
+    left = (UInt32)(flags == kGaReadResourceFork ? info->hFileInfo.ioFlRLgLen : info->hFileInfo.ioFlLgLen);
+    left = offset < left ? left - offset : 0UL;
+    if (left > limit) left = limit;
+    if (err == noErr && left > 0UL) {
+        err = flags == kGaReadResourceFork ? HOpenRF(spec->vRefNum, spec->parID, spec->name, fsRdPerm, &ref)
+                                           : HOpenDF(spec->vRefNum, spec->parID, spec->name, fsRdPerm, &ref);
+        opened = err == noErr;
+        if (err == noErr) err = SetFPos(ref, fsFromStart, (long)offset);
+    }
+    while (err == noErr && left > 0UL) {
+        long count = (long)(kGaBufMaxLen - g_fill);
+        if ((UInt32)count > left) count = (long)left;
+        /* A short read gives eofErr: the file has shrunk since we looked. */
+        err = FSRead(ref, &count, g_buf + g_fill);
+        if (err != noErr) break;
+        g_fill += (UInt32)count;
+        left -= (UInt32)count;
+        if (g_fill == kGaBufMaxLen) err = send_pending();
+    }
+    if (opened) (void)FSClose(ref);
+    if (err != noErr) return err;
+
+    /* The sizes and date above must belong to the bytes sent. */
+    memset(&after, 0, sizeof after);
+    memcpy(name, spec->name, sizeof spec->name);
+    after.hFileInfo.ioNamePtr = name;
+    after.hFileInfo.ioVRefNum = spec->vRefNum;
+    after.hFileInfo.ioDirID = spec->parID;
+    err = PBGetCatInfoSync(&after);
+    if (err == noErr && (after.hFileInfo.ioFlMdDat != info->hFileInfo.ioFlMdDat ||
+                         after.hFileInfo.ioFlLgLen != info->hFileInfo.ioFlLgLen ||
+                         after.hFileInfo.ioFlRLgLen != info->hFileInfo.ioFlRLgLen)) {
+        err = fBsyErr;
+    }
+    return err;
+}
+
+/* List a folder or read part of a file (#353). Nothing here writes to a disk or follows an alias. */
+static OSErr handle_read_verb(UInt16 flags, const unsigned char *body, UInt32 body_len)
+{
+    unsigned char path[256];
+    CInfoPBRec info;
+    FSSpec spec;
+    Str255 name;
+    UInt32 offset, limit;
+    UInt16 path_len, colon;
+    short vref = 0;
+    OSErr err;
+
+    /* Always one packet: the total length, then offset, limit, and the path with its length. */
+    if (flags > kGaReadResourceFork || body_len < kGaLongHeaderLen + 9U ||
+        read_be32(body) != body_len - kGaLongHeaderLen) {
+        return paramErr;
+    }
+    body += kGaLongHeaderLen;
+    offset = read_be32(body);
+    limit = read_be32(body + 4);
+    path_len = body[8];
+    if (path_len == 0U || (UInt32)path_len + 9U != body_len - kGaLongHeaderLen ||
+        offset > 0x7fffffffUL || limit == 0UL || limit > 65536UL) {
+        return paramErr;
+    }
+    memcpy(path, body + 9, path_len); /* the reply will use the buffer */
+    for (colon = 0U; colon < path_len && path[colon] != ':'; ++colon) {}
+    if (colon == path_len) return paramErr;
+    err = find_local_volume(path, colon, &vref);
+    if (err != noErr) return err;
+
+    /* The rest, from its first colon: a partial path, looked up on that disk only. */
+    if (path_len > colon + 1U && path[path_len - 1U] == ':') --path_len;
+    name[0] = (unsigned char)(path_len - colon);
+    memcpy(name + 1, path + colon, name[0]);
+    memset(&info, 0, sizeof info);
+    info.hFileInfo.ioVRefNum = vref;
+    if (name[0] == 1U) {
+        info.hFileInfo.ioDirID = kGaRootDirID;
+        info.hFileInfo.ioFDirIndex = -1;
+        info.hFileInfo.ioNamePtr = name;
+    } else {
+        err = FSMakeFSSpec(vref, kGaRootDirID, name, &spec);
+        if (err != noErr) return err;
+        if (spec.vRefNum != vref) return kGaErrWrongVolume;
+        memcpy(name, spec.name, sizeof spec.name);
+        info.hFileInfo.ioDirID = spec.parID;
+        info.hFileInfo.ioNamePtr = name;
+    }
+    err = PBGetCatInfoSync(&info);
+    if (err != noErr) return err;
+    if (is_folder(&info)) {
+        err = read_folder(vref, info.dirInfo.ioDrDirID, &info, offset, limit);
+    } else {
+        err = read_file(&spec, &info, flags, offset, limit);
+    }
+    return err == noErr ? send_pending() : err;
+}
 
 static Boolean another_nsga_running(void)
 {
@@ -1048,6 +1275,10 @@ static void execute_request_and_reply(unsigned char *buf, UInt32 payload_len, UI
             }
             break;
         }
+        case kGaVerbRead:
+            oserr = handle_read_verb(flags, body, body_len);
+            reply_len = g_sent;
+            break;
 #ifdef NS_GUEST_AGENT_TEST_VERB
         case kGaVerbTestWork:
             oserr = handle_test_work_verb(flags, body, body_len);
