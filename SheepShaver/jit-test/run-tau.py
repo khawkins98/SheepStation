@@ -165,7 +165,7 @@ class Runner:
         env["NS_TEST_HEX"] = hex_str
         if env_extra:
             env.update(env_extra)
-        proc = subprocess.run([BIN], env=env, capture_output=True, text=True)
+        proc = subprocess.run([BIN], env=env, capture_output=True, text=True, timeout=30)
         out = proc.stdout + proc.stderr
         reg_line = ""
         regs = {}
@@ -605,6 +605,7 @@ def main():
             env=env_snap,
             capture_output=True,
             text=True,
+            timeout=30,
         )
         snap_out = proc_s.stdout + proc_s.stderr
         r.check(
@@ -622,6 +623,7 @@ def main():
             env=env_snap_off,
             capture_output=True,
             text=True,
+            timeout=30,
         )
         snap_off_out = proc_off.stdout + proc_off.stderr
         r.check(
