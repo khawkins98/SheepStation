@@ -1125,8 +1125,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				a64_ldr_w_imm(jit.emit, hD, RSTATE, off);
 				return true;
 			}
-			/* Unknown SPR (incl. THRM1..3 SPRs 1020..1022, #323): fall back so the
-			 * interpreter owns privileged/CPU-specific semantics (single model). */
+			/* Unknown SPR: fall back so the interpreter owns privileged/CPU-specific semantics.
+			 * Includes THRM1..3 (SPRs 1020..1022, #323 single-model TAU delegation). */
 			return false;
 		}
 		case 467: /* mtspr */
@@ -1173,8 +1173,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				a64_str_w_imm(jit.emit, hS, RSTATE, spr == 26 ? PPCR_SRR0 : PPCR_SRR1);
 				return true;
 			}
-			/* Unknown SPR (incl. SDR1/IBAT/DBAT and THRM1..3 SPRs 1020..1022, #323):
-			 * fall back so the interpreter owns privileged/CPU-specific semantics.
+			/* Unknown SPR (incl. SDR1/IBAT/DBAT): fall back so the interpreter owns
+			 * privileged/CPU-specific semantics (incl. THRM1..3 SPRs 1020..1022, #323).
 			 * S1 INVARIANT (T3, ★B4): the interpreter's execute_mtspr is what programs
 			 * the live paged-MMU shadow (pml_live_notify_sdr1/bat) + the real regs()
 			 * — do NOT inline SDR1/BAT writes here. */
