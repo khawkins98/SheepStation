@@ -13879,7 +13879,7 @@ records:
   - name: "NS_HYBRID_WORKER_SB"
     source_anchor: "SheepShaver/src/hybrid_broker.cpp"
     purpose: "Overrides the path to the hybrid_worker.sb Seatbelt sandbox profile passed to sandbox-exec when spawning sheepstation-hybrid-worker."
-    default: "unset (sibling hybrid_worker.sb next to the host executable)"
+    default: "unset (sibling hybrid_worker.sb next to the host executable, falling back to ../Resources/hybrid_worker.sb)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: null
