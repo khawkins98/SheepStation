@@ -11,7 +11,7 @@ use crate::PROJECT_REPO_URL;
 use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
-    mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
+    mac_pointer, machine_capability, machine_type, manifest_store, media_devices, media_health, native_target,
     newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer,
     ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
     system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
@@ -686,6 +686,15 @@ pub(crate) fn update_vm_setting_for_state(
     if key == "machine_type" {
         let parsed = machine_type::parse_setting(value)?;
         return vm::set_machine_type(id, parsed);
+    }
+    if key == "machine_capability" {
+        let _running = state.ensure_vm_idle(
+            id,
+            "Shut down this Mac before changing its capability profile.",
+            "Wait for startup to finish before changing its capability profile.",
+        )?;
+        let parsed = machine_capability::parse_setting(value)?;
+        return vm::set_machine_capability(id, parsed);
     }
     if key == "system_architecture" {
         // #2871: manifest-owned like Virtual Memory; read at launch, so locked while running.
@@ -1900,6 +1909,28 @@ pub fn get_machine_type_status(
         })
     })();
     result.map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn get_machine_capability_status_for_state(
+    id: &str,
+    state: &AppState,
+) -> Result<machine_capability::MachineCapabilityStatus, String> {
+    let profile = vm::get_profile(id)?;
+    let running_as = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running
+            .get(id)
+            .and_then(|vm| vm.resolved_machine_capability.clone())
+    };
+    Ok(machine_capability::status_for(&profile, running_as))
+}
+
+#[tauri::command]
+pub fn get_machine_capability_status(
+    id: String,
+    state: State<AppState>,
+) -> Result<machine_capability::MachineCapabilityStatus, crate::error::CommandError> {
+    get_machine_capability_status_for_state(&id, &state).map_err(crate::error::CommandError::from)
 }
 
 /// Status belongs only to the currently supervised run. A stopped run's receipt remains in its

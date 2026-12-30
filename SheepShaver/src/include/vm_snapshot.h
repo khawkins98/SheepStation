@@ -145,6 +145,9 @@ struct SnapshotManifest {
 	std::string rom_digest_sha256;
 	std::string rom_version;
 	std::string machine_form_factor; // "laptop" or "desktop"
+	// Optional machine capability profile ("enhanced"; empty on legacy/faithful
+	// v1 manifests so pre-existing canonical snapshot_digest values stay identical).
+	std::string machine_capability;
 	uint32_t pvr;
 	// Optional graphics adapter identity ("default", "rage128", "r100",
 	// "sheepstation") and capability version. Empty / 0 on legacy v1 manifests
@@ -189,6 +192,7 @@ struct RuntimeCompatExpectation {
 	std::string rom_digest_sha256;
 	std::string rom_version;
 	std::string machine_form_factor;
+	std::string machine_capability; // Optional; empty or "faithful" vs "enhanced".
 	uint32_t pvr; // Optional; if non-zero, requires exact PVR match (e.g. G3 vs G4).
 	uint64_t ram_size_bytes;
 	uint64_t ram_offset;

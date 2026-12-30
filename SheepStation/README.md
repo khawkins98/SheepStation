@@ -585,6 +585,9 @@ no Apple ROM bytes are included in the app or repository.
   with VM off; writes the real disk after taking an instant APFS snapshot that **Revert to before
   last New Classic session** restores). Takes effect next start; see
   [System architecture](../SheepShaver/docs/USER-HANDBOOK.md#system-architecture).
+- **Hybrid Applications and Host Web Service (`SheepStation → Settings…`):** unfinished groundwork
+  for future Mac OS 9 apps, off by default and not ready for general use. No bundled app uses them,
+  so leave them off ([what they are](../docs/FAQ.md#what-are-hybrid-applications-and-host-web-service-in-settings)).
 - **Hidden developer tools & naming:** **Expert mode** in App Settings (shared across VMs, stored
   beside the library so isolated acceptance libraries never touch the real one) reveals Diagnostics,
   JIT cache/expert settings, **Inspector** ([panels](DEVELOPMENT.md#feature-internals)), and **Host

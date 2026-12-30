@@ -818,6 +818,11 @@ bool ValidateFormFactor(const std::string &ff)
 	return ff == "laptop" || ff == "desktop";
 }
 
+bool ValidateMachineCapability(const std::string &cap)
+{
+	return cap == "faithful" || cap == "enhanced";
+}
+
 bool IsValidAdapterToken(const std::string &s)
 {
 	if (s.empty() || s.size() > 64u)
@@ -1828,6 +1833,11 @@ std::string ComputeCanonicalSnapshotDigest(const SnapshotManifest &m)
 		h.UpdateLengthPrefixedString(m.graphics_adapter);
 		h.UpdateU32LE(m.graphics_capability_version);
 	}
+	if (!m.machine_capability.empty()) {
+		static const char kCapabilityDomainTag[] = "SSVM-MACHINE-CAPABILITY-V1";
+		h.Update(kCapabilityDomainTag, sizeof(kCapabilityDomainTag) - 1u);
+		h.UpdateLengthPrefixedString(m.machine_capability);
+	}
 
 	return h.FinalHex();
 }
@@ -1854,6 +1864,10 @@ bool SerializeManifestJson(const SnapshotManifest &m,
 	}
 	if (!ValidateFormFactor(m.machine_form_factor)) {
 		SetError(error_out, "manifest machine_form_factor must be 'laptop' or 'desktop'");
+		return false;
+	}
+	if (!m.machine_capability.empty() && !ValidateMachineCapability(m.machine_capability)) {
+		SetError(error_out, "manifest machine_capability must be 'faithful' or 'enhanced'");
 		return false;
 	}
 	if (!IsValidSha256Hex(ToLowerAscii(m.rom_digest_sha256))) {
@@ -1893,6 +1907,8 @@ bool SerializeManifestJson(const SnapshotManifest &m,
 	os << "  \"rom_digest_sha256\": " << JsonEscapeString(ToLowerAscii(m.rom_digest_sha256)) << ",\n";
 	os << "  \"rom_version\": " << JsonEscapeString(m.rom_version) << ",\n";
 	os << "  \"machine_form_factor\": " << JsonEscapeString(m.machine_form_factor) << ",\n";
+	if (!m.machine_capability.empty())
+		os << "  \"machine_capability\": " << JsonEscapeString(m.machine_capability) << ",\n";
 	if (m.pvr != 0u)
 		os << "  \"pvr\": " << m.pvr << ",\n";
 	if (!m.graphics_adapter.empty())
@@ -1989,6 +2005,14 @@ bool ParseManifestJson(const std::string &json,
 	    !RequireUint64(root, "ram_offset", &m.ram_offset, error_out) ||
 	    !RequireString(root, "snapshot_digest", &m.snapshot_digest, error_out))
 		return false;
+	if (GetField(root, "machine_capability") != nullptr) {
+		if (!RequireString(root, "machine_capability", &m.machine_capability, error_out))
+			return false;
+		if (!ValidateMachineCapability(m.machine_capability)) {
+			SetError(error_out, "manifest invalid machine_capability: " + m.machine_capability);
+			return false;
+		}
+	}
 	if (GetField(root, "pvr") != nullptr && !RequireUint32(root, "pvr", &m.pvr, error_out))
 		return false;
 	if (GetField(root, "graphics_adapter") != nullptr) {
@@ -2170,6 +2194,25 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 		SetError(error_out, "machine_form_factor mismatch: snapshot='" +
 		                    manifest.machine_form_factor + "' runtime='" +
 		                    expected.machine_form_factor + "'");
+		return false;
+	}
+	const std::string snap_cap = manifest.machine_capability.empty()
+	    ? std::string("faithful")
+	    : manifest.machine_capability;
+	const std::string exp_cap = expected.machine_capability.empty()
+	    ? std::string("faithful")
+	    : expected.machine_capability;
+	if (!ValidateMachineCapability(snap_cap)) {
+		SetError(error_out, "manifest invalid machine_capability: " + snap_cap);
+		return false;
+	}
+	if (!ValidateMachineCapability(exp_cap)) {
+		SetError(error_out, "invalid runtime machine_capability: " + exp_cap);
+		return false;
+	}
+	if (snap_cap != exp_cap) {
+		SetError(error_out, "machine_capability mismatch: snapshot='" +
+		                    snap_cap + "' runtime='" + exp_cap + "'");
 		return false;
 	}
 	if (expected.pvr != 0u && manifest.pvr != 0u && manifest.pvr != expected.pvr) {

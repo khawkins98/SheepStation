@@ -202,6 +202,7 @@ fn fake_running_vm(child: std::process::Child, lease: StorageLock) -> crate::Run
         _storage_lock: lease,
         env_vars: None,
         resolved_machine_type: None,
+        resolved_machine_capability: None,
         guest_vm_runtime_status: std::sync::Arc::new(Mutex::new(
             crate::GuestVmRuntimeStatus::default(),
         )),

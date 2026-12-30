@@ -1053,6 +1053,91 @@ int main()
 		}
 	}
 
+	// --- Issue #328: MachineCapabilityParse & MachineConfigResolve capability ---
+	{
+		unsetenv("NS_MACHINE_CAPABILITY");
+		unsetenv("NS_ARCHITECTURE");
+		unsetenv("NS_MACHINE_FORM_FACTOR");
+		const char *cw = (const char *)1;
+
+		// Default unset / empty -> faithful, no warning.
+		CHECK(MachineCapabilityParse(NULL, NULL, MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw == NULL);
+		cw = (const char *)1;
+		CHECK(MachineCapabilityParse("", "", MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw == NULL);
+
+		// Explicit faithful and enhanced on NewWorld.
+		cw = (const char *)1;
+		CHECK(MachineCapabilityParse("faithful", NULL, MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw == NULL);
+		cw = (const char *)1;
+		CHECK(MachineCapabilityParse("enhanced", NULL, MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_ENHANCED && cw == NULL);
+		cw = (const char *)1;
+		CHECK(MachineCapabilityParse(NULL, "enhanced", MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_ENHANCED && cw == NULL);
+		cw = (const char *)1;
+		CHECK(MachineCapabilityParse("enhanced", "faithful", MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw == NULL);
+		cw = (const char *)1;
+		CHECK(MachineCapabilityParse("faithful", "enhanced", MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_ENHANCED && cw == NULL);
+
+		// Malformed values (pref or env) cannot opt in; malformed env overrides enhanced pref.
+		for (const char *bad : { "Enhanced", "ENHANCED", "1", "true", "enhanced ", "bogus" }) {
+			cw = NULL;
+			CHECK(MachineCapabilityParse(bad, NULL, MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw != NULL);
+			cw = NULL;
+			CHECK(MachineCapabilityParse("enhanced", bad, MACHINE_NEWWORLD, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw != NULL);
+		}
+
+		// Unsupported machine profiles refuse enhancement, allow faithful/unset silently.
+		for (MachineProfile unsupported : { MACHINE_PARAVIRTUAL, MACHINE_NEWCLASSIC }) {
+			cw = (const char *)1;
+			CHECK(MachineCapabilityParse(NULL, NULL, unsupported, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw == NULL);
+			cw = (const char *)1;
+			CHECK(MachineCapabilityParse("faithful", NULL, unsupported, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw == NULL);
+			cw = NULL;
+			CHECK(MachineCapabilityParse("enhanced", NULL, unsupported, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw != NULL);
+			cw = NULL;
+			CHECK(MachineCapabilityParse(NULL, "enhanced", unsupported, &cw) == MACHINE_CAPABILITY_FAITHFUL && cw != NULL);
+		}
+
+		CHECK(strcmp(MachineCapabilityName(MACHINE_CAPABILITY_FAITHFUL), "faithful") == 0);
+		CHECK(strcmp(MachineCapabilityName(MACHINE_CAPABILITY_ENHANCED), "enhanced") == 0);
+
+		// Independence from form factor and non-exposure of Core99 / host service experiments.
+		struct LocalEnv { const char *k; const char *v; };
+		auto lookup_list = [](const char *name, void *opaque) -> const char * {
+			const LocalEnv *items = (const LocalEnv *)opaque;
+			for (int i = 0; items[i].k; ++i)
+				if (strcmp(items[i].k, name) == 0)
+					return items[i].v;
+			return NULL;
+		};
+		const LocalEnv empty_env[] = { {NULL, NULL} };
+		MachineConfigInputs base_in = { "newworld", lookup_list, (void *)empty_env, NULL, "desktop", NULL };
+		MachineConfig def_cfg = MachineConfigResolve(base_in, &cw);
+		CHECK(cw == NULL && def_cfg.capability == MACHINE_CAPABILITY_FAITHFUL);
+
+		MachineConfigInputs enh_desktop_in = { "newworld", lookup_list, (void *)empty_env, NULL, "desktop", "enhanced" };
+		MachineConfig enh_desktop = MachineConfigResolve(enh_desktop_in, &cw);
+		CHECK(cw == NULL && enh_desktop.capability == MACHINE_CAPABILITY_ENHANCED);
+		CHECK(enh_desktop.form_factor == MACHINE_FORM_DESKTOP);
+		CHECK(enh_desktop.graduated_gate_bits == def_cfg.graduated_gate_bits);
+		CHECK(enh_desktop.uses_mmio_bus == def_cfg.uses_mmio_bus);
+		CHECK(enh_desktop.heavy_68k == def_cfg.heavy_68k);
+		CHECK(!enh_desktop.ati_display_probe && !enh_desktop.ati_apertures && !enh_desktop.ati_agp_topology);
+		CHECK(!enh_desktop.ati_r100_identity && !enh_desktop.ati_rage128ps_identity);
+		CHECK(!enh_desktop.sheepstation_display && enh_desktop.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		CHECK(!enh_desktop.guest_agent_armed);
+
+		MachineConfigInputs enh_laptop_in = { "newworld", lookup_list, (void *)empty_env, NULL, "laptop", "enhanced" };
+		MachineConfig enh_laptop = MachineConfigResolve(enh_laptop_in, &cw);
+		CHECK(cw == NULL && enh_laptop.capability == MACHINE_CAPABILITY_ENHANCED);
+		CHECK(enh_laptop.form_factor == MACHINE_FORM_LAPTOP);
+
+		// NewClassic architecture forces faithful even with enhanced pref.
+		MachineConfigInputs nc_enh_in = { "newworld", lookup_list, (void *)empty_env, "newclassic", "desktop", "enhanced" };
+		MachineConfig nc_enh = MachineConfigResolve(nc_enh_in, &cw);
+		CHECK(cw != NULL && nc_enh.profile == MACHINE_NEWCLASSIC);
+		CHECK(nc_enh.capability == MACHINE_CAPABILITY_FAITHFUL);
+	}
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }

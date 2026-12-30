@@ -39,6 +39,11 @@ enum MachineFormFactor {
 	MACHINE_FORM_LAPTOP  = 1
 };
 
+enum MachineCapabilityProfile {
+	MACHINE_CAPABILITY_FAITHFUL = 0,
+	MACHINE_CAPABILITY_ENHANCED = 1
+};
+
 enum MachineSheepStationDisplayAccel {
 	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF   = 0,
 	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE = 1,
@@ -73,6 +78,7 @@ struct MachineConfig {
 	bool ati_r100_identity;
 	bool ati_rage128ps_identity;
 	MachineFormFactor form_factor;
+	MachineCapabilityProfile capability;
 	bool sheepstation_display;
 	MachineSheepStationDisplayAccel sheepstation_display_accel;
 	bool dev_ata;
@@ -148,6 +154,8 @@ struct MachineConfigInputs {
 	const char *architecture_pref;
 	/* Issue #10: `machine_form_factor` pref (`desktop` | `laptop`; NULL = unset/desktop). */
 	const char *machine_form_factor_pref;
+	/* Issue #328: `machine_capability` pref (`faithful` | `enhanced`; NULL = unset/faithful). */
+	const char *machine_capability_pref;
 };
 
 // Pure decision function (unit-tested standalone; no emulator dependencies).
@@ -188,6 +196,18 @@ extern MachineFormFactor MachineFormFactorParse(const char *pref,
 extern const char *MachineFormFactorName(MachineFormFactor form_factor);
 extern MachineFormFactor CurrentMachineFormFactor(void);
 extern bool MachineIsLaptop(void);
+
+// Per-Mac capability profile (Issue #328). Pure parser + process accessors.
+// Default is faithful; enhanced is permitted only on MACHINE_NEWWORLD,
+// independent of machine_form_factor, and exposes no Core99/CPU experiments or
+// host permission lanes.
+extern MachineCapabilityProfile MachineCapabilityParse(const char *pref,
+                                                       const char *env_capability,
+                                                       MachineProfile profile,
+                                                       const char **warning);
+extern const char *MachineCapabilityName(MachineCapabilityProfile capability);
+extern MachineCapabilityProfile CurrentMachineCapability(void);
+extern bool MachineCapabilityIsEnhanced(void);
 
 // Centralized diagnostic env flags (NS_NW_MODEL, NS_NW_SYNTH_ENTRY, ...):
 // true iff the variable is set, non-empty, and not "0".

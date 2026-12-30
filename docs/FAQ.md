@@ -308,6 +308,14 @@ normal start turns on no debugging. Everything is in two places:
 
 Raw `NS_*` variables are developer diagnostics.
 
+### What are Hybrid Applications and Host Web Service in Settings?
+
+They are unfinished groundwork for future Mac OS 9 apps, and they are not ready for general use.
+SheepStation includes no apps that use them yet. Both are off by default; leave them off. While
+**Hybrid Applications** is on, SheepStation can refuse to save a snapshot or suspend a Mac. To undo
+that, clear **Enable Hybrid Applications** in **SheepStation → Settings…**, shut down the Mac and
+start it again.
+
 ### How do I add software to a Mac?
 
 After installing Mac OS 9, choose **Devices → Optical Drive → Software Library…** in the Mac

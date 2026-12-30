@@ -3053,6 +3053,7 @@ fn update_vm_setting_acquires_storage_lock_for_host_3d_and_auto_confirm_repair_i
             _storage_lock: lease,
             env_vars: None,
             resolved_machine_type: None,
+            resolved_machine_capability: None,
             guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
             launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
             shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -5310,6 +5311,7 @@ fn request_guest_restart_and_refresh_running_vms_handle_unsupported_and_exit70_i
             _storage_lock: lease,
             env_vars: None,
             resolved_machine_type: None,
+            resolved_machine_capability: None,
             guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
             launch_queue: Arc::new(Mutex::new(queue)),
             shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -6137,6 +6139,7 @@ fn update_vm_setting_validates_and_persists_altivec_for_newworld_and_newclassic_
             _storage_lock: lease,
             env_vars: None,
             resolved_machine_type: None,
+            resolved_machine_capability: None,
             guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
             launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
             shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -7428,6 +7431,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -7616,7 +7620,7 @@ mod tests {
         assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+0\")"));
     }
 
-    fn test_app_state() -> AppState {
+    pub(super) fn test_app_state() -> AppState {
         AppState {
             running: Mutex::new(HashMap::new()),
             inspector: Arc::new(Mutex::new(HashMap::new())),
@@ -7895,6 +7899,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -8230,6 +8235,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -8361,6 +8367,7 @@ mod tests {
                             _storage_lock: lease,
                             env_vars: None,
                             resolved_machine_type: None,
+            resolved_machine_capability: None,
                             guest_vm_runtime_status: Arc::new(Mutex::new(
                                 GuestVmRuntimeStatus::default(),
                             )),
@@ -8506,6 +8513,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -8673,6 +8681,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -8805,6 +8814,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -8931,6 +8941,7 @@ mod tests {
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
+            resolved_machine_capability: None,
                 guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                 launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                 shutdown_watch: Arc::new(Mutex::new(
@@ -9039,6 +9050,7 @@ mod tests {
                     _storage_lock: lease_a,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -9094,6 +9106,7 @@ mod tests {
                             _storage_lock: lease_b,
                             env_vars: None,
                             resolved_machine_type: None,
+            resolved_machine_capability: None,
                             guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                             launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                             shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
@@ -9207,6 +9220,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -9313,6 +9327,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -9437,6 +9452,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -10193,6 +10209,44 @@ mod tests {
             assert!(!snapshots::restore_overlays_dir(&vm_dir).exists());
             assert!(legacy_snap_dir.join(snapshots::MANIFEST_FILENAME).is_file());
             assert!(legacy_snap_dir.join("disks/hd0.img").is_file());
+
+            // Also verify machine_capability mismatches refuse before preparing overlays
+            // or modifying storage (faithful <-> enhanced in both directions).
+            set_graphics_adapter_stopped(vm_id, "default", Some(true)).unwrap();
+            let enh_snap_id = "snap-300-enhanced";
+            let enh_snap_dir = snaps_root.join(enh_snap_id);
+            std::fs::create_dir_all(enh_snap_dir.join("disks")).unwrap();
+            std::fs::write(enh_snap_dir.join("disks/hd0.img"), b"enhanced-disk").unwrap();
+            let mut enh_manifest = base_manifest.clone();
+            enh_manifest.machine_capability = Some("enhanced".to_string());
+            std::fs::write(
+                enh_snap_dir.join(snapshots::MANIFEST_FILENAME),
+                serde_json::to_vec_pretty(&enh_manifest).unwrap(),
+            )
+            .unwrap();
+
+            // Enhanced snapshot refused on faithful Mac.
+            let enh_err = preflight_restore_vm_snapshot(vm_id, enh_snap_id).unwrap_err();
+            assert!(enh_err.contains("Machine capability mismatch"), "{enh_err}");
+            assert!(!snapshots::restore_overlays_dir(&vm_dir).exists());
+            assert_eq!(std::fs::read(&active_disk).unwrap(), b"live-active-disk-bytes");
+
+            // Legacy/faithful snapshot refused on enhanced Mac, while enhanced snapshot passes.
+            vm::set_machine_capability(vm_id, Some("enhanced".to_string())).unwrap();
+            let cap_err = preflight_restore_vm_snapshot(vm_id, legacy_snap_id).unwrap_err();
+            assert!(cap_err.contains("Machine capability mismatch"), "{cap_err}");
+            assert!(!snapshots::restore_overlays_dir(&vm_dir).exists());
+            assert!(preflight_restore_vm_snapshot(vm_id, enh_snap_id).is_ok());
+
+            // Child session env scrubbing strips ambient NS_MACHINE_CAPABILITY when unset.
+            let mut cmd = std::process::Command::new("/usr/bin/true");
+            cmd.env("NS_MACHINE_CAPABILITY", "enhanced");
+            set_child_session_env(&mut cmd, None);
+            let removed = cmd
+                .get_envs()
+                .find(|(k, _)| *k == "NS_MACHINE_CAPABILITY")
+                .map(|(_, v)| v);
+            assert_eq!(removed, Some(None));
         });
     }
 
@@ -10342,6 +10396,7 @@ mod tests {
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
+            resolved_machine_capability: None,
                     guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
                     launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
                     shutdown_watch: Arc::new(Mutex::new(
@@ -10773,6 +10828,7 @@ mod tests {
                 ("graphics_choice_remembered", "true"),
                 ("native_nvram", "off"),
                 ("system_architecture", "coherent"),
+                ("machine_capability", "enhanced"),
                 ("guest_virtual_memory", "off"),
                 ("host_3d_backend", "cpu"),
                 ("disk_transfer_mode", "pio"),
@@ -10795,6 +10851,7 @@ mod tests {
             for (k, v) in [
                 ("hosted_opengl", "true"),
                 ("native_nvram", "off"),
+                ("machine_capability", "enhanced"),
                 ("unclassic", "off"),
                 ("screen", "win/1024/768"),
             ] {
@@ -10872,4 +10929,148 @@ fn unarmed_mac_is_told_to_shut_down_not_to_wait_for_the_desktop() {
         explain_unarmed_driver(refusal(missing), Some(&unarmed), reason).message,
         "switch first"
     );
+}
+
+#[test]
+fn update_vm_setting_machine_capability_idle_guards_and_status_running_as() {
+    use crate::commands::lifecycle::{
+        get_machine_capability_status_for_state, update_vm_setting_for_state,
+    };
+
+    let base = std::env::temp_dir().join(format!(
+        "ss-machine-capability-setting-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let lib = base.join("library");
+    let nw_id = "cap-nw";
+    let nc_id = "cap-nc";
+    for id in [nw_id, nc_id] {
+        let dir = lib.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("prefs"), "screen win/800/600\n").unwrap();
+    }
+    let nw_profile = profile_from_json(serde_json::json!({
+        "id": nw_id,
+        "name": "Cap NewWorld",
+        "machine_target": "newworld",
+        "screen": "win/800/600"
+    }));
+    let nc_profile = profile_from_json(serde_json::json!({
+        "id": nc_id,
+        "name": "Cap NewClassic",
+        "machine_target": "newworld",
+        "system_architecture": "newclassic",
+        "screen": "win/800/600"
+    }));
+    fs::write(
+        lib.join("vms.json"),
+        serde_json::to_vec(&vec![nw_profile, nc_profile]).unwrap(),
+    )
+    .unwrap();
+
+    vm::test_with_library_root(&lib, || {
+        let state = tests::test_app_state();
+
+        let initial = get_machine_capability_status_for_state(nw_id, &state).unwrap();
+        assert_eq!(initial.configured, "faithful");
+        assert_eq!(initial.effective_next_start, "faithful");
+        assert_eq!(initial.running_as, None);
+        assert!(initial.supported);
+        assert_eq!(initial.unavailable_reason, None);
+        assert_eq!(serde_json::to_value(&initial).unwrap()["runningAs"], serde_json::Value::Null);
+
+        // Unsupported New Classic profile refuses opt-in and reports unsupported status.
+        assert!(update_vm_setting_for_state(nc_id, "machine_capability", "enhanced", &state).is_err());
+        let nc_status = get_machine_capability_status_for_state(nc_id, &state).unwrap();
+        assert!(!nc_status.supported);
+        assert!(nc_status.unavailable_reason.is_some());
+        assert_eq!(nc_status.effective_next_start, "faithful");
+        assert_eq!(nc_status.running_as, None);
+
+        // Stopped NewWorld Mac accepts valid values and rejects malformed values.
+        assert!(update_vm_setting_for_state(nw_id, "machine_capability", "bogus", &state).is_err());
+        update_vm_setting_for_state(nw_id, "machine_capability", "enhanced", &state).unwrap();
+        let updated = get_machine_capability_status_for_state(nw_id, &state).unwrap();
+        assert_eq!(updated.configured, "enhanced");
+        assert_eq!(updated.effective_next_start, "enhanced");
+        assert_eq!(updated.running_as, None);
+
+        // Starting (launches_in_flight) refuses capability changes.
+        let launch_guard = LaunchReservationGuard::acquire(&state, nw_id).unwrap();
+        let starting_err =
+            update_vm_setting_for_state(nw_id, "machine_capability", "faithful", &state)
+                .unwrap_err();
+        assert!(
+            starting_err.contains("startup") || starting_err.contains("starting"),
+            "{starting_err}"
+        );
+        drop(launch_guard);
+
+        // Running Mac refuses capability changes while reporting runningAs from RunningVm.
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let lease = vm::lock_storage(nw_id).unwrap();
+        state.running.lock().unwrap().insert(
+            nw_id.to_string(),
+            RunningVm {
+                child,
+                startup_sound: None,
+                console_transport: vm::ConsoleTransport::Sdl3,
+                launched_at_ms: 0,
+                run_id: Arc::new(AtomicU64::new(1)),
+                rpc: None,
+                rpc_borrowed: false,
+                managed_by_sheep: false,
+                rom_selection: None,
+                _companion: None,
+                unclassic_disk_attached: false,
+                guest_services: None,
+                _storage_lock: lease,
+                env_vars: None,
+                resolved_machine_type: None,
+                resolved_machine_capability: Some("enhanced".to_string()),
+                guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                thumbnail_stop: ThumbnailStopSignal::new(),
+                reader_thread: None,
+                event_thread: None,
+                thumbnail_thread: None,
+                printer_watcher: None,
+                pending_restore_swap_guard: None,
+                log_path: None,
+            },
+        );
+        let running_err =
+            update_vm_setting_for_state(nw_id, "machine_capability", "faithful", &state)
+                .unwrap_err();
+        assert!(running_err.contains("Shut down this Mac"), "{running_err}");
+        assert_eq!(
+            vm::get_profile(nw_id).unwrap().machine_capability.as_deref(),
+            Some("enhanced")
+        );
+
+        let running_status = get_machine_capability_status_for_state(nw_id, &state).unwrap();
+        assert_eq!(running_status.running_as.as_deref(), Some("enhanced"));
+        assert_eq!(
+            serde_json::to_value(&running_status).unwrap()["runningAs"],
+            serde_json::json!("enhanced")
+        );
+
+        let mut rv = state.running.lock().unwrap().remove(nw_id).unwrap();
+        let _ = rv.child.wait();
+        drop(rv);
+
+        // Once stopped again, switching back to faithful succeeds.
+        update_vm_setting_for_state(nw_id, "machine_capability", "faithful", &state).unwrap();
+        let final_status = get_machine_capability_status_for_state(nw_id, &state).unwrap();
+        assert_eq!(final_status.configured, "faithful");
+        assert_eq!(final_status.effective_next_start, "faithful");
+        assert_eq!(final_status.running_as, None);
+    });
+
+    let _ = fs::remove_dir_all(&base);
 }
