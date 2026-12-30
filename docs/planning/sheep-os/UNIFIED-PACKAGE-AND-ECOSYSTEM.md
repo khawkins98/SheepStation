@@ -1,0 +1,250 @@
+# Unified Upgrade Package & Ecosystem Consolidation
+
+> **Status** Proposed architecture (`#330` signed `SheepPkg v2` install and recovery foundation landed on `main`; synced with locked product direction 2026-12-30). Guest Rust and contained modules have [live evidence](RISKS-AND-RED-TEAM-LEDGER.md#spike-a-modern-languages-and-containment-in-the-guest). Other new guest outcomes are UNMEASURED.
+> **Created:** 2026-12-29
+> **Parent:** [`README.md`](README.md)
+
+## 1. Current delivery paths
+
+Guest Tools, updates and UnClassic can compete for the ATA slave. Hybrid and WebView are host services. Their guest clients need distribution, but enabling a service does not itself consume a drive.
+
+| Current Delivery Track | Format & Location | Current Role | Current Friction |
+|---|---|---|---|
+| **SheepStation Guest Tools (`v14`)** | 4 MiB APM-wrapped HFS CD (`make-guest-tools-disc.py`, `guest-tools.json`) | 17 manifest components, 16 with a wizard mode, including `Hibernate`/`Pointer`/`Webcam` `INIT`s, `SheepStation Dock`, `Settings`, `Agent`, `PDF Printer`, `SheepSSL CA`, `Time Zone`, `Hosted OpenGL` | Action-oriented wizard (`kMaxWizardItems = 16`); no dependency graph, no atomic uninstall/rollback, no host-verified receipts |
+| **Sheep Updates / SheepPkg / Sheep Depot** | 8 MiB APM+HFS `Sheep Updates.dsk` & read-only `Sheep Depot` (`SOFTWARE-UPDATE.md`, `STATION-DISK.md`) | Receipt-verified install, upgrade, and rollback for Sheep Apps (`SheepMonitor`, `SheepDisk`, `SheepShell`) | Lives in a separate private Apps repo; wrapper checks 4 hardcoded filenames; separate disc swap from Guest Tools |
+| **UnClassic** | 32 MiB writable APM+HFS `UnClassic.dsk` (`make-apps-disk.py`) + Debian 13 runtime bundle | `UnclassicApp.bin` + `Software Center` running ARM64 Linux Flatpak apps in Mac windows | Locks device 1 against CDs, Guest Tools, and Exchange disks while active; snapshots disabled; single-VM limit |
+| **Hybrid `1.0`/`1.1` & Host WebView** | Host-enabled `0xfe67` lanes (`HOST-SERVICE-ARCHITECTURE.md`) + external `.APPL` packages | Sandboxed Wasm compute (`[SHEEP-HYBRID]`, `'ShHM'`/`SHSG` v1) and `WKWebView` (`[SHEEP-WEBVIEW]`) | No in-guest runtime installer/updater, no in-repo Hybrid SDK, snapshots blocked once active |
+
+## 2. Target Model: One Unified, OS-Detecting Forward-Only "SheepStation Upgrade Disc"
+
+The release model consolidates delivery around one unified, host-signed **SheepStation Upgrade Disc** (`SheepPkg v2`) that:
+
+- **Detects the guest's current OS or SheepStation OS version** (`9.2.2`, `9.3`, and schema-ready for `9.5` and `9.6`).
+- **Offers forward-only OS upgrades** from any earlier supported version to a newer upgrade version. In-place OS downgrades are **refused**; the installer directs users to Clone/Duplicate instead (paired with the host **"Clone & Upgrade to OS 9.3..."** action that keeps an existing 9.2.2 Mac untouched as a backup).
+- **Provides clean hooks and catalog structure** for Guest Tools installation alongside OS upgrade payloads and native Rust apps.
+- **Ships OS 9.3 Beta 1 carrying `SheepBatchImage`**, with **Guest Tools v14 pinned untouched for Beta 1** (full Guest Integrations consolidation follows after Beta 1).
+
+Start with one signed immutable image. **VERIFIED source** in `SheepStation/core/src/guest_tools.rs` (host inputs from line 551, catalog patching from 813) shows why a release signature cannot simply cover a template that is personalized later. Keep the CA and time zone outside the signed image, with separate, consented provisioning. Treat run-once actions separately from installable payloads.
+
+### 2.1 Unified Component Tiers on the Upgrade Disc
+
+```text
+SheepStation Upgrade Disc (APM-wrapped HFS CD, temporary .Disk transport under study)
+├── Install SheepStation OS 9.3      (OS-detecting forward-only installer + SheepPkg v2 engine)
+├── Read Me & Release Notes          (Offline plain-text notes per release)
+├── Core System/                     (Clean-room INITs & CFM libraries)
+│   ├── SheepStation Runtime (Core)  (Shared host-presence, Gestalt, version registry)
+│   ├── SheepWatchdog Bridge         [9.3] (Host-assisted liveness + safe-point hook)
+│   ├── SheepEnforcer                [9.3, Spike 1 deferred behind #329] (SetApplLimit-4096 + host shadow guard)
+│   ├── Memory Advisor              [read-only, no allocation hooks]
+│   └── SheepOS Native & WindowSrv   [9.5 research, Spike 4 required]
+├── Guest Integrations/              (Clean Guest Tools catalog hooks; Guest Tools v14 pinned untouched for Beta 1)
+│   ├── SheepStation Hibernate
+│   ├── SheepStation Pointer
+│   ├── SheepStation Webcam (VDIG)
+│   ├── SheepStation PDF Printer + PPDs
+│   ├── SheepSSL Certificate & Classic Web Starter
+│   ├── Hosted OpenGL (opt-in, reversible backup/restore of Apple OpenGLLibrary)
+│   └── SheepStation Agent (opt-in cooperative automation)
+├── Applications/                    (Bundled Sheep Apps & Control Panels)
+│   ├── SheepBatchImage              (Beta 1 native Rust batch converter from SheepStation-Apps)
+│   ├── SheepStation Software Update (Optional side-by-side Control Panel route)
+│   ├── SheepStation Settings
+│   ├── SheepStation Dock
+│   ├── SheepMonitor (includes Pre-Launch Memory Advisor) / SheepDisk / SheepShell
+│   └── SheepWeb (Lane B WebView browser shell, opt-in)
+├── Hybrid & UnClassic/              (Opt-in modern app bridges)
+│   ├── Hybrid Runtime Support & Sample Apps (Lane A Wasm + SHM Surface)
+│   └── UnClassic Software Center & Shortcut Manager (opt-in; Startup Disk shortcuts)
+└── Recovery & Diagnostics           (Per-package recovery via SheepPkg v2; no in-place OS downgrade)
+```
+
+### 2.2 Solving ATA Slot-1 Contention Correctly
+
+ATA-3/IDE (`ata-3@20000`) supports only two devices: Master (`@0`) and Slave (`@1`, see `openfirmware_ci.cpp:3012, 4227`). There is no "ATA device 2" on the primary bus. Direct inspection also verified that SheepStation's OHCI USB Mass Storage prototype (`SheepShaver/src/machine/usb_mass_storage.cpp`) currently fails to configure or eject on live Mac OS 9 (`docs/newworld-boot/USB-OHCI.md:62-67`: `configured=0, cbw=0`; stalls `GET_DESCRIPTOR(STRING)` and `CLEAR_FEATURE(ENDPOINT_HALT)`; returns `SENSE_ILLEGAL` on `0x1b` `START STOP UNIT` and `0x1e` `PREVENT/ALLOW MEDIUM REMOVAL`).
+
+**VERIFIED source, current NewWorld path.** Paths below are relative to `SheepShaver/src` unless prefixed with SheepStation.
+
+- `SheepStation/src-tauri/src/supervisor.rs:2712-2752,2801-2835` selects one launch image and polls for additional drives after the first mount. `rom_patches.cpp:8339-8389` needs an open driver, treats a known path as already attached and requests PBMountVol. Check effective read-only state, drive and live VCB independently. An attach acknowledgment alone proves none of those. `disk.cpp:640,709` checks write protection.
+- `Unix/sys_unix.cpp:968` treats regular files as fixed. Control(7) posts another disk event on that path (`disk.cpp:788`). Use the host unmount and detach operation (`rom_patches.cpp:8398-8427`), respect busy refusal and confirm VCB and medium removal. Detach retains a reusable queue element (`disk.cpp:1478,1871`). A vector index can change owners.
+- Same-PID Restart retains handles but resets guest registration and the StartLib latch (`disk.cpp:1744-1764`, `rom_patches.cpp:7379-7408,7961`). The special StartLib identity belongs to the gated boot-driver lane (`rom_patches.cpp:7528-7651`). Keep ATA as the boot owner. ExtFS can share a refnum. Distinguish its FSID, exclude empty drives and test shared folders both ways through Shutdown. **UNMEASURED** on the proposed two-volume arm.
+- Save rejects any named slot beyond zero. Restore preattaches only one launch image, then binds one host volume to one occupied non-ExtFS drive (`Unix/vm_snapshot_runtime.cpp:328-392,1891-1910,2160`, `rom_patches.cpp:7144-7176`, `disk.cpp:1592-1719`). `SheepStation/core/src/snapshots.rs:711-756` separately protects writable role zero and its filename identity. It skips read-only entries in that check. See [format contract](../../dev/PERSISTENT-FORMATS.md) and [offline refusals](RISKS-AND-RED-TEAM-LEDGER.md#6-independent-review-and-offline-receipts).
+
+**Recommendation for Spike 3.** First ship on user-requested optical media. Then test a transient read-only depot through the existing volume RPC, outside the persisted auto-attach list. Wait for Work to settle, refuse path/identity conflicts or an active write window, and block suspend while the depot is attached, even if it occupies slot zero. Detach before planned Restart or save, verify the remaining inventory is restorable, and revalidate on unexpected Restart. Preserve all existing refusals. If this fails, retain optical delivery. A second bus is a separate project.
+
+**Deferred persistent variant.** Version a per-volume binding record with role, immutable content identity, effective protection, geometry, drive and driver identity. Validate the entire bijection before publishing any binding or swapping writable targets. Reject missing, duplicate, reordered-without-identity, stale and same-size substituted images. Preserve legacy one-drive restore.
+
+### 2.3 Unified Package Format (`SheepPkg` v2) & Host-Verified Trust
+
+Building on [`docs/dev/SOFTWARE-UPDATE.md`](../../dev/SOFTWARE-UPDATE.md), red-team review identified a critical limitation of purely guest-stored SHA-256 receipts: any Classic app can overwrite `Preferences:SheepStation Receipts:`. `SheepPkg` v2 therefore separates **host-side authenticity** from **guest-side staging**:
+
+**V2 decision for [#330](https://github.com/khawkins98/SheepStation/issues/330).**
+Use ECDSA P-256 with SHA-256 for the detached manifest covering each immutable
+disc or update catalog. Define versioned, package-specific signed bytes and a
+host-pinned package key set. Verify before staging or insertion. Reject unknown
+versions, wrong context and untrusted keys. Keep the signature outside the
+image whose digest it covers. Keep CA and time-zone provisioning separate.
+
+**VERIFIED source.** [HybridBroker](../../../SheepShaver/src/hybrid_broker.cpp)
+uses [Apple's digest verification algorithm](https://developer.apple.com/documentation/security/seckeyalgorithm/ecdsasignaturedigestx962sha256)
+in `verify_shsg_v1_signature`. [HybridApprovalStore](../../../SheepShaver/src/hybrid_approval.cpp)
+handles policy. The [host updater](../../../SheepStation/core/src/app_updater.rs)
+already has an Ed25519 verifier. Reuse the platform P-256 operation at the
+supervisor boundary. Keep package authorization independent of SHSG, Hybrid
+approvals and updater keys. Supervisor integration remains **UNMEASURED**.
+
+- **Manifest Metadata:** Stable `package_id`, semantic `version`, `min_os_version` (`9.2.2`), OS release detection and forward-only upgrade catalog fields (`9.2.2`, `9.3`, schema-ready for `9.5` and `9.6`), `requires_profile` (`faithful` or `enhanced`), `requires_host_caps`, dependency list, restart mode (`none` | `batch_single` | `immediate`), and separate data/resource fork SHA-256 digests (`SheepPkg` v2 landed on `main` in `#330` with `package_admission.rs`, `sheeppkg_v2.rs`, and `package_install.rs`).
+- **Recoverable installation and forward-only OS policy.** Verify a signed manifest binding the complete image digest, package metadata and both forks. Validate the exact immutable bytes presented to the guest, closing any path replacement window. Enforce forward-only OS release upgrades (`9.2.2` to `9.3`, schema-ready for `9.5` and `9.6`): refuse in-place OS downgrades and point users to Clone/Duplicate (using **"Clone & Upgrade to OS 9.3..."** so existing 9.2.2 Macs stay untouched as a backup) instead. Package approval grants no runtime capabilities.
+- **Guest Tools catalog hooks and Beta 1 scope.** Provide clean catalog hooks for Guest Tools installation alongside OS upgrade payloads and native Rust apps while keeping **Guest Tools v14 pinned untouched for OS 9.3 Beta 1**, which ships carrying **`SheepBatchImage`**.
+- **Recovery boundary.** Start on a stopped, clean private clone with an independently retained original. Stage beside the destination, validate both forks and Finder metadata, journal each rename, then publish. Recover interrupted transitions idempotently. Refuse collisions, ambiguous ownership, stale receipts and modified targets. A guest receipt cannot authorize host writes. A rollback of an individual app package or disk checkpoint discards later changes, so require a separate explicit choice and preserve the newer disk; never support in-place OS downgrades. Never pair an older RAM snapshot with a changed disk. Existing snapshot blockers remain in force.
+- **Stock Apple System File Boundary:** Original Apple system files (`System`, `Finder`, `Mac OS ROM`) are **never modified in place** on disk. Side-by-side opt-in replacements (such as `OpenGLLibrary` or `Software Update`) follow the verified side-by-side backup/restore protocol in [`SOFTWARE-UPDATE.md`](../../dev/SOFTWARE-UPDATE.md).
+
+## 3. Unifying the Four App Classes Without Merging Trust Boundaries
+
+Per [`docs/planning/HOST-SERVICE-ARCHITECTURE.md`](../HOST-SERVICE-ARCHITECTURE.md), **shared UI/delivery plumbing must never merge security trust boundaries**, and **enabling the `enhanced` profile must NEVER auto-enable Lane A (Hybrid), Lane B (WebView), UnClassic, or MCP automation**. Every capability lane stays default-OFF and retains its independent host JSON policy store:
+
+| App Class | Execution Substrate | Trust Lane & Default State | Host Capabilities | Packaging |
+|---|---|---|---|---|
+| **1. Classic & Sheep Apps (PPC/68k)** | Guest CPU inside Blue Task (9.3) or Multi-Process Blue Sandbox (9.6) | Guest-untrusted (standard Classic OS) | Standard emulated hardware + explicit per-Mac opt-in services (`ExtFS`, `PDF Printer`, `Station Disk` grant) | Standard 2-fork Mac `APPL` / `INIT` via `SheepPkg` v2 |
+| **2. `SheepOS Native` (research)** | New PPC clients only | Untrusted until Spike 4 proves isolation and caller binding | No new grants by default | Proposed PEF + capability metadata |
+| **3. Hybrid Apps (`Hybrid 1.0`/`1.1`+)** | Guest PPC UI shell + host Seatbelt-sandboxed Wasm compute worker | **Lane A** (`hybrid-approvals.json`, **default OFF**, `SHSG` v1 ECDSA P-256 signing, kill-switch) | **Zero** host FS, network, or clipboard access; pure compute + double-buffered SHM surface (`SURFACE_ACQUIRE`) | Canonical 2-fork `APPL` (`PEF` + `.wasm` + `'ShHM'` 128 + optional `SHSG` v1) |
+| **4. Host-Capability & UnClassic Apps (`SheepWeb`, Linux Flatpaks)** | Host-trusted `WKWebView` helper (Lane B) or Debian 13 Flatpak VM (UnClassic) | **Lane B** (`host-services.json`, `LOCAL_PEERPID`, **default OFF**) & **UnClassic** (egress firewall + Flatpak sandbox + focus-gated clipboard, **default OFF**) | Explicit user opt-in per Mac; isolated profiles; native macOS/Linux capabilities bridged into Mac windows | `SheepWeb` via `SheepPkg` v2; Linux apps via `Software Center` (`UnclassicApp.bin`) |
+
+### Unifying Presentation & Input Across Classes
+
+- **Later candidate for 9.3** Evaluate one small static Retro68 client library (`libsheepsurface.a`) shared by `Hybrid 1.1`, `SheepWeb`, and `UnclassicApp.bin` for `HostShmSurface` blitting, resize coalescing, WindowShade pause, and focus-grant handshakes while keeping wire prefixes and host trust lanes strictly separate.
+- **Conditional 9.5 research.** If an app requires a compositor, test hosting both guest backing surfaces and `HostShmSurface`-backed windows directly when `SheepStation Display` is active.
+
+## 4. Solving the Snapshot & Hibernate Blocking Gap (Honest Boundaries)
+
+**VERIFIED source.** `Unix/vm_snapshot_runtime.cpp:1258-1266,1688-1704` checks UnClassic, the service registry and enabled Hosted OpenGL. `emul_op.cpp:1255-1264,1290-1296` checks WebView and Hybrid activity and additionally refuses save after Hybrid Gestalt registration. Preserve refusals until independently qualified.
+
+1. **Deferred service lifecycle experiment (UNMEASURED).**
+   - Stop new dispatch and drain work before capture. Test cancellation and failed save with the original client still usable. Require a negotiated client version that handles session loss and reopens from guest document state. Keep legacy clients blocked. A new helper cannot reconstruct arbitrary in-flight Wasm or web state.
+   - **Replay.** The current process-local epoch starts at 1 (`host_service.cpp:9-18`). The earlier post-increment recipe can repeat 11 twice with saved epoch 10 and a counter starting at 1. Atomically reserve and persist `next = max(last_reserved, saved_epoch) + 1` under a stable host lock before exposure. Include restarts, concurrent restores, failure after reservation and overflow refusal. Allow gaps. Bind sessions to a fresh random host instance, recheck current host grants, reject stale tokens and rotate the agent nonce when enabled. Test independent restores of the same bundle. PID uniqueness is insufficient.
+   - **UnClassic idle trial.** Require zero sessions, drained requests, released appliance resources and recoverable media before relaxing the blocker.
+   - **Hosted OpenGL honesty rule:** 1999–2002 OpenGL 1.2 apps do **not** survive asynchronous `AGL_BAD_CONTEXT` / lost textures. **Keep Hosted OpenGL snapshot-blocked** unless/until complete host GL object state (textures, display lists, matrices, contexts) is faithfully serialized.
+2. **Release 9.6 (Live Active Appliances):**
+   - Optional clean disconnect/re-attach for active UnClassic sessions on Hibernate/resume (saving app launch specs and reopening or cleanly closing stale Linux windows on resume).
+
+## 5. Guest SDK ownership and handoff
+
+Follow the [Apps source guide](https://github.com/khawkins98/SheepStation-Apps/blob/main/docs/start-here.md#1-identify-the-source).
+**SheepStation-Apps is the source of truth for the guest SDK.** Keep one set of
+toolchain pins, starter projects and application packaging recipes there. The
+[original experiments](RISKS-AND-RED-TEAM-LEDGER.md#7-second-independent-review-and-live-guest-spikes) used local fixtures. Their toolchains remain historical inputs.
+
+| Repository | Deliverables |
+|---|---|
+| SheepStation-Apps | Native Rust build, existing C starter, SheepKit shims, guest fixtures, resources, app source, fork verification, application packaging, developer guides and app-level tests |
+| SheepStation | CPU and machine model, host services, launch and acceptance tools, host policy, signed disc assembly and verification, upgrade and recovery tests |
+| SheepStation-Assets | Editable artwork and previews under the [Apps artwork workflow](https://github.com/khawkins98/SheepStation-Apps/blob/main/docs/artwork.md) |
+
+**9.3 build and acceptance.** [SheepStation #324](https://github.com/khawkins98/SheepStation/issues/324)
+tracks the handoff. The three implementation issues live in Apps.
+
+1. [Apps #47](https://github.com/khawkins98/SheepStation-Apps/issues/47)
+   adds the native PowerPC target to the [pinned Retro68 build](https://github.com/khawkins98/SheepStation-Apps/blob/main/tools/retro68.lock).
+   Use [SheepCount](https://github.com/khawkins98/SheepStation-Apps/blob/main/docs/first-app.md)
+   as the C baseline. Keep Rust optional for ordinary Apps builds.
+2. [Apps #48](https://github.com/khawkins98/SheepStation-Apps/issues/48)
+   verifies the Rust boundary against the existing LabKit event loop. Coordinate
+   Toolbox declarations with [Apps #28](https://github.com/khawkins98/SheepStation-Apps/issues/28).
+   Keep adapters local until a second caller demonstrates a shared need.
+3. [Apps #49](https://github.com/khawkins98/SheepStation-Apps/issues/49)
+   builds the converter using those two deliverables. Supply deterministic inputs,
+   independent C results, the build recipe and the guest test procedure.
+
+Record the Apps revision, toolchain identities, executable hash, data and resource
+fork digests, file type and creator. Verify the app against that record before
+launch. Reject a changed fork or stale build. Pair the Apps record with the
+engine revision, medium, actual VM state and host observations for
+[G93-7](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md#4-verification--acceptance-criteria-host-observed-witnesses).
+The local fixture build runs rustc on the host and Retro68 in
+a container. For two-machine reproducibility, record the same OS, architecture,
+host triple, compiler and LLVM versions, target digest, path remapping and
+resolved container image. Compare executable hashes separately from wrapper
+timestamps. Cross-platform parity remains **UNMEASURED**. Use the same
+qualified converter for the release install after the SheepCount trial.
+
+**Existing and future tooling.** Reuse the [Apps Hybrid SDK](https://github.com/khawkins98/SheepStation-Apps/blob/main/docs/SDK-QUICKSTART.md)
+for three-selector discovery, the `0xfe67` client, `ShHM` and `SHSG` handling,
+signing and verification. Keep host approvals separate. Future dual-architecture
+INIT templates retain the 68k loader, embedded PPC PEF and `SHST`/`Baah` host
+presence check. Package tooling must preserve both forks, set reproducible
+MacBinary timestamps and validate the manifest before disc assembly. Defer
+native hypercall headers until Spike 4.
+
+### 5.1 Rust inside the guest
+
+**Goal.** Cross-compile on the development host and ship an ordinary Classic
+PowerPC application. Finder launches it and the emulated G4 executes its Rust
+code even with Hybrid, WebView, networking and host folder sharing disabled.
+Building the compiler inside Classic is a separate question.
+
+**VERIFIED on 9.2.2.** Rust with `core`, `alloc`, atomics, MP tasks and `async`
+runs in a Classic application and calls the Toolbox directly. See the
+[results](RISKS-AND-RED-TEAM-LEDGER.md#spike-a-modern-languages-and-containment-in-the-guest) and build notes in the ledger.
+[Wesley Moore's earlier work](https://www.wezm.net/v2/posts/2023/rust-classic-mac-os-app/)
+established the AIX-target route. rustc supports no 32-bit AIX or Classic target
+([list](https://doc.rust-lang.org/rustc/platform-support.html)), so Apps
+will maintain the target file and its tests.
+
+**Rules for the 9.3 SDK.**
+
+- Reject by-value aggregates in Rust FFI arguments, returns and callbacks.
+  Use C shims that reconstruct Toolbox types from scalar fields and return
+  results through output pointers. Test both call directions. The successful
+  `Point` probe establishes one packing case only.
+- Prefer opaque Toolbox pointers. For directly shared records, verify C and Rust
+  size, alignment and field offsets with the selected headers. Test possible
+  `mac68k` packing on `EventRecord.message`, `FSSpec` and other shared records.
+  Require a mismatched-layout control. Use C accessors for incompatible layouts.
+- Exercise mixed integer and floating-point arguments across registers and
+  stack, callbacks and small and large returns in both directions. Probe hidden
+  result storage separately. Keep unsupported signatures out of public bindings.
+- Pin rustc, the target file, Retro68 and its headers by hash. Check the Apps
+  fork for existing declarations first. Use public documentation for gaps and
+  coordinate additions through the Apps ABI review.
+- Allocate only on the application thread. The tested allocator refused calls
+  from tasks. Return out-of-memory errors where the app can handle them.
+- Panics end the application. Do not unwind across C or Toolbox callbacks.
+- No Rust `std`. Publish which crates build and which were run.
+- Never keep a pointer into a movable Handle across a Toolbox call.
+
+**One shared computation, three targets (UNMEASURED).** Evaluate a small
+pure filter from [SheepPhoto](https://github.com/khawkins98/SheepStation-Apps/blob/main/apps/SheepPhoto/engine/src/filters.rs).
+Check dependencies, licensing, byte order, allocation and memory limits before
+reuse. A local filter is sufficient for the converter if reuse is impractical.
+
+| Target | Execution | Evidence required |
+|---|---|---|
+| Native Rust, 9.3 | PowerPC code in the Classic app | G93-7 on one guest CPU with host services disabled |
+| Checked module, 9.5 research | Wasm translated through checked C to guest PowerPC | G95-3 and G95-3b for preemption and recovery |
+| Optional Hybrid | Wasm in an approved host worker, as in [BounceRust and SheepPhoto](https://github.com/khawkins98/SheepStation-Apps/blob/main/docs/hybrid-applications.md) | Hybrid conformance, explicit opt-in and execution-location evidence |
+
+Start with a pure local `#![no_std]` filter and target-specific adapters.
+Test padded rows and odd widths on the host and native guest. Compare identical tiles with
+the C reference, including transfer and presentation costs. Treat a two-CPU run
+separately. Hybrid results cannot qualify guest execution or SMP. Source sharing
+across all three targets is independent of 9.3 acceptance.
+
+### 5.2 Other languages and contained modules
+
+**Recommendation.** Treat Wasm translated to PowerPC as the common route. Rust
+was run this way. C, Zig and other languages that emit plain Wasm should work
+through the same template (**SUSPECTED**). It avoids a compiler port per
+language. Qualify [trap recovery and cancellation](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#20-contained-modules-first).
+Use native Rust or C where speed or Toolbox access matters.
+
+Add embedded Lua next for scripts inside an app, exposing only explicit app
+operations. Give its interpreter a memory limit and run long scripts in a
+module only after its cancellation path passes G95-3b.
+
+**License check before publishing.** w2c2 is MIT. Retro68's tools are GPL and
+its runtime has separate terms. Record both in the SDK's license file.
+
+**9.6 candidate.** Publish a tested crate and API compatibility list. Add
+file, timer and event-loop adapters as applications need them. A full Rust
+standard library, arbitrary threaded crates and a security boundary for guest
+scripts each require separate evidence.
