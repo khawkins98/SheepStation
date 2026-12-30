@@ -86,6 +86,15 @@ pub struct NetworkConfig {
     pub mode: String,
 }
 
+fn deserialize_optional_non_null_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotManifest {
     pub format_version: u32,
@@ -96,6 +105,12 @@ pub struct SnapshotManifest {
     pub rom_digest_sha256: String,
     pub rom_version: String,
     pub machine_form_factor: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub machine_capability: Option<String>,
     #[serde(default)]
     pub pvr: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,6 +141,8 @@ pub struct SnapshotSummary {
     pub rom_version: String,
     pub profile: String,
     pub machine_form_factor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_capability: Option<String>,
     pub clock_policy_mode: String,
     pub mac_address: String,
     pub disk_count: usize,
@@ -300,6 +317,16 @@ pub fn parse_manifest_json(raw: &str) -> Result<SnapshotManifest, String> {
                 .to_string(),
         );
     }
+    if let Some(cap) = manifest.machine_capability.as_deref() {
+        if !matches!(
+            cap,
+            crate::machine_capability::FAITHFUL | crate::machine_capability::ENHANCED
+        ) {
+            return Err(format!(
+                "Snapshot manifest has an invalid machine_capability ('{cap}')."
+            ));
+        }
+    }
     Ok(manifest)
 }
 
@@ -365,6 +392,7 @@ pub fn summary_from_manifest(
         rom_version: manifest.rom_version.clone(),
         profile: manifest.profile.clone(),
         machine_form_factor: manifest.machine_form_factor.clone(),
+        machine_capability: manifest.machine_capability.clone(),
         clock_policy_mode: manifest.clock_policy.mode.clone(),
         mac_address: manifest.network.mac_address.clone(),
         disk_count: manifest.disks.len(),
@@ -1000,6 +1028,45 @@ pub fn verify_manifest_graphics_compat(
     }
 }
 
+/// Pre-launch snapshot capability-profile compatibility check (#328).
+///
+/// Legacy v1 manifests without `machine_capability` are preserved as `faithful`
+/// and remain compatible with `faithful` Macs, while refusing `enhanced` Macs
+/// (and vice versa) before preparing overlays or modifying storage.
+pub fn verify_manifest_capability_compat(
+    manifest: &SnapshotManifest,
+    active_capability: &str,
+) -> Result<(), String> {
+    if !matches!(
+        active_capability,
+        crate::machine_capability::FAITHFUL | crate::machine_capability::ENHANCED
+    ) {
+        return Err(format!(
+            "Invalid runtime machine_capability '{active_capability}'."
+        ));
+    }
+    let snap_cap = manifest
+        .machine_capability
+        .as_deref()
+        .unwrap_or(crate::machine_capability::FAITHFUL);
+    if !matches!(
+        snap_cap,
+        crate::machine_capability::FAITHFUL | crate::machine_capability::ENHANCED
+    ) {
+        return Err(format!(
+            "Snapshot manifest has an invalid machine_capability ('{snap_cap}')."
+        ));
+    }
+    if snap_cap != active_capability {
+        return Err(format!(
+            "Machine capability mismatch: this snapshot requires '{snap_cap}', but this Mac is \
+             configured for '{active_capability}'. Switch the capability profile in Mac Settings \
+             while stopped before restoring."
+        ));
+    }
+    Ok(())
+}
+
 /// Removes any `"Suspended"` snapshots under `snapshots_root` other than `keep_id`
 /// (or removes all of them when `keep_id` is `None`), leaving explicit named/unnamed
 /// snapshots intact. Returns the number deleted.
@@ -1395,6 +1462,7 @@ mod tests {
             rom_digest_sha256: hex64('a'),
             rom_version: "v02.28".to_string(),
             machine_form_factor: "desktop".to_string(),
+            machine_capability: None,
             pvr: 0x000c_0000,
             graphics_adapter: None,
             graphics_capability_version: None,
@@ -2107,8 +2175,51 @@ mod tests {
         );
 
         // Setting capability version without graphics_adapter is rejected at parse time.
-        let mut orphan_cap = legacy;
+        let mut orphan_cap = legacy.clone();
         orphan_cap.graphics_capability_version = Some(1);
         assert!(parse_manifest_json(&serde_json::to_string(&orphan_cap).unwrap()).is_err());
+    }
+
+    #[test]
+    fn snapshot_machine_capability_compat_preserves_legacy_v1_as_faithful() {
+        let fixture_path = crate::test_support::repo_root()
+            .join("SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+        let raw_fixture = fs::read_to_string(&fixture_path).unwrap();
+        let legacy = parse_manifest_json(&raw_fixture).unwrap();
+        assert_eq!(legacy.machine_capability, None);
+
+        // Legacy v1 manifests pass on faithful and refuse enhanced.
+        assert!(verify_manifest_capability_compat(&legacy, "faithful").is_ok());
+        let err = verify_manifest_capability_compat(&legacy, "enhanced").unwrap_err();
+        assert!(err.contains("Machine capability mismatch"), "{err}");
+
+        // Enhanced snapshot records machine_capability="enhanced" and carries through summary.
+        let mut enh = sample_manifest("uuid-enh", 1_750_000_000_200, vec![]);
+        enh.machine_capability = Some("enhanced".to_string());
+        let decoded = parse_manifest_json(&serde_json::to_string(&enh).unwrap()).unwrap();
+        assert_eq!(decoded, enh);
+        let summary = summary_from_manifest("snap-enh", Path::new("/tmp/snap-enh"), &decoded, None);
+        assert_eq!(summary.machine_capability.as_deref(), Some("enhanced"));
+
+        assert!(verify_manifest_capability_compat(&decoded, "enhanced").is_ok());
+        let err = verify_manifest_capability_compat(&decoded, "faithful").unwrap_err();
+        assert!(err.contains("Machine capability mismatch"), "{err}");
+
+        // Malformed or explicitly null machine_capability in manifest JSON fails closed on parse
+        // (matching C++ ParseManifestJson RequireString parity).
+        let mut bad_json: serde_json::Value = serde_json::from_str(&raw_fixture).unwrap();
+        for bad_val in [
+            serde_json::json!("bogus"),
+            serde_json::json!(""),
+            serde_json::Value::Null,
+            serde_json::json!(1),
+        ] {
+            bad_json["machine_capability"] = bad_val;
+            assert!(
+                parse_manifest_json(&bad_json.to_string()).is_err(),
+                "must reject machine_capability={}",
+                bad_json["machine_capability"]
+            );
+        }
     }
 }

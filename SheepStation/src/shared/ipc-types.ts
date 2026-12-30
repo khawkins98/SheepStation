@@ -179,6 +179,7 @@ export interface VmProfile {
   hosted_opengl?: boolean;
   system_architecture?: "newclassic" | null;
   machine_type?: "auto" | "laptop" | "desktop" | null;
+  machine_capability?: "enhanced" | null;
   newclassic_snapshot?: NewClassicSnapshot | null;
   native_nvram_device?: string | null;
   native_nvram_disabled?: boolean | null;
@@ -402,6 +403,14 @@ export interface MachineTypeStatus {
   hostHasInternalBattery: boolean;
 }
 
+export interface MachineCapabilityStatus {
+  configured: "faithful" | "enhanced";
+  effectiveNextStart: "faithful" | "enhanced";
+  runningAs?: "faithful" | "enhanced" | null;
+  supported: boolean;
+  unavailableReason?: string | null;
+}
+
 export interface SnapshotSummary {
   id: string;
   name?: string | null;
@@ -413,6 +422,7 @@ export interface SnapshotSummary {
   romVersion: string;
   profile: string;
   machineFormFactor: string;
+  machineCapability?: "faithful" | "enhanced" | null;
   clockPolicyMode: string;
   macAddress: string;
   diskCount: number;
@@ -978,6 +988,7 @@ export interface IpcCommandMap {
   decline_software_update_offer: { args: { id: string }; result: ScheduleReceipt };
   get_vm_launch_times: { args: void; result: Record<string, VmLaunchInfo> };
   get_machine_type_status: { args: { id: string }; result: MachineTypeStatus };
+  get_machine_capability_status: { args: { id: string }; result: MachineCapabilityStatus };
   get_guest_vm_runtime_status: { args: { id: string }; result: GuestVmRuntimeStatus | null };
   get_launch_queue_state: { args: { id: string }; result: LaunchQueueState | null };
   get_shutdown_watch: { args: { id: string }; result: ShutdownWatchView | null };
