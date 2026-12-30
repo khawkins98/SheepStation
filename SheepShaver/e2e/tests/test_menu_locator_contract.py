@@ -80,20 +80,21 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
     if kind == "window-below":
         image.paste((34, 34, 34), (max(0, left - 30), top + h + 1, min(640, left + w + 60), 480))
     drawn, added = list(seps), None
-    if kind == "extra-row" or kind.endswith("inserted"):
-        added = len(seps) if kind == "extra-row" else rng.randint(0, len(seps))
+    if kind in ("extra-row", "swatches-extra") or kind.endswith("inserted"):
+        added = len(seps) if kind.startswith("extra") else rng.randint(0, len(seps))
         drawn.insert(added, False)
     rows = []
     if kind != "closed":
-        extra = 0 if added is None else 18
+        extra = 0 if added is None else 14 if kind in POPUP_KINDS else 18
         h += extra
         live = [i for i, s in enumerate(drawn) if not s]
         rows = _draw_menu_box(
             image, (left, top, left + w, top + h),
-            [(f"Item name {i}"[: rng.randint(4, 11)], s) for i, s in enumerate(drawn)],
+            [("None" if kind.startswith("swatches") and i == 0 else f"Item name {i}"[: rng.randint(4, 11)], s)
+             for i, s in enumerate(drawn)],
             platinum_bevels=rng.random() < 0.5, drop_shadow=rng.random() < 0.5, icons=icons,
-            hilite_row=0 if kind in POPUP_KINDS else rng.choice(live) if rng.random() < 0.3 else None,
-            swatches=kind == "swatches", row_pitch=14 if kind in POPUP_KINDS else 18,
+            hilite_row=rng.choice(live) if kind in POPUP_KINDS else rng.choice(live) if rng.random() < 0.3 else None,
+            swatches=kind.startswith("swatches"), row_pitch=14 if kind in POPUP_KINDS else 18,
         )
         if added is not None:
             del rows[added]
@@ -110,7 +111,7 @@ def make_case(rng: random.Random, mode: str, kind: str) -> tuple[dict, Image.Ima
 
 KINDS = ("plain", "closed", "extra-row", "unmeasured", "window-below", "scaled", "icons", "inserted",
          "icons-inserted")
-POPUP_KINDS = ("wide-control", "swatches")
+POPUP_KINDS = ("wide-control", "swatches", "swatches-extra")
 
 
 def _kinds(mode: str) -> tuple[str, ...]:
@@ -221,7 +222,7 @@ def _regenerate() -> None:
                 # The recorded answer must be right, not merely what Python said.
                 _assert_right(got, case, rows, name)
                 refused = got if isinstance(got, str) else None
-                if refused and kind not in ("closed", "extra-row", "inserted", "icons-inserted"):
+                if refused and kind not in ("closed", "extra-row", "inserted", "icons-inserted", "swatches-extra"):
                     print("note: refused", name)
                 cases.append({"name": name, "png": f"{name}.png", **case,
                               "bounds": None if refused else got, "refused": refused})

@@ -126,14 +126,20 @@ pub fn locate_row(
     let exp_w = width.filter(|&v| v > 0);
     let exp_h = height.filter(|&v| v > 0);
     let frame = find_frame(image, place, exp_w, exp_h).ok_or(LocateError::FrameNotFound)?;
-    let bands = segment_rows(image, frame, 0);
-    match_row(&bands, separators, frame, target)
-        .or_else(|| {
-            // Icons sit 2 px apart and join their rows into one band. Look again at the labels
-            // alone.
-            ICON_COLUMNS.iter().filter(|&&skip| frame[2] - frame[0] >= 2 * skip).find_map(|&skip| {
-                match_labels(&bands, &segment_rows(image, frame, skip), separators, frame, target)
-            })
+    // Icons sit 2 px apart and join their rows into one band. So also look at the labels alone.
+    let passes: Vec<_> = std::iter::once(0)
+        .chain(ICON_COLUMNS)
+        .filter(|&skip| frame[2] - frame[0] >= 2 * skip)
+        .map(|skip| segment_rows(image, frame, skip))
+        .collect();
+    let bands = &passes[0];
+    passes
+        .iter()
+        .enumerate()
+        .filter(|&(i, rows)| !passes[i + 1..].iter().any(|labels| joins_rows(rows, labels)))
+        .find_map(|(i, rows)| match i {
+            0 => match_row(rows, separators, frame, target),
+            _ => match_labels(bands, rows, separators, frame, target),
         })
         .ok_or(LocateError::RowsMismatch { bands: bands.len(), items: separators.len() })
 }
@@ -504,15 +510,28 @@ fn segment_rows(im: &GuestImage, frame: Bounds, skip: i32) -> Vec<(bool, i32, i3
     bands
 }
 
+/// Whether one of `bands` holds several labels. Two compact rows are no taller than one with a
+/// large icon, so height alone cannot tell.
+fn joins_rows(bands: &[(bool, i32, i32)], labels: &[(bool, i32, i32)]) -> bool {
+    bands.iter().any(|&(sep, top, bottom)| {
+        !sep && labels.iter().filter(|b| !b.0 && b.2 > top && b.1 < bottom).count() > 1
+    })
+}
+
 /// Pick from `labels`, the bands seen when the icon column is left out.
 ///
 /// A name short enough to end inside that column vanishes with it, and a menu that gained a row
-/// then has the expected count again. So the labels must match the whole menu in order, and must
-/// account for everything in `bands`.
+/// then has the expected count again. So a single row that only `bands` shows counts as a row, the
+/// result must match the whole menu in order, and it must account for all of `bands`.
 fn match_labels(
     bands: &[(bool, i32, i32)], labels: &[(bool, i32, i32)], separators: &[bool], frame: Bounds,
     target: usize,
 ) -> Option<Bounds> {
+    let missing = bands.iter().filter(|&&(sep, y0, y1)| {
+        !sep && y1 - y0 < ROW_GAP && !labels.iter().any(|b| !b.0 && b.2 > y0 && b.1 < y1)
+    });
+    let mut labels: Vec<_> = labels.iter().chain(missing).copied().collect();
+    labels.sort_by_key(|b| b.1);
     if bands.len() >= separators.len() || !labels.iter().map(|b| b.0).eq(separators.iter().copied()) {
         return None;
     }

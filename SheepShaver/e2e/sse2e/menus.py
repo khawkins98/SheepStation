@@ -943,6 +943,17 @@ _MERGED_BAND = 33
 _ROW_GAP = 16
 
 
+def _joins_rows(
+    bands: Sequence[tuple[str, int, int]], labels: Sequence[tuple[str, int, int]]
+) -> bool:
+    """Whether one of ``bands`` holds several labels. Two compact rows are no taller than one with
+    a large icon, so height alone cannot tell."""
+    return any(
+        kind != "sep" and sum(k != "sep" and b > top and t < bottom for k, t, b in labels) > 1
+        for kind, top, bottom in bands
+    )
+
+
 def _match_label_bands(
     bands: Sequence[tuple[str, int, int]],
     labels: Sequence[tuple[str, int, int]],
@@ -953,11 +964,16 @@ def _match_label_bands(
     """Pick from ``labels``, the bands seen when the icon column is left out.
 
     A name short enough to end inside that column vanishes with it, and a menu that gained a row
-    then has the expected count again. So the labels must match the whole menu in order, and
-    must account for everything in ``bands``.
+    then has the expected count again. So a single row that only ``bands`` shows counts as a row,
+    the result must match the whole menu in order, and it must account for all of ``bands``.
     """
     if len(bands) >= len(is_separators):
         return None
+    labels = sorted([*labels, *(
+        (kind, y0, y1) for kind, y0, y1 in bands
+        if kind != "sep" and y1 - y0 < _ROW_GAP
+        and not any(k != "sep" and b > y0 and t < y1 for k, t, b in labels)
+    )], key=lambda band: band[1])
     if [kind == "sep" for kind, _, _ in labels] != list(is_separators):
         return None
     for kind, top, bottom in bands:
@@ -1022,14 +1038,21 @@ def _locate_row(
     )
     if box is None:
         raise MenuReviewError(frame_missing)
-    bands = _segment_menu_rows(image, box)
-    bounds = _match_visual_bands_to_items(bands, separators, box, target_index)
-    for skip in _ICON_COLUMNS:
-        if bounds is not None or box[2] - box[0] < 2 * skip:
+    # Icons sit 2 px apart and join their rows into one band. So also look at the labels alone.
+    passes = [
+        _segment_menu_rows(image, box, skip=skip)
+        for skip in (0, *_ICON_COLUMNS) if box[2] - box[0] >= 2 * skip
+    ]
+    bands = passes[0]
+    bounds = None
+    for i, rows in enumerate(passes):
+        if bounds is not None:
             break
-        # Icons sit 2 px apart and join their rows into one band. Look again at the labels alone.
-        bounds = _match_label_bands(
-            bands, _segment_menu_rows(image, box, skip=skip), separators, box, target_index
+        if any(_joins_rows(rows, labels) for labels in passes[i + 1:]):
+            continue
+        bounds = (
+            _match_label_bands(bands, rows, separators, box, target_index) if i
+            else _match_visual_bands_to_items(rows, separators, box, target_index)
         )
     if bounds is None:
         raise MenuReviewError(
