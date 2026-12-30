@@ -44,6 +44,7 @@ for _p in (HERE, TOOLS, TOOLS / "core", DIAG):
         sys.path.insert(0, str(_p))
 
 import pef_traceback_scan as pts  # noqa: E402
+from sheeplib.dumps import dumps_root  # noqa: E402
 import watchdog_stack_sampler as wss  # noqa: E402
 from sse2e import (  # noqa: E402
     drive,
@@ -67,7 +68,7 @@ PROFILE = "newworld-native-product-v0228"
 RTC_EPOCH_PIN = "3879103029"
 DEFAULT_IMPORT_DISK = Path("/Users/Shared/macemu/macos922-import-source.dsk")
 DEFAULT_REF_DISK = Path("/Users/Shared/macemu/macos922-ref-20261229.dsk")
-DEFAULT_ARTIFACTS = Path("/Users/Shared/macemu/dumps/os93-beta1-20261230/spike-2-watchdog")
+DEFAULT_ARTIFACTS = dumps_root() / "os93-beta1-20261230" / "spike-2-watchdog"
 RETRO68_IMAGE = "sheepstation-retro68:1c2b91c703f2f60413acc60a6cfc2cb10f11d7c8"
 PROBE_SRC_DIR = DIAG / "watchdog_probe"
 POWERDOWN = "[CUDA] authentic guest POWERDOWN acknowledged"
