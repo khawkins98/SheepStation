@@ -246,7 +246,7 @@ def build_sc_split_program(log_slot: int) -> tuple[list[int], int]:
     p += li32(10, 0x00001000) + [mtmsr(10), isync(), mtspr(SPR_LR, 31), blr()]
     return p, witness_pc
 
-def build_unavail_split_program(is_fp: bool, log_slot: int, corrupt_phys_prefix: bool) -> tuple[list[int], int]:
+def build_unavail_split_program(is_fp: bool, log_slot: int, corrupt_phys_prefix: bool) -> tuple[list[int], int, int]:
     """Build FP (0x800) or AltiVec (0xF20) split-view program.
     Physical handler lives at PHYS_HND (EA 0x10220000); logical DBAT2 maps that EA
     to LOG_HND (PA 0x10320000), whose prefix words are poisoned."""
@@ -293,13 +293,15 @@ def build_unavail_split_program(is_fp: bool, log_slot: int, corrupt_phys_prefix:
     # Set LR = continuation (past the gated instruction). Since handler returns via
     # SPRG2 (LR), the gated instruction is skipped when handler returns.
     p += [bl_rel(4), mfspr(30, SPR_LR), addi(30, 30, 4 * 4), mtspr(SPR_LR, 30)]
+    gated_pc = CODE_BASE + 4 * len(p)
     p += [lfd(1, 0, 1) if is_fp else vor(0, 0, 0)]
     p += li32(10, 0x00001000) + [mtmsr(10), isync(), mtspr(SPR_LR, 31), blr()]
-    return p, witness_pc
+    return p, witness_pc, gated_pc
 
 def build_retry_program(is_ext: bool) -> tuple[list[int], int]:
-    """Hold one pending EXT or DEC across failed lookup (poisoned SPRG3 -> sentinel slot),
-    then repair physical SPRG3+slot and verify exactly ONE delivery and zero duplicates."""
+    """Hold one pending EXT or DEC across failed lookups with EE=1 (poisoned SPRG3
+    and zero slot), confirm guest forward progress without JIT livelock, then repair
+    physical SPRG3+slot and verify exactly ONE delivery and zero duplicates."""
     slot_off = 0x14 if is_ext else 0x24
     phys_hnd = PHYS_EXT_HND if is_ext else PHYS_DEC_HND
     p = [mfspr(31, SPR_LR)]
@@ -307,25 +309,27 @@ def build_retry_program(is_ext: bool) -> tuple[list[int], int]:
     p += li32(11, 0x1004E000) + [mtspr(SPR_SPRG0, 11)]
     p += li32(25, 0)  # delivery counter = 0
     p += li32(12, phys_hnd) + emit_store_words(12, 0, handler_stub(0, incr_reg=25))
-    if is_ext:
-        # Phase 1: poisoned SPRG3 = 0xDEADBEEF, enable EE=1 across nops -> must NOT jump
-        p += li32(12, 0xDEADBEEF) + [mtspr(SPR_SPRG3, 12)]
-        p += li32(10, 0x00009032) + [mtmsr(10), isync(), nop(), nop(), nop()]
-        # Phase 2: valid SPRG3 = PHYS_TBL, but slot = 0 (sentinel) -> still must NOT jump
-        p += li32(10, 0x00001032) + [mtmsr(10), isync()]
-        p += li32(12, PHYS_TBL) + li32(10, 0) + [stw(10, slot_off, 12), mtspr(SPR_SPRG3, 12)]
-        p += li32(10, 0x00009032) + [mtmsr(10), isync(), nop(), nop(), nop()]
-    else:
-        # For DEC, unresolved sets SPCFLAG_CPU_HANDLE_INTERRUPT so test deferral across EE=0
-        # with poisoned SPRG3 / zero slot before repairing and enabling EE=1.
-        p += li32(12, 0xDEADBEEF) + [mtspr(SPR_SPRG3, 12), nop(), nop()]
-        p += li32(12, PHYS_TBL) + li32(10, 0) + [stw(10, slot_off, 12), mtspr(SPR_SPRG3, 12), nop()]
-    # Phase 3: repair physical slot -> enable EE=1 and spin on `b .`; handler increments
-    # r25 and returns via SPRG2 to continuation!
+    # Phase 1: poisoned SPRG3 = 0xDEADBEEF, raise EE=1 across nops -> must log STOP
+    # and advance without livelocking on either interpreter or AArch64 JIT.
+    p += li32(12, 0xDEADBEEF) + [mtspr(SPR_SPRG3, 12)]
+    p += li32(10, 0x00009032) + [mtmsr(10), isync(), nop(), nop(), nop()]
+    # Phase 2: valid SPRG3 = PHYS_TBL, but slot = 0 (sentinel), raise EE=1 -> must log
+    # second STOP and still advance cleanly with r25 == 0.
     p += li32(10, 0x00001032) + [mtmsr(10), isync()]
-    p += li32(12, PHYS_TBL) + li32(10, phys_hnd) + [stw(10, slot_off, 12), mtspr(SPR_SPRG3, 12)]
-    p += [bl_rel(4), mfspr(30, SPR_LR), addi(30, 30, 8 * 4), mtspr(SPR_LR, 30)]
-    p += li32(10, 0x00009032) + [mtmsr(10), isync()]
+    p += li32(12, PHYS_TBL) + li32(10, 0) + [stw(10, slot_off, 12), mtspr(SPR_SPRG3, 12)]
+    p += li32(10, 0x00009032) + [mtmsr(10), isync(), nop(), nop(), nop()]
+    # Phase 3: repair physical slot while EE=1 (DEC re-arms via mtdec while EE stays 1;
+    # EXT re-raises via EE 0->1 edge) and spin on `b .`; handler increments r25 once
+    # and returns via SPRG2 to continuation.
+    if is_ext:
+        p += li32(10, 0x00001032) + [mtmsr(10), isync()]
+        p += li32(10, phys_hnd) + [stw(10, slot_off, 12)]
+        p += [bl_rel(4), mfspr(30, SPR_LR), addi(30, 30, 8 * 4), mtspr(SPR_LR, 30)]
+        p += li32(10, 0x00009032) + [mtmsr(10), isync()]
+    else:
+        p += li32(10, phys_hnd) + [stw(10, slot_off, 12)]
+        p += [bl_rel(4), mfspr(30, SPR_LR), addi(30, 30, 8 * 4), mtspr(SPR_LR, 30)]
+        p += li32(10, 0x80000010) + [mtspr(22, 10), isync()]
     b_self_pc = CODE_BASE + 4 * len(p)
     p += [b_rel(0)]
     # Continuation (EE=1 still active for 3 nops to confirm zero duplicate delivery!)
@@ -374,6 +378,8 @@ def main():
                     and gpr(regs, 21) in (b_self - 4, b_self)
                     and (gpr(regs, 22) & 0xFFFF) == 0xB032
                     and (gpr(regs, 20) & 0x8030) == 0  # EE/IR/DR cleared on entry
+                    and gpr(regs, 23) == 0x10FFC000    # SPRG1 = caller r1
+                    and gpr(regs, 24) == gpr(regs, 30) # SPRG2 = caller LR
                 )
                 check(f"{kind}.{arm}.{mode}", ok,
                       f"rc={rc} r25={regs.get('GPR25')} r26={regs.get('GPR26')} "
@@ -392,6 +398,8 @@ def main():
                 and gpr(regs, 26) == log_val
                 and gpr(regs, 28) == PHYS_SC_HND  # stub r1 = handler
                 and gpr(regs, 29) == 0x00000C24   # stub LR = 0xc24
+                and gpr(regs, 23) == 0x10FFC000   # SPRG1 = caller r1
+                and gpr(regs, 24) == gpr(regs, 30) # SPRG2 = caller LR
             )
             check(f"sc.{arm}.{mode}", ok,
                   f"rc={rc} r25={regs.get('GPR25')} r26={regs.get('GPR26')} "
@@ -407,7 +415,7 @@ def main():
                 ("stale-logical", STALE_HND),
                 ("equal-slot-bad-log-prefix", PHYS_HND),
             ):
-                prog, w_pc = build_unavail_split_program(is_fp, log_val, corrupt_phys_prefix=False)
+                prog, w_pc, g_pc = build_unavail_split_program(is_fp, log_val, corrupt_phys_prefix=False)
                 rc, regs, out = run_ss(home, prog, jit, {
                     gate_env: "1",
                     "NS_LAZY_GATE_SPLIT": "1",
@@ -419,13 +427,18 @@ def main():
                     and gpr(regs, 25) == tag
                     and gpr(regs, 26) == log_val
                     and gpr(regs, 27) == nop()   # proves logical handler view was corrupted!
+                    and gpr(regs, 21) == g_pc    # SRR0 = gated instruction
+                    and (gpr(regs, 22) & 0xFFFF) == 0x1032
+                    and (gpr(regs, 20) & 0x8030) == 0
+                    and gpr(regs, 23) == 0x10FFC000
+                    and gpr(regs, 24) == gpr(regs, 30)
                     and log_line in out
                 )
                 check(f"{kind}.{arm}.{mode}", ok,
-                      f"rc={rc} r25={regs.get('GPR25')} r26={regs.get('GPR26')} r27={regs.get('GPR27')}")
+                      f"rc={rc} r25={regs.get('GPR25')} r26={regs.get('GPR26')} r27={regs.get('GPR27')} srr0={regs.get('GPR21')}")
 
             # Negative control: corrupted PHYSICAL prefix must refuse + disarm (not enter handler)
-            prog, w_pc = build_unavail_split_program(is_fp, STALE_HND, corrupt_phys_prefix=True)
+            prog, w_pc, _ = build_unavail_split_program(is_fp, STALE_HND, corrupt_phys_prefix=True)
             rc, regs, out = run_ss(home, prog, jit, {
                 gate_env: "1",
                 "NS_LAZY_GATE_SPLIT": "1",
@@ -448,15 +461,16 @@ def main():
         ):
             prog, b_self = build_retry_program(is_ext)
             rc, regs, out = run_ss(home, prog, jit, {knob: "1"})
+            stop_tok = "EXT-injection STOP" if is_ext else "DEC-injection STOP"
             ok = (
                 rc == 0
                 and regs
                 and gpr(regs, 25) == 1
                 and gpr(regs, 21) in (b_self - 4, b_self)
-                and ("EXT-injection STOP" in out if is_ext else True)
+                and out.count(stop_tok) >= 2
             )
             check(f"{kind}.{mode}", ok,
-                  f"rc={rc} deliveries(r25)={regs.get('GPR25')} srr0={regs.get('GPR21')}")
+                  f"rc={rc} deliveries(r25)={regs.get('GPR25')} srr0={regs.get('GPR21')} stops={out.count(stop_tok)}")
 
         # 5. Live bad-base / overflow / unaligned SPRG3 refusal controls (no jump to junk)
         for bad_name, bad_sprg3 in (

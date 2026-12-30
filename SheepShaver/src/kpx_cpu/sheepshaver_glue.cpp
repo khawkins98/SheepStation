@@ -5115,7 +5115,12 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 				fprintf(stderr, "[EXC-NK] DEC-injection STOP: current SPRG3=%08x "
 				        "+0x%x unresolved — deferring, latch stays set\n",
 				        dec_vec_base, (unsigned)NK_VECTOR_DEC_SLOT_OFFSET);
-			spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);   // re-poll
+			/* Do NOT set SPCFLAG_CPU_HANDLE_INTERRUPT or SPCFLAG_CPU_TRIGGER_INTERRUPT:
+			 * the AArch64 JIT polls PPCR_SPCFLAGS_POLL_MASK (0x8000000F) at block entry
+			 * before executing any guest instruction, so re-arming either flag while
+			 * EE=1 and SPRG3/slot is unresolved livelocks with zero forward progress.
+			 * Leaving VirtClockDECPending set preserves the latch for retry on the next
+			 * EE 0->1 edge, nested return, mtdec, or timer kick (matching EXT). */
 			return false;
 		}
 		/* Late-reconciliation seam (nk_kdp_identity.h): every DEC delivery checks,
