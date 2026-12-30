@@ -1218,6 +1218,10 @@ pairing tokens (`ssmcp_v1_...`), per-capability user consent (separating `share_
 `observe_ui`), persistent audit logging, immediate revocation, user-input-wins pause priority, and
 compile-time exclusion of dev-only memory/register tools (`mcp-dev-tools` off in releases).
 
+What to press, and what a snapshot means, is decided in `SheepStation/core/src/driver/`, which does no
+I/O. MCP calls it directly. The Python tests load it for menu rows through `SheepStation/driver-ffi`,
+which the app does not ship. [`MCP-SERVER-DESIGN.md`](dev/MCP-SERVER-DESIGN.md) lists what is shared.
+
 All guest-driving tools keep three capability tiers distinct:
 1. **Host-observed, read-only (witness-grade):** plain `UI_SNAPSHOT` (`17`), `VOLUME_LIST` (`37`),
    `INPUT_CURSOR_POINT` (`41`), `CONSOLE_FRAME` (`46`) SHM, `SUBSCRIBE_EVENTS` (`48`),
