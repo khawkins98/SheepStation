@@ -3147,6 +3147,7 @@ class UpgradeDiscTests(unittest.TestCase):
             catalog = json.loads((bundle / "upgrade-disc.json").read_text())
             self.assertEqual(catalog["disc_version"], "9.3.0-beta.1")
             self.assertEqual(catalog["target_os_version"], "9.3")
+            self.assertEqual(catalog["media"]["volume_name"], "SheepStation 9.3")
             self.assertEqual(catalog["guest_tools"]["disc_version"], gt_version)
             self.assertEqual(
                 catalog["guest_tools"]["guest_apps_lock_commit"],
@@ -3159,6 +3160,7 @@ class UpgradeDiscTests(unittest.TestCase):
             _, parts = apm.parse(disc_bytes)
             hfs_part = [p for p in parts if p.type == "Apple_HFS"][0]
             vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=hfs_part.start * apm.BS)
+            self.assertEqual(vol.volname, "SheepStation 9.3")
             files, folders = vol.catalog_records()
             root_dir = next(f for f in folders if f.parent == 1 and f.dirid == 2)
             self.assertTrue(root_dir.fd_flags & 0x0400)

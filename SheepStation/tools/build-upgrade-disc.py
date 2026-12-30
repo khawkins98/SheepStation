@@ -38,7 +38,7 @@ for _p in (TOOLS_DIR, SHAVER_TOOLS, SHAVER_TOOLS / "core"):
 
 import apm  # noqa: E402
 import startup_screen_pict  # noqa: E402
-from sheeplib import hfs  # noqa: E402
+from sheeplib import dumps as sheeplib_dumps, hfs  # noqa: E402
 
 SCHEMA = "sheepstation-upgrade-disc/1"
 PIN_SCHEMA = "sheepstation-upgrade-disc-pin/1"
@@ -47,7 +47,7 @@ DISC_VERSION = "9.3.0-beta.1"
 TARGET_OS_VERSION = "9.3"
 MIN_OS_VERSION = "9.2.2"
 REQUIRES_PROFILE = "enhanced"
-VOLUME_NAME = "SheepStation Upgrade Disc"
+VOLUME_NAME = "SheepStation 9.3"
 IMAGE_FILENAME = "SheepStation-OS-9.3-Beta-1-Upgrade-Disc.dsk"
 CATALOG_FILENAME = "upgrade-disc.json"
 PIN_FILENAME = "upgrade-disc-pin.json"
@@ -76,10 +76,7 @@ SHEEPBATCHIMAGE_RESOURCE_SHA256 = (
     "fb42566898c00f61d6d623558935bf839076e7307f051251a755852298e3e955"
 )
 
-SHARED_DUMP_SHEEPBATCHIMAGE = Path(
-    "/Users/Shared/macemu/dumps/os93-beta1-20261230/g93-2-batch-image/app-build/SheepBatchImage.bin"
-)
-DEFAULT_APPS_REPO = Path("/Users/khawkins/Developer/SheepStation-Apps")
+DEFAULT_APPS_REPO = Path.home() / "Developer" / "SheepStation-Apps"
 
 ICON_RESOURCE_ID = -16455
 ICON_RESOURCE_TYPES = (b"ICN#", b"icl4", b"icl8", b"ics#", b"ics4", b"ics8", b"icns")
@@ -215,7 +212,7 @@ def resolve_sheepbatchimage_bin(
     *,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
-    shared_dump: Path | None = SHARED_DUMP_SHEEPBATCHIMAGE,
+    shared_dump: Path | None = None,
     apps_dir: Path | None = None,
 ) -> tuple[Path, bytes, bytes]:
     """Resolve and verify SheepBatchImage.bin strictly offline in priority order."""
@@ -246,6 +243,17 @@ def resolve_sheepbatchimage_bin(
         )
     if shared_dump is not None:
         candidates.append(shared_dump)
+    else:
+        try:
+            candidates.append(
+                sheeplib_dumps.dumps_root()
+                / "os93-beta1-20261230"
+                / "g93-2-batch-image"
+                / "app-build"
+                / "SheepBatchImage.bin"
+            )
+        except Exception:
+            pass
 
     for cand in candidates:
         if cand.is_file():
@@ -889,7 +897,7 @@ def build_upgrade_disc_bundle(
     sheepbatchimage_bin: Path | None = None,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
-    shared_dump: Path | None = SHARED_DUMP_SHEEPBATCHIMAGE,
+    shared_dump: Path | None = None,
     apps_dir: Path | None = None,
 ) -> dict[str, object]:
     for tool in ("hformat", "hmkdir", "hcopy", "hattrib", "humount"):
