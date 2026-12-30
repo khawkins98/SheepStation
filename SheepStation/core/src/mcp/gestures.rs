@@ -1,8 +1,7 @@
 //! Shared console gesture, region-capture, pointer-convergence, held-menu, and stale-session
 //! mechanics matching `SheepShaver/e2e/tests/fixtures/console-gesture-contract-v1.json` (#156, #161).
 
-use crate::driver::menu::{locate_row, GuestImage, LocateError, MenuPlace};
-use serde_json::Value;
+use crate::driver::menu::Bounds;
 
 pub const MENU_DRAG_MAX_STEPS: usize = 20;
 pub const DEFAULT_CLICK_SETTLE_MS: u64 = 200;
@@ -510,7 +509,7 @@ pub fn interpolate_drag(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
 ///
 /// A diagonal path to one of the top rows runs along the menu bar. It crosses the next title,
 /// opens that menu, and the release then chooses from the wrong menu.
-fn drag_from_title(title: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+pub fn drag_from_title(title: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
     if to.0 == title.0 || to.1 == title.1 {
         return interpolate_drag(title, to);
     }
@@ -518,6 +517,29 @@ fn drag_from_title(title: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
     let mut points = interpolate_drag(title, corner);
     points.extend(interpolate_drag(corner, to));
     points
+}
+
+/// Corner and end of the drag from a submenu's parent row to a row of the submenu.
+///
+/// The way there is along the parent row, then up or down inside the submenu. Crossing another
+/// row of the first menu would close this submenu, and open that row's own if it has one. So
+/// both points must lie beside the first menu, also where the submenu overlaps it. `None` when
+/// no such point exists.
+pub fn submenu_waypoints(parent: Bounds, row: Bounds) -> Option<[(i32, i32); 2]> {
+    // Off the edge by more than the pointer is allowed to miss.
+    const CLEAR: i32 = DEFAULT_POINTER_TOLERANCE_PX + 1;
+    let (left, right) = (parent[0] - CLEAR, parent[2] + CLEAR);
+    let centre = (row[0] + row[2]) / 2;
+    let x = if centre >= right || centre <= left {
+        centre
+    } else if row[2] - CLEAR >= right {
+        (right + row[2] - CLEAR) / 2
+    } else if row[0] + CLEAR <= left {
+        (row[0] + CLEAR + left) / 2
+    } else {
+        return None;
+    };
+    Some([(x, (parent[1] + parent[3]) / 2), (x, (row[1] + row[3]) / 2)])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -687,204 +709,11 @@ pub fn validate_session_continuity(
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MenuTargetInfo {
-    pub title_center: (i32, i32),
-    pub bar_height: i32,
-    pub menu_left: i32,
-    pub menu_width: Option<i32>,
-    pub menu_height: Option<i32>,
-    pub target_item_index: usize,
-    pub items_is_separator: Vec<bool>,
-}
-
-fn menu_title_matches(menu: &Value, target: &str) -> bool {
-    let title = menu
-        .get("title")
-        .or_else(|| menu.get("name"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if title.eq_ignore_ascii_case(target) {
-        return true;
-    }
-    if target.eq_ignore_ascii_case("apple") || target == "\u{0014}" || target == "\u{f8ff}" {
-        return menu.get("role").and_then(|v| v.as_str()) == Some("apple");
-    }
-    false
-}
-
-/// Internal menu-bar hit-testing against `ui_introspect.cpp`'s `menuBar` JSON schema
-/// (`height`, `menus[].{menuLeft, menuTitleRight, menuWidth, menuHeight, items[].{text, enabled}}`),
-/// returning zero UI text to the MCP client.
-pub fn resolve_menu_target(
-    snapshot: &Value,
-    menu_title: &str,
-    item_title: &str,
-) -> Result<MenuTargetInfo, String> {
-    let menu_bar = snapshot.get("menuBar");
-    let bar_height = menu_bar
-        .and_then(|mb| mb.get("height"))
-        .and_then(|v| v.as_i64())
-        .map(|h| h as i32)
-        .filter(|&h| h > 0)
-        .unwrap_or(20);
-    let last_right = menu_bar
-        .and_then(|mb| mb.get("lastRight"))
-        .and_then(|v| v.as_i64())
-        .map(|v| v as i32);
-    let menus = menu_bar
-        .and_then(|mb| mb.get("menus"))
-        .or_else(|| snapshot.get("menus"))
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "UI snapshot does not contain menuBar.menus".to_string())?;
-    let target_menu = menu_title.trim();
-    let target_item = item_title.trim();
-    for menu in menus {
-        if !menu_title_matches(menu, target_menu) {
-            continue;
-        }
-        if menu.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
-            return Err(format!("Menu '{target_menu}' is currently disabled"));
-        }
-        let menu_left_opt = menu.get("menuLeft").and_then(|v| v.as_i64()).map(|v| v as i32);
-        let menu_title_right_opt = menu
-            .get("menuTitleRight")
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32)
-            // The last left-hand menu reports the far-right application menu as its neighbour.
-            // Its title really ends at lastRight; the space between is empty menu bar.
-            .map(|right| match (menu_left_opt, last_right) {
-                (Some(left), Some(last)) if left < last => right.min(last),
-                _ => right,
-            });
-        let title_center = match (menu_left_opt, menu_title_right_opt) {
-            (Some(l), Some(r)) if r > l => ((l + r) / 2, bar_height / 2),
-            _ => extract_bounds_center(menu)
-                .ok_or_else(|| format!("Menu '{target_menu}' has no title bounds"))?,
-        };
-        let menu_left = menu_left_opt
-            .or_else(|| extract_bounds_rect(menu).map(|r| r[0]))
-            .unwrap_or(title_center.0.saturating_sub(12));
-        let menu_width = menu
-            .get("menuWidth")
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32)
-            .filter(|&v| v > 0);
-        let menu_height = menu
-            .get("menuHeight")
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32)
-            .filter(|&v| v > 0);
-        let items = menu
-            .get("items")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| format!("Menu '{target_menu}' has no items"))?;
-        let mut items_is_separator = Vec::with_capacity(items.len());
-        let mut matched_idx = None;
-        for (idx, item) in items.iter().enumerate() {
-            let text = item
-                .get("text")
-                .or_else(|| item.get("title"))
-                .or_else(|| item.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            // Finder puts NULs before some names, such as the Apple menu's own items.
-            let trimmed = text.trim_start_matches('\0').trim();
-            items_is_separator.push(trimmed == "-" || trimmed.starts_with("(-"));
-            if trimmed.eq_ignore_ascii_case(target_item) {
-                if items_is_separator[idx] {
-                    return Err(format!("'{target_item}' is a separator, not a menu item"));
-                }
-                // Two rows with one name give no way to tell which the caller meant.
-                if matched_idx.is_some() {
-                    return Err(format!(
-                        "Menu '{target_menu}' has more than one item named '{target_item}'"
-                    ));
-                }
-                matched_idx = Some(idx);
-            }
-        }
-        let target_item_index = matched_idx.ok_or_else(|| {
-            format!("Menu item '{target_item}' was not found in menu '{target_menu}'")
-        })?;
-        let matched = &items[target_item_index];
-        if matched.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
-            return Err(format!("Menu item '{target_item}' is disabled"));
-        }
-        // Mac OS ignores a release over a submenu's parent, so the gesture would do nothing.
-        // This refuses the parent only. Choosing an item inside the submenu is not supported yet.
-        if matched.get("submenu").is_some_and(|v| !v.is_null()) {
-            return Err(format!(
-                "Menu item '{target_item}' opens a submenu and cannot be selected itself"
-            ));
-        }
-        return Ok(MenuTargetInfo {
-            title_center,
-            bar_height,
-            menu_left,
-            menu_width,
-            menu_height,
-            target_item_index,
-            items_is_separator,
-        });
-    }
-    Err(format!("Menu '{target_menu}' was not found in menu bar"))
-}
-
-/// Find the target's row in a capture of the open menu. Every failure is the same to the
-/// caller: there is no row to release over. There is deliberately no estimate to fall back on.
-pub fn locate_menu_target(
-    target: &MenuTargetInfo,
-    png: &[u8],
-    guest_size: Option<(i32, i32)>,
-) -> Result<[i32; 4], LocateError> {
-    let image = GuestImage::from_png(png, guest_size)?;
-    let place = MenuPlace::MenuBar { left: Some(target.menu_left), bar_height: target.bar_height };
-    locate_row(
-        &image,
-        &place,
-        target.menu_width,
-        target.menu_height,
-        &target.items_is_separator,
-        target.target_item_index,
-    )
-}
-
-fn extract_bounds_rect(obj: &Value) -> Option<[i32; 4]> {
-    let b = obj.get("bounds").or_else(|| obj.get("rect")).unwrap_or(obj);
-    if let Some(arr) = b.as_array() {
-        if arr.len() == 4 {
-            let l = arr[0].as_i64()? as i32;
-            let t = arr[1].as_i64()? as i32;
-            let r = arr[2].as_i64()? as i32;
-            let bot = arr[3].as_i64()? as i32;
-            return Some([l, t, r, bot]);
-        }
-    }
-    let left = b.get("left").or_else(|| b.get("x")).and_then(|v| v.as_i64())? as i32;
-    let top = b.get("top").or_else(|| b.get("y")).and_then(|v| v.as_i64())? as i32;
-    if let (Some(right), Some(bottom)) = (
-        b.get("right").and_then(|v| v.as_i64()),
-        b.get("bottom").and_then(|v| v.as_i64()),
-    ) {
-        return Some([left, top, right as i32, bottom as i32]);
-    }
-    let w = b.get("width").and_then(|v| v.as_i64())? as i32;
-    let h = b.get("height").and_then(|v| v.as_i64())? as i32;
-    Some([left, top, left + w, top + h])
-}
-
-fn extract_bounds_center(obj: &Value) -> Option<(i32, i32)> {
-    let [l, t, r, b] = extract_bounds_rect(obj)?;
-    if r <= l || b <= t {
-        return None;
-    }
-    Some(((l + r) / 2, (t + b) / 2))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::lookup::resolve_menu_target;
+    use serde_json::Value;
 
     fn load_shared_gesture_fixture() -> Value {
         let fixture_path = crate::test_support::repo_root()
@@ -1341,50 +1170,24 @@ mod tests {
     }
 
     #[test]
-    fn menu_target_refuses_items_that_a_release_cannot_select() {
-        let snap = serde_json::json!({
-            "menuBar": {
-                "height": 20,
-                "menus": [{
-                    "id": 1, "menuLeft": 10, "menuTitleRight": 36, "enabled": true,
-                    "role": "apple", "title": "\u{f8ff}",
-                    "items": [
-                        { "index": 1, "enabled": true, "text": "About This Computer" },
-                        { "index": 2, "enabled": true, "text": "-" },
-                        { "index": 3, "enabled": true, "text": "Control Panels", "submenu": 201 },
-                        { "index": 4, "enabled": true, "text": "Chooser" },
-                        { "index": 5, "enabled": true, "text": "Same Name" },
-                        { "index": 6, "enabled": false, "text": "Same Name" }
-                    ]
-                }],
-                "submenus": []
+    fn a_submenu_drag_never_enters_another_row_of_the_first_menu() {
+        let parent = [21, 73, 129, 84];
+        for (row, corner_x) in [
+            ([129, 105, 247, 116], Some(188)),
+            // Opened to the left, as at the right edge of the screen.
+            ([-100, 105, 20, 116], Some(-40)),
+            // Overlapping the first menu: aim for the part that sticks out.
+            ([40, 105, 160, 116], Some(144)),
+            // Covering the first menu's whole width leaves no safe way in.
+            ([15, 105, 135, 116], None),
+        ] {
+            let points = submenu_waypoints(parent, row);
+            assert_eq!(points.map(|p| p[0].0), corner_x, "{row:?}");
+            for (x, y) in points.into_iter().flatten() {
+                assert!(x < parent[0] || x >= parent[2] || (parent[1]..parent[3]).contains(&y));
+                assert!((row[0]..row[2]).contains(&x), "{x} misses {row:?}");
             }
-        });
-        // Positive control: an ordinary neighbour still resolves.
-        let ok = resolve_menu_target(&snap, "Apple", "Chooser").unwrap();
-        assert_eq!(ok.target_item_index, 3);
-
-        let refused = |item: &str| resolve_menu_target(&snap, "Apple", item).unwrap_err();
-        assert!(refused("Control Panels").contains("opens a submenu"));
-        assert!(refused("-").contains("separator"));
-        assert!(refused("Same Name").contains("more than one"));
-    }
-
-    /// Shapes seen on a live 9.2.2 Finder: names with leading NULs, and Help reporting the
-    /// far-right application menu's left edge as the end of its own title.
-    #[test]
-    fn menu_target_handles_live_finder_records() {
-        let snap = serde_json::json!({ "menuBar": { "height": 20, "lastRight": 318, "menus": [
-            { "id": 256, "menuLeft": 10, "menuTitleRight": 38, "role": "apple", "title": "\u{f8ff}",
-              "items": [{ "enabled": true, "text": "\u{0}\u{0}AirPort" }] },
-            { "id": -16490, "menuLeft": 277, "menuTitleRight": 556, "title": "Help",
-              "items": [{ "enabled": true, "text": "Help Center" }] },
-            { "id": -16489, "menuLeft": 556, "menuTitleRight": 318, "title": "Finder",
-              "items": [{ "enabled": true, "text": "Hide Finder" }] }
-        ] } });
-        assert_eq!(resolve_menu_target(&snap, "Apple", "AirPort").unwrap().title_center, (24, 10));
-        assert_eq!(resolve_menu_target(&snap, "Help", "Help Center").unwrap().title_center, (297, 10));
-        assert!(resolve_menu_target(&snap, "Finder", "Hide Finder").is_err());
+        }
     }
 
     #[test]
@@ -1429,14 +1232,14 @@ mod tests {
         });
 
         // Apple menu lookup via "Apple" alias.
-        let apple_target = resolve_menu_target(&snap, "Apple", "About This Computer").unwrap();
+        let apple_target = resolve_menu_target(&snap, "Apple", "About This Computer", None).unwrap();
         assert_eq!(apple_target.title_center, (23, 10));
 
         // Disabled menu item is refused cleanly.
-        assert!(resolve_menu_target(&snap, "File", "Save").is_err());
+        assert!(resolve_menu_target(&snap, "File", "Save", None).is_err());
 
         // Real ui_introspect.cpp menuBar fields produce exact inner item bounds.
-        let open_target = resolve_menu_target(&snap, "File", "Open").unwrap();
+        let open_target = resolve_menu_target(&snap, "File", "Open", None).unwrap();
         assert_eq!(open_target.title_center, (53, 10));
 
         let (w, h) = (240, 140);
@@ -1458,15 +1261,15 @@ mod tests {
         };
         let (open, rows) = png(true);
         let mut unmeasured = open_target.clone();
-        unmeasured.menu_width = None;
-        unmeasured.menu_height = None;
+        unmeasured.rows.width = None;
+        unmeasured.rows.height = None;
         for target in [&open_target, &unmeasured] {
-            let [l, t, r, b] = locate_menu_target(target, &open, Some((w, h))).unwrap();
+            let [l, t, r, b] = target.locate(&open, Some((w, h))).unwrap();
             assert_eq!((l, r), (37, 155));
             assert!(rows[2].0 <= t && t < b && b <= rows[2].1, "{t}..{b} is not in {:?}", rows[2]);
         }
         // A menu that is not on screen has no row, whatever its record says.
-        assert!(locate_menu_target(&open_target, &png(false).0, Some((w, h))).is_err());
+        assert!(open_target.locate(&png(false).0, Some((w, h))).is_err());
 
         // Initial 0 -> 1 attachment passes pinned continuity; 1 -> 2 fails as Resize.
         let before_untracked = SessionSnapshot {

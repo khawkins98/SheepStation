@@ -1,15 +1,19 @@
 //! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
 
+use crate::driver::lookup::{
+    resolve_control, resolve_menu_target, resolve_popup, screen_size, ControlTarget,
+};
+use crate::driver::menu::{Bounds, MenuPlace};
 use crate::mcp::audit::{summarize_tool_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState, ReleasePoint};
 use crate::mcp::gestures::{
-    crop_png_region, evaluate_pointer_convergence, locate_menu_target,
-    map_guest_to_canvas, map_region_to_canvas, plan_held_menu_review_select,
-    plan_open_menu_and_capture, resolve_menu_target, type_text_events, MenuTargetInfo,
-    validate_session_continuity, GestureStep, SessionSnapshot, CONVERGED_CLICK_SETTLE_MS,
-    DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX, MAX_COORDINATE,
+    crop_png_region, drag_from_title, evaluate_pointer_convergence, interpolate_drag,
+    map_guest_to_canvas, map_region_to_canvas, pointer_within_tolerance, submenu_waypoints,
+    type_text_events, validate_held_menu_bounds, validate_session_continuity, SessionSnapshot,
+    CONVERGED_CLICK_SETTLE_MS, DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX,
+    MAX_COORDINATE,
 };
 use crate::mcp::redact::{
     looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
@@ -362,6 +366,18 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::ControlInput),
             requires_vm_id: true,
         }),
+        "select_popup" => Some(ToolMeta {
+            name: "select_popup",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "click_control" => Some(ToolMeta {
+            name: "click_control",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
         "input_gesture" => Some(ToolMeta {
             name: "input_gesture",
             tier: McpCapabilityTier::HostControl,
@@ -628,15 +644,43 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "held_menu_select",
-            "description": "Choose a top-level menu item with a held mouse gesture, without returning UI text. Refuses disabled items, duplicate names and items that open a submenu. Success means the gesture was sent; check its effect with ui_snapshot or a capture.",
+            "description": "Choose an item from the front application's menus with a held mouse gesture, without returning UI text. For an item inside a submenu, name the item that opens it in item_title and the one to choose in submenu_item_title. Refuses disabled items, duplicate names and items that only open a submenu. Success means the gesture was sent; check its effect with ui_snapshot or a capture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "menu_title": { "type": "string" },
-                    "item_title": { "type": "string" }
+                    "item_title": { "type": "string" },
+                    "submenu_item_title": { "type": "string" }
                 },
                 "required": ["vm_id", "menu_title", "item_title"]
+            }
+        }),
+        json!({
+            "name": "select_popup",
+            "description": "Choose an entry of a pop-up menu in the front window, without returning UI text. If the window has several pop-ups, name the entry it shows now in current_value. Success means the gesture was sent, even if the choice was already selected; check its effect with ui_snapshot or a capture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "choice": { "type": "string" },
+                    "current_value": { "type": "string" },
+                    "window_title": { "type": "string" }
+                },
+                "required": ["vm_id", "choice"]
+            }
+        }),
+        json!({
+            "name": "click_control",
+            "description": "Click a button, checkbox or radio button in the front window by its title, without returning UI text. Success means the click was sent; check its effect with ui_snapshot or a capture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "title": { "type": "string" },
+                    "window_title": { "type": "string" }
+                },
+                "required": ["vm_id", "title"]
             }
         }),
         json!({
@@ -906,8 +950,8 @@ pub fn dispatch_tool_call(
                     "Session was invalidated by an earlier restart or shutdown",
                 ));
             }
-            // Both ask the guest which application is in front.
-            if meta.name == "held_menu_select"
+            // All ask the guest which application is in front.
+            if matches!(meta.name, "held_menu_select" | "select_popup" | "click_control")
                 || meta.name == "ui_snapshot"
                     && arguments
                         .get("mode")
@@ -1062,8 +1106,16 @@ const CLEANUP_WAIT: Duration = Duration::from_secs(4);
 /// How long to wait for a snapshot of the front application rather than a background one. The
 /// engine can spend 3.5 s on one, so anything shorter would leave a busy guest no second try.
 const FOREGROUND_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long the guest's cursor may take to reach a target before the button goes down.
+const POINTER_TIMEOUT: Duration = Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
+/// The same, for the end of a drag.
+const DRAG_END_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long an opened menu may take to be drawn. Matches the Python driver's settle time.
 const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Mac OS 8 and later keep a pop-up open after a quick press and release, taken for a click if it
+/// falls within the double-click time (0.8 s at the slowest setting). Choosing the entry already
+/// under the pointer has no movement to show that it was a drag.
+const POPUP_MIN_HOLD: Duration = Duration::from_secs(1);
 /// How long a held button waits for the pointer to get back to a harmless spot.
 const RELEASE_POINT_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -1759,7 +1811,7 @@ fn execute_mac_tool(
                 .backend
                 .ui_snapshot(vm_id, "plain", None)
                 .ok()
-                .and_then(|snap| guest_screen_size_from_snapshot(&snap));
+                .and_then(|snap| screen_size(&snap));
             let frame = services.backend.capture_frame(vm_id)?;
             let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
             if after.generation != frame.generation {
@@ -2003,154 +2055,105 @@ fn execute_mac_tool(
             })))
         }
         "held_menu_select" => {
-            let menu_title = arguments
-                .get("menu_title")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| ToolError::invalid_params("Missing 'menu_title'"))?;
-            let item_title = arguments
-                .get("item_title")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| ToolError::invalid_params("Missing 'item_title'"))?;
+            let menu_title = required_name(arguments, "menu_title")?;
+            let item_title = required_name(arguments, "item_title")?;
+            let submenu_item = optional_name(arguments, "submenu_item_title")?;
 
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            // Internal hit-testing ONLY (`ui_introspect.cpp` menuBar schema + optional internal frame);
-            // never return UI text or screen content to caller.
-            let (menu_snap, target) =
-                foreground_menu_target(services, client, vm_id, menu_title, item_title, disconnected)?;
-            let menu_pt = target.title_center;
-
-            let open_steps = plan_open_menu_and_capture(menu_pt);
-            let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
-            let mut input_guard = PressedInputGuard::new(
-                &*services.backend,
-                &services.control,
-                vm_id,
-                &client.client_id,
-            );
-            for step in &open_steps {
-                check_connection(disconnected)?;
-                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-                match step {
-                    GestureStep::Pointer(px, py) => {
-                        let (hx, hy) =
-                            map_guest_to_canvas(guest_dims, canvas_dims, (*px, *py))
-                                .map_err(ToolError::invalid_params)?;
-                        let conv_deadline =
-                            Instant::now() + Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
-                        loop {
-                            check_connection(disconnected)?;
-                            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-                            may_act()?;
-                            services.backend.input_pointer(vm_id, hx, hy)?;
-                            if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
-                                if (cur.0 - *px).abs() <= DEFAULT_POINTER_TOLERANCE_PX
-                                    && (cur.1 - *py).abs() <= DEFAULT_POINTER_TOLERANCE_PX
-                                {
-                                    break;
-                                }
-                            }
-                            if Instant::now() >= conv_deadline {
-                                return Err(ToolError::new(
-                                    MCP_ERR_INTERNAL, "pointer-not-converged",
-                                    "Guest cursor did not reach the menu target",
-                                ));
-                            }
-                            thread::sleep(Duration::from_millis(30));
-                        }
-                    }
-                    GestureStep::Button(b, true) => {
-                        input_guard.press_button(*b, disconnected)?;
-                        // Letting go anywhere else could choose an item.
-                        input_guard.release_early_at(ReleasePoint {
-                            canvas: map_guest_to_canvas(guest_dims, canvas_dims, menu_pt)
-                                .map_err(ToolError::invalid_params)?,
-                            guest: menu_pt,
-                            canvas_size: before.canvas_size,
-                            peer_pid: before.peer_pid,
-                        });
-                        // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
-                        thread::sleep(Duration::from_millis(150));
-                    }
-                    // The menu is located below, where a slow draw can be waited out.
-                    GestureStep::Capture(_) => break,
-                    GestureStep::Button(b, false) => {
-                        input_guard.release_button(*b)?;
-                    }
-                }
-                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-            }
-            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-
-            let guest_size = guest_screen_size_from_snapshot(&menu_snap).or_else(|| {
-                let s = services.backend.get_vm_status(vm_id).ok()?;
-                (s.window_width > 0 && s.window_height > 0)
-                    .then_some((s.window_width, s.window_height))
-            });
-            let visible_deadline = Instant::now() + MENU_VISIBLE_TIMEOUT;
-            let bounds = loop {
-                check_connection(disconnected)?;
-                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-                let found = services
-                    .backend
-                    .capture_frame(vm_id)
-                    .ok()
-                    .and_then(|f| locate_menu_target(&target, &f.png_bytes, guest_size).ok());
-                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-                if let Some(bounds) = found {
-                    break bounds;
-                }
-                if Instant::now() >= visible_deadline {
-                    // Say nothing about what was on screen: consent here does not cover it.
-                    return Err(ToolError::new(
-                        MCP_ERR_INTERNAL,
-                        "menu-not-visible",
-                        "The menu item was not found on screen, so nothing was chosen",
-                    ));
-                }
-                thread::sleep(Duration::from_millis(100));
+            // Internal hit-testing ONLY; never return UI text or screen content to the caller.
+            let (snap, target) = foreground_target(services, client, vm_id, disconnected, &|snap| {
+                resolve_menu_target(snap, menu_title, item_title, submenu_item)
+                    .map_err(|e| ToolError::invalid_params(e.message))
+            })?;
+            let title = target.title_center;
+            // Say nothing about what was on screen: consent here does not cover it.
+            let not_visible = || {
+                ToolError::new(
+                    MCP_ERR_INTERNAL,
+                    "menu-not-visible",
+                    "The menu item was not found on screen, so nothing was chosen",
+                )
             };
-            match plan_held_menu_review_select(menu_pt, bounds, guest_size) {
-                Ok((review_steps, _)) => {
-                    let tail: Vec<GestureStep> = review_steps
-                        .into_iter()
-                        .skip_while(|s| !matches!(s, GestureStep::Capture(_)))
-                        .skip(1)
-                        .collect();
-                    run_gesture_steps(
-                        services, client, vm_id, &before, &tail, &mut input_guard, disconnected,
-                    )?;
-                }
-                Err(release_steps) => {
-                    run_gesture_steps(
-                        services,
-                        client,
-                        vm_id,
-                        &before,
-                        &release_steps,
-                        &mut input_guard,
-                        disconnected,
-                    )?;
-                    return Err(ToolError::invalid_params(
-                        "Matched menu item bounds were invalid",
-                    ));
-                }
+            let guest_size = screen_size(&snap).unwrap_or(before.canvas_size);
+            let mut mouse =
+                HeldMouse::new(services, client, vm_id, &before, guest_size, disconnected);
+            mouse.move_to(title, POINTER_TIMEOUT)?;
+            // Letting go anywhere but the title could choose an item.
+            mouse.press(Some(title))?;
+            let row = mouse
+                .wait_for_row(&|png| target.locate(png, Some(guest_size)).ok())?
+                .ok_or_else(not_visible)?;
+            let row_point = validate_held_menu_bounds(row, Some(guest_size))
+                .map_err(|_| ToolError::invalid_params("Matched menu item bounds were invalid"))?;
+            mouse.drag(&drag_from_title(title, row_point))?;
+            if let Some(submenu) = &target.submenu {
+                let place = MenuPlace::Submenu { parent: row };
+                let sub_row = mouse
+                    .wait_for_row(&|png| submenu.locate(png, Some(guest_size), &place).ok())?
+                    .ok_or_else(not_visible)?;
+                let [corner, end] = submenu_waypoints(row, sub_row).ok_or_else(not_visible)?;
+                // Get to the corner first: a guest that lags behind would cut it.
+                mouse.drag(&interpolate_drag(row_point, corner))?;
+                mouse.drag(&interpolate_drag(corner, end))?;
             }
-            let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
-            input_guard.disarm();
-            session.update_snapshot(vm_id, after);
-            Ok(text_tool_result(&json!({
-                "ok": true,
-                "vm_id": vm_id,
-                "tier": McpCapabilityTier::HostInitiatedGuestQuery.as_str(),
-                // The tool saw the pointer arrive and released the button. It never looked at
-                // what the app did, and consent for this tool does not cover returning UI state.
-                "gesture": "sent",
-                "effect": "unverified",
-            })))
+            mouse.release()?;
+            mouse.finish(session)
+        }
+        "select_popup" => {
+            let choice = required_name(arguments, "choice")?;
+            let current = optional_name(arguments, "current_value")?;
+            let window = optional_name(arguments, "window_title")?;
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            let resolve = |snap: &Value| {
+                resolve_popup(snap, choice, current, window).map_err(|_| target_unavailable())
+            };
+            let (_, popup) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
+            let control = &popup.control;
+            let mut mouse =
+                HeldMouse::new(services, client, vm_id, &before, control.guest_size, disconnected);
+            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            let (_, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
+            if now != popup {
+                return Err(target_unavailable());
+            }
+            // Nothing is skipped when the choice is already selected: the reply would then tell
+            // what the pop-up shows.
+            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            mouse.press(Some(popup.release))?;
+            let pressed = Instant::now();
+            let row = mouse
+                .wait_for_row(&|png| popup.locate(png).ok())?
+                .ok_or_else(target_unavailable)?;
+            let point = validate_held_menu_bounds(row, Some(control.guest_size))
+                .map_err(|_| target_unavailable())?;
+            mouse.drag(&interpolate_drag(control.point, point))?;
+            while pressed.elapsed() < POPUP_MIN_HOLD {
+                mouse.check()?;
+                thread::sleep(Duration::from_millis(50));
+            }
+            mouse.release()?;
+            mouse.finish(session)
+        }
+        "click_control" => {
+            let title = required_name(arguments, "title")?;
+            let window = optional_name(arguments, "window_title")?;
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            let resolve = |snap: &Value| -> Result<ControlTarget, ToolError> {
+                resolve_control(snap, title, window).map_err(|_| target_unavailable())
+            };
+            let (_, control) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
+            let mut mouse =
+                HeldMouse::new(services, client, vm_id, &before, control.guest_size, disconnected);
+            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            let (_, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
+            if now != control {
+                return Err(target_unavailable());
+            }
+            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            mouse.press(control.release)?;
+            mouse.check()?;
+            mouse.release()?;
+            mouse.finish(session)
         }
         "input_gesture" => {
             let action = match arguments.get("action") {
@@ -2972,26 +2975,55 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
     })
 }
 
-/// Find the item in the front application's menus.
+/// The one answer for a control or pop-up that is missing, ambiguous, disabled or hidden, or that
+/// did not open. These tools need only `control_input`, and telling the cases apart would let a
+/// client use them to find out what is on screen.
+fn target_unavailable() -> ToolError {
+    ToolError::new(
+        MCP_ERR_INTERNAL,
+        "target-unavailable",
+        "No single usable target matches the request, so nothing was chosen",
+    )
+}
+
+fn required_name<'a>(arguments: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    arguments
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::invalid_params(format!("Missing '{key}'")))
+}
+
+/// Refuses a value of the wrong type: without the name, the tool could act on something else.
+fn optional_name<'a>(arguments: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => required_name(arguments, key).map(Some).map_err(|_| {
+            ToolError::invalid_params(format!("Parameter '{key}' must be a non-empty string"))
+        }),
+    }
+}
+
+/// Find a target in the front application's UI.
 ///
 /// A plain snapshot can catch a background process, which has other menus or none, so ask for
 /// a foreground one and wait briefly for it to qualify. A Mac started before automation was
 /// allowed has that query disabled; there, take plain snapshots until two in a row agree on the
-/// item, which leaves out a menu caught while its application was changing it.
-fn foreground_menu_target(
+/// target, which leaves out one caught while its application was changing it.
+fn foreground_target<T: PartialEq>(
     services: &ToolServices,
     client: &AuthenticatedClient,
     vm_id: &str,
-    menu_title: &str,
-    item_title: &str,
     disconnected: &dyn Fn() -> bool,
-) -> Result<(Value, MenuTargetInfo), ToolError> {
+    resolve: &dyn Fn(&Value) -> Result<T, ToolError>,
+) -> Result<(Value, T), ToolError> {
     let deadline = Instant::now() + FOREGROUND_TIMEOUT;
     let unread = || {
         ToolError::new(
             MCP_ERR_INTERNAL,
             "foreground-unqualified",
-            "Could not read the front application's menus",
+            "Could not read the front application's menus and windows",
         )
     };
     let mut mode = "foreground";
@@ -3011,7 +3043,7 @@ fn foreground_menu_target(
                 if mode == "foreground" && !qualified {
                     unread()
                 } else {
-                    match resolve_menu_target(&snap, menu_title, item_title) {
+                    match resolve(&snap) {
                         Ok(target) if qualified || last.as_ref() == Some(&target) => {
                             return Ok((snap, target));
                         }
@@ -3019,10 +3051,10 @@ fn foreground_menu_target(
                             last = Some(target);
                             unread()
                         }
-                        Err(e) if qualified => return Err(ToolError::invalid_params(e)),
+                        Err(e) if qualified => return Err(e),
                         Err(e) => {
                             last = None;
-                            ToolError::invalid_params(e)
+                            e
                         }
                     }
                 }
@@ -3035,72 +3067,137 @@ fn foreground_menu_target(
     }
 }
 
-fn run_gesture_steps(
-    services: &ToolServices,
-    client: &AuthenticatedClient,
-    vm_id: &str,
-    before: &SessionSnapshot,
-    steps: &[GestureStep],
-    input_guard: &mut PressedInputGuard<'_>,
-    disconnected: &dyn Fn() -> bool,
-) -> Result<(), ToolError> {
-    let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
-    for (idx, step) in steps.iter().enumerate() {
-        abort_if_paused_or_stale(services, client, vm_id, before, true)?;
-        check_may_act(services, client, vm_id, McpCapability::ControlInput, disconnected)?;
-        match step {
-            GestureStep::Pointer(x, y) => {
-                let (hx, hy) = map_guest_to_canvas(guest_dims, canvas_dims, (*x, *y))
-                    .map_err(ToolError::invalid_params)?;
-                let before_release = matches!(
-                    steps.get(idx + 1),
-                    Some(GestureStep::Button(_, false))
-                );
-                if before_release {
-                    let deadline = Instant::now() + Duration::from_millis(1500);
-                    loop {
-                        abort_if_paused_or_stale(services, client, vm_id, before, true)?;
-                        check_may_act(services, client, vm_id, McpCapability::ControlInput, disconnected)?;
-                        services.backend.input_pointer(vm_id, hx, hy)?;
-                        if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
-                            if (cur.0 - *x).abs() <= DEFAULT_POINTER_TOLERANCE_PX
-                                && (cur.1 - *y).abs() <= DEFAULT_POINTER_TOLERANCE_PX
-                            {
-                                break;
-                            }
-                        }
-                        if Instant::now() >= deadline {
-                            return Err(ToolError::new(
-                                MCP_ERR_INTERNAL, "pointer-not-converged",
-                                "Guest cursor did not reach the menu target",
-                            ));
-                        }
-                        thread::sleep(Duration::from_millis(25));
-                    }
-                } else {
-                    services.backend.input_pointer(vm_id, hx, hy)?;
-                    thread::sleep(Duration::from_millis(8));
-                }
-            }
-            GestureStep::Button(btn, down) => {
-                if *down {
-                    input_guard.press_button(*btn, disconnected)?;
-                } else {
-                    input_guard.release_button(*btn)?;
-                    thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));
-                }
-            }
-            GestureStep::Capture(_) => {}
-        }
-    }
-    Ok(())
+/// A pointer gesture that may hold the button down. Every step first checks that the client may
+/// still act. Dropping it early lets go of the button at the release point given to `press`.
+struct HeldMouse<'a> {
+    services: &'a ToolServices,
+    client: &'a AuthenticatedClient,
+    vm_id: &'a str,
+    before: &'a SessionSnapshot,
+    guest_size: (i32, i32),
+    disconnected: &'a dyn Fn() -> bool,
+    input: PressedInputGuard<'a>,
 }
 
-fn guest_screen_size_from_snapshot(snap: &Value) -> Option<(i32, i32)> {
-    let screen = snap.get("screen")?;
-    let w = screen.get("width").and_then(|v| v.as_i64())? as i32;
-    let h = screen.get("height").and_then(|v| v.as_i64())? as i32;
-    (w > 0 && h > 0).then_some((w, h))
+impl<'a> HeldMouse<'a> {
+    fn new(
+        services: &'a ToolServices,
+        client: &'a AuthenticatedClient,
+        vm_id: &'a str,
+        before: &'a SessionSnapshot,
+        guest_size: (i32, i32),
+        disconnected: &'a dyn Fn() -> bool,
+    ) -> Self {
+        let input = PressedInputGuard::new(
+            &*services.backend, &services.control, vm_id, &client.client_id,
+        );
+        Self { services, client, vm_id, before, guest_size, disconnected, input }
+    }
+
+    fn check(&self) -> Result<(), ToolError> {
+        abort_if_paused_or_stale(self.services, self.client, self.vm_id, self.before, true)?;
+        check_may_act(
+            self.services, self.client, self.vm_id, McpCapability::ControlInput, self.disconnected,
+        )
+    }
+
+    fn canvas(&self, point: (i32, i32)) -> Result<(i32, i32), ToolError> {
+        map_guest_to_canvas(self.guest_size, self.before.canvas_size, point)
+            .map_err(ToolError::invalid_params)
+    }
+
+    /// Move there and wait until the guest's own cursor has followed. The point is sent again
+    /// each time because the USB mouse drops the first motion.
+    fn move_to(&self, point: (i32, i32), timeout: Duration) -> Result<(), ToolError> {
+        let (x, y) = self.canvas(point)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.check()?;
+            self.services.backend.input_pointer(self.vm_id, x, y)?;
+            if let Ok(cursor) = self.services.backend.input_cursor_point(self.vm_id) {
+                if pointer_within_tolerance(cursor, point, DEFAULT_POINTER_TOLERANCE_PX) {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(ToolError::new(
+                    MCP_ERR_INTERNAL, "pointer-not-converged",
+                    "Guest cursor did not reach the menu target",
+                ));
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Follow `points` and wait for the guest at the last one.
+    fn drag(&self, points: &[(i32, i32)]) -> Result<(), ToolError> {
+        let Some((&last, way)) = points.split_last() else { return Ok(()) };
+        for &point in way {
+            let (x, y) = self.canvas(point)?;
+            self.check()?;
+            self.services.backend.input_pointer(self.vm_id, x, y)?;
+            thread::sleep(Duration::from_millis(8));
+        }
+        self.move_to(last, DRAG_END_TIMEOUT)
+    }
+
+    fn press(&mut self, release_at: Option<(i32, i32)>) -> Result<(), ToolError> {
+        let release_at = match release_at {
+            Some(guest) => Some(ReleasePoint {
+                canvas: self.canvas(guest)?,
+                guest,
+                canvas_size: self.before.canvas_size,
+                peer_pid: self.before.peer_pid,
+            }),
+            None => None,
+        };
+        self.check()?;
+        self.input.press_button(0, self.disconnected)?;
+        if let Some(point) = release_at {
+            self.input.release_early_at(point);
+        }
+        Ok(())
+    }
+
+    /// Capture until `find` recognises the row it wants, as the guest needs time to draw.
+    fn wait_for_row(
+        &self, find: &dyn Fn(&[u8]) -> Option<Bounds>,
+    ) -> Result<Option<Bounds>, ToolError> {
+        let deadline = Instant::now() + MENU_VISIBLE_TIMEOUT;
+        thread::sleep(Duration::from_millis(150));
+        loop {
+            self.check()?;
+            let found =
+                self.services.backend.capture_frame(self.vm_id).ok().and_then(|f| find(&f.png_bytes));
+            self.check()?;
+            if found.is_some() || Instant::now() >= deadline {
+                return Ok(found);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn release(&mut self) -> Result<(), ToolError> {
+        self.check()?;
+        self.input.release_button(0)?;
+        thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));
+        Ok(())
+    }
+
+    fn finish(mut self, session: &ClientSessionState) -> Result<Value, ToolError> {
+        let after = verify_bound_after(&*self.services.backend, self.before, self.vm_id, true)?;
+        self.input.disarm();
+        session.update_snapshot(self.vm_id, after);
+        Ok(text_tool_result(&json!({
+            "ok": true,
+            "vm_id": self.vm_id,
+            "tier": McpCapabilityTier::HostInitiatedGuestQuery.as_str(),
+            // The tool saw the pointer arrive and released the button. It never looked at what
+            // the app did, and consent for these tools does not cover returning UI state.
+            "gesture": "sent",
+            "effect": "unverified",
+        })))
+    }
 }
 
 fn resolve_guest_canvas_dims(
@@ -3118,7 +3215,7 @@ fn resolve_guest_canvas_dims(
         .backend
         .ui_snapshot(vm_id, "plain", None)
         .ok()
-        .and_then(|snap| guest_screen_size_from_snapshot(&snap))
+        .and_then(|snap| screen_size(&snap))
         .unwrap_or((canvas_w, canvas_h));
     Ok(((guest_w, guest_h), (canvas_w, canvas_h)))
 }

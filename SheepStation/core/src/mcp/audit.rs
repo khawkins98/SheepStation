@@ -258,6 +258,23 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
     let Value::Object(map) = args else {
         return "<redacted: not an object>".to_string();
     };
+    // Names of windows, controls and choices can be private, such as a document's. The log says
+    // only that one was given. Menu and item titles stay, being the application's own.
+    let shown: Option<&[&str]> = match known_tool {
+        Some("held_menu_select") => Some(&["vm_id", "menu_title", "item_title"]),
+        Some("select_popup" | "click_control") => Some(&["vm_id"]),
+        _ => None,
+    };
+    if let Some(shown) = shown {
+        let hidden = ["submenu_item_title", "choice", "current_value", "title", "window_title"];
+        let kept = map.iter().filter_map(|(k, v)| match k.as_str() {
+            key if shown.contains(&key) && v.is_string() => Some((k.clone(), v.clone())),
+            key if hidden.contains(&key) => Some((k.clone(), "<redacted>".into())),
+            // Perhaps a misspelt one of these.
+            _ => None,
+        });
+        return summarize_args(&Value::Object(kept.collect()));
+    }
     if !matches!(known_tool, None | Some("type_text" | "input_key")) {
         return summarize_args(args);
     }

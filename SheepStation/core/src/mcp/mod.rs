@@ -107,6 +107,126 @@ mod tests {
         on_session_read: Option<Arc<dyn Fn() + Send + Sync>>,
         snapshot_calls: u32,
         control: Option<Arc<ControlCoordinator>>,
+        ui: FakeUi,
+    }
+
+    /// The front window's controls and the menus of the fake Mac, and what became of the mouse.
+    #[derive(Default)]
+    struct FakeUi {
+        /// Replaces `front_window()` in snapshots.
+        window: Option<Value>,
+        /// Replaces the window once the pointer has moved.
+        window_after_move: Option<Value>,
+        pressed_at: Option<(i32, i32)>,
+        pressed_for: Option<(std::time::Instant, Duration)>,
+        submenu_open: bool,
+        /// How many captures miss the submenu after it opens.
+        submenu_draws_after: u32,
+        /// What each release chose, as the guest sees it.
+        chosen: Vec<String>,
+        /// Runs once, at the first event for which the condition holds.
+        strike: Option<(StrikeWhen, Arc<dyn Fn() + Send + Sync>)>,
+    }
+
+    type StrikeWhen = fn(&FakeVmState, Event) -> bool;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Event {
+        Move,
+        Capture,
+        SessionRead,
+    }
+
+    const FILE_MENU: [i32; 4] = [20, 20, 130, 92];
+    const FILE_ROWS: [(&str, i32); 4] = [("New Folder", 18), ("-", 10), ("Open", 18), ("Open Recent", 18)];
+    const SUBMENU: [i32; 4] = [128, 70, 248, 160];
+    const SUBMENU_ROWS: [(&str, i32); 5] =
+        [("Secret Letter", 18), ("-", 10), ("Secret Plan", 18), ("Old", 18), ("More", 18)];
+    /// The pop-up's control, and the menu it opens over it.
+    const POPUP: [i32; 4] = [300, 400, 420, 420];
+    const POPUP_MENU: [i32; 4] = [300, 396, 420, 440];
+    const POPUP_ROWS: [(&str, i32); 2] = [("Secret Low", 18), ("Secret High", 18)];
+    const SAVE: [i32; 4] = [210, 220, 290, 240];
+
+    fn inside([l, t, r, b]: [i32; 4], (x, y): (i32, i32)) -> bool {
+        (l..r).contains(&x) && (t..b).contains(&y)
+    }
+
+    fn row_at(menu: [i32; 4], rows: &[(&str, i32)], point: (i32, i32)) -> Option<String> {
+        let mut y = menu[1] + 4;
+        rows.iter().find_map(|&(name, height)| {
+            y += height;
+            (inside(menu, point) && (y - height..y).contains(&point.1)).then(|| name.to_string())
+        })
+    }
+
+    fn front_window() -> Value {
+        let control = |index: i32, kind: &str, text: &str, [l, t, r, b]: [i32; 4], usable: bool| {
+            json!({
+                "index": index, "type": kind, "text": text, "enabled": true, "hidden": false,
+                "actionable": usable, "popup": { "state": "unavailable", "reason": "wild-data-handle" },
+                "rect": { "left": l, "top": t, "right": r, "bottom": b }
+            })
+        };
+        let popup = |index: i32, rect: [i32; 4], labels: [&str; 2]| {
+            let mut c = control(index, "popupMenu", labels[0], rect, true);
+            c["popup"] = json!({
+                "state": "available", "selectedIndex": 1, "selectedLabel": labels[0],
+                "menuWidth": 120, "menuHeight": 44,
+                "items": [{ "index": 1, "label": labels[0], "enabled": true },
+                          { "index": 2, "label": labels[1], "enabled": true }]
+            });
+            c
+        };
+        let mut hidden = control(6, "button", "Secret Ghost", [210, 340, 290, 360], false);
+        hidden["hidden"] = json!(true);
+        json!({
+            "index": 0, "ptr": "0x00100000", "title": "Secret Merger", "active": true,
+            "visible": true, "collapsed": false,
+            "contentBounds": { "left": 200, "top": 200, "right": 600, "bottom": 460 },
+            "items": [
+                control(1, "button", "Save", SAVE, true),
+                control(2, "button", "Eject", [210, 250, 290, 270], false),
+                control(3, "button", "Twin", [210, 280, 290, 300], true),
+                control(4, "button", "Twin", [210, 310, 290, 330], true),
+                popup(5, POPUP, ["Secret Low", "Secret High"]),
+                hidden,
+                popup(7, [300, 300, 420, 320], ["Secret Text", "Secret Picture"]),
+            ]
+        })
+    }
+
+    impl FakeVmState {
+        /// A submenu stays open while the pointer is on its parent row or inside it.
+        fn track_submenu(&mut self) {
+            let parent = row_at(FILE_MENU, &FILE_ROWS, self.cursor).as_deref() == Some("Open Recent");
+            let in_submenu = self.ui.submenu_open && inside(SUBMENU, self.cursor);
+            self.ui.submenu_open = self.ui.pressed_at.is_some_and(|p| p.1 < 20) && (parent || in_submenu);
+        }
+
+        fn button_changed(&mut self, down: bool) {
+            if down {
+                self.ui.pressed_at = Some(self.cursor);
+                self.ui.pressed_for = Some((std::time::Instant::now(), Duration::ZERO));
+                return;
+            }
+            let Some(origin) = self.ui.pressed_at.take() else { return };
+            if let Some((since, held)) = &mut self.ui.pressed_for {
+                *held = since.elapsed();
+            }
+            let chosen = if origin.1 < 20 && std::mem::take(&mut self.ui.submenu_open)
+                && inside(SUBMENU, self.cursor)
+            {
+                row_at(SUBMENU, &SUBMENU_ROWS, self.cursor)
+            } else if origin.1 < 20 {
+                row_at(FILE_MENU, &FILE_ROWS, self.cursor)
+            } else if inside(POPUP, origin) {
+                row_at(POPUP_MENU, &POPUP_ROWS, self.cursor)
+            } else {
+                (inside(SAVE, origin) && inside(SAVE, self.cursor)).then(|| "Save".to_string())
+            };
+            self.ui.chosen.extend(chosen);
+        }
     }
 
     struct FakeBackend {
@@ -121,6 +241,19 @@ mod tests {
     }
 
     impl FakeBackend {
+        fn strike(&self, vm_id: &str, event: Event) {
+            let hit = {
+                let mut vms = self.vms.lock().unwrap();
+                let Some(vm) = vms.get_mut(vm_id) else { return };
+                let due = vm.ui.pressed_at.is_some()
+                    && vm.ui.strike.as_ref().is_some_and(|(when, _)| when(vm, event));
+                due.then(|| vm.ui.strike.take()).flatten()
+            };
+            if let Some((_, act)) = hit {
+                act();
+            }
+        }
+
         fn wait_if_hung(&self, vm_id: &str) -> Result<(), ToolError> {
             if self.hang_only.lock().unwrap().is_some_and(|only| only != vm_id) {
                 return Ok(());
@@ -207,6 +340,7 @@ mod tests {
                     on_session_read: None,
                     snapshot_calls: 0,
                     control: None,
+                    ui: FakeUi::default(),
                 },
             );
             vms.insert(
@@ -276,6 +410,7 @@ mod tests {
                     on_session_read: None,
                     snapshot_calls: 0,
                     control: None,
+                    ui: FakeUi::default(),
                 },
             );
             Self {
@@ -308,6 +443,7 @@ mod tests {
             if let Some(callback) = callback {
                 callback();
             }
+            self.strike(vm_id, Event::SessionRead);
             let guard = self.vms.lock().unwrap();
             let vm = guard
                 .get(vm_id)
@@ -379,8 +515,31 @@ mod tests {
                             { "index": 4, "enabled": true, "text": "Open Recent", "submenu": 200 }
                         ]
                     }],
-                    "submenus": []
-                }
+                    "submenus": [{
+                        "id": 200, "enabled": true, "title": "Open Recent",
+                        "menuWidth": 120, "menuHeight": 90,
+                        "items": [
+                            { "index": 1, "enabled": true, "text": "Secret Letter" },
+                            { "index": 2, "enabled": true, "text": "-" },
+                            { "index": 3, "enabled": true, "text": "Secret Plan" },
+                            { "index": 4, "enabled": false, "text": "Old" },
+                            { "index": 5, "enabled": true, "text": "More", "submenu": 201 }
+                        ]
+                    }]
+                },
+                "frontWindowIndex": 0,
+                "windows": [
+                    vm.ui.window.clone().unwrap_or_else(front_window),
+                    {
+                        "index": 1, "title": "Behind", "active": false, "visible": true,
+                        "contentBounds": { "left": 0, "top": 40, "right": 700, "bottom": 500 },
+                        "items": [{
+                            "index": 1, "type": "button", "text": "Continue", "enabled": true,
+                            "hidden": false, "actionable": true,
+                            "rect": { "left": 20, "top": 60, "right": 100, "bottom": 80 }
+                        }]
+                    }
+                ]
             });
             if vm.menu_changes && vm.ui_snapshot_calls <= 2 {
                 out["menuBar"]["menus"][0]["items"].as_array_mut().unwrap().swap(0, 2);
@@ -469,6 +628,7 @@ mod tests {
             if let Some(callback) = callback {
                 callback();
             }
+            self.strike(vm_id, Event::Capture);
             let mut guard = self.vms.lock().unwrap();
             let vm = guard.get_mut(vm_id).unwrap();
             let w = vm.session.canvas_size.0 as u32;
@@ -492,9 +652,20 @@ mod tests {
                     if vm.menu_draws_after > 0 {
                         vm.menu_draws_after -= 1;
                     } else {
-                        crate::driver::menu::tests::draw_menu(
-                            &mut rgba, w as i32, [20, 20, 130, 92], &[false, true, false, false],
-                        );
+                        let mut draw = |menu, rows: &[(&str, i32)]| {
+                            let separators: Vec<bool> = rows.iter().map(|r| r.0 == "-").collect();
+                            crate::driver::menu::tests::draw_menu(&mut rgba, w as i32, menu, &separators);
+                        };
+                        if vm.ui.pressed_at.is_some_and(|p| inside(POPUP, p)) {
+                            draw(POPUP_MENU, &POPUP_ROWS);
+                        } else {
+                            draw(FILE_MENU, &FILE_ROWS);
+                        }
+                        if vm.ui.submenu_open && vm.ui.submenu_draws_after > 0 {
+                            vm.ui.submenu_draws_after -= 1;
+                        } else if vm.ui.submenu_open {
+                            draw(SUBMENU, &SUBMENU_ROWS);
+                        }
                     }
                 }
                 writer.write_image_data(&rgba).unwrap();
@@ -514,15 +685,18 @@ mod tests {
                 vm.pointer_sent = (x, y);
                 if !vm.stall_cursor {
                     vm.cursor = (x, y);
+                    vm.track_submenu();
                 }
-                if y < vm.on_pointer_from_y {
-                    return Ok(());
+                if let Some(window) = vm.ui.window_after_move.take() {
+                    vm.ui.window = Some(window);
                 }
-                if let Some(callback) = vm.on_pointer.take() {
-                    drop(guard);
+                let callback = if y < vm.on_pointer_from_y { None } else { vm.on_pointer.take() };
+                drop(guard);
+                if let Some(callback) = callback {
                     callback();
                 }
             }
+            self.strike(vm_id, Event::Move);
             Ok(())
         }
 
@@ -542,6 +716,7 @@ mod tests {
                 if !down {
                     vm.released_at.push(vm.cursor);
                 }
+                vm.button_changed(down);
                 if down && vm.bump_epoch_after_button_down {
                     vm.session.epoch += 1;
                 }
@@ -1059,6 +1234,259 @@ mod tests {
             assert_eq!(pressed.last().map(|p| p.1), Some(false), "the button must not stay down");
             rt.shutdown();
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A client that was granted `control_input` and nothing else.
+    struct ControlOnly {
+        dir: PathBuf,
+        rt: Arc<McpRuntime>,
+        backend: Arc<FakeBackend>,
+        client_id: String,
+        stream: UnixStream,
+    }
+
+    impl ControlOnly {
+        fn new(setup: impl FnOnce(&mut FakeVmState)) -> Self {
+            let dir = temp_mcp_dir("ctl");
+            let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+            let backend = Arc::new(FakeBackend::new());
+            {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                vm.guest_screen_size = Some((800, 600));
+                setup(vm);
+            }
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            let stream = connect_and_authenticate(&dir, &token).unwrap();
+            Self { dir, rt, backend, client_id: rec.client_id, stream }
+        }
+
+        fn send(&mut self, tool: &str, args: &Value) {
+            let mut args = args.clone();
+            args["vm_id"] = json!("mac-1");
+            writeln!(self.stream, "{}", json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })).unwrap();
+        }
+
+        /// The reply, or null if the connection closed first.
+        fn call(&mut self, tool: &str, args: &Value) -> Value {
+            self.send(tool, args);
+            let mut line = String::new();
+            let _ = BufReader::new(self.stream.try_clone().unwrap()).read_line(&mut line);
+            serde_json::from_str(&line).unwrap_or_default()
+        }
+
+        fn vm<T>(&self, read: impl FnOnce(&FakeVmState) -> T) -> T {
+            read(&self.backend.vms.lock().unwrap()["mac-1"])
+        }
+    }
+
+    impl Drop for ControlOnly {
+        fn drop(&mut self) {
+            self.rt.shutdown();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn submenu_args() -> Value {
+        json!({ "menu_title": "File", "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })
+    }
+
+    #[test]
+    fn named_targets_are_chosen_without_telling_what_is_on_screen() {
+        let mut mac = ControlOnly::new(|_| {});
+        for (tool, args, chosen) in [
+            ("held_menu_select", submenu_args(), "Secret Plan"),
+            ("held_menu_select", json!({ "menu_title": "File", "item_title": "Open" }), "Open"),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" }), "Secret High"),
+            // Already selected: doing nothing would tell the client so.
+            ("select_popup", json!({ "choice": "Secret Low", "current_value": "Secret Low",
+                "window_title": "Secret Merger" }), "Secret Low"),
+            ("click_control", json!({ "title": "Save" }), "Save"),
+        ] {
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["result"]["structuredContent"], json!({
+                "ok": true, "vm_id": "mac-1", "tier": "host-initiated-query",
+                "gesture": "sent", "effect": "unverified",
+            }), "{tool} {args}: {reply}");
+            assert!(!reply.to_string().contains("Secret"), "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui.chosen.last().cloned()).as_deref(), Some(chosen));
+            if tool == "select_popup" {
+                let held = mac.vm(|vm| vm.ui.pressed_for.unwrap().1);
+                assert!(held >= Duration::from_secs(1), "{held:?} could pass for a click");
+            }
+        }
+        assert_eq!(mac.vm(|vm| vm.ui.chosen.len()), 5);
+        assert_eq!(mac.vm(|vm| vm.pressed_buttons.len()), 10, "one press and one release each");
+        let log = std::fs::read_to_string(mac.dir.join("audit.jsonl")).unwrap();
+        assert!(!log.contains("Secret") && !log.contains("Save"), "{log}");
+        assert!(log.contains("<redacted>") && log.contains("Open Recent"), "{log}");
+    }
+
+    #[test]
+    fn unusable_targets_are_refused_before_any_press() {
+        let mut mac = ControlOnly::new(|_| {});
+        let mut refused = std::collections::BTreeSet::new();
+        for (tool, args) in [
+            ("click_control", json!({ "title": "Absent" })),
+            ("click_control", json!({ "title": "Twin" })),
+            ("click_control", json!({ "title": "Eject" })),
+            ("click_control", json!({ "title": "Secret Ghost" })),
+            ("click_control", json!({ "title": "Secret Low" })),
+            ("click_control", json!({ "title": "Continue" })),
+            ("click_control", json!({ "title": "Continue", "window_title": "Behind" })),
+            ("click_control", json!({ "title": "Save", "window_title": "Behind" })),
+            ("select_popup", json!({ "choice": "Secret High" })),
+            ("select_popup", json!({ "choice": "Absent", "current_value": "Secret Low" })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Absent" })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Text" })),
+        ] {
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "target-unavailable", "{tool} {args}: {reply}");
+            refused.insert(reply["error"].to_string());
+        }
+        assert_eq!(refused.len(), 1, "every refusal must look the same: {refused:?}");
+        for (item, sub) in [
+            ("Open", "Secret Plan"), ("Open Recent", "Absent"), ("Open Recent", "Old"),
+            ("Open Recent", "-"), ("Open Recent", "More"),
+        ] {
+            let reply = mac.call("held_menu_select",
+                &json!({ "menu_title": "File", "item_title": item, "submenu_item_title": sub }));
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
+            assert!(!reply.to_string().contains("Letter"), "{reply}");
+        }
+        // Ignoring a malformed name could act on something the client did not mean.
+        for (tool, args) in [
+            ("click_control", json!({ "title": "Save", "window_title": 1 })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "" })),
+            ("held_menu_select",
+                json!({ "menu_title": "File", "item_title": "Open", "submenu_item_title": [] })),
+        ] {
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
+        }
+        assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor)), (0, (100, 100)));
+    }
+
+    #[test]
+    fn a_target_that_changes_or_has_no_screen_size_is_not_pressed() {
+        let calls = [
+            ("click_control", json!({ "title": "Save" })),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" })),
+        ];
+        let edits: [(&str, fn(&mut Value)); 3] = [
+            ("another window", |w| w["ptr"] = json!("0x00200000")),
+            ("dimmed", |w| (0..7).for_each(|i| w["items"][i]["actionable"] = json!(false))),
+            ("moved", |w| (0..7).for_each(|i| w["items"][i]["rect"]["bottom"] = json!(450))),
+        ];
+        for (tool, args) in &calls {
+            for (name, edit) in edits {
+                let mut window = front_window();
+                edit(&mut window);
+                let mut mac = ControlOnly::new(|vm| vm.ui.window_after_move = Some(window));
+                let reply = mac.call(tool, args);
+                assert_eq!(reply["error"]["data"]["reason"], "target-unavailable", "{tool} {name}");
+                assert_ne!(mac.vm(|vm| vm.cursor), (100, 100), "{name}: the pointer got there");
+                assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "{tool} {name}");
+            }
+            let mut mac = ControlOnly::new(|vm| vm.guest_screen_size = None);
+            let reply = mac.call(tool, args);
+            assert_eq!(reply["error"]["data"]["reason"], "target-unavailable", "{tool}");
+            assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_menu_that_never_opens_is_let_go_without_choosing() {
+        for (tool, args, reason, let_go) in [
+            ("held_menu_select", submenu_args(), "menu-not-visible", (40, 10)),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" }),
+                "target-unavailable", (360, 10)),
+        ] {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.ui.submenu_draws_after = u32::MAX;
+                vm.menu_draws_after = if tool == "select_popup" { u32::MAX } else { 0 };
+            });
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], reason, "{reply}");
+            assert_eq!(mac.vm(|vm| vm.released_at.clone()), [let_go], "{tool}");
+            assert_eq!(mac.vm(|vm| vm.ui.chosen.clone()), Vec::<String>::new(), "{tool}");
+        }
+    }
+
+    /// Letting go wherever the pointer happens to be could choose an item or press a button.
+    #[test]
+    fn a_gesture_interrupted_at_any_stage_chooses_nothing() {
+        const SUB: &str = "held_menu_select";
+        let stages: [(&str, &str, StrikeWhen); 11] = [
+            (SUB, "menu open", |_, e| e == Event::Capture),
+            (SUB, "dragging to the parent", |vm, e| e == Event::Move && vm.cursor.1 > 40),
+            (SUB, "submenu opening", |vm, e| e == Event::Capture && vm.ui.submenu_open),
+            (SUB, "dragging along the parent", |vm, e| {
+                e == Event::Move && vm.ui.submenu_open && vm.cursor.0 > 100
+            }),
+            (SUB, "dragging inside the submenu", |vm, e| e == Event::Move && vm.cursor.1 > 95),
+            (SUB, "over the item", |vm, e| {
+                e == Event::SessionRead
+                    && row_at(SUBMENU, &SUBMENU_ROWS, vm.cursor).as_deref() == Some("Secret Plan")
+            }),
+            ("select_popup", "pressed", |_, e| e == Event::SessionRead),
+            ("select_popup", "pop-up open", |_, e| e == Event::Capture),
+            ("select_popup", "dragging", |vm, e| e == Event::Move && vm.cursor.1 > 412),
+            ("select_popup", "over the choice", |vm, e| {
+                e == Event::SessionRead
+                    && vm.ui.pressed_for.unwrap().0.elapsed() > Duration::from_millis(700)
+            }),
+            ("click_control", "pressed", |_, e| e == Event::SessionRead),
+        ];
+        for ending in ["user-input", "stop", "revoke", "restart", "disconnect"] {
+            // Each run has its own Mac, and most of its time is waiting.
+            thread::scope(|scope| {
+                for (tool, stage, when) in stages {
+                    scope.spawn(move || {
+                        let (args, let_go) = match tool {
+                            SUB => (submenu_args(), (40, 10)),
+                            "select_popup" => (json!({ "choice": "Secret High",
+                                "current_value": "Secret Low" }), (360, 10)),
+                            _ => (json!({ "title": "Save" }), (250, 10)),
+                        };
+                        let mut mac = ControlOnly::new(|_| {});
+                        let (rt, fake) = (Arc::downgrade(&mac.rt), Arc::downgrade(&mac.backend));
+                        let (client, socket) = (mac.client_id.clone(), mac.stream.try_clone().unwrap());
+                        let act: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                            let (Some(rt), Some(fake)) = (rt.upgrade(), fake.upgrade()) else { return };
+                            match ending {
+                                "user-input" => rt.on_user_input("mac-1", None),
+                                "stop" => drop(rt.stop_vm_control("mac-1")),
+                                "revoke" => drop(rt.revoke_client(&client).unwrap()),
+                                "restart" => fake.vms.lock().unwrap().get_mut("mac-1").unwrap()
+                                    .session.epoch += 1,
+                                _ => socket.shutdown(std::net::Shutdown::Write).unwrap(),
+                            }
+                        });
+                        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.strike =
+                            Some((when, act));
+                        let reply = mac.call(tool, &args);
+                        assert!(reply["result"].is_null(), "{ending}, {stage}: {reply}");
+                        for _ in 0..300 {
+                            if mac.vm(|vm| !vm.released_at.is_empty()) { break; }
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        mac.vm(|vm| {
+                            assert!(vm.ui.strike.is_none(), "{ending}, {stage}: never got there");
+                            assert_eq!(vm.released_at, [let_go], "{ending}, {stage}");
+                            assert!(vm.ui.chosen.is_empty(), "{ending}, {stage}: {:?}", vm.ui.chosen);
+                        });
+                    });
+                }
+            });
         }
     }
 
@@ -3993,7 +4421,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Every tool that acts in one step, with valid arguments.
+    /// Every tool that acts in one step, and the ones that find their target by name, with valid
+    /// arguments.
     fn single_step_tools() -> Vec<(&'static str, Value)> {
         vec![
             ("restart_vm", json!({ "vm_id": "mac-1" })),
@@ -4008,6 +4437,11 @@ mod tests {
             ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": false })),
             ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
             ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
+            ("held_menu_select", json!({ "vm_id": "mac-1", "menu_title": "File",
+                "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })),
+            ("select_popup", json!({ "vm_id": "mac-1", "choice": "Secret High",
+                "current_value": "Secret Low" })),
+            ("click_control", json!({ "vm_id": "mac-1", "title": "Save" })),
         ]
     }
 
@@ -4028,6 +4462,7 @@ mod tests {
             let mut vms = backend.vms.lock().unwrap();
             let vm = vms.get_mut("mac-1").unwrap();
             vm.summary.guest_agent_armed = true;
+            vm.guest_screen_size = Some((800, 600));
             vm.sleeping = tool == "resume_vm";
             let (hook, id) = (Arc::downgrade(&rt), rec.client_id.clone());
             vm.on_session_read = Some(Arc::new(move || interrupt(&hook.upgrade().unwrap(), &id)));
