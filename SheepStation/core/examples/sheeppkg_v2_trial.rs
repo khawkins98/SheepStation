@@ -252,16 +252,23 @@ fn cmd_install(
             if clone_disk.canonicalize().map_err(|e| e.to_string())?
                 != target_disk.canonicalize().unwrap_or_else(|_| target_disk.clone())
             {
-                let c_src = std::ffi::CString::new(
-                    clone_disk.to_str().ok_or("non-utf8 clone path")?,
-                )
-                .map_err(|e| e.to_string())?;
-                let c_dst = std::ffi::CString::new(
-                    target_disk.to_str().ok_or("non-utf8 target path")?,
-                )
-                .map_err(|e| e.to_string())?;
-                let rc = unsafe { libc::clonefile(c_src.as_ptr(), c_dst.as_ptr(), 0) };
-                if rc != 0 {
+                #[cfg(target_os = "macos")]
+                {
+                    let c_src = std::ffi::CString::new(
+                        clone_disk.to_str().ok_or("non-utf8 clone path")?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let c_dst = std::ffi::CString::new(
+                        target_disk.to_str().ok_or("non-utf8 target path")?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let rc = unsafe { libc::clonefile(c_src.as_ptr(), c_dst.as_ptr(), 0) };
+                    if rc != 0 {
+                        std::fs::copy(clone_disk, &target_disk).map_err(|e| e.to_string())?;
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
                     std::fs::copy(clone_disk, &target_disk).map_err(|e| e.to_string())?;
                 }
             }
