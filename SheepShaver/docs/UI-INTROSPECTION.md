@@ -921,12 +921,13 @@ the Memory Manager relocates handles. Do not use it as a persistent window key; 
 
 ### 8.3 Silent caps and skips
 
-Except for window items, these short-change the output **without any error field**, so a short list
+Except where a window's `items` stop early, these short-change the output **without any error field**, so a short list
 is indistinguishable from a complete one. Assert on the item you want, never on a count.
 
 A window whose `items` stopped early, for either limit below or an unreadable record, carries
 `"itemsIncomplete":true` (#343). MCP refuses to pick a control by name there. The Python harness does
-not look at the flag.
+not look at the flag. A control with the wrong owner or an impossible rectangle is skipped and does not
+set it.
 
 Note the two different failure modes — **truncate** stops partway and keeps what it had;
 **reject** discards the entire collection and emits an empty array. A reject is the more

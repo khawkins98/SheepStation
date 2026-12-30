@@ -3,9 +3,10 @@
 
 MCP presses the menus, buttons and keys. Whether that worked is decided only from the engine's own
 UI snapshots, the boot log, and the stopped disk. ``Mcp.do`` returns nothing, so no MCP reply can
-reach a verdict; a refusal ends the run as FAIL.
+reach a verdict; a refusal ends the run as FAIL, or UNMEASURED when the host caused it.
 
-``--drop STEP`` skips one action and pretends it was accepted. The run must then FAIL at that step.
+``--drop STEP`` skips one action and pretends it was accepted. The run must then FAIL at that step;
+if it stops anywhere else it is UNMEASURED.
 
     make -C SheepShaver e2e-mcp-live SYSTEM=<installed 9.2.2 disk> [E2E_MCP_ARGS="--drop click"]
 """
@@ -17,6 +18,7 @@ import os
 import re
 import secrets
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +32,11 @@ REPO = HERE.parents[1]
 SERVER = REPO / "SheepStation/src-tauri/target/debug/mcp-headless"
 PROFILE = "newworld-native-product-v0228"
 STEPS = ("menu", "submenu", "popup", "click", "save", "shutdown")
+# Refusals caused by the host or a lost guest, not by what was asked.
+HOST_REASONS = {"paused-by-user": "someone used the mouse or keyboard in the guest window",
+                "stale-session": "MCP lost its session with the guest",
+                "control-busy": "something else is controlling the guest",
+                "input-observer-unavailable": "MCP could not watch for user input"}
 CHECKBOX = "Show Launcher at system startup"
 # The server owns the console and passes its identity to its child, so the shell adds those here.
 LAUNCH = """exec "$SS_SHEEP" boot --profile "$SS_PROFILE" --label mcp-live --timeout 600 \
@@ -51,18 +58,21 @@ class Unmeasured(Exception):
 
 class Mcp:
     def __init__(self, work: Path, drop: str | None):
-        self.drop, self.serial = drop, 0
+        self.drop, self.serial, self.dropped = drop, 0, False
         env = {**os.environ, "SS_SHEEP": str(HERE.parent / "tools/sheep"), "SS_PROFILE": PROFILE,
                "SS_RUN": str(work)}
         self.stderr = open(work / "mcp.err", "w")
+        # Its own session: Ctrl-C must not kill the server before it has stopped the emulator.
         self.server = subprocess.Popen(
             [str(SERVER), "--vm-dir", str(work), "--vm-id", "mac", "--mcp-dir", str(work / "mcp"),
              "--allow-all", "--launch", "/bin/bash", "--launch-arg", "-c", "--launch-arg", LAUNCH],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, text=True, env=env)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, text=True, env=env,
+            start_new_session=True)
 
     def do(self, tool: str, *, step: str | None = None, **arguments) -> None:
         """Ask for one action. Its reply is printed for the log and deliberately not returned."""
         if step is not None and step == self.drop:
+            self.dropped = True
             print(f"  DROPPED {tool} {arguments}", flush=True)
             return
         self.serial += 1
@@ -84,8 +94,8 @@ class Mcp:
                 break
         if "error" in reply:
             reason = (reply["error"].get("data") or {}).get("reason")
-            if reason == "paused-by-user":
-                raise Unmeasured("someone used the mouse or keyboard in the guest window")
+            if reason in HOST_REASONS:
+                raise Unmeasured(f"{tool}: {HOST_REASONS[reason]}")
             raise Failed(f"{tool} {arguments} refused: {reason}: {reply['error']['message']}")
         print(f"  mcp {tool} {arguments}", flush=True)
 
@@ -94,8 +104,15 @@ class Mcp:
             self.server.stdin.close()
             self.server.wait(30)
         except (OSError, subprocess.TimeoutExpired):
-            self.server.kill()              # our own child; it ends the emulator it launched
+            # A killed server cannot stop the emulator, which leads its own process group.
+            children = subprocess.run(["pgrep", "-P", str(self.server.pid)], capture_output=True, text=True)
+            self.server.kill()
             self.server.wait()
+            for pid in map(int, children.stdout.split()):
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         self.stderr.close()
 
 
@@ -104,13 +121,17 @@ class Guest:
 
     def __init__(self, work: Path):
         self.work, self.ui = work, work / "ui"
+        self.asked = self.answered = 0      # snapshots, so "not seen" differs from "could not look"
 
     def snapshot(self) -> uidump.Snapshot | None:
+        self.asked += 1
         try:
             with uidump.foreground_snapshots():
-                return uidump.snapshot(self.ui, timeout=5)
+                snap = uidump.snapshot(self.ui, timeout=5)
         except (TimeoutError, uidump.SnapshotUnavailable, process_census.CensusUnmeasured):
             return None
+        self.answered += 1
+        return snap
 
     def front(self) -> uidump.Window | None:
         snap = self.snapshot()
@@ -156,9 +177,14 @@ def journey(mcp: Mcp, guest: Guest, volume: str, name: str, text: str) -> None:
         return False
 
     def expect(what: str, condition, seconds: float = 20) -> None:
+        guest.asked = guest.answered = 0
         if not until(condition, seconds):
+            if guest.asked and not guest.answered:
+                raise Unmeasured(f"{what}: no UI snapshot could be read")
             front = guest.front()
             raise Failed(f"{what}: not seen (front window {front.title if front else None!r})")
+        if mcp.dropped:
+            raise Unmeasured(f"{what}: seen although its action was dropped, so this check proves nothing")
         print(f"CHECK {what}: seen", flush=True)
 
     def menu(menu_title: str, item: str, submenu_item: str | None = None, step: str | None = None):
@@ -172,6 +198,7 @@ def journey(mcp: Mcp, guest: Guest, volume: str, name: str, text: str) -> None:
     if not until(guest.finder, 240):
         raise Unmeasured("the Finder never came up")
     time.sleep(6)                           # late windows restored by the Finder
+    expect("no window is open at the start", lambda: guest.front_is("Desktop"))
 
     menu("Apple", "Control Panels", step="menu")
     expect("menu opened a folder", lambda: guest.front_is("Control Panels"))
@@ -206,8 +233,9 @@ def journey(mcp: Mcp, guest: Guest, volume: str, name: str, text: str) -> None:
     mcp.do("type_text", text=text)
     menu("File", "Save As…")
     expect("Save dialog opened", lambda: guest.button("Save"))
-    mcp.do("click_control", title="Desktop")
-    time.sleep(1)
+    if guest.button("Desktop"):             # dimmed when the dialog is already there
+        mcp.do("click_control", title="Desktop")
+        time.sleep(1)
     mcp.do("type_text", text=name)
     expect("name typed", lambda: any(i.type == "editText" and i.text == name for i in guest.items()))
     mcp.do("click_control", title="Save", step="save")
@@ -227,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     work = Path(tempfile.mkdtemp(prefix="mcp-live-")).resolve()
     (work / "ui").mkdir()
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.default_int_handler)
     print(f"work: {work}", flush=True)
     name, text = f"mcp {secrets.token_hex(4)}", f"typed through MCP {secrets.token_hex(8)}"
     disk, mcp = work / "system.dsk", None
@@ -251,7 +281,9 @@ def main(argv: list[str] | None = None) -> int:
         verdict, reason = "PASS", "every action had its effect"
     except Failed as exc:
         verdict, reason = "FAIL", str(exc)
-    except (Unmeasured, OSError, RuntimeError, ValueError) as exc:
+        if args.drop and not (mcp and mcp.dropped):
+            verdict, reason = "UNMEASURED", f"stopped before the dropped step: {exc}"
+    except (Exception, KeyboardInterrupt) as exc:
         verdict, reason = "UNMEASURED", f"{type(exc).__name__}: {exc}"
     finally:
         if mcp is not None and mcp.server.returncode is None:

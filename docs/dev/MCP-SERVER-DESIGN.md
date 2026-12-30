@@ -183,7 +183,7 @@ The harness and MCP share a decision when both need the same answer. Everything 
 | `driver.py`, `failure_bundle.py`, `guards.py` | Tests only | Evidence and failure reports. |
 | `finder.py` | Tests only | It types to select and presses Command-O. MCP asks the Guest Agent instead, which needs no selection. |
 | `file_dialog.py` | Tests only | MCP works the same dialogs with its general tools, see below. The module mostly holds timing and evidence rules. |
-| `guest-ui-snapshot.ts` (packaged-app test) | Tests only | A small second copy of the Finder focus check. It exists to inject bad snapshots and prove the check refuses them. It calls Python to validate who owns the screen. |
+| `guest-ui-snapshot.ts` (packaged-app test) | Tests only | A small second copy of the Finder focus check. It guards that test's own Finder opens, and takes injected bad snapshots to prove it refuses them. It calls Python to validate who owns the screen. |
 
 Consent, audit, redaction and pausing for the user stay in `mcp/`, above the shared code. Tests never go through them, and the shared code cannot skip them because it does no I/O.
 
@@ -199,7 +199,7 @@ No tool is specific to the Finder or to file dialogs. Checked live on Mac OS 9.2
 - **Open:** choose Open, `type_text` the name, `click_control` `Open`, then `wait_for` the window.
 - **Unsaved changes:** `click_control` `Don’t Save`, with the curly apostrophe that the snapshot shows.
 
-A window with more controls than the engine lists (255), or with one it cannot read, has `itemsIncomplete: true` in its snapshot. `click_control` and `select_popup` refuse there, because the name could also belong to a control that is missing from the list.
+When the engine stops reading a window's controls early, at its limit of 255 or at a broken list, the snapshot has `itemsIncomplete: true`. `click_control` and `select_popup` refuse there, because the name could also belong to a control that is missing from the list.
 
 ### Waits and verified gestures
 
