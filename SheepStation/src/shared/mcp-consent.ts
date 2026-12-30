@@ -10,6 +10,7 @@ export const MCP_CONSENT_CAPABILITY_LABELS: Record<string, string> = {
   share_screen: "Share screen content",
   control_input: "Control keyboard and mouse",
   agent_verbs: "Run Guest Agent actions",
+  read_files: "Read files in Mac OS 9",
   lifecycle: "Control Mac lifecycle",
 };
 
@@ -70,8 +71,10 @@ export function renderConsentPromptBody(prompt: PendingConsentPrompt): string {
       <div class="modal-panel__actions mcp-consent-dialog__actions">
         <button type="button" class="btn btn-secondary" data-consent-decision="deny">Deny</button>
         <button type="button" class="btn btn-secondary" data-consent-decision="deny_session">Deny for This Session</button>
-        <button type="button" class="btn btn-secondary" data-consent-decision="allow_session">Allow This Session</button>
-        <button type="button" class="btn btn-primary" data-consent-decision="allow_always">Always Allow</button>
+        ${prompt.sessionOnly
+          ? `<button type="button" class="btn btn-primary" data-consent-decision="allow_session">Allow This Session</button>`
+          : `<button type="button" class="btn btn-secondary" data-consent-decision="allow_session">Allow This Session</button>
+        <button type="button" class="btn btn-primary" data-consent-decision="allow_always">Always Allow</button>`}
       </div>
     </div>`;
 }

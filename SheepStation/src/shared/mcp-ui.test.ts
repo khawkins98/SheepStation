@@ -61,6 +61,7 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
       title: '"Claude Desktop" wants to share screen content on "Mac OS 9.2.2"',
       body: "This lets Claude Desktop capture images of what is currently on Mac OS 9.2.2's screen.",
       createdAtMs: 1234,
+      sessionOnly: false,
     };
     const html = renderConsentPromptBody(prompt);
     expect(html).toContain('id="mcp-consent-desc"');
@@ -69,6 +70,12 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(html).toContain('data-consent-decision="deny_session"');
     expect(html).toContain('data-consent-decision="allow_session"');
     expect(html).toContain('data-consent-decision="allow_always"');
+
+    const reading = renderConsentPromptBody({ ...prompt, capability: "read_files", sessionOnly: true });
+    expect(reading).toContain("Read files in Mac OS 9");
+    expect(reading).toContain('data-consent-decision="deny_session"');
+    expect(reading).toContain('data-consent-decision="allow_session"');
+    expect(reading).not.toContain("allow_always");
   });
 
   it("renders accessible active-control banner for active and paused leases", () => {
@@ -222,6 +229,7 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
       title: "Expired prompt",
       body: "Already expired",
       createdAtMs: 0,
+      sessionOnly: false,
     };
     await expect(promptUserForConsent(prompt, controller.signal)).resolves.toBeNull();
   });

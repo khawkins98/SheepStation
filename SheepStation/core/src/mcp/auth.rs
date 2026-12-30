@@ -83,7 +83,15 @@ impl ClientStore {
             if parsed.schema != 1 {
                 return Err(format!("Unsupported MCP clients schema {}", parsed.schema));
             }
-            parsed.clients
+            let mut clients = parsed.clients;
+            // This app never saves these. If the file has one, it was edited, so it gives nothing.
+            for client in &mut clients {
+                for set in client.grants.values_mut() {
+                    set.retain(|cap| !cap.session_only());
+                }
+                client.grants.retain(|_, set| !set.is_empty());
+            }
+            clients
         } else {
             Vec::new()
         };
@@ -351,6 +359,9 @@ impl ClientStore {
         let key = (client_id.to_string(), vm_id.to_string());
         let cd_key = (client_id.to_string(), vm_id.to_string(), capability);
         match decision {
+            ConsentDecision::AllowAlways if capability.session_only() => {
+                return Err(crate::mcp::consent::session_only_error(capability));
+            }
             ConsentDecision::AllowAlways => {
                 if let Some(client) = guard.clients.iter_mut().find(|c| c.client_id == client_id) {
                     client
@@ -537,6 +548,37 @@ mod tests {
 
         assert!(store.revoke_client(&rec.client_id).unwrap());
         assert!(store.authenticate(&rotated).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_only_permission_is_never_saved_or_loaded() {
+        let dir = std::env::temp_dir().join(format!("ss-mcp-session-only-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = ClientStore::open(&dir).unwrap();
+        let (rec, _) = store.pair_client("Client").unwrap();
+        let allowed = |store: &ClientStore, cap| store.check_grant(&rec.client_id, "mac1", cap);
+        let (read, agent) = (McpCapability::ReadFiles, McpCapability::AgentVerbs);
+
+        // Always Allow for the agent does not cover reading, and reading cannot have its own.
+        store.record_decision(&rec.client_id, "mac1", agent, ConsentDecision::AllowAlways).unwrap();
+        assert_eq!(allowed(&store, read), GrantStatus::PromptRequired);
+        assert!(store.record_decision(&rec.client_id, "mac1", read, ConsentDecision::AllowAlways).is_err());
+        assert_eq!(allowed(&store, read), GrantStatus::PromptRequired);
+
+        store.record_decision(&rec.client_id, "mac1", read, ConsentDecision::AllowSession).unwrap();
+        store.record_decision(&rec.client_id, "mac1", agent, ConsentDecision::AllowAlways).unwrap();
+        assert_eq!(allowed(&store, read), GrantStatus::Allowed);
+        let path = dir.join(CLIENTS_FILE_NAME);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("agent_verbs") && !saved.contains("read_files"), "{saved}");
+        assert_eq!(allowed(&ClientStore::open(&dir).unwrap(), read), GrantStatus::PromptRequired);
+
+        // Written in by hand: ignored, and the client keeps its other grants.
+        fs::write(&path, saved.replace("\"agent_verbs\"", "\"agent_verbs\", \"read_files\"")).unwrap();
+        let edited = ClientStore::open(&dir).unwrap();
+        assert_eq!(allowed(&edited, read), GrantStatus::PromptRequired);
+        assert_eq!(allowed(&edited, agent), GrantStatus::Allowed);
         let _ = fs::remove_dir_all(&dir);
     }
 

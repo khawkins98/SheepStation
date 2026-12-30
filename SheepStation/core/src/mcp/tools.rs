@@ -1216,7 +1216,10 @@ fn ensure_consent(
 
 /// Capabilities that send input or act through the guest, and so give way to the user's own.
 fn yields_to_user_input(capability: McpCapability) -> bool {
-    matches!(capability, McpCapability::ControlInput | McpCapability::AgentVerbs)
+    matches!(
+        capability,
+        McpCapability::ControlInput | McpCapability::AgentVerbs | McpCapability::ReadFiles
+    )
 }
 
 /// The user's own input holds back input and agent tools. Pause and Stop Control hold back
@@ -1227,7 +1230,7 @@ pub(super) fn check_not_paused(
     capability: McpCapability,
 ) -> Result<(), ToolError> {
     let reason = match capability {
-        McpCapability::ControlInput | McpCapability::AgentVerbs => {
+        McpCapability::ControlInput | McpCapability::AgentVerbs | McpCapability::ReadFiles => {
             services.control.pause_reason(vm_id)
         }
         McpCapability::ShareScreen | McpCapability::Lifecycle => {

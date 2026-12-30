@@ -509,11 +509,13 @@ mod codegen {
             | McpCapability::ShareScreen
             | McpCapability::ControlInput
             | McpCapability::AgentVerbs
+            | McpCapability::ReadFiles
             | McpCapability::Lifecycle => {}
         }
         let PendingConsentPrompt {
             request_id: _, client_id: _, client_name: _, vm_id: _, vm_name: _,
             capability: _, capability_label: _, title: _, body: _, created_at_ms: _,
+            session_only: _,
         } = mcp_prompt;
         let McpControlStatus {
             vm_id: _, active: _, client_id: _, client_name: _, paused_by_user: _,
@@ -1668,6 +1670,7 @@ export type McpCapability =
   | "share_screen"
   | "control_input"
   | "agent_verbs"
+  | "read_files"
   | "lifecycle";
 
 export interface McpEndpointInfo {
@@ -1724,6 +1727,7 @@ export interface PendingConsentPrompt {
   title: string;
   body: string;
   createdAtMs: number;
+  sessionOnly: boolean;
 }
 
 export interface McpControlStatus {

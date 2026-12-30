@@ -5097,7 +5097,7 @@ mod tests {
             let (rec, token) = rt.clients.pair_client("Client").unwrap();
             for cap in McpCapability::ALL {
                 rt.clients.record_decision(&rec.client_id, "mac-1", cap,
-                    ConsentDecision::AllowAlways).unwrap();
+                    ConsentDecision::AllowSession).unwrap();
             }
             let (hook_rt, hook_id) = (rt.clone(), rec.client_id.clone());
             let revoke = move |cap| {
@@ -5345,7 +5345,7 @@ mod tests {
         let (rec, token) = rt.clients.pair_client("Late").unwrap();
         for cap in McpCapability::ALL {
             rt.clients.record_decision(&rec.client_id, "mac-1", cap,
-                ConsentDecision::AllowAlways).unwrap();
+                ConsentDecision::AllowSession).unwrap();
         }
         {
             let mut vms = backend.vms.lock().unwrap();
@@ -5413,7 +5413,7 @@ mod tests {
         let (rec, token) = rt.clients.pair_client("Held").unwrap();
         for cap in McpCapability::ALL {
             rt.clients.record_decision(&rec.client_id, "mac-1", cap,
-                ConsentDecision::AllowAlways).unwrap();
+                ConsentDecision::AllowSession).unwrap();
         }
         let mut stream = connect_and_authenticate(&dir, &token).unwrap();
         let mut code = |tool: &str, args: &Value| {
