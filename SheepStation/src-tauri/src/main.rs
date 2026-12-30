@@ -87,6 +87,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::staging::decline_software_update_offer,
             commands::lifecycle::get_vm_launch_times,
             commands::lifecycle::get_machine_type_status,
+            commands::lifecycle::get_machine_capability_status,
             commands::lifecycle::get_ram_policy,
             commands::lifecycle::get_system_architecture_policy,
             commands::lifecycle::get_vm_policies,

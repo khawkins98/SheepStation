@@ -1427,6 +1427,9 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	    : Sha256Hex(ROMBaseHost, ROM_SIZE);
 	m.rom_version = ActiveRomVersionString();
 	m.machine_form_factor = ActiveMachineFormFactor();
+	if (MachineCapabilityIsEnhanced()) {
+		m.machine_capability = "enhanced";
+	}
 	m.pvr = PVR;
 	const std::string active_graphics_adapter = ActiveRuntimeGraphicsAdapter();
 	if (active_graphics_adapter == "sheepstation") {
@@ -1873,6 +1876,7 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 	    : Sha256Hex(ROMBaseHost, ROM_SIZE);
 	expected.rom_version = ActiveRomVersionString();
 	expected.machine_form_factor = ActiveMachineFormFactor();
+	expected.machine_capability = MachineCapabilityName(CurrentMachineCapability());
 	expected.pvr = PVR;
 	expected.ram_size_bytes = RAMSize;
 	expected.ram_offset = RAMBase;

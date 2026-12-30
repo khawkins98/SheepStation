@@ -568,6 +568,18 @@ fn copy_spare_bundle_dir_inner(src: &Path, dst: &Path, bundle_root: bool) -> Res
     Ok(())
 }
 
+fn set_single_pref(pf: &mut crate::prefs::PrefsFile, key: &str, value: &str) {
+    pf.remove_all(key);
+    pf.set(key, value);
+}
+
+fn pref_is_off(val: &str) -> bool {
+    matches!(
+        val.trim().to_ascii_lowercase().as_str(),
+        "off" | "false" | "0" | "no"
+    )
+}
+
 /// Strip all host capability grants, network access, host shares, clipboard,
 /// redirects, and host service preferences from a Spare Mac's `prefs` file.
 pub fn strip_spare_prefs(
@@ -577,11 +589,11 @@ pub fn strip_spare_prefs(
     is_native_separate_newworld: bool,
     transport: ConsoleTransport,
 ) {
-    pf.set("title", &display_title(spare_name));
+    set_single_pref(pf, "title", &display_title(spare_name));
     if machine_target == "newworld" {
         normalize_newworld_prefs(pf);
         if is_native_separate_newworld {
-            pf.set("nocdrom", "true");
+            set_single_pref(pf, "nocdrom", "true");
         }
     }
     apply_console_transport_prefs(pf, transport);
@@ -595,54 +607,60 @@ pub fn strip_spare_prefs(
 
     // Networking, SheepSSL, and host-port printer.
     // Set explicit empty `ether` so `normalize_newworld_prefs` never backfills `slirp`.
-    pf.remove_all("ether");
-    pf.set("ether", "");
-    pf.set("nonet", "true");
+    set_single_pref(pf, "ether", "");
+    set_single_pref(pf, "nonet", "true");
     pf.remove_all("ethernet_adapter");
     pf.remove_all("sheepssl");
     pf.remove_all("sheepssl_simplify");
-    pf.set("printer", "off");
+    set_single_pref(pf, "printer", "off");
     pf.remove_all("printer_dir");
 
     // Redirects & serial ports
     pf.remove_all("redir");
-    pf.set("seriala", "/dev/null");
-    pf.set("serialb", "/dev/null");
+    set_single_pref(pf, "seriala", "/dev/null");
+    set_single_pref(pf, "serialb", "/dev/null");
 
     // Host clipboard & Shared Folders (must be explicit false so SheepShaver never defaults to "/")
-    pf.set("noclipboard", "true");
-    pf.set("extfs", "false");
+    set_single_pref(pf, "noclipboard", "true");
+    set_single_pref(pf, "extfs", "false");
     pf.remove_all("extfs_root");
 
     // Inherited host services & Seamless Desktop window sharing
-    pf.set("hybrid", "false");
-    pf.set("webview", "false");
+    set_single_pref(pf, "hybrid", "false");
+    set_single_pref(pf, "webview", "false");
     pf.remove_all("webview_profile");
-    pf.set("seamless", "false");
+    set_single_pref(pf, "seamless", "false");
 }
 
 fn verify_spare_prefs_isolated(pf: &crate::prefs::PrefsFile) -> Result<(), String> {
-    if pf.get_bool("camera") == Some(true) || pf.get("cameradevice").is_some_and(|v| !v.is_empty()) {
+    if pf.get_all("camera").iter().any(|v| !pref_is_off(v))
+        || pf.get_all("cameradevice").iter().any(|v| !v.trim().is_empty())
+    {
         return Err("Spare Mac refused: camera must be disabled.".into());
     }
-    if pf.get_bool("soundin") == Some(true)
-        || pf.get("soundindevice").is_some_and(|v| !v.is_empty())
+    if pf.get_all("soundin").iter().any(|v| !pref_is_off(v))
+        || pf.get_all("soundindevice").iter().any(|v| !v.trim().is_empty())
+        || pf.get_all("soundingain").iter().any(|v| !v.trim().is_empty())
     {
         return Err("Spare Mac refused: microphone must be disabled.".into());
     }
-    if pf.get_bool("nonet") != Some(true)
+    let nonet = pf.get_all("nonet");
+    if nonet.len() != 1
+        || nonet[0].trim().to_ascii_lowercase() != "true"
         || pf.get_all("ether").iter().any(|v| !v.trim().is_empty())
-        || pf.get("ethernet_adapter").is_some_and(|v| !v.trim().is_empty())
+        || pf.get_all("ethernet_adapter").iter().any(|v| !v.trim().is_empty())
     {
         return Err("Spare Mac refused: networking must be disabled.".into());
     }
-    if pf.get("sheepssl").is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"))
-        || pf.get("sheepssl_simplify").is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"))
+    if pf.get_all("sheepssl").iter().any(|v| !pref_is_off(v))
+        || pf.get_all("sheepssl_simplify").iter().any(|v| !pref_is_off(v))
     {
         return Err("Spare Mac refused: SheepSSL must be disabled.".into());
     }
-    if pf.get("printer").map(|v| v.to_ascii_lowercase()).as_deref() != Some("off")
-        || pf.get("printer_dir").is_some_and(|v| !v.trim().is_empty())
+    let printer = pf.get_all("printer");
+    if printer.len() != 1
+        || printer[0].trim().to_ascii_lowercase() != "off"
+        || pf.get_all("printer_dir").iter().any(|v| !v.trim().is_empty())
     {
         return Err("Spare Mac refused: host printer integration must be disabled.".into());
     }
@@ -650,27 +668,31 @@ fn verify_spare_prefs_isolated(pf: &crate::prefs::PrefsFile) -> Result<(), Strin
         return Err("Spare Mac refused: network redirects must be disabled.".into());
     }
     for key in ["seriala", "serialb"] {
-        if let Some(val) = pf.get(key) {
+        for val in pf.get_all(key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() && trimmed != "/dev/null" {
                 return Err(format!("Spare Mac refused: serial redirect '{key}' must be disabled."));
             }
         }
     }
-    if pf.get_bool("noclipboard") != Some(true) {
+    let noclipboard = pf.get_all("noclipboard");
+    if noclipboard.len() != 1 || noclipboard[0].trim().to_ascii_lowercase() != "true" {
         return Err("Spare Mac refused: clipboard sharing must be disabled.".into());
     }
     let extfs = pf.get_all("extfs");
-    if extfs.len() != 1 || extfs[0] != "false" || !pf.get_all("extfs_root").is_empty() {
+    if extfs.len() != 1
+        || extfs[0].trim().to_ascii_lowercase() != "false"
+        || !pf.get_all("extfs_root").is_empty()
+    {
         return Err("Spare Mac refused: shared folders must be disabled.".into());
     }
-    if pf.get_bool("hybrid") == Some(true)
-        || pf.get_bool("webview") == Some(true)
-        || pf.get("webview_profile").is_some_and(|v| !v.is_empty())
+    if pf.get_all("hybrid").iter().any(|v| !pref_is_off(v))
+        || pf.get_all("webview").iter().any(|v| !pref_is_off(v))
+        || pf.get_all("webview_profile").iter().any(|v| !v.trim().is_empty())
     {
         return Err("Spare Mac refused: host service bridges must be disabled.".into());
     }
-    if pf.get_bool("seamless") == Some(true) {
+    if pf.get_all("seamless").iter().any(|v| !pref_is_off(v)) {
         return Err("Spare Mac refused: seamless mode must be disabled.".into());
     }
     Ok(())
@@ -737,6 +759,9 @@ fn verify_spare_isolation(
 ) -> Result<(), String> {
     verify_spare_profile_capabilities_disabled(profile)?;
     verify_spare_prefs_isolated(pf)?;
+    if pf.get(crate::machine_capability::PREF_KEY) != crate::machine_capability::pref_value(profile) {
+        return Err("Spare Mac refused: machine_capability preference drifted from profile.".into());
+    }
 
     let bundle_canon = bundle_dir.canonicalize().map_err(|e| {
         format!(
@@ -1003,7 +1028,17 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         source.is_native_separate_newworld(),
         spare_transport,
     );
+    if source.machine_target == "newworld" {
+        crate::system_architecture::apply_pref(&mut pf, &source);
+        crate::machine_capability::apply_pref(&mut pf, &source);
+    } else {
+        pf.remove_all(crate::machine_capability::PREF_KEY);
+    }
     crate::prefs::save_prefs(&prefs_path, &pf)?;
+
+    let spare_machine_capability = (crate::machine_capability::effective(&source)
+        == crate::machine_capability::ENHANCED)
+        .then(|| crate::machine_capability::ENHANCED.to_string());
 
     let spare_installed = if copy_device.is_some() {
         source.guest_tools_installed.as_ref().and_then(|g| {
@@ -1022,12 +1057,17 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         source.guest_tools_installed.clone()
     };
 
+    let spare_media_rom = source.media_rom.map(|mut mr| {
+        mr.source_path = mr.source_path.replace(&source_dir_str, &dest_dir_str);
+        mr
+    });
+
     let new_profile = VmProfile {
         id: new_id,
         name: spare_name,
         rom_path: source.rom_path,
         rom_override: source.rom_override,
-        media_rom: source.media_rom,
+        media_rom: spare_media_rom,
         ram_mb: source.ram_mb,
         disk_paths: new_disk_paths,
         cd_path: new_cd_path,
@@ -1056,6 +1096,7 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         guest_virtual_memory: source.guest_virtual_memory,
         system_architecture: source.system_architecture,
         machine_type: source.machine_type,
+        machine_capability: spare_machine_capability,
         newclassic_snapshot: None,
         description: source.description,
         created_at: Some(now_timestamp()),

@@ -1588,6 +1588,19 @@ class RpcConsole:
             if step_delay and idx < steps:
                 time.sleep(step_delay)
 
+    def _drag_from_title(
+        self, title_x: int, title_y: int, x: int, y: int, *, step_delay: float = 0.01
+    ) -> None:
+        """Drag from a menu title to a point in its menu: straight down, then across.
+
+        A diagonal path to one of the top rows runs along the menu bar. It crosses the next
+        title, opens that menu, and the release then chooses from the wrong menu.
+        """
+        if x != title_x and y != title_y:
+            self._drag_to(title_x, title_y, title_x, y, step_delay=step_delay)
+            title_y = y
+        self._drag_to(title_x, title_y, x, y, step_delay=step_delay)
+
     def click(self, x: int, y: int, settle: float = 0.2) -> None:
         self.pointer_move(x, y)
         if settle:
@@ -1801,7 +1814,7 @@ class RpcConsole:
         try:
             if settle:
                 time.sleep(settle)
-            self._drag_to(
+            self._drag_from_title(
                 menu_x,
                 menu_y,
                 item_x,
@@ -1862,7 +1875,7 @@ class RpcConsole:
                 raise ValueError("held-menu review returned an empty target")
             item_x, item_y = (left + right) // 2, (top + bottom) // 2
             self.canvas_point(item_x, item_y)
-            self._drag_to(
+            self._drag_from_title(
                 origin_x,
                 origin_y,
                 item_x,
@@ -1908,7 +1921,7 @@ class RpcConsole:
         try:
             if settle:
                 time.sleep(settle)
-            self._drag_to(
+            self._drag_from_title(
                 menu_x,
                 menu_y,
                 item_x,
@@ -1949,7 +1962,8 @@ class RpcConsole:
                 time.sleep(settle)
             cur_x, cur_y = menu_x, menu_y
             for gx, gy in guest_points:
-                self._drag_to(
+                drag = self._drag_from_title if (cur_x, cur_y) == (menu_x, menu_y) else self._drag_to
+                drag(
                     cur_x,
                     cur_y,
                     gx,

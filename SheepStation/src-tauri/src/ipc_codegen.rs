@@ -32,6 +32,7 @@ mod codegen {
         guest_services::{Disc as GuestServiceDisc, Status as GuestServicesStatus, UpdateSource as GuestUpdateSource},
         guest_tools::{ComponentStatus, GuestToolsStatus, InstalledGuestTools, SeenGuestTools},
         mac_pointer::MacPointerOpenResult,
+        machine_capability::MachineCapabilityStatus,
         media_devices::{HostMediaDevice, HostMediaDevicesSnapshot},
         media_health::{
             MediaHealthIssue, MediaHealthIssueKind, MediaHealthStatus, MediaHealthSummary,
@@ -99,6 +100,7 @@ mod codegen {
         rom_info: RomInfo,
         classic_entry: ClassicSoftwareEntry,
         machine_type: MachineTypeStatus,
+        machine_capability: MachineCapabilityStatus,
         snap_summary: SnapshotSummary,
         affected_snaps: AffectedVmSnapshots,
         update_impact: UpdateSnapshotImpact,
@@ -199,7 +201,7 @@ mod codegen {
             graphics_adapter_screens: _, seamless: _, microphone_enabled: _, microphone_device: _,
             camera_enabled: _, camera_device: _, allow_mcp_automation: _, host_3d_backend: _, disk_transfer_mode: _,
             auto_confirm_repair: _, printer_open_preview: _, guest_virtual_memory: _,
-            system_architecture: _, machine_type: _, newclassic_snapshot: _, description: _,
+            system_architecture: _, machine_type: _, machine_capability: _, newclassic_snapshot: _, description: _,
             created_at: _, last_booted: _, last_modified: _, installer_partition: _,
             installed_partition: _, active_boot_partition: _, storage_topology: _,
             installer_media: _, system_disk: _, runtime_optical_media: _, exchange_disk: _,
@@ -273,10 +275,14 @@ mod codegen {
             configured: _, effective_next_start: _, running_as: _,
             host_has_internal_battery: _,
         } = machine_type;
+        let MachineCapabilityStatus {
+            configured: _, effective_next_start: _, running_as: _,
+            supported: _, unavailable_reason: _,
+        } = machine_capability;
         let SnapshotSummary {
             id: _, name: _, path: _, snapshot_uuid: _, snapshot_digest: _,
             created_unix_ms: _, ram_size_bytes: _, rom_version: _, profile: _,
-            machine_form_factor: _, clock_policy_mode: _, mac_address: _, disk_count: _,
+            machine_form_factor: _, machine_capability: _, clock_policy_mode: _, mac_address: _, disk_count: _,
             writable_disk_count: _, graphics_adapter: _, graphics_capability_version: _,
         } = snap_summary;
         let AffectedVmSnapshots {
@@ -549,6 +555,7 @@ mod codegen {
         CommandDef { name: "decline_software_update_offer", args_ts: "{ id: string }", result_ts: "ScheduleReceipt" },
         CommandDef { name: "get_vm_launch_times", args_ts: "void", result_ts: "Record<string, VmLaunchInfo>" },
         CommandDef { name: "get_machine_type_status", args_ts: "{ id: string }", result_ts: "MachineTypeStatus" },
+        CommandDef { name: "get_machine_capability_status", args_ts: "{ id: string }", result_ts: "MachineCapabilityStatus" },
         CommandDef { name: "get_guest_vm_runtime_status", args_ts: "{ id: string }", result_ts: "GuestVmRuntimeStatus | null" },
         CommandDef { name: "get_launch_queue_state", args_ts: "{ id: string }", result_ts: "LaunchQueueState | null" },
         CommandDef { name: "get_shutdown_watch", args_ts: "{ id: string }", result_ts: "ShutdownWatchView | null" },
@@ -949,6 +956,7 @@ export interface VmProfile {
   hosted_opengl?: boolean;
   system_architecture?: "newclassic" | null;
   machine_type?: "auto" | "laptop" | "desktop" | null;
+  machine_capability?: "enhanced" | null;
   newclassic_snapshot?: NewClassicSnapshot | null;
   native_nvram_device?: string | null;
   native_nvram_disabled?: boolean | null;
@@ -1174,6 +1182,14 @@ export interface MachineTypeStatus {
   hostHasInternalBattery: boolean;
 }
 
+export interface MachineCapabilityStatus {
+  configured: "faithful" | "enhanced";
+  effectiveNextStart: "faithful" | "enhanced";
+  runningAs?: "faithful" | "enhanced" | null;
+  supported: boolean;
+  unavailableReason?: string | null;
+}
+
 export interface SnapshotSummary {
   id: string;
   name?: string | null;
@@ -1185,6 +1201,7 @@ export interface SnapshotSummary {
   romVersion: string;
   profile: string;
   machineFormFactor: string;
+  machineCapability?: "faithful" | "enhanced" | null;
   clockPolicyMode: string;
   macAddress: string;
   diskCount: number;

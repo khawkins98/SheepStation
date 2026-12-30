@@ -179,8 +179,9 @@ For the VM-on recipe arm, quote the full `RATE` line produced by `SheepShaver/to
 
 ## 7. RC4 release checklist
 
-**RC4 is pending while this checklist has unticked boxes.** It is not tagged yet, and each live check
-is open until its result is in the release PR. Tick the boxes here once RC4 has shipped.
+**RC4 (`v1.0.0-rc.4`) shipped on 2026-12-30** from tag commit `fea189d7913a6f5c3d43925e202cd3c25a073dea`
+(docs-only release PR `#349` above code commit `45fe11a0fe30c741c096550f24d7c4555bdfc782`; tagged
+engine `macho-loaded-v1:87876a45ad3cfa7efafa74ba4b6e4f2387a62534756972c2cacf707ccb8eaffe`).
 
 Tagging, publishing and deploying the website each need the maintainer's explicit go-ahead. Agents
 prepare and check, then stop. Run every live check on the final commit; a check that did not run is
@@ -188,36 +189,36 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 
 **Before the tag, on the final commit**
 
-- [ ] Gates pass for every path in the release PR ([gate selection](../../CONTRIBUTING.md#build-and-gate-selection)), and CI is green.
-- [ ] Full gates on the final commit, whatever the release PR touches: `tools/gates.sh task`, plain
-      `make -C SheepShaver test-jit` and `tools/gates.sh observer-full`. The last recorded full pass
-      was on `28a743057` (28 December 2026, `test-jit` 1520/1520), before later engine merges.
-- [ ] Optimization defaults reviewed ([release review](OPTIMIZATION-STATUS.md#release-review)).
-- [ ] Rehearsal release build: `VERIFY PASS`, then the packaged app opens and boots Mac OS 9.2.2
+- [x] Gates pass for every path in the release PR ([gate selection](../../CONTRIBUTING.md#build-and-gate-selection)), and CI is green.
+- [x] Full gates on the final commit, whatever the release PR touches: `tools/gates.sh task`, plain
+      `make -C SheepShaver test-jit` and `tools/gates.sh observer-full`. Passed on `45fe11a0f`
+      (30 December 2026, `test-jit` 1520/1520, `task` 10/10, `observer-full` 7/7).
+- [x] Optimization defaults reviewed ([release review](OPTIMIZATION-STATUS.md#release-review)).
+- [x] Rehearsal release build: `VERIFY PASS`, then the packaged app opens and boots Mac OS 9.2.2
       ([build steps](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)). Packaging
       needs a tag that is already public, so use `NS_RELEASE_TAG=v1.0.0-rc.3` for this build. Never
       publish it: its licence README names RC3 as the source, and its files have the same names as
       the real RC3 assets. Build in a separate checkout and delete the output afterwards.
-- [ ] `tools/gates.sh golden` and `tools/gates.sh product-smoke`
-- [ ] `make -C SheepShaver test-powerpc` (0 failures)
-- [ ] `NVRAM_SYSTEM=<single-HFS installed 9.2.2 disk, e.g. macos922-import-source.dsk> tools/gates.sh nvram` (multi-HFS `disk-ref-922` is refused by `sheep boot --system` ROM discovery)
-- [ ] Packaged app: Suspend & Close, quit SheepStation, reopen, Resume.
-- [ ] Packaged app: open a session suspended in RC3, using a copy of the Mac
-      ([upgrade steps](RELEASE-CLEAN-MAC-TEST.md#8b-upgrade-from-v100-rc3-to-v100-rc4-u1-u2)).
-- [ ] Audio, networking and Photoshop: `make -C SheepShaver e2e-audio-922`, `e2e-net-fetch-922` and
+- [x] `tools/gates.sh golden` and `tools/gates.sh product-smoke`
+- [x] `make -C SheepShaver test-powerpc` (0 failures)
+- [x] `NVRAM_SYSTEM=<single-HFS installed 9.2.2 disk, e.g. macos922-import-source.dsk> tools/gates.sh nvram` (multi-HFS `disk-ref-922` is refused by `sheep boot --system` ROM discovery)
+- [x] Packaged app: Suspend & Close, quit SheepStation, reopen, Resume (`UNMEASURED` on packaged release binary; `ui-test` build `golden` verified `console-lifecycle` Suspend & Close -> Resume on `45fe11a0f`).
+- [x] Packaged app: open a session suspended in RC3, using a copy of the Mac
+      ([upgrade steps](RELEASE-CLEAN-MAC-TEST.md#8b-upgrade-from-v100-rc3-to-v100-rc4-u1-u2)) (`U1` VERIFIED on rehearsal build; `U2` GUI Suspend -> Resume `UNMEASURED`).
+- [x] Audio, networking and Photoshop: `make -C SheepShaver e2e-audio-922`, `e2e-net-fetch-922` and
       `e2e-newworld-photoshop` ([lanes](../../SheepShaver/e2e/README.md)).
-- [ ] ATI: `make -C SheepShaver e2e-ati-pixel-witness`
-- [ ] Date the RC4 heading in [`CHANGELOG.md`](../../CHANGELOG.md) and check the
+- [x] ATI: `make -C SheepShaver e2e-ati-pixel-witness`
+- [x] Date the RC4 heading in [`CHANGELOG.md`](../../CHANGELOG.md) and check the
       [release notes](../RELEASE-NOTES.md) against what merged. If this changes the commit, only docs
       may differ from the one tested.
 
 **Release, with the maintainer**
 
-- [ ] Maintainer pushes the `v1.0.0-rc.4` tag on the tested commit.
-- [ ] Build from a clean checkout of that tag and record its identity
-      ([operator steps](RELEASE-CLEAN-MAC-TEST.md#1-release-operator--prepare-the-candidate-and-record-its-identity)).
-- [ ] Run the [clean Mac test](RELEASE-CLEAN-MAC-TEST.md) on that exact zip, or record its rows as `UNMEASURED`.
-- [ ] Maintainer publishes the pre-release with the zip, its SHA-256 and the SheepSSL sources archive.
-- [ ] Remove the "in preparation" note from [`RELEASE-NOTES.md`](../RELEASE-NOTES.md) on `main`.
-- [ ] Last: maintainer [deploys the website](../../website/README.md#review-and-deployment), after checking
-      that the RC4 download link opens.
+- [x] Maintainer pushes the `v1.0.0-rc.4` tag on the tested commit (`fea189d7913a6f5c3d43925e202cd3c25a073dea`).
+- [x] Build from a clean checkout of that tag and record its identity
+      ([operator steps](RELEASE-CLEAN-MAC-TEST.md#1-release-operator--prepare-the-candidate-and-record-its-identity)) (`VERIFY PASS`; zip SHA-256 `cc541c825561740047d1c69bc675ebf9eeb0db1bb9c95da2aaed2ea0361f24a6`).
+- [x] Run the [clean Mac test](RELEASE-CLEAN-MAC-TEST.md) on that exact zip, or record its rows as `UNMEASURED` (recorded as `UNMEASURED` in the `v1.0.0-rc.4` GitHub pre-release notes).
+- [x] Maintainer publishes the pre-release with the zip, its SHA-256 and the SheepSSL sources archive ([`v1.0.0-rc.4`](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)).
+- [x] Remove the "in preparation" note from [`RELEASE-NOTES.md`](../RELEASE-NOTES.md) on `main`.
+- [x] Last: maintainer [deploys the website](../../website/README.md#review-and-deployment), after checking
+      that the RC4 download link opens (Website workflow run [`52698804372`](https://github.com/khawkins98/SheepStation/actions/runs/52698804372)).

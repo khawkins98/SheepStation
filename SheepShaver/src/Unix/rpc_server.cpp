@@ -1103,6 +1103,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	         "ati_hostdata_default_bytes_changed=%llu "
 	         "ati_hostdata_default_mismatched_bytes=%llu "
 	         "ready=%s "
+	         "machine_capability=%s "
 	         "cpu_pct=%d",
 	         blocks, pool_size, cache_used/1024, cache_total/1024,
 	         (unsigned long long)requested_epoch,
@@ -1126,6 +1127,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	         (unsigned long long)ati_hostdata.bytes_changed,
 	         (unsigned long long)ati_hostdata.mismatched_bytes,
 	         ns_rpc_guest_ready.load(std::memory_order_acquire) ? "true" : "false",
+	         MachineCapabilityName(CurrentMachineCapability()),
 	         cpu_pct);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 #else
@@ -1133,7 +1135,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	snprintf(buf, sizeof buf,
 	         "no-jit system_reads=%llu system_writes=%llu exchange_reads=%llu "
 	         "exchange_writes=%llu optical_reads=%llu guest_ejects=%llu "
-	         "present_frames=%llu ready=%s cpu_pct=%d",
+	         "present_frames=%llu ready=%s machine_capability=%s cpu_pct=%d",
 	         (unsigned long long)console_stats.system_reads,
 	         (unsigned long long)console_stats.system_writes,
 	         (unsigned long long)console_stats.exchange_reads,
@@ -1142,6 +1144,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	         (unsigned long long)guest_ejects,
 	         (unsigned long long)present_frames,
 	         ns_rpc_guest_ready.load(std::memory_order_acquire) ? "true" : "false",
+	         MachineCapabilityName(CurrentMachineCapability()),
 	         cpu_pct);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 #endif

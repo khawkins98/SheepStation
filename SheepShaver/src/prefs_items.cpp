@@ -46,6 +46,7 @@ prefs_desc common_prefs_items[] = {
 	{"rom", TYPE_STRING, false,         "path of ROM file"},
 	{"machine", TYPE_STRING, false,     "machine profile: paravirtual (default) or newworld"},
 	{"machine_form_factor", TYPE_STRING, false, "newworld machine form factor: desktop (default) or laptop"},
+	{"machine_capability", TYPE_STRING, false, "newworld machine capability profile: faithful (default) or enhanced"},
 	{"bootdrive", TYPE_INT32, false,    "boot drive number"},
 	{"bootdriver", TYPE_INT32, false,   "boot driver number"},
 	{"ramsize", TYPE_INT32, false,      "size of Mac RAM in bytes"},

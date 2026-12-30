@@ -5936,6 +5936,7 @@ fn test_spare_mac_strips_grants_and_preserves_duplicate_isolated_worker() {
             src_pf.set("extfs", "true");
             src_pf.set("extfs_root", "/Users/test/shared");
             src_pf.set("noclipboard", "false");
+            src_pf.add("noclipboard", "false");
             src_pf.set("ether", "slirp");
             src_pf.set("nonet", "false");
             src_pf.set("redir", "tcp:8080:80");
@@ -6285,6 +6286,12 @@ fn test_spare_mac_recheck_at_launch_blocks_aliases_and_grants_isolated_worker() 
                     recheck_spare_mac_at_launch(&spare, &spare_dir, &pf_grant).is_err(),
                     "recheck should reject {key}={val}"
                 );
+                let mut pf_dup = spare_pf.clone();
+                pf_dup.add(key, val);
+                assert!(
+                    recheck_spare_mac_at_launch(&spare, &spare_dir, &pf_dup).is_err(),
+                    "recheck should reject duplicate trailing {key}={val}"
+                );
             }
 
             assert!(discard_spare_mac_profile(&spare.id, true).unwrap());
@@ -6334,8 +6341,146 @@ fn test_spare_mac_discard_prompts_on_changes_and_preserves_on_cancel_isolated_wo
             assert!(get_profile(&src.id).is_ok());
             assert_eq!(fs::read(&src_disk).unwrap(), src_disk_before);
 
+            // Also verify enhanced machine_capability (#328) is safely preserved without host grants.
+            let mut nw_req = native_nvram_request();
+            nw_req.name = "Enhanced Source Mac".to_string();
+            nw_req.native_nvram = Some(false);
+            let nw_src = create_profile(&nw_req).unwrap();
+            set_machine_capability(&nw_src.id, Some("enhanced".to_string())).unwrap();
+            update_metadata(&nw_src.id, |m| {
+                m.allow_mcp_automation = true;
+                m.camera_enabled = true;
+            })
+            .unwrap();
+            let nw_spare = create_spare_mac_profile(&nw_src.id, None).unwrap();
+            assert_eq!(nw_spare.machine_capability.as_deref(), Some("enhanced"));
+            assert_eq!(crate::machine_capability::effective(&nw_spare), "enhanced");
+            assert!(!nw_spare.allow_mcp_automation);
+            assert!(!nw_spare.camera_enabled);
+            let nw_spare_pf =
+                crate::prefs::load_prefs(&vm_dir_for(&nw_spare.id).join("prefs")).unwrap();
+            assert_eq!(nw_spare_pf.get("machine_capability"), Some("enhanced"));
+            assert_eq!(nw_spare_pf.get("hybrid"), Some("false"));
+            assert_eq!(nw_spare_pf.get("webview"), Some("false"));
+            assert_eq!(nw_spare_pf.get("extfs"), Some("false"));
+            assert!(recheck_spare_mac_at_launch(&nw_spare, &vm_dir_for(&nw_spare.id), &nw_spare_pf).is_ok());
+            assert!(discard_spare_mac_profile(&nw_spare.id, true).unwrap());
+            delete_profile(&nw_src.id).unwrap();
+
             delete_profile(&src.id).unwrap();
         });
     })();
     crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
+fn machine_capability_is_isolated_per_mac_leaves_guest_files_intact_and_gates_packages() {
+    with_temp_dir(|_lib| {
+        let mut req_a = native_nvram_request();
+        req_a.name = "Mac Alpha".to_string();
+        req_a.native_nvram = Some(false);
+        let mac_a = create_profile(&req_a).unwrap();
+
+        let mut req_b = native_nvram_request();
+        req_b.name = "Mac Beta".to_string();
+        req_b.native_nvram = Some(false);
+        let mac_b = create_profile(&req_b).unwrap();
+
+        // Mark both Macs as installed so package admission checks min_os_version cleanly.
+        for id in [&mac_a.id, &mac_b.id] {
+            update_metadata(id, |vm| {
+                vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+            })
+            .unwrap();
+        }
+
+        // Write sentinel bytes to Mac A's guest disk and verify switching preference leaves it intact.
+        let disk_a = PathBuf::from(get_profile(&mac_a.id).unwrap().system_disk.unwrap());
+        let sentinel = b"guest-system-bytes-preserved";
+        fs::write(&disk_a, sentinel).unwrap();
+
+        // Both start faithful by default.
+        assert_eq!(crate::machine_capability::effective(&get_profile(&mac_a.id).unwrap()), "faithful");
+        assert_eq!(crate::machine_capability::effective(&get_profile(&mac_b.id).unwrap()), "faithful");
+
+        // Opt Mac A into enhanced; Mac B stays faithful and Mac A's guest files are untouched.
+        set_machine_capability(&mac_a.id, Some("enhanced".to_string())).unwrap();
+        let a_after = get_profile(&mac_a.id).unwrap();
+        let b_after = get_profile(&mac_b.id).unwrap();
+        assert_eq!(crate::machine_capability::effective(&a_after), "enhanced");
+        assert_eq!(crate::machine_capability::effective(&b_after), "faithful");
+        assert_eq!(fs::read(&disk_a).unwrap(), sentinel);
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&mac_a.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            Some("enhanced")
+        );
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&mac_b.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            None
+        );
+
+        // Package admission requiring enhanced accepts Mac A and refuses Mac B.
+        let pkg = crate::package_admission::PackageManifest {
+            package_id: "org.sheepstation.os93".to_string(),
+            version: "9.3.0".to_string(),
+            min_os_version: Some("9.2.2".to_string()),
+            requires_profile: "enhanced".to_string(),
+            requires_host_caps: vec![],
+            restart_mode: Some("none".to_string()),
+            data_fork_sha256: None,
+            resource_fork_sha256: None,
+        };
+        let grants = crate::package_admission::HostCapabilityGrants::default();
+        assert!(crate::package_admission::admit_package(&a_after, &pkg, &grants).is_ok());
+        assert!(crate::package_admission::admit_package(&b_after, &pkg, &grants).is_err());
+
+        // Switching to New Classic refuses while enhanced is enabled.
+        assert!(set_system_architecture(&mac_a.id, Some("newclassic".to_string())).is_err());
+
+        // Switching Mac A back to faithful leaves guest disk intact and removes pref.
+        set_machine_capability(&mac_a.id, Some("faithful".to_string())).unwrap();
+        assert_eq!(fs::read(&disk_a).unwrap(), sentinel);
+        assert_eq!(crate::machine_capability::effective(&get_profile(&mac_a.id).unwrap()), "faithful");
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&mac_a.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            None
+        );
+        assert!(crate::package_admission::admit_package(&get_profile(&mac_a.id).unwrap(), &pkg, &grants).is_err());
+
+        // Malformed values and unsupported profiles (OldWorld, NewClassic) refuse enhancement.
+        assert!(set_machine_capability(&mac_a.id, Some("Enhanced".to_string())).is_err());
+        let mut ow_req = sample_request();
+        ow_req.name = "OldWorld Mac".to_string();
+        let ow = create_profile(&ow_req).unwrap();
+        assert!(set_machine_capability(&ow.id, Some("enhanced".to_string())).is_err());
+        set_system_architecture(&mac_b.id, Some("newclassic".to_string())).unwrap();
+        assert!(set_machine_capability(&mac_b.id, Some("enhanced".to_string())).is_err());
+    });
+}
+
+#[test]
+fn newworld_normalization_and_prefs_import_scrub_stale_machine_capability() {
+    with_temp_dir(|lib| {
+        let mut pf = crate::prefs::PrefsFile::parse("machine newworld\nmachine_capability enhanced\n");
+        normalize_newworld_prefs(&mut pf);
+        assert_eq!(pf.get("machine_capability"), None);
+
+        let prefs_file = lib.join("import.prefs");
+        fs::write(&prefs_file, "machine newworld\nmachine_capability enhanced\nramsize 268435456\n").unwrap();
+        let imported = import_from_prefs_file(&prefs_file.to_string_lossy(), "Imported Mac").unwrap();
+        assert_eq!(imported.machine_capability, None);
+        assert_eq!(crate::machine_capability::effective(&imported), "faithful");
+        assert_eq!(
+            crate::prefs::load_prefs(&vm_dir_for(&imported.id).join("prefs"))
+                .unwrap()
+                .get("machine_capability"),
+            None
+        );
+    });
 }
