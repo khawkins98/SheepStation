@@ -35,8 +35,10 @@ pub const MCP_ERR_CONTROL_BUSY: i64 = -32006;
 pub const MCP_ERR_AGENT: i64 = -32007;
 pub const MCP_ERR_INTERNAL: i64 = -32000;
 
-/// The engine's own reason for giving up on a snapshot because the guest was busy.
-pub const SNAPSHOT_TIMEOUT: &str = "snapshot-timeout";
+/// The engine's own reasons for a snapshot it could not take this time: the guest was too busy,
+/// another snapshot was running, or a record was unreadable while the guest was changing it.
+pub const TEMPORARY_SNAPSHOT_REASONS: [&str; 3] =
+    ["snapshot-timeout", "snapshot-busy", "guest-read-refused"];
 
 /// Messages can quote client text such as an unknown tool name, and a request may be 4 MiB.
 pub(crate) const MAX_ERROR_MESSAGE_BYTES: usize = 4096;
@@ -1057,8 +1059,9 @@ fn check_not_paused(
 
 /// Long enough for an engine that stalls once. A longer clean-up is refused as retryable.
 const CLEANUP_WAIT: Duration = Duration::from_secs(4);
-/// How long to wait for a snapshot of the front application rather than a background one.
-const FOREGROUND_MENU_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long to wait for a snapshot of the front application rather than a background one. The
+/// engine can spend 3.5 s on one, so anything shorter would leave a busy guest no second try.
+const FOREGROUND_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long an opened menu may take to be drawn. Matches the Python driver's settle time.
 const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long a held button waits for the pointer to get back to a harmless spot.
@@ -2983,7 +2986,7 @@ fn foreground_menu_target(
     item_title: &str,
     disconnected: &dyn Fn() -> bool,
 ) -> Result<(Value, MenuTargetInfo), ToolError> {
-    let deadline = Instant::now() + FOREGROUND_MENU_TIMEOUT;
+    let deadline = Instant::now() + FOREGROUND_TIMEOUT;
     let unread = || {
         ToolError::new(
             MCP_ERR_INTERNAL,
@@ -2996,8 +2999,7 @@ fn foreground_menu_target(
     loop {
         check_may_act(services, client, vm_id, McpCapability::ControlInput, disconnected)?;
         let failure = match services.backend.ui_snapshot(vm_id, mode, None) {
-            // The guest was too busy to answer in time.
-            Err(e) if e.reason == SNAPSHOT_TIMEOUT => unread(),
+            Err(e) if TEMPORARY_SNAPSHOT_REASONS.contains(&e.reason.as_str()) => unread(),
             Err(e) => return Err(e),
             Ok(snap) => {
                 let owner = |key: &str| snap["uiOwnership"][key].as_str().unwrap_or_default();

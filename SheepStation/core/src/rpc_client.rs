@@ -799,6 +799,9 @@ pub enum ConsoleEvent {
     },
 }
 
+/// The engine's own 3.5 s limit (`ns_ui_snapshot_rpc`) plus time for the reply.
+const UI_SNAPSHOT_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl RpcClient {
     #[cfg(test)]
     pub fn connect_from_stream_for_test(stream: UnixStream) -> Self {
@@ -1643,7 +1646,22 @@ impl RpcClient {
             options.nonce.clone()
         };
 
-        let raw_payload = self.invoke_optional_string_typed(METHOD_UI_SNAPSHOT, arg.as_deref())?;
+        // These two wait for the guest to go idle, for up to 3.5 s in the engine. Giving up first
+        // would report a busy guest as a dead connection.
+        let waits_for_idle = options.ownership.is_some() || options.processes.is_some();
+        let previous_timeout = self.stream.read_timeout().ok().flatten();
+        let raised_timeout = waits_for_idle
+            && previous_timeout.is_some_and(|prev| {
+                prev >= Duration::from_millis(500) && prev < UI_SNAPSHOT_IDLE_TIMEOUT
+            });
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(Some(UI_SNAPSHOT_IDLE_TIMEOUT));
+        }
+        let raw_result = self.invoke_optional_string_typed(METHOD_UI_SNAPSHOT, arg.as_deref());
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(previous_timeout);
+        }
+        let raw_payload = raw_result?;
         if raw_payload.trim().is_empty() {
             return Err(RpcReadError::InvalidPayload(
                 "UI_SNAPSHOT returned empty payload".to_string(),
@@ -3605,6 +3623,33 @@ mod tests {
         };
         let timeout_err = timed.ui_snapshot(UiSnapshotOptions::default()).unwrap_err();
         assert!(matches!(timeout_err, RpcReadError::Timeout(_)));
+    }
+
+    /// The engine holds a foreground or census request for up to 3.5 s.
+    #[test]
+    fn ui_snapshot_outwaits_an_engine_that_is_waiting_for_the_guest() {
+        for options in [
+            UiSnapshotOptions { ownership: Some("foreground-v1".into()), ..Default::default() },
+            UiSnapshotOptions { processes: Some("census-v1".into()), ..Default::default() },
+        ] {
+            let (client_stream, mut server) = UnixStream::pair().unwrap();
+            let mut client = RpcClient::connect_from_stream_for_test(client_stream);
+            let engine = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(2300));
+                let json = br#"{"schemaVersion":1}"#;
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, json.len() as i32] {
+                    server.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server.write_all(json).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server
+            });
+            client.ui_snapshot(options).unwrap();
+            assert_eq!(client.stream.read_timeout().unwrap(), Some(Duration::from_secs(2)));
+            drop(engine.join().unwrap());
+        }
     }
 
     #[test]

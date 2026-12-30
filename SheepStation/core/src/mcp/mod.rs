@@ -57,8 +57,8 @@ mod tests {
         pointer_sent: (i32, i32),
         /// Where the cursor was each time a button came up.
         released_at: Vec<(i32, i32)>,
-        /// How many snapshots the engine gives up on because the guest was busy.
-        snapshot_timeouts: u32,
+        /// How many snapshots the engine cannot take, and the reason it gives.
+        snapshot_failures: (u32, &'static str),
         /// The first two snapshots list the menu's items in another order.
         menu_changes: bool,
         /// How many captures miss the menu after it opens, before it is drawn.
@@ -164,7 +164,7 @@ mod tests {
                     pressed_buttons: Vec::new(),
                     pointer_sent: (0, 0),
                     released_at: Vec::new(),
-                    snapshot_timeouts: 0,
+                    snapshot_failures: (0, ""),
                     menu_changes: false,
                     menu_draws_after: 0,
                     background_snapshots: 0,
@@ -233,7 +233,7 @@ mod tests {
                     pressed_buttons: Vec::new(),
                     pointer_sent: (0, 0),
                     released_at: Vec::new(),
-                    snapshot_timeouts: 0,
+                    snapshot_failures: (0, ""),
                     menu_changes: false,
                     menu_draws_after: 0,
                     background_snapshots: 0,
@@ -327,11 +327,11 @@ mod tests {
                 .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
             vm.ui_snapshot_calls += 1;
             vm.last_ui_mode = Some((mode.to_string(), processes.map(|s| s.to_string())));
-            if vm.snapshot_timeouts > 0 {
-                vm.snapshot_timeouts -= 1;
+            if vm.snapshot_failures.0 > 0 {
+                vm.snapshot_failures.0 -= 1;
                 return Err(crate::mcp::rpc_backend::map_ui_snapshot_err(
                     crate::rpc_client::RpcReadError::Unavailable {
-                        reason: "snapshot-timeout".into(),
+                        reason: vm.snapshot_failures.1.into(),
                         raw: String::new(),
                     },
                 ));
@@ -1065,13 +1065,17 @@ mod tests {
     /// On a live 9.2.2 guest a snapshot often catches a background process with no menus.
     #[test]
     fn held_menu_select_waits_out_background_process_snapshots() {
-        for (background, timeouts, foreground_disabled, reason) in [
-            (3, 0, false, None),
-            (3, 0, true, None),
-            (u32::MAX, 0, false, Some("foreground-unqualified")),
-            // A busy guest makes the engine give up on a snapshot. The session is still good.
-            (0, 2, false, None),
-            (0, u32::MAX, false, Some("foreground-unqualified")),
+        for (background, failures, foreground_disabled, reason) in [
+            (3, (0, ""), false, None),
+            (3, (0, ""), true, None),
+            (u32::MAX, (0, ""), false, Some("foreground-unqualified")),
+            // The engine could not take a snapshot this time. The session is still good.
+            (0, (2, "snapshot-timeout"), false, None),
+            (0, (2, "snapshot-busy"), false, None),
+            (0, (2, "guest-read-refused"), false, None),
+            (0, (u32::MAX, "snapshot-timeout"), false, Some("foreground-unqualified")),
+            // Nothing is running, so waiting will not help.
+            (0, (1, "cpu-not-running"), false, Some("stale-session")),
         ] {
             let dir = temp_mcp_dir("menu-fg");
             let rt = McpRuntime::open(&dir).unwrap();
@@ -1085,7 +1089,7 @@ mod tests {
                 let mut vms = backend.vms.lock().unwrap();
                 let vm = vms.get_mut("mac-1").unwrap();
                 vm.background_snapshots = background;
-                vm.snapshot_timeouts = timeouts;
+                vm.snapshot_failures = failures;
                 vm.foreground_disabled = foreground_disabled;
             }
             let mut stream = connect_and_authenticate(&dir, &token).unwrap();

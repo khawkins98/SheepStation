@@ -4,7 +4,7 @@ use crate::console_frame::{self, capture_frame_to_png, Channel, Snapshot};
 use crate::mcp::gestures::SessionSnapshot;
 use crate::mcp::tools::{
     map_guest_agent_reply, CapturedFrame, MacStatusInfo, ToolError, MCP_ERR_AGENT,
-    MCP_ERR_INTERNAL, MCP_ERR_STALE_SESSION, SNAPSHOT_TIMEOUT,
+    MCP_ERR_INTERNAL, MCP_ERR_STALE_SESSION, TEMPORARY_SNAPSHOT_REASONS,
 };
 use crate::rpc_client::{
     GuestAgentReply, GuestAgentRequest, RpcClient, RpcReadError, UiSnapshotOptions,
@@ -65,12 +65,16 @@ fn map_rpc_read_err(err: RpcReadError) -> ToolError {
     }
 }
 
-/// The engine answered, so the session is good; it just could not read the guest in time.
+/// The engine answered, so the session is good; it just could not read the guest this time.
 pub(crate) fn map_ui_snapshot_err(err: RpcReadError) -> ToolError {
     match err {
-        RpcReadError::Unavailable { reason, .. } if reason == SNAPSHOT_TIMEOUT => ToolError::new(
-            MCP_ERR_INTERNAL, reason, "The Mac was too busy to report its UI; try again",
-        ),
+        RpcReadError::Unavailable { reason, .. }
+            if TEMPORARY_SNAPSHOT_REASONS.contains(&reason.as_str()) =>
+        {
+            ToolError::new(
+                MCP_ERR_INTERNAL, reason, "The Mac could not report its UI just now; try again",
+            )
+        }
         err => map_rpc_read_err(err),
     }
 }
