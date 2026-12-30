@@ -188,9 +188,9 @@ LAYERS = {
         "launch_custody layout_fidelity library_manifest makefile_text memory_navigation_evidence "
         "media_preflight modal_alert modifier_fidelity mountseq native_nvram native_phase_map newworld "
         "nvram_storage observe offline_guard persistence phase_attempt phase_profile ports "
-        "process_census q1a_review_handshake qemu_key_client qemu_simpletrace_evidence "
+        "process_census q1a_review_handshake qemu_simpletrace_evidence "
         "qemu_ui qmp_frame_evidence repair rpc runner rust_witness session sfx_capsule shared_driver shutdown_wait "
-        "system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
+        "system_alert uidump visual_evidence vm_policy vnc volumes "
     ).split(),
     2: (
         "failure_bundle finder_shadow guards hilite install_evidence install_ownership siliconsheep waits work_count "
@@ -278,7 +278,6 @@ EXCEPTIONS = {
     ("volumes", "rpc"),  # Uses RPC_MESSAGE_ACK, RPC_MESSAGE_END, RPC_MESSAGE_REPLY.
     ("waits", "failure_bundle"),  # Uses FailureBundle, capture_failure_bundle.
     ("waits", "guards"),  # Uses GuardContext, GuardFinding, GuardPipeline.
-    ("wp3_phase", "uidump"),  # Uses ProcessCensusRequest.
 }
 
 

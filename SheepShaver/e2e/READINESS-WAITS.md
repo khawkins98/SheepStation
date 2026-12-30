@@ -3,6 +3,7 @@
 **Status:** inventory as of `origin/main` `431fecb8a` (2026-09-24). No runner behaviour changed
 with this page. It answers [#1863](https://github.com/khawkins98/NewSheep/issues/1863)'s first acceptance item and ranks the candidates for its
 "one justified migration per measured claim" item. Parent: [#1861](https://github.com/khawkins98/NewSheep/issues/1861).
+Counts and lines below describe that commit. Runners listed here may since have been deleted.
 
 Precedents that already replaced a fixed wait or a single observation with a bounded predicate:
 [#1852](https://github.com/khawkins98/NewSheep/issues/1852) (`run_newworld.py --wait-finder-scene`, two consecutive qualifying Finder frames) and

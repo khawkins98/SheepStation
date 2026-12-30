@@ -6,6 +6,12 @@ Each entry is assigned one of two dispositions:
 - **SHM migration**: migrate from VNC/`Vnc` to the owner-bound C2.0 RPC + SHM `RpcConsole` (`GuestSession.attach_console()` / `UiDriver`) in the named Wave 4 step.
 - **explicit retirement**: retire the VNC-only dependency, wrapper, or RFB-specific path (either because it tests an RFB/QEMU wire protocol directly, is a retired legacy/one-off script, or is superseded when `--without-vnc` becomes the automated default).
 
+Since this inventory was written, these finished files were deleted: `run_uidump_smoke.py`,
+`run_layout_fidelity.py` (with its `make` target and `sse2e/qemu_key_client.py`),
+`run_pointer_transport.py`, `run_input_at_failure.py`, `run_carbonlib_install.py` and
+`run_fc_discover.py`. Their rows below are kept as the record; the code is at
+[88e7e884a](https://github.com/khawkins98/SheepStation/tree/88e7e884a/SheepShaver/e2e).
+
 ## 1. Summary by Wave 4 Migration Phase
 
 | Phase | Scope | Key Entries |

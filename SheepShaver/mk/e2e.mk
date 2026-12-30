@@ -30,7 +30,7 @@
 	e2e-software-stage e2e-siliconsheep-shared-folder e2e-siliconsheep-exchange-disk \
 	e2e-siliconsheep-removable-import e2e-siliconsheep-combined-compat \
 	e2e-pram-roundtrip e2e-finder-open e2e-uidump-live e2e-uidump-live-items \
-	e2e-modifier-fidelity e2e-layout-fidelity e2e-guest-layout-fidelity \
+	e2e-modifier-fidelity e2e-guest-layout-fidelity \
 	e2e-bench e2e-workload e2e-disk-repair e2e-hle-disk e2e-writable-volumes
 
 # auto: native NVRAM only for a functional run of a *-v0228 profile (run_newworld.resolve_native_mode).
@@ -314,13 +314,7 @@ e2e-uidump-live-items: build-ss e2e/.venv/.installed
 e2e-modifier-fidelity: build-ss e2e/.venv/.installed
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_modifier_fidelity.py
 
-# #789: a physical key position must survive the RFB wire, so a non-US host
-# layout stops deciding which Mac key the guest sees. Read-only w.r.t. the guest
-# (no typing into any application) -- it reads the emulator's own input trace.
-e2e-layout-fidelity: build-ss e2e/.venv/.installed
-	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_layout_fidelity.py
-
-# #789 guest-consumer half: one German-style keysym/position is interpreted first
+# #789: one German-style keysym/position is interpreted first
 # by U.S. KCHR and then by guest-selected Swiss German. The gate also composes a
 # real dead key and reads every result from the stopped per-run HFS clone.
 e2e-guest-layout-fidelity: build-ss e2e/.venv/.installed

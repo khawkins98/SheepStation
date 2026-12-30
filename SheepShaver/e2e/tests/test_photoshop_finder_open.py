@@ -7,8 +7,8 @@ import pytest
 
 import run_apps_922 as apps
 import run_photoshop_smoke as smoke
-import run_wp3_stage1 as wp3
 from run_newworld import LifecycleLeaseGuard
+from sse2e import vm_policy
 from test_photoshop_private_navigation import snapshot
 
 
@@ -577,7 +577,7 @@ def test_current_target_or_exact_retry_parent(mode, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("live", [False, True])
-def test_wp3_simpletext_replays_startup_handoff_and_both_folder_opens(
+def test_simpletext_replays_startup_handoff_and_both_folder_opens(
         live, monkeypatch, tmp_path):
     class AppActive(Exception):
         pass
@@ -612,7 +612,9 @@ def test_wp3_simpletext_replays_startup_handoff_and_both_folder_opens(
                   + finder(4020, "untitled", LIVE_PARENT))
 
     runner = smoke.SlotRunner(tmp_path / "private-system.dsk", tmp_path, 3,
-                              profile=wp3.PROFILE, extra_env=wp3.COMMON)
+                              profile="newworld-native-product-v0228",
+                              extra_env={"NS_UI_AUTH": "1", "NS_UI_FOREGROUND_SNAPSHOT": "1",
+                                         "NS_NM_TRACE": "1", **vm_policy.PIN_HYBRID_ENV})
     runner.run_dir = tmp_path
     runner.proc = SimpleNamespace(poll=lambda: None)
 

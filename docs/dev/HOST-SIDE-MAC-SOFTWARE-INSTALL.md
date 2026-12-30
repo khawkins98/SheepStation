@@ -187,7 +187,7 @@ Apple Installer flow. Two non-obvious gotchas, both learned the hard way:
   seconds apart; a one-shot "click Agree now" misses it. Re-create the writable master between attempts
   (a forced-killed partial install leaves it dirty → next boot stalls in Disk First Aid).
 
-Working example: `SheepShaver/e2e/run_carbonlib_install.py`.
+Worked example, since deleted: [`run_carbonlib_install.py`](https://github.com/khawkins98/SheepStation/blob/88e7e884a/SheepShaver/e2e/run_carbonlib_install.py).
 
 **(c) Let a human run the `.smi` installer** in an interactive SheepShaver (~2 min) and hand you the
 disk — then do (a) to capture the reusable extension. Always the sure thing.
