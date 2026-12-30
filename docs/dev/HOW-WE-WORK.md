@@ -109,6 +109,8 @@ precedents live in [BENCHMARKS](../BENCHMARKS.md#design-precedents).
   may be quoted as a measured gate result, and no gate runner or verdict helper may import MCP or
   consume Guest Agent replies (`SheepShaver/tools/tests/test_gate_verdict_boundaries.py` enforces
   this across `tools/`, `SheepShaver/tools/`, and `SheepShaver/e2e/`).
+- **Testing MCP itself:** `make e2e-mcp-live` lets MCP act, and decides the result without reading any
+  MCP reply (`run_mcp_live_922.py`, the one runner that may start the MCP server).
 - **Single explicit exception:** The default-off, nonce-bound `[SHEEPSTATION-TESTBENCH]` exit code
   (`200+N`) under `NS_TESTBENCH=1` (validated by `test_slot_testbench_verdict.py`).
 

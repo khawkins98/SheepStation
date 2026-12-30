@@ -94,6 +94,10 @@ Log formats, env vars, anomaly matrix, watchpoints, probes, `NS_SEED_MEM`:
 [`SheepShaver/docs/DIAGNOSTICS.md`](SheepShaver/docs/DIAGNOSTICS.md) and
 [`DIAGNOSTIC-INDEX.md`](SheepShaver/docs/DIAGNOSTIC-INDEX.md).
 
+- **Trying something in a live 9.2.2 guest:** `make -C SheepShaver mcp-guest` once, then
+  `python3 SheepStation/tools/mcp_guest.py start` (in the background), `call TOOL name=value`, and
+  `stop`. It boots a private copy and works menus, controls and typing by name. Use it to explore and
+  reproduce; it is never a test result ([when to use it](docs/dev/AGENT-CONTEXT.md#trying-things-in-a-live-guest)).
 - **lldb addresses:** add `NATMEM_OFFSET = 0x400000000000` (`x -s 4 -f x <offset + guest_addr>`,
   BSWAP32 per word). HEAVY/B2 uses `NATMEM_EMU = 0x440000000000` for the 68k arena (`0x4400…` =
   68k-emulator fault, `0x4000…` = NK/PPC). **Attach at most once and detach immediately** — repeated

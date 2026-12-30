@@ -221,6 +221,20 @@ of environment controls. Check these routes before adding a new probe.
 Negative claims require a positive liveness control in the same run. A counter of zero is meaningful
 only if the instrument proves that its observation boundary executed.
 
+### Trying things in a live guest
+
+| You want to | Use |
+|---|---|
+| Look at something, reproduce a report, find out how the guest behaves | `SheepStation/tools/mcp_guest.py`: no script to write; look, act, look again |
+| Prove it, or check it again later | an `e2e/run_*.py` runner, which owns the disk, the evidence and the verdict |
+
+`start` copies `disk-bench-clean` (or `--system DISK`), boots it hidden through the normal slot, and says
+when the Finder is up. `call` alone lists the tools; `call capture_frame` prints the path of a picture.
+The [recipes](MCP-SERVER-DESIGN.md#opening-things-and-working-dialogs) cover Finder items and file
+dialogs. The guest stops after 30 minutes unless you pass `--minutes`; `stop` deletes the copy and its
+pictures. Each checkout can reach only the guest it started. It does not start the Guest
+Agent, so the `agent_*` tools refuse.
+
 ## Oracle boundaries
 
 QEMU `mac99` with the same ROM is the primary behavioral oracle from NanoKernel entry onward. Its
