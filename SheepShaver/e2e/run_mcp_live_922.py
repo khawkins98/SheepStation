@@ -14,23 +14,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import secrets
 import select
 import signal
-import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "SheepStation/tools"))
+
+import mcp_guest
 from sse2e import bootvol, fast_path, hfs_extract, process_census, session, uidump
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
-SERVER = REPO / "SheepStation/src-tauri/target/debug/mcp-headless"
-PROFILE = "newworld-native-product-v0228"
 STEPS = ("menu", "submenu", "popup", "click", "save", "shutdown")
 # Refusals caused by the host or a lost guest, not by what was asked.
 HOST_REASONS = {"paused-by-user": "someone used the mouse or keyboard in the guest window",
@@ -38,14 +36,6 @@ HOST_REASONS = {"paused-by-user": "someone used the mouse or keyboard in the gue
                 "control-busy": "something else is controlling the guest",
                 "input-observer-unavailable": "MCP could not watch for user input"}
 CHECKBOX = "Show Launcher at system startup"
-# The server owns the console and passes its identity to its child, so the shell adds those here.
-LAUNCH = """exec "$SS_SHEEP" boot --profile "$SS_PROFILE" --label mcp-live --timeout 600 \
-  --env NS_M18_ATA_IMAGE="$SS_RUN/system.dsk" --env NS_UI_DUMP_DIR="$SS_RUN/ui" \
-  --env NS_UI_AUTH=1 --env NS_UI_FOREGROUND_SNAPSHOT=1 --env NS_UI_PROCESS_CENSUS=1 \
-  --env NS_UI_PROCESS_CENSUS_GUEST_FULL=1 --env NS_SDL_HIDE_WINDOW=1 --env NS_SHEEPSSL=0 \
-  --env NS_NVRAM_NATIVE_WIRE=0 --env NS_CONSOLE_MANAGED=1 \
-  --env NS_RPC_DISCOVERY_FILE="$NS_RPC_DISCOVERY_FILE" --env NS_CONSOLE_OWNER_PID="$NS_CONSOLE_OWNER_PID" \
-  -- --test-boot -- --fastappletalk false --noclipboard true >"$SS_RUN/launch.log" 2>&1"""
 
 
 class Failed(Exception):
@@ -59,15 +49,7 @@ class Unmeasured(Exception):
 class Mcp:
     def __init__(self, work: Path, drop: str | None):
         self.drop, self.serial, self.dropped = drop, 0, False
-        env = {**os.environ, "SS_SHEEP": str(HERE.parent / "tools/sheep"), "SS_PROFILE": PROFILE,
-               "SS_RUN": str(work)}
-        self.stderr = open(work / "mcp.err", "w")
-        # Its own session: Ctrl-C must not kill the server before it has stopped the emulator.
-        self.server = subprocess.Popen(
-            [str(SERVER), "--vm-dir", str(work), "--vm-id", "mac", "--mcp-dir", str(work / "mcp"),
-             "--allow-all", "--launch", "/bin/bash", "--launch-arg", "-c", "--launch-arg", LAUNCH],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, text=True, env=env,
-            start_new_session=True)
+        self.server = mcp_guest.start_server(work, "mcp-live", 600)
 
     def do(self, tool: str, *, step: str | None = None, **arguments) -> None:
         """Ask for one action. Its reply is printed for the log and deliberately not returned."""
@@ -100,20 +82,7 @@ class Mcp:
         print(f"  mcp {tool} {arguments}", flush=True)
 
     def close(self) -> None:
-        try:
-            self.server.stdin.close()
-            self.server.wait(30)
-        except (OSError, subprocess.TimeoutExpired):
-            # A killed server cannot stop the emulator, which leads its own process group.
-            children = subprocess.run(["pgrep", "-P", str(self.server.pid)], capture_output=True, text=True)
-            self.server.kill()
-            self.server.wait()
-            for pid in map(int, children.stdout.split()):
-                try:
-                    os.killpg(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        self.stderr.close()
+        mcp_guest.stop_server(self.server)
 
 
 class Guest:
@@ -261,8 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     name, text = f"mcp {secrets.token_hex(4)}", f"typed through MCP {secrets.token_hex(8)}"
     disk, mcp = work / "system.dsk", None
     try:
-        if not SERVER.is_file():
-            raise Unmeasured(f"{SERVER} is missing; use the make target, which builds it")
+        if not mcp_guest.SERVER.is_file():
+            raise Unmeasured(f"{mcp_guest.SERVER} is missing; use the make target, which builds it")
         session.clone_disk(args.system, disk)
         session.apply_su_schedule("off", args.system, disk, {})
         boot = bootvol.classify_boot_volume(str(disk))

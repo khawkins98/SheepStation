@@ -27,6 +27,7 @@ MCP_MODULE_NAMES = frozenset({
     "mcp",
     "mcp_stdio_bridge",
     "mcp_headless",
+    "mcp_guest",
     "run_mcp_live_922",
 })
 MCP_TOKEN_RE = re.compile(
@@ -165,7 +166,7 @@ def _inspect_python_file(path: Path, rel: str) -> list[BoundaryViolation]:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.split(".", 1)[0]
-                if top in MCP_MODULE_NAMES:
+                if top in MCP_MODULE_NAMES and (rel, top) != (MCP_LIVE_RUNNER, "mcp_guest"):
                     violations.append(BoundaryViolation(
                         rel, "mcp-import", f"line {node.lineno}: imports MCP module {alias.name!r}"
                     ))
@@ -202,8 +203,6 @@ def _inspect_python_file(path: Path, rel: str) -> list[BoundaryViolation]:
                 ))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             for m in MCP_TOKEN_RE.finditer(node.value):
-                if rel == MCP_LIVE_RUNNER and m.group(0) == "mcp-headless":
-                    continue
                 violations.append(BoundaryViolation(
                     rel, "mcp-token",
                     f"line {node.lineno}: references MCP binary/socket/token {m.group(0)!r}",
@@ -388,7 +387,7 @@ class GateVerdictBoundaryTests(unittest.TestCase):
         # The client keeps no reply, and the rest of the file uses only what cannot carry one.
         kept = {n.attr for n in ast.walk(client) if isinstance(n, ast.Attribute)
                 and isinstance(n.ctx, ast.Store)}
-        self.assertEqual(kept, {"drop", "serial", "dropped", "stderr", "server"})
+        self.assertEqual(kept, {"drop", "serial", "dropped", "server"})
         used = {ast.unparse(n) for part in tree.body if part is not client for n in ast.walk(part)
                 if isinstance(n, ast.Attribute) and ast.unparse(n).startswith("mcp.")}
         self.assertLessEqual(used, {"mcp.do", "mcp.close", "mcp.dropped", "mcp.server",
@@ -398,7 +397,8 @@ class GateVerdictBoundaryTests(unittest.TestCase):
         for rel, injection, rule in (
             (MCP_LIVE_RUNNER, "import mcp\n", "mcp-import"),
             (MCP_LIVE_RUNNER, "X = 'mcp-stdio-bridge'\n", "mcp-token"),
-            (MCP_LIVE_RUNNER, "X = 'mcp-headless ssmcp_v1_x'\n", "mcp-token"),
+            (MCP_LIVE_RUNNER, "X = 'mcp-headless'\n", "mcp-token"),
+            ("SheepShaver/e2e/run_other_922.py", "import mcp_guest\n", "mcp-import"),
             (MCP_LIVE_RUNNER, "client.guest_agent_open_app()\n", "guest-agent-ref"),
             ("SheepShaver/e2e/run_other_922.py", "from run_mcp_live_922 import Mcp\n", "mcp-import"),
             ("SheepShaver/e2e/run_other_922.py", "X = 'mcp-headless'\n", "mcp-token"),

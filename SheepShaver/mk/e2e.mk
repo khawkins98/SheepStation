@@ -346,12 +346,16 @@ e2e-hilite-persistence: build-ss e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-hilite-persistence SYSTEM=<installed 9.2.2 disk> [NATIVE_NVRAM=on|off] [E2E_HILITE_ARGS=...]"; exit 2; }
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_hilite_persistence.py --no-admit --system "$(abspath $(SYSTEM))" --native-nvram $(NATIVE_NVRAM) $(E2E_HILITE_ARGS)
 
-# #343: the MCP server drives a private clone of SYSTEM; UI snapshots, the boot log and the stopped
-# disk decide the result. E2E_MCP_ARGS="--drop click" must FAIL. `--bins` builds the headless server.
-e2e-mcp-live: build-ss e2e/.venv/.installed
-	@test -n "$(SYSTEM)" || { echo "usage: make e2e-mcp-live SYSTEM=<installed 9.2.2 disk> [E2E_MCP_ARGS=...]"; exit 2; }
+# Builds what SheepStation/tools/mcp_guest.py needs: the emulator, the headless server and the bridge.
+.PHONY: mcp-guest
+mcp-guest: build-ss
 	env -u CARGO_BUILD_TARGET cargo build --locked --bins --manifest-path ../SheepStation/core/Cargo.toml \
 		--target-dir ../SheepStation/src-tauri/target
+
+# #343: the MCP server drives a private clone of SYSTEM; UI snapshots, the boot log and the stopped
+# disk decide the result. E2E_MCP_ARGS="--drop click" must FAIL.
+e2e-mcp-live: mcp-guest e2e/.venv/.installed
+	@test -n "$(SYSTEM)" || { echo "usage: make e2e-mcp-live SYSTEM=<installed 9.2.2 disk> [E2E_MCP_ARGS=...]"; exit 2; }
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_mcp_live_922.py --system "$(abspath $(SYSTEM))" $(E2E_MCP_ARGS)
 
 e2e-siliconsheep-install e2e-siliconsheep-native-install: build-ss e2e/.venv/.installed
