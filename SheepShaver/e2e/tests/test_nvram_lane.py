@@ -667,3 +667,644 @@ def test_monitor_watch_treats_exiting_parenthesized_comm_as_exited_not_refusal(m
     assert row["retained"] is True
     assert row["ended"] is True
     assert (folder / "run" / "boot.log").read_text() == "[READY] desktop settled\n"
+
+
+def _make_direct_fixture(tmp_path, *, started_ms=1_700_000_000_000, log_name="1700000000.log"):
+    vm_home = tmp_path / "VMs" / "mac-direct.sheepvm"
+    logs_dir = vm_home / "logs"
+    logs_dir.mkdir(parents=True)
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("#!/bin/sh\n")
+    resolved_bin = binary.resolve()
+    boot_log = logs_dir / log_name
+    boot_log.write_text("[READY] desktop settled\n", encoding="utf-8")
+    link = vm_home / "last_run.log"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to(boot_log)
+    receipt = {
+        "schema": 1,
+        "vmId": vm_home.name,
+        "macName": "Direct Mac",
+        "profile": "newworld-native-product-v0228",
+        "launcherPid": 202,
+        "launcherUid": os.geteuid(),
+        "launcherBirth": 1700000000,
+        "emulatorPid": 203,
+        "emulatorPath": str(resolved_bin),
+        "startedUnixMs": started_ms,
+    }
+    receipt_path = vm_home / "launch-receipt.json"
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    processes = {
+        201: {"ppid": 1, "stat": "S", "command": "python3"},
+        202: {"ppid": 201, "stat": "S", "command": "SheepStation --acceptance launch"},
+        203: {"ppid": 202, "stat": "S", "command": f"{resolved_bin} --id mac-direct.sheepvm"},
+    }
+    return vm_home, binary, boot_log, receipt_path, receipt, processes
+
+
+def test_direct_launch_identity_validation_and_refusals(monkeypatch, tmp_path):
+    from sse2e import nvram_lane, session
+
+    vm_home, binary, boot_log, receipt_path, receipt, processes = _make_direct_fixture(tmp_path)
+    other_bin = tmp_path / "other-bin"
+    other_bin.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda _pid: True))
+    kwargs = dict(
+        invocation_pid=201,
+        invocation_start=1_700_000_000,
+        expected_binary=binary,
+        expected_label="siliconsheep",
+        processes=processes,
+    )
+    identity = nvram_lane.direct_launch_identity(vm_home, **kwargs)
+    assert identity.vm_id == vm_home.name
+    assert identity.boot_log_path == boot_log.resolve()
+    assert identity.wrapper_pid == 202
+    assert identity.emulator_pid == 203
+    assert identity.to_dict()["backend"] == "direct-rust"
+
+    # Symlink receipt refused (ELOOP from O_NOFOLLOW).
+    real_receipt = tmp_path / "real-receipt.json"
+    real_receipt.write_text(json.dumps(receipt), encoding="utf-8")
+    receipt_path.unlink()
+    receipt_path.symlink_to(real_receipt)
+    with pytest.raises(session.LifecycleLeaseError, match="unable to open launch-receipt.json"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+    receipt_path.unlink()
+
+    # Hardlink, FIFO, and oversized (>16 KiB) receipt refused.
+    os.link(real_receipt, receipt_path)
+    with pytest.raises(session.LifecycleLeaseError, match="bounded regular"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+    receipt_path.unlink()
+
+    os.mkfifo(receipt_path)
+    with pytest.raises(session.LifecycleLeaseError, match="bounded regular"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+    receipt_path.unlink()
+
+    receipt_path.write_text(json.dumps({**receipt, "pad": "x" * 17000}), encoding="utf-8")
+    with pytest.raises(session.LifecycleLeaseError, match="bounded regular"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    # Duplicate JSON key refused.
+    receipt_path.write_text('{"schema":1,"schema":1}', encoding="utf-8")
+    with pytest.raises(session.LifecycleLeaseError, match="duplicate JSON key"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    # Field validation refusals with exact error messages.
+    for bad, pattern in (
+        ({**receipt, "schema": True}, "unsupported schema"),
+        ({**receipt, "launcherUid": os.geteuid() + 1}, "launcherUid"),
+        ({**receipt, "launcherPid": True}, "launcherPid"),
+        ({**receipt, "launcherPid": 1}, "launcherPid"),
+        ({**receipt, "emulatorPid": 1}, "emulatorPid"),
+        ({**receipt, "emulatorPid": 202}, "emulatorPid"),
+        ({**receipt, "vmId": "other.sheepvm"}, "vmId"),
+        ({**receipt, "vmId": ".."}, "vmId"),
+        ({**receipt, "startedUnixMs": 1_699_999_999_000}, "predates"),
+        ({**receipt, "startedUnixMs": 0}, "startedUnixMs"),
+        ({**receipt, "startedUnixMs": 1_700_000_000_000.5}, "startedUnixMs"),
+        ({**receipt, "startedUnixMs": True}, "startedUnixMs"),
+        ({**receipt, "emulatorPath": "relative/SheepShaver"}, "emulatorPath"),
+        ({**receipt, "emulatorPath": str(other_bin)}, "differs from expected"),
+    ):
+        receipt_path.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(session.LifecycleLeaseError, match=pattern):
+            nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    # Sub-second staleness rejected when invocation_start_ms is supplied.
+    with pytest.raises(session.LifecycleLeaseError, match="predates.*ms"):
+        nvram_lane.direct_launch_identity(vm_home, invocation_start_ms=1_700_000_000_500, **kwargs)
+
+    # Symlinked vm_home leaf pointing to a differently named directory refused.
+    alias_home = tmp_path / "VMs" / "alias.sheepvm"
+    alias_home.symlink_to(vm_home)
+    with pytest.raises(session.LifecycleLeaseError, match="not a real directory"):
+        nvram_lane.direct_launch_identity(alias_home, **kwargs)
+
+    # previous_log reuse refused (single Path and iterable of Paths).
+    with pytest.raises(session.LifecycleLeaseError, match="previous run"):
+        nvram_lane.direct_launch_identity(vm_home, previous_log=boot_log, **kwargs)
+    with pytest.raises(session.LifecycleLeaseError, match="previous run"):
+        nvram_lane.direct_launch_identity(
+            vm_home, previous_log=(tmp_path / "old.log", boot_log), **kwargs
+        )
+
+    # last_run.log escaping logs/, jit_ring.log, regular file, dangling, and external bounce refused.
+    link = vm_home / "last_run.log"
+    escaped = vm_home / "escape.log"
+    escaped.write_text("bad\n", encoding="utf-8")
+    link.unlink()
+    link.symlink_to(escaped)
+    with pytest.raises(session.LifecycleLeaseError, match="not a valid run log|escapes"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    jit_ring = vm_home / "logs" / "jit_ring.log"
+    jit_ring.write_text("ring\n", encoding="utf-8")
+    link.unlink()
+    link.symlink_to(jit_ring)
+    with pytest.raises(session.LifecycleLeaseError, match="not a valid run log"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    bounce_dir = tmp_path / "bounce"
+    bounce_dir.mkdir()
+    bounce_link = bounce_dir / "1700000000.log"
+    bounce_link.symlink_to(boot_log)
+    link.unlink()
+    link.symlink_to(bounce_link)
+    with pytest.raises(session.LifecycleLeaseError, match="escapes"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    link.unlink()
+    link.write_text("not a symlink\n", encoding="utf-8")
+    with pytest.raises(session.LifecycleLeaseError, match="not a symlink"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    link.unlink()
+    link.symlink_to(vm_home / "logs" / "9999999999.log")
+    with pytest.raises(session.LifecycleLeaseError, match="open failed"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+
+    # Symlinked logs directory refused.
+    real_logs = tmp_path / "real-logs"
+    (vm_home / "logs").rename(real_logs)
+    (vm_home / "logs").symlink_to(real_logs)
+    link.unlink()
+    link.symlink_to(vm_home / "logs" / "1700000000.log")
+    with pytest.raises(session.LifecycleLeaseError, match="logs directory unavailable"):
+        nvram_lane.direct_launch_identity(vm_home, **kwargs)
+    (vm_home / "logs").unlink()
+    real_logs.rename(vm_home / "logs")
+    link.unlink()
+    link.symlink_to(boot_log)
+
+    # 3-level LaunchCustody -> SheepStation -> SheepShaver ancestry accepted.
+    three_level = {
+        200: {"ppid": 1, "stat": "S", "command": "launch_custody.py"},
+        201: {"ppid": 200, "stat": "S", "command": "python3"},
+        202: {"ppid": 201, "stat": "S", "command": "SheepStation --acceptance launch"},
+        203: {"ppid": 202, "stat": "S", "command": f"{binary.resolve()} --id mac-direct.sheepvm"},
+    }
+    nvram_lane.direct_launch_identity(vm_home, **{**kwargs, "invocation_pid": 200, "processes": three_level})
+
+    # Wrong ancestry refused.
+    bad_procs = dict(processes)
+    bad_procs[203] = {**bad_procs[203], "ppid": 1}
+    with pytest.raises(session.LifecycleLeaseError, match="descendant"):
+        nvram_lane.direct_launch_identity(vm_home, **{**kwargs, "processes": bad_procs})
+
+    # Exiting emulator and exiting wrapper cases.
+    exiting_emu = dict(processes)
+    exiting_emu[203] = {"ppid": 202, "stat": "S", "command": f"({binary.name})"}
+    with pytest.raises(session.LifecycleLeaseExited):
+        nvram_lane.direct_launch_identity(vm_home, **{**kwargs, "processes": exiting_emu})
+
+    exiting_emu_no_wrapper = {201: processes[201], 203: {"ppid": 1, "stat": "SE", "command": f"{binary.resolve()}"}}
+    exited_id = nvram_lane.direct_launch_identity(
+        vm_home, **{**kwargs, "processes": exiting_emu_no_wrapper, "require_live": False}
+    )
+    assert exited_id.emulator_pid == 203
+    with pytest.raises(session.LifecycleLeaseExited):
+        nvram_lane.direct_launch_identity(
+            vm_home, **{**kwargs, "processes": exiting_emu_no_wrapper, "require_live": True}
+        )
+
+    exiting_wrapper = dict(processes)
+    exiting_wrapper[202] = {"ppid": 201, "stat": "SE", "command": "SheepStation"}
+    with pytest.raises(session.LifecycleLeaseExited):
+        nvram_lane.direct_launch_identity(vm_home, **{**kwargs, "processes": exiting_wrapper})
+
+
+def test_direct_launch_guard_verify_read_and_post_exit_rollover(monkeypatch, tmp_path):
+    from sse2e import nvram_lane, session
+
+    vm_home, binary, boot_log, receipt_path, receipt, processes = _make_direct_fixture(tmp_path)
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda _pid: True))
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(processes))
+    identity = nvram_lane.direct_launch_identity(
+        vm_home,
+        invocation_pid=201,
+        invocation_start=1_700_000_000,
+        expected_binary=binary,
+        expected_label="siliconsheep",
+        processes=processes,
+    )
+    guard = nvram_lane.DirectLaunchGuard(identity, 201, 1_700_000_000, binary, "siliconsheep")
+    guard.verify()
+    assert guard.read_text(boot_log) == "[READY] desktop settled\n"
+
+    # Wrong read_text path refused.
+    other_log = vm_home / "logs" / "1700000001.log"
+    other_log.write_text("other\n", encoding="utf-8")
+    with pytest.raises(session.LifecycleLeaseError, match="does not match bound boot log"):
+        guard.read_text(other_log)
+
+    # Live rollover refused.
+    receipt_path.write_text(json.dumps({**receipt, "startedUnixMs": 1_700_000_001_000}), encoding="utf-8")
+    with pytest.raises(session.LifecycleLeaseError, match="rolled over"):
+        guard.verify()
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    # Missing receipt while emulator still live refused.
+    receipt_path.unlink()
+    with pytest.raises(session.LifecycleLeaseError, match="missing while emulator is still live"):
+        guard.verify()
+
+    # Missing receipt while launcher still live refused even when require_live=False.
+    processes.pop(203)
+    with pytest.raises(session.LifecycleLeaseExited, match="launcher is still exiting"):
+        guard.verify(require_live=False)
+
+    # After emulator and launcher exit, require_live=True raises Exited, require_live=False passes.
+    processes.pop(202)
+    with pytest.raises(session.LifecycleLeaseExited):
+        guard.verify(require_live=True)
+    guard.verify(require_live=False)
+    assert guard.read_text(boot_log, require_live=False) == "[READY] desktop settled\n"
+
+    # Same-path inode swap of boot.log refused!
+    boot_log.unlink()
+    boot_log.write_text("swapped inode\n", encoding="utf-8")
+    with pytest.raises(session.LifecycleLeaseError, match="inode changed"):
+        guard.verify(require_live=False)
+
+    # Restore original inode? Not possible once unlinked, so bind fresh for rollover/receipt checks.
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    processes[202] = {"ppid": 201, "stat": "S", "command": "SheepStation --acceptance launch"}
+    processes[203] = {"ppid": 202, "stat": "S", "command": f"{binary.resolve()} --id mac-direct.sheepvm"}
+    identity2 = nvram_lane.direct_launch_identity(
+        vm_home,
+        invocation_pid=201,
+        invocation_start=1_700_000_000,
+        expected_binary=binary,
+        expected_label="siliconsheep",
+        processes=processes,
+    )
+    guard2 = nvram_lane.DirectLaunchGuard(identity2, 201, 1_700_000_000, binary, "siliconsheep")
+    receipt_path.unlink()
+    processes.pop(203)
+    processes.pop(202)
+
+    # Post-exit last_run.log rollover refused.
+    link = vm_home / "last_run.log"
+    link.unlink()
+    link.symlink_to(other_log)
+    with pytest.raises(session.LifecycleLeaseError, match="rolled over"):
+        guard2.verify(require_live=False)
+
+    # Post-exit reappearance of a new launch receipt refused.
+    link.unlink()
+    link.symlink_to(boot_log)
+    receipt_path.write_text(json.dumps({**receipt, "emulatorPid": 999}), encoding="utf-8")
+    with pytest.raises(session.LifecycleLeaseError):
+        guard2.verify(require_live=False)
+
+
+def test_monitor_direct_launch_bind_watch_and_retain_excludes_disk(monkeypatch, tmp_path):
+    from sse2e import nvram_lane, session
+
+    vm_home, binary, boot_log, receipt_path, receipt, processes = _make_direct_fixture(tmp_path)
+    (vm_home / "system.dsk").write_bytes(b"never copy disk")
+    (vm_home / "rom-source.json").write_text(
+        json.dumps({"launcher_pid": 203, "launcher_uid": os.geteuid(), "launched_at_ms": receipt["startedUnixMs"], "selection": {}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "empty-slots"))
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda _pid: True))
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(processes))
+
+    proc = SimpleNamespace(pid=201, poll=lambda: None)
+    monitor = nvram_lane.Monitor(tmp_path / "artifacts", binary)
+    guard = monitor.bind(
+        proc, "siliconsheep", 1_700_000_000, timeout=5, vm_home=vm_home, previous_log=None,
+    )
+    assert isinstance(guard, nvram_lane.DirectLaunchGuard)
+    assert guard.identity.boot_log_path == boot_log.resolve()
+
+    # Simulate clean exit removing receipt and ending processes.
+    receipt_path.unlink()
+    processes.pop(203)
+    processes.pop(202)
+    ticks = iter([False, True])
+    monkeypatch.setattr(monitor.done, "wait", lambda _sec: next(ticks, True))
+    monitor._watch()
+    assert monitor.errors == []
+    run_dest = tmp_path / "artifacts" / "0" / "run"
+    assert (run_dest / "boot.log").read_text() == "[READY] desktop settled\n"
+    assert json.loads((run_dest / "rom-source.json").read_text())["launcher_pid"] == 203
+    assert not (run_dest / "system.dsk").exists()
+    assert monitor.rows[0]["ended"] is True
+
+
+def test_monitor_direct_launch_retries_stale_refusal_log_then_binds(monkeypatch, tmp_path):
+    from sse2e import nvram_lane, session
+
+    # Simulates P0-1: clean-reset was T1, app_refusal flipped last_run.log to T2,
+    # then refused-reset writes launch-receipt.json before reader_thread flips to T3.
+    vm_home, binary, refusal_log, _receipt_path, receipt, processes = _make_direct_fixture(
+        tmp_path, started_ms=1_700_000_005_000, log_name="1700000002.log"
+    )
+    clean_log = vm_home / "logs" / "1700000001.log"
+    clean_log.write_text("[READY] old\n", encoding="utf-8")
+    fresh_log = vm_home / "logs" / "1700000003.log"
+    fresh_log.write_text("[READY] refused-reset\n", encoding="utf-8")
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "empty-slots"))
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda _pid: True))
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(processes))
+
+    sleeps = {"n": 0}
+    def flip_link(_sec):
+        sleeps["n"] += 1
+        if sleeps["n"] == 2:
+            link = vm_home / "last_run.log"
+            link.unlink()
+            link.symlink_to(fresh_log)
+    monkeypatch.setattr(nvram_lane.time, "sleep", flip_link)
+
+    proc = SimpleNamespace(pid=201, poll=lambda: None)
+    monitor = nvram_lane.Monitor(tmp_path / "artifacts", binary)
+    guard = monitor.bind(
+        proc,
+        "siliconsheep",
+        1_700_000_005,
+        timeout=5,
+        vm_home=vm_home,
+        previous_log=(clean_log, refusal_log),
+        started_ms=1_700_000_005_000,
+    )
+    assert guard.identity.boot_log_path == fresh_log.resolve()
+    assert sleeps["n"] >= 2
+
+
+def test_monitor_direct_launch_orphan_and_post_exit_tamper_not_swallowed(monkeypatch, tmp_path):
+    from sse2e import nvram_lane, session
+
+    # P0-2: wrapper dead while emulator stays live must record an error, never abandon.
+    vm_home, binary, boot_log, receipt_path, receipt, processes = _make_direct_fixture(tmp_path)
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "empty-slots"))
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda _pid: True))
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(processes))
+    proc = SimpleNamespace(pid=201, poll=lambda: None)
+    monitor = nvram_lane.Monitor(tmp_path / "art-orphan", binary)
+    monitor.bind(proc, "siliconsheep", 1_700_000_000, timeout=5, vm_home=vm_home)
+    processes.pop(202)
+    ticks = iter([False, True])
+    monkeypatch.setattr(monitor.done, "wait", lambda _sec: next(ticks, True))
+    monitor._watch()
+    assert any("emulator remained live" in err for err in monitor.errors)
+    assert monitor.rows[0]["ended"] is False
+
+    # P1-2: post-exit receipt swapped to a symlink must NOT be swallowed as clean end.
+    vm_home2, binary2, _log2, receipt_path2, _receipt2, procs2 = _make_direct_fixture(tmp_path / "t2")
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(procs2))
+    monitor2 = nvram_lane.Monitor(tmp_path / "art-tamper", binary2)
+    monitor2.bind(proc, "siliconsheep", 1_700_000_000, timeout=5, vm_home=vm_home2)
+    procs2.pop(203)
+    procs2.pop(202)
+    target = tmp_path / "evil.json"
+    target.write_text("{}", encoding="utf-8")
+    receipt_path2.unlink()
+    receipt_path2.symlink_to(target)
+    ticks2 = iter([False, True])
+    monkeypatch.setattr(monitor2.done, "wait", lambda _sec: next(ticks2, True))
+    monitor2._watch()
+    assert any("monitor refusal" in err for err in monitor2.errors)
+    assert monitor2.rows[0]["ended"] is False
+
+
+def test_monitor_retain_rom_source_attribution_and_exit_isolation(monkeypatch, tmp_path):
+    from sse2e import nvram_lane, session
+
+    vm_home, binary, _boot_log, receipt_path, receipt, processes = _make_direct_fixture(tmp_path)
+    # Mismatched rom-source.json must be skipped (never copied as this run's provenance).
+    (vm_home / "rom-source.json").write_text(
+        json.dumps({"launcher_pid": 999, "launched_at_ms": receipt["startedUnixMs"], "selection": {}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "empty-slots"))
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda _pid: True))
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(processes))
+    proc = SimpleNamespace(pid=201, poll=lambda: None)
+    with nvram_lane.Monitor(tmp_path / "art-rom", binary) as monitor:
+        monitor.bind(proc, "siliconsheep", 1_700_000_000, timeout=5, vm_home=vm_home)
+        receipt_path.unlink()
+        processes.pop(203)
+        processes.pop(202)
+    assert monitor.errors == []
+    assert not (tmp_path / "art-rom" / "0" / "run" / "rom-source.json").exists()
+    assert (tmp_path / "art-rom" / "monitor.json").exists()
+
+    # Symlink rom-source.json in __exit__ must record retention error without skipping monitor.json.
+    vm_home2, binary2, _log2, receipt_path2, _receipt2, procs2 = _make_direct_fixture(tmp_path / "r2")
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(procs2))
+    evil = tmp_path / "evil-rom.json"
+    evil.write_text("{}", encoding="utf-8")
+    (vm_home2 / "rom-source.json").symlink_to(evil)
+    with nvram_lane.Monitor(tmp_path / "art-rom-bad", binary2) as monitor2:
+        monitor2.bind(proc, "siliconsheep", 1_700_000_000, timeout=5, vm_home=vm_home2)
+        receipt_path2.unlink()
+        procs2.pop(203)
+        procs2.pop(202)
+    assert any("artifact retention refused" in err for err in monitor2.errors)
+    assert (tmp_path / "art-rom-bad" / "monitor.json").exists()
+
+
+def test_app_refusal_direct_rust_accepts_valid_and_rejects_bad_runs(monkeypatch, tmp_path):
+    from sse2e import nvram_app
+
+    # Put VMs inside a directory named "slot0" with a fake lease to verify no misclassification.
+    vm_home = tmp_path / "slot0" / "mac-refuse.sheepvm"
+    logs_dir = vm_home / "logs"
+    state_dir = vm_home / "nvram-state"
+    logs_dir.mkdir(parents=True)
+    state_dir.mkdir(parents=True)
+    (tmp_path / "slot0" / "lease").write_text("bogus=1\n", encoding="utf-8")
+    (state_dir / "state.v1").write_bytes(b"corrupt-bytes")
+    prev_log = logs_dir / "1700000000.log"
+    prev_log.write_text("[NVRAM-NATIVE-WIRE] REFUSED old\n", encoding="utf-8")
+    link = vm_home / "last_run.log"
+    link.symlink_to(prev_log)
+    seq = {"n": 0}
+
+    def make_run(stdout_text, *, new_log=True, leave_receipt=False, rc=3, mutate_state=False, drop_link=False):
+        artifacts = tmp_path / f"art-{os.urandom(3).hex()}"
+        artifacts.mkdir()
+        class FakeProc:
+            pid = 301
+            returncode = rc
+            def communicate(self, timeout=None):
+                if drop_link:
+                    if link.exists() or link.is_symlink():
+                        link.unlink()
+                    return stdout_text, None
+                if new_log:
+                    seq["n"] += 1
+                    fresh = logs_dir / f"17000000{seq['n']:02d}.log"
+                    fresh.write_text("[NVRAM-NATIVE-WIRE] REFUSED corrupt store\n", encoding="utf-8")
+                    if link.exists() or link.is_symlink():
+                        link.unlink()
+                    link.symlink_to(fresh)
+                if leave_receipt:
+                    (vm_home / "launch-receipt.json").write_text("{}\n", encoding="utf-8")
+                if mutate_state:
+                    (state_dir / "state.v1").write_bytes(b"mutated-bytes")
+                return stdout_text, None
+        adapter = SimpleNamespace(launch=lambda *_a, **_k: FakeProc())
+        observer = SimpleNamespace(binary=tmp_path / "SheepShaver", launch=object())
+        return SimpleNamespace(home=vm_home, vm_id=vm_home.name, adapter=adapter,
+                               observer=observer, result={}), artifacts
+
+    good_out = "\n".join([
+        json.dumps({"event": "launched", "id": vm_home.name}),
+        json.dumps({"event": "stopped", "id": vm_home.name, "code": 70, "admissionTimedOut": False}),
+    ])
+    run, artifacts = make_run(good_out)
+    nvram_app.app_refusal(run, artifacts)
+    assert run.result["refusal"]["identity"]["backend"] == "direct-rust"
+    assert (artifacts / "refusal-slot" / "boot.log").read_text() == "[NVRAM-NATIVE-WIRE] REFUSED corrupt store\n"
+
+    # Reused previous_log refused.
+    run, artifacts = make_run(good_out, new_log=False)
+    with pytest.raises(run_nvram.hilite.HarnessRefusal, match="previous run"):
+        nvram_app.app_refusal(run, artifacts)
+
+    # Missing last_run.log raises HarnessRefusal (not raw FileNotFoundError).
+    run, artifacts = make_run(good_out, drop_link=True)
+    with pytest.raises(run_nvram.hilite.HarnessRefusal, match="last_run.log unavailable"):
+        nvram_app.app_refusal(run, artifacts)
+
+    # Bad event streams refused: missing stopped, zero code, None code, bool code, reversed order, admissionTimedOut.
+    bad_streams = [
+        json.dumps({"event": "launched", "id": vm_home.name}),
+        "\n".join([
+            json.dumps({"event": "launched", "id": vm_home.name}),
+            json.dumps({"event": "stopped", "id": vm_home.name, "code": 0}),
+        ]),
+        "\n".join([
+            json.dumps({"event": "launched", "id": vm_home.name}),
+            json.dumps({"event": "stopped", "id": vm_home.name, "code": None}),
+        ]),
+        "\n".join([
+            json.dumps({"event": "launched", "id": vm_home.name}),
+            json.dumps({"event": "stopped", "id": vm_home.name, "code": True}),
+        ]),
+        "\n".join([
+            json.dumps({"event": "stopped", "id": vm_home.name, "code": 70}),
+            json.dumps({"event": "launched", "id": vm_home.name}),
+        ]),
+        "\n".join([
+            json.dumps({"event": "launched", "id": vm_home.name}),
+            json.dumps({"event": "stopped", "id": vm_home.name, "code": 70, "admissionTimedOut": True}),
+        ]),
+    ]
+    for bad_out in bad_streams:
+        run, artifacts = make_run(bad_out)
+        with pytest.raises(run_nvram.hilite.HarnessRefusal, match="launched and nonzero stopped"):
+            nvram_app.app_refusal(run, artifacts)
+
+    # Lingering launch-receipt.json refused.
+    run, artifacts = make_run(good_out, leave_receipt=True)
+    with pytest.raises(run_nvram.hilite.HarnessRefusal, match="launch-receipt.json"):
+        nvram_app.app_refusal(run, artifacts)
+    (vm_home / "launch-receipt.json").unlink()
+
+    # Mutated nvram-state fails as GuestFailure.
+    run, artifacts = make_run(good_out, mutate_state=True)
+    with pytest.raises(run_nvram.hilite.GuestFailure, match="pre-guest boundary"):
+        nvram_app.app_refusal(run, artifacts)
+    (state_dir / "state.v1").write_bytes(b"corrupt-bytes")
+
+    # TimeoutExpired binds with bounded timeout and signals emulator_pid.
+    killed = []
+    class TimeoutProc:
+        pid = 301
+        returncode = 3
+        calls = 0
+        def communicate(self, timeout=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired(["app"], timeout)
+            return "", None
+    bound_kwargs = {}
+    def fake_bind(proc, label, started, **kw):
+        bound_kwargs.update(kw)
+        return SimpleNamespace(
+            verify=lambda: None,
+            identity=SimpleNamespace(vm_home=vm_home, emulator_pid=4242, wrapper_pid=4241),
+        )
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    artifacts = tmp_path / "art-timeout"
+    artifacts.mkdir()
+    t_run = SimpleNamespace(
+        home=vm_home,
+        vm_id=vm_home.name,
+        adapter=SimpleNamespace(launch=lambda *_a, **_k: TimeoutProc()),
+        observer=SimpleNamespace(binary=tmp_path / "SheepShaver", launch=object(), bind=fake_bind),
+        result={},
+    )
+    with pytest.raises(run_nvram.hilite.HarnessRefusal, match="exceeded the host bound"):
+        nvram_app.app_refusal(t_run, artifacts)
+    assert bound_kwargs["timeout"] == 15
+    assert killed == [(4242, __import__("signal").SIGTERM)]
+
+
+def test_hilite_direct_rust_stop_own_launch_and_shutdown_sigusr1(monkeypatch, tmp_path):
+    from sse2e import hilite, nvram_lane, session
+
+    vm_home, binary, boot_log, _receipt_path, _receipt, processes = _make_direct_fixture(tmp_path)
+    monkeypatch.setattr(session.HostExclusiveLease, "_pid_alive", staticmethod(lambda _pid: True))
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(processes))
+    identity = nvram_lane.direct_launch_identity(
+        vm_home,
+        invocation_pid=201,
+        invocation_start=1_700_000_000,
+        expected_binary=binary,
+        expected_label="siliconsheep",
+        processes=processes,
+    )
+    guard = nvram_lane.DirectLaunchGuard(identity, 201, 1_700_000_000, binary, "siliconsheep")
+    run = hilite.Run.__new__(hilite.Run)
+    run.guard = guard
+    run.boot_log = boot_log
+    run._wait_wrapper_before_term = True
+    run.proc = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout=None: 0)
+    run.events = []
+    run.log = lambda event, **kw: run.events.append((event, kw))
+
+    killed = []
+    # Simulate PermissionError fallback when host census raises HostExclusiveError.
+    monkeypatch.setattr(session, "_host_processes", lambda: (_ for _ in ()).throw(session.HostExclusiveError("boom")))
+    monkeypatch.setattr(guard, "verify", lambda **kw: None)
+    def kill_side_effect(pid, sig):
+        if sig == 0:
+            raise PermissionError("uid reused")
+        killed.append((pid, sig))
+    monkeypatch.setattr(os, "kill", kill_side_effect)
+    run.stop_own_launch()
+    assert killed == [(203, __import__("signal").SIGTERM)]
+
+    # shutdown() SIGUSR1 fallback uses DirectLaunchGuard emulator_pid.
+    run2 = hilite.Run.__new__(hilite.Run)
+    run2.guard = guard
+    run2.boot_log = boot_log
+    run2.args = SimpleNamespace(shutdown_timeout=5)
+    run2.result = {}
+    run2.events = []
+    run2.log = lambda event, **kw: run2.events.append((event, kw))
+    run2.alive = lambda: False
+    run2.proc = SimpleNamespace(poll=lambda: 0, wait=lambda timeout=None: 0)
+    run2.reader = SimpleNamespace(thread=SimpleNamespace(join=lambda timeout=None: None))
+    run2.special_y = lambda labels: (_ for _ in ()).throw(RuntimeError("menu missing"))
+    boot_log.write_text("[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.\n", encoding="utf-8")
+    monkeypatch.setattr(hilite.shutdown_wait, "wait_for_shutdown",
+                        lambda **_kw: SimpleNamespace(to_dict=lambda: {"ok": True}))
+    sigusr1 = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sigusr1.append((pid, sig)))
+    run2.shutdown("test")
+    assert sigusr1 == [(203, __import__("signal").SIGUSR1)]
+    assert run2.result["shutdowns"][0]["how"] == "power-key-sigusr1"

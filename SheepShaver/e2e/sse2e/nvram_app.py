@@ -17,6 +17,7 @@ from pathlib import Path
 
 from sse2e import hilite, menus, newworld, rpc, session, siliconsheep, system_alert
 from sse2e.console_frame import RpcConsole
+from sse2e import nvram_lane
 from sse2e.nvram_lane import Monitor
 from sse2e import nvram_storage as storage
 from sse2e.session import _launch_home
@@ -190,11 +191,31 @@ class AppRun(hilite.Run):
         self.result.update(clone=str(self.clone), home=str(self.home), backend="app",
                            system_alerts=[])
 
+    def _bind_vm_home(self) -> Path | None:
+        return self.home
+
+    def _bind_previous_logs(self, previous: Path | None) -> tuple[Path, ...]:
+        seen: list[Path] = []
+        for candidate in (previous, getattr(self, "_pre_launch_log", None)):
+            if candidate is not None and candidate not in seen:
+                seen.append(candidate)
+        return tuple(seen)
+
+    def _bind_started_ms(self) -> int | None:
+        return getattr(self, "_launch_start_ms", None)
+
     def launch(self, ordinal):
         self._gen_offset = 0
         overlays = launch_overlays(self.args.env, self.ui, alert_mode=self.alert_mode)
         self._appearance_opened = False
-        self.launch_label, self.launch_start = "siliconsheep", int(time.time())
+        # Snapshot last_run.log right before spawning so a preceding app_refusal run
+        # cannot let the next launch bind to the refusal log before reader_thread flips the link.
+        try:
+            self._pre_launch_log = (self.home / "last_run.log").resolve(strict=True)
+        except OSError:
+            self._pre_launch_log = None
+        self._launch_start_ms = time.time_ns() // 1_000_000
+        self.launch_label, self.launch_start = "siliconsheep", self._launch_start_ms // 1000
         self.proc = self.adapter.launch(self.vm_id, overlays, launcher=self.observer.launch)
         self.reader = session.OutputReader(self.proc)
         self.result["launches"].append({"ordinal": ordinal,
@@ -420,7 +441,14 @@ def app_refusal(run: AppRun, artifacts: Path):
     """Require an app launch refusal and preserve the Store bytes, without a guest verdict."""
     state = run.home / "nvram-state"
     before = {p.name: storage.file_sha(p) for p in state.iterdir() if p.is_file()}
-    started = int(time.time())
+    last_run_link = run.home / "last_run.log"
+    previous_log: Path | None = None
+    try:
+        previous_log = last_run_link.resolve(strict=True)
+    except OSError:
+        previous_log = None
+    started_ms = time.time_ns() // 1_000_000
+    started = started_ms // 1000
     proc = run.adapter.launch(run.vm_id, {"NS_INPUT_LOCKOUT": "1"},
                               launcher=run.observer.launch)
     try:
@@ -428,30 +456,88 @@ def app_refusal(run: AppRun, artifacts: Path):
     except subprocess.TimeoutExpired:
         # Bind while its app parent still lives, then stop only the exact
         # descendant. Never terminate the app first and orphan its engine.
-        guard = run.observer.bind(proc, "siliconsheep", started)
+        guard = run.observer.bind(proc, "siliconsheep", started,
+                                  timeout=15, vm_home=run.home,
+                                  previous_log=previous_log, started_ms=started_ms)
         guard.verify()
-        os.kill(guard.identity.wrapper_pid, signal.SIGTERM)
+        target_pid = (guard.identity.emulator_pid
+                      if hasattr(guard.identity, "vm_home")
+                      else guard.identity.wrapper_pid)
+        os.kill(target_pid, signal.SIGTERM)
         output, _ = proc.communicate(timeout=60)
         raise hilite.HarnessRefusal("app refusal exceeded the host bound")
     (artifacts / "app-refusal.out").write_text(output)
-    log = (run.home / "last_run.log").resolve(strict=True)
-    lease = log.parent.parents[1] / "lease"
-    identity = session.lifecycle_lease_identity(lease, invocation_pid=proc.pid,
-        invocation_start=started, expected_binary=run.observer.binary, expected_label="siliconsheep",
-        processes=session._host_processes(), require_live=False)
-    fields = newworld.key_value_file(lease)
-    if (identity.run_dir.resolve() != log.parent.resolve()
-            or _launch_home(fields.get("env", "")) != run.home.resolve()):
-        raise hilite.HarnessRefusal("app refusal log is not the finished owned lease")
-    shutil.copytree(log.parent, artifacts / "refusal-slot", symlinks=True,
-                    ignore=shutil.ignore_patterns("*.dsk", "*.img", "ata-clone-*"))
-    text = log.read_text(errors="replace")
+    try:
+        log = (run.home / "last_run.log").resolve(strict=True)
+    except OSError as exc:
+        raise hilite.HarnessRefusal(f"app refusal last_run.log unavailable: {exc}") from exc
+    legacy_lease = (log.parent.parents[1] / "lease"
+                    if len(log.parent.parents) >= 2 and log.parent.parent.name == "runs"
+                    else None)
+    if legacy_lease is not None and session._lease_path_is_regular_slot_file(legacy_lease):
+        identity = session.lifecycle_lease_identity(legacy_lease, invocation_pid=proc.pid,
+            invocation_start=started, expected_binary=run.observer.binary, expected_label="siliconsheep",
+            processes=session._host_processes(), require_live=False)
+        fields = newworld.key_value_file(legacy_lease)
+        if (identity.run_dir.resolve() != log.parent.resolve()
+                or _launch_home(fields.get("env", "")) != run.home.resolve()):
+            raise hilite.HarnessRefusal("app refusal log is not the finished owned lease")
+        shutil.copytree(log.parent, artifacts / "refusal-slot", symlinks=True,
+                        ignore=shutil.ignore_patterns("*.dsk", "*.img", "ata-clone-*"))
+        text = log.read_text(errors="replace")
+        identity_dict = identity.to_dict()
+    else:
+        try:
+            nvram_lane._lstat_regular_dir(run.home, "app refusal vm home")
+            vm_home = run.home.resolve(strict=True)
+            if vm_home.name != run.home.name or vm_home.name != run.vm_id:
+                raise hilite.HarnessRefusal("app refusal vm home does not match vm_id")
+            log, _logs_stat, _log_stat = nvram_lane._resolve_direct_boot_log(vm_home)
+        except session.LifecycleLeaseError as exc:
+            raise hilite.HarnessRefusal(f"app refusal direct launch log invalid: {exc}") from exc
+        if previous_log is not None and log == previous_log:
+            raise hilite.HarnessRefusal("app refusal last_run.log still points to previous run")
+        receipt = vm_home / nvram_lane.RECEIPT_FILE
+        try:
+            os.lstat(receipt)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise hilite.HarnessRefusal(f"app refusal receipt check failed: {exc}") from exc
+        else:
+            raise hilite.HarnessRefusal("app refusal left launch-receipt.json behind")
+        events = siliconsheep.parse_events(output)
+        launched = [(i, e) for i, e in enumerate(events)
+                    if e.get("event") == "launched" and e.get("id") == run.vm_id]
+        stopped = [(i, e) for i, e in enumerate(events)
+                   if e.get("event") == "stopped" and e.get("id") == run.vm_id]
+        if (len(launched) != 1 or len(stopped) != 1
+                or launched[0][0] >= stopped[0][0]
+                or bool(stopped[0][1].get("admissionTimedOut"))
+                or type(stopped[0][1].get("code")) is not int
+                or stopped[0][1]["code"] == 0):
+            raise hilite.HarnessRefusal("app refusal did not emit launched and nonzero stopped events")
+        refusal_dir = artifacts / "refusal-slot"
+        refusal_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            raw_log = nvram_lane._read_regular_file_bytes(log)
+        except session.LifecycleLeaseError as exc:
+            raise hilite.HarnessRefusal(f"app refusal log read refused: {exc}") from exc
+        (refusal_dir / "boot.log").write_bytes(raw_log)
+        text = raw_log.decode("utf-8", errors="replace")
+        identity_dict = {
+            "backend": "direct-rust",
+            "vm_home": str(vm_home),
+            "vm_id": run.vm_id,
+            "boot_log": str(log),
+            "events": {"launched": launched[0][1], "stopped": stopped[0][1]},
+        }
     after = {p.name: storage.file_sha(p) for p in state.iterdir() if p.is_file()}
     if (proc.returncode == 0 or "[NVRAM-NATIVE-WIRE] REFUSED" not in text
             or "[READY]" in text or "[OFCI]" in text or before != after):
         raise hilite.GuestFailure("app native refusal did not preserve the expected pre-guest boundary")
     run.result["refusal"] = {"exit": proc.returncode, "before": before, "after": after,
-                              "identity": identity.to_dict()}
+                              "identity": identity_dict}
 
 
 def worker(args, lane) -> int:
