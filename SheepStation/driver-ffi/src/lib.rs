@@ -85,3 +85,47 @@ pub unsafe extern "C" fn ns_driver_free(p: *mut c_char) {
         drop(CString::from_raw(p));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(req: &str) -> Value {
+        let req = CString::new(req).unwrap();
+        unsafe {
+            let reply = ns_driver_call(req.as_ptr());
+            let value = serde_json::from_slice(CStr::from_ptr(reply).to_bytes()).unwrap();
+            ns_driver_free(reply);
+            value
+        }
+    }
+
+    #[test]
+    fn contract_cases_give_the_same_answers_through_the_c_interface() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/e2e/tests/fixtures/menu-locator-contract-v1");
+        let cases: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            let mut req = case.clone();
+            req["op"] = json!("locate_menu_row");
+            req["bar_height"] = json!(20);
+            req["png"] = json!(dir.join(case["png"].as_str().unwrap()));
+            let got = ask(&req.to_string());
+            assert_eq!(got["bounds"], case["bounds"], "{}", case["name"]);
+            assert_eq!(got["refused"], case["refused"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_callers_mistake_is_an_error_and_a_broken_capture_is_a_refusal() {
+        for req in ["not json", "{}", r#"{"op":"locate_menu_row","mode":"menubar"}"#] {
+            assert!(ask(req)["error"].is_string(), "{req}");
+        }
+        let broken = json!({
+            "op": "locate_menu_row", "mode": "menubar", "bar_height": 20, "separators": [false],
+            "target": 0, "png": concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+        });
+        assert_eq!(ask(&broken.to_string())["refused"], "bad-image");
+    }
+}

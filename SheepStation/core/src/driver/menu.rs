@@ -130,12 +130,11 @@ pub fn locate_row(
     match_row(&bands, separators, frame, target)
         .or_else(|| {
             // Apple menu icons sit 2 px apart and join their rows into one band. Look again at
-            // the labels alone. The rows must still match the items one to one, so this cannot
-            // guess.
+            // the labels alone.
             if frame[2] - frame[0] < 2 * ICON_COLUMN {
                 return None;
             }
-            match_row(&segment_rows(image, frame, ICON_COLUMN), separators, frame, target)
+            match_labels(&bands, &segment_rows(image, frame, ICON_COLUMN), separators, frame, target)
         })
         .ok_or(LocateError::RowsMismatch { bands: bands.len(), items: separators.len() })
 }
@@ -377,6 +376,11 @@ fn background(im: &GuestImage, l: i32, t: i32, r: i32, b: i32) -> Rgb {
 
 /// Width of the mark and icon columns before a label, measured on the live 9.2.2 Apple menu.
 const ICON_COLUMN: i32 = 34;
+/// A text band this tall is several rows joined by their icons. One row, even with a 32 px
+/// icon, is shorter.
+const MERGED_BAND: i32 = 33;
+/// Labels of adjacent rows are at most about 12 px apart. A wider gap hides a row.
+const ROW_GAP: i32 = 16;
 
 /// Split the frame's interior into `(is_separator, top, bottom)` bands, leaving out `skip`
 /// pixels at the left of each row.
@@ -484,6 +488,35 @@ fn segment_rows(im: &GuestImage, frame: Bounds, skip: i32) -> Vec<(bool, i32, i3
     bands
 }
 
+/// Pick from `labels`, the bands seen when the icon column is left out.
+///
+/// A name short enough to end inside that column vanishes with it, and a menu that gained a row
+/// then has the expected count again. So the labels must match the whole menu in order, and must
+/// account for everything in `bands`.
+fn match_labels(
+    bands: &[(bool, i32, i32)], labels: &[(bool, i32, i32)], separators: &[bool], frame: Bounds,
+    target: usize,
+) -> Option<Bounds> {
+    if bands.len() >= separators.len() || !labels.iter().map(|b| b.0).eq(separators.iter().copied()) {
+        return None;
+    }
+    for &(_, top, bottom) in bands.iter().filter(|b| !b.0) {
+        let mut inside = labels.iter().filter(|b| !b.0 && b.2 > top && b.1 < bottom).peekable();
+        inside.peek()?;
+        let mut covered = top;
+        for &(_, y0, y1) in inside {
+            if y0 - covered >= ROW_GAP {
+                return None;
+            }
+            covered = y1;
+        }
+        if bottom - covered >= ROW_GAP {
+            return None;
+        }
+    }
+    labels.get(target).map(|&(_, y0, y1)| [frame[0] + 1, y0, frame[2] - 1, y1])
+}
+
 /// Pair bands with items section by section between separators, so one odd section cannot
 /// shift the rows of another.
 fn match_row(
@@ -493,18 +526,22 @@ fn match_row(
         return None;
     }
     let row = |(_, y0, y1): (bool, i32, i32)| Some([frame[0] + 1, y0, frame[2] - 1, y1]);
+    let merged = |&(sep, y0, y1): &(bool, i32, i32)| !sep && y1 - y0 >= MERGED_BAND;
     let items: Vec<(usize, bool)> = separators.iter().copied().enumerate().collect();
     let want: Vec<_> = items.split(|&(_, sep)| sep).collect();
     let seen: Vec<_> = bands.split(|&(sep, ..)| sep).collect();
     if want.len() == seen.len() {
         for (w, s) in want.iter().zip(&seen) {
             if let Some(pos) = w.iter().position(|&(i, _)| i == target) {
-                return if w.len() == s.len() { row(s[pos]) } else { None };
+                return if w.len() == s.len() && !s.iter().any(merged) { row(s[pos]) } else { None };
             }
         }
     }
-    // A separator may be drawn too faintly to see. Accept only an exact one-to-one count.
-    if bands.len() == separators.len() { row(bands[target]) } else { None }
+    // A separator may be drawn so that it does not look like one. Accept a one-to-one count, but
+    // not when a visible separator sits where an item should be: that is a different menu.
+    let fits = bands.len() == separators.len()
+        && bands.iter().zip(separators).all(|(band, &sep)| (sep || !band.0) && !merged(band));
+    if fits { row(bands[target]) } else { None }
 }
 
 #[cfg(test)]
@@ -570,6 +607,12 @@ pub(crate) mod tests {
             let got = locate_row(&image, &place, int(&c["width"]), int(&c["height"]), &seps,
                 c["target"].as_u64().unwrap() as usize);
             let want = (!c["bounds"].is_null()).then(|| rect(&c["bounds"]));
+            let refused = got.as_ref().err().map(|e| match e {
+                LocateError::FrameNotFound => "frame-not-found",
+                LocateError::RowsMismatch { .. } => "rows-mismatch",
+                LocateError::BadImage(_) => "bad-image",
+            });
+            assert_eq!(refused, c["refused"].as_str(), "{}", c["name"]);
             assert_eq!(got.ok(), want, "{}", c["name"]);
         }
     }
