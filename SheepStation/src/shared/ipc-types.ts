@@ -879,6 +879,7 @@ export interface McpEndpointInfo {
 export interface McpClientGrant {
   vmId: string;
   vmName: string;
+  sessionOnly: boolean;
   capabilities: string[];
 }
 

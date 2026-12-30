@@ -493,7 +493,7 @@ mod codegen {
         let McpEndpointInfo {
             enabled: _, listening: _, socket_path: _, bridge_binary_hint: _,
         } = mcp_endpoint;
-        let McpClientGrant { vm_id: _, vm_name: _, capabilities: _ } = mcp_grant;
+        let McpClientGrant { vm_id: _, vm_name: _, session_only: _, capabilities: _ } = mcp_grant;
         let McpPairedClientView {
             client_id: _, name: _, token_prefix: _, created_at_utc: _,
             last_used_at_utc: _, grants: _,
@@ -1683,6 +1683,7 @@ export interface McpEndpointInfo {
 export interface McpClientGrant {
   vmId: string;
   vmName: string;
+  sessionOnly: boolean;
   capabilities: string[];
 }
 

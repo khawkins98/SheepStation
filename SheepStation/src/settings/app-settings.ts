@@ -305,10 +305,10 @@ function renderMcpAutomationGroup(context: AppSettingsContext): string {
     ? '<p class="ss-text-muted">No MCP clients paired yet. Pair a client to issue a private token.</p>'
     : `<ul class="mcp-client-list" aria-label="Paired MCP clients">${mcp.clients.map((client) => {
         const grantsHtml = client.grants.length === 0
-          ? '<span class="ss-text-muted">No persistent "Always Allow" grants</span>'
+          ? '<span class="ss-text-muted">No permissions</span>'
           : client.grants.map((g) => g.capabilities.map((cap) => `
               <span class="mcp-grant-chip">
-                <span>${escapeHtml(g.vmName)}: ${escapeHtml(cap)}</span>
+                <span>${escapeHtml(g.vmName)}: ${escapeHtml(cap)}${g.sessionOnly ? " (until the Mac stops)" : ""}</span>
                 <button type="button"
                         class="btn-link mcp-grant-chip__revoke"
                         aria-label="Revoke ${escapeAttr(cap)} permission for ${escapeAttr(client.name)} on ${escapeAttr(g.vmName)}"
