@@ -2289,6 +2289,68 @@ pub(crate) fn apply_hybrid_launch_env_to_command(
     });
 }
 
+/// Fail-closed launch-time environment isolation for disposable Spare Macs (#331).
+/// Overrides any ambient, host-global (`host-services.json`), or diagnostic grants so
+/// camera, microphone, networking, redirects, automation, clipboard, host shares, and
+/// inherited service bridges cannot reach the disposable guest.
+pub(crate) fn apply_spare_mac_launch_isolation(
+    profile: &VmProfile,
+    vars: &mut HashMap<String, String>,
+    cmd: &mut Command,
+) {
+    if !profile.disposable {
+        return;
+    }
+    const FORCED_VALUES: &[(&str, &str)] = &[
+        ("NS_WEBCAM", "0"),
+        ("NS_SOUND_INPUT", "0"),
+        ("NS_SHEEPSSL", "off"),
+        ("NS_PRINTER", "off"),
+        ("NS_SLIRP_ALLOW_HOST_LOOPBACK", "0"),
+        ("NS_WEBVIEW", "0"),
+        ("NS_WEBVIEW_ALLOW_LOOPBACK", "0"),
+        ("NS_HYBRID", "0"),
+        ("NS_SEAMLESS", "0"),
+    ];
+    for &(key, val) in FORCED_VALUES {
+        vars.insert(key.to_string(), val.to_string());
+        cmd.env(key, val);
+    }
+    vars.insert("NS_WEBVIEW_PROFILE_ID".to_string(), String::new());
+    cmd.env("NS_WEBVIEW_PROFILE_ID", "");
+
+    const REMOVED_KEYS: &[&str] = &[
+        "NS_WEBCAM_TEST_PATTERN",
+        "NS_SOUNDIN_TEST_TONE",
+        "NS_SHEEPSSL_SIMPLIFY",
+        "NS_SHEEPSSL_DIR",
+        "NS_PRINTER_DIR",
+        "NS_PRINTER_GS_DIR",
+        "NS_HYBRID_APPROVAL_STORE",
+        "NS_HYBRID_KILL_SWITCH",
+        "NS_GUEST_AGENT_ARM",
+        "NS_GUEST_AGENT_NONCE",
+        "NS_UI_FOREGROUND_SNAPSHOT",
+        "NS_UI_PROCESS_CENSUS",
+        "NS_UI_PROCESS_CENSUS_GUEST_FULL",
+        "NS_STATION_INBOX",
+        "NS_EXTFS_SINGLE_DISK_OWNER",
+        "NS_EXTFS_DISK_UNIT62",
+        "NS_2853_ETHER_NDRV",
+        "NS_2853_GUEST_IMPORTS",
+        "NS_2853_PCI_PEF",
+        "NS_PK_ETHER",
+        "NS_UNCLASSIC_DIR",
+        "NS_UNCLASSIC_PAIR",
+        "NS_UNCLASSIC_SOCKET",
+        "NS_CLIPBOARD_PASTEBOARD_NAME",
+    ];
+    for &key in REMOVED_KEYS {
+        vars.remove(key);
+        cmd.env_remove(key);
+    }
+}
+
 pub(crate) fn verify_hosted_opengl_setting(
     profile: &VmProfile,
     binding: Option<&vm::MediaRom>,
@@ -3055,6 +3117,13 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         require_native_nvram_launch_shape(&profile, env_vars.as_ref())?;
     }
     vm::require_profile_references_local(&profile)?;
+    if profile.disposable {
+        if companion.is_some() {
+            return Err("A disposable Spare Mac cannot start with UnClassic.".into());
+        }
+        let spare_prefs = prefs::load_prefs(&vm::vm_dir_for(id).join("prefs"))?;
+        vm::recheck_spare_mac_at_launch(&profile, &vm::vm_dir_for(id), &spare_prefs)?;
+    }
     let native_system_target = if profile.is_native_separate_newworld() {
         Some(native_target::NativeTarget::declared(
             profile.os_target.as_deref(),
@@ -3331,7 +3400,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 })?;
                 let enforced_prefs = prefs::load_prefs(&vm_dir.join("prefs"))?;
                 // Never share an inbox with an ExtFS guest or persist consent in a bundle.
-                if prepare_guest_inbox(&profile, &enforced_prefs) {
+                if !profile.disposable && prepare_guest_inbox(&profile, &enforced_prefs) {
                     match guest_services::Session::new() {
                         Ok(session) => guest_services = Some(Arc::new(Mutex::new(session))),
                         Err(e) => eprintln!("Guest disk service unavailable: {e}"),
@@ -3517,8 +3586,8 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         }
     }
     apply_mcp_launch_env_to_command(
-        profile.allow_mcp_automation && !newclassic,
-        profile.allow_mcp_automation,
+        profile.allow_mcp_automation && !newclassic && !profile.disposable,
+        profile.allow_mcp_automation && !profile.disposable,
         &mut resolved_env_vars,
         &mut cmd,
     )?;
@@ -3535,6 +3604,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         &mut resolved_env_vars,
         &mut cmd,
     );
+    apply_spare_mac_launch_isolation(&profile, &mut resolved_env_vars, &mut cmd);
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
 
     cmd.env_remove("NS_UNCLASSIC_DIR")

@@ -490,6 +490,57 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             acceptance_emit(serde_json::json!({"event": "profile", "profile": profile}));
             Ok(0)
         }
+        "create-spare" => {
+            let id = acceptance_arg(args, "--id")?;
+            let name = args
+                .windows(2)
+                .find(|pair| pair[0] == "--name")
+                .map(|pair| pair[1].clone());
+            let profile = vm::create_spare_mac_profile(&id, name.as_deref())?;
+            acceptance_emit(serde_json::json!({
+                "event": "spareCreated",
+                "library": library,
+                "profile": profile,
+            }));
+            Ok(0)
+        }
+        "spare-has-changes" => {
+            let id = acceptance_arg(args, "--id")?;
+            let changed = vm::spare_mac_has_changes(&id)?;
+            acceptance_emit(serde_json::json!({
+                "event": "spareHasChanges",
+                "id": id,
+                "changed": changed,
+            }));
+            Ok(0)
+        }
+        "discard-spare" => {
+            let id = acceptance_arg(args, "--id")?;
+            let confirmed = args.iter().any(|a| a == "--confirmed");
+            let discarded = vm::discard_spare_mac_profile(&id, confirmed)?;
+            acceptance_emit(serde_json::json!({
+                "event": "spareDiscarded",
+                "id": id,
+                "confirmed": confirmed,
+                "discarded": discarded,
+            }));
+            Ok(0)
+        }
+        "set-machine-capability" => {
+            let id = acceptance_arg(args, "--id")?;
+            let parsed = crate::machine_capability::parse_setting(&acceptance_arg(
+                args,
+                "--capability",
+            )?)?;
+            vm::set_machine_capability(&id, parsed)?;
+            let profile = vm::get_profile(&id)?;
+            acceptance_emit(serde_json::json!({
+                "event": "machineCapabilitySet",
+                "capability": crate::machine_capability::effective(&profile),
+                "profile": profile,
+            }));
+            Ok(0)
+        }
         // #2681: the Settings switch's production seam, for packaged/live acceptance.
         "set-native-nvram" => {
             let id = acceptance_arg(args, "--id")?;

@@ -39,7 +39,8 @@ export function renderHardwarePage(vm: VmProfile, running: boolean, page: string
 }
 
 function isUnclassicEligible(vm: VmProfile): boolean {
-  return vm.machine_target === "newworld"
+  return !vm.disposable
+    && vm.machine_target === "newworld"
     && vm.storage_topology === "native-separate-v1"
     && vm.os_target === "macos922"
     && vm.newworld_boot_role === "installed"
@@ -210,6 +211,12 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
     }
     case "guest-services": return renderGuestServices(context.diskService, running);
     case "shared-folder": {
+      if (vm.disposable) {
+        return `<div class="setup-callout" role="note" data-spare-shared-folder-notice>
+          <strong>Disabled on a disposable Spare Mac.</strong>
+          <p>Shared Folders and host clipboard sharing stay off on a disposable Spare Mac so files on your computer are not exposed to the copy.</p>
+        </div>`;
+      }
       const primary = getPref("extfs");
       const hasPrimary = Boolean(primary && primary !== "false");
       const extraRoots = getPrefs("extfs_root")

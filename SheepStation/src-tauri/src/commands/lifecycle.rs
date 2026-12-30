@@ -109,6 +109,14 @@ pub(crate) fn delete_vm_for_state(id: &str, state: &AppState) -> Result<(), Stri
         "This Mac is starting. Wait for startup to finish before deleting it.",
         "Wait for the current disk operation on this Mac to finish before deleting it.",
         |id| {
+            if let Ok(profile) = vm::get_profile(id) {
+                if profile.disposable && vm::spare_mac_has_changes(id)? {
+                    return Err(
+                        "This Spare Mac has changes. Confirm discard before removing it."
+                            .into(),
+                    );
+                }
+            }
             let deletion = vm::delete_profile(id);
             // Staged file cleanup can fail after manifest removal. Revoke
             // access in that case too, preserving the original cleanup error.
@@ -190,6 +198,89 @@ pub async fn duplicate_vm(
             "Wait for the current disk operation on this Mac to finish before duplicating it.",
             move |vm_id| vm::duplicate_profile(vm_id, &new_name),
         )
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub async fn create_spare_mac(
+    id: String,
+    new_name: Option<String>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_stopped_vm_op(
+            app,
+            "Create Spare Mac",
+            id,
+            "Shut down this Mac before creating a Spare Mac.",
+            "Wait for startup to finish before creating a Spare Mac.",
+            "Wait for the current disk operation on this Mac to finish before creating a Spare Mac.",
+            move |vm_id| vm::create_spare_mac_profile(vm_id, new_name.as_deref()),
+        )
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub fn spare_mac_has_changes(id: String) -> Result<bool, crate::error::CommandError> {
+    vm::spare_mac_has_changes(&id).map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn discard_spare_mac_for_state(
+    id: &str,
+    confirmed: bool,
+    state: &AppState,
+) -> Result<bool, String> {
+    with_stopped_vm_op(
+        state,
+        id,
+        "Shut down this Spare Mac before discarding it.",
+        "Wait for startup to finish before discarding this Spare Mac.",
+        "Wait for the current disk operation on this Spare Mac to finish before discarding it.",
+        |vm_id| {
+            let profile = vm::get_profile(vm_id)?;
+            if !profile.disposable {
+                return Err("Only a disposable Spare Mac can be discarded here.".into());
+            }
+            if !confirmed && vm::spare_mac_has_changes(vm_id)? {
+                return Ok(false);
+            }
+            let deletion = vm::delete_profile(vm_id);
+            let profiles = vm::list_profiles();
+            if profiles.iter().any(|p| p.id == vm_id) {
+                return deletion.map(|()| false);
+            }
+            state
+                .mcp
+                .on_vm_disabled(vm_id, profiles.iter().any(|p| p.allow_mcp_automation));
+            if let Err(err) = state.mcp.clients.prune_vm_grants(vm_id) {
+                let detail = deletion.err().unwrap_or_else(|| "Spare Mac discarded.".into());
+                return Err(format!("{detail} Could not save MCP grant removal: {err}"));
+            }
+            deletion.map(|()| true)
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn discard_spare_mac(
+    id: String,
+    confirmed: bool,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<bool, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_blocking_state(app, "Discard Spare Mac", move |s| {
+            discard_spare_mac_for_state(&id, confirmed, s)
+        })
         .await
     }
     .await;
@@ -553,12 +644,63 @@ pub fn update_vm_setting(
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn reject_spare_mac_capability_setting(key: &str, value: &str) -> Result<(), String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let refused = match key {
+        "allow_mcp_automation"
+        | "camera_enabled"
+        | "camera"
+        | "microphone_enabled"
+        | "soundin"
+        | "unclassic"
+        | "seamless"
+        | "extfs" => {
+            matches!(lower.as_str(), "true" | "on" | "1" | "yes")
+        }
+        "camera_device"
+        | "cameradevice"
+        | "microphone_device"
+        | "soundindevice"
+        | "soundingain"
+        | "ether"
+        | "ethernet_adapter"
+        | "extfs_root"
+        | "printer_dir"
+        | "redir"
+        | "webview"
+        | "webview_profile"
+        | "hybrid" => {
+            !lower.is_empty() && !matches!(lower.as_str(), "false" | "off" | "0")
+        }
+        "printer_open_preview" => lower == "true",
+        "printer" => lower != "off",
+        "sheepssl" | "sheepssl_simplify" => lower != "off",
+        "nonet" => lower != "true",
+        "noclipboard" => lower != "true",
+        "seriala" | "serialb" => {
+            let trimmed = value.trim();
+            !trimmed.is_empty() && trimmed != "/dev/null"
+        }
+        _ => false,
+    };
+    if refused {
+        return Err(
+            "A disposable Spare Mac keeps host capabilities, networking, clipboard, redirects, and automation disabled."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn update_vm_setting_for_state(
     id: &str,
     key: &str,
     value: &str,
     state: &AppState,
 ) -> Result<(), String> {
+    if vm::get_profile(id).is_ok_and(|p| p.disposable) {
+        reject_spare_mac_capability_setting(key, value)?;
+    }
     if key == "extfs" {
         return Err(
             "Use the Shared Folder control so the host directory can be checked safely."
@@ -1032,6 +1174,9 @@ pub async fn launch_vm(
     // work and re-acquiring it only briefly to insert `rv`.
     let _launch_guard = LaunchReservationGuard::acquire(&state, &id)?;
     let profile = vm::get_profile(&id)?;
+    if profile.disposable && unclassic_mac::selected(&profile).is_some() {
+        return Err("A disposable Spare Mac cannot start with UnClassic.".into());
+    }
     if let Some(vars) = &env_vars {
         super::launch_env::validate(vars, &profile.machine_target)?;
     }
@@ -1492,6 +1637,20 @@ pub async fn set_vm_fullscreen(
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn set_vm_seamless_for_state(
+    id: &str,
+    want: Option<bool>,
+    state: &AppState,
+) -> Result<bool, String> {
+    if vm::get_profile(id)?.disposable {
+        return Err("Seamless mode stays disabled on a disposable Spare Mac.".into());
+    }
+    match with_borrowed_rpc(state, id, |client| client.set_seamless(want))? {
+        Some(active) => Ok(active),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
 pub async fn set_vm_seamless_impl(
     id: String,
     want: Option<bool>,
@@ -1500,19 +1659,16 @@ pub async fn set_vm_seamless_impl(
 ) -> Result<bool, crate::error::CommandError> {
     let _ = &state;
     let app_for_emit = app.clone();
-    let result: Result<bool, String> =
-        run_blocking_state(
-            app,
-            "Set seamless mode RPC",
-            move |s| match with_borrowed_rpc(s, &id, |client| client.set_seamless(want))? {
-                Some(active) => {
-                    emit_sdl3_window_frame_changed(&app_for_emit, &id);
-                    Ok(active)
-                }
-                None => Err("That Mac is not running".to_string()),
-            },
-        )
-        .await;
+    let result: Result<bool, String> = run_blocking_state(
+        app,
+        "Set seamless mode RPC",
+        move |s| {
+            let active = set_vm_seamless_for_state(&id, want, s)?;
+            emit_sdl3_window_frame_changed(&app_for_emit, &id);
+            Ok(active)
+        },
+    )
+    .await;
     result.map_err(crate::error::CommandError::from)
 }
 

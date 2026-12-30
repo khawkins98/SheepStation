@@ -817,13 +817,14 @@ export function showVmActionsMenu(
       : ""}
     <button class="context-menu__item" data-action="rename" data-id="${escapeAttr(vmId)}">${workspaceIcon("rename", 16)} Rename…</button>
     <button class="context-menu__item" data-action="duplicate" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("duplicate", 16)} Duplicate</button>
+    <button class="context-menu__item" data-action="create-spare" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before creating a Spare Mac." : "Create a disposable cold-boot copy with camera, microphone, networking, clipboard, shared folders, and automation disabled."}">${workspaceIcon("duplicate", 16)} New Spare Mac…</button>
     <button class="context-menu__item" data-action="reveal" data-id="${escapeAttr(vmId)}">${workspaceIcon("shared-folder", 16)} Show Files</button>
     <div class="context-menu__sep"></div>
     ${store.developerToolsEnabled ? `<button class="context-menu__item" data-action="open-inspector" data-id="${escapeAttr(vmId)}">${workspaceIcon("activity", 16)} Inspector</button>` : ""}
     <button class="context-menu__item" data-action="bug-report" data-id="${escapeAttr(vmId)}">${workspaceIcon("bug", 16)} Create Bug Report…</button>
     <button class="context-menu__item" data-action="copy-bug-summary" data-id="${escapeAttr(vmId)}" title="Copies the app, macOS and Mac details an issue needs. No file paths, logs or pictures.">${workspaceIcon("bug", 16)} Copy Summary</button>
     <div class="context-menu__sep"></div>
-    <button class="context-menu__item context-menu__item--danger" data-action="delete" data-id="${escapeAttr(vmId)}" ${hasUnresolvedVolumeOwnership ? "disabled" : ""} title="${hasUnresolvedVolumeOwnership ? "Put back every handed-over volume, then retry or explicitly discard every saved host change before deleting this Mac." : "Deletes this Mac and the disks it owns. Disk images attached from elsewhere are not deleted."}">${workspaceIcon("trash", 16)} Delete</button>
+    <button class="context-menu__item context-menu__item--danger" data-action="delete" data-id="${escapeAttr(vmId)}" ${hasUnresolvedVolumeOwnership ? "disabled" : ""} title="${hasUnresolvedVolumeOwnership ? "Put back every handed-over volume, then retry or explicitly discard every saved host change before deleting this Mac." : vmForMenu?.disposable ? "Discards this disposable Spare Mac and the files it owns. The original Mac is untouched." : "Deletes this Mac and the disks it owns. Disk images attached from elsewhere are not deleted."}">${workspaceIcon("trash", 16)} ${vmForMenu?.disposable ? "Discard Spare Mac…" : "Delete"}</button>
   `;
   document.body.appendChild(menu);
 
@@ -1435,6 +1436,10 @@ export async function handleLibraryAction(
 
       case "toggle-sdl3-seamless":
         if (id) {
+          if (store.vms.find((candidate) => candidate.id === id)?.disposable) {
+            showToast("Seamless mode stays disabled on a disposable Spare Mac.", "info", 6000);
+            return true;
+          }
           try {
             let current = store.sdl3SeamlessByVm.get(id);
             if (current === undefined) {
@@ -1917,6 +1922,30 @@ export async function handleLibraryAction(
         return true;
       }
 
+      case "create-spare":
+        if (id) {
+          const vmName = target.dataset.name || store.vms.find((vm) => vm.id === id)?.name || "Mac";
+          if (store.runningVmIds.has(id)) {
+            showToast(`Shut down “${vmName}” first, then create a Spare Mac.`, "info", 6000);
+            return true;
+          }
+          try {
+            const spareResult = await withStorageBusy(id, `Creating Spare Mac from ${vmName}`, () =>
+              invoke<VmProfile>("create_spare_mac", { id, newName: `${vmName} (Spare)` }));
+            store.vms = await loadVms();
+            store.selectedVmId = spareResult.id;
+            showToast(
+              `Created disposable Spare Mac “${spareResult.name}”. Camera, microphone, networking, redirects, clipboard, shared folders, and automation are off (not a security sandbox).`,
+              "success",
+              10000,
+            );
+            store.requestRender();
+          } catch (err) {
+            showToast(`Could not create Spare Mac: ${errorMessage(err)}`, "error", 10000);
+          }
+        }
+        return true;
+
       case "duplicate":
         if (id) {
           const vmName = target.dataset.name || "Copy";
@@ -2040,36 +2069,80 @@ export async function handleLibraryAction(
         return true;
       }
 
+      case "discard-spare":
       case "delete":
-        if (id && await askConfirm({
-          id: "delete-mac-confirm",
-          title: `Delete “${store.vms.find((v) => v.id === id)?.name || "this Mac"}”?`,
-          confirmLabel: "Delete This Mac",
-          destructive: true,
-          opener: target,
-          busy: () => store.storageBusy,
-          body: `
-            <p>This deletes this Mac and everything stored inside it: the disks it owns and their
-              backups. Anything inside them is gone and <strong>cannot be recovered</strong>.</p>
-            <p class="ss-text-muted">Disk images you attached from elsewhere on your Mac are left
-              where they are and are not deleted.</p>`,
-        })) {
-          try {
-            const vmName = store.vms.find((v) => v.id === id)?.name || "this Mac";
-            await withStorageBusy(id, `Deleting “${vmName}”`, async () => {
-              await invoke("delete_vm", { id });
-              await emit("vm-deleted", { id });
-              store.debugEnvVarsByVm.delete(id);
-              store.vmPoliciesByVm.delete(id);
-              try { localStorage.removeItem(debugEnvStorageKey(id)); } catch { /* best effort */ }
-              forgetConsoleWindowState(id);
-              store.vms = await loadVms();
-              store.pendingFocusSelector = ".cc-sidebar .vm-row";
-            }, "Removing this Mac and the disks it owns.");
-            store.requestRender();
-          } catch (err) {
-            console.error("Failed to delete this Mac:", err);
-            showToast(`Failed to delete this Mac: ${errorMessage(err)}`, "error", 10000);
+        if (id) {
+          const targetVm = store.vms.find((v) => v.id === id);
+          const vmName = targetVm?.name || "this Mac";
+          if (targetVm?.disposable) {
+            let hasChanges = true;
+            try {
+              hasChanges = await invoke<boolean>("spare_mac_has_changes", { id });
+            } catch {
+              hasChanges = true;
+            }
+            if (hasChanges && !await askConfirm({
+              id: "discard-spare-mac-confirm",
+              title: `Discard changed Spare Mac “${vmName}”?`,
+              confirmLabel: "Discard Spare Mac",
+              destructive: true,
+              opener: target,
+              busy: () => store.storageBusy,
+              body: `
+                <p>This disposable Spare Mac has changed since it was created. Discarding it
+                  permanently removes this copy and the disks it owns; anything inside it
+                  <strong>cannot be recovered</strong>.</p>
+                <p class="ss-text-muted">Your original Mac and its files are not affected.</p>`,
+            })) {
+              return true;
+            }
+            try {
+              await withStorageBusy(id, `Discarding “${vmName}”`, async () => {
+                await invoke<boolean>("discard_spare_mac", { id, confirmed: true });
+                await emit("vm-deleted", { id });
+                store.debugEnvVarsByVm.delete(id);
+                store.vmPoliciesByVm.delete(id);
+                try { localStorage.removeItem(debugEnvStorageKey(id)); } catch { /* best effort */ }
+                forgetConsoleWindowState(id);
+                store.vms = await loadVms();
+                store.pendingFocusSelector = ".cc-sidebar .vm-row";
+              }, "Removing this disposable Spare Mac and the files it owns.");
+              showToast(`Discarded Spare Mac “${vmName}”`, "success");
+              store.requestRender();
+            } catch (err) {
+              showToast(`Failed to discard Spare Mac: ${errorMessage(err)}`, "error", 10000);
+            }
+            return true;
+          }
+          if (await askConfirm({
+            id: "delete-mac-confirm",
+            title: `Delete “${vmName}”?`,
+            confirmLabel: "Delete This Mac",
+            destructive: true,
+            opener: target,
+            busy: () => store.storageBusy,
+            body: `
+              <p>This deletes this Mac and everything stored inside it: the disks it owns and their
+                backups. Anything inside them is gone and <strong>cannot be recovered</strong>.</p>
+              <p class="ss-text-muted">Disk images you attached from elsewhere on your Mac are left
+                where they are and are not deleted.</p>`,
+          })) {
+            try {
+              await withStorageBusy(id, `Deleting “${vmName}”`, async () => {
+                await invoke("delete_vm", { id });
+                await emit("vm-deleted", { id });
+                store.debugEnvVarsByVm.delete(id);
+                store.vmPoliciesByVm.delete(id);
+                try { localStorage.removeItem(debugEnvStorageKey(id)); } catch { /* best effort */ }
+                forgetConsoleWindowState(id);
+                store.vms = await loadVms();
+                store.pendingFocusSelector = ".cc-sidebar .vm-row";
+              }, "Removing this Mac and the disks it owns.");
+              store.requestRender();
+            } catch (err) {
+              console.error("Failed to delete this Mac:", err);
+              showToast(`Failed to delete this Mac: ${errorMessage(err)}`, "error", 10000);
+            }
           }
         }
         return true;

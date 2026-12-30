@@ -22,6 +22,7 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
   "mac.configure": "settings",
   "mac.rename": "rename",
   "mac.duplicate": "duplicate",
+  "mac.createspare": "create-spare",
   "mac.showfiles": "reveal",
   "mac.start": "launch",
   // The three power verbs share the Console's decision panel, so the menu opens the same

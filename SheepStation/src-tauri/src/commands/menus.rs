@@ -52,6 +52,7 @@ pub struct MacMenuItems {
     pub open_mac: tauri::menu::MenuItem<tauri::Wry>,
     pub rename: tauri::menu::MenuItem<tauri::Wry>,
     pub duplicate: tauri::menu::MenuItem<tauri::Wry>,
+    pub create_spare: tauri::menu::MenuItem<tauri::Wry>,
     pub show_files: tauri::menu::MenuItem<tauri::Wry>,
     pub mark_installed: tauri::menu::MenuItem<tauri::Wry>,
     pub boot_installer: tauri::menu::MenuItem<tauri::Wry>,
@@ -315,6 +316,7 @@ pub fn sync_mac_menu(
         // Per-Mac management. Duplicate and Show Files need a Mac but not a running one.
         set(&items.rename, has_vm);
         set(&items.duplicate, has_vm);
+        set(&items.create_spare, has_vm && !state.running);
         set(&items.show_files, has_vm);
         set(&items.mark_installed, has_vm && state.can_mark_installed);
         set(&items.boot_installer, has_vm && state.can_boot_installer);
@@ -380,6 +382,10 @@ pub fn sync_mac_menu(
         // Every item above names its target where one exists, so that with several Mac windows
         // open what a menu item will do is never ambiguous.
         let _ = items.duplicate.set_text(named("Duplicate"));
+        let _ = items.create_spare.set_text(match state.vm_name.as_deref() {
+            Some(name) if !name.is_empty() => format!("New Spare Mac from \u{201c}{}\u{201d}\u{2026}", name),
+            _ => "New Spare Mac\u{2026}".to_string(),
+        });
         let _ = items.rename.set_text(match state.vm_name.as_deref() {
             Some(name) if !name.is_empty() => format!("Rename \u{201c}{}\u{201d}\u{2026}", name),
             _ => "Rename\u{2026}".to_string(),
