@@ -2062,13 +2062,12 @@ failed with both readers naming the same record, and a default `make e2e` run th
 `LIVE` with about half the host instructions of the same run on the trace (139 G against 267 G,
 n=1 each). What the queue cannot see is a notification
 installed and removed again between two idle polls; it was never outstanding at the request, so
-neither verdict depends on it, but WP3 stage 1, which counts such transients through POWERDOWN,
-keeps the trace and records its run as fast path OFF by design.
+neither verdict depends on it.
 
 Each of these runners, and the packaged install runner, records the boot's exit
 `[JIT-FASTPATH]` line under `bootLogReceipts` (`jitFastPathLine`, `jitFastPathState`,
 `jitFastPathHeld`) in its JSON (`timing.json` for `make e2e`, `installed-target-check.json`,
-`installer-run-evidence.json`, WP3's `result.json`) and prints a stderr line when a run was OFF
+`installer-run-evidence.json`) and prints a stderr line when a run was OFF
 ([`sse2e/fast_path.py`](sse2e/fast_path.py)).
 
 **The offline suite cannot start a guest.** `tests/conftest.py` sets `NS_E2E_OFFLINE=1`, and
@@ -2297,7 +2296,7 @@ provide an alternate successful launch route.
 | `NS_E2E_SOUND` | unset (silent) | `1` (exactly) turns guest audio on: rendered prefs and `ss-slot-boot.sh` template runs get `nosound false`. The templates stay `nosound true` so routine runs are silent on a shared host; pair it with `SDL_AUDIODRIVER=disk` or `dummy` for a silent sound-on run | every template-rendered e2e run and slot-wrapper boot |
 | `NS_E2E_RUNS` | `1` | Run the benchmark N times and print a median ± per-metric CV% batch summary | `make e2e-bench` |
 | `NS_E2E_SHUTDOWN_TIMEOUT` | `60` | Seconds to wait for the post-benchmark shutdown before force-killing (raise it to watch a stuck shutdown on screen) | `make e2e-bench` |
-| `NS_UI_DUMP_DIR` | unset (feature off) | Enables on-demand guest UI introspection. When set to a directory, the emulator's idle hook services a request file (`ns_ui.req`) and writes a Backend-A window-list snapshot (`ns_ui.A.json`) + a nonce-stamped `ns_ui.done` sentinel. Consumed by `sse2e/uidump.py`. **Canonical reference:** `SheepShaver/docs/UI-INTROSPECTION.md`. Try it: `inspect_ui.py --slot <slot>` on a running guest. | both |
+| `NS_UI_DUMP_DIR` | unset (feature off) | Enables on-demand guest UI introspection. When set to a directory, the emulator's idle hook services a request file (`ns_ui.req`) and writes a Backend-A window-list snapshot (`ns_ui.A.json`) + a nonce-stamped `ns_ui.done` sentinel. Consumed by `sse2e/uidump.py`. **Canonical reference:** `SheepShaver/docs/UI-INTROSPECTION.md`. Try it: `inspect_ui.py --dump-dir <dir>` on a running guest. | both |
 
 A smoke run is ~1 min (boot ~5 s, shutdown flush ~20–30 s). The SDL window appears on your screen; watch that to follow a run live. The engine-side VNC server was removed (#173), so nothing listens on the per-run port (5960–5999) that the runner still reserves and prints as `[e2e] VNC on port N`; `NS_E2E_VNCPORT` and `NS_E2E_FIXED_VNCPORT=1` only choose that reserved number. Every run, **PASS included**, keeps its
 merged emulator log at `artifacts/emulator.log` ([#1938](https://github.com/khawkins98/NewSheep/issues/1938)). An armed pass (`NS_GUEST_CLOCK`,

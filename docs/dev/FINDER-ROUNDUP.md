@@ -146,7 +146,7 @@ with Software License Agreement at tick 1474. The live Agree button
 passed the owner, window pointer and actionability checks. The wrapper
 stopped there before accepting terms.
 
-The [offline installer controls](../../SheepShaver/e2e/tests/test_finder_launch_refusals.py)
+The [offline installer controls](https://github.com/khawkins98/SheepStation/blob/88e7e884a/SheepShaver/e2e/tests/test_finder_launch_refusals.py)
 reject a modal at either launch, including the later Apple SW Install
 step. [Panel tests](https://github.com/khawkins98/SheepStation/blob/88e7e884a/SheepShaver/e2e/tests/test_carbonlib_install.py)
 reject stale events and mismatched pointers. The custom installer panel

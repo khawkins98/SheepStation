@@ -1978,7 +1978,7 @@ nothing about the outcome says so.
 | Exit | `[JIT-FASTPATH] when=exit state=LIVE\|OFF\|UNMEASURED\|DISABLED probe_hits=... probe_miss_mask=... held_now=... held_while_off=... off_checks=...` |
 | Heartbeat | ` fastpath=OFF(<bits>)` appended to an `[HB]` line whose interval was off. Absent otherwise. |
 | First off heartbeat, and again when the held bits change | `[JIT-FASTPATH] WARN state=OFF when=hb held=<bits> ...` |
-| e2e runner evidence: `installer-run-evidence.json`, `installed-target-check.json`, `make e2e`'s `timing.json`, WP3's `result.json` | `bootLogReceipts.jitFastPathLine` / `jitFastPathState` / `jitFastPathHeld` (WP3 adds `jitFastPathOffByDesign`), and a stderr line when it says OFF (`SheepShaver/e2e/sse2e/fast_path.py`) |
+| e2e runner evidence: `installer-run-evidence.json`, `installed-target-check.json`, `make e2e`'s `timing.json` | `bootLogReceipts.jitFastPathLine` / `jitFastPathState` / `jitFastPathHeld`, and a stderr line when it says OFF (`SheepShaver/e2e/sse2e/fast_path.py`) |
 
 | State | Rule | Read it as |
 | --- | --- | --- |
@@ -1990,8 +1990,8 @@ nothing about the outcome says so.
 The held bits are the `NS_DOBS_*` names. `ss-fastpath.py` prints what arms each one. The common
 ones: `PROBE_PC` (`NS_PROBE_PC`), `PROBE68K` (`NS_PROBE_68K`), `BOOT_PHASE`
 (`NS_BOOT_PHASES`), `JIT_PROFILE` (`NS_JIT_PROFILE`), `JIT_VERIFY` (`NS_JIT_VERIFY`) and
-`BLOCK_OBS` (the `NS_M18_*` block-observer banks), `NM_TRACE` (`NS_NM_TRACE`: WP3 stage 1 by
-design, and `--nm-reader trace` on `run_newworld` or `run_installed_target_check`, which is also
+`BLOCK_OBS` (the `NS_M18_*` block-observer banks), `NM_TRACE` (`NS_NM_TRACE`:
+`--nm-reader trace` on `run_newworld` or `run_installed_target_check`, which is also
 `run_newworld`'s choice off the `*-v0228` profiles; both runners' defaults read the Notification
 Manager queue through `NS_NM_QUEUE` instead, which holds no bit, so `make e2e` is `LIVE`, [#3175](https://github.com/khawkins98/NewSheep/issues/3175)).
 (`TRACK_PC` was retired in [#3161](https://github.com/khawkins98/NewSheep/issues/3161) — `NS_PIC_TRACE`, `NS_M18_ATA_TRACE`, `NS_M18_ATA_CMD_RING`,

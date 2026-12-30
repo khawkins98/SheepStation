@@ -214,6 +214,20 @@ def test_request_exclusivity_and_three_nonce_layers(tmp_path):
     assert not (tmp_path / "ns_ui.req").exists()
 
 
+@pytest.mark.parametrize("stale", ["done", "payload"])
+def test_each_reply_file_must_carry_this_requests_nonce(stale, tmp_path):
+    query = ProcessCensusRequest(tmp_path)
+    done, data = {"nonce": query.nonce}, payload(query.nonce, 1)
+    (tmp_path / "ns_ui.done").write_text(json.dumps(done))
+    (tmp_path / "ns_ui.A.json").write_text(json.dumps(data))
+    assert query.poll() == (done, data)
+    if stale == "done":
+        (tmp_path / "ns_ui.done").write_text(json.dumps({"nonce": "previous"}))
+    else:
+        (tmp_path / "ns_ui.A.json").write_text(json.dumps(payload("previous", 1)))
+    assert query.poll() is None
+
+
 def test_duplicate_json_key_refused(tmp_path):
     query = ProcessCensusRequest(tmp_path)
     (tmp_path / "ns_ui.done").write_text(

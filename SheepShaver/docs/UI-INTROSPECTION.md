@@ -241,7 +241,7 @@ qualification is recorded in [Live 9.2.2 x v02.28 Qualification & Armed Release 
 | `SheepShaver/e2e/sse2e/uidump.py` | Python | `snapshot()` handshake + `Snapshot`/`Window`/`MenuBar`/`Rect` |
 | `SheepShaver/e2e/sse2e/driver.py` | Python | `UiDriver` facade over `NS_UI_DUMP_DIR` and `RPC_METHOD_UI_SNAPSHOT` |
 | `SheepShaver/e2e/inspect_ui.py`, `SheepShaver/e2e/sse2e/inspect_ui.py` | Python | Read-only live UI dump + annotated PNG overlay CLI |
-| `SheepShaver/e2e/run_finder_open_smoke.py` | Python | End-to-end gate: boots, opens a volume by name and reads the resulting window |
+| `SheepShaver/e2e/run_finder_open_smoke.py` | Python | End-to-end gate: boots 8.6 (OldWorld), opens a volume by name and reads the resulting window |
 | `ns_ui.req` | artifact | Request file written by the Python consumer |
 | `ns_ui.A.json` | artifact | Backend-A window-list snapshot |
 | `ns_ui.done` | artifact | Nonce-stamped sentinel (written last) |
@@ -289,7 +289,8 @@ windows with `inspect_ui.py --slot`, as above. To start a private 9.2.2 guest an
 name, use `SheepStation/tools/mcp_guest.py`
 ([how](../../docs/dev/AGENT-CONTEXT.md#trying-things-in-a-live-guest)). In a test, use
 `sse2e.driver.UiDriver`. A returned snapshot alone does not prove a settled Finder: require
-`[READY]` before the first request. A snapshot summary looks like this:
+`[READY]` before the first request. In summary (not literal tool output), a clean
+9.2.2 desktop holds:
 
 ```
 snapshot: backend=A schema=1 sysVersion=9.2.2 screen={'width': 800, 'height': 600, 'depth': 32} windows=2 modal=False frontWindowIsDialogRecord=False front=0
@@ -959,7 +960,7 @@ modal spin loop, a hung app — will not service the request, and `snapshot()` r
 **A timeout means "the guest did not idle", not "there are no windows".** Do not treat it as an
 empty snapshot.
 
-`NS_UI_DUMP_DIR` may be present from launch, as it is in the shipped smoke runner. Keep the unique
+`NS_UI_DUMP_DIR` may be present from launch, as it is in the e2e runners. Keep the unique
 directory free of `ns_ui.req` until `[READY]`; an early request can be serviced during the VBL
 spin-wait at `0x5031040c` and perturb that boot phase.
 
@@ -1068,7 +1069,7 @@ make -C SheepShaver ui-introspect-test
 
 **Integration gate (boots a guest; ask before running it as an agent):**
 ```bash
-make -C SheepShaver e2e-finder-open
+make -C SheepShaver e2e-finder-open   # OldWorld/8.6 media; not 9.2.2 evidence
 ```
 
 
