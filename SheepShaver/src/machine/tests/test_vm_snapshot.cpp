@@ -1479,47 +1479,24 @@ void TestGraphicsAdapterAndCapabilityCompat()
 	std::printf("  PASS test_graphics_adapter_and_capability_compat\n");
 }
 
-void TestExperimentalTauPolicyAndBundlePreservation()
+void TestExperimentalTauPolicy()
 {
-	using namespace vm_snapshot;
-
 	unsetenv("NS_EXPERIMENTAL_TAU");
 	CHECK(MachineExperimentalTauEnabled() == false);
 
-	// Enabling TAU policy via env is visible to snapshot runtime guards before MachineConfigInit().
+	// Enabling TAU policy via env is visible to snapshot runtime guards even
+	// before MachineConfigInit().
 	setenv("NS_EXPERIMENTAL_TAU", "1", 1);
 	CHECK(MachineExperimentalTauEnabled() == true);
 
-	TempDirGuard tmp;
-	const std::string disk_path = tmp.path + "/ata0.img";
-	std::vector<uint8_t> disk_bytes(4096u, 0x33u);
-	WriteBytesFile(disk_path, disk_bytes);
-	std::string disk_sha, err;
-	uint64_t disk_size = 0;
-	CHECK(Sha256File(disk_path, &disk_sha, &disk_size, &err));
-
-	std::vector<uint8_t> ram, emu, nvram, vram;
-	BundleWriteInput in = MakeSampleBundleInput(disk_path, disk_sha, disk_size,
-	                                            ram, emu, nvram, vram);
-	const std::string snap_dir = tmp.path + "/snap-tau-preserved";
-	SnapshotManifest written;
-	CHECK(VmSnapshotWriteBundle(snap_dir, in, &written, &err));
-	CHECK(VmSnapshotVerifyBundleIntegrity(snap_dir, nullptr, nullptr, &err));
-
-	// When TAU is refused, a target save path that does not exist must not be created
-	// and an existing bundle must remain intact.
-	const std::string unsaved_dir = tmp.path + "/must-not-exist";
-	struct stat st;
-	CHECK(::stat(unsaved_dir.c_str(), &st) != 0);
-	CHECK(MachineExperimentalTauEnabled() == true);
-	CHECK(::stat(unsaved_dir.c_str(), &st) != 0);
-	CHECK(VmSnapshotVerifyBundleIntegrity(snap_dir, nullptr, nullptr, &err));
+	setenv("NS_EXPERIMENTAL_TAU", "0", 1);
+	CHECK(MachineExperimentalTauEnabled() == false);
 
 	unsetenv("NS_EXPERIMENTAL_TAU");
 	CHECK(MachineExperimentalTauEnabled() == false);
 
 	++g_passed;
-	std::printf("  PASS test_experimental_tau_policy_and_bundle_preservation\n");
+	std::printf("  PASS test_experimental_tau_policy\n");
 }
 
 } // namespace
@@ -1542,7 +1519,7 @@ int main()
 	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
 	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
 	TestGraphicsAdapterAndCapabilityCompat();
-	TestExperimentalTauPolicyAndBundlePreservation();
+	TestExperimentalTauPolicy();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

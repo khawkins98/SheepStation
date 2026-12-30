@@ -61,6 +61,7 @@
 #include "ns_wp3_line_witness.h"
 #include <utility>
 #include "dev_via6522.h"
+#include "vm_snapshot_runtime.h"
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
@@ -2699,25 +2700,29 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 	if (!parsed) {
 		parsed = 1;
 		const char *e;
-		/* #323: NS_TEST_TAU_STUB=1 maps the zero lowmem page and plants a capture/clear
-		 * handler at the physical Thermal Management Interrupt vector 0x1700 (IP=0):
-		 * MSR->r20, SRR0->r21, SRR1->r22, THRM1(pre)->r23, THRM1:=0, THRM1(post)->r25, rfi. */
+		/* #323: NS_TEST_TAU_STUB=1 maps [0, 0x4000) and plants the thermal capture/clear
+		 * handler at 0x01700 (IP=0); =2 maps [0xFFF00000, 0xFFF04000) and plants it at
+		 * 0xFFF01700 (IP=1). Captures MSR->r20, SRR0->r21, SRR1->r22, THRM1(pre)->r23,
+		 * clears THRM1:=0, THRM1(post)->r25, rfi. */
 		e = getenv("NS_TEST_TAU_STUB");
-		knob_tau_stub = (e && e[0] && e[0] != '0') ? 1 : 0;
+		knob_tau_stub = (e && strcmp(e, "2") == 0) ? 2 :
+		                ((e && e[0] && e[0] != '0') ? 1 : 0);
 		if (knob_tau_stub) {
 #if REAL_ADDRESSING
 			fprintf(stderr, "NS_TEST_TAU_STUB: unsupported under REAL_ADDRESSING\n");
 			knob_tau_stub = 0;
 #else
-			uint8 *lm_host = Mac2HostAddr(0);
+			const uint32 stub_page = (knob_tau_stub == 2) ? 0xFFF00000u : 0u;
+			uint8 *lm_host = Mac2HostAddr(stub_page);
 			void *lm = mmap((void *)lm_host, 0x4000, PROT_READ | PROT_WRITE,
 			                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 			if (lm == MAP_FAILED || lm != (void *)lm_host) {
-				fprintf(stderr, "NS_TEST_TAU_STUB: cannot map guest lowmem: %s\n",
-				        strerror(errno));
+				fprintf(stderr, "NS_TEST_TAU_STUB: cannot map guest stub page 0x%08x: %s\n",
+				        stub_page, strerror(errno));
 				exit(1);
 			}
-			fprintf(stderr, "[EXC-TEST] thermal capture stub at physical 0x1700\n");
+			fprintf(stderr, "[EXC-TEST] thermal capture stub at physical 0x%08x\n",
+			        stub_page + 0x1700u);
 #endif
 		}
 		/* PPC-LE (docs/PPC-LE-MODE.md): NS_TEST_ALIGN_STUB=1 maps the zero lowmem page
@@ -2727,28 +2732,7 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 		 * trapping instruction. Harness only. */
 		e = getenv("NS_TEST_ALIGN_STUB");
 		knob_align_stub = (e && e[0] && e[0] != '0') ? 1 : 0;
-		if (knob_tau_stub) {
-		using namespace ppc_encode;
-		static const uint32 tau_stub[] = {
-			mfmsr(20),
-			mfspr(21, SPR_SRR0),
-			mfsrr1(22),
-			mfspr(23, 1020), /* THRM1 before clear */
-			addi(24, 0, 0),  /* li r24, 0 */
-			mtspr(1020, 24), /* clear THRM1[V/TIE/TIV/TIN] */
-			mfspr(25, 1020), /* THRM1 after clear */
-			rfi()
-		};
-		uint8 *p = Mac2HostAddr(0x1700);
-		for (size_t i = 0; i < sizeof(tau_stub) / sizeof(tau_stub[0]); i++) {
-			const uint32 w = tau_stub[i];
-			p[4*i + 0] = (w >> 24) & 0xFF;
-			p[4*i + 1] = (w >> 16) & 0xFF;
-			p[4*i + 2] = (w >> 8)  & 0xFF;
-			p[4*i + 3] =  w        & 0xFF;
-		}
-	}
-	if (knob_align_stub) {
+		if (knob_align_stub) {
 #if REAL_ADDRESSING
 			fprintf(stderr, "NS_TEST_ALIGN_STUB: unsupported under REAL_ADDRESSING\n");
 			knob_align_stub = 0;
@@ -2893,7 +2877,7 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 			mfspr(25, 1020), /* THRM1 after clear */
 			rfi()
 		};
-		uint8 *p = Mac2HostAddr(0x1700);
+		uint8 *p = Mac2HostAddr(((knob_tau_stub == 2) ? 0xFFF00000u : 0u) + 0x1700u);
 		for (size_t i = 0; i < sizeof(tau_stub) / sizeof(tau_stub[0]); i++) {
 			const uint32 w = tau_stub[i];
 			p[4*i + 0] = (w >> 24) & 0xFF;
@@ -6790,6 +6774,13 @@ have_ram:
 				ppc_jit_aarch64_exit();
 #endif
 			goto regdump;
+		}
+	}
+	if (const char *tau_save_dir = getenv("NS_TEST_TAU_SNAPSHOT_SAVE")) {
+		if (!s_in_batch && tau_save_dir[0]) {
+			char json_buf[512] = "";
+			const bool save_ok = ss_snapshot_save_to_bundle(tau_save_dir, 0, json_buf, sizeof(json_buf));
+			fprintf(stderr, "[TAU-SNAP-SAVE] ok=%d json=%s\n", save_ok ? 1 : 0, json_buf);
 		}
 	}
 	cpu->execute(test_addr);

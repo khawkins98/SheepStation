@@ -59,6 +59,7 @@ extern "C" void ns_m18_zone_dump_now(void);
 #include "wp4_context_native.h"
 #include "ns_saverec_return.h"
 #include "exc_inject.h"	// NS_M18 S3 T2: host->NK EXT-injection shim
+#include "nk_phys_read.h"	// Checked physical SPRG3 slot reader for sc/DEC/EXT
 #include "host_ext_input.hpp"
 #include "nk_dr_boundary_observer.h"
 #include "nk_kdp.h"	// NS_M18 S3: ns_nk_live_kdp_base (used by the DEC re-point + EXT/SC/PROGRAM)
@@ -3346,6 +3347,7 @@ void sheepshaver_cpu::interrupt(uint32 entry)
  * ReadMacInt32 KDP adapter + a bounded sentinel-report counter (mirrors the EXT
  * one at g_nk_ext_sentinel_reports). */
 static uint32_t nk_kdp_read32(uint32_t guest_addr, void *ctx);
+static bool ns_nk_phys_read32(uint32_t pa, uint32_t *out, void *ctx);
 
 /* #290: reconcile the GUEST-produced interrupt-table pointers into the Hnfo record
  * read by the relocated 68k HardwareInit path.
@@ -5106,14 +5108,19 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		const uint32 dec_vec_base = sprg_reg(3);
 		uint32 live_dec = ExcResolveNkVector(dec_vec_base,
 		                                     NK_VECTOR_DEC_SLOT_OFFSET,
-		                                     nk_kdp_read32, NULL);
+		                                     ns_nk_phys_read32, NULL);
 		if (wp4_dec_frame::active.load()) wp4_dec_frame::core().resolved(dec_vec_base, live_dec);
 		if (live_dec == 0) {
 			if (g_nk_dec_sentinel_reports++ < 6)
 				fprintf(stderr, "[EXC-NK] DEC-injection STOP: current SPRG3=%08x "
 				        "+0x%x unresolved — deferring, latch stays set\n",
 				        dec_vec_base, (unsigned)NK_VECTOR_DEC_SLOT_OFFSET);
-			spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);   // re-poll
+			/* Do NOT set SPCFLAG_CPU_HANDLE_INTERRUPT or SPCFLAG_CPU_TRIGGER_INTERRUPT:
+			 * the AArch64 JIT polls PPCR_SPCFLAGS_POLL_MASK (0x8000000F) at block entry
+			 * before executing any guest instruction, so re-arming either flag while
+			 * EE=1 and SPRG3/slot is unresolved livelocks with zero forward progress.
+			 * Leaving VirtClockDECPending set preserves the latch for retry on the next
+			 * EE 0->1 edge, nested return, mtdec, or timer kick (matching EXT). */
 			return false;
 		}
 		/* Late-reconciliation seam (nk_kdp_identity.h): every DEC delivery checks,
@@ -7335,7 +7342,7 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
     // Only qualified End or its explicit control pays this pre-decision read.
     // Unrelated calls and Set retain their decision-before-resolve ordering.
     const uint32 end_route=end_route_measured
-     ? ExcResolveNkCurrentExtVector(sprg_reg(3),nk_kdp_read32,NULL) : 0;
+     ? ExcResolveNkCurrentExtVector(sprg_reg(3),ns_nk_phys_read32,NULL) : 0;
     ExcDecision decision = dm_end_nk_ext_decision(ext_pending,ext_depth,msr_reg(),end_route);
     if(ns_dm_end_irq_active)
      VideoNativeDMEndIRQExtPoll(ext_depth,msr_reg(),true,end_route_measured,end_route!=0,
@@ -7374,7 +7381,7 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
 	// The physical 0x500 exception stub indexes the CURRENT table selected by
 	// SPRG3. System/68k points at live KDP+0x360; native Alternate at +0x420.
 	const uint32 vec_base = sprg_reg(3);
-	const uint32 vec = ExcResolveNkCurrentExtVector(vec_base, nk_kdp_read32, NULL);
+	const uint32 vec = ExcResolveNkCurrentExtVector(vec_base, ns_nk_phys_read32, NULL);
 	if (vec == 0) {
 		if (g_nk_ext_sentinel_reports++ < 6)
 			fprintf(stderr, "[EXC-NK] EXT-injection STOP: current SPRG3 table %08x "
@@ -7490,7 +7497,7 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
 	}
 	ExcTransition te = ExcInjectExternal(pc(), msr_reg(),
 	                                     vec_base,
-	                                     nk_kdp_read32, NULL, &out_vec);
+	                                     ns_nk_phys_read32, NULL, &out_vec);
 	if (te.pc == EXC_PC_UNRESOLVED) {
 		// Vector vanished between resolve and inject: sentinel STOP.
 		return false;
@@ -12198,45 +12205,31 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
  * through ReadMacInt32 and so saw its EDP / inforec-alias / IRP redirects; the stub's
  * untranslated lwz does not (sc_sprg3_route.h, BEHAVIOUR CHANGES). */
 
-/* Host pages already probed readable by ns_sc_route_read32, so a default boot pays one
- * mach_vm_region per new page rather than one per sc (host_mapping_probe.h asks hot-path
- * callers to cache). Two entries: the SPRG3 table page and the KDP page. Sound because
- * both regions are mapped at emulator start and never unmapped for the process lifetime
- * (a snapshot restore rewrites their contents, not their mappings). CPU thread only. */
-static uintptr_t s_sc_route_ok_page[2] = { ~(uintptr_t)0, ~(uintptr_t)0 };
-static unsigned s_sc_route_ok_next = 0;
-static bool sc_route_host_readable(uintptr_t host)
+/* Host pages already probed readable by ns_nk_phys_read32, so a default boot pays one
+ * mach_vm_region per new page rather than one per sc/DEC/EXT (host_mapping_probe.h asks
+ * hot-path callers to cache). Two entries: the SPRG3 table page and the KDP page. Sound
+ * because both regions are mapped at emulator start and never unmapped for the process
+ * lifetime (a snapshot restore rewrites their contents, not their mappings). CPU thread only. */
+static NkPhysPageCache s_nk_phys_ok_pages;
+
+static bool ns_nk_phys_read32(uint32_t pa, uint32_t *out, void *)
 {
-	const uintptr_t page = host & ~(uintptr_t)0xfff;   /* a 4-byte aligned read never crosses 4 KiB */
-	if (page == s_sc_route_ok_page[0] || page == s_sc_route_ok_page[1])
-		return true;
-	if (!ns_host_span_readable(host, 4))
-		return false;
-	s_sc_route_ok_page[s_sc_route_ok_next] = page;
-	s_sc_route_ok_next ^= 1u;
-	return true;
+	/* PHYSICAL, as the low-vector stubs' lwz runs with translation off: the NATMEM view
+	 * at that address, never the paged-MMU consult / EDP / IRP redirects ReadMacInt32 may
+	 * apply. Enforces alignment, overflow-free RAM or kernel-data bounds, MMIO refusal,
+	 * and cached host-page readability before vm_phys_read_memory_4(). */
+	return nk_phys_checked_read32(
+		pa, out, NkPhysScope::MainRamOrKernelData, (uint32_t)RAMBase, (uint32_t)RAMSize,
+		[](uint32_t addr) { return vm_is_mmio(addr); },
+		[](uint32_t addr) { return (uintptr_t)(VMBaseDiff + vm_wrap_address(addr)); },
+		[](uintptr_t host, size_t len) { return ns_host_span_readable(host, len); },
+		&s_nk_phys_ok_pages,
+		[](uint32_t addr) { return (uint32_t)vm_phys_read_memory_4(addr); });
 }
 
-static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *ctx)
 {
-	/* Alignment, then bounds written without overflow (a - base, never a + 4). */
-	if (a & 3u)
-		return false;
-	const uint32_t kd = 0x68ffe000u, kd_size = 0x2000u;   /* KERNEL_DATA_BASE/AREA_SIZE */
-	const bool in_ram = RAMSize >= 4u && a >= RAMBase && a - RAMBase <= RAMSize - 4u;
-	const bool in_kd = a >= kd && a - kd <= kd_size - 4u;
-	if (!in_ram && !in_kd)
-		return false;
-	/* PHYSICAL, as the stub's lwz runs with translation off: the NATMEM view at that
-	 * address, never the paged-MMU consult ReadMacInt32 may apply. The host page is probed
-	 * because the kernel-data window is not mapped on every arm (the NS_TEST_HEX harness
-	 * maps only test RAM; measured: an unprobed read of KDP+0x390 at the forge base was
-	 * SIGSEGV). The probe result is cached per host page (sc_route_host_readable). */
-	if (vm_is_mmio(a) || vm_is_mmio(a + 3u) ||
-	    !sc_route_host_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a))))
-		return false;
-	*out = vm_phys_read_memory_4(a);
-	return true;
+	return ns_nk_phys_read32(a, out, ctx);
 }
 
 /* The ROM image (the stub template), host-probed; never device space. */

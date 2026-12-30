@@ -514,6 +514,37 @@ def main():
     r.check(irq_ok, "thermal_irq_0x01700_lifecycle_interp_eq_jit",
             f"eq={l_ii == l_ij} r20={r20:08x} r21={r21:08x} r22={r22:08x} r23={r_ii.get('GPR23')} r25={r_ii.get('GPR25')}")
 
+    # IP=1 (0xFFF01700) thermal interrupt lifecycle, interp == JIT
+    rc_ip_i, _, l_ip_i, r_ip_i = r.run_vec(irq_hex, {
+        "NS_EXPERIMENTAL_TAU": "1",
+        "NS_TEST_TAU_STUB": "2",
+        "NS_TEST_MSR": "0x00000040",
+        "NS_USE_JIT": "0",
+    })
+    rc_ip_j, _, l_ip_j, _ = r.run_vec(irq_hex, {
+        "NS_EXPERIMENTAL_TAU": "1",
+        "NS_TEST_TAU_STUB": "2",
+        "NS_TEST_MSR": "0x00000040",
+        "NS_JIT_NO_ROM": "1",
+        "NS_USE_JIT": "1",
+    })
+    ip_r20 = int(r_ip_i.get("GPR20", "deadbeef"), 16)
+    ip_r21 = int(r_ip_i.get("GPR21", "0"), 16)
+    ip_r22 = int(r_ip_i.get("GPR22", "0"), 16)
+    ip_ok = (
+        rc_ip_i == 0 and rc_ip_j == 0 and bool(l_ip_i) and l_ip_i == l_ip_j
+        and r_ip_i.get("GPR10") == want_latched
+        and r_ip_i.get("GPR11") == "11111111"
+        and r_ip_i.get("GPR12") == "22222222"
+        and (ip_r20 & 0x8040) == 0x0040     # handler entered with EE=0, IP=1
+        and 0x10004000 <= ip_r21 < 0x10004200
+        and (ip_r22 & 0x8040) == 0x8040     # SRR1 captured EE=1, IP=1
+        and r_ip_i.get("GPR23") == want_latched
+        and r_ip_i.get("GPR25") == "00000000"
+    )
+    r.check(ip_ok, "thermal_irq_ip1_0xfff01700_lifecycle_interp_eq_jit",
+            f"eq={l_ip_i == l_ip_j} r20={ip_r20:08x} r21={ip_r21:08x} r22={ip_r22:08x}")
+
     noirq_hex = build_irq_test(tie=0)
     _, _, l_ni, r_ni = r.run_vec(noirq_hex, {
         "NS_EXPERIMENTAL_TAU": "1",
@@ -563,7 +594,7 @@ def main():
             f"r10={regs_r.get('GPR10')} r11={regs_r.get('GPR11')} r12={regs_r.get('GPR12')}",
         )
 
-    # 8. Snapshot restore refusal before storage creation/mutation
+    # 8. Snapshot save & restore refusal before storage creation/mutation
     tmp_root = tempfile.mkdtemp(prefix="ss-tau-snap-")
     try:
         nonexistent_bundle = os.path.join(tmp_root, "never-created", "snap-dir")
@@ -598,6 +629,61 @@ def main():
             and not os.path.exists(os.path.join(tmp_root, "never-created")),
             "snapshot_restore_off_does_not_trip_tau_refusal",
             f"rc={proc_off.returncode}",
+        )
+
+        # Runtime SaveSnapshotInternal() / ss_snapshot_save_to_bundle() refusal checks
+        nop_hex = "60000000"
+        nonexistent_save = os.path.join(tmp_root, "never-saved", "bundle")
+        rc_sv, out_sv, _, _ = r.run_vec(nop_hex, {
+            "NS_EXPERIMENTAL_TAU": "1",
+            "NS_TEST_TAU_SNAPSHOT_SAVE": nonexistent_save,
+        })
+        r.check(
+            rc_sv == 0
+            and "[TAU-SNAP-SAVE] ok=0 " in out_sv
+            and "[SNAPSHOT-SAVE] status=refused reason=Experimental PowerPC 7400 TAU" in out_sv
+            and '"ok":false' in out_sv
+            and "Experimental PowerPC 7400 TAU" in out_sv
+            and not os.path.exists(os.path.join(tmp_root, "never-saved")),
+            "snapshot_save_refusal_nonexistent_dir_not_created",
+            f"exists={os.path.exists(os.path.join(tmp_root, 'never-saved'))}",
+        )
+
+        existing_dir = os.path.join(tmp_root, "existing-bundle")
+        os.makedirs(existing_dir)
+        sentinel_path = os.path.join(existing_dir, "sentinel.txt")
+        with open(sentinel_path, "w", encoding="utf-8") as fh:
+            fh.write("untouched-tau-sentinel\n")
+        rc_ex, out_ex, _, _ = r.run_vec(nop_hex, {
+            "NS_EXPERIMENTAL_TAU": "1",
+            "NS_TEST_TAU_SNAPSHOT_SAVE": existing_dir,
+        })
+        with open(sentinel_path, "r", encoding="utf-8") as fh:
+            sentinel_after = fh.read()
+        r.check(
+            rc_ex == 0
+            and "[TAU-SNAP-SAVE] ok=0 " in out_ex
+            and "[SNAPSHOT-SAVE] status=refused reason=Experimental PowerPC 7400 TAU" in out_ex
+            and sentinel_after == "untouched-tau-sentinel\n"
+            and sorted(os.listdir(existing_dir)) == ["sentinel.txt"],
+            "snapshot_save_refusal_existing_dir_untouched",
+            f"entries={os.listdir(existing_dir)}",
+        )
+
+        rc_sv_off, out_sv_off, _, _ = r.run_vec(nop_hex, {
+            "NS_EXPERIMENTAL_TAU": "0",
+            "NS_TEST_TAU_SNAPSHOT_SAVE": nonexistent_save,
+        })
+        snap_save_lines = [ln for ln in out_sv_off.splitlines() if ln.startswith("[SNAPSHOT-SAVE]")]
+        r.check(
+            rc_sv_off == 0
+            and "[TAU-SNAP-SAVE] ok=0 " in out_sv_off
+            and len(snap_save_lines) == 1
+            and "status=refused reason=" in snap_save_lines[0]
+            and "Experimental PowerPC 7400 TAU" not in snap_save_lines[0]
+            and "TAU" not in snap_save_lines[0],
+            "snapshot_save_off_does_not_trip_tau_refusal",
+            snap_save_lines[0] if snap_save_lines else "missing [SNAPSHOT-SAVE]",
         )
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)

@@ -6,6 +6,10 @@ This public changelog lists releases only. SheepStation (earlier alphas were cal
 SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
 AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
+## Unreleased
+
+- **MCP menu selection** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). `held_menu_select` no longer reports success for an item that only opens a submenu. It refuses those, separators and duplicate names before touching the mouse. A drag cut short by an error, Stop, Pause, a revoked permission or your own mouse or keyboard now goes back to the menu title before letting go, instead of releasing over whichever item is under the pointer. Its reply is now `gesture: "sent"` and `effect: "unverified"` in place of `selected: true`. It now measures the drawn menu instead of estimating row positions, and closes the menu without choosing anything if it cannot match the item to a row on screen. It no longer drags across a neighbouring menu title, which could choose from the wrong menu, and it now works for **Help**, for Apple menu items and while background programs are running. When the Mac is too busy to report its windows in time, tools now say `snapshot-timeout` instead of claiming the session is stale.
+
 ## [v1.0.0-rc.4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4) (2026-12-30)
 
 Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc4).

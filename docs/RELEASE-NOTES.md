@@ -8,11 +8,6 @@ Rewrite when: the next release replaces rc.4. When a known issue's tracking issu
 row here in the same PR.
 -->
 
-<!-- RELEASER: delete this comment and the note below once the v1.0.0-rc.4 release page is live.
-Until then every v1.0.0-rc.4 release link on this page returns 404. -->
-> **RC4 is in preparation and cannot be downloaded yet.** For now, download
-> [RC3](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3), the current release.
-
 [Download the published app](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)
 and check the SHA-256 on its release page. Choose the file ending in `-macos-arm64.zip`.
 The UnClassic runtime is a separate download. SheepStation includes no Apple ROMs or Mac OS media.
