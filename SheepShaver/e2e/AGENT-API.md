@@ -33,7 +33,7 @@ Keep capability tiers distinct across code, docs, and tool descriptions:
 |---|---|---|
 | **Host-observed, read-only** | Plain `UI_SNAPSHOT` (`17`), `VOLUME_LIST` (`37`), `INPUT_CURSOR_POINT` (`41`), `CONSOLE_FRAME` (`46`) SHM, `SUBSCRIBE_EVENTS` (`48`), `GET_WINDOW_FRAME` (`51`), `GET_VM_SLEEP` (`61`), `GET_SNAPSHOT_STATUS` (`66`), `GET_SEAMLESS` (`68`), `GET_MEDIA_CAPTURE` (`70`), `EXTFS_LIST_ROOTS` (`71`), `GET_STATS` (`14`) | **Witness-grade.** Reads host state or bounded guest memory without running guest Toolbox traps. |
 | **Host-initiated guest queries** | `UI_SNAPSHOT` with `ownership:"foreground-v1"` or `processes:"census-v1"` (and optional `dialogText:"static-v1"`) | **Witness-grade only** with nonce binding, guest-owned buffer guards/disposal receipts, clear `DSErrCode [$AF0]`, and named-arm qualification (`9.2.2 x v02.28`). |
-| **Guest-cooperative** | `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`: `open`, `quit`, `activate`, `list_finder_windows`, opt-in `get_finder_selection`) | **Setup and convenience only; never a gate verdict.** Confirm effects with host-observed witnesses. |
+| **Guest-cooperative** | `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`: `open`, `quit`, `activate`, `list_finder_windows`, `read`, opt-in `get_finder_selection`) | **Setup and convenience only; never a gate verdict.** Confirm effects with host-observed witnesses. |
 | **Dev-only (compiled out of releases)** | `READ_MEMORY` (`15`), `DUMP_REGISTERS` (`16`), `MEM_SEARCH` (`23`), `MEM_READ_JSON` (`24`), `RUNTIME_PC_PROBE` (`43`), `CPU_STATE_SNAPSHOT` (`44`), `SET_PREF` (`10`) | Excluded from release MCP builds (`mcp-dev-tools` cargo feature off) and release engine builds (`NS_ENABLE_DIAGNOSTICS=0`). |
 
 ## Sensors and actuators (`sse2e`)
@@ -207,7 +207,7 @@ assert reply["ok"] and reply["release_confirmed"]
 - **In-app MCP server:** External MCP clients (Claude Desktop, Cursor, Codex) connect through
   `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` using a per-client pairing token and per-Mac /
   per-capability consent (`observe_ui`, `share_screen`, `control_input`, `agent_verbs`,
-  `lifecycle`). Physical user mouse/keyboard input immediately pauses active MCP control.
+  `lifecycle`, and the session-only `read_files`). Physical user mouse/keyboard input immediately pauses active MCP control.
   After a Mac restarts, existing MCP connections intentionally receive `-32004 stale-session`
   until the client reconnects (restarting `mcp-stdio-bridge`).
 
@@ -275,8 +275,8 @@ For the supported Mac OS 9.2.2 (`v02.28`) product path, use `make e2e` (`run_new
   undrawn system errors.
 - **Local transport only:** no non-local MCP listener, ever; no HTTP or ExtFS transport for the
   Guest Agent.
-- **Strict allowlist:** no arbitrary AppleScript, no raw Apple Event passthrough, and no file
-  transfer through the Guest Agent.
+- **Strict allowlist:** no arbitrary AppleScript, no raw Apple Event passthrough, and no
+  changes to files through the Guest Agent. `read` only reads local HFS and HFS Plus disks.
 - **Sealed EmulOp bridge:** no new EmulOp selector outside `FE40..FE79` (Guest Agent shares
   `OP_DEBUG_STR` `0xfe67` behind `'SHST'`/`'Baah'`).
 - **No listener in `SheepStation Machine.app`:** the helper holds JIT and TCC permissions; the

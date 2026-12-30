@@ -2,7 +2,7 @@
 
 > **Status** The original four-verb design (#158) is implemented (#159).
 > The [selection experiment](FINDER-SELECTION-SPIKE.md) adds an optional
-> diagnostic extension (#289). Standard Guest Tools retain four verbs.
+> diagnostic extension (#289). Standard Guest Tools do not have it.
 > [Guest files and AppleScript](GUEST-FILES-AND-SCRIPTS-DESIGN.md) (#353) extends it, in stages.
 > **Parent epic:** `#154` (guest-driving API) under `#98`.
 > **Product target:** Universal Mac OS 9.2.2 with `v02.28` ROM on Coherent Memory (`NS_M18_XLATE=1`).
@@ -233,7 +233,7 @@ The host-side agent bridge is **default OFF** at both compile-time configuration
 
 ## 5. Verb Allowlist v1
 
-Only four verbs exist in v1. Unknown verbs, extra/unknown JSON fields, embedded NULs, or oversized arguments are rejected fail-closed (`refused`) on **both** the host bridge (before queueing to the guest) and inside the guest agent (before invoking any Toolbox/Apple Event API).
+v1 has the first four verbs below. #353 adds `read`. Unknown verbs, extra/unknown JSON fields, embedded NULs, or oversized arguments are rejected fail-closed (`refused`) on **both** the host bridge (before queueing to the guest) and inside the guest agent (before invoking any Toolbox/Apple Event API).
 
 | Verb | Allowed arguments | Allowed targets | Explicit refusals |
 |---|---|---|---|
@@ -241,10 +241,11 @@ Only four verbs exist in v1. Unknown verbs, extra/unknown JSON fields, embedded 
 | `quit` | `{ "name"?: string, "creator"?: 4-char OSType }` (at least one required) | Running non-system user application (`ProcessSerialNumber` matched via `GetNextProcess` / `GetProcessInformation`), sent standard `kCoreEventClass / kAEQuitApplication` (`'aevt'`/`'quit'`) via `AESend` with `kAEWaitReply` and an explicit `120`-tick (`2 s`) bounded timeout (never `kAEDefaultTimeout`). | **Refuses** quitting Finder (`'MACS'`), refusing `kCurrentProcess` (the agent itself), refusing `'System'` / kernel pseudo-processes, refusing `processModeOnlyBackground` system daemons (except explicit user background apps if not protected), and refusing force-kill (`ExitToShell` on another process). If a dirty-document "Save changes?" modal sheet/dialog blocks quit beyond `120` ticks, `AESend` returns `errAETimeout` (`-1712`), surfaced cleanly as `guest-error(-1712)`; callers should inspect `UI_SNAPSHOT` for modal dialogs. |
 | `activate` | `{ "name"?: string, "creator"?: 4-char OSType }` | Any running visible process (`GetNextProcess` / `GetProcessInformation`) brought to front via `SetFrontProcess(&psn)`. (`'MACS'` Finder IS allowed for `activate`.) | Refuses background-only (`modeOnlyBackground`) processes that have no foreground UI, and refuses non-running targets (`guest-error(-600)` / `procNotFound`). |
 | `list Finder windows` | `{}` (empty object, max_windows capped at `32`) | Queries **Finder (`'MACS'`)** via standard Apple Event Core Suite (`kAECoreSuite / kAEGetData` for `cWindow` properties: `pName`, `pIndex`, `pBounds`, `pVisible`, or target folder `FSSpec` name) with `kAEWaitReply` and an explicit `120`-tick (`2 s`) timeout (never `kAEDefaultTimeout`). Returns bounded array (<= 32 windows, title <= 127 UTF-8 bytes) with zero host paths. | Refuses querying non-Finder applications, refuses reading file contents, refuses AppleScript `do script`, and refuses unbounded lists (truncates cleanly at 32 with `"truncated": true`). |
+| `read` (#353) | `{ "path": string, "fork"?: "data" \| "resource", "offset"?: int, "limit"?: int }` | A folder or file on a local HFS or HFS Plus disk, System Folder included. See [Reading folders and files](#reading-folders-and-files-353). | Refuses Shared Folders, file servers and other formats by file system, whatever the disk is called (-123). Never follows an alias. |
 
 **Mandatory `AESend` timeout rule (`AppleEvents.h`):** Never pass `kAEDefaultTimeout` (`-1`) on any `AESend` call. In Classic Mac OS 9 `AppleEvents.h`, `kAEDefaultTimeout` is 60 seconds (`3600` ticks), not ~2 s, which would wedge the single-threaded agent for a full minute whenever a target app shows a modal dialog (such as an unsaved-document "Save changes?" sheet during `quit`). Every `AESend` call MUST pass an explicit tick count of **`120` ticks (`2 s`)**. On `quit` (`kAEQuitApplication`), using `kAEWaitReply` with `120` ticks guarantees dirty-document modal sheets return `guest-error(-1712)` (`errAETimeout`) cleanly instead of hanging, directing callers to inspect `UI_SNAPSHOT` for modal dialogs (and confirm process exit via `processes:"census-v1"`).
 
-**Explicitly excluded from v1:** `list processes` (owned by `#157` Process Manager census), `do script` / AppleScript compilation, raw `AESend` passthrough, file read/write/copy/delete, Shutdown/Restart verbs (handled by host lifecycle / `OP_POWEROFF` / MCP lifecycle tools).
+**Explicitly excluded from v1:** `list processes` (owned by `#157` Process Manager census), `do script` / AppleScript compilation, raw `AESend` passthrough, file read/write/copy/delete, Shutdown/Restart verbs (handled by host lifecycle / `OP_POWEROFF` / MCP lifecycle tools). #353 has since added reading. Writing, copying and deleting files stay excluded, and so does AppleScript until its own stage ships.
 
 ---
 
@@ -256,7 +257,7 @@ With each poll the agent says which verbs it has, in `D3`:
 |---|---|---|
 | `0` | Guest Tools 14 and 15 | `1` to `4`, assumed |
 | `0x53454c31` (`SEL1`) | Finder selection builds before #353 | `1` to `5`, assumed |
-| `0x43000000` plus bits 1 to 23 | Guest Tools 16 | verb `n` if bit `n` is set. The standard agent sends `0x4300001e` |
+| `0x43000000` plus bits 1 to 23 | Guest Tools 16 | verb `n` if bit `n` is set. The standard agent sends `0x4300005e` |
 
 - **An old agent** keeps working. The engine never sends it a verb it does not have, because the
   answer would be `paramErr` (-50), which the Finder also returns for other reasons. The caller gets
@@ -306,6 +307,29 @@ Having the capability bit of such a verb means the agent also knows these calls.
 
 `test_work` (verb `23`) waits and returns text or a pattern, to test all this. The engine knows it, but only
 an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build is never on the Guest Tools disc.
+
+### Reading folders and files (#353)
+
+`read` is verb `6`. It only reads: the agent opens files with read permission and never writes to the disk.
+
+- **Request.** `flags` is the fork: `0` data, `1` resource. After the total length: `offset` and `limit`
+  (`uint32_t` each), `path_len: uint8_t` and the path in Mac Roman. `limit` counts bytes (16,384 by default,
+  65,536 at most) or folder entries (200 at most).
+- **Which disks.** The agent finds the mounted disk with that name, ignoring case. It must have file system ID 0, an HFS
+  or HFS Plus signature and no server address. Otherwise the answer is -123 (`wrgVolTypErr`). The rest of
+  the path is looked up on that disk only.
+- **Reply header (24 bytes).** `kind: uint8_t` (`1` folder, `2` file), `alias: uint8_t`, two zero bytes,
+  then `uint32_t` each: type, creator, data size (or the number of items in a folder), resource size, modified.
+- **After the header.** For a file, the bytes asked for. For a folder, one record per item:
+  `kind: uint8_t` (`0` file, `1` folder, `2` alias), `name_len: uint8_t`, `uint32_t` each for type, creator,
+  data size, resource size and modified, then the name.
+- **Checked by the engine.** Kind, lengths, counts and names must fit the request exactly, or the caller gets
+  `refused` and nothing from the reply.
+- **Text.** The data fork comes back as `text` if it holds only printable Mac Roman, tabs and line
+  breaks, otherwise as `data_base64`. This is decided for each page, so a file can mix both. In `text`,
+  CR and CRLF both become LF, so it does not show which one the file has.
+- **Changes.** `modified` has a resolution of one second, and may not move while an application still has the file open.
+  The agent compares date and sizes before and after each page, and answers -47 (`fBsyErr`) if they differ.
 
 ### Optional Finder selection diagnostics (#289)
 
@@ -404,6 +428,6 @@ Because guest agent replies are **cooperative-only** (any guest code can forge `
 | **Host-initiated Apple Events from `OP_IDLE_TIME` (`Execute68k` / `Execute68kTrap`)** | Violates `docs/ARCHITECTURE.md` ("Limits that hold without a guest agent") and repeats the `#42` / `#2043` hazard class: host code running inside `OP_IDLE_TIME` borrows whatever process context happens to be at idle, cannot safely construct arbitrary Apple Event / `AESend` / `LaunchApplication` parameter blocks across arbitrary Finder/modal states, and risks nested `Execute68k` hangs (`emul_op.cpp:3721-3765`). Using a dedicated background-only Mac OS 9 process keeps `AESend` / `LaunchApplication` in genuine Process Manager context. |
 | **Time Manager task (`SheepStation Pointer` pattern)** | `SheepStation Pointer` runs at interrupt time (`Time Manager` task). Mac OS 9 explicitly prohibits `AESend`, `LaunchApplication`, and `GetProcessInformation` at interrupt time (`Inside Macintosh: Processes`, `UI-INTROSPECTION.md` §"Source and ABI"). |
 | **HTTP server or ExtFS shared-folder file polling** | Rejected per the `#35` decision and `#154` Non-goals: HTTP adds network/firewall surface inside the guest/host, and ExtFS requires Shared Folder (`Unix`) to be configured and mounted (many VMs have Shared Folder disabled or read-only, and file polling touches disk state and leaks host paths). |
-| **Arbitrary AppleScript (`OSA` / `do script`) or raw Apple Event passthrough** | Unbounded attack surface inside the guest (can run Finder file deletions, modify System Folder, quit Finder, or execute arbitrary scripting additions). A 4-verb allowlist covers real automation needs with auditable bounds. |
+| **Arbitrary AppleScript (`OSA` / `do script`) or raw Apple Event passthrough** | Unbounded attack surface inside the guest (can run Finder file deletions, modify System Folder, quit Finder, or execute arbitrary scripting additions). A short allowlist covers real automation needs with auditable bounds. #353 approved AppleScript behind its own session-only permission, because reading files and scripting are common tasks no allowlist covers. It is not built. Raw Apple events stay rejected. |
 | **New EmulOp selector (e.g., `0xfe80`)** | Breaks `rom_compat_plan.hpp`'s sealed `FE40..FE79` EmulOp bridge schema (`emul_op.cpp:3583-3586`, `3707`). Reusing `OP_DEBUG_STR` (`0xfe67`) behind `'SHST'`/`'Baah'` keeps the sealed plan unchanged. |
 | **Host choosing guest RAM addresses (`SheepMem` or overwriting lowmem)** | `SheepMem` / lowmem are emulator apertures or fixed OS globals, not arbitrary writeable app scratch under Coherent Memory VM-on. Guest-allocated `(ptr, max_len)` validated through `guest_range_ok_vm` + `ns_hle_guest_span_access(..., VMGB_ACCESS_WRITE)` is safe under both VM-off and VM-on. |

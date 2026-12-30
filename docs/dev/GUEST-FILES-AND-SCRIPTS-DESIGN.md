@@ -1,15 +1,15 @@
 # Guest files and AppleScript for MCP (#353)
 
 > **Decisions 1 to 5 approved on 2026-12-30.** Stages 1 and 2 (messages and cancel, then reading) are
-> being built. Scripts (Stage 3) and creating files (Stage 4) are not built, and each waits for its own
+> built and await review. Scripts (Stage 3) and creating files (Stage 4) are not built, and each waits for its own
 > review. Decision 6 is provisional; 7 and 8 are open. See [Decisions](#decisions).
 
-An AI client can see and drive Mac OS 9 but cannot read a file in it or run a script. This adds both
+An AI client could see and drive Mac OS 9 but not read a file in it or run a script. This adds both
 through the one Guest Agent channel, with three new permissions and three new MCP tools.
 
-## What the code does today
+## What the code did before
 
-Checked in the source on 2026-12-30. Several points add to or correct the issue text.
+Checked in the source on 2026-12-30, before Stage 1. Several points add to or correct the issue text.
 
 | Topic | Today |
 |---|---|
@@ -178,6 +178,27 @@ Agent replies are what is being tested, so they never decide that something happ
 Offline tests cover part order, limits, cancel in every state, the permission rules, an RC4-format
 permissions file and the log contents. `test_gate_verdict_boundaries.py` keeps agent replies out of every
 other test. Comparing a read with its fixture tests the tool and says nothing about the state of the Mac.
+
+### Results for Stages 1 and 2
+
+Mac OS 9.2.2 on private clones, 2026-12-30:
+
+- **Messages.** Replies from 0 to 65,536 bytes and text up to 65,536 characters arrived exactly.
+  Cancel, the time limit, an unconfirmed stop, saving a snapshot during work and restoring one behaved as
+  described above.
+- **Reading.** 23 forks compared with bytes made on the host all matched, apart from the line breaks in text: empty, 1 byte, around 2,048
+  bytes, 64 KB and 200 KB, both forks, Mac Roman names, an alias and codes that do not print. So did a folder of
+  250 files over two pages. Both an HFS and an HFS Plus disk were read, and the System Folder. A file
+  saved between two pages showed a new `modified`. The `Unix` disk was refused, and the RC4 agent gave
+  `agent-outdated`. No contents were in the audit or engine log.
+- **Found only live.** Host paths were removed from file contents, which damaged base64 that happened to
+  look like a path. A busy agent was reported as absent.
+- **Not tried live.** A Mac restarted in the middle of a request, a file changed during a page, a renamed `Unix` disk, a file
+  server, a foreign disk, and Pause or Stop Control during a read. Unit tests cover the cancel rules.
+
+Differences from the plan above: the agent asks `check` for the time left and keeps no deadline of its
+own; a cancelled request has its own outcome, `cancelled`; the slot rule after an unconfirmed stop also
+applies to the old verbs; and only `text` may hold line breaks until scripts exist.
 
 ## Decisions
 
