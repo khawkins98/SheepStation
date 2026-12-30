@@ -458,6 +458,10 @@ esac
             # fixture does not depend on the host toolchain (the Linux CI runner has none).
             (bindir / "pnpm").write_text("#!/bin/sh\nexit 0\n")
             (bindir / "pnpm").chmod(0o755)
+            # e2e-offline checks for cargo before it builds the shared driver library. The
+            # synthetic make builds nothing, so do not depend on the host having Rust.
+            (bindir / "cargo").write_text("#!/bin/sh\nexit 0\n")
+            (bindir / "cargo").chmod(0o755)
             if node_modules:
                 (root / "SheepStation/node_modules").mkdir(parents=True)
             if e2e_venv:
@@ -926,6 +930,30 @@ esac
         self.assertIn("GATE e2e-test prerequisites: UNMEASURED", result.stdout)
         self.assertIn("GATES e2e-offline: UNMEASURED", result.stdout)
         self.assertNotIn("e2e-test", calls)
+
+    def test_e2e_offline_prerequisites_need_cargo(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            venv = root / "e2e/.venv"
+            (venv / "bin").mkdir(parents=True)
+            (venv / ".installed").write_text("installed\n")
+            bindir = root / "bin"
+            bindir.mkdir()
+            for tool in (venv / "bin/python", bindir / "cargo"):
+                tool.write_text("#!/bin/sh\nexit 0\n")
+                tool.chmod(0o755)
+            # Run the shipped function alone: GATES_LIB_ONLY stops before it is defined, and a
+            # full tier run would inherit PATH, where a host cargo would hide the refusal.
+            body = re.search(r"^gates_e2e_offline_prereqs\(\) \{\n.*?^\}\n", GATES.read_text(), re.M | re.S)
+            self.assertIsNotNone(body)
+            script = body.group(0) + 'NS_DIR="$1"; PATH="$2"; gates_e2e_offline_prereqs'
+            for path, status in ((bindir, 0), (root / "empty", 1)):
+                with self.subTest(status=status):
+                    result = subprocess.run(
+                        ["bash", "-c", script, "fixture", str(root), str(path)],
+                        text=True, capture_output=True, timeout=60)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    self.assertEqual("cargo missing" in result.stdout, status == 1)
 
     def test_e2e_offline_pytest_failure_is_fail(self):
         result, _ = self.run_tier(
