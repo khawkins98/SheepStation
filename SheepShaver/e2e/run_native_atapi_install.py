@@ -857,8 +857,8 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
                 }
                 if select_sequence:
                     popup = [item for item in next_front.items
-                             if item.type == "control" and item.live_state == "live" and
-                             item.actionable is True and item.value == 1 and
+                             if item.type in ("control", "popupMenu") and
+                             item.live_state == "live" and item.actionable is True and item.value == 1 and
                              (item.rect.left, item.rect.top, item.rect.right, item.rect.bottom) ==
                              (199, 194, 379, 214)]
                     actionability = [(item.text, item.actionable, item.live_state)

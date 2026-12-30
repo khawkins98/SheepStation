@@ -693,7 +693,7 @@ def memory_921_controls(snap, *, system_volume: str,
 
     admitted_titles = {system_volume, exchange_volume}
     popups = [item for item in front.items
-              if item.type == "control" and item.live_state == "live"
+              if item.type in ("control", "popupMenu") and item.live_state == "live"
               and item.live is not None and item.live.title in admitted_titles
               and item.actionable is True and item.hidden is False
               and item.live.visible is True]

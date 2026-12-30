@@ -429,7 +429,8 @@ def find_highlight_popup(snap: uidump.Snapshot) -> HighlightPopup | None:
     hits = [
         it
         for it in front.items
-        if it.type == "control"
+        # The engine reads this pop-up's menu, but it has no title for `labelled` to match.
+        if it.type in ("control", "popupMenu")
         and it.live is not None
         and abs(it.rect.left - left) <= 3
         and abs(it.rect.top - top) <= 3
@@ -443,11 +444,12 @@ def find_highlight_popup(snap: uidump.Snapshot) -> HighlightPopup | None:
     if len(hits) != 1:
         return None
     it = hits[0]
-    labels = (
-        list(HIGHLIGHT_LABELS_922)
-        if HIGHLIGHT_LABELS_922 and len(HIGHLIGHT_LABELS_922) == it.live.max
-        else None
-    )
+    if it.popup is not None and it.popup.available:
+        labels = [c.label for c in it.popup.items]
+    elif HIGHLIGHT_LABELS_922 and len(HIGHLIGHT_LABELS_922) == it.live.max:
+        labels = list(HIGHLIGHT_LABELS_922)
+    else:
+        labels = None
     return HighlightPopup(it, it.live.value, it.live.max, it.live.visible is True, labels, "geometry")
 
 
