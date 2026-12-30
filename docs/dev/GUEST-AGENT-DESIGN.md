@@ -41,7 +41,7 @@ The guest agent constructs a 68k Mixed Mode stub identical in calling convention
   - `D0`: Protocol magic/version `0x47410100` (`'GA'`, version `1`, `0x00`) for `poll` and `reply` calls (ignored/unused on `nonce` queries, which only read `D0..D3` outputs).
   - `D1`: `guest_buf_ptr` (`uint32_t`, guest logical address of the agent's request/reply buffer). On `reply` with no payload (e.g. `open`, `quit`, `activate`, or error replies), the agent MUST pass `D1 = 0, D2 = 0` so the host skips `VMGB_ACCESS_READ` buffer validation completely.
   - `D2`: `guest_buf_max_len` (`uint32_t`, byte capacity on `poll` in `[64, 2048]`; on `reply`, exact payload length in `[0, 2048]`).
-  - `D3`: `0` on ordinary `poll`, `0x53454c31` for selection-capable polls, `request_seq` (`uint32_t`) on `reply`.
+  - `D3`: on `poll`, what the agent supports (see [Capability report](#capability-report-353)); `request_seq` (`uint32_t`) on `reply`.
 - Command Pascal string forms (all <= 255 bytes):
   - `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"` (zero guest RAM writes; returns up to 12 ASCII hex chars per part of the 32-char `NS_GUEST_AGENT_NONCE` in `D1..D3` when `NS_GUEST_AGENT_ARM=1`, else `0`).
   - `"[SHEEPSTATION-AGENT]poll nonce=<32-hex>"`
@@ -245,10 +245,33 @@ Only four verbs exist in v1. Unknown verbs, extra/unknown JSON fields, embedded 
 
 ---
 
+### Capability report (#353)
+
+With each poll the agent says which verbs it has, in `D3`:
+
+| `D3` on `poll` | Agent | Verbs |
+|---|---|---|
+| `0` | Guest Tools 14 and 15 | `1` to `4`, assumed |
+| `0x53454c31` (`SEL1`) | Finder selection builds before #353 | `1` to `5`, assumed |
+| `0x43000000` plus bits 1 to 23 | Guest Tools 16 | verb `n` if bit `n` is set. The standard agent sends `0x4300001e` |
+
+- **An old agent** keeps working. The engine never sends it a verb it does not have, because the
+  answer would be `paramErr` (-50), which the Finder also returns for other reasons. The caller gets
+  `refused` with `agent-outdated`, and MCP turns that into "Update Guest Tools". The check uses the
+  poll that would take the request, not an earlier one.
+- **A new agent on an old engine:** RC4 rejects this `D3` before it touches the buffer or mailbox. The
+  agent then polls again at once with `D3 = 0`.
+- **A newer agent on this engine:** unknown bits are ignored.
+- **Asking:** the verb `agent_info` returns `{"reported": bool, "verbs": [...]}` from the last poll.
+  The engine answers it, so nothing reaches the guest and it takes no rate-limit token. MCP shows it
+  in `get_vm_status` with `include: ["guest_agent"]`.
+
+This is the agent's own word, like its replies. It is never a gate verdict.
+
 ### Optional Finder selection diagnostics (#289)
 
-Only a guest compiled with `NS_FINDER_SELECTION_SPIKE=ON` advertises
-`SEL1` in poll D3. The host checks the actual poll delivering the request.
+Only a guest compiled with `NS_FINDER_SELECTION_SPIKE=ON` reports
+verb 5 in poll D3. The host checks the actual poll delivering the request.
 A standard agent receives no packet for verb 5 and the caller receives
 `refused` with `selection-unsupported`. A legacy host rejects the extended
 poll before delivery, so the guest falls back to the ordinary poll. No
@@ -295,7 +318,7 @@ Defined `outcome` values (exhaustive for v1):
 | Outcome | Meaning & exact trigger condition |
 |---|---|
 | `ok` | Verb executed and agent returned `os_err == 0` (`noErr`) with valid matching `seq` and `nonce`. |
-| `refused` | Host-side policy/validation refusal: `NS_GUEST_AGENT_ARM != 1` (`agent-unarmed`), unauthorized RPC peer (`NS_CONSOLE_OWNER_PID` mismatch), unlisted verb, disallowed target (e.g. `quit` Finder `'MACS'`), malformed args, rate limit exceeded, or invalid guest buffer `(ptr, max_len)`. Nothing queued to guest. |
+| `refused` | Host-side policy/validation refusal: `NS_GUEST_AGENT_ARM != 1` (`agent-unarmed`), unauthorized RPC peer (`NS_CONSOLE_OWNER_PID` mismatch), unlisted verb, disallowed target (e.g. `quit` Finder `'MACS'`), a verb the running agent does not have (`agent-outdated`), malformed args, rate limit exceeded, or invalid guest buffer `(ptr, max_len)`. Nothing queued to guest. |
 | `agent-absent` | Channel is armed, but no valid authenticated `poll` from `SheepStation Agent` has been seen in the current boot generation (agent not installed, not running, or Finder has not finished launching `Startup Items`), OR last poll was > `NS_GA_HEARTBEAT_STALE_MS` (e.g., `5000` ms) ago while CPU was running. |
 | `agent-busy` | Another `GUEST_AGENT_REQUEST` is currently `Pending` or `InFlight` in the depth-1 mailbox. Caller should retry rather than queuing behind an unknown backlog. |
 | `timeout` | Request was queued (or claimed by the agent), and `timeout_ms` (default `5000`, capped at `15000`) elapsed without a matching `reply` from the agent (e.g., guest hung in a modal dialog, VM paused, or agent stalled). Mailbox resets cleanly after cancelling the expired `seq`. |
