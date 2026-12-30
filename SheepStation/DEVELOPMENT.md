@@ -186,9 +186,9 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   Tools disc internals](#guest-tools-disc-internals)). It then builds the other PowerPC helper
   and wizard programs ([`guest-tools-launcher`](../SheepShaver/tools/guest-tools-launcher/)) in the
   pinned Retro68 image (`make -C SheepShaver guest-tools-launcher`; **Docker must be running**), or
-  takes a cached artifact directory from `NS_GUEST_TOOLS_LAUNCHER_DIR` (or a single cached
-  `InstallCertificate.bin` from `NS_GUEST_TOOLS_LAUNCHER`). Then
-  `SheepShaver/tools/make-guest-tools-disc.py --release-bundle --artifact-dir ...` (hfsutils) writes
+  takes a cached artifact directory from `NS_GUEST_TOOLS_LAUNCHER_DIR` (single-file
+  `NS_GUEST_TOOLS_LAUNCHER` is rejected because a release bundle needs all helper artifacts). Then
+  `SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle --artifact-dir ...` (hfsutils) writes
   the disc template, and packaging ships it as `Contents/Resources/guest-tools/`
   (`guest-tools.json`, `guest-tools-bundle.json`, the template). `--verify` checks `Guest Tools
   Index` and any top-level `wizard` entry, and refuses an app whose template lacks a manifest file
@@ -573,12 +573,19 @@ To take a new bundle, build it in SheepStation-Apps, copy `version`, `content_sh
 headers SheepStation-Apps copies from here. After editing any of them, update its hash, raise
 `version`, run `guest_contract.py --sync` in SheepStation-Apps, and pin a bundle rebuilt there.
 
+**Optional runtime `Sheep Updates.dsk` and artwork.** Optional user-facing apps can be supplied at
+runtime through the compile-time pinned `Sheep Updates.dsk` channel
+(`SHEEPSTATION_BUNDLED_UPDATES_URL` and `SHEEPSTATION_BUNDLED_UPDATES_SHA256`, default off; see
+[`../docs/dev/STATION-DISK.md#private-full-disc-channel`](../docs/dev/STATION-DISK.md#private-full-disc-channel)),
+keeping emulator-only and dev builds independent of any Apps checkout. `SheepStation` builds never
+require a `SheepStation-Assets` checkout.
+
 ### Add a Guest Tools component
 
 To add a component, add its manifest entry and files, bump its `version` (and `disc_version` when
 the disc layout changes), and rebuild with `make -C SheepShaver guest-tools-launcher` (if it adds
 or changes a Retro68 binary, also registering the artifact in `ARTIFACT_FILENAMES` and `NOTICE.txt`)
-followed by `python3 SheepShaver/tools/make-guest-tools-disc.py --release-bundle`. The app needs no
+followed by `python3 SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle`. The app needs no
 Rust or UI change unless the component introduces a new `host` generator or `applies_when` check,
 which must be added to both `make-guest-tools-disc.py` and `guest_tools.rs`. Development builds
 pick up `SheepShaver/build/guest-tools/bundle` automatically (`NS_GUEST_TOOLS_BUNDLE` overrides).
@@ -605,7 +612,7 @@ From the repository root, run these commands for each build.
 
 ```bash
 make -C SheepShaver guest-tools-launcher
-python3 SheepShaver/tools/make-guest-tools-disc.py --print-fork-pins > candidate.json
+python3 SheepShaver/tools/core/make-guest-tools-disc.py --print-fork-pins > candidate.json
 diff -u SheepShaver/tools/guest-tools-launcher/forks.json candidate.json
 ```
 

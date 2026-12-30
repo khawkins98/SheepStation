@@ -108,6 +108,13 @@ Pass `--without-sheepssl` to omit it; see
   emulator; `make -C SheepShaver build` also builds the ROM harness. The recommended standalone
   `--without-gtk` build has no in-app preferences UI — use SheepStation, `sheep boot`, or edit
   `~/.sheepshaver_prefs`.
+- **Companion repositories (`SheepStation-Apps`, `SheepStation-Assets`).** Emulator-only and
+  offline dev builds need neither checkout. Only Guest Tools disc and release packaging
+  (`make -C SheepShaver guest-tools-launcher`, `SheepStation/tools/build-release.sh`) requires the
+  offline `SheepStation-Apps` bundle pinned in
+  [`SheepShaver/tools/guest-tools/guest-apps.lock.json`](../SheepShaver/tools/guest-tools/guest-apps.lock.json)
+  via `NS_GUEST_APPS_BUNDLE` or `~/Library/Caches/SheepStation/guest-apps/` (see
+  [`SheepStation/DEVELOPMENT.md#guest-tools-disc-internals`](../SheepStation/DEVELOPMENT.md#guest-tools-disc-internals)).
 
 Then the offline tests, from `SheepShaver/`:
 
