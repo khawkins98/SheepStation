@@ -3,6 +3,7 @@
 > **Status** The original four-verb design (#158) is implemented (#159).
 > The [selection experiment](FINDER-SELECTION-SPIKE.md) adds an optional
 > diagnostic extension (#289). Standard Guest Tools retain four verbs.
+> A [proposal for guest files and AppleScript](GUEST-FILES-AND-SCRIPTS-DESIGN.md) (#353) is not approved.
 > **Parent epic:** `#154` (guest-driving API) under `#98`.
 > **Product target:** Universal Mac OS 9.2.2 with `v02.28` ROM on Coherent Memory (`NS_M18_XLATE=1`).
 
