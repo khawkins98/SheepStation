@@ -4,6 +4,7 @@ use crate::driver::lookup::{
     resolve_control, resolve_menu_target, resolve_popup, screen_size, ControlTarget,
 };
 use crate::driver::menu::{Bounds, MenuPlace};
+use crate::driver::observe::Condition;
 use crate::mcp::audit::{summarize_tool_args, AuditSink};
 use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::capture::{capture_reply, CaptureOptions};
@@ -20,6 +21,7 @@ use crate::mcp::redact::{
     looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
     sanitize_volume_list, scrub_host_paths, scrub_host_paths_bounded,
 };
+use crate::mcp::waits::{self, DEFAULT_WAIT_MS, MAX_WAIT_MS};
 use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -295,6 +297,12 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::ObserveUi),
             requires_vm_id: true,
         }),
+        "wait_for" => Some(ToolMeta {
+            name: "wait_for",
+            tier: McpCapabilityTier::HostInitiatedGuestQuery,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
         "process_list" => Some(ToolMeta {
             name: "process_list",
             tier: McpCapabilityTier::HostInitiatedGuestQuery,
@@ -542,6 +550,24 @@ pub fn list_tools_payload() -> Value {
                     "mode": { "type": "string", "enum": ["plain", "foreground"] }
                 },
                 "required": ["vm_id"]
+            }
+        }),
+        json!({
+            "name": "wait_for",
+            "description": "Wait until something is true of the front application, without returning UI text: a visible window with a title is there (window_present) or gone (window_absent), or held_menu_select would accept a menu item (menu_ready), or click_control would accept a control (control_actionable). Only the front application's windows count, so switching applications can also make a window absent. Running out of time is a normal reply with met: false; if unreadable_samples is high, the Mac was too busy to tell. The connection handles no other call meanwhile. Pause or a revoked permission ends the wait with an error; Stop Control closes the connection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "condition": { "type": "string", "enum": Condition::NAMES },
+                    "window_title": { "type": "string", "description": "Required for window_present and window_absent; optional for control_actionable." },
+                    "menu_title": { "type": "string", "description": "Required for menu_ready." },
+                    "item_title": { "type": "string", "description": "Required for menu_ready." },
+                    "submenu_item_title": { "type": "string", "description": "Optional for menu_ready." },
+                    "title": { "type": "string", "description": "The control's title. Required for control_actionable." },
+                    "timeout_ms": { "type": "integer", "minimum": 0, "maximum": MAX_WAIT_MS, "default": DEFAULT_WAIT_MS, "description": "0 checks once." }
+                },
+                "required": ["vm_id", "condition"]
             }
         }),
         json!({
@@ -1101,7 +1127,7 @@ fn yields_to_user_input(capability: McpCapability) -> bool {
 
 /// The user's own input holds back input and agent tools. Pause and Stop Control hold back
 /// everything except observation.
-fn check_not_paused(
+pub(super) fn check_not_paused(
     services: &ToolServices,
     vm_id: &str,
     capability: McpCapability,
@@ -1183,7 +1209,7 @@ fn acquire_control_if_needed(
     }
 }
 
-fn check_bound_before(
+pub(super) fn check_bound_before(
     backend: &dyn McpBackend,
     session: &ClientSessionState,
     vm_id: &str,
@@ -1243,7 +1269,7 @@ fn check_bound_before(
     Ok(live)
 }
 
-fn verify_bound_after(
+pub(super) fn verify_bound_after(
     backend: &dyn McpBackend,
     before: &SessionSnapshot,
     vm_id: &str,
@@ -1509,7 +1535,7 @@ fn check_still_granted(
 
 /// Whether the client still has the user's permission to use `capability`: token, pauses, grant
 /// and, where the capability needs one, the control lease.
-fn check_authority(
+pub(super) fn check_authority(
     services: &ToolServices,
     client: &AuthenticatedClient,
     vm_id: &str,
@@ -1580,7 +1606,7 @@ fn execute_list_macs(services: &ToolServices) -> Result<Value, ToolError> {
     Ok(text_tool_result(&payload))
 }
 
-fn check_connection(disconnected: &dyn Fn() -> bool) -> Result<(), ToolError> {
+pub(super) fn check_connection(disconnected: &dyn Fn() -> bool) -> Result<(), ToolError> {
     if disconnected() {
         return Err(ToolError::new(
             MCP_ERR_CONTROL_BUSY,
@@ -1702,6 +1728,7 @@ fn execute_mac_tool(
             });
             Ok(text_tool_result(&mark_guest_content(payload)))
         }
+        "wait_for" => waits::wait_for(services, client, session, vm_id, arguments, disconnected),
         "process_list" => {
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let raw = services
@@ -3010,7 +3037,7 @@ fn target_unavailable() -> ToolError {
     )
 }
 
-fn required_name<'a>(arguments: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+pub(super) fn required_name<'a>(arguments: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     arguments
         .get(key)
         .and_then(|v| v.as_str())
@@ -3020,7 +3047,7 @@ fn required_name<'a>(arguments: &'a Value, key: &str) -> Result<&'a str, ToolErr
 }
 
 /// Refuses a value of the wrong type: without the name, the tool could act on something else.
-fn optional_name<'a>(arguments: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+pub(super) fn optional_name<'a>(arguments: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
     match arguments.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => required_name(arguments, key).map(Some).map_err(|_| {
