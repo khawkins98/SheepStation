@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from sse2e import bootvol, hfs_extract, session, uidump
+from sse2e import bootvol, hfs_extract, process_census, session, uidump
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -109,7 +109,7 @@ class Guest:
         try:
             with uidump.foreground_snapshots():
                 return uidump.snapshot(self.ui, timeout=5)
-        except (TimeoutError, uidump.SnapshotUnavailable):
+        except (TimeoutError, uidump.SnapshotUnavailable, process_census.CensusUnmeasured):
             return None
 
     def front(self) -> uidump.Window | None:
@@ -132,7 +132,7 @@ class Guest:
         return next((i.value for i in self.items() if i.text == CHECKBOX), None)
 
     def popup_shows(self, choice: str) -> bool:
-        return any(i.popup and i.popup.available and i.text == choice for i in self.items())
+        return any(i.popup and i.popup.available and i.popup.selected_label == choice for i in self.items())
 
     def button(self, text: str) -> bool:
         return any(i.text == text and i.actionable for i in self.items())

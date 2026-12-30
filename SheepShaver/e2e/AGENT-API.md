@@ -168,7 +168,8 @@ assert reply["ok"] and reply["release_confirmed"]
 - **Authorized MCP parity:** external MCP clients access the same bounded RPC through the
   `input_gesture` tool gated by `control_input` consent (`SheepStation/core/src/mcp/tools.rs`).
   Without `control_input` consent, `input_gesture` is denied before any RPC call; physical user
-  input pauses MCP control immediately. Remember that MCP runs are never gate verdicts.
+  input pauses MCP control immediately. MCP replies are never gate verdicts;
+  `run_mcp_live_922.py` tests MCP itself and judges it from other evidence.
 - **Test guidance:** the clean-room Retro68 fixture lives in
   [`SheepShaver/tools/guest-gesture-probe/`](../tools/guest-gesture-probe/README.md) and the live
   Mac OS 9.2.2 (`v02.28`) harness is `SheepShaver/e2e/run_native_gestures_922.py`. Always score

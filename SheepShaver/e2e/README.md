@@ -571,6 +571,7 @@ For offline harness verification without building C++, run `tools/gates.sh e2e-o
 | `run_workload.py` | `make e2e-workload` | durable gate (real-app render) |
 | `run_uidump_smoke.py` | — | introspection smoke / manual |
 | `run_finder_open_smoke.py` | `make e2e-finder-open` | durable gate (Finder open-by-name converges; fails loudly on a missing item) |
+| `run_mcp_live_922.py` | `make e2e-mcp-live SYSTEM=<disk>` | MCP server test: MCP acts, snapshots, boot log and the stopped disk judge; `E2E_MCP_ARGS="--drop <step>"` must fail |
 | `run_fc_discover.py` | — | **one-off example** (discovery pattern) |
 | `run_carbonlib_install.py` | — | **one-off example** (installer-driving) |
 
