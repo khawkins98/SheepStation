@@ -2109,6 +2109,110 @@ void test_v11_surface_60fps_coalescing_diag_and_linker_exports() {
 	std::printf("PASS hybrid_broker_test: v11_surface_60fps_coalescing_diag_and_linker_exports\n");
 }
 
+void test_resolve_worker_sb_preference_and_fallback() {
+	const std::string base = g_tmp_dir + "/sb_resolve_test";
+	const std::string contents_dir = base + "/Contents";
+	const std::string macos_dir = contents_dir + "/MacOS";
+	const std::string resources_dir = contents_dir + "/Resources";
+	assert(::mkdir(base.c_str(), 0755) == 0);
+	assert(::mkdir(contents_dir.c_str(), 0755) == 0);
+	assert(::mkdir(macos_dir.c_str(), 0755) == 0);
+	assert(::mkdir(resources_dir.c_str(), 0755) == 0);
+
+	const std::string sibling_sb = macos_dir + "/hybrid_worker.sb";
+	const std::string resources_sb = resources_dir + "/hybrid_worker.sb";
+	const std::string expected_resources = macos_dir + "/../Resources/hybrid_worker.sb";
+
+	/* 1. Empty when neither sibling nor ../Resources/hybrid_worker.sb exists (and empty exec_dir). */
+	assert(HybridBroker::resolve_worker_sb_for_dir("", nullptr, "").empty());
+	assert(HybridBroker::resolve_worker_sb_for_dir("", "", macos_dir).empty());
+
+	/* 2. A directory at sibling path is ignored (requires regular file). */
+	assert(::mkdir(sibling_sb.c_str(), 0755) == 0);
+	assert(HybridBroker::resolve_worker_sb_for_dir("", nullptr, macos_dir).empty());
+
+	/* 3. Packaged bundle fallback: ../Resources/hybrid_worker.sb when sibling file is absent. */
+	{
+		std::ifstream src(g_worker_sb, std::ios::binary);
+		assert(src.good());
+		std::ofstream dst(resources_sb, std::ios::binary | std::ios::trunc);
+		assert(dst.good());
+		dst << src.rdbuf();
+		dst.close();
+		assert(dst.good());
+	}
+	assert(HybridBroker::resolve_worker_sb_for_dir("", nullptr, macos_dir) == expected_resources);
+	assert(HybridBroker::resolve_worker_sb_for_dir("", "", macos_dir) == expected_resources);
+	assert(::rmdir(sibling_sb.c_str()) == 0);
+	assert(HybridBroker::resolve_worker_sb_for_dir("", nullptr, macos_dir) == expected_resources);
+
+	/* 4. Sibling hybrid_worker.sb (dev/build tree) wins over ../Resources/hybrid_worker.sb. */
+	{
+		std::ofstream dst(sibling_sb, std::ios::binary | std::ios::trunc);
+		dst << "(version 1)\n(deny default)\n";
+		dst.close();
+		assert(dst.good());
+	}
+	assert(HybridBroker::resolve_worker_sb_for_dir("", nullptr, macos_dir) == sibling_sb);
+
+	/* 5. NS_HYBRID_WORKER_SB env beats sibling and ../Resources; override beats env. */
+	assert(HybridBroker::resolve_worker_sb_for_dir("", "/env/hybrid_worker.sb", macos_dir) ==
+	       "/env/hybrid_worker.sb");
+	assert(HybridBroker::resolve_worker_sb_for_dir("/override/hybrid_worker.sb",
+	                                             "/env/hybrid_worker.sb", macos_dir) ==
+	       "/override/hybrid_worker.sb");
+
+	/* 6. Live HybridBroker::resolve_worker_sb() respects override > NS_HYBRID_WORKER_SB. */
+	{
+		assert(::setenv("NS_HYBRID_WORKER_SB", "/env/live_worker.sb", 1) == 0);
+		HybridBrokerConfig cfg_override = make_cfg();
+		cfg_override.worker_sb_path = "/override/live_worker.sb";
+		HybridBroker broker_override(cfg_override);
+		assert(broker_override.resolve_worker_sb() == "/override/live_worker.sb");
+
+		HybridBrokerConfig cfg_env = make_cfg();
+		cfg_env.worker_sb_path.clear();
+		HybridBroker broker_env(cfg_env);
+		assert(broker_env.resolve_worker_sb() == "/env/live_worker.sb");
+		assert(::setenv("NS_HYBRID_WORKER_SB", g_worker_sb.c_str(), 1) == 0);
+	}
+
+	/* 7. End-to-end launch using the resolved ../Resources/hybrid_worker.sb path, plus
+	 *    fail-closed rejection when the resolved profile path does not exist. */
+	{
+		auto pkg = build_package("test.sb.resources", build_wasm(WasmOpts{}));
+		write_store({{pkg.canonical_hex, pkg.package_id, "approved", "local_dev", 64, 5000, false}});
+
+		HybridBrokerConfig cfg_res = make_cfg();
+		assert(::unlink(sibling_sb.c_str()) == 0);
+		cfg_res.worker_sb_path = HybridBroker::resolve_worker_sb_for_dir("", nullptr, macos_dir);
+		assert(cfg_res.worker_sb_path == expected_resources);
+		HybridBroker broker_res(cfg_res);
+		auto [sid, sgen] = open_and_wait_ready(broker_res, 1, pkg);
+		assert(broker_res.close_session(1, sid, sgen).d0 == NS_HYBRID_REPLY_OK_BASE);
+
+		HybridBrokerConfig cfg_missing = make_cfg();
+		cfg_missing.worker_sb_path = base + "/missing_hybrid_worker.sb";
+		HybridBroker broker_missing(cfg_missing);
+		auto ob = broker_missing.open_begin(1, pkg.manifest, pkg.pef_len, pkg.payload_len);
+		assert(ob.d0 == NS_HYBRID_REPLY_OK_BASE);
+		upload_all(broker_missing, 1, ob.d1, ob.d2, pkg);
+		assert(broker_missing.open_commit(1, ob.d1, ob.d2).d0 == NS_HYBRID_REPLY_OK_BASE);
+		auto ev = wait_poll_event(broker_missing, 1, ob.d1, ob.d2, 1024);
+		assert(ev.d0 == HYBRID_EVT_JOB_ERROR && ev.d2 == HYBRID_ERR_CODE_INTERNAL);
+		auto ev2 = wait_poll_event(broker_missing, 1, ob.d1, ob.d2, 1024);
+		assert(ev2.d0 == HYBRID_EVT_SESSION_CLOSED);
+		assert(broker_missing.close_session(1, ob.d1, ob.d2).d0 == NS_HYBRID_REPLY_OK_BASE);
+	}
+
+	assert(::unlink(resources_sb.c_str()) == 0);
+	assert(::rmdir(resources_dir.c_str()) == 0);
+	assert(::rmdir(macos_dir.c_str()) == 0);
+	assert(::rmdir(contents_dir.c_str()) == 0);
+	assert(::rmdir(base.c_str()) == 0);
+	std::printf("PASS hybrid_broker_test: resolve_worker_sb_preference_and_fallback\n");
+}
+
 } // namespace
 
 int main() {
@@ -2140,9 +2244,10 @@ int main() {
 	test_review_hardening_guards();
 	test_worker_terminates_promptly_on_sigterm();
 	test_v11_surface_60fps_coalescing_diag_and_linker_exports();
+	test_resolve_worker_sb_preference_and_fallback();
 
 	::unlink(g_store_path.c_str());
 	::rmdir(g_tmp_dir.c_str());
-	std::printf("PASS hybrid_broker_test: ALL 13 SUITES PASSED\n");
+	std::printf("PASS hybrid_broker_test: ALL 14 SUITES PASSED\n");
 	return 0;
 }

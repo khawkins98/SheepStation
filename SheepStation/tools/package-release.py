@@ -80,7 +80,7 @@ WEBVIEW_HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "webview_helpe
 HYBRID_WORKER_NAME = "sheepstation-hybrid-worker"
 HYBRID_WORKER_REL = f"{HELPER_CONTENTS_REL}/MacOS/{HYBRID_WORKER_NAME}"
 HYBRID_WORKER_SB_NAME = "hybrid_worker.sb"
-HYBRID_WORKER_SB_REL = f"{HELPER_CONTENTS_REL}/MacOS/{HYBRID_WORKER_SB_NAME}"
+HYBRID_WORKER_SB_REL = f"{HELPER_RESOURCES_REL}/{HYBRID_WORKER_SB_NAME}"
 HYBRID_WORKER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "hybrid_worker.entitlements"
 OUTER_ENTITLEMENTS = TAURI_DIR / "SheepStation.entitlements"
 JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-jit"
@@ -487,6 +487,9 @@ def discover_host_service_helpers(
     """Locate optional sibling host-service helper binaries and data files beside `emulator`.
 
     Returns `(helper_executables, helper_files)` keyed by bundle-relative path under `Contents/`.
+    Executable binaries map to `Contents/MacOS/`; required sibling data files map to
+    `Contents/Resources/` (`HELPER_RESOURCES_REL`) so Apple `codesign` never rejects non-Mach-O
+    data files inside `Contents/MacOS/`.
     """
     parent = emulator.parent
     executables: dict[str, Path] = {}
@@ -502,7 +505,7 @@ def discover_host_service_helpers(
                 raise PackagingError(
                     f"found {helper} without required sibling file {sibling}"
                 )
-            files[f"{HELPER_CONTENTS_REL}/MacOS/{sibling_name}"] = sibling
+            files[f"{HELPER_RESOURCES_REL}/{sibling_name}"] = sibling
         executables[spec.bundle_rel] = helper
 
     return executables, files
@@ -553,6 +556,11 @@ def stage(plan: Plan, stage_dir: Path,
         staged[f"{HELPER_FRAMEWORKS_REL}/{name}"] = target
         helper_origin[source] = target
     for rel, src in sorted((helper_extra_files or {}).items()):
+        if "MacOS" in PurePosixPath(rel).parts:
+            raise PackagingError(
+                f"non-Mach-O helper data file {rel} must not be staged inside Contents/MacOS/ "
+                "(Apple codesign rejects data files there; stage under Contents/Resources/)"
+            )
         target = stage_dir / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, target)
@@ -2222,13 +2230,21 @@ def helper_bundle_problems(app: Path) -> list[str]:
         val = plist.get(usage_key)
         if not isinstance(val, str) or not val.strip():
             problems.append(f"helper Info.plist must declare non-empty {usage_key}")
+    helper_macos = contents / HELPER_CONTENTS_REL / "MacOS"
+    if helper_macos.is_dir():
+        for entry in sorted(helper_macos.iterdir()):
+            if entry.is_symlink() or entry.is_dir() or not is_macho(entry):
+                problems.append(
+                    f"non-Mach-O entry {entry.relative_to(app)} must not live in helper Contents/MacOS/ "
+                    f"(Apple codesign rejects data files there; stage under Contents/{HELPER_RESOURCES_REL}/)"
+                )
     for spec in HOST_SERVICE_HELPERS:
         if (contents / spec.bundle_rel).is_file():
             for sibling_name in spec.required_sibling_files:
-                sibling_rel = f"{HELPER_CONTENTS_REL}/MacOS/{sibling_name}"
-                if not (contents / sibling_rel).is_file():
+                resource_rel = f"{HELPER_RESOURCES_REL}/{sibling_name}"
+                if not (contents / resource_rel).is_file():
                     problems.append(
-                        f"missing required file Contents/{sibling_rel} alongside Contents/{spec.bundle_rel}"
+                        f"missing required file Contents/{resource_rel} alongside Contents/{spec.bundle_rel}"
                     )
     return problems
 

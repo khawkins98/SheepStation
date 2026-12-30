@@ -865,8 +865,11 @@ class Run:
                 self.launch_start,
                 previous.parent if previous else None,
                 timeout=launch_timeout,
+                vm_home=self._bind_vm_home(),
+                previous_log=self._bind_previous_logs(previous),
+                started_ms=self._bind_started_ms(),
             )
-            boot_log = self.guard.identity.run_dir / "boot.log"
+            boot_log = getattr(self.guard.identity, "boot_log_path", self.guard.identity.run_dir / "boot.log")
         else:
             boot_log = session.wait_for_launch(self.reader, self.proc, launch_timeout)
         if boot_log is None or (previous is not None and boot_log.resolve() == previous.resolve()):
@@ -919,35 +922,74 @@ class Run:
             sleep=lambda _seconds: time.sleep(1.37),
         )
 
+    def _bind_vm_home(self) -> Path | None:
+        return None
+
+    def _bind_previous_logs(self, previous: Path | None) -> tuple[Path, ...]:
+        return (previous,) if previous is not None else ()
+
+    def _bind_started_ms(self) -> int | None:
+        return None
+
     _wait_wrapper_before_term: bool = False
 
     def stop_own_launch(self) -> None:
-        lease = self.boot_log.parent.parent.parent / "lease" if self.boot_log else None
-        fields = newworld_kv(lease) if lease is not None and lease.exists() else {}
-        same = (
-            self.boot_log is not None
-            and fields.get("rundir") == str(self.boot_log.parent)
-            and "end" not in fields
-        )
-        wrapper = fields.get("wrapper_pid", "")
-        if same and wrapper.isdigit() and int(wrapper) > 1:
-            wrapper_pid = int(wrapper)
+        wrapper = ""
+        if (getattr(self, "guard", None) is not None
+                and hasattr(self.guard.identity, "vm_home")):
             try:
-                os.kill(wrapper_pid, signal.SIGTERM)
-                self.log("stop-own-slot-wrapper", pid=wrapper)
-            except ProcessLookupError:
-                wrapper_pid = 0
-            # Optionally let the signaled wrapper exit while its direct parent
-            # (`self.proc`, e.g. SheepStation under LaunchCustody) is still alive so it
-            # does not reparent to PID 1 while Monitors verify ancestry.
-            if wrapper_pid and self._wait_wrapper_before_term:
-                deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline and self.proc.poll() is None:
-                    try:
-                        os.kill(wrapper_pid, 0)
-                    except ProcessLookupError:
-                        break
-                    time.sleep(0.05)
+                self.guard.verify()
+                emu_pid = self.guard.identity.emulator_pid
+                wrapper_pid = self.guard.identity.wrapper_pid
+                wrapper = str(wrapper_pid)
+                try:
+                    os.kill(emu_pid, signal.SIGTERM)
+                    self.log("stop-own-direct-emulator", pid=emu_pid)
+                except ProcessLookupError:
+                    wrapper_pid = 0
+                if wrapper_pid and self._wait_wrapper_before_term:
+                    deadline = time.monotonic() + 10.0
+                    while time.monotonic() < deadline and self.proc.poll() is None:
+                        try:
+                            processes = session._host_processes()
+                            proc_info = processes.get(wrapper_pid)
+                            if proc_info is None or session._is_lease_exiting(proc_info):
+                                break
+                        except session.HostExclusiveError:
+                            try:
+                                os.kill(wrapper_pid, 0)
+                            except (ProcessLookupError, PermissionError):
+                                break
+                        time.sleep(0.05)
+            except session.LifecycleLeaseError as exc:
+                self.log("stop-own-direct-refused", error=str(exc))
+        else:
+            lease = self.boot_log.parent.parent.parent / "lease" if self.boot_log else None
+            fields = newworld_kv(lease) if lease is not None and lease.exists() else {}
+            same = (
+                self.boot_log is not None
+                and fields.get("rundir") == str(self.boot_log.parent)
+                and "end" not in fields
+            )
+            wrapper = fields.get("wrapper_pid", "")
+            if same and wrapper.isdigit() and int(wrapper) > 1:
+                wrapper_pid = int(wrapper)
+                try:
+                    os.kill(wrapper_pid, signal.SIGTERM)
+                    self.log("stop-own-slot-wrapper", pid=wrapper)
+                except ProcessLookupError:
+                    wrapper_pid = 0
+                # Optionally let the signaled wrapper exit while its direct parent
+                # (`self.proc`, e.g. SheepStation under LaunchCustody) is still alive so it
+                # does not reparent to PID 1 while Monitors verify ancestry.
+                if wrapper_pid and self._wait_wrapper_before_term:
+                    deadline = time.monotonic() + 10.0
+                    while time.monotonic() < deadline and self.proc.poll() is None:
+                        try:
+                            os.kill(wrapper_pid, 0)
+                        except (ProcessLookupError, PermissionError):
+                            break
+                        time.sleep(0.05)
         self.proc.terminate()
         try:
             self.proc.wait(timeout=90)
@@ -1040,11 +1082,27 @@ class Run:
             raise
         except Exception as exc:
             self.log("shutdown-menu-fallback", error=repr(exc))
-            pid = _HOOKS["lease_emulator_pid"](log_path)  # type: ignore[operator]
-            if pid is None:
-                raise HarnessRefusal(f"{ordinal}: no lease-matched emulator PID for Shut Down")
-            os.kill(pid, signal.SIGUSR1)
+            pid: int | None = None
             how = "power-key-sigusr1"
+            if getattr(self, "guard", None) is not None:
+                try:
+                    self.guard.verify()
+                    pid = self.guard.identity.emulator_pid
+                except session.LifecycleLeaseExited:
+                    if self.alive():
+                        raise HarnessRefusal(
+                            f"{ordinal}: guard reported exited while launcher still alive"
+                        )
+                    self.log("shutdown-menu-fallback-already-exited", ordinal=ordinal)
+                    how = "already-exited"
+                except session.LifecycleLeaseError:
+                    pid = None
+            else:
+                pid = _HOOKS["lease_emulator_pid"](log_path)  # type: ignore[operator]
+            if how != "already-exited":
+                if pid is None:
+                    raise HarnessRefusal(f"{ordinal}: no lease-matched emulator PID for Shut Down")
+                os.kill(pid, signal.SIGUSR1)
         waited = shutdown_wait.wait_for_shutdown(
             poll=shutdown_wait.popen_poll(self.proc),
             read_log=shutdown_wait.LogTail(log_path).read,

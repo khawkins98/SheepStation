@@ -758,18 +758,159 @@ def test_profile_setup_checks_finder_before_timing(monkeypatch, tmp_path, change
     assert sent == [smoke.PHOTOSHOP.app]
 
 
-def test_profile_setup_refreshes_vetoed_receipt_without_retyping(monkeypatch, tmp_path):
+@pytest.mark.parametrize("veto_kind", [
+    "pretype-simpletext",
+    "posttype-simpletext",
+    "posttype-modal",
+    "posttype-foreground-budget",
+])
+def test_profile_setup_refreshes_vetoed_receipt_without_retyping(monkeypatch, tmp_path, veto_kind):
     title = smoke.PHOTOSHOP.folders[-1]
     samples = iter(reply(title, tick, LIVE_WINDOW, qualified=True) for tick in (100, 110, 120))
     sent = []
-    ui = SimpleNamespace(snapshot=lambda **kw: next(samples),
+
+    def next_snapshot(*_args, **_kwargs):
+        snap = next(samples)
+        if veto_kind == "posttype-foreground-budget" and snap.raw["ticks"] == 110:
+            raise smoke.uidump.ForegroundBudgetExpired("expired-110", {"ticks": 110})
+        return snap
+
+    def action_with_log(callback):
+        if veto_kind == "pretype-simpletext":
+            return callback("[APP] frontApp='SimpleText' modal=0 win=0x111 title='' ticks=105\n")
+        if veto_kind == "posttype-simpletext" and sent:
+            return callback("[APP] frontApp='SimpleText' modal=0 win=0x111 title='' ticks=115\n")
+        if veto_kind == "posttype-modal" and sent:
+            return callback(finder(115, title, LIVE_WINDOW, modal=True))
+        return callback("")
+
+    ui = SimpleNamespace(snapshot=next_snapshot,
                          type_text=lambda text, delay: sent.append(text))
     runner = SimpleNamespace(extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"},
                              dump_dir=tmp_path, verify=lambda **kw: None,
-                             action_with_log=lambda callback: callback(strip(105)))
-    monkeypatch.setattr(smoke.uidump, "snapshot", lambda *args, **kw: next(samples))
+                             action_with_log=action_with_log)
+    monkeypatch.setattr(smoke.uidump, "snapshot", next_snapshot)
     monkeypatch.setattr(smoke, "_make_driver", lambda *args: ui)
     monkeypatch.setattr(smoke.time, "sleep", lambda delay: None)
     smoke._prepare_photoshop_open(runner, ui, tmp_path)
     assert sent == [smoke.PHOTOSHOP.app]
     assert next(samples, None) is None
+
+
+def test_profile_setup_tolerates_macos922_utility_churn_around_prepare_open(monkeypatch, tmp_path):
+    """Replay the macos922-ref-20261229.dsk 30-tick Control Strip + 300-tick Folder Actions churn."""
+    title = smoke.PHOTOSHOP.folders[-1]
+    now = [0.0]
+    sent = []
+    boot_log = tmp_path / "boot.log"
+    # Finder holds ~9-10/30 ticks and Control Strip Extension holds ~20/30 ticks,
+    # with Folder Actions firing every 300 ticks, so every host snapshot round-trip
+    # sees newer non-modal blank-titled utility rows in boot.log.
+    base_log = (
+        finder(995, title, LIVE_WINDOW)
+        + strip(1001, "", "0xf497a40")
+        + "[APP] frontApp='Folder Actions' modal=0 win=0xf497b00 title='' ticks=1005\n"
+    )
+    boot_log.write_text(base_log)
+
+    snapshots = iter([
+        reply(title, 1000, LIVE_WINDOW, qualified=True),
+        reply(title, 1030, LIVE_WINDOW, qualified=True),
+    ])
+
+    def fresh(_path, *, timeout, poll):
+        snap = next(snapshots)
+        ticks = snap.raw["ticks"]
+        if ticks == 1030:
+            with boot_log.open("a") as stream:
+                stream.write(
+                    finder(1025, title, LIVE_WINDOW)
+                    + strip(1031, "", "0xf497a40")
+                    + "[APP] frontApp='Folder Actions' modal=0 win=0xf497b00 title='' ticks=1035\n"
+                )
+        return snap
+
+    verify_calls = []
+
+    class Guard(LifecycleLeaseGuard):
+        def verify(self, *, require_live=True):
+            verify_calls.append(require_live)
+
+    runner = smoke.SlotRunner(
+        tmp_path / "system.dsk", tmp_path, 3,
+        extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"},
+    )
+    runner.run_dir = tmp_path
+    runner.proc = SimpleNamespace(poll=lambda: None)
+    runner.guard = Guard(None, 0, 0, tmp_path, "test")
+    client = runner.guarded_client(SimpleNamespace(
+        type_text=lambda text, delay: sent.append(text),
+        key=lambda key: sent.append(key),
+    ))
+
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(smoke.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(smoke.uidump, "_snapshot", fresh)
+
+    smoke._prepare_photoshop_open(runner, client, tmp_path)
+    assert sent == [smoke.PHOTOSHOP.app]
+    assert next(snapshots, None) is None
+    assert verify_calls
+
+    # Default _finder_input (without ignore_utility_apps) still vetoes blank-titled
+    # Control Strip / Folder Actions churn so #3127 open/settle contracts stay intact.
+    now[0] = 0.0
+    boot_log.write_text(
+        finder(995, title, LIVE_WINDOW)
+        + strip(1001, "", "0xf497a40")
+    )
+    monkeypatch.setattr(
+        smoke.uidump, "_snapshot",
+        lambda _path, *, timeout, poll: reply(title, 1000, LIVE_WINDOW, qualified=True),
+    )
+    with pytest.raises(RuntimeError, match="fresh actionable Finder receipt required"):
+        smoke._finder_input(runner, client, title, lambda c: sent.append("unexpected"), timeout=0.5)
+    assert sent == [smoke.PHOTOSHOP.app]
+
+
+@pytest.mark.parametrize("bad_row", [
+    "[APP] frontApp='Control Strip Extension' modal=1 win=0xf497a40 title='' ticks=1001\n",
+    "[APP] frontApp='Folder Actions' modal=1 win=0xf497b00 title='' ticks=1001\n",
+    "[APP] frontApp='Control Strip Extension' modal=0 win=0xf497a40 title='9' ticks=1001\n",
+    "[APP] frontApp='Folder Actions' modal=0 win=0xf497b00 title='Folder' ticks=1001\n",
+    "[APP] frontApp='Control Strip Extension' modal=0 win=0x0 title='' ticks=1001\n",
+    f"[APP] frontApp='Control Strip Extension' modal=0 win={LIVE_WINDOW} title='' ticks=1001\n",
+    "[APP] frontApp='SimpleText' modal=0 win=0x111 title='' ticks=1001\n",
+    finder(1001, smoke.PHOTOSHOP.folders[-1], LIVE_PARENT),
+    finder(1001, "Desktop", LIVE_WINDOW),
+    "[APP] frontApp='Finder' modal=0",
+])
+def test_profile_setup_still_vetoes_modal_or_non_utility_conflicts(
+        monkeypatch, tmp_path, bad_row):
+    title = smoke.PHOTOSHOP.folders[-1]
+    now = [0.0]
+    sent = []
+    boot_log = tmp_path / "boot.log"
+    boot_log.write_text(
+        finder(995, title, LIVE_WINDOW)
+        + strip(1001, "", "0xf497a40")
+        + bad_row
+    )
+    runner = SimpleNamespace(
+        extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"},
+        dump_dir=tmp_path,
+        verify=lambda **kw: None,
+        action_with_log=lambda callback: callback(boot_log.read_text()),
+    )
+    ui = SimpleNamespace(type_text=lambda text, delay: sent.append(text))
+
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(smoke.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(
+        smoke.uidump, "_snapshot",
+        lambda _path, *, timeout, poll: reply(title, 1000, LIVE_WINDOW, qualified=True),
+    )
+
+    with pytest.raises(RuntimeError, match="fresh actionable Finder receipt required"):
+        smoke._prepare_photoshop_open(runner, ui, tmp_path)
+    assert sent == []

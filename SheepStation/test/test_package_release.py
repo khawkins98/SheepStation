@@ -2769,7 +2769,7 @@ class HostServiceHelperStagingTests(unittest.TestCase):
         policy.write_text("policy\n")
         exes, files = pr.discover_host_service_helpers(emulator, specs=(spec,))
         self.assertEqual(exes, {spec.bundle_rel: emu_dir / "example-helper"})
-        self.assertEqual(files, {f"{pr.HELPER_CONTENTS_REL}/MacOS/example.policy": policy})
+        self.assertEqual(files, {f"{pr.HELPER_RESOURCES_REL}/example.policy": policy})
 
     def test_sign_and_entitlement_checks_cover_webview_helper(self):
         app = self.tmp / "SheepStation.app"
@@ -2871,8 +2871,24 @@ class HostServiceHelperStagingTests(unittest.TestCase):
             pr.HYBRID_WORKER_SB_REL: hybrid_sb,
         })
 
+        self.assertEqual(
+            pr.HYBRID_WORKER_SB_REL,
+            f"{pr.HELPER_RESOURCES_REL}/{pr.HYBRID_WORKER_SB_NAME}",
+        )
+
         stage_dir = self.tmp / "stage"
         with patch.object(pr, "run", return_value=""):
+            with self.assertRaisesRegex(pr.PackagingError, "Contents/MacOS"):
+                pr.stage(
+                    pr.Plan(executable=emulator),
+                    stage_dir,
+                    helper_extra_executables={
+                        pr.HYBRID_WORKER_REL: pr.Plan(executable=hybrid_worker),
+                    },
+                    helper_extra_files={
+                        f"{pr.HELPER_CONTENTS_REL}/MacOS/{pr.HYBRID_WORKER_SB_NAME}": hybrid_sb,
+                    },
+                )
             staged = pr.stage(
                 pr.Plan(executable=emulator),
                 stage_dir,
@@ -2900,6 +2916,15 @@ class HostServiceHelperStagingTests(unittest.TestCase):
 
         self.assertTrue(any("hybrid_worker.sb" in p for p in pr.helper_bundle_problems(app)))
         (contents / pr.HYBRID_WORKER_SB_REL).write_text("(version 1)\n(deny default)\n")
+        self.assertEqual(pr.helper_bundle_problems(app), [])
+
+        # Even if hybrid_worker.sb exists in Resources/, planting a non-Mach-O file in MacOS/ must fail.
+        bad_macos_sb = contents / pr.HELPER_CONTENTS_REL / "MacOS" / pr.HYBRID_WORKER_SB_NAME
+        bad_macos_sb.write_text("(version 1)\n(deny default)\n")
+        self.assertTrue(
+            any("non-Mach-O" in p and pr.HYBRID_WORKER_SB_NAME in p for p in pr.helper_bundle_problems(app))
+        )
+        bad_macos_sb.unlink()
         self.assertEqual(pr.helper_bundle_problems(app), [])
 
         calls: list[list[str]] = []
@@ -2956,6 +2981,58 @@ class HostServiceHelperStagingTests(unittest.TestCase):
                 any(forbidden in p for p in pr.entitlement_problems(app, runner=make_runner(bad_map))),
                 f"expected entitlement_problems to reject {forbidden} on hybrid worker",
             )
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and shutil.which("clang") and shutil.which("codesign"),
+        "real codesign check requires macOS clang + codesign",
+    )
+    def test_real_codesign_accepts_hybrid_worker_sb_in_resources_and_rejects_macos(self):
+        c_exe = self.tmp / "main.c"
+        c_exe.write_text("int main(void) { return 0; }\n")
+
+        app = self.tmp / "SheepStation.app"
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_CONTENTS_REL / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
+
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": "SheepStation",
+            "CFBundleIdentifier": "com.allaboutken.sheepstation.test",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": "0.1.0",
+        }))
+        (contents / pr.HELPER_RESOURCES_REL / "icon.icns").write_bytes(b"icns")
+        (contents / pr.HELPER_PLIST_REL).write_bytes(pr.helper_info_plist(version="0.1.0"))
+        (contents / pr.HYBRID_WORKER_SB_REL).write_text("(version 1)\n(deny default)\n")
+
+        for exe_rel in (
+            "MacOS/SheepStation",
+            pr.HELPER_BINARY_REL,
+            pr.WEBVIEW_HELPER_REL,
+            pr.HYBRID_WORKER_REL,
+        ):
+            subprocess.run(
+                ["clang", str(c_exe), "-o", str(contents / exe_rel)],
+                check=True, capture_output=True, text=True, timeout=30,
+            )
+
+        self.assertEqual(pr.helper_bundle_problems(app), [])
+        pr.sign_app_bottom_up(app, identity="-")
+        subprocess.run(
+            ["codesign", "--verify", "--deep", "--strict", str(app)],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(pr.entitlement_problems(app), [])
+
+        # Reproduce the RC4 packaging failure: placing hybrid_worker.sb in Contents/MacOS/
+        # fails both helper_bundle_problems() and real Apple codesign.
+        bad_macos_sb = contents / pr.HELPER_CONTENTS_REL / "MacOS" / pr.HYBRID_WORKER_SB_NAME
+        bad_macos_sb.write_text("(version 1)\n(deny default)\n")
+        self.assertTrue(any("non-Mach-O" in p for p in pr.helper_bundle_problems(app)))
+        with self.assertRaises(pr.PackagingError):
+            pr.sign_app_bottom_up(app, identity="-")
 
 
 if __name__ == "__main__":
