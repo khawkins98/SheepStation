@@ -1911,22 +1911,26 @@ pub fn get_machine_type_status(
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn get_machine_capability_status_for_state(
+    id: &str,
+    state: &AppState,
+) -> Result<machine_capability::MachineCapabilityStatus, String> {
+    let profile = vm::get_profile(id)?;
+    let running_as = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running
+            .get(id)
+            .and_then(|vm| vm.resolved_machine_capability.clone())
+    };
+    Ok(machine_capability::status_for(&profile, running_as))
+}
+
 #[tauri::command]
 pub fn get_machine_capability_status(
     id: String,
     state: State<AppState>,
 ) -> Result<machine_capability::MachineCapabilityStatus, crate::error::CommandError> {
-    let result: Result<_, String> = (|| {
-        let profile = vm::get_profile(&id)?;
-        let running_as = {
-            let running = state.running.lock().map_err(|e| e.to_string())?;
-            running
-                .get(&id)
-                .and_then(|vm| vm.resolved_machine_capability.clone())
-        };
-        Ok(machine_capability::status_for(&profile, running_as))
-    })();
-    result.map_err(crate::error::CommandError::from)
+    get_machine_capability_status_for_state(&id, &state).map_err(crate::error::CommandError::from)
 }
 
 /// Status belongs only to the currently supervised run. A stopped run's receipt remains in its

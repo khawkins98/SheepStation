@@ -86,6 +86,15 @@ pub struct NetworkConfig {
     pub mode: String,
 }
 
+fn deserialize_optional_non_null_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotManifest {
     pub format_version: u32,
@@ -96,7 +105,11 @@ pub struct SnapshotManifest {
     pub rom_digest_sha256: String,
     pub rom_version: String,
     pub machine_form_factor: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub machine_capability: Option<String>,
     #[serde(default)]
     pub pvr: u32,
@@ -2192,9 +2205,21 @@ mod tests {
         let err = verify_manifest_capability_compat(&decoded, "faithful").unwrap_err();
         assert!(err.contains("Machine capability mismatch"), "{err}");
 
-        // Malformed machine_capability in manifest JSON fails closed on parse.
+        // Malformed or explicitly null machine_capability in manifest JSON fails closed on parse
+        // (matching C++ ParseManifestJson RequireString parity).
         let mut bad_json: serde_json::Value = serde_json::from_str(&raw_fixture).unwrap();
-        bad_json["machine_capability"] = serde_json::json!("bogus");
-        assert!(parse_manifest_json(&bad_json.to_string()).is_err());
+        for bad_val in [
+            serde_json::json!("bogus"),
+            serde_json::json!(""),
+            serde_json::Value::Null,
+            serde_json::json!(1),
+        ] {
+            bad_json["machine_capability"] = bad_val;
+            assert!(
+                parse_manifest_json(&bad_json.to_string()).is_err(),
+                "must reject machine_capability={}",
+                bad_json["machine_capability"]
+            );
+        }
     }
 }
