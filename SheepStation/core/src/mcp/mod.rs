@@ -90,6 +90,8 @@ mod tests {
         guest_screen_size: Option<(i32, i32)>,
         agent_requests: Vec<GuestAgentRequest>,
         agent_replies: VecDeque<GuestAgentReply>,
+        /// Answers first, without holding up other calls, so it may block like the engine.
+        on_agent_request: Option<Arc<dyn Fn(&GuestAgentRequest) -> Option<GuestAgentReply> + Send + Sync>>,
         census_override: Option<Value>,
         ownership_override: Option<Value>,
         key_call_count: usize,
@@ -336,6 +338,7 @@ mod tests {
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
                     agent_replies: VecDeque::new(),
+                    on_agent_request: None,
                     census_override: None,
                     ownership_override: None,
                     key_call_count: 0,
@@ -410,6 +413,7 @@ mod tests {
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
                     agent_replies: VecDeque::new(),
+                    on_agent_request: None,
                     census_override: None,
                     ownership_override: None,
                     key_call_count: 0,
@@ -974,11 +978,19 @@ mod tests {
             vm_id: &str,
             request: &GuestAgentRequest,
         ) -> Result<GuestAgentReply, ToolError> {
+            let hook = {
+                let mut guard = self.vms.lock().unwrap();
+                let vm = guard
+                    .get_mut(vm_id)
+                    .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
+                vm.agent_requests.push(request.clone());
+                vm.on_agent_request.clone()
+            };
+            if let Some(reply) = hook.and_then(|hook| hook(request)) {
+                return Ok(reply);
+            }
             let mut guard = self.vms.lock().unwrap();
-            let vm = guard
-                .get_mut(vm_id)
-                .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
-            vm.agent_requests.push(request.clone());
+            let vm = guard.get_mut(vm_id).unwrap();
             if let Some(reply) = vm.agent_replies.pop_front() {
                 return Ok(reply);
             }
@@ -1606,7 +1618,7 @@ mod tests {
         let mut mac = ControlOnly::new(|_| {});
         mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
         for cap in [McpCapability::ObserveUi, McpCapability::ShareScreen, McpCapability::ControlInput,
-                    McpCapability::AgentVerbs, McpCapability::Lifecycle] {
+                    McpCapability::AgentVerbs, McpCapability::ReadFiles, McpCapability::Lifecycle] {
             mac.decide(cap, ConsentDecision::DenySession);
         }
         let payload = list_tools_payload();
@@ -2592,6 +2604,7 @@ mod tests {
             "agent_quit",
             "agent_activate",
             "agent_list_finder_windows",
+            "agent_read",
         ] {
             let tool = tools.iter().find(|t| t["name"] == name).unwrap();
             let description = tool["description"].as_str().unwrap();
@@ -2678,11 +2691,13 @@ mod tests {
             vm.agent_replies.push_back(reply);
         };
         let four = json!(["open", "quit", "activate", "list_finder_windows"]);
+        let all = json!(["open", "quit", "activate", "list_finder_windows", "read"]);
         for (reported, verbs, state) in [
             (false, four.clone(), "outdated"),
-            (true, four.clone(), "current"),
+            (true, four, "outdated"),
+            (true, all, "current"),
             (true, json!(["open", "quit"]), "outdated"),
-            (true, json!(["open", "quit", "activate", "list_finder_windows", "later"]), "current"),
+            (true, json!(["open", "quit", "activate", "list_finder_windows", "read", "later"]), "current"),
         ] {
             set(&mac, reply("ok", "ok", json!({ "reported": reported, "verbs": verbs })));
             let got = mac.call("get_vm_status", &ask);
@@ -2724,6 +2739,202 @@ mod tests {
         assert_eq!(got["error"]["data"]["reason"], "agent-outdated", "{got}");
         assert_eq!(got["error"]["data"]["outcome"], "refused");
         assert!(got["error"]["message"].as_str().unwrap().contains("Update Guest Tools"), "{got}");
+    }
+
+    fn agent_reply(outcome: &str, more: Value) -> GuestAgentReply {
+        let mut body = json!({ "ok": outcome == "ok", "trust": "guest-cooperative", "outcome": outcome });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(body).unwrap()
+    }
+
+    /// A client that may read files, on a Mac that answers with `reply`.
+    fn reader(
+        reply: impl Fn(&GuestAgentRequest) -> Option<GuestAgentReply> + Send + Sync + 'static,
+    ) -> ControlOnly {
+        let mac = ControlOnly::new(|vm| {
+            vm.summary.guest_agent_armed = true;
+            vm.on_agent_request = Some(Arc::new(reply));
+        });
+        mac.decide(McpCapability::ReadFiles, ConsentDecision::AllowSession);
+        mac
+    }
+
+    #[test]
+    fn agent_read_passes_contents_on_unchanged_and_logs_none_of_them() {
+        // Guest text can look like a host path. Changing it would corrupt the file.
+        let text = "SECRET-CONTENT see /Users/alice/x and file:///tmp/y\n";
+        let contents = json!({ "kind": "file", "text": text, "total": 9, "eof": false, "next_offset": 7 });
+        let result = contents.clone();
+        let mut mac = reader(move |_| Some(agent_reply("ok", json!({ "result": result }))));
+        let got = mac.call("agent_read", &json!({ "path": "HD:Folder:Note ", "fork": "resource", "offset": 3, "limit": 4 }));
+        let payload = &got["result"]["structuredContent"];
+        assert_eq!(payload["result"], contents, "{got}");
+        assert_eq!(payload["content_trust"], "untrusted-guest-content");
+        assert_eq!(payload["trust"], "guest-cooperative");
+        // The trailing space is part of the name.
+        let sent = mac.vm(|vm| vm.agent_requests.clone());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].verb, "read");
+        assert_eq!(sent[0].args, Some(json!({ "path": "HD:Folder:Note ", "fork": "resource", "offset": 3, "limit": 4 })));
+
+        // Errors made from guest text do not reach the log either.
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request = Some(Arc::new(|_| {
+            Some(agent_reply("refused", json!({ "detail": "SECRET-CONTENT" })))
+        }));
+        assert_eq!(mac.call("agent_read", &json!({ "path": "HD:" }))["error"]["data"]["reason"], "refused");
+        let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+        assert_eq!(records.iter().filter(|r| r.tool == "agent_read").count(), 2);
+        assert!(records.iter().all(|r| r.capability.as_deref() == Some("read_files")));
+        assert!(!format!("{records:?}").contains("SECRET-CONTENT"));
+        for file in std::fs::read_dir(&mac.dir).unwrap().flatten().filter(|f| f.path().is_file()) {
+            let bytes = std::fs::read(file.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("SECRET-CONTENT"), "{:?}", file.path());
+        }
+    }
+
+    #[test]
+    fn agent_read_needs_its_own_permission_and_good_arguments() {
+        let mut mac = reader(|_| Some(agent_reply("ok", json!({ "result": {} }))));
+        mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ReadFiles).unwrap();
+        mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowAlways);
+        mac.decide(McpCapability::ReadFiles, ConsentDecision::DenySession);
+        let got = mac.call("agent_read", &json!({ "path": "HD:" }));
+        assert_eq!(got["error"]["data"]["reason"], "consent-denied", "{got}");
+
+        let mut mac2 = reader(|_| Some(agent_reply("ok", json!({ "result": {} }))));
+        for bad in [
+            json!({}), json!({ "path": "" }), json!({ "path": 1 }), json!({ "path": "NoDisk" }),
+            json!({ "path": ":Partial" }), json!({ "path": "/Users/alice:x" }), json!({ "path": "HD:a\nb" }),
+            json!({ "path": format!("HD:{}", "x".repeat(253)) }), json!({ "path": "HD:", "fork": "both" }),
+            json!({ "path": "HD:", "offset": -1 }), json!({ "path": "HD:", "offset": 2147483648u64 }),
+            json!({ "path": "HD:", "limit": 0 }), json!({ "path": "HD:", "limit": 65537 }),
+            json!({ "path": "HD:", "limit": "9" }),
+        ] {
+            assert_eq!(mac2.call("agent_read", &bad)["error"]["code"], -32602, "{bad}");
+        }
+        for mac in [&mac, &mac2] {
+            assert!(mac.vm(|vm| vm.agent_requests.is_empty()));
+        }
+    }
+
+    #[test]
+    fn agent_read_errors_say_what_to_do() {
+        for (os_err, reason) in [
+            (-35, "not-found"), (-43, "not-found"), (-120, "not-found"), (-123, "unsupported-disk"),
+            (-47, "changed"), (-39, "changed"), (-36, "guest-error"),
+        ] {
+            let mut mac = reader(move |_| {
+                Some(agent_reply("guest-error", json!({ "os_err": os_err, "started": true, "stopped": true })))
+            });
+            let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+            assert_eq!(got["error"]["data"]["reason"], reason, "{got}");
+            assert_eq!(got["error"]["data"]["os_err"], os_err);
+            assert_eq!(got["error"]["data"]["content_trust"], "untrusted-guest-content");
+        }
+        let mut old = reader(|_| Some(agent_reply("refused", json!({ "detail": "agent-outdated" }))));
+        let got = old.call("agent_read", &json!({ "path": "HD:x" }));
+        assert_eq!(got["error"]["data"]["reason"], "agent-outdated", "{got}");
+        let mut unarmed = reader(|_| None);
+        unarmed.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().summary.guest_agent_armed = false;
+        let got = unarmed.call("agent_read", &json!({ "path": "HD:x" }));
+        assert!(got["error"]["message"].as_str().unwrap().contains("not armed"), "{got}");
+        assert!(unarmed.vm(|vm| vm.agent_requests.is_empty()));
+    }
+
+    #[test]
+    fn taking_control_back_cancels_a_read_and_drops_what_it_got() {
+        type Interrupt = fn(&McpRuntime, &str);
+        let interrupts: [(&str, Interrupt); 6] = [
+            // An empty reason: the connection closes instead.
+            ("", |rt, _| { rt.stop_vm_control("mac-1"); }),
+            ("paused-by-user", |rt, _| rt.pause_vm_control("mac-1")),
+            ("paused-by-user", |rt, _| rt.on_user_input("mac-1", None)),
+            ("consent-revoked", |rt, id| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ReadFiles).unwrap();
+            }),
+            ("", |rt, id| { rt.revoke_client(id).unwrap(); }),
+            ("", |rt, _| rt.on_vm_disabled("mac-1", true)),
+        ];
+        for (index, (reason, interrupt)) in interrupts.into_iter().enumerate() {
+            // The request blocks until a cancel names it. The first cancel comes too early, as when
+            // it overtakes the request on its way to the engine.
+            let state = Arc::new((Mutex::new(0u32), Condvar::new()));
+            let target: Arc<Mutex<Option<(std::sync::Weak<McpRuntime>, String)>>> = Arc::default();
+            let (hook_state, hook_target) = (state.clone(), target.clone());
+            let running: Arc<Mutex<String>> = Arc::default();
+            let mut mac = reader(move |request| {
+                let (cancels, changed) = &*hook_state;
+                if request.verb == "cancel" {
+                    if request.args.as_ref().unwrap()["request"] == running.lock().unwrap().as_str() {
+                        *cancels.lock().unwrap() += 1;
+                        changed.notify_all();
+                    }
+                    return Some(agent_reply("ok", json!({ "result": { "found": true } })));
+                }
+                *running.lock().unwrap() = request.nonce.clone().unwrap();
+                let (rt, id) = hook_target.lock().unwrap().clone().unwrap();
+                interrupt(&rt.upgrade().unwrap(), &id);
+                let count = cancels.lock().unwrap();
+                let (count, _) = changed
+                    .wait_timeout_while(count, Duration::from_secs(10), |n| *n < 2)
+                    .unwrap();
+                assert!(*count >= 2, "never cancelled");
+                // The guest was done before the cancel got there, so contents came back after all.
+                Some(agent_reply("ok", json!({ "result": { "text": "SECRET" }, "started": true, "stopped": true })))
+            });
+            *target.lock().unwrap() = Some((Arc::downgrade(&mac.rt), mac.client_id.clone()));
+            let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+            assert!(!got.to_string().contains("SECRET"), "{index}: {got}");
+            if !reason.is_empty() {
+                assert_eq!(got["error"]["data"]["reason"], reason, "{index}: {got}");
+                assert_eq!(got["error"]["data"]["started"], true, "{index}: {got}");
+                assert_eq!(got["error"]["data"]["stopped"], true, "{index}: {got}");
+            }
+            let count = state.0.lock().unwrap();
+            let (count, _) = state.1.wait_timeout_while(count, Duration::from_secs(8), |n| *n < 2).unwrap();
+            assert!(*count >= 2, "{index}: never cancelled");
+        }
+    }
+
+    #[test]
+    fn a_client_that_goes_away_cancels_its_read() {
+        let cancelled = Arc::new((Mutex::new(false), Condvar::new()));
+        let (hook, started) = (cancelled.clone(), Arc::new((Mutex::new(false), Condvar::new())));
+        let hook_started = started.clone();
+        let mut mac = reader(move |request| {
+            if request.verb == "cancel" {
+                *hook.0.lock().unwrap() = true;
+                hook.1.notify_all();
+                return Some(agent_reply("ok", json!({ "result": { "found": true } })));
+            }
+            *hook_started.0.lock().unwrap() = true;
+            hook_started.1.notify_all();
+            let _ = hook.1.wait_timeout_while(hook.0.lock().unwrap(), Duration::from_secs(10), |c| !*c);
+            Some(agent_reply("cancelled", json!({})))
+        });
+        mac.send("agent_read", &json!({ "path": "HD:x" }));
+        let _ = started.1.wait_timeout_while(started.0.lock().unwrap(), Duration::from_secs(10), |s| !*s);
+        mac.stream.shutdown(std::net::Shutdown::Both).unwrap();
+        let (done, _) = cancelled
+            .1
+            .wait_timeout_while(cancelled.0.lock().unwrap(), Duration::from_secs(8), |c| !*c)
+            .unwrap();
+        assert!(*done, "the read went on without its client");
+    }
+
+    #[test]
+    fn a_read_that_ends_as_permission_goes_is_dropped() {
+        let target: Arc<Mutex<Option<(std::sync::Weak<McpRuntime>, String)>>> = Arc::default();
+        let hook = target.clone();
+        let mut mac = reader(move |_| {
+            let (rt, id) = hook.lock().unwrap().clone().unwrap();
+            rt.upgrade().unwrap().pause_vm_control("mac-1");
+            let _ = id;
+            Some(agent_reply("ok", json!({ "result": { "text": "SECRET" } })))
+        });
+        *target.lock().unwrap() = Some((Arc::downgrade(&mac.rt), mac.client_id.clone()));
+        let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+        assert_eq!(got["error"]["data"]["reason"], "paused-by-user", "{got}");
     }
 
     #[test]
@@ -5326,6 +5537,7 @@ mod tests {
             ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": false })),
             ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
             ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
+            ("agent_read", json!({ "vm_id": "mac-1", "path": "Secret HD:" })),
             ("held_menu_select", json!({ "vm_id": "mac-1", "menu_title": "File",
                 "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })),
             ("select_popup", json!({ "vm_id": "mac-1", "choice": "Secret High",

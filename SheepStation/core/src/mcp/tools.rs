@@ -27,7 +27,7 @@ use crate::mcp::waits::{self, DEFAULT_WAIT_MS, MAX_WAIT_MS};
 use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -425,6 +425,12 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::AgentVerbs),
             requires_vm_id: true,
         }),
+        "agent_read" => Some(ToolMeta {
+            name: "agent_read",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::ReadFiles),
+            requires_vm_id: true,
+        }),
         #[cfg(feature = "mcp-dev-tools")]
         "mcp_dev_read_memory" => Some(ToolMeta {
             name: "mcp_dev_read_memory",
@@ -520,7 +526,7 @@ impl StatusExtras {
 }
 
 /// The verbs this app sends. An agent that does not report all of them needs an update.
-const AGENT_VERBS: [&str; 4] = ["open", "quit", "activate", "list_finder_windows"];
+const AGENT_VERBS: [&str; 5] = ["open", "quit", "activate", "list_finder_windows", "read"];
 
 const AGENT_OUTDATED: &str = "The Guest Agent in this Mac is from an older Guest Tools disc. Update Guest Tools: open the Guest Tools disc of this SheepStation version in Mac OS 9, run Setup Agent and click Update.";
 
@@ -579,6 +585,7 @@ fn returns_guest_content(tool: &str) -> bool {
             | "agent_quit"
             | "agent_activate"
             | "agent_list_finder_windows"
+            | "agent_read"
     )
 }
 
@@ -939,6 +946,21 @@ pub fn list_tools_payload() -> Value {
                     "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
                 },
                 "required": ["vm_id"]
+            }
+        }),
+        json!({
+            "name": "agent_read",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] List a folder or read a file on the Mac's own disks through the Guest Agent. path is a full Mac OS path: 'Disk:', 'Disk:Folder:' or 'Disk:Folder:File'. A folder gives result.entries. A file gives result.text, read as Mac Roman with line breaks as LF, or result.data_base64 if it is not plain text; the resource fork is always data_base64. If eof is false, call again with offset = next_offset. If modified changes between pages, start again. limit counts bytes (default 16384) or folder entries (at most 200). An alias is reported, not followed. Shared Folders, file servers and non-Mac disks are refused.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "path": { "type": "string" },
+                    "fork": { "type": "string", "enum": ["data", "resource"] },
+                    "offset": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 65536 }
+                },
+                "required": ["vm_id", "path"]
             }
         }),
     ];
@@ -2709,14 +2731,7 @@ fn execute_mac_tool(
         }
         "agent_open" | "agent_quit" | "agent_activate" | "agent_list_finder_windows" => {
             let req = build_guest_agent_request(meta.name, arguments)?;
-            if !summary.guest_agent_armed {
-                return Err(ToolError::new(
-                    MCP_ERR_AGENT,
-                    "refused",
-                    "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation, then use Shut Down and Start to arm it)",
-                )
-                .with_agent_outcome("refused", None));
-            }
+            check_agent_armed(summary)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             may_act()?;
             let raw_reply = match services.backend.agent_request(vm_id, &req) {
@@ -2750,6 +2765,27 @@ fn execute_mac_tool(
                 "os_err": reply.os_err,
                 "result": scrubbed_result,
                 "detail": scrubbed_detail,
+            }))))
+        }
+        "agent_read" => {
+            let req = build_agent_read_request(arguments)?;
+            check_agent_armed(summary)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
+            let reply = agent_request_while_allowed(&*services.backend, vm_id, req, &may_act)
+                .and_then(map_agent_read_reply);
+            if reply.as_ref().is_err_and(|err| err.code == MCP_ERR_STALE_SESSION) {
+                session.invalidate_vm(vm_id);
+            }
+            let contents = reply?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            Ok(text_tool_result(&mark_guest_content(json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "trust": "guest-cooperative",
+                "cooperative_only": true,
+                "result": contents,
             }))))
         }
         #[cfg(feature = "mcp-dev-tools")]
@@ -2876,6 +2912,131 @@ fn validate_guest_app_name(name: &str, field: &str) -> Result<(), ToolError> {
         .with_agent_outcome("refused", None));
     }
     Ok(())
+}
+
+fn check_agent_armed(summary: &MacSummary) -> Result<(), ToolError> {
+    if summary.guest_agent_armed {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        MCP_ERR_AGENT,
+        "refused",
+        "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation, then use Shut Down and Start to arm it)",
+    )
+    .with_agent_outcome("refused", None))
+}
+
+fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, ToolError> {
+    // Not trimmed: a Mac file name may begin or end with a space.
+    let path = arguments.get("path").and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid_params("Parameter 'path' must be a string"))?;
+    if looks_like_host_path(path) || path.starts_with(':') || !path.contains(':')
+        || path.chars().count() > 255 || path.chars().any(char::is_control)
+    {
+        return Err(ToolError::invalid_params(
+            "Parameter 'path' must be a full Mac OS path that starts with the disk name, such as 'Macintosh HD:Folder:File', of at most 255 characters",
+        ));
+    }
+    let resource_fork = match optional_nonempty_str(arguments, "fork")? {
+        None | Some("data") => false,
+        Some("resource") => true,
+        Some(_) => return Err(ToolError::invalid_params("Parameter 'fork' must be 'data' or 'resource'")),
+    };
+    let number = |key: &str, least: u64, most: u64| match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (least..=most).contains(n))
+            .map(|n| Some(n as u32))
+            .ok_or_else(|| {
+                ToolError::invalid_params(format!("Parameter '{key}' must be between {least} and {most}"))
+            }),
+    };
+    let offset = number("offset", 0, i32::MAX as u64)?.unwrap_or(0);
+    let limit = number("limit", 1, 65_536)?;
+    Ok(GuestAgentRequest::read(path, resource_fork, offset, limit).with_timeout_ms(AGENT_READ_TIMEOUT_MS))
+}
+
+/// Long enough for a slow disc. The user can stop it at any time.
+const AGENT_READ_TIMEOUT_MS: u32 = 15_000;
+const AGENT_WATCH_INTERVAL: Duration = Duration::from_millis(50);
+/// A cancel can reach the engine before its request does, so repeat it until the request ends.
+const AGENT_CANCEL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Run a request the agent can stop, and stop it once `allowed` fails: Stop Control, Pause, the
+/// user's own input, a withdrawn permission or a client that went away. The engine then ends it
+/// within its stop grace. Whatever it returned is dropped, and the error says what is known.
+fn agent_request_while_allowed(
+    backend: &dyn McpBackend,
+    vm_id: &str,
+    mut request: GuestAgentRequest,
+    allowed: &dyn Fn() -> Result<(), ToolError>,
+) -> Result<GuestAgentReply, ToolError> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nonce = format!("mcp-work-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    request.nonce = Some(nonce.clone());
+    std::thread::scope(|scope| {
+        let work = scope.spawn(|| backend.agent_request(vm_id, &request));
+        let mut stopped: Option<(ToolError, Instant)> = None;
+        while !work.is_finished() {
+            let cancel = match &mut stopped {
+                None => match allowed() {
+                    Ok(()) => false,
+                    Err(why) => {
+                        stopped = Some((why, Instant::now()));
+                        true
+                    }
+                },
+                Some((_, sent)) if sent.elapsed() >= AGENT_CANCEL_INTERVAL => {
+                    *sent = Instant::now();
+                    true
+                }
+                Some(_) => false,
+            };
+            if cancel {
+                let _ = backend.agent_request(vm_id, &GuestAgentRequest::cancel(&nonce));
+            }
+            std::thread::sleep(AGENT_WATCH_INTERVAL);
+        }
+        let reply = work
+            .join()
+            .map_err(|_| ToolError::internal("Guest Agent request failed unexpectedly"))?;
+        // Once more: it may have finished between two looks.
+        let Some(why) = stopped.map(|(why, _)| why).or_else(|| allowed().err()) else {
+            return reply;
+        };
+        let known = reply.ok().map_or((None, None), |r| (r.started, r.stopped));
+        Err([("started", known.0), ("stopped", known.1)]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)))
+            .fold(why, |err, (key, value)| err.with_data_field(key, json!(value))))
+    })
+}
+
+/// What was read, as the engine checked it. Unlike other replies it is not scrubbed of host paths:
+/// a file that mentions `/Users/...` holds the guest's own bytes, and must arrive unchanged.
+fn map_agent_read_reply(mut reply: GuestAgentReply) -> Result<Value, ToolError> {
+    let contents = reply.result.take();
+    let mut err = match map_guest_agent_reply(reply) {
+        Ok(_) => return contents.ok_or_else(|| ToolError::internal("The Guest Agent sent no result")),
+        Err(err) => err,
+    };
+    if err.reason == "guest-error" {
+        let os_err = err.data.as_ref().and_then(|d| d.get("os_err")).and_then(Value::as_i64);
+        let (reason, message) = match os_err {
+            Some(-35) => ("not-found", "No disk with that name is mounted"),
+            Some(-43 | -120) => ("not-found", "No file or folder at that path"),
+            Some(-123) => (
+                "unsupported-disk",
+                "Only the Mac's own HFS and HFS Plus disks can be read, not Shared Folders, file servers or other formats",
+            ),
+            Some(-47 | -39) => ("changed", "The file changed while it was being read; start again"),
+            _ => return Err(err),
+        };
+        err.reason = reason.to_string();
+        err.message = message.to_string();
+    }
+    Err(err)
 }
 
 pub fn build_guest_agent_request(

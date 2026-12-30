@@ -542,6 +542,19 @@ impl GuestAgentRequest {
         Self { verb: "agent_info".to_string(), nonce: None, timeout_ms: None, args: None }
     }
 
+    /// List a folder or read part of a file. `limit` is bytes or folder entries.
+    pub fn read(path: &str, resource_fork: bool, offset: u32, limit: Option<u32>) -> Self {
+        let mut args = serde_json::json!({
+            "path": path,
+            "fork": if resource_fork { "resource" } else { "data" },
+            "offset": offset,
+        });
+        if let Some(limit) = limit {
+            args["limit"] = limit.into();
+        }
+        Self { verb: "read".to_string(), nonce: None, timeout_ms: None, args: Some(args) }
+    }
+
     /// Stop the running request with this nonce. Send it on another connection: the first one is
     /// waiting for its reply. The engine answers at once, and the first request then ends within
     /// its stop grace.
