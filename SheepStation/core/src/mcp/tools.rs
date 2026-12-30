@@ -1495,7 +1495,11 @@ impl<'a> PressedInputGuard<'a> {
         Ok(())
     }
 
-    fn press_button(&mut self, button: i32, disconnected: &dyn Fn() -> bool) -> Result<(), ToolError> {
+    /// `release_at` is where the button must come up if the gesture ends early, by our own error
+    /// or by Stop, Pause, revocation or the user stepping in.
+    fn press_button(
+        &mut self, button: i32, release_at: Option<ReleasePoint>, disconnected: &dyn Fn() -> bool,
+    ) -> Result<(), ToolError> {
         let Some(token) =
             self.control
                 .begin_button_down(self.vm_id, self.client_id, self.lease_epoch, button)
@@ -1506,10 +1510,16 @@ impl<'a> PressedInputGuard<'a> {
                 "Automation control was stopped",
             ));
         };
+        // Before the button goes down, so that there is no moment without it.
+        self.release_at = release_at;
+        if let Some(point) = release_at {
+            self.control.set_release_point(self.vm_id, self.client_id, self.lease_epoch, point);
+        }
         // The client may have left during the final cursor or session RPC.
         // Settle the reservation even on EOF, and never gate button-up cleanup.
-        let res = check_connection(disconnected)
-            .and_then(|()| self.backend.input_button(self.vm_id, button, true));
+        let connected = check_connection(disconnected);
+        let sent = connected.is_ok();
+        let res = connected.and_then(|()| self.backend.input_button(self.vm_id, button, true));
         let must_release = self.control.finish_button_down(
             self.vm_id,
             self.client_id,
@@ -1518,8 +1528,9 @@ impl<'a> PressedInputGuard<'a> {
             button,
             res.is_ok(),
         );
-        if must_release {
-            let _ = self.backend.input_button(self.vm_id, button, false);
+        // A failed call may still have pressed the button: only its reply was lost.
+        if must_release && sent {
+            self.button_up_early(button);
         }
         res?;
         self.local_buttons.insert(button);
@@ -1534,11 +1545,11 @@ impl<'a> PressedInputGuard<'a> {
         Ok(())
     }
 
-    /// If the gesture ends early, by our own error or by Stop, Pause, revocation or the user
-    /// stepping in, bring the held button up here.
-    fn release_early_at(&mut self, point: ReleasePoint) {
-        self.release_at = Some(point);
-        self.control.set_release_point(self.vm_id, self.client_id, self.lease_epoch, point);
+    fn button_up_early(&mut self, button: i32) {
+        if let Some(point) = self.release_at.take() {
+            let _ = move_to_release_point(self.backend, self.vm_id, &point);
+        }
+        let _ = self.backend.input_button(self.vm_id, button, false);
     }
 
     fn disarm(&mut self) {
@@ -1556,10 +1567,7 @@ impl Drop for PressedInputGuard<'_> {
                     self.lease_epoch,
                     button,
                 ) {
-                    if let Some(point) = self.release_at.take() {
-                        let _ = move_to_release_point(self.backend, self.vm_id, &point);
-                    }
-                    let _ = self.backend.input_button(self.vm_id, button, false);
+                    self.button_up_early(button);
                 }
             }
             for keycode in std::mem::take(&mut self.local_keys) {
@@ -1992,7 +2000,7 @@ fn execute_mac_tool(
                     &client.client_id,
                 );
                 may_act()?;
-                input_guard.press_button(button, disconnected)?;
+                input_guard.press_button(button, None, disconnected)?;
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 input_guard.disarm();
             } else {
@@ -2163,7 +2171,7 @@ fn execute_mac_tool(
                 &client.client_id,
             );
             may_act()?;
-            input_guard.press_button(button, disconnected)?;
+            input_guard.press_button(button, None, disconnected)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             input_guard.release_button(button)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
@@ -2186,7 +2194,12 @@ fn execute_mac_tool(
             // Internal hit-testing ONLY; never return UI text or screen content to the caller.
             let (snap, target) = foreground_target(services, client, vm_id, disconnected, &|snap| {
                 resolve_menu_target(snap, menu_title, item_title, submenu_item)
-                    .map_err(|e| ToolError::invalid_params(e.message))
+                    .map_err(|e| ToolError::invalid_params(match submenu_item {
+                        None => e.message,
+                        // Submenus can list private names, such as recent documents. A reason
+                        // would let a client without observe_ui guess them.
+                        Some(_) => "The menu, item or submenu item cannot be chosen".into(),
+                    }))
             })?;
             let title = target.title_center;
             // Say nothing about what was on screen: consent here does not cover it.
@@ -2200,7 +2213,7 @@ fn execute_mac_tool(
             let guest_size = screen_size(&snap).unwrap_or(before.canvas_size);
             let mut mouse =
                 HeldMouse::new(services, client, vm_id, &before, guest_size, verify, disconnected);
-            mouse.move_to(title, POINTER_TIMEOUT)?;
+            mouse.move_to(title, None, POINTER_TIMEOUT)?;
             // Letting go anywhere but the title could choose an item.
             mouse.press(Some(title))?;
             let row = mouse
@@ -2208,7 +2221,7 @@ fn execute_mac_tool(
                 .ok_or_else(not_visible)?;
             let row_point = validate_held_menu_bounds(row, Some(guest_size))
                 .map_err(|_| ToolError::invalid_params("Matched menu item bounds were invalid"))?;
-            mouse.drag(&drag_from_title(title, row_point))?;
+            mouse.drag(&drag_from_title(title, row_point), Some(row))?;
             if let Some(submenu) = &target.submenu {
                 let place = MenuPlace::Submenu { parent: row };
                 let sub_row = mouse
@@ -2216,8 +2229,8 @@ fn execute_mac_tool(
                     .ok_or_else(not_visible)?;
                 let [corner, end] = submenu_waypoints(row, sub_row).ok_or_else(not_visible)?;
                 // Get to the corner first: a guest that lags behind would cut it.
-                mouse.drag(&interpolate_drag(row_point, corner))?;
-                mouse.drag(&interpolate_drag(corner, end))?;
+                mouse.drag(&interpolate_drag(row_point, corner), None)?;
+                mouse.drag(&interpolate_drag(corner, end), Some(sub_row))?;
             }
             mouse.release()?;
             mouse.finish(session, &snap, &|after| menu_effect(&snap, after))
@@ -2234,14 +2247,14 @@ fn execute_mac_tool(
             let control = &popup.control;
             let mut mouse =
                 HeldMouse::new(services, client, vm_id, &before, control.guest_size, verify, disconnected);
-            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
             let (snap, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             if now != popup {
                 return Err(target_unavailable());
             }
             // Nothing is skipped when the choice is already selected: the reply would then tell
             // what the pop-up shows.
-            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
             mouse.press(Some(popup.release))?;
             let pressed = Instant::now();
             let row = mouse
@@ -2249,11 +2262,12 @@ fn execute_mac_tool(
                 .ok_or_else(target_unavailable)?;
             let point = validate_held_menu_bounds(row, Some(control.guest_size))
                 .map_err(|_| target_unavailable())?;
-            mouse.drag(&interpolate_drag(control.point, point))?;
+            mouse.drag(&interpolate_drag(control.point, point), Some(row))?;
             while pressed.elapsed() < POPUP_MIN_HOLD {
                 mouse.check()?;
                 thread::sleep(Duration::from_millis(50));
             }
+            mouse.move_to(point, Some(row), DRAG_END_TIMEOUT)?;
             mouse.release()?;
             mouse.finish(session, &snap, &|after| popup_effect(&popup, &snap, after))
         }
@@ -2262,17 +2276,21 @@ fn execute_mac_tool(
             let window = optional_name(arguments, "window_title")?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             let resolve = |snap: &Value| -> Result<ControlTarget, ToolError> {
-                resolve_control(snap, title, window).map_err(|_| target_unavailable())
+                resolve_control(snap, title, window)
+                    .ok()
+                    // Without a place to let go, an interrupted click would go through.
+                    .filter(|control| control.release.is_some())
+                    .ok_or_else(target_unavailable)
             };
             let (_, control) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             let mut mouse =
                 HeldMouse::new(services, client, vm_id, &before, control.guest_size, verify, disconnected);
-            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
             let (snap, now) = foreground_target(services, client, vm_id, disconnected, &resolve)?;
             if now != control {
                 return Err(target_unavailable());
             }
-            mouse.move_to(control.point, POINTER_TIMEOUT)?;
+            mouse.move_to(control.point, Some(control.bounds), POINTER_TIMEOUT)?;
             mouse.press(control.release)?;
             mouse.check()?;
             mouse.release()?;
@@ -3201,6 +3219,8 @@ struct HeldMouse<'a> {
     verify: bool,
     disconnected: &'a dyn Fn() -> bool,
     input: PressedInputGuard<'a>,
+    /// The final button-up was sent, but nothing says whether it arrived.
+    release_unconfirmed: bool,
 }
 
 impl<'a> HeldMouse<'a> {
@@ -3216,7 +3236,10 @@ impl<'a> HeldMouse<'a> {
         let input = PressedInputGuard::new(
             &*services.backend, &services.control, vm_id, &client.client_id,
         );
-        Self { services, client, vm_id, before, guest_size, verify, disconnected, input }
+        Self {
+            services, client, vm_id, before, guest_size, verify, disconnected, input,
+            release_unconfirmed: false,
+        }
     }
 
     fn check(&self) -> Result<(), ToolError> {
@@ -3231,16 +3254,22 @@ impl<'a> HeldMouse<'a> {
             .map_err(ToolError::invalid_params)
     }
 
-    /// Move there and wait until the guest's own cursor has followed. The point is sent again
-    /// each time because the USB mouse drops the first motion.
-    fn move_to(&self, point: (i32, i32), timeout: Duration) -> Result<(), ToolError> {
+    /// Move there and wait until the guest's own cursor has followed, and is inside `target` if
+    /// one is given: a button or menu row can be smaller than the pointer tolerance. The point is
+    /// sent again each time because the USB mouse drops the first motion.
+    fn move_to(
+        &self, point: (i32, i32), target: Option<Bounds>, timeout: Duration,
+    ) -> Result<(), ToolError> {
         let (x, y) = self.canvas(point)?;
         let deadline = Instant::now() + timeout;
         loop {
             self.check()?;
             self.services.backend.input_pointer(self.vm_id, x, y)?;
             if let Ok(cursor) = self.services.backend.input_cursor_point(self.vm_id) {
-                if pointer_within_tolerance(cursor, point, DEFAULT_POINTER_TOLERANCE_PX) {
+                let inside = target.is_none_or(|[l, t, r, b]| {
+                    (l..r).contains(&cursor.0) && (t..b).contains(&cursor.1)
+                });
+                if inside && pointer_within_tolerance(cursor, point, DEFAULT_POINTER_TOLERANCE_PX) {
                     return Ok(());
                 }
             }
@@ -3254,8 +3283,8 @@ impl<'a> HeldMouse<'a> {
         }
     }
 
-    /// Follow `points` and wait for the guest at the last one.
-    fn drag(&self, points: &[(i32, i32)]) -> Result<(), ToolError> {
+    /// Follow `points` and wait for the guest at the last one, inside `target` if given.
+    fn drag(&self, points: &[(i32, i32)], target: Option<Bounds>) -> Result<(), ToolError> {
         let Some((&last, way)) = points.split_last() else { return Ok(()) };
         for &point in way {
             let (x, y) = self.canvas(point)?;
@@ -3263,7 +3292,7 @@ impl<'a> HeldMouse<'a> {
             self.services.backend.input_pointer(self.vm_id, x, y)?;
             thread::sleep(Duration::from_millis(8));
         }
-        self.move_to(last, DRAG_END_TIMEOUT)
+        self.move_to(last, target, DRAG_END_TIMEOUT)
     }
 
     fn press(&mut self, release_at: Option<(i32, i32)>) -> Result<(), ToolError> {
@@ -3280,11 +3309,7 @@ impl<'a> HeldMouse<'a> {
         if self.verify {
             check_still_granted(self.services, self.client, self.vm_id, McpCapability::ObserveUi)?;
         }
-        self.input.press_button(0, self.disconnected)?;
-        if let Some(point) = release_at {
-            self.input.release_early_at(point);
-        }
-        Ok(())
+        self.input.press_button(0, release_at, self.disconnected)
     }
 
     /// Capture until `find` recognises the row it wants, as the guest needs time to draw.
@@ -3307,7 +3332,8 @@ impl<'a> HeldMouse<'a> {
 
     fn release(&mut self) -> Result<(), ToolError> {
         self.check()?;
-        self.input.release_button(0)?;
+        // It may have arrived even so, and the client would take an error to mean it should retry.
+        self.release_unconfirmed = self.input.release_button(0).is_err();
         thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));
         Ok(())
     }
@@ -3320,6 +3346,11 @@ impl<'a> HeldMouse<'a> {
         snap: &Value,
         judge: &dyn Fn(&Value) -> Judgement,
     ) -> Result<Value, ToolError> {
+        if self.release_unconfirmed {
+            // In case the button is still down, dropping `self` lets go at the release point.
+            let seen = self.verify.then_some((Effect::Unknown, "interrupted"));
+            return Ok(gesture_reply(self.vm_id, seen));
+        }
         // The button is up, so whatever happens from here on, there is nothing to let go of.
         self.input.disarm();
         let after = verify_bound_after(&*self.services.backend, self.before, self.vm_id, true);

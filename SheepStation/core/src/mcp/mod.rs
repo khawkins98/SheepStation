@@ -97,6 +97,10 @@ mod tests {
         on_key_down: Option<Arc<dyn Fn() + Send + Sync>>,
         button_call_count: usize,
         fail_button_on_call: Option<usize>,
+        /// The call works, but its caller gets an error.
+        lose_reply_on_call: Option<usize>,
+        /// The guest's cursor is this far from where it was sent.
+        cursor_offset: (i32, i32),
         bump_epoch_after_button_down: bool,
         restart_on_release: bool,
         gesture_supported: bool,
@@ -145,6 +149,7 @@ mod tests {
         Move,
         Capture,
         SessionRead,
+        ButtonDown,
     }
 
     const FILE_MENU: [i32; 4] = [20, 20, 130, 92];
@@ -338,6 +343,8 @@ mod tests {
                     on_key_down: None,
                     button_call_count: 0,
                     fail_button_on_call: None,
+                    lose_reply_on_call: None,
+                    cursor_offset: (0, 0),
                     bump_epoch_after_button_down: false,
                     restart_on_release: false,
                     gesture_supported: true,
@@ -410,6 +417,8 @@ mod tests {
                     on_key_down: None,
                     button_call_count: 0,
                     fail_button_on_call: None,
+                    lose_reply_on_call: None,
+                    cursor_offset: (0, 0),
                     bump_epoch_after_button_down: false,
                     restart_on_release: false,
                     gesture_supported: true,
@@ -747,6 +756,13 @@ mod tests {
                 if down && vm.bump_epoch_after_button_down {
                     vm.session.epoch += 1;
                 }
+                if vm.lose_reply_on_call == Some(vm.button_call_count) {
+                    return Err(ToolError::new(MCP_ERR_INTERNAL, "timeout", "simulated lost reply"));
+                }
+            }
+            drop(guard);
+            if down {
+                self.strike(vm_id, Event::ButtonDown);
             }
             Ok(())
         }
@@ -784,7 +800,7 @@ mod tests {
             if let Some(peer) = vm.disconnect_on_cursor.take() {
                 peer.shutdown(std::net::Shutdown::Write).unwrap();
             }
-            Ok(vm.cursor)
+            Ok((vm.cursor.0 + vm.cursor_offset.0, vm.cursor.1 + vm.cursor_offset.1))
         }
 
         fn input_gesture(&self, vm_id: &str, plan: &Value) -> Result<Value, ToolError> {
@@ -1867,7 +1883,10 @@ mod tests {
     #[test]
     fn a_gesture_interrupted_at_any_stage_chooses_nothing() {
         const SUB: &str = "held_menu_select";
-        let stages: [(&str, &str, StrikeWhen); 11] = [
+        let stages: [(&str, &str, StrikeWhen); 14] = [
+            (SUB, "going down", |_, e| e == Event::ButtonDown),
+            ("select_popup", "going down", |_, e| e == Event::ButtonDown),
+            ("click_control", "going down", |_, e| e == Event::ButtonDown),
             (SUB, "menu open", |_, e| e == Event::Capture),
             (SUB, "dragging to the parent", |vm, e| e == Event::Move && vm.cursor.1 > 40),
             (SUB, "submenu opening", |vm, e| e == Event::Capture && vm.ui.submenu_open),
@@ -1929,6 +1948,84 @@ mod tests {
                     });
                 }
             });
+        }
+    }
+
+    fn by_name_calls() -> [(&'static str, Value, (i32, i32)); 3] {
+        [
+            ("held_menu_select", submenu_args(), (40, 10)),
+            ("select_popup", json!({ "choice": "Secret High", "current_value": "Secret Low" }), (360, 10)),
+            ("click_control", json!({ "title": "Save" }), (250, 10)),
+        ]
+    }
+
+    /// The button may be down although the call failed. It must not stay down, or come up on the
+    /// control.
+    #[test]
+    fn a_lost_reply_to_the_press_lets_go_at_the_release_point() {
+        for (tool, args, let_go) in by_name_calls() {
+            let mut mac = ControlOnly::new(|vm| vm.lose_reply_on_call = Some(1));
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["data"]["reason"], "timeout", "{tool}: {reply}");
+            mac.vm(|vm| {
+                assert_eq!(vm.released_at, [let_go], "{tool}");
+                assert!(vm.ui.chosen.is_empty(), "{tool}: {:?}", vm.ui.chosen);
+            });
+        }
+    }
+
+    /// The choice may have been made, so an error would make the client repeat it.
+    #[test]
+    fn a_lost_reply_to_the_final_release_is_not_an_error() {
+        for (tool, mut args, let_go) in by_name_calls() {
+            for verify in [false, true] {
+                args["verify"] = json!(verify);
+                let mut mac = ControlOnly::new(|vm| vm.lose_reply_on_call = Some(2));
+                mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+                let reply = mac.call(tool, &args);
+                let content = &reply["result"]["structuredContent"];
+                assert_eq!(content["gesture"], "sent", "{tool}: {reply}");
+                assert_eq!(content["effect"], if verify { "unknown" } else { "unverified" }, "{tool}");
+                mac.vm(|vm| {
+                    assert_eq!(vm.ui.chosen.len(), 1, "{tool}: {:?}", vm.ui.chosen);
+                    // And once more, in case the first never arrived.
+                    assert_eq!(vm.released_at.last(), Some(&let_go), "{tool}");
+                });
+            }
+        }
+    }
+
+    /// 8 px is close enough for a menu title, but is the neighbour of a small control or row.
+    #[test]
+    fn a_pointer_that_stops_beside_the_control_does_not_press_it() {
+        let mut mac = ControlOnly::new(|vm| {
+            let mut window = front_window();
+            for item in window["items"].as_array_mut().unwrap() {
+                if item["text"] == "Save" {
+                    let middle = 230;
+                    item["rect"]["top"] = json!(middle - 6);
+                    item["rect"]["bottom"] = json!(middle + 6);
+                }
+            }
+            vm.ui.window = Some(window);
+            vm.cursor_offset = (0, 7);
+        });
+        let reply = mac.call("click_control", &json!({ "title": "Save" }));
+        assert_eq!(reply["error"]["data"]["reason"], "pointer-not-converged", "{reply}");
+        assert_eq!(mac.vm(|vm| vm.button_call_count), 0);
+    }
+
+    #[test]
+    fn submenu_refusals_do_not_tell_which_names_exist() {
+        let refusal = |submenu_item: &str| {
+            let mut args = submenu_args();
+            args["submenu_item_title"] = json!(submenu_item);
+            ControlOnly::new(|_| {}).call("held_menu_select", &args)["error"].clone()
+        };
+        let unknown = refusal("No Such Name");
+        assert_eq!(unknown["data"]["reason"], "invalid-params");
+        for (name, _) in SUBMENU_ROWS.iter().filter(|r| ["-", "Old", "More"].contains(&r.0)) {
+            assert_eq!(refusal(name), unknown, "{name}");
         }
     }
 

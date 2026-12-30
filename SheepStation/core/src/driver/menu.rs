@@ -144,6 +144,11 @@ pub fn locate_row(
         .ok_or(LocateError::RowsMismatch { bands: bands.len(), items: separators.len() })
 }
 
+/// Limits on the search for a menu's frame. Real menus need under 1000 tries; a screen full of
+/// stripes or a grid offers millions, and the mouse button is held down meanwhile.
+const MAX_FRAMES: i32 = 20_000;
+const MAX_BORDERS: usize = 64;
+
 /// Split a wide run on the menu-bar divider at the menu's own vertical borders.
 fn vertical_spans(
     im: &GuestImage, y_top: i32, x0: i32, x1: i32, min_w: i32, exp_h: Option<i32>,
@@ -159,6 +164,9 @@ fn vertical_spans(
             Some(c) if x == c.1 + 1 => c.1 = x,
             _ => clusters.push((x, x)),
         }
+    }
+    if clusters.len() > MAX_BORDERS {
+        return Vec::new();
     }
     // With a border beside its shadow, the innermost column is the border.
     let mut spans = Vec::new();
@@ -214,6 +222,7 @@ fn find_frame(
     }
 
     let mut best: Option<(f64, Bounds)> = None;
+    let mut checked = 0;
     for y_top in y_min..=y_max {
         let mut spans: Vec<(i32, i32)> = Vec::new();
         let add = |s: (i32, i32), spans: &mut Vec<(i32, i32)>| {
@@ -270,6 +279,10 @@ fn find_frame(
             if let Some(v) = exp_h {
                 b_min = b_min.max(y_top + 12.max(v - 28));
                 b_max = b_max.min(y_top + v + 28);
+            }
+            checked += 1 + 0.max(b_max + 1 - b_min);
+            if checked > MAX_FRAMES {
+                return None;
             }
             for y_bot in b_min..=b_max {
                 if !is_frame(im, l, r, y_top, y_bot) {

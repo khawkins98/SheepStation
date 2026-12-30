@@ -10,6 +10,7 @@ import json
 import os
 import random
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -145,6 +146,31 @@ def test_python_locator_never_picks_a_wrong_row(tmp_path, monkeypatch):
         _assert_right(got, case, rows, f"seed {seed}")
         outcomes.add(isinstance(got, list))
     assert outcomes == {True, False}, "both outcomes must be exercised"
+
+
+@pytest.mark.parametrize("pitch, lines, size", [(3, 0, 160), (8, 8, -1), (8, 8, 160), (16, 16, -1)])
+def test_a_patterned_screen_does_not_hang_the_search(tmp_path, monkeypatch, pitch, lines, size):
+    """Both copies must stop early: the mouse button is held down while they look."""
+    image = Image.new("RGB", (640, 480), (221, 221, 221))
+    draw = ImageDraw.Draw(image)
+    for x in range(0, 640, pitch):
+        draw.line([(x, 0), (x, 479)], fill=(0, 0, 0))
+    for y in range(0, 480, lines or 480):
+        draw.line([(0, y), (639, y)], fill=(0, 0, 0))
+    image.save(tmp_path / "frame.png")
+    case = {"mode": "popup", "guest": [640, 480], "left": 200, "anchor": [200, 200, 360, 220],
+            "width": size, "height": size, "separators": [False] * 9, "target": 4}
+    lib = os.environ.get(shared_driver.ENV)
+    monkeypatch.delenv(shared_driver.ENV, raising=False)
+    started = time.monotonic()
+    got = _locate(case, tmp_path / "frame.png")
+    assert isinstance(got, str), got
+    assert time.monotonic() - started < 60
+    if lib:
+        monkeypatch.setenv(shared_driver.ENV, lib)
+        started = time.monotonic()
+        assert _locate(case, tmp_path / "frame.png") == got
+        assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("icons", [False, True])

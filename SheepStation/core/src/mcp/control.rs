@@ -543,16 +543,10 @@ impl ControlCoordinator {
             entry.in_flight_buttons.remove(&token);
             if !succeeded {
                 entry.pressed.remove_button(button);
-                return false;
             }
         }
-        if succeeded && was_interrupted {
-            return st
-                .leases
-                .get(vm_id)
-                .is_none_or(|e| !e.pressed.buttons.contains(&button));
-        }
-        false
+        (was_interrupted || !succeeded)
+            && st.leases.get(vm_id).is_none_or(|e| !e.pressed.buttons.contains(&button))
     }
 
     /// Say where the button this client holds must come up if anything cuts the gesture short.

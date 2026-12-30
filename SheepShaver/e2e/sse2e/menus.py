@@ -367,6 +367,12 @@ def _vertical_edge_fraction(
     return hits / span
 
 
+# Limits on the search for a menu's frame. Real menus need under 1000 tries; a screen full of
+# stripes or a grid offers millions, and the mouse button is held down meanwhile.
+_MAX_FRAMES = 20_000
+_MAX_BORDERS = 64
+
+
 def _menubar_vertical_spans(
     pixels: Any,
     y_top: int,
@@ -402,6 +408,8 @@ def _menubar_vertical_spans(
             c_start = x
             c_end = x
     clusters.append((c_start, c_end))
+    if len(clusters) > _MAX_BORDERS:
+        return []
 
     # For adjacent border+shadow columns (e.g. right border at x and 1px shadow at x+1),
     # the innermost column of a cluster is c_end on the left and c_start on the right.
@@ -505,6 +513,7 @@ def _find_menu_box(
         return None
 
     best: tuple[float, tuple[int, int, int, int]] | None = None
+    checked = 0
     for y_top in range(y_top_min, y_top_max + 1):
         top_runs = _dark_runs_on_row(pixels, y_top, x_min, x_max, min_w)
         candidates: list[tuple[int, int]] = []
@@ -597,6 +606,9 @@ def _find_menu_box(
                 y_bot_min = max(y_bot_min, y_top + max(12, exp_h - 28))
                 y_bot_max = min(y_bot_max, y_top + exp_h + 28)
 
+            checked += 1 + max(0, y_bot_max + 1 - y_bot_min)
+            if checked > _MAX_FRAMES:
+                return None
             for y_bot in range(y_bot_min, y_bot_max + 1):
                 # Require horizontal dark line across the matching span on bottom edge.
                 dark_bot = sum(1 for x in range(left, right_excl) if _is_border_dark(pixels[x, y_bot]))

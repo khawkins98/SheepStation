@@ -334,6 +334,18 @@ fn usable(snapshot: &Value, window: &Value, item: &Value) -> Result<ControlTarge
     if !within(content) || !within([0, 0, guest_size.0, guest_size.1]) {
         return refuse("no-geometry", "The control is not inside its window");
     }
+    // Another control under that point would take the click, as one inside a titled group box
+    // does. One that encloses this control is the group box around it.
+    let covered = visible_controls(window).filter(|i| !std::ptr::eq(*i, item)).any(|other| {
+        rect(&other["rect"]).is_some_and(|o| {
+            let encloses = o != bounds
+                && o[0] <= bounds[0] && o[1] <= bounds[1] && o[2] >= bounds[2] && o[3] >= bounds[3];
+            within(o) && !encloses
+        })
+    });
+    if covered {
+        return refuse("covered", "Another control lies over this one");
+    }
     let release = int(&snapshot["menuBar"]["height"])
         .filter(|&h| h > 0 && bounds[1] >= h)
         .map(|h| (point.0, h / 2));
@@ -506,6 +518,23 @@ mod tests {
             assert_eq!(code(resolve_control(&dialog(|_| {}), "Save", Some(window))), want);
         }
         assert_eq!(code(resolve_control(&dialog(|_| {}), " \0", None)), "missing");
+    }
+
+    #[test]
+    fn a_control_under_another_is_refused_but_not_one_in_a_group_box() {
+        // `Save` in the middle of a titled group box.
+        let snapshot = dialog(|s| {
+            let save = item(s, "Save").clone();
+            let [l, t, r, b] = rect(&save["rect"]).unwrap();
+            let mut group = save;
+            group["index"] = json!(900);
+            group["text"] = json!("Options");
+            group["rect"] = json!({ "left": l - 9, "top": t - 9, "right": r + 9, "bottom": b + 9 });
+            s["windows"][0]["items"].as_array_mut().unwrap().push(group);
+        });
+        let click = |title| code(resolve_control(&snapshot, title, None).map(|_| ()));
+        assert_eq!(click("Options"), "covered");
+        assert_eq!(click("Save"), "found");
     }
 
     #[test]
