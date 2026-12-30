@@ -218,6 +218,7 @@ test_extfs_multiroot
 test_extfs_dates
 test_extfs_security
 test_pef_traceback_scan
+test_watchdog_stack_sampler
 test_ether_teardown
 test_sdl3_jis_iso_keycodes
 test_hw_cursor_color
