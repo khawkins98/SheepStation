@@ -576,6 +576,22 @@ mod tests {
         });
     }
 
+    #[test]
+    fn app_that_is_newer_than_the_one_on_the_disc_stays() {
+        let root = crate::test_support::TempDir::new("ss-plan-newer");
+        vm::test_with_library_root(root.path(), || {
+            let id = "newer-mac";
+            make_enhanced_mac(id);
+            for (dir, packages) in [("disc-1", [OS_1, PAINT_2]), ("disc-2", [OS_2, PAINT_1])] {
+                let disc = make_disc(&root.path().join(dir), &packages);
+                assert_eq!(install_with_notes(id, &disc), Ok(vec![]));
+            }
+            assert_whole(id, &OS_2);
+            assert_whole(id, &PAINT_2);
+            assert_eq!(versions(id), pairs(&[(OS, "9.4.0"), (PAINT, "2.0.0")]));
+        });
+    }
+
     /// Removing one app must never take a file from another, so two apps cannot own one file.
     #[test]
     fn app_does_not_take_over_a_file_of_another_app() {
