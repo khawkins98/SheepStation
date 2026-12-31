@@ -1,7 +1,8 @@
 //! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
 
 use crate::driver::lookup::{
-    contains, resolve_control, resolve_menu_target, resolve_popup, screen_size, ControlTarget,
+    contains, find_menu_target, names_application_menu, resolve_control,
+    resolve_popup, screen_size, ControlTarget, MenuTarget, Refusal,
 };
 use crate::driver::menu::{Bounds, MenuPlace};
 use crate::driver::observe::{
@@ -669,7 +670,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "wait_for",
-            "description": "Wait until something is true of the front application, without returning UI text: a visible window with a title is there (window_present) or gone (window_absent), or held_menu_select would accept a menu item (menu_ready), or click_control would accept a control (control_actionable). Only the front application's windows count, so switching applications can also make a window absent. Running out of time is a normal reply with met: false; if unreadable_samples is high, the Mac was too busy to tell. The connection handles no other call meanwhile. Pause or a revoked permission ends the wait with an error; Stop Control closes the connection.",
+            "description": "Wait until something is true of the front application, without returning UI text: a visible window with a title is there (window_present) or gone (window_absent), or a menu item is there and marked enabled (menu_ready), or click_control would accept a control (control_actionable). Only the front application's windows count, so switching applications can also make a window absent. Running out of time is a normal reply with met: false; if unreadable_samples is high, the Mac was too busy to tell. menu_ready opens no menu, and many apps mark an item enabled only when its menu opens, so met: false does not prove that it cannot be chosen: try held_menu_select, which opens the menu and looks again. The connection handles no other call meanwhile. Pause or a revoked permission ends the wait with an error; Stop Control closes the connection.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -780,7 +781,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "held_menu_select",
-            "description": "Choose an item from the front application's menus with a held mouse gesture, without returning UI text. For an item inside a submenu, name the item that opens it in item_title and the one to choose in submenu_item_title. Refuses disabled items, duplicate names and items that only open a submenu. Success means the gesture was sent; check its effect with verify, ui_snapshot or a capture.",
+            "description": "Choose an item from the front application's menus with a held mouse gesture, without returning UI text. For an item inside a submenu, name the item that opens it in item_title and the one to choose in submenu_item_title. Apple and Application name the menus at the two ends of the menu bar; choose a program in Application to switch to it. Three dots match the ellipsis character. Refuses duplicate names, items that only open a submenu, and disabled items, which it checks with the menu open. Success means the gesture was sent; check its effect with verify, ui_snapshot or a capture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1310,6 +1311,8 @@ const DRAG_END_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long an opened menu may take to be drawn. It is used as soon as it shows, so this only
 /// decides when to give up. On a busy host 1.3 s was measured, and 1.5 s was once not enough.
 const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(3000);
+/// How long to keep trying to read the items of a menu that is held open.
+const OPEN_MENU_READ_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Mac OS 8 and later keep a pop-up open after a quick press and release, taken for a click if it
 /// falls within the double-click time (0.8 s at the slowest setting). Choosing the entry already
 /// under the pointer has no movement to show that it was a drag.
@@ -2276,14 +2279,22 @@ fn execute_mac_tool(
 
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             // Internal hit-testing ONLY; never return UI text or screen content to the caller.
+            // Submenus can list private names, such as recent documents, and the application menu
+            // lists the running programs. A reason, or opening the menu only when the item exists,
+            // would let a client without observe_ui guess them.
+            let private = submenu_item.is_some() || names_application_menu(menu_title);
+            let refused = |e: Refusal| {
+                ToolError::invalid_params(if private {
+                    "The menu, item or submenu item cannot be chosen".into()
+                } else {
+                    e.message
+                })
+            };
             let (snap, target) = foreground_target(services, client, vm_id, disconnected, &|snap| {
-                resolve_menu_target(snap, menu_title, item_title, submenu_item)
-                    .map_err(|e| ToolError::invalid_params(match submenu_item {
-                        None => e.message,
-                        // Submenus can list private names, such as recent documents. A reason
-                        // would let a client without observe_ui guess them.
-                        Some(_) => "The menu, item or submenu item cannot be chosen".into(),
-                    }))
+                match find_menu_target(snap, menu_title, item_title, submenu_item).map_err(refused)? {
+                    MenuTarget { disabled: Some(e), .. } if private => Err(refused(e)),
+                    target => Ok(target),
+                }
             })?;
             let title = target.title_center;
             // Say nothing about what was on screen: consent here does not cover it.
@@ -2303,6 +2314,14 @@ fn execute_mac_tool(
             let row = mouse
                 .wait_for_row(&|png| target.locate(png, Some(guest_size)).ok())?
                 .ok_or_else(not_visible)?;
+            if submenu_item.is_none() {
+                let judged = match mouse.snapshot_open_menu(&snap)? {
+                    Some(open) => target.check_open(&open, menu_title, item_title),
+                    // Only the marks from before the menu opened are left.
+                    None => target.disabled.clone().map_or(Ok(()), Err),
+                };
+                judged.map_err(|e| if e.code == "moved" { not_visible() } else { refused(e) })?;
+            }
             let row_point = validate_held_menu_bounds(row, Some(guest_size))
                 .map_err(|_| ToolError::invalid_params("Matched menu item bounds were invalid"))?;
             mouse.drag(&drag_from_title(title, row_point), Some(row))?;
@@ -3603,6 +3622,27 @@ impl<'a> HeldMouse<'a> {
             self.check()?;
             if found.is_some() || Instant::now() >= deadline {
                 return Ok(found);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Read the menus again now that one is drawn, because many applications update their items
+    /// only when a menu opens. `None` if that was not possible.
+    ///
+    /// The application is busy tracking the mouse and answers no foreground query. A plain snapshot
+    /// is enough: no other application gets a turn meanwhile, and `frontApp` confirms it.
+    fn snapshot_open_menu(&self, before: &Value) -> Result<Option<Value>, ToolError> {
+        let deadline = Instant::now() + OPEN_MENU_READ_TIMEOUT;
+        loop {
+            self.check()?;
+            match self.services.backend.ui_snapshot(self.vm_id, "plain", None) {
+                Ok(open) if open["frontApp"] == before["frontApp"] => return Ok(Some(open)),
+                Err(e) if !TEMPORARY_SNAPSHOT_REASONS.contains(&e.reason.as_str()) => return Err(e),
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
             }
             thread::sleep(Duration::from_millis(100));
         }

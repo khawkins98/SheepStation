@@ -1870,6 +1870,90 @@ mod tests {
         assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor)), (0, (100, 100)));
     }
 
+    /// SimpleText marks Save enabled only once its menu opens. The marks before that must not
+    /// decide, in either direction, and nothing may be released on a row that is not the item's.
+    #[test]
+    fn a_menu_item_is_judged_with_its_menu_open() {
+        type Edit = fn(u32, &mut Value) -> Result<(), ToolError>;
+        fn items(snap: &mut Value) -> &mut Value {
+            &mut snap["menuBar"]["menus"][0]["items"]
+        }
+        fn busy() -> Result<(), ToolError> {
+            Err(ToolError::new(MCP_ERR_INTERNAL, "snapshot-timeout", "busy"))
+        }
+        const DISABLED: Option<&str> = Some("Menu item 'Open' is disabled");
+        const NOT_SEEN: Option<&str> =
+            Some("The menu item was not found on screen, so nothing was chosen");
+        // The first snapshot comes before the press, the later ones while the menu is open.
+        let cases: [(&str, Edit, Option<&str>); 8] = [
+            ("enabled on opening", |n, s| { items(s)[2]["enabled"] = json!(n > 1); Ok(()) }, None),
+            ("disabled", |_, s| { items(s)[2]["enabled"] = json!(false); Ok(()) }, DISABLED),
+            ("disabled on opening", |n, s| { items(s)[2]["enabled"] = json!(n == 1); Ok(()) }, DISABLED),
+            ("disabled, then unreadable", |n, s| {
+                items(s)[2]["enabled"] = json!(false);
+                if n > 1 { busy() } else { Ok(()) }
+            }, DISABLED),
+            ("enabled, then unreadable", |n, _| if n > 1 { busy() } else { Ok(()) }, None),
+            ("another program's menus at first", |n, s| {
+                items(s)[2]["enabled"] = json!(n > 2);
+                s["frontApp"] = json!(if n == 2 { "Control Strip Extension" } else { "SimpleText" });
+                Ok(())
+            }, None),
+            ("renamed on opening", |n, s| {
+                if n > 1 { items(s)[2]["text"] = json!("Secret"); }
+                Ok(())
+            }, Some("Menu item 'Open' was not found in menu 'File'")),
+            ("moved on opening", |n, s| {
+                if n > 1 { items(s).as_array_mut().unwrap().swap(0, 2); }
+                Ok(())
+            }, NOT_SEEN),
+        ];
+        thread::scope(|scope| {
+            for (name, edit, refusal) in cases {
+                scope.spawn(move || {
+                    let mut mac = ControlOnly::new(|_| {});
+                    mac.on_snapshot(move |n, _, snap| edit(n, snap));
+                    let reply = mac.call("held_menu_select",
+                        &json!({ "menu_title": "File", "item_title": "Open" }));
+                    assert_eq!(reply["error"]["message"].as_str(), refusal, "{name}: {reply}");
+                    let chosen = mac.vm(|vm| vm.ui.chosen.clone());
+                    if refusal.is_none() {
+                        assert_eq!(chosen, ["Open"], "{name}");
+                    } else {
+                        assert!(chosen.is_empty(), "{name}: {chosen:?}");
+                        assert_eq!(mac.vm(|vm| vm.released_at.clone()), [(40, 10)], "{name}");
+                    }
+                });
+            }
+        });
+    }
+
+    /// The running programs are for `observe_ui` to tell.
+    #[test]
+    fn application_menu_refusals_do_not_tell_which_programs_run() {
+        let mut mac = ControlOnly::new(|_| {});
+        mac.on_snapshot(|_, _, snap| {
+            snap["menuBar"]["menus"].as_array_mut().unwrap().push(json!({
+                "id": -16489, "menuLeft": 700, "menuTitleRight": 140, "enabled": true, "title": "?",
+                "items": [
+                    { "index": 1, "enabled": false, "text": "Show All" },
+                    { "index": 2, "enabled": true, "text": "Twin" },
+                    { "index": 3, "enabled": true, "text": "Twin" }]
+            }));
+            Ok(())
+        });
+        let refusals: std::collections::BTreeSet<_> = ["Absent", "Show All", "Twin"]
+            .into_iter()
+            .map(|item| {
+                let args = json!({ "menu_title": "Application", "item_title": item });
+                mac.call("held_menu_select", &args)["error"].to_string()
+            })
+            .collect();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(refusals.first().unwrap().contains("cannot be chosen"), "{refusals:?}");
+        assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "opening the menu would tell them apart");
+    }
+
     #[test]
     fn a_target_that_changes_or_has_no_screen_size_is_not_pressed() {
         let calls = [
