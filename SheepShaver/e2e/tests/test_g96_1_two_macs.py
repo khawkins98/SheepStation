@@ -1,9 +1,13 @@
-"""Offline tests for the pure parts of run_g96_1_two_macs.py. No guest, ROM or disk is needed."""
+"""Offline tests for run_g96_1_two_macs.py. No guest, ROM or disk is needed."""
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import threading
 
 import pytest
 
@@ -206,9 +210,451 @@ def test_apfs_and_lock_instruments_read_a_plain_file(tmp_path: Path) -> None:
         assert two.image_lock_held(path) is True
 
 
-def test_modal_windows_counts_windows_not_log_lines():
-    line = "[APP] frontApp='{}' modal={} win={} title='' ticks=1\n"
-    log = (line.format("SimpleText", 1, "0xa") * 3 + line.format("SimpleText", 0, "0xb")
-           + line.format("Finder", 0, "0xc"))
-    assert two.modal_windows(log) == [("SimpleText", "0xa")]
-    assert len(two.modal_windows(log + line.format("SimpleText", 1, "0xd"))) == 2
+# --------------------------------------------------------------------------- the live run, simulated
+#
+# run_live and main decide the verdict, so they need tests too. The two Macs below are stand-ins:
+# files, pictures and log text that change when the runner acts on them. They say nothing about
+# Mac OS or the emulator. They prove that one bad fact reaches the verdict and the exit code.
+
+SAVED = "NSSTSmoke"
+FRONT = "[APP] frontApp='{}' modal={} win={} title='{}' ticks=1"
+# The same lines, in the same order, as a real boot prints them.
+BOOT = ["[VM-STATE] policy=guest-controlled source=default(scope=exact-v02.28/coherent/256MiB) (#1897, #3451)",
+        "[ARCHITECTURE] architecture=coherent source=default rom=v02.28 vm=on xlate=requested -- Coherent Memory",
+        "[UI-AUTH] AF0-LIVE t_ms=0 phase=0 from=none to=0000",
+        "[UI-AUTH] AF0-LIVE t_ms=3348 phase=0 from=0000 to=ffff",
+        "[VM-STATE] state=guest-controlled source=default(scope=exact-v02.28/coherent/256MiB) (#1897)",
+        "[UI-AUTH] AF0-LIVE t_ms=13947 phase=0 from=ffff to=0000",
+        "[SYSV] osVersion=0x0922 (9.2.2)", "[READY] desktop settled"]
+
+
+class Sim:
+    """One simulated run. `faults` names what goes wrong; an empty set is a good run."""
+
+    def __init__(self, faults: set[str]) -> None:
+        self.faults, self.now, self.macs, self.sampling = faults, 1000.0, {}, None
+        self.a_disk_touched = False
+
+    # time: only the runner's own sleeps and B's work move it
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        while seconds > 0:
+            self.now += min(1.0, seconds)
+            seconds -= 1.0
+            if self.sampling:
+                self.sampling.take()
+
+    strftime = staticmethod(two.time.strftime)
+
+    def b_works(self) -> None:
+        if "A's disk changes at B's first step" in self.faults and not self.a_disk_touched:
+            self.a_disk_touched = True
+            with self.macs["A"].plan.image.open("ab") as fh:
+                fh.write(b"stray write")
+        self.sleep(3.0)
+
+
+class Mac:
+    """A stand-in for the guest session, its slot runner and its console in one object."""
+
+    def __init__(self, sim: Sim, plan: two.MacPlan) -> None:
+        self.sim, self.plan, self.boot_log = sim, plan, plan.dump_dir.with_name("boot.log")
+        self.pid = {"A": 101, "B": 102}[plan.name]
+        self.lines, self.hung, self.pressed, self.screen = list(BOOT), False, False, "finder"
+        if plan.name == "B" and "B runs another ROM" in sim.faults:
+            self.lines = [line.replace("rom=v02.28", "rom=v02.27") for line in BOOT]
+        self.runner, self.typed = self, ""
+
+    def log_text(self) -> str:
+        return "\n".join(self.lines) + "\n"
+
+    def read_run_file(self, _name: str) -> str:
+        return self.log_text()
+
+    def attach_console(self) -> "Mac":
+        return self
+
+    def copy_artifacts(self, _to: Path) -> None: ...
+    def move(self, *_at, settle: float = 0.0) -> None: ...
+
+    def mouse_down(self) -> None:
+        self.pressed = True
+
+    def mouse_up(self) -> None:
+        self.pressed = False
+
+    def capture(self, path: str) -> None:
+        from PIL import Image
+        image = Image.new("RGB", (640, 480), "white")
+        if self.pressed and not self.hung:
+            image.paste("black", (36, 22, 160, 60))
+        image.save(path)
+        Path(path).with_suffix(".screen").write_text(self.screen)
+
+    def type_text(self, text: str, delay: float = 0.0) -> None:
+        self.sim.b_works()
+        self.typed = text
+
+
+class Sampler:
+    """Answers for the Mac whose PID it was given, as the real one does."""
+
+    def __init__(self, sim: Sim, pid: int) -> None:
+        self.sim, self.mac = sim, next(m for m in sim.macs.values() if m.pid == pid)
+        self.samples: list[two.HangSample] = []
+        self.error: str | None = None
+
+    def take(self) -> None:
+        t, hung = self.sim.now, self.mac.hung
+        if "A recovers while B saves" in self.sim.faults and self.sim.macs["B"].screen != "finder":
+            hung = False
+        self.samples.append(two.HangSample(t, "CAPTURED", 0x1000, not hung, 900 if hung else int(t * 150),
+                                           int(t * 1e6), 0, t))
+
+    def start(self) -> None:
+        self.sim.sampling = self
+
+    def stop(self) -> None:
+        self.sim.sampling = None
+        if "the sampler dies" in self.sim.faults:
+            self.error = "RpcError: gone"
+
+
+def _simulate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *faults: str) -> tuple[int, dict]:
+    """Run main() against the stand-ins. Returns the exit code and result.json."""
+    pytest.importorskip("PIL")
+    import types
+    import run_apps_922 as apps
+    import run_g93_4_watchdog_spike as watchdog
+    import run_g93_5_depot_spike as depot
+    from sse2e import driver, finder, guards, guest_software_update, ocr, rpc, session
+
+    sim = Sim(set(faults))
+    source, probe = tmp_path / "source.dsk", tmp_path / "probe.bin"
+    source.write_bytes(b"clean disk")
+    probe.write_bytes(b"probe")
+
+    def patch(owner, **names) -> None:
+        for name, value in names.items():
+            monkeypatch.setattr(owner, name, value)
+
+    def start_mac(plan, _stack, _extra, *, scored):
+        assert scored is (plan.name == "B")
+        sim.macs[plan.name] = Mac(sim, plan)
+        return sim.macs[plan.name], sim.now
+
+    def live_facts(plan, guest):
+        n = guest.pid
+        return two.LiveMac(plan.name, n, n + 100, f"lease{n}", f"run{n}", f"home{n}", f"prefs{n}", f"nv{n}",
+                           str(plan.image), (1, n), str(plan.discovery), f"/sock/{n}", n)
+
+    def hang(_keys, key):
+        assert key == two.HANG_KEY
+        sim.macs["A"].hung = True
+        sim.macs["A"].lines.append(two.HANG_WATCH_MARK)
+
+    def launch_simpletext(guest, *_args, **_kw):
+        assert guest is sim.macs["B"]
+        sim.b_works()
+        guest.screen = "simpletext"
+        guest.lines.append(FRONT.format("SimpleText", 0, "0xd", "untitled"))
+        return object()
+
+    def save_and_quit(guest, *_args, **_kw):
+        sim.b_works()
+        text = "something else" if "the file has other text" in sim.faults else guest.typed
+        with guest.plan.image.open("ab") as fh:
+            fh.write(text.encode())
+        if "the text reaches the source disk" in sim.faults:
+            source.write_bytes(source.read_bytes() + text.encode())
+        guest.lines += [FRONT.format("SimpleText", 1, "0xs", ""), FRONT.format("SimpleText", 0, "0xd", SAVED)]
+        if "a second dialog at the same address" in sim.faults:
+            guest.lines.append(FRONT.format("SimpleText", 1, "0xs", ""))
+        guest.lines.append(FRONT.format("Finder", 0, "0xf", "Applications"))
+        guest.screen = "black" if "B's last picture is black" in sim.faults else "finder"
+
+    def shut_down(guest, _console, _snapshot):
+        sim.b_works()
+        if "a system error at shutdown" in sim.faults:
+            guest.lines.append("[UI-AUTH] AF0-LIVE t_ms=9 phase=0 from=0000 to=0002")
+        dirty = "B stops without a shutdown" in sim.faults
+        if not dirty:
+            guest.lines += [session.POWERDOWN_ACK_MARKER, "Shutdown complete.", "PPC-JIT-A64: session 1"]
+        return guest.log_text(), {"exit_code": 1 if dirty else 0, "powerdown": not dirty}
+
+    def confirm(frame, _region, text):
+        seen = {"finder": f"File Edit View Window Special Help {SAVED}", "black": ""}[
+            Path(frame).with_suffix(".screen").read_text()]
+        return ocr.RegionConfirmResult(text in seen, text, ocr.RegionOcrResult(seen, _region, seen))
+
+    def read_volume(image: Path):
+        extra = [_item(f"/{SAVED}", 1) | {"name": SAVED}] if Path(image).read_bytes().count(b"G96-1") else []
+        return {"partition": "p", "inventory": [_item("/a", 1) | {"name": "a"}, *extra], "counters": {},
+                "attributes": "0x100", "cleanly_unmounted": True}
+
+    def judge_picture(_manifest, _log):
+        return {"ok": "the log verdict is not Finder" not in sim.faults}
+
+    def document(image: Path, name: str):
+        return {"path": f"/{name}", "same_name_paths": [f"/{name}"], "type": "TEXT", "creator": "ttxt",
+                "data": Path(image).read_bytes().removeprefix(b"clean disk"),
+                "resource": _fork([(b"styl", [128])])}
+
+    guard = types.SimpleNamespace(since=None)
+
+    class Driver:
+        def __init__(self, *, guard_pipeline=None, **_kw) -> None: ...
+        def use_rpc_snapshots(self, _client) -> None: ...
+        snapshot = None
+
+    client = types.SimpleNamespace(close=lambda: None, invoke_int32=lambda *_a: None)
+    connection = type("C", (), {"__enter__": lambda self: client, "__exit__": lambda *_a: None,
+                                "close": lambda self: None})
+    use = {"seconds": 1.0, "core_share": 1.0}
+    patch(two, time=sim, start_mac=start_mac, live_facts=live_facts, read_volume=read_volume,
+          read_document=document, HangSampler=lambda _socket, pid, _log: Sampler(sim, pid),
+          admit_second_guest=lambda *_a: "acquired", await_finder=lambda *_a: 1.0,
+          check_routing=lambda *_a: {}, cpu_share=lambda *_a: dict(use), phys_footprint=lambda _p: {"bytes": 1},
+          apfs_private_bytes=lambda _p: 1, guests_left=lambda _w: [],
+          image_openers=lambda p: [next(m.pid for m in sim.macs.values() if m.plan.image == p)],
+          image_lock_held=lambda p: "a disk is not locked" not in sim.faults,
+          stop_hung=lambda g: {"pid": g.pid, "signals": ["SIGTERM"], "seconds": 0.1, "exit_code": 143})
+    patch(session, clone_disk=lambda src, dst, **_kw: shutil.copyfile(src, dst))
+    patch(guest_software_update, apply_off=lambda *_a, **_kw: None)
+    patch(rpc, socket_path_from_log=lambda _t: "/sock")
+    patch(rpc.RpcClient, connect=lambda *_a, **_kw: connection())
+    patch(driver, UiDriver=Driver)
+    patch(finder, open_app=lambda *_a, **_kw: None)
+    patch(ocr, confirm_region_text=confirm)
+    patch(depot, _run_screen_verdict=judge_picture)
+    patch(watchdog, build_testout_disk=lambda *_a: probe, _send_mac_key=hang, _shutdown_from_finder=shut_down)
+    patch(apps, _launch_simpletext=launch_simpletext, _wait_simpletext_typed_settle=lambda *_a, **_kw: None,
+          _require_ocr_text=lambda *_a: "", _simpletext_save_and_quit=save_and_quit)
+    pipeline = guards.default_pipeline
+
+    def watched(*args, since_line=0, **kwargs):
+        guard.since = since_line
+        return pipeline(*args, since_line=since_line, **kwargs)
+    patch(guards, default_pipeline=watched)
+
+    out = tmp_path / "out"
+    code = two.main(["--artifact-dir", str(out), "--system", str(source), "--probe-bin", str(probe)])
+    result = json.loads((out / "result.json").read_text())
+    result["guard_starts_at"] = guard.since
+    result["b_log"] = sim.macs["B"].lines if "B" in sim.macs else []
+    return code, result
+
+
+def test_a_good_run_passes_and_leaves_no_disks(tmp_path, monkeypatch, capsys) -> None:
+    code, result = _simulate(tmp_path, monkeypatch)
+    assert (code, result["verdict"]) == (0, "PASS"), result.get("error")
+    assert all(c["ok"] for c in result["checks"].values()) and len(result["checks"]) >= 17
+    assert "G96-1-VERDICT: PASS B=[PASS shutdown=clean dserr=clean]" in capsys.readouterr().out
+    assert not Path(result["work"]).exists()
+    # The later alert guard starts on the line after the saved document came back.
+    assert SAVED in result["b_log"][result["guard_starts_at"] - 1]
+
+
+@pytest.mark.parametrize("fault, code, reason", [
+    ("the sampler dies", 1, "A stayed hung"),
+    ("A recovers while B saves", 1, "A stayed hung"),
+    ("A's disk changes at B's first step", 1, "A's disk did not change"),
+    ("a second dialog at the same address", 1, "Save dialog and no other"),
+    ("the file has other text", 1, "B's document has the typed text"),
+    ("the text reaches the source disk", 1, "nowhere on A's or the source"),
+    ("B stops without a shutdown", 1, "B: screen verdict, clean shutdown"),
+    ("a system error at shutdown", 1, "B: screen verdict, clean shutdown"),
+    ("the log verdict is not Finder", 1, "B: screen verdict, clean shutdown"),
+    ("a disk is not locked", 1, "one-writer lock"),
+    ("B runs another ROM", 1, "B ran Mac OS 9.2.2 on ROM v02.28"),
+    ("B's last picture is black", 4, "could not read Finder's Special menu"),
+])
+def test_one_bad_fact_is_enough_to_lose_the_pass(tmp_path, monkeypatch, capsys, fault, code, reason) -> None:
+    got, result = _simulate(tmp_path, monkeypatch, fault)
+    assert (got, result["verdict"]) == (code, {1: "FAIL", 4: "UNMEASURED"}[code])
+    assert reason in result["error"]
+    assert f"G96-1-VERDICT: {result['verdict']} " in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- stopping and cleaning up
+
+
+def test_dialogs_are_judged_by_line_not_by_window() -> None:
+    save = [FRONT.format("SimpleText", 0, "0xd", "untitled"), FRONT.format("SimpleText", 1, "0xs", ""),
+            FRONT.format("SimpleText", 1, "0xs", "")]
+    back = FRONT.format("SimpleText", 0, "0xd", SAVED)
+    ok, detail = two.only_the_save_dialog("\n".join([*save, back]), "SimpleText", SAVED)
+    assert ok and detail["saved_line"] == 3
+    for log in (save,                                                    # the document never came back
+                [*save, back, save[1]],                                  # same address, after the save
+                [*save, back, FRONT.format("Finder", 1, "0xq", "")],
+                [FRONT.format("Finder", 1, "0xq", ""), *save, back],     # another program's, before it
+                [back]):                                                 # no Save dialog at all
+        assert not two.only_the_save_dialog("\n".join(log), "SimpleText", SAVED)[0]
+
+
+def test_a_clock_receipt_that_stops_is_no_evidence_of_a_hang() -> None:
+    window = _samples(60)
+    stuck = [s if i < 2 else replace(s, clock_us=window[1].clock_us) for i, s in enumerate(window)]
+    out = two.assess_hang(CONTROL, stuck, WATCH, MENU)
+    assert out["verdict"] == "UNMEASURED" and out["clock_stall_s"] == 58.0
+    # A clock that stopped in the middle and came back leaves the same hole, also when a later
+    # sample repeats one line, as real logs do.
+    hole = [replace(s, clock_us=window[20].clock_us) if 20 <= i < 40 else s for i, s in enumerate(window)]
+    hole[50] = replace(hole[50], clock_us=hole[49].clock_us)
+    out = two.assess_hang(CONTROL, hole, WATCH, MENU)
+    assert out["verdict"] == "UNMEASURED" and out["clock_stall_s"] == 19.0
+    # It prints once a second, so two samples may see the same line.
+    late = [replace(s, clock_us=window[i // 2 * 2].clock_us) for i, s in enumerate(window)]
+    assert two.assess_hang(CONTROL, late, WATCH, MENU)["verdict"] == "HUNG"
+
+
+def test_the_sampler_records_its_own_death(monkeypatch, tmp_path) -> None:
+    from sse2e import rpc
+    monkeypatch.setattr(rpc.RpcClient, "connect", lambda *_a, **_kw: None)
+    monkeypatch.setattr(two.wss, "sample_cpu_state", lambda _c: (_ for _ in ()).throw(OSError("gone")))
+    sampler = two.HangSampler(tmp_path / "s", 1, tmp_path / "log")
+    sampler.start()
+    sampler.join(timeout=10)
+    assert sampler.error == "OSError: gone" and sampler.samples == []
+
+
+class _Guest:
+    def __init__(self, proc: subprocess.Popen, lease_ok: bool) -> None:
+        self.lease_identity = type("L", (), {"emulator_pid": proc.pid})
+        self.proc, self.lease_ok = proc, lease_ok
+        self.runner = type("R", (), {"proc": proc, "wait": staticmethod(lambda t: proc.wait(t))})
+
+    def verify(self) -> None:
+        if not self.lease_ok:
+            raise RuntimeError("lease names another process")
+
+
+@pytest.mark.parametrize("lease_ok", [True, False])
+def test_a_hung_guest_is_signalled_only_under_a_valid_lease(lease_ok) -> None:
+    proc = subprocess.Popen(["sleep", "60"])
+    threading.Thread(target=proc.wait, daemon=True).start()  # reaps it, as the slot launcher would
+    try:
+        if lease_ok:
+            assert two.stop_hung(_Guest(proc, True))["signals"] == ["SIGTERM"]
+        else:
+            with pytest.raises(RuntimeError, match="another process"):
+                two.stop_hung(_Guest(proc, False))
+            assert proc.poll() is None
+    finally:
+        proc.kill()
+
+
+def _main_with(monkeypatch, tmp_path, body) -> tuple[int, dict]:
+    pytest.importorskip("PIL")
+    def live(_args, artifacts, result):
+        work = artifacts / "work"
+        work.mkdir()
+        (work / "system.dsk").write_bytes(b"x")
+        result["work"] = str(work)
+        body(work)
+    monkeypatch.setattr(two, "run_live", live)
+    code = two.main(["--artifact-dir", str(tmp_path / "out")])
+    return code, json.loads((tmp_path / "out" / "result.json").read_text())
+
+
+def _raise(exc: BaseException):
+    def body(_work):
+        raise exc
+    return body
+
+
+@pytest.mark.parametrize("error, code, verdict", [
+    (RuntimeError("check failed"), 1, "FAIL"), (two.IsolationRefused("shared"), 1, "FAIL"),
+    (two.Unmeasured("no tool"), 4, "UNMEASURED"), (FileNotFoundError("no disk"), 4, "UNMEASURED"),
+    (two.Terminated("SIGTERM"), 4, "UNMEASURED"),
+])
+def test_every_kind_of_stop_has_its_verdict_and_exit_code(monkeypatch, tmp_path, error, code, verdict) -> None:
+    monkeypatch.setattr(two, "guests_left", lambda _work: [])  # tested below; ps and lsof are slow
+    got, result = _main_with(monkeypatch, tmp_path, _raise(error))
+    assert (got, result["verdict"]) == (code, verdict)
+    assert not Path(result["work"]).exists()
+
+
+def test_unreadable_text_is_unmeasured(monkeypatch, tmp_path) -> None:
+    pytest.importorskip("PIL")
+    from sse2e.ocr import OcrUnmeasured
+    monkeypatch.setattr(two, "guests_left", lambda _work: [])
+    code, result = _main_with(monkeypatch, tmp_path, _raise(OcrUnmeasured("no 'saved while'")))
+    assert (code, result["verdict"]) == (4, "UNMEASURED") and "no 'saved while'" in result["error"]
+
+
+def test_a_guest_that_may_still_run_keeps_its_disk(monkeypatch, tmp_path) -> None:
+    left = []
+
+    def child_survives(_work):
+        left.append(subprocess.Popen(["sleep", "60"], start_new_session=True))
+        raise RuntimeError("some step failed")
+    try:
+        code, result = _main_with(monkeypatch, tmp_path, child_survives)
+        assert code == 1 and (Path(result["work"]) / "system.dsk").exists()
+        assert any(f"process {left[0].pid} still runs" in sign for sign in result["work_kept"])
+    finally:
+        left[0].kill()
+        left[0].wait()
+
+
+def test_open_files_and_failed_looks_also_count_as_a_guest(monkeypatch, tmp_path) -> None:
+    disk = tmp_path / "system.dsk"
+    disk.write_bytes(b"x")
+    if shutil.which("lsof"):
+        assert two.guests_left(tmp_path) == []
+        with disk.open("rb"):
+            assert two.guests_left(tmp_path) == [f"process {two.os.getpid()} has a file in the work folder open"]
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert [sign.split(":")[0] for sign in two.guests_left(tmp_path)] == [
+        "could not list processes", "could not list open files"]
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_a_signal_still_runs_cleanup_and_writes_the_result(tmp_path, name) -> None:
+    pytest.importorskip("PIL")
+    script = f"""
+import sys, time
+sys.path.insert(0, {str(Path(two.__file__).parent)!r})
+import run_g96_1_two_macs as two
+def live(args, artifacts, result):
+    work = artifacts / 'work'; work.mkdir(); result['work'] = str(work)
+    with two.ExitStack() as stack:
+        stack.callback(lambda: (time.sleep(0.5), print('guests stopped', flush=True)))
+        print('up', flush=True)
+        time.sleep(60)
+two.run_live = live
+sys.exit(two.main(['--artifact-dir', {str(tmp_path / 'out')!r}]))
+"""
+    proc = subprocess.Popen([two.sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    while "up" != proc.stdout.readline().strip():
+        assert proc.poll() is None
+    number = getattr(two.signal, name)
+    proc.send_signal(number)
+    two.time.sleep(0.2)
+    proc.send_signal(number)  # an impatient second signal must not cut the cleanup short
+    out = proc.communicate(timeout=60)[0]
+    result = json.loads((tmp_path / "out" / "result.json").read_text())
+    assert proc.returncode == 4 and "guests stopped" in out
+    assert (result["verdict"], result["error"]) == ("UNMEASURED", f"stopped by {name}")
+    assert not (tmp_path / "out" / "work").exists()
+
+
+def test_no_second_place_says_why_and_does_not_wait_long(monkeypatch, tmp_path) -> None:
+    pytest.importorskip("PIL")
+    from sse2e import session
+    monkeypatch.setattr(session, "HOST_EXCLUSIVE_ROOT", tmp_path / "locks")
+    monkeypatch.setattr(two.subprocess, "Popen", lambda argv, **_kw: argvs.append(argv) or Gone())
+    argvs: list[list[str]] = []
+
+    class Gone:
+        def poll(self): return 1
+        def terminate(self): ...
+        def wait(self, timeout=None): return 1
+    with two.ExitStack() as stack, pytest.raises(two.Unmeasured, match="exclusive gate is queued"):
+        two.admit_second_guest(tmp_path, stack)
+    assert argvs[0][argvs[0].index("--wait") + 1] == str(two.ADMISSION_WAIT_S)
+    assert two.ADMISSION_WAIT_S <= 60

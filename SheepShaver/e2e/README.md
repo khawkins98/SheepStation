@@ -44,16 +44,23 @@ tools/core/ns-host-lease shared --purpose two-macs -- \
   e2e/.venv/bin/python e2e/run_g96_1_two_macs.py
 ```
 
-- It takes a second place in the shared boot pool for the second Mac.
+- It takes a second place in the shared boot pool for the second Mac and waits 60 s for it.
+  A queued exclusive gate goes first; the run then ends UNMEASURED. Start it again after the gate.
 - `--controls-only` runs the seven launch plans that must be refused. It boots nothing.
 - `--reopen` boots both disks again at the end.
 - `--probe-bin` reuses a built hang probe. Without it the run needs Docker and Retro68.
 - Exit codes: 0 for PASS, 1 for FAIL, 4 for UNMEASURED.
+- SIGTERM, SIGHUP and Ctrl-C stop both Macs, write `result.json` and end UNMEASURED.
+- The two disk copies are deleted at the end, unless a Mac may still be running. The run
+  then keeps the folder, prints a warning and lists what it saw under `work_kept`.
 
 Mac A counts as hung only if every host sample shows interrupts masked, the
 guest takes no more timer interrupts, and a menu press draws nothing.
 The guest's Ticks counter is no witness, because a host thread keeps it moving.
+If the clock receipt stops for more than 5 s, the hang is UNMEASURED.
 Mac A is stopped by its lease PID and is never reported as a clean shutdown.
+The run also needs Finder's menu bar and the saved document readable in Mac B's
+last picture. Text it cannot read there makes the run UNMEASURED, not FAIL.
 
 This covers separate engine processes only. It does not test the app's own
 library, a hang with interrupts enabled, or opening a document from one Mac in another.

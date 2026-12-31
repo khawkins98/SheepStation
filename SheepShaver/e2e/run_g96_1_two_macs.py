@@ -67,6 +67,7 @@ PROFILE = "newworld-native-product-v0228"
 DISK_ASSET = "disk-bench-clean"
 SLOT_TIMEOUT_S = 360
 READY_TIMEOUT_S = 200.0
+ADMISSION_WAIT_S = 60
 PROBE_APP = "WatchdogProbe"
 # The stock probe masks interrupts for 13 s and recovers. This gate needs a hang that outlasts
 # everything B does, so the runner compiles a private copy with one constant changed.
@@ -87,7 +88,19 @@ class IsolationRefused(RuntimeError):
     """Two guests would share something that must be private."""
 
 
+class Terminated(BaseException):
+    """A signal asked this run to stop. Not an Exception, so no `suppress(Exception)` hides it."""
+
+
 # --------------------------------------------------------------------------- pure parts
+
+
+def require(checks: dict[str, dict[str, Any]], name: str, ok: bool, **detail: Any) -> None:
+    """Record one check and stop the run if it failed."""
+    checks[name] = {"ok": bool(ok), **detail}
+    print(f"  [{'ok' if ok else 'FAIL'}] {name}", flush=True)
+    if not ok:
+        raise RuntimeError(f"check failed: {name}: {detail}")
 
 
 @dataclass(frozen=True)
@@ -186,7 +199,7 @@ class HangSample:
 
 def assess_hang(control: Sequence[HangSample], window: Sequence[HangSample], log: str,
                 menu: Mapping[str, bool], *, min_span_s: float = 10.0,
-                min_cpu_share: float = 0.5) -> dict[str, Any]:
+                min_cpu_share: float = 0.5, max_clock_stall_s: float = 5.0) -> dict[str, Any]:
     """Decide HUNG from what the host can see, never from a missing reply.
 
     Every witness has a control taken with the same instrument just before the fault: the guest was
@@ -195,6 +208,9 @@ def assess_hang(control: Sequence[HangSample], window: Sequence[HangSample], log
     receipt kept printing, a menu press that draws nothing, a process still burning CPU (a stopped or
     crashed process is not a hang), and the emulator's own [CLASSIC-WATCH] receipt with no later
     all-clear.
+
+    The clock receipt prints once a second. If it stops, the interrupt count of a healthy guest looks
+    frozen too, so any stall over `max_clock_stall_s` makes the window UNMEASURED.
 
     The guest's Ticks counter ($016A) is NOT a witness. On this profile the emulator's 60 Hz host
     thread takes over writing it when the guest stops, so it keeps counting in a dead guest (measured
@@ -216,8 +232,16 @@ def assess_hang(control: Sequence[HangSample], window: Sequence[HangSample], log
         return out
     span = window[-1].t - window[0].t
     out["span_s"] = round(span, 2)
-    if span < min_span_s or (captured[-1].clock_us or 0) <= (captured[0].clock_us or 0):
-        out["reasons"].append(f"window {span:.1f}s is too short, or the clock receipt stopped")
+    stall, since = 0.0, captured[0]
+    for sample in captured[1:]:
+        if (sample.clock_us or 0) > (since.clock_us or 0):
+            since = sample
+        else:
+            stall = max(stall, sample.t - since.t)
+    out["clock_stall_s"] = round(stall, 2)
+    if span < min_span_s or stall > max_clock_stall_s:
+        out["reasons"].append(f"window {span:.1f}s is too short, or the clock receipt stopped "
+                              f"for {stall:.1f}s")
         return out
     share = (window[-1].cpu_s - window[0].cpu_s) / span
     out.update(dec=sorted({s.dec for s in captured}), cpu_share=round(share, 3),
@@ -303,9 +327,23 @@ def catalog_changes(before: Iterable[Mapping[str, Any]],
             "changed": sorted(p for p in old.keys() & new.keys() if old[p] != new[p])}
 
 
-def modal_windows(log: str) -> list[tuple[str, str]]:
-    """Distinct (application, window) pairs that the boot log's [APP] lines report as modal."""
-    return sorted(set(re.findall(r"\[APP\] frontApp='([^']*)' modal=1 win=(\S+)", log)))
+def only_the_save_dialog(log: str, app: str, title: str) -> tuple[bool, dict[str, Any]]:
+    """B may show one dialog, `app`'s Save. Judge the boot log's [APP] lines on that.
+
+    `saved_line` is the first line where the document window is in front under its saved name. Every
+    modal line after it is refused. They are counted by line and not by window, because Mac OS can
+    give a later alert the address the Save dialog had. Not covered: an alert that replaced the Save
+    dialog before the document came back; the saved file itself is checked offline for that.
+    """
+    lines = log.splitlines()
+    modal = [(i, *m.groups()) for i, line in enumerate(lines)
+             if (m := re.search(r"\[APP\] frontApp='([^']*)' modal=1 win=(\S+)", line))]
+    saved = next((i for i, line in enumerate(lines) if modal and i > modal[0][0] and re.search(
+        rf"\[APP\] frontApp='{re.escape(app)}' modal=0 win=\S+ title='{re.escape(title)}'", line)), None)
+    windows = sorted({(front, win) for _i, front, win in modal})
+    after = [lines[i] for i, *_ in modal if saved is not None and i > saved]
+    return (saved is not None and not after and len(windows) == 1 and windows[0][0] == app,
+            {"modals": windows, "saved_line": saved, "after_save": after})
 
 
 def patch_probe_source(text: str) -> str:
@@ -515,6 +553,9 @@ def admit_second_guest(work: Path, stack: ExitStack) -> str:
 
     The outer `ns-host-lease shared` holds one place and the slot launcher adds none of its own
     under it. Without this, two emulators would count as one against NS_BOOT_SHARED_MAX.
+
+    The wait is short on purpose. If an exclusive gate is queued, it goes first, and it is itself
+    waiting for the place this run already holds: waiting longer would only block both.
     """
     from sse2e import session
     status = work / "second-admission"
@@ -522,14 +563,15 @@ def admit_second_guest(work: Path, stack: ExitStack) -> str:
         [sys.executable, "-I", "-S", str(TOOLS / "core" / "ns_flock.py"), "hold-for-parent",
          "--root", str(session.HOST_EXCLUSIVE_ROOT), "--mode", "shared",
          "--cap", os.environ.get("NS_BOOT_SHARED_MAX", "6"), "--parent-pid", str(os.getpid()),
-         "--status-file", str(status), "--purpose", "g96-1 second guest", "--wait", "600"])
+         "--status-file", str(status), "--purpose", "g96-1 second guest", "--wait", str(ADMISSION_WAIT_S)])
     stack.callback(lambda: (holder.terminate(), holder.wait(timeout=10)))
-    deadline = time.monotonic() + 600.0
+    deadline = time.monotonic() + ADMISSION_WAIT_S + 5.0
     while time.monotonic() < deadline and holder.poll() is None:
         if status.is_file() and status.read_text().startswith("acquired"):
             return "acquired"
         time.sleep(0.2)
-    raise Unmeasured("no second place in the shared boot pool")
+    raise Unmeasured(f"no second place in the shared boot pool within {ADMISSION_WAIT_S} s: the pool is "
+                     "full, or an exclusive gate is queued and goes first. Run this again later")
 
 
 def menu_press_draws(console: Any, artifacts: Path, stem: str) -> bool:
@@ -549,6 +591,27 @@ def menu_press_draws(console: Any, artifacts: Path, stem: str) -> bool:
     console.mouse_up()
     time.sleep(0.5)
     return ImageChops.difference(*shots).getbbox() is not None
+
+
+def require_finder_picture(frame: Path, document: str) -> dict[str, str]:
+    """B's last frame must show the Finder and the file B just saved, which no other Mac has.
+
+    `ss-screen-verdict.py` decides from the boot log and never looks at this picture. OCR may only
+    confirm (sse2e/ocr.py): a picture it cannot read that way is UNMEASURED, never a guest FAIL.
+    """
+    from sse2e import ocr
+    seen = {}
+    for what, region, text in (("Finder's Special menu", (30, 1, 320, 20), "Special"),
+                               ("the saved document's icon", (8, 45, 425, 250), document)):
+        try:
+            reading = ocr.confirm_region_text(frame, region, text)
+        except ocr.OcrUnmeasured as exc:
+            raise Unmeasured(f"{frame.name}: {exc}") from exc
+        if not reading:
+            raise Unmeasured(f"{frame.name}: could not read {what} in the picture "
+                             f"(OCR saw {reading.result.text!r})")
+        seen[what] = reading.result.text
+    return seen
 
 
 def capture_times(console: Any, artifacts: Path, count: int = 5) -> list[float]:
@@ -769,10 +832,7 @@ def run_live(args: argparse.Namespace, artifacts: Path, result: dict[str, Any]) 
     numbers: dict[str, Any] = result["indicative"]
 
     def check(name: str, ok: bool, **detail: Any) -> None:
-        checks[name] = {"ok": bool(ok), **detail}
-        print(f"  [{'ok' if ok else 'FAIL'}] {name}", flush=True)
-        if not ok:
-            raise RuntimeError(f"check failed: {name}: {detail}")
+        require(checks, name, ok, **detail)
 
     if args.system is None:
         resolved = sheep_assets.resolve(DISK_ASSET)
@@ -842,8 +902,8 @@ def run_live(args: argparse.Namespace, artifacts: Path, result: dict[str, Any]) 
         openers = {n: image_openers(Path(f.image)) for n, f in facts.items()}
         check("each disk image is open in its own emulator only",
               openers == {n: [f.emu_pid] for n, f in facts.items()}, openers=openers)
-        result["image_lock_held_by_emulator"] = {
-            n: image_lock_held(Path(f.image)) for n, f in facts.items()}
+        locked = {n: image_lock_held(Path(f.image)) for n, f in facts.items()}
+        check("each emulator holds the one-writer lock on its disk", all(locked.values()), locked=locked)
 
         pid_a, pid_b = facts["A"].emu_pid, facts["B"].emu_pid
         numbers["idle"] = {  # A has the probe app open and idle; B sits at the Finder
@@ -879,10 +939,9 @@ def run_live(args: argparse.Namespace, artifacts: Path, result: dict[str, Any]) 
         first = assess_hang(control, list(sampler.samples), guest_a.log_text(), menu_a)
         check("A is hung, by host observation", first["verdict"] == "HUNG", **first)
         numbers["hung"] = {**cpu_share(pid_a, 2.0), "footprint": phys_footprint(pid_a)}
-        # Hashed beside B's work to save time. If A wrote meanwhile, the two hashes differ: a FAIL.
-        hashes: dict[str, str] = {}
-        hasher = threading.Thread(target=lambda: hashes.update(hung=sha256(plan_a.image)))
-        hasher.start()
+        # Finished before B's first step. Read beside B's work, a write that landed ahead of the
+        # reader would be in both hashes, and the comparison would miss it.
+        a_disk_hung = sha256(plan_a.image)
 
         # --- B keeps working
         progress: list[dict[str, Any]] = []
@@ -911,18 +970,17 @@ def run_live(args: argparse.Namespace, artifacts: Path, result: dict[str, Any]) 
         step("document saved and SimpleText quit")
         console_b.capture(str(artifacts / "B-05-finder.png"))
         frames.append({"file": "B-05-finder.png", "sha256": sha256(artifacts / "B-05-finder.png")})
+        result["b_picture"] = require_finder_picture(artifacts / "B-05-finder.png", apps.SAVE_NAME)
         numbers["b_after_work"] = {"footprint": phys_footprint(pid_b)}
         ui_b = rpc.RpcClient.connect(Path(facts["B"].socket), timeout=15.0)
         stack.callback(ui_b.close)
-        # The Save dialog is this run's own. Require it to be the only modal window B ever showed,
-        # then judge every later dialog as unexpected, with nothing allow-listed for SimpleText.
-        seen = guest_b.log_text()
-        modals = modal_windows(seen)
-        check("B showed one modal window up to here: SimpleText's Save dialog",
-              len(modals) == 1 and modals[0][0] == "SimpleText", modals=modals)
+        # The Save dialog is this run's own. Everything after it is unexpected, and the guard below
+        # starts at the same line, so no dialog falls between the two.
+        expected, dialogs = only_the_save_dialog(guest_b.log_text(), "SimpleText", apps.SAVE_NAME)
+        check("B showed SimpleText's Save dialog and no other", expected, **dialogs)
         driver_b2 = UiDriver(session=guest_b, console=console_b, artifacts_dir=artifacts,
                              guard_pipeline=guards.default_pipeline(
-                                 allow=system_alert.ALLOWLIST, since_line=len(seen.splitlines())))
+                                 allow=system_alert.ALLOWLIST, since_line=dialogs["saved_line"] + 1))
         driver_b2.use_rpc_snapshots(ui_b)
         log_b, shut_b = watchdog._shutdown_from_finder(guest_b, console_b, driver_b2.snapshot)
         step("Shut Down chosen in B's Special menu; power-off acknowledged",
@@ -938,10 +996,9 @@ def run_live(args: argparse.Namespace, artifacts: Path, result: dict[str, Any]) 
               **result["hang"])
         inside = progress_inside_hang(progress, sampler.samples)
         check("every B step happened while A was hung", inside["inside"], **inside)
-        hasher.join()
         a_disk_after_b = sha256(plan_a.image)
         check("A's disk did not change while B saved and shut down",
-              a_disk_after_b == hashes.get("hung"), sha256=a_disk_after_b)
+              a_disk_after_b == a_disk_hung, sha256=a_disk_after_b)
 
         # --- B's three-part verdict
         (artifacts / "B-run").mkdir()
@@ -964,11 +1021,14 @@ def run_live(args: argparse.Namespace, artifacts: Path, result: dict[str, Any]) 
             "fast_path": fast_path.receipts(log_b, runner="g96-1-two-macs (B)",
                                             best_effort_warning=True)}
         check("B: screen verdict, clean shutdown and no system error",
-              screen["ok"] and shutdown_clean and dserr.status == "clean"
-              and not vm_policy.policy_failures(log_b)
-              and any("rom=v02.28" in x for x in result["b_verdict"]["architecture"])
-              and any("0x0922" in x for x in result["b_verdict"]["sysv"]),
+              screen["ok"] and shutdown_clean and dserr.status == "clean",
               line=result["b_verdict"]["line"])
+        # Separate from the check above, so that a wrong ROM never reads as a bad shutdown.
+        arm = {"vm_policy": vm_policy.policy_failures(log_b),
+               "architecture": result["b_verdict"]["architecture"], "sysv": result["b_verdict"]["sysv"]}
+        check("B ran Mac OS 9.2.2 on ROM v02.28 with a consistent memory setting",
+              not arm["vm_policy"] and any("rom=v02.28" in x for x in arm["architecture"])
+              and any("0x0922" in x for x in arm["sysv"]), **arm)
 
         # --- does anything throttle a hung guest? (indicative; after all scored evidence)
         from sse2e import _rpc_schema
@@ -1091,8 +1151,61 @@ def reopen(plans: Sequence[MacPlan], artifacts: Path, result: dict[str, Any],
     check("B's document survived the second boot", after["data"] == doc["data"])
 
 
+def guests_left(work: Path) -> list[str]:
+    """Signs that a guest may still be running from `work`. Empty only if both looks found nothing.
+
+    A guest whose lease cannot be read is not signalled by the session code, so it can outlive this
+    run. Two looks: live processes started by this one, and processes that have a file in `work` open
+    (an emulator whose launcher died is no longer our child). A look that fails counts as a sign:
+    a folder left behind is cheaper than a disk deleted under a running Mac.
+    """
+    signs = []
+    try:
+        ps = subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat=,command="], stdout=subprocess.PIPE, text=True)
+        rows = [line.split(None, 3) for line in ps.communicate(timeout=30)[0].splitlines()]
+        family, grew = {os.getpid()}, True
+        while grew:
+            more = {int(r[0]) for r in rows if int(r[1]) in family and int(r[0]) != ps.pid}
+            grew, family = not more <= family, family | more
+        signs += [f"process {r[0]} still runs: {r[3][:160]}" for r in rows
+                  if int(r[0]) in family - {os.getpid()} and not r[2].startswith("Z")]
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
+        signs.append(f"could not list processes: {exc}")
+    try:
+        opened = subprocess.run(["lsof", "-nP", "-t", "+D", str(work)], capture_output=True, text=True,
+                                timeout=60, check=False).stdout
+        signs += [f"process {pid} has a file in the work folder open" for pid in sorted(set(opened.split()))]
+    except (OSError, subprocess.SubprocessError) as exc:
+        signs.append(f"could not list open files: {exc}")
+    return signs
+
+
+def stop_on_signals() -> Callable[[], None]:
+    """Turn SIGTERM, SIGHUP and Ctrl-C into `Terminated`, so the guests are stopped and the result is
+    written. Later signals are ignored: they must not interrupt that. Returns the undo."""
+    names = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+    def handler(number: int, _frame: Any) -> None:
+        for name in names:
+            signal.signal(name, signal.SIG_IGN)
+        raise Terminated(signal.Signals(number).name)
+
+    old = {name: signal.getsignal(name) for name in names}
+    for name in names:
+        if old[name] != signal.SIG_IGN:  # nohup keeps its promise
+            signal.signal(name, handler)
+
+    def undo() -> None:
+        for name, was in old.items():
+            signal.signal(name, signal.SIG_DFL if was is None else was)
+    return undo
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=(
+        "Run it under `ns-host-lease shared`. It needs a second place in the shared boot pool and waits "
+        f"{ADMISSION_WAIT_S} s for it. If an exclusive gate is queued, that gate goes first and this run "
+        "ends UNMEASURED (exit 4); start it again when the gate is done."))
     parser.add_argument("--system", type=Path, help=f"clean installed 9.2.2 disk (default: {DISK_ASSET})")
     parser.add_argument("--probe-bin", type=Path, help="prebuilt long-spin WatchdogProbe.bin")
     parser.add_argument("--artifact-dir", type=Path)
@@ -1106,6 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
     result: dict[str, Any] = {"schema": "g96-1-two-macs/1", "profile": PROFILE, "verdict": "UNMEASURED",
                               "checks": {}, "indicative": {}}
     code = 4
+    restore_signals = stop_on_signals()
     try:
         result["negative_controls"] = run_controls(artifacts / "controls")
         shutil.rmtree(artifacts / "controls")
@@ -1116,8 +1230,16 @@ def main(argv: list[str] | None = None) -> int:
                   "(no guest launched; says nothing about G96-1)")
             result["verdict"], code = "CONTROLS-ONLY", 0
         else:
-            run_live(args, artifacts, result)
+            from sse2e.ocr import OcrUnmeasured  # needs Pillow; --controls-only does not
+            try:
+                run_live(args, artifacts, result)
+            except OcrUnmeasured as exc:
+                # Other runners call this INCONCLUSIVE: text OCR cannot read does not prove a fault.
+                raise Unmeasured(f"OCR: {exc}") from exc
             result["verdict"], code = "PASS", 0
+    except Terminated as exc:
+        result.update(verdict="UNMEASURED", error=f"stopped by {exc}")
+        code = 4
     except (Unmeasured, FileNotFoundError) as exc:
         result.update(verdict="UNMEASURED", error=f"{type(exc).__name__}: {exc}")
         code = 4
@@ -1128,9 +1250,16 @@ def main(argv: list[str] | None = None) -> int:
         code = 1
     finally:
         if "work" in result and not args.keep_work:
-            shutil.rmtree(result["work"], ignore_errors=True)
+            left = guests_left(Path(result["work"]))
+            if left:
+                result["work_kept"] = left
+                print(f"WARNING: a guest may still be running, so {result['work']} was kept:", *left,
+                      sep="\n  ", flush=True)
+            else:
+                shutil.rmtree(result["work"], ignore_errors=True)
         (artifacts / "result.json").write_text(json.dumps(result, indent=2, default=str) + "\n",
                                                encoding="utf-8")
+        restore_signals()
     if not args.controls_only:
         ending = result.get("a_ending", {})
         print(f"G96-1-VERDICT: {result['verdict']} "
