@@ -77,7 +77,7 @@ import type { UpgradeDiscStatus, VmProfile } from "../shared/ipc-types.ts";
 import { renderMachineCapabilityControl } from "../settings/machine-capability.ts";
 import { store } from "../state/app-store.ts";
 import { renderWizardStep } from "../wizard/wizard-view.ts";
-import { handleLibraryAction } from "./library-actions.ts";
+import { handleLibraryAction, runningPoller } from "./library-actions.ts";
 import { renderDetailPane, renderVmRow } from "./library-view.ts";
 import {
   clearUpgradeDiscStatusCache,
@@ -677,5 +677,138 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
 
     store.isInspectorWindow = false;
     store.currentView = "library";
+  });
+
+  it("shows OS 9.3 Beta 1 Upgrade Ready hint while running when only running blocks eligibility", () => {
+    store.runningVmIds = new Set(["mac-922"]);
+    store.upgradeDiscStatusByVm.set(
+      "mac-922",
+      makeStatus({
+        eligible: false,
+        ineligibleReason: "Shut down this Mac before installing the OS 9.3 upgrade.",
+      }),
+    );
+
+    const runningHtml = renderDetailPane();
+    expect(runningHtml).toContain("data-os93-running-upgrade-hint");
+    expect(runningHtml).toContain("OS 9.3 Beta 1 Upgrade Ready");
+    expect(runningHtml).toContain("Shut down this Mac");
+    const calloutMatch = runningHtml.match(/<div[^>]*data-os93-running-upgrade-hint[\s\S]*?<\/div>/);
+    expect(calloutMatch).not.toBeNull();
+    expect(calloutMatch![0]).not.toContain("—");
+
+    // Cached eligible:true from right before start should also show the running hint.
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ eligible: true, ineligibleReason: null }));
+    expect(renderDetailPane()).toContain("data-os93-running-upgrade-hint");
+  });
+
+  it("hides OS 9.3 running upgrade hint for ineligible Macs and other blockers", () => {
+    store.runningVmIds = new Set(["mac-922"]);
+    const runningStatus = makeStatus({
+      eligible: false,
+      ineligibleReason: "Shut down this Mac before installing the OS 9.3 upgrade.",
+    });
+
+    // Already upgraded
+    store.upgradeDiscStatusByVm.set(
+      "mac-922",
+      makeStatus({
+        alreadyUpgraded: true,
+        eligible: false,
+        ineligibleReason: "This Mac is already running SheepStation OS 9.3.",
+      }),
+    );
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Faithful capability
+    store.vms = [makeMac({ machine_capability: null })];
+    store.upgradeDiscStatusByVm.set("mac-922", runningStatus);
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Disposable Spare Mac
+    store.vms = [makeMac({ disposable: true })];
+    store.upgradeDiscStatusByVm.set("mac-922", runningStatus);
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Still installing
+    store.vms = [makeMac({ newworld_boot_role: "installer" })];
+    store.upgradeDiscStatusByVm.set("mac-922", runningStatus);
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Unrelated blocker (e.g., policy marker / unsettled NVRAM)
+    store.vms = [makeMac()];
+    store.upgradeDiscStatusByVm.set(
+      "mac-922",
+      makeStatus({
+        eligible: false,
+        ineligibleReason: "NVRAM changes are pending from the last run.",
+      }),
+    );
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+  });
+
+  it("refreshes upgrade disc status when runningPoller sees start and stop transitions", async () => {
+    const runningStatus = makeStatus({
+      eligible: false,
+      ineligibleReason: "Shut down this Mac before installing the OS 9.3 upgrade.",
+    });
+    const stoppedStatus = makeStatus({ eligible: true, ineligibleReason: null });
+    let backendRunning: string[] = ["mac-922", "mac-other"];
+    let nextStatus = runningStatus;
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_running_vms") return backendRunning;
+      if (cmd === "get_vm_launch_times") return {};
+      if (cmd === "get_upgrade_disc_status") return nextStatus;
+      if (cmd === "list_vms") return [makeMac()];
+      if (cmd === "library_load_error") return null;
+      return [];
+    });
+
+    // Stopped -> running transition
+    await runningPoller.poll();
+    await vi.waitFor(() => {
+      expect(store.upgradeDiscStatusByVm.get("mac-922")).toEqual(runningStatus);
+    });
+    const callsForMacAfterStart = invokeMock.mock.calls.filter(
+      ([c, args]) => c === "get_upgrade_disc_status" && (args as { id?: string })?.id === "mac-922",
+    ).length;
+    expect(callsForMacAfterStart).toBe(1);
+
+    // Running -> stopped transition while another Mac stays running (loadVms does not run)
+    backendRunning = ["mac-other"];
+    nextStatus = stoppedStatus;
+    await runningPoller.poll();
+    await vi.waitFor(() => {
+      expect(store.upgradeDiscStatusByVm.get("mac-922")).toEqual(stoppedStatus);
+    });
+    const callsForMacAfterStop = invokeMock.mock.calls.filter(
+      ([c, args]) => c === "get_upgrade_disc_status" && (args as { id?: string })?.id === "mac-922",
+    ).length;
+    expect(callsForMacAfterStop).toBe(2);
+  });
+
+  it("explains on Step 2 that OS 9.3 starts from a 9.2.2 installer or system disk", () => {
+    store.wizardStep = 2;
+    store.wizardState.machineTarget = "newworld";
+    store.wizardState.machineCapability = "enhanced";
+    store.wizardState.targetDiskMode = "create";
+    const createHtml = renderWizardStep();
+    expect(createHtml).toContain("data-os93-installer-note");
+    expect(createHtml).toContain("no separate OS 9.3 install disc");
+    expect(createHtml).toContain("OS 9.3 Beta 1 Upgrade");
+    expect(createHtml).not.toContain("—");
+
+    store.wizardState.targetDiskMode = "existing";
+    const existingHtml = renderWizardStep();
+    expect(existingHtml).toContain("data-os93-installer-note");
+    expect(existingHtml).toContain("no separate OS 9.3 install disc");
+    expect(existingHtml).toContain("Import an existing Mac OS 9.2.2 system disk");
+    expect(existingHtml).not.toContain("—");
+
+    store.wizardState.machineCapability = "faithful";
+    store.wizardState.targetDiskMode = "create";
+    const faithfulHtml = renderWizardStep();
+    expect(faithfulHtml).not.toContain("data-os93-installer-note");
   });
 });
