@@ -17,7 +17,7 @@ Sections 1 and 1b preserve the earlier proposals as history (SUSPECTED unless in
 | **F3** | `9.3` | Blue low memory has live vectors and Toolbox globals. Guest page permissions must survive paging. | Keep page zero mapped. Reopen guards only after the alignment and access-path tests in Spike 1. |
 | **F4** | `9.3` | **`SheepDynamicMem` breaks `[Heap↑ ... ↓Stack \| A5]` layout & `VMLogicalPages`:** Classic Mac OS puts live Stack (`A7`) and `A5` World at the TOP of every app partition, so heaps cannot grow upward past them. Inserting 64–128 MiB sparse apertures also breaks fixed-size `FlatPageList` (`VMLogicalPages`) and contiguous `ProcessMgrZone` / `TempMem`. | Keep the Advisor read-only. See C4 for the limited SDK experiment. |
 | **F5** | `9.3` | **In-guest `MPCreateTask` watchdog cannot draw Force Quit UI, catch `MSR[EE]=0`, or unwind mid-Toolbox:** MP tasks cannot call Toolbox/QuickDraw/EventManager, never run on `CpuCount=1` if Blue hangs with `MSR[EE]=0`, and cannot safely inject `ExitToShell` inside Toolbox locks or non-zero IPL. | Monitor first. See Spike 2 for the limits of cooperative cancellation. |
-| **F6** | Parallel | Singleton CPU state, JIT tables, inline and interpreter reservations, OpenPIC and cache invalidation all need review. | Keep SMP independent. See Spike 5 for the measured register-layout blocker. |
+| **F6** | Parallel | Singleton CPU state, JIT tables, inline and interpreter reservations, OpenPIC and cache invalidation all need review. | Keep SMP independent. See Spike 5. The register-layout blocker is fixed in a draft, [#399](https://github.com/khawkins98/SheepStation/pull/399). |
 | **F7** | `9.5` | Period Carbon imports exceed the original API estimate. Static counts alone cannot determine runtime coverage. | Keep period apps in Blue. The fixed budget is retired. Use [Spike 6](#period-app-imports-spike-6-static-half) for context and grow the [native API](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#22-candidate-sheepos-native-api-backlog) from observed needs. |
 | **F8** | `9.6` | **Shared-HFS+ / in-process Multi-Blue corrupts B-trees & violates `AGENTS.md` §3:** Two live Mac OS 9 kernels cannot share a writable HFS+ startup disk; block-level CoW overlays isolate saved files; in-process multi-instancing collides with `NATMEM_OFFSET` / globals. | Use private worker disks. See the 9.6 storage and timing review. |
 | **F9** | `9.3` | **Codebase drift errors (`VMGB_ACCESS_WRITE` & "ATA device 2"):** `VMGB_ACCESS_WRITE` -> `guest_tlb_flat_page_resolve_and_dirty()` is already wired (`vm_guest_buffer.cpp:504-525`, `ppc-execute.cpp:8888-8935`); ATA-3/IDE (`ata-3@20000`) supports only Master (`@0`) and Slave (`@1`), not device 2. | Keep the write audit. Spike 3 separates live media from restore. |
@@ -590,8 +590,15 @@ C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/Sh
   Two other `test-jit` targets fail until they are updated: the golden code file and `ea-wrap`. Speed and a guest boot are **UNMEASURED**, so the spike has not passed.
 - **VERIFIED offline.** A two-CPU build must not boot yet. Compiled `lwarx` never writes the value that the
   interpreter's `stwcx.` compares, so a mixed pair fails even with one CPU running.
-- Four public kernels start a second G4 at physical address 0x100. None documents the state
-  Apple's firmware leaves behind, so any invented value must be labelled.
+- Four public kernels start a second G4 at physical address 0x100. Linux's
+  [chipset notes](https://github.com/torvalds/linux/blob/v6.1/arch/powerpc/include/asm/uninorth.h#L125-L145) say the boot ROM parks that CPU
+  with its exception prefix at 0, and call this a guess from experiments. The rest of its state is not documented,
+  so any invented value must be labelled.
+- A [listing from a real dual G4](https://lists.gnu.org/archive/html/qemu-ppc/2025-02/msg00354.html) has `state`, `soft-reset`, `timebase-enable` and
+  `cpu-interrupt-enable` on its CPU nodes. Its reset lines are 0x71 and 0x72, not 0x5B and 0x5C, so read the line from the device tree.
+- **Clean room.** The maintainer approved one reader for Apple's published `AppleMacRISC2PE` source, which belongs to
+  Mac OS X. The reader wrote a plain description with public sources for most facts. Nobody who writes code has seen the source.
+  It does not say what Mac OS 9 accepts as proof that CPU 1 is alive.
 - **Public reports, not reproduced here.** In 2025 qemu-ppc list posts ([1](https://lists.nongnu.org/archive/html/qemu-ppc/2025-02/msg00456.html),
   [2](https://lists.nongnu.org/archive/html/qemu-ppc/2025-03/msg00370.html), [3](https://lists.nongnu.org/archive/html/qemu-ppc/2025-03/msg00695.html)), patched QEMU finished a DV
   encode in 31 s on two CPUs against 57 s on one, but other programs froze. Agree in advance how much effort a freeze gets.
