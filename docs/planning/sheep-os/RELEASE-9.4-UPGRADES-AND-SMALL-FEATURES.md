@@ -22,7 +22,7 @@ check passes, and the release does not wait for any one of them.
 | Update an app that is already installed | Refused | Update `SheepBatchImage`, keep user files, restart, use it and remove it |
 | Upgrade after editing the Read Me or adding a label | The whole upgrade stops | Keep the edited file and finish the upgrade |
 | Restore a disk backup or snapshot and see the right OS version | A restored disk can show the wrong version | Read the version from the restored disk's own record |
-| Restore after an interrupted install and still start the Mac | The Mac can refuse to start, with its disk intact (**VERIFIED** on synthetic disks) | Interrupt each step, restore, start. Also start a Mac that is already stuck. |
+| Restore a backup or snapshot at any point of an install | Not covered by a test | Interrupt each step, restore and start the Mac |
 | Read why a Mac did not start when its disk is in use | A draft is in [#402](https://github.com/khawkins98/SheepStation/pull/402) | Start a second Mac on one disk. The first keeps running and the message names the cause. |
 | Convert a folder of pictures when a worker is lost | `SheepBatchImage` can stay busy until relaunch | Lose a worker on purpose. The app reports one failed file and carries on. |
 
