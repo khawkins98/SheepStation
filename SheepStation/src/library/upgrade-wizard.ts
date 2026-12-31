@@ -35,12 +35,20 @@ export interface UpgradeWizardPackageGroups {
   otherPackages: UpgradeDiscPackageStatus[];
 }
 
+/** What an install of the current selection would do, checked on the Mac's own disk. */
+export type UpgradePlan =
+  | { state: "checking" }
+  | { state: "ready"; notes: string[] }
+  | { state: "refused"; reason: string };
+
 export interface UpgradeWizardRenderModel {
   vm: Pick<VmProfile, "id" | "name">;
   status: UpgradeDiscStatus;
   step: UpgradeWizardStep;
   selectedPackageIds: ReadonlySet<string>;
   stageGuestTools: boolean;
+  /** Only the select step shows it. */
+  plan?: UpgradePlan;
   installError: string | null;
   installResult: UpgradeInstallResult | null;
 }
@@ -198,8 +206,31 @@ function renderPackageCheckbox(
     </label>`;
 }
 
+function noteList(notes: readonly string[]): string {
+  return `<ul>${notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}</ul>`;
+}
+
+/** The upgrade runs once, so what it would leave out has to be known before Install. */
+export function renderUpgradePlan(plan: UpgradePlan, macName: string): string {
+  if (plan.state === "checking") {
+    return `<p class="ss-text-muted">Checking the disk of ${escapeHtml(macName)}…</p>`;
+  }
+  if (plan.state === "refused") {
+    return `<p class="modal-panel__error" role="alert">${escapeHtml(plan.reason)}</p>
+    <p class="ss-text-muted">To check again, change the selection, or choose Back and then Continue.</p>`;
+  }
+  if (plan.notes.length === 0) {
+    return `<p class="ss-text-muted">The disk of ${escapeHtml(macName)} is checked. Everything you select can be installed.</p>`;
+  }
+  return `
+    <h4>Left out or left as it is</h4>
+    ${noteList(plan.notes)}
+    <p>You can install now and keep them. This disc installs only once, so to get the new versions as well, cancel first. Then start this Mac, move, unlock or unlabel these files in the Finder, shut it down, and open this installer again.</p>`;
+}
+
 export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string {
   const { vm, status, step, selectedPackageIds, stageGuestTools, installError, installResult } = model;
+  const plan = model.plan ?? { state: "checking" };
   const groups = upgradeWizardPackageGroups(status.packages);
   const discVersion = status.guestToolsDiscVersion ?? 17;
   const shaSnippet = status.catalogSha256 ? status.catalogSha256.slice(0, 16) : null;
@@ -329,6 +360,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
         <div class="upgrade-wizard__stage" data-upgrade-step="select">
           <h3 tabindex="-1">Custom Select Packages</h3>
           <p class="ss-text-muted">Choose which verified components to install on <strong>${escapeHtml(vm.name)}</strong>.</p>
+          <div class="upgrade-wizard__card" data-upgrade-plan aria-live="polite">${renderUpgradePlan(plan, vm.name)}</div>
           <div class="upgrade-wizard__packages" role="group" aria-label="Custom select packages">
             ${osCoreHtml}
             ${nativeRustHtml}
@@ -342,7 +374,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
           <button class="btn btn-secondary" data-modal="upgrade-back">Back</button>
           <span class="upgrade-wizard__spacer"></span>
           <button class="btn btn-secondary" data-modal="cancel">Cancel</button>
-          <button class="btn btn-primary" data-modal="upgrade-install">Install</button>
+          <button class="btn btn-primary" data-modal="upgrade-install" ${plan.state === "ready" ? "" : "disabled"}>Install</button>
         </div>`;
       break;
     }
@@ -353,7 +385,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
           <div class="upgrade-wizard__stage" data-upgrade-step="progress">
             <h3 tabindex="-1">Installation Could Not Finish</h3>
             <p class="modal-panel__error" role="alert">${escapeHtml(installError)}</p>
-            <p class="ss-text-muted">Your Mac's system disk and existing files were left safe by crash-recoverable journaling.</p>
+            <p class="ss-text-muted">The disk is not left half upgraded, but the installation may still complete: SheepStation finishes or undoes it the next time you start this Mac or open this installer.</p>
           </div>`;
         stepActions = `
           <div class="modal-panel__actions upgrade-wizard__actions">
@@ -387,9 +419,8 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
       const notesHtml = notes.length > 0
         ? `<div class="upgrade-wizard__card" data-upgrade-notes>
             <h4>Left as they were</h4>
-            <ul>
-              ${notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}
-            </ul>
+            ${noteList(notes)}
+            <p>You can keep using these. The next SheepStation OS upgrade tries again.</p>
           </div>`
         : "";
       stepBody = `
@@ -399,7 +430,9 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
             <div class="upgrade-wizard__hero-copy">
               <span class="upgrade-wizard__eyebrow">Installation Complete</span>
               <h3 tabindex="-1">${escapeHtml(vm.name)} is ready for OS ${releaseHtml}</h3>
-              <p>Start this Mac to see the SheepStation OS ${releaseHtml} boot splash screen.</p>
+              <p>${installResult?.startupPictureInstalled
+                ? `Start this Mac to see the SheepStation OS ${releaseHtml} boot splash screen.`
+                : "Start this Mac to use it. It keeps the startup picture it had."}</p>
             </div>
           </div>
           <div class="upgrade-wizard__card">
@@ -436,6 +469,9 @@ export async function showUpgradeWizardModal(
     selectedPackageIds.add(OS_CORE_PACKAGE_ID);
   }
   let stageGuestTools = false;
+  let plan: UpgradePlan = { state: "checking" };
+  let planRunning = false;
+  let planOutdated = false;
   let installError: string | null = null;
   let installResult: UpgradeInstallResult | null = null;
 
@@ -459,6 +495,46 @@ export async function showUpgradeWizardModal(
           : (store.storageBusyStack[store.storageBusyStack.length - 1] ?? prevBusy ?? null);
       };
 
+      const orderedSelection = () => {
+        const ids = status.packages
+          .map((pkg) => pkg.packageId)
+          .filter((id) => id === OS_CORE_PACKAGE_ID || selectedPackageIds.has(id));
+        return ids.includes(OS_CORE_PACKAGE_ID) ? ids : [OS_CORE_PACKAGE_ID, ...ids];
+      };
+
+      // Only this part of the step changes, so the focus stays where the user put it.
+      const showPlan = (next: UpgradePlan) => {
+        plan = next;
+        if (step !== "select") return;
+        const box = root.querySelector<HTMLElement>("[data-upgrade-plan]");
+        if (box) box.innerHTML = renderUpgradePlan(plan, vm.name);
+        const install = root.querySelector<HTMLButtonElement>('[data-modal="upgrade-install"]');
+        if (install) install.disabled = plan.state !== "ready";
+      };
+
+      // One check at a time: each holds the Mac's storage. A change made meanwhile checks again.
+      const checkPlan = async () => {
+        showPlan({ state: "checking" });
+        planOutdated = true;
+        if (planRunning) return;
+        planRunning = true;
+        let next: UpgradePlan = plan;
+        while (planOutdated) {
+          planOutdated = false;
+          try {
+            const notes = await invokeIpc("preview_bundled_os93_upgrade", {
+              id: vm.id,
+              selectedPackageIds: orderedSelection(),
+            });
+            next = { state: "ready", notes };
+          } catch (err) {
+            next = { state: "refused", reason: errorMessage(err) };
+          }
+        }
+        planRunning = false;
+        showPlan(next);
+      };
+
       const runInstall = async () => {
         step = "progress";
         installError = null;
@@ -471,15 +547,9 @@ export async function showUpgradeWizardModal(
           detail: "Verifying release-pinned SHA-256 catalog and installing selected packages.",
         };
         try {
-          const orderedSelected = status.packages
-            .map((pkg) => pkg.packageId)
-            .filter((id) => id === OS_CORE_PACKAGE_ID || selectedPackageIds.has(id));
-          if (!orderedSelected.includes(OS_CORE_PACKAGE_ID)) {
-            orderedSelected.unshift(OS_CORE_PACKAGE_ID);
-          }
           installResult = await invokeIpc("install_bundled_os93_upgrade", {
             id: vm.id,
-            selectedPackageIds: orderedSelected,
+            selectedPackageIds: orderedSelection(),
             stageGuestTools: Boolean(stageGuestTools && status.guestToolsAvailable),
           });
           const refreshedVms = await store.hooks.loadVms();
@@ -508,6 +578,7 @@ export async function showUpgradeWizardModal(
           step,
           selectedPackageIds,
           stageGuestTools,
+          plan,
           installError,
           installResult,
         });
@@ -522,6 +593,7 @@ export async function showUpgradeWizardModal(
           if (step === "welcome") step = "readme";
           else if (step === "readme") step = "select";
           shell.focus(renderStep());
+          if (step === "select") void checkPlan();
         });
 
         const backBtn = root.querySelector<HTMLButtonElement>('[data-modal="upgrade-back"]');
@@ -532,6 +604,7 @@ export async function showUpgradeWizardModal(
           else if (step === "select") step = "readme";
           else if (step === "progress") step = "select";
           shell.focus(renderStep());
+          if (step === "select") void checkPlan();
         });
 
         for (const checkbox of root.querySelectorAll<HTMLInputElement>("input[data-upgrade-package]")) {
@@ -540,6 +613,7 @@ export async function showUpgradeWizardModal(
             if (!pkgId || pkgId === OS_CORE_PACKAGE_ID) return;
             if (checkbox.checked) selectedPackageIds.add(pkgId);
             else selectedPackageIds.delete(pkgId);
+            void checkPlan();
           });
         }
 
@@ -550,7 +624,7 @@ export async function showUpgradeWizardModal(
 
         const installBtn = root.querySelector<HTMLButtonElement>('[data-modal="upgrade-install"]');
         installBtn?.addEventListener("click", () => {
-          if (shell.isBlocked()) return;
+          if (shell.isBlocked() || plan.state !== "ready") return;
           void runInstall();
         });
 

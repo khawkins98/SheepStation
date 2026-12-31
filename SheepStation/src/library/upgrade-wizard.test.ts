@@ -156,6 +156,7 @@ function makeStatus(over: Partial<UpgradeDiscStatus> = {}): UpgradeDiscStatus {
 interface FakeEl {
   tagName: string;
   id: string;
+  innerHTML: string;
   checked: boolean;
   disabled: boolean;
   dataset: Record<string, string>;
@@ -169,6 +170,7 @@ function makeFakeEl(tagName: string, attrs: Partial<FakeEl> = {}): FakeEl {
   const el: FakeEl = {
     tagName,
     id: attrs.id ?? "",
+    innerHTML: "",
     checked: attrs.checked ?? false,
     disabled: attrs.disabled ?? false,
     dataset: attrs.dataset ?? {},
@@ -178,6 +180,7 @@ function makeFakeEl(tagName: string, attrs: Partial<FakeEl> = {}): FakeEl {
       this.listeners[ev].push(fn);
     },
     click() {
+      if (this.disabled) return;
       for (const fn of this.listeners.click ?? []) fn({});
     },
     change(checked) {
@@ -218,8 +221,88 @@ function parseFakeWizardDom(html: string): {
     if (id) elements.set(`#${id}`, el);
     if (pkg) packages.push(el);
   }
+  const plan = html.match(/data-upgrade-plan[^>]*>([\s\S]*?)<\/div>/);
+  if (plan) {
+    const el = makeFakeEl("DIV");
+    el.innerHTML = plan[1];
+    elements.set("[data-upgrade-plan]", el);
+  }
   return { elements, packages, cancels };
 }
+
+const mountWizard = (
+  drive: (dom: {
+    html: () => string;
+    plan: () => string;
+    installEnabled: () => boolean;
+    click: (selector: string) => void;
+    clickCancel: () => void;
+    changeCheckbox: (selector: string, checked: boolean) => void;
+  }) => Promise<void> | void,
+) => {
+  openModalMock.mockImplementationOnce(async (opts: {
+    id: string;
+    panelClass?: string;
+    cancelValue: string;
+    busy: () => unknown;
+    wire: (shell: unknown) => unknown;
+  }) => {
+    expect(opts.id).toBe("install-os93-upgrade-modal");
+    expect(opts.panelClass).toContain("upgrade-wizard-panel");
+    let parsed = parseFakeWizardDom("");
+    const root = {
+      _html: "",
+      set innerHTML(val: string) {
+        this._html = val;
+        parsed = parseFakeWizardDom(val);
+      },
+      get innerHTML() {
+        return this._html;
+      },
+      querySelector<E>(selector: string): E | null {
+        if (selector === ".upgrade-wizard__readme") return null;
+        return (parsed.elements.get(selector) ?? null) as unknown as E | null;
+      },
+      querySelectorAll<E>(selector: string): E[] {
+        if (selector === '[data-modal="cancel"]') return parsed.cancels as unknown as E[];
+        if (selector === "input[data-upgrade-package]") return parsed.packages as unknown as E[];
+        return [];
+      },
+    };
+    let resolved: string | null = null;
+    let onResolve: (v: string) => void = () => {};
+    const donePromise = new Promise<string>((r) => { onResolve = r; });
+    const shell = {
+      query: (sel: string) => (sel === "[data-upgrade-wizard]" ? root : null),
+      queryAll: () => [],
+      resolveWith: (val: string) => {
+        resolved = val;
+        onResolve(val);
+      },
+      cancel: () => {
+        if (opts.busy()) return;
+        resolved = opts.cancelValue;
+        onResolve(opts.cancelValue);
+      },
+      isBlocked: () => Boolean(opts.busy()),
+      focus: () => {},
+    };
+    opts.wire(shell);
+    await drive({
+      html: () => root.innerHTML,
+      plan: () => parsed.elements.get("[data-upgrade-plan]")?.innerHTML ?? "",
+      installEnabled: () => parsed.elements.get('[data-modal="upgrade-install"]')?.disabled === false,
+      click: (sel: string) => parsed.elements.get(sel)?.click(),
+      clickCancel: () => parsed.cancels[0]?.click(),
+      changeCheckbox: (sel: string, checked: boolean) => {
+        const el = parsed.elements.get(sel);
+        if (!el) throw new Error(`Missing checkbox ${sel}`);
+        el.change(checked);
+      },
+    });
+    return resolved ?? donePromise;
+  });
+};
 
 describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
   beforeEach(() => {
@@ -519,76 +602,6 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     const vm = makeMac();
     const status = makeStatus();
 
-    const mountWizard = (
-      drive: (dom: {
-        html: () => string;
-        click: (selector: string) => void;
-        clickCancel: () => void;
-        changeCheckbox: (selector: string, checked: boolean) => void;
-      }) => Promise<void> | void,
-    ) => {
-      openModalMock.mockImplementationOnce(async (opts: {
-        id: string;
-        panelClass?: string;
-        cancelValue: string;
-        busy: () => unknown;
-        wire: (shell: unknown) => unknown;
-      }) => {
-        expect(opts.id).toBe("install-os93-upgrade-modal");
-        expect(opts.panelClass).toContain("upgrade-wizard-panel");
-        let parsed = parseFakeWizardDom("");
-        const root = {
-          _html: "",
-          set innerHTML(val: string) {
-            this._html = val;
-            parsed = parseFakeWizardDom(val);
-          },
-          get innerHTML() {
-            return this._html;
-          },
-          querySelector<E>(selector: string): E | null {
-            if (selector === ".upgrade-wizard__readme") return null;
-            return (parsed.elements.get(selector) ?? null) as unknown as E | null;
-          },
-          querySelectorAll<E>(selector: string): E[] {
-            if (selector === '[data-modal="cancel"]') return parsed.cancels as unknown as E[];
-            if (selector === "input[data-upgrade-package]") return parsed.packages as unknown as E[];
-            return [];
-          },
-        };
-        let resolved: string | null = null;
-        let onResolve: (v: string) => void = () => {};
-        const donePromise = new Promise<string>((r) => { onResolve = r; });
-        const shell = {
-          query: (sel: string) => (sel === "[data-upgrade-wizard]" ? root : null),
-          queryAll: () => [],
-          resolveWith: (val: string) => {
-            resolved = val;
-            onResolve(val);
-          },
-          cancel: () => {
-            if (opts.busy()) return;
-            resolved = opts.cancelValue;
-            onResolve(opts.cancelValue);
-          },
-          isBlocked: () => Boolean(opts.busy()),
-          focus: () => {},
-        };
-        opts.wire(shell);
-        await drive({
-          html: () => root.innerHTML,
-          click: (sel: string) => parsed.elements.get(sel)?.click(),
-          clickCancel: () => parsed.cancels[0]?.click(),
-          changeCheckbox: (sel: string, checked: boolean) => {
-            const el = parsed.elements.get(sel);
-            if (!el) throw new Error(`Missing checkbox ${sel}`);
-            el.change(checked);
-          },
-        });
-        return resolved ?? donePromise;
-      });
-    };
-
     // 1. Happy path: welcome -> readme -> select (toggle guest tools) -> install -> done -> start
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "install_bundled_os93_upgrade") {
@@ -598,6 +611,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
           newOsVersion: "9.3 Beta 1",
           installedPackages: ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"],
           notes: ["“StartupScreen” in “System Folder” was left as it was <because>."],
+          startupPictureInstalled: false,
           catalogSha256: "a".repeat(64),
           guestToolsStaged: true,
         };
@@ -615,6 +629,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       dom.click('[data-modal="upgrade-next"]');
       expect(dom.html()).toContain('data-upgrade-step="select"');
       dom.changeCheckbox("#upgrade-stage-guest-tools", true);
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
       dom.click('[data-modal="upgrade-install"]');
       await vi.waitFor(() => {
         expect(dom.html()).toContain('data-upgrade-step="done"');
@@ -637,17 +652,20 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(emitMock).toHaveBeenCalledWith("vm-updated", { id: "mac-922" });
 
     // 2. Failure path: displays .modal-panel__error, clears storageBusy, allows Back -> Cancel
-    invokeMock.mockImplementationOnce(async () => {
-      throw new Error("Disk busy during upgrade");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "install_bundled_os93_upgrade") throw new Error("Disk busy during upgrade");
+      return [];
     });
     mountWizard(async (dom) => {
       dom.click('[data-modal="upgrade-next"]');
       dom.click('[data-modal="upgrade-next"]');
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
       dom.click('[data-modal="upgrade-install"]');
       await vi.waitFor(() => {
         expect(dom.html()).toContain("modal-panel__error");
       });
       expect(dom.html()).toContain("Disk busy during upgrade");
+      expect(dom.html()).toContain("the installation may still complete");
       expect(store.storageBusy).toBeNull();
       dom.click('[data-modal="upgrade-back"]');
       expect(dom.html()).toContain('data-upgrade-step="select"');
@@ -656,6 +674,92 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
 
     const failOutcome = await showUpgradeWizardModal(vm, status);
     expect(failOutcome).toBe("cancelled");
+  });
+
+  it("shows what stays as it is before Install, and again when the selection changes", async () => {
+    const both = ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"];
+    const answers: Array<(notes: string[] | Error) => void> = [];
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "preview_bundled_os93_upgrade"
+        ? new Promise((resolve, reject) => {
+          answers.push((result) => (result instanceof Error ? reject(result) : resolve(result)));
+        })
+        : Promise.resolve([]));
+    const asked = () =>
+      invokeMock.mock.calls
+        .filter(([cmd]) => cmd === "preview_bundled_os93_upgrade")
+        .map(([, args]) => (args as { selectedPackageIds: string[] }).selectedPackageIds);
+    const batch = "#upgrade-pkg-org-sheepstation-sheepbatchimage";
+
+    mountWizard(async (dom) => {
+      dom.click('[data-modal="upgrade-next"]');
+      expect(asked()).toEqual([]);
+      dom.click('[data-modal="upgrade-next"]');
+      expect(dom.plan()).toContain("Checking the disk of My Power Mac");
+      expect(dom.installEnabled()).toBe(false);
+      dom.click('[data-modal="upgrade-install"]');
+      expect(dom.html()).toContain('data-upgrade-step="select"');
+
+      // A change during a check waits for it, and the outdated answer is never shown.
+      dom.changeCheckbox(batch, false);
+      dom.changeCheckbox(batch, true);
+      dom.changeCheckbox(batch, false);
+      expect(asked()).toEqual([both]);
+      answers[0](["Outdated."]);
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      expect(dom.plan()).toContain("Checking");
+      expect(asked()).toEqual([both, both.slice(0, 1)]);
+      answers[1](["“StartupScreen” in “System Folder” was left as it was <because>."]);
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
+      expect(dom.plan()).not.toContain("Outdated.");
+      expect(dom.plan()).toContain("“StartupScreen” in “System Folder” was left as it was &lt;because&gt;.");
+      expect(dom.plan()).toContain("installs only once");
+      expect(dom.plan()).not.toContain("—");
+
+      // A refusal says why and keeps Install off.
+      dom.changeCheckbox(batch, true);
+      expect(dom.installEnabled()).toBe(false);
+      await vi.waitFor(() => expect(answers).toHaveLength(3));
+      answers[2](new Error("It needs <Paint> 2.0.0 or later."));
+      await vi.waitFor(() => expect(dom.plan()).toContain('role="alert"'));
+      expect(dom.plan()).toContain("It needs &lt;Paint&gt; 2.0.0 or later.");
+      expect(dom.installEnabled()).toBe(false);
+
+      // Back and Continue checks again.
+      dom.click('[data-modal="upgrade-back"]');
+      dom.click('[data-modal="upgrade-next"]');
+      await vi.waitFor(() => expect(answers).toHaveLength(4));
+      answers[3]([]);
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
+      expect(dom.plan()).toContain("Everything you select can be installed.");
+      dom.clickCancel();
+    });
+    expect(await showUpgradeWizardModal(makeMac(), makeStatus())).toBe("cancelled");
+    expect(invokeMock).not.toHaveBeenCalledWith("install_bundled_os93_upgrade", expect.anything());
+  });
+
+  it("promises the new startup picture only when it was installed", () => {
+    const done = (startupPictureInstalled: boolean) =>
+      renderUpgradeWizardStep({
+        vm: makeMac(),
+        status: makeStatus(),
+        step: "done",
+        selectedPackageIds: new Set(["org.sheepstation.os"]),
+        stageGuestTools: false,
+        installError: null,
+        installResult: {
+          vmId: "mac-922",
+          newOsVersion: "9.3 Beta 1",
+          installedPackages: ["org.sheepstation.os"],
+          notes: [],
+          startupPictureInstalled,
+          catalogSha256: "a".repeat(64),
+          guestToolsStaged: false,
+        },
+      });
+    expect(done(true)).toContain("to see the SheepStation OS 9.3 Beta 1 boot splash screen");
+    expect(done(false)).not.toContain("boot splash screen");
+    expect(done(false)).toContain("It keeps the startup picture it had.");
   });
 
   it("handles remove-upgrade-package action with forward-only confirmation", async () => {
