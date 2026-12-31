@@ -92,15 +92,21 @@ fn now_mac_time() -> u32 {
     unix.saturating_add(MAC_EPOCH_DELTA)
 }
 
-/// Returns `true` only for `/System Folder/StartupScreen` and the two bundled
-/// OS 9.3 desktop wallpapers under `/System Folder/Appearance/Desktop Pictures`
-/// (HFS+ case-folded). All other paths inside `/System Folder` remain strictly forbidden.
+/// Returns `true` only for `/System Folder/StartupScreen`, the two bundled
+/// OS 9.3 desktop wallpapers under `/System Folder/Appearance/Desktop Pictures`,
+/// and `/System Folder/Apple Menu Items/About SheepStation OS 9.3` (HFS+
+/// case-folded). All other paths inside `/System Folder` remain strictly forbidden.
 fn is_allowed_system_folder_payload_segments(segments: &[String]) -> bool {
     if segments.is_empty() || mac_roman::hfsplus_fold_name(&segments[0]) != "system folder" {
         return false;
     }
     if segments.len() == 2 {
         return mac_roman::hfsplus_fold_name(&segments[1]) == "startupscreen";
+    }
+    if segments.len() == 3
+        && mac_roman::hfsplus_fold_name(&segments[1]) == "apple menu items"
+    {
+        return mac_roman::hfsplus_fold_name(&segments[2]) == "about sheepstation os 9.3";
     }
     if segments.len() == 4
         && mac_roman::hfsplus_fold_name(&segments[1]) == "appearance"
@@ -112,9 +118,26 @@ fn is_allowed_system_folder_payload_segments(segments: &[String]) -> bool {
     false
 }
 
+/// Public crate helper checking whether a full install path (e.g.
+/// `"/System Folder/Apple Menu Items/About SheepStation OS 9.3"`) is one of the
+/// explicitly allowlisted OS 9.3 payloads inside `/System Folder`.
+/// Keeps callers such as `package_install` in sync with `validate_install_target_path`
+/// without duplicating the allowlist.
+pub(crate) fn is_allowlisted_system_folder_payload_path(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    let segments: Vec<String> = path[1..].split('/').map(str::to_string).collect();
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    is_allowed_system_folder_payload_segments(&segments)
+}
+
 /// Validates and splits an HFS+ destination path like `"/Applications (Mac OS 9)/SheepCount"`.
 /// Refuses protected Apple system folders and special volume metadata files, except
-/// `/System Folder/StartupScreen` and the two allowlisted OS 9.3 Desktop Pictures.
+/// `/System Folder/StartupScreen`, the two allowlisted OS 9.3 Desktop Pictures,
+/// and `/System Folder/Apple Menu Items/About SheepStation OS 9.3`.
 pub fn validate_install_target_path(path: &str) -> Result<Vec<String>, String> {
     if !path.starts_with('/') {
         return Err(format!(
@@ -1808,7 +1831,16 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
 }
 
 
+#[cfg(test)]
 fn find_classic_resource(fork: &[u8], target_type: [u8; 4], target_id: i16) -> Result<Option<Vec<u8>>, String> {
+    Ok(find_all_classic_resources(fork, target_type)?
+        .into_iter()
+        .find(|(rid, _)| *rid == target_id)
+        .map(|(_, data)| data))
+}
+
+fn find_all_classic_resources(fork: &[u8], target_type: [u8; 4]) -> Result<Vec<(i16, Vec<u8>)>, String> {
+    const MAX_MATCHING_RESOURCES: usize = 2048;
     if fork.len() < 16 {
         return Err("resource fork shorter than its header".into());
     }
@@ -1832,6 +1864,7 @@ fn find_classic_resource(fork: &[u8], target_type: [u8; 4], target_id: i16) -> R
     if 2 + 8 * count > types.len() {
         return Err("resource type list count exceeds map bounds".into());
     }
+    let mut out = Vec::new();
     for k in 0..count {
         let off = 2 + 8 * k;
         if types[off..off + 4] != target_type {
@@ -1839,15 +1872,15 @@ fn find_classic_resource(fork: &[u8], target_type: [u8; 4], target_id: i16) -> R
         }
         let n = be16(types, off + 4)? as usize;
         let ref_off = be16(types, off + 6)? as usize;
+        if n.saturating_add(1) > MAX_MATCHING_RESOURCES {
+            return Err("resource reference count exceeds safety bound".into());
+        }
         for j in 0..=n {
             let roff = ref_off + 12 * j;
             if roff + 12 > types.len() {
                 return Err("resource reference list truncated".into());
             }
             let rid = i16::from_be_bytes([types[roff], types[roff + 1]]);
-            if rid != target_id {
-                continue;
-            }
             let attrs = be32(types, roff + 4)?;
             let at = doff + (attrs & 0x00FF_FFFF) as usize;
             if at + 4 > doff + dlen {
@@ -1857,14 +1890,14 @@ fn find_classic_resource(fork: &[u8], target_type: [u8; 4], target_id: i16) -> R
             if at.checked_add(4 + length).is_none_or(|e| e > doff + dlen) {
                 return Err("resource data payload exceeds data area".into());
             }
-            return Ok(Some(fork[at + 4..at + 4 + length].to_vec()));
+            out.push((rid, fork[at + 4..at + 4 + length].to_vec()));
         }
     }
-    Ok(None)
+    Ok(out)
 }
 
 fn parse_coln_desktop_pattern_name(coln: &[u8]) -> Result<Option<String>, String> {
-    if coln.len() < 16 {
+    if coln.len() < 12 {
         return Err("'coln' resource too short".into());
     }
     let version = be32(coln, 0)?;
@@ -1872,6 +1905,14 @@ fn parse_coln_desktop_pattern_name(coln: &[u8]) -> Result<Option<String>, String
         return Err(format!("unexpected 'coln' version 0x{version:08x}"));
     }
     let count = be32(coln, 8)? as usize;
+    // Empty Mac OS 9 Collection Manager 'coln' resources (observed in real 9.2.2
+    // Mac OS Preferences) omit the trailing data-length word and are exactly 12 bytes.
+    if count == 0 && coln.len() == 12 {
+        return Ok(None);
+    }
+    if coln.len() < 16 {
+        return Err("'coln' resource too short".into());
+    }
     if count > 1024 {
         return Err("'coln' item count exceeds safety bound".into());
     }
@@ -2190,12 +2231,23 @@ pub fn apply_default_desktop_wallpaper_if_untouched(
         (ps, pc, vol, vh, alloc_bytes, cat_bytes, items, mac_os_prefs_rsrc)
     };
 
+    // Mac OS 9 assigns a dynamic UniqueID to the 'coln' collection containing 'dtpn'
+    // (e.g., 27733 on the reference image vs 5631 on a fresh 9.2.2 install), so scan
+    // every 'coln' resource and require exactly one 'dtpn' matching "Mac OS Default".
     if let Some(rsrc_bytes) = mac_os_prefs_rsrc {
-        let Ok(Some(coln)) = find_classic_resource(&rsrc_bytes, *b"coln", 27733) else {
+        let Ok(colns) = find_all_classic_resources(&rsrc_bytes, *b"coln") else {
             return Ok(false);
         };
-        match parse_coln_desktop_pattern_name(&coln) {
-            Ok(Some(name)) if name == "Mac OS Default" => {}
+        let mut dtpn_names = Vec::new();
+        for (_rid, coln) in &colns {
+            match parse_coln_desktop_pattern_name(coln) {
+                Ok(Some(name)) => dtpn_names.push(name),
+                Ok(None) => {}
+                Err(_) => return Ok(false),
+            }
+        }
+        match dtpn_names.as_slice() {
+            [name] if name == "Mac OS Default" => {}
             _ => return Ok(false),
         }
     }
@@ -2438,21 +2490,23 @@ pub mod test_support {
         );
 
         let r_root = cat_folder_rec(2, 1, "MacHD", 2);
-        let r_sys = cat_folder_rec(10, 2, "System Folder", 2);
+        let r_sys = cat_folder_rec(10, 2, "System Folder", 3);
         let r_appearance = cat_folder_rec(11, 10, "Appearance", 1);
+        let r_ami = cat_folder_rec(14, 10, "Apple Menu Items", 0);
         let r_prefs = cat_folder_rec(12, 10, "Preferences", 0);
         let r_dp = cat_folder_rec(13, 11, "Desktop Pictures", 0);
         let r_apps = cat_folder_rec(20, 2, "Applications (Mac OS 9)", 0);
         // Sorted by (parent, folded_name):
         // (1, "MacHD"), (2, "Applications (Mac OS 9)"), (2, "System Folder"),
-        // (10, "Appearance"), (10, "Preferences"), (11, "Desktop Pictures")
+        // (10, "Appearance"), (10, "Apple Menu Items"), (10, "Preferences"),
+        // (11, "Desktop Pictures")
         let cat_n1 = build_node(
             cat_node_size,
             0,
             0,
             BT_NODE_LEAF,
             1,
-            &[r_root, r_apps, r_sys, r_appearance, r_prefs, r_dp],
+            &[r_root, r_apps, r_sys, r_appearance, r_ami, r_prefs, r_dp],
         );
 
         let cat_base = base + 4 * bs;
@@ -3248,5 +3302,145 @@ mod tests {
         )
         .unwrap()
         .is_none());
+    }
+
+    #[test]
+    fn apple_menu_about_os93_allowlist_is_exact_and_rejects_neighbors() {
+        let dir = crate::test_support::TempDir::new("ss-hfsplus-about-os93");
+        let img = dir.path().join("sys.dsk");
+        test_support::write_synthetic_hfsplus_system_image(&img);
+
+        for bad in [
+            "/System Folder/Apple Menu Items/Other",
+            "/System Folder/Apple Menu Items/About SheepStation OS 9.3/sub",
+            "/System Folder/Apple Menu Items/About This Computer",
+        ] {
+            assert!(validate_install_target_path(bad).is_err(), "{bad} must fail");
+        }
+        assert!(ensure_folder(&img, "/System Folder/Apple Menu Items").is_err());
+
+        let good = "/System Folder/Apple Menu Items/About SheepStation OS 9.3";
+        let payload = b"About SheepStation OS 9.3\r";
+        let res = install_file(
+            &img,
+            &HfsPlusFileSpec {
+                install_path: good,
+                data_fork: payload,
+                resource_fork: b"",
+                file_type: *b"TEXT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(res.data_fork_bytes, payload.len() as u64);
+        remove_file(
+            &img,
+            &HfsPlusExpectedRemoval {
+                install_path: good.into(),
+                expected_data_sha256: sha256_hex(payload),
+                expected_resource_sha256: sha256_hex(b""),
+                expected_file_type: *b"TEXT",
+                expected_file_creator: *b"ttxt",
+                expected_fd_flags: 0,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn dynamic_coln_ids_apply_only_for_single_mac_os_default_dtpn() {
+        let dir = crate::test_support::TempDir::new("ss-hfsplus-coln-dynamic");
+
+        let setup_base = |name: &str| {
+            let img = dir.path().join(name);
+            test_support::write_synthetic_hfsplus_system_image(&img);
+            install_file(
+                &img,
+                &HfsPlusFileSpec {
+                    install_path: "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+                    data_fork: b"\xff\xd8\xff\xe0test-jpeg",
+                    resource_fork: b"",
+                    file_type: *b"JPEG",
+                    file_creator: *b"apcp",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+            img
+        };
+
+        let build_non_dtpn_coln = || {
+            let mut coln = vec![0u8; 20];
+            put_be32(&mut coln, 0, 0x0001_0000);
+            put_be32(&mut coln, 8, 0);
+            put_be32(&mut coln, 12, 4);
+            coln
+        };
+
+        // 1. Dynamic ID 5631 (observed on fresh Mac OS 9.2.2) + 12-byte empty coln + unrelated coln succeeds.
+        let mut empty_coln_12 = vec![0u8; 12];
+        put_be32(&mut empty_coln_12, 0, 0x0001_0000);
+        put_be32(&mut empty_coln_12, 8, 0);
+        let img_ok = setup_base("coln-5631.dsk");
+        let mop_ok = build_classic_resource_fork(&[
+            (*b"coln", 11349, empty_coln_12),
+            (*b"coln", 5376, build_non_dtpn_coln()),
+            (*b"coln", 5631, build_test_coln_27733("Mac OS Default")),
+        ])
+        .unwrap();
+        write_pref_file_for_test(&img_ok, "Mac OS Preferences", b"", &mop_ok, *b"pref", *b"MACS");
+        assert!(apply_default_desktop_wallpaper_if_untouched(
+            &img_ok,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap());
+        let mut r = FileDiskReader::open(&img_ok).unwrap();
+        let (ps, pc) = locate_hfsplus_partition(&mut r).unwrap();
+        let mut v = HfsPlusVolume::open(&mut r, ps, pc, true).unwrap();
+        assert!(find_hfsplus_file_folded(
+            &mut v,
+            &mut r,
+            "/System Folder/Preferences/Desktop Pictures Prefs",
+        )
+        .unwrap()
+        .is_some());
+
+        // 2. Dynamic ID 5631 with non-default pattern fails closed.
+        let img_custom = setup_base("coln-5631-custom.dsk");
+        let mop_custom = build_classic_resource_fork(&[
+            (*b"coln", 5631, build_test_coln_27733("Periwinkle")),
+        ])
+        .unwrap();
+        write_pref_file_for_test(&img_custom, "Mac OS Preferences", b"", &mop_custom, *b"pref", *b"MACS");
+        assert!(!apply_default_desktop_wallpaper_if_untouched(
+            &img_custom,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap());
+
+        // 3. Zero 'dtpn' entries fails closed.
+        let img_zero = setup_base("coln-zero.dsk");
+        let mop_zero = build_classic_resource_fork(&[(*b"coln", 5376, build_non_dtpn_coln())]).unwrap();
+        write_pref_file_for_test(&img_zero, "Mac OS Preferences", b"", &mop_zero, *b"pref", *b"MACS");
+        assert!(!apply_default_desktop_wallpaper_if_untouched(
+            &img_zero,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap());
+
+        // 4. Two 'dtpn' entries (ambiguous) fails closed.
+        let img_two = setup_base("coln-two.dsk");
+        let mop_two = build_classic_resource_fork(&[
+            (*b"coln", 5631, build_test_coln_27733("Mac OS Default")),
+            (*b"coln", 27733, build_test_coln_27733("Mac OS Default")),
+        ])
+        .unwrap();
+        write_pref_file_for_test(&img_two, "Mac OS Preferences", b"", &mop_two, *b"pref", *b"MACS");
+        assert!(!apply_default_desktop_wallpaper_if_untouched(
+            &img_two,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap());
     }
 }
