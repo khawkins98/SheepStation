@@ -1,6 +1,6 @@
 # Optimization status for release review
 
-**1.0 recommendation, reviewed 2026-12-31 (`6dcf01a87`).** For `v1.0.0-rc.5` (in preparation, zero benchmark sweeps), all three remaining opt-in switches stay off and zero JIT or Metal opt-in defaults changed since `45fe11a0f`. Keep the three remaining opt-in switches off
+**1.0 recommendation, reviewed 2026-12-31 (`ce1bbc893`).** For `v1.0.0-rc.5` (zero benchmark sweeps), all three remaining opt-in switches stay off and zero JIT or Metal opt-in defaults changed since `45fe11a0f`. Keep the three remaining opt-in switches off
 (`NS_XLATE_CROSS_PAGE_CCMP`, `NS_M18_RAGE128PS_3D_ASYNC`, and
 `NS_M18_RAGE128PS_3D_ASYNC_CHAIN`). After 2026-12-26, `NS_JIT_CHAIN_VENEER` (`#300`),
 `NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT` (`#313`), and (within opt-in Hosted OpenGL Preview)
@@ -24,7 +24,7 @@ covers the wider set of controls. [Published benchmarks](../BENCHMARKS.md) have 
 
 ## Opt-in decisions
 
-All rows below were assessed on **2026-12-25** (Metal rows unchanged since 2026-12-20) and confirmed still off on **2026-12-30** (`449576187`; unchanged since `45fe11a0f`).
+All rows below were assessed on **2026-12-25** (Metal rows unchanged since 2026-12-20) and confirmed still off on **2026-12-31** (`ce1bbc893`; unchanged since `45fe11a0f`).
 Use one switch at a time unless testing an interaction. For each of these three switches,
 unset it and restart to restore the current default.
 
