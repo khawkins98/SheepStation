@@ -95,7 +95,7 @@ SRCS = ../main.cpp main_unix.cpp ati_pm4_runtime.cpp newworld_bus_wiring.cpp mac
     nvram_native_wire.cpp nvram_launch_owner.cpp ../machine/nvram_firmware_format.cpp \
     ../machine/nvram_image.cpp ../machine/nvram_micron_flash.cpp ../machine/nvram_firmware_transaction.cpp \
     ../machine/dev_cuda.cpp ../machine/dev_pmu.cpp ../machine/dev_keylargo_gpio.cpp ../machine/host_battery.cpp ../machine/adb_stub.cpp ../machine/dev_openpic.cpp \
-    ../machine/newworld_machine.cpp \
+    ../machine/newworld_machine.cpp ata_image_open.cpp \
     ../machine/dev_ata.cpp \
     ../machine/dev_atapi.cpp \
     ../machine/dev_dbdma.cpp \

@@ -29,6 +29,7 @@
 #include "sysdeps.h"
 #include "ofci_claim_epoch_observer.h"
 #include "nk_integrity_observer.h"
+#include "ata_image_open.h"
 #include "ns_ram_handoff.h"
 #include "ns_ram_producer.h"
 #include "vm_shadow_map.h"
@@ -4064,18 +4065,6 @@ static void ns_newworld_configure_core(bool sr_timer_on, bool hle_bridge)
 		PmuRegisterDiagInstance(&newworld_machine.pmu());
 }
 
-extern "C" void NSSetFatalExitCode(int code);
-
-/* Another open holds the one-writer lock on an ATA image; dev_ata has already printed which file
- * and what to do. Stop here. Booting on with an empty drive would show a Mac with no disk and hide
- * the reason. Exit 70 is the code the app reports as a deliberate stop; the default 0 would look
- * like a normal shutdown to it and to every harness. */
-static void ata_image_in_use_quit(void)
-{
-	NSSetFatalExitCode(70);
-	QuitEmulator();
-}
-
 static void ns_newworld_configure_storage(bool shared_atapi_requested,
 	                                      bool shared_atapi_slave,
 	                                      bool shared_atapi_zip,
@@ -6062,8 +6051,7 @@ void ns_newworld_bringup_bus(bool display_device_on,
 				        img);
 				img = NULL;
 			} else if (img && img[0]) {
-				bool in_use = false;
-				if (newworld_machine.OpenAtaBackend(img, &in_use)) {
+				if (AtaImageOpenOrQuit(newworld_machine, ATA_DRIVE_MASTER, img)) {
 					const NewWorldBackendInfo info =
 					    newworld_machine.AtaBackendInfo();
 					fprintf(stderr, "[ATA] backend: %s (%llu sectors, %s)\n", img,
@@ -6117,8 +6105,6 @@ void ns_newworld_bringup_bus(bool display_device_on,
 							}
 						}
 					}
-				} else if (in_use) {
-					ata_image_in_use_quit();
 				} else {
 					fprintf(stderr, "[ATA] WARNING: cannot open image '%s' - "
 					        "device present but backend empty (IDENTIFY/READ abort)\n", img);
@@ -6169,15 +6155,12 @@ void ns_newworld_bringup_bus(bool display_device_on,
 			}
 			const char *slave_img = getenv(ATA_ENV_SLAVE_IMAGE);
 			if (slave_img && slave_img[0]) {
-				bool in_use = false;
-				if (newworld_machine.OpenAtaSlaveBackend(slave_img, &in_use)) {
+				if (AtaImageOpenOrQuit(newworld_machine, ATA_DRIVE_SLAVE, slave_img)) {
 					const NewWorldBackendInfo info =
 					    newworld_machine.AtaSlaveBackendInfo();
 					fprintf(stderr, "[ATA] slave backend: %s (%llu sectors, %s)\n", slave_img,
 					        (unsigned long long)info.unit_count,
 					        info.read_only ? "read-only" : "read-write");
-				} else if (in_use) {
-					ata_image_in_use_quit();
 				} else {
 					fprintf(stderr, "[ATA] WARNING: cannot open slave image '%s' - "
 					        "device 1 remains absent\n", slave_img);

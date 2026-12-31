@@ -575,6 +575,10 @@ test_ppc_memory_realm: tests/test_ppc_memory_realm.cpp ../include/ppc_memory_rea
 test_host_subpage_alias: tests/test_host_subpage_alias.cpp ../include/host_subpage_alias.h ../include/vm_irp_aperture.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ tests/test_host_subpage_alias.cpp
 
+# ata_image_open.cpp asks the I/O Registry whether macOS has a busy image attached.
+ifeq ($(shell uname -s),Darwin)
+DISK_HOLDER_LIBS = -framework IOKit -framework CoreFoundation
+endif
 test_newworld_machine: tests/test_newworld_machine.cpp newworld_machine.cpp \
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
                        dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
@@ -583,8 +587,9 @@ test_newworld_machine: tests/test_newworld_machine.cpp newworld_machine.cpp \
 	                   dev_display.cpp \
                        dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
                        event_sched.cpp mmio_bus.cpp \
+                       ../Unix/ata_image_open.cpp ../include/ata_image_open.h \
                        ../include/newworld_machine.h ../include/native_pointer_trace.h
-	$(call link_with_deps,,tests/test_newworld_machine.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp)
+	$(call link_with_deps,,tests/test_newworld_machine.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp ../Unix/ata_image_open.cpp,$(DISK_HOLDER_LIBS))
 
 test_newworld_device_save_restore: tests/test_newworld_device_save_restore.cpp newworld_machine.cpp \
                        virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \

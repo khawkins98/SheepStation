@@ -2,6 +2,9 @@
 #include <unistd.h>
 #include <string>
 
+#include <errno.h>
+#include <sys/wait.h>
+#include "ata_image_open.h"
 #include "newworld_machine.h"
 #include "../../include/native_pointer_trace.h"
 #include "event_sched.h"
@@ -1480,8 +1483,150 @@ static void test_mmio_registration(NewWorldMachine &machine)
 	assert(fake_pic_reads == 1);
 }
 
+// --- AtaImageOpenOrQuit: the stop itself. Each open runs in a child process, so its exit code is
+// the real one: the two functions below stand in for the engine's teardown and exit.
+static int fatal_exit_code = 0;
+extern "C" void NSSetFatalExitCode(int code) { fatal_exit_code = code; }
+void QuitEmulator(void) { fflush(NULL); _exit(fatal_exit_code); }
+
+static const int kOpened = 100, kNotOpened = 101;  // the function returned true / false
+
+static int open_or_quit(const char *master, const char *slave, std::string *log)
+{
+	FILE *out = tmpfile();
+	assert(out);
+	fflush(NULL);
+	const pid_t pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		dup2(fileno(out), STDERR_FILENO);
+		NewWorldMachine machine;
+		bool ok = !master || AtaImageOpenOrQuit(machine, ATA_DRIVE_MASTER, master);
+		if (ok && slave) ok = AtaImageOpenOrQuit(machine, ATA_DRIVE_SLAVE, slave);
+		_exit(ok ? kOpened : kNotOpened);
+	}
+	int status = 0;
+	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+	rewind(out);
+	char buf[2048];
+	const size_t n = fread(buf, 1, sizeof(buf), out);
+	fclose(out);
+	log->assign(buf, n);
+	return WEXITSTATUS(status);
+}
+
+static bool refused(const char *path, const char *holder)
+{
+	std::string log;
+	for (int slave = 0; slave < 2; slave++) {
+		if (open_or_quit(slave ? NULL : path, slave ? path : NULL, &log) != 70) return false;
+		if (log.compare(0, 13, "[ATA] IN-USE:") != 0 || log.find('\n') != log.size() - 1 ||
+		    log.find(std::string(" holder=") + holder + " ") == std::string::npos ||
+		    log.find(path) == std::string::npos)
+			return false;
+	}
+	return true;
+}
+
+// Some other program (Perl) locks the image for writing until `*in` closes.
+static pid_t lock_in_perl(const char *path, int *in)
+{
+	int to[2], from[2];
+	assert(pipe(to) == 0 && pipe(from) == 0);
+	const pid_t pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		dup2(to[0], 0); dup2(from[1], 1);
+		close(to[0]); close(to[1]); close(from[0]); close(from[1]);
+		execl("/usr/bin/perl", "perl", "-e",
+		      "open(F,'+<',$ARGV[0]) or exit 1; flock(F,2) or exit 1; $|=1; print 'x'; <STDIN>;",
+		      path, (char *)NULL);
+		_exit(127);
+	}
+	close(to[0]); close(from[1]);
+	char c = 0;
+	const bool ready = read(from[0], &c, 1) == 1;
+	close(from[0]);
+	*in = to[1];
+	return ready ? pid : -1;
+}
+
+static std::string first_device(const std::string &command)
+{
+	FILE *p = popen((command + " 2>/dev/null").c_str(), "r");
+	assert(p);
+	char line[512];
+	std::string dev;
+	while (fgets(line, sizeof(line), p))
+		if (dev.empty() && !strncmp(line, "/dev/", 5)) dev.assign(line, strcspn(line, " \t\n"));
+	pclose(p);
+	return dev;
+}
+
+static void test_ata_image_open_or_quit()
+{
+	char a[] = "/tmp/test_nwm_open_a_XXXXXX", b[] = "/tmp/test_nwm_open_b_XXXXXX";
+	make_image(a, 1024 * 1024);
+	make_image(b, 1024 * 1024);
+	std::string log;
+	assert(open_or_quit(a, b, &log) == kOpened && log.empty());
+	// Only a busy image stops the engine. A missing one keeps today's warning in the caller.
+	assert(open_or_quit("/nonexistent/disk.dsk", NULL, &log) == kNotOpened && log.empty());
+	assert(open_or_quit(NULL, "/nonexistent/disk.dsk", &log) == kNotOpened && log.empty());
+
+#ifdef __APPLE__
+	const char *mac = "mac", *self = "self";
+#else
+	const char *mac = "unknown", *self = "unknown";  // there is no holder lookup off macOS
+#endif
+	{
+		NewWorldMachine other_mac;  // this process: same program, another pid than the child
+		assert(other_mac.OpenAtaBackend(a));
+		assert(refused(a, mac));
+		other_mac.StopStorage();
+	}
+	assert(open_or_quit(a, a, &log) == 70 && log.find(std::string("holder=") + self) != std::string::npos);
+
+	int in = -1;
+	const pid_t perl = lock_in_perl(a, &in);
+	if (perl > 0) {
+		assert(refused(a, "unknown"));
+		// An engine that only reads the image is not what holds it, so it must not be blamed.
+		const int reader = open(a, O_RDONLY);
+		assert(reader >= 0 && refused(a, "unknown"));
+		close(reader);
+	} else {
+		puts("test_newworld_machine: image held by another program UNMEASURED (no perl)");
+	}
+	close(in);
+	while (waitpid(-1, NULL, 0) > 0) {}
+	assert(open_or_quit(a, NULL, &log) == kOpened);
+
+#ifdef __APPLE__
+	// Both ways macOS attaches an image, read-only and without mounting a volume.
+	const std::string attach[] = {
+		std::string("/usr/bin/hdiutil attach -readonly -nomount -imagekey diskimage-class=CRawDiskImage ") + a,
+		std::string("/usr/sbin/diskutil image attach --readOnly --noMount ") + a,
+	};
+	for (const std::string &command : attach) {
+		const std::string dev = first_device(command);
+		if (dev.empty()) {
+			printf("test_newworld_machine: UNMEASURED, could not attach: %s\n", command.c_str());
+			continue;
+		}
+		const bool ok = refused(a, "macos");
+		first_device("/usr/bin/hdiutil detach " + dev);
+		assert(ok);
+	}
+	assert(open_or_quit(a, NULL, &log) == kOpened);
+#endif
+	unlink(a);
+	unlink(b);
+}
+
 int main()
 {
+	test_ata_image_open_or_quit();
 	NewWorldMachine machine;
 	unsigned hook_count = 0;
 	EventScheduler scheduler;

@@ -538,8 +538,9 @@ extern void AtaErrReceiptResetForTest(void);
 // File-backed backend (prod).  Opens `path` read-write (falls back to read-only),
 // caches a raw fd, derives total_sectors from the file size.  Returns 0 on success
 // and fills *out; -1 on failure.  A read-write open also takes an exclusive flock(2):
-// if another open holds the image it returns ATA_BACKEND_IN_USE after printing what to
-// do, and never falls back to read-only.  Uses pread/pwrite (no stdio, no malloc on the bus
+// if another open holds the image it returns ATA_BACKEND_IN_USE and prints nothing (the
+// caller, AtaImageOpenOrQuit, says who), and it never falls back to read-only.
+// Uses pread/pwrite (no stdio, no malloc on the bus
 // path).  The unit test does NOT use this — it backs the device with an in-memory
 // buffer — so the transport is proven with no file I/O.
 #define ATA_BACKEND_IN_USE (-2)

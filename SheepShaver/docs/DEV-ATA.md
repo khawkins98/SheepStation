@@ -86,7 +86,7 @@ it until the backend closes. Guest Restart does not close the backend, so the lo
 
 | Case | Result |
 |---|---|
-| Another process holds the image (another Mac, a Finder mount, `hmount`) | `[ATA] IN-USE:` names the file and what to do, then the engine exits with code 70. This applies to the master and the slave image. |
+| Something else is using the image | `[ATA] IN-USE: holder=...` names the file and what to do, then the engine exits with code 70. This applies to the master and the slave image. There is no retry. |
 | The image is read-only to this user | Opens read-only without a lock. Several readers can share it. |
 | The volume does not support locks | One `[ATA] NOTE:` line, then the image opens unprotected. |
 | The engine exits, crashes, or is killed | The lock ends with the process. Descriptors are `O_CLOEXEC`, so helper programs cannot keep it. |
@@ -95,6 +95,17 @@ The lock is advisory. It does not stop a plain `open()`, `cp`, or `cp -c`, and s
 that. While a Mac runs, macOS refuses to mount its image. While an image is mounted, even
 read-only, a Mac that needs it does not start. USB storage and Zip images (`usb_mass_storage.cpp`,
 `dev_atapi.cpp`) do not take this lock.
+
+`holder` says what is using the image, as far as the engine can tell (`src/Unix/ata_image_open.cpp`):
+
+| `holder` | Meaning | How the engine knows |
+|---|---|---|
+| `mac` | Another Mac is using it | Another process of this same program has the file open for writing |
+| `macos` | macOS has it mounted or attached | The I/O Registry lists the file as an attached disk image |
+| `self` | It is this Mac's other disk | This process already has the file open for writing |
+| `unknown` | Another program, or the engine cannot see which | None of the above. Always the answer on Linux |
+
+SheepStation reads this word to choose its message (`SheepStation/core/src/boot_admission.rs`).
 
 ## Gating / wiring status
 
@@ -121,6 +132,8 @@ ATAPI packet commands and Multiword DMA (`#2524`).
 
 `make test_ata_image_lock` covers the one-writer lock: a second writer, readers, a volume without
 locks, an interrupted call, a rejected image, helper processes, and an `O_EXLOCK` holder.
+`make test_newworld_machine` covers the stop: the message, the exit code, and each `holder`,
+including both ways macOS attaches an image.
 
 ## ATA driver overlay ([#70](https://github.com/khawkins98/SheepStation/issues/70))
 

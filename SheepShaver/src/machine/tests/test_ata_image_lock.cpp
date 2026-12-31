@@ -122,10 +122,7 @@ static void test_second_writer_is_refused()
 	CHECK(open_logged(img.path, &first, &log) == 0);
 	CHECK(log.empty());                       // the ordinary case adds no output
 	CHECK(open_logged(img.path, &second, &log) == ATA_BACKEND_IN_USE);
-	CHECK(lines(log) == 1);
-	CHECK(log.find(img.path) != std::string::npos);
-	CHECK(log.find("already has it open") != std::string::npos);
-	CHECK(log.find("Shut down the other Mac") != std::string::npos);
+	CHECK(log.empty());                       // the message belongs to AtaImageOpenOrQuit
 	CHECK(!other_process_can_write(img.path));
 	CHECK(write_and_read_back(&first, 0xA5)); // the first Mac is not disturbed
 	AtaBackendCloseFile(&first);

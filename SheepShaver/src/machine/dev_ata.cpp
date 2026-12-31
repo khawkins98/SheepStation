@@ -2911,12 +2911,7 @@ static bool lock_writable_image(int fd, const char *path)
 	int rc;
 	do rc = flock(fd, LOCK_EX | LOCK_NB); while (rc != 0 && errno == EINTR);
 	if (rc == 0) return true;
-	if (errno == EWOULDBLOCK) {
-		fprintf(stderr, "[ATA] IN-USE: cannot open disk image '%s' for writing: another Mac or "
-		        "program already has it open. Shut down the other Mac, or eject the image in the "
-		        "Finder, then start this Mac again.\n", path);
-		return false;
-	}
+	if (errno == EWOULDBLOCK) return false;
 	fprintf(stderr, "[ATA] NOTE: the volume holding '%s' does not support file locks (errno=%d); "
 	        "nothing stops a second Mac from opening this image\n", path, errno);
 	return true;
