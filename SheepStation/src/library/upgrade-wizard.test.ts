@@ -610,7 +610,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
           vmId: "mac-922",
           newOsVersion: "9.3 Beta 1",
           installedPackages: ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"],
-          notes: ["“StartupScreen” in “System Folder” was left as it was <because>."],
+          notes: ["“StartupScreen” in “System Folder” stays as it is <because>."],
           startupPictureInstalled: false,
           catalogSha256: "a".repeat(64),
           guestToolsStaged: true,
@@ -638,7 +638,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       expect(dom.html()).toContain("OS 9.3 Core");
       expect(dom.html()).toContain("SheepBatchImage (Native Rust)");
       expect(dom.html()).toContain("Guest Tools 16");
-      expect(dom.html()).toContain("“StartupScreen” in “System Folder” was left as it was &lt;because&gt;.");
+      expect(dom.html()).toContain("“StartupScreen” in “System Folder” stays as it is &lt;because&gt;.");
       dom.click('[data-modal="upgrade-start"]');
     });
 
@@ -709,10 +709,10 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       await vi.waitFor(() => expect(answers).toHaveLength(2));
       expect(dom.plan()).toContain("Checking");
       expect(asked()).toEqual([both, both.slice(0, 1)]);
-      answers[1](["“StartupScreen” in “System Folder” was left as it was <because>."]);
+      answers[1](["“StartupScreen” in “System Folder” stays as it is <because>."]);
       await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
       expect(dom.plan()).not.toContain("Outdated.");
-      expect(dom.plan()).toContain("“StartupScreen” in “System Folder” was left as it was &lt;because&gt;.");
+      expect(dom.plan()).toContain("“StartupScreen” in “System Folder” stays as it is &lt;because&gt;.");
       expect(dom.plan()).toContain("installs only once");
       expect(dom.plan()).not.toContain("—");
 

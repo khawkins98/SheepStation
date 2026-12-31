@@ -93,8 +93,8 @@ pub(crate) fn plan_upgrade<'a>(
             let kept: Vec<_> = obstacles.iter().map(|(path, why)| os_file_note(path, why)).collect();
             if planned.records.is_empty() {
                 return Err(format!(
-                    "{} {} was not installed, because none of its files could be. {}",
-                    package_title(entry), entry.version, kept.join(" ")
+                    "{} cannot be installed, because none of its files can be. {}",
+                    package_title(entry), kept.join(" ")
                 ));
             }
             notes.extend(kept.into_iter().map(|note| (&*entry.package_id, note)));
@@ -270,7 +270,7 @@ fn drop_apps_without_their_dependencies<'a>(
             notes.push((
                 &entry.package_id,
                 format!(
-                    "{}, because it needs a newer version of an app that was left as it was.",
+                    "{}, because it needs a newer version of an app that stays as it is.",
                     app_outcome(entry, installed.get(&entry.package_id))
                 ),
             ));
@@ -278,8 +278,8 @@ fn drop_apps_without_their_dependencies<'a>(
             let why: Vec<_> =
                 notes.iter().filter(|(id, _)| *id == dep.package_id).map(|(_, note)| &**note).collect();
             return Err(format!(
-                "{} was not installed and nothing was changed, because it needs {} {} or later. \
-                 {} Move, unlock or unlabel that file in the Finder and try again.",
+                "{} cannot be installed, because it needs {} {} or later. {} Nothing was changed. \
+                 Move, unlock or unlabel that file in the Finder and try again.",
                 package_title(entry),
                 app_title(&dep.package_id),
                 dep.min_version,
@@ -300,18 +300,19 @@ fn place(path: &str) -> String {
     }
 }
 
+/// Shown before the install, as what will happen, and after it, as what did.
 fn os_file_note(path: &str, why: &Obstacle) -> String {
     let place = place(path);
     match why {
         Obstacle::ChangedByUser => format!(
-            "{place} was left as it was, because it was changed, labelled or locked after it was \
+            "{place} stays as it is, because it was changed, labelled or locked after it was \
              installed."
         ),
         Obstacle::NameTaken => format!(
-            "The new {place} was not installed, because something else already has that name."
+            "The new {place} is not installed, because something else already has that name."
         ),
         Obstacle::NoFolder => {
-            format!("The new {place} was not installed, because that folder is missing.")
+            format!("The new {place} is not installed, because that folder is missing.")
         }
     }
 }
@@ -320,7 +321,7 @@ fn app_outcome(entry: &UpgradeDiscEntry, old: Option<&PackageInstalledReceipt>) 
     let title = package_title(entry);
     match old {
         Some(old) => format!("{title} stays at version {}", old.version),
-        None => format!("{title} was not installed"),
+        None => format!("{title} is not installed"),
     }
 }
 
@@ -582,7 +583,7 @@ mod tests {
             assert_whole(id, &PAINT_2);
             assert_whole(id, &TOOL_2);
             assert_eq!(notes.len(), 1, "{notes:?}");
-            assert!(notes[0].starts_with("“StartupScreen” in “System Folder” was left"), "{notes:?}");
+            assert!(notes[0].starts_with("“StartupScreen” in “System Folder” stays"), "{notes:?}");
             start_check(id).unwrap();
         });
     }
@@ -650,7 +651,7 @@ mod tests {
             assert_whole(id, &PAINT_1);
             assert_eq!(versions(id), pairs(&[(OS, "9.3.0-beta.1"), (PAINT, "1.0.0")]));
             assert_eq!(notes.len(), 2, "{notes:?}");
-            assert!(notes[1].starts_with("Tool was not installed, because"), "{notes:?}");
+            assert!(notes[1].starts_with("Tool is not installed, because"), "{notes:?}");
 
             // Nothing of the OS fits: refuse, or the Mac would claim a version it does not have.
             let id = "all-taken-mac";
@@ -660,7 +661,7 @@ mod tests {
             }
             let before = std::fs::read(disk_of(id)).unwrap();
             let refusal = install_with_notes(id, &disc).unwrap_err();
-            assert!(refusal.contains("none of its files could be"), "{refusal}");
+            assert!(refusal.contains("none of its files can be"), "{refusal}");
             assert!(refusal.contains("“StartupScreen” in “System Folder”"), "{refusal}");
             assert!(std::fs::read(disk_of(id)).unwrap() == before);
             assert_eq!(versions(id), pairs(&[]));
@@ -997,7 +998,7 @@ mod tests {
                 let disc = make_disc(&root.path().join(id), &[OS_1, paint, TOOL_1]);
                 let notes = install_with_notes(id, &disc).unwrap();
                 assert_eq!(notes.len(), 1, "{notes:?}");
-                assert!(notes[0].starts_with("Paint was not installed"), "{notes:?}");
+                assert!(notes[0].starts_with("Paint is not installed"), "{notes:?}");
                 assert!(notes[0].contains("“Stuff” in “Applications (Mac OS 9)”"), "{notes:?}");
                 assert!(read(id, "/Applications (Mac OS 9)/Stuff").is_some());
                 assert_whole(id, &OS_1);

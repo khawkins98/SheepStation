@@ -223,7 +223,7 @@ export function renderUpgradePlan(plan: UpgradePlan, macName: string): string {
     return `<p class="ss-text-muted">The disk of ${escapeHtml(macName)} is checked. Everything you select can be installed.</p>`;
   }
   return `
-    <h4>Left out or left as it is</h4>
+    <h4>What stays as it is</h4>
     ${noteList(plan.notes)}
     <p>You can install now and keep them. This disc installs only once, so to get the new versions as well, cancel first. Then start this Mac, move, unlock or unlabel these files in the Finder, shut it down, and open this installer again.</p>`;
 }
@@ -418,9 +418,9 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
       const notes = installResult?.notes ?? [];
       const notesHtml = notes.length > 0
         ? `<div class="upgrade-wizard__card" data-upgrade-notes>
-            <h4>Left as they were</h4>
+            <h4>What stayed as it was</h4>
             ${noteList(notes)}
-            <p>You can keep using these. The next SheepStation OS upgrade tries again.</p>
+            <p>You can keep using this. The next SheepStation OS upgrade tries again.</p>
           </div>`
         : "";
       stepBody = `
