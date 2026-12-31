@@ -34,6 +34,7 @@ extern "C" {
 }
 
 use crate::hfsplus_pkg_fs::{self, HfsPlusExpectedRemoval, HfsPlusFileSpec};
+use crate::installed_state;
 use crate::sheeppkg_v2::{
     self, VerifiedPackageMedia, VerifiedPayload, VerifiedUpgradeDisc, SHEEPSTATION_OS_PACKAGE_ID,
     UPGRADE_KIND_OS,
@@ -203,8 +204,17 @@ fn sync_dir(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("sync dir {} failed: {e}", dir.display()))
 }
 
+/// The staged disk is made beside the bundle's files, but a restored disk lives in `disks/`, so
+/// the rename changes two folders.
+fn sync_after_disk_rename(vm_dir: &Path, disk_path: &Path) -> Result<(), String> {
+    if let Some(parent) = disk_path.parent().filter(|parent| *parent != vm_dir) {
+        sync_dir(parent)?;
+    }
+    sync_dir(vm_dir)
+}
+
 /// Write-ahead durable JSON publication: write temp -> `fsync` file -> `rename` -> `fsync` dir.
-fn publish_json_atomic<T: Serialize>(
+pub(crate) fn publish_json_atomic<T: Serialize>(
     dir: &Path,
     target_path: &Path,
     value: &T,
@@ -325,6 +335,25 @@ pub fn load_installed_receipt(
     }
 }
 
+pub(crate) fn publish_receipt(
+    vm_dir: &Path,
+    receipt: &PackageInstalledReceipt,
+    fault_prefix: &str,
+) -> Result<(), String> {
+    let path = installed_receipt_path(vm_dir, &receipt.package_id)?;
+    publish_json_atomic(&installed_receipts_dir(vm_dir), &path, receipt, fault_prefix)
+}
+
+pub(crate) fn delete_receipt(vm_dir: &Path, package_id: &str) -> Result<(), String> {
+    match std::fs::remove_file(installed_receipt_path(vm_dir, package_id)?) {
+        Ok(()) => sync_dir(&installed_receipts_dir(vm_dir)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Versions as the receipts record them. This does not look at the disk; use
+/// [`installed_state`] to decide anything about what is installed.
 pub fn list_installed_versions(vm_dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let dir = installed_receipts_dir(vm_dir);
     let mut out = BTreeMap::new();
@@ -484,6 +513,7 @@ pub fn install_verified_package(
         ));
     }
     recover_in_bundle(profile, vm_dir, lease)?;
+    installed_state::reconcile_installed_packages(profile, vm_dir, lease)?;
     let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
     let retained_sha = verify_retained_original_distinct(&disk_path, retained_original)?;
 
@@ -556,7 +586,7 @@ pub fn install_verified_package(
         check_fault("commit-rename")?;
         std::fs::rename(&staged_path, &disk_path).map_err(|e| e.to_string())?;
         check_fault("commit-dir-sync")?;
-        sync_dir(vm_dir)?;
+        sync_after_disk_rename(vm_dir, &disk_path)?;
 
         let receipt = PackageInstalledReceipt {
             schema: SHEEPPKG_V2_RECEIPT_SCHEMA,
@@ -607,6 +637,7 @@ pub fn install_verified_upgrade_disc(
     retained_original: Option<(&Path, &str)>,
 ) -> Result<Vec<PackageInstalledReceipt>, String> {
     recover_in_bundle(profile, vm_dir, lease)?;
+    installed_state::reconcile_installed_packages(profile, vm_dir, lease)?;
     let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
     let retained_sha = verify_retained_original_distinct(&disk_path, retained_original)?;
 
@@ -814,6 +845,12 @@ pub fn install_verified_upgrade_disc(
             detail: None,
             updated_at: vm::now_timestamp(),
         };
+        // Restoring a backup from before this upgrade needs the receipts it replaces.
+        for entry in &batch_receipts {
+            if let Some(old) = load_installed_receipt(vm_dir, &entry.package_id)? {
+                installed_state::keep_retired_copy(vm_dir, &old)?;
+            }
+        }
         publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-prepared")?;
 
         journal.phase = PHASE_COMMITTING.into();
@@ -823,7 +860,7 @@ pub fn install_verified_upgrade_disc(
         check_fault("commit-rename")?;
         std::fs::rename(&staged_path, &disk_path).map_err(|e| e.to_string())?;
         check_fault("commit-dir-sync")?;
-        sync_dir(vm_dir)?;
+        sync_after_disk_rename(vm_dir, &disk_path)?;
 
         let rdir = installed_receipts_dir(vm_dir);
         let mut published = Vec::with_capacity(batch_receipts.len());
@@ -882,11 +919,17 @@ pub fn remove_installed_package(
         );
     }
     recover_in_bundle(profile, vm_dir, lease)?;
+    installed_state::reconcile_installed_packages(profile, vm_dir, lease)?;
     let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
     let retained_sha = verify_retained_original_distinct(&disk_path, retained_original)?;
 
-    let receipt = load_installed_receipt(vm_dir, package_id)?
-        .ok_or_else(|| format!("no host-verified install receipt for package {package_id:?}"))?;
+    let receipt = load_installed_receipt(vm_dir, package_id)?.ok_or_else(|| {
+        format!(
+            "SheepStation has no host-verified install receipt for {package_id:?} that matches \
+             this Mac's disk, so it removed nothing. If you changed or moved the app, put its \
+             files in the Trash in the Finder instead."
+        )
+    })?;
     if receipt.vm_id != profile.id || receipt.disk_name != disk_name {
         return Err(format!(
             "ambiguous ownership in package receipt for {package_id:?} (receipt vm={} disk={})",
@@ -948,6 +991,7 @@ pub fn remove_installed_package(
             detail: None,
             updated_at: vm::now_timestamp(),
         };
+        installed_state::keep_retired_copy(vm_dir, &receipt)?;
         publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-prepared")?;
 
         journal.phase = PHASE_COMMITTING.into();
@@ -957,16 +1001,10 @@ pub fn remove_installed_package(
         check_fault("commit-rename")?;
         std::fs::rename(&staged_path, &disk_path).map_err(|e| e.to_string())?;
         check_fault("commit-dir-sync")?;
-        sync_dir(vm_dir)?;
+        sync_after_disk_rename(vm_dir, &disk_path)?;
 
         check_fault("receipt-retire")?;
-        let rpath = installed_receipt_path(vm_dir, package_id)?;
-        match std::fs::remove_file(&rpath) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        sync_dir(&installed_receipts_dir(vm_dir))?;
+        delete_receipt(vm_dir, package_id)?;
 
         journal.phase = PHASE_COMMITTED.into();
         journal.updated_at = vm::now_timestamp();
@@ -989,44 +1027,42 @@ pub fn remove_installed_package(
     result
 }
 
-fn finalize_receipt_for_committed_journal(
-    vm_dir: &Path,
-    journal: &PackageJournal,
-) -> Result<(), String> {
-    let entries: Vec<JournalPackageReceipt> = if !journal.batch_receipts.is_empty() {
-        journal.batch_receipts.clone()
-    } else {
+/// The receipts an install journal leads to.
+fn receipts_of_journal(journal: &PackageJournal) -> Vec<PackageInstalledReceipt> {
+    let entries = if journal.batch_receipts.is_empty() {
         vec![JournalPackageReceipt {
             package_id: journal.package_id.clone(),
             version: journal.version.clone(),
             payloads: journal.payloads.clone(),
         }]
-    };
-    if journal.operation == OP_INSTALL {
-        let rdir = installed_receipts_dir(vm_dir);
-        for entry in entries {
-            let rpath = installed_receipt_path(vm_dir, &entry.package_id)?;
-            let receipt = PackageInstalledReceipt {
-                schema: SHEEPPKG_V2_RECEIPT_SCHEMA,
-                vm_id: journal.vm_id.clone(),
-                disk_name: journal.disk_name.clone(),
-                package_id: entry.package_id,
-                version: entry.version,
-                key_id: journal.key_id.clone(),
-                image_sha256: journal.image_sha256.clone(),
-                installed_at: vm::now_timestamp(),
-                payloads: entry.payloads,
-            };
-            publish_json_atomic(&rdir, &rpath, &receipt, "recover-receipt")?;
-        }
     } else {
-        for entry in entries {
-            let rpath = installed_receipt_path(vm_dir, &entry.package_id)?;
-            match std::fs::remove_file(&rpath) {
-                Ok(()) => sync_dir(&installed_receipts_dir(vm_dir))?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
+        journal.batch_receipts.clone()
+    };
+    entries
+        .into_iter()
+        .map(|entry| PackageInstalledReceipt {
+            schema: SHEEPPKG_V2_RECEIPT_SCHEMA,
+            vm_id: journal.vm_id.clone(),
+            disk_name: journal.disk_name.clone(),
+            package_id: entry.package_id,
+            version: entry.version,
+            key_id: journal.key_id.clone(),
+            image_sha256: journal.image_sha256.clone(),
+            installed_at: vm::now_timestamp(),
+            payloads: entry.payloads,
+        })
+        .collect()
+}
+
+fn finalize_receipt_for_committed_journal(
+    vm_dir: &Path,
+    journal: &PackageJournal,
+) -> Result<(), String> {
+    for receipt in receipts_of_journal(journal) {
+        if journal.operation == OP_INSTALL {
+            publish_receipt(vm_dir, &receipt, "recover-receipt")?;
+        } else {
+            delete_receipt(vm_dir, &receipt.package_id)?;
         }
     }
     Ok(())
@@ -1068,6 +1104,31 @@ pub fn recover_in_bundle(
     lease: &StorageLock,
 ) -> Result<(), String> {
     lease.owns_bundle(vm_dir).map_err(|e| e.to_string())?;
+    recover_owned(profile, vm_dir)
+}
+
+const UNKNOWN_DISK_STATE: &str = "An OS upgrade or app change on this Mac was interrupted, and \
+    its disk is not one SheepStation recognises, so it cannot tell whether the disk is complete. \
+    Nothing was changed. Restore a disk backup to use this Mac again.";
+
+fn settle_journal(
+    vm_dir: &Path,
+    journal: &mut PackageJournal,
+    phase: &str,
+    detail: &str,
+    fault_prefix: &str,
+) -> Result<(), String> {
+    journal.phase = phase.into();
+    journal.detail = Some(detail.into());
+    journal.updated_at = vm::now_timestamp();
+    publish_json_atomic(vm_dir, &journal_path(vm_dir), journal, fault_prefix)
+}
+
+/// [`recover_in_bundle`] for a caller that already holds the bundle's storage lock.
+///
+/// Every outcome below follows from the disk's digest. The disk is written only to finish a
+/// commit whose staged result is still exactly what the journal recorded.
+pub(crate) fn recover_owned(profile: &VmProfile, vm_dir: &Path) -> Result<(), String> {
     let Some(mut journal) = load_journal(vm_dir)? else {
         return Ok(());
     };
@@ -1076,121 +1137,147 @@ pub fn recover_in_bundle(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| "managed disk has invalid filename".to_string())?;
-    let owned = journal.vm_id == profile.id && journal.disk_name == disk_name;
-    if !owned && matches!(journal.phase.as_str(), PHASE_COMMITTED | PHASE_ABORTED) {
+    let same_disk = journal.disk_name == disk_name;
+    let staged_path = vm_dir.join(&journal.staged_disk_name);
+    if matches!(journal.phase.as_str(), PHASE_COMMITTED | PHASE_ABORTED) {
         // A settled journal has nothing left to do. `committed` is written only after every
         // receipt was published or retired, and `aborted` only after the disk was left as it
         // was. A disk backup restore renames the disk, and older copies still carry the source
-        // Mac's journal; neither may block a start. This does not check that the receipts still
-        // describe the disk. An unfinished journal from another Mac or disk refuses below.
+        // Mac's journal; neither may block a start. Whether the receipts still describe the disk
+        // is checked by `installed_state`.
+        if journal.vm_id == profile.id && same_disk && staged_path.exists() {
+            let _ = std::fs::remove_file(&staged_path);
+            sync_dir(vm_dir)?;
+        }
         return Ok(());
     }
-    if !owned {
+    if journal.vm_id != profile.id {
         return Err(format!(
             "SheepPkg v2 journal ownership mismatch (journal vm={} disk={}, expected vm={} disk={})",
             journal.vm_id, journal.disk_name, profile.id, disk_name
         ));
     }
 
-    if journal.phase == PHASE_UNRESOLVED {
-        return Err(journal.detail.clone().unwrap_or_else(|| {
-            "SheepPkg v2 recovery encountered an unresolved state; refusing automatic mutation or launch.".into()
-        }));
+    let current_sha = sha256_file_stream(&disk_path)?;
+    let is_before = current_sha == journal.before_disk_sha256;
+    let is_after = current_sha == journal.after_disk_sha256;
+    let is_restored_backup = !is_before
+        && !is_after
+        && vm::restored_from_sha256(&profile.id, &disk_path).as_deref() == Some(&current_sha);
+
+    if is_restored_backup || (!same_disk && (is_before || is_after)) {
+        // Builds before this one could restore a disk backup over an unfinished install. The
+        // disk is byte for byte that backup, or one of the journal's two complete states, so
+        // the journal's own disk is gone and there is nothing to finish or undo.
+        return drop_unfinished_journal(vm_dir);
+    }
+    if !same_disk {
+        return Err(UNKNOWN_DISK_STATE.into());
     }
 
-    let staged_path = vm_dir.join(&journal.staged_disk_name);
-    if matches!(journal.phase.as_str(), PHASE_COMMITTED | PHASE_ABORTED) {
+    let remove_staged = || -> Result<(), String> {
         if staged_path.exists() {
-            let _ = std::fs::remove_file(&staged_path);
+            std::fs::remove_file(&staged_path).map_err(|e| e.to_string())?;
             sync_dir(vm_dir)?;
         }
-        return Ok(());
-    }
-
-    let current_disk_sha = sha256_file_stream(&disk_path)?;
-    if journal.phase == PHASE_PREPARED {
-        if current_disk_sha == journal.before_disk_sha256 {
-            if staged_path.exists() {
-                std::fs::remove_file(&staged_path).map_err(|e| e.to_string())?;
-                sync_dir(vm_dir)?;
-            }
-            journal.phase = PHASE_ABORTED.into();
-            journal.detail = Some("Rolled back interrupted pre-commit staging cleanly.".into());
-            journal.updated_at = vm::now_timestamp();
-            publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "recover-abort")?;
-            return Ok(());
-        }
-        journal.phase = PHASE_UNRESOLVED.into();
-        journal.detail = Some("Disk digest changed unexpectedly during prepared phase.".into());
-        journal.updated_at = vm::now_timestamp();
-        publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "recover-unresolved")?;
-        return Err(journal.detail.unwrap());
-    }
-
-    if journal.phase == PHASE_COMMITTING {
-        if current_disk_sha == journal.after_disk_sha256 {
-            File::open(&disk_path)
-                .and_then(|f| f.sync_all())
-                .map_err(|e| e.to_string())?;
-            sync_dir(vm_dir)?;
-            if staged_path.exists() {
-                let _ = std::fs::remove_file(&staged_path);
-                sync_dir(vm_dir)?;
-            }
+        Ok(())
+    };
+    // `unresolved` was saved by a check that saw some other disk. A snapshot restore that failed
+    // to start did that and then put this disk back, so judge the disk that is here now.
+    let committing = journal.phase == PHASE_COMMITTING;
+    if is_before {
+        if committing
+            && staged_path.exists()
+            && sha256_file_stream(&staged_path).ok().as_deref()
+                == Some(journal.after_disk_sha256.as_str())
+        {
+            check_fault("recover-before-rename")?;
+            std::fs::rename(&staged_path, &disk_path).map_err(|e| e.to_string())?;
+            check_fault("recover-after-rename")?;
+            sync_after_disk_rename(vm_dir, &disk_path)?;
             finalize_receipt_for_committed_journal(vm_dir, &journal)?;
-            journal.phase = PHASE_COMMITTED.into();
-            journal.detail = Some("Recovered post-rename commit to complete new state.".into());
-            journal.updated_at = vm::now_timestamp();
-            publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "recover-commit")?;
-            return Ok(());
+            return settle_journal(
+                vm_dir,
+                &mut journal,
+                PHASE_COMMITTED,
+                "Completed interrupted commit rename to complete new state.",
+                "recover-commit",
+            );
         }
-
-        if current_disk_sha == journal.before_disk_sha256 {
-            if staged_path.exists()
-                && sha256_file_stream(&staged_path).ok().as_deref()
-                    == Some(journal.after_disk_sha256.as_str())
-            {
-                check_fault("recover-before-rename")?;
-                std::fs::rename(&staged_path, &disk_path).map_err(|e| e.to_string())?;
-                check_fault("recover-after-rename")?;
-                sync_dir(vm_dir)?;
-                finalize_receipt_for_committed_journal(vm_dir, &journal)?;
-                journal.phase = PHASE_COMMITTED.into();
-                journal.detail = Some("Completed interrupted commit rename to complete new state.".into());
-                journal.updated_at = vm::now_timestamp();
-                publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "recover-commit")?;
-                return Ok(());
-            }
-            if staged_path.exists() {
-                let _ = std::fs::remove_file(&staged_path);
-                sync_dir(vm_dir)?;
-            }
-            journal.phase = PHASE_ABORTED.into();
-            journal.detail = Some("Staged artifact unavailable before rename; converged to complete old state.".into());
-            journal.updated_at = vm::now_timestamp();
-            publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "recover-abort")?;
-            return Ok(());
-        }
-
-        journal.phase = PHASE_UNRESOLVED.into();
-        journal.detail = Some("Disk digest matches neither before nor after commit image.".into());
-        journal.updated_at = vm::now_timestamp();
-        publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "recover-unresolved")?;
-        return Err(journal.detail.unwrap());
+        remove_staged()?;
+        return settle_journal(
+            vm_dir,
+            &mut journal,
+            PHASE_ABORTED,
+            "Rolled back an interrupted change to the complete old state.",
+            "recover-abort",
+        );
     }
+    if is_after {
+        File::open(&disk_path).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+        sync_after_disk_rename(vm_dir, &disk_path)?;
+        remove_staged()?;
+        finalize_receipt_for_committed_journal(vm_dir, &journal)?;
+        return settle_journal(
+            vm_dir,
+            &mut journal,
+            PHASE_COMMITTED,
+            "Recovered post-rename commit to complete new state.",
+            "recover-commit",
+        );
+    }
+    if journal.phase != PHASE_UNRESOLVED {
+        settle_journal(
+            vm_dir,
+            &mut journal,
+            PHASE_UNRESOLVED,
+            UNKNOWN_DISK_STATE,
+            "recover-unresolved",
+        )?;
+    }
+    Err(UNKNOWN_DISK_STATE.into())
+}
 
-    Err("unexpected SheepPkg v2 journal phase".into())
+/// Drop an unfinished journal, with its staged disk, once this Mac has a different complete disk.
+/// What the journal was installing is kept as a retired receipt: a backup taken after the disk
+/// changed holds those files, and only this journal says which install they came from.
+pub(crate) fn drop_unfinished_journal(vm_dir: &Path) -> Result<(), String> {
+    if let Ok(Some(journal)) = load_journal(vm_dir) {
+        if journal.operation == OP_INSTALL {
+            for receipt in receipts_of_journal(&journal) {
+                installed_state::keep_retired_copy(vm_dir, &receipt)?;
+            }
+        }
+        let staged = &journal.staged_disk_name;
+        if staged.starts_with('.') && staged.contains(".pkg-stage.") && !staged.contains('/') {
+            let _ = std::fs::remove_file(vm_dir.join(staged));
+        }
+    }
+    match std::fs::remove_file(journal_path(vm_dir)) {
+        Ok(()) => sync_dir(vm_dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not drop the replaced disk's package journal: {e}")),
+    }
 }
 
 /// Supervisor pre-launch hook: recover any interrupted SheepPkg v2 transaction under the
-/// bundle's storage lease before guest launch.
+/// bundle's storage lease before guest launch, then make the receipts match the disk that is
+/// about to start. A disk whose files cannot be checked still starts: the receipts stay as they
+/// were, and every package change checks the disk again and refuses.
 pub fn recover_before_start(id: &str, lease: &StorageLock) -> Result<(), String> {
     let vm_dir = vm::vm_dir_for(id);
-    if !journal_path(&vm_dir).exists() {
+    if !journal_path(&vm_dir).exists()
+        && !installed_receipts_dir(&vm_dir).exists()
+        && !installed_state::retired_receipts_dir(&vm_dir).exists()
+    {
         return Ok(());
     }
     let profile = vm::get_profile(id)?;
-    recover_in_bundle(&profile, &vm_dir, lease)
+    recover_in_bundle(&profile, &vm_dir, lease)?;
+    if let Err(detail) = installed_state::reconcile_installed_packages(&profile, &vm_dir, lease) {
+        eprintln!("[siliconsheep] package receipts not checked before start: {detail}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

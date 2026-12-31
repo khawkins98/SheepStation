@@ -197,7 +197,7 @@ pub(crate) fn find_hfsplus_file_folded<R: DiskReader>(
 }
 
 /// Locate the single HFS+ partition `[part_start_sector, part_sector_count]` in `image`.
-fn locate_hfsplus_partition<R: DiskReader>(reader: &mut R) -> Result<(u64, u64), String> {
+pub(crate) fn locate_hfsplus_partition<R: DiskReader>(reader: &mut R) -> Result<(u64, u64), String> {
     let size = reader.size();
     if size < 3 * SECTOR {
         return Err("disk image too small for HFS+ volume".into());

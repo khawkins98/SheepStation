@@ -698,4 +698,79 @@ mod tests {
                 .any(|p| p.package_id == "org.sheepstation.sample-tool" && p.installed));
         });
     }
+
+    /// The upgrade was interrupted, and the user then restores a snapshot from before it. The
+    /// snapshot's disk replaces the one the install journal describes, under the same name.
+    #[test]
+    fn snapshot_restore_settles_an_interrupted_upgrade_before_it_swaps_the_disk() {
+        let root = sheepstation_core::test_support::TempDir::new("ss-cmd-upgrade-snapshot");
+        vm::test_with_library_root(root.path(), || {
+            let bundle_dir = build_pinned_test_bundle(&root.path().join("bundle"));
+            let id = "snapshot-upgrade-mac";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+            hfs_test::write_synthetic_hfsplus_system_image_sized(&disk, 1024);
+            let profile = make_profile(id, &disk, Some("enhanced"), false);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+
+            let snapshot = snapshots::snapshots_root(&vm_dir).join("snap-1-before-upgrade");
+            std::fs::create_dir_all(snapshot.join("disks")).unwrap();
+            std::fs::copy(&disk, snapshot.join("disks/ata0.img")).unwrap();
+            let fixture = sheepstation_core::test_support::repo_root()
+                .join("SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+            let mut manifest =
+                snapshots::parse_manifest_json(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+            manifest.disks = vec![snapshots::SnapshotDisk {
+                role: "ata0".into(),
+                path: "disks/ata0.img".into(),
+                size_bytes: std::fs::metadata(&disk).unwrap().len(),
+                sha256: String::new(),
+                read_only: false,
+                mounted: true,
+            }];
+            std::fs::write(
+                snapshot.join(snapshots::MANIFEST_FILENAME),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+
+            let status = || {
+                let st =
+                    get_upgrade_disc_status_for_impl(id, Some(&bundle_dir), true, None, false)
+                        .unwrap();
+                (st.current_os_version, st.eligible)
+            };
+            let start_check = || {
+                let lease = vm::lock_storage(id).unwrap();
+                package_install::recover_before_start(id, &lease)
+            };
+
+            package_install::set_install_fault(Some("commit-rename"));
+            let interrupted = install_bundled_os93_upgrade_impl(
+                id,
+                vec![SHEEPSTATION_OS_PACKAGE_ID.into()],
+                false,
+                Some(&bundle_dir),
+                true,
+                false,
+                &root.path().join("sealed"),
+            );
+            package_install::set_install_fault(None);
+            assert!(interrupted.unwrap_err().contains("commit-rename"));
+
+            let swapped = crate::commands::snapshots::swap_in_snapshot_disks(
+                id, &profile, &vm_dir, &snapshot, true,
+            )
+            .unwrap();
+            assert!(swapped.is_some());
+            start_check().unwrap();
+            assert_eq!(status(), ("9.2.2".to_string(), true));
+
+            // The Mac did not confirm the restore, so its own disk comes back, upgrade finished.
+            drop(swapped);
+            start_check().unwrap();
+            assert_eq!(status(), ("9.3".to_string(), false));
+        });
+    }
 }

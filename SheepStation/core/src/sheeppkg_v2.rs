@@ -1206,12 +1206,29 @@ pub fn verify_detached_manifest(
 }
 
 /// Detect the Mac's current SheepStation OS version strictly from host-verified
-/// `VmProfile` metadata and host-owned `sheeppkg-v2-installed/` receipts.
+/// `VmProfile` metadata and host-owned receipts whose files are on the disk now.
 /// Guest-writable `Preferences:SheepStation Receipts:` is never read as authority.
 pub fn detect_installed_os_version(
     profile: &VmProfile,
     vm_dir: &Path,
 ) -> Result<SheepStationOsVersion, String> {
+    require_upgrade_baseline(profile)?;
+    os_version_of(&crate::installed_state::installed_on_disk(profile, vm_dir)?)
+}
+
+/// The SheepStation OS version these packages amount to. No OS package means Mac OS 9.2.2.
+pub(crate) fn os_version_of(
+    installed: &std::collections::BTreeMap<String, crate::package_install::PackageInstalledReceipt>,
+) -> Result<SheepStationOsVersion, String> {
+    installed
+        .get(SHEEPSTATION_OS_PACKAGE_ID)
+        .map_or(Ok(SheepStationOsVersion::V9_2_2), |receipt| {
+            SheepStationOsVersion::parse(&receipt.version)
+        })
+}
+
+/// Refuse a Mac that was never a Mac OS 9.2.2 NewWorld install.
+pub(crate) fn require_upgrade_baseline(profile: &VmProfile) -> Result<(), String> {
     if !profile.is_installed_newworld() {
         return Err("SheepStation Upgrade Disc requires an installed NewWorld Mac".into());
     }
@@ -1227,29 +1244,7 @@ pub fn detect_installed_os_version(
             ));
         }
     }
-
-    match crate::package_install::load_installed_receipt(vm_dir, SHEEPSTATION_OS_PACKAGE_ID)? {
-        Some(receipt) => {
-            if receipt.vm_id != profile.id {
-                return Err(format!(
-                    "OS upgrade receipt ownership mismatch: receipt vm_id={:?}, profile id={:?}",
-                    receipt.vm_id, profile.id
-                ));
-            }
-            if let Ok(disk_path) = crate::vm::owned_newworld_disk(profile) {
-                if let Some(disk_name) = disk_path.file_name().and_then(|s| s.to_str()) {
-                    if receipt.disk_name != disk_name {
-                        return Err(format!(
-                            "OS upgrade receipt disk mismatch: receipt disk={:?}, profile disk={:?}",
-                            receipt.disk_name, disk_name
-                        ));
-                    }
-                }
-            }
-            SheepStationOsVersion::parse(&receipt.version)
-        }
-        None => Ok(SheepStationOsVersion::V9_2_2),
-    }
+    Ok(())
 }
 
 /// Enforce strict forward-only OS upgrades (`9.2.2 < 9.3 < 9.5 < 9.6`), refusing
@@ -3518,10 +3513,54 @@ mod tests {
         assert!(validate_pinned_sheepbatchimage_payload(&bad_hash).is_err());
     }
 
+    /// Record OS 9.3 on `disk` the way an install does: one file on the disk and its receipt.
+    #[cfg(target_os = "macos")]
+    fn record_os_93(vm_dir: &Path, disk: &Path, key_id: &str, image_sha256: &str) {
+        let path = "/Applications (Mac OS 9)/OS 9.3 Read Me";
+        crate::hfsplus_pkg_fs::install_file(
+            disk,
+            &crate::hfsplus_pkg_fs::HfsPlusFileSpec {
+                install_path: path,
+                data_fork: b"OS 9.3",
+                resource_fork: b"",
+                file_type: *b"TEXT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+        )
+        .unwrap();
+        let receipt = crate::package_install::PackageInstalledReceipt {
+            schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
+            vm_id: "mac.sheepvm".into(),
+            disk_name: "system.dsk".into(),
+            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+            version: "9.3".into(),
+            key_id: key_id.into(),
+            image_sha256: image_sha256.into(),
+            installed_at: "2026-12-30T00:00:00Z".into(),
+            payloads: vec![crate::package_install::InstalledPayloadRecord {
+                install_path: path.into(),
+                data_fork_sha256: sha256_hex(b"OS 9.3"),
+                data_fork_bytes: 6,
+                resource_fork_sha256: sha256_hex(b""),
+                resource_fork_bytes: 0,
+                file_type: "TEXT".into(),
+                creator: "ttxt".into(),
+                fd_flags: 0,
+            }],
+        };
+        crate::package_install::publish_receipt(vm_dir, &receipt, "test").unwrap();
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn upgrade_disc_forward_only_detection_pinning_and_controls() {
         let dir = crate::test_support::TempDir::new("ss-upgrade-disc-v1");
+        crate::vm::test_with_library_root(dir.path(), || check_forward_only_controls(&dir));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_forward_only_controls(dir: &crate::test_support::TempDir) {
         let vm_dir = dir.path().join("mac.sheepvm");
         std::fs::create_dir_all(&vm_dir).unwrap();
         let disk_path = vm_dir.join("system.dsk");
@@ -3718,25 +3757,7 @@ mod tests {
         // 4. Write host OS receipt for 9.3 -> detect_installed_os_version returns 9.3,
         //    and both 9.3 -> 9.2.2 downgrade AND 9.3 -> 9.3 same-version are refused,
         //    while 9.3 -> 9.5 is admitted!
-        let rdir = crate::package_install::installed_receipts_dir(&vm_dir);
-        std::fs::create_dir_all(&rdir).unwrap();
-        let os_receipt = crate::package_install::PackageInstalledReceipt {
-            schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
-            vm_id: "mac.sheepvm".into(),
-            disk_name: "system.dsk".into(),
-            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
-            version: "9.3".into(),
-            key_id: kp.key_id.clone(),
-            image_sha256: verified.image_sha256.clone(),
-            installed_at: "2026-12-30T00:00:00Z".into(),
-            payloads: vec![],
-        };
-        std::fs::write(
-            crate::package_install::installed_receipt_path(&vm_dir, SHEEPSTATION_OS_PACKAGE_ID)
-                .unwrap(),
-            serde_json::to_vec_pretty(&os_receipt).unwrap(),
-        )
-        .unwrap();
+        record_os_93(&vm_dir, &disk_path, &kp.key_id, &verified.image_sha256);
         assert_eq!(
             detect_installed_os_version(&enhanced_mac, &vm_dir).unwrap(),
             SheepStationOsVersion::V9_3
@@ -3951,6 +3972,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn upgrade_disc_pinned_sha256_zero_key_verification_and_controls() {
         let dir = crate::test_support::TempDir::new("ss-upgrade-disc-pinned-sha256");
+        crate::vm::test_with_library_root(dir.path(), || check_pinned_sha256_controls(&dir));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_pinned_sha256_controls(dir: &crate::test_support::TempDir) {
         let vm_dir = dir.path().join("mac.sheepvm");
         std::fs::create_dir_all(&vm_dir).unwrap();
         let disk_path = vm_dir.join("system.dsk");
@@ -4163,25 +4189,7 @@ mod tests {
         .is_err());
 
         // 6. OS same-version (9.3 -> 9.3) and downgrade (9.3 -> 9.2.2) refused.
-        let rdir = crate::package_install::installed_receipts_dir(&vm_dir);
-        std::fs::create_dir_all(&rdir).unwrap();
-        let os_receipt = crate::package_install::PackageInstalledReceipt {
-            schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
-            vm_id: "mac.sheepvm".into(),
-            disk_name: "system.dsk".into(),
-            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
-            version: "9.3".into(),
-            key_id: UPGRADE_DISC_PINNED_SHA256_KEY_ID.into(),
-            image_sha256: img_sha.clone(),
-            installed_at: "2026-12-30T00:00:00Z".into(),
-            payloads: vec![],
-        };
-        std::fs::write(
-            crate::package_install::installed_receipt_path(&vm_dir, SHEEPSTATION_OS_PACKAGE_ID)
-                .unwrap(),
-            serde_json::to_vec_pretty(&os_receipt).unwrap(),
-        )
-        .unwrap();
+        record_os_93(&vm_dir, &disk_path, UPGRADE_DISC_PINNED_SHA256_KEY_ID, &img_sha);
         assert!(verify_and_pin_pinned_upgrade_disc(
             &enhanced_mac,
             &vm_dir,

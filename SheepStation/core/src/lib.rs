@@ -18,6 +18,7 @@ pub mod guest_tools;
 pub mod hfs_classic;
 pub mod hfs_receipt;
 pub mod hfsplus_pkg_fs;
+pub mod installed_state;
 pub mod mac_pointer;
 pub mod mac_roman;
 pub mod machine_capability;
