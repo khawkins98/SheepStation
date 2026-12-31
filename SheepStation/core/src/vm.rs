@@ -3769,6 +3769,9 @@ fn clone_bundle_profile(
     } else {
         crate::nvram_ownership::require_legacy_bundle(&vm_dir_for(id), "Duplicate")?;
     }
+    // Finish or roll back an interrupted package install here, so the copy starts from one
+    // complete state. The copy cannot recover it: the journal names the source Mac.
+    crate::package_install::recover_in_bundle(&source, &source_dir, &_lock)?;
     let copy_gets_device = source.native_nvram_device.is_some() && !source.native_nvram_disabled;
     let mut vms = load_manifest();
     let new_id = make_vm_id(new_name);
@@ -3781,6 +3784,7 @@ fn clone_bundle_profile(
     }
     let mut unpublished = UnpublishedCopy(Some(dest_dir.clone()));
     copy_dir_recursive(&source_dir, &dest_dir).map_err(|e| format!("Failed to copy Mac: {}", e))?;
+    crate::package_install::rebind_copied_bundle(&dest_dir, &source.id, &new_id)?;
     // The copy's own new device, under the copy's own (unpublished) lease, held until the
     // manifest publication below. Failure rolls the unpublished copy back, as create does.
     let (copy_device, _copy_lease) = if copy_gets_device {
