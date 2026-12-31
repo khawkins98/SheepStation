@@ -301,6 +301,47 @@ fn run_operation(
     crate::guest_su_editor::transaction(image, action, plan)
 }
 
+/// Holds the disk image's own lock while its bytes are edited, as the engine does while a Mac runs.
+///
+/// The storage lease covers only this Mac's bundle. macOS (an attached image), a Mac that shares
+/// the image, or an engine started without the app can hold the disk itself, and an edit under any
+/// of them can damage it.
+pub(crate) struct ImageLock(std::fs::File);
+
+impl ImageLock {
+    /// An error only when somebody holds the disk, and before the receipt changes, so a step that
+    /// was due stays due. `None` when there is nothing to hold: an image that cannot be opened is
+    /// the editor's to report, and a volume without locks is edited unprotected, as the engine
+    /// also runs there.
+    pub(crate) fn acquire(image: &Path) -> Result<Option<Self>, String> {
+        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(image)
+        else {
+            return Ok(None);
+        };
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(Self(file)));
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EWOULDBLOCK) => {
+                Err("This Mac's disk is in use by another program. Nothing was changed.".into())
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Drop for ImageLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // Closing is not enough: a child forked at this moment has a copy until it calls exec.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 /// One operation; the injected runner/publication seam is also exercised by fault tests.
 /// No possible-write failure may replace the immutable before-image with a fresh observation.
 fn edit_operation(prev: &ScheduleReceipt, id: &str, disk: &Path,
@@ -409,6 +450,7 @@ pub fn after_stop(id: &str) -> Result<Option<ScheduleReceipt>, String> {
         return Ok(None);
     }
     let disk = crate::package_install::settled_system_disk(&profile, &vm_dir, &lease)?;
+    let _image = ImageLock::acquire(&disk)?;
     let next = edit_operation(&prev, id, &disk,
         |action, plan| run_operation(action, &disk, plan, &lease, &vm_dir),
         |r| save_receipt(&vm_dir, r))?;
@@ -521,6 +563,7 @@ pub fn apply_offer(id: &str, running: bool) -> Result<ScheduleReceipt, String> {
         return Err("This Mac's Software Update setting was already handled.".into());
     }
     let disk = crate::package_install::settled_system_disk(&profile, &vm_dir, &lease)?;
+    let _image = ImageLock::acquire(&disk)?;
     let prev = ScheduleReceipt { schema: SCHEMA, origin: ORIGIN_OFFER.into(), ..Default::default() };
     // Use the journey's durable transaction. An error after writing can leave
     // the disk changed, so the UI must report uncertainty and let prelaunch
@@ -748,9 +791,24 @@ mod tests {
 
             // A running Mac holds its storage lease for its whole run: the step must not run.
             let held = crate::vm::lock_storage(&p.id).unwrap();
-            assert!(after_stop(&p.id).is_err());
+            assert!(crate::vm::storage_is_busy(&after_stop(&p.id).unwrap_err()));
             assert_eq!(load_receipt(&vm_dir).unwrap().unwrap().state, STATE_PENDING);
             drop(held);
+            // A lease refused for another reason (its file is linked twice) is not a busy Mac.
+            let twin = vm_dir.join("twin");
+            std::fs::hard_link(vm_dir.join(".storage.lock"), &twin).unwrap();
+            assert!(!crate::vm::storage_is_busy(&after_stop(&p.id).unwrap_err()));
+            std::fs::remove_file(twin).unwrap();
+
+            // Somebody else has the disk itself. The step waits; it is not recorded as refused.
+            let disk_held = ImageLock::acquire(&disk).unwrap().expect("this volume has locks");
+            assert!(after_stop(&p.id).unwrap_err().contains("in use"));
+            assert_eq!(load_receipt(&vm_dir).unwrap().unwrap().state, STATE_PENDING);
+            // Let go at once, even while a program that is just being started has a copy.
+            let copy = disk_held.0.try_clone().unwrap();
+            drop(disk_held);
+            assert!(ImageLock::acquire(&disk).unwrap().is_some());
+            drop(copy);
 
             // Suspended is not stopped: Resume would undo the edit, so it waits for a real stop.
             let session = suspend(&vm_dir);
@@ -895,6 +953,12 @@ mod tests {
             assert!(apply_offer(&p.id, false).unwrap_err().contains("suspended"));
             assert_eq!(std::fs::read(&disk).unwrap(), before);
             std::fs::remove_dir_all(session).unwrap();
+            // Nor while macOS or another program has the disk. The offer can be accepted later.
+            let disk_held = ImageLock::acquire(&disk).unwrap();
+            assert!(apply_offer(&p.id, false).unwrap_err().contains("in use"));
+            assert_eq!(std::fs::read(&disk).unwrap(), before);
+            assert!(!receipt_path(&vm_dir).exists());
+            drop(disk_held);
             let edited = apply_offer(&p.id, false).unwrap();
             assert_eq!((edited.state.as_str(), edited.origin.as_str()), (STATE_DISABLED, ORIGIN_OFFER));
             assert_eq!(edited.operation_vm.as_deref(), Some(p.id.as_str()));

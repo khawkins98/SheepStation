@@ -61,6 +61,11 @@ pub struct LaunchQueueState {
     /// Set instead of `exit_code` when a signal ended the run, e.g. `signal 9 (SIGKILL)`.
     pub exit_signal: Option<String>,
     pub last_line: Option<String>,
+    /// The engine refused to start because something else is using this Mac's disk: `mac`, `macos`,
+    /// `self` or `unknown` (see [`disk_in_use_holder`]). Set from the log line as it arrives, not
+    /// from the log tail, which is kept across runs and could hold an older run's refusal.
+    #[serde(default)]
+    pub disk_in_use: Option<String>,
     /// Set by the `state=admitted` line. After it, `[BOOT-ADMISSION]` lines are ignored (they can
     /// only come from a nested launcher or from guest output), and an exit with
     /// [`ADMISSION_TIMEOUT_EXIT_CODE`] is the payload's own status, not a refusal.
@@ -98,6 +103,19 @@ pub fn parse_admission_line(line: &str) -> Option<AdmissionLine> {
         "timeout" => Some(AdmissionLine::Timeout { reason: reason()?, bound_s: number("bound_s") }),
         _ => None,
     }
+}
+
+/// The words the engine uses for what is using a busy disk (`SheepShaver/src/Unix/ata_image_open.cpp`).
+const DISK_HOLDERS: [&str; 4] = ["mac", "macos", "self", "unknown"];
+
+/// Who is using this Mac's disk, when `line` is the engine's `[ATA] IN-USE:` refusal, else `None`.
+///
+/// Anchored at the start of the line. A missing or new word is `unknown`: the refusal is certain,
+/// only its cause is not, so the app then says "another program" instead of guessing.
+pub fn disk_in_use_holder(line: &str) -> Option<&'static str> {
+    let body = line.trim_start().strip_prefix("[ATA] IN-USE:")?;
+    let word = body.trim_start().strip_prefix("holder=").and_then(|v| v.split_whitespace().next());
+    Some(DISK_HOLDERS.into_iter().find(|known| word == Some(known)).unwrap_or("unknown"))
 }
 
 /// `Some(purpose)` when `line` is one of the launcher's human queue-wait announcements, else `None`.
@@ -147,6 +165,17 @@ pub fn launch_queue_wait(line: &str) -> Option<Option<String>> {
 /// keep any reason already known. Any other line while waiting means the launcher moved on --
 /// it prints nothing else while it sleeps -- so it clears the wait, as before #2979.
 pub fn next_launch_queue(prev: &LaunchQueueState, line: &str, now_ms: u64) -> Option<LaunchQueueState> {
+    // The engine is ending. Nothing it prints on the way out changes why.
+    if prev.disk_in_use.is_some() {
+        return None;
+    }
+    if let Some(holder) = disk_in_use_holder(line) {
+        return Some(LaunchQueueState {
+            disk_in_use: Some(holder.into()),
+            admitted: prev.admitted,
+            ..LaunchQueueState::default()
+        });
+    }
     if !prev.admitted {
         // #39: uncapped app boots (NS_SHEEP_BOOT_NO_TOKEN=1) bypass ns-boot-lock and do not
         // print `[BOOT-ADMISSION] state=admitted`. `ss-slot-boot: launching ` marks the exact
@@ -224,7 +253,8 @@ pub fn is_restart_fatal_line(line: &str) -> bool {
 /// (`NS_SHEEP_BOOT_NO_TOKEN=1`) and transition to admitted on `ss-slot-boot: launching `. Direct,
 /// non-sheep launches print no admission lines and are never judged here. Cancel exits and a
 /// clean 0 are ordinary stops. After admission, `EX_SOFTWARE` (exit 70, #3512) is surfaced as
-/// a fail-closed software/restart stop rather than a silent normal quit.
+/// a fail-closed software/restart stop rather than a silent normal quit. A disk that is in use
+/// ([`LaunchQueueState::disk_in_use`]) ends with the same exit code but is a named refusal.
 pub fn launch_refusal(
     state: &LaunchQueueState,
     exit_code: Option<i32>,
@@ -239,6 +269,17 @@ pub fn launch_refusal(
         return None;
     }
     let trimmed = last_line.map(|l| l.trim().chars().take(300).collect());
+    // A busy disk stops the engine before the guest runs, so this is a start that did not happen
+    // even when the slot launcher had already reported the engine as launched.
+    if state.disk_in_use.is_some() && code == SOFTWARE_FAILURE_EXIT_CODE {
+        return Some(LaunchQueueState {
+            failed: true,
+            disk_in_use: state.disk_in_use.clone(),
+            exit_code: Some(code),
+            last_line: trimmed,
+            ..LaunchQueueState::default()
+        });
+    }
     if state.admitted {
         if code == SOFTWARE_FAILURE_EXIT_CODE {
             return Some(LaunchQueueState {
@@ -536,6 +577,81 @@ mod tests {
         assert_eq!(exit_report(&admitted, Some(0), true, &tail), None);
         assert_eq!(exit_report(&admitted, Some(130), true, &tail), None);
         assert_eq!(exit_report(&admitted, Some(143), true, &tail), None);
+    }
+
+    /// The log of the refused Mac in the guest check of PR 402, shortened. The engine then printed
+    /// about 120 more lines, ending with its settings, so the last line says nothing useful.
+    fn refused_log(holder: &str) -> Vec<String> {
+        let mut log = vec![
+            "[MACHINE] profile=newworld mmio_bus=yes".to_string(),
+            format!(
+                "[ATA] IN-USE: holder={holder} cannot open disk image '/Volumes/a holder=mac/x.dsk': \
+                 another Mac is using it. Shut that Mac down, then start this Mac again."
+            ),
+            "[S1-LOWMEM] REPORT mode=off verifies=0".to_string(),
+        ];
+        log.extend((0..250).map(|n| format!("[XLATE] REPORT line {n}")));
+        log.push("  vncport = 5901".into());
+        log
+    }
+
+    #[test]
+    fn a_busy_disk_is_a_named_refusal_that_says_who_is_using_it() {
+        for (word, holder) in [
+            ("mac", "mac"),
+            ("macos", "macos"),
+            ("self", "self"),
+            ("unknown", "unknown"),
+            ("something-new", "unknown"),
+            ("", "unknown"),
+        ] {
+            let log = refused_log(word);
+            // Direct engine launch, and the slot launcher, which reports the launch first.
+            for launcher in [&[][..], &["ss-slot-boot: launching (label=x) -> /tmp/boot.log"][..]] {
+                let mut lines = launcher.to_vec();
+                lines.extend(log.iter().map(String::as_str));
+                let state = run(&lines);
+                let tail = &log[log.len() - 200..]; // the app keeps this many lines
+                let report = exit_report(&state, Some(SOFTWARE_FAILURE_EXIT_CODE), true, tail).unwrap();
+                assert_eq!(report.disk_in_use.as_deref(), Some(holder));
+                assert!(report.failed && !report.runtime_failed && !report.timed_out);
+                // Cancel, and any other ending, is not blamed on the disk.
+                assert_eq!(exit_report(&state, Some(143), true, tail), None);
+                for code in [0, 1] {
+                    let other = exit_report(&state, Some(code), true, tail);
+                    assert!(other.map_or(true, |r| r.disk_in_use.is_none()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_after_a_busy_disk_line_replaces_the_reason() {
+        let refused = run(&["[ATA] IN-USE: holder=macos cannot open disk image '/x'"]);
+        for line in [
+            "CONFIG-FP: rom=v02.28",
+            "ss-slot-boot: launching (label=x) -> /tmp/boot.log",
+            "[BOOT-ADMISSION] state=admitted waited_s=0",
+            "[ATA] IN-USE: holder=unknown cannot open disk image '/y'",
+            "any other line",
+        ] {
+            assert_eq!(next_launch_queue(&refused, line, 5), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_the_engines_own_line_reports_a_busy_disk() {
+        for line in [
+            "guest: [ATA] IN-USE: holder=mac",
+            "[ATA] backend: /tmp/IN-USE holder=mac (4194304 sectors, read-write)",
+            "[ATA] NOTE: the volume holding '/x' does not support file locks (errno=45)",
+        ] {
+            assert_eq!(disk_in_use_holder(line), None, "{line}");
+        }
+        // An older run's refusal is still in the log tail. It must not explain this run's stop.
+        let tail = refused_log("mac");
+        let report = exit_report(&LaunchQueueState::default(), Some(70), true, &tail).unwrap();
+        assert!(report.failed && report.disk_in_use.is_none());
     }
 
     #[test]

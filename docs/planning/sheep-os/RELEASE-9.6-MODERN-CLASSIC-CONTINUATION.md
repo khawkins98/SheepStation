@@ -69,6 +69,30 @@ records installed 9.2.2, v02.28, guest-controlled VM-on, pre-shutdown
 interval for one configuration. No new timing run. **UNMEASURED** from
 launch request through usable app. Remove the 100 ms promise.
 
+**VERIFIED prototype, 2026-12-31.** `SheepShaver/e2e/run_g96_1_two_macs.py` ran two
+Macs from private copies of one clean 9.2.2 disk (v02.28, guest-controlled VM,
+`newworld-native-product-v0228`). Mac A hung with interrupts masked. Mac B then
+typed, saved and shut down. A was stopped by the host, then both disks booted
+again and shut down cleanly. `G96-1-VERDICT: PASS` in runs 6 and 7. Run 7 is the
+first with the one-writer disk lock, and each engine held the lock on its disk.
+B's file had the typed text, its resource fork and TEXT/ttxt. A's disk did not
+change while B worked.
+
+Runs 1 to 5 did not pass. The runner was changed after each one:
+
+| Run | Verdict | Cause |
+|---|---|---|
+| 1 | FAIL | The hang rule expected Ticks to stop. A host thread keeps it moving, so the rule was replaced after this result |
+| 2 | FAIL | A Finder snapshot was answered by another process (test harness) |
+| 3 | FAIL | A 5 s wait for a screen capture ran out; host load **SUSPECTED** |
+| 4 | FAIL | The alert guard took SimpleText's own Save dialog for an alert (test harness) |
+| 5 | UNMEASURED | The runner had not created the folder for B's log |
+
+Run 3's cause is not proven, so a slowdown caused by Mac A is not ruled out there.
+The runner's checks were tightened between runs 6 and 7. This does not close G96-1.
+**UNMEASURED**: the app's own library, native NVRAM, saved preferences, a hang with
+interrupts enabled, and document exchange.
+
 **VERIFIED source.** The restore path includes more than a private mapping.
 
 - Under `SheepShaver/src`, `Unix/main_unix.cpp:5110,5267,5576,5879,5921`

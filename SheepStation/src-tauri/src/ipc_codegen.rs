@@ -428,7 +428,7 @@ mod codegen {
         let LaunchQueueState {
             waiting: _, purpose: _, reason: _, bound_s: _, max: _, timed_out: _,
             waiting_since_ms: _, failed: _, runtime_failed: _, restart_failed: _, exit_signal: _,
-            exit_code: _, last_line: _, admitted: _,
+            exit_code: _, last_line: _, disk_in_use: _, admitted: _,
         } = lq_state;
         let ExchangeTransfer {
             guest_name: _, host_path: _, bytes: _, sha256: _,
@@ -1466,6 +1466,7 @@ export interface LaunchQueueState {
   exitCode: number | null;
   exitSignal: string | null;
   lastLine: string | null;
+  diskInUse: string | null;
 }
 
 export interface ExchangeTransfer {

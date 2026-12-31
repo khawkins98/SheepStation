@@ -54,6 +54,28 @@ export interface LaunchQueueState {
   exitSignal?: string | null;
   /** The launcher's last line, for diagnostics only: never put into user-facing copy. */
   lastLine?: string | null;
+  /** The disk was busy: `mac`, `macos`, `self`, or `unknown` when the engine cannot tell. */
+  diskInUse?: string | null;
+}
+
+/**
+ * Who is using a disk of this Mac and what to do. Never names a cause the engine did not see.
+ *
+ * It can be any disk the engine opens for writing, so the copy does not say "system disk". `mac`
+ * means some engine has the file open, which can be this same Mac's last run. An image attached
+ * without a volume does not show in the Finder, only in Disk Utility.
+ */
+function diskInUseCopy(holder: string): string {
+  switch (holder) {
+    case "mac":
+      return "One of its disks is in use by another Mac in SheepStation, or by an earlier run of this Mac that is still closing. Shut that Mac down or wait for it to close, then start this Mac again.";
+    case "macos":
+      return "One of its disks is in use by macOS. Eject the disk in the Finder, or in Disk Utility if the Finder does not show it, then start this Mac again.";
+    case "self":
+      return "The same disk image is set as both of its disks. Remove one of the two, then start this Mac again.";
+    default:
+      return "One of its disks is in use by another program. Close that program, then start this Mac again.";
+  }
 }
 
 export type ConsoleTransportState = "idle" | "connecting" | "connected" | "failed";
@@ -156,6 +178,7 @@ export function admissionTimeoutView(name: string, queue: LaunchQueueState | nul
     };
   }
   const heading = `${name} did not start`;
+  if (queue?.diskInUse) return { heading, copy: diskInUseCopy(queue.diskInUse) };
   if (queue?.failed && queue.exitSignal) {
     return {
       heading,

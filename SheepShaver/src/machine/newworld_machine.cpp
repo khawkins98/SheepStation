@@ -1590,9 +1590,11 @@ bool NewWorldMachine::RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config)
 	                               MMIO_TRAPPED, &openpic_mmio_));
 }
 
-bool NewWorldMachine::OpenAtaBackend(const char *path)
+bool NewWorldMachine::OpenAtaBackend(const char *path, bool *in_use)
 {
-	if (ata_backend_open_ || AtaBackendOpenFile(path, &ata_backend_) != 0)
+	const int rc = ata_backend_open_ ? -1 : AtaBackendOpenFile(path, &ata_backend_);
+	if (in_use) *in_use = rc == ATA_BACKEND_IN_USE;
+	if (rc != 0)
 		return false;
 	ata_backend_open_ = true;
 	snprintf(ata_backend_path_, sizeof(ata_backend_path_), "%s", path ? path : "");
@@ -1615,10 +1617,11 @@ bool NewWorldMachine::OpenUSBMassStorageBackend(const char *path)
 	return true;
 }
 
-bool NewWorldMachine::OpenAtaSlaveBackend(const char *path)
+bool NewWorldMachine::OpenAtaSlaveBackend(const char *path, bool *in_use)
 {
-	if (ata_slave_backend_open_ ||
-	    AtaBackendOpenFile(path, &ata_slave_backend_) != 0)
+	const int rc = ata_slave_backend_open_ ? -1 : AtaBackendOpenFile(path, &ata_slave_backend_);
+	if (in_use) *in_use = rc == ATA_BACKEND_IN_USE;
+	if (rc != 0)
 		return false;
 	ata_slave_backend_open_ = true;
 	snprintf(ata_slave_backend_path_, sizeof(ata_slave_backend_path_), "%s", path ? path : "");

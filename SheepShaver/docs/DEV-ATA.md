@@ -80,6 +80,33 @@ an in-memory buffer. Production caches a raw fd and uses `pread`/`pwrite`, with 
 allocation. This deliberate §2g divergence lets synchronous PIO fetch on Command write under the
 owning MMIO lock, modeling PIO latency.
 
+**One writer per image.** Two guests writing one HFS+ image corrupt it. `AtaBackendOpenFile`
+therefore takes an exclusive, non-blocking `flock(2)` on every image it opens read-write, and keeps
+it until the backend closes. Guest Restart does not close the backend, so the lock holds across it.
+
+| Case | Result |
+|---|---|
+| Something else is using the image | `[ATA] IN-USE: holder=...` names the file and what to do, then the engine exits with code 70. This applies to the master and the slave image. There is no retry. |
+| The image is read-only to this user | Opens read-only without a lock. Several readers can share it. |
+| The volume does not support locks | One `[ATA] NOTE:` line, then the image opens unprotected. |
+| The engine exits, crashes, or is killed | The lock ends with the process. Descriptors are `O_CLOEXEC`, so helper programs cannot keep it. |
+
+The lock is advisory. It does not stop a plain `open()`, `cp`, or `cp -c`, and snapshots depend on
+that. While a Mac runs, macOS refuses to mount its image. While an image is mounted, even
+read-only, a Mac that needs it does not start. USB storage and Zip images (`usb_mass_storage.cpp`,
+`dev_atapi.cpp`) do not take this lock.
+
+`holder` says what is using the image, as far as the engine can tell (`src/Unix/ata_image_open.cpp`):
+
+| `holder` | Meaning | How the engine knows |
+|---|---|---|
+| `mac` | Another Mac is using it, or an earlier run of the same Mac that is still closing | Another process of this same program has the file open for writing |
+| `macos` | macOS has it mounted or attached | The I/O Registry lists the file as an attached disk image |
+| `self` | It is this Mac's other disk | This process already has the file open for writing |
+| `unknown` | Another program, or the engine cannot see which | None of the above. Always the answer on Linux |
+
+SheepStation reads this word to choose its message (`SheepStation/core/src/boot_admission.rs`).
+
 ## Gating / wiring status
 
 The default-off gate registers the transport on `mmio_bus` at `ATA_CORE99_BASE`:
@@ -102,6 +129,11 @@ internal linear address; visible taskfile advancement remains unmodeled. Compani
 ATAPI-DBDMA unit targets in `src/machine/Makefile` (`test_dev_atapi`: 187 `CHECK` + 4 `assert`;
 `test_dev_atapi_dma`: 54 `CHECK`; `test_dev_ata_dbdma_bridge`: 13 `CHECK` + 1 `assert`) cover
 ATAPI packet commands and Multiword DMA (`#2524`).
+
+`make test_ata_image_lock` covers the one-writer lock: a second writer, readers, a volume without
+locks, an interrupted call, a rejected image, helper processes, and an `O_EXLOCK` holder.
+`make test_newworld_machine` covers the stop: the message, the exit code, and each `holder`,
+including both ways macOS attaches an image.
 
 ## ATA driver overlay ([#70](https://github.com/khawkins98/SheepStation/issues/70))
 

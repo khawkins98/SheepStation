@@ -57,14 +57,15 @@ export function explainStartError(err: unknown): ExplainedError {
     };
   }
   // vm::lock_storage also reports ownership failures. Only a temporary refusal
-  // warrants retry advice, and the message cannot identify the lock holder.
+  // warrants retry advice, and the message cannot identify the lock holder. One holder is this
+  // Mac's own engine, when it outlived a SheepStation that ended without it.
   if (
     code === "storage_transition_active"
     || /Another storage transition is active or ownership cannot be validated: Resource temporarily unavailable/i.test(mechanism)
   ) {
     return {
       cause: "SheepStation could not reserve this Mac’s storage.",
-      nextStep: "Wait for disk operations to finish, then choose Retry Start.",
+      nextStep: "Wait for disk operations to finish. If an earlier run of this Mac is still open, shut it down or wait for it to close. Then choose Retry Start.",
       mechanism,
     };
   }

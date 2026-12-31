@@ -29,6 +29,7 @@
 #include "sysdeps.h"
 #include "ofci_claim_epoch_observer.h"
 #include "nk_integrity_observer.h"
+#include "ata_image_open.h"
 #include "ns_ram_handoff.h"
 #include "ns_ram_producer.h"
 #include "vm_shadow_map.h"
@@ -6050,7 +6051,7 @@ void ns_newworld_bringup_bus(bool display_device_on,
 				        img);
 				img = NULL;
 			} else if (img && img[0]) {
-				if (newworld_machine.OpenAtaBackend(img)) {
+				if (AtaImageOpenOrQuit(newworld_machine, ATA_DRIVE_MASTER, img)) {
 					const NewWorldBackendInfo info =
 					    newworld_machine.AtaBackendInfo();
 					fprintf(stderr, "[ATA] backend: %s (%llu sectors, %s)\n", img,
@@ -6154,7 +6155,7 @@ void ns_newworld_bringup_bus(bool display_device_on,
 			}
 			const char *slave_img = getenv(ATA_ENV_SLAVE_IMAGE);
 			if (slave_img && slave_img[0]) {
-				if (newworld_machine.OpenAtaSlaveBackend(slave_img)) {
+				if (AtaImageOpenOrQuit(newworld_machine, ATA_DRIVE_SLAVE, slave_img)) {
 					const NewWorldBackendInfo info =
 					    newworld_machine.AtaSlaveBackendInfo();
 					fprintf(stderr, "[ATA] slave backend: %s (%llu sectors, %s)\n", slave_img,

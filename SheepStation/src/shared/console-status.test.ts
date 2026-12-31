@@ -202,6 +202,36 @@ describe("unexpected launcher exit before admission (#2979 third review)", () =>
   });
 });
 
+describe("a disk that something else is using", () => {
+  const copyFor = (diskInUse: string) => {
+    const view = admissionTimeoutView("Work Mac", {
+      waiting: false, failed: true, exitCode: 70, diskInUse, lastLine: "vncport = 5901",
+    });
+    expect(view.heading).toBe("Work Mac did not start");
+    // The cause is known, so the general advice and the raw last line stay out.
+    expect(view.copy).not.toMatch(/log has the details|exit 70|vncport/);
+    expect(view.copy).toMatch(/^[^.]+ disks\b[^.]*\. [^.]+, then start this Mac again\.$/);
+    return view.copy;
+  };
+
+  it("names another Mac, or macOS, when the engine could tell", () => {
+    // It can be this Mac's own last run: do not send anyone looking for a Mac that is not there.
+    expect(copyFor("mac")).toContain("another Mac in SheepStation, or by an earlier run of this Mac");
+    expect(copyFor("mac")).toContain("Shut that Mac down or wait for it to close");
+    // An image attached without a volume is not in the Finder.
+    expect(copyFor("macos")).toContain("in use by macOS. Eject the disk in the Finder, or in Disk Utility");
+    expect(copyFor("self")).toContain("both of its disks. Remove one of the two");
+  });
+
+  it("says another program, and does not guess, when it could not", () => {
+    for (const holder of ["unknown", "a-later-word"]) {
+      const copy = copyFor(holder);
+      expect(copy).toContain("in use by another program");
+      expect(copy).not.toMatch(/another Mac|macOS|Finder/);
+    }
+  });
+});
+
 describe("engine ended by a signal before admission", () => {
   it("names the signal instead of saying nothing about the cause", () => {
     const view = admissionTimeoutView("Work Mac", {

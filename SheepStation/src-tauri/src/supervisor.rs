@@ -4267,6 +4267,15 @@ pub(crate) fn collect_active_vm_ids<T>(
     Ok(active.into_iter().collect())
 }
 
+/// Whether a start was refused only because something else is using this Mac now. Its first start
+/// was then not tried, so it must not be recorded as failed.
+pub(crate) fn refused_because_busy(detail: &str) -> bool {
+    vm::storage_is_busy(detail)
+        || (detail.starts_with(DISK_USED_BY_ANOTHER_MAC) && detail.contains("' is in use by '"))
+}
+
+const DISK_USED_BY_ANOTHER_MAC: &str = "Cannot start: disk '";
+
 pub(crate) fn check_disk_not_in_use_by_ids(
     id: &str,
     profile: &VmProfile,
@@ -4288,7 +4297,7 @@ pub(crate) fn check_disk_not_in_use_by_ids(
             for (disk, ident) in &mine {
                 if other_ids.contains(ident) {
                     return Err(format!(
-                        "Cannot start: disk '{}' is in use by '{}'",
+                        "{DISK_USED_BY_ANOTHER_MAC}{}' is in use by '{}'",
                         disk.rsplit('/').next().unwrap_or(disk),
                         other.name
                     ));
@@ -6200,11 +6209,25 @@ pub(crate) fn refresh_running_vms(
     events
 }
 
+/// Give the log reader a moment to deliver the last lines of an engine that has just ended.
+///
+/// The engine names the reason for exit 70 only in its log, so judging the exit first can lose the
+/// reason. The bound matters because the caller holds the lock that every window reads the running
+/// Macs through, and a helper program that inherited the log can keep it open after the engine is
+/// gone. When the bound runs out the stop is judged on what was read, as it always was.
+fn wait_for_last_log_lines(reader: &std::thread::JoinHandle<()>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !reader.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 pub fn refresh_running_vms_collecting(
     running: &mut HashMap<String, RunningVm>,
     inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
 ) -> (Vec<VmLifecycleEvent>, Vec<std::thread::JoinHandle<()>>) {
     let mut dead: Vec<String> = Vec::new();
+    let mut disk_was_busy: HashSet<String> = HashSet::new();
     let mut events = Vec::new();
     let mut reaped_threads = Vec::new();
     for (id, r) in running.iter_mut() {
@@ -6215,6 +6238,9 @@ pub fn refresh_running_vms_collecting(
             Ok(Some(status)) => {
                 r.thumbnail_stop.stop();
                 if let Some(reader) = r.reader_thread.take() {
+                    if status.code() == Some(boot_admission::SOFTWARE_FAILURE_EXIT_CODE) {
+                        wait_for_last_log_lines(&reader);
+                    }
                     reaped_threads.push(reader);
                 }
                 if let Some(ev_thread) = r.event_thread.take() {
@@ -6237,13 +6263,6 @@ pub fn refresh_running_vms_collecting(
                         (None, Some(signal)) => boot_admission::describe_signal(signal),
                         (None, None) => "unknown exit status".into(),
                     }
-                );
-                record_background_manifest_result(
-                    id,
-                    "record failed target",
-                    vm::fail_native_target_boot(id, &detail),
-                    inspector,
-                    None,
                 );
                 // #2979 / #3512: a launch that ended before admission never started a guest, and
                 // a post-admission exit 70 (`EX_SOFTWARE`) means the emulator stopped fail-closed
@@ -6271,6 +6290,19 @@ pub fn refresh_running_vms_collecting(
                         })
                 });
                 let admission_timed_out = admission_timeout.as_ref().is_some_and(|q| q.timed_out);
+                // A busy disk ends the engine before the guest runs. That says nothing about the
+                // installed system, so a new Mac's first start stays pending, not failed.
+                if admission_timeout.as_ref().is_some_and(|q| q.disk_in_use.is_some()) {
+                    disk_was_busy.insert(id.clone());
+                } else {
+                    record_background_manifest_result(
+                        id,
+                        "record failed target",
+                        vm::fail_native_target_boot(id, &detail),
+                        inspector,
+                        None,
+                    );
+                }
                 if let Ok(mut states) = inspector.lock() {
                     states.entry(id.clone()).or_default().admission_timeout = admission_timeout;
                 }
@@ -6313,8 +6345,13 @@ pub fn refresh_running_vms_collecting(
     // (and with it the run's storage lease) is gone, so the step takes the lease itself and the
     // Mac cannot be relaunched mid-edit.
     // Failures are recorded in the Mac's receipt and here; they never block the stop itself.
+    // A start refused for a busy disk is not a stop: no guest ran, and the disk is somebody else's
+    // to write. The step stays due for the next real stop.
     for event in &events {
         let VmLifecycleEvent::Stopped { id, .. } = event;
+        if disk_was_busy.contains(id) {
+            continue;
+        }
         match software_update::after_stop(id) {
             Ok(Some(receipt)) => eprintln!(
                 "[SU-SCHEDULE] '{}': {} ({})",
@@ -7481,12 +7518,16 @@ mod mcp_launch_env_tests {
                 "screen": "win/800/600",
                 "machine_target": "oldworld"
             }));
-            assert!(check_disk_not_in_use_by_ids(
+            let refusal = check_disk_not_in_use_by_ids(
                 "cand-1",
                 &candidate_hardlink,
-                &["other-sys".to_string()]
+                &["other-sys".to_string()],
             )
-            .is_err());
+            .unwrap_err();
+            assert!(refused_because_busy(&refusal), "{refusal}");
+            for other in ["Cannot start: disk 'a.dsk' is missing", "No ROM is in use by 'x'"] {
+                assert!(!refused_because_busy(other), "{other}");
+            }
 
             // 2. Symlink to other's system_disk conflicts.
             #[cfg(unix)]
