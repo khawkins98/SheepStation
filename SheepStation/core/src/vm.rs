@@ -4311,10 +4311,18 @@ pub(crate) fn require_storage_admission(id: &str) -> Result<(), String> {
     }
     Ok(())
 }
+const STORAGE_NOT_LOCKED: &str = "Another storage transition is active or ownership cannot be validated: ";
+/// Whether `detail` is [`lock_storage`] saying that somebody holds this Mac's storage now. That can
+/// be the engine of an earlier run, which keeps the lease when the app ends without it. A lease
+/// that failed for any other reason (a replaced or unreadable lock file) is not "busy".
+pub fn storage_is_busy(detail: &str) -> bool {
+    let held = std::io::Error::from_raw_os_error(libc::EWOULDBLOCK);
+    detail.contains(&format!("{STORAGE_NOT_LOCKED}{held}"))
+}
 pub fn lock_storage(id: &str) -> Result<StorageLock, String> {
     require_plain_vm_id(id)?;
     require_storage_admission(id)?;
-    let lease=StorageLock::acquire(&vm_dir_for(id)).map_err(|e|format!("Another storage transition is active or ownership cannot be validated: {e}"))?;
+    let lease=StorageLock::acquire(&vm_dir_for(id)).map_err(|e|format!("{STORAGE_NOT_LOCKED}{e}"))?;
     #[cfg(any(test, feature = "test-support"))]
     TEST_STORAGE_ACQUIRED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() { hook(); }

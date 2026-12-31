@@ -1183,6 +1183,43 @@ pub fn use_default_startup_sound(
     result.map_err(crate::error::CommandError::from)
 }
 
+/// Start the engine, and record it on a new Mac when the engine could not be started. A Mac that is
+/// only busy keeps its first start pending, as it does when the engine itself finds the disk busy.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_and_record_refusal(
+    id: &str,
+    env_vars: Option<HashMap<String, String>>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    other_running_ids: &[String],
+    app: Option<tauri::AppHandle>,
+    next_run_id: &Arc<AtomicU64>,
+    companion: Option<unclassic_mac::Session>,
+    skip_unclassic_disk: bool,
+) -> Result<RunningVm, String> {
+    if vm::get_profile(id)?.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+        vm::retry_native_target_boot(id)?;
+    }
+    spawn_vm_with_companion_and_ids(
+        id,
+        LaunchEnv::Boot(env_vars),
+        inspector,
+        other_running_ids,
+        app,
+        next_run_id,
+        companion,
+        skip_unclassic_disk,
+    )
+    .map_err(|detail| {
+        if refused_because_busy(&detail) {
+            return detail;
+        }
+        match vm::fail_native_target_boot(id, &format!("Target validation could not start: {detail}")) {
+            Ok(_) => detail,
+            Err(save_error) => format!("{detail}. Target validation metadata could not be recorded: {save_error}"),
+        }
+    })
+}
+
 #[tauri::command]
 pub async fn launch_vm(
     id: String,
@@ -1252,30 +1289,16 @@ pub async fn launch_vm(
         if !companion_present && unclassic_mac::selected(&current).is_some() {
             return Err("The Mac’s UnClassic setting changed. Start the Mac again.".into());
         }
-        if current.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
-            vm::retry_native_target_boot(&id_for_spawn)?;
-        }
-        match spawn_vm_with_companion_and_ids(
+        spawn_and_record_refusal(
             &id_for_spawn,
-            LaunchEnv::Boot(env_vars),
+            env_vars,
             &inspector,
             &other_running_ids,
             Some(app_for_spawn),
             &next_run_id,
             companion,
             skip_disk,
-        ) {
-            Ok(rv) => Ok(rv),
-            Err(detail) => {
-                if let Err(save_error) = vm::fail_native_target_boot(
-                    &id_for_spawn,
-                    &format!("Target validation could not start: {}", detail),
-                ) {
-                    return Err(format!("{detail}. Target validation metadata could not be recorded: {save_error}"));
-                }
-                Err(detail)
-            }
-        }
+        )
     })
     .await
     .map_err(|_| "Could not start this Mac.".to_string())??;

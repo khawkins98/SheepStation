@@ -4267,6 +4267,15 @@ pub(crate) fn collect_active_vm_ids<T>(
     Ok(active.into_iter().collect())
 }
 
+/// Whether a start was refused only because something else is using this Mac now. Its first start
+/// was then not tried, so it must not be recorded as failed.
+pub(crate) fn refused_because_busy(detail: &str) -> bool {
+    vm::storage_is_busy(detail)
+        || (detail.starts_with(DISK_USED_BY_ANOTHER_MAC) && detail.contains("' is in use by '"))
+}
+
+const DISK_USED_BY_ANOTHER_MAC: &str = "Cannot start: disk '";
+
 pub(crate) fn check_disk_not_in_use_by_ids(
     id: &str,
     profile: &VmProfile,
@@ -4288,7 +4297,7 @@ pub(crate) fn check_disk_not_in_use_by_ids(
             for (disk, ident) in &mine {
                 if other_ids.contains(ident) {
                     return Err(format!(
-                        "Cannot start: disk '{}' is in use by '{}'",
+                        "{DISK_USED_BY_ANOTHER_MAC}{}' is in use by '{}'",
                         disk.rsplit('/').next().unwrap_or(disk),
                         other.name
                     ));
@@ -7485,12 +7494,16 @@ mod mcp_launch_env_tests {
                 "screen": "win/800/600",
                 "machine_target": "oldworld"
             }));
-            assert!(check_disk_not_in_use_by_ids(
+            let refusal = check_disk_not_in_use_by_ids(
                 "cand-1",
                 &candidate_hardlink,
-                &["other-sys".to_string()]
+                &["other-sys".to_string()],
             )
-            .is_err());
+            .unwrap_err();
+            assert!(refused_because_busy(&refusal), "{refusal}");
+            for other in ["Cannot start: disk 'a.dsk' is missing", "No ROM is in use by 'x'"] {
+                assert!(!refused_because_busy(other), "{other}");
+            }
 
             // 2. Symlink to other's system_disk conflicts.
             #[cfg(unix)]

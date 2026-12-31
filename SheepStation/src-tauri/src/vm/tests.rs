@@ -1,5 +1,6 @@
 use super::*;
 use super::test_fixtures::*;
+use std::collections::HashMap;
 use std::fs;
 use std::sync::Mutex;
 use std::path::Path;
@@ -260,6 +261,31 @@ fn failed_child_inspection_retains_running_entry_and_exclusive_lease_isolated_wo
     crate::manifest_store::test_fork_control_complete();
 }
 
+const DISK_REFUSAL: &str = "[ATA] IN-USE: holder=macos cannot open disk image '/x.dsk'";
+
+/// A run whose engine ended with `code`, and whose log reader had got as far as `line`.
+fn ended_run(profile: &VmProfile, code: i32, line: &str) -> crate::RunningVm {
+    let mut child =
+        std::process::Command::new("/bin/sh").args(["-c", &format!("exit {code}")]).spawn().unwrap();
+    child.wait().unwrap();
+    let mut vm = fake_running_vm(child, lock_storage(&profile.id).unwrap());
+    vm.managed_by_sheep = true;
+    read_line(&vm.launch_queue, line);
+    vm
+}
+fn read_line(queue: &Mutex<crate::LaunchQueueState>, line: &str) {
+    let mut queue = queue.lock().unwrap();
+    if let Some(next) = crate::boot_admission::next_launch_queue(&queue, line, 0) {
+        *queue = next;
+    }
+}
+fn set_boot_role(role: &str) {
+    let mut manifest = load_manifest();
+    manifest[0].newworld_boot_role = Some(role.to_string());
+    save_manifest_checked(&manifest).unwrap();
+}
+type Inspector = std::sync::Arc<Mutex<HashMap<String, crate::VmInspectorState>>>;
+
 #[test]
 fn a_busy_disk_does_not_mark_a_new_macs_first_start_as_failed() {
     crate::manifest_store::test_run_isolated_fork_control(
@@ -275,27 +301,60 @@ fn a_busy_disk_does_not_mark_a_new_macs_first_start_as_failed_isolated_worker() 
             // The same exit code either way. Only the engine's refusal line makes the difference,
             // so the second case shows that a real early failure is still recorded.
             for (line, role) in [
-                ("[ATA] IN-USE: holder=macos cannot open disk image '/x.dsk'", NEWWORLD_BOOT_TARGET_PENDING),
+                (DISK_REFUSAL, NEWWORLD_BOOT_TARGET_PENDING),
                 ("fatal host remap failure", NEWWORLD_BOOT_TARGET_FAILED),
             ] {
-                let mut manifest = load_manifest();
-                manifest[0].newworld_boot_role = Some(NEWWORLD_BOOT_TARGET_PENDING.to_string());
-                save_manifest_checked(&manifest).unwrap();
-                let mut child =
-                    std::process::Command::new("/bin/sh").args(["-c", "exit 70"]).spawn().unwrap();
-                child.wait().unwrap();
-                let mut vm = fake_running_vm(child, lock_storage(&profile.id).unwrap());
-                vm.managed_by_sheep = true;
-                let queue = crate::LaunchQueueState::default();
-                *vm.launch_queue.lock().unwrap() =
-                    crate::boot_admission::next_launch_queue(&queue, line, 0).unwrap_or(queue);
-                let mut running = std::collections::HashMap::from([(profile.id.clone(), vm)]);
-                let inspector =
-                    std::sync::Arc::new(Mutex::new(std::collections::HashMap::new()));
-                assert_eq!(crate::refresh_running_vms(&mut running, &inspector).len(), 1);
+                set_boot_role(NEWWORLD_BOOT_TARGET_PENDING);
+                let vm = ended_run(&profile, 70, line);
+                let mut running = HashMap::from([(profile.id.clone(), vm)]);
+                assert_eq!(crate::refresh_running_vms(&mut running, &Inspector::default()).len(), 1);
                 let after = get_profile(&profile.id).unwrap();
                 assert_eq!(after.newworld_boot_role.as_deref(), Some(role), "{line}");
             }
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
+fn a_mac_whose_storage_is_still_held_keeps_its_first_start_pending() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::a_mac_whose_storage_is_still_held_keeps_its_first_start_pending_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn a_mac_whose_storage_is_still_held_keeps_its_first_start_pending_isolated_worker() {
+    (|| {
+        with_temp_dir(|_| {
+            let profile = installed_native_profile();
+            // The app ended without its engine, which inherited the lease and still has it.
+            let lease = lock_storage(&profile.id).unwrap();
+            let mut engine = std::process::Command::new("/bin/sleep");
+            engine.arg("60");
+            lease.inherit_for_command(&mut engine).unwrap();
+            let mut child = engine.spawn().unwrap();
+            drop((engine, lease));
+            let start = |vars: Option<HashMap<String, String>>| {
+                crate::commands::lifecycle::spawn_and_record_refusal(
+                    &profile.id, vars, &Inspector::default(), &[], None,
+                    &std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)), None, false,
+                ).err().unwrap()
+            };
+            // Also after an earlier real failure: Start clears that before it tries again.
+            for role in [NEWWORLD_BOOT_TARGET_PENDING, NEWWORLD_BOOT_TARGET_FAILED] {
+                set_boot_role(role);
+                let detail = start(None);
+                let after = get_profile(&profile.id).unwrap();
+                assert_eq!(after.newworld_boot_role.as_deref(), Some(NEWWORLD_BOOT_TARGET_PENDING), "{detail}");
+                assert_eq!(after.newworld_boot_detail, None);
+            }
+            // Any other reason not to start is still recorded.
+            start(Some(HashMap::from([("NS_RESTORE_SNAPSHOT".into(), "/x".into())])));
+            let after = get_profile(&profile.id).unwrap();
+            assert_eq!(after.newworld_boot_role.as_deref(), Some(NEWWORLD_BOOT_TARGET_FAILED));
+            child.kill().unwrap();
+            child.wait().unwrap();
         });
     })();
     crate::manifest_store::test_fork_control_complete();
