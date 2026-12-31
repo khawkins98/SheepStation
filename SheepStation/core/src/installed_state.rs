@@ -45,6 +45,13 @@ pub(crate) enum FileState {
     Changed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderState {
+    Missing,
+    Folder,
+    NotAFolder,
+}
+
 /// Read-only view of the HFS+ volume that packages are installed on.
 pub(crate) struct DiskView {
     reader: FileDiskReader,
@@ -76,6 +83,14 @@ impl DiskView {
         found
     }
 
+    pub(crate) fn folder_state(&self, path: &str) -> FolderState {
+        match self.find(path) {
+            None => FolderState::Missing,
+            Some(index) if self.items[index].is_folder => FolderState::Folder,
+            Some(_) => FolderState::NotAFolder,
+        }
+    }
+
     /// Compare one recorded file with the disk. Sizes are compared before contents, so a large
     /// file that took the name is never read.
     pub(crate) fn state_of(&mut self, want: &InstalledPayloadRecord) -> Result<FileState, String> {
@@ -104,7 +119,8 @@ impl DiskView {
                 return Ok(FileState::Changed);
             }
         }
-        if item.fd_flags | K_HAS_BEEN_INITED == want.fd_flags | K_HAS_BEEN_INITED {
+        // The same rule as `hfsplus_pkg_fs::remove_file`, which must accept every intact file.
+        if item.fd_flags == want.fd_flags || item.fd_flags == want.fd_flags | K_HAS_BEEN_INITED {
             Ok(FileState::Intact)
         } else {
             Ok(FileState::Marked)

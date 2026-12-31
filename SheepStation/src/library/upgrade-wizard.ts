@@ -87,6 +87,8 @@ export function defaultSelectedPackageIds(status: UpgradeDiscStatus): string[] {
       pkg.category === OS_CORE_CATEGORY
       || pkg.packageId === OS_CORE_PACKAGE_ID
       || pkg.defaultSelected
+      // An app that is already there is kept up to date.
+      || pkg.installed
     ) {
       if (!ids.includes(pkg.packageId)) ids.push(pkg.packageId);
     }
@@ -172,6 +174,12 @@ function renderPackageCheckbox(
 ): string {
   const inputId = `upgrade-pkg-${pkg.packageId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const isDisabled = Boolean(options.required);
+  let installedNote = "";
+  if (pkg.installed && !options.required) {
+    installedNote = pkg.installedVersion === pkg.version
+      ? " (already installed)"
+      : ` (v${pkg.installedVersion} is installed)`;
+  }
   return `
     <label class="upgrade-wizard__pkg" for="${escapeAttr(inputId)}">
       <input type="checkbox"
@@ -182,7 +190,7 @@ function renderPackageCheckbox(
       <span class="upgrade-wizard__pkg-body">
         <span class="upgrade-wizard__pkg-title">
           <strong>${escapeHtml(pkg.title)}</strong>
-          <span class="upgrade-wizard__pkg-version">v${escapeHtml(pkg.version)}${options.required ? " (Required)" : ""}</span>
+          <span class="upgrade-wizard__pkg-version">v${escapeHtml(pkg.version)}${options.required ? " (Required)" : ""}${escapeHtml(installedNote)}</span>
         </span>
         <span class="upgrade-wizard__pkg-desc">${escapeHtml(pkg.description)}</span>
         ${options.note ? `<span class="upgrade-wizard__pkg-note">${escapeHtml(options.note)}</span>` : ""}
@@ -375,6 +383,15 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
         .map((pkg) => pkg.title);
       if (installedNames.length === 0) installedNames.push(`OS ${releaseNumber} Core`);
       const stagedTools = installResult?.guestToolsStaged ?? stageGuestTools;
+      const notes = installResult?.notes ?? [];
+      const notesHtml = notes.length > 0
+        ? `<div class="upgrade-wizard__card" data-upgrade-notes>
+            <h4>Left as they were</h4>
+            <ul>
+              ${notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}
+            </ul>
+          </div>`
+        : "";
       stepBody = `
         <div class="upgrade-wizard__stage" data-upgrade-step="done">
           <div class="upgrade-wizard__hero upgrade-wizard__hero--done">
@@ -394,6 +411,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
                 : `<li>Guest Tools staging was left unchecked (not queued).</li>`}
             </ul>
           </div>
+          ${notesHtml}
         </div>`;
       stepActions = `
         <div class="modal-panel__actions upgrade-wizard__actions">

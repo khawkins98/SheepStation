@@ -381,6 +381,25 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     }
   });
 
+  it("keeps installed apps selected, and says which version is there", () => {
+    const [os, app] = makeStatus().packages;
+    const optional = { ...app, defaultSelected: false, version: "1.1.0" };
+    const select = (pkg: typeof app) => {
+      const status = makeStatus({ alreadyUpgraded: true, packages: [os, pkg] });
+      const selected = defaultSelectedPackageIds(status);
+      return { selected, html: renderUpgradeWizardStep({
+        vm: makeMac(), status, step: "select", selectedPackageIds: new Set(selected),
+        stageGuestTools: false, installError: null, installResult: null,
+      }) };
+    };
+    expect(select(optional).selected).toEqual([os.packageId]);
+    const older = select({ ...optional, installed: true, installedVersion: "1.0.0" });
+    expect(older.selected).toEqual([os.packageId, app.packageId]);
+    expect(older.html).toContain("v1.1.0 (v1.0.0 is installed)");
+    const same = select({ ...optional, installed: true, installedVersion: "1.1.0" });
+    expect(same.html).toContain("v1.1.0 (already installed)");
+  });
+
   it("says so when it cannot tell which version is on the disk", () => {
     store.upgradeDiscStatusByVm.set("mac-922", makeStatus({
       currentOsVersion: "unknown",
@@ -578,6 +597,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
           vmId: "mac-922",
           newOsVersion: "9.3 Beta 1",
           installedPackages: ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"],
+          notes: ["“StartupScreen” in “System Folder” was left as it was <because>."],
           catalogSha256: "a".repeat(64),
           guestToolsStaged: true,
         };
@@ -603,6 +623,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       expect(dom.html()).toContain("OS 9.3 Core");
       expect(dom.html()).toContain("SheepBatchImage (Native Rust)");
       expect(dom.html()).toContain("Guest Tools 16");
+      expect(dom.html()).toContain("“StartupScreen” in “System Folder” was left as it was &lt;because&gt;.");
       dom.click('[data-modal="upgrade-start"]');
     });
 

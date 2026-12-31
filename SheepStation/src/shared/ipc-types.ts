@@ -1020,6 +1020,7 @@ export interface UpgradeInstallResult {
   vmId: string;
   newOsVersion: string;
   installedPackages: string[];
+  notes: string[];
   catalogSha256: string;
   guestToolsStaged: boolean;
 }

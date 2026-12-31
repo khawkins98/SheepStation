@@ -126,7 +126,7 @@ pub(crate) fn install_bundled_os93_upgrade_impl(
     )?;
 
     let selected_refs: Vec<&str> = validated_ids.iter().map(String::as_str).collect();
-    let receipts = package_install::install_verified_upgrade_disc(
+    let outcome = package_install::install_verified_upgrade_disc(
         &profile,
         &vm_dir,
         &storage_lock,
@@ -141,7 +141,8 @@ pub(crate) fn install_bundled_os93_upgrade_impl(
     Ok(upgrade_disc::UpgradeInstallResult {
         vm_id: id.to_string(),
         new_os_version: verified.target_os_version.to_string(),
-        installed_packages: receipts.into_iter().map(|r| r.package_id).collect(),
+        installed_packages: outcome.receipts.into_iter().map(|r| r.package_id).collect(),
+        notes: outcome.notes,
         catalog_sha256: loaded.pin.catalog_sha256,
         guest_tools_staged: stage_guest_tools,
     })

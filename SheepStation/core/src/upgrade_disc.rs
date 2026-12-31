@@ -96,7 +96,10 @@ pub struct UpgradeDiscStatus {
 pub struct UpgradeInstallResult {
     pub vm_id: String,
     pub new_os_version: String,
+    /// The OS and the apps that were installed or replaced by a newer version.
     pub installed_packages: Vec<String>,
+    /// What was left as it was and why, one sentence each.
+    pub notes: Vec<String>,
     pub catalog_sha256: String,
     pub guest_tools_staged: bool,
 }
@@ -331,6 +334,10 @@ fn title_case_slug(slug: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(crate) fn package_title(entry: &UpgradeDiscEntry) -> String {
+    metadata_for_package_id(&entry.package_id, &entry.kind, &entry.version).0
 }
 
 /// `version` is a full version: the disc's, or the installed one when the disc lacks the package.
@@ -761,7 +768,7 @@ pub fn validate_package_removal(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hfsplus_pkg_fs::HfsPlusFileSpec;
     use crate::package_install::{
@@ -1368,16 +1375,20 @@ mod tests {
     /// The same synthetic disc, republished as another OS release (a full version).
     fn load_test_bundle_for(version: &str, dir: &Path) -> LoadedUpgradeDiscBundle {
         let mut bundle = load_test_bundle(dir);
+        republish(&mut bundle, version);
+        bundle
+    }
+
+    fn republish(bundle: &mut LoadedUpgradeDiscBundle, version: &str) {
         let line = version.split('-').next().unwrap().trim_end_matches(".0");
         bundle.catalog.disc_version = version.into();
         bundle.catalog.target_os_version = line.into();
         bundle.catalog.packages[0].version = version.into();
         bundle.catalog_bytes = serde_json::to_vec_pretty(&bundle.catalog).unwrap();
         bundle.pin.catalog_sha256 = sheeppkg_v2::sha256_hex(&bundle.catalog_bytes);
-        bundle
     }
 
-    fn make_enhanced_mac(id: &str) -> VmProfile {
+    pub(crate) fn make_enhanced_mac(id: &str) -> VmProfile {
         let vm_dir = vm::vm_dir_for(id);
         std::fs::create_dir_all(&vm_dir).unwrap();
         let disk = vm_dir.join("system.dsk");
@@ -1391,14 +1402,13 @@ mod tests {
     }
 
     fn install_disc(id: &str, bundle: &LoadedUpgradeDiscBundle) -> Result<(), String> {
-        install_from_disc(id, bundle, None)
+        install_with_notes(id, bundle).map(|_| ())
     }
 
-    fn install_from_disc(
+    pub(crate) fn install_with_notes(
         id: &str,
         bundle: &LoadedUpgradeDiscBundle,
-        selected: Option<&[&str]>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let profile = vm::get_profile(id)?;
         let vm_dir = vm::vm_dir_for(id);
         let lease = vm::lock_storage(id)?;
@@ -1411,8 +1421,8 @@ mod tests {
             &PackageAdmissionContext::default(),
             &bundle.dir.join("sealed"),
         )?;
-        install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, selected, None)
-            .map(|_| ())
+        install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, None, None)
+            .map(|outcome| outcome.notes)
     }
 
     fn remove_sample_tool(id: &str) -> Result<(), String> {
@@ -1427,12 +1437,12 @@ mod tests {
     }
 
     /// The package check the supervisor makes before every guest start.
-    fn start_check(id: &str) -> Result<(), String> {
+    pub(crate) fn start_check(id: &str) -> Result<(), String> {
         let lease = vm::lock_storage(id)?;
         package_install::recover_before_start(id, &lease)
     }
 
-    fn disk_of(id: &str) -> PathBuf {
+    pub(crate) fn disk_of(id: &str) -> PathBuf {
         PathBuf::from(vm::get_profile(id).unwrap().system_disk.unwrap())
     }
 
@@ -1440,12 +1450,12 @@ mod tests {
         sheeppkg_v2::inspect_offline_payload_file(&disk_of(id), SAMPLE_TOOL_PATH).is_ok()
     }
 
-    fn os_version_of(id: &str) -> Result<SheepStationOsVersion, String> {
+    pub(crate) fn os_version_of(id: &str) -> Result<SheepStationOsVersion, String> {
         sheeppkg_v2::detect_installed_os_version(&vm::get_profile(id)?, &vm::vm_dir_for(id))
     }
 
     /// Every fact a package operation can change, to prove a Mac was left alone.
-    fn package_state(id: &str) -> (Vec<u8>, Vec<u8>, Vec<(PathBuf, Vec<u8>)>) {
+    pub(crate) fn package_state(id: &str) -> (Vec<u8>, Vec<u8>, Vec<(PathBuf, Vec<u8>)>) {
         let vm_dir = vm::vm_dir_for(id);
         let mut receipts: Vec<_> =
             std::fs::read_dir(package_install::installed_receipts_dir(&vm_dir))
@@ -1460,6 +1470,71 @@ mod tests {
             std::fs::read(package_install::journal_path(&vm_dir)).unwrap(),
             receipts,
         )
+    }
+
+    /// An installed file: its path on the Mac, data fork and resource fork.
+    pub(crate) type TestFile<'a> = (&'a str, &'a [u8], &'a [u8]);
+
+    pub(crate) struct TestPackage<'a> {
+        pub(crate) id: &'a str,
+        pub(crate) version: &'a str,
+        pub(crate) files: &'a [TestFile<'a>],
+        pub(crate) needs: Option<(&'a str, &'a str)>,
+    }
+
+    /// A pinned disc with exactly these packages. The first one is the OS.
+    pub(crate) fn make_disc(dir: &Path, packages: &[TestPackage<'_>]) -> LoadedUpgradeDiscBundle {
+        let mut bundle = load_test_bundle(dir);
+        let mut specs = Vec::new();
+        let mut entries = Vec::new();
+        let sources: Vec<String> = (0..99).map(|n| format!("/File {n:02}")).collect();
+        for package in packages {
+            let mut payloads = Vec::new();
+            for &(install_path, data_fork, resource_fork) in package.files {
+                let source_path = &sources[specs.len()];
+                specs.push(HfsPlusFileSpec {
+                    install_path: source_path,
+                    data_fork,
+                    resource_fork,
+                    file_type: *b"TEST",
+                    file_creator: *b"ttxt",
+                    fd_flags: 0,
+                });
+                payloads.push(PackagePayloadDescriptor {
+                    source_path: source_path.clone(),
+                    install_path: install_path.into(),
+                    data_fork_sha256: sheeppkg_v2::sha256_hex(data_fork),
+                    data_fork_bytes: data_fork.len() as u64,
+                    resource_fork_sha256: sheeppkg_v2::sha256_hex(resource_fork),
+                    resource_fork_bytes: resource_fork.len() as u64,
+                    finder_metadata: FinderMetadata {
+                        file_type: "TEST".into(),
+                        creator: "ttxt".into(),
+                        fd_flags: 0,
+                    },
+                });
+            }
+            let mut entry = bundle.catalog.packages[usize::from(!entries.is_empty())].clone();
+            entry.package_id = package.id.into();
+            entry.version = package.version.into();
+            entry.dependencies = package
+                .needs
+                .iter()
+                .map(|(id, min)| sheeppkg_v2::PackageDependency {
+                    package_id: id.to_string(),
+                    min_version: min.to_string(),
+                })
+                .collect();
+            entry.payloads = payloads;
+            entries.push(entry);
+        }
+        pkg_test::build_test_upgrade_disc_image(&bundle.media_path, &specs).unwrap();
+        let image = std::fs::read(&bundle.media_path).unwrap();
+        bundle.catalog.media.image_sha256 = sheeppkg_v2::sha256_hex(&image);
+        bundle.catalog.media.image_size_bytes = image.len() as u64;
+        bundle.catalog.packages = entries;
+        republish(&mut bundle, packages[0].version);
+        bundle
     }
 
     #[test]
@@ -1521,7 +1596,6 @@ mod tests {
             let disc = |version: &str| {
                 load_test_bundle_for(version, &root.path().join(format!("disc-{version}")))
             };
-            let os_only: Option<&[&str]> = Some(&[SHEEPSTATION_OS_PACKAGE_ID]);
             let paths: [&[(&str, &str)]; 3] = [
                 &[("9.3.0", "9.3"), ("9.4.0", "9.4"), ("9.5.0", "9.5")],
                 &[("9.4.0", "9.4")],
@@ -1542,11 +1616,10 @@ mod tests {
                     let status = status_of(id, &newer);
                     assert!(status.eligible, "{version}: {:?}", status.ineligible_reason);
                     assert_eq!(status.target_os_version.as_deref(), Some(label));
-                    install_from_disc(id, &newer, os_only).unwrap();
+                    install_disc(id, &newer).unwrap();
                     start_check(id).unwrap();
                     let status = status_of(id, &newer);
                     assert_eq!(status.current_os_version, label);
-                    // Nobody chose the app again, so it is still the one from Beta 1.
                     assert_eq!(installed_ids(&status), [SHEEPSTATION_OS_PACKAGE_ID, SAMPLE_TOOL_ID]);
 
                     // This release and every one before it is now refused, with a way back.
@@ -1558,7 +1631,7 @@ mod tests {
                         assert!(reason.contains(&format!("has SheepStation OS {label}")), "{reason}");
                         assert!(reason.contains(target), "{reason}");
                         assert!(reason.contains("restore a disk backup made before"), "{reason}");
-                        assert_eq!(install_from_disc(id, &disc, os_only), Err(reason));
+                        assert_eq!(install_disc(id, &disc), Err(reason));
                     }
                     assert!(package_state(id) == before, "a refusal changed the Mac");
                 }
@@ -1758,7 +1831,7 @@ mod tests {
         });
     }
 
-    fn change_file(id: &str, path: &str, replacement: Option<HfsPlusFileSpec<'_>>) {
+    pub(crate) fn change_file(id: &str, path: &str, replacement: Option<HfsPlusFileSpec<'_>>) {
         let now = sheeppkg_v2::inspect_offline_payload_file(&disk_of(id), path).unwrap();
         crate::hfsplus_pkg_fs::remove_file(
             &disk_of(id),
@@ -1777,7 +1850,7 @@ mod tests {
         }
     }
 
-    fn add_user_file(id: &str, path: &str) {
+    pub(crate) fn add_user_file(id: &str, path: &str) {
         let spec = HfsPlusFileSpec {
             install_path: path,
             data_fork: b"the user's own file",
@@ -1860,7 +1933,7 @@ mod tests {
         ("commit-dir-sync", true),
     ];
 
-    fn stop_install_at(id: &str, disc: &LoadedUpgradeDiscBundle, stage: &'static str) {
+    pub(crate) fn stop_install_at(id: &str, disc: &LoadedUpgradeDiscBundle, stage: &'static str) {
         package_install::set_install_fault(Some(stage));
         let stopped = install_disc(id, disc);
         package_install::set_install_fault(None);

@@ -36,9 +36,10 @@ extern "C" {
 use crate::hfsplus_pkg_fs::{self, HfsPlusExpectedRemoval, HfsPlusFileSpec};
 use crate::installed_state;
 use crate::sheeppkg_v2::{
-    self, VerifiedPackageMedia, VerifiedPayload, VerifiedUpgradeDisc, SHEEPSTATION_OS_PACKAGE_ID,
-    UPGRADE_KIND_OS,
+    self, FinderMetadata, VerifiedPackageMedia, VerifiedPayload, VerifiedUpgradeDisc,
+    SHEEPSTATION_OS_PACKAGE_ID, UPGRADE_KIND_OS,
 };
+use crate::upgrade_plan;
 use crate::vm::{self, StorageLock, VmProfile};
 
 pub const SHEEPPKG_V2_JOURNAL_SCHEMA: u32 = 1;
@@ -426,9 +427,11 @@ fn ensure_stopped_clean_clone(
     Ok((disk_path, disk_name))
 }
 
-fn payload_records_from_slice(payloads: &[VerifiedPayload]) -> Vec<InstalledPayloadRecord> {
+pub(crate) fn payload_records<'a>(
+    payloads: impl IntoIterator<Item = &'a VerifiedPayload>,
+) -> Vec<InstalledPayloadRecord> {
     payloads
-        .iter()
+        .into_iter()
         .map(|p| InstalledPayloadRecord {
             install_path: p.descriptor.install_path.clone(),
             data_fork_sha256: p.descriptor.data_fork_sha256.clone(),
@@ -443,7 +446,7 @@ fn payload_records_from_slice(payloads: &[VerifiedPayload]) -> Vec<InstalledPayl
 }
 
 fn payload_records_from_verified(verified: &VerifiedPackageMedia) -> Vec<InstalledPayloadRecord> {
-    payload_records_from_slice(&verified.payloads)
+    payload_records(&verified.payloads)
 }
 
 fn validate_staged_install_offline(
@@ -626,9 +629,19 @@ pub fn install_verified_package(
     result
 }
 
+/// What an Upgrade Disc install did.
+#[derive(Debug)]
+pub struct UpgradeOutcome {
+    /// The OS and every app that was installed or replaced. Apps that stayed are not here.
+    pub receipts: Vec<PackageInstalledReceipt>,
+    /// What was left as it was and why, one sentence each, for the user.
+    pub notes: Vec<String>,
+}
+
 /// Install a verified unified Upgrade Disc onto a stopped private clone using a write-ahead
 /// journal and staged atomic rename boundaries. Enforces forward-only OS upgrades and records
-/// host-owned receipts for the upgraded OS version and every installed package.
+/// host-owned receipts for the upgraded OS version and every installed package. Newer versions of
+/// installed apps replace them; `upgrade_plan` has the rules for files that someone changed.
 pub fn install_verified_upgrade_disc(
     profile: &VmProfile,
     vm_dir: &Path,
@@ -636,14 +649,15 @@ pub fn install_verified_upgrade_disc(
     verified: &VerifiedUpgradeDisc,
     selected_package_ids: Option<&[&str]>,
     retained_original: Option<(&Path, &str)>,
-) -> Result<Vec<PackageInstalledReceipt>, String> {
+) -> Result<UpgradeOutcome, String> {
     recover_in_bundle(profile, vm_dir, lease)?;
-    installed_state::reconcile_installed_packages(profile, vm_dir, lease)?;
+    let installed = installed_state::reconcile_installed_packages(profile, vm_dir, lease)?;
     let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
     let retained_sha = verify_retained_original_distinct(&disk_path, retained_original)?;
 
     // Re-check current OS version and strict forward-only ordering right before staging.
-    let current_os = sheeppkg_v2::detect_installed_os_version(profile, vm_dir)?;
+    sheeppkg_v2::require_upgrade_baseline(profile)?;
+    let current_os = sheeppkg_v2::os_version_of(&installed)?;
     sheeppkg_v2::validate_upgrade_disc_for(current_os, &verified.catalog)?;
 
     if let Some(ids) = selected_package_ids {
@@ -679,9 +693,17 @@ pub fn install_verified_upgrade_disc(
         return Err("Upgrade Disc selection contains no packages to install".into());
     }
 
-    let mut available_versions = list_installed_versions(vm_dir)?;
+    // The selection itself must be complete. What the plan then leaves out is checked there.
+    let mut available_versions = installed_state::versions_of(&installed)?;
     for pkg in &selected_pkgs {
-        available_versions.insert(pkg.entry.package_id.clone(), pkg.entry.version.clone());
+        let entry = &pkg.entry;
+        let newer = match available_versions.get(&entry.package_id) {
+            Some(have) => crate::app_updater::compare_semver(have, &entry.version)?.is_lt(),
+            None => true,
+        };
+        if newer {
+            available_versions.insert(entry.package_id.clone(), entry.version.clone());
+        }
     }
     for pkg in &selected_pkgs {
         for dep in &pkg.entry.dependencies {
@@ -702,18 +724,8 @@ pub fn install_verified_upgrade_disc(
         }
     }
 
-    let prior_os_receipt = load_installed_receipt(vm_dir, SHEEPSTATION_OS_PACKAGE_ID)?;
-    for pkg in &selected_pkgs {
-        if pkg.entry.kind == UPGRADE_KIND_OS || pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
-            continue;
-        }
-        if let Some(existing) = load_installed_receipt(vm_dir, &pkg.entry.package_id)? {
-            return Err(format!(
-                "package '{}' version {} is already installed (refusing collision)",
-                existing.package_id, existing.version
-            ));
-        }
-    }
+    let plan = upgrade_plan::plan_upgrade(&disk_path, &installed, &selected_pkgs)?;
+    let first_os_upgrade = !installed.contains_key(SHEEPSTATION_OS_PACKAGE_ID);
 
     let before_sha = sha256_file_stream(&disk_path)?;
     let nonce = std::time::SystemTime::now()
@@ -724,41 +736,27 @@ pub fn install_verified_upgrade_disc(
     let staged_name = format!(".{disk_name}.pkg-stage.{op_id}");
     let staged_path = vm_dir.join(&staged_name);
 
-    let result = (|| -> Result<Vec<PackageInstalledReceipt>, String> {
+    let result = (|| -> Result<UpgradeOutcome, String> {
         clone_beside_synced(&disk_path, &staged_path)?;
         check_fault("stage-mutate")?;
 
-        // When upgrading an already-upgraded OS (e.g. 9.3 -> 9.5), retire any prior OS receipt
-        // payloads on the staged clone before placing the newer OS payloads. Missing optional
-        // prior-OS files (e.g. a deleted Read Me) are skipped, while modified files still fail.
-        if let Some(prev_os) = &prior_os_receipt {
-            for p in &prev_os.payloads {
-                let exp_type = sheeppkg_v2::FinderMetadata::parse_fourcc(&p.file_type, "type")?;
-                let exp_creator = sheeppkg_v2::FinderMetadata::parse_fourcc(&p.creator, "creator")?;
-                match hfsplus_pkg_fs::remove_file(
-                    &staged_path,
-                    &HfsPlusExpectedRemoval {
-                        install_path: p.install_path.clone(),
-                        expected_data_sha256: p.data_fork_sha256.clone(),
-                        expected_resource_sha256: p.resource_fork_sha256.clone(),
-                        expected_file_type: exp_type,
-                        expected_file_creator: exp_creator,
-                        expected_fd_flags: p.fd_flags,
-                    },
-                ) {
-                    Ok(()) => {}
-                    Err(e) if e.contains("is absent; refusing ambiguous removal") => {}
-                    Err(e) => return Err(e),
-                }
-            }
+        for p in &plan.remove {
+            hfsplus_pkg_fs::remove_file(
+                &staged_path,
+                &HfsPlusExpectedRemoval {
+                    install_path: p.install_path.clone(),
+                    expected_data_sha256: p.data_fork_sha256.clone(),
+                    expected_resource_sha256: p.resource_fork_sha256.clone(),
+                    expected_file_type: FinderMetadata::parse_fourcc(&p.file_type, "type")?,
+                    expected_file_creator: FinderMetadata::parse_fourcc(&p.creator, "creator")?,
+                    expected_fd_flags: p.fd_flags,
+                },
+            )?;
         }
 
-        let mut all_payloads = Vec::new();
         let mut batch_receipts = Vec::new();
-        let mut installed_default_wallpaper_path: Option<String> = None;
-
-        for pkg in &selected_pkgs {
-            for p in &pkg.payloads {
+        for pkg in &plan.packages {
+            for p in &pkg.write {
                 if let Some(slash) = p.descriptor.install_path.rfind('/') {
                     if slash > 0 {
                         let parent_path = &p.descriptor.install_path[..slash];
@@ -781,31 +779,30 @@ pub fn install_verified_upgrade_disc(
                         fd_flags: p.fd_flags,
                     },
                 )?;
-                if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID
-                    && crate::mac_roman::hfsplus_fold_name(&p.descriptor.install_path)
-                        == "/system folder/appearance/desktop pictures/sheepstation 9.3"
-                {
-                    installed_default_wallpaper_path = Some(p.descriptor.install_path.clone());
-                }
             }
-            let recs = payload_records_from_slice(&pkg.payloads);
-            all_payloads.extend(recs.iter().cloned());
-            let receipt_version = if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
-                verified.target_os_version.receipt_version()
-            } else {
-                pkg.entry.version.clone()
-            };
             batch_receipts.push(JournalPackageReceipt {
                 package_id: pkg.entry.package_id.clone(),
-                version: receipt_version,
-                payloads: recs,
+                version: if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+                    verified.target_os_version.receipt_version()
+                } else {
+                    pkg.entry.version.clone()
+                },
+                payloads: pkg.records.clone(),
             });
         }
-        validate_staged_install_offline(&staged_path, &all_payloads)?;
-        if let Some(ref wallpaper_path) = installed_default_wallpaper_path {
+        for pkg in &plan.packages {
+            let written = payload_records(pkg.write.iter().copied());
+            validate_staged_install_offline(&staged_path, &written)?;
+        }
+        // Later upgrades leave the desktop alone: by then it is what the user settled on.
+        let wallpaper = batch_receipts.iter().flat_map(|r| &r.payloads).find(|p| {
+            crate::mac_roman::hfsplus_fold_name(&p.install_path)
+                == "/system folder/appearance/desktop pictures/sheepstation 9.3"
+        });
+        if let (true, Some(wallpaper)) = (first_os_upgrade, wallpaper) {
             hfsplus_pkg_fs::apply_default_desktop_wallpaper_if_untouched(
                 &staged_path,
-                wallpaper_path,
+                &wallpaper.install_path,
             )?;
         }
         check_fault("stage-sync")?;
@@ -829,15 +826,15 @@ pub fn install_verified_upgrade_disc(
             after_disk_sha256: after_sha,
             staged_disk_name: staged_name.clone(),
             retained_original_sha256: retained_sha,
-            payloads: all_payloads,
+            payloads: batch_receipts.iter().flat_map(|r| r.payloads.clone()).collect(),
             batch_receipts: batch_receipts.clone(),
             detail: None,
             updated_at: vm::now_timestamp(),
         };
         // Restoring a backup from before this upgrade needs the receipts it replaces.
         for entry in &batch_receipts {
-            if let Some(old) = load_installed_receipt(vm_dir, &entry.package_id)? {
-                installed_state::keep_retired_copy(vm_dir, &old)?;
+            if let Some(old) = installed.get(&entry.package_id) {
+                installed_state::keep_retired_copy(vm_dir, old)?;
             }
         }
         publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-prepared")?;
@@ -873,7 +870,7 @@ pub fn install_verified_upgrade_disc(
         journal.phase = PHASE_COMMITTED.into();
         journal.updated_at = vm::now_timestamp();
         publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-final")?;
-        Ok(published)
+        Ok(UpgradeOutcome { receipts: published, notes: plan.notes.clone() })
     })();
 
     if result.is_err() {

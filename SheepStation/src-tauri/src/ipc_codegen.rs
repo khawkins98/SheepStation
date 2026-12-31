@@ -553,7 +553,7 @@ mod codegen {
             guest_tools_staged_on_next_boot: _, packages: _,
         } = upgrade_status;
         let UpgradeInstallResult {
-            vm_id: _, new_os_version: _, installed_packages: _, catalog_sha256: _,
+            vm_id: _, new_os_version: _, installed_packages: _, notes: _, catalog_sha256: _,
             guest_tools_staged: _,
         } = upgrade_install;
     }
@@ -1824,6 +1824,7 @@ export interface UpgradeInstallResult {
   vmId: string;
   newOsVersion: string;
   installedPackages: string[];
+  notes: string[];
   catalogSha256: string;
   guestToolsStaged: boolean;
 }
