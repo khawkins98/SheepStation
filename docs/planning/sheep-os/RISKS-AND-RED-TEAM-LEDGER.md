@@ -583,6 +583,11 @@ C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/Sh
 - **VERIFIED.** CPU 0 then waits with interrupts off for up to about one guest second, reading nothing CPU 1
   could answer, and restores low memory. CPU 1 must run inside that window, so a turn switch
   that needs an interrupt is too late. What counts as success stays unknown until CPU 1 runs.
+- **Spike 5, code half, VERIFIED offline in a scratch build.** Moving the translation tables behind the register
+  pointer adds no instructions to the 12 affected golden entries, and the opcode suite still scores 1520 of 1520.
+  Speed and a guest boot are **UNMEASURED**, so the spike has not passed.
+- **VERIFIED offline.** A two-CPU build must not boot yet. Compiled `lwarx` never writes the value that the
+  interpreter's `stwcx.` compares, so a mixed pair fails even with one CPU running.
 - Four public kernels start a second G4 at physical address 0x100. None documents the state
   Apple's firmware leaves behind, so any invented value must be labelled.
 - **Public reports, not reproduced here.** Patched QEMU starts Mac OS 9 on two CPUs and then freezes.
