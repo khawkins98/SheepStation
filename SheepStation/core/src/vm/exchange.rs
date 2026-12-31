@@ -1,22 +1,45 @@
 use super::*;
 
-/// Put back a disk that an earlier version left under its temporary name.
+/// The copy that an earlier version may have left under its temporary name.
+fn leftover_exchange_disk(vm_dir: &Path) -> Option<PathBuf> {
+    let leftover = vm_dir.join(".exchange.dsk.previous");
+    fs::symlink_metadata(&leftover)
+        .is_ok_and(|meta| meta.is_file())
+        .then_some(leftover)
+}
+
+/// Settle a copy that an earlier version left under its temporary name.
 ///
 /// Imports used to rename `exchange.dsk` to `.exchange.dsk.previous` before moving the new image
-/// into place, so stopping between the two left the only copy hidden, and a later import deleted
-/// it. Imports now replace the disk in one rename and never create this file. The caller must hold
-/// the storage lock. A disk already in place is never replaced.
-fn recover_stranded_exchange_disk(vm_dir: &Path) -> Result<(), String> {
-    let disk = vm_dir.join("exchange.dsk");
-    let previous = vm_dir.join(".exchange.dsk.previous");
-    if fs::symlink_metadata(&disk).is_ok()
-        || !fs::symlink_metadata(&previous).is_ok_and(|meta| meta.is_file())
-    {
+/// into place. Stopping between the two hid the only copy. Stopping just after them left an
+/// outdated one. Once another disk is in place, nothing tells these apart, so a leftover is never
+/// deleted: it goes back if the disk is missing, and otherwise gets a visible name. Imports now
+/// replace the disk in one rename and never create this file. The caller must hold the storage
+/// lock. A disk already in place is never replaced.
+fn settle_leftover_exchange_disk(vm_dir: &Path) -> Result<(), String> {
+    let Some(leftover) = leftover_exchange_disk(vm_dir) else {
         return Ok(());
-    }
-    fs::rename(&previous, &disk).map_err(|e| {
+    };
+    let disk = vm_dir.join("exchange.dsk");
+    let target = if is_missing(&disk) && inspect_exchange_disk(&leftover).is_ok() {
+        disk
+    } else {
+        (1..1000)
+            .map(|n| match n {
+                1 => vm_dir.join("exchange-earlier-copy.dsk"),
+                n => vm_dir.join(format!("exchange-earlier-copy-{n}.dsk")),
+            })
+            .find(|path| is_missing(path))
+            .ok_or("Too many earlier copies of the Exchange Disk are in this Mac's folder.")?
+    };
+    fs::rename(&leftover, &target).map_err(|e| {
         format!("Could not recover the Exchange Disk from an interrupted import: {e}")
     })
+}
+
+/// Only "not found" counts. Any other error may hide a disk that is really there.
+fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Replace the managed disk with a verified staged image. `rename` swaps the directory entry in
@@ -35,7 +58,7 @@ fn publish_staged_exchange_disk(staged: &Path, disk: &Path) -> Result<(), String
 
 /// The caller must hold the storage lock.
 pub(super) fn exchange_disk_for_host_access(id: &str) -> Result<PathBuf, String> {
-    recover_stranded_exchange_disk(&vm_dir_for(id))?;
+    settle_leftover_exchange_disk(&vm_dir_for(id))?;
     let profile = get_profile(id)?;
     if profile.exchange_disk_kind.as_deref() == Some(REMOVABLE_KIND_IMPORTED) {
         return Err("Host file import/export is available only for the generated Exchange Disk; imported removable images keep their own filesystem and metadata.".to_string());
@@ -183,7 +206,6 @@ pub(super) fn import_exchange_with_copy(
     let expected = exchange_file_identity(&source)?;
     let vm_dir = vm_dir_for(id);
     let staged = vm_dir.join(".exchange.dsk.importing");
-    let previous = vm_dir.join(".exchange.dsk.previous");
     // Reconcile any retained Exchange mount before touching `.exchange.dsk.importing` or
     // attaching again so a prior crash or failed detach cannot orphan a live macOS device.
     crate::volumes::reconcile_native_recovery(&vm_dir, &disk)?;
@@ -238,8 +260,6 @@ pub(super) fn import_exchange_with_copy(
         let _ = fs::remove_file(&staged);
         return Err(error);
     }
-    // With the disk in place, a leftover from an older version is a superseded copy.
-    let _ = fs::remove_file(&previous);
     Ok(ExchangeTransfer {
         guest_name: name.to_string(),
         host_path: source.to_string_lossy().into_owned(),
@@ -364,7 +384,15 @@ pub fn exchange_disk_plan(id: &str) -> Result<ExchangeDiskPlan, String> {
             volume: info.volume,
         });
     }
-    let reusable = vm_dir_for(id).join("exchange.dsk");
+    let mut reusable = vm_dir_for(id).join("exchange.dsk");
+    // Creation puts a usable leftover back first, so it needs no new space either.
+    if is_missing(&reusable) {
+        if let Some(leftover) = leftover_exchange_disk(&vm_dir_for(id))
+            .filter(|path| inspect_exchange_disk(path).is_ok())
+        {
+            reusable = leftover;
+        }
+    }
     if reusable.is_file() {
         let info = inspect_exchange_disk(&reusable)?;
         return Ok(ExchangeDiskPlan {
@@ -754,7 +782,7 @@ pub fn reconnect_imported_removable_disk(id: &str) -> Result<VmProfile, String> 
 
 pub fn create_managed_exchange_disk(id: &str) -> Result<VmProfile, String> {
     let _storage_lock = lock_storage(id)?;
-    recover_stranded_exchange_disk(&vm_dir_for(id))?;
+    settle_leftover_exchange_disk(&vm_dir_for(id))?;
     let plan = exchange_disk_plan(id)?;
     let existing = get_profile(id)?;
     if existing.exchange_disk.is_some() {

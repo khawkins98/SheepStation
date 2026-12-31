@@ -3177,9 +3177,26 @@ fn exchange_creation_recovers_a_stranded_disk_instead_of_a_blank_one_isolated_wo
         set_managed_exchange_disk(id, None).unwrap();
         fs::rename(managed, previous).unwrap();
         let before = disk_sha256(previous).unwrap();
+        // The app asks for this plan first and stops if it says there is no room. Putting a disk
+        // back needs none.
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(1024 * 1024);
+        let plan = exchange_disk_plan(id).unwrap();
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = None;
+        assert!(plan.can_complete_safely);
         create_managed_exchange_disk(id).unwrap();
         assert!(!previous.exists());
         assert_eq!(disk_sha256(managed).unwrap(), before);
+
+        // A leftover that is not a disk must not block a new one, and is kept.
+        set_managed_exchange_disk(id, None).unwrap();
+        fs::remove_file(managed).unwrap();
+        fs::write(previous, b"not a disk").unwrap();
+        create_managed_exchange_disk(id).unwrap();
+        inspect_exchange_disk(managed).unwrap();
+        assert_eq!(
+            fs::read(managed.with_file_name("exchange-earlier-copy.dsk")).unwrap(),
+            b"not a disk"
+        );
     });
     crate::manifest_store::test_fork_control_complete();
 }
@@ -3201,6 +3218,45 @@ fn exchange_disk_in_place_is_never_replaced_by_a_leftover_isolated_worker() {
         fs::write(previous, b"leftover").unwrap();
         assert_eq!(exchange_disk_for_host_access(id).unwrap(), managed);
         assert_eq!(disk_sha256(managed).unwrap(), before);
+    });
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exchange_import_keeps_a_leftover_and_needs_no_temporary_name() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::exchange_import_keeps_a_leftover_and_needs_no_temporary_name_isolated_worker",
+    );
+}
+/// The leftover may be the only copy: someone whose disk was stranded could make a blank one with
+/// the old version and update afterwards.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn exchange_import_keeps_a_leftover_and_needs_no_temporary_name_isolated_worker() {
+    with_exchange_fixture(|dir, id, managed, previous| {
+        let only = dir.join("only.txt");
+        fs::write(&only, b"the only copy\n").unwrap();
+        let blank = dir.join("blank");
+        fs::copy(managed, &blank).unwrap();
+        import_exchange_file(id, &only).unwrap();
+        let stranded = disk_sha256(managed).unwrap();
+        fs::rename(managed, previous).unwrap();
+        fs::rename(&blank, managed).unwrap();
+
+        let next = dir.join("next.txt");
+        fs::write(&next, b"next\n").unwrap();
+        import_exchange_file(id, &next).unwrap();
+        let kept = managed.with_file_name("exchange-earlier-copy.dsk");
+        assert_eq!(disk_sha256(&kept).unwrap(), stranded);
+        assert!(!previous.exists());
+
+        // An import that still moved the old disk aside first would fail on this folder.
+        fs::create_dir(previous).unwrap();
+        fs::write(previous.join("keep"), b"").unwrap();
+        import_exchange_file(id, &only).unwrap();
+        assert!(previous.join("keep").exists());
     });
     crate::manifest_store::test_fork_control_complete();
 }
