@@ -95,6 +95,8 @@ pub struct ToolError {
     pub reason: String,
     pub message: String,
     pub data: Option<serde_json::Map<String, Value>>,
+    /// Keep guest-sourced text (such as AppleScript errors) intact when serializing on the wire.
+    pub(crate) preserve_message: bool,
 }
 
 impl ToolError {
@@ -104,6 +106,22 @@ impl ToolError {
             reason: reason.into(),
             message: scrub_host_paths_bounded(&message.into(), MAX_ERROR_MESSAGE_BYTES),
             data: None,
+            preserve_message: false,
+        }
+    }
+
+    pub fn new_unscrubbed(
+        code: i64,
+        reason: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        let raw = message.into();
+        Self {
+            code,
+            reason: reason.into(),
+            message: crate::mcp::redact::truncate_utf8(&raw, 32_768).to_string(),
+            data: None,
+            preserve_message: true,
         }
     }
 
@@ -433,6 +451,12 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::ReadFiles),
             requires_vm_id: true,
         }),
+        "agent_run_script" => Some(ToolMeta {
+            name: "agent_run_script",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::RunScripts),
+            requires_vm_id: true,
+        }),
         #[cfg(feature = "mcp-dev-tools")]
         "mcp_dev_read_memory" => Some(ToolMeta {
             name: "mcp_dev_read_memory",
@@ -528,7 +552,14 @@ impl StatusExtras {
 }
 
 /// The verbs this app sends. An agent that does not report all of them needs an update.
-const AGENT_VERBS: [&str; 5] = ["open", "quit", "activate", "list_finder_windows", "read"];
+const AGENT_VERBS: [&str; 6] = [
+    "open",
+    "quit",
+    "activate",
+    "list_finder_windows",
+    "read",
+    "run_script",
+];
 
 const AGENT_OUTDATED: &str = "The Guest Agent in this Mac is from an older Guest Tools disc. Update Guest Tools: open the Guest Tools disc of this SheepStation version in Mac OS 9, run Setup Agent and click Update.";
 
@@ -593,6 +624,7 @@ fn returns_guest_content(tool: &str) -> bool {
             | "agent_activate"
             | "agent_list_finder_windows"
             | "agent_read"
+            | "agent_run_script"
     )
 }
 
@@ -974,6 +1006,20 @@ pub fn list_tools_payload() -> Value {
                 "required": ["vm_id", "path"]
             }
         }),
+        json!({
+            "name": "agent_run_script",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Compile and run AppleScript in Mac OS 9 through the resident SheepStation Agent. Default timeout is 10 s (10000 ms), maximum 30 s (30000 ms); script source is limited to 16384 Mac Roman bytes and output or error text to 32768 bytes (truncated cleanly if longer). Requires no writable Shared Folders (read-only Shared Folders are allowed). Note: 'the clipboard' returns error -619 in the background-only agent (does not crash).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "script": { "type": "string", "description": "AppleScript source text (Mac Roman, up to 16384 bytes)." },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 30000, "default": 10000, "description": "Execution timeout in milliseconds (100 to 30000, default 10000)." }
+                },
+                "required": ["vm_id", "script"],
+                "additionalProperties": false
+            }
+        }),
     ];
 
     #[cfg(feature = "mcp-dev-tools")]
@@ -1129,13 +1175,15 @@ pub fn dispatch_tool_call(
             // client no more than `list_macs` does.
             if meta.name == "agent_read" {
                 build_agent_read_request(arguments)?;
+            } else if meta.name == "agent_run_script" {
+                build_agent_run_script_request(arguments)?;
             }
             // No tool can start a Mac, and all of these need a running one. Permission given now
             // "until the Mac stops" would also carry into its next run.
             if !summary.running {
                 return Err(ToolError::stale("stale-session", "Mac is not running"));
             }
-            if meta.name == "agent_read" {
+            if matches!(meta.name, "agent_read" | "agent_run_script") {
                 check_agent_armed(&summary)?;
             }
             for &cap in &capabilities {
@@ -1154,12 +1202,20 @@ pub fn dispatch_tool_call(
                     Err(_) if verify => {
                         return Ok(gesture_reply(vm_id, Some((Effect::Unknown, "interrupted"))));
                     }
+                    Err(err) if meta.name == "agent_run_script" => {
+                        return Err(err.with_data_field("started", json!(true)));
+                    }
                     granted => granted?,
                 }
             }
             // Nor if they took control back after it was read.
-            if let Some(cap @ (McpCapability::ShareScreen | McpCapability::ReadFiles)) = meta.capability {
-                check_not_paused(services, vm_id, cap)?;
+            if let Some(cap @ (McpCapability::ShareScreen | McpCapability::ReadFiles | McpCapability::RunScripts)) = meta.capability {
+                if let Err(err) = check_not_paused(services, vm_id, cap) {
+                    if cap == McpCapability::RunScripts {
+                        return Err(err.with_data_field("started", json!(true)));
+                    }
+                    return Err(err);
+                }
             }
             Ok(reply)
         } else {
@@ -1277,7 +1333,10 @@ fn ensure_consent(
 fn yields_to_user_input(capability: McpCapability) -> bool {
     matches!(
         capability,
-        McpCapability::ControlInput | McpCapability::AgentVerbs | McpCapability::ReadFiles
+        McpCapability::ControlInput
+            | McpCapability::AgentVerbs
+            | McpCapability::ReadFiles
+            | McpCapability::RunScripts
     )
 }
 
@@ -1289,9 +1348,10 @@ pub(super) fn check_not_paused(
     capability: McpCapability,
 ) -> Result<(), ToolError> {
     let reason = match capability {
-        McpCapability::ControlInput | McpCapability::AgentVerbs | McpCapability::ReadFiles => {
-            services.control.pause_reason(vm_id)
-        }
+        McpCapability::ControlInput
+        | McpCapability::AgentVerbs
+        | McpCapability::ReadFiles
+        | McpCapability::RunScripts => services.control.pause_reason(vm_id),
         McpCapability::ShareScreen | McpCapability::Lifecycle => {
             services.control.manual_pause_reason(vm_id)
         }
@@ -2829,6 +2889,18 @@ fn execute_mac_tool(
                 "result": contents,
             }))))
         }
+        "agent_run_script" => {
+            let req = build_agent_run_script_request(arguments)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
+            let payload = agent_request_while_allowed(&services.backend, vm_id, req, &may_act)
+                .and_then(|r| map_agent_run_script_reply(vm_id, meta.tier, r))
+                .inspect_err(|err| invalidate_if_over(session, vm_id, err))?;
+            if let Err(err) = verify_bound_after(&*services.backend, &before, vm_id, false) {
+                return Err(err.with_data_field("started", json!(true)));
+            }
+            Ok(text_tool_result(&payload))
+        }
         #[cfg(feature = "mcp-dev-tools")]
         "mcp_dev_read_memory" => {
             let addr = require_u32(arguments, "addr")?;
@@ -3034,9 +3106,86 @@ fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, Tool
 
 /// Long enough for a slow disc. The user can stop it at any time.
 const AGENT_READ_TIMEOUT_MS: u32 = 15_000;
+const AGENT_RUN_SCRIPT_DEFAULT_TIMEOUT_MS: u32 = 10_000;
+const AGENT_RUN_SCRIPT_MAX_TIMEOUT_MS: u64 = 30_000;
+const AGENT_RUN_SCRIPT_MAX_SOURCE_BYTES: usize = 16_384;
 const AGENT_WATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// A cancel can reach the engine before its request does, so repeat it until the request ends.
 const AGENT_CANCEL_INTERVAL: Duration = Duration::from_millis(250);
+
+fn build_agent_run_script_request(arguments: &Value) -> Result<GuestAgentRequest, ToolError> {
+    let known = ["vm_id", "script", "timeout_ms"];
+    if arguments
+        .as_object()
+        .is_some_and(|args| args.keys().any(|key| !known.contains(&key.as_str())))
+    {
+        return Err(ToolError::invalid_params(
+            "Unknown argument; agent_run_script takes vm_id, script and timeout_ms",
+        ));
+    }
+    let script = arguments
+        .get("script")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid_params("Parameter 'script' must be a string"))?;
+    let mut macroman_len = 0usize;
+    let mut chars = script.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\0' => {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'script' must not contain NUL bytes",
+                ));
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                macroman_len += 1;
+            }
+            '\n' | '\t' => {
+                macroman_len += 1;
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'script' contains unsupported control characters",
+                ));
+            }
+            c => {
+                if mac_roman::encode_char(c).is_none() {
+                    return Err(ToolError::invalid_params(format!(
+                        "Parameter 'script' contains '{c}', which cannot be encoded in Mac Roman"
+                    )));
+                }
+                macroman_len += 1;
+            }
+        }
+        if macroman_len > AGENT_RUN_SCRIPT_MAX_SOURCE_BYTES {
+            return Err(ToolError::invalid_params(
+                "Parameter 'script' exceeds the 16384-byte Mac Roman limit",
+            ));
+        }
+    }
+    if macroman_len == 0 {
+        return Err(ToolError::invalid_params(
+            "Parameter 'script' must not be empty",
+        ));
+    }
+    let timeout_ms = match arguments.get("timeout_ms") {
+        None | Some(Value::Null) => AGENT_RUN_SCRIPT_DEFAULT_TIMEOUT_MS,
+        Some(v) => {
+            let raw = v.as_u64().ok_or_else(|| {
+                ToolError::invalid_params("Parameter 'timeout_ms' must be an integer")
+            })?;
+            if !(100..=AGENT_RUN_SCRIPT_MAX_TIMEOUT_MS).contains(&raw) {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'timeout_ms' must be between 100 and 30000",
+                ));
+            }
+            raw as u32
+        }
+    };
+    Ok(GuestAgentRequest::run_script(script).with_timeout_ms(timeout_ms))
+}
 
 /// Run a request the agent can stop, and stop it once `allowed` fails: Stop Control, Pause, the
 /// user's own input, a withdrawn permission or a client that went away. The engine then ends it
@@ -3088,12 +3237,116 @@ fn agent_request_while_allowed(
         let Some(why) = allowed().err().or(stopped.map(|(why, _)| why)) else {
             return reply;
         };
-        let known = reply.ok().map_or((None, None), |r| (r.started, r.stopped));
+        let known = match &reply {
+            Ok(r) => (
+                r.started.or_else(|| {
+                    (r.ok && r.outcome == GuestAgentOutcome::Ok && request.verb == "run_script")
+                        .then_some(true)
+                }),
+                r.stopped.or_else(|| {
+                    (r.ok && r.outcome == GuestAgentOutcome::Ok && request.verb == "run_script")
+                        .then_some(true)
+                }),
+            ),
+            Err(e) => (
+                e.data
+                    .as_ref()
+                    .and_then(|d| d.get("started"))
+                    .and_then(Value::as_bool),
+                e.data
+                    .as_ref()
+                    .and_then(|d| d.get("stopped"))
+                    .and_then(Value::as_bool),
+            ),
+        };
         Err([("started", known.0), ("stopped", known.1)]
             .into_iter()
             .filter_map(|(key, value)| Some((key, value?)))
             .fold(why, |err, (key, value)| err.with_data_field(key, json!(value))))
     })
+}
+
+/// Map the engine's structured `"NSGS"` reply for `agent_run_script`. Both result text and
+/// AppleScript error messages stay unscrubbed (host-path-like guest text must not be altered).
+fn map_agent_run_script_reply(
+    vm_id: &str,
+    tier: McpCapabilityTier,
+    mut reply: GuestAgentReply,
+) -> Result<Value, ToolError> {
+    if !reply.is_cooperative_only() {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            "Guest Agent reply failed cooperative trust verification",
+        )
+        .with_agent_outcome("refused", reply.os_err));
+    }
+    if reply.outcome == GuestAgentOutcome::Ok && reply.ok {
+        let Some(res) = reply.result.take() else {
+            return Err(ToolError::internal("The engine sent no run_script result"));
+        };
+        let Some(stage) = res.get("stage").and_then(Value::as_str) else {
+            return Err(ToolError::internal("The engine sent no run_script stage"));
+        };
+        if !matches!(stage, "ok" | "compile" | "run" | "display") {
+            return Err(ToolError::internal(format!(
+                "The engine sent an unknown run_script stage '{stage}'"
+            )));
+        }
+        let text = res
+            .get("text")
+            .or_else(|| res.get("result"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::internal("The engine sent no run_script text"))?;
+        let truncated = res.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+        let blocked = res.get("blocked").and_then(Value::as_bool).unwrap_or(false);
+        let started = reply.started.unwrap_or(true);
+        if stage == "ok" {
+            return Ok(mark_guest_content(json!({
+                "ok": true,
+                "outcome": "ok",
+                "vm_id": vm_id,
+                "tier": tier.as_str(),
+                "trust": "guest-cooperative",
+                "cooperative_only": true,
+                "result": text,
+                "stage": "ok",
+                "error_number": 0,
+                "truncated": truncated,
+                "started": started,
+                "timed_out": false,
+            })));
+        }
+        let error_number = res
+            .get("error_number")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        let reason = if blocked { "refused" } else { "guest-error" };
+        let msg = if text.trim().is_empty() {
+            format!("AppleScript {stage} error ({error_number})")
+        } else {
+            text.to_string()
+        };
+        let mut err = ToolError::new_unscrubbed(MCP_ERR_AGENT, reason, &msg)
+            .with_agent_outcome(reason, None)
+            .with_data_field("stage", json!(stage))
+            .with_data_field("error_number", json!(error_number))
+            .with_data_field("message", json!(msg))
+            .with_data_field("truncated", json!(truncated))
+            .with_data_field("blocked", json!(blocked))
+            .with_data_field("started", json!(started))
+            .with_data_field("timed_out", json!(false))
+            .with_data_field("content_trust", json!(GUEST_CONTENT_TRUST))
+            .with_data_field("content_trust_note", json!(GUEST_CONTENT_NOTE));
+        if let Some(stopped) = reply.stopped {
+            err = err.with_data_field("stopped", json!(stopped));
+        }
+        return Err(err);
+    }
+
+    let is_timeout = reply.outcome == GuestAgentOutcome::Timeout;
+    let err = map_guest_agent_reply_inner(reply, false).unwrap_err();
+    Err(err.with_data_field("timed_out", json!(is_timeout)))
 }
 
 /// What was read, as the engine checked it. Unlike other replies it is not scrubbed of host paths:
@@ -3315,17 +3568,33 @@ pub fn build_guest_agent_request(
     Ok(req)
 }
 
-pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentReply, ToolError> {
+pub fn map_guest_agent_reply(reply: GuestAgentReply) -> Result<GuestAgentReply, ToolError> {
+    map_guest_agent_reply_inner(reply, true)
+}
+
+fn map_guest_agent_reply_inner(
+    mut reply: GuestAgentReply,
+    scrub: bool,
+) -> Result<GuestAgentReply, ToolError> {
+    let make_err = |code: i64, reason: &str, msg: String| {
+        if scrub {
+            ToolError::new(code, reason, msg)
+        } else {
+            ToolError::new_unscrubbed(code, reason, msg)
+        }
+    };
     if !reply.is_cooperative_only() {
-        return Err(ToolError::new(
+        return Err(make_err(
             MCP_ERR_AGENT,
             "refused",
-            "Guest Agent reply failed cooperative trust verification",
+            "Guest Agent reply failed cooperative trust verification".to_string(),
         )
         .with_agent_outcome("refused", reply.os_err));
     }
-    reply.detail = scrub_host_paths(&reply.detail);
-    reply.result = reply.result.take().map(|v| sanitize_json_value(&v));
+    if scrub {
+        reply.detail = scrub_host_paths(&reply.detail);
+        reply.result = reply.result.take().map(|v| sanitize_json_value(&v));
+    }
 
     let detail_or = |fallback: &str| -> String {
         if reply.detail.trim().is_empty() {
@@ -3341,7 +3610,7 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
     let outcome = match reply.outcome {
         GuestAgentOutcome::Ok => {
             if !reply.ok {
-                Err(ToolError::new(
+                Err(make_err(
                     MCP_ERR_AGENT,
                     "refused",
                     detail_or("Guest Agent returned ok=false"),
@@ -3351,19 +3620,19 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
                 Ok(reply.clone())
             }
         }
-        GuestAgentOutcome::AgentAbsent => Err(ToolError::new(
+        GuestAgentOutcome::AgentAbsent => Err(make_err(
             MCP_ERR_AGENT,
             "agent-absent",
             detail_or("no guest agent poll observed in current boot generation"),
         )
         .with_agent_outcome("agent-absent", reply.os_err)),
-        GuestAgentOutcome::AgentBusy => Err(ToolError::new(
+        GuestAgentOutcome::AgentBusy => Err(make_err(
             MCP_ERR_AGENT,
             "agent-busy",
             detail_or("another guest agent request is already in flight"),
         )
         .with_agent_outcome("agent-busy", reply.os_err)),
-        GuestAgentOutcome::Timeout => Err(ToolError::new(
+        GuestAgentOutcome::Timeout => Err(make_err(
             MCP_ERR_AGENT,
             "timeout",
             detail_or("guest agent did not reply before timeout"),
@@ -3371,10 +3640,10 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
         .with_agent_outcome("timeout", reply.os_err)),
         // From the engine: the agent that would have taken the request does not know the verb.
         GuestAgentOutcome::Refused if reply.detail == "agent-outdated" => {
-            Err(ToolError::new(MCP_ERR_AGENT, "agent-outdated", AGENT_OUTDATED)
+            Err(make_err(MCP_ERR_AGENT, "agent-outdated", AGENT_OUTDATED.to_string())
                 .with_agent_outcome("refused", reply.os_err))
         }
-        GuestAgentOutcome::Refused => Err(ToolError::new(
+        GuestAgentOutcome::Refused => Err(make_err(
             MCP_ERR_AGENT,
             "refused",
             detail_or("Guest Agent refused the request"),
@@ -3387,21 +3656,22 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
             } else {
                 reply.detail.clone()
             };
-            Err(ToolError::new(MCP_ERR_AGENT, "guest-error", msg)
+            Err(make_err(MCP_ERR_AGENT, "guest-error", msg)
                 .with_agent_outcome("guest-error", Some(os_err)))
         }
-        GuestAgentOutcome::StaleSession => Err(ToolError::stale(
+        GuestAgentOutcome::StaleSession => Err(make_err(
+            MCP_ERR_STALE_SESSION,
             "stale-session",
             detail_or("guest session reset across restart or snapshot restore"),
         )
         .with_agent_outcome("stale-session", reply.os_err)),
-        GuestAgentOutcome::Interrupted => Err(ToolError::new(
+        GuestAgentOutcome::Interrupted => Err(make_err(
             MCP_ERR_AGENT,
             "agent-interrupted",
             detail_or("the request was interrupted"),
         )
         .with_agent_outcome("interrupted", reply.os_err)),
-        GuestAgentOutcome::Cancelled => Err(ToolError::new(
+        GuestAgentOutcome::Cancelled => Err(make_err(
             MCP_ERR_AGENT,
             "cancelled",
             detail_or("the request was cancelled"),

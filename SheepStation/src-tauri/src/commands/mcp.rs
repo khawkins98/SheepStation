@@ -819,7 +819,7 @@ mod tests {
 
     #[test]
     fn a_client_shows_session_grants_apart_from_saved_ones() {
-        use McpCapability::{AgentVerbs, ObserveUi, ReadFiles};
+        use McpCapability::{AgentVerbs, ObserveUi, ReadFiles, RunScripts};
         let record = PairedClientRecord {
             client_id: "c1".into(),
             name: "Client".into(),
@@ -831,8 +831,12 @@ mod tests {
         };
         let views = build_client_views(vec![record], |id| {
             assert_eq!(id, "c1");
-            [("mac-1".to_string(), [ObserveUi, ReadFiles].into()), ("mac-2".to_string(), [AgentVerbs].into()),
-                ("mac-3".to_string(), BTreeSet::new())].into()
+            [
+                ("mac-1".to_string(), [ObserveUi, ReadFiles, RunScripts].into()),
+                ("mac-2".to_string(), [AgentVerbs].into()),
+                ("mac-3".to_string(), BTreeSet::new()),
+            ]
+            .into()
         });
         let got: Vec<_> = views[0].grants.iter()
             .map(|g| (g.vm_id.as_str(), g.session_only, g.capabilities.join(",")))
@@ -840,7 +844,7 @@ mod tests {
         // Listed once, as the one that lasts.
         assert_eq!(got, [
             ("mac-1", false, "observe_ui".to_string()),
-            ("mac-1", true, "read_files".to_string()),
+            ("mac-1", true, "read_files,run_scripts".to_string()),
             ("mac-2", true, "agent_verbs".to_string()),
         ]);
     }

@@ -359,9 +359,9 @@ pub fn agent_request_with_client(
         )
         .with_agent_outcome("refused", reply.os_err));
     }
-    if request.verb == "read" {
-        // File contents are the guest's own bytes. Scrubbing host paths would damage them, even
-        // where base64 happens to look like a path. `agent_read` checks and maps this reply.
+    if matches!(request.verb.as_str(), "read" | "run_script") {
+        // File contents and AppleScript outputs/errors are the guest's own text. Scrubbing host
+        // paths would corrupt them (`agent_read` and `agent_run_script` map their own replies).
         return Ok(reply);
     }
     map_guest_agent_reply(reply).map_err(explain_ejected_disk)
@@ -681,6 +681,32 @@ mod tests {
                 );
             }
 
+            // run_script reply with host paths in both result text and error text must stay raw.
+            for (stage, error_number, text) in [
+                ("ok", 0, "see /Users/alice/Desktop/notes.txt"),
+                ("run", -1728, "Can't get \"/Users/alice/secret.txt\"."),
+            ] {
+                let req = read_rpc_request(&mut server_stream);
+                assert_eq!(req["verb"], "run_script");
+                write_rpc_reply(
+                    &mut server_stream,
+                    &json!({
+                        "ok": true, "trust": "guest-cooperative", "nonce": req["nonce"],
+                        "outcome": "ok", "os_err": 0,
+                        "result": {
+                            "stage": stage,
+                            "error_number": error_number,
+                            "truncated": false,
+                            "blocked": false,
+                            "text": text
+                        },
+                        "detail": "ok",
+                        "started": true, "stopped": true
+                    })
+                    .to_string(),
+                );
+            }
+
             // An item on an ejected disk.
             let req = read_rpc_request(&mut server_stream);
             write_rpc_reply(
@@ -759,6 +785,18 @@ mod tests {
         // Left for agent_read, which explains it.
         let failed = agent_request_with_client(&mut client, &read).unwrap();
         assert_eq!((failed.outcome, failed.os_err), (GuestAgentOutcome::GuestError, Some(-43)));
+
+        let script = GuestAgentRequest::run_script("return \"ok\"");
+        let script_ok = agent_request_with_client(&mut client, &script).unwrap();
+        assert_eq!(
+            script_ok.result.as_ref().unwrap()["text"],
+            "see /Users/alice/Desktop/notes.txt"
+        );
+        let script_err = agent_request_with_client(&mut client, &script).unwrap();
+        assert_eq!(
+            script_err.result.as_ref().unwrap()["text"],
+            "Can't get \"/Users/alice/secret.txt\"."
+        );
 
         let open = GuestAgentRequest::open_doc("CD:ReadMe", None, None);
         assert_eq!(agent_request_with_client(&mut client, &open).unwrap_err().reason, "disk-ejected");

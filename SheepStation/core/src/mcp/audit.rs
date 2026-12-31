@@ -269,6 +269,22 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
     let Value::Object(map) = args else {
         return "<redacted: not an object>".to_string();
     };
+    if known_tool == Some("agent_run_script") {
+        let mut kept = serde_json::Map::new();
+        if let Some(vm_id @ Value::String(_)) = map.get("vm_id") {
+            kept.insert("vm_id".to_string(), redact_value(vm_id, 0));
+        }
+        if let Some(timeout_ms) = map.get("timeout_ms").filter(|v| v.is_u64()) {
+            kept.insert("timeout_ms".to_string(), timeout_ms.clone());
+        }
+        if let Some(script) = map.get("script").and_then(Value::as_str) {
+            kept.insert("script_bytes".to_string(), serde_json::json!(script.len()));
+        }
+        // `script_bytes` is a synthetic integer length; bypass `holds_content` (which redacts any
+        // field whose name contains "script") while still scrubbing/bounding the JSON output.
+        let raw = serde_json::to_string(&Value::Object(kept)).unwrap_or_else(|_| "{}".to_string());
+        return scrub_host_paths_bounded(&raw, MAX_ARGS_SUMMARY_BYTES);
+    }
     // Names of windows, controls and choices can be private, such as a document's. The log says
     // only that one was given. Menu and item titles stay, being the application's own.
     let shown: Option<&[&str]> = match known_tool {
@@ -729,6 +745,36 @@ mod tests {
         }));
         assert!(!odd.contains("title") && !odd.contains("choice"), "{odd}");
         assert!(!odd.contains("hunter2") && odd.contains("mac-1"), "{odd}");
+    }
+
+    #[test]
+    fn a_run_script_logs_only_vm_id_timeout_and_byte_length() {
+        let good = summarize_tool_args(
+            Some("agent_run_script"),
+            &serde_json::json!({
+                "vm_id": "mac-1",
+                "script": "tell application \"Finder\" to get name of startup disk",
+                "timeout_ms": 12000,
+                "extra_secret": "hunter2",
+            }),
+        );
+        assert!(good.contains("\"vm_id\":\"mac-1\""), "{good}");
+        assert!(good.contains("\"timeout_ms\":12000"), "{good}");
+        assert!(good.contains("\"script_bytes\":53"), "{good}");
+        assert!(!good.contains("Finder") && !good.contains("startup"), "{good}");
+        assert!(!good.contains("hunter2") && !good.contains("extra_secret"), "{good}");
+
+        let bad_shape = summarize_tool_args(
+            Some("agent_run_script"),
+            &serde_json::json!({
+                "vm_id": "mac-1",
+                "script": ["hunter2"],
+                "timeout_ms": "hunter2",
+                "script_bytes": 999,
+            }),
+        );
+        assert!(!bad_shape.contains("hunter2") && !bad_shape.contains("999"), "{bad_shape}");
+        assert!(bad_shape.contains("\"vm_id\":\"mac-1\""), "{bad_shape}");
     }
 
     #[test]

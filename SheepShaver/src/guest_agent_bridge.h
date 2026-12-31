@@ -67,6 +67,8 @@ enum {
 	NS_GA_DEFAULT_TIMEOUT_MS   = 5000u,
 	NS_GA_MAX_TIMEOUT_MS       = 15000u,
 	NS_GA_MIN_TIMEOUT_MS       = 100u,
+	NS_GA_RUN_SCRIPT_DEFAULT_TIMEOUT_MS = 10000u,
+	NS_GA_RUN_SCRIPT_MAX_TIMEOUT_MS     = 30000u,
 	/* How long to wait, after a deadline or a cancel, for the guest to say it stopped. */
 	NS_GA_STOP_GRACE_MS        = 3000u,
 	/* After an unconfirmed stop, how long the agent may stay silent before it counts as lost. Longer
@@ -87,6 +89,14 @@ enum {
 	NS_GA_READ_LAST_BYTE    = 0x7fffffffu,
 	NS_GA_MAX_LONG_TEXT     = 65536u,
 	NS_GA_MAX_LONG_REPLY    = 65536u + 64u,
+
+	/* AppleScript execution (#353 Stage 3). */
+	NS_GA_MAX_SCRIPT_SOURCE_BYTES  = 16384u,
+	NS_GA_MAX_SCRIPT_RESULT_BYTES  = 32768u,
+	NS_GA_SCRIPT_REPLY_HEADER_LEN  = 16u,
+	NS_GA_SCRIPT_REPLY_MAGIC       = 0x4e534753u, /* 'NSGS' */
+	NS_GA_SCRIPT_FLAG_TRUNCATED    = 0x01u,
+	NS_GA_SCRIPT_FLAG_BLOCKED      = 0x02u,
 };
 
 typedef enum {
@@ -108,12 +118,20 @@ typedef enum {
 	NS_GA_VERB_LIST_FINDER_WINDOWS = 4u,
 	NS_GA_VERB_GET_FINDER_SELECTION = 5u,
 	NS_GA_VERB_READ                = 6u, /* list a folder or read part of a file (#353) */
+	NS_GA_VERB_RUN_SCRIPT          = 7u, /* compile and run an AppleScript (#353) */
 	/* Only a test build of the agent has this verb, so any other agent is refused it. */
 	NS_GA_VERB_TEST_WORK           = 23u,
 	/* Answered by the host; never sent to the guest. */
 	NS_GA_VERB_CANCEL = 0xfffeu,
 	NS_GA_VERB_AGENT_INFO = 0xffffu,
 } NsGaVerbId;
+
+typedef enum {
+	NS_GA_SCRIPT_STAGE_OK      = 0u,
+	NS_GA_SCRIPT_STAGE_COMPILE = 1u,
+	NS_GA_SCRIPT_STAGE_RUN     = 2u,
+	NS_GA_SCRIPT_STAGE_DISPLAY = 3u,
+} NsGaScriptStage;
 
 typedef enum {
 	NS_GA_OPEN_APP = 0u,
@@ -144,6 +162,8 @@ typedef struct {
 
 typedef int64_t (*GuestAgentNowMsFn)(void *opaque);
 typedef bool (*GuestAgentWakeCpuFn)(void *opaque);
+typedef bool (*GuestAgentHasWritableShareFn)(void *opaque);
+typedef bool (*GuestAgentWritableShareCommitFn)(void *opaque);
 
 /* Validate and resolve (arm_env, nonce_env) into armed + 32-hex nonce. */
 int ns_guest_agent_nonce_valid(const char *nonce, size_t len);
@@ -159,6 +179,15 @@ void ns_guest_agent_prepare_snapshot_quiesce(void);
 void ns_guest_agent_on_snapshot_restore(void);
 bool ns_guest_agent_is_armed(void);
 bool ns_guest_agent_is_present(void);
+
+/* Two-way writable Shared Folder reservation hooks (#353).
+ * rpc_server.cpp wires ExtFS at startup; guest-agent-unit-test injects mocks.
+ * Lock order is strictly g_bridge.mu -> g_extfs_mutex. */
+void ns_guest_agent_set_writable_share_hook(GuestAgentHasWritableShareFn fn, void *opaque);
+bool ns_guest_agent_commit_writable_share(GuestAgentWritableShareCommitFn commit,
+                                          void *opaque,
+                                          char *err_buf,
+                                          size_t err_cap);
 
 /* Pure/injectable buffer span validation (never faults; returns NULL on any violation). */
 uint8_t *ns_guest_agent_validate_span(uint32_t ptr,

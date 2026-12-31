@@ -6,6 +6,10 @@ This public changelog lists releases only. SheepStation (earlier alphas were cal
 SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
 AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
+## Unreleased
+
+- **Guest Tools 18 & MCP AppleScript execution** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). Adds `agent_run_script`, which compiles and runs AppleScript inside the Guest Agent (10 s default / 30 s max timeout, 16 KB script / 32 KB result limits). Uses a separate session-only permission, **Run AppleScript in Mac OS 9**, which turns off when the Mac stops, on **Stop Control**, or when physical input pauses automation, and is refused while a writable Shared Folder is mounted. Requires the updated Guest Agent from Guest Tools 18 (run **Setup Agent** to update).
+
 ## [v1.0.0-rc.5](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5) (2026-12-31)
 
 Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc5). Note: `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac download/upgrade testing remains `UNMEASURED`.

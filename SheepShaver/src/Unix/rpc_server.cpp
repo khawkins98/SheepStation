@@ -2408,6 +2408,17 @@ static bool ns_guest_agent_wake_cpu_cb(void *) {
 	return ns_ui_snapshot_wake_cpu();
 }
 
+#if defined(EXTFS_H) && defined(GUEST_AGENT_BRIDGE_H)
+static bool ns_rpc_extfs_has_writable_root_cb(void *) {
+	return ss_extfs_has_writable_root();
+}
+
+static bool ns_rpc_extfs_writable_add_guard_cb(ExtFSWritableCommitFn commit, void *opaque,
+                                               char *err_buf, size_t err_cap) {
+	return ns_guest_agent_commit_writable_share(commit, opaque, err_buf, err_cap);
+}
+#endif
+
 struct NsRpcGestureExecCtx {
 	rpc_connection_t *conn = nullptr;
 };
@@ -3196,6 +3207,10 @@ void ns_rpc_init_server(void) {
 	rpc_method_add_callbacks(ns_rpc_server, ns_rpc_methods,
 	                         sizeof(ns_rpc_methods) / sizeof(ns_rpc_methods[0]));
 	ns_guest_agent_configure(MachineGuestAgentArmed(), MachineGuestAgentNonce());
+#if defined(EXTFS_H) && defined(GUEST_AGENT_BRIDGE_H)
+	ns_guest_agent_set_writable_share_hook(ns_rpc_extfs_has_writable_root_cb, nullptr);
+	ss_extfs_writable_add_guard_slot() = ns_rpc_extfs_writable_add_guard_cb;
+#endif
 	ns_ui_snapshot_set_wake_hook(ns_ui_snapshot_wake_cpu);
 
 	if (pipe(ns_rpc_wake_pipe) != 0) {
@@ -3257,6 +3272,10 @@ void ns_rpc_init_server(void) {
 }
 
 void ns_rpc_exit_server(void) {
+#if defined(EXTFS_H) && defined(GUEST_AGENT_BRIDGE_H)
+	ns_guest_agent_set_writable_share_hook(nullptr, nullptr);
+	ss_extfs_writable_add_guard_slot() = nullptr;
+#endif
 	ns_ui_snapshot_set_wake_hook(nullptr);
 	if (!ns_rpc_server)
 		return;

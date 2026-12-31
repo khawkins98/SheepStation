@@ -306,6 +306,48 @@ class GuestToolsHostGuardTest(unittest.TestCase):
         self.assertRegex(text, r"kGaPollCaps, poll_cmd, regs\);\s+if \(regs\[0\] == kGaResultRejected\)"
                                r"\s+call_0xfe67\([^;]*kGaBufMaxLen, 0UL, poll_cmd, regs\);")
 
+    def test_agent_run_script_guardrails_and_resources(self):
+        agent_c = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+        agent_r = (LAUNCHER / "sheepstation_agent.r").read_text(encoding="utf-8")
+        cmake = (LAUNCHER / "CMakeLists.txt").read_text(encoding="utf-8")
+
+        # 2 MB preferred and minimum partition size; no link-time AppleScriptLib dependency.
+        self.assertRegex(agent_r, r"2048 \* 1024,\s*2048 \* 1024\s*\};")
+        self.assertNotIn("AppleScriptLib", cmake)
+
+        # 256 KB stack reserved before MaxApplZone().
+        main_body = agent_c[agent_c.index("int main(void)"):]
+        self.assertLess(main_body.index("SetApplLimit("), main_body.index("MaxApplZone("))
+        self.assertIn("kGaStackReserveBytes = 262144L", agent_c)
+
+        # fetch_content is available in standard builds (outside NS_GUEST_AGENT_TEST_VERB).
+        optional = re.compile(r"#ifdef (?:NS_FINDER_SELECTION_SPIKE|NS_GUEST_AGENT_TEST_VERB)\n.*?#endif\n", re.S)
+        standard = optional.sub("", agent_c)
+        self.assertIn("static OSErr fetch_content(", standard)
+        self.assertIn("kGaVerbRunScript = 7U", standard)
+
+        # Per-script OSA component lifecycle, CurResFile restore, memory floors, and send/quit guards.
+        for needle in (
+            '"\\pAppleScriptLib"',
+            "GetSharedLibrary(",
+            "FindSymbol(",
+            "OpenDefaultComponent(",
+            "CloseComponent(",
+            "CurResFile()",
+            "UseResFile(",
+            "kGaMinStartFreeMem = 1048576UL",
+            "kGaMinRunFreeMem = 262144UL",
+            "kGaMaxScriptSource = 16384U",
+            "kGaMaxScriptResult = 32768U",
+            "kGaScriptGraceTicks = 30UL",
+            "in_osa_send == 0UL",
+            "longjmp(g_script_jmp, 1)",
+            "ev_class == kGaSysEventSuite && ev_id == kGaAERunScript",
+            "source == kAESameProcess",
+            "hdr[0] = 'N';",
+        ):
+            self.assertIn(needle, standard)
+
     def test_offline_guard_refuses_without_signature_and_testbench_bridge(self):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)

@@ -9,8 +9,8 @@ resource 'SIZE' (-1) {
     ignoreChildDiedEvents, is32BitCompatible, isHighLevelEventAware,
     onlyLocalHLEvents, notStationeryAware, dontUseTextEditServices,
     reserved, reserved, reserved,
-    384 * 1024,
-    256 * 1024
+    2048 * 1024,
+    2048 * 1024
 };
 
 #include "icons/sheepstation_agent_icon.r"

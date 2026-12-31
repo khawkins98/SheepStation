@@ -459,7 +459,8 @@ struct ParsedAgentRequest {
 
 /* Verbs from #353 on: requests and replies in parts, and work that can be stopped. */
 bool is_long_verb(NsGaVerbId verb) {
-	return verb == NS_GA_VERB_READ || verb == NS_GA_VERB_TEST_WORK;
+	return verb == NS_GA_VERB_READ || verb == NS_GA_VERB_RUN_SCRIPT ||
+	       verb == NS_GA_VERB_TEST_WORK;
 }
 
 bool build_packet(uint16_t verb_id, uint32_t seq, uint16_t flags,
@@ -500,7 +501,7 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	bool seen_args = false;
 	bool seen_timeout = false;
 	std::string verb;
-	uint32_t timeout_ms = NS_GA_DEFAULT_TIMEOUT_MS;
+	int64_t raw_timeout_ms = 0;
 
 	/* Args fields */
 	bool has_kind = false, has_name = false, has_creator = false;
@@ -517,6 +518,8 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	bool has_encoding = false;
 	std::string path, fork, encoding;
 	int64_t read_offset = 0, read_limit = NS_GA_READ_DEFAULT_LEN;
+	bool has_script = false;
+	std::string script;
 
 	if (!jp.consume('}')) {
 		while (true) {
@@ -543,14 +546,10 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 			} else if (key == "timeout_ms") {
 				if (seen_timeout) { *err_detail = "duplicate timeout_ms"; return false; }
 				seen_timeout = true;
-				int64_t tv = 0;
-				if (!jp.parse_int64(&tv) || tv < NS_GA_MIN_TIMEOUT_MS) {
+				if (!jp.parse_int64(&raw_timeout_ms) || raw_timeout_ms < NS_GA_MIN_TIMEOUT_MS) {
 					*err_detail = "timeout_ms must be >= 100";
 					return false;
 				}
-				timeout_ms = (tv > NS_GA_MAX_TIMEOUT_MS)
-					? static_cast<uint32_t>(NS_GA_MAX_TIMEOUT_MS)
-					: static_cast<uint32_t>(tv);
 			} else if (key == "args") {
 				if (seen_args) { *err_detail = "duplicate args"; return false; }
 				seen_args = true;
@@ -593,6 +592,9 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 						} else if (akey == "text") {
 							if (has_text || !jp.parse_string(&text, true)) { *err_detail = "invalid args.text"; return false; }
 							has_text = true;
+						} else if (akey == "script") {
+							if (has_script || !jp.parse_string(&script, true)) { *err_detail = "invalid args.script"; return false; }
+							has_script = true;
 						} else if (akey == "path") {
 							if (has_path || !jp.parse_string(&path)) { *err_detail = "invalid args.path"; return false; }
 							has_path = true;
@@ -657,6 +659,16 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 		return false;
 	}
 
+	const uint32_t default_timeout_ms =
+		verb == "run_script" ? NS_GA_RUN_SCRIPT_DEFAULT_TIMEOUT_MS : NS_GA_DEFAULT_TIMEOUT_MS;
+	const uint32_t max_timeout_ms =
+		verb == "run_script" ? NS_GA_RUN_SCRIPT_MAX_TIMEOUT_MS : NS_GA_MAX_TIMEOUT_MS;
+	uint32_t timeout_ms = default_timeout_ms;
+	if (seen_timeout) {
+		timeout_ms = raw_timeout_ms > static_cast<int64_t>(max_timeout_ms)
+			? max_timeout_ms
+			: static_cast<uint32_t>(raw_timeout_ms);
+	}
 	out->timeout_ms = timeout_ms;
 	std::vector<uint8_t> body;
 
@@ -664,7 +676,9 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 	                          has_app_creator || has_max_windows;
 	const bool has_test_args = has_text || has_work_ms || has_reply_bytes || has_ignore_stop || has_exit;
 	const bool has_read_args = has_path || has_fork || has_offset || has_limit || has_encoding;
-	if ((has_test_args && verb != "test_work") || (has_read_args && verb != "read") || (has_request && verb != "cancel")) {
+	const bool has_script_args = has_script;
+	if ((has_test_args && verb != "test_work") || (has_read_args && verb != "read") ||
+	    (has_script_args && verb != "run_script") || (has_request && verb != "cancel")) {
 		*err_detail = "unknown args field";
 		return false;
 	}
@@ -678,6 +692,22 @@ bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, st
 		out->verb_name = "cancel";
 		out->cancel_nonce = request_nonce;
 		return true;
+	} else if (verb == "run_script") {
+		if (!seen_args || !has_script || has_old_args) {
+			*err_detail = "run_script requires args.script only";
+			return false;
+		}
+		std::vector<uint8_t> script_mr;
+		if (!utf8_to_macroman_strict(script, &script_mr, NS_GA_MAX_SCRIPT_SOURCE_BYTES, true) ||
+		    script_mr.empty()) {
+			*err_detail = "invalid, empty, or oversized script";
+			return false;
+		}
+		out->verb = NS_GA_VERB_RUN_SCRIPT;
+		out->verb_name = "run_script";
+		out->flags = 0u;
+		out->content = std::move(script_mr);
+		return build_long_packet(out);
 	} else if (verb == "read") {
 		/* The agent finds the disk by the first part of the path and checks what kind it is. */
 		std::vector<uint8_t> path_mr;
@@ -1023,12 +1053,48 @@ bool parse_read_reply(const std::vector<uint8_t> &request, uint16_t flags, bool 
 	return true;
 }
 
+/* 16-byte big-endian "NSGS" header: magic(4), stage(1), flags(1), reserved(2), error_number(4),
+ * text_len(4), followed by MacRoman text bytes. */
+bool parse_run_script_reply(const std::vector<uint8_t> &reply, std::string *out, std::string *err) {
+	static const char *const kStages[] = { "ok", "compile", "run", "display" };
+	const uint8_t *p = reply.data();
+	const size_t len = reply.size();
+	*err = "invalid run_script reply";
+	if (len < NS_GA_SCRIPT_REPLY_HEADER_LEN)
+		return false;
+	if (read_be32(p) != NS_GA_SCRIPT_REPLY_MAGIC)
+		return false;
+	const uint8_t stage = p[4];
+	const uint8_t flags = p[5];
+	const uint16_t reserved = read_be16(p + 6);
+	const int32_t error_number = static_cast<int32_t>(read_be32(p + 8));
+	const uint32_t text_len = read_be32(p + 12);
+	if (stage > NS_GA_SCRIPT_STAGE_DISPLAY ||
+	    (flags & ~(NS_GA_SCRIPT_FLAG_TRUNCATED | NS_GA_SCRIPT_FLAG_BLOCKED)) != 0u ||
+	    reserved != 0u ||
+	    text_len > NS_GA_MAX_SCRIPT_RESULT_BYTES ||
+	    NS_GA_SCRIPT_REPLY_HEADER_LEN + static_cast<size_t>(text_len) != len) {
+		return false;
+	}
+	const bool truncated = (flags & NS_GA_SCRIPT_FLAG_TRUNCATED) != 0u;
+	const bool blocked = (flags & NS_GA_SCRIPT_FLAG_BLOCKED) != 0u;
+	const std::string text_utf8 = macroman_text_to_utf8(p + NS_GA_SCRIPT_REPLY_HEADER_LEN, text_len);
+	*out = std::string("{\"stage\":\"") + kStages[stage] +
+	       "\",\"error_number\":" + std::to_string(error_number) +
+	       ",\"truncated\":" + (truncated ? "true" : "false") +
+	       ",\"blocked\":" + (blocked ? "true" : "false") +
+	       ",\"result\":\"" + json_escape(text_utf8) + "\"}";
+	return true;
+}
+
 /* The long reply of a verb as JSON. The bytes are the guest's, so check every one that has a
  * meaning before using it. */
 bool parse_long_reply(NsGaVerbId verb, const std::vector<uint8_t> &request, uint16_t flags, bool base64,
                       const std::vector<uint8_t> &reply, std::string *out, std::string *err) {
 	if (verb == NS_GA_VERB_READ)
 		return parse_read_reply(request, flags, base64, reply, out, err);
+	if (verb == NS_GA_VERB_RUN_SCRIPT)
+		return parse_run_script_reply(reply, out, err);
 	*out = "{\"total\":" + std::to_string(reply.size()) + "," +
 	       contents_json(reply.data(), reply.size(), true) + "}";
 	return true;
@@ -1169,6 +1235,13 @@ struct BridgeState {
 	int64_t unconfirmed_since_ms = 0;
 	uint32_t stop_grace_ms = NS_GA_STOP_GRACE_MS;
 
+	/* Script-only two-way writable Shared Folder reservation state (#353): stays true after an
+	 * unconfirmed stop or snapshot save during run_script until the next clean idle poll, guest
+	 * restart, or snapshot restore. */
+	bool script_writable_share_unconfirmed = false;
+	GuestAgentHasWritableShareFn writable_share_hook = nullptr;
+	void *writable_share_opaque = nullptr;
+
 	bool done_ok = false;
 	std::string done_outcome;
 	bool done_has_os_err = false;
@@ -1186,8 +1259,11 @@ void complete_locked(const char *outcome, bool has_os_err, int16_t os_err,
                      std::string result_json, const std::string &detail, bool stopped = true) {
 	g_bridge.done_started = g_bridge.state == BridgeState::MailboxState::InFlight;
 	g_bridge.done_stopped = stopped || !g_bridge.done_started;
-	if (!g_bridge.done_stopped)
+	if (!g_bridge.done_stopped) {
 		g_bridge.unconfirmed_stop = true;
+		if (g_bridge.active_verb == NS_GA_VERB_RUN_SCRIPT)
+			g_bridge.script_writable_share_unconfirmed = true;
+	}
 	g_bridge.state = BridgeState::MailboxState::Completed;
 	g_bridge.done_ok = strcmp(outcome, "ok") == 0;
 	g_bridge.done_outcome = outcome;
@@ -1201,6 +1277,7 @@ void complete_locked(const char *outcome, bool has_os_err, int16_t os_err,
 void free_mailbox_locked() {
 	g_bridge.state = BridgeState::MailboxState::Idle;
 	g_bridge.active_seq = 0u;
+	g_bridge.active_verb = NS_GA_VERB_NONE;
 	g_bridge.active_nonce.clear();
 	g_bridge.active_packet.clear();
 	std::vector<uint8_t>().swap(g_bridge.active_content);
@@ -1262,6 +1339,7 @@ std::string agent_info_json_locked() {
 		{ NS_GA_VERB_LIST_FINDER_WINDOWS, "list_finder_windows" },
 		{ NS_GA_VERB_GET_FINDER_SELECTION, "get_finder_selection" },
 		{ NS_GA_VERB_READ, "read" },
+		{ NS_GA_VERB_RUN_SCRIPT, "run_script" },
 	};
 	std::string out = "{\"reported\":";
 	out += g_bridge.agent_reports_verbs ? "true" : "false";
@@ -1351,7 +1429,14 @@ void dispatch_transfer(char command, uint32_t seq, uint32_t off, const char *non
 	if (g_bridge.state != BridgeState::MailboxState::InFlight || seq != g_bridge.active_seq ||
 	    !is_long_verb(g_bridge.active_verb))
 		return;
-	if (should_stop_locked(now_ms)) {
+	/* part only stops on an explicit cancel so a script finishing right at its deadline can still
+	 * deliver its reply within the grace window; check and more stop on the deadline too. */
+	if (command == 'p') {
+		if (g_bridge.cancel_requested) {
+			out_regs[0] = NS_GA_RESULT_STOP;
+			return;
+		}
+	} else if (should_stop_locked(now_ms)) {
 		out_regs[0] = NS_GA_RESULT_STOP;
 		return;
 	}
@@ -1458,6 +1543,7 @@ extern "C" void ns_guest_agent_reset_guest_session(void) {
 	if (g_bridge.host_epoch == 0u)
 		g_bridge.host_epoch = 1u;
 	g_bridge.unconfirmed_stop = false;
+	g_bridge.script_writable_share_unconfirmed = false;
 	end_active_locked("stale-session", "guest session reset", true);
 }
 
@@ -1478,6 +1564,39 @@ extern "C" void ns_guest_agent_on_snapshot_restore(void) {
 	if (g_bridge.host_epoch == 0u)
 		g_bridge.host_epoch = 1u;
 	end_active_locked("stale-session", "snapshot restore invalidated session", false);
+	/* A restored snapshot replaces guest state cleanly, so a pre-restore unconfirmed script no
+	 * longer threatens new writable Shared Folders. */
+	g_bridge.script_writable_share_unconfirmed = false;
+}
+
+extern "C" void ns_guest_agent_set_writable_share_hook(GuestAgentHasWritableShareFn fn, void *opaque) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	g_bridge.writable_share_hook = fn;
+	g_bridge.writable_share_opaque = opaque;
+}
+
+extern "C" bool ns_guest_agent_commit_writable_share(GuestAgentWritableShareCommitFn commit,
+                                                      void *opaque,
+                                                      char *err_buf,
+                                                      size_t err_cap) {
+	if (!commit) {
+		if (err_buf && err_cap > 0)
+			snprintf(err_buf, err_cap, "Missing ExtFS commit callback.");
+		return false;
+	}
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	const bool script_active =
+		(g_bridge.state == BridgeState::MailboxState::Pending ||
+		 g_bridge.state == BridgeState::MailboxState::InFlight) &&
+		g_bridge.active_verb == NS_GA_VERB_RUN_SCRIPT;
+	if (script_active || g_bridge.script_writable_share_unconfirmed) {
+		if (err_buf && err_cap > 0) {
+			snprintf(err_buf, err_cap,
+			         "Cannot add a writable Shared Folder while an AppleScript is running or unconfirmed.");
+		}
+		return false;
+	}
+	return commit(opaque);
 }
 
 extern "C" bool ns_guest_agent_is_armed(void) {
@@ -1617,6 +1736,10 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 
 		agent_alive_locked(now_ms);
 		g_bridge.unconfirmed_stop = false;
+		if (g_bridge.state != BridgeState::MailboxState::Pending ||
+		    g_bridge.active_verb != NS_GA_VERB_RUN_SCRIPT) {
+			g_bridge.script_writable_share_unconfirmed = false;
+		}
 		g_bridge.agent_reports_verbs = poll_reports_verbs(in_d3);
 		g_bridge.agent_verbs = poll_verbs(in_d3);
 
@@ -1905,6 +2028,11 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		}
 		if (const char *missing = agent_missing_locked(now_ms))
 			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "", missing);
+		if (req.verb == NS_GA_VERB_RUN_SCRIPT && g_bridge.script_writable_share_unconfirmed) {
+			return format_rpc_reply(
+				false, echo_nonce, "refused", false, 0, "",
+				"Writable Shared Folder check is unconfirmed until the next idle Guest Agent poll, restart, or snapshot restore");
+		}
 		if (g_bridge.unconfirmed_stop) {
 			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
 			                        "an earlier request may still be running in Mac OS 9; try again shortly");
@@ -1912,6 +2040,12 @@ std::string ns_guest_agent_rpc_request(const std::string &request_json,
 		if (g_bridge.state != BridgeState::MailboxState::Idle) {
 			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
 			                        "another guest agent request is already in flight");
+		}
+		if (req.verb == NS_GA_VERB_RUN_SCRIPT && g_bridge.writable_share_hook &&
+		    g_bridge.writable_share_hook(g_bridge.writable_share_opaque)) {
+			return format_rpc_reply(
+				false, echo_nonce, "refused", false, 0, "",
+				"Writable Shared Folders must be removed or set read-only before running AppleScript");
 		}
 
 		const uint32_t seq = g_bridge.next_seq++;
@@ -2012,6 +2146,9 @@ void ns_guest_agent_test_reset_all(void) {
 	g_bridge.bad_nonce_refusals = 0;
 	free_mailbox_locked();
 	g_bridge.unconfirmed_stop = false;
+	g_bridge.script_writable_share_unconfirmed = false;
+	g_bridge.writable_share_hook = nullptr;
+	g_bridge.writable_share_opaque = nullptr;
 	g_bridge.stop_grace_ms = NS_GA_STOP_GRACE_MS;
 	g_bridge.active_epoch = 0;
 	g_bridge.active_verb = NS_GA_VERB_NONE;
