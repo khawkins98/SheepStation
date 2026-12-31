@@ -5199,6 +5199,47 @@ fn observe_samepid_restart_resets_native_target_witness_partial_state() {
 }
 
 #[test]
+fn observe_samepid_restart_resets_installer_target_disk_tracking() {
+    let run_id = AtomicU64::new(1);
+    let next_run_id = AtomicU64::new(2);
+    let status = Mutex::new(GuestVmRuntimeStatus::default());
+    let watch = Mutex::new(super::shutdown_watch::ShutdownWatch::default());
+    let mut witness = super::native_target::NativeTargetWitness::new(
+        super::native_target::NativeTarget::MacOs922,
+    );
+    let mut booted_target_disk = false;
+
+    // CD boot (gen 1 / gen 2) never confirms even with 0x0922 + READY.
+    assert!(!super::native_target::is_nvram_bootpath_to_installer_target_disk(
+        "[DISK-BOOTDEV] boot-volume block node disk@1 + /chosen bootpath '/pci/mac-io/ata-3/atapi-disk@0:8' exposed"
+    ));
+    assert!(!booted_target_disk);
+
+    // Startup Disk redirect to ata-disk@1:6 arms confirmation for this generation.
+    let redirect = "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='/pci@f2000000/mac-io@0/ata-3@f3020000/@1:6,\\\\:tbxi' -> '/pci/mac-io/ata-3/ata-disk@1:6'";
+    assert!(super::native_target::is_nvram_bootpath_to_installer_target_disk(redirect));
+    booted_target_disk = true;
+    witness.reset();
+    assert!(!witness.observe("[SYSV] osVersion=0x0922 (9.2.2)"));
+    assert!(booted_target_disk && witness.observe("[READY] desktop settled"));
+
+    // A same-PID restart clears both the witness and the target-disk flag.
+    assert!(observe_samepid_restart(
+        "[RESTART] machine reset/rebind complete",
+        &run_id,
+        &next_run_id,
+        &status,
+        &watch,
+        &mut witness,
+        None,
+        "test-mac",
+    ));
+    booted_target_disk = false;
+    assert!(!witness.observe("[SYSV] osVersion=0x0922 (9.2.2)"));
+    assert!(!booted_target_disk);
+}
+
+#[test]
 fn guest_restart_refusal_rejects_oldworld_and_newclassic() {
     assert!(super::guest_restart_refusal(true, crate::system_architecture::COHERENT).is_ok());
     let oldworld =

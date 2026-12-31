@@ -3703,6 +3703,11 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
             profile.newworld_boot_role.as_deref(),
             Some(vm::NEWWORLD_BOOT_TARGET_PENDING) | Some(vm::NEWWORLD_BOOT_TARGET_FAILED)
         );
+    let installer_native_target_watch = profile.is_native_separate_newworld()
+        && matches!(
+            profile.newworld_boot_role.as_deref(),
+            None | Some(vm::NEWWORLD_BOOT_INSTALLER)
+        );
     let inspector = Arc::clone(inspector);
     let guest_vm_runtime_status_for_reader = Arc::clone(&guest_vm_runtime_status);
     let launch_queue = Arc::new(Mutex::new(LaunchQueueState::default()));
@@ -3752,6 +3757,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 native_system_target.unwrap_or(native_target::NativeTarget::MacOs922),
             );
             let mut native_target_committed = false;
+            let mut installer_booted_target_disk = false;
 
             // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
             // owns `last_run.log` and points it at the authoritative slot boot.log.
@@ -3881,6 +3887,31 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                                 }
                             }
                         }
+                    } else if installer_native_target_watch && !native_target_committed {
+                        if native_target::is_nvram_bootpath_to_installer_target_disk(&line) {
+                            installer_booted_target_disk = true;
+                            native_target_witness.reset();
+                        } else if installer_booted_target_disk
+                            && native_target_witness.observe(&line)
+                        {
+                            if record_background_manifest_result(
+                                &vm_id,
+                                "confirm installed target via Startup Disk",
+                                vm::confirm_native_target_boot_from_installer(&vm_id),
+                                &inspector,
+                                log_file.as_mut(),
+                            )
+                            .is_some()
+                            {
+                                native_target_committed = true;
+                                if let Some(app) = app_handle.as_ref() {
+                                    let _ = app.emit(
+                                        "vm-updated",
+                                        serde_json::json!({ "id": vm_id.clone(), "reason": "native-target-confirmed", "runId": run_id_for_reader.load(Ordering::Relaxed) }),
+                                    );
+                                }
+                            }
+                        }
                     }
                     // #3013: existing emulator lines (request, dialog cleared, [APP] and
                     // [POWER-RECEIPT] samples) feed the Shut Down watch. It ignores samples until a
@@ -3951,7 +3982,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                         }
                     }
 
-                    observe_samepid_restart(
+                    if observe_samepid_restart(
                         &line,
                         &run_id_for_reader,
                         &next_run_id_for_reader,
@@ -3960,7 +3991,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                         &mut native_target_witness,
                         app_handle.as_ref(),
                         &vm_id,
-                    );
+                    ) {
+                        installer_booted_target_disk = false;
+                    }
 
                     // Existing emulator receipt, not an app inference: this is printed only
                     // when the guest's StartVM path reaches the VM shadow publication seam

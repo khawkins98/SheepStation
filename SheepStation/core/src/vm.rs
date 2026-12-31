@@ -3473,6 +3473,33 @@ pub fn confirm_native_target_boot(id: &str) -> Result<VmProfile, String> {
     Ok(updated)
 }
 
+/// Commit an installer-role native target after the guest switches Startup Disk
+/// to the standalone target hard disk (`ata-disk@1:<part>`) and reaches a settled
+/// Finder reporting the declared OS version. Fail-closed: never overwrites
+/// `target-failed`, `target-pending`, or `installed`.
+pub fn confirm_native_target_boot_from_installer(id: &str) -> Result<VmProfile, String> {
+    let mut vms = load_manifest();
+    let vm = vms
+        .iter_mut()
+        .find(|v| v.id == id)
+        .ok_or_else(|| format!("Mac '{}' not found", id))?;
+    if !vm.is_native_separate_newworld() {
+        return Err("This Mac does not use native separate NewWorld storage".to_string());
+    }
+    if !matches!(
+        vm.newworld_boot_role.as_deref(),
+        None | Some(NEWWORLD_BOOT_INSTALLER)
+    ) {
+        return Ok(vm.clone());
+    }
+    vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+    vm.newworld_boot_detail = None;
+    vm.last_modified = Some(now_timestamp());
+    let updated = vm.clone();
+    save_manifest_checked(&vms)?;
+    Ok(updated)
+}
+
 pub fn retry_native_target_boot(id: &str) -> Result<VmProfile, String> {
     let mut vms = load_manifest();
     let vm = vms
