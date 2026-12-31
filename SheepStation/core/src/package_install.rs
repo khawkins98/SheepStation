@@ -726,13 +726,17 @@ pub fn install_verified_upgrade_disc(
         let mut all_payloads = Vec::new();
         let mut batch_receipts = Vec::new();
         let mut has_os_entry = false;
+        let mut installed_default_wallpaper_path: Option<String> = None;
 
         for pkg in &selected_pkgs {
             for p in &pkg.payloads {
                 if let Some(slash) = p.descriptor.install_path.rfind('/') {
                     if slash > 0 {
                         let parent_path = &p.descriptor.install_path[..slash];
-                        if crate::mac_roman::hfsplus_fold_name(parent_path) != "/system folder" {
+                        let folded_parent = crate::mac_roman::hfsplus_fold_name(parent_path);
+                        if folded_parent != "/system folder"
+                            && folded_parent != "/system folder/appearance/desktop pictures"
+                        {
                             hfsplus_pkg_fs::ensure_folder(&staged_path, parent_path)?;
                         }
                     }
@@ -748,6 +752,12 @@ pub fn install_verified_upgrade_disc(
                         fd_flags: p.fd_flags,
                     },
                 )?;
+                if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID
+                    && crate::mac_roman::hfsplus_fold_name(&p.descriptor.install_path)
+                        == "/system folder/appearance/desktop pictures/sheepstation 9.3"
+                {
+                    installed_default_wallpaper_path = Some(p.descriptor.install_path.clone());
+                }
             }
             let recs = payload_records_from_slice(&pkg.payloads);
             all_payloads.extend(recs.iter().cloned());
@@ -772,6 +782,12 @@ pub fn install_verified_upgrade_disc(
         }
 
         validate_staged_install_offline(&staged_path, &all_payloads)?;
+        if let Some(ref wallpaper_path) = installed_default_wallpaper_path {
+            hfsplus_pkg_fs::apply_default_desktop_wallpaper_if_untouched(
+                &staged_path,
+                wallpaper_path,
+            )?;
+        }
         check_fault("stage-sync")?;
         File::open(&staged_path)
             .and_then(|f| f.sync_all())
@@ -2394,6 +2410,171 @@ mod tests {
                 sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
                 sheeppkg_v2::SheepStationOsVersion::V9_3
             );
+        });
+    }
+
+    #[test]
+    fn install_verified_upgrade_disc_installs_wallpapers_and_applies_default_prefs_only_when_untouched() {
+        let dir = crate::test_support::TempDir::new("ss-pkg-upgrade-wallpapers");
+        crate::vm::test_with_library_root(dir.path(), || {
+            let startup_rsrc = b"PICT-beta1-splash".to_vec();
+            let wp_93 = b"\xff\xd8\xff\xe0wallpaper-93".to_vec();
+            let wp_classic = b"\xff\xd8\xff\xe0wallpaper-classic".to_vec();
+
+            let disc_dir = dir.path().join("disc");
+            std::fs::create_dir_all(&disc_dir).unwrap();
+            let disc_img = disc_dir.join("upgrade-disc.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(
+                &disc_img, 1024,
+            );
+            for (src_path, data, rsrc, ft, fc) in [
+                ("/StartupScreen", b"".as_slice(), startup_rsrc.as_slice(), *b"PICT", *b"ttxt"),
+                ("/SheepStation 9.3", wp_93.as_slice(), b"".as_slice(), *b"JPEG", *b"apcp"),
+                ("/SheepStation 9.3 Classic", wp_classic.as_slice(), b"".as_slice(), *b"JPEG", *b"apcp"),
+            ] {
+                hfsplus_pkg_fs::install_file(
+                    &disc_img,
+                    &HfsPlusFileSpec {
+                        install_path: src_path,
+                        data_fork: data,
+                        resource_fork: rsrc,
+                        file_type: ft,
+                        file_creator: fc,
+                        fd_flags: 0,
+                    },
+                )
+                .unwrap();
+            }
+
+            let disc_bytes = std::fs::read(&disc_img).unwrap();
+            let cat = sheeppkg_v2::UpgradeDiscCatalog {
+                schema: sheeppkg_v2::UPGRADE_DISC_SCHEMA.into(),
+                disc_id: "org.sheepstation.upgrade-disc".into(),
+                disc_version: "9.3.0-beta.1".into(),
+                target_os_version: "9.3".into(),
+                min_os_version: "9.2.2".into(),
+                requires_profile: "enhanced".into(),
+                requires_host_caps: vec![],
+                media: sheeppkg_v2::PackageMediaDescriptor {
+                    image_sha256: sheeppkg_v2::sha256_hex(&disc_bytes),
+                    image_size_bytes: disc_bytes.len() as u64,
+                    volume_name: "MacHD".into(),
+                },
+                guest_tools: None,
+                packages: vec![sheeppkg_v2::UpgradeDiscEntry {
+                    package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+                    version: "9.3.0-beta.1".into(),
+                    kind: sheeppkg_v2::UPGRADE_KIND_OS.into(),
+                    requires_profile: "enhanced".into(),
+                    requires_host_caps: vec![],
+                    restart_mode: crate::package_admission::RESTART_NONE.into(),
+                    dependencies: vec![],
+                    payloads: vec![
+                        sheeppkg_v2::PackagePayloadDescriptor {
+                            source_path: "/StartupScreen".into(),
+                            install_path: "/System Folder/StartupScreen".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            data_fork_bytes: 0,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(&startup_rsrc),
+                            resource_fork_bytes: startup_rsrc.len() as u64,
+                            finder_metadata: sheeppkg_v2::FinderMetadata {
+                                file_type: "PICT".into(),
+                                creator: "ttxt".into(),
+                                fd_flags: 0,
+                            },
+                        },
+                        sheeppkg_v2::PackagePayloadDescriptor {
+                            source_path: "/SheepStation 9.3".into(),
+                            install_path: "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&wp_93),
+                            data_fork_bytes: wp_93.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            resource_fork_bytes: 0,
+                            finder_metadata: sheeppkg_v2::FinderMetadata {
+                                file_type: "JPEG".into(),
+                                creator: "apcp".into(),
+                                fd_flags: 0,
+                            },
+                        },
+                        sheeppkg_v2::PackagePayloadDescriptor {
+                            source_path: "/SheepStation 9.3 Classic".into(),
+                            install_path: "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3 Classic".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(&wp_classic),
+                            data_fork_bytes: wp_classic.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            resource_fork_bytes: 0,
+                            finder_metadata: sheeppkg_v2::FinderMetadata {
+                                file_type: "JPEG".into(),
+                                creator: "apcp".into(),
+                                fd_flags: 0,
+                            },
+                        },
+                    ],
+                }],
+            };
+            let cat_bytes = serde_json::to_vec_pretty(&cat).unwrap();
+            let cat_sha = sheeppkg_v2::sha256_hex(&cat_bytes);
+
+            // 1. Untouched stock disk gets both wallpapers + Desktop Pictures Prefs (without receipt entry).
+            let id1 = "pkg-wp-untouched";
+            let vm_dir1 = crate::vm::vm_dir_for(id1);
+            std::fs::create_dir_all(&vm_dir1).unwrap();
+            let disk1 = vm_dir1.join("system.dsk");
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(
+                &disk1, 1024,
+            );
+            let mut prof1 = make_profile(id1, &disk1);
+            prof1.machine_capability = Some("enhanced".into());
+            crate::vm::save_test_manifest(&[prof1.clone()]).unwrap();
+            let lease1 = crate::vm::lock_storage(id1).unwrap();
+            let verified1 = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
+                &prof1,
+                &vm_dir1,
+                &disc_img,
+                &cat_bytes,
+                &cat_sha,
+                &sheeppkg_v2::PackageAdmissionContext::default(),
+                &disc_dir.join("sealed-1"),
+            )
+            .unwrap();
+            install_verified_upgrade_disc(&prof1, &vm_dir1, &lease1, &verified1, None, None)
+                .unwrap();
+
+            assert_eq!(
+                sheeppkg_v2::inspect_offline_payload_file(
+                    &disk1,
+                    "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+                )
+                .unwrap()
+                .data_fork,
+                wp_93
+            );
+            assert_eq!(
+                sheeppkg_v2::inspect_offline_payload_file(
+                    &disk1,
+                    "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3 Classic",
+                )
+                .unwrap()
+                .data_fork,
+                wp_classic
+            );
+            let dpp = sheeppkg_v2::inspect_offline_payload_file(
+                &disk1,
+                "/System Folder/Preferences/Desktop Pictures Prefs",
+            )
+            .unwrap();
+            assert_eq!(&dpp.file_type, b"PREF");
+            assert_eq!(&dpp.creator, b"dkpx");
+            assert!(!dpp.resource_fork.is_empty());
+
+            let os_receipt = load_installed_receipt(&vm_dir1, SHEEPSTATION_OS_PACKAGE_ID)
+                .unwrap()
+                .unwrap();
+            assert!(!os_receipt
+                .payloads
+                .iter()
+                .any(|p| p.install_path.contains("Desktop Pictures Prefs")));
+            assert_eq!(os_receipt.payloads.len(), 3);
         });
     }
 }

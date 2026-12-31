@@ -3148,6 +3148,15 @@ class UpgradeDiscTests(unittest.TestCase):
             self.assertEqual(catalog["disc_version"], "9.3.0-beta.1")
             self.assertEqual(catalog["target_os_version"], "9.3")
             self.assertEqual(catalog["media"]["volume_name"], "SheepStation 9.3")
+
+            # Verify both seamless wallpaper payloads are present in org.sheepstation.os.
+            os_pkg = next(pkg for pkg in catalog["packages"] if pkg["package_id"] == "org.sheepstation.os")
+            wp_by_dst = {p["install_path"]: p for p in os_pkg["payloads"]}
+            for wp_name in ("SheepStation 9.3", "SheepStation 9.3 Classic"):
+                wp = wp_by_dst[f"/System Folder/Appearance/Desktop Pictures/{wp_name}"]
+                self.assertEqual(wp["source_path"], f"/Desktop Pictures/{wp_name}")
+                self.assertEqual(wp["finder_metadata"], {"file_type": "JPEG", "creator": "apcp", "fd_flags": 0})
+                self.assertEqual(wp["resource_fork_bytes"], 0)
             self.assertEqual(catalog["guest_tools"]["disc_version"], gt_version)
             self.assertEqual(
                 catalog["guest_tools"]["guest_apps_lock_commit"],
@@ -3258,6 +3267,32 @@ class UpgradeDiscTests(unittest.TestCase):
             cat_path.write_bytes(orig_cat)
             pin_path.write_bytes(orig_pin)
 
+            # Mutation 3b: smuggling another /System Folder/... install_path or dropping a wallpaper
+            # with a matching pin SHA-256 must fail closed.
+            smuggled_cat = json.loads(orig_cat)
+            evil_payload = dict(smuggled_cat["packages"][0]["payloads"][2])
+            evil_payload["install_path"] = "/System Folder/Appearance/Desktop Pictures/Evil"
+            smuggled_cat["packages"][0]["payloads"].append(evil_payload)
+            smuggled_bytes = json.dumps(smuggled_cat, indent=2).encode("utf-8")
+            cat_path.write_bytes(smuggled_bytes)
+            pin_obj = json.loads(orig_pin)
+            pin_obj["catalog_sha256"] = hashlib.sha256(smuggled_bytes).hexdigest()
+            pin_path.write_text(json.dumps(pin_obj))
+            self.assertTrue(any("forbidden System Folder path" in p for p in pr.upgrade_disc_problems(app)))
+
+            dropped_cat = json.loads(orig_cat)
+            dropped_cat["packages"][0]["payloads"] = [
+                p for p in dropped_cat["packages"][0]["payloads"]
+                if not p["install_path"].endswith("/SheepStation 9.3 Classic")
+            ]
+            dropped_bytes = json.dumps(dropped_cat, indent=2).encode("utf-8")
+            cat_path.write_bytes(dropped_bytes)
+            pin_obj["catalog_sha256"] = hashlib.sha256(dropped_bytes).hexdigest()
+            pin_path.write_text(json.dumps(pin_obj))
+            self.assertTrue(any("SheepStation 9.3 Classic" in p for p in pr.upgrade_disc_problems(app)))
+            cat_path.write_bytes(orig_cat)
+            pin_path.write_bytes(orig_pin)
+
             # Mutation 4: stripping kHasCustomIcon (0x0400) with updated hashes still fails.
             app_disc = app / "Contents" / pr.UPGRADE_DISC_DIR / pr.UPGRADE_IMAGE_FILENAME
             raw_disc = bytearray(disc_bytes)
@@ -3285,6 +3320,36 @@ class UpgradeDiscTests(unittest.TestCase):
             pin_obj["catalog_sha256"] = hashlib.sha256(cat_bytes2).hexdigest()
             pin_path.write_text(json.dumps(pin_obj))
             self.assertTrue(any("kHasCustomIcon" in p for p in pr.upgrade_disc_problems(app)))
+
+    def test_seamless_desktop_wallpaper_assets_and_deterministic_jpeg(self):
+        from PIL import Image
+
+        cases = (
+            (self.bud.DEFAULT_PURPLE_TILE_PATH, (256, 256)),
+            (self.bud.DEFAULT_CLASSIC_TILE_PATH, (512, 512)),
+        )
+        for path, expected_size in cases:
+            with self.subTest(asset=path.name):
+                self.assertTrue(path.is_file(), f"missing {path}")
+                with Image.open(path) as im:
+                    self.assertEqual(im.size, expected_size)
+                    rgb = im.convert("RGB")
+                    w, h = rgb.size
+                    raw = rgb.tobytes()
+                    # Check row 0 vs row h-1 and col 0 vs col w-1 exact seamlessness.
+                    row0 = raw[: w * 3]
+                    row_last = raw[(h - 1) * w * 3 :]
+                    self.assertEqual(row0, row_last)
+                    for y in range(h):
+                        c0 = raw[y * w * 3 : y * w * 3 + 3]
+                        c_last = raw[(y * w + w - 1) * 3 : (y * w + w - 1) * 3 + 3]
+                        self.assertEqual(c0, c_last, f"seam at row {y}")
+
+                jpg1 = self.bud.encode_desktop_picture_jpeg(path)
+                jpg2 = self.bud.encode_desktop_picture_jpeg(path)
+                self.assertEqual(jpg1, jpg2)
+                self.assertTrue(jpg1.startswith(b"\xff\xd8\xff\xe0"))
+                self.assertTrue(jpg1.endswith(b"\xff\xd9"))
 
     def test_build_release_wires_upgrade_disc(self):
         script = (HERE.parent / "tools" / "build-release.sh").read_text()
