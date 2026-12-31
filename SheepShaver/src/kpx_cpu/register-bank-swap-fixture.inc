@@ -455,6 +455,7 @@ static bool check_without_code(Fixture &f, powerpc_registers s[4])
 	fill_bank(want, 0x5a, MSR_RUN[0]);
 	keep_host_state(want, *f.live);
 	memcpy((void *)f.live, (const void *)&want, sizeof want);
+	f.live->ras_top = 3;                 /* the swap must empty the return-address stack */
 	fill_bank(bank, 0xa5, MSR_RUN[1]);
 	snapshot();
 	f.parked = &bank;
