@@ -2,7 +2,7 @@
 
 > **Status:** Proposed milestone specification (docs-only; `UNMEASURED`; post-red-team revision; synced with locked product direction 2026-12-30)
 > **Created:** 2026-12-29
-> **Parent:** [`README.md`](README.md) · **Feature-specific spikes** Spike 1 (`G93-3`, deferred behind `#329`), Spike 2 (`G93-4`, active), and Spike 3 (`G93-5`, active) in [`RISKS-AND-RED-TEAM-LEDGER.md`](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes)
+> **Parent:** [`README.md`](README.md) · **Feature-specific spikes** Spike 1 (`G93-3`, deferred behind `#329`), Spike 2 (`G93-4`, passed), and Spike 3 (`G93-5`, passed) in [`RISKS-AND-RED-TEAM-LEDGER.md`](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes)
 
 ## 1. Release Objective
 
@@ -15,13 +15,13 @@ supported; users copy or clone before upgrading.
 
 **OS 9.3 Beta 1** ships on one unified, OS-detecting forward-only **SheepStation
 Upgrade Disc** (`SheepPkg v2`) carrying **`SheepBatchImage`**, with Guest Tools
-v14 pinned untouched for Beta 1. Start with the
+17 staged as a separate disc. Start with the
 [first milestone](README.md#first-milestone-and-issue-ownership). The
 compatibility goal is unchanged. Only measured applications and arms can qualify.
 `#329` (Core99 single-G4 boot) is unblocked; **Spike 1 (`G93-3`) is deferred
-behind `#329`** so it does not compete for `kpx_cpu/` or MMU hot paths, while
-**Spike 2 (`G93-4`)** and **Spike 3 (`G93-5`)** remain active research tracks
-that gate their own experiments rather than offline installation.
+behind `#329`** so it does not compete for `kpx_cpu/` or MMU hot paths.
+**Spike 2 (`G93-4`)** and **Spike 3 (`G93-5`)** have passed. Their features are proposed for
+[9.4](RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md). 9.3 installs from the optical disc.
 
 [9.3 tracker #333](https://github.com/khawkins98/SheepStation/issues/333).
 The installer can use SheepCount while the converter is in development.
@@ -113,7 +113,7 @@ or nested Toolbox invocation. Spike 2 must distinguish detection from recovery.
 **Deferred behind `#329`; developer tool only.** Spike 1 (`G93-3`) is deferred behind
 [one-CPU Core99 integration #329](https://github.com/khawkins98/SheepStation/issues/329)
 so it does not compete for `kpx_cpu/` or MMU hot paths while `#329` is unblocked
-(Spikes 2 and 3 remain active research tracks). New apps get containment from
+(Spikes 2 and 3 have passed). New apps get containment from
 [modules](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#20-contained-modules-first).
 
 - **VERIFIED arithmetic.** Subtracting 4096 preserves misalignment. A 256 KiB map
@@ -168,7 +168,7 @@ manifest verification, install, removal, and write-ahead journal recovery using 
 SheepCount app as a trial payload. Pin the Apps revision and verify both forks.
 Use the [SheepMonitor trial](../../dev/SOFTWARE-UPDATE.md) as a rollback
 reference. Keep its results separate from signed-disc acceptance.
-Classify the v14 manifest by install, run and interactive actions. Keep certificate trust, Hosted OpenGL and service activation separate.
+Classify the Guest Tools manifest by install, run and interactive actions. Keep certificate trust, Hosted OpenGL and service activation separate.
 
 For release delivery, assemble one unified **SheepStation Upgrade Disc** (`SheepPkg v2`) that:
 
@@ -176,7 +176,7 @@ For release delivery, assemble one unified **SheepStation Upgrade Disc** (`Sheep
 - **Detects the guest's current OS or SheepStation OS version** (`9.2.2`, `9.3`, and schema-ready for `9.5` and `9.6`).
 - **Offers forward-only upgrades** from any earlier supported version to a newer upgrade version, refusing in-place OS downgrades and pointing users to Clone/Duplicate instead.
 - **Provides clean hooks and catalog structure** for Guest Tools installation alongside OS upgrade payloads and native Rust apps.
-- **Ships OS 9.3 Beta 1 carrying `SheepBatchImage`**, with Guest Tools v14 pinned untouched for Beta 1.
+- **Ships OS 9.3 Beta 1 carrying `SheepBatchImage`**, with Guest Tools 17 staged as a separate disc.
 
 ### 3.5 Guest development on one G4
 
@@ -241,8 +241,10 @@ Per [`docs/dev/HOW-WE-WORK.md`](../../dev/HOW-WE-WORK.md), **cooperative guest r
 
 ## 5. Qualification order
 
-For G93-7, require matching executable hashes from two independent build
-machines on one declared host OS and architecture. Report cross-platform
+For G93-7, require matching executable hashes from the maintainer's Mac and from a clean clone on a
+machine the maintainer does not control. A GitHub-hosted runner of the declared host platform counts
+(decided by the maintainer on 31 December 2026). Link with the Retro68 image pinned by digest. A match shows that this source and these tools
+give the recorded file. It does not vouch for the shared compilers. Report cross-platform
 parity separately. Compare both forks with the Apps record and reject altered or stale
 inputs. Link both revisions and the separate G93-7a and G93-7b results from
 [the tracker](https://github.com/khawkins98/SheepStation/issues/324).

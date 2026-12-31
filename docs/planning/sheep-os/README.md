@@ -20,17 +20,16 @@ a one-CPU path.
 ```mermaid
 flowchart TD
     Base["Your existing Mac OS 9.2.2"] --> R93["9.3 · Upgrade in place<br/>Native apps and reversible installs"]
-    R93 --> R95["9.5 · Recover from failed work<br/>Keep the document open"]
+    R93 --> R94["9.4 · Update apps and the OS<br/>Small features left from 9.3"]
+    R94 --> R95["9.5 · Recover from failed work<br/>Keep the document open"]
     R95 --> R96["9.6 · Separate Classic desktops<br/>Keep other apps working"]
     Base --> Lab["PowerPC engineering<br/>One G4 with the stock driver"]
     Lab --> Turns["Two guest CPUs<br/>taking turns"]
     Turns --> Preview["Two guest CPUs<br/>running concurrently"]
     Preview --> Support["Qualify real applications<br/>and machine lifecycle"]
-    Preview -.->|Optional preview| R95
-    Support -.->|Support target| R96
     classDef release fill:#def5ec,stroke:#16735b,color:#123d32,stroke-width:2px
     classDef cpu fill:#e4edff,stroke:#4167a8,color:#1e355e
-    class R93,R95,R96 release
+    class R93,R94,R95,R96 release
     class Lab,Turns,Preview,Support cpu
 ```
 
@@ -55,7 +54,7 @@ offers forward-only upgrades from any earlier supported version to a newer upgra
 (refusing OS downgrades and pointing users to Clone/Duplicate instead), and provides clean
 catalog hooks for Guest Tools installation alongside OS upgrade payloads and native Rust apps.
 **OS 9.3 Beta 1** ships on this unified Upgrade Disc carrying **`SheepBatchImage`**, with Guest
-Tools v14 pinned untouched for Beta 1. Hybrid, WebView, UnClassic, MCP, and folder sharing remain
+Tools 17 staged as a separate disc. Hybrid, WebView, UnClassic, MCP, and folder sharing remain
 opt-in and default-off.
 
 > **Governance note ([`MACHINE-LAYER-PLAN.md §8`](../MACHINE-LAYER-PLAN.md#8-enhanced-substrate-parked)):** This roadmap is a structured design reference, not an open-ended mega-epic. Every implementation stage must be filed as an individual bounded outcome issue, and core OS stages are gated behind **7 mandatory pre-commitment spikes** documented in [`RISKS-AND-RED-TEAM-LEDGER.md`](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes).
@@ -86,7 +85,7 @@ meet at release qualification. Neither waits for Core99.
 tracks [Apps #47, native builds](https://github.com/khawkins98/SheepStation-Apps/issues/47),
 [Apps #48, SheepKit bindings](https://github.com/khawkins98/SheepStation-Apps/issues/48)
 and [Apps #49, batch conversion (`SheepBatchImage`)](https://github.com/khawkins98/SheepStation-Apps/issues/49).
-Rebuild on two independent machines with the same declared host platform and
+Rebuild on the maintainer's Mac and on a GitHub-hosted runner of the same declared host platform, and
 qualify the [pinned build](UNIFIED-PACKAGE-AND-ECOSYSTEM.md#5-guest-sdk-ownership-and-handoff)
 on a single stock guest CPU for **OS 9.3 Beta 1**.
 
@@ -98,8 +97,8 @@ Keep the [scratch result](RISKS-AND-RED-TEAM-LEDGER.md#follow-up-boot-stalls-res
 behind a separate lab opt-in. Preserve both ordinary profiles. Stop if the
 stock-driver path requires a guest patch or forged result. **Spike 1 (`G93-3`, guard
 diagnostics) is deferred behind `#329`** so it does not compete for `kpx_cpu/` or
-MMU hot paths; **Spike 2 (`G93-4`)** and **Spike 3 (`G93-5`)** remain active research
-tracks.
+MMU hot paths. **Spike 2 (`G93-4`)** and **Spike 3 (`G93-5`)** have passed, and their features are
+proposed for [9.4](RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md).
 
 **C. Installation, Clone & Upgrade, and isolation.** [Signed install and recovery #330](https://github.com/khawkins98/SheepStation/issues/330)
 (`SheepPkg v2` with `#328` capability admission) landed on `main` using SheepCount as its trial payload,
@@ -109,13 +108,15 @@ stopped-only Settings capability toggle, **"Clone & Upgrade to OS 9.3..."** flow
 unified OS-detecting forward-only **SheepStation Upgrade Disc** (`9.2.2`, `9.3`, schema-ready
 for `9.5` and `9.6`; no in-place OS downgrades). Repeat
 [G93-2](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md#4-verification--acceptance-criteria-host-observed-witnesses)
-with **`SheepBatchImage`** after G93-7 for **OS 9.3 Beta 1**, keeping Guest Tools v14 pinned untouched for Beta 1.
+with **`SheepBatchImage`** after G93-7 for **OS 9.3 Beta 1**, with Guest Tools 17 staged as a separate disc.
 
 | Horizon | Next useful outcome | Conditions for expanding scope |
 |---|---|---|
-| 9.3 | New apps from a modern SDK, reversible installs, better hang reporting and a Spare Mac preview. | Ship on one CPU. Run CPU step 1 independently. |
-| 9.5 | Recover from tested module traps and cancel runaway work. Opt-in dual G4 preview. | Containment ships without SMP. The preview needs real concurrent guest execution. |
-| 9.6 | Target supported two-CPU configurations and a qualified app list. Offer separate Classic desktops for independent legacy apps. | Require device, storage, lifecycle and workload evidence. Defer more CPUs until two are reliable. |
+| 9.3 | New apps from a modern SDK, installs that survive interruption, better hang reporting and a Spare Mac preview. | Ship on one CPU. Run CPU step 1 independently. |
+| 9.4 | Move from Beta 1 to later releases, update installed apps, and restore a Mac at any point of an install. Small features left from 9.3. | Repairs must land. Each feature ships only when its own check passes. |
+| 9.5 | Recover from tested module traps and cancel runaway work, shown in NativePhoto. | Containment ships on one CPU. Dual G4 has its own schedule. |
+| 9.6 | Offer separate Classic desktops for independent legacy apps. | Require storage, lifecycle and workload evidence. |
+| Dual G4, no release number | Two CPUs taking turns, then a preview, then supported configurations with a qualified app list. | The concurrent preview is not scheduled until a named period program uses both CPUs. Defer more CPUs until two are reliable. |
 
 ### When applications can use a second processor
 
@@ -127,8 +128,8 @@ filters, QuickTime components and ColorSync import MP services. CPU 1 execution
 and speedups for any application remain **UNMEASURED**. Follow the
 [four steps](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#42-guest-smp-milestones):
 one CPU with the real driver, two CPUs taking turns, two running at once, then
-support. Target the first two steps before 9.5, the preview in 9.5 and support
-in 9.6. If a step slips, ship on one CPU. Ordinary single-threaded code stays
+support. The concurrent preview is not scheduled until a named period program uses both CPUs.
+Every release ships on one CPU until support is qualified. Ordinary single-threaded code stays
 serial.
 
 <details>
@@ -156,8 +157,8 @@ flowchart LR
     Tau --> C1
     C1 --> Layout["Preserve register layout"]
     Layout --> C2["Two CPUs taking turns"]
-    C2 -.->|"Spike 5"| SMP["9.5 dual G4 preview"]
-    SMP -.-> Support["9.6 dual G4 support"]
+    C2 -.->|"Spike 5"| SMP["Dual G4 preview, not scheduled"]
+    SMP -.-> Support["Dual G4 support"]
     Mod -.->|"Spike 4, only if needed"| Native["Native page-table isolation"]
 ```
 
@@ -172,6 +173,7 @@ Each document in `docs/planning/sheep-os/` owns one layer of the roadmap:
 | [`README.md`](README.md) | This file: vision, trademark/IP rules, milestones, and navigation. |
 | [`UNIFIED-PACKAGE-AND-ECOSYSTEM.md`](UNIFIED-PACKAGE-AND-ECOSYSTEM.md) | Consolidating Guest Tools, Sheep Apps, host-signed `SheepPkg` v2, UnClassic, Hybrid `1.0`/`1.1`, and `SHEEP-WEBVIEW`; temporary read-only depot experiment; trust-lane separation; snapshot quiesce/rehydrate with persisted `BootEpoch`. |
 | [`RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md`](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md) | Detailed engineering plan for **9.3**: `faithful`/`enhanced` profile split, `VMGB_ACCESS_WRITE` edge audit, host liveness and cancellation, guest app SDK, Spare Mac preview, developer memory diagnostics, `SheepMonitor` Memory Advisor and host-observed verification gates. |
+| [`RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md`](RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md) | **9.4**: upgrade paths, app updates, restoring during an install, and small features left from 9.3. |
 | [`RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md`](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md) | Detailed engineering plan for **9.5** & **SMP Parallel Track**: contained modules, the stock CPU driver's contract, four SMP steps, and demoted research on native isolation, the native API and the hypercall. |
 | [`RELEASE-9.6-MODERN-CLASSIC-CONTINUATION.md`](RELEASE-9.6-MODERN-CLASSIC-CONTINUATION.md) | Detailed engineering plan for **9.6**: private Blue workers and restore qualification, seamless host/guest windowing, out-of-process sandboxed networking/media/GPU stack, and long-term clean-room horizon. |
 | [`RISKS-AND-RED-TEAM-LEDGER.md`](RISKS-AND-RED-TEAM-LEDGER.md) | Adversarial red-team findings (`F1`–`F9`), Carbon second-opinion findings & workarounds (`C1`–`C7`), security & legal guardrails, honest buildability triage, summaries of live guest experiments, and the **7 Mandatory Pre-Commitment Spikes** with explicit pass/kill/pivot criteria. |

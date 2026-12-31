@@ -234,6 +234,11 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 [`v1.0.0-rc.5`](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5); post-publish
 docs PR `#417`; Website workflow run
 [`53000396137`](https://github.com/khawkins98/SheepStation/actions/runs/53000396137)). Pre-tag
-verification passed on `ce1bbc893` (see PR `#416` matrix); clean second-Mac download/upgrade
-([`RELEASE-CLEAN-MAC-TEST.md`](RELEASE-CLEAN-MAC-TEST.md)), packaged `RC4 -> RC5` suspended
-session upgrade (`U1`/`U2`), and new performance benchmark sweeps are recorded as `UNMEASURED`.
+verification passed on `ce1bbc893` (see PR `#416` matrix). New performance benchmark sweeps are
+`UNMEASURED`.
+
+After publication, the downloaded ZIP was tested once on a clean virtual Mac (macOS 26.6.2, #419).
+Rows `A1`, `C1`, `C2`, `W1`, `U1` and `U2` of [`RELEASE-CLEAN-MAC-TEST.md`](RELEASE-CLEAN-MAC-TEST.md)
+passed (`VERIFIED`), and so did the OS 9.3 upgrade. The follow-up checks for `U2` in section 8b, step 5,
+and rows `A2`, `F1`, `F2`, `G1`, `Q1` and `S1` are `UNMEASURED`. The release page, written before this
+test, still lists the clean-Mac and `RC4 -> RC5` checks as `UNMEASURED`.
