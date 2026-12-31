@@ -6214,6 +6214,7 @@ pub fn refresh_running_vms_collecting(
     inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
 ) -> (Vec<VmLifecycleEvent>, Vec<std::thread::JoinHandle<()>>) {
     let mut dead: Vec<String> = Vec::new();
+    let mut disk_was_busy: HashSet<String> = HashSet::new();
     let mut events = Vec::new();
     let mut reaped_threads = Vec::new();
     for (id, r) in running.iter_mut() {
@@ -6275,7 +6276,9 @@ pub fn refresh_running_vms_collecting(
                 let admission_timed_out = admission_timeout.as_ref().is_some_and(|q| q.timed_out);
                 // A busy disk ends the engine before the guest runs. That says nothing about the
                 // installed system, so a new Mac's first start stays pending, not failed.
-                if !admission_timeout.as_ref().is_some_and(|q| q.disk_in_use.is_some()) {
+                if admission_timeout.as_ref().is_some_and(|q| q.disk_in_use.is_some()) {
+                    disk_was_busy.insert(id.clone());
+                } else {
                     record_background_manifest_result(
                         id,
                         "record failed target",
@@ -6326,8 +6329,13 @@ pub fn refresh_running_vms_collecting(
     // (and with it the run's storage lease) is gone, so the step takes the lease itself and the
     // Mac cannot be relaunched mid-edit.
     // Failures are recorded in the Mac's receipt and here; they never block the stop itself.
+    // A start refused for a busy disk is not a stop: no guest ran, and the disk is somebody else's
+    // to write. The step stays due for the next real stop.
     for event in &events {
         let VmLifecycleEvent::Stopped { id, .. } = event;
+        if disk_was_busy.contains(id) {
+            continue;
+        }
         match software_update::after_stop(id) {
             Ok(Some(receipt)) => eprintln!(
                 "[SU-SCHEDULE] '{}': {} ({})",

@@ -317,6 +317,58 @@ fn a_busy_disk_does_not_mark_a_new_macs_first_start_as_failed_isolated_worker() 
 }
 
 #[test]
+fn a_refused_start_never_writes_to_the_disk() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::a_refused_start_never_writes_to_the_disk_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn a_refused_start_never_writes_to_the_disk_isolated_worker() {
+    use crate::software_update::{load_receipt, pending_journey_receipt, save_receipt};
+    use std::os::fd::AsRawFd;
+    (|| {
+        with_temp_dir(|_| {
+            // An installed Mac whose Software Update edit is due at its next stop.
+            let profile = installed_native_profile();
+            let mut manifest = load_manifest();
+            manifest[0].os_target = Some("macos922".into());
+            manifest[0].installer_media = Some("/media/922.iso".into());
+            manifest[0].system_disk_import = None;
+            save_manifest_checked(&manifest).unwrap();
+            let dir = vm_dir_for(&profile.id);
+            let disk = std::path::PathBuf::from(get_profile(&profile.id).unwrap().system_disk.unwrap());
+            let schedule = [0, 0, 0xc0, 0, 0, 0x40, 7, 0xea, 0, 0x0b, 0, 6, 0, 0x12, 0, 7, 0, 0, 0, 6];
+            // Each of the two guards alone must be enough: the refusal is known but the disk is
+            // free again, and the disk is still held but the refusal line was never read.
+            for (name, code, line, held, edited) in [
+                ("refused, still held", 70, DISK_REFUSAL, true, false),
+                ("refused, free again", 70, DISK_REFUSAL, false, false),
+                ("held, refusal not seen", 70, "", true, false),
+                ("an ordinary stop", 0, "", false, true),
+            ] {
+                sheepstation_core::guest_su_editor::test_support::write_synthetic_su_image(&disk, &schedule);
+                save_receipt(&dir, &pending_journey_receipt("t0")).unwrap();
+                let holder = fs::File::open(&disk).unwrap();
+                if held {
+                    assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+                }
+                let before = fs::read(&disk).unwrap();
+                let vm = ended_run(&profile, code, line);
+                let mut running = HashMap::from([(profile.id.clone(), vm)]);
+                crate::refresh_running_vms(&mut running, &Inspector::default());
+                assert_eq!(fs::read(&disk).unwrap() != before, edited, "{name}");
+                // Not done yet is not the same as refused: a later stop must still do it.
+                let state = load_receipt(&dir).unwrap().unwrap().state;
+                assert_eq!(state, if edited { "disabled" } else { "pending" }, "{name}");
+                drop(holder);
+            }
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
 fn a_mac_whose_storage_is_still_held_keeps_its_first_start_pending() {
     crate::manifest_store::test_run_isolated_fork_control(
         "vm::tests::a_mac_whose_storage_is_still_held_keeps_its_first_start_pending_isolated_worker",
