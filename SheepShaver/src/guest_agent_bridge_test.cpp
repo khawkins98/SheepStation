@@ -851,7 +851,8 @@ struct Rig {
 	GuestAgentMemOps ops;
 	FakeClock clk;
 	std::string nonce = kNonceA;
-	uint32_t caps = NS_GA_POLL_CAPS | 0x1eu | (1u << NS_GA_VERB_TEST_WORK) | (1u << 6);
+	uint32_t caps = NS_GA_POLL_CAPS | 0x1eu | (1u << NS_GA_VERB_TEST_WORK) |
+	                (1u << NS_GA_VERB_READ) | (1u << NS_GA_VERB_RUN_SCRIPT);
 	uint32_t regs[4] = {};
 	uint32_t seq = 0;
 	std::string reply;
@@ -1093,7 +1094,9 @@ void test_check_deadline_and_heartbeat() {
 	rig.clk.now_ms += left - 5500;
 	assert(rig.check() == NS_GA_RESULT_STOP);
 	assert(rig.more(0) == NS_GA_RESULT_STOP);
-	assert(rig.part(0, "x") == NS_GA_RESULT_STOP);
+	/* part stops ONLY on cancel_requested, not on deadline, so a reply ready right at
+	 * the deadline can still be sent within the stop grace window. */
+	assert(rig.part(0, "x") == NS_GA_RESULT_OK);
 	assert(rig.finish(0, NS_GA_ERR_STOPPED) == NS_GA_RESULT_OK);
 	assert(has(rig.result(), "\"outcome\":\"timeout\"") && has(rig.reply, "\"started\":true,\"stopped\":true"));
 
@@ -1300,6 +1303,38 @@ void test_contents_stay_out_of_the_log() {
 		rig.rpc("{\"verb\":\"test_work\",\"args\":{\"text\":\"SeCrEt\\u0000\"}}");
 		rig.send("part seq=SeCrEt", 0, 0, 0);
 		ns_guest_agent_rpc_busy("{\"verb\":\"test_work\",\"args\":{\"text\":\"SeCrEt\"}}");
+
+		/* Script source, results, and AppleScript error text stay out of engine logs too. */
+		rig.start("{\"nonce\":\"s_log1\",\"verb\":\"run_script\",\"args\":{\"script\":\"SeCrEt_ScRiPt\"}}");
+		std::string nsgs_ok(16, '\0');
+		memcpy(&nsgs_ok[0], "NSGS", 4);
+		write_be32_raw(reinterpret_cast<uint8_t *>(&nsgs_ok[12]), 13u);
+		nsgs_ok += "SeCrEt_ReSuLt";
+		rig.part(0, nsgs_ok);
+		rig.finish(static_cast<uint32_t>(nsgs_ok.size()));
+		rig.result();
+
+		rig.start("{\"nonce\":\"s_log2\",\"verb\":\"run_script\",\"args\":{\"script\":\"SeCrEt_ScRiPt\"}}");
+		std::string nsgs_err(16, '\0');
+		memcpy(&nsgs_err[0], "NSGS", 4);
+		nsgs_err[4] = NS_GA_SCRIPT_STAGE_RUN;
+		write_be32_raw(reinterpret_cast<uint8_t *>(&nsgs_err[8]), static_cast<uint32_t>(-1728));
+		write_be32_raw(reinterpret_cast<uint8_t *>(&nsgs_err[12]), 12u);
+		nsgs_err += "SeCrEt_ErRoR";
+		rig.part(0, nsgs_err);
+		rig.finish(static_cast<uint32_t>(nsgs_err.size()));
+		rig.result();
+
+		rig.start("{\"nonce\":\"s_log3\",\"verb\":\"run_script\",\"args\":{\"script\":\"SeCrEt_ScRiPt\"}}");
+		rig.part(0, "BAD!SeCrEt_MaLfOrMeD");
+		rig.finish(20);
+		rig.result();
+
+		rig.clk.now_ms += 600;
+		rig.poll();
+		rig.rpc("{\"verb\":\"run_script\",\"args\":{\"script\":\"SeCrEt_BaD\\u0000\"}}");
+		rig.rpc("{\"verb\":\"run_script\",\"args\":{\"script\":\"SeCrEt_Kanji\xe6\xbc\xa2\"}}");
+		ns_guest_agent_rpc_busy("{\"verb\":\"run_script\",\"args\":{\"script\":\"SeCrEt_BuSy\"}}");
 	}
 	fflush(stderr);
 	dup2(saved, 2);
@@ -1552,6 +1587,431 @@ void test_read_folder_reply() {
 	assert(has(answer_read("{\"path\":\"HD:\",\"limit\":2}", read_header(1, 3, 0) + three), "invalid read reply"));
 }
 
+std::string make_nsgs_reply(uint8_t stage, uint8_t flags, int32_t error_number, const std::string &body,
+                            uint16_t reserved = 0u) {
+	std::string out(16u, '\0');
+	uint8_t *h = reinterpret_cast<uint8_t *>(&out[0]);
+	h[0] = 'N'; h[1] = 'S'; h[2] = 'G'; h[3] = 'S';
+	h[4] = stage;
+	h[5] = flags;
+	write_be16_raw(h + 6, reserved);
+	write_be32_raw(h + 8, static_cast<uint32_t>(error_number));
+	write_be32_raw(h + 12, static_cast<uint32_t>(body.size()));
+	out += body;
+	return out;
+}
+
+std::string answer_run_script(const std::string &req_json, const std::string &bytes) {
+	Rig rig;
+	rig.start(req_json);
+	uint32_t off = 0;
+	while (off < bytes.size()) {
+		const std::string piece = bytes.substr(off, 2048);
+		assert(rig.part(off, piece) == NS_GA_RESULT_OK);
+		off += static_cast<uint32_t>(piece.size());
+	}
+	rig.finish(off);
+	return rig.result();
+}
+
+void test_post_deadline_part_vs_cancel() {
+	/* 1. Post-deadline part succeeds within stop grace and delivers full run_script reply. */
+	{
+		Rig rig;
+		ns_guest_agent_test_set_stop_grace_ms(5000);
+		rig.start("{\"nonce\":\"pd1\",\"verb\":\"run_script\",\"timeout_ms\":200,\"args\":{\"script\":\"1+1\"}}");
+		std::this_thread::sleep_for(std::chrono::milliseconds(250));
+		rig.clk.now_ms += 250; /* past 200ms deadline, within 5000ms grace */
+		assert(rig.check() == NS_GA_RESULT_STOP);
+		assert(rig.more(0) == NS_GA_RESULT_STOP);
+		const std::string nsgs = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "2");
+		assert(rig.part(0, nsgs) == NS_GA_RESULT_OK);
+		assert(rig.finish(static_cast<uint32_t>(nsgs.size())) == NS_GA_RESULT_OK);
+		const std::string &res = rig.result();
+		assert(has(res, "\"ok\":true") && has(res, "\"outcome\":\"ok\""));
+		assert(has(res, "\"stage\":\"ok\"") && has(res, "\"result\":\"2\""));
+		assert(has(res, "\"started\":true,\"stopped\":true"));
+		ns_guest_agent_test_set_stop_grace_ms(60);
+	}
+
+	/* 2. cancel_requested stops part both before and after deadline. */
+	{
+		Rig rig;
+		rig.start("{\"nonce\":\"pd2\",\"verb\":\"run_script\",\"timeout_ms\":10000,\"args\":{\"script\":\"1+1\"}}");
+		assert(rig.part(0, "NSGS") == NS_GA_RESULT_OK);
+		assert(has(rig.rpc("{\"nonce\":\"c1\",\"verb\":\"cancel\",\"args\":{\"request\":\"pd2\"}}"), "\"found\":true"));
+		assert(rig.part(4, std::string(12, '\0')) == NS_GA_RESULT_STOP);
+		assert(rig.finish(0, NS_GA_ERR_STOPPED) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":true,\"stopped\":true"));
+	}
+	{
+		Rig rig;
+		ns_guest_agent_test_set_stop_grace_ms(5000);
+		rig.start("{\"nonce\":\"pd3\",\"verb\":\"run_script\",\"timeout_ms\":200,\"args\":{\"script\":\"1+1\"}}");
+		rig.clk.now_ms += 250;
+		assert(rig.part(0, "NSGS") == NS_GA_RESULT_OK);
+		assert(has(rig.rpc("{\"nonce\":\"c2\",\"verb\":\"cancel\",\"args\":{\"request\":\"pd3\"}}"), "\"found\":true"));
+		assert(rig.part(4, std::string(12, '\0')) == NS_GA_RESULT_STOP);
+		assert(rig.finish(0, NS_GA_ERR_STOPPED) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":true,\"stopped\":true"));
+		ns_guest_agent_test_set_stop_grace_ms(60);
+	}
+}
+
+void test_run_script_request_reply_limits_and_timeouts() {
+	/* 1. Happy path + MacRoman + CR/LF/tab translation + >2028 byte source via more(). */
+	{
+		Rig rig;
+		const std::string filler(2500, 'a');
+		rig.start("{\"nonce\":\"rs1\",\"verb\":\"run_script\",\"args\":{\"script\":\"-- " + filler +
+		          "\\nline2\\r\\nline3\\rline4\\tCaf\\u00e9\"}}");
+		assert(rig.regs[3] == (NS_GA_VERB_RUN_SCRIPT << 16));
+		uint32_t total = 0;
+		std::string got = content_of_first_packet(rig, &total);
+		assert(total == 3u + 2500u + 23u);
+		while (got.size() < total) {
+			assert(rig.more(static_cast<uint32_t>(got.size())) == NS_GA_RESULT_OK);
+			got.append(reinterpret_cast<const char *>(rig.mem.ram) + 0x2000u, rig.regs[2]);
+		}
+		assert(got == "-- " + filler + "\rline2\rline3\rline4\tCaf\x8e");
+		const std::string nsgs = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "ok1\rok2\r\nok3\tCaf\x8e");
+		assert(rig.part(0, nsgs) == NS_GA_RESULT_OK);
+		assert(rig.finish(static_cast<uint32_t>(nsgs.size())) == NS_GA_RESULT_OK);
+		const std::string &res = rig.result();
+		assert(has(res, "\"ok\":true") && has(res, "\"outcome\":\"ok\""));
+		assert(has(res, "\"stage\":\"ok\",\"error_number\":0,\"truncated\":false,\"blocked\":false"));
+		assert(has(res, "\"result\":\"ok1\\nok2\\nok3\\tok4\"") == false);
+		assert(has(res, "\"result\":\"ok1\\nok2\\nok3\\tCaf\xc3\xa9\""));
+	}
+
+	/* 2. Source limit: 16384 succeeds, 16385 refused, empty/NUL/non-MacRoman/bad args refused. */
+	{
+		Rig rig;
+		const std::string max_src(NS_GA_MAX_SCRIPT_SOURCE_BYTES, 'x');
+		rig.start("{\"nonce\":\"rs_max\",\"verb\":\"run_script\",\"args\":{\"script\":\"" + max_src + "\"}}");
+		uint32_t total = 0;
+		std::string got = content_of_first_packet(rig, &total);
+		assert(total == NS_GA_MAX_SCRIPT_SOURCE_BYTES);
+		while (got.size() < total) {
+			assert(rig.more(static_cast<uint32_t>(got.size())) == NS_GA_RESULT_OK);
+			got.append(reinterpret_cast<const char *>(rig.mem.ram) + 0x2000u, rig.regs[2]);
+		}
+		assert(got == max_src);
+		const std::string nsgs = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "done");
+		assert(rig.part(0, nsgs) == NS_GA_RESULT_OK);
+		assert(rig.finish(static_cast<uint32_t>(nsgs.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+
+		const std::string bad_reqs[] = {
+			"{\"verb\":\"run_script\"}",
+			"{\"verb\":\"run_script\",\"args\":{}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"\"}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"a\\u0000b\"}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"a\nb\"}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"a\\u001bb\"}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"\xe6\xbc\xa2\"}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"" + std::string(NS_GA_MAX_SCRIPT_SOURCE_BYTES + 1, 'x') + "\"}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\",\"extra\":1}}",
+			"{\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\",\"name\":\"Finder\"}}",
+			"{\"verb\":\"activate\",\"args\":{\"name\":\"Finder\",\"script\":\"1+1\"}}",
+		};
+		for (const std::string &json : bad_reqs) {
+			rig.clk.now_ms += 600;
+			rig.poll();
+			assert(has(rig.rpc(json), "\"outcome\":\"refused\""));
+		}
+	}
+
+	/* 3. "NSGS" stages, flags, and 32768-byte result limit. */
+	{
+		std::string r = answer_run_script(
+			"{\"nonce\":\"rs_c\",\"verb\":\"run_script\",\"args\":{\"script\":\"bad\"}}",
+			make_nsgs_reply(NS_GA_SCRIPT_STAGE_COMPILE, 0u, -2741, "Expected end of line\rdetail"));
+		assert(has(r, "\"ok\":true") && has(r, "\"outcome\":\"ok\""));
+		assert(has(r, "\"stage\":\"compile\",\"error_number\":-2741,\"truncated\":false,\"blocked\":false"));
+		assert(has(r, "\"result\":\"Expected end of line\\ndetail\""));
+
+		r = answer_run_script(
+			"{\"nonce\":\"rs_r\",\"verb\":\"run_script\",\"args\":{\"script\":\"run\"}}",
+			make_nsgs_reply(NS_GA_SCRIPT_STAGE_RUN, NS_GA_SCRIPT_FLAG_BLOCKED, -1708, "run script blocked"));
+		assert(has(r, "\"stage\":\"run\",\"error_number\":-1708,\"truncated\":false,\"blocked\":true"));
+		assert(has(r, "\"result\":\"run script blocked\""));
+
+		r = answer_run_script(
+			"{\"nonce\":\"rs_d\",\"verb\":\"run_script\",\"args\":{\"script\":\"disp\"}}",
+			make_nsgs_reply(NS_GA_SCRIPT_STAGE_DISPLAY, NS_GA_SCRIPT_FLAG_TRUNCATED | NS_GA_SCRIPT_FLAG_BLOCKED,
+			                -1700, "display err"));
+		assert(has(r, "\"stage\":\"display\",\"error_number\":-1700,\"truncated\":true,\"blocked\":true"));
+
+		const std::string max_res(NS_GA_MAX_SCRIPT_RESULT_BYTES, 'z');
+		r = answer_run_script(
+			"{\"nonce\":\"rs_32k\",\"verb\":\"run_script\",\"args\":{\"script\":\"big\"}}",
+			make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, NS_GA_SCRIPT_FLAG_TRUNCATED, 0, max_res));
+		assert(has(r, "\"ok\":true") && has(r, "\"truncated\":true") && has(r, max_res.c_str()));
+	}
+
+	/* 4. Malformed "NSGS" replies resolve as refused with result:null. */
+	{
+		std::string bad_magic = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "hi");
+		bad_magic[0] = 'X';
+		std::string bad_len_mismatch = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "hi");
+		write_be32_raw(reinterpret_cast<uint8_t *>(&bad_len_mismatch[12]), 3u);
+		std::string bad_oversize = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0,
+		                                           std::string(NS_GA_MAX_SCRIPT_RESULT_BYTES + 1, 'q'));
+		const std::string bad_replies[] = {
+			"",
+			std::string(15, '\0'),
+			bad_magic,
+			make_nsgs_reply(4u, 0u, 0, "bad-stage"),
+			make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0x04u, 0, "bad-flag"),
+			make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "bad-rsv", 1u),
+			bad_len_mismatch,
+			bad_oversize,
+		};
+		for (const std::string &bytes : bad_replies) {
+			const std::string r = answer_run_script(
+				"{\"nonce\":\"rs_bad\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}", bytes);
+			assert(has(r, "\"outcome\":\"refused\"") && has(r, "\"result\":null") &&
+			       has(r, "invalid run_script reply"));
+		}
+	}
+
+	/* 5. Timeouts: 10s default, 30s max (regardless of JSON key order), 100ms min, 15s cap for others. */
+	{
+		Rig rig;
+		rig.start("{\"nonce\":\"t_def\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}");
+		assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] > 5000u && rig.regs[1] <= 10000u);
+		const std::string ok = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "2");
+		assert(rig.part(0, ok) == NS_GA_RESULT_OK && rig.finish(static_cast<uint32_t>(ok.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+
+		/* timeout_ms before verb in JSON must still get 30000ms for run_script. */
+		rig.start("{\"timeout_ms\":30000,\"nonce\":\"t_30\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}");
+		assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] > 15000u && rig.regs[1] <= 30000u);
+		assert(rig.part(0, ok) == NS_GA_RESULT_OK && rig.finish(static_cast<uint32_t>(ok.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+
+		/* >30000ms clamped to 30000ms for run_script. */
+		rig.start("{\"nonce\":\"t_clamp\",\"verb\":\"run_script\",\"timeout_ms\":99999,\"args\":{\"script\":\"1+1\"}}");
+		assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] <= 30000u && rig.regs[1] > 15000u);
+		assert(rig.part(0, ok) == NS_GA_RESULT_OK && rig.finish(static_cast<uint32_t>(ok.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+
+		/* 100ms min accepted; 99ms refused; non-script still clamped at 15000ms. */
+		rig.start("{\"nonce\":\"t_min\",\"verb\":\"run_script\",\"timeout_ms\":100,\"args\":{\"script\":\"1+1\"}}");
+		assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] <= 100u);
+		assert(rig.part(0, ok) == NS_GA_RESULT_OK && rig.finish(static_cast<uint32_t>(ok.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+
+		rig.clk.now_ms += 600;
+		rig.poll();
+		assert(has(rig.rpc("{\"verb\":\"run_script\",\"timeout_ms\":99,\"args\":{\"script\":\"1+1\"}}"),
+		           "\"outcome\":\"refused\""));
+
+		rig.start("{\"timeout_ms\":30000,\"nonce\":\"t_other\",\"verb\":\"test_work\",\"args\":{}}");
+		assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] <= 15000u);
+		assert(rig.finish(0) == NS_GA_RESULT_OK && has(rig.result(), "\"ok\":true"));
+	}
+
+	/* 6. agent_info & agent-outdated when agent lacks NS_GA_VERB_RUN_SCRIPT capability bit. */
+	{
+		Rig rig;
+		assert(has(rig.rpc("{\"verb\":\"agent_info\"}"), "\"read\",\"run_script\""));
+		rig.caps = NS_GA_POLL_CAPS | 0x1eu | (1u << NS_GA_VERB_READ);
+		rig.clk.now_ms += 600;
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+		const std::string info = rig.rpc("{\"verb\":\"agent_info\"}");
+		assert(has(info, "\"read\"") && !has(info, "\"run_script\""));
+
+		std::string refused;
+		std::atomic<bool> done(false);
+		std::thread t([&] {
+			refused = rig.rpc("{\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}");
+			done = true;
+		});
+		while (!done) {
+			assert(rig.poll() == NS_GA_RESULT_IDLE);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		t.join();
+		assert(has(refused, "\"outcome\":\"refused\"") && has(refused, "agent-outdated"));
+		assert(has(refused, "\"started\":false,\"stopped\":true"));
+	}
+}
+
+void test_writable_share_reservation() {
+	struct ShareMock {
+		std::atomic<bool> has_writable{false};
+		std::atomic<int> commit_calls{0};
+		bool commit_result = true;
+	};
+	auto has_fn = [](void *opaque) -> bool {
+		return static_cast<ShareMock *>(opaque)->has_writable.load();
+	};
+	auto commit_fn = [](void *opaque) -> bool {
+		ShareMock *m = static_cast<ShareMock *>(opaque);
+		++m->commit_calls;
+		return m->commit_result;
+	};
+	auto try_add_writable = [&](ShareMock &mock, char *err_buf, size_t err_cap) -> bool {
+		return ns_guest_agent_commit_writable_share(commit_fn, &mock, err_buf, err_cap);
+	};
+
+	/* 1. Existing writable Shared Folder refuses run_script before queueing; read-only allows it. */
+	{
+		Rig rig;
+		ShareMock mock;
+		mock.has_writable = true;
+		ns_guest_agent_set_writable_share_hook(has_fn, &mock);
+
+		const std::string ref = rig.rpc("{\"nonce\":\"ws1\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}");
+		assert(has(ref, "\"outcome\":\"refused\"") && has(ref, "Writable Shared Folders"));
+		assert(has(ref, "\"started\":false,\"stopped\":true"));
+		assert(rig.poll() == NS_GA_RESULT_IDLE); /* guest never saw the refused script */
+
+		/* Only read-only roots mounted -> hook returns false -> run_script allowed. */
+		mock.has_writable = false;
+		rig.start("{\"nonce\":\"ws2\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}");
+		const std::string ok = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "2");
+		assert(rig.part(0, ok) == NS_GA_RESULT_OK && rig.finish(static_cast<uint32_t>(ok.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+	}
+
+	/* 2. Two-way lock: writable add refused while run_script is Pending or InFlight,
+	 *    allowed during non-script verbs and after clean run_script completion. */
+	{
+		Rig rig;
+		ShareMock mock;
+		ns_guest_agent_set_writable_share_hook(has_fn, &mock);
+		char err_buf[256] = {};
+
+		/* Allowed when idle. */
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 1);
+
+		/* Pending run_script refuses writable add (wait deterministically via wake_cpu). */
+		rig.clk.now_ms += 500;
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+		std::atomic<bool> pending_entered(false);
+		auto wake_cb = [](void *opaque) -> bool {
+			static_cast<std::atomic<bool> *>(opaque)->store(true);
+			return true;
+		};
+		rig.caller = std::thread([&] {
+			rig.reply = ns_guest_agent_rpc_request(
+				"{\"nonce\":\"ws_p\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}",
+				wake_cb, &pending_entered, fake_now_ms, &rig.clk);
+		});
+		while (!pending_entered.load())
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		assert(!try_add_writable(mock, err_buf, sizeof(err_buf)));
+		assert(strstr(err_buf, "AppleScript") != nullptr);
+		assert(mock.commit_calls == 1); /* commit callback never invoked while blocked */
+
+		/* Pick up via poll -> InFlight -> still refused. */
+		for (int i = 0; i < 1000 && rig.poll() != NS_GA_RESULT_OK; ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		assert(rig.regs[0] == NS_GA_RESULT_OK);
+		rig.seq = rig.regs[1];
+		assert(!try_add_writable(mock, err_buf, sizeof(err_buf)));
+		assert(mock.commit_calls == 1);
+
+		/* Finish cleanly -> writable add succeeds again. */
+		const std::string ok = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "2");
+		assert(rig.part(0, ok) == NS_GA_RESULT_OK && rig.finish(static_cast<uint32_t>(ok.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 2);
+
+		/* Non-script verb (test_work) in flight does NOT block writable add. */
+		rig.start_work();
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 3);
+		assert(rig.finish(0) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+	}
+
+	/* 3. Unconfirmed stop on timeout: blocks both writable add and run_script;
+	 *    rejected poll does not clear it; clean idle poll clears it. */
+	{
+		Rig rig;
+		ShareMock mock;
+		ns_guest_agent_set_writable_share_hook(has_fn, &mock);
+		char err_buf[256] = {};
+
+		rig.start("{\"nonce\":\"ws_to\",\"verb\":\"run_script\",\"timeout_ms\":100,\"args\":{\"script\":\"loop\"}}");
+		assert(has(rig.result(), "\"outcome\":\"timeout\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		assert(!try_add_writable(mock, err_buf, sizeof(err_buf)));
+		assert(mock.commit_calls == 0);
+
+		rig.clk.now_ms += 600;
+		const std::string refused = rig.rpc("{\"nonce\":\"ws_next\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}");
+		assert(has(refused, "\"outcome\":\"refused\"") && has(refused, "unconfirmed"));
+
+		/* Bad-nonce poll must NOT clear script_writable_share_unconfirmed. */
+		rig.nonce = kNonceB;
+		assert(rig.poll() == NS_GA_RESULT_BAD_NONCE);
+		rig.nonce = kNonceA;
+		assert(!try_add_writable(mock, err_buf, sizeof(err_buf)));
+
+		/* Clean idle poll clears it -> both writable add and run_script succeed. */
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 1);
+		rig.start("{\"nonce\":\"ws_after\",\"verb\":\"run_script\",\"args\":{\"script\":\"1+1\"}}");
+		const std::string ok = make_nsgs_reply(NS_GA_SCRIPT_STAGE_OK, 0u, 0, "2");
+		assert(rig.part(0, ok) == NS_GA_RESULT_OK && rig.finish(static_cast<uint32_t>(ok.size())) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+	}
+
+	/* 4. Unconfirmed stop on cancel: cleared by ns_guest_agent_reset_guest_session() (restart). */
+	{
+		Rig rig;
+		ShareMock mock;
+		ns_guest_agent_set_writable_share_hook(has_fn, &mock);
+		char err_buf[256] = {};
+
+		rig.start("{\"nonce\":\"ws_can\",\"verb\":\"run_script\",\"timeout_ms\":10000,\"args\":{\"script\":\"loop\"}}");
+		assert(has(rig.rpc("{\"nonce\":\"c1\",\"verb\":\"cancel\",\"args\":{\"request\":\"ws_can\"}}"), "\"found\":true"));
+		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		assert(!try_add_writable(mock, err_buf, sizeof(err_buf)));
+
+		ns_guest_agent_reset_guest_session();
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 1);
+	}
+
+	/* 5. Snapshot quiesce preserves immediate cancel-and-save (stopped=false) and sets unconfirmed;
+	 *    ns_guest_agent_on_snapshot_restore() clears unconfirmed (both post-quiesce and mid-script). */
+	{
+		Rig rig;
+		ShareMock mock;
+		ns_guest_agent_set_writable_share_hook(has_fn, &mock);
+		char err_buf[256] = {};
+
+		rig.start("{\"nonce\":\"ws_q\",\"verb\":\"run_script\",\"timeout_ms\":10000,\"args\":{\"script\":\"loop\"}}");
+		const auto began = std::chrono::steady_clock::now();
+		ns_guest_agent_prepare_snapshot_quiesce();
+		assert(std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500));
+		assert(has(rig.result(), "\"outcome\":\"interrupted\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		assert(!try_add_writable(mock, err_buf, sizeof(err_buf)));
+
+		ns_guest_agent_configure(true, kNonceB);
+		ns_guest_agent_on_snapshot_restore();
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 1);
+		rig.nonce = kNonceB;
+
+		/* Snapshot restore directly mid-run_script also leaves unconfirmed cleared. */
+		rig.start("{\"nonce\":\"ws_r2\",\"verb\":\"run_script\",\"timeout_ms\":10000,\"args\":{\"script\":\"loop\"}}");
+		ns_guest_agent_configure(true, kNonceA);
+		ns_guest_agent_on_snapshot_restore();
+		assert(has(rig.result(), "\"outcome\":\"stale-session\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 2);
+		rig.nonce = kNonceA;
+
+		/* Quiesce during non-script test_work does NOT set script_writable_share_unconfirmed. */
+		rig.start_work();
+		ns_guest_agent_prepare_snapshot_quiesce();
+		assert(has(rig.result(), "\"outcome\":\"interrupted\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		assert(try_add_writable(mock, err_buf, sizeof(err_buf)) && mock.commit_calls == 3);
+	}
+}
+
 } // namespace
 
 int main() {
@@ -1575,6 +2035,9 @@ int main() {
 	test_read_request();
 	test_read_file_reply();
 	test_read_folder_reply();
+	test_post_deadline_part_vs_cancel();
+	test_run_script_request_reply_limits_and_timeouts();
+	test_writable_share_reservation();
 	printf("guest_agent_bridge_test: ALL PASS\n");
 	return 0;
 }

@@ -19,6 +19,7 @@
  */
 #include "guest_tools_common.h"
 
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,8 @@
 extern pascal OSErr CreateObjSpecifier(DescType desiredClass, AEDesc *theContainer,
                                        DescType keyForm, AEDesc *keyData,
                                        Boolean disposeInputs, AEDesc *objSpecifier);
+extern pascal ComponentInstance OpenDefaultComponent(OSType componentType, OSType componentSubType);
+extern pascal OSErr CloseComponent(ComponentInstance aComponentInstance);
 
 enum { kGaFsSBFullName = 0x00000002L };
 
@@ -53,6 +56,7 @@ enum {
     kGaVerbListFinderWindows = 4U,
     kGaVerbGetFinderSelection = 5U,
     kGaVerbRead = 6U,
+    kGaVerbRunScript = 7U,
     kGaVerbTestWork = 23U,              /* NS_GUEST_AGENT_TEST_VERB builds only */
 
     /* What this build supports, sent with every poll: 'C', then one bit per verb id. Add the bit
@@ -65,7 +69,8 @@ enum {
 #ifdef NS_GUEST_AGENT_TEST_VERB
                   (1UL << kGaVerbTestWork) |
 #endif
-                  (1UL << kGaVerbListFinderWindows) | (1UL << kGaVerbRead),
+                  (1UL << kGaVerbListFinderWindows) | (1UL << kGaVerbRead) |
+                  (1UL << kGaVerbRunScript),
     kGaMaxSelection = 32U,
 
     kGaOpenApp = 0U,
@@ -74,6 +79,36 @@ enum {
     kGaBufMaxLen = 2048U,
     kGaReqHeaderLen = 16U,
     kGaLongHeaderLen = 4U,        /* total content length, in a request that may need more */
+    kGaMaxScriptSource = 16384U,
+    kGaMaxScriptResult = 32768U,
+    kGaScriptHeaderLen = 16U,
+    kGaScriptStageOk = 0U,
+    kGaScriptStageCompile = 1U,
+    kGaScriptStageRun = 2U,
+    kGaScriptStageDisplay = 3U,
+    kGaScriptFlagTruncated = 0x01U,
+    kGaScriptFlagBlocked = 0x02U,
+    kGaStackReserveBytes = 262144L,
+    kGaMinStartFreeMem = 1048576UL, /* refuse new scripts below 1 MB free heap */
+    kGaMinRunFreeMem = 262144UL,    /* abort running script below 256 KB free heap */
+    kGaScriptGraceTicks = 30UL,     /* ~0.5 s grace before longjmp out of try-wrapped loops */
+
+    kGaOSAComponentType = 'osa ',
+    kGaAppleScriptSubtype = 'ascr',
+    kGaOSANullScript = 0UL,
+    kGaOSAModeNull = 0L,
+    kGaOSAModeNeverInteract = 0x00000010L,
+    kGaOSAErrorMessage = 'errs',
+    kGaOSAErrorNumber = 'errn',
+    kGaErrOSAScriptError = -1753,
+    kGaErrOSASystemError = -1750,
+    kGaErrCFragNoSymbol = -2804,
+    kGaErrAEPrivilegeError = -10004,
+    kGaSysEventSuite = 'syso',
+    kGaAERunScript = 'dsct',
+    kGaKeyEventSourceAttr = 'esrc',
+    kGaOSAActiveProcInfo = 0x000000E0UL,
+    kGaOSASendProcInfo = 0x003FEFE0UL,
     kGaReadResourceFork = 1U,     /* request flag */
     kGaReadMaxEntries = 200U,
     kGaKindFile = 0U,             /* of a folder entry */
@@ -268,7 +303,6 @@ static OSErr send_bytes(const void *bytes, UInt32 len)
     return noErr;
 }
 
-#ifdef NS_GUEST_AGENT_TEST_VERB
 /* Fetch the whole content of a long request. Uses the buffer. Dispose of the result. */
 static OSErr fetch_content(const unsigned char *body, UInt32 body_len, Ptr *out, UInt32 *out_len)
 {
@@ -303,6 +337,7 @@ static OSErr fetch_content(const unsigned char *body, UInt32 body_len, Ptr *out,
     return noErr;
 }
 
+#ifdef NS_GUEST_AGENT_TEST_VERB
 /* make-guest-tools-disc.py refuses any program that contains this text. Keep it in step with
  * TEST_BUILD_MARKER there. Volatile, so that the compiler keeps it. */
 static const volatile char g_test_build[] = "NS-TEST-BUILD-NOT-FOR-GUEST-TOOLS-DISC";
@@ -1256,11 +1291,636 @@ static OSErr get_finder_selection(unsigned char *buf, UInt32 *reply_len)
 }
 
 #endif
+static pascal OSErr handle_quit_ae(const AppleEvent *ev, AppleEvent *rep, long refcon);
+
+typedef SInt32 OSAError;
+typedef UInt32 OSAID;
+
+typedef OSAError (*OSACompileFn)(ComponentInstance, const AEDesc *, SInt32, OSAID *);
+typedef OSAError (*OSAExecuteFn)(ComponentInstance, OSAID, OSAID, SInt32, OSAID *);
+typedef OSAError (*OSADisplayFn)(ComponentInstance, OSAID, DescType, SInt32, AEDesc *);
+typedef OSAError (*OSADisposeFn)(ComponentInstance, OSAID);
+typedef OSAError (*OSAScriptErrorFn)(ComponentInstance, OSType, DescType, AEDesc *);
+typedef OSAError (*OSASetActiveProcFn)(ComponentInstance, UniversalProcPtr, long);
+typedef OSAError (*OSAGetActiveProcFn)(ComponentInstance, UniversalProcPtr *, long *);
+typedef OSAError (*OSASetSendProcFn)(ComponentInstance, UniversalProcPtr, long);
+typedef OSAError (*OSAGetSendProcFn)(ComponentInstance, UniversalProcPtr *, long *);
+
+static struct {
+    Boolean loaded;
+    ConnectionID conn;
+    OSACompileFn compile;
+    OSAExecuteFn execute;
+    OSADisplayFn display;
+    OSADisposeFn dispose;
+    OSAScriptErrorFn script_error;
+    OSASetActiveProcFn set_active_proc;
+    OSAGetActiveProcFn get_active_proc;
+    OSASetSendProcFn set_send_proc;
+    OSAGetSendProcFn get_send_proc;
+} g_osa;
+
+static jmp_buf g_script_jmp;
+
+static struct {
+    Boolean active;
+    volatile Boolean jmp_armed;
+    Boolean host_stop;
+    Boolean oom_stop;
+    Boolean stop_timer_started;
+    UInt32 stop_start_ticks;
+    UInt32 last_wne_ticks;
+    UInt32 in_osa_send;
+    Boolean blocked;
+    char block_msg[160];
+    ComponentInstance comp;
+    OSAID compiled_id;
+    OSAID result_id;
+    Ptr source_buf;
+    AEDesc source_desc;
+    AEDesc result_desc;
+    AEDesc err_desc;
+    UniversalProcPtr orig_active_proc;
+    long orig_active_refcon;
+    Boolean has_orig_active;
+    UniversalProcPtr orig_send_proc;
+    long orig_send_refcon;
+    Boolean has_orig_send;
+    UniversalProcPtr active_upp;
+    UniversalProcPtr send_upp;
+    short saved_res;
+    Boolean has_saved_res;
+} g_script;
+
+static OSErr load_applescript_lib(void)
+{
+    ConnectionID conn = NULL;
+    Ptr main_addr = NULL;
+    Str255 err_name;
+    SymClass sym_class = 0;
+    Ptr sym = NULL;
+    OSErr err;
+
+    if (g_osa.loaded) return noErr;
+
+    memset(err_name, 0, sizeof err_name);
+    err = GetSharedLibrary((ConstStr63Param)"\pAppleScriptLib",
+                           kPowerPCArch, kReferenceCFrag,
+                           &conn, &main_addr, err_name);
+    if (err != noErr) return err;
+
+#define RESOLVE_OSA_SYM(field, pname)                                       \
+    do {                                                                    \
+        sym = NULL;                                                         \
+        err = FindSymbol(conn, (ConstStr255Param)(pname), &sym, &sym_class);\
+        if (err != noErr || sym == NULL) {                                  \
+            (void)CloseConnection(&conn);                                   \
+            memset(&g_osa, 0, sizeof g_osa);                                \
+            return err != noErr ? err : (OSErr)kGaErrCFragNoSymbol;         \
+        }                                                                   \
+        memcpy(&g_osa.field, &sym, sizeof g_osa.field);                     \
+    } while (0)
+
+    RESOLVE_OSA_SYM(compile, "\pOSACompile");
+    RESOLVE_OSA_SYM(execute, "\pOSAExecute");
+    RESOLVE_OSA_SYM(display, "\pOSADisplay");
+    RESOLVE_OSA_SYM(dispose, "\pOSADispose");
+    RESOLVE_OSA_SYM(script_error, "\pOSAScriptError");
+    RESOLVE_OSA_SYM(set_active_proc, "\pOSASetActiveProc");
+    RESOLVE_OSA_SYM(get_active_proc, "\pOSAGetActiveProc");
+    RESOLVE_OSA_SYM(set_send_proc, "\pOSASetSendProc");
+    RESOLVE_OSA_SYM(get_send_proc, "\pOSAGetSendProc");
+
+#undef RESOLVE_OSA_SYM
+
+    g_osa.conn = conn;
+    g_osa.loaded = true;
+    return noErr;
+}
+
+static pascal OSErr script_active_proc(long refcon)
+{
+    UInt32 now;
+    (void)refcon;
+
+    now = TickCount();
+    if (now != g_script.last_wne_ticks) {
+        int i;
+        g_script.last_wne_ticks = now;
+        for (i = 0; i < 4; ++i) {
+            EventRecord ev;
+            if (!WaitNextEvent(everyEvent, &ev, 0UL, NULL)) break;
+            if (ev.what == kHighLevelEvent) {
+                (void)AEProcessAppleEvent(&ev);
+            }
+        }
+    }
+
+    if (g_should_quit) {
+        g_script.host_stop = true;
+        if (!g_script.stop_timer_started) {
+            g_script.stop_timer_started = true;
+            g_script.stop_start_ticks = now;
+        }
+    } else if (!g_script.host_stop && check_continue() != noErr) {
+        g_script.host_stop = true;
+        if (!g_script.stop_timer_started) {
+            g_script.stop_timer_started = true;
+            g_script.stop_start_ticks = TickCount();
+        }
+    }
+
+    if (!g_script.oom_stop && (UInt32)FreeMem() < kGaMinRunFreeMem) {
+        g_script.oom_stop = true;
+        if (!g_script.stop_timer_started) {
+            g_script.stop_timer_started = true;
+            g_script.stop_start_ticks = TickCount();
+        }
+    }
+
+    if (g_script.host_stop || g_script.oom_stop) {
+        /* Never longjmp while a synchronous AESend is on the stack, or AE
+         * transaction state leaks. After the 30-tick grace period outside a
+         * send, unwind so try-wrapped infinite loops still stop cleanly. */
+        if (g_script.jmp_armed && g_script.in_osa_send == 0UL &&
+            (UInt32)(TickCount() - g_script.stop_start_ticks) >= kGaScriptGraceTicks) {
+            longjmp(g_script_jmp, 1);
+        }
+        return userCanceledErr;
+    }
+
+    return noErr;
+}
+
+static pascal OSErr script_send_proc(const AppleEvent *theAppleEvent,
+                                     AppleEvent *reply,
+                                     AESendMode sendMode,
+                                     AESendPriority sendPriority,
+                                     long timeOutInTicks,
+                                     IdleUPP idleProc,
+                                     EventFilterUPP filterProc,
+                                     long refcon)
+{
+    DescType actual_type = 0;
+    Size actual_size = 0;
+    OSType ev_class = 0;
+    OSType ev_id = 0;
+    OSErr err;
+    (void)refcon;
+
+    if (theAppleEvent != NULL &&
+        AEGetAttributePtr((AppleEvent *)theAppleEvent, keyEventClassAttr, typeType,
+                          &actual_type, &ev_class, sizeof ev_class, &actual_size) == noErr &&
+        AEGetAttributePtr((AppleEvent *)theAppleEvent, keyEventIDAttr, typeType,
+                          &actual_type, &ev_id, sizeof ev_id, &actual_size) == noErr) {
+        if (ev_class == kGaSysEventSuite && ev_id == kGaAERunScript) {
+            g_script.blocked = true;
+            snprintf(g_script.block_msg, sizeof g_script.block_msg,
+                     "run script ('syso'/'dsct') is blocked by SheepStation Agent; inline the script text instead");
+            return (OSErr)kGaErrAEPrivilegeError;
+        }
+        if (ev_class == kCoreEventClass && ev_id == kAEQuitApplication) {
+            Boolean targets_self = false;
+            ProcessSerialNumber target_psn;
+            ProcessSerialNumber self_psn;
+            OSType target_sig = 0;
+
+            if (AEGetAttributePtr((AppleEvent *)theAppleEvent, keyAddressAttr,
+                                  typeProcessSerialNumber, &actual_type,
+                                  &target_psn, sizeof target_psn, &actual_size) == noErr &&
+                actual_size == (Size)sizeof target_psn) {
+                Boolean same = false;
+                if (target_psn.highLongOfPSN == 0UL &&
+                    target_psn.lowLongOfPSN == (UInt32)kCurrentProcess) {
+                    targets_self = true;
+                } else if (GetCurrentProcess(&self_psn) == noErr &&
+                           SameProcess(&target_psn, &self_psn, &same) == noErr &&
+                           same) {
+                    targets_self = true;
+                }
+            }
+            if (!targets_self &&
+                AEGetAttributePtr((AppleEvent *)theAppleEvent, keyAddressAttr,
+                                  typeApplSignature, &actual_type,
+                                  &target_sig, sizeof target_sig, &actual_size) == noErr &&
+                actual_size == (Size)sizeof target_sig &&
+                target_sig == kGaCreator) {
+                targets_self = true;
+            }
+            if (targets_self) {
+                g_script.blocked = true;
+                snprintf(g_script.block_msg, sizeof g_script.block_msg,
+                         "SheepStation Agent cannot quit itself via script");
+                return (OSErr)kGaErrAEPrivilegeError;
+            }
+        }
+    }
+
+    ++g_script.in_osa_send;
+    if (g_script.orig_send_proc != NULL) {
+        err = (OSErr)CallUniversalProc(g_script.orig_send_proc,
+                                       (ProcInfoType)kGaOSASendProcInfo,
+                                       theAppleEvent, reply, sendMode,
+                                       sendPriority, timeOutInTicks,
+                                       idleProc, filterProc,
+                                       g_script.orig_send_refcon);
+    } else {
+        err = AESend((AppleEvent *)theAppleEvent, reply, sendMode, sendPriority,
+                     (int32_t)timeOutInTicks, idleProc, filterProc);
+    }
+    --g_script.in_osa_send;
+    return err;
+}
+
+static void cleanup_script_component(void)
+{
+    g_script.jmp_armed = false;
+    g_script.active = false;
+    if (g_script.source_buf != NULL) {
+        DisposePtr(g_script.source_buf);
+        g_script.source_buf = NULL;
+    }
+    if (g_script.source_desc.dataHandle != NULL) {
+        AEDisposeDesc(&g_script.source_desc);
+        g_script.source_desc.descriptorType = typeNull;
+        g_script.source_desc.dataHandle = NULL;
+    }
+    if (g_script.comp != NULL) {
+        if (g_script.result_id != kGaOSANullScript) {
+            (void)g_osa.dispose(g_script.comp, g_script.result_id);
+            g_script.result_id = kGaOSANullScript;
+        }
+        if (g_script.compiled_id != kGaOSANullScript) {
+            (void)g_osa.dispose(g_script.comp, g_script.compiled_id);
+            g_script.compiled_id = kGaOSANullScript;
+        }
+        if (g_script.has_orig_active) {
+            (void)g_osa.set_active_proc(g_script.comp, g_script.orig_active_proc,
+                                        g_script.orig_active_refcon);
+            g_script.has_orig_active = false;
+        }
+        if (g_script.has_orig_send) {
+            (void)g_osa.set_send_proc(g_script.comp, g_script.orig_send_proc,
+                                      g_script.orig_send_refcon);
+            g_script.has_orig_send = false;
+        }
+        (void)CloseComponent(g_script.comp);
+        g_script.comp = NULL;
+    }
+    if (g_script.active_upp != NULL) {
+        DisposeRoutineDescriptor(g_script.active_upp);
+        g_script.active_upp = NULL;
+    }
+    if (g_script.send_upp != NULL) {
+        DisposeRoutineDescriptor(g_script.send_upp);
+        g_script.send_upp = NULL;
+    }
+    if (g_script.has_saved_res) {
+        UseResFile(g_script.saved_res);
+        g_script.has_saved_res = false;
+    }
+}
+
+static OSErr send_script_reply(UInt8 stage, UInt8 flags, SInt32 error_number,
+                               const void *text, UInt32 text_len)
+{
+    unsigned char hdr[kGaScriptHeaderLen];
+    OSErr err;
+
+    if (text_len > kGaMaxScriptResult) {
+        text_len = kGaMaxScriptResult;
+        flags |= kGaScriptFlagTruncated;
+    }
+    hdr[0] = 'N';
+    hdr[1] = 'S';
+    hdr[2] = 'G';
+    hdr[3] = 'S';
+    hdr[4] = stage;
+    hdr[5] = flags;
+    write_be16(hdr + 6, 0U);
+    write_be32(hdr + 8, (UInt32)error_number);
+    write_be32(hdr + 12, text_len);
+
+    err = send_bytes(hdr, sizeof hdr);
+    if (err == noErr && text_len > 0UL && text != NULL) {
+        err = send_bytes(text, text_len);
+    }
+    if (err == noErr) {
+        err = send_pending();
+    }
+    return err;
+}
+
+static OSErr send_script_desc_reply(UInt8 stage, UInt8 flags, SInt32 error_number,
+                                    const AEDesc *desc, const char *fallback_text)
+{
+    if (desc != NULL && desc->dataHandle != NULL) {
+        Size sz = GetHandleSize(desc->dataHandle);
+        if (sz > 0) {
+            OSErr err;
+            HLock(desc->dataHandle);
+            err = send_script_reply(stage, flags, error_number, *desc->dataHandle, (UInt32)sz);
+            HUnlock(desc->dataHandle);
+            return err;
+        }
+    }
+    if (fallback_text != NULL) {
+        return send_script_reply(stage, flags, error_number, fallback_text,
+                                 (UInt32)strlen(fallback_text));
+    }
+    return send_script_reply(stage, flags, error_number, NULL, 0UL);
+}
+
+static void extract_osa_error(ComponentInstance comp, OSAError fallback_err,
+                              SInt32 *out_err_num, AEDesc *out_msg_desc)
+{
+    AEDesc num_desc = {typeNull, NULL};
+    SInt32 err_num = (SInt32)fallback_err;
+
+    if (comp != NULL && fallback_err == kGaErrOSAScriptError) {
+        if (g_osa.script_error(comp, kGaOSAErrorNumber, kGaTypeLongInteger, &num_desc) == noErr &&
+            num_desc.dataHandle != NULL &&
+            GetHandleSize(num_desc.dataHandle) >= (Size)sizeof(SInt32)) {
+            HLock(num_desc.dataHandle);
+            err_num = *(const SInt32 *)(*num_desc.dataHandle);
+            HUnlock(num_desc.dataHandle);
+        }
+        AEDisposeDesc(&num_desc);
+
+        if (out_msg_desc != NULL) {
+            if (g_osa.script_error(comp, kGaOSAErrorMessage, kGaTypeChar, out_msg_desc) != noErr) {
+                AEDisposeDesc(out_msg_desc);
+                out_msg_desc->descriptorType = typeNull;
+                out_msg_desc->dataHandle = NULL;
+            }
+        }
+    }
+    if (err_num == 0L) {
+        err_num = (fallback_err != 0L) ? (SInt32)fallback_err : -1L;
+    }
+    *out_err_num = err_num;
+}
+
+static OSErr handle_run_script_verb(UInt16 flags, const unsigned char *body, UInt32 body_len)
+{
+    static const char kLowMemStartMsg[] =
+        "Insufficient free memory in SheepStation Agent (< 1 MB); restart SheepStation Agent";
+    static const char kLowMemRunMsg[] =
+        "Insufficient free memory during script execution (< 256 KB); restart SheepStation Agent";
+    UInt32 total;
+    Ptr source_buf = NULL;
+    UInt32 source_len = 0UL;
+    short saved_res;
+    ComponentInstance comp = NULL;
+    OSAError osa_err;
+    SInt32 err_num = 0L;
+    OSErr err;
+    char msg[160];
+
+    if (flags != 0U || body_len < kGaLongHeaderLen) return paramErr;
+    total = read_be32(body);
+    if (total == 0UL || total > kGaMaxScriptSource) return paramErr;
+
+    if ((UInt32)FreeMem() < kGaMinStartFreeMem) {
+        return send_script_reply(kGaScriptStageCompile, 0U, (SInt32)memFullErr,
+                                 kLowMemStartMsg, (UInt32)strlen(kLowMemStartMsg));
+    }
+
+    err = fetch_content(body, body_len, &source_buf, &source_len);
+    if (err == memFullErr) {
+        return send_script_reply(kGaScriptStageCompile, 0U, (SInt32)memFullErr,
+                                 kLowMemStartMsg, (UInt32)strlen(kLowMemStartMsg));
+    }
+    if (err != noErr) return err;
+
+    saved_res = CurResFile();
+    err = load_applescript_lib();
+    if (err != noErr) {
+        DisposePtr(source_buf);
+        UseResFile(saved_res);
+        snprintf(msg, sizeof msg, "AppleScriptLib unavailable (error %d)", (int)err);
+        return send_script_reply(kGaScriptStageCompile, 0U, (SInt32)err,
+                                 msg, (UInt32)strlen(msg));
+    }
+
+    comp = OpenDefaultComponent(kGaOSAComponentType, kGaAppleScriptSubtype);
+    if (comp == NULL) {
+        DisposePtr(source_buf);
+        UseResFile(saved_res);
+        snprintf(msg, sizeof msg, "AppleScript component unavailable");
+        return send_script_reply(kGaScriptStageCompile, 0U, (SInt32)kGaErrOSASystemError,
+                                 msg, (UInt32)strlen(msg));
+    }
+
+    memset(&g_script, 0, sizeof g_script);
+    g_script.active = true;
+    g_script.last_wne_ticks = TickCount();
+    g_script.comp = comp;
+    g_script.compiled_id = kGaOSANullScript;
+    g_script.result_id = kGaOSANullScript;
+    g_script.source_buf = source_buf;
+    g_script.saved_res = saved_res;
+    g_script.has_saved_res = true;
+
+    g_script.has_orig_active =
+        (g_osa.get_active_proc(comp, &g_script.orig_active_proc,
+                               &g_script.orig_active_refcon) == noErr);
+    g_script.has_orig_send =
+        (g_osa.get_send_proc(comp, &g_script.orig_send_proc,
+                             &g_script.orig_send_refcon) == noErr);
+
+    g_script.active_upp = NewRoutineDescriptor((ProcPtr)script_active_proc,
+                                               (ProcInfoType)kGaOSAActiveProcInfo,
+                                               GetCurrentArchitecture());
+    g_script.send_upp = NewRoutineDescriptor((ProcPtr)script_send_proc,
+                                             (ProcInfoType)kGaOSASendProcInfo,
+                                             GetCurrentArchitecture());
+    if (g_script.active_upp == NULL || g_script.send_upp == NULL) {
+        cleanup_script_component();
+        return send_script_reply(kGaScriptStageCompile, 0U, (SInt32)memFullErr,
+                                 kLowMemStartMsg, (UInt32)strlen(kLowMemStartMsg));
+    }
+
+    (void)g_osa.set_active_proc(comp, g_script.active_upp, 0L);
+    (void)g_osa.set_send_proc(comp, g_script.send_upp, 0L);
+
+    err = AECreateDesc(kGaTypeChar, source_buf, (Size)source_len, &g_script.source_desc);
+    DisposePtr(source_buf);
+    g_script.source_buf = NULL;
+    if (err != noErr) {
+        cleanup_script_component();
+        snprintf(msg, sizeof msg, "Failed to allocate script source descriptor (%d)", (int)err);
+        return send_script_reply(kGaScriptStageCompile, 0U, (SInt32)err,
+                                 msg, (UInt32)strlen(msg));
+    }
+
+    osa_err = g_osa.compile(comp, &g_script.source_desc, kGaOSAModeNeverInteract,
+                            &g_script.compiled_id);
+    AEDisposeDesc(&g_script.source_desc);
+    g_script.source_desc.descriptorType = typeNull;
+    g_script.source_desc.dataHandle = NULL;
+    if (g_script.host_stop || g_should_quit) {
+        cleanup_script_component();
+        return userCanceledErr;
+    }
+    if (g_script.oom_stop) {
+        cleanup_script_component();
+        return send_script_reply(kGaScriptStageRun, 0U, (SInt32)memFullErr,
+                                 kLowMemRunMsg, (UInt32)strlen(kLowMemRunMsg));
+    }
+    if (osa_err != noErr) {
+        extract_osa_error(comp, osa_err, &err_num, &g_script.err_desc);
+        cleanup_script_component();
+        snprintf(msg, sizeof msg, "AppleScript compile error (%ld)", (long)err_num);
+        err = send_script_desc_reply(kGaScriptStageCompile, 0U, err_num,
+                                     &g_script.err_desc, msg);
+        AEDisposeDesc(&g_script.err_desc);
+        return err;
+    }
+
+    if (setjmp(g_script_jmp) != 0) {
+        g_script.jmp_armed = false;
+        if (g_script.result_desc.dataHandle != NULL) {
+            AEDisposeDesc(&g_script.result_desc);
+            g_script.result_desc.descriptorType = typeNull;
+            g_script.result_desc.dataHandle = NULL;
+        }
+        if (g_script.err_desc.dataHandle != NULL) {
+            AEDisposeDesc(&g_script.err_desc);
+            g_script.err_desc.descriptorType = typeNull;
+            g_script.err_desc.dataHandle = NULL;
+        }
+        cleanup_script_component();
+        if (g_script.host_stop || g_should_quit) {
+            return userCanceledErr;
+        }
+        if (g_script.oom_stop) {
+            return send_script_reply(kGaScriptStageRun, 0U, (SInt32)memFullErr,
+                                     kLowMemRunMsg, (UInt32)strlen(kLowMemRunMsg));
+        }
+        return userCanceledErr;
+    }
+
+    g_script.jmp_armed = true;
+    osa_err = g_osa.execute(comp, g_script.compiled_id, kGaOSANullScript,
+                            kGaOSAModeNeverInteract, &g_script.result_id);
+    g_script.jmp_armed = false;
+
+    if (g_script.host_stop || g_should_quit) {
+        cleanup_script_component();
+        return userCanceledErr;
+    }
+    if (g_script.oom_stop) {
+        cleanup_script_component();
+        return send_script_reply(kGaScriptStageRun, 0U, (SInt32)memFullErr,
+                                 kLowMemRunMsg, (UInt32)strlen(kLowMemRunMsg));
+    }
+    if (osa_err != noErr) {
+        extract_osa_error(comp, osa_err, &err_num, &g_script.err_desc);
+        cleanup_script_component();
+        if (g_script.blocked &&
+            (err_num == kGaErrAEPrivilegeError ||
+             err_num == (SInt32)errAEEventNotHandled ||
+             err_num == kGaErrOSAScriptError)) {
+            if (err_num == kGaErrOSAScriptError) err_num = (SInt32)errAEEventNotHandled;
+            AEDisposeDesc(&g_script.err_desc);
+            return send_script_reply(kGaScriptStageRun, kGaScriptFlagBlocked, err_num,
+                                     g_script.block_msg, (UInt32)strlen(g_script.block_msg));
+        }
+        snprintf(msg, sizeof msg, "AppleScript runtime error (%ld)", (long)err_num);
+        err = send_script_desc_reply(kGaScriptStageRun, 0U, err_num,
+                                     &g_script.err_desc, msg);
+        AEDisposeDesc(&g_script.err_desc);
+        return err;
+    }
+
+    if (g_script.result_id == kGaOSANullScript) {
+        cleanup_script_component();
+        return send_script_reply(kGaScriptStageOk, 0U, 0L, NULL, 0UL);
+    }
+
+    g_script.jmp_armed = true;
+    osa_err = g_osa.display(comp, g_script.result_id, kGaTypeChar,
+                            kGaOSAModeNull, &g_script.result_desc);
+    g_script.jmp_armed = false;
+
+    if (g_script.host_stop || g_should_quit) {
+        AEDisposeDesc(&g_script.result_desc);
+        cleanup_script_component();
+        return userCanceledErr;
+    }
+    if (g_script.oom_stop) {
+        AEDisposeDesc(&g_script.result_desc);
+        cleanup_script_component();
+        return send_script_reply(kGaScriptStageRun, 0U, (SInt32)memFullErr,
+                                 kLowMemRunMsg, (UInt32)strlen(kLowMemRunMsg));
+    }
+    if (osa_err != noErr) {
+        AEDisposeDesc(&g_script.result_desc);
+        extract_osa_error(comp, osa_err, &err_num, &g_script.err_desc);
+        cleanup_script_component();
+        snprintf(msg, sizeof msg, "AppleScript display error (%ld)", (long)err_num);
+        err = send_script_desc_reply(kGaScriptStageDisplay, 0U, err_num,
+                                     &g_script.err_desc, msg);
+        AEDisposeDesc(&g_script.err_desc);
+        return err;
+    }
+
+    cleanup_script_component();
+    err = send_script_desc_reply(kGaScriptStageOk, 0U, 0L, &g_script.result_desc, "");
+    AEDisposeDesc(&g_script.result_desc);
+    return err;
+}
+
 static pascal OSErr handle_quit_ae(const AppleEvent *ev, AppleEvent *rep, long refcon)
 {
-    (void)ev;
+    DescType actual_type = 0;
+    Size actual_size = 0;
+    UInt8 src_bytes[4];
+    SInt32 source = 0;
+    Boolean has_source = false;
     (void)rep;
     (void)refcon;
+
+    /* Ignore self-sourced kAEQuitApplication (bare `quit` inside an AppleScript)
+     * while allowing external Quit events (kAELocalProcess) from Shut Down / Setup Agent. */
+    if (ev != NULL) {
+        memset(src_bytes, 0, sizeof src_bytes);
+        if (AEGetAttributePtr((AppleEvent *)ev, kGaKeyEventSourceAttr, typeWildCard,
+                              &actual_type, src_bytes, sizeof src_bytes, &actual_size) == noErr) {
+            if (actual_size == 1) {
+                source = (SInt32)src_bytes[0];
+                has_source = true;
+            } else if (actual_size == 2) {
+                source = (SInt32)(SInt16)(((UInt16)src_bytes[0] << 8) | (UInt16)src_bytes[1]);
+                has_source = true;
+            } else if (actual_size == 4) {
+                source = (SInt32)(((UInt32)src_bytes[0] << 24) | ((UInt32)src_bytes[1] << 16) |
+                                  ((UInt32)src_bytes[2] << 8) | (UInt32)src_bytes[3]);
+                has_source = true;
+            }
+        }
+        if (!has_source) {
+            SInt16 short_source = 0;
+            if (AEGetAttributePtr((AppleEvent *)ev, kGaKeyEventSourceAttr, kGaTypeShortInteger,
+                                  &actual_type, &short_source, sizeof short_source,
+                                  &actual_size) == noErr &&
+                actual_size == (Size)sizeof short_source) {
+                source = (SInt32)short_source;
+                has_source = true;
+            }
+        }
+    }
+
+    if (has_source && (source == kAESameProcess || source == kAEDirectCall)) {
+        if (g_script.active) {
+            g_script.blocked = true;
+            snprintf(g_script.block_msg, sizeof g_script.block_msg,
+                     "SheepStation Agent cannot quit itself via script");
+        }
+        return errAEEventNotHandled;
+    }
+
     g_should_quit = true;
     return noErr;
 }
@@ -1339,6 +1999,10 @@ static void execute_request_and_reply(unsigned char *buf, UInt32 payload_len, UI
             oserr = handle_read_verb(flags, body, body_len);
             reply_len = g_sent;
             break;
+        case kGaVerbRunScript:
+            oserr = handle_run_script_verb(flags, body, body_len);
+            reply_len = g_sent;
+            break;
 #ifdef NS_GUEST_AGENT_TEST_VERB
         case kGaVerbTestWork:
             oserr = handle_test_work_verb(flags, body, body_len);
@@ -1377,6 +2041,9 @@ int main(void)
         return 0;
     }
 
+    /* Reserve a 256 KB stack before expanding the application heap so AppleScript
+     * and Scripting Additions do not overflow the default 36 KB PPC stack. */
+    SetApplLimit((Ptr)((char *)GetApplLimit() - kGaStackReserveBytes));
     MaxApplZone();
     InitGraf(&qd.thePort);
 
@@ -1460,6 +2127,7 @@ int main(void)
         }
     }
 
+    if (g_osa.loaded && g_osa.conn != NULL) (void)CloseConnection(&g_osa.conn);
     if (quit_upp != NULL) DisposeAEEventHandlerUPP(quit_upp);
     if (g_fe67_upp != NULL) DisposeRoutineDescriptor(g_fe67_upp);
     DisposePtr(raw_mem);

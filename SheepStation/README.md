@@ -802,18 +802,21 @@ explicit consent.
   (window titles, menus, controls, process list), **Share screen content** (kept separate because
   screen images can contain open documents or private text), **Control keyboard and mouse**, **Run
   Guest Agent actions** (`open`, `activate`, `quit`, and listing Finder windows), **Control Mac
-  lifecycle** (pause, snapshot, restart, shut down), and **Read files in Mac OS 9**. Choose **Deny**, **Deny for This Session**,
-  **Allow This Session**, or **Always Allow**. Reading files has no **Always Allow**, because
-  documents, mail and saved passwords may be on the disk. Paths on your computer are redacted from
-  replies, except inside the contents of a file, and dev-only memory/register tools are compiled out of release builds.
+  lifecycle** (pause, snapshot, restart, shut down), **Read files in Mac OS 9**, and **Run
+  AppleScript in Mac OS 9**. Choose **Deny**, **Deny for This Session**,
+  **Allow This Session**, or **Always Allow**. Reading files and running AppleScript have no **Always Allow**:
+  files on disk can hold mail or saved passwords, and scripts can read or change files, run apps,
+  reach the network, or leave items behind. Paths on your computer are redacted from replies, except
+  inside read file contents and AppleScript outputs or error messages, and dev-only memory/register
+  tools are compiled out of release builds.
 - **Visible indicator and user priority:** When a client holds control or screen sharing, the Mac
   shows **Remote Control active** with a **Stop Control** button and a `[Remote Control: <Client>]`
   window-title indicator. Moving the mouse or pressing keys in the running Mac window immediately
   pauses client control. After **Pause** or **Stop Control**, clients cannot type, click, run Guest
-  Agent actions, read files, capture the screen or change the Mac's state (snapshot, restart, shut down) until
+  Agent actions, read files, run AppleScript, capture the screen or change the Mac's state (snapshot, restart, shut down) until
   you click **Resume**, even if they reconnect. They can still read window and menu structure if you
-  allowed that, but not wait for changes to it. **Stop Control** also ends permission to read files, so the
-  client must ask again.
+  allowed that, but not wait for changes to it. **Stop Control** also ends permission to read files and
+  run AppleScript, so the client must ask again.
 - **Audit log and revocation:** **SheepStation → Settings… → Automation (MCP)** logs every tool
   call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
   Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation
@@ -827,8 +830,13 @@ explicit consent.
 - **Reading files:** `agent_read` lists folders and reads files on the Mac's own disks, with both forks,
   type and creator. It needs **SheepStation Agent** from Guest Tools 17 and never changes anything. It
   refuses the `Unix` disk, file servers and disks that are not HFS or HFS Plus.
-- **Moving files:** MCP cannot create or change files directly. Use **Mac Settings → Shared Folders** and put files in the
-  shared folder on your computer; they appear on the `Unix` volume in Mac OS 9. Changes and deletions
+- **Running AppleScript:** `agent_run_script` compiles and runs AppleScript inside **SheepStation
+  Agent** (10 s default / 30 s max timeout, 16 KB source / 32 KB result limits). It is refused while a
+  writable Shared Folder is mounted, pauses or stops cleanly on **Stop Control** or user input, and
+  returns error `-619` cleanly if a script accesses `the clipboard` in the background agent.
+- **Moving files:** MCP has no dedicated file-write tool (though AppleScript can write small files
+  on Mac OS 9's own disks when no writable Shared Folder is mounted). For bulk transfers, use
+  **Mac Settings → Shared Folders** and put files in the shared folder on your computer; they appear on the `Unix` volume in Mac OS 9. Changes and deletions
   made there affect the real files at once, and symlinks may lead outside the folder. Classic resource
   forks and Finder metadata may not survive, and only the first 2 GiB or so of a larger file can be
   read. See [Shared Folders in the FAQ](../docs/FAQ.md#does-the-unix-disk-expose-my-whole-mac).

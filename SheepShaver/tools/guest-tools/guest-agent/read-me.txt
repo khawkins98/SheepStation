@@ -6,8 +6,10 @@ System Folder:Startup Items.
 
 SheepStation Agent is opt-in and only responds when the host arms it for a
 session (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). Supported actions:
-open, activate, quit, list Finder windows, and read folders and files on
-this Mac's own disks. Reading never changes a file.
+open, activate, quit, list Finder windows, read folders and files on
+this Mac's own disks (never modifies files), and run bounded AppleScript
+under separate session-only MCP permission (refused when a writable
+Shared Folder is mounted).
 
 Reversing this installation:
 - Delete "SheepStation Agent" from System Folder:Startup Items.

@@ -337,3 +337,104 @@ def test_finder_selection_empty_partial_or_unknown():
         sample = parse(failed, "trial")
         assert sample.items is None and sample.os_err == err
         assert sample.status == ("error" if err else "unavailable")
+
+
+def test_guest_agent_run_script_roundtrip_and_default_timeout_over_socketpair():
+    c_sock, s_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    c_sock.settimeout(0.5)
+    nonce = "fedcba9876543210fedcba9876543210"
+    observed_timeouts: list[float | None] = []
+
+    def server() -> None:
+        try:
+            # 1. Default timeout_ms=None extends socket timeout using 10s default + 5s grace (15.0s).
+            m, args = _read_request(s_sock)
+            assert m == rpc.METHOD_GUEST_AGENT_REQUEST
+            observed_timeouts.append(c_sock.gettimeout())
+            req1 = json.loads(args[0][1])
+            assert req1 == {
+                "verb": "run_script",
+                "nonce": nonce,
+                "args": {"script": 'return "hello"'},
+            }
+            _send_string_reply(
+                s_sock,
+                json.dumps({
+                    "ok": True,
+                    "trust": "guest-cooperative",
+                    "nonce": nonce,
+                    "outcome": "ok",
+                    "os_err": 0,
+                    "started": True,
+                    "stopped": True,
+                    "result": {
+                        "stage": "ok",
+                        "error_number": 0,
+                        "truncated": False,
+                        "blocked": False,
+                        "text": '"hello"',
+                    },
+                    "detail": "ok",
+                }),
+            )
+
+            # 2. Explicit timeout_ms is forwarded and extends socket timeout accordingly (25.0s).
+            m, args = _read_request(s_sock)
+            assert m == rpc.METHOD_GUEST_AGENT_REQUEST
+            observed_timeouts.append(c_sock.gettimeout())
+            req2 = json.loads(args[0][1])
+            assert req2 == {
+                "verb": "run_script",
+                "timeout_ms": 20000,
+                "args": {"script": "error number -1728"},
+            }
+            _send_string_reply(
+                s_sock,
+                json.dumps({
+                    "ok": True,
+                    "trust": "guest-cooperative",
+                    "nonce": nonce,
+                    "outcome": "ok",
+                    "os_err": 0,
+                    "started": True,
+                    "stopped": True,
+                    "result": {
+                        "stage": "run",
+                        "error_number": -1728,
+                        "truncated": False,
+                        "blocked": False,
+                        "text": "Can't get that.",
+                    },
+                    "detail": "ok",
+                }),
+            )
+        finally:
+            s_sock.close()
+
+    t = threading.Thread(target=server, daemon=True)
+    t.start()
+    try:
+        with rpc.RpcClient(c_sock) as client:
+            r1 = client.guest_agent_run_script('return "hello"', nonce=nonce)
+            assert r1.ok is True
+            assert r1.outcome == "ok"
+            assert r1.started is True
+            assert r1.stopped is True
+            assert r1.result == {
+                "stage": "ok",
+                "error_number": 0,
+                "truncated": False,
+                "blocked": False,
+                "text": '"hello"',
+            }
+            assert c_sock.gettimeout() == pytest.approx(0.5)
+
+            r2 = client.guest_agent_run_script("error number -1728", timeout_ms=20000)
+            assert r2.ok is True
+            assert r2.result["stage"] == "run"
+            assert r2.result["error_number"] == -1728
+            assert c_sock.gettimeout() == pytest.approx(0.5)
+    finally:
+        t.join(timeout=2.0)
+
+    assert observed_timeouts == [pytest.approx(15.0), pytest.approx(25.0)]

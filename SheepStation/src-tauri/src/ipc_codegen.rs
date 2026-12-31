@@ -510,6 +510,7 @@ mod codegen {
             | McpCapability::ControlInput
             | McpCapability::AgentVerbs
             | McpCapability::ReadFiles
+            | McpCapability::RunScripts
             | McpCapability::Lifecycle => {}
         }
         let PendingConsentPrompt {
@@ -1671,6 +1672,7 @@ export type McpCapability =
   | "control_input"
   | "agent_verbs"
   | "read_files"
+  | "run_scripts"
   | "lifecycle";
 
 export interface McpEndpointInfo {

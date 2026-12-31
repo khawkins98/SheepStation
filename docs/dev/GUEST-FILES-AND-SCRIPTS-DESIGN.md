@@ -2,9 +2,9 @@
 
 > **Decisions 1 to 5 approved on 2026-12-30; Decisions 6 to 8 updated on 2026-12-31 after the
 > 300-script in-process soak and architecture review.** Stages 1 and 2 (messages and cancel, then
-> reading) are built in #389. Stage 3 (scripts, in-process in the resident agent) is ready to build;
-> dictionaries move to a separate pure-Rust follow-up PR, and Stage 4 (creating files) is dropped.
-> See [Decisions](#decisions).
+> reading) shipped in #389. Stage 3 (`agent_run_script` / `run_script`, in-process in the resident
+> agent) is implemented in #353; dictionaries move to a separate pure-Rust follow-up PR, and
+> Stage 4 (creating files) is dropped. See [Decisions](#decisions).
 
 An AI client could see and drive Mac OS 9 but not read a file in it or run a script. This adds both
 through the one Guest Agent channel, with three new permissions and three new MCP tools.

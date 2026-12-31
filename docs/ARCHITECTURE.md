@@ -1185,9 +1185,10 @@ Guest Tools also call three `0xfe67` interfaces directly, plus the `0xfe7f` Hibe
   default in Guest Tools v14) behind the `'SHST'`/`'Baah'` guard. Only when explicitly armed per
   Mac and per session (`NS_GUEST_AGENT_ARM=1` + `NS_GUEST_AGENT_NONCE`), it polls the host over
   `OP_DEBUG_STR` (`0xfe67`) at idle and executes an allowlisted Apple Event verb set (`open`,
-  `quit` refusing Finder `'MACS'`, `activate`, `list Finder windows`), and `read` for folders and
-  files on local HFS and HFS Plus disks, inside genuine Process Manager
-  context (`AESend` bounded to `120` ticks). Clients reach it via `RPC_METHOD_GUEST_AGENT_REQUEST`
+  `quit` refusing Finder `'MACS'`, `activate`, `list Finder windows`), `read` for folders and
+  files on local HFS and HFS Plus disks, and `run_script` for AppleScript execution (refused while
+  a writable Shared Folder is mounted), inside genuine Process Manager
+  context (`AESend` bounded to `120` ticks; scripts bounded to `100`–`30_000` ms). Clients reach it via `RPC_METHOD_GUEST_AGENT_REQUEST`
   (`75`). Because Mac OS 9 has no process isolation, agent replies carry `trust="guest-cooperative"`,
   are setup/convenience signals only, and are refused by gate verdict helpers
   (`SheepShaver/tools/tests/test_gate_verdict_boundaries.py`).
@@ -1250,8 +1251,9 @@ disabled), host-side limits still hold:
 - Printing would need a whole replacement printer driver backed by EmulOps.
 
 Even with the Guest Agent installed and armed, it runs only after Finder is up, enforces a strict
-verb allowlist (no arbitrary AppleScript, raw Apple Event passthrough, or changes to files), and
-never provides gate verdicts. Host-side introspection and `DSErrCode [$AF0]` remain the tools for
+verb allowlist (no raw Apple Event passthrough; `read` only reads local HFS and HFS Plus disks
+without changing files; `run_script` requires the separate session-only `run_scripts` consent and
+is refused while a writable Shared Folder is mounted), and never provides gate verdicts. Host-side introspection and `DSErrCode [$AF0]` remain the tools for
 boot walls, crashes, and undrawn system errors.
 
 **Classic's host-call layer (BAL) stays dormant on retail 9.2.2, and must stay that way.** Retail
