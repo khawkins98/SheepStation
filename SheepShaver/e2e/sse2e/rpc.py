@@ -911,7 +911,8 @@ class RpcClient:
             req["timeout_ms"] = int(timeout_ms)
         if args is not None:
             req["args"] = dict(args)
-        effective_ms = min(30000, max(1, int(timeout_ms))) if timeout_ms is not None else 5000
+        default_ms = 10000 if verb == "run_script" else 5000
+        effective_ms = min(30000, max(1, int(timeout_ms))) if timeout_ms is not None else default_ms
         # The engine waits 3 s more (NS_GA_STOP_GRACE_MS) for the guest to say it stopped.
         needed_s = effective_ms / 1000.0 + 5.0
         prev_timeout = self._stream.gettimeout()
@@ -1014,6 +1015,20 @@ class RpcClient:
         )
         return self.guest_agent_request(
             "list_finder_windows", args=args, nonce=nonce, timeout_ms=timeout_ms
+        )
+
+    def guest_agent_run_script(
+        self,
+        script: str,
+        *,
+        nonce: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "GuestAgentReply":
+        return self.guest_agent_request(
+            "run_script",
+            args={"script": script},
+            nonce=nonce,
+            timeout_ms=timeout_ms,
         )
 
 

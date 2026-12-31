@@ -2102,6 +2102,18 @@ bool ss_extfs_has_roots(void)
 	return (RootPath[0] != 0) || !g_mount_roots.empty();
 }
 
+bool ss_extfs_has_writable_root(void)
+{
+	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
+	if (RootPath[0] != 0)
+		return true;
+	for (FSItem *m : g_mount_roots) {
+		if (m && !m->mount_read_only)
+			return true;
+	}
+	return false;
+}
+
 bool ss_extfs_is_mounted(void)
 {
 	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
@@ -2183,64 +2195,90 @@ bool ss_extfs_add_root(const char *host_path, const char *label, bool read_only,
 		return false;
 	}
 
-	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
-	if (!first_fs_item || !first_fs_item->next) {
-		extfs_set_err(err_buf, err_cap, "ExtFS root catalog is not initialized.");
-		return false;
-	}
-	if (RootPath[0] != 0) {
-		std::string prim_canon;
-		const char *prim_target = extfs_realpath_alloc(RootPath, prim_canon) ? prim_canon.c_str() : RootPath;
-		if (strcmp(RootPath, canon) == 0 || strcmp(prim_target, canon) == 0 || strcmp(RootPath, host_path) == 0) {
-			extfs_set_err(err_buf, err_cap, "Folder is already the primary shared folder.");
-			return false;
+	// Perform host disk resolution/stat/access strictly before taking any lock.
+	// When adding a writable root, the bridge guard acquires g_bridge.mu before
+	// invoking commit() which takes g_extfs_mutex, keeping total lock order
+	// g_bridge.mu -> g_extfs_mutex without TOCTOU races against run_script.
+	struct AddRootCommit {
+		const char *host_path;
+		const char *label;
+		bool read_only;
+		const char *canon;
+		struct stat st;
+		ExtFSMountRootInfo *out_info;
+		char *err_buf;
+		size_t err_cap;
+
+		static bool run(void *opaque) {
+			AddRootCommit *c = static_cast<AddRootCommit *>(opaque);
+			std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
+			if (!first_fs_item || !first_fs_item->next) {
+				extfs_set_err(c->err_buf, c->err_cap, "ExtFS root catalog is not initialized.");
+				return false;
+			}
+			if (RootPath[0] != 0) {
+				std::string prim_canon;
+				const char *prim_target = extfs_realpath_alloc(RootPath, prim_canon) ? prim_canon.c_str() : RootPath;
+				if (strcmp(RootPath, c->canon) == 0 || strcmp(prim_target, c->canon) == 0 || strcmp(RootPath, c->host_path) == 0) {
+					extfs_set_err(c->err_buf, c->err_cap, "Folder is already the primary shared folder.");
+					return false;
+				}
+			}
+			for (FSItem *existing : g_mount_roots) {
+				if (existing->mount_root_path && strcmp(existing->mount_root_path, c->canon) == 0) {
+					extfs_set_err(c->err_buf, c->err_cap, "Folder is already mounted.");
+					return false;
+				}
+			}
+
+			FSItem *root_item = first_fs_item->next;
+			const std::string sanitized = extfs_sanitize_mount_label(c->canon, c->label);
+			// If the primary RootPath has an unindexed entry with the same Mac name,
+			// index it before deduplicating the new mount root's guest name.
+			if (!g_virtual_root_mode && RootPath[0] != 0)
+				(void)find_fsitem_guest(sanitized.c_str(), root_item, false);
+
+			FSItem *m = new FSItem;
+			last_fs_item->next = m;
+			m->next = NULL;
+			last_fs_item = m;
+			m->id = next_cnid++;
+			m->parent_id = ROOT_ID;
+			m->parent = root_item;
+			m->name = new char[sanitized.size() + 1];
+			memcpy(m->name, sanitized.c_str(), sanitized.size() + 1);
+			m->mount_root_path = new char[strlen(c->canon) + 1];
+			strcpy(m->mount_root_path, c->canon);
+			m->mount_read_only = c->read_only;
+			const char *converted = host_encoding_to_macroman(m->name);
+			char mac_buf[MAX_PATH_LENGTH];
+			strncpy(mac_buf, converted ? converted : m->name, sizeof(mac_buf) - 1);
+			mac_buf[sizeof(mac_buf) - 1] = 0;
+			extfs_unique_guest_name(c->canon, mac_buf, root_item, m->guest_name);
+			m->mtime = 0;
+			m->cache_dircount = 0;
+			extfs_index_insert(m);
+			g_mount_roots.push_back(m);
+
+			if (RootPath[0] == 0) {
+				g_virtual_root_mode = true;
+				ready = true;
+				if (root_stat.st_mode == 0)
+					root_stat = c->st;
+			}
+			extfs_bump_root_virtual_mtime();
+			extfs_fill_root_info(m, c->out_info);
+			return true;
 		}
-	}
-	for (FSItem *existing : g_mount_roots) {
-		if (existing->mount_root_path && strcmp(existing->mount_root_path, canon) == 0) {
-			extfs_set_err(err_buf, err_cap, "Folder is already mounted.");
-			return false;
-		}
-	}
+	};
 
-	FSItem *root_item = first_fs_item->next;
-	const std::string sanitized = extfs_sanitize_mount_label(canon, label);
-	// If the primary RootPath has an unindexed entry with the same Mac name,
-	// index it before deduplicating the new mount root's guest name.
-	if (!g_virtual_root_mode && RootPath[0] != 0)
-		(void)find_fsitem_guest(sanitized.c_str(), root_item, false);
-
-	FSItem *m = new FSItem;
-	last_fs_item->next = m;
-	m->next = NULL;
-	last_fs_item = m;
-	m->id = next_cnid++;
-	m->parent_id = ROOT_ID;
-	m->parent = root_item;
-	m->name = new char[sanitized.size() + 1];
-	memcpy(m->name, sanitized.c_str(), sanitized.size() + 1);
-	m->mount_root_path = new char[strlen(canon) + 1];
-	strcpy(m->mount_root_path, canon);
-	m->mount_read_only = read_only;
-	const char *converted = host_encoding_to_macroman(m->name);
-	char mac_buf[MAX_PATH_LENGTH];
-	strncpy(mac_buf, converted ? converted : m->name, sizeof(mac_buf) - 1);
-	mac_buf[sizeof(mac_buf) - 1] = 0;
-	extfs_unique_guest_name(canon, mac_buf, root_item, m->guest_name);
-	m->mtime = 0;
-	m->cache_dircount = 0;
-	extfs_index_insert(m);
-	g_mount_roots.push_back(m);
-
-	if (RootPath[0] == 0) {
-		g_virtual_root_mode = true;
-		ready = true;
-		if (root_stat.st_mode == 0)
-			root_stat = st;
+	AddRootCommit commit{host_path, label, read_only, canon, st, out_info, err_buf, err_cap};
+	if (!read_only) {
+		ExtFSWritableAddGuardFn guard = ss_extfs_writable_add_guard_slot();
+		if (guard)
+			return guard(AddRootCommit::run, &commit, err_buf, err_cap);
 	}
-	extfs_bump_root_virtual_mtime();
-	extfs_fill_root_info(m, out_info);
-	return true;
+	return AddRootCommit::run(&commit);
 }
 
 bool ss_extfs_remove_root(const char *host_path, uint32 *out_cnid,

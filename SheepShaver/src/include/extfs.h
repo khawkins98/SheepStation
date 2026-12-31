@@ -41,6 +41,7 @@ struct ExtFSMountRootInfo {
 	int32 open_handles;
 };
 extern bool ss_extfs_has_roots(void);
+extern bool ss_extfs_has_writable_root(void);
 extern bool ss_extfs_is_mounted(void);
 extern bool ss_extfs_is_virtual_root(void);
 extern const char *ss_extfs_primary_path(void);
@@ -52,6 +53,18 @@ extern bool ss_extfs_add_root(const char *host_path, const char *label, bool rea
                               ExtFSMountRootInfo *out_info, char *err_buf, size_t err_cap);
 extern bool ss_extfs_remove_root(const char *host_path, uint32 *out_cnid,
                                  char *err_buf, size_t err_cap);
+
+// Optional guard wired at startup by rpc_server.cpp so writable root addition
+// checks and commits under the guest-agent bridge reservation lock (g_bridge.mu
+// -> g_extfs_mutex), keeping standalone extfs test slices decoupled.
+typedef bool (*ExtFSWritableCommitFn)(void *opaque);
+typedef bool (*ExtFSWritableAddGuardFn)(ExtFSWritableCommitFn commit, void *opaque,
+                                        char *err_buf, size_t err_cap);
+inline ExtFSWritableAddGuardFn &ss_extfs_writable_add_guard_slot(void)
+{
+	static ExtFSWritableAddGuardFn fn = nullptr;
+	return fn;
+}
 
 extern bool InstallExtFS(void);
 // #38: refnum InstallExtFS() stamps on the Unix drive-queue element. DiskRefNum (-63)

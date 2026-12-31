@@ -867,6 +867,7 @@ export type McpCapability =
   | "control_input"
   | "agent_verbs"
   | "read_files"
+  | "run_scripts"
   | "lifecycle";
 
 export interface McpEndpointInfo {

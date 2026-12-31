@@ -1,8 +1,8 @@
 # Public release candidate: manual test on a clean Mac
 
 > **Status:** Active · **Created:** 2026-10-19 · **Private tracking:** [#2597](https://github.com/khawkins98/NewSheep/issues/2597) (continuation of [#2529](https://github.com/khawkins98/NewSheep/issues/2529))
-> **Target** is SheepStation `v1.0.0-rc.4` in `khawkins98/SheepStation`.
-> Test the final RC4 zip on a clean second Mac. Use RC3 as the starting point for the
+> **Target** is SheepStation `v1.0.0-rc.5` in `khawkins98/SheepStation`.
+> Test the final RC5 zip on a clean second Mac. Use RC4 as the starting point for the
 > separate upgrade check. The October alpha simulation is historical evidence.
 
 What the release app is and how it is packaged:
@@ -23,8 +23,8 @@ Mac OS 9.2.2 installer image
 | Q1 | A browser-quarantined engine selected as an override offers **Clear Quarantine** in Settings. | [#2597](https://github.com/khawkins98/NewSheep/issues/2597), UNMEASURED |
 | S1 | The bundled engine's SheepSSL works on that Mac: the setting offers **Automatic (default)**, **On**, and **Off**, `boot.log` shows `[SHEEPSSL] state=on`, and a classic browser loads an `https://` page through it, with no GnuTLS or other library from outside the app. | [#3757](https://github.com/khawkins98/NewSheep/issues/3757), UNMEASURED |
 | G1 | A running Mac that has seen an older Guest Tools disc shows an update cue and can insert the newer disc. | Optional if an older disc can be staged ([#2597](https://github.com/khawkins98/NewSheep/issues/2597), [#3769](https://github.com/khawkins98/NewSheep/issues/3769), [#3796](https://github.com/khawkins98/NewSheep/issues/3796)), UNMEASURED |
-| U1 | Upgrading an existing `v1.0.0-rc.3` install to `v1.0.0-rc.4` keeps the library (`vms.json`), native NVRAM (`nvram-state/`), and per-Mac `prefs` working without refusal. | Release compatibility check ([`PERSISTENT-FORMATS.md`](PERSISTENT-FORMATS.md)), UNMEASURED |
-| U2 | A Mac suspended in `v1.0.0-rc.3` resumes in `v1.0.0-rc.4` with its open document intact. | Release compatibility check, UNMEASURED |
+| U1 | Upgrading an existing `v1.0.0-rc.4` install to `v1.0.0-rc.5` keeps the library (`vms.json`), native NVRAM (`nvram-state/`), and per-Mac `prefs` working without refusal. | Release compatibility check ([`PERSISTENT-FORMATS.md`](PERSISTENT-FORMATS.md)), UNMEASURED |
+| U2 | A Mac suspended in `v1.0.0-rc.4` resumes in `v1.0.0-rc.5` with its open document intact. | Release compatibility check, UNMEASURED |
 | F1 | **Force Stop** ends an emulator that has stopped responding, after about 15 seconds, and the Mac can start again. | RC4 hardening, UNMEASURED |
 | F2 | A running Mac survives a SheepStation crash and can shut down from inside Mac OS. | RC4 hardening, UNMEASURED |
 | W1 | The Settings window closes and reopens. | RC4 hardening, UNMEASURED |
@@ -38,7 +38,7 @@ and records the default decisions in the release PR. Run this clean Mac test wit
 
 For the public RC, start from a clean checkout of the exact **public** release tag after the
 release owner has pushed it. Packaging checks the repository and tag anonymously and requires the
-tag to match the app version (`1.0.0` for `v1.0.0-rc.4`). If the public tag or matching version
+tag to match the app version (`1.0.0` for `v1.0.0-rc.5`). If the public tag or matching version
 is missing, wait for the release owner. The packaging preflight checks that the tag exists. Verify
 the checkout separately with the commands below. Record the public checkout SHA as the build
 commit.
@@ -52,7 +52,7 @@ launcher directory. The Retro68 build also needs the pinned SheepStation-Apps bu
 it is missing. From the repository root in that checkout:
 
 ```sh
-tag=v1.0.0-rc.4
+tag=v1.0.0-rc.5
 (
   set -eu
   git fetch origin "refs/tags/$tag:refs/tags/$tag"
@@ -72,7 +72,7 @@ Require `VERIFY PASS` for `src-tauri/target/release/bundle/release-app/SheepStat
 belongs to [#2548](https://github.com/khawkins98/NewSheep/issues/2548). Collect this evidence from
 the **final** app after any release-owner signing and stapling. Check the bundle's GPL source
 offer in `Licenses/README.txt` against the build tag and open the
-[tagged public source](https://github.com/khawkins98/sheepstation/tree/v1.0.0-rc.4) while signed out
+[tagged public source](https://github.com/khawkins98/sheepstation/tree/v1.0.0-rc.5) while signed out
 for the public RC. Check that the tag points to the recorded build commit.
 
 ```sh
@@ -128,7 +128,7 @@ The release stamp says whether the GnuTLS-stack tarballs were signature-checked
 ## 2. Test Mac — download the zip in a browser
 
 Download the exact RC asset in Safari (or another browser that applies quarantine) from the
-[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.4) once published.
+[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.5) once published.
 Before publication, only testers signed in with push access to the release repository can use
 a GitHub draft. For other testers, the release operator supplies an authorised browser download
 link to the same zip, for example on a temporary HTTPS file host. Compare its SHA-256 with step 1.
@@ -138,7 +138,7 @@ Record the asset URL, browser and version. In Safari, turn off **Open “safe”
 downloading** so you can check the zip before extraction.
 
 ```sh
-zip="$HOME/Downloads/SheepStation-v1.0.0-rc.4-macos-arm64.zip"
+zip="$HOME/Downloads/SheepStation-v1.0.0-rc.5-macos-arm64.zip"
 shasum -a 256 "$zip"
 xattr -p com.apple.quarantine "$zip"
 ```
@@ -424,12 +424,12 @@ again with step 7's commands.
    check that the emulator exits, then reopen SheepStation. The Mac must show as stopped and start
    normally.
 
-## 8b. Upgrade from v1.0.0-rc.3 to v1.0.0-rc.4 (U1, U2)
+## 8b. Upgrade from v1.0.0-rc.4 to v1.0.0-rc.5 (U1, U2)
 
 Before resetting the test Mac for a fresh run, verify an in-place upgrade from the previous public
-release (`v1.0.0-rc.3`) to the `v1.0.0-rc.4` candidate:
+release (`v1.0.0-rc.4`) to the `v1.0.0-rc.5` candidate:
 
-1. Start from a clean test Mac with `v1.0.0-rc.3` installed, create a Mac OS 9.2.2 Mac, boot it to
+1. Start from a clean test Mac with `v1.0.0-rc.4` installed, create a Mac OS 9.2.2 Mac, boot it to
    the Finder desktop, then shut down the guest cleanly and quit
    SheepStation. Confirm `~/Library/Application Support/SheepStation/VMs/vms.json`, the Mac's
    `nvram-state/` directory, and its `prefs` file are present on disk.
@@ -438,7 +438,7 @@ release (`v1.0.0-rc.3`) to the `v1.0.0-rc.4` candidate:
    Save a document and a preference in each. Keep the startup resolution on one Mac,
    take a snapshot and shut it down. On the other, change resolution in Mac OS before
    choosing **Suspend & Close**. Record the startup and saved resolutions for each. Quit SheepStation and back up the test library. (Remember that RC3 saved sessions using the 8-bit USB mouse width; see step 5 before resuming.)
-3. Replace `/Applications/SheepStation.app` with the `v1.0.0-rc.4` candidate (via Finder move from the
+3. Replace `/Applications/SheepStation.app` with the `v1.0.0-rc.5` candidate (via Finder move from the
    extracted release zip) and open the new app.
 4. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
    upgraded from an older schema, exact original bytes are retained under `.manifest-originals/`),
@@ -458,10 +458,10 @@ release (`v1.0.0-rc.3`) to the `v1.0.0-rc.4` candidate:
    Create the report, choose Done and check the Desktop file. The wizard can show
    **Unconfirmed** because this utility does not send its result to the wizard.
 
-PASS for U1 requires `vms.json`, `nvram-state/`, and `prefs` to load and boot cleanly on `v1.0.0-rc.4` with
-no data loss or format refusal. PASS for U2 requires the RC3 suspended Mac to resume to a usable
+PASS for U1 requires `vms.json`, `nvram-state/`, and `prefs` to load and boot cleanly on `v1.0.0-rc.5` with
+no data loss or format refusal. PASS for U2 requires the RC4 suspended Mac to resume to a usable
 Finder with its document intact; a clear refusal that keeps the saved session is a finding to
-report, not a pass. If no `v1.0.0-rc.3` build is staged, record U1 and U2 as UNMEASURED.
+report, not a pass. If no `v1.0.0-rc.4` build is staged, record U1 and U2 as UNMEASURED.
 
 ## 9. Reporting
 

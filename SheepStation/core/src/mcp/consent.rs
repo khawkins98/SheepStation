@@ -18,16 +18,19 @@ pub enum McpCapability {
     AgentVerbs,
     /// Separate from `AgentVerbs`, so an existing "Always Allow" for that one gains nothing (#353).
     ReadFiles,
+    /// Separate from `AgentVerbs` and `ReadFiles`; session-only (#353).
+    RunScripts,
     Lifecycle,
 }
 
 impl McpCapability {
-    pub const ALL: [McpCapability; 6] = [
+    pub const ALL: [McpCapability; 7] = [
         McpCapability::ObserveUi,
         McpCapability::ShareScreen,
         McpCapability::ControlInput,
         McpCapability::AgentVerbs,
         McpCapability::ReadFiles,
+        McpCapability::RunScripts,
         McpCapability::Lifecycle,
     ];
 
@@ -35,7 +38,7 @@ impl McpCapability {
     /// Saving one would also make `clients.json` unreadable to releases that do not know the name,
     /// and they would then let no client connect.
     pub fn session_only(self) -> bool {
-        matches!(self, McpCapability::ReadFiles)
+        matches!(self, McpCapability::ReadFiles | McpCapability::RunScripts)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -45,6 +48,7 @@ impl McpCapability {
             McpCapability::ControlInput => "control_input",
             McpCapability::AgentVerbs => "agent_verbs",
             McpCapability::ReadFiles => "read_files",
+            McpCapability::RunScripts => "run_scripts",
             McpCapability::Lifecycle => "lifecycle",
         }
     }
@@ -56,6 +60,7 @@ impl McpCapability {
             "control_input" => Some(McpCapability::ControlInput),
             "agent_verbs" => Some(McpCapability::AgentVerbs),
             "read_files" => Some(McpCapability::ReadFiles),
+            "run_scripts" => Some(McpCapability::RunScripts),
             "lifecycle" => Some(McpCapability::Lifecycle),
             _ => None,
         }
@@ -68,6 +73,7 @@ impl McpCapability {
             McpCapability::ControlInput => "Control keyboard and mouse",
             McpCapability::AgentVerbs => "Run Guest Agent actions",
             McpCapability::ReadFiles => "Read files in Mac OS 9",
+            McpCapability::RunScripts => "Run AppleScript in Mac OS 9",
             McpCapability::Lifecycle => "Control Mac lifecycle",
         }
     }
@@ -79,6 +85,7 @@ impl McpCapability {
             McpCapability::ControlInput => "control keyboard and mouse",
             McpCapability::AgentVerbs => "run Guest Agent actions",
             McpCapability::ReadFiles => "read files in Mac OS 9",
+            McpCapability::RunScripts => "run AppleScript in Mac OS 9",
             McpCapability::Lifecycle => "control Mac lifecycle",
         }
     }
@@ -91,6 +98,7 @@ impl McpCapability {
             McpCapability::ControlInput
                 | McpCapability::AgentVerbs
                 | McpCapability::ReadFiles
+                | McpCapability::RunScripts
                 | McpCapability::ShareScreen
         )
     }
@@ -188,6 +196,9 @@ pub fn prompt_copy(
         ),
         McpCapability::ReadFiles => format!(
             "This lets {client_name} list and read any file on {vm_name}'s own disks, including the System Folder. Those files can include mail, saved passwords, and private documents, and what is read will be sent outside SheepStation to {client_name}. It cannot change files or read Shared Folders."
+        ),
+        McpCapability::RunScripts => format!(
+            "This lets {client_name} run AppleScript on {vm_name}. A script can change or delete files, control apps, use the network, and leave items running that can act later (including on a Shared Folder attached afterwards). Results and error messages from Mac OS 9 will be sent outside SheepStation to {client_name}."
         ),
         McpCapability::Lifecycle => format!(
             "This lets {client_name} pause, resume, save a snapshot of, restart, or shut down {vm_name}. Unsaved work inside Mac OS could be affected."
@@ -502,6 +513,61 @@ mod tests {
         assert!(broker.respond(&prompt.request_id, ConsentDecision::AllowAlways).is_err());
         assert_eq!(broker.pending_prompts().len(), 1);
         broker.respond(&prompt.request_id, ConsentDecision::AllowSession).unwrap();
+        assert_eq!(caller.join().unwrap(), Ok(ConsentDecision::AllowSession));
+    }
+
+    #[test]
+    fn running_scripts_is_session_only_and_shows_indicator() {
+        assert!(McpCapability::RunScripts.session_only());
+        assert!(McpCapability::RunScripts.shows_control_indicator());
+        assert_eq!(McpCapability::RunScripts.as_str(), "run_scripts");
+        assert_eq!(McpCapability::parse("run_scripts"), Some(McpCapability::RunScripts));
+        assert_eq!(
+            McpCapability::RunScripts.display_name(),
+            "Run AppleScript in Mac OS 9"
+        );
+        assert!(McpCapability::ALL.contains(&McpCapability::RunScripts));
+
+        let (title, body) = prompt_copy("Claude Desktop", "My Mac", McpCapability::RunScripts);
+        assert_eq!(
+            title,
+            "\"Claude Desktop\" wants to run AppleScript in Mac OS 9 on \"My Mac\""
+        );
+        for needed in [
+            "change or delete files",
+            "control apps",
+            "network",
+            "Shared Folder",
+            "sent outside SheepStation to Claude Desktop",
+        ] {
+            assert!(body.contains(needed), "{needed}: {body}");
+        }
+
+        let broker = Arc::new(ConsentBroker::new(Duration::from_secs(5)));
+        let asked = Arc::clone(&broker);
+        let caller = std::thread::spawn(move || {
+            asked.request_and_wait(
+                "c1",
+                "Client",
+                "mac1",
+                "Mac 1",
+                McpCapability::RunScripts,
+                &|| false,
+            )
+        });
+        while broker.pending_prompts().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let prompt = broker.pending_prompts().remove(0);
+        assert!(prompt.session_only);
+        assert_eq!(prompt.capability_label, "Run AppleScript in Mac OS 9");
+        assert!(broker
+            .respond(&prompt.request_id, ConsentDecision::AllowAlways)
+            .is_err());
+        assert_eq!(broker.pending_prompts().len(), 1);
+        broker
+            .respond(&prompt.request_id, ConsentDecision::AllowSession)
+            .unwrap();
         assert_eq!(caller.join().unwrap(), Ok(ConsentDecision::AllowSession));
     }
 
