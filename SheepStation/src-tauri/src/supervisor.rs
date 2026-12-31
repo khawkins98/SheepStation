@@ -6238,13 +6238,6 @@ pub fn refresh_running_vms_collecting(
                         (None, None) => "unknown exit status".into(),
                     }
                 );
-                record_background_manifest_result(
-                    id,
-                    "record failed target",
-                    vm::fail_native_target_boot(id, &detail),
-                    inspector,
-                    None,
-                );
                 // #2979 / #3512: a launch that ended before admission never started a guest, and
                 // a post-admission exit 70 (`EX_SOFTWARE`) means the emulator stopped fail-closed
                 // (e.g. StartRuntime failure during Restart). Record it for Library and Console.
@@ -6271,6 +6264,17 @@ pub fn refresh_running_vms_collecting(
                         })
                 });
                 let admission_timed_out = admission_timeout.as_ref().is_some_and(|q| q.timed_out);
+                // A busy disk ends the engine before the guest runs. That says nothing about the
+                // installed system, so a new Mac's first start stays pending, not failed.
+                if !admission_timeout.as_ref().is_some_and(|q| q.disk_in_use.is_some()) {
+                    record_background_manifest_result(
+                        id,
+                        "record failed target",
+                        vm::fail_native_target_boot(id, &detail),
+                        inspector,
+                        None,
+                    );
+                }
                 if let Ok(mut states) = inspector.lock() {
                     states.entry(id.clone()).or_default().admission_timeout = admission_timeout;
                 }

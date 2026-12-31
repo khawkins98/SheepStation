@@ -261,6 +261,47 @@ fn failed_child_inspection_retains_running_entry_and_exclusive_lease_isolated_wo
 }
 
 #[test]
+fn a_busy_disk_does_not_mark_a_new_macs_first_start_as_failed() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::a_busy_disk_does_not_mark_a_new_macs_first_start_as_failed_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn a_busy_disk_does_not_mark_a_new_macs_first_start_as_failed_isolated_worker() {
+    (|| {
+        with_temp_dir(|_| {
+            let profile = installed_native_profile();
+            // The same exit code either way. Only the engine's refusal line makes the difference,
+            // so the second case shows that a real early failure is still recorded.
+            for (line, role) in [
+                ("[ATA] IN-USE: holder=macos cannot open disk image '/x.dsk'", NEWWORLD_BOOT_TARGET_PENDING),
+                ("fatal host remap failure", NEWWORLD_BOOT_TARGET_FAILED),
+            ] {
+                let mut manifest = load_manifest();
+                manifest[0].newworld_boot_role = Some(NEWWORLD_BOOT_TARGET_PENDING.to_string());
+                save_manifest_checked(&manifest).unwrap();
+                let mut child =
+                    std::process::Command::new("/bin/sh").args(["-c", "exit 70"]).spawn().unwrap();
+                child.wait().unwrap();
+                let mut vm = fake_running_vm(child, lock_storage(&profile.id).unwrap());
+                vm.managed_by_sheep = true;
+                let queue = crate::LaunchQueueState::default();
+                *vm.launch_queue.lock().unwrap() =
+                    crate::boot_admission::next_launch_queue(&queue, line, 0).unwrap_or(queue);
+                let mut running = std::collections::HashMap::from([(profile.id.clone(), vm)]);
+                let inspector =
+                    std::sync::Arc::new(Mutex::new(std::collections::HashMap::new()));
+                assert_eq!(crate::refresh_running_vms(&mut running, &inspector).len(), 1);
+                let after = get_profile(&profile.id).unwrap();
+                assert_eq!(after.newworld_boot_role.as_deref(), Some(role), "{line}");
+            }
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
 fn nvram_owned_bundle_refuses_copy_and_disk_only_restore_before_mutation() {
     crate::manifest_store::test_run_isolated_fork_control(
             "vm::tests::nvram_owned_bundle_refuses_copy_and_disk_only_restore_before_mutation_isolated_worker",
