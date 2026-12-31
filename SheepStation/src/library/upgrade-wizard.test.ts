@@ -787,4 +787,28 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     ).length;
     expect(callsForMacAfterStop).toBe(2);
   });
+
+  it("explains on Step 2 that OS 9.3 starts from a 9.2.2 installer or system disk", () => {
+    store.wizardStep = 2;
+    store.wizardState.machineTarget = "newworld";
+    store.wizardState.machineCapability = "enhanced";
+    store.wizardState.targetDiskMode = "create";
+    const createHtml = renderWizardStep();
+    expect(createHtml).toContain("data-os93-installer-note");
+    expect(createHtml).toContain("no separate OS 9.3 install disc");
+    expect(createHtml).toContain("OS 9.3 Beta 1 Upgrade");
+    expect(createHtml).not.toContain("—");
+
+    store.wizardState.targetDiskMode = "existing";
+    const existingHtml = renderWizardStep();
+    expect(existingHtml).toContain("data-os93-installer-note");
+    expect(existingHtml).toContain("no separate OS 9.3 install disc");
+    expect(existingHtml).toContain("Import an existing Mac OS 9.2.2 system disk");
+    expect(existingHtml).not.toContain("—");
+
+    store.wizardState.machineCapability = "faithful";
+    store.wizardState.targetDiskMode = "create";
+    const faithfulHtml = renderWizardStep();
+    expect(faithfulHtml).not.toContain("data-os93-installer-note");
+  });
 });
