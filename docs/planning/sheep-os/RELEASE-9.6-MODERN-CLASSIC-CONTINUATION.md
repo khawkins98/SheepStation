@@ -72,11 +72,12 @@ launch request through usable app. Remove the 100 ms promise.
 Macs from private copies of one clean 9.2.2 disk (v02.28, guest-controlled VM,
 `newworld-native-product-v0228`). Mac A hung with interrupts masked. Mac B then
 typed, saved and shut down. A was stopped by the host, then both disks booted
-again and shut down cleanly. `G96-1-VERDICT: PASS` in run 6, the only complete run.
+again and shut down cleanly. `G96-1-VERDICT: PASS` in runs 6 and 7. Run 7 is the
+first with the one-writer disk lock, and each engine held the lock on its disk.
 B's file had the typed text, its resource fork and TEXT/ttxt. A's disk did not
 change while B worked.
 
-Five earlier runs did not pass. The runner was changed after each one:
+Runs 1 to 5 did not pass. The runner was changed after each one:
 
 | Run | Verdict | Cause |
 |---|---|---|
@@ -87,7 +88,7 @@ Five earlier runs did not pass. The runner was changed after each one:
 | 5 | UNMEASURED | The runner had not created the folder for B's log |
 
 Run 3's cause is not proven, so a slowdown caused by Mac A is not ruled out there.
-The passing result has not been repeated. This does not close G96-1.
+The runner's checks were tightened between runs 6 and 7. This does not close G96-1.
 **UNMEASURED**: the app's own library, native NVRAM, saved preferences, a hang with
 interrupts enabled, and document exchange.
 
