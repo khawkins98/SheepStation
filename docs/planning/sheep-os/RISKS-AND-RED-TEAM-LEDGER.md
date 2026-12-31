@@ -585,7 +585,7 @@ C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/Sh
   that needs an interrupt is too late. What counts as success stays unknown until CPU 1 runs.
 - **Spike 5, code half, VERIFIED offline in a scratch build.** Moving the translation tables behind the register
   pointer adds no instructions to the 12 affected golden entries, and the opcode suite still scores 1520 of 1520.
-  Speed and a guest boot are **UNMEASURED**, so the spike has not passed.
+  Two other `test-jit` targets fail until they are updated: the golden code file and `ea-wrap`. Speed and a guest boot are **UNMEASURED**, so the spike has not passed.
 - **VERIFIED offline.** A two-CPU build must not boot yet. Compiled `lwarx` never writes the value that the
   interpreter's `stwcx.` compares, so a mixed pair fails even with one CPU running.
 - Four public kernels start a second G4 at physical address 0x100. None documents the state
