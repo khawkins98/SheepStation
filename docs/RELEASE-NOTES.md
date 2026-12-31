@@ -4,14 +4,12 @@
 Status: Active. Owner: the maintainer publishes each release; each known issue links its tracking issue.
 Why this doc exists: one plain-language page for someone downloading SheepStation: what it supports,
 how to open it, what can still go wrong and what to do about it.
-Rewrite when: the next release replaces rc.4. When a known issue's tracking issue closes, remove its
+Rewrite when: the next release replaces rc.5. When a known issue's tracking issue closes, remove its
 row here in the same PR.
 -->
 
-> **In preparation:** `v1.0.0-rc.5` (bundling SheepStation OS 9.3 Beta 1) is in preparation and is not yet tagged or published. Download links below remain pointed at the latest published release (`v1.0.0-rc.4`) until the `v1.0.0-rc.5` tag is published. `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac download and upgrade verification remains `UNMEASURED`.
-
-[Download the latest published app (`v1.0.0-rc.4`)](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)
-and check the SHA-256 on its release page (`v1.0.0-rc.5` tag pending). Choose the file ending in `-macos-arm64.zip`.
+[Download the latest release (`v1.0.0-rc.5`)](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5)
+and check the SHA-256 on its release page. Choose the file ending in `-macos-arm64.zip`.
 The UnClassic runtime is a separate download. SheepStation includes no Apple ROMs or Mac OS media.
 
 Before replacing the app, shut down your guests, quit SheepStation and back up your Macs.
@@ -20,10 +18,9 @@ wait for disk activity to finish and try again. If it persists, use **Help → C
 
 ## What's new in v1.0.0-rc.5
 
-`v1.0.0-rc.5` is in preparation (tag pending). Once published, it will be a manual download
-(in-app update downloads remain disabled for ad-hoc-signed pre-releases). See
-[RC4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4) for the latest
-published package. `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac
+RC5 is a manual download. In-app update downloads remain disabled for this
+ad-hoc-signed release. See [RC4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)
+for the previous package. `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac
 download and upgrade verification remains `UNMEASURED`.
 
 - **SheepStation OS 9.3 Beta 1 Upgrade Disc & Installer ([#357](https://github.com/khawkins98/SheepStation/pull/357), [#370](https://github.com/khawkins98/SheepStation/pull/370), [#383](https://github.com/khawkins98/SheepStation/pull/383), [#385](https://github.com/khawkins98/SheepStation/pull/385), [#387](https://github.com/khawkins98/SheepStation/pull/387), [#388](https://github.com/khawkins98/SheepStation/pull/388), [#390](https://github.com/khawkins98/SheepStation/pull/390), [#391](https://github.com/khawkins98/SheepStation/pull/391), [#403](https://github.com/khawkins98/SheepStation/pull/403), [#407](https://github.com/khawkins98/SheepStation/pull/407), [#412](https://github.com/khawkins98/SheepStation/pull/412), [#415](https://github.com/khawkins98/SheepStation/pull/415)).** Bundles the release-pinned **SheepStation OS 9.3 Beta 1 Upgrade Disc** (`SheepStation 9.3` volume), verified against its release-pinned SHA-256 digest before touching a Mac's disk with zero private signing keys or online downloads. A Classic Mac OS 5-step Upgrade Installer wizard (`Welcome`, `Read Me`, `Select Packages`, `Install`, `Done`) installs `OS 9.3 Core` (centered `384x320` C2 `StartupScreen` boot splash card that never overwrites an existing custom `System Folder:StartupScreen`, clean-room **About SheepStation OS 9.3** item in the Apple menu since unmodified Mac OS 9.2.2 `System`/`Finder` files keep *About This Computer* and *Apple System Profiler* reporting 9.2.2 for compatibility, seamless `SheepStation 9.3` purple default tile wallpaper applied automatically when the stock Mac OS 9.2.2 background is untouched across dynamic `'coln'` preference IDs, `SheepStation 9.3 Classic` periwinkle tile, and Read Me), optional native Rust `SheepBatchImage` v1.0.0 in `Applications (Mac OS 9)`, and optional **Stage Guest Tools 17 Disc on Next Boot**. Existing files, preferences, applications, and Apple `System`/`Finder` files remain untouched, backed by crash-recoverable SheepPkg v2 journaling and a persistent trust store (`sheepstation-sheeppkg-trust/1`) with monotonic rollback epoch and key revocation enforcement. Duplicated, Spare, and restored copies of OS 9.3 Macs start cleanly ([#403](https://github.com/khawkins98/SheepStation/pull/403)), an **OS 9.3 Beta 1 Upgrade Ready** callout appears while a newly installed Mac is running, and upgrade eligibility refreshes immediately when the Mac shuts down or snapshots change ([#407](https://github.com/khawkins98/SheepStation/pull/407)).
