@@ -3076,8 +3076,18 @@ pub fn revert_newclassic_snapshot(id: &str) -> Result<VmProfile, String> {
     let outcome = (|| {
         let profile = get_profile(id)?;
         let disk = owned_newworld_disk(&profile)?;
-        crate::newclassic_snapshot::revert(&disk, &vm_dir_for(id))?;
+        let vm_dir = vm_dir_for(id);
+        // The snapshot comes back under the same disk name, so finish or undo an interrupted
+        // package install first. Afterwards nothing could tell its journal belongs to the old disk.
+        let settled = crate::package_install::recover_owned(&profile, &vm_dir);
+        crate::newclassic_snapshot::revert(&disk, &vm_dir)?;
         update_metadata(id, |vm| vm.newclassic_snapshot = None)?;
+        if let Err(detail) =
+            crate::package_install::follow_replaced_disk(&profile, &vm_dir, &settled)
+        {
+            // The disk is back, and the next start and every package change check it again.
+            eprintln!("[siliconsheep] package receipts not checked after a revert: {detail}");
+        }
         get_profile(id)
     })();
     finish_local_storage(owner, outcome)
@@ -4265,10 +4275,11 @@ pub fn require_profile_references_local(profile: &VmProfile) -> Result<(), Strin
 // Admit only this profile's declared disk, then retain the actual inode flock
 // through set_len/sync. This closes cross-profile resize while another concrete
 // owner holds the image, including an immutable dependency outside VM bundles.
+// An interrupted package install is settled first: recovery knows the disk only by its digest.
 pub fn resize_declared_disk(id: &str, path: &Path, size_gb: f64) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    let _storage = lock_storage(id)?;
+    let storage = lock_storage(id)?;
     let profile = get_profile(id)?;
     if profile.machine_target == "newworld" && !profile.has_persistent_newworld_disk() {
         return Err("Protected boot media cannot be resized; import a writable system disk first.".into());
@@ -4281,6 +4292,7 @@ pub fn resize_declared_disk(id: &str, path: &Path, size_gb: f64) -> Result<(), S
     if !size_gb.is_finite() || size_gb <= 0.0 || size_gb * (GIB as f64) > u64::MAX as f64 {
         return Err("Choose a finite positive disk size.".into());
     }
+    crate::package_install::recover_in_bundle(&profile, &vm_dir_for(id), &storage)?;
     let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&resolved)
         .map_err(|e| format!("Cannot open disk: {e}"))?;
     let held = file.metadata().map_err(|e| e.to_string())?;

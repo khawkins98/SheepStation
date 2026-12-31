@@ -12,7 +12,7 @@ use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
     mac_pointer, machine_capability, machine_type, manifest_store, media_devices, media_health, native_target,
-    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer,
+    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, package_install, prefs, printer,
     ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
     system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
 };
@@ -599,6 +599,56 @@ pub(crate) fn preflight_restore_vm_snapshot(
     Ok((profile, mac_dir, root, bundle_dir, summary))
 }
 
+/// Put the snapshot's disks where this Mac's disks are. Dropping the guard puts them back.
+pub(crate) fn swap_in_snapshot_disks(
+    id: &str,
+    profile: &vm::VmProfile,
+    mac_dir: &Path,
+    bundle_dir: &Path,
+    clone_disks: bool,
+) -> Result<Option<snapshots::RestoredDiskSwapGuard>, String> {
+    let lease = vm::lock_storage(id)?;
+    // An interrupted package install can be finished only on the disk it was working on. After
+    // the swap its journal would match neither disk, and this Mac could never start again.
+    package_install::recover_before_start(id, &lease)?;
+
+    // Clone writable snapshot disk images via CoW into independent active disk files before
+    // launch so the golden snapshot bundle is never mutated or shared between sessions.
+    let overlays_dir = snapshots::restore_overlays_dir(mac_dir);
+    let instance_id = snapshots::allocate_instance_id();
+    // Pin the same launch selection for validation and the eventual swap.
+    let first = first_launch_writable_volume(mac_dir, profile);
+    let overlays = if clone_disks {
+        let classic =
+            (profile.machine_target == "newworld").then(|| snapshots::ClassicRestoreTarget {
+                mac_dir,
+                launch_disk: first
+                    .filter(|v| !v.read_only && vm::writable_volumes_reason(profile).is_none())
+                    .map(|v| Path::new(&v.path)),
+            });
+        snapshots::prepare_restore_disk_overlays(bundle_dir, &overlays_dir, &instance_id, classic)?
+    } else {
+        Vec::new()
+    };
+    let has_nvram_state = std::fs::symlink_metadata(mac_dir.join("nvram-state")).is_ok();
+    if overlays.is_empty() && !has_nvram_state {
+        return Ok(None);
+    }
+    let (primary_disk, secondary_disk) = snapshot_restore_ata_disks(profile);
+    let writable_volume_paths = snapshot_restore_volume_paths(mac_dir, profile);
+    snapshots::RestoredDiskSwapGuard::apply(
+        mac_dir,
+        overlays_dir,
+        &instance_id,
+        overlays,
+        primary_disk,
+        secondary_disk,
+        &profile.disk_paths,
+        &writable_volume_paths,
+    )
+    .map(Some)
+}
+
 pub(crate) fn restore_vm_snapshot_impl(
     id: &str,
     snapshot_id: &str,
@@ -613,48 +663,8 @@ pub(crate) fn restore_vm_snapshot_impl(
     let is_suspended = snapshots::is_suspended_snapshot(&summary);
     let restore_env = build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override)?;
 
-    // Clone writable snapshot disk images via CoW into independent active disk files before
-    // launch so the golden snapshot bundle is never mutated or shared between sessions.
-    let swap_guard = {
-        let overlays_dir = snapshots::restore_overlays_dir(&mac_dir);
-        let instance_id = snapshots::allocate_instance_id();
-        // Pin the same launch selection for validation and the eventual swap.
-        let first = first_launch_writable_volume(&mac_dir, &profile);
-        let overlays = if clone_disks.unwrap_or(true) {
-            let classic =
-                (profile.machine_target == "newworld").then(|| snapshots::ClassicRestoreTarget {
-                    mac_dir: &mac_dir,
-                    launch_disk: first
-                        .filter(|v| !v.read_only && vm::writable_volumes_reason(&profile).is_none())
-                        .map(|v| Path::new(&v.path)),
-                });
-            snapshots::prepare_restore_disk_overlays(
-                &bundle_dir,
-                &overlays_dir,
-                &instance_id,
-                classic,
-            )?
-        } else {
-            Vec::new()
-        };
-        let has_nvram_state = std::fs::symlink_metadata(mac_dir.join("nvram-state")).is_ok();
-        if overlays.is_empty() && !has_nvram_state {
-            None
-        } else {
-            let (primary_disk, secondary_disk) = snapshot_restore_ata_disks(&profile);
-            let writable_volume_paths = snapshot_restore_volume_paths(&mac_dir, &profile);
-            Some(snapshots::RestoredDiskSwapGuard::apply(
-                &mac_dir,
-                overlays_dir,
-                &instance_id,
-                overlays,
-                primary_disk,
-                secondary_disk,
-                &profile.disk_paths,
-                &writable_volume_paths,
-            )?)
-        }
-    };
+    let swap_guard =
+        swap_in_snapshot_disks(id, &profile, &mac_dir, &bundle_dir, clone_disks.unwrap_or(true))?;
 
     if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
         vm::retry_native_target_boot(id)?;

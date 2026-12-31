@@ -3116,6 +3116,176 @@ fn exchange_transfer_stages_import_and_atomically_exports_exact_bytes_isolated_w
     crate::manifest_store::test_fork_control_complete();
 }
 
+/// Run `check` with a Mac that has a connected, formatted Exchange Disk. Passes the scratch folder,
+/// the Mac's id, the disk, and the hidden name that earlier versions gave the disk mid-import.
+#[cfg(target_os = "macos")]
+fn with_exchange_fixture(check: impl FnOnce(&Path, &str, &Path, &Path)) {
+    with_temp_dir(|dir| {
+        if crate::volumes::require_host_hfs_tools().is_err()
+            || !Path::new("/usr/bin/ditto").is_file()
+        {
+            eprintln!("skipping: native macOS HFS+ tools (hdiutil/ditto) are unavailable");
+            return;
+        }
+        std::env::set_var("PATH", path_without_hfsutils(dir));
+        let source_disk = formatted_exchange_fixture(dir)
+            .expect("formatted HFS+ exchange fixture must succeed without hfsutils");
+        let sheep_cli = crate::test_support::repo_root().join("SheepShaver/tools/sheep");
+        std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
+        let profile = small_native_profile();
+        update_metadata(&profile.id, |vm| {
+            vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+        })
+        .unwrap();
+        let vm_dir = vm_dir_for(&profile.id);
+        let managed = vm_dir.join("exchange.dsk");
+        fs::copy(source_disk, &managed).unwrap();
+        set_managed_exchange_disk(&profile.id, Some(managed.clone())).unwrap();
+        check(dir, &profile.id, &managed, &vm_dir.join(".exchange.dsk.previous"));
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exchange_import_recovers_a_disk_stranded_by_an_interrupted_import() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::exchange_import_recovers_a_disk_stranded_by_an_interrupted_import_isolated_worker",
+    );
+}
+/// Earlier versions renamed `exchange.dsk` to `.exchange.dsk.previous` before moving the new image
+/// into place. Stopping between the two left the only copy under the hidden name.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn exchange_import_recovers_a_disk_stranded_by_an_interrupted_import_isolated_worker() {
+    with_exchange_fixture(|dir, id, managed, previous| {
+        let first = dir.join("first.txt");
+        fs::write(&first, b"the only copy\n").unwrap();
+        import_exchange_file(id, &first).unwrap();
+        assert!(!previous.exists());
+
+        fs::rename(managed, previous).unwrap();
+        let second = dir.join("second.txt");
+        fs::write(&second, b"imported after the interruption\n").unwrap();
+        import_exchange_file(id, &second).unwrap();
+        assert!(!previous.exists());
+
+        let exports = dir.join("exports");
+        fs::create_dir(&exports).unwrap();
+        export_exchange_file(id, "first.txt", &exports).unwrap();
+        assert_eq!(fs::read(exports.join("first.txt")).unwrap(), b"the only copy\n");
+    });
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exchange_creation_recovers_a_stranded_disk_instead_of_a_blank_one() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::exchange_creation_recovers_a_stranded_disk_instead_of_a_blank_one_isolated_worker",
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn exchange_creation_recovers_a_stranded_disk_instead_of_a_blank_one_isolated_worker() {
+    with_exchange_fixture(|dir, id, managed, previous| {
+        let _ = dir;
+        set_managed_exchange_disk(id, None).unwrap();
+        fs::rename(managed, previous).unwrap();
+        let before = disk_sha256(previous).unwrap();
+        // The app asks for this plan first and stops if it says there is no room. Putting a disk
+        // back needs none.
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(1024 * 1024);
+        let plan = exchange_disk_plan(id).unwrap();
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = None;
+        assert!(plan.can_complete_safely);
+        create_managed_exchange_disk(id).unwrap();
+        assert!(!previous.exists());
+        assert_eq!(disk_sha256(managed).unwrap(), before);
+
+        // An unreadable leftover may be the only copy, so host access leaves it alone.
+        fs::remove_file(managed).unwrap();
+        fs::write(previous, b"not a disk").unwrap();
+        assert!(exchange_disk_for_host_access(id).is_err());
+        assert_eq!(fs::read(previous).unwrap(), b"not a disk");
+        assert!(!managed.exists());
+
+        // It must not block a new disk either. It is kept, and so is an earlier kept copy.
+        let kept = managed.with_file_name("exchange-earlier-copy.dsk");
+        fs::write(&kept, b"kept before").unwrap();
+        set_managed_exchange_disk(id, None).unwrap();
+        create_managed_exchange_disk(id).unwrap();
+        inspect_exchange_disk(managed).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), b"kept before");
+        assert_eq!(
+            fs::read(managed.with_file_name("exchange-earlier-copy-2.dsk")).unwrap(),
+            b"not a disk"
+        );
+    });
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exchange_disk_in_place_is_never_replaced_by_a_leftover() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::exchange_disk_in_place_is_never_replaced_by_a_leftover_isolated_worker",
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn exchange_disk_in_place_is_never_replaced_by_a_leftover_isolated_worker() {
+    with_exchange_fixture(|dir, id, managed, previous| {
+        let _ = dir;
+        let before = disk_sha256(managed).unwrap();
+        fs::write(previous, b"leftover").unwrap();
+        assert_eq!(exchange_disk_for_host_access(id).unwrap(), managed);
+        assert_eq!(disk_sha256(managed).unwrap(), before);
+    });
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exchange_import_keeps_a_leftover_and_needs_no_temporary_name() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::exchange_import_keeps_a_leftover_and_needs_no_temporary_name_isolated_worker",
+    );
+}
+/// The leftover may be the only copy: someone whose disk was stranded could make a blank one with
+/// the old version and update afterwards.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn exchange_import_keeps_a_leftover_and_needs_no_temporary_name_isolated_worker() {
+    with_exchange_fixture(|dir, id, managed, previous| {
+        let only = dir.join("only.txt");
+        fs::write(&only, b"the only copy\n").unwrap();
+        let blank = dir.join("blank");
+        fs::copy(managed, &blank).unwrap();
+        import_exchange_file(id, &only).unwrap();
+        let stranded = disk_sha256(managed).unwrap();
+        fs::rename(managed, previous).unwrap();
+        fs::rename(&blank, managed).unwrap();
+
+        let next = dir.join("next.txt");
+        fs::write(&next, b"next\n").unwrap();
+        import_exchange_file(id, &next).unwrap();
+        let kept = managed.with_file_name("exchange-earlier-copy.dsk");
+        assert_eq!(disk_sha256(&kept).unwrap(), stranded);
+        assert!(!previous.exists());
+
+        // An import that still moved the old disk aside first would fail on this folder.
+        fs::create_dir(previous).unwrap();
+        fs::write(previous.join("keep"), b"").unwrap();
+        import_exchange_file(id, &only).unwrap();
+        assert!(previous.join("keep").exists());
+    });
+    crate::manifest_store::test_fork_control_complete();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn managed_exchange_creation_cleans_interrupted_staging_and_publishes_valid_media() {
@@ -4031,6 +4201,84 @@ fn managed_backup_retention_clone_fallback_and_cleanup_warning_are_visible() {
             .join(&committed.id)
             .join("backup.json")
             .is_file());
+    });
+}
+
+/// With the full number of backups, the safety backup that a restore makes first used to prune
+/// the oldest one, also when that was the backup being restored: the restore failed and the
+/// backup was gone.
+#[test]
+fn restoring_the_oldest_backup_keeps_it_and_brings_its_disk_back() {
+    with_temp_dir(|_| {
+        let profile = small_native_profile();
+        let disk = profile.system_disk.clone().unwrap();
+        let original = fs::read(&disk).unwrap();
+        let oldest = create_disk_backup(&profile.id, true).unwrap();
+        let mut changed = original.clone();
+        *changed.last_mut().unwrap() ^= 0xff;
+        fs::write(&disk, &changed).unwrap();
+        for _ in 1..BACKUP_RETENTION_COUNT {
+            create_disk_backup(&profile.id, true).unwrap();
+        }
+        assert_eq!(list_disk_backups(&profile.id).unwrap().last().unwrap().id, oldest.id);
+
+        restore_disk_backup(&profile.id, &oldest.id).unwrap();
+
+        let restored = get_profile(&profile.id).unwrap().system_disk.unwrap();
+        assert_eq!(fs::read(&restored).unwrap(), original);
+        let kept = list_disk_backups(&profile.id).unwrap();
+        assert!(kept.iter().any(|record| record.id == oldest.id));
+        assert_eq!(kept[0].reason, "pre-restore");
+        assert_eq!(
+            fs::read(backups_dir(&profile.id).join(&kept[0].id).join(&kept[0].disk_file)).unwrap(),
+            changed
+        );
+        // The exception holds for that one restore: the next backup counts to five again.
+        assert_eq!(kept.len(), BACKUP_RETENTION_COUNT + 1);
+        create_disk_backup(&profile.id, true).unwrap();
+        let after = list_disk_backups(&profile.id).unwrap();
+        assert_eq!(after.len(), BACKUP_RETENTION_COUNT);
+        assert!(!after.iter().any(|record| record.id == oldest.id));
+    });
+}
+
+/// The restored disk is named after its backup, so restoring the same backup again, or trying
+/// again after an interrupted restore, used to be refused, and each try cost one older backup.
+#[test]
+fn the_same_backup_can_be_restored_again_and_after_an_interrupted_restore() {
+    with_temp_dir(|_| {
+        let profile = small_native_profile();
+        let original = fs::read(profile.system_disk.as_ref().unwrap()).unwrap();
+        let backup = create_disk_backup(&profile.id, true).unwrap();
+        let restore_after_a_change = |change: u8| {
+            let current = get_profile(&profile.id).unwrap().system_disk.unwrap();
+            let mut changed = original.clone();
+            *changed.last_mut().unwrap() ^= change;
+            fs::write(&current, &changed).unwrap();
+            restore_disk_backup(&profile.id, &backup.id).unwrap();
+            let restored = get_profile(&profile.id).unwrap().system_disk.unwrap();
+            assert_eq!(fs::read(&restored).unwrap(), original);
+            assert!(!Path::new(&current).exists(), "the replaced disk is removed");
+        };
+        restore_after_a_change(1);
+        restore_after_a_change(2);
+
+        // A restore that stopped after staging leaves a file no Mac uses. It is neither
+        // trusted nor removed.
+        let disks_dir = vm_dir_for(&profile.id).join("disks");
+        let mut leftovers = Vec::new();
+        for name in ["", ".2", ".3"] {
+            let path = disks_dir.join(format!("restored-{}{name}.dsk", backup.id));
+            if !path.exists() {
+                fs::write(&path, b"half a disk").unwrap();
+                leftovers.push(path);
+            }
+        }
+        assert_eq!(leftovers.len(), 2, "the third name is the Mac's own disk");
+        restore_after_a_change(3);
+        for path in leftovers {
+            assert_eq!(fs::read(path).unwrap(), b"half a disk");
+        }
     });
 }
 

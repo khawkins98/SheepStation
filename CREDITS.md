@@ -458,9 +458,11 @@ to profiling instruction sequences and eliminating redundant work across them.
   [file drop](https://github.com/zats/VirtualBuddy/commit/09df6a6df8242d171630cb1a5fda0e98fac46995).
 - **George Böhnisch**, [Sprout](https://github.com/georgebohnisch/sprout): the ideas of limiting the
   width of screenshots for AI clients, skipping unchanged ones, waiting for a window,
-  describing only the front window, and reading files in pages. No code was used.
+  describing only the front window, reading files in pages, and running AppleScript under a
+  shared deadline with structured error stages (`compile`, `run`, `display`). No code was used.
   Source: [`capture.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/native/classic/capture.c),
   [`files.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/guest/files.c),
+  [`script.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/native/classic/script.c),
   [native extensions](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/docs/native-extensions.md).
 - **[UTM](https://github.com/utmapp/UTM)** (including **Steve Shreeve**) and
   **[OpenEmu](https://github.com/OpenEmu/OpenEmu)** (including **LorenzoRD2003**): design

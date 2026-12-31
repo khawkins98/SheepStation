@@ -510,6 +510,7 @@ mod codegen {
             | McpCapability::ControlInput
             | McpCapability::AgentVerbs
             | McpCapability::ReadFiles
+            | McpCapability::RunScripts
             | McpCapability::Lifecycle => {}
         }
         let PendingConsentPrompt {
@@ -553,8 +554,8 @@ mod codegen {
             guest_tools_staged_on_next_boot: _, packages: _,
         } = upgrade_status;
         let UpgradeInstallResult {
-            vm_id: _, new_os_version: _, installed_packages: _, catalog_sha256: _,
-            guest_tools_staged: _,
+            vm_id: _, new_os_version: _, installed_packages: _, notes: _,
+            startup_picture_installed: _, catalog_sha256: _, guest_tools_staged: _,
         } = upgrade_install;
     }
 
@@ -646,6 +647,7 @@ mod codegen {
         CommandDef { name: "insert_guest_tools", args_ts: "{ id: string; expectedRunId?: number | null }", result_ts: "VmProfile" },
         CommandDef { name: "set_guest_tools_prompt_dismissed", args_ts: "{ id: string; dismissed: boolean }", result_ts: "VmProfile" },
         CommandDef { name: "get_upgrade_disc_status", args_ts: "{ id: string }", result_ts: "UpgradeDiscStatus" },
+        CommandDef { name: "preview_bundled_os93_upgrade", args_ts: "{ id: string; selectedPackageIds: string[] }", result_ts: "string[]" },
         CommandDef { name: "install_bundled_os93_upgrade", args_ts: "{ id: string; selectedPackageIds: string[]; stageGuestTools: boolean }", result_ts: "UpgradeInstallResult" },
         CommandDef { name: "remove_upgrade_package", args_ts: "{ id: string; packageId: string }", result_ts: "UpgradeDiscStatus" },
         CommandDef { name: "get_writable_volumes", args_ts: "{ id: string }", result_ts: "WritableVolumesStatus" },
@@ -1672,6 +1674,7 @@ export type McpCapability =
   | "control_input"
   | "agent_verbs"
   | "read_files"
+  | "run_scripts"
   | "lifecycle";
 
 export interface McpEndpointInfo {
@@ -1825,6 +1828,8 @@ export interface UpgradeInstallResult {
   vmId: string;
   newOsVersion: string;
   installedPackages: string[];
+  notes: string[];
+  startupPictureInstalled: boolean;
   catalogSha256: string;
   guestToolsStaged: boolean;
 }

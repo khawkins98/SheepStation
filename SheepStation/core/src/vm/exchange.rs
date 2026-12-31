@@ -1,6 +1,71 @@
 use super::*;
 
+/// The copy that an earlier version may have left under its temporary name.
+fn leftover_exchange_disk(vm_dir: &Path) -> Option<PathBuf> {
+    let leftover = vm_dir.join(".exchange.dsk.previous");
+    fs::symlink_metadata(&leftover)
+        .is_ok_and(|meta| meta.is_file())
+        .then_some(leftover)
+}
+
+/// Settle a copy that an earlier version left under its temporary name.
+///
+/// Imports used to rename `exchange.dsk` to `.exchange.dsk.previous` before moving the new image
+/// into place. Stopping between the two hid the only copy. Stopping just after them left an
+/// outdated one. Once another disk is in place, nothing tells these apart, so a leftover is never
+/// deleted: it goes back if the disk is missing, and otherwise gets a visible name. Imports now
+/// replace the disk in one rename and never create this file. The caller must hold the storage
+/// lock. A disk already in place is never replaced.
+///
+/// A leftover that cannot be read may be the only copy, and the error may pass. So it stays where
+/// it is and the caller gets the error, unless `creating` says the user asked for a new disk.
+fn settle_leftover_exchange_disk(vm_dir: &Path, creating: bool) -> Result<(), String> {
+    let Some(leftover) = leftover_exchange_disk(vm_dir) else {
+        return Ok(());
+    };
+    let disk = vm_dir.join("exchange.dsk");
+    let readable = inspect_exchange_disk(&leftover);
+    let target = if is_missing(&disk) && (readable.is_ok() || !creating) {
+        readable.map_err(|e| {
+            format!("Could not read the Exchange Disk left by an interrupted import: {e}")
+        })?;
+        disk
+    } else {
+        (1..1000)
+            .map(|n| match n {
+                1 => vm_dir.join("exchange-earlier-copy.dsk"),
+                n => vm_dir.join(format!("exchange-earlier-copy-{n}.dsk")),
+            })
+            .find(|path| is_missing(path))
+            .ok_or("Too many earlier copies of the Exchange Disk are in this Mac's folder.")?
+    };
+    fs::rename(&leftover, &target).map_err(|e| {
+        format!("Could not recover the Exchange Disk from an interrupted import: {e}")
+    })
+}
+
+/// Only "not found" counts. Any other error may hide a disk that is really there.
+fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Replace the managed disk with a verified staged image. `rename` swaps the directory entry in
+/// one step, so an interruption leaves either the old disk or the new one, never neither.
+fn publish_staged_exchange_disk(staged: &Path, disk: &Path) -> Result<(), String> {
+    fs::File::open(staged)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("Could not make the imported Exchange Disk durable: {e}"))?;
+    fs::rename(staged, disk)
+        .map_err(|e| format!("Could not publish the imported Exchange Disk: {e}"))?;
+    if let Some(parent) = disk.parent() {
+        let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
+/// The caller must hold the storage lock.
 pub(super) fn exchange_disk_for_host_access(id: &str) -> Result<PathBuf, String> {
+    settle_leftover_exchange_disk(&vm_dir_for(id), false)?;
     let profile = get_profile(id)?;
     if profile.exchange_disk_kind.as_deref() == Some(REMOVABLE_KIND_IMPORTED) {
         return Err("Host file import/export is available only for the generated Exchange Disk; imported removable images keep their own filesystem and metadata.".to_string());
@@ -148,13 +213,11 @@ pub(super) fn import_exchange_with_copy(
     let expected = exchange_file_identity(&source)?;
     let vm_dir = vm_dir_for(id);
     let staged = vm_dir.join(".exchange.dsk.importing");
-    let previous = vm_dir.join(".exchange.dsk.previous");
     // Reconcile any retained Exchange mount before touching `.exchange.dsk.importing` or
     // attaching again so a prior crash or failed detach cannot orphan a live macOS device.
     crate::volumes::reconcile_native_recovery(&vm_dir, &disk)?;
     crate::volumes::reconcile_native_recovery(&vm_dir, &staged)?;
     let _ = fs::remove_file(&staged);
-    let _ = fs::remove_file(&previous);
 
     let available = available_space(&vm_dir)?;
     if available < EXCHANGE_DISK_BYTES.saturating_add(EXCHANGE_DISK_HEADROOM_BYTES) {
@@ -200,17 +263,10 @@ pub(super) fn import_exchange_with_copy(
         return Err(error);
     }
 
-    fs::rename(&disk, &previous)
-        .map_err(|e| format!("Could not stage the prior Exchange Disk: {}", e))?;
-    if let Err(error) = fs::rename(&staged, &disk) {
-        let _ = fs::rename(&previous, &disk);
+    if let Err(error) = publish_staged_exchange_disk(&staged, &disk) {
         let _ = fs::remove_file(&staged);
-        return Err(format!(
-            "Could not publish the imported Exchange Disk: {}",
-            error
-        ));
+        return Err(error);
     }
-    let _ = fs::remove_file(&previous);
     Ok(ExchangeTransfer {
         guest_name: name.to_string(),
         host_path: source.to_string_lossy().into_owned(),
@@ -335,7 +391,15 @@ pub fn exchange_disk_plan(id: &str) -> Result<ExchangeDiskPlan, String> {
             volume: info.volume,
         });
     }
-    let reusable = vm_dir_for(id).join("exchange.dsk");
+    let mut reusable = vm_dir_for(id).join("exchange.dsk");
+    // Creation puts a usable leftover back first, so it needs no new space either.
+    if is_missing(&reusable) {
+        if let Some(leftover) = leftover_exchange_disk(&vm_dir_for(id))
+            .filter(|path| inspect_exchange_disk(path).is_ok())
+        {
+            reusable = leftover;
+        }
+    }
     if reusable.is_file() {
         let info = inspect_exchange_disk(&reusable)?;
         return Ok(ExchangeDiskPlan {
@@ -725,6 +789,7 @@ pub fn reconnect_imported_removable_disk(id: &str) -> Result<VmProfile, String> 
 
 pub fn create_managed_exchange_disk(id: &str) -> Result<VmProfile, String> {
     let _storage_lock = lock_storage(id)?;
+    settle_leftover_exchange_disk(&vm_dir_for(id), true)?;
     let plan = exchange_disk_plan(id)?;
     let existing = get_profile(id)?;
     if existing.exchange_disk.is_some() {

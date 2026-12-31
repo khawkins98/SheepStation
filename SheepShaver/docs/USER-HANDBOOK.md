@@ -707,7 +707,7 @@ directly.
 | **SheepStation Settings** | Native 3-tab Mac OS 9 control-panel application (**General**, **Hardware**, **Sharing & Network**) with live **Mac Name** editing, live host-parity toggles (host audio mute, display resolution lock, PDF Printer **Open in Preview**), a 4-step Platinum **Mac Memory** slider (`64 / 128 / 256 / 512 MB`, staged for next restart — choose `768` or `1024 MB` in host **Mac Settings → Mac Memory**), live integration status (works with Networking Off, VDE, or Internet NAT), and deep-links to the matching **Mac Settings** section on your Mac. Includes a reversible **Install on Mac…** option that copies the self-contained application into `Control Panels` or `Apple Menu Items` so it keeps working after Guest Tools is ejected. | Unchecked (`interactive`) |
 | **SheepStation Dock** | Optional clean-room floating Platinum launcher bar for Finder, Control Panels, Apple Menu items, SheepStation Settings, and Desktop apps. Opt-in only; never modifies `Startup Items` on its own. | Unchecked (`interactive`) |
 | **Hosted OpenGL Preview** | Reversibly exchanges `OpenGLLibrary` on Mac OS 9.2.2 (`Standard Display` or `SheepStation Display`, 32-bit color) with SheepRazor 0.2.2 (GPL-2.0-or-later) and backs up Apple's `OpenGLLibrary` (`Install Hosted OpenGL` / `Restore Apple OpenGL`). | Unchecked (`run`; applies when Hosted OpenGL Display is eligible) |
-| **SheepStation Agent** | Optional background-only helper installed into `System Folder:Startup Items` by **Setup Agent** for cooperative host-driven `open`, `activate`, `quit`, and Finder window inspection. Inert unless the host arms the session (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). Remove by deleting `SheepStation Agent` from `Startup Items` or re-running **Setup Agent**. | Unchecked (`run`) |
+| **SheepStation Agent** | Optional background-only helper installed into `System Folder:Startup Items` by **Setup Agent** for cooperative host-driven `open`, `activate`, `quit`, Finder window inspection, read-only local disk access (`read`), and bounded AppleScript execution (`run_script`). Inert unless the host arms the session (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). Remove by deleting `SheepStation Agent` from `Startup Items` or re-running **Setup Agent**. | Unchecked (`run`) |
 
 ### Guest Tools updates
 
@@ -767,13 +767,17 @@ or run allowlisted Guest Agent actions when you explicitly allow it.
   per capability: **Observe UI structure** (window titles, menus, controls, process list), **Share
   screen content** (kept separate because screenshots can show open documents), **Control keyboard
   and mouse**, **Run Guest Agent actions** (`open`, `activate`, `quit`, `list Finder windows`),
-  **Control Mac lifecycle** (pause, snapshot, restart, shut down), and **Read files in Mac OS 9**
-  (folders and files on the Mac's own disks; needs Guest Tools 17). Choose **Deny**, **Deny for This
-  Session**, **Allow This Session**, or **Always Allow**, which reading files does not offer. Host
-  filesystem paths are stripped from MCP replies, except inside the contents of a file.
+  **Control Mac lifecycle** (pause, snapshot, restart, shut down), **Read files in Mac OS 9**
+  (folders and files on the Mac's own disks; needs Guest Tools 17), and **Run AppleScript in Mac OS 9**
+  (bounded AppleScript execution; refused while a writable Shared Folder is mounted, and `the clipboard`
+  returns `-619` in the background agent). Choose **Deny**, **Deny for This Session**, **Allow This
+  Session**, or **Always Allow**, which reading files and running AppleScript do not offer. Host
+  filesystem paths are stripped from MCP replies, except inside read file contents and AppleScript
+  results or error messages.
 - **Your input always wins:** Active control shows **Remote Control active** in the Library and
   `[Remote Control: <Client>]` in the running Mac's title bar, with a **Stop Control** button.
-  Moving the mouse or typing in the Mac window immediately pauses MCP automation.
+  Moving the mouse or typing in the Mac window immediately pauses MCP automation, and **Stop Control**
+  ends session permissions to read files and run AppleScript.
 - **Audit log and instant revocation:** Every call and refusal is recorded in **SheepStation ->
   Settings... -> Automation (MCP) -> Audit log** (filter by client or Mac, **Export as Text...**,
   or **Clear Log...**). Revoking a client, clicking **Revoke All Clients...**, or turning off

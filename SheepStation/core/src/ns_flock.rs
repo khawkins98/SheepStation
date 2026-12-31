@@ -15,9 +15,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::RawFd;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_FLOCK_DIR: &str = "/tmp/ns-boot-flock";
 pub const DEFAULT_MAX_CONCURRENT: usize = 6;
@@ -47,6 +48,15 @@ pub(crate) fn app_pool_wait_duration(env_vars: Option<&HashMap<String, String>>)
 
 #[cfg(unix)]
 const MAX_TEXT_BYTES: usize = 4096;
+/// How long `Drop` waits for a lock that no started child should hold. On a busy Mac the first
+/// probe sometimes finds the lock still held after a child kept the descriptor across exec and
+/// that exec failed, although the child was reaped. The longest delay measured was 4.3 ms. No
+/// process was found holding the file, so late cleanup by macOS is suspected. One probe took this
+/// for a running emulator and left `holders/<pid>` and `owner` behind. If the lock is still held
+/// at the end, another child of this process may own it, and the files stay. A failed launch next
+/// to a running one therefore always waits this long; it runs on a worker thread.
+#[cfg(unix)]
+const UNCOMMITTED_RELEASE_WAIT: Duration = Duration::from_millis(500);
 #[cfg(unix)]
 const MAX_SYMLINKS: usize = 40;
 
@@ -80,6 +90,8 @@ pub struct BootFlockLease {
     pub lock_dir: PathBuf,
     pub slot_index: Option<usize>,
     owner_pid: u32,
+    /// Set once a child has been started with this lease. See `commit_inherited`.
+    handed_to_child: AtomicBool,
     #[cfg(unix)]
     root_inode: Option<(u64, u64)>,
     #[cfg(unix)]
@@ -959,6 +971,7 @@ impl BootFlockLease {
                 lock_dir: dir,
                 slot_index: None,
                 owner_pid: std::process::id(),
+                handed_to_child: AtomicBool::new(false),
                 #[cfg(unix)]
                 root_inode: None,
                 #[cfg(unix)]
@@ -983,6 +996,7 @@ impl BootFlockLease {
                 lock_dir: dir,
                 slot_index: (!exclusive).then_some(0),
                 owner_pid: std::process::id(),
+                handed_to_child: AtomicBool::new(false),
             });
         }
 
@@ -1023,6 +1037,7 @@ impl BootFlockLease {
                                 lock_dir: dir,
                                 slot_index: None,
                                 owner_pid,
+                                handed_to_child: AtomicBool::new(false),
                                 root_inode: Some(root_inode),
                                 root_fd: Some(root_fd),
                                 holders_fd: Some(holders_fd),
@@ -1061,6 +1076,7 @@ impl BootFlockLease {
                                     lock_dir: dir,
                                     slot_index: Some(k),
                                     owner_pid,
+                                    handed_to_child: AtomicBool::new(false),
                                     root_inode: Some(root_inode),
                                     root_fd: Some(root_fd),
                                     holders_fd: Some(holders_fd),
@@ -1179,10 +1195,12 @@ impl BootFlockLease {
     }
 
     /// Record that `Command::spawn()` succeeded and the child process now owns the
-    /// inherited lock descriptors. `Drop` verifies live kernel `LOCK_SH` custody on
-    /// `holders/<pid>` before unlinking metadata, so callers retain this explicit
-    /// post-spawn marker without relying on process-local boolean tracking.
-    pub fn commit_inherited(&self) {}
+    /// inherited lock descriptors. `Drop` still decides from live kernel `LOCK_SH` custody on
+    /// `holders/<pid>`, never from this marker. The marker only tells `Drop` that a shared
+    /// lock it finds is expected, so a normal launch does not wait `UNCOMMITTED_RELEASE_WAIT`.
+    pub fn commit_inherited(&self) {
+        self.handed_to_child.store(true, Ordering::Relaxed);
+    }
 }
 
 #[cfg(unix)]
@@ -1375,7 +1393,14 @@ impl Drop for BootFlockLease {
                     let pid_name = self.owner_pid.to_string();
                     let mut should_unlink = true;
                     if let Some(ref hfd) = self.holders_fd {
-                        for retry in 0..2 {
+                        let release_deadline = Instant::now()
+                            + if self.handed_to_child.load(Ordering::Relaxed) {
+                                Duration::ZERO
+                            } else {
+                                UNCOMMITTED_RELEASE_WAIT
+                            };
+                        let mut probe_retried = false;
+                        loop {
                             match open_safe_regular(
                                 hfd.as_raw_fd(),
                                 &pid_name,
@@ -1394,11 +1419,17 @@ impl Drop for BootFlockLease {
                                                 flock_nb(probe_fd.as_raw_fd(), libc::LOCK_SH),
                                                 Ok(true)
                                             ) {
+                                                drop(probe_fd);
+                                                if Instant::now() < release_deadline {
+                                                    std::thread::sleep(Duration::from_millis(1));
+                                                    continue;
+                                                }
                                                 should_unlink = false;
                                                 break;
                                             }
                                             drop(probe_fd);
-                                            if retry == 0 {
+                                            if !probe_retried {
+                                                probe_retried = true;
                                                 std::thread::sleep(Duration::from_millis(1));
                                                 continue;
                                             }
@@ -1772,6 +1803,36 @@ pool.release()
         );
     }
 
+    /// The same state without luck: a child that nobody marked as started keeps the lock for a
+    /// moment after `Drop` begins. The cleanup must wait for it instead of leaving the files.
+    #[cfg(unix)]
+    #[test]
+    fn uncommitted_drop_waits_for_a_lock_that_is_about_to_be_released() {
+        let _guard = flock_write_guard();
+        let dir = std::env::temp_dir().join(format!(
+            "ss-flock-lingering-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let lease = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false).unwrap();
+        let mut cmd = Command::new("/bin/cat");
+        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+        lease.inherit_for_command(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(stdin); // cat sees end of file, exits and lets go of the lock
+        });
+        drop(lease);
+        let left_behind = dir.join("holders").join(std::process::id().to_string()).exists()
+            || dir.join("owner").exists();
+        release.join().unwrap();
+        child.wait().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left_behind, "the lock was released within the wait, but its files were left behind");
+    }
+
     #[cfg(unix)]
     fn holder_entry_is_live_flock(holders_dir: &Path, name: &str) -> bool {
         let Ok(hfd) = open_trusted_root(holders_dir, false, true) else {
@@ -1812,6 +1873,8 @@ pool.release()
         lease_a.inherit_for_command(&mut cmd_a).unwrap();
         let mut child_a = cmd_a.spawn().unwrap();
         lease_a.commit_inherited();
+        // Without the marker every normal launch would wait UNCOMMITTED_RELEASE_WAIT in `Drop`.
+        assert!(lease_a.handed_to_child.load(Ordering::Relaxed));
         drop(lease_a);
 
         assert!(child_a.try_wait().unwrap().is_none());

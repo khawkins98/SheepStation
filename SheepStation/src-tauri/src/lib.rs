@@ -1,6 +1,6 @@
 pub use sheepstation_core::{
     app_updater, boot_admission, bug_report, console_frame, emulator_locator, engine_identity,
-    error, full_state, guest_services, guest_settings, guest_tools, hfsplus_pkg_fs,
+    error, full_state, guest_services, guest_settings, guest_tools, hfsplus_pkg_fs, installed_state,
     mac_pointer, machine_capability, machine_type, manifest_store, mcp, media_devices, media_health,
     media_ops, native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
     nvram_reset, package_admission, package_install, prefs, printer, ram_policy, rpc_client,

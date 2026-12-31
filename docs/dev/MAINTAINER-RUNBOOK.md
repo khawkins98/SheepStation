@@ -205,7 +205,7 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 - [x] `NVRAM_SYSTEM=<single-HFS installed 9.2.2 disk, e.g. macos922-import-source.dsk> tools/gates.sh nvram` (multi-HFS `disk-ref-922` is refused by `sheep boot --system` ROM discovery)
 - [x] Packaged app: Suspend & Close, quit SheepStation, reopen, Resume (`UNMEASURED` on packaged release binary; `ui-test` build `golden` verified `console-lifecycle` Suspend & Close -> Resume on `45fe11a0f`).
 - [x] Packaged app: open a session suspended in RC3, using a copy of the Mac
-      ([upgrade steps](RELEASE-CLEAN-MAC-TEST.md#8b-upgrade-from-v100-rc3-to-v100-rc4-u1-u2)) (`U1` VERIFIED on rehearsal build; `U2` GUI Suspend -> Resume `UNMEASURED`).
+      ([upgrade steps](RELEASE-CLEAN-MAC-TEST.md#8b-upgrade-from-v100-rc4-to-v100-rc5-u1-u2)) (`U1` VERIFIED on rehearsal build; `U2` GUI Suspend -> Resume `UNMEASURED`).
 - [x] Audio, networking and Photoshop: `make -C SheepShaver e2e-audio-922`, `e2e-net-fetch-922` and
       `e2e-newworld-photoshop` ([lanes](../../SheepShaver/e2e/README.md)).
 - [x] ATI: `make -C SheepShaver e2e-ati-pixel-witness`
@@ -223,3 +223,22 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 - [x] Remove the "in preparation" note from [`RELEASE-NOTES.md`](../RELEASE-NOTES.md) on `main`.
 - [x] Last: maintainer [deploys the website](../../website/README.md#review-and-deployment), after checking
       that the RC4 download link opens (Website workflow run [`52698804372`](https://github.com/khawkins98/SheepStation/actions/runs/52698804372)).
+
+## 8. RC5 release record
+
+**RC5 (`v1.0.0-rc.5`, bundling OS 9.3 Beta 1) shipped on 2026-12-31** from tag commit
+`a9c4935f8b932e3cd08902c21348f8de04e27cb6` (docs-only release PR `#416` above code commit
+`ce1bbc893f6ddd67870af8a38540c8b00f628756`; `SheepStation-v1.0.0-rc.5-macos-arm64.zip` SHA-256
+`ff09f1684c85bcc61b1a7220cf75879372006ca2f7fc1b59f9c25e57658546c2`; SheepSSL sources archive
+`cafcc5a34013735c714c7c1008478345294b8286707aabaa006372ba192ab45e`; pre-release
+[`v1.0.0-rc.5`](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5); post-publish
+docs PR `#417`; Website workflow run
+[`53000396137`](https://github.com/khawkins98/SheepStation/actions/runs/53000396137)). Pre-tag
+verification passed on `ce1bbc893` (see PR `#416` matrix). New performance benchmark sweeps are
+`UNMEASURED`.
+
+After publication, the downloaded ZIP was tested once on a clean virtual Mac (macOS 26.6.2, #419).
+Rows `A1`, `C1`, `C2`, `W1`, `U1` and `U2` of [`RELEASE-CLEAN-MAC-TEST.md`](RELEASE-CLEAN-MAC-TEST.md)
+passed (`VERIFIED`), and so did the OS 9.3 upgrade. The follow-up checks for `U2` in section 8b, step 5,
+and rows `A2`, `F1`, `F2`, `G1`, `Q1` and `S1` are `UNMEASURED`. The release page, written before this
+test, still lists the clean-Mac and `RC4 -> RC5` checks as `UNMEASURED`.

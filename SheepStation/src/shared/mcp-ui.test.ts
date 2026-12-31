@@ -49,6 +49,7 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
   it("renders separate screen-content vs UI-observation consent prompts and all four decisions", () => {
     expect(MCP_CONSENT_CAPABILITY_LABELS.observe_ui).toBe("Observe UI structure");
     expect(MCP_CONSENT_CAPABILITY_LABELS.share_screen).toBe("Share screen content");
+    expect(MCP_CONSENT_CAPABILITY_LABELS.run_scripts).toBe("Run AppleScript in Mac OS 9");
 
     const prompt: PendingConsentPrompt = {
       requestId: "consent-1",
@@ -76,6 +77,12 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(reading).toContain('data-consent-decision="deny_session"');
     expect(reading).toContain('data-consent-decision="allow_session"');
     expect(reading).not.toContain("allow_always");
+
+    const scripting = renderConsentPromptBody({ ...prompt, capability: "run_scripts", sessionOnly: true });
+    expect(scripting).toContain("Run AppleScript in Mac OS 9");
+    expect(scripting).toContain('data-consent-decision="deny_session"');
+    expect(scripting).toContain('data-consent-decision="allow_session"');
+    expect(scripting).not.toContain("allow_always");
   });
 
   it("renders accessible active-control banner for active and paused leases", () => {
@@ -157,7 +164,7 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
             lastUsedAtUtc: null,
             grants: [
               { vmId: "mac-922", vmName: "Mac OS 9.2.2", sessionOnly: false, capabilities: ["observe_ui"] },
-              { vmId: "mac-922", vmName: "Mac OS 9.2.2", sessionOnly: true, capabilities: ["read_files"] },
+              { vmId: "mac-922", vmName: "Mac OS 9.2.2", sessionOnly: true, capabilities: ["read_files", "run_scripts"] },
             ],
           },
         ],
@@ -195,7 +202,9 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(html).toContain("<span>Mac OS 9.2.2: Observe UI structure</span>");
     // A session permission can be seen and withdrawn too.
     expect(html).toContain("<span>Mac OS 9.2.2: Read files in Mac OS 9 (until the Mac stops)</span>");
+    expect(html).toContain("<span>Mac OS 9.2.2: Run AppleScript in Mac OS 9 (until the Mac stops)</span>");
     expect(html).toMatch(/data-action="mcp-revoke-grant"[^>]*data-capability="read_files"/);
+    expect(html).toMatch(/data-action="mcp-revoke-grant"[^>]*data-capability="run_scripts"/);
     ctx.mcp!.clients[0].grants = [];
     expect(renderAppSettings(ctx)).toContain("No permissions");
   });

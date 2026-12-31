@@ -72,6 +72,8 @@ pub struct CatalogItem {
     pub file_type: [u8; 4],
     pub file_creator: [u8; 4],
     pub fd_flags: u16,
+    /// Locked in the Finder's Get Info window. Mac OS keeps this outside the Finder flags.
+    pub locked: bool,
     pub data_fork: Option<ForkFact>,
     pub resource_fork: Option<ForkFact>,
     pub record_span: BTreeRecordSpan,
@@ -682,7 +684,9 @@ impl HfsPlusVolume {
             let mut file_type = [0u8; 4];
             let mut file_creator = [0u8; 4];
             let mut fd_flags = 0u16;
+            let mut locked = false;
             let (data_fork, resource_fork) = if record_type == 2 {
+                locked = be16(rec, value_at + 2)? & 1 != 0; // kHFSFileLockedMask
                 file_type.copy_from_slice(&rec[value_at + 48..value_at + 52]);
                 file_creator.copy_from_slice(&rec[value_at + 52..value_at + 56]);
                 fd_flags = be16(rec, value_at + 56)?;
@@ -715,6 +719,7 @@ impl HfsPlusVolume {
                 file_type,
                 file_creator,
                 fd_flags,
+                locked,
                 data_fork,
                 resource_fork,
                 record_span: span,

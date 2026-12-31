@@ -2246,8 +2246,10 @@ UPGRADE_DISC_ATTRIBUTION = (
 )
 UPGRADE_WALLPAPER_PURPLE_NAME = "SheepStation 9.3"
 UPGRADE_WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
+UPGRADE_ABOUT_OS93_NAME = "About SheepStation OS 9.3"
 UPGRADE_ALLOWED_SYSTEM_FOLDER_INSTALL_PATHS = frozenset({
     "/system folder/startupscreen",
+    f"/system folder/apple menu items/{UPGRADE_ABOUT_OS93_NAME.lower()}",
     f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_PURPLE_NAME.lower()}",
     f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_CLASSIC_NAME.lower()}",
 })
@@ -2507,6 +2509,8 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
         expected_ss_rf_sha = hashlib.sha256(expected_ss_rf).hexdigest()
         expected_purple_df = bud.encode_desktop_picture_jpeg(REPO_ROOT / bud.DEFAULT_PURPLE_TILE_REL)
         expected_classic_df = bud.encode_desktop_picture_jpeg(REPO_ROOT / bud.DEFAULT_CLASSIC_TILE_REL)
+        expected_gt_ver = int(bud.load_guest_tools_hook()["disc_version"])
+        expected_about_df = bud.build_about_os93_text(expected_gt_ver)
     except Exception as exc:
         return problems + [f"Cannot compute expected StartupScreen or wallpaper payloads: {exc}"]
 
@@ -2604,6 +2608,26 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
                 if "\n" in rm_text or "\u2014" in rm_text or "Apple" in rm_text:
                     problems.append("Upgrade Disc Read Me violates MacRoman CR / no-em-dash / zero-Apple-trademark rule")
         empty_sha = hashlib.sha256(b"").hexdigest()
+        about_dst = f"/System Folder/Apple Menu Items/{UPGRADE_ABOUT_OS93_NAME}"
+        about_src = f"/{UPGRADE_ABOUT_OS93_NAME}"
+        about = by_dst.get(about_dst)
+        if about is None:
+            problems.append(f"Upgrade Disc os_upgrade missing {about_dst}")
+        else:
+            if (
+                about.get("source_path") != about_src
+                or about.get("data_fork_bytes") != len(expected_about_df)
+                or about.get("data_fork_sha256") != hashlib.sha256(expected_about_df).hexdigest()
+                or about.get("resource_fork_bytes") != 0
+                or about.get("resource_fork_sha256") != empty_sha
+                or about.get("finder_metadata") != {"file_type": "TEXT", "creator": "ttxt", "fd_flags": 0}
+            ):
+                problems.append(f"Upgrade Disc {about_dst} differs from deterministic About text")
+            about_rec = by_path.get((UPGRADE_ABOUT_OS93_NAME,))
+            if about_rec is not None:
+                about_text = vol.read_fork(about_rec).decode("mac_roman", "replace")
+                if "\n" in about_text or "\u2014" in about_text or "Apple" in about_text:
+                    problems.append("Upgrade Disc About item violates MacRoman CR / no-em-dash / zero-Apple-trademark rule")
         for wp_name, expected_wp in (
             (UPGRADE_WALLPAPER_PURPLE_NAME, expected_purple_df),
             (UPGRADE_WALLPAPER_CLASSIC_NAME, expected_classic_df),

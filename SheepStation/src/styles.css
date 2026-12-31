@@ -3606,6 +3606,9 @@ body .vm-row__badge--os93,
   margin: 0;
   color: var(--ss-text-muted);
 }
+.upgrade-wizard__card .modal-panel__error {
+  color: var(--ss-danger);
+}
 .upgrade-wizard__card ul {
   margin: 0;
   padding-left: 18px;

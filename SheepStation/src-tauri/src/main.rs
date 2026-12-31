@@ -155,6 +155,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::optical::insert_guest_tools,
             commands::optical::set_guest_tools_prompt_dismissed,
             commands::upgrade_disc::get_upgrade_disc_status,
+            commands::upgrade_disc::preview_bundled_os93_upgrade,
             commands::upgrade_disc::install_bundled_os93_upgrade,
             commands::upgrade_disc::remove_upgrade_package,
             commands::volumes::get_writable_volumes,

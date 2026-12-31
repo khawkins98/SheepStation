@@ -26,11 +26,11 @@ ASSET_PNG = REPO_ROOT / "SheepStation" / "assets" / "os93-beta1-startup-screen.p
 
 
 class StartupScreenPictTests(unittest.TestCase):
-    def test_asset_png_exists_and_is_640x480_clean(self) -> None:
+    def test_asset_png_exists_and_is_384x320_clean(self) -> None:
         self.assertTrue(ASSET_PNG.is_file(), f"missing asset {ASSET_PNG}")
         with Image.open(ASSET_PNG) as im:
             self.assertEqual(im.format, "PNG")
-            self.assertEqual(im.size, (640, 480))
+            self.assertEqual(im.size, (384, 320))
             self.assertIn(im.mode, ("RGB", "RGBA"))
             self.assertEqual(list(im.info.keys()), [])
 
@@ -75,20 +75,20 @@ class StartupScreenPictTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from(">H", pict_bytes, len(pict_bytes) - 2)[0], 0x00FF)
 
         w, h, decoded_rgba = ssp.decode_pict_v2(pict_bytes)
-        self.assertEqual((w, h), (640, 480))
+        self.assertEqual((w, h), (384, 320))
         _, _, expected_rgba = ssp.load_image_rgba(ASSET_PNG)
         self.assertEqual(decoded_rgba, expected_rgba)
 
     def test_load_image_rgba_strips_non_opaque_alpha_without_resize(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ss-pict-alpha-") as tmp:
             img_path = Path(tmp) / "semi.png"
-            im = Image.new("RGBA", (640, 480), (12, 34, 56, 128))
+            im = Image.new("RGBA", (384, 320), (12, 34, 56, 128))
             im.save(img_path)
             w, h, rgba = ssp.load_image_rgba(img_path, allow_resize=False)
-            self.assertEqual((w, h), (640, 480))
-            self.assertEqual(len(rgba), 640 * 480 * 4)
+            self.assertEqual((w, h), (384, 320))
+            self.assertEqual(len(rgba), 384 * 320 * 4)
             # Every alpha byte must be normalized to 0xFF.
-            self.assertEqual(rgba[3::4], b"\xff" * (640 * 480))
+            self.assertEqual(rgba[3::4], b"\xff" * (384 * 320))
 
     def test_odd_pixdata_is_word_aligned_before_end_of_picture(self) -> None:
         # Case A (1-byte scanline length prefix): 2x1 solid color compresses to 8 bytes + 1 byte len = 9 bytes (odd)
@@ -163,7 +163,7 @@ class StartupScreenPictTests(unittest.TestCase):
             df, rf = ssp.build_startup_screen_forks(small, allow_resize=True)
             self.assertEqual(df, b"")
             _, pict = hfs.parse_resource_fork(rf)[("PICT", 0)]
-            self.assertEqual(ssp.decode_pict_v2(pict)[:2], (640, 480))
+            self.assertEqual(ssp.decode_pict_v2(pict)[:2], (384, 320))
 
 
 if __name__ == "__main__":

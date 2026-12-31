@@ -10,7 +10,7 @@ Guest Tools, updates and UnClassic can compete for the ATA slave. Hybrid and Web
 
 | Current Delivery Track | Format & Location | Current Role | Current Friction |
 |---|---|---|---|
-| **SheepStation Guest Tools (`v14`)** | 4 MiB APM-wrapped HFS CD (`make-guest-tools-disc.py`, `guest-tools.json`) | 17 manifest components, 16 with a wizard mode, including `Hibernate`/`Pointer`/`Webcam` `INIT`s, `SheepStation Dock`, `Settings`, `Agent`, `PDF Printer`, `SheepSSL CA`, `Time Zone`, `Hosted OpenGL` | Action-oriented wizard (`kMaxWizardItems = 16`); no dependency graph, no atomic uninstall/rollback, no host-verified receipts |
+| **SheepStation Guest Tools (disc 17 in rc.5)** | 4 MiB APM-wrapped HFS CD (`make-guest-tools-disc.py`, `guest-tools.json`) | 17 manifest components, 16 with a wizard mode, including `Hibernate`/`Pointer`/`Webcam` `INIT`s, `SheepStation Dock`, `Settings`, `Agent`, `PDF Printer`, `SheepSSL CA`, `Time Zone`, `Hosted OpenGL` | Action-oriented wizard (`kMaxWizardItems = 16`); no dependency graph, no atomic uninstall/rollback, no host-verified receipts |
 | **Sheep Updates / SheepPkg / Sheep Depot** | 8 MiB APM+HFS `Sheep Updates.dsk` & read-only `Sheep Depot` (`SOFTWARE-UPDATE.md`, `STATION-DISK.md`) | Receipt-verified install, upgrade, and rollback for Sheep Apps (`SheepMonitor`, `SheepDisk`, `SheepShell`) | Lives in a separate private Apps repo; wrapper checks 4 hardcoded filenames; separate disc swap from Guest Tools |
 | **UnClassic** | 32 MiB writable APM+HFS `UnClassic.dsk` (`make-apps-disk.py`) + Debian 13 runtime bundle | `UnclassicApp.bin` + `Software Center` running ARM64 Linux Flatpak apps in Mac windows | Locks device 1 against CDs, Guest Tools, and Exchange disks while active; snapshots disabled; single-VM limit |
 | **Hybrid `1.0`/`1.1` & Host WebView** | Host-enabled `0xfe67` lanes (`HOST-SERVICE-ARCHITECTURE.md`) + external `.APPL` packages | Sandboxed Wasm compute (`[SHEEP-HYBRID]`, `'ShHM'`/`SHSG` v1) and `WKWebView` (`[SHEEP-WEBVIEW]`) | No in-guest runtime installer/updater, no in-repo Hybrid SDK, snapshots blocked once active |
@@ -22,7 +22,7 @@ The release model consolidates delivery around one unified, host-signed **SheepS
 - **Detects the guest's current OS or SheepStation OS version** (`9.2.2`, `9.3`, and schema-ready for `9.5` and `9.6`).
 - **Offers forward-only OS upgrades** from any earlier supported version to a newer upgrade version. In-place OS downgrades are **refused**; the installer directs users to Clone/Duplicate instead (paired with the host **"Clone & Upgrade to OS 9.3..."** action that keeps an existing 9.2.2 Mac untouched as a backup).
 - **Provides clean hooks and catalog structure** for Guest Tools installation alongside OS upgrade payloads and native Rust apps.
-- **Ships OS 9.3 Beta 1 carrying `SheepBatchImage`**, with **Guest Tools v14 pinned untouched for Beta 1** (full Guest Integrations consolidation follows after Beta 1).
+- **Ships OS 9.3 Beta 1 carrying `SheepBatchImage`**, with **Guest Tools 17 staged as a separate disc** (full Guest Integrations consolidation follows after Beta 1).
 
 Start with one signed immutable image. **VERIFIED source** in `SheepStation/core/src/guest_tools.rs` (host inputs from line 551, catalog patching from 813) shows why a release signature cannot simply cover a template that is personalized later. Keep the CA and time zone outside the signed image, with separate, consented provisioning. Treat run-once actions separately from installable payloads.
 
@@ -38,7 +38,7 @@ SheepStation Upgrade Disc (APM-wrapped HFS CD, temporary .Disk transport under s
 │   ├── SheepEnforcer                [9.3, Spike 1 deferred behind #329] (SetApplLimit-4096 + host shadow guard)
 │   ├── Memory Advisor              [read-only, no allocation hooks]
 │   └── SheepOS Native & WindowSrv   [9.5 research, Spike 4 required]
-├── Guest Integrations/              (Clean Guest Tools catalog hooks; Guest Tools v14 pinned untouched for Beta 1)
+├── Guest Integrations/              (Clean Guest Tools catalog hooks; Guest Tools 17 is a separate disc in Beta 1)
 │   ├── SheepStation Hibernate
 │   ├── SheepStation Pointer
 │   ├── SheepStation Webcam (VDIG)
@@ -81,8 +81,8 @@ Building on [`docs/dev/SOFTWARE-UPDATE.md`](../../dev/SOFTWARE-UPDATE.md), red-t
 **OS 9.3 Beta 1 default (release-pinned SHA-256).**
 For Beta 1, Upgrade Discs ship pinned by exact catalog, image, and fork SHA-256
 digests inside each SheepStation release (`verify_and_pin_pinned_upgrade_disc`,
-zero private keys required), matching the lightweight model used for Guest Tools
-v14. The detached ECDSA P-256 signing and persistent trust-store path below
+zero private keys required), matching the lightweight model used for Guest
+Tools. The detached ECDSA P-256 signing and persistent trust-store path below
 remains available as an **optional** mode if standalone out-of-band Upgrade Discs
 are ever published independently of SheepStation releases.
 
@@ -103,7 +103,7 @@ approvals and updater keys. Supervisor integration remains **UNMEASURED**.
 
 - **Manifest Metadata:** Stable `package_id`, semantic `version`, `min_os_version` (`9.2.2`), OS release detection and forward-only upgrade catalog fields (`9.2.2`, `9.3`, schema-ready for `9.5` and `9.6`), `requires_profile` (`faithful` or `enhanced`), `requires_host_caps`, dependency list, restart mode (`none` | `batch_single` | `immediate`), and separate data/resource fork SHA-256 digests (`SheepPkg` v2 landed on `main` in `#330` with `package_admission.rs`, `sheeppkg_v2.rs`, and `package_install.rs`).
 - **Recoverable installation and forward-only OS policy.** Verify a signed manifest binding the complete image digest, package metadata and both forks. Validate the exact immutable bytes presented to the guest, closing any path replacement window. Enforce forward-only OS release upgrades (`9.2.2` to `9.3`, schema-ready for `9.5` and `9.6`): refuse in-place OS downgrades and point users to Clone/Duplicate (using **"Clone & Upgrade to OS 9.3..."** so existing 9.2.2 Macs stay untouched as a backup) instead. Package approval grants no runtime capabilities.
-- **Guest Tools catalog hooks and Beta 1 scope.** Provide clean catalog hooks for Guest Tools installation alongside OS upgrade payloads and native Rust apps while keeping **Guest Tools v14 pinned untouched for OS 9.3 Beta 1**, which ships carrying **`SheepBatchImage`**.
+- **Guest Tools catalog hooks and Beta 1 scope.** Provide clean catalog hooks for Guest Tools installation alongside OS upgrade payloads and native Rust apps while keeping **Guest Tools 17 a separate disc for OS 9.3 Beta 1**, which ships carrying **`SheepBatchImage`**.
 - **Recovery boundary.** Start on a stopped, clean private clone with an independently retained original. Stage beside the destination, validate both forks and Finder metadata, journal each rename, then publish. Recover interrupted transitions idempotently. Refuse collisions, ambiguous ownership, stale receipts and modified targets. A guest receipt cannot authorize host writes. A rollback of an individual app package or disk checkpoint discards later changes, so require a separate explicit choice and preserve the newer disk; never support in-place OS downgrades. Never pair an older RAM snapshot with a changed disk. Existing snapshot blockers remain in force.
 - **Stock Apple System File Boundary:** Original Apple system files (`System`, `Finder`, `Mac OS ROM`) are **never modified in place** on disk. Side-by-side opt-in replacements (such as `OpenGLLibrary` or `Software Update`) follow the verified side-by-side backup/restore protocol in [`SOFTWARE-UPDATE.md`](../../dev/SOFTWARE-UPDATE.md).
 
@@ -172,7 +172,8 @@ The local fixture build runs rustc on the host and Retro68 in
 a container. For two-machine reproducibility, record the same OS, architecture,
 host triple, compiler and LLVM versions, target digest, path remapping and
 resolved container image. Compare executable hashes separately from wrapper
-timestamps. Cross-platform parity remains **UNMEASURED**. Use the same
+timestamps. A Linux host gives a different executable hash with identical machine
+code (**VERIFIED**): Cargo puts the host platform into one crate ID, which reaches symbol names. Use the same
 qualified converter for the release install after the SheepCount trial.
 
 **Existing and future tooling.** Reuse the [Apps Hybrid SDK](https://github.com/khawkins98/SheepStation-Apps/blob/main/docs/SDK-QUICKSTART.md)
