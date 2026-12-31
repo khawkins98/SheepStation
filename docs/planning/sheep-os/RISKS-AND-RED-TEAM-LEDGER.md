@@ -4,7 +4,7 @@
 > **Publication scope** Short revision IDs identify the original research checkouts. Local research commits, fixture sources, experimental patches and receipt files are outside this branch. Sections 6 to 8 report the observations and their limits.
 > **Parent:** [`README.md`](README.md)
 
-Sections 1 and 1b preserve the earlier proposals as history (SUSPECTED unless independently verified below). Sections 2 through 8 and the release pages govern new work, and the later section wins where they differ. Spike 2 has passed its full gate. No other mandatory spike has.
+Sections 1 and 1b preserve the earlier proposals as history (SUSPECTED unless independently verified below). Sections 2 through 7 and the release pages govern new work, and the later section wins where they differ. Section 8's verdicts are recommendations unless a row says the maintainer decided it. They do not override the release pages. Spike 2 has passed its full gate. No other mandatory spike has.
 
 ---
 
@@ -497,7 +497,7 @@ Keep period apps in Blue.
 
 ## 8. Third review: spike wave of 31 December 2026
 
-Ten bounded reviews and prototypes at `f91d700cb`, each with its own worktree and evidence folder.
+Ten bounded reviews and prototypes at `f91d700cb`, each with its own evidence folder.
 Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews them.
 
 ### Verdicts
@@ -507,13 +507,13 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
 | Does 9.3 Beta 1 contain a choice we cannot undo later? | **No format blocks a later release.** One bug was fixed before the tag: copies of an upgraded Mac refused to start ([#403](https://github.com/khawkins98/SheepStation/pull/403)). |
 | Can a 9.3 Mac move to 9.5? | **Not today.** Three host checks refuse it, and an installed app cannot be updated. All of it is app code, so a later app release can fix it. |
 | Do contained modules survive every listed mistake? | **Yes, with our added stack check.** Without it, runaway recursion loses the worker silently. |
-| Is 9.5 one release? | **Split it.** See the proposed scope in [9.5 §1](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#1-confronting-the-copland-paradox-and-the-carbon-reality-check). |
-| Which app should show contained modules? | **NativePhoto, Add Layer.** SheepEdit Replace All is limited to 24 KB and takes under 1 ms on the host, so nobody would notice the gain. |
+| Is 9.5 one release? | **Split it.** Decided by the maintainer on 31 December 2026. See the scope in [9.5 §1](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#1-confronting-the-copland-paradox-and-the-carbon-reality-check). |
+| Which app should show contained modules? | **NativePhoto, Add Layer.** Decided by the maintainer on 31 December 2026. SheepEdit Replace All is limited to 24 KB and takes under 1 ms on the host. |
 | Can media decoding run in a sandboxed helper? | **Yes, with named exceptions.** The guest side is the harder half. |
 | Is the dual-G4 track worth continuing? | **Yes, reordered.** Turn-taking is smaller than planned. Real concurrency waits for a program that benefits. |
 | Does one Mac keep working while another hangs? | **Yes, in one complete run.** Repeat it through the app before claiming it. |
-| Is `SheepNet` needed for 9.6? | **Defer.** It has no caller yet, and its address filter protects nothing while ordinary NAT is open. |
-| Does the rebuild gate need a second Mac? | **No.** A GitHub-hosted Mac rebuilt `SheepBatchImage` and matched both recorded hashes (**VERIFIED**). |
+| Is `SheepNet` needed for 9.6? | **Defer until an app needs it.** Decided by the maintainer on 31 December 2026. It has no caller yet, and its address filter protects only its own callers while ordinary NAT is open. Try MIT-licensed macTLS in SheepKit first. |
+| Does the rebuild gate need a second Mac? | **Proposed: no.** Awaiting a maintainer decision. A GitHub-hosted Mac compiled the Rust half of `SheepBatchImage`, a hosted Linux runner linked it, and both recorded hashes matched (**VERIFIED**). |
 
 ### Upgrade and copies
 
@@ -522,26 +522,26 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
   check compared the owner of the install journal before asking whether the journal was finished. No guest was booted.
 - **VERIFIED, source.** Beta 1 cannot install 9.3 final, because an equal version is refused. An
   edited or labelled Read Me stops a whole upgrade. A restored disk backup shows as 9.2.2 and a restored snapshot can show as 9.3, whatever is on the disk.
-- "Reversible" covers an interrupted install only. It does not cover changing your mind after a month
-  of new documents. Say so before an upgrade starts.
+- The OS upgrade can be undone only while an install is interrupted. Optional apps can be removed later.
+  Say so before an upgrade starts.
 - `faithful` and `enhanced` are stored values. Do not add a third value or give `enhanced` a new
   meaning without a schema change that an older app refuses cleanly.
 
 ### Contained modules in the guest
 
-**VERIFIED** on `v02.28`, stock 9.2.2, one CPU, virtual memory running (Gestalt, last boot of each build).
+**VERIFIED** on `v02.28`, the 9.2.2 reference disk with added apps, one CPU, virtual memory running (Gestalt, last boot of each build).
 C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/SheepStation-Apps/pull/61).
 
-| Case | Build with our stack check, six boots | Stock w2c2, three boots |
+| Case | Build with our stack check, six boots | Stock w2c2 (recursion: three boots; other rows: one boot) |
 |---|---|---|
 | Invalid loads, stores, copies, indirect calls, division, conversions and `unreachable` | Every case trapped, guards intact | Same |
 | Valid boundary accesses, growth to and past the limit | Correct | Same |
 | Runaway recursion | Trapped at 49 KB of a 64 KB stack | **The worker never reported back** |
-| 1,000 mixed traps and stops | No failures, free memory unchanged | Not reached |
+| 1,000 mixed cycles: 600 cooperative stops, 200 of them with a request unanswered, and 400 traps | No failures, free memory unchanged | Not reached |
 
 - The app kept receiving events during an endless loop. Visible drawing is **UNMEASURED**.
-- By instruction count, loop work costs 35% less than stock, because the bounds checks were also narrowed.
-  Code made of tiny calls costs about three times as much. Check only functions that can recurse, then recount.
+- By instruction count, an image-filter loop costs 35% less than stock and a short loop 10% less, because the bounds
+  checks were also narrowed. Code made of tiny calls costs about three times as much. Check only functions that can recurse, then recount.
 - `memory.grow` must not allocate inside a worker. Reserve the memory before the job starts.
 - 1,000 *forced* terminations with requests outstanding, Rust modules and AltiVec are **UNMEASURED**.
 
@@ -551,8 +551,8 @@ C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/Sh
   user-file or network access. The existing Hybrid (Lane A) worker profile refuses them, so media
   needs its own profile with a few named service exceptions. 1,200 damaged files produced no crash
   and no hang. That is a smoke test, not a security campaign.
-- Apple's own decoder service parses H.264 video, so our profile does not contain a decoder bug
-  there. Force software decoding, which keeps the data away from the hardware driver.
+- Apple's service decodes H.264 picture data. Our helper still splits the stream and parses its parameter
+  sets, so either can fail, and our profile does not contain a bug in Apple's service. Force software decoding, which keeps the data away from the hardware driver.
 - **SUSPECTED.** An `'imdc'` component alone mishandles ordinary H.264 files, because separate decode
   and display order arrived with QuickTime 7. macOS 26.2 is **UNMEASURED**.
 - Prior art already in the [lineage ledger](../../UPSTREAM-LINEAGE-SYNC.md) plays H.264 inside
@@ -564,14 +564,15 @@ C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/Sh
   typed, saved and shut down cleanly. A's disk did not change in that time, B's file has the right text and
   forks, and both disks started again. At least one earlier failure came from the harness's own
   checks. The app, native NVRAM, repeatability and hangs with interrupts on are **UNMEASURED**, so G96-1 stays open.
-- **VERIFIED.** A hung Mac uses one full processor core until someone stops it. The guest tick count keeps
+- **VERIFIED.** A Mac hung with interrupts off uses one full core at 100% CPU speed, and 0.30 of one at the 25% setting, until
+  someone stops it. The guest tick count keeps
   rising in a hung Mac, so it is not proof of life.
-- **VERIFIED, source.** The engine opens a hard-disk image without a lock (`dev_ata.cpp`). Only the launchers
-  stop two Macs from writing to one disk.
+- **VERIFIED, source.** The engine opens a hard-disk image without a lock (`dev_ata.cpp`). Only the app's
+  storage lease stops two Macs from writing to one disk. A lock in the engine is a draft in [#402](https://github.com/khawkins98/SheepStation/pull/402).
 - **VERIFIED, source.** A Spare Mac refuses every host file path found except inserting a disc.
   Nothing brings a file back out. The 9.6 document exchange therefore needs a new, narrow
   way in and out before a Spare Mac can be the starting point.
-- **VERIFIED, source.** All Macs share one host clipboard, and `BootEpoch` restarts at 1 in each process.
+- **VERIFIED, source.** Macs with clipboard sharing on share one host clipboard, and `BootEpoch` restarts at 1 in each process.
 - **VERIFIED, source.** `configure.ac` picks the shared-folder code by testing for Carbon. A future
   SDK without Carbon would silently switch how resource forks are stored. Make that a build error.
 
@@ -580,18 +581,20 @@ C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/Sh
 - **VERIFIED in seven two-CPU boots, absent in four controls.** Before it releases CPU 1, the stock driver
   fills the mailbox at 0x80 and 0x84, sets two interprocessor interrupt vectors and CPU 1's interrupt priority,
   and installs its own code at 0x100. Our OpenPIC drops those three interrupt writes.
-- **VERIFIED.** CPU 0 then waits with interrupts off for up to about one guest second, reading nothing CPU 1
-  could answer, and restores low memory. CPU 1 must run inside that window, so a turn switch
+- **VERIFIED.** CPU 0 then waits with interrupts off for 0.16 to 1.08 guest seconds, polling 0xF2800000, and
+  restores low memory. That CPU 1 cannot answer there is **SUSPECTED**: Linux documents this address as the
+  second CPU's start-address register on older dual Macs. If CPU 1 must run inside that window, a turn switch
   that needs an interrupt is too late. What counts as success stays unknown until CPU 1 runs.
-- **Spike 5, code half, VERIFIED offline in a scratch build.** Moving the translation tables behind the register
-  pointer adds no instructions to the 12 affected golden entries, and the opcode suite still scores 1520 of 1520.
+- **Spike 5, first part, VERIFIED offline in a scratch build.** The load/store tables and fetch memo moved behind the
+  register pointer. The fetch epoch and the slow-path cache did not. The move adds no instructions to the 12 affected golden entries, and the opcode suite still scores 1520 of 1520.
   Two other `test-jit` targets fail until they are updated: the golden code file and `ea-wrap`. Speed and a guest boot are **UNMEASURED**, so the spike has not passed.
 - **VERIFIED offline.** A two-CPU build must not boot yet. Compiled `lwarx` never writes the value that the
   interpreter's `stwcx.` compares, so a mixed pair fails even with one CPU running.
 - Four public kernels start a second G4 at physical address 0x100. None documents the state
   Apple's firmware leaves behind, so any invented value must be labelled.
-- **Public reports, not reproduced here.** Patched QEMU starts Mac OS 9 on two CPUs and then freezes.
-  Agree in advance how much effort a freeze gets.
+- **Public reports, not reproduced here.** In 2025 qemu-ppc list posts ([1](https://lists.nongnu.org/archive/html/qemu-ppc/2025-02/msg00456.html),
+  [2](https://lists.nongnu.org/archive/html/qemu-ppc/2025-03/msg00370.html), [3](https://lists.nongnu.org/archive/html/qemu-ppc/2025-03/msg00695.html)), patched QEMU finished a DV
+  encode in 31 s on two CPUs against 57 s on one, but other programs froze. Agree in advance how much effort a freeze gets.
 - **VERIFIED, source.** `sync` and `eieio` emit no host instruction. That is correct on one host
   thread and wrong on two. Idle sleeps would stop both guest CPUs.
 - **VERIFIED, source.** A Hybrid app can already use up to four host workers. Dual G4 is for unmodified

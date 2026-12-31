@@ -16,10 +16,10 @@ census cannot establish runtime coverage for callbacks or plug-ins.
 Build new apps as a small Classic UI plus contained modules (§2.0). Test recovery
 on a single CPU. SMP and native page isolation are independent research tracks.
 
-**Proposed scope, awaiting a maintainer decision.** [The third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026) recommends three
-separate pieces: a small 9.3 follow-up that makes upgrading, app updates and going back work; 9.5 as
-one photo editor with contained modules on one CPU (gates G95-3 and G95-3b); and dual G4 on its own
-schedule. The native API, authenticated calls and page isolation below would then leave 9.5.
+**Scope decided by the maintainer on 31 December 2026**, following [the third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026). Three
+separate pieces: a small 9.3 follow-up, numbered 9.3.1 or 9.4 (not chosen yet), that makes upgrading, app updates and going back work; 9.5 as
+NativePhoto with contained modules on one CPU (gates G95-3 and G95-3b); and dual G4 on its own
+schedule. The native API, authenticated calls and page isolation below leave 9.5.
 
 ## 2. Core pillars
 
@@ -196,7 +196,7 @@ as in [G93-7](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md#5-qualification-order).
 | **G95-1: Faithful Non-Regression** | Full `make e2e` + `[READY-WORK]` / `ri_instructions` on `faithful` profile after segment-clear / `PDID` TLB integration | 0 regressions; zero measurable `faithful` performance penalty |
 | **G95-2 Isolation** | Run §2.1 separately for each proposed path | All positive and negative controls observed, including fault type and continued sibling work. No inheritance of a pass between paths. |
 | **G95-3: Preemptive Fairness** | A contained module loops forever while its app animates and Finder handles the mouse. Control with the same loop on the application thread. | Host frame capture shows animation and Finder responding, and the control freezes. The [first in-guest receipt](RISKS-AND-RED-TEAM-LEDGER.md#spike-a-modern-languages-and-containment-in-the-guest) covers events only. |
-| **G95-3b: Containment** | Test invalid loads, stores, indirect calls, divide by zero, stack and growth limits, and 1,000 cancellations including import-free loops and outstanding service requests. Include valid boundary accesses and a deliberate change inside an owned guard buffer. | Observe each expected trap or limit result. Detect the guard control. Require intact guards on all other runs, matching task completions, no outstanding resources or partial outputs, responsive UI and correct retry. **Partial.** [Cancellation, one wild store and the guard control](RISKS-AND-RED-TEAM-LEDGER.md#follow-up-boot-stalls-resolved-and-modules-cancelled) passed. The [third review](RISKS-AND-RED-TEAM-LEDGER.md#contained-modules-in-the-guest) adds every listed trap, the stack and growth limits, valid boundaries and 1,000 mixed stops with some requests outstanding. Visible UI, a real app and clean quit remain. |
+| **G95-3b: Containment** | Test invalid loads, stores, indirect calls, divide by zero, stack and growth limits, and 1,000 cancellations including import-free loops and outstanding service requests. Include valid boundary accesses and a deliberate change inside an owned guard buffer. | Observe each expected trap or limit result. Detect the guard control. Require intact guards on all other runs, matching task completions, no outstanding resources or partial outputs, responsive UI and correct retry. **Partial.** [Cancellation, one wild store and the guard control](RISKS-AND-RED-TEAM-LEDGER.md#follow-up-boot-stalls-resolved-and-modules-cancelled) passed. The [third review](RISKS-AND-RED-TEAM-LEDGER.md#contained-modules-in-the-guest) adds every listed trap, the stack and growth limits, valid boundaries and 1,000 mixed cycles: 600 cooperative stops, 200 of them with a request unanswered, and 400 traps. The 1,000 cancellations this gate asks for remain. Visible UI, a real app and clean quit remain. |
 | **G95-4 Hypercall** | Wrong domain, stale token, 68k bridge, faithful PPC and legitimate owner | Reject without side effects, preserve faithful exception state per §2.3 and accept only the authorized control. |
 | **G95-5: Conformance Differential** | Run Retro68 `SheepOS Native` conformance suite on stock 9.2.2 + `CarbonLib 1.6` vs. 9.5 `SheepOS Native` | Pixel/return-code parity across all implemented APIs |
 
@@ -332,7 +332,7 @@ storage. Keep faithful at one CPU. Never patch the reported count.
 
 2. **9.3 to 9.5, two CPUs on one host thread.** Keep two complete register sets
    and per-CPU interrupt state. [The third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026)
-   found that this step does not need per-CPU translation tables: keep one engine object, swap
+   proposes, from reading the code (**SUSPECTED**), that this step needs no per-CPU translation tables: keep one engine object, swap
    the register set at `check_spcflags()` when nesting depth is 1, and empty the translation caches at
    every swap. Work in this order: a register-swap test with no guest, the second OpenPIC bank and
    IPIs, then a kill test that starts CPU 1 and checks whether the unmodified driver carries on.
@@ -351,7 +351,7 @@ storage. Keep faithful at one CPU. Never patch the reported count.
    and a time-sliced control with two tasks. Neither may score as parallel.
    Keep the preview opt-in and refuse unsupported suspend or restore before
    any disk changes. It need not wait for protected address spaces.
-4. **9.6 support target.** Qualify VM pressure, device I/O, audio, input,
+4. **Support.** Qualify VM pressure, device I/O, audio, input,
    Restart, shutdown and synchronized suspend/resume. Preserve or explicitly
    reject incompatible CPU topology before restore. Require reproducible
    benefit on a new app and an unmodified MP-aware workload. Publish results

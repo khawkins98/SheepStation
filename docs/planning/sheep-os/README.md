@@ -26,8 +26,6 @@ flowchart TD
     Lab --> Turns["Two guest CPUs<br/>taking turns"]
     Turns --> Preview["Two guest CPUs<br/>running concurrently"]
     Preview --> Support["Qualify real applications<br/>and machine lifecycle"]
-    Preview -.->|Optional preview| R95
-    Support -.->|Support target| R96
     classDef release fill:#def5ec,stroke:#16735b,color:#123d32,stroke-width:2px
     classDef cpu fill:#e4edff,stroke:#4167a8,color:#1e355e
     class R93,R95,R96 release
@@ -86,7 +84,8 @@ meet at release qualification. Neither waits for Core99.
 tracks [Apps #47, native builds](https://github.com/khawkins98/SheepStation-Apps/issues/47),
 [Apps #48, SheepKit bindings](https://github.com/khawkins98/SheepStation-Apps/issues/48)
 and [Apps #49, batch conversion (`SheepBatchImage`)](https://github.com/khawkins98/SheepStation-Apps/issues/49).
-Rebuild on the maintainer's Mac and on a hosted runner of the same declared host platform, and
+Rebuild on the maintainer's Mac and on a second machine of the same declared host platform (a hosted
+runner is [proposed](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md), not decided), and
 qualify the [pinned build](UNIFIED-PACKAGE-AND-ECOSYSTEM.md#5-guest-sdk-ownership-and-handoff)
 on a single stock guest CPU for **OS 9.3 Beta 1**.
 
@@ -98,8 +97,8 @@ Keep the [scratch result](RISKS-AND-RED-TEAM-LEDGER.md#follow-up-boot-stalls-res
 behind a separate lab opt-in. Preserve both ordinary profiles. Stop if the
 stock-driver path requires a guest patch or forged result. **Spike 1 (`G93-3`, guard
 diagnostics) is deferred behind `#329`** so it does not compete for `kpx_cpu/` or
-MMU hot paths; **Spike 2 (`G93-4`)** and **Spike 3 (`G93-5`)** remain active research
-tracks.
+MMU hot paths. **Spike 2 (`G93-4`)** has passed. **Spike 3 (`G93-5`)** remains an active research
+track.
 
 **C. Installation, Clone & Upgrade, and isolation.** [Signed install and recovery #330](https://github.com/khawkins98/SheepStation/issues/330)
 (`SheepPkg v2` with `#328` capability admission) landed on `main` using SheepCount as its trial payload,
@@ -114,8 +113,9 @@ with **`SheepBatchImage`** after G93-7 for **OS 9.3 Beta 1**, with Guest Tools 1
 | Horizon | Next useful outcome | Conditions for expanding scope |
 |---|---|---|
 | 9.3 | New apps from a modern SDK, installs that survive interruption, better hang reporting and a Spare Mac preview. | Ship on one CPU. Run CPU step 1 independently. |
-| 9.5 | Recover from tested module traps and cancel runaway work. Opt-in dual G4 preview. | Containment ships without SMP. The preview needs real concurrent guest execution. |
-| 9.6 | Target supported two-CPU configurations and a qualified app list. Offer separate Classic desktops for independent legacy apps. | Require device, storage, lifecycle and workload evidence. Defer more CPUs until two are reliable. |
+| 9.5 | Recover from tested module traps and cancel runaway work, shown in NativePhoto. | Containment ships on one CPU. Dual G4 has its own schedule. |
+| 9.6 | Offer separate Classic desktops for independent legacy apps. | Require storage, lifecycle and workload evidence. |
+| Dual G4, no release number | Two CPUs taking turns, then a preview, then supported configurations with a qualified app list. | The concurrent preview is not scheduled until a named period program uses both CPUs. Defer more CPUs until two are reliable. |
 
 ### When applications can use a second processor
 
@@ -127,8 +127,8 @@ filters, QuickTime components and ColorSync import MP services. CPU 1 execution
 and speedups for any application remain **UNMEASURED**. Follow the
 [four steps](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#42-guest-smp-milestones):
 one CPU with the real driver, two CPUs taking turns, two running at once, then
-support. Target the first two steps before 9.5, the preview in 9.5 and support
-in 9.6. If a step slips, ship on one CPU. Ordinary single-threaded code stays
+support. The concurrent preview is not scheduled until a named period program uses both CPUs.
+Every release ships on one CPU until support is qualified. Ordinary single-threaded code stays
 serial.
 
 <details>
@@ -156,8 +156,8 @@ flowchart LR
     Tau --> C1
     C1 --> Layout["Preserve register layout"]
     Layout --> C2["Two CPUs taking turns"]
-    C2 -.->|"Spike 5"| SMP["9.5 dual G4 preview"]
-    SMP -.-> Support["9.6 dual G4 support"]
+    C2 -.->|"Spike 5"| SMP["Dual G4 preview, not scheduled"]
+    SMP -.-> Support["Dual G4 support"]
     Mod -.->|"Spike 4, only if needed"| Native["Native page-table isolation"]
 ```
 
