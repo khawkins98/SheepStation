@@ -605,9 +605,13 @@ def test_open_files_and_failed_looks_also_count_as_a_guest(monkeypatch, tmp_path
     disk = tmp_path / "system.dsk"
     disk.write_bytes(b"x")
     if shutil.which("lsof"):
-        assert two.guests_left(tmp_path) == []
+        # Another test in this pytest worker may have left a helper running (multiprocessing's resource
+        # tracker does), so only processes that were already there are allowed, and no open file.
+        before = two.guests_left(tmp_path)
+        assert [sign for sign in before if " still runs: " not in sign] == []
         with disk.open("rb"):
-            assert two.guests_left(tmp_path) == [f"process {two.os.getpid()} has a file in the work folder open"]
+            assert [sign for sign in two.guests_left(tmp_path) if sign not in before] == [
+                f"process {two.os.getpid()} has a file in the work folder open"]
     monkeypatch.setenv("PATH", "/nonexistent")
     assert [sign.split(":")[0] for sign in two.guests_left(tmp_path)] == [
         "could not list processes", "could not list open files"]
