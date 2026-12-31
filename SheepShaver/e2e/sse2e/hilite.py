@@ -391,10 +391,17 @@ class HighlightPopup:
 
 
 def _tab_control(front: uidump.Window) -> uidump.Rect | None:
+    # Appearance has six user-pane containers sharing one rect (min=0, max=0) inside an outer
+    # 1..6 tab control (#72, exposed once #371 raised kMaxWindowItems from 64 to 255). Match
+    # only the user-pane containers so measured offsets stay anchored to the content pane and
+    # unexpected multi-pane layouts still fail closed.
     rects = {
         (it.rect.left, it.rect.top, it.rect.right, it.rect.bottom)
         for it in front.items
         if it.type == "control"
+        and it.live is not None
+        and it.live.min == 0
+        and it.live.max == 0
         and it.rect.right - it.rect.left >= TAB_MIN_SIZE[0]
         and it.rect.bottom - it.rect.top >= TAB_MIN_SIZE[1]
     }
