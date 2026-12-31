@@ -504,7 +504,7 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
 
 | Question | Verdict |
 |---|---|
-| Does 9.3 Beta 1 contain a choice we cannot undo later? | **No format blocks a later release.** One bug should be fixed before the tag: a copy of an upgraded Mac refuses to start (below). |
+| Does 9.3 Beta 1 contain a choice we cannot undo later? | **No format blocks a later release.** One bug was fixed before the tag: copies of an upgraded Mac refused to start ([#403](https://github.com/khawkins98/SheepStation/pull/403)). |
 | Can a 9.3 Mac move to 9.5? | **Not today.** Three host checks refuse it, and an installed app cannot be updated. All of it is app code, so a later app release can fix it. |
 | Do contained modules survive every listed mistake? | **Yes, with our added stack check.** Without it, runaway recursion loses the worker silently. |
 | Is 9.5 one release? | **Split it.** See the proposed scope in [9.5 §1](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#1-confronting-the-copland-paradox-and-the-carbon-reality-check). |
@@ -517,11 +517,11 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
 
 ### Upgrade and copies
 
-- **VERIFIED, host tests.** Duplicate, Spare Mac and disk-backup restore of a Mac upgraded to 9.3
-  carry the source Mac's install journal. The start check compares the owner before it checks
-  whether the journal is finished, so the copy refuses to start. The original is unaffected.
+- **Fixed in [#403](https://github.com/khawkins98/SheepStation/pull/403), VERIFIED on synthetic disks.** A Duplicate or
+  Spare Mac of a Mac upgraded to 9.3 refused to start, and so did the Mac itself after a disk-backup restore. The start
+  check compared the owner of the install journal before asking whether the journal was finished. No guest was booted.
 - **VERIFIED, source.** Beta 1 cannot install 9.3 final, because an equal version is refused. An
-  edited or labelled Read Me stops a whole upgrade. Restoring an older disk leaves records that say 9.3.
+  edited or labelled Read Me stops a whole upgrade. A restored disk backup shows as 9.2.2 and a restored snapshot can show as 9.3, whatever is on the disk.
 - "Reversible" covers an interrupted install only. It does not cover changing your mind after a month
   of new documents. Say so before an upgrade starts.
 - `faithful` and `enhanced` are stored values. Do not add a third value or give `enhanced` a new
