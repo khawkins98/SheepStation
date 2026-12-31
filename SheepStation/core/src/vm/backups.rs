@@ -315,8 +315,7 @@ pub(super) fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<Str
     // Finish or roll back an interrupted package install, so the pre-restore backup holds one
     // complete state. If that is impossible, restoring is the way out, so carry on: the journal
     // is dropped below, once the disk it describes has been replaced.
-    let packages_settled =
-        crate::package_install::recover_owned(&vms[index], &vm_dir_for(id)).is_ok();
+    let settled = crate::package_install::recover_owned(&vms[index], &vm_dir_for(id));
     let _rollback = create_disk_backup_with_reason(id, true, "pre-restore")?;
     let disks_dir = vm_dir_for(id).join("disks");
     fs::create_dir_all(&disks_dir)
@@ -376,15 +375,11 @@ pub(super) fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<Str
     }
     // The restore is committed from here on, so package bookkeeping cannot fail it. Receipts
     // that could not be matched to the restored disk are checked again before anything uses them.
-    let package_note = (|| -> Result<(), String> {
-        if !packages_settled {
-            crate::package_install::drop_unfinished_journal(&vm_dir_for(id))?;
-        }
-        crate::installed_state::reconcile(&vms[index], &vm_dir_for(id)).map(|_| ())
-    })()
-    .err()
-    .map(|detail| format!("\nThe apps on the restored disk were not checked: {detail}"))
-    .unwrap_or_default();
+    let package_note =
+        crate::package_install::follow_replaced_disk(&vms[index], &vm_dir_for(id), &settled)
+            .err()
+            .map(|detail| format!("\nThe apps on the restored disk were not checked: {detail}"))
+            .unwrap_or_default();
     if !prior_cleanup.as_ref().is_some_and(|w| w.unchanged()) {
         return Ok(format!(
             "Restored backup {}. Prior disk identity changed; named contents remain at {}.{package_note}",

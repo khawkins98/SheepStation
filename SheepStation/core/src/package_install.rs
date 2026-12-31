@@ -1245,6 +1245,20 @@ pub(crate) fn drop_unfinished_journal(vm_dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Call after another complete disk took the place of this Mac's disk, with the result of the
+/// [`recover_owned`] that ran before. A journal that could not be settled described the replaced
+/// disk, so it is dropped, and the receipts are then checked against the new one.
+pub(crate) fn follow_replaced_disk(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    settled: &Result<(), String>,
+) -> Result<(), String> {
+    if settled.is_err() {
+        drop_unfinished_journal(vm_dir)?;
+    }
+    installed_state::reconcile(profile, vm_dir).map(|_| ())
+}
+
 /// Supervisor pre-launch hook: recover any interrupted SheepPkg v2 transaction under the
 /// bundle's storage lease before guest launch, then make the receipts match the disk that is
 /// about to start. A disk whose files cannot be checked still starts: the receipts stay as they
@@ -1864,6 +1878,31 @@ mod tests {
             assert_eq!(sha256_file_stream(&orig_disk).unwrap(), orig_sha);
         });
         crate::manifest_store::test_fork_control_complete();
+    }
+
+    /// Only what the source Mac owns becomes the copy's. A receipt that some third Mac left in
+    /// the bundle says nothing about either disk.
+    #[test]
+    fn copied_bundle_takes_over_only_the_source_macs_receipts() {
+        let dir = crate::test_support::TempDir::new("ss-pkg-rebind");
+        for (package_id, owner) in [("org.test.mine", "source"), ("org.test.other", "third")] {
+            let receipt = PackageInstalledReceipt {
+                schema: SHEEPPKG_V2_RECEIPT_SCHEMA,
+                vm_id: owner.into(),
+                disk_name: "system.dsk".into(),
+                package_id: package_id.into(),
+                version: "1.0.0".into(),
+                key_id: "k".into(),
+                image_sha256: "0".repeat(64),
+                installed_at: "0".into(),
+                payloads: vec![],
+            };
+            publish_receipt(dir.path(), &receipt, "test").unwrap();
+        }
+        rebind_copied_bundle(dir.path(), "source", "copy").unwrap();
+        let owner = |id: &str| load_installed_receipt(dir.path(), id).unwrap().unwrap().vm_id;
+        assert_eq!(owner("org.test.mine"), "copy");
+        assert_eq!(owner("org.test.other"), "third");
     }
 
     #[test]

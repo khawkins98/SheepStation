@@ -1765,6 +1765,94 @@ pub(crate) mod tests {
         });
     }
 
+    /// A restored disk is named after its backup, so restoring the same backup twice gives two
+    /// different disks one name. A receipt that only names its disk would then look right.
+    #[test]
+    fn restoring_the_same_backup_again_does_not_bring_the_upgrade_back() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-restore-names");
+        vm::test_with_library_root(root.path(), || {
+            let id = "renamed-mac";
+            let disc = load_test_bundle(&root.path().join("disc"));
+            make_enhanced_mac(id);
+            let (first, second) = (back_up(id), back_up(id));
+            restore(id, &first);
+            let name = disk_of(id);
+            install_disc(id, &disc).unwrap();
+            assert_upgraded(id, &disc);
+            restore(id, &second);
+            assert_stock(id, &disc);
+            restore(id, &first);
+            assert_eq!(disk_of(id), name, "the name was not used again");
+            assert_stock(id, &disc);
+            start_check(id).unwrap();
+            install_disc(id, &disc).unwrap();
+            assert_upgraded(id, &disc);
+        });
+    }
+
+    #[test]
+    fn copies_of_a_mac_restored_to_before_the_upgrade_can_upgrade() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-restore-copy");
+        vm::test_with_library_root(root.path(), || {
+            let id = "restored-source";
+            let disc = load_test_bundle(&root.path().join("disc"));
+            make_enhanced_mac(id);
+            let backup = back_up(id);
+            install_disc(id, &disc).unwrap();
+            restore(id, &backup);
+            let copy = vm::duplicate_profile(id, "Copy").unwrap().id;
+            assert_stock(&copy, &disc);
+            install_disc(&copy, &disc).unwrap();
+            start_check(&copy).unwrap();
+            assert_upgraded(&copy, &disc);
+            assert_stock(id, &disc);
+        });
+    }
+
+    /// "Revert to before last New Classic session" puts the old disk back under the same name.
+    #[test]
+    fn new_classic_revert_goes_back_to_before_the_upgrade() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-newclassic");
+        vm::test_with_library_root(root.path(), || {
+            let disc = load_test_bundle(&root.path().join("disc"));
+            let copy = |from: &Path, to: &Path| std::fs::copy(from, to).map(|_| ());
+            let stages = UNFINISHED_INSTALLS.iter().map(|(stage, _)| Some(*stage));
+            for (n, stage) in stages.chain([None]).enumerate() {
+                let id = &format!("newclassic-mac-{n}");
+                let profile = make_enhanced_mac(id);
+                vm::take_newclassic_snapshot_with(&profile, copy).unwrap();
+                match stage {
+                    Some(stage) => stop_install_at(id, &disc, stage),
+                    None => install_disc(id, &disc).unwrap(),
+                }
+                vm::revert_newclassic_snapshot(id).unwrap();
+                start_check(id).unwrap_or_else(|e| panic!("{stage:?}: {e}"));
+                assert_stock(id, &disc);
+                install_disc(id, &disc).unwrap();
+                assert_upgraded(id, &disc);
+            }
+        });
+    }
+
+    /// The journal cannot be settled, because something else wrote to the disk after the stop.
+    #[test]
+    fn new_classic_revert_frees_a_mac_whose_disk_is_unknown() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-newclassic-unknown");
+        vm::test_with_library_root(root.path(), || {
+            let id = "newclassic-unknown-mac";
+            let disc = load_test_bundle(&root.path().join("disc"));
+            let profile = make_enhanced_mac(id);
+            let copy = |from: &Path, to: &Path| std::fs::copy(from, to).map(|_| ());
+            vm::take_newclassic_snapshot_with(&profile, copy).unwrap();
+            stop_install_at(id, &disc, "commit-rename");
+            add_user_file(id, "/Applications (Mac OS 9)/Written Later");
+            assert!(start_check(id).is_err());
+            vm::revert_newclassic_snapshot(id).unwrap();
+            start_check(id).unwrap();
+            assert_stock(id, &disc);
+        });
+    }
+
     /// A snapshot restore puts older bytes back under the same disk name, so ownership fields
     /// alone cannot show that the receipts are out of date.
     #[test]
@@ -2074,9 +2162,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn duplicate_after_interrupted_install_copies_one_complete_state() {
+    fn copy_after_interrupted_install_has_one_complete_state() {
+        let duplicate = |source: &str| vm::duplicate_profile(source, "Copy").unwrap().id;
+        let spare = |source: &str| vm::create_spare_mac_profile(source, None).unwrap().id;
         // Interrupted just before, and just after, the staged disk replaces the real one.
-        for stage in ["commit-rename", "commit-dir-sync"] {
+        for (stage, make_copy) in [
+            ("commit-rename", &duplicate as &dyn Fn(&str) -> String),
+            ("commit-dir-sync", &duplicate),
+            ("commit-rename", &spare),
+            ("commit-dir-sync", &spare),
+        ] {
             let root = crate::test_support::TempDir::new("ss-upgrade-interrupted-copy");
             vm::test_with_library_root(root.path(), || {
                 let source = "interrupted-source";
@@ -2087,7 +2182,9 @@ pub(crate) mod tests {
                 package_install::set_install_fault(None);
                 assert!(interrupted.unwrap_err().contains(stage));
 
-                let copy = vm::duplicate_profile(source, "Copy").unwrap().id;
+                let copy = make_copy(source);
+                let journal = package_install::journal_path(&vm::vm_dir_for(&copy));
+                assert!(!journal.exists(), "the copy has the source Mac's journal");
                 for id in [source, copy.as_str()] {
                     start_check(id).unwrap_or_else(|e| panic!("{stage} {id}: {e}"));
                     assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_3_BETA_1), "{stage} {id}");

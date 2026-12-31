@@ -3076,8 +3076,18 @@ pub fn revert_newclassic_snapshot(id: &str) -> Result<VmProfile, String> {
     let outcome = (|| {
         let profile = get_profile(id)?;
         let disk = owned_newworld_disk(&profile)?;
-        crate::newclassic_snapshot::revert(&disk, &vm_dir_for(id))?;
+        let vm_dir = vm_dir_for(id);
+        // The snapshot comes back under the same disk name, so finish or undo an interrupted
+        // package install first. Afterwards nothing could tell its journal belongs to the old disk.
+        let settled = crate::package_install::recover_owned(&profile, &vm_dir);
+        crate::newclassic_snapshot::revert(&disk, &vm_dir)?;
         update_metadata(id, |vm| vm.newclassic_snapshot = None)?;
+        if let Err(detail) =
+            crate::package_install::follow_replaced_disk(&profile, &vm_dir, &settled)
+        {
+            // The disk is back, and the next start and every package change check it again.
+            eprintln!("[siliconsheep] package receipts not checked after a revert: {detail}");
+        }
         get_profile(id)
     })();
     finish_local_storage(owner, outcome)
