@@ -38,7 +38,9 @@ class TestSeamlessLiveToggleContracts(unittest.TestCase):
         self.assertIn('void ns_macosx_seamless_status_item_set(', utils_h)
 
         # Toolbar must detach before removing borders and re-attach only when titled.
-        self.assertIn('SSToolbarSeamlessId', utils_mm)
+        # Seamless Mode stays in the View menu bar, not as an accidental SDL3 toolbar button.
+        self.assertNotIn('SSToolbarSeamlessId', utils_mm)
+        self.assertIn('_seamlessMenuItem', utils_mm)
         self.assertIn('SSSeamlessStatusBarController', utils_mm)
         self.assertIn('SSSeamlessDotView', utils_mm)
         self.assertIn('[_window setToolbar:nil]', utils_mm)
