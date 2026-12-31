@@ -24,6 +24,7 @@
 #include <time.h>
 #include <fcntl.h>    // file backend: open
 #include <unistd.h>   // file backend: pread/pwrite/close/lseek
+#include <sys/file.h> // file backend: flock, one writer per image
 #include <errno.h>    // #2524 host-read-fail receipt
 
 // ---------------------------------------------------------------------------
@@ -2891,16 +2892,48 @@ static int file_write_sectors(void *opaque, uint64_t lba, uint32_t count, const 
  * why, and the bridges for booting plain HFS volumes / auto-detecting + booting ISOs
  * live in docs/newworld-boot/BOOT-MEDIA-FORMATS.md (and the boot-device selection in
  * docs/newworld-boot/GETSTARTUPDEVICE-BOOTPATH.md). */
+/* Take the one-writer lock on an image opened read-write. False means another open holds it.
+ *
+ * WHY: two guests writing one HFS+ image corrupt it, and nothing else in the engine stops a
+ * second launch on the same file. flock(2) is what the app's own image checks use, and it sees
+ * the O_EXLOCK/O_SHLOCK opens of Sys_open and hdiutil, so all of them refuse each other.
+ *
+ * The lock belongs to the open file description and ends with its last descriptor. O_CLOEXEC at
+ * the open keeps helper programs from inheriting one, so the disk is free again as soon as the
+ * emulator is gone, however it ended. AtaBackendCloseFile only closes. An explicit LOCK_UN there
+ * would let a forked child that runs exit handlers release the parent's lock.
+ *
+ * Bounds: the lock is advisory. A plain open(), `cp` or `cp -c` is not stopped, and snapshots
+ * depend on that. Only LOCK_NB contention refuses. Any other failure means the volume cannot
+ * lock, and the image then opens unprotected, as it always did. */
+static bool lock_writable_image(int fd, const char *path)
+{
+	int rc;
+	do rc = flock(fd, LOCK_EX | LOCK_NB); while (rc != 0 && errno == EINTR);
+	if (rc == 0) return true;
+	if (errno == EWOULDBLOCK) {
+		fprintf(stderr, "[ATA] IN-USE: cannot open disk image '%s' for writing: another Mac or "
+		        "program already has it open. Shut down the other Mac, or eject the image in the "
+		        "Finder, then start this Mac again.\n", path);
+		return false;
+	}
+	fprintf(stderr, "[ATA] NOTE: the volume holding '%s' does not support file locks (errno=%d); "
+	        "nothing stops a second Mac from opening this image\n", path, errno);
+	return true;
+}
+
 int AtaBackendOpenFile(const char *path, AtaBackend *out)
 {
 	if (!path || !out) return -1;
 	int ro = 0;
-	int fd = open(path, O_RDWR);
+	int fd = open(path, O_RDWR | O_CLOEXEC);
 	if (fd < 0) {
-		fd = open(path, O_RDONLY);   // fall back to read-only
+		fd = open(path, O_RDONLY | O_CLOEXEC);   // fall back to read-only
 		if (fd < 0) return -1;
 		ro = 1;
 	}
+	// Readers take no lock: several may share an image, and one may sit beside a writer.
+	if (!ro && !lock_writable_image(fd, path)) { close(fd); return ATA_BACKEND_IN_USE; }
 	off_t size = lseek(fd, 0, SEEK_END);
 	/* ATA exposes complete 512-byte sectors only.  Refusing an empty or
 	 * truncated host file avoids advertising a phantom device which IDENTIFYs

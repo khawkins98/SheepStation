@@ -407,8 +407,10 @@ public:
 	bool ResumeRestoredRuntime();
 	void StopRuntime();
 
-	bool OpenAtaBackend(const char *path);
-	bool OpenAtaSlaveBackend(const char *path);
+	/* *in_use (optional) is set when the open failed only because another open holds the
+	 * image, so the caller can stop instead of booting with an empty drive. */
+	bool OpenAtaBackend(const char *path, bool *in_use = NULL);
+	bool OpenAtaSlaveBackend(const char *path, bool *in_use = NULL);
 	bool OpenSharedAtapiBackend(const char *path);
 	bool OpenSharedAtapiZipBackend(const char *path, bool writable);
 	bool OpenStandaloneAtapiBackend(const char *path);

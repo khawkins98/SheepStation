@@ -45,6 +45,7 @@ TESTS += test_disk_prime_boundary test_disk_prime_transaction
 TESTS += test_host_subpage_alias
 TESTS += test_ns_time_mode
 TESTS += test_ns_cpu_model
+TESTS += test_ata_image_lock
 TESTS += test_ns_term_route test_ns_sigpipe
 TESTS += test_mmio_bus_release
 TESTS += test_ns_term_dump_drain
@@ -227,6 +228,7 @@ test: test-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-
 	./test_dev_ata_dbdma_bridge
 	./test_dev_atapi_dma
 	./test_dev_ata_disk_dma
+	./test_ata_image_lock
 	NS_USB_HID_16BIT=1 ./test_dev_usb_ohci
 	NS_USB_HID_16BIT=0 ./test_dev_usb_ohci
 	./test_usb_mass_storage
@@ -836,6 +838,10 @@ test_ati_scanout: tests/test_ati_scanout.cpp ../include/ati_scanout.h
 # without a boot. NOT wired into the boot-device decision (that is T0-2).
 test_dev_ata: tests/test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp machine_profile.cpp ../include/dev_ata.h ../include/dev_atapi.h
 	$(call link_with_deps,,tests/test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp machine_profile.cpp)
+
+# One writer per ATA image: second writer refused; readers, lock-less volumes and helpers kept working.
+test_ata_image_lock: tests/test_ata_image_lock.cpp dev_ata.cpp dev_atapi.cpp machine_profile.cpp ../include/dev_ata.h
+	$(call link_with_deps,,tests/test_ata_image_lock.cpp dev_ata.cpp dev_atapi.cpp machine_profile.cpp)
 
 test_dev_atapi: tests/test_dev_atapi.cpp dev_atapi.cpp machine_profile.cpp ../include/dev_atapi.h
 	$(call link_with_deps,,tests/test_dev_atapi.cpp dev_atapi.cpp machine_profile.cpp)

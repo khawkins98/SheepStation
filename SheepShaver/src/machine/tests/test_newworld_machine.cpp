@@ -1589,6 +1589,35 @@ int main()
 		bm.StopStorage();
 		unlink(ata_path);
 	}
+	// One writer per ATA image. The machine must say WHY an open failed, so boot can stop instead
+	// of continuing with an empty drive. Guest Restart (ResetStorage) must keep the lock: there
+	// is no moment in which another Mac could take the disk.
+	{
+		char pri[] = "/tmp/test_nwm_lock_pri_XXXXXX";
+		char slv[] = "/tmp/test_nwm_lock_slv_XXXXXX";
+		make_image(pri, 8 * ATA_SECTOR_SIZE);
+		make_image(slv, 8 * ATA_SECTOR_SIZE);
+		NewWorldMachine first, second;
+		bool in_use = true;
+		assert(first.OpenAtaBackend(pri, &in_use) && !in_use);
+		assert(first.OpenAtaSlaveBackend(slv, &in_use) && !in_use);
+		assert(!second.OpenAtaBackend(pri, &in_use) && in_use);
+		assert(!second.OpenAtaSlaveBackend(slv, &in_use) && in_use);
+		assert(!second.AtaBackendInfo().open && !second.AtaSlaveBackendInfo().open);
+		assert(!second.OpenAtaBackend("/nonexistent/disk.dsk", &in_use) && !in_use);
+		NewWorldStorageConfig sc = {};
+		sc.ata_enabled = true;
+		assert(first.ConfigureStorage(sc));
+		first.ResetStorage();
+		assert(!second.OpenAtaBackend(pri, &in_use) && in_use);
+		// One Mac given the same file as both drives would write it through two drivers.
+		first.StopStorage();
+		assert(second.OpenAtaBackend(pri, &in_use) && !in_use);
+		assert(!second.OpenAtaSlaveBackend(pri, &in_use) && in_use);
+		second.StopStorage();
+		unlink(pri);
+		unlink(slv);
+	}
 	// #3360: ResetStorage() must flush per-generation [ATA] stats (including
 	// removable slave eject receipts) before AtaReset() wipes ata_, stay silent
 	// when no ATA activity occurred, and still re-attach the configured
