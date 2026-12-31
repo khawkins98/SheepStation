@@ -306,7 +306,20 @@ static inline Boolean gt_find_by_catalog_search(short vRefNum, OSType creator, F
     return false;
 }
 
-/* Locate an APPL with `creator` across mounted volumes (Desktop DB first, then catalog search). */
+/* Ejected, but still on the desktop. Any further call on such a disk makes Mac OS ask for it, and
+ * that alert stops the whole Mac. The File Manager clears the drive number and keeps it in
+ * ioVDRefNum, where a driver number (below zero) was before. Network/server volumes (such as
+ * 'ip' / AppleShare) may have no drive either, so for foreign file systems (ioVFSID != 0) both
+ * ioVDrvInfo == 0 and ioVDRefNum > 0 must hold. Local File Manager disks (ioVFSID == 0) always
+ * have a drive when mounted. */
+static inline Boolean gt_is_ejected(const HParamBlockRec *pb)
+{
+    return pb->volumeParam.ioVDrvInfo == 0 &&
+           (pb->volumeParam.ioVDRefNum > 0 || pb->volumeParam.ioVFSID == 0);
+}
+
+/* Locate an APPL with `creator` across mounted volumes (Desktop DB first, then catalog search),
+ * skipping ejected volumes so Mac OS does not prompt to reinsert them (#392). */
 static inline Boolean gt_find_app(OSType creator, FSSpec *out)
 {
     short pass, index;
@@ -319,6 +332,7 @@ static inline Boolean gt_find_app(OSType creator, FSSpec *out)
             vp.volumeParam.ioNamePtr = vname;
             vp.volumeParam.ioVolIndex = index;
             if (PBHGetVInfoSync(&vp) != noErr) break;
+            if (gt_is_ejected(&vp)) continue;
             if (pass == 0 ? gt_find_in_desktop_db(vp.volumeParam.ioVRefNum, creator, out)
                           : gt_find_by_catalog_search(vp.volumeParam.ioVRefNum, creator, out))
                 return true;
