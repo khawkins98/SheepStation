@@ -128,8 +128,8 @@ def check_plan(source: Path, macs: Sequence[MacPlan]) -> dict[str, Any]:
     """Refuse a launch in which any guest shares a writable image or a control path.
 
     Compares inodes as well as names: a hard link or symlink is the same writable file under
-    another name, and the emulator opens the ATA image without a file lock, so nothing below this
-    check would stop two guests from writing one volume.
+    another name. The emulator refuses a second writer too, but only on the ATA image and only
+    after the launch. This check stops the whole pairing before anything boots.
     """
     if len(macs) < 2:
         raise IsolationRefused("a two-Mac plan needs two Macs")
