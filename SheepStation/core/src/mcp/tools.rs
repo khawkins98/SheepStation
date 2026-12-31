@@ -433,6 +433,12 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::ReadFiles),
             requires_vm_id: true,
         }),
+        "agent_get_script_dictionary" => Some(ToolMeta {
+            name: "agent_get_script_dictionary",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::ReadFiles),
+            requires_vm_id: true,
+        }),
         #[cfg(feature = "mcp-dev-tools")]
         "mcp_dev_read_memory" => Some(ToolMeta {
             name: "mcp_dev_read_memory",
@@ -593,6 +599,7 @@ fn returns_guest_content(tool: &str) -> bool {
             | "agent_activate"
             | "agent_list_finder_windows"
             | "agent_read"
+            | "agent_get_script_dictionary"
     )
 }
 
@@ -974,6 +981,19 @@ pub fn list_tools_payload() -> Value {
                 "required": ["vm_id", "path"]
             }
         }),
+        json!({
+            "name": "agent_get_script_dictionary",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Read an application's or scripting addition's static AppleScript dictionary ('aete' and 'scsz' resources) from its resource fork through the Guest Agent without launching it. path is a full Mac OS path such as 'Macintosh HD:Applications:SimpleText' or 'Macintosh HD:System Folder:Finder'. When dynamic_terminology is true ('scsz' bit 0x8000), the application computes or augments its dictionary at runtime, so the static 'aete' may be incomplete. Shared Folders, file servers and non-Mac disks are refused.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "path": { "type": "string" }
+                },
+                "required": ["vm_id", "path"],
+                "additionalProperties": false
+            }
+        }),
     ];
 
     #[cfg(feature = "mcp-dev-tools")]
@@ -1129,13 +1149,15 @@ pub fn dispatch_tool_call(
             // client no more than `list_macs` does.
             if meta.name == "agent_read" {
                 build_agent_read_request(arguments)?;
+            } else if meta.name == "agent_get_script_dictionary" {
+                validate_agent_script_dictionary_args(arguments)?;
             }
             // No tool can start a Mac, and all of these need a running one. Permission given now
             // "until the Mac stops" would also carry into its next run.
             if !summary.running {
                 return Err(ToolError::stale("stale-session", "Mac is not running"));
             }
-            if meta.name == "agent_read" {
+            if matches!(meta.name, "agent_read" | "agent_get_script_dictionary") {
                 check_agent_armed(&summary)?;
             }
             for &cap in &capabilities {
@@ -2829,6 +2851,59 @@ fn execute_mac_tool(
                 "result": contents,
             }))))
         }
+        "agent_get_script_dictionary" => {
+            let path = validate_agent_script_dictionary_args(arguments)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let fetched = fetch_resource_fork_for_dictionary(
+                &services.backend,
+                session,
+                vm_id,
+                &path,
+                &may_act,
+            )?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let report = crate::mcp::aete::decode_resource_fork_dictionaries(&fetched.bytes)
+                .map_err(|e| {
+                    ToolError::new(
+                        MCP_ERR_AGENT,
+                        "invalid-dictionary",
+                        format!("Could not decode script dictionary resource: {e}"),
+                    )
+                    .with_agent_outcome("refused", None)
+                })?;
+            let mut note = report.note;
+            if fetched.alias && !report.has_aete {
+                note = Some(
+                    "This file is a Mac OS alias (aliases are not followed); pass the target application's path instead."
+                        .to_string(),
+                );
+            }
+            let mut result = json!({
+                "path": path,
+                "fork_bytes": fetched.bytes.len(),
+                "has_aete": report.has_aete,
+                "dynamic_terminology": report.dynamic_terminology,
+                "dictionaries": report.dictionaries,
+            });
+            if let Some(modified) = fetched.modified {
+                result["modified"] = modified;
+            }
+            if fetched.alias {
+                result["alias"] = json!(true);
+            }
+            if let Some(note) = note {
+                result["note"] = json!(note);
+            }
+            // Dictionary text and identifiers come from guest resources; pass them unscrubbed.
+            Ok(text_tool_result(&mark_guest_content(json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "trust": "guest-cooperative",
+                "cooperative_only": true,
+                "result": result,
+            }))))
+        }
         #[cfg(feature = "mcp-dev-tools")]
         "mcp_dev_read_memory" => {
             let addr = require_u32(arguments, "addr")?;
@@ -2988,14 +3063,40 @@ fn guest_path(path: &str) -> Result<String, String> {
     }
 }
 
-fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, ToolError> {
-    // A misspelt offset would read from the start again. The name may be private, so leave it out.
-    let known = ["vm_id", "path", "fork", "offset", "limit", "encoding"];
-    if arguments.as_object().is_some_and(|args| args.keys().any(|key| !known.contains(&key.as_str()))) {
-        return Err(ToolError::invalid_params(
-            "Unknown argument; agent_read takes vm_id, path, fork, offset, limit and encoding",
-        ));
+const MAX_SCRIPT_DICTIONARY_FORK_BYTES: usize = 4 * 1024 * 1024;
+const SCRIPT_DICTIONARY_PAGE_LIMIT: u32 = 65_536;
+/// Bridge token bucket: `NS_GA_RPC_BUCKET_CAP = 4`, `NS_GA_RPC_BUCKET_REFILL_MS = 500`.
+const SCRIPT_DICTIONARY_BURST_PAGES: usize = 4;
+const SCRIPT_DICTIONARY_PACE_WAIT: Duration = Duration::from_millis(520);
+const SCRIPT_DICTIONARY_PACE_SLICE: Duration = Duration::from_millis(50);
+const SCRIPT_DICTIONARY_RATE_LIMIT_RETRIES: usize = 4;
+
+fn wait_for_agent_token_refill(
+    total: Duration,
+    may_act: &dyn Fn() -> Result<(), ToolError>,
+) -> Result<(), ToolError> {
+    let deadline = Instant::now() + total;
+    loop {
+        may_act()?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        thread::sleep(remaining.min(SCRIPT_DICTIONARY_PACE_SLICE));
     }
+}
+
+fn is_rate_limited_err(err: &ToolError) -> bool {
+    err.reason == "rate-limited" || (err.reason == "refused" && err.message == "rate-limited")
+}
+
+struct FetchedResourceFork {
+    bytes: Vec<u8>,
+    modified: Option<Value>,
+    alias: bool,
+}
+
+fn validate_agent_read_path(arguments: &Value) -> Result<String, ToolError> {
     // Not trimmed: a Mac file name may begin or end with a space.
     let path = arguments.get("path").and_then(Value::as_str)
         .ok_or_else(|| ToolError::invalid_params("Parameter 'path' must be a string"))?;
@@ -3006,7 +3107,184 @@ fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, Tool
             "Parameter 'path' must be a full Mac OS path that starts with the disk name, such as 'Macintosh HD:Folder:File', of at most 255 characters. Names with control characters, such as 'Icon\\r', cannot be read",
         ));
     }
-    let path = &guest_path(path).map_err(ToolError::invalid_params)?;
+    guest_path(path).map_err(ToolError::invalid_params)
+}
+
+fn validate_agent_script_dictionary_args(arguments: &Value) -> Result<String, ToolError> {
+    let known = ["vm_id", "path"];
+    if arguments
+        .as_object()
+        .is_some_and(|args| args.keys().any(|key| !known.contains(&key.as_str())))
+    {
+        return Err(ToolError::invalid_params(
+            "Unknown argument; agent_get_script_dictionary takes vm_id and path",
+        ));
+    }
+    validate_agent_read_path(arguments)
+}
+
+fn fetch_resource_fork_for_dictionary(
+    backend: &Arc<dyn McpBackend>,
+    session: &ClientSessionState,
+    vm_id: &str,
+    path: &str,
+    may_act: &dyn Fn() -> Result<(), ToolError>,
+) -> Result<FetchedResourceFork, ToolError> {
+    let mut offset: u32 = 0;
+    let mut fork = Vec::new();
+    let mut expected_modified: Option<Option<Value>> = None;
+    let mut is_alias = false;
+    let mut page_idx: usize = 0;
+
+    loop {
+        if page_idx >= SCRIPT_DICTIONARY_BURST_PAGES {
+            wait_for_agent_token_refill(SCRIPT_DICTIONARY_PACE_WAIT, may_act)?;
+        }
+
+        let mut retries: usize = 0;
+        let page = loop {
+            may_act()?;
+            let req = GuestAgentRequest::read(
+                path,
+                true,
+                offset,
+                Some(SCRIPT_DICTIONARY_PAGE_LIMIT),
+                true,
+            )
+            .with_timeout_ms(AGENT_READ_TIMEOUT_MS);
+            match agent_request_while_allowed(backend, vm_id, req, may_act)
+                .and_then(map_agent_read_reply)
+            {
+                Ok(page) => break page,
+                Err(err)
+                    if is_rate_limited_err(&err) && retries < SCRIPT_DICTIONARY_RATE_LIMIT_RETRIES =>
+                {
+                    retries += 1;
+                    wait_for_agent_token_refill(SCRIPT_DICTIONARY_PACE_WAIT, may_act)?;
+                }
+                Err(err) => {
+                    invalidate_if_over(session, vm_id, &err);
+                    return Err(err);
+                }
+            }
+        };
+
+        let kind = page.get("kind").and_then(Value::as_str);
+        if kind == Some("folder") {
+            return Err(ToolError::new(
+                MCP_ERR_AGENT,
+                "not-a-file",
+                "Script dictionaries can only be read from files, not folders",
+            )
+            .with_agent_outcome("refused", None));
+        }
+        if kind != Some("file") {
+            return Err(ToolError::internal("The engine sent an invalid file reply"));
+        }
+
+        let page_modified = page.get("modified").cloned();
+        match &expected_modified {
+            None => expected_modified = Some(page_modified),
+            Some(first) if first != &page_modified => {
+                return Err(ToolError::new(
+                    MCP_ERR_AGENT,
+                    "changed",
+                    "The file changed while its resource fork was being read; start again",
+                )
+                .with_agent_outcome("guest-error", Some(-47)));
+            }
+            Some(_) => {}
+        }
+
+        if offset == 0 {
+            is_alias = page.get("alias").and_then(Value::as_bool).unwrap_or(false);
+        }
+
+        if let Some(total) = page.get("total").and_then(Value::as_u64) {
+            if total > MAX_SCRIPT_DICTIONARY_FORK_BYTES as u64 {
+                return Err(ToolError::new(
+                    MCP_ERR_AGENT,
+                    "too-large",
+                    format!(
+                        "Resource fork ({total} bytes) exceeds the {MAX_SCRIPT_DICTIONARY_FORK_BYTES}-byte limit"
+                    ),
+                )
+                .with_agent_outcome("refused", None));
+            }
+        }
+        if page.get("truncated").is_some_and(|v| !v.is_null() && *v != Value::Bool(false)) {
+            return Err(ToolError::new(
+                MCP_ERR_AGENT,
+                "too-large",
+                "Resource fork is too large to page",
+            )
+            .with_agent_outcome("refused", None));
+        }
+
+        let eof = page
+            .get("eof")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| ToolError::internal("The engine read reply omitted 'eof'"))?;
+        let b64 = page
+            .get("data_base64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::internal("The engine read reply omitted 'data_base64'"))?;
+        let chunk = crate::mcp::aete::decode_base64_standard(b64)
+            .map_err(|e| ToolError::internal(format!("Invalid base64 in resource fork reply: {e}")))?;
+
+        if fork.len().saturating_add(chunk.len()) > MAX_SCRIPT_DICTIONARY_FORK_BYTES {
+            return Err(ToolError::new(
+                MCP_ERR_AGENT,
+                "too-large",
+                format!(
+                    "Resource fork exceeds the {MAX_SCRIPT_DICTIONARY_FORK_BYTES}-byte limit"
+                ),
+            )
+            .with_agent_outcome("refused", None));
+        }
+        fork.extend_from_slice(&chunk);
+
+        if eof {
+            break;
+        }
+        if chunk.is_empty() {
+            return Err(ToolError::internal(
+                "The engine read reply returned an empty chunk before EOF",
+            ));
+        }
+        let expected_next = (offset as usize)
+            .checked_add(chunk.len())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| ToolError::internal("Resource fork offset overflow"))?;
+        let next_offset = page
+            .get("next_offset")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        if next_offset != Some(expected_next) {
+            return Err(ToolError::internal(
+                "The engine read reply returned an unexpected next_offset",
+            ));
+        }
+        offset = expected_next;
+        page_idx += 1;
+    }
+
+    Ok(FetchedResourceFork {
+        bytes: fork,
+        modified: expected_modified.flatten(),
+        alias: is_alias,
+    })
+}
+
+fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, ToolError> {
+    // A misspelt offset would read from the start again. The name may be private, so leave it out.
+    let known = ["vm_id", "path", "fork", "offset", "limit", "encoding"];
+    if arguments.as_object().is_some_and(|args| args.keys().any(|key| !known.contains(&key.as_str()))) {
+        return Err(ToolError::invalid_params(
+            "Unknown argument; agent_read takes vm_id, path, fork, offset, limit and encoding",
+        ));
+    }
+    let path = &validate_agent_read_path(arguments)?;
     let resource_fork = match optional_nonempty_str(arguments, "fork")? {
         None | Some("data") => false,
         Some("resource") => true,
