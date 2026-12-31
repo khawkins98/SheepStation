@@ -24,7 +24,7 @@ covers the wider set of controls. [Published benchmarks](../BENCHMARKS.md) have 
 
 ## Opt-in decisions
 
-All rows below were assessed on **2026-12-25** (Metal rows unchanged since 2026-12-20) and confirmed still off on **2026-12-30** (`449576187`; unchanged since `45fe11a0f`).
+All rows below were assessed on **2026-12-25** (Metal rows unchanged since 2026-12-20) and confirmed still off on **2026-12-31** (`ce1bbc893`; unchanged since `45fe11a0f`).
 Use one switch at a time unless testing an interaction. For each of these three switches,
 unset it and restart to restore the current default.
 
