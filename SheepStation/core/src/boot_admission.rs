@@ -626,6 +626,20 @@ mod tests {
     }
 
     #[test]
+    fn nothing_after_a_busy_disk_line_replaces_the_reason() {
+        let refused = run(&["[ATA] IN-USE: holder=macos cannot open disk image '/x'"]);
+        for line in [
+            "CONFIG-FP: rom=v02.28",
+            "ss-slot-boot: launching (label=x) -> /tmp/boot.log",
+            "[BOOT-ADMISSION] state=admitted waited_s=0",
+            "[ATA] IN-USE: holder=unknown cannot open disk image '/y'",
+            "any other line",
+        ] {
+            assert_eq!(next_launch_queue(&refused, line, 5), None, "{line}");
+        }
+    }
+
+    #[test]
     fn only_the_engines_own_line_reports_a_busy_disk() {
         for line in [
             "guest: [ATA] IN-USE: holder=mac",
