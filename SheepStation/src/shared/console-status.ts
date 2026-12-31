@@ -58,17 +58,23 @@ export interface LaunchQueueState {
   diskInUse?: string | null;
 }
 
-/** Who is using this Mac's disk and what to do. Never names a cause the engine did not see. */
+/**
+ * Who is using a disk of this Mac and what to do. Never names a cause the engine did not see.
+ *
+ * It can be any disk the engine opens for writing, so the copy does not say "system disk". `mac`
+ * means some engine has the file open, which can be this same Mac's last run. An image attached
+ * without a volume does not show in the Finder, only in Disk Utility.
+ */
 function diskInUseCopy(holder: string): string {
   switch (holder) {
     case "mac":
-      return "Its disk is in use by another Mac in SheepStation. Shut that Mac down, then start this Mac again.";
+      return "One of its disks is in use by another Mac in SheepStation, or by an earlier run of this Mac that is still closing. Shut that Mac down or wait for it to close, then start this Mac again.";
     case "macos":
-      return "Its disk is in use by macOS, which has it mounted. Eject the disk in the Finder, then start this Mac again.";
+      return "One of its disks is in use by macOS. Eject the disk in the Finder, or in Disk Utility if the Finder does not show it, then start this Mac again.";
     case "self":
-      return "Its disk is set as both of this Mac's disks. Remove one of the two, then start this Mac again.";
+      return "The same disk image is set as both of its disks. Remove one of the two, then start this Mac again.";
     default:
-      return "Its disk is in use by another program. Close that program, then start this Mac again.";
+      return "One of its disks is in use by another program. Close that program, then start this Mac again.";
   }
 }
 

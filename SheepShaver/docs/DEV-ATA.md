@@ -100,7 +100,7 @@ read-only, a Mac that needs it does not start. USB storage and Zip images (`usb_
 
 | `holder` | Meaning | How the engine knows |
 |---|---|---|
-| `mac` | Another Mac is using it | Another process of this same program has the file open for writing |
+| `mac` | Another Mac is using it, or an earlier run of the same Mac that is still closing | Another process of this same program has the file open for writing |
 | `macos` | macOS has it mounted or attached | The I/O Registry lists the file as an attached disk image |
 | `self` | It is this Mac's other disk | This process already has the file open for writing |
 | `unknown` | Another program, or the engine cannot see which | None of the above. Always the answer on Linux |

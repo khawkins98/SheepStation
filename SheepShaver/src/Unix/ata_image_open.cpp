@@ -131,9 +131,13 @@ bool AtaImageOpenOrQuit(NewWorldMachine &machine, AtaDrive drive, const char *pa
 	if (!in_use) return false;
 	const char *holder = AtaImageHolder(path);
 	const char *who = "another program is using it. Close that program";
-	if (!strcmp(holder, "mac")) who = "another Mac is using it. Shut that Mac down";
+	// The lookup sees an engine with the file open, not whose engine it is. It can be this same Mac.
+	if (!strcmp(holder, "mac")) who = "another Mac, or an earlier run of this Mac that is still closing, "
+	                                  "is using it. Shut that Mac down or wait for it to close";
 	if (!strcmp(holder, "self")) who = "this Mac already uses it as its other disk. Remove one of the two";
-	if (!strcmp(holder, "macos")) who = "macOS has it mounted. Eject it in the Finder";
+	// An image attached without a volume does not show in the Finder.
+	if (!strcmp(holder, "macos")) who = "macOS has it mounted or attached. Eject it in the Finder, or in "
+	                                    "Disk Utility if the Finder does not show it";
 	fprintf(stderr, "[ATA] IN-USE: holder=%s cannot open disk image '%s': %s, then start this Mac "
 	        "again.\n", holder, path, who);
 	/* Stop here. Booting on with an empty drive would show a Mac with no disk and hide the reason,

@@ -1515,6 +1515,15 @@ static int open_or_quit(const char *master, const char *slave, std::string *log)
 	return WEXITSTATUS(status);
 }
 
+// What each refusal must tell the user to do. The wrong advice is worse than none.
+static const char *advice(const std::string &holder)
+{
+	if (holder == "mac") return "Shut that Mac down or wait for it to close, then";
+	if (holder == "macos") return "Eject it in the Finder, or in Disk Utility if the Finder does not show it, then";
+	if (holder == "self") return "Remove one of the two, then";
+	return "another program is using it. Close that program, then";
+}
+
 static bool refused(const char *path, const char *holder)
 {
 	std::string log;
@@ -1522,6 +1531,7 @@ static bool refused(const char *path, const char *holder)
 		if (open_or_quit(slave ? NULL : path, slave ? path : NULL, &log) != 70) return false;
 		if (log.compare(0, 13, "[ATA] IN-USE:") != 0 || log.find('\n') != log.size() - 1 ||
 		    log.find(std::string(" holder=") + holder + " ") == std::string::npos ||
+		    log.find(advice(holder)) == std::string::npos ||
 		    log.find(path) == std::string::npos)
 			return false;
 	}
@@ -1565,7 +1575,8 @@ static std::string first_device(const std::string &command)
 
 static void test_ata_image_open_or_quit()
 {
-	char a[] = "/tmp/test_nwm_open_a_XXXXXX", b[] = "/tmp/test_nwm_open_b_XXXXXX";
+	// A name as users write them. macOS reports it as a URL, with these characters encoded.
+	char a[] = "/tmp/test_nwm_open_a My Mac 100% #\xC3\xA9_XXXXXX", b[] = "/tmp/test_nwm_open_b_XXXXXX";
 	make_image(a, 1024 * 1024);
 	make_image(b, 1024 * 1024);
 	std::string log;
@@ -1585,7 +1596,8 @@ static void test_ata_image_open_or_quit()
 		assert(refused(a, mac));
 		other_mac.StopStorage();
 	}
-	assert(open_or_quit(a, a, &log) == 70 && log.find(std::string("holder=") + self) != std::string::npos);
+	assert(open_or_quit(a, a, &log) == 70 && log.find(std::string("holder=") + self) != std::string::npos &&
+	       log.find(advice(self)) != std::string::npos);
 
 	int in = -1;
 	const pid_t perl = lock_in_perl(a, &in);
@@ -1605,8 +1617,8 @@ static void test_ata_image_open_or_quit()
 #ifdef __APPLE__
 	// Both ways macOS attaches an image, read-only and without mounting a volume.
 	const std::string attach[] = {
-		std::string("/usr/bin/hdiutil attach -readonly -nomount -imagekey diskimage-class=CRawDiskImage ") + a,
-		std::string("/usr/sbin/diskutil image attach --readOnly --noMount ") + a,
+		std::string("/usr/bin/hdiutil attach -readonly -nomount -imagekey diskimage-class=CRawDiskImage '") + a + "'",
+		std::string("/usr/sbin/diskutil image attach --readOnly --noMount '") + a + "'",
 	};
 	for (const std::string &command : attach) {
 		const std::string dev = first_device(command);

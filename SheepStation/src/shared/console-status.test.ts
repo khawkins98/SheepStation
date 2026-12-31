@@ -210,14 +210,17 @@ describe("a disk that something else is using", () => {
     expect(view.heading).toBe("Work Mac did not start");
     // The cause is known, so the general advice and the raw last line stay out.
     expect(view.copy).not.toMatch(/log has the details|exit 70|vncport/);
-    expect(view.copy).toMatch(/^Its disk is .*\. .*then start this Mac again\.$/);
+    expect(view.copy).toMatch(/^[^.]+ disks\b[^.]*\. [^.]+, then start this Mac again\.$/);
     return view.copy;
   };
 
   it("names another Mac, or macOS, when the engine could tell", () => {
-    expect(copyFor("mac")).toContain("another Mac in SheepStation. Shut that Mac down");
-    expect(copyFor("macos")).toContain("macOS, which has it mounted. Eject the disk in the Finder");
-    expect(copyFor("self")).toContain("both of this Mac's disks");
+    // It can be this Mac's own last run: do not send anyone looking for a Mac that is not there.
+    expect(copyFor("mac")).toContain("another Mac in SheepStation, or by an earlier run of this Mac");
+    expect(copyFor("mac")).toContain("Shut that Mac down or wait for it to close");
+    // An image attached without a volume is not in the Finder.
+    expect(copyFor("macos")).toContain("in use by macOS. Eject the disk in the Finder, or in Disk Utility");
+    expect(copyFor("self")).toContain("both of its disks. Remove one of the two");
   });
 
   it("says another program, and does not guess, when it could not", () => {
