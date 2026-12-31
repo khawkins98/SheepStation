@@ -1,6 +1,7 @@
 //! Tauri-free MCP automation core shared by the desktop app, `mcp-stdio-bridge`, and
 //! `mcp-headless` (#161 D2).
 
+pub mod aete;
 pub mod audit;
 pub mod auth;
 pub mod bridge;
@@ -1635,7 +1636,7 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             // These validate their call before asking for consent.
             let args = match name {
-                "agent_read" => json!({ "path": "HD:" }),
+                "agent_read" | "agent_get_script_dictionary" => json!({ "path": "HD:" }),
                 "agent_run_script" => json!({ "script": "1 + 1" }),
                 _ => json!({}),
             };
@@ -2740,6 +2741,7 @@ mod tests {
             "agent_activate",
             "agent_list_finder_windows",
             "agent_read",
+            "agent_get_script_dictionary",
             "agent_run_script",
         ] {
             let tool = tools.iter().find(|t| t["name"] == name).unwrap();
@@ -3128,12 +3130,328 @@ mod tests {
         }
     }
 
+    #[test]
+    fn agent_get_script_dictionary_stitches_multipage_resource_fork_without_scrubbing() {
+        use crate::mcp::aete::tests::{build_resource_fork, build_sample_aete};
+        use crate::mcp::tools::encode_base64;
+
+        // Build a resource fork larger than one 65,536-byte page by padding a second resource.
+        let aete = build_sample_aete(b"Caf\x8e Suite", b"See /Users/alice/docs", false);
+        let mut scsz = vec![0u8; 26];
+        scsz[0..2].copy_from_slice(&0x8000u16.to_be_bytes());
+        let big_pad = vec![0x5Au8; 70_000];
+        let fork = build_resource_fork(&[
+            (b"aete", 0, &aete),
+            (b"scsz", 0, &scsz),
+            (b"DATA", 128, &big_pad),
+        ]);
+        assert!(fork.len() > 65_536);
+
+        let fork_for_reply = fork.clone();
+        let mut mac = reader(move |req| {
+            assert_eq!(req.verb, "read");
+            let args = req.args.as_ref().unwrap();
+            assert_eq!(args["fork"], "resource");
+            assert_eq!(args["encoding"], "base64");
+            let offset = args["offset"].as_u64().unwrap() as usize;
+            let limit = args["limit"].as_u64().unwrap() as usize;
+            assert_eq!(limit, 65_536);
+            let end = (offset + limit).min(fork_for_reply.len());
+            let chunk = &fork_for_reply[offset..end];
+            let eof = end == fork_for_reply.len();
+            let mut result = json!({
+                "kind": "file",
+                "alias": false,
+                "modified": "2026-12-31T12:00:00",
+                "total": fork_for_reply.len(),
+                "truncated": false,
+                "eof": eof,
+                "data_base64": encode_base64(chunk),
+            });
+            if !eof {
+                result["next_offset"] = json!(end);
+            }
+            Some(agent_reply("ok", json!({ "result": result })))
+        });
+
+        let got = mac.call("agent_get_script_dictionary", &json!({ "path": "HD:Finder" }));
+        let payload = &got["result"]["structuredContent"];
+        assert_eq!(payload["ok"], true, "{got}");
+        assert_eq!(payload["trust"], "guest-cooperative");
+        assert_eq!(payload["cooperative_only"], true);
+        assert_eq!(payload["content_trust"], "untrusted-guest-content");
+        let res = &payload["result"];
+        assert_eq!(res["path"], "HD:Finder");
+        assert_eq!(res["fork_bytes"], fork.len());
+        assert_eq!(res["modified"], "2026-12-31T12:00:00");
+        assert_eq!(res["has_aete"], true);
+        assert_eq!(res["dynamic_terminology"], true);
+        assert!(res["note"].as_str().unwrap().contains("kAESupportsDynamicTerminology"));
+        let suite = &res["dictionaries"][0]["suites"][0];
+        assert_eq!(suite["name"], "Caf\u{00E9} Suite");
+        // Host-path-like guest text must NOT be scrubbed!
+        assert_eq!(suite["description"], "See /Users/alice/docs");
+
+        // Verify 2 pages were requested and audit log recorded only vm_id and path.
+        let reqs = mac.vm(|vm| vm.agent_requests.clone());
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].args.as_ref().unwrap()["offset"], 0);
+        assert_eq!(reqs[1].args.as_ref().unwrap()["offset"], 65_536);
+
+        let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+        let dict_rec = records.iter().find(|r| r.tool == "agent_get_script_dictionary").unwrap();
+        assert_eq!(dict_rec.capability.as_deref(), Some("read_files"));
+        assert!(dict_rec.args_summary.contains("HD:Finder"));
+        assert!(!dict_rec.args_summary.contains("/Users/alice"));
+    }
+
+    #[test]
+    fn agent_get_script_dictionary_rejects_modified_change_bad_offsets_folders_and_old_agents() {
+        use crate::mcp::tools::encode_base64;
+
+        // 1. Modified timestamp changing across pages fails cleanly.
+        let mut mac_mod = reader(|req| {
+            let off = req.args.as_ref().unwrap()["offset"].as_u64().unwrap();
+            let (modified, eof, next) = if off == 0 {
+                ("2026-12-31T12:00:00", false, json!(65_536))
+            } else {
+                ("2026-12-31T12:00:01", true, Value::Null)
+            };
+            let chunk = vec![0u8; if off == 0 { 65_536 } else { 10 }];
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "kind": "file",
+                    "modified": modified,
+                    "total": 65_546,
+                    "eof": eof,
+                    "next_offset": next,
+                    "data_base64": encode_base64(&chunk),
+                }
+            })))
+        });
+        let got_mod = mac_mod.call("agent_get_script_dictionary", &json!({ "path": "HD:App" }));
+        assert_eq!(got_mod["error"]["data"]["reason"], "changed", "{got_mod}");
+
+        // 2. Bad next_offset progression fails cleanly without looping forever.
+        let mut mac_off = reader(|_| {
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "kind": "file",
+                    "modified": "2026-12-31T12:00:00",
+                    "total": 70_000,
+                    "eof": false,
+                    "next_offset": 0,
+                    "data_base64": encode_base64(&[1, 2, 3]),
+                }
+            })))
+        });
+        let got_off = mac_off.call("agent_get_script_dictionary", &json!({ "path": "HD:App" }));
+        assert_eq!(got_off["error"]["data"]["reason"], "internal-error", "{got_off}");
+
+        // 3. Empty chunk with eof=false fails cleanly.
+        let mut mac_empty = reader(|_| {
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "kind": "file",
+                    "modified": "2026-12-31T12:00:00",
+                    "total": 100,
+                    "eof": false,
+                    "next_offset": 0,
+                    "data_base64": "",
+                }
+            })))
+        });
+        let got_empty = mac_empty.call("agent_get_script_dictionary", &json!({ "path": "HD:App" }));
+        assert_eq!(got_empty["error"]["data"]["reason"], "internal-error", "{got_empty}");
+
+        // 4. Folder path rejected cleanly as not-a-file.
+        let mut mac_folder = reader(|_| {
+            Some(agent_reply("ok", json!({
+                "result": { "kind": "folder", "entries": [], "total": 0, "eof": true, "next_offset": null }
+            })))
+        });
+        let got_folder = mac_folder.call("agent_get_script_dictionary", &json!({ "path": "HD:Apps:" }));
+        assert_eq!(got_folder["error"]["data"]["reason"], "not-a-file", "{got_folder}");
+
+        // 5. Resource fork > 4 MiB rejected cleanly.
+        let mut mac_big = reader(|_| {
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "kind": "file",
+                    "modified": "2026-12-31T12:00:00",
+                    "total": 4 * 1024 * 1024 + 1,
+                    "eof": false,
+                    "next_offset": 65_536,
+                    "data_base64": encode_base64(&[0u8; 4]),
+                }
+            })))
+        });
+        let got_big = mac_big.call("agent_get_script_dictionary", &json!({ "path": "HD:HugeApp" }));
+        assert_eq!(got_big["error"]["data"]["reason"], "too-large", "{got_big}");
+
+        // 5b. Explicit non-false truncated marker rejected cleanly.
+        let mut mac_trunc = reader(|_| {
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "kind": "file",
+                    "modified": "2026-12-31T12:00:00",
+                    "total": 100,
+                    "truncated": "too-large-to-page",
+                    "eof": false,
+                    "next_offset": null,
+                    "data_base64": encode_base64(&[0u8; 4]),
+                }
+            })))
+        });
+        let got_trunc = mac_trunc.call("agent_get_script_dictionary", &json!({ "path": "HD:TruncApp" }));
+        assert_eq!(got_trunc["error"]["data"]["reason"], "too-large", "{got_trunc}");
+
+        // 6. agent-outdated propagates cleanly.
+        let mut mac_old = reader(|_| Some(agent_reply("refused", json!({ "detail": "agent-outdated" }))));
+        let got_old = mac_old.call("agent_get_script_dictionary", &json!({ "path": "HD:App" }));
+        assert_eq!(got_old["error"]["data"]["reason"], "agent-outdated", "{got_old}");
+
+        // 7. Pre-consent validation rejects unknown args and invalid paths without prompting.
+        let mut mac_bad = ControlOnly::new(|vm| vm.summary.guest_agent_armed = true);
+        mac_bad.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for bad in [
+            json!({}),
+            json!({ "path": "NoColon" }),
+            json!({ "path": "/etc/passwd" }),
+            json!({ "path": "HD:App", "extra": 1 }),
+        ] {
+            let got = mac_bad.call("agent_get_script_dictionary", &bad);
+            assert_eq!(got["error"]["code"], -32602, "{bad}: {got}");
+            assert!(mac_bad.rt.consent.pending_prompts().is_empty());
+        }
+
+        // 8. Unarmed agent rejected without prompting.
+        let mut mac_unarmed = ControlOnly::new(|_| {});
+        mac_unarmed.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let got_unarmed = mac_unarmed.call("agent_get_script_dictionary", &json!({ "path": "HD:App" }));
+        assert_eq!(got_unarmed["error"]["data"]["reason"], "refused", "{got_unarmed}");
+        assert!(mac_unarmed.rt.consent.pending_prompts().is_empty());
+    }
+
+    #[test]
+    fn agent_get_script_dictionary_paces_six_pages_retries_rate_limit_and_cancels_promptly() {
+        use crate::mcp::aete::tests::{build_resource_fork, build_sample_aete};
+        use crate::mcp::tools::encode_base64;
+
+        // > 384 KiB resource fork requiring 6 pages of 65,536 bytes each.
+        let aete = build_sample_aete(b"Finder", b"Finder terms", false);
+        let big_pad = vec![0x42u8; 340_000];
+        let fork = build_resource_fork(&[(b"aete", 0, &aete), (b"DATA", 128, &big_pad)]);
+        assert!(fork.len() > 5 * 65_536 && fork.len() <= 6 * 65_536);
+
+        // Simulate the bridge 4-token / 500 ms refill bucket, pre-spent by 1 token so the
+        // 4th burst request exercises a `"rate-limited"` retry even under slow CI scheduling.
+        let bucket = Arc::new(Mutex::new((3i32, Option::<std::time::Instant>::None, false)));
+        let fork_for_reply = fork.clone();
+        let bucket_for_reply = Arc::clone(&bucket);
+        let mut mac = reader(move |req| {
+            let args = req.args.as_ref().unwrap();
+            let offset = args["offset"].as_u64().unwrap() as usize;
+            let limit = args["limit"].as_u64().unwrap() as usize;
+            {
+                let mut state = bucket_for_reply.lock().unwrap();
+                if let Some(last_refill) = state.1 {
+                    let elapsed_ms = last_refill.elapsed().as_millis() as i64;
+                    let refill = (elapsed_ms / 500) as i32;
+                    if refill > 0 {
+                        state.0 = (state.0 + refill).min(4);
+                        state.1 = Some(last_refill + Duration::from_millis((refill as u64) * 500));
+                    }
+                }
+                if state.0 <= 0 {
+                    state.2 = true;
+                    state.1.get_or_insert_with(std::time::Instant::now);
+                    return Some(agent_reply("refused", json!({ "detail": "rate-limited" })));
+                }
+                state.0 -= 1;
+            }
+            let end = (offset + limit).min(fork_for_reply.len());
+            let chunk = &fork_for_reply[offset..end];
+            let eof = end == fork_for_reply.len();
+            let mut result = json!({
+                "kind": "file",
+                "alias": false,
+                "modified": "2026-12-31T12:00:00",
+                "total": fork_for_reply.len(),
+                "truncated": false,
+                "eof": eof,
+                "data_base64": encode_base64(chunk),
+            });
+            if !eof {
+                result["next_offset"] = json!(end);
+            }
+            Some(agent_reply("ok", json!({ "result": result })))
+        });
+
+        let got = mac.call("agent_get_script_dictionary", &json!({ "path": "HD:Finder" }));
+        assert_eq!(got["result"]["structuredContent"]["ok"], true, "{got}");
+        assert_eq!(got["result"]["structuredContent"]["result"]["fork_bytes"], fork.len());
+        assert!(bucket.lock().unwrap().2, "expected at least one rate-limit retry on pre-spent bucket");
+
+        // Now verify cancelling during the page-5 (>= 4) pacing wait aborts within ~50 ms.
+        let target: Arc<Mutex<Option<std::sync::Weak<McpRuntime>>>> = Arc::default();
+        let hook_target = Arc::clone(&target);
+        let read_calls = Arc::new(Mutex::new(0usize));
+        let hook_calls = Arc::clone(&read_calls);
+        let paused_at: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+        let hook_paused_at = Arc::clone(&paused_at);
+        let fork_for_cancel = fork.clone();
+        let mut mac_cancel = reader(move |req| {
+            if req.verb == "cancel" {
+                return Some(agent_reply("ok", json!({ "result": { "found": true } })));
+            }
+            let mut count = hook_calls.lock().unwrap();
+            *count += 1;
+            let n = *count;
+            drop(count);
+            let args = req.args.as_ref().unwrap();
+            let offset = args["offset"].as_u64().unwrap() as usize;
+            let limit = args["limit"].as_u64().unwrap() as usize;
+            let end = (offset + limit).min(fork_for_cancel.len());
+            if n == 4 {
+                // Trigger manual pause ~40 ms later, while page 5's 520 ms pacing sleep is active.
+                let pause_target = hook_target.lock().unwrap().clone();
+                let pause_stamp = Arc::clone(&hook_paused_at);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(40));
+                    if let Some(rt) = pause_target.and_then(|w| w.upgrade()) {
+                        *pause_stamp.lock().unwrap() = Some(std::time::Instant::now());
+                        rt.pause_vm_control("mac-1");
+                    }
+                });
+            }
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "kind": "file",
+                    "modified": "2026-12-31T12:00:00",
+                    "total": fork_for_cancel.len(),
+                    "truncated": false,
+                    "eof": false,
+                    "next_offset": end,
+                    "data_base64": encode_base64(&fork_for_cancel[offset..end]),
+                }
+            })))
+        });
+        *target.lock().unwrap() = Some(Arc::downgrade(&mac_cancel.rt));
+        let cancelled = mac_cancel.call("agent_get_script_dictionary", &json!({ "path": "HD:Finder" }));
+        assert_eq!(cancelled["error"]["data"]["reason"], "paused-by-user", "{cancelled}");
+        let cancel_elapsed = paused_at.lock().unwrap().expect("pause callback ran").elapsed();
+        assert!(cancel_elapsed < Duration::from_millis(350), "pacing wait did not cancel promptly after pause: {cancel_elapsed:?}");
+        assert_eq!(*read_calls.lock().unwrap(), 4, "must stop before sending page 5");
+    }
+
     /// Only the engine knows that the Mac restarted. An agent that restarted or a connection that
     /// broke must not cost the client its session.
     #[test]
     fn only_a_restart_of_the_mac_ends_the_session_after_an_agent_request() {
         let calls = [
             ("agent_read", json!({ "path": "HD:x" })),
+            ("agent_get_script_dictionary", json!({ "path": "HD:App" })),
             ("agent_run_script", json!({ "script": "1 + 1" })),
             ("agent_open", json!({ "kind": "app", "creator": "ttxt" })),
             ("agent_quit", json!({ "name": "A" })),
@@ -3210,7 +3528,7 @@ mod tests {
             mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
             mac.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let args = match name {
-                "agent_read" => json!({ "path": "HD:" }),
+                "agent_read" | "agent_get_script_dictionary" => json!({ "path": "HD:" }),
                 "agent_run_script" => json!({ "script": "1 + 1" }),
                 _ => json!({}),
             };
@@ -5939,7 +6257,13 @@ mod tests {
         let agent = json!({ "vm_id": "mac-1", "name": "SimpleText" });
         let read = json!({ "vm_id": "mac-1", "path": "HD:" });
         let script = json!({ "vm_id": "mac-1", "script": "1 + 1" });
-        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent), ("agent_read", &read), ("agent_run_script", &script)] {
+        for (name, args) in [
+            ("input_pointer", &input),
+            ("agent_activate", &agent),
+            ("agent_read", &read),
+            ("agent_get_script_dictionary", &read),
+            ("agent_run_script", &script),
+        ] {
             let refused = call(name, args.clone());
             assert_eq!(refused["error"]["data"]["reason"], "input-observer-unavailable", "{refused}");
             assert_eq!(refused["error"]["data"]["retryable"], true);
@@ -6200,6 +6524,7 @@ mod tests {
             ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
             ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
             ("agent_read", json!({ "vm_id": "mac-1", "path": "Secret HD:" })),
+            ("agent_get_script_dictionary", json!({ "vm_id": "mac-1", "path": "Secret HD:App" })),
             ("agent_run_script", json!({ "vm_id": "mac-1", "script": "1 + 1" })),
             ("held_menu_select", json!({ "vm_id": "mac-1", "menu_title": "File",
                 "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })),

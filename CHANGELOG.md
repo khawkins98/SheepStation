@@ -9,6 +9,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 ## Unreleased
 
 - **Guest Tools 18 & MCP AppleScript execution** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). Adds `agent_run_script`, which compiles and runs AppleScript inside the Guest Agent (10 s default / 30 s max timeout, 16 KB script / 32 KB result limits). Uses a separate session-only permission, **Run AppleScript in Mac OS 9**, which turns off when the Mac stops, on **Stop Control**, or when physical input pauses automation, and is refused while a writable Shared Folder is mounted. Requires the updated Guest Agent from Guest Tools 18 (run **Setup Agent** to update).
+- **MCP static script dictionary decoder** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). Adds `agent_get_script_dictionary`, a pure-Rust decoder for classic `'aete'` and `'scsz'` scripting terminology resources on top of `agent_read` (`fork: "resource"`), reading an application's static AppleScript dictionary without launching it and flagging `'scsz'` `0x8000` (`kAESupportsDynamicTerminology`). Uses the existing **Read files in Mac OS 9** permission and works with Guest Tools 17 or later.
 
 ## [v1.0.0-rc.5](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5) (2026-12-31)
 

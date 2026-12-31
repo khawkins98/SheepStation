@@ -294,6 +294,7 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         // Only what was asked for, never what was read. Whether paths belong here is still open
         // (#353, decision 6); agent_open logs them too.
         Some("agent_read") => Some(&["vm_id", "path", "fork", "offset", "limit", "encoding"]),
+        Some("agent_get_script_dictionary") => Some(&["vm_id", "path"]),
         _ => None,
     };
     if let Some(shown) = shown {
@@ -312,7 +313,11 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         };
         let kept = map.iter().filter_map(|(k, v)| match k.as_str() {
             key if shown.contains(&key) && well_formed(key, v) => Some((k.clone(), v.clone())),
-            key if hidden.contains(&key) && known_tool != Some("agent_read") => Some((k.clone(), "<redacted>".into())),
+            key if hidden.contains(&key)
+                && !matches!(known_tool, Some("agent_read" | "agent_get_script_dictionary")) =>
+            {
+                Some((k.clone(), "<redacted>".into()))
+            }
             // Perhaps a misspelt one of these.
             _ => None,
         });
@@ -745,6 +750,16 @@ mod tests {
         }));
         assert!(!odd.contains("title") && !odd.contains("choice"), "{odd}");
         assert!(!odd.contains("hunter2") && odd.contains("mac-1"), "{odd}");
+
+        let dict_good = summarize_tool_args(Some("agent_get_script_dictionary"), &serde_json::json!({
+            "vm_id": "mac-1", "path": "HD:System Folder:Finder",
+        }));
+        assert!(dict_good.contains("mac-1") && dict_good.contains("HD:System Folder:Finder"), "{dict_good}");
+        let dict_odd = summarize_tool_args(Some("agent_get_script_dictionary"), &serde_json::json!({
+            "vm_id": "mac-1", "path": { "hunter2": 1 }, "fork": "resource", "title": "hunter2", "extra": "hunter2",
+        }));
+        assert!(!dict_odd.contains("hunter2") && !dict_odd.contains("title") && !dict_odd.contains("fork"), "{dict_odd}");
+        assert!(dict_odd.contains("mac-1"), "{dict_odd}");
     }
 
     #[test]
