@@ -46,7 +46,7 @@ def front(design):
     title += text(60, 1004, 'SheepStation', 180, 'textLength="1270" lengthAdjust="spacingAndGlyphs"')
     title += text(65, 1088, 'Mac OS 9.2.2 + OS 9.3 Beta 1 on Apple silicon', 42)
     title += '<path d="M65 1122H1335" stroke="#ed430c" stroke-width="3"/>'
-    title += text(65, 1162, 'PowerPC to ARM64 · Upgrade Disc · Guest Tools 16 · Hosted OpenGL', 25, 'class="sans"')
+    title += text(65, 1162, 'PowerPC to ARM64 · Upgrade Disc · Guest Tools 17 · Hosted OpenGL', 25, 'class="sans"')
     title += text(65, 1206, 'Requires your own Mac OS 9.2.2 installer. Mac OS and Apple ROMs are not included.', 20, 'class="sans"')
     title += text(1335, 1206, 'v1.0.0-rc.5 · SheepShaver lineage', 22, 'text-anchor="end" font-style="italic"')
     return svg(title + art, f'SheepStation OS 9.3 Beta 1 CD front: {design}')
@@ -59,7 +59,7 @@ def build_back():
     for y, heading, body in [
         (260, 'OS 9.3 Beta 1 Upgrade Disc', ['Guided 5-step upgrade adds the C2 boot splash,', 'seamless desktop tiles, and SheepBatchImage.']),
         (420, 'Choose your Mac experience', ['Start in Enhanced OS 9.3 or Faithful 9.2.2, keep a Spare', 'Mac for cold-boot tests, or Clone & Upgrade in place.']),
-        (580, 'PowerPC to ARM64', ['ARM64 JIT, NEON AltiVec, SheepStation Display, and', 'Guest Tools 16, plus UnClassic and MCP automation.']),
+        (580, 'PowerPC to ARM64', ['ARM64 JIT, NEON AltiVec, SheepStation Display, and', 'Guest Tools 17, plus UnClassic and MCP automation.']),
     ]:
         back += text(65, y, heading, 34, 'class="sans" font-weight="bold"')
         for n, line in enumerate(body):
