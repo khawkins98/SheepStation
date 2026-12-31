@@ -272,6 +272,12 @@ public:
 	bool ss_snapshot_capture_cpu(SsPpcCpuSnapshot *out) const;
 	bool ss_snapshot_restore_cpu(const SsPpcCpuSnapshot *in);
 	static void ss_snapshot_set_preexec_resave(bool active);
+	/* #334 (two CPUs taking turns on one host thread), opcode harness only for now.
+	 * swap_register_bank() exchanges the live registers with `bank`; the hook runs at the end
+	 * of a turn. Contract and limits: ppc-execute.cpp. */
+	typedef void (*bank_turn_hook_t)(powerpc_cpu *cpu);
+	static void set_bank_turn_hook(bank_turn_hook_t hook);
+	bool swap_register_bank(powerpc_registers *bank, bool flush_translations = true);
 #endif
 	// #2967 fixture hook (NS_TEST_JIT_FLUSH_WAKE only): run the real check_spcflags() as if at
 	// execute depth `depth`, so the offline fixture can drive the wake-bit clear rule.  No

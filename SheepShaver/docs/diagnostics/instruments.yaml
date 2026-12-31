@@ -12309,6 +12309,20 @@ records:
     added: "2026-12-25"
     superseded_by: null
     receipt: "jit-test/run-self-loop-persist.py"
+  - name: "NS_TEST_BANK_SWAP"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    purpose: "Test-only: literal 1, inside NS_TEST_HEX with paged MMU + XLATE armed, runs two register banks in turns inside one CPU object and compares each with its solo run, for turns of 1,000 to 1,000,000 work units; a shared lwarx/stwcx. counter and three must-fail controls (register-bank-swap-fixture.inc)."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[BANK-SWAP]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/register-bank-swap-fixture.inc"
+    lane_visibility: "jit-test/run-register-bank-swap.py only (compiled code and interpreter arms); never set in a guest boot"
+    blind_to: "Guest OS boots, interrupts, devices, IR=1 instruction fetch, and two host threads."
+    issue: 334
+    added: "2026-12-31"
+    superseded_by: null
+    receipt: "jit-test/run-register-bank-swap.py"
   - name: "NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM_MUTANT"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/self-loop-sink-cr-mem-fixture.inc"
     purpose: "Test-only: injects a single Required-RED regression mutant (DROP_PREHEADER_SENTINEL, DROP_SLOW_EXIT_MAT, or XLFH_MUT_FLAGS) into NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM=1 to verify fail-closed sensitivity."

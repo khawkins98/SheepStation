@@ -7705,6 +7705,10 @@ inline bool powerpc_cpu::spcflags_needs_check() const
 	         );
 }
 
+#ifdef SHEEPSHAVER
+static powerpc_cpu::bank_turn_hook_t s_bank_turn_hook = NULL;   /* #334: see swap_register_bank */
+#endif
+
 bool powerpc_cpu::check_spcflags()
 {
 	ScopedHostFpRoundingGuard fp_round_guard(*this);
@@ -7815,7 +7819,9 @@ bool powerpc_cpu::check_spcflags()
 	 * Unarmed, the bit is never set. */
 	if (spcflags().test(SPCFLAG_CPU_VIRT_TICK)) {
 		spcflags().clear(SPCFLAG_CPU_VIRT_TICK);
-		if (ns_virt_tick_cpu_poll((uint32_t)pc(), regs().gpr))
+		if (__builtin_expect(s_bank_turn_hook != NULL, 0))
+			s_bank_turn_hook(this);   /* #334: the deadline ends a turn (harness only) */
+		else if (ns_virt_tick_cpu_poll((uint32_t)pc(), regs().gpr))
 			spcflags().set(SPCFLAG_CPU_VIRT_TICK);
 	}
 	/* #1999/#2000 NS_VIRT_EVENTS=cpu: host threads queued guest-visible writes (interrupt
@@ -14490,6 +14496,11 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end,
 }
 
 #ifdef SHEEPSHAVER
+void powerpc_cpu::set_bank_turn_hook(bank_turn_hook_t hook)
+{
+	s_bank_turn_hook = hook;
+}
+
 static bool s_ss_snapshot_preexec_resave = false;
 
 void powerpc_cpu::ss_snapshot_set_preexec_resave(bool active)
