@@ -8,6 +8,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased
 
+- **Guest Tools 19: ejected-disc fix for Install Certificate & Open Start Page** ([#392](https://github.com/khawkins98/SheepStation/issues/392)). Skips ejected discs still shown dimmed on the Desktop when searching for web browsers (`gt_is_ejected` in `gt_find_app`), preventing Mac OS from halting behind a `"Please insert the disk ..."` alert when **Install Certificate** or **Open Start Page** is run while an ejected disc is on the Desktop.
 - **Guest Tools 18 & MCP AppleScript execution** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). Adds `agent_run_script`, which compiles and runs AppleScript inside the Guest Agent (10 s default / 30 s max timeout, 16 KB script / 32 KB result limits). Uses a separate session-only permission, **Run AppleScript in Mac OS 9**, which turns off when the Mac stops, on **Stop Control**, or when physical input pauses automation, and is refused while a writable Shared Folder is mounted. Requires the updated Guest Agent from Guest Tools 18 (run **Setup Agent** to update).
 
 ## [v1.0.0-rc.5](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5) (2026-12-31)

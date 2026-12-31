@@ -223,7 +223,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 18)
+        self.assertEqual(MANIFEST["disc_version"], 19)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -270,7 +270,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(CERT["wizard_entry"], "Install Certificate")
         self.assertEqual(CERT["wizard_mode"], "interactive")
         self.assertEqual(WEB_STARTER["folder"], "Classic Web Starter")
-        self.assertEqual(WEB_STARTER["version"], 3)
+        self.assertEqual(WEB_STARTER["version"], 4)
         for key in gt.WIZARD_FIELDS:
             self.assertNotIn(key, WEB_STARTER)
         self.assertEqual(SET_TZ["folder"], "Set Time Zone")
@@ -928,8 +928,8 @@ class Build(unittest.TestCase):
             gt.compute_tools_digest(MANIFEST, record["artifacts"]),
         )
         self.assertEqual(record["components"], {
-            "secure-web-certificate": 1,
-            "classic-web-starter": 3,
+            "secure-web-certificate": 2,
+            "classic-web-starter": 4,
             "set-time-zone": 2,
             "sheepstation-printer": 1,
             "hibernate": 2,
@@ -942,7 +942,7 @@ class Build(unittest.TestCase):
             "get-classic-software": 2,
             "sheepstation-settings": 1,
             "sheepstation-dock": 2,
-            "guest-agent": 4,
+            "guest-agent": 5,
             "pointer": 1,
             "webcam": 2,
         })

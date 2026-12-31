@@ -3147,7 +3147,7 @@ mod tests {
         let path = crate::test_support::repo_root()
             .join("SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 18);
+        assert_eq!(manifest.disc_version, 19);
         let agent_comp = manifest.components.iter().find(|c| c.id == "guest-agent").unwrap();
         assert_eq!(agent_comp.folder, "SheepStation Agent");
         assert_eq!(agent_comp.wizard_order, Some(72));

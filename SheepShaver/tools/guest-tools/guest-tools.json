@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 18,
+  "disc_version": 19,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -12,7 +12,7 @@
     {
       "id": "secure-web-certificate",
       "name": "Secure Web Certificate",
-      "version": 1,
+      "version": 2,
       "description": "Installs the SheepStation certificate in Netscape Navigator and Internet Explorer for https:// sites via SheepSSL.",
       "folder": "Secure Web Certificate",
       "wizard_summary": "Add the SheepStation certificate to Netscape Navigator, Internet Explorer or both for secure browsing.",
@@ -71,7 +71,7 @@
     {
       "id": "classic-web-starter",
       "name": "Classic Web Starter",
-      "version": 3,
+      "version": 4,
       "description": "Classic-HTML start page and bookmarks for Netscape Navigator 4.77 and Internet Explorer 5.",
       "folder": "Classic Web Starter",
       "instructions": "Open the Classic Web Starter folder and double-click \"Open Start Page\" (or open \"Start Page.html\" directly), or import \"Bookmarks.html\".",
@@ -570,7 +570,7 @@
     {
       "id": "guest-agent",
       "name": "SheepStation Agent",
-      "version": 4,
+      "version": 5,
       "description": "Opt-in background helper for host-armed open, activate, quit, Finder windows, read-only files, and AppleScript execution (off by default unless NS_GUEST_AGENT_ARM=1).",
       "folder": "SheepStation Agent",
       "wizard_summary": "Opt-in: install background helper for host-armed automation (off by default).",
