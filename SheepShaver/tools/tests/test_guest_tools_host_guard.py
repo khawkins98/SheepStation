@@ -247,10 +247,10 @@ class GuestToolsHostGuardTest(unittest.TestCase):
 
         self.assertEqual(disk_calls(body("static OSErr find_volume(")), ["PBHGetVInfoSync"])
         checks = {
-            "static OSErr find_local_volume(": ("if (is_ejected(&pb)) return volOffLinErr;", []),
-            "static Boolean find_app_by_creator(": ("if (is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
-            "    /* Catalog search across mounted": ("if (is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
-            "    if (flags == kGaOpenDoc) {": ("is_ejected(&volume)) {\n            return volOffLinErr;", []),
+            "static OSErr find_local_volume(": ("if (gt_is_ejected(&pb)) return volOffLinErr;", []),
+            "static Boolean find_app_by_creator(": ("if (gt_is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
+            "    /* Catalog search across mounted": ("if (gt_is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
+            "    if (flags == kGaOpenDoc) {": ("gt_is_ejected(&volume)) {\n            return volOffLinErr;", []),
         }
         for start, (check, allowed) in checks.items():
             code = body(start)
@@ -260,17 +260,17 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             self.assertTrue(disk_calls(after), start)
         read = body("static OSErr handle_read_verb(")
         self.assertEqual(disk_calls(read[:read.index("find_local_volume(")]), [])
-        # It searches every disk, ejected ones too.
-        self.assertNotIn("gt_find_app(", text)
+        # sheepstation_agent.c uses shared gt_is_ejected() rather than defining its own copy.
+        self.assertNotIn("is_ejected(", re.sub(r"\bgt_is_ejected\(", "", text))
 
     def test_ejected_is_told_from_a_disk_without_a_drive(self):
-        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
-        rule = re.search(r"static Boolean is_ejected\(.*?return (.*?);", text, re.S).group(1)
+        text = (LAUNCHER / "guest_tools_common.h").read_text(encoding="utf-8")
+        rule = re.search(r"static inline Boolean gt_is_ejected\(.*?return (.*?);", text, re.S).group(1)
         program = """
             #include <assert.h>
             typedef struct { struct { short ioVDrvInfo, ioVDRefNum, ioVFSID; } volumeParam; } HParamBlockRec;
-            static int is_ejected(const HParamBlockRec *pb) { return %s; }
-            static int t(short drv, short dref, short fs) { HParamBlockRec p = {{drv, dref, fs}}; return is_ejected(&p); }
+            static int gt_is_ejected(const HParamBlockRec *pb) { return %s; }
+            static int t(short drv, short dref, short fs) { HParamBlockRec p = {{drv, dref, fs}}; return gt_is_ejected(&p); }
             int main(void) {
                 assert(!t(4, -65, 0));      /* in its drive, seen live */
                 assert(t(0, 4, 0));         /* ejected, seen live */
@@ -285,6 +285,151 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             source, binary = Path(tmp) / "t.c", Path(tmp) / "t"
             source.write_text(program, encoding="utf-8")
             subprocess.run(["cc", "-o", str(binary), str(source)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
+    def test_gt_find_app_skips_ejected_disks(self):
+        """#392: Install Certificate uses gt_find_app; ejected discs must be skipped before
+        Desktop DB or PBCatSearch touches them so Mac OS does not prompt to reinsert them."""
+        text = (LAUNCHER / "guest_tools_common.h").read_text(encoding="utf-8")
+        ejected_fn = re.search(
+            r"static inline Boolean gt_is_ejected\(const HParamBlockRec \*pb\)\n\{.*?\n\}",
+            text, re.S,
+        )
+        find_fn = re.search(
+            r"static inline Boolean gt_find_app\(OSType creator, FSSpec \*out\)\n\{.*?\n\}",
+            text, re.S,
+        )
+        self.assertIsNotNone(ejected_fn)
+        self.assertIsNotNone(find_fn)
+        find_code = find_fn.group(0)
+        find_body = find_code[find_code.index("{"):]
+        check = "if (gt_is_ejected(&vp)) continue;"
+        self.assertEqual(find_body.count(check), 1)
+        before, after = find_body.split(check)
+        self.assertEqual(re.findall(r"\b((?:PB|FS|gt_find)\w+)\(", before), ["PBHGetVInfoSync"])
+        self.assertEqual(
+            re.findall(r"\b((?:PB|FS|gt_find)\w+)\(", after),
+            ["gt_find_in_desktop_db", "gt_find_by_catalog_search"],
+        )
+
+        program = f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef unsigned char Boolean;
+typedef int16_t OSErr;
+typedef uint32_t OSType;
+typedef unsigned char *StringPtr;
+typedef unsigned char Str255[256];
+typedef struct {{ short vRefNum; long parID; Str255 name; }} FSSpec;
+typedef struct {{
+    struct {{
+        StringPtr ioNamePtr;
+        short ioVRefNum;
+        short ioVolIndex;
+        short ioVDrvInfo;
+        short ioVDRefNum;
+        short ioVFSID;
+    }} volumeParam;
+}} HParamBlockRec;
+enum {{ noErr = 0, nsvErr = -35 }};
+
+typedef struct {{
+    short vref;
+    short drv;
+    short dref;
+    short fsid;
+    bool in_dtdb;
+    bool in_cat;
+}} MockVol;
+
+static const MockVol g_vols[] = {{
+    {{ -10, 0,   4,     0, true,  true }}, /* ejected local disk: must never be searched */
+    {{ -11, 0,   4, 18504, true,  true }}, /* ejected foreign disc: must never be searched */
+    {{ -12, 0, -50, 26985, false, false }}, /* server without a drive: searched, no match */
+    {{ -13, 4, -65,     0, false, false }}, /* mounted disk without match */
+    {{ -14, 4, -66,     0, false, true }}, /* mounted disk matched via catalog search */
+}};
+static unsigned g_vinfo_calls = 0;
+static unsigned g_dt_calls[5];
+static unsigned g_cat_calls[5];
+
+static OSErr PBHGetVInfoSync(HParamBlockRec *pb) {{
+    ++g_vinfo_calls;
+    short idx = pb->volumeParam.ioVolIndex;
+    if (idx < 1 || (size_t)idx > sizeof(g_vols) / sizeof(g_vols[0])) return nsvErr;
+    const MockVol *v = &g_vols[idx - 1];
+    pb->volumeParam.ioVRefNum = v->vref;
+    pb->volumeParam.ioVDrvInfo = v->drv;
+    pb->volumeParam.ioVDRefNum = v->dref;
+    pb->volumeParam.ioVFSID = v->fsid;
+    return noErr;
+}}
+
+static int vol_slot(short vref) {{
+    for (size_t i = 0; i < sizeof(g_vols) / sizeof(g_vols[0]); ++i) {{
+        if (g_vols[i].vref == vref) return (int)i;
+    }}
+    return -1;
+}}
+
+static Boolean gt_find_in_desktop_db(short vRefNum, OSType creator, FSSpec *out) {{
+    (void)creator;
+    int slot = vol_slot(vRefNum);
+    assert(slot >= 0);
+    assert(slot != 0 && slot != 1); /* ejected discs must be skipped before Desktop DB */
+    ++g_dt_calls[slot];
+    if (g_vols[slot].in_dtdb) {{
+        out->vRefNum = vRefNum;
+        return true;
+    }}
+    return false;
+}}
+
+static Boolean gt_find_by_catalog_search(short vRefNum, OSType creator, FSSpec *out) {{
+    (void)creator;
+    int slot = vol_slot(vRefNum);
+    assert(slot >= 0);
+    assert(slot != 0 && slot != 1); /* ejected discs must be skipped before PBCatSearch */
+    ++g_cat_calls[slot];
+    if (g_vols[slot].in_cat) {{
+        out->vRefNum = vRefNum;
+        return true;
+    }}
+    return false;
+}}
+
+{ejected_fn.group(0)}
+
+{find_code}
+
+int main(void) {{
+    FSSpec out;
+    memset(&out, 0, sizeof out);
+
+    assert(!gt_find_app(0x4d4f5353u, NULL));
+    assert(g_vinfo_calls == 0);
+
+    assert(gt_find_app(0x4d4f5353u, &out));
+    assert(out.vRefNum == -14);
+    assert(g_dt_calls[0] == 0 && g_cat_calls[0] == 0);
+    assert(g_dt_calls[1] == 0 && g_cat_calls[1] == 0);
+    assert(g_dt_calls[2] == 1 && g_cat_calls[2] == 1);
+    assert(g_dt_calls[3] == 1 && g_cat_calls[3] == 1);
+    assert(g_dt_calls[4] == 1 && g_cat_calls[4] == 1);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source, binary = Path(tmp) / "find_app_test.c", Path(tmp) / "find_app_test"
+            source.write_text(program, encoding="utf-8")
+            comp = subprocess.run(
+                ["cc", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
             subprocess.run([str(binary)], check=True, timeout=10)
 
     def test_agent_reports_exactly_the_verbs_it_handles(self):

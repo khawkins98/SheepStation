@@ -377,16 +377,6 @@ static OSErr handle_test_work_verb(UInt16 flags, const unsigned char *body, UInt
 }
 #endif
 
-/* Ejected, but still on the desktop. Any further call on such a disk makes Mac OS ask for it, and that
- * alert stops the whole Mac. The File Manager then clears the drive number and keeps it in ioVDRefNum,
- * where a driver number, below zero, was before. Servers may have no drive either, so for other file
- * systems both must say so. Its own disks always have a drive. */
-static Boolean is_ejected(const HParamBlockRec *pb)
-{
-    return pb->volumeParam.ioVDrvInfo == 0 &&
-           (pb->volumeParam.ioVDRefNum > 0 || pb->volumeParam.ioVFSID == 0);
-}
-
 /* Look up the disk with this name in the list of mounted ones. That does not touch the disk. */
 static OSErr find_volume(const unsigned char *path, UInt16 name_len, HParamBlockRec *pb)
 {
@@ -423,7 +413,7 @@ static OSErr find_local_volume(const unsigned char *path, UInt16 name_len, short
          (UInt16)pb.volumeParam.ioVSigWord != kGaSigHFSPlus)) {
         return kGaErrWrongVolume;
     }
-    if (is_ejected(&pb)) return volOffLinErr;
+    if (gt_is_ejected(&pb)) return volOffLinErr;
     *vref = pb.volumeParam.ioVRefNum;
 
     memset(&pb, 0, sizeof pb);
@@ -744,7 +734,7 @@ static Boolean find_app_by_name(const char *name_mr, size_t name_len, FSSpec *ou
         vp.volumeParam.ioNamePtr = vname;
         vp.volumeParam.ioVolIndex = idx;
         if (PBHGetVInfoSync(&vp) != noErr) break;
-        if (is_ejected(&vp)) continue;
+        if (gt_is_ejected(&vp)) continue;
 
         if (FSMakeFSSpec(vp.volumeParam.ioVRefNum, 2, pname, &cand) == noErr &&
             FSpGetFInfo(&cand, &finfo) == noErr && finfo.fdType == 'APPL') {
@@ -776,7 +766,7 @@ static Boolean find_app_by_name(const char *name_mr, size_t name_len, FSSpec *ou
     return false;
 }
 
-/* As gt_find_app, but passing over ejected disks. */
+/* Creator search across mounted volumes, passing over ejected disks. */
 static Boolean find_app_by_creator(OSType creator, FSSpec *out)
 {
     short pass, idx;
@@ -790,7 +780,7 @@ static Boolean find_app_by_creator(OSType creator, FSSpec *out)
             vp.volumeParam.ioNamePtr = vname;
             vp.volumeParam.ioVolIndex = idx;
             if (PBHGetVInfoSync(&vp) != noErr) break;
-            if (is_ejected(&vp)) continue;
+            if (gt_is_ejected(&vp)) continue;
             if (pass == 0 ? gt_find_in_desktop_db(vp.volumeParam.ioVRefNum, creator, out)
                           : gt_find_by_catalog_search(vp.volumeParam.ioVRefNum, creator, out)) {
                 return true;
@@ -955,7 +945,7 @@ static OSErr handle_open_verb(UInt16 flags, const unsigned char *body, size_t bo
 
         /* Any kind of disk will do here, as long as it is in its drive. */
         for (colon = 0U; path_mr[colon] != ':'; ++colon) {}
-        if (find_volume((const unsigned char *)path_mr, colon, &volume) == noErr && is_ejected(&volume)) {
+        if (find_volume((const unsigned char *)path_mr, colon, &volume) == noErr && gt_is_ejected(&volume)) {
             return volOffLinErr;
         }
 
