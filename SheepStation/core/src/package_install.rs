@@ -373,7 +373,8 @@ pub fn list_installed_versions(vm_dir: &Path) -> Result<BTreeMap<String, String>
             .and_then(|s| s.to_str())
             .ok_or_else(|| "invalid receipt filename".to_string())?;
         if let Some(r) = load_installed_receipt(vm_dir, stem)? {
-            out.insert(r.package_id, r.version);
+            let version = installed_state::comparable_version(&r)?;
+            out.insert(r.package_id, version);
         }
     }
     Ok(out)
@@ -643,7 +644,7 @@ pub fn install_verified_upgrade_disc(
 
     // Re-check current OS version and strict forward-only ordering right before staging.
     let current_os = sheeppkg_v2::detect_installed_os_version(profile, vm_dir)?;
-    sheeppkg_v2::validate_forward_os_upgrade(current_os, verified.target_os_version)?;
+    sheeppkg_v2::validate_upgrade_disc_for(current_os, &verified.catalog)?;
 
     if let Some(ids) = selected_package_ids {
         let mut seen = std::collections::HashSet::new();
@@ -679,8 +680,6 @@ pub fn install_verified_upgrade_disc(
     }
 
     let mut available_versions = list_installed_versions(vm_dir)?;
-    let target_os_semver = format!("{}.0", verified.target_os_version.as_str());
-    available_versions.insert(SHEEPSTATION_OS_PACKAGE_ID.to_string(), target_os_semver);
     for pkg in &selected_pkgs {
         available_versions.insert(pkg.entry.package_id.clone(), pkg.entry.version.clone());
     }
@@ -756,7 +755,6 @@ pub fn install_verified_upgrade_disc(
 
         let mut all_payloads = Vec::new();
         let mut batch_receipts = Vec::new();
-        let mut has_os_entry = false;
         let mut installed_default_wallpaper_path: Option<String> = None;
 
         for pkg in &selected_pkgs {
@@ -793,8 +791,7 @@ pub fn install_verified_upgrade_disc(
             let recs = payload_records_from_slice(&pkg.payloads);
             all_payloads.extend(recs.iter().cloned());
             let receipt_version = if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
-                has_os_entry = true;
-                verified.target_os_version.as_str().to_string()
+                verified.target_os_version.receipt_version()
             } else {
                 pkg.entry.version.clone()
             };
@@ -804,14 +801,6 @@ pub fn install_verified_upgrade_disc(
                 payloads: recs,
             });
         }
-        if !has_os_entry {
-            batch_receipts.push(JournalPackageReceipt {
-                package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
-                version: verified.target_os_version.as_str().to_string(),
-                payloads: Vec::new(),
-            });
-        }
-
         validate_staged_install_offline(&staged_path, &all_payloads)?;
         if let Some(ref wallpaper_path) = installed_default_wallpaper_path {
             hfsplus_pkg_fs::apply_default_desktop_wallpaper_if_untouched(
@@ -914,8 +903,7 @@ pub fn remove_installed_package(
 ) -> Result<(), String> {
     if package_id == SHEEPSTATION_OS_PACKAGE_ID {
         return Err(
-            "In-place OS downgrades are not supported; use Clone & Upgrade or Duplicate to keep an earlier Mac OS copy instead."
-                .into(),
+            sheeppkg_v2::OS_PACKAGE_STAYS.into(),
         );
     }
     recover_in_bundle(profile, vm_dir, lease)?;
@@ -2532,7 +2520,7 @@ mod tests {
             assert_eq!(app.resource_fork, app_rf);
             assert_eq!(
                 sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
-                sheeppkg_v2::SheepStationOsVersion::V9_3
+                sheeppkg_v2::SheepStationOsVersion::V9_3_BETA_1
             );
         });
     }

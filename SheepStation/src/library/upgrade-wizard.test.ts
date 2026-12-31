@@ -115,7 +115,7 @@ function makeStatus(over: Partial<UpgradeDiscStatus> = {}): UpgradeDiscStatus {
     unavailableReason: null,
     discId: "org.sheepstation.upgrade-disc",
     discVersion: "9.3.0-beta.1",
-    targetOsVersion: "9.3",
+    targetOsVersion: "9.3 Beta 1",
     catalogSha256: "a".repeat(64),
     currentOsVersion: "9.2.2",
     alreadyUpgraded: false,
@@ -314,7 +314,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.upgradeDiscStatusByVm.set(
       spareUpgraded.id,
       makeStatus({
-        currentOsVersion: "9.3",
+        currentOsVersion: "9.3 Beta 1",
         alreadyUpgraded: true,
         eligible: false,
         guestToolsStagedOnNextBoot: true,
@@ -336,7 +336,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(detailHtml).toContain("data-guest-tools-staged-note");
     expect(detailHtml).toContain('data-action="remove-upgrade-package"');
     expect(detailHtml).toContain('data-package-id="org.sheepstation.sheepbatchimage"');
-    expect(detailHtml).toContain("In-place OS downgrade is disabled");
+    expect(detailHtml).toContain("restore a disk backup made before the upgrade");
     expect(detailHtml).not.toContain('data-action="install-os93-upgrade"');
   });
 
@@ -346,6 +346,53 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(detailHtml).toContain("data-os93-upgrade-offer");
     expect(detailHtml).toContain('data-action="install-os93-upgrade"');
     expect(detailHtml).toContain("Install OS 9.3 Beta 1 Upgrade");
+  });
+
+  it("offers the next release on a Mac that is already upgraded, and names the real versions", () => {
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({
+      currentOsVersion: "9.3 Beta 1",
+      targetOsVersion: "9.4",
+      alreadyUpgraded: true,
+      eligible: true,
+    }));
+    expect(renderVmRow(makeMac())).toContain(">OS 9.3 Beta 1</span>");
+    const detail = renderDetailPane();
+    expect(detail).toContain("SheepStation OS 9.3 Beta 1 is installed on this Mac.");
+    expect(detail).toContain("Install OS 9.4 Upgrade…");
+
+    store.runningVmIds = new Set(["mac-922"]);
+    const running = renderDetailPane();
+    expect(running).toContain("data-os93-running-upgrade-hint");
+    expect(running).toContain("OS 9.4 Upgrade Ready");
+
+    const status = store.upgradeDiscStatusByVm.get("mac-922")!;
+    for (const step of ["welcome", "readme", "select", "progress", "done"] as const) {
+      const html = renderUpgradeWizardStep({
+        vm: makeMac(),
+        status: { ...status, packages: [], readMeText: null },
+        step,
+        selectedPackageIds: new Set(),
+        stageGuestTools: false,
+        installError: null,
+        installResult: null,
+      });
+      expect(html.replaceAll("9.3 Beta 1", "")).not.toContain("9.3");
+      if (step !== "select") expect(html).toContain("OS 9.4");
+    }
+  });
+
+  it("says so when it cannot tell which version is on the disk", () => {
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({
+      currentOsVersion: "unknown",
+      eligible: false,
+      ineligibleReason: "SheepStation could not read this Mac's disk <reason>.",
+      packages: [],
+    }));
+    expect(renderVmRow(makeMac())).not.toContain("vm-row__badge--os93");
+    const detail = renderDetailPane();
+    expect(detail).toContain("data-os-version-unknown");
+    expect(detail).toContain("disk &lt;reason&gt;.");
+    expect(detail).not.toContain('data-action="install-os93-upgrade"');
   });
 
   it("renders all 5 wizard steps with default selections (OS 9.3 Core + SheepBatchImage checked, Guest Tools unchecked)", () => {
@@ -529,14 +576,14 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
         expect(store.storageBusy).not.toBeNull();
         return {
           vmId: "mac-922",
-          newOsVersion: "9.3",
+          newOsVersion: "9.3 Beta 1",
           installedPackages: ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"],
           catalogSha256: "a".repeat(64),
           guestToolsStaged: true,
         };
       }
       if (cmd === "get_upgrade_disc_status") {
-        return makeStatus({ currentOsVersion: "9.3", alreadyUpgraded: true, eligible: false, guestToolsStagedOnNextBoot: true });
+        return makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true, eligible: false, guestToolsStagedOnNextBoot: true });
       }
       return [];
     });
@@ -592,7 +639,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
 
   it("handles remove-upgrade-package action with forward-only confirmation", async () => {
     const statusAfterRemove = makeStatus({
-      currentOsVersion: "9.3",
+      currentOsVersion: "9.3 Beta 1",
       alreadyUpgraded: true,
       eligible: false,
       packages: [
@@ -609,7 +656,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       ],
     });
     store.upgradeDiscStatusByVm.set("mac-922", makeStatus({
-      currentOsVersion: "9.3",
+      currentOsVersion: "9.3 Beta 1",
       alreadyUpgraded: true,
       eligible: false,
       packages: makeStatus().packages.map((p) => ({ ...p, installed: true, installedVersion: p.version })),
@@ -685,7 +732,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       "mac-922",
       makeStatus({
         eligible: false,
-        ineligibleReason: "Shut down this Mac before installing the OS 9.3 upgrade.",
+        ineligibleReason: "Shut down this Mac before installing the OS upgrade.",
       }),
     );
 
@@ -706,7 +753,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.runningVmIds = new Set(["mac-922"]);
     const runningStatus = makeStatus({
       eligible: false,
-      ineligibleReason: "Shut down this Mac before installing the OS 9.3 upgrade.",
+      ineligibleReason: "Shut down this Mac before installing the OS upgrade.",
     });
 
     // Already upgraded
@@ -715,7 +762,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       makeStatus({
         alreadyUpgraded: true,
         eligible: false,
-        ineligibleReason: "This Mac is already running SheepStation OS 9.3.",
+        ineligibleReason: "This Mac already has SheepStation OS 9.3 Beta 1, the version on this app's Upgrade Disc.",
       }),
     );
     expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
@@ -750,7 +797,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
   it("refreshes upgrade disc status when runningPoller sees start and stop transitions", async () => {
     const runningStatus = makeStatus({
       eligible: false,
-      ineligibleReason: "Shut down this Mac before installing the OS 9.3 upgrade.",
+      ineligibleReason: "Shut down this Mac before installing the OS upgrade.",
     });
     const stoppedStatus = makeStatus({ eligible: true, ineligibleReason: null });
     let backendRunning: string[] = ["mac-922", "mac-other"];

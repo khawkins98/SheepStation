@@ -195,12 +195,17 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
   const groups = upgradeWizardPackageGroups(status.packages);
   const discVersion = status.guestToolsDiscVersion ?? 17;
   const shaSnippet = status.catalogSha256 ? status.catalogSha256.slice(0, 16) : null;
+  const release = status.targetOsVersion ?? "";
+  // The number alone: "9.3" for "9.3 Beta 1".
+  const releaseNumber = escapeHtml(release.split(" ")[0]);
+  const releaseHtml = escapeHtml(release);
+  const currentOs = `${status.alreadyUpgraded ? "SheepStation" : "Mac"} OS ${status.currentOsVersion}`;
   const readMeFallback = [
-    "SheepStation OS 9.3 Beta 1 Upgrade Disc",
+    `SheepStation OS ${release} Upgrade Disc`,
     "",
-    "Installs the SheepStation OS 9.3 Beta 1 boot splash screen (StartupScreen),",
-    "seamless OS 9.3 desktop wallpapers, Read Me,",
-    "and optional native PowerPC applications onto Mac OS 9.2.2.",
+    `Installs the SheepStation OS ${release} boot splash screen (StartupScreen),`,
+    "seamless desktop wallpapers, Read Me,",
+    "and optional native PowerPC applications.",
     "",
     "Existing Mac files, preferences, and Apple System/Finder files are preserved.",
   ].join("\n");
@@ -214,11 +219,11 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
       stepBody = `
         <div class="upgrade-wizard__stage" data-upgrade-step="welcome">
           <div class="upgrade-wizard__hero">
-            <div class="upgrade-wizard__emblem" aria-hidden="true">9.3</div>
+            <div class="upgrade-wizard__emblem" aria-hidden="true">${releaseNumber}</div>
             <div class="upgrade-wizard__hero-copy">
               <span class="upgrade-wizard__eyebrow">Classic Mac OS Upgrade Installer</span>
-              <h3 tabindex="-1">SheepStation OS 9.3 Beta 1</h3>
-              <p>Target Mac: <strong>${escapeHtml(vm.name)}</strong> (Mac OS ${escapeHtml(status.currentOsVersion)})</p>
+              <h3 tabindex="-1">SheepStation OS ${releaseHtml}</h3>
+              <p>Target Mac: <strong>${escapeHtml(vm.name)}</strong> (${escapeHtml(currentOs)})</p>
             </div>
           </div>
           <div class="upgrade-wizard__card">
@@ -230,7 +235,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
             <ul>
               <li>Existing applications, documents, preferences, custom desktop backgrounds, Apple <code>System</code>, and <code>Finder</code> files remain untouched.</li>
               <li>An existing custom <code>System Folder:StartupScreen</code> is never overwritten.</li>
-              <li>OS upgrades are forward-only (9.2.2 to 9.3). To keep a separate Mac OS 9.2.2 copy, use <strong>Clone &amp; Upgrade</strong> or <strong>Duplicate</strong> first.</li>
+              <li>OS upgrades are forward-only (${escapeHtml(status.currentOsVersion)} to ${releaseHtml}). To keep a copy of this Mac as it is now, use <strong>Duplicate</strong> first.</li>
             </ul>
           </div>
         </div>`;
@@ -247,8 +252,8 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
         <div class="upgrade-wizard__stage" data-upgrade-step="readme">
           <h3 tabindex="-1">Read Me</h3>
           <p class="ss-text-muted">Review the release notes from the verified Upgrade Disc before choosing packages.</p>
-          <pre class="upgrade-wizard__readme" tabindex="0" role="region" aria-label="SheepStation OS 9.3 Beta 1 Read Me">${escapeHtml(readMeContent)}</pre>
-          <p class="ss-text-muted">Installing OS 9.3 records a forward-only OS receipt. Experimental host integrations (Hosted OpenGL Preview, SheepStation Agent, MCP automation, Hybrid, and WebView) remain off by default.</p>
+          <pre class="upgrade-wizard__readme" tabindex="0" role="region" aria-label="SheepStation OS ${releaseHtml} Read Me">${escapeHtml(readMeContent)}</pre>
+          <p class="ss-text-muted">Installing OS ${releaseNumber} records a forward-only OS receipt. Experimental host integrations (Hosted OpenGL Preview, SheepStation Agent, MCP automation, Hybrid, and WebView) remain off by default.</p>
         </div>`;
       stepActions = `
         <div class="modal-panel__actions upgrade-wizard__actions">
@@ -263,10 +268,10 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
     case "select": {
       const osCoreHtml = groups.osCore
         ? `<div class="upgrade-wizard__group">
-            <h4>OS 9.3 Core</h4>
+            <h4>OS ${releaseNumber} Core</h4>
             ${renderPackageCheckbox(groups.osCore, true, {
               required: true,
-              note: "Includes the C2 StartupScreen boot splash, seamless OS 9.3 desktop wallpapers (preserving any custom background), and Read Me.",
+              note: "Includes the C2 StartupScreen boot splash, seamless desktop wallpapers (preserving any custom background), and Read Me.",
             })}
           </div>`
         : "";
@@ -276,7 +281,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
             ${groups.nativeRustApps
               .map((pkg) =>
                 renderPackageCheckbox(pkg, selectedPackageIds.has(pkg.packageId), {
-                  note: "Removed optional apps cannot be re-installed from the forward-only Beta 1 Upgrade Disc once OS 9.3 is installed.",
+                  note: `Removed optional apps cannot be re-installed from this forward-only Upgrade Disc once OS ${release} is installed.`,
                 }))
               .join("")}
           </div>`
@@ -350,9 +355,9 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
       } else {
         stepBody = `
           <div class="upgrade-wizard__stage upgrade-wizard__stage--progress" data-upgrade-step="progress">
-            <h3 tabindex="-1">Installing SheepStation OS 9.3 Beta 1…</h3>
+            <h3 tabindex="-1">Installing SheepStation OS ${releaseHtml}…</h3>
             <p class="upgrade-wizard__status" aria-live="polite">Verifying release-pinned SHA-256 catalog and writing selected packages to ${escapeHtml(vm.name)}…</p>
-            <progress class="upgrade-wizard__progress" aria-label="Installing SheepStation OS 9.3 Beta 1"></progress>
+            <progress class="upgrade-wizard__progress" aria-label="Installing SheepStation OS ${releaseHtml}"></progress>
             <p class="ss-text-muted">Keep this window open until installation finishes.</p>
           </div>`;
         stepActions = `
@@ -368,7 +373,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
       const installedNames = status.packages
         .filter((pkg) => installedIds.has(pkg.packageId))
         .map((pkg) => pkg.title);
-      if (installedNames.length === 0) installedNames.push("OS 9.3 Core");
+      if (installedNames.length === 0) installedNames.push(`OS ${releaseNumber} Core`);
       const stagedTools = installResult?.guestToolsStaged ?? stageGuestTools;
       stepBody = `
         <div class="upgrade-wizard__stage" data-upgrade-step="done">
@@ -376,8 +381,8 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
             <div class="upgrade-wizard__emblem" aria-hidden="true">✓</div>
             <div class="upgrade-wizard__hero-copy">
               <span class="upgrade-wizard__eyebrow">Installation Complete</span>
-              <h3 tabindex="-1">${escapeHtml(vm.name)} is ready for OS 9.3 Beta 1</h3>
-              <p>Start this Mac to see the SheepStation OS 9.3 Beta 1 boot splash screen.</p>
+              <h3 tabindex="-1">${escapeHtml(vm.name)} is ready for OS ${releaseHtml}</h3>
+              <p>Start this Mac to see the SheepStation OS ${releaseHtml} boot splash screen.</p>
             </div>
           </div>
           <div class="upgrade-wizard__card">
@@ -418,7 +423,7 @@ export async function showUpgradeWizardModal(
 
   return openModal<UpgradeWizardOutcome>({
     id: "install-os93-upgrade-modal",
-    title: "SheepStation OS 9.3 Beta 1 Installer",
+    title: `SheepStation OS ${status.targetOsVersion ?? ""} Installer`,
     panelClass: "modal-panel--wide upgrade-wizard-panel",
     cancelValue: "cancelled",
     opener,
@@ -444,7 +449,7 @@ export async function showUpgradeWizardModal(
         const prevBusy = store.storageBusy;
         store.storageBusy = {
           vmId: vm.id,
-          label: `Installing OS 9.3 Beta 1 on ${vm.name}`,
+          label: `Installing OS ${status.targetOsVersion ?? ""} on ${vm.name}`,
           detail: "Verifying release-pinned SHA-256 catalog and installing selected packages.",
         };
         try {

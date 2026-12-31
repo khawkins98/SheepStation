@@ -75,9 +75,12 @@ pub struct UpgradeDiscStatus {
     pub unavailable_reason: Option<String>,
     pub disc_id: Option<String>,
     pub disc_version: Option<String>,
+    /// The release on the disc, as people see it: `9.3 Beta 1`, `9.4`.
     pub target_os_version: Option<String>,
     pub catalog_sha256: Option<String>,
+    /// The release on the Mac, in the same form, or [`UNKNOWN_OS_VERSION`].
     pub current_os_version: String,
+    /// A SheepStation OS is installed. A newer disc can still be `eligible`.
     pub already_upgraded: bool,
     pub eligible: bool,
     pub ineligible_reason: Option<String>,
@@ -330,11 +333,20 @@ fn title_case_slug(slug: &str) -> String {
         .join(" ")
 }
 
-fn metadata_for_package_id(package_id: &str, kind: &str) -> (String, String, String, bool) {
+/// `version` is a full version: the disc's, or the installed one when the disc lacks the package.
+fn metadata_for_package_id(
+    package_id: &str,
+    kind: &str,
+    version: &str,
+) -> (String, String, String, bool) {
     if package_id == SHEEPSTATION_OS_PACKAGE_ID {
+        let (line, release) = SheepStationOsVersion::parse(version).map_or_else(
+            |_| (version.to_string(), version.to_string()),
+            |os| (os.final_release().to_string(), os.to_string()),
+        );
         (
-            "OS 9.3 Core".to_string(),
-            "Adds the SheepStation OS 9.3 Beta 1 startup splash screen and Read Me.".to_string(),
+            format!("OS {line} Core"),
+            format!("Adds the SheepStation OS {release} startup splash screen and Read Me."),
             "os_core".to_string(),
             true,
         )
@@ -381,7 +393,7 @@ pub fn package_status_from_entry(
     installed_versions: &BTreeMap<String, String>,
 ) -> UpgradeDiscPackageStatus {
     let (title, description, category, default_selected) =
-        metadata_for_package_id(&entry.package_id, &entry.kind);
+        metadata_for_package_id(&entry.package_id, &entry.kind, &entry.version);
     let installed_version = installed_versions.get(&entry.package_id).cloned();
     let installed = installed_version.is_some();
     UpgradeDiscPackageStatus {
@@ -409,7 +421,7 @@ pub fn package_statuses_from_receipts(
                 UPGRADE_KIND_APP
             };
             let (title, description, category, default_selected) =
-                metadata_for_package_id(package_id, kind);
+                metadata_for_package_id(package_id, kind, version);
             UpgradeDiscPackageStatus {
                 package_id: package_id.clone(),
                 title,
@@ -470,16 +482,14 @@ pub fn evaluate_upgrade_disc_status(
         installed_state::installed_on_disk(profile, vm_dir)
     };
     let detected_os = installed.as_ref().map_err(Clone::clone).and_then(sheeppkg_v2::os_version_of);
-    let installed_versions: BTreeMap<String, String> = installed
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, receipt)| (id, receipt.version))
-        .collect();
+    let installed_versions = installed
+        .and_then(|receipts| installed_state::versions_of(&receipts))
+        .unwrap_or_default();
     let (current_os_version, already_upgraded) = match &detected_os {
         _ if sheeppkg_v2::require_upgrade_baseline(profile).is_err() => {
             (baseline_os_label(profile), false)
         }
-        Ok(os) => (os.as_str().to_string(), *os >= SheepStationOsVersion::V9_3),
+        Ok(os) => (os.to_string(), *os > SheepStationOsVersion::V9_2_2),
         // Naming a version here would present a guess as a fact.
         Err(_) => (UNKNOWN_OS_VERSION.to_string(), false),
     };
@@ -522,7 +532,7 @@ pub fn evaluate_upgrade_disc_status(
                 UPGRADE_KIND_APP
             };
             let (title, description, category, default_selected) =
-                metadata_for_package_id(pkg_id, kind);
+                metadata_for_package_id(pkg_id, kind, ver);
             packages.push(UpgradeDiscPackageStatus {
                 package_id: pkg_id.clone(),
                 title,
@@ -542,8 +552,6 @@ pub fn evaluate_upgrade_disc_status(
         vm_dir,
         &bundle.catalog,
         detected_os,
-        &current_os_version,
-        already_upgraded,
         runtime_busy_reason,
         has_suspended_snapshot,
     );
@@ -553,7 +561,9 @@ pub fn evaluate_upgrade_disc_status(
         unavailable_reason: None,
         disc_id: Some(bundle.catalog.disc_id.clone()),
         disc_version: Some(bundle.catalog.disc_version.clone()),
-        target_os_version: Some(bundle.catalog.target_os_version.clone()),
+        target_os_version: sheeppkg_v2::upgrade_disc_os_release(&bundle.catalog)
+            .ok()
+            .map(|os| os.to_string()),
         catalog_sha256: Some(bundle.pin.catalog_sha256.clone()),
         current_os_version,
         already_upgraded,
@@ -573,8 +583,6 @@ fn compute_ineligibility_reason(
     vm_dir: &Path,
     catalog: &UpgradeDiscCatalog,
     detected_os: Result<SheepStationOsVersion, String>,
-    current_os_version: &str,
-    already_upgraded: bool,
     runtime_busy_reason: Option<&str>,
     has_suspended_snapshot: bool,
 ) -> Option<String> {
@@ -583,7 +591,7 @@ fn compute_ineligibility_reason(
     }
     if !profile.is_native_separate_newworld() {
         return Some(
-            "OS 9.3 upgrades require a NewWorld Mac with its own standalone system disk."
+            "OS upgrades require a NewWorld Mac with its own standalone system disk."
                 .to_string(),
         );
     }
@@ -599,40 +607,19 @@ fn compute_ineligibility_reason(
         );
     }
     if NativeTarget::declared(profile.os_target.as_deref()) != Ok(NativeTarget::MacOs922) {
-        return Some("OS 9.3 upgrades require a Mac OS 9.2.2 Mac.".to_string());
+        return Some("OS upgrades require a Mac OS 9.2.2 Mac.".to_string());
     }
     if let Some(observed) = profile.os_version.as_deref() {
         if observed != "Mac OS 9.2.2" {
             return Some(format!(
-                "OS 9.3 upgrades require a Mac OS 9.2.2 baseline (observed {observed:?})."
+                "OS upgrades require a Mac OS 9.2.2 baseline (observed {observed:?})."
             ));
         }
     }
-    if already_upgraded {
-        return Some(format!(
-            "This Mac is already running SheepStation OS {}. Use Clone & Upgrade or Duplicate to create a separate copy instead.",
-            current_os_version
-        ));
-    }
+    if let Err(reason) =
+        detected_os.and_then(|current| sheeppkg_v2::validate_upgrade_disc_for(current, catalog))
     {
-        let cur = match detected_os {
-            Ok(cur) => cur,
-            Err(reason) => return Some(reason),
-        };
-        if let Ok(target) = SheepStationOsVersion::parse(&catalog.target_os_version) {
-            if let Err(err) = sheeppkg_v2::validate_forward_os_upgrade(cur, target) {
-                return Some(err);
-            }
-        }
-        if let Ok(min_os) = SheepStationOsVersion::parse(&catalog.min_os_version) {
-            if cur < min_os {
-                return Some(format!(
-                    "Mac OS baseline {} is below Upgrade Disc minimum {}.",
-                    cur.as_str(),
-                    min_os.as_str()
-                ));
-            }
-        }
+        return Some(reason);
     }
     if machine_capability::effective(profile) != machine_capability::ENHANCED {
         return Some(
@@ -652,58 +639,31 @@ fn compute_ineligibility_reason(
     if let Err(err) = vm::require_no_policy_marker(vm_dir) {
         return Some(err);
     }
-    if let Err(err) = require_nvram_settled(profile, vm_dir, "install the OS 9.3 upgrade") {
+    if let Err(err) = require_nvram_settled(profile, vm_dir, "install the OS upgrade") {
         return Some(err);
     }
     None
 }
 
+/// The gate in front of an install. It asks the same questions as the status, so the app never
+/// offers an upgrade that this refuses.
 pub fn require_upgrade_install_eligible(
     profile: &VmProfile,
     vm_dir: &Path,
+    catalog: &UpgradeDiscCatalog,
     has_suspended_snapshot: bool,
 ) -> Result<(), String> {
-    if profile.disposable {
-        return Err("Disposable Spare Macs cannot install OS upgrades.".into());
-    }
-    if !profile.is_native_separate_newworld() {
-        return Err(
-            "OS 9.3 upgrades require a NewWorld Mac with its own standalone system disk.".into(),
-        );
-    }
-    if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
-        return Err(
-            "This Mac's last startup did not finish cleanly. Repair or start it cleanly before upgrading."
-                .into(),
-        );
-    }
-    if !profile.is_installed_newworld() {
-        return Err(
-            "Finish installing Mac OS 9.2.2 and start this Mac once before upgrading.".into(),
-        );
-    }
-    vm::require_no_policy_marker(vm_dir)?;
-    require_nvram_settled(profile, vm_dir, "install the OS 9.3 upgrade")?;
-    if has_suspended_snapshot {
-        return Err(
-            "Resume and shut down this Mac, or delete its Suspended snapshot, before installing an OS upgrade."
-                .into(),
-        );
-    }
-    if machine_capability::effective(profile) != machine_capability::ENHANCED {
-        return Err(
-            "Opt into Enhanced capability in Mac Settings or use Clone & Upgrade to OS 9.3 first."
-                .into(),
-        );
-    }
-    let current_os = sheeppkg_v2::detect_installed_os_version(profile, vm_dir)?;
-    if current_os != SheepStationOsVersion::V9_2_2 {
-        return Err(format!(
-            "This Mac is already at SheepStation OS {}. Only Mac OS 9.2.2 Macs can install this upgrade.",
-            current_os.as_str()
-        ));
-    }
-    Ok(())
+    let installed = installed_state::installed_on_disk(profile, vm_dir);
+    let detected_os = installed.as_ref().map_err(Clone::clone).and_then(sheeppkg_v2::os_version_of);
+    compute_ineligibility_reason(
+        profile,
+        vm_dir,
+        catalog,
+        detected_os,
+        None,
+        has_suspended_snapshot,
+    )
+    .map_or(Ok(()), Err)
 }
 
 pub fn require_package_removal_eligible(
@@ -781,8 +741,7 @@ pub fn validate_package_removal(
 ) -> Result<(), String> {
     if package_id == SHEEPSTATION_OS_PACKAGE_ID {
         return Err(
-            "In-place OS downgrades are not supported; use Clone & Upgrade or Duplicate to keep an earlier Mac OS copy instead."
-                .into(),
+            sheeppkg_v2::OS_PACKAGE_STAYS.into(),
         );
     }
     if !is_valid_package_id(package_id) {
@@ -1232,7 +1191,7 @@ mod tests {
             drop(lease);
 
             // 2. Upgraded Mac switched back to Faithful, running, suspended, AND missing bundle:
-            //    `currentOsVersion` = "9.3", `alreadyUpgraded` = true, and installed receipts MUST stay visible!
+            //    `currentOsVersion` = "9.3 Beta 1", `alreadyUpgraded` = true, and installed receipts MUST stay visible!
             enhanced.machine_capability = None;
             enhanced.stage_guest_tools_on_next_boot = true;
             let st_badge_preserved = evaluate_upgrade_disc_status(
@@ -1244,7 +1203,7 @@ mod tests {
                 true,
             );
             assert!(!st_badge_preserved.bundled_available);
-            assert_eq!(st_badge_preserved.current_os_version, "9.3");
+            assert_eq!(st_badge_preserved.current_os_version, "9.3 Beta 1");
             assert!(st_badge_preserved.already_upgraded);
             assert!(st_badge_preserved.guest_tools_staged_on_next_boot);
             assert!(!st_badge_preserved.eligible);
@@ -1344,14 +1303,14 @@ mod tests {
             .is_err());
 
             let installed = list_installed_versions(&vm_dir).unwrap();
-            assert_eq!(installed.get(SHEEPSTATION_OS_PACKAGE_ID).map(String::as_str), Some("9.3"));
+            assert_eq!(installed.get(SHEEPSTATION_OS_PACKAGE_ID).map(String::as_str), Some("9.3.0-beta.1"));
             assert_eq!(installed.get("org.sheepstation.sample-tool").map(String::as_str), Some("1.0.0"));
             assert!(!installed.contains_key("org.sheepstation.classic-tool"));
 
             // OS removal refused; non-app catalog entry refused; app removal succeeds even with catalog=None.
             assert!(validate_package_removal(SHEEPSTATION_OS_PACKAGE_ID, Some(&loaded.catalog))
                 .unwrap_err()
-                .contains("Clone & Upgrade"));
+                .contains("restore a disk backup made before the upgrade"));
             let mut core_cat = loaded.catalog.clone();
             core_cat.packages.push(UpgradeDiscEntry {
                 package_id: "org.sheepstation.core-sys".into(),
@@ -1375,7 +1334,7 @@ mod tests {
             .is_err());
             assert_eq!(
                 sheeppkg_v2::detect_installed_os_version(&profile, &vm_dir).unwrap(),
-                SheepStationOsVersion::V9_3
+                SheepStationOsVersion::V9_3_BETA_1
             );
         });
     }
@@ -1406,11 +1365,13 @@ mod tests {
         load_pinned_upgrade_disc_bundle(&build_pinned_bundle(dir, false)).unwrap()
     }
 
-    /// The same synthetic disc, republished as a later OS version.
-    fn load_test_bundle_for_9_5(dir: &Path) -> LoadedUpgradeDiscBundle {
+    /// The same synthetic disc, republished as another OS release (a full version).
+    fn load_test_bundle_for(version: &str, dir: &Path) -> LoadedUpgradeDiscBundle {
         let mut bundle = load_test_bundle(dir);
-        bundle.catalog.disc_version = "9.5.0".into();
-        bundle.catalog.target_os_version = "9.5".into();
+        let line = version.split('-').next().unwrap().trim_end_matches(".0");
+        bundle.catalog.disc_version = version.into();
+        bundle.catalog.target_os_version = line.into();
+        bundle.catalog.packages[0].version = version.into();
         bundle.catalog_bytes = serde_json::to_vec_pretty(&bundle.catalog).unwrap();
         bundle.pin.catalog_sha256 = sheeppkg_v2::sha256_hex(&bundle.catalog_bytes);
         bundle
@@ -1430,6 +1391,14 @@ mod tests {
     }
 
     fn install_disc(id: &str, bundle: &LoadedUpgradeDiscBundle) -> Result<(), String> {
+        install_from_disc(id, bundle, None)
+    }
+
+    fn install_from_disc(
+        id: &str,
+        bundle: &LoadedUpgradeDiscBundle,
+        selected: Option<&[&str]>,
+    ) -> Result<(), String> {
         let profile = vm::get_profile(id)?;
         let vm_dir = vm::vm_dir_for(id);
         let lease = vm::lock_storage(id)?;
@@ -1442,7 +1411,8 @@ mod tests {
             &PackageAdmissionContext::default(),
             &bundle.dir.join("sealed"),
         )?;
-        install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, None, None).map(|_| ())
+        install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, selected, None)
+            .map(|_| ())
     }
 
     fn remove_sample_tool(id: &str) -> Result<(), String> {
@@ -1503,7 +1473,7 @@ mod tests {
 
             let copy = vm::duplicate_profile(source, "Copy").unwrap().id;
             start_check(&copy).unwrap();
-            assert_eq!(os_version_of(&copy), Ok(SheepStationOsVersion::V9_3));
+            assert_eq!(os_version_of(&copy), Ok(SheepStationOsVersion::V9_3_BETA_1));
 
             // An interrupted removal on the copy recovers from the copy's own journal.
             package_install::set_install_fault(Some("commit-rename"));
@@ -1514,14 +1484,14 @@ mod tests {
             assert!(!has_sample_tool(&copy));
 
             // A later install works too. Disc 9.5 carries the tool the copy just removed.
-            install_disc(&copy, &load_test_bundle_for_9_5(&root.path().join("disc-9.5"))).unwrap();
+            install_disc(&copy, &load_test_bundle_for("9.5.0", &root.path().join("disc-9.5"))).unwrap();
             assert!(has_sample_tool(&copy));
             assert_eq!(os_version_of(&copy), Ok(SheepStationOsVersion::V9_5));
             start_check(&copy).unwrap();
 
             // None of it touched the source Mac's disk, journal or receipts.
             assert!(package_state(source) == source_before, "the source Mac changed");
-            assert_eq!(os_version_of(source), Ok(SheepStationOsVersion::V9_3));
+            assert_eq!(os_version_of(source), Ok(SheepStationOsVersion::V9_3_BETA_1));
             start_check(source).unwrap();
         });
     }
@@ -1537,8 +1507,90 @@ mod tests {
 
             let spare = vm::create_spare_mac_profile(source, None).unwrap().id;
             start_check(&spare).unwrap();
-            assert_eq!(os_version_of(&spare), Ok(SheepStationOsVersion::V9_3));
+            assert_eq!(os_version_of(&spare), Ok(SheepStationOsVersion::V9_3_BETA_1));
             assert!(package_state(source) == source_before, "the source Mac changed");
+        });
+    }
+
+    /// Beta 1 is on real Macs, recorded the way the build that shipped it did. It must take every
+    /// later release through every gate, one at a time or past some of them.
+    #[test]
+    fn upgraded_macs_take_every_later_release_and_refuse_the_rest() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-path");
+        vm::test_with_library_root(root.path(), || {
+            let disc = |version: &str| {
+                load_test_bundle_for(version, &root.path().join(format!("disc-{version}")))
+            };
+            let os_only: Option<&[&str]> = Some(&[SHEEPSTATION_OS_PACKAGE_ID]);
+            let paths: [&[(&str, &str)]; 3] = [
+                &[("9.3.0", "9.3"), ("9.4.0", "9.4"), ("9.5.0", "9.5")],
+                &[("9.4.0", "9.4")],
+                &[("9.3.0", "9.3"), ("9.5.0", "9.5")],
+            ];
+            for (n, path) in paths.into_iter().enumerate() {
+                let id = &format!("path-mac-{n}");
+                make_enhanced_mac(id);
+                install_disc(id, &load_test_bundle(&root.path().join("disc-beta"))).unwrap();
+                let receipt = package_install::installed_receipts_dir(&vm::vm_dir_for(id))
+                    .join(format!("{SHEEPSTATION_OS_PACKAGE_ID}.json"));
+                let receipt = std::fs::read_to_string(receipt).unwrap();
+                assert!(receipt.contains(r#""version": "9.3","#), "{receipt}");
+
+                let mut older = vec![("9.3.0-beta.1", "9.3 Beta 1")];
+                for &(version, label) in path {
+                    let newer = disc(version);
+                    let status = status_of(id, &newer);
+                    assert!(status.eligible, "{version}: {:?}", status.ineligible_reason);
+                    assert_eq!(status.target_os_version.as_deref(), Some(label));
+                    install_from_disc(id, &newer, os_only).unwrap();
+                    start_check(id).unwrap();
+                    let status = status_of(id, &newer);
+                    assert_eq!(status.current_os_version, label);
+                    // Nobody chose the app again, so it is still the one from Beta 1.
+                    assert_eq!(installed_ids(&status), [SHEEPSTATION_OS_PACKAGE_ID, SAMPLE_TOOL_ID]);
+
+                    // This release and every one before it is now refused, with a way back.
+                    older.push((version, label));
+                    let before = package_state(id);
+                    for (version, target) in &older {
+                        let disc = disc(version);
+                        let reason = status_of(id, &disc).ineligible_reason.unwrap();
+                        assert!(reason.contains(&format!("has SheepStation OS {label}")), "{reason}");
+                        assert!(reason.contains(target), "{reason}");
+                        assert!(reason.contains("restore a disk backup made before"), "{reason}");
+                        assert_eq!(install_from_disc(id, &disc, os_only), Err(reason));
+                    }
+                    assert!(package_state(id) == before, "a refusal changed the Mac");
+                }
+            }
+        });
+    }
+
+    /// The installer checks again itself: the Mac can change after the disc was verified for it.
+    #[test]
+    fn installer_refuses_a_disc_the_mac_has_caught_up_with() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-recheck");
+        vm::test_with_library_root(root.path(), || {
+            let id = "recheck-mac";
+            let profile = make_enhanced_mac(id);
+            let vm_dir = vm::vm_dir_for(id);
+            let disc = load_test_bundle_for("9.3.0", &root.path().join("disc-9.3"));
+            let verified = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
+                &profile,
+                &vm_dir,
+                &disc.media_path,
+                &disc.catalog_bytes,
+                &disc.pin.catalog_sha256,
+                &PackageAdmissionContext::default(),
+                &disc.dir.join("sealed"),
+            )
+            .unwrap();
+            install_disc(id, &load_test_bundle_for("9.4.0", &root.path().join("disc-9.4"))).unwrap();
+            let lease = vm::lock_storage(id).unwrap();
+            let refusal =
+                install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, None, None)
+                    .unwrap_err();
+            assert!(refusal.contains("has the older 9.3"), "{refusal}");
         });
     }
 
@@ -1584,7 +1636,7 @@ mod tests {
     #[track_caller]
     fn assert_upgraded(id: &str, bundle: &LoadedUpgradeDiscBundle) {
         let status = status_of(id, bundle);
-        assert_eq!(status.current_os_version, "9.3");
+        assert_eq!(status.current_os_version, "9.3 Beta 1");
         assert!(status.already_upgraded);
         assert!(!status.eligible);
         assert_eq!(installed_ids(&status), [SHEEPSTATION_OS_PACKAGE_ID, SAMPLE_TOOL_ID]);
@@ -1618,7 +1670,7 @@ mod tests {
             // The app can be removed, and the OS upgraded, on a restored disk.
             remove_sample_tool(id).unwrap();
             assert!(!has_sample_tool(id));
-            install_disc(id, &load_test_bundle_for_9_5(&root.path().join("disc-9.5"))).unwrap();
+            install_disc(id, &load_test_bundle_for("9.5.0", &root.path().join("disc-9.5"))).unwrap();
             assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_5));
             start_check(id).unwrap();
         });
@@ -1760,12 +1812,12 @@ mod tests {
                 }),
             );
             let status = status_of(id, &disc);
-            assert_eq!(status.current_os_version, "9.3");
+            assert_eq!(status.current_os_version, "9.3 Beta 1");
             assert_eq!(installed_ids(&status), [SHEEPSTATION_OS_PACKAGE_ID]);
 
             // One of the two OS files is enough. With neither, this is a 9.2.2 disk.
             change_file(id, README_PATH, None);
-            assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_3));
+            assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_3_BETA_1));
             change_file(id, "/System Folder/StartupScreen", None);
             assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_2_2));
         });
@@ -1965,7 +2017,7 @@ mod tests {
                 let copy = vm::duplicate_profile(source, "Copy").unwrap().id;
                 for id in [source, copy.as_str()] {
                     start_check(id).unwrap_or_else(|e| panic!("{stage} {id}: {e}"));
-                    assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_3), "{stage} {id}");
+                    assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_3_BETA_1), "{stage} {id}");
                     assert!(has_sample_tool(id), "{stage} {id}");
                     let staged = std::fs::read_dir(vm::vm_dir_for(id))
                         .unwrap()

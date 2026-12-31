@@ -23,7 +23,9 @@ use crate::mac_roman;
 use crate::package_install::{
     self, InstalledPayloadRecord, PackageInstalledReceipt, SHEEPPKG_V2_RECEIPT_SCHEMA,
 };
-use crate::sheeppkg_v2::{sha256_hex, FinderMetadata, SHEEPSTATION_OS_PACKAGE_ID};
+use crate::sheeppkg_v2::{
+    sha256_hex, FinderMetadata, SheepStationOsVersion, SHEEPSTATION_OS_PACKAGE_ID,
+};
 use crate::vm::{self, StorageLock, VmProfile};
 
 pub const RETIRED_RECEIPTS_DIR: &str = "sheeppkg-v2-retired";
@@ -205,7 +207,14 @@ fn on_disk(
     vm_dir: &Path,
     recorded: &BTreeMap<String, PackageInstalledReceipt>,
 ) -> Result<BTreeMap<String, PackageInstalledReceipt>, String> {
-    let retired = load_retired(vm_dir)?;
+    let mut retired = load_retired(vm_dir)?;
+    // Two retired receipts can match equally well. Take the older version: calling a disk too old
+    // costs a repeated upgrade, but calling it too new would refuse the one it needs.
+    retired.sort_by(|a, b| {
+        let version = |r| comparable_version(r).unwrap_or_default();
+        crate::app_updater::compare_semver(&version(a), &version(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     if recorded.is_empty() && retired.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -251,6 +260,20 @@ fn on_disk(
             (id, receipt)
         })
         .collect())
+}
+
+/// The installed version in the form dependencies are compared in.
+pub(crate) fn comparable_version(receipt: &PackageInstalledReceipt) -> Result<String, String> {
+    if receipt.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+        return Ok(SheepStationOsVersion::from_receipt(&receipt.version)?.semver());
+    }
+    Ok(receipt.version.clone())
+}
+
+pub fn versions_of(
+    installed: &BTreeMap<String, PackageInstalledReceipt>,
+) -> Result<BTreeMap<String, String>, String> {
+    installed.iter().map(|(id, receipt)| Ok((id.clone(), comparable_version(receipt)?))).collect()
 }
 
 /// The packages whose files are on the disk now. Reads only; the Mac must be stopped.
