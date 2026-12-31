@@ -6,7 +6,7 @@ This public changelog lists releases only. SheepStation (earlier alphas were cal
 SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
 AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
-## v1.0.0-rc.5 (2026-12-31)
+## [v1.0.0-rc.5](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5) (2026-12-31)
 
 Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc5). Note: `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac download/upgrade testing remains `UNMEASURED`.
 

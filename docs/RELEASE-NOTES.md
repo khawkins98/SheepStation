@@ -208,7 +208,7 @@ certificate rather than the site's, and complex modern web apps still need a mod
 
 ## Opening the app the first time
 
-`v1.0.0-rc.4` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
+`v1.0.0-rc.5` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
 downloaded copy, macOS shows **"SheepStation.app" Not Opened** with only **Done** and **Move to
 Trash**. That can happen with an ad hoc signature. To open it anyway:
 
@@ -228,8 +228,8 @@ xattr -dr com.apple.quarantine /Applications/SheepStation.app
 ```
 
 Only do either for a copy downloaded from the
-[release page](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4), whose
-SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.4-macos-arm64.zip`. More detail:
+[release page](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.5), whose
+SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.5-macos-arm64.zip`. More detail:
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
 
 ## Known issues
@@ -247,7 +247,7 @@ Other limits:
 
 - **OS 9.3 Beta 1 forward-only upgrades and Spare Mac isolation.** Upgrading to SheepStation OS 9.3 Beta 1 is forward-only from Mac OS 9.2.2; removed optional apps cannot be reinstalled from the Beta 1 Upgrade Disc once OS 9.3 is recorded (use **Clone & Upgrade to OS 9.3…** or **Duplicate** first to keep a separate 9.2.2 copy). A disposable **Spare Mac** turns off camera, microphone, networking, redirects, clipboard, shared folders, seamless mode, and automation, and is not a security sandbox.
 - **Hybrid Applications and Host Web Service are not ready for general use.** **SheepStation →
-  Settings…** has a section for each. They are unfinished groundwork for future Mac OS 9 apps, RC4
+  Settings…** has a section for each. They are unfinished groundwork for future Mac OS 9 apps, RC5
   includes no apps that use them, and both are off by default. Leave them off. While **Hybrid
   Applications** is on, SheepStation can refuse to save a snapshot or suspend a Mac; to undo that,
   turn it off, shut down the Mac and start it again. Progress is tracked in
