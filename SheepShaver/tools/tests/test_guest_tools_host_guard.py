@@ -284,8 +284,8 @@ class GuestToolsHostGuardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source, binary = Path(tmp) / "t.c", Path(tmp) / "t"
             source.write_text(program, encoding="utf-8")
-            subprocess.run(["cc", "-o", str(binary), str(source)], check=True)
-            subprocess.run([str(binary)], check=True)
+            subprocess.run(["cc", "-o", str(binary), str(source)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=10)
 
     def test_agent_reports_exactly_the_verbs_it_handles(self):
         text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
