@@ -62,6 +62,7 @@ DEFAULT_PURPLE_TILE_PATH = REPO_ROOT / DEFAULT_PURPLE_TILE_REL
 DEFAULT_CLASSIC_TILE_PATH = REPO_ROOT / DEFAULT_CLASSIC_TILE_REL
 WALLPAPER_PURPLE_NAME = "SheepStation 9.3"
 WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
+ABOUT_OS93_NAME = "About SheepStation OS 9.3"
 GUEST_TOOLS_MANIFEST = SHAVER_TOOLS / "guest-tools" / "guest-tools.json"
 GUEST_APPS_LOCK = SHAVER_TOOLS / "guest-tools" / "guest-apps.lock.json"
 GUEST_APPS_LOCK_COMMIT = "c53454be6d9624bb30b78d9287f87d08b438ad9e"
@@ -326,6 +327,7 @@ def build_read_me_text(guest_tools_disc_version: int) -> bytes:
         "----------------------",
         "1. OS 9.3 Core (org.sheepstation.os):",
         "   - System Folder:StartupScreen (SheepStation OS 9.3 Beta 1 boot splash screen).",
+        "   - About SheepStation OS 9.3 (added to the top-left system menu).",
         "   - System Folder:Appearance:Desktop Pictures:SheepStation 9.3 (default seamless tile).",
         "   - System Folder:Appearance:Desktop Pictures:SheepStation 9.3 Classic.",
         "   - Applications (Mac OS 9):SheepStation OS 9.3 Beta 1 Read Me (this file).",
@@ -356,6 +358,41 @@ def build_read_me_text(guest_tools_disc_version: int) -> bytes:
     text = "\r".join(lines)
     if "\u2014" in text:
         raise UpgradeDiscBuildError("Read Me must not contain em dashes")
+    return text.encode("mac_roman", "strict")
+
+
+def build_about_os93_text(guest_tools_disc_version: int) -> bytes:
+    """Clean-room plain MacRoman About item for the Apple Menu (CR line endings, zero em dashes, zero Apple marks)."""
+    lines = [
+        "About SheepStation OS 9.3",
+        "=========================",
+        "",
+        "Version: SheepStation OS 9.3 Beta 1",
+        "Baseline: Mac OS 9.2.2 (unmodified System and Finder)",
+        "",
+        "What is included",
+        "----------------",
+        "- StartupScreen (centered 384x320 C2 boot splash card).",
+        "- Desktop Pictures: SheepStation 9.3 (default seamless purple tile) and",
+        "  SheepStation 9.3 Classic (periwinkle tile). Choose either in",
+        "  Control Panels -> Appearance -> Desktop -> Place Picture...",
+        "- Applications (Mac OS 9): SheepStation OS 9.3 Beta 1 Read Me.",
+        "- Optional native Rust app: Applications (Mac OS 9): SheepBatchImage 1.0.0.",
+        f"- Optional Guest Tools disc version {guest_tools_disc_version}.",
+        "",
+        "Compatibility note",
+        "------------------",
+        "System and Finder files on this startup disk are never modified, so",
+        "existing classic software continues to see Mac OS 9.2.2. As a result,",
+        "About This Computer and System Profiler continue to report Mac OS 9.2.2.",
+        "",
+        "OS upgrades are forward-only (9.2.2 to 9.3). Keep a backup via Clone",
+        "and Upgrade or Duplicate in SheepStation if you want a separate 9.2.2 copy.",
+        "",
+    ]
+    text = "\r".join(lines)
+    if "\u2014" in text or "Apple" in text:
+        raise UpgradeDiscBuildError("About SheepStation OS 9.3 must not contain em dashes or 'Apple'")
     return text.encode("mac_roman", "strict")
 
 
@@ -428,8 +465,8 @@ def _extract_c2_sheep_badge(asset_path: Path) -> Image.Image:
         raise UpgradeDiscBuildError(f"missing C2 startup screen asset {asset_path}")
     with Image.open(asset_path) as im:
         rgb = im.convert("RGB")
-    # Tight bounding region around the centered C2 sheep inside the 640x480 card.
-    crop = rgb.crop((221, 122, 418, 257)).convert("RGBA")
+    # Tight bounding region around the centered C2 sheep inside the 384x320 card.
+    crop = rgb.crop((93, 42, 290, 177)).convert("RGBA")
     w, h = crop.size
     px = crop.load()
     visited = bytearray(w * h)
@@ -842,6 +879,7 @@ def verify_built_disc(
     *,
     expected_startup_rsrc: bytes,
     expected_readme_df: bytes,
+    expected_about_df: bytes,
     expected_purple_df: bytes,
     expected_classic_df: bytes,
     expected_batch_df: bytes,
@@ -909,6 +947,12 @@ def verify_built_disc(
     if vol.read_fork(rm_rec) != expected_readme_df or vol.read_fork(rm_rec, resource=True) != b"":
         raise UpgradeDiscBuildError("/Read Me (OS 9.3 Beta 1) forks mismatch")
 
+    about_rec = by_path.get((ABOUT_OS93_NAME,))
+    if about_rec is None or about_rec.ftype != b"TEXT" or about_rec.creator != b"ttxt":
+        raise UpgradeDiscBuildError(f"missing or mistyped /{ABOUT_OS93_NAME}")
+    if vol.read_fork(about_rec) != expected_about_df or vol.read_fork(about_rec, resource=True) != b"":
+        raise UpgradeDiscBuildError(f"/{ABOUT_OS93_NAME} forks mismatch")
+
     for wp_name, expected_wp in (
         (WALLPAPER_PURPLE_NAME, expected_purple_df),
         (WALLPAPER_CLASSIC_NAME, expected_classic_df),
@@ -970,6 +1014,7 @@ def build_upgrade_disc_bundle(
     )
     startup_df, startup_rf = startup_screen_pict.build_startup_screen_forks(asset_path)
     readme_df = build_read_me_text(int(guest_tools_hook["disc_version"]))
+    about_df = build_about_os93_text(int(guest_tools_hook["disc_version"]))
     purple_df = encode_desktop_picture_jpeg(purple_tile_path)
     classic_df = encode_desktop_picture_jpeg(classic_tile_path)
     icon_mb = build_volume_icon_macbinary(asset_path)
@@ -1004,6 +1049,8 @@ def build_upgrade_disc_bundle(
         ss_file.write_bytes(startup_mb)
         rm_file = td / "ReadMe.txt"
         rm_file.write_bytes(readme_df)
+        about_file = td / "AboutOS93.txt"
+        about_file.write_bytes(about_df)
         purple_file = td / "SheepStation93.jpg"
         purple_file.write_bytes(purple_df)
         classic_file = td / "SheepStation93Classic.jpg"
@@ -1020,6 +1067,8 @@ def build_upgrade_disc_bundle(
             _run_hfs(["hcopy", "-m", str(ss_file), ":StartupScreen"], env)
             _run_hfs(["hcopy", "-r", str(rm_file), ":Read Me (OS 9.3 Beta 1)"], env)
             _run_hfs(["hattrib", "-t", "TEXT", "-c", "ttxt", ":Read Me (OS 9.3 Beta 1)"], env)
+            _run_hfs(["hcopy", "-r", str(about_file), f":{ABOUT_OS93_NAME}"], env)
+            _run_hfs(["hattrib", "-t", "TEXT", "-c", "ttxt", f":{ABOUT_OS93_NAME}"], env)
             _run_hfs(["hcopy", "-r", str(purple_file), f":Desktop Pictures:{WALLPAPER_PURPLE_NAME}"], env)
             _run_hfs(["hattrib", "-t", "JPEG", "-c", "apcp", f":Desktop Pictures:{WALLPAPER_PURPLE_NAME}"], env)
             _run_hfs(["hcopy", "-r", str(classic_file), f":Desktop Pictures:{WALLPAPER_CLASSIC_NAME}"], env)
@@ -1037,6 +1086,7 @@ def build_upgrade_disc_bundle(
         disc_bytes,
         expected_startup_rsrc=startup_rf,
         expected_readme_df=readme_df,
+        expected_about_df=about_df,
         expected_purple_df=purple_df,
         expected_classic_df=classic_df,
         expected_batch_df=batch_df,
@@ -1086,6 +1136,19 @@ def build_upgrade_disc_bundle(
                         "install_path": "/Applications (Mac OS 9)/SheepStation OS 9.3 Beta 1 Read Me",
                         "data_fork_sha256": sha256_hex(readme_df),
                         "data_fork_bytes": len(readme_df),
+                        "resource_fork_sha256": sha256_hex(b""),
+                        "resource_fork_bytes": 0,
+                        "finder_metadata": {
+                            "file_type": "TEXT",
+                            "creator": "ttxt",
+                            "fd_flags": 0,
+                        },
+                    },
+                    {
+                        "source_path": f"/{ABOUT_OS93_NAME}",
+                        "install_path": f"/System Folder/Apple Menu Items/{ABOUT_OS93_NAME}",
+                        "data_fork_sha256": sha256_hex(about_df),
+                        "data_fork_bytes": len(about_df),
                         "resource_fork_sha256": sha256_hex(b""),
                         "resource_fork_bytes": 0,
                         "finder_metadata": {
@@ -1199,7 +1262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--asset",
         type=Path,
         default=DEFAULT_ASSET_PATH,
-        help=f"640x480 C2 PNG asset path (default: {DEFAULT_ASSET_PATH})",
+        help=f"384x320 C2 PNG asset path (default: {DEFAULT_ASSET_PATH})",
     )
     parser.add_argument(
         "--sheepbatchimage-bin",
