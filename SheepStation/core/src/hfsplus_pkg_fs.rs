@@ -1701,6 +1701,13 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
         {
             return Err("refusing removal inside blessed System Folder".into());
         }
+        // Mac OS refuses to delete a locked file, and so does this.
+        if item.locked {
+            return Err(format!(
+                "target {:?} is locked. Unlock it in the Finder first (File > Get Info)",
+                expected.install_path
+            ));
+        }
         // Mac OS Finder sets kHasBeenInited (0x0100) in fd_flags the first time a folder is displayed.
         // Permit only that 0->1 bit transition during removal while preserving files whose type,
         // creator, fork digests, or any other Finder flag bit changed after install.

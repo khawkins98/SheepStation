@@ -408,7 +408,7 @@ pub fn after_stop(id: &str) -> Result<Option<ScheduleReceipt>, String> {
     if !journey_step_due(&profile, Some(&prev)) {
         return Ok(None);
     }
-    let disk = crate::vm::owned_newworld_disk(&profile)?;
+    let disk = crate::package_install::settled_system_disk(&profile, &vm_dir, &lease)?;
     let next = edit_operation(&prev, id, &disk,
         |action, plan| run_operation(action, &disk, plan, &lease, &vm_dir),
         |r| save_receipt(&vm_dir, r))?;
@@ -520,7 +520,7 @@ pub fn apply_offer(id: &str, running: bool) -> Result<ScheduleReceipt, String> {
     if !offer_candidate(&profile, load_receipt(&vm_dir)?.as_ref()) {
         return Err("This Mac's Software Update setting was already handled.".into());
     }
-    let disk = crate::vm::owned_newworld_disk(&profile)?;
+    let disk = crate::package_install::settled_system_disk(&profile, &vm_dir, &lease)?;
     let prev = ScheduleReceipt { schema: SCHEMA, origin: ORIGIN_OFFER.into(), ..Default::default() };
     // Use the journey's durable transaction. An error after writing can leave
     // the disk changed, so the UI must report uncertainty and let prelaunch

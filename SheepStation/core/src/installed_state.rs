@@ -5,10 +5,12 @@
 //! receipts with the files on the disk before anything relies on them:
 //!
 //! - A receipt counts only when at least one of its files is on the disk with the same contents
-//!   in both forks. Finder flags such as labels are ignored, because Mac OS changes them. The OS
-//!   receipt also counts when an app from the same disc does.
+//!   in both forks. Labels, other Finder flags and locks are ignored. The current OS receipt also
+//!   counts when an app from the same disc does.
 //! - Receipts that no longer match move to `sheeppkg-v2-retired/`, so a later restore of the
-//!   newer disk can bring them back. A retired receipt is only a candidate, never proof.
+//!   newer disk can bring them back. A retired receipt counts only for a file that nothing else
+//!   explains: not one that the current version has too, and not one that an upgrade can leave
+//!   behind, such as a desktop picture.
 //! - A disk that cannot be read is an error, never "nothing is installed".
 //!
 //! What this does not establish: that an app or OS is complete or unmodified. Callers that
@@ -30,6 +32,10 @@ use crate::vm::{self, StorageLock, VmProfile};
 
 pub const RETIRED_RECEIPTS_DIR: &str = "sheeppkg-v2-retired";
 
+/// Where the OS package puts pictures, folded.
+pub(crate) const STARTUP_PICTURE: &str = "/system folder/startupscreen";
+pub(crate) const DESKTOP_PICTURES: &str = "/system folder/appearance/desktop pictures/";
+
 /// Finder sets this the first time it shows a file, so it is not a user's change.
 const K_HAS_BEEN_INITED: u16 = 0x0100;
 
@@ -39,7 +45,8 @@ pub(crate) enum FileState {
     Absent,
     /// Both forks, type, creator and Finder flags are as installed.
     Intact,
-    /// Contents are as installed; the user changed a label or another Finder flag.
+    /// Contents are as installed; the user locked the file or changed a label or another Finder
+    /// flag.
     Marked,
     /// Something else is here: an edited file, another version, or a folder.
     Changed,
@@ -120,7 +127,9 @@ impl DiskView {
             }
         }
         // The same rule as `hfsplus_pkg_fs::remove_file`, which must accept every intact file.
-        if item.fd_flags == want.fd_flags || item.fd_flags == want.fd_flags | K_HAS_BEEN_INITED {
+        let same_flags = item.fd_flags == want.fd_flags
+            || item.fd_flags == want.fd_flags | K_HAS_BEEN_INITED;
+        if same_flags && !item.locked {
             Ok(FileState::Intact)
         } else {
             Ok(FileState::Marked)
@@ -204,18 +213,35 @@ pub(crate) fn keep_retired_copy(
     package_install::publish_json_atomic(&dir, &dir.join(name), receipt, "retired-receipt")
 }
 
-/// How many of the receipt's files are on the disk, or `None` when none are.
+/// How many of the receipt's files are on the disk, or `None` when they do not show that the
+/// package is there. `current` is the receipt that a retired one competes with.
 fn files_present(
     disk: &mut DiskView,
     receipt: &PackageInstalledReceipt,
+    retired: bool,
+    current: Option<&PackageInstalledReceipt>,
 ) -> Result<Option<usize>, String> {
-    let mut present = 0;
+    let is_os = receipt.package_id == SHEEPSTATION_OS_PACKAGE_ID;
+    let (mut present, mut proof) = (0, false);
     for payload in &receipt.payloads {
-        if matches!(disk.state_of(payload)?, FileState::Intact | FileState::Marked) {
+        let state = disk.state_of(payload)?;
+        if matches!(state, FileState::Intact | FileState::Marked) {
             present += 1;
+            // An upgrade also leaves an OS file that is labelled or locked, but never a part of
+            // an app.
+            let left_behind = is_os && (is_picture(payload) || state == FileState::Marked);
+            let shared = current.is_some_and(|c| c.payloads.contains(payload));
+            proof |= !retired || !(left_behind || shared);
         }
     }
-    Ok((present > 0).then_some(present))
+    Ok(proof.then_some(present))
+}
+
+/// Upgrades leave desktop pictures behind, and a startup picture is what people put back
+/// themselves, so an old one does not show that the old release is there.
+fn is_picture(payload: &InstalledPayloadRecord) -> bool {
+    let path = mac_roman::hfsplus_fold_name(&payload.install_path);
+    path == STARTUP_PICTURE || path.starts_with(DESKTOP_PICTURES)
 }
 
 fn on_disk(
@@ -246,8 +272,13 @@ fn on_disk(
     // package share files, so a match alone does not say which one this is. On a tie the
     // current receipt wins: deleting a Read Me must not turn 9.3 back into Beta 1.
     let mut best: BTreeMap<String, (usize, PackageInstalledReceipt)> = BTreeMap::new();
-    for receipt in recorded.values().chain(&retired) {
-        let Some(present) = files_present(&mut disk, receipt).map_err(|e| unreadable(&e))? else {
+    for (receipt, is_retired) in
+        recorded.values().map(|r| (r, false)).chain(retired.iter().map(|r| (r, true)))
+    {
+        let current = recorded.get(&receipt.package_id).filter(|_| is_retired);
+        let Some(present) = files_present(&mut disk, receipt, is_retired, current)
+            .map_err(|e| unreadable(&e))?
+        else {
             continue;
         };
         let better = best.get(&receipt.package_id).is_none_or(|(most, held)| {
@@ -258,11 +289,11 @@ fn on_disk(
         }
     }
     // One disc installs its OS and its apps in one step. An app from that disc therefore proves
-    // the OS too, even when the user deleted every cosmetic file the OS package came with.
+    // the OS too, even when the user deleted every cosmetic file the OS package came with. A
+    // retired OS receipt gets no such help: its disk was replaced, and people copy apps back.
     if !best.contains_key(SHEEPSTATION_OS_PACKAGE_ID) {
-        let same_disc = recorded.values().chain(&retired).find(|os| {
-            os.package_id == SHEEPSTATION_OS_PACKAGE_ID
-                && best.values().any(|(_, app)| app.image_sha256 == os.image_sha256)
+        let same_disc = recorded.get(SHEEPSTATION_OS_PACKAGE_ID).filter(|os| {
+            best.values().any(|(_, app)| app.image_sha256 == os.image_sha256)
         });
         if let Some(os) = same_disc {
             best.insert(os.package_id.clone(), (0, os.clone()));

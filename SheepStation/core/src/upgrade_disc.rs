@@ -100,6 +100,8 @@ pub struct UpgradeInstallResult {
     pub installed_packages: Vec<String>,
     /// What was left as it was and why, one sentence each.
     pub notes: Vec<String>,
+    /// False when the Mac keeps the startup picture it had.
+    pub startup_picture_installed: bool,
     pub catalog_sha256: String,
     pub guest_tools_staged: bool,
 }
@@ -338,6 +340,10 @@ fn title_case_slug(slug: &str) -> String {
 
 pub(crate) fn package_title(entry: &UpgradeDiscEntry) -> String {
     metadata_for_package_id(&entry.package_id, &entry.kind, &entry.version).0
+}
+
+pub(crate) fn app_title(package_id: &str) -> String {
+    metadata_for_package_id(package_id, UPGRADE_KIND_APP, "").0
 }
 
 /// `version` is a full version: the disc's, or the installed one when the disc lacks the package.
@@ -1373,13 +1379,13 @@ pub(crate) mod tests {
     }
 
     /// The same synthetic disc, republished as another OS release (a full version).
-    fn load_test_bundle_for(version: &str, dir: &Path) -> LoadedUpgradeDiscBundle {
+    pub(crate) fn load_test_bundle_for(version: &str, dir: &Path) -> LoadedUpgradeDiscBundle {
         let mut bundle = load_test_bundle(dir);
         republish(&mut bundle, version);
         bundle
     }
 
-    fn republish(bundle: &mut LoadedUpgradeDiscBundle, version: &str) {
+    pub(crate) fn republish(bundle: &mut LoadedUpgradeDiscBundle, version: &str) {
         let line = version.split('-').next().unwrap().trim_end_matches(".0");
         bundle.catalog.disc_version = version.into();
         bundle.catalog.target_os_version = line.into();
@@ -1409,6 +1415,14 @@ pub(crate) mod tests {
         id: &str,
         bundle: &LoadedUpgradeDiscBundle,
     ) -> Result<Vec<String>, String> {
+        install_selected(id, bundle, None)
+    }
+
+    pub(crate) fn install_selected(
+        id: &str,
+        bundle: &LoadedUpgradeDiscBundle,
+        selected: Option<&[&str]>,
+    ) -> Result<Vec<String>, String> {
         let profile = vm::get_profile(id)?;
         let vm_dir = vm::vm_dir_for(id);
         let lease = vm::lock_storage(id)?;
@@ -1421,7 +1435,7 @@ pub(crate) mod tests {
             &PackageAdmissionContext::default(),
             &bundle.dir.join("sealed"),
         )?;
-        install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, None, None)
+        install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, selected, None)
             .map(|outcome| outcome.notes)
     }
 
@@ -1669,7 +1683,7 @@ pub(crate) mod tests {
 
     /// The synthetic disk has no Apple_Driver_ATA, which an installed Mac's backup must have.
     /// Hold the installer role across backup and restore to skip only that check.
-    fn as_installer<T>(id: &str, action: impl FnOnce() -> T) -> T {
+    pub(crate) fn as_installer<T>(id: &str, action: impl FnOnce() -> T) -> T {
         let set_role = |role: &str| {
             vm::update_metadata(id, |v| v.newworld_boot_role = Some(role.to_string())).unwrap()
         };
@@ -1679,15 +1693,15 @@ pub(crate) mod tests {
         result
     }
 
-    fn back_up(id: &str) -> String {
+    pub(crate) fn back_up(id: &str) -> String {
         as_installer(id, || vm::create_disk_backup(id, true)).unwrap().id
     }
 
-    fn restore(id: &str, backup: &str) {
+    pub(crate) fn restore(id: &str, backup: &str) {
         as_installer(id, || vm::restore_disk_backup(id, backup)).unwrap();
     }
 
-    fn status_of(id: &str, bundle: &LoadedUpgradeDiscBundle) -> UpgradeDiscStatus {
+    pub(crate) fn status_of(id: &str, bundle: &LoadedUpgradeDiscBundle) -> UpgradeDiscStatus {
         let profile = vm::get_profile(id).unwrap();
         evaluate_upgrade_disc_status(&profile, &vm::vm_dir_for(id), Ok(bundle), false, None, false)
     }
@@ -1758,10 +1772,16 @@ pub(crate) mod tests {
             make_enhanced_mac(id);
             let backup = back_up(id);
             install_disc(id, &disc).unwrap();
-            restore(id, &backup);
-            install_disc(id, &disc).unwrap();
-            assert_upgraded(id, &disc);
-            start_check(id).unwrap();
+            // The same backup each time, with no other restore in between.
+            for name in ["", ".2", ""] {
+                restore(id, &backup);
+                assert!(disk_of(id).ends_with(format!("restored-{backup}{name}.dsk")));
+                assert_stock(id, &disc);
+                start_check(id).unwrap();
+                install_disc(id, &disc).unwrap();
+                assert_upgraded(id, &disc);
+                start_check(id).unwrap();
+            }
         });
     }
 
@@ -2061,21 +2081,30 @@ pub(crate) mod tests {
         }
     }
 
-    /// Builds before this fix restored the backup and kept the old disk's unfinished journal.
+    /// Builds before this fix restored the backup and kept the old disk's unfinished journal. A
+    /// power cut between the restore and the clean-up leaves the same state, also when the backup
+    /// was restored before and its disk has the next free name.
     #[test]
     fn mac_already_stuck_by_a_disk_backup_restore_starts_if_the_disk_is_intact() {
-        for (stage, _) in UNFINISHED_INSTALLS {
+        let restored_before = UNFINISHED_INSTALLS.map(|(stage, _)| (stage, true));
+        let first_time = UNFINISHED_INSTALLS.map(|(stage, _)| (stage, false));
+        for (stage, again) in first_time.into_iter().chain(restored_before) {
             let root = crate::test_support::TempDir::new("ss-upgrade-stuck-restore");
             vm::test_with_library_root(root.path(), || {
                 let id = "stuck-mac";
                 let disc = load_test_bundle(&root.path().join("disc"));
                 make_enhanced_mac(id);
                 let older = back_up(id);
+                if again {
+                    restore(id, &older);
+                }
                 // Make the restored disk differ from both of the journal's states.
                 add_user_file(id, "/Applications (Mac OS 9)/My Notes");
                 stop_install_at(id, &disc, stage);
                 let journal = unfinished_journal(id);
                 restore(id, &older);
+                let name = if again { ".2" } else { "" };
+                assert!(disk_of(id).ends_with(format!("restored-{older}{name}.dsk")));
                 write_journal(id, &journal);
 
                 // One changed byte is enough: nothing proves that disk is complete.
@@ -2152,13 +2181,197 @@ pub(crate) mod tests {
             *disk.last_mut().unwrap() ^= 1;
             std::fs::write(disk_of(id), &disk).unwrap();
             start_check(id).unwrap_err();
+            assert_eq!(staged_disks(id), 1);
 
             restore(id, &backup);
+            assert_eq!(staged_disks(id), 0, "a full copy of the disk stayed behind");
             start_check(id).unwrap();
             assert_stock(id, &disc);
             install_disc(id, &disc).unwrap();
             assert_upgraded(id, &disc);
         });
+    }
+
+    /// The app quit after the new disk was in place and before its receipts were written, and then
+    /// the disk changed. Only the journal says what is on it, and a restore drops the journal.
+    #[test]
+    fn disk_replaced_by_a_restore_is_recognised_when_it_comes_back() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-replaced-disk");
+        vm::test_with_library_root(root.path(), || {
+            let id = "replaced-disk-mac";
+            let disc = load_test_bundle(&root.path().join("disc"));
+            make_enhanced_mac(id);
+            let backup = back_up(id);
+            stop_install_at(id, &disc, "commit-dir-sync");
+            add_user_file(id, "/Applications (Mac OS 9)/Written Later");
+            start_check(id).unwrap_err();
+            restore(id, &backup);
+            assert_stock(id, &disc);
+
+            let replaced = vm::list_disk_backups(id).unwrap().remove(0);
+            assert_eq!(replaced.reason, "pre-restore");
+            restore(id, &replaced.id);
+            assert_upgraded(id, &disc);
+            start_check(id).unwrap();
+        });
+    }
+
+    /// Recovery knows the disk only by its digest, so nothing may change the disk before an
+    /// unfinished install is settled.
+    #[test]
+    fn disk_can_be_resized_after_a_stopped_install() {
+        for (stage, _) in UNFINISHED_INSTALLS {
+            let root = crate::test_support::TempDir::new("ss-upgrade-resize");
+            vm::test_with_library_root(root.path(), || {
+                let id = "resized-mac";
+                let disc = load_test_bundle(&root.path().join("disc"));
+                make_enhanced_mac(id);
+                stop_install_at(id, &disc, stage);
+                let old_size = std::fs::metadata(disk_of(id)).unwrap().len();
+                vm::resize_declared_disk(id, &disk_of(id), 0.05).unwrap();
+                assert!(std::fs::metadata(disk_of(id)).unwrap().len() > old_size);
+
+                start_check(id).unwrap_or_else(|e| panic!("{stage}: {e}"));
+                assert_eq!(staged_disks(id), 0, "{stage}");
+                vm::duplicate_profile(id, "Copy").unwrap();
+                if stage == "journal-prepared-dir-sync" {
+                    assert_stock(id, &disc);
+                    install_disc(id, &disc).unwrap();
+                }
+                assert_upgraded(id, &disc);
+            });
+        }
+    }
+
+    /// A disk that is neither the old nor the new one is not changed further.
+    #[test]
+    fn disk_in_an_unknown_state_is_not_resized() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-resize-unknown");
+        vm::test_with_library_root(root.path(), || {
+            let id = "unknown-size-mac";
+            make_enhanced_mac(id);
+            stop_install_at(id, &load_test_bundle(&root.path().join("disc")), "commit-rename");
+            add_user_file(id, "/Applications (Mac OS 9)/Written Later");
+            let before = std::fs::read(disk_of(id)).unwrap();
+            let refusal = vm::resize_declared_disk(id, &disk_of(id), 0.05).unwrap_err();
+            assert!(refusal.contains("Restore a disk backup"), "{refusal}");
+            assert!(std::fs::read(disk_of(id)).unwrap() == before);
+        });
+    }
+
+    /// Both ways SheepStation turns off Software Update's schedule write to the system disk: the
+    /// question it asks for an existing Mac, and the step after a new Mac's first shutdown.
+    #[test]
+    fn software_update_schedule_can_be_turned_off_after_a_stopped_install() {
+        use crate::guest_su_editor::test_support::write_synthetic_su_image;
+        use crate::software_update as su;
+        let on: Vec<u8> = [0, 0, 0xc0, 0, 0, 0x40, 7, 0xea, 0, 11, 0, 6, 0, 18, 0, 41, 0, 24, 0, 6].into();
+        for (phase, offered) in
+            [("prepared", true), ("committing", true), ("prepared", false), ("committing", false)]
+        {
+            let root = crate::test_support::TempDir::new("ss-upgrade-schedule");
+            vm::test_with_library_root(root.path(), || {
+                let id = "schedule-mac";
+                make_enhanced_mac(id);
+                let vm_dir = vm::vm_dir_for(id);
+                // The new disk is the old one and one more block, so its size tells them apart.
+                let staged = vm_dir.join(".system.dsk.pkg-stage.1-1");
+                write_synthetic_su_image(&disk_of(id), &on);
+                let old = std::fs::read(disk_of(id)).unwrap();
+                let new = [old.as_slice(), &[0; 512]].concat();
+                std::fs::write(&staged, &new).unwrap();
+                write_journal(id, &serde_json::json!({
+                    "schema": 1, "operationId": "1-1", "vmId": id, "diskName": "system.dsk",
+                    "operation": "install", "phase": phase, "packageId": "org.sheepstation.disc",
+                    "version": "9.3.0-beta.1", "keyId": "k", "imageSha256": "0".repeat(64),
+                    "beforeDiskSha256": sheeppkg_v2::sha256_hex(&old),
+                    "afterDiskSha256": sheeppkg_v2::sha256_hex(&new),
+                    "stagedDiskName": ".system.dsk.pkg-stage.1-1", "payloads": [],
+                    "updatedAt": "2026-12-31T00:00:00Z"
+                }));
+
+                let done = if offered {
+                    su::apply_offer(id, false).unwrap()
+                } else {
+                    vm::update_metadata(id, |v| v.installer_media = Some("/Mac OS 9.2.2.iso".into()))
+                        .unwrap();
+                    let due = su::ScheduleReceipt {
+                        schema: su::SCHEMA,
+                        state: su::STATE_PENDING.into(),
+                        origin: su::ORIGIN_JOURNEY.into(),
+                        ..Default::default()
+                    };
+                    su::save_receipt(&vm_dir, &due).unwrap();
+                    su::after_stop(id).unwrap().expect("the step was due")
+                };
+                assert_eq!(done.state, su::STATE_DISABLED, "{phase} {offered}");
+                let kept = if phase == "committing" { &new } else { &old };
+                assert_eq!(std::fs::metadata(disk_of(id)).unwrap().len(), kept.len() as u64);
+                let lease = vm::lock_storage(id).unwrap();
+                su::recover_before_start(id, &lease).unwrap();
+                drop(lease);
+                start_check(id).unwrap_or_else(|e| panic!("{phase} {offered}: {e}"));
+                vm::duplicate_profile(id, "Copy").unwrap();
+            });
+        }
+    }
+
+    /// The minimum a disc asks for is a release, and a beta of that release is enough.
+    #[test]
+    fn beta_of_the_minimum_release_can_take_the_disc() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-minimum");
+        vm::test_with_library_root(root.path(), || {
+            let mut next = load_test_bundle_for("9.4.0", &root.path().join("next"));
+            next.catalog.min_os_version = "9.3".into();
+            republish(&mut next, "9.4.0");
+            let id = "minimum-mac";
+            make_enhanced_mac(id);
+            let refusal = install_disc(id, &next).unwrap_err();
+            assert!(refusal.contains("Install 9.3 first"), "{refusal}");
+            assert_eq!(status_of(id, &next).ineligible_reason, Some(refusal));
+            install_disc(id, &load_test_bundle(&root.path().join("beta"))).unwrap();
+            assert!(status_of(id, &next).eligible);
+            install_disc(id, &next).unwrap();
+            assert_eq!(os_version_of(id).unwrap().to_string(), "9.4");
+        });
+    }
+
+    /// The disk of a running Mac cannot be read, so only receipts of this Mac's current disk are
+    /// shown.
+    #[test]
+    fn running_mac_shows_only_receipts_of_its_own_disk() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-running");
+        vm::test_with_library_root(root.path(), || {
+            let id = "running-mac";
+            let disc = load_test_bundle(&root.path().join("disc"));
+            make_enhanced_mac(id);
+            install_disc(id, &disc).unwrap();
+            let (profile, vm_dir) = (vm::get_profile(id).unwrap(), vm::vm_dir_for(id));
+            let shown = || {
+                let running = Some("Shut down this Mac first.");
+                let status =
+                    evaluate_upgrade_disc_status(&profile, &vm_dir, Ok(&disc), false, running, false);
+                (status.current_os_version.clone(), installed_ids(&status).len())
+            };
+            assert_eq!(shown(), ("9.3 Beta 1".to_string(), 2));
+            let (_, _, receipts) = package_state(id);
+            for (field, other) in [("diskName", "restored-1.dsk"), ("vmId", "another-mac")] {
+                for (path, bytes) in &receipts {
+                    let mut receipt: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                    receipt[field] = other.into();
+                    std::fs::write(path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+                }
+                assert_eq!(shown(), ("9.2.2".to_string(), 0), "{field}");
+            }
+        });
+    }
+
+    /// Staged disks beside the Mac's own. Each is as large as the disk.
+    pub(crate) fn staged_disks(id: &str) -> usize {
+        std::fs::read_dir(vm::vm_dir_for(id))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("pkg-stage"))
+            .count()
     }
 
     #[test]
@@ -2189,14 +2402,7 @@ pub(crate) mod tests {
                     start_check(id).unwrap_or_else(|e| panic!("{stage} {id}: {e}"));
                     assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_3_BETA_1), "{stage} {id}");
                     assert!(has_sample_tool(id), "{stage} {id}");
-                    let staged = std::fs::read_dir(vm::vm_dir_for(id))
-                        .unwrap()
-                        .filter(|e| {
-                            let name = e.as_ref().unwrap().file_name();
-                            name.to_string_lossy().contains("pkg-stage")
-                        })
-                        .count();
-                    assert_eq!(staged, 0, "{stage} {id} kept a staged disk");
+                    assert_eq!(staged_disks(id), 0, "{stage} {id} kept a staged disk");
                 }
             });
         }

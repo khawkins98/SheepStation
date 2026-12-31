@@ -56,6 +56,11 @@ pub const PHASE_COMMITTED: &str = "committed";
 pub const PHASE_ABORTED: &str = "aborted";
 pub const PHASE_UNRESOLVED: &str = "unresolved";
 
+/// The largest journal or receipt that is read back, and so the largest that may be written. Do
+/// not raise it for writing: SheepStation 1.0 has the same limit and does not start a Mac whose
+/// journal is over it, and a settled journal stays in the Mac's folder.
+const MAX_RECORD_BYTES: usize = 128 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +219,12 @@ fn sync_after_disk_rename(vm_dir: &Path, disk_path: &Path) -> Result<(), String>
     sync_dir(vm_dir)
 }
 
+fn record_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+    let mut body = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    body.push(b'\n');
+    Ok(body)
+}
+
 /// Write-ahead durable JSON publication: write temp -> `fsync` file -> `rename` -> `fsync` dir.
 pub(crate) fn publish_json_atomic<T: Serialize>(
     dir: &Path,
@@ -231,7 +242,7 @@ pub(crate) fn publish_json_atomic<T: Serialize>(
         .and_then(|s| s.to_str())
         .unwrap_or("file");
     let tmp = dir.join(format!(".{fname}.{}.{nonce}.tmp", std::process::id()));
-    let body = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let body = record_bytes(value)?;
 
     let mut created = false;
     let res = (|| -> Result<(), String> {
@@ -243,7 +254,6 @@ pub(crate) fn publish_json_atomic<T: Serialize>(
         let mut file = opts.open(&tmp).map_err(|e| e.to_string())?;
         created = true;
         file.write_all(&body).map_err(|e| e.to_string())?;
-        file.write_all(b"\n").map_err(|e| e.to_string())?;
         check_fault(&format!("{fault_prefix}-sync"))?;
         file.sync_all().map_err(|e| e.to_string())?;
         check_fault(&format!("{fault_prefix}-rename"))?;
@@ -292,7 +302,7 @@ fn clone_beside_synced(src: &Path, dst: &Path) -> Result<(), String> {
 pub fn load_journal(vm_dir: &Path) -> Result<Option<PackageJournal>, String> {
     let path = journal_path(vm_dir);
     match std::fs::read(&path) {
-        Ok(bytes) if bytes.len() <= 128 * 1024 => {
+        Ok(bytes) if bytes.len() <= MAX_RECORD_BYTES => {
             let j: PackageJournal = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("SheepPkg v2 journal is unreadable: {e}"))?;
             if j.schema != SHEEPPKG_V2_JOURNAL_SCHEMA
@@ -322,7 +332,7 @@ pub fn load_installed_receipt(
 ) -> Result<Option<PackageInstalledReceipt>, String> {
     let path = installed_receipt_path(vm_dir, package_id)?;
     match std::fs::read(&path) {
-        Ok(bytes) if bytes.len() <= 128 * 1024 => {
+        Ok(bytes) if bytes.len() <= MAX_RECORD_BYTES => {
             let r: PackageInstalledReceipt = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("Installed package receipt is unreadable: {e}"))?;
             if r.schema != SHEEPPKG_V2_RECEIPT_SCHEMA || r.package_id != package_id {
@@ -445,6 +455,66 @@ pub(crate) fn payload_records<'a>(
         .collect()
 }
 
+/// What a journal is about: the package or disc, and the files its receipts list.
+struct JournalSubject<'a> {
+    operation: &'a str,
+    package_id: &'a str,
+    version: &'a str,
+    key_id: &'a str,
+    image_sha256: &'a str,
+    payloads: Vec<InstalledPayloadRecord>,
+    batch_receipts: Vec<JournalPackageReceipt>,
+}
+
+/// The journal of a change that has not started. The caller fills in the two disk digests when
+/// it knows them. Refuses a journal that recovery could not read back, before anything is
+/// written. Every receipt it leads to is smaller, because the journal holds the same files.
+fn new_journal(
+    profile: &VmProfile,
+    disk_name: &str,
+    retained_original_sha256: Option<String>,
+    subject: JournalSubject<'_>,
+) -> Result<PackageJournal, String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let operation_id = format!("{}-{nonce}", std::process::id());
+    let digest_to_come = "0".repeat(64);
+    let mut journal = PackageJournal {
+        schema: SHEEPPKG_V2_JOURNAL_SCHEMA,
+        vm_id: profile.id.clone(),
+        disk_name: disk_name.into(),
+        operation: subject.operation.into(),
+        // The longest phase and detail, so that the size is checked at its largest.
+        phase: PHASE_UNRESOLVED.into(),
+        package_id: subject.package_id.into(),
+        version: subject.version.into(),
+        key_id: subject.key_id.into(),
+        image_sha256: subject.image_sha256.into(),
+        before_disk_sha256: digest_to_come.clone(),
+        after_disk_sha256: digest_to_come,
+        staged_disk_name: format!(".{disk_name}.pkg-stage.{operation_id}"),
+        operation_id,
+        retained_original_sha256,
+        payloads: subject.payloads,
+        batch_receipts: subject.batch_receipts,
+        detail: Some(UNKNOWN_DISK_STATE.into()),
+        updated_at: vm::now_timestamp(),
+    };
+    let size = record_bytes(&journal)?.len();
+    if size > MAX_RECORD_BYTES {
+        return Err(format!(
+            "These are too many files for SheepStation to install or remove in one step, so \
+             nothing was changed. If you can, choose fewer apps. (Details: the journal would be \
+             {size} bytes, and the limit is {MAX_RECORD_BYTES}.)"
+        ));
+    }
+    journal.phase = PHASE_PREPARED.into();
+    journal.detail = None;
+    Ok(journal)
+}
+
 fn payload_records_from_verified(verified: &VerifiedPackageMedia) -> Vec<InstalledPayloadRecord> {
     payload_records(&verified.payloads)
 }
@@ -528,14 +598,24 @@ pub fn install_verified_package(
         ));
     }
 
-    let before_sha = sha256_file_stream(&disk_path)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let op_id = format!("{}-{nonce}", std::process::id());
-    let staged_name = format!(".{disk_name}.pkg-stage.{op_id}");
-    let staged_path = vm_dir.join(&staged_name);
+    let payload_records = payload_records_from_verified(verified);
+    let mut journal = new_journal(
+        profile,
+        &disk_name,
+        retained_sha,
+        JournalSubject {
+            operation: OP_INSTALL,
+            package_id: &verified.manifest.package_id,
+            version: &verified.manifest.version,
+            key_id: &verified.key_id,
+            image_sha256: &verified.image_sha256,
+            payloads: payload_records.clone(),
+            batch_receipts: Vec::new(),
+        },
+    )?;
+    journal.before_disk_sha256 = sha256_file_stream(&disk_path)?;
+    let op_id = journal.operation_id.clone();
+    let staged_path = vm_dir.join(&journal.staged_disk_name);
 
     let result = (|| -> Result<PackageInstalledReceipt, String> {
         clone_beside_synced(&disk_path, &staged_path)?;
@@ -553,34 +633,12 @@ pub fn install_verified_package(
                 },
             )?;
         }
-        let payload_records = payload_records_from_verified(verified);
         validate_staged_install_offline(&staged_path, &payload_records)?;
         check_fault("stage-sync")?;
         File::open(&staged_path)
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
-        let after_sha = sha256_file_stream(&staged_path)?;
-
-        let mut journal = PackageJournal {
-            schema: SHEEPPKG_V2_JOURNAL_SCHEMA,
-            operation_id: op_id.clone(),
-            vm_id: profile.id.clone(),
-            disk_name: disk_name.clone(),
-            operation: OP_INSTALL.into(),
-            phase: PHASE_PREPARED.into(),
-            package_id: verified.manifest.package_id.clone(),
-            version: verified.manifest.version.clone(),
-            key_id: verified.key_id.clone(),
-            image_sha256: verified.image_sha256.clone(),
-            before_disk_sha256: before_sha.clone(),
-            after_disk_sha256: after_sha.clone(),
-            staged_disk_name: staged_name.clone(),
-            retained_original_sha256: retained_sha,
-            payloads: payload_records.clone(),
-            batch_receipts: Vec::new(),
-            detail: None,
-            updated_at: vm::now_timestamp(),
-        };
+        journal.after_disk_sha256 = sha256_file_stream(&staged_path)?;
         publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-prepared")?;
 
         journal.phase = PHASE_COMMITTING.into();
@@ -638,18 +696,35 @@ pub struct UpgradeOutcome {
     pub notes: Vec<String>,
 }
 
-/// Install a verified unified Upgrade Disc onto a stopped private clone using a write-ahead
-/// journal and staged atomic rename boundaries. Enforces forward-only OS upgrades and records
-/// host-owned receipts for the upgraded OS version and every installed package. Newer versions of
-/// installed apps replace them; `upgrade_plan` has the rules for files that someone changed.
-pub fn install_verified_upgrade_disc(
+impl UpgradeOutcome {
+    /// Whether the Mac shows the new release's picture at startup, or keeps the one it had.
+    pub fn has_startup_picture(&self) -> bool {
+        self.receipts.iter().flat_map(|r| &r.payloads).any(|p| {
+            crate::mac_roman::hfsplus_fold_name(&p.install_path) == installed_state::STARTUP_PICTURE
+        })
+    }
+}
+
+/// An upgrade that passed every check that needs no changed disk.
+struct PreparedUpgrade<'a> {
+    disk_path: PathBuf,
+    disk_name: String,
+    installed: BTreeMap<String, PackageInstalledReceipt>,
+    plan: upgrade_plan::UpgradePlan<'a>,
+    batch_receipts: Vec<JournalPackageReceipt>,
+    journal: PackageJournal,
+}
+
+/// Decide what an Upgrade Disc install will do, or refuse. Settles an interrupted earlier install
+/// and corrects the receipts; otherwise it only reads.
+fn prepare_upgrade<'a>(
     profile: &VmProfile,
     vm_dir: &Path,
     lease: &StorageLock,
-    verified: &VerifiedUpgradeDisc,
+    verified: &'a VerifiedUpgradeDisc,
     selected_package_ids: Option<&[&str]>,
     retained_original: Option<(&Path, &str)>,
-) -> Result<UpgradeOutcome, String> {
+) -> Result<PreparedUpgrade<'a>, String> {
     recover_in_bundle(profile, vm_dir, lease)?;
     let installed = installed_state::reconcile_installed_packages(profile, vm_dir, lease)?;
     let (disk_path, disk_name) = ensure_stopped_clean_clone(profile, vm_dir, lease)?;
@@ -725,16 +800,67 @@ pub fn install_verified_upgrade_disc(
     }
 
     let plan = upgrade_plan::plan_upgrade(&disk_path, &installed, &selected_pkgs)?;
-    let first_os_upgrade = !installed.contains_key(SHEEPSTATION_OS_PACKAGE_ID);
+    let batch_receipts: Vec<_> = plan
+        .packages
+        .iter()
+        .map(|pkg| JournalPackageReceipt {
+            package_id: pkg.entry.package_id.clone(),
+            version: if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+                verified.target_os_version.receipt_version()
+            } else {
+                pkg.entry.version.clone()
+            },
+            payloads: pkg.records.clone(),
+        })
+        .collect();
+    let journal = new_journal(
+        profile,
+        &disk_name,
+        retained_sha,
+        JournalSubject {
+            operation: OP_INSTALL,
+            package_id: &verified.catalog.disc_id,
+            version: &verified.catalog.disc_version,
+            key_id: &verified.key_id,
+            image_sha256: &verified.image_sha256,
+            payloads: batch_receipts.iter().flat_map(|r| r.payloads.clone()).collect(),
+            batch_receipts: batch_receipts.clone(),
+        },
+    )?;
+    Ok(PreparedUpgrade { disk_path, disk_name, installed, plan, batch_receipts, journal })
+}
 
-    let before_sha = sha256_file_stream(&disk_path)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let op_id = format!("{}-{nonce}", std::process::id());
-    let staged_name = format!(".{disk_name}.pkg-stage.{op_id}");
-    let staged_path = vm_dir.join(&staged_name);
+/// What an Upgrade Disc install would leave as it is and why, one sentence each, or why it would
+/// refuse. The disk is not changed.
+pub fn preview_verified_upgrade_disc(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    lease: &StorageLock,
+    verified: &VerifiedUpgradeDisc,
+    selected_package_ids: Option<&[&str]>,
+) -> Result<Vec<String>, String> {
+    prepare_upgrade(profile, vm_dir, lease, verified, selected_package_ids, None)
+        .map(|prepared| prepared.plan.notes)
+}
+
+/// Install a verified unified Upgrade Disc onto a stopped private clone using a write-ahead
+/// journal and staged atomic rename boundaries. Enforces forward-only OS upgrades and records
+/// host-owned receipts for the upgraded OS version and every installed package. Newer versions of
+/// installed apps replace them; `upgrade_plan` has the rules for files that someone changed.
+pub fn install_verified_upgrade_disc(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    lease: &StorageLock,
+    verified: &VerifiedUpgradeDisc,
+    selected_package_ids: Option<&[&str]>,
+    retained_original: Option<(&Path, &str)>,
+) -> Result<UpgradeOutcome, String> {
+    let PreparedUpgrade { disk_path, disk_name, installed, plan, batch_receipts, mut journal } =
+        prepare_upgrade(profile, vm_dir, lease, verified, selected_package_ids, retained_original)?;
+    let first_os_upgrade = !installed.contains_key(SHEEPSTATION_OS_PACKAGE_ID);
+    journal.before_disk_sha256 = sha256_file_stream(&disk_path)?;
+    let op_id = journal.operation_id.clone();
+    let staged_path = vm_dir.join(&journal.staged_disk_name);
 
     let result = (|| -> Result<UpgradeOutcome, String> {
         clone_beside_synced(&disk_path, &staged_path)?;
@@ -754,7 +880,6 @@ pub fn install_verified_upgrade_disc(
             )?;
         }
 
-        let mut batch_receipts = Vec::new();
         for pkg in &plan.packages {
             for p in &pkg.write {
                 if !hfsplus_pkg_fs::is_allowlisted_system_folder_payload_path(
@@ -781,15 +906,6 @@ pub fn install_verified_upgrade_disc(
                     },
                 )?;
             }
-            batch_receipts.push(JournalPackageReceipt {
-                package_id: pkg.entry.package_id.clone(),
-                version: if pkg.entry.package_id == SHEEPSTATION_OS_PACKAGE_ID {
-                    verified.target_os_version.receipt_version()
-                } else {
-                    pkg.entry.version.clone()
-                },
-                payloads: pkg.records.clone(),
-            });
         }
         for pkg in &plan.packages {
             let written = payload_records(pkg.write.iter().copied());
@@ -810,28 +926,7 @@ pub fn install_verified_upgrade_disc(
         File::open(&staged_path)
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
-        let after_sha = sha256_file_stream(&staged_path)?;
-
-        let mut journal = PackageJournal {
-            schema: SHEEPPKG_V2_JOURNAL_SCHEMA,
-            operation_id: op_id.clone(),
-            vm_id: profile.id.clone(),
-            disk_name: disk_name.clone(),
-            operation: OP_INSTALL.into(),
-            phase: PHASE_PREPARED.into(),
-            package_id: verified.catalog.disc_id.clone(),
-            version: verified.catalog.disc_version.clone(),
-            key_id: verified.key_id.clone(),
-            image_sha256: verified.image_sha256.clone(),
-            before_disk_sha256: before_sha,
-            after_disk_sha256: after_sha,
-            staged_disk_name: staged_name.clone(),
-            retained_original_sha256: retained_sha,
-            payloads: batch_receipts.iter().flat_map(|r| r.payloads.clone()).collect(),
-            batch_receipts: batch_receipts.clone(),
-            detail: None,
-            updated_at: vm::now_timestamp(),
-        };
+        journal.after_disk_sha256 = sha256_file_stream(&staged_path)?;
         // Restoring a backup from before this upgrade needs the receipts it replaces.
         for entry in &batch_receipts {
             if let Some(old) = installed.get(&entry.package_id) {
@@ -923,14 +1018,23 @@ pub fn remove_installed_package(
         ));
     }
 
-    let before_sha = sha256_file_stream(&disk_path)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let op_id = format!("{}-{nonce}", std::process::id());
-    let staged_name = format!(".{disk_name}.pkg-stage.{op_id}");
-    let staged_path = vm_dir.join(&staged_name);
+    let mut journal = new_journal(
+        profile,
+        &disk_name,
+        retained_sha,
+        JournalSubject {
+            operation: OP_REMOVE,
+            package_id: &receipt.package_id,
+            version: &receipt.version,
+            key_id: &receipt.key_id,
+            image_sha256: &receipt.image_sha256,
+            payloads: receipt.payloads.clone(),
+            batch_receipts: Vec::new(),
+        },
+    )?;
+    journal.before_disk_sha256 = sha256_file_stream(&disk_path)?;
+    let op_id = journal.operation_id.clone();
+    let staged_path = vm_dir.join(&journal.staged_disk_name);
 
     let result = (|| -> Result<(), String> {
         clone_beside_synced(&disk_path, &staged_path)?;
@@ -955,28 +1059,7 @@ pub fn remove_installed_package(
         File::open(&staged_path)
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
-        let after_sha = sha256_file_stream(&staged_path)?;
-
-        let mut journal = PackageJournal {
-            schema: SHEEPPKG_V2_JOURNAL_SCHEMA,
-            operation_id: op_id.clone(),
-            vm_id: profile.id.clone(),
-            disk_name: disk_name.clone(),
-            operation: OP_REMOVE.into(),
-            phase: PHASE_PREPARED.into(),
-            package_id: receipt.package_id.clone(),
-            version: receipt.version.clone(),
-            key_id: receipt.key_id.clone(),
-            image_sha256: receipt.image_sha256.clone(),
-            before_disk_sha256: before_sha.clone(),
-            after_disk_sha256: after_sha.clone(),
-            staged_disk_name: staged_name.clone(),
-            retained_original_sha256: retained_sha,
-            payloads: receipt.payloads.clone(),
-            batch_receipts: Vec::new(),
-            detail: None,
-            updated_at: vm::now_timestamp(),
-        };
+        journal.after_disk_sha256 = sha256_file_stream(&staged_path)?;
         installed_state::keep_retired_copy(vm_dir, &receipt)?;
         publish_json_atomic(vm_dir, &journal_path(vm_dir), &journal, "journal-prepared")?;
 
@@ -1080,6 +1163,18 @@ pub(crate) fn rebind_copied_bundle(
         publish_json_atomic(&installed_receipts_dir(copy_dir), &path, &receipt, "copy-receipt")?;
     }
     Ok(())
+}
+
+/// This Mac's system disk, for a change by anything other than a package install or removal.
+/// An interrupted one is finished or undone first. Its journal knows the disk only by digest, so
+/// after another change it could do neither, and the Mac would not start again.
+pub(crate) fn settled_system_disk(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    lease: &StorageLock,
+) -> Result<PathBuf, String> {
+    recover_in_bundle(profile, vm_dir, lease)?;
+    vm::owned_newworld_disk(profile)
 }
 
 /// Idempotent crash recovery for SheepPkg v2 install and removal transitions.
@@ -1883,6 +1978,59 @@ mod tests {
 
     /// Only what the source Mac owns becomes the copy's. A receipt that some third Mac left in
     /// the bundle says nothing about either disk.
+    /// The size is checked with the longest phase and detail, so nothing that recovery writes
+    /// later makes an accepted journal too large to read.
+    #[test]
+    fn largest_accepted_journal_can_be_read_back_in_every_phase() {
+        let dir = crate::test_support::TempDir::new("ss-pkg-journal-limit");
+        let profile = make_profile("limit-mac", &dir.path().join("system.dsk"));
+        let digest = "0".repeat(64);
+        let journal_with = |path_length: usize| {
+            let payloads = vec![InstalledPayloadRecord {
+                install_path: "x".repeat(path_length),
+                data_fork_sha256: digest.clone(),
+                data_fork_bytes: 1,
+                resource_fork_sha256: digest.clone(),
+                resource_fork_bytes: 1,
+                file_type: "APPL".into(),
+                creator: "TEST".into(),
+                fd_flags: 0,
+            }];
+            let subject = JournalSubject {
+                operation: OP_INSTALL,
+                package_id: "org.sheepstation.paint",
+                version: "1.0.0",
+                key_id: "key",
+                image_sha256: &digest,
+                payloads,
+                batch_receipts: vec![],
+            };
+            new_journal(&profile, "system.dsk", Some(digest.clone()), subject)
+        };
+        let (mut fits, mut too_long) = (0, MAX_RECORD_BYTES);
+        while too_long - fits > 1 {
+            let middle = (fits + too_long) / 2;
+            match journal_with(middle) {
+                Ok(_) => fits = middle,
+                Err(_) => too_long = middle,
+            }
+        }
+        let mut journal = journal_with(fits).unwrap();
+        for phase in
+            [PHASE_PREPARED, PHASE_COMMITTING, PHASE_COMMITTED, PHASE_ABORTED, PHASE_UNRESOLVED]
+        {
+            settle_journal(dir.path(), &mut journal, phase, UNKNOWN_DISK_STATE, "test").unwrap();
+            assert_eq!(load_journal(dir.path()).unwrap().unwrap().phase, phase);
+        }
+        let size = std::fs::metadata(journal_path(dir.path())).unwrap().len();
+        assert_eq!(size, MAX_RECORD_BYTES as u64, "the limit was not reached");
+        for receipt in receipts_of_journal(&journal) {
+            publish_receipt(dir.path(), &receipt, "test").unwrap();
+            let read = load_installed_receipt(dir.path(), &receipt.package_id).unwrap();
+            assert_eq!(read, Some(receipt));
+        }
+    }
+
     #[test]
     fn copied_bundle_takes_over_only_the_source_macs_receipts() {
         let dir = crate::test_support::TempDir::new("ss-pkg-rebind");

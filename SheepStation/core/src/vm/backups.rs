@@ -241,8 +241,9 @@ pub fn restore_disk_backup(id: &str, backup_id: &str) -> Result<String, String> 
 }
 
 /// The digest of the backup that `disk` was restored from, while that backup still exists.
+/// Backup ids have no dot: what follows one is the number a restore adds to a name in use.
 pub(crate) fn restored_from_sha256(id: &str, disk: &Path) -> Option<String> {
-    let backup_id = disk.file_stem()?.to_str()?.strip_prefix("restored-")?;
+    let backup_id = disk.file_stem()?.to_str()?.strip_prefix("restored-")?.split('.').next()?;
     let bytes = fs::read(backups_dir(id).join(backup_id).join("backup.json")).ok()?;
     let record: DiskBackup = serde_json::from_slice(&bytes).ok()?;
     (record.id == backup_id && record.vm_id == id).then_some(record.sha256)
