@@ -296,16 +296,18 @@ struct powerpc_registers
 	uint32 ctr;					// Count Register (SPR 9)
 	uint32 pc;					// Program Counter
 	powerpc_spcflags spcflags;	// Special CPU flags
-#if KPX_MAX_CPUS == 1
+	// lwarx/stwcx. reservation: one per vCPU at every KPX_MAX_CPUS (#334). The JIT addresses
+	// both words through RSTATE (PPCR_RESERVE_VALID=1060). They used to be static members
+	// when KPX_MAX_CPUS != 1, which shared one reservation between CPUs and moved every
+	// later field 8 bytes down, under the offsets the JIT hardcodes.
+	// The pair (valid, EA) is the whole reservation, in the interpreter and in compiled code.
+	// Nothing here sees another CPU's store: CPUs that share one host thread must clear
+	// reserve_valid at every switch, and CPUs on separate threads need more than that.
 	uint32 reserve_valid;
 	uint32 reserve_addr;
-#else
-	static uint32 reserve_valid;
-	static uint32 reserve_addr;
-	static uint32 reserve_data;
-#endif
-	// MUST stay LAST: the JIT hardcodes byte offsets for gpr/lr/ctr/xer/reserve (e.g.
-	// PPCR_RESERVE_VALID=1060). Appending here shifts nothing the JIT references.
+	// The JIT hardcodes byte offsets from gpr (offset 0) through ras_ring: PPCR_* in
+	// ppc-jit-internal.h, PPC_JIT_PPCR_RAS_* in ppc-jit.h.
+	// Add new state after ras_ring, and never make this prefix depend on KPX_MAX_CPUS.
 	uint32 sprg[4];				// SPRG0-3 (SPR 272-275) — OS scratch / per-CPU data pointers.
 								// Previously dropped; the New World parcels nanokernel stashes its
 								// per-CPU/KernelData pointer in SPRG0 (mtspr) and reads it back (mfspr),

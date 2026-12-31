@@ -13614,9 +13614,6 @@ void powerpc_cpu::execute_lwarx(uint32 opcode)
 	 * physical reservation-granule contract, not an ad-hoc shadow canonicalizer. */
 	regs().reserve_valid = 1;
 	regs().reserve_addr = ea;
-#if KPX_MAX_CPUS != 1
-	regs().reserve_data = reserve_data;
-#endif
 	operand_RD::set(this, opcode, reserve_data);
 	increment_pc(4);
 }
@@ -13634,13 +13631,7 @@ void powerpc_cpu::execute_stwcx(uint32 opcode)
 #endif
 	bool stored = false;
 	if (regs().reserve_valid) {
-		if (NsVmShadowReservationMatches(regs().reserve_addr, ea)
-#if KPX_MAX_CPUS != 1
-			/* HACK: if another processor wrote to the reserved block,
-			   nothing happens, i.e. we should operate as if reserve == 0 */
-			&& regs().reserve_data == ppc_data_read_4(pc(), regs().msr, ea)
-#endif
-			) {
+		if (NsVmShadowReservationMatches(regs().reserve_addr, ea)) {
 			const uint32 value = operand_RS::get(this, opcode);
 #ifdef SHEEPSHAVER
 			if (ppc_data_needs_canonical_dr1(regs_ptr(), pc(), regs().msr, ea, 4, VM_DATA_WRITE, true, opcode)) {

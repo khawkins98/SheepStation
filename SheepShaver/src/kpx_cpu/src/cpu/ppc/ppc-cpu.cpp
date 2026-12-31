@@ -2293,14 +2293,14 @@ static_assert(offsetof(powerpc_registers, xer) + powerpc_xer_register::compare_b
 /* VRSAVE is directly loaded/stored by the AArch64 mfspr/mtspr codegen. */
 static_assert(offsetof(powerpc_registers, vrsave) == 1036,
               "vrsave offset changed — update PPCR_VRSAVE in ppc-jit.cpp");
-#if KPX_MAX_CPUS == 1
 /* lwarx/stwcx. reservation fields, addressed by the JIT (P3a) via RSTATE+offset.
- * PPCR_RESERVE_VALID / PPCR_RESERVE_ADDR in ppc-jit.cpp must match. */
+ * PPCR_RESERVE_VALID / PPCR_RESERVE_ADDR in ppc-jit.cpp must match. Checked for every
+ * KPX_MAX_CPUS (#334): test_vcpu_register_layout.py compiles counts 1 and 2 against the
+ * JIT's own constants. */
 static_assert(offsetof(powerpc_registers, reserve_valid) == 1060,
               "reserve_valid offset changed — update PPCR_RESERVE_VALID in ppc-jit.cpp");
 static_assert(offsetof(powerpc_registers, reserve_addr) == 1064,
               "reserve_addr offset changed — update PPCR_RESERVE_ADDR in ppc-jit.cpp");
-#endif
 static_assert(offsetof(powerpc_registers, msr) == 1224,
               "msr offset changed — update PPCR_MSR in ppc-jit.cpp");
 /* #2337: the canonical scalar fatal arm reads these saved exception registers.
@@ -5669,12 +5669,6 @@ any_register powerpc_cpu::get_register(int id)
 	return value;
 }
 
-#if KPX_MAX_CPUS != 1
-uint32 powerpc_registers::reserve_valid = 0;
-uint32 powerpc_registers::reserve_addr = 0;
-uint32 powerpc_registers::reserve_data = 0;
-#endif
-
 void powerpc_cpu::init_registers()
 {
 	assert((((uintptr)&vr(0)) % 16) == 0);
@@ -5705,6 +5699,12 @@ void powerpc_cpu::init_registers()
 	// HID0 reset 0: the value every read returned before HID0 was stored (#2927), so a read
 	// before the guest's first write is unchanged. Not a claim about Apple firmware's hand-off.
 	regs().hid0 = 0;
+#if KPX_MAX_CPUS != 1
+	// These were zero-filled statics; the registers now come from malloc (operator new). The
+	// one-CPU build has never cleared them: a separate change, because it alters shipped code.
+	regs().reserve_valid = 0;
+	regs().reserve_addr = 0;
+#endif
 #ifdef SHEEPSHAVER
 	tau_reset();
 	ns_m18_2337_history_init();

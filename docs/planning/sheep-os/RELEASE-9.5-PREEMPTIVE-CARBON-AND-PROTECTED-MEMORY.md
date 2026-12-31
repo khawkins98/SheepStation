@@ -279,12 +279,16 @@ and `MachineConfigInit`. No environment lookup in the instruction path.
 ### 4.1b Register layout and remaining engine work
 
 **VERIFIED source and offline layout.** `Unix/sysdeps.h:143` defines
-`KPX_MAX_CPUS 1`. Switching that define makes the two reservation fields static
-(`kpx_cpu/src/cpu/ppc/ppc-registers.hpp:279-286`), moving SPRG and MSR eight
-bytes earlier. This violates `ppc-cpu.cpp:2294-2322` and overlaps the existing
-JIT reservation offsets. Before step 2, land a standalone change preserving
-the per-vCPU register prefix. Check offsets with both CPU counts, move
-host-only state outside saved guest registers and keep CPU 1 disabled.
+`KPX_MAX_CPUS 1`. Raising it used to make the reservation fields static, which moved
+SPRG through the RAS ring eight bytes earlier and failed the build.
+`powerpc_registers` now keeps one per-vCPU prefix at every count, and
+`SheepShaver/tools/tests/test_vcpu_register_layout.py` compares it with the JIT's own
+offsets for counts 1 and 2. CPU 1 stays disabled. The reservation is the pair
+(valid, EA) in the interpreter and in compiled code. The interpreter's extra value
+compare is gone: compiled `lwarx` never recorded a value, so mixed pairs failed at
+count 2. The pair cannot see another CPU's store. CPUs that share one host thread
+must clear it at every switch; CPUs on separate threads need the physical reservation
+tested below.
 
 The [Spike 5 layout](RISKS-AND-RED-TEAM-LEDGER.md#6-independent-review-and-offline-receipts)
 admits shifted ADD bases and a scaled epoch load. The current hoist is conditional
