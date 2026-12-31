@@ -1021,6 +1021,8 @@ export interface UpgradeInstallResult {
   vmId: string;
   newOsVersion: string;
   installedPackages: string[];
+  notes: string[];
+  startupPictureInstalled: boolean;
   catalogSha256: string;
   guestToolsStaged: boolean;
 }
@@ -1102,6 +1104,7 @@ export interface IpcCommandMap {
   insert_guest_tools: { args: { id: string; expectedRunId?: number | null }; result: VmProfile };
   set_guest_tools_prompt_dismissed: { args: { id: string; dismissed: boolean }; result: VmProfile };
   get_upgrade_disc_status: { args: { id: string }; result: UpgradeDiscStatus };
+  preview_bundled_os93_upgrade: { args: { id: string; selectedPackageIds: string[] }; result: string[] };
   install_bundled_os93_upgrade: { args: { id: string; selectedPackageIds: string[]; stageGuestTools: boolean }; result: UpgradeInstallResult };
   remove_upgrade_package: { args: { id: string; packageId: string }; result: UpgradeDiscStatus };
   get_writable_volumes: { args: { id: string }; result: WritableVolumesStatus };

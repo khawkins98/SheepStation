@@ -220,7 +220,7 @@ pub(crate) fn find_hfsplus_file_folded<R: DiskReader>(
 }
 
 /// Locate the single HFS+ partition `[part_start_sector, part_sector_count]` in `image`.
-fn locate_hfsplus_partition<R: DiskReader>(reader: &mut R) -> Result<(u64, u64), String> {
+pub(crate) fn locate_hfsplus_partition<R: DiskReader>(reader: &mut R) -> Result<(u64, u64), String> {
     let size = reader.size();
     if size < 3 * SECTOR {
         return Err("disk image too small for HFS+ volume".into());
@@ -1700,6 +1700,13 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
             && !allow_system_payload
         {
             return Err("refusing removal inside blessed System Folder".into());
+        }
+        // Mac OS refuses to delete a locked file, and so does this.
+        if item.locked {
+            return Err(format!(
+                "target {:?} is locked. Unlock it in the Finder first (File > Get Info)",
+                expected.install_path
+            ));
         }
         // Mac OS Finder sets kHasBeenInited (0x0100) in fd_flags the first time a folder is displayed.
         // Permit only that 0->1 bit transition during removal while preserving files whose type,

@@ -821,7 +821,7 @@ export function showVmActionsMenu(
   const canCloneUpgrade = Boolean(vmForMenu && isEligibleFaithful922ForCloneUpgrade(vmForMenu));
   const upgradeStatus = store.upgradeDiscStatusByVm.get(vmId);
   const canInstallOs93Upgrade = Boolean(
-    upgradeStatus?.bundledAvailable && upgradeStatus.eligible && !upgradeStatus.alreadyUpgraded,
+    upgradeStatus?.bundledAvailable && upgradeStatus.eligible,
   );
   const hasSuspendedSnapshot = Boolean(findActiveSuspendedSnapshot(store.snapshotsByVm.get(vmId) ?? []));
   setPopupExpanded(returnFocus.opener, true);
@@ -851,7 +851,7 @@ export function showVmActionsMenu(
       : ""}
     <button class="context-menu__item" data-action="rename" data-id="${escapeAttr(vmId)}">${workspaceIcon("rename", 16)} Rename…</button>
     <button class="context-menu__item" data-action="duplicate" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("duplicate", 16)} Duplicate</button>
-    ${canInstallOs93Upgrade ? `<button class="context-menu__item" data-action="install-os93-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("check", 16)} Install OS 9.3 Beta 1 Upgrade…</button>` : ""}
+    ${canInstallOs93Upgrade ? `<button class="context-menu__item" data-action="install-os93-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("check", 16)} Install OS ${escapeHtml(upgradeStatus?.targetOsVersion ?? "")} Upgrade…</button>` : ""}
     ${canCloneUpgrade ? `<button class="context-menu__item" data-action="clone-and-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning || isStarting || hasSuspendedSnapshot ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before cloning and upgrading it to OS 9.3." : isStarting ? "Wait for startup to finish before cloning and upgrading this Mac to OS 9.3." : hasSuspendedSnapshot ? "Resume and shut down this Mac, or delete its Suspended snapshot, before cloning and upgrading." : "Create an enhanced SheepStation OS 9.3 copy while keeping this Mac untouched as a backup."}">${workspaceIcon("duplicate", 16)} Clone &amp; Upgrade to OS 9.3…</button>` : ""}
     <button class="context-menu__item" data-action="create-spare" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before creating a Spare Mac." : "Create a disposable cold-boot copy with camera, microphone, networking, clipboard, shared folders, and automation disabled."}">${workspaceIcon("duplicate", 16)} New Spare Mac…</button>
     <button class="context-menu__item" data-action="reveal" data-id="${escapeAttr(vmId)}">${workspaceIcon("shared-folder", 16)} Show Files</button>
@@ -2097,20 +2097,12 @@ export async function handleLibraryAction(
         if (!upgradeVm) return true;
         const freshStatus = await refreshUpgradeDiscStatus(id, false);
         if (!freshStatus) {
-          showToast("Could not inspect the bundled OS 9.3 Upgrade Disc.", "error", 8000);
-          return true;
-        }
-        if (freshStatus.alreadyUpgraded) {
-          showToast(
-            "This Mac already has SheepStation OS 9.3 Beta 1 installed. In-place OS downgrades are disabled.",
-            "info",
-            8000,
-          );
+          showToast("Could not inspect the bundled OS Upgrade Disc.", "error", 8000);
           return true;
         }
         if (!freshStatus.bundledAvailable) {
           showToast(
-            freshStatus.unavailableReason ?? "No bundled SheepStation OS 9.3 Upgrade Disc was found in this build.",
+            freshStatus.unavailableReason ?? "No bundled SheepStation OS Upgrade Disc was found in this build.",
             "error",
             8000,
           );
@@ -2118,7 +2110,7 @@ export async function handleLibraryAction(
         }
         if (!freshStatus.eligible) {
           showToast(
-            freshStatus.ineligibleReason ?? "This Mac is not eligible for the OS 9.3 Beta 1 upgrade.",
+            freshStatus.ineligibleReason ?? "This Mac is not eligible for the OS upgrade.",
             "info",
             8000,
           );
@@ -2145,7 +2137,7 @@ export async function handleLibraryAction(
           busy: () => store.storageBusy,
           body: `
             <p>Removes <strong>${escapeHtml(pkgTitle)}</strong> from this Mac's Applications folder while keeping your own files intact.</p>
-            <p class="ss-text-muted">Because OS upgrades are forward-only (9.2.2 to 9.3), removed optional apps cannot be re-installed from the Beta 1 Upgrade Disc once OS 9.3 is installed. Use <strong>Duplicate</strong> first if you want a backup copy.</p>`,
+            <p class="ss-text-muted">Because OS upgrades are forward-only, this version of SheepStation cannot install a removed optional app again. A later OS upgrade can. Use <strong>Duplicate</strong> first if you want a backup copy.</p>`,
         });
         if (!confirmed) return true;
         try {

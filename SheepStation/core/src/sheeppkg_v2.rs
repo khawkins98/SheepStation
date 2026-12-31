@@ -47,9 +47,6 @@ pub const SHEEPBATCHIMAGE_RESOURCE_SHA256: &str =
     "fb42566898c00f61d6d623558935bf839076e7307f051251a755852298e3e955";
 pub const GUEST_TOOLS_V14_LOCK_COMMIT: &str = "c53454be6d9624bb30b78d9287f87d08b438ad9e";
 pub const OS_VERSION_9_2_2: &str = "9.2.2";
-pub const OS_VERSION_9_3: &str = "9.3";
-pub const OS_VERSION_9_5: &str = "9.5";
-pub const OS_VERSION_9_6: &str = "9.6";
 pub const MAX_PACKAGE_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 pub const MAX_TRUST_STORE_BYTES: usize = 256 * 1024;
@@ -155,34 +152,109 @@ pub struct SheepPkgV2Manifest {
     pub payloads: Vec<PackagePayloadDescriptor>,
 }
 
-/// Supported SheepStation OS / guest OS milestones ordered strictly forward-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum SheepStationOsVersion {
-    V9_2_2,
-    V9_3,
-    V9_5,
-    V9_6,
+enum ReleaseStage {
+    Beta(u32),
+    Rc(u32),
+    Final,
+}
+
+/// A SheepStation OS release, in the order Macs may move through them:
+/// 9.2.2 < 9.3 Beta 1 < 9.3 < 9.4 < 9.5. Any 9.x release from 9.2.2 on is understood, so a new
+/// release needs no change here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SheepStationOsVersion {
+    major: u32,
+    minor: u32,
+    patch: u32,
+    stage: ReleaseStage,
 }
 
 impl SheepStationOsVersion {
+    const fn new(minor: u32, patch: u32, stage: ReleaseStage) -> Self {
+        Self { major: 9, minor, patch, stage }
+    }
+
+    pub const V9_2_2: Self = Self::new(2, 2, ReleaseStage::Final);
+    pub const V9_3_BETA_1: Self = Self::new(3, 0, ReleaseStage::Beta(1));
+    pub const V9_3: Self = Self::new(3, 0, ReleaseStage::Final);
+    pub const V9_4: Self = Self::new(4, 0, ReleaseStage::Final);
+    pub const V9_5: Self = Self::new(5, 0, ReleaseStage::Final);
+
+    /// Reads `9.4`, `9.4.0`, `9.4.0-beta.1` or `9.4.0-rc.1`.
     pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw {
-            OS_VERSION_9_2_2 => Ok(Self::V9_2_2),
-            OS_VERSION_9_3 => Ok(Self::V9_3),
-            OS_VERSION_9_5 => Ok(Self::V9_5),
-            OS_VERSION_9_6 => Ok(Self::V9_6),
-            _ => Err(format!(
-                "unsupported SheepStation OS version {raw:?} (expected '9.2.2', '9.3', '9.5', or '9.6')"
-            )),
+        let number = |text: &str| -> Option<u32> {
+            let canonical = !text.is_empty()
+                && text.bytes().all(|b| b.is_ascii_digit())
+                && (text == "0" || !text.starts_with('0'));
+            canonical.then(|| text.parse().ok()).flatten()
+        };
+        let parsed = (|| {
+            let (numbers, stage) = match raw.split_once('-') {
+                None => (raw, ReleaseStage::Final),
+                Some((numbers, stage)) => match stage.split_once('.')? {
+                    ("beta", n) => (numbers, ReleaseStage::Beta(number(n)?)),
+                    ("rc", n) => (numbers, ReleaseStage::Rc(number(n)?)),
+                    _ => return None,
+                },
+            };
+            let parts = numbers.split('.').map(number).collect::<Option<Vec<_>>>()?;
+            let (major, minor, patch) = match parts[..] {
+                [major, minor] => (major, minor, 0),
+                [major, minor, patch] => (major, minor, patch),
+                _ => return None,
+            };
+            Some(Self { major, minor, patch, stage })
+        })();
+        parsed.filter(|v| v.major == 9 && *v >= Self::V9_2_2).ok_or_else(|| {
+            format!("unsupported SheepStation OS version {raw:?} (expected 9.2.2 or a later 9.x)")
+        })
+    }
+
+    /// Reads the version in an installed OS receipt. Beta 1 is the only release recorded by its
+    /// target alone, so `9.3` in a receipt means Beta 1, and 9.3 itself is `9.3.0`.
+    pub fn from_receipt(raw: &str) -> Result<Self, String> {
+        if raw == "9.3" {
+            return Ok(Self::V9_3_BETA_1);
+        }
+        Self::parse(raw)
+    }
+
+    /// The spelling [`Self::from_receipt`] reads back. Builds that shipped Beta 1 can read `9.3`
+    /// but no other spelling below, so Beta 1 keeps theirs.
+    pub fn receipt_version(self) -> String {
+        if self == Self::V9_3_BETA_1 {
+            return "9.3".into();
+        }
+        self.semver()
+    }
+
+    pub fn semver(self) -> String {
+        let Self { major, minor, patch, stage } = self;
+        match stage {
+            ReleaseStage::Beta(n) => format!("{major}.{minor}.{patch}-beta.{n}"),
+            ReleaseStage::Rc(n) => format!("{major}.{minor}.{patch}-rc.{n}"),
+            ReleaseStage::Final => format!("{major}.{minor}.{patch}"),
         }
     }
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::V9_2_2 => OS_VERSION_9_2_2,
-            Self::V9_3 => OS_VERSION_9_3,
-            Self::V9_5 => OS_VERSION_9_5,
-            Self::V9_6 => OS_VERSION_9_6,
+    /// The release that a beta or release candidate leads to.
+    pub fn final_release(self) -> Self {
+        Self { stage: ReleaseStage::Final, ..self }
+    }
+}
+
+/// The name people see: `9.3 Beta 1`, `9.3`, `9.4`.
+impl std::fmt::Display for SheepStationOsVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)?;
+        if self.patch != 0 {
+            write!(f, ".{}", self.patch)?;
+        }
+        match self.stage {
+            ReleaseStage::Beta(n) => write!(f, " Beta {n}"),
+            ReleaseStage::Rc(n) => write!(f, " RC {n}"),
+            ReleaseStage::Final => Ok(()),
         }
     }
 }
@@ -1206,12 +1278,29 @@ pub fn verify_detached_manifest(
 }
 
 /// Detect the Mac's current SheepStation OS version strictly from host-verified
-/// `VmProfile` metadata and host-owned `sheeppkg-v2-installed/` receipts.
+/// `VmProfile` metadata and host-owned receipts whose files are on the disk now.
 /// Guest-writable `Preferences:SheepStation Receipts:` is never read as authority.
 pub fn detect_installed_os_version(
     profile: &VmProfile,
     vm_dir: &Path,
 ) -> Result<SheepStationOsVersion, String> {
+    require_upgrade_baseline(profile)?;
+    os_version_of(&crate::installed_state::installed_on_disk(profile, vm_dir)?)
+}
+
+/// The SheepStation OS version these packages amount to. No OS package means Mac OS 9.2.2.
+pub(crate) fn os_version_of(
+    installed: &std::collections::BTreeMap<String, crate::package_install::PackageInstalledReceipt>,
+) -> Result<SheepStationOsVersion, String> {
+    installed
+        .get(SHEEPSTATION_OS_PACKAGE_ID)
+        .map_or(Ok(SheepStationOsVersion::V9_2_2), |receipt| {
+            SheepStationOsVersion::from_receipt(&receipt.version)
+        })
+}
+
+/// Refuse a Mac that was never a Mac OS 9.2.2 NewWorld install.
+pub(crate) fn require_upgrade_baseline(profile: &VmProfile) -> Result<(), String> {
     if !profile.is_installed_newworld() {
         return Err("SheepStation Upgrade Disc requires an installed NewWorld Mac".into());
     }
@@ -1227,53 +1316,71 @@ pub fn detect_installed_os_version(
             ));
         }
     }
-
-    match crate::package_install::load_installed_receipt(vm_dir, SHEEPSTATION_OS_PACKAGE_ID)? {
-        Some(receipt) => {
-            if receipt.vm_id != profile.id {
-                return Err(format!(
-                    "OS upgrade receipt ownership mismatch: receipt vm_id={:?}, profile id={:?}",
-                    receipt.vm_id, profile.id
-                ));
-            }
-            if let Ok(disk_path) = crate::vm::owned_newworld_disk(profile) {
-                if let Some(disk_name) = disk_path.file_name().and_then(|s| s.to_str()) {
-                    if receipt.disk_name != disk_name {
-                        return Err(format!(
-                            "OS upgrade receipt disk mismatch: receipt disk={:?}, profile disk={:?}",
-                            receipt.disk_name, disk_name
-                        ));
-                    }
-                }
-            }
-            SheepStationOsVersion::parse(&receipt.version)
-        }
-        None => Ok(SheepStationOsVersion::V9_2_2),
-    }
+    Ok(())
 }
 
-/// Enforce strict forward-only OS upgrades (`9.2.2 < 9.3 < 9.5 < 9.6`), refusing
-/// OS downgrades and same-version re-applies and directing users to Clone & Upgrade / Duplicate.
+pub const OS_PACKAGE_STAYS: &str = "SheepStation OS cannot be removed from a Mac. To go back to an \
+    earlier version, restore a disk backup made before the upgrade.";
+
+/// Enforce forward-only OS upgrades. Jumping over a release is allowed; the same release or an
+/// older one is refused with a step the user can take.
 pub fn validate_forward_os_upgrade(
     current: SheepStationOsVersion,
     target: SheepStationOsVersion,
 ) -> Result<(), String> {
-    if target < current {
+    const GO_BACK: &str =
+        "To go back to an earlier version, restore a disk backup made before the upgrade.";
+    match target.cmp(&current) {
+        std::cmp::Ordering::Greater => Ok(()),
+        std::cmp::Ordering::Equal => Err(format!(
+            "This Mac already has SheepStation OS {current}, the version on this app's Upgrade \
+             Disc. Newer versions come with SheepStation updates. {GO_BACK}"
+        )),
+        std::cmp::Ordering::Less => Err(format!(
+            "This Mac has SheepStation OS {current}, and this app's Upgrade Disc has the older \
+             {target}. Update SheepStation to get a newer disc. {GO_BACK}"
+        )),
+    }
+}
+
+/// The SheepStation OS release a disc installs, from its OS package.
+///
+/// `target_os_version` names only the release line, so it cannot tell Beta 1 from 9.3. It must
+/// still agree with the package, because the builds that shipped Beta 1 rely on it.
+pub fn upgrade_disc_os_release(
+    catalog: &UpgradeDiscCatalog,
+) -> Result<SheepStationOsVersion, String> {
+    let os = catalog
+        .packages
+        .iter()
+        .find(|e| e.package_id == SHEEPSTATION_OS_PACKAGE_ID && e.kind == UPGRADE_KIND_OS)
+        .ok_or("Upgrade Disc has no SheepStation OS package")?;
+    let release = SheepStationOsVersion::parse(&os.version)?;
+    if release.final_release() != SheepStationOsVersion::parse(&catalog.target_os_version)? {
         return Err(format!(
-            "Refusing OS downgrade from {} to {}: SheepStation Upgrade Disc supports forward-only upgrades. Use Clone & Upgrade or Duplicate to keep your {} Mac untouched instead.",
-            current.as_str(),
-            target.as_str(),
-            current.as_str()
+            "Upgrade Disc OS package version {} does not belong to target_os_version {}",
+            os.version, catalog.target_os_version
         ));
     }
-    if target == current {
+    Ok(release)
+}
+
+/// Can this disc upgrade a Mac at `current`? The one rule behind every gate.
+pub fn validate_upgrade_disc_for(
+    current: SheepStationOsVersion,
+    catalog: &UpgradeDiscCatalog,
+) -> Result<SheepStationOsVersion, String> {
+    let target = upgrade_disc_os_release(catalog)?;
+    let min_os = SheepStationOsVersion::parse(&catalog.min_os_version)?;
+    // A minimum names a release line, so a beta of that release meets it.
+    if current.final_release() < min_os {
         return Err(format!(
-            "Mac is already at SheepStation OS {} (target {}); only forward upgrades to a newer OS version are admitted. Use Clone & Upgrade or Duplicate to create a separate copy instead.",
-            current.as_str(),
-            target.as_str()
+            "This Upgrade Disc needs SheepStation OS {min_os} or later, and this Mac has \
+             {current}. Install {min_os} first."
         ));
     }
-    Ok(())
+    validate_forward_os_upgrade(current, target)?;
+    Ok(target)
 }
 
 /// Verify that a `PackagePayloadDescriptor` matches the pinned `SheepBatchImage` build
@@ -1465,7 +1572,7 @@ pub fn validate_upgrade_disc_catalog(catalog: &UpgradeDiscCatalog) -> Result<(),
             validate_pinned_sheepbatchimage_payload(&entry.payloads[0])?;
         }
     }
-    Ok(())
+    upgrade_disc_os_release(catalog).map(|_| ())
 }
 
 /// Verifies a detached Upgrade Disc catalog + ECDSA P-256 signature under `SSPKG-UPGRADE-DISC-V1`.
@@ -1638,16 +1745,7 @@ fn precheck_upgrade_disc_target(
     }
 
     let current_os = detect_installed_os_version(profile, vm_dir)?;
-    let target_os = SheepStationOsVersion::parse(&catalog.target_os_version)?;
-    let min_os = SheepStationOsVersion::parse(&catalog.min_os_version)?;
-    if current_os < min_os {
-        return Err(format!(
-            "Mac OS baseline {} is below Upgrade Disc minimum {}",
-            current_os.as_str(),
-            min_os.as_str()
-        ));
-    }
-    validate_forward_os_upgrade(current_os, target_os)?;
+    let target_os = validate_upgrade_disc_for(current_os, catalog)?;
     Ok((current_os, target_os))
 }
 
@@ -1695,6 +1793,15 @@ fn verify_and_pin_upgrade_disc_verified(
         let entry_admission = package_admission::admit_package(profile, &entry_manifest, &ctx.host_caps)?;
 
         for dep in &entry.dependencies {
+            // The disc can bring the package itself. The install checks this again for the
+            // packages that were selected.
+            let on_disc = catalog.packages.iter().find(|p| p.package_id == dep.package_id);
+            if on_disc.is_some_and(|p| {
+                app_updater::compare_semver(&p.version, &dep.min_version)
+                    .is_ok_and(std::cmp::Ordering::is_ge)
+            }) {
+                continue;
+            }
             let Some(have) = ctx.installed_versions.get(&dep.package_id) else {
                 return Err(format!(
                     "missing required dependency '{}' (>= {}) for '{}'",
@@ -3451,38 +3558,40 @@ mod tests {
 
     #[test]
     fn upgrade_disc_os_ordering_and_catalog_validation() {
-        assert!(SheepStationOsVersion::V9_2_2 < SheepStationOsVersion::V9_3);
-        assert!(SheepStationOsVersion::V9_3 < SheepStationOsVersion::V9_5);
-        assert!(SheepStationOsVersion::V9_5 < SheepStationOsVersion::V9_6);
-
-        assert!(validate_forward_os_upgrade(
-            SheepStationOsVersion::V9_2_2,
-            SheepStationOsVersion::V9_3
-        )
-        .is_ok());
-        assert!(validate_forward_os_upgrade(
-            SheepStationOsVersion::V9_3,
-            SheepStationOsVersion::V9_5
-        )
-        .is_ok());
-        assert!(validate_forward_os_upgrade(
-            SheepStationOsVersion::V9_5,
-            SheepStationOsVersion::V9_6
-        )
-        .is_ok());
-
-        let down_err = validate_forward_os_upgrade(
-            SheepStationOsVersion::V9_3,
-            SheepStationOsVersion::V9_2_2,
-        )
-        .unwrap_err();
-        assert!(down_err.contains("Clone & Upgrade") || down_err.contains("Duplicate"));
-        assert!(validate_forward_os_upgrade(
-            SheepStationOsVersion::V9_3,
-            SheepStationOsVersion::V9_3
-        )
-        .is_err());
-        assert!(SheepStationOsVersion::parse("9.1").is_err());
+        use SheepStationOsVersion as Os;
+        let path = [Os::V9_2_2, Os::V9_3_BETA_1, Os::V9_3, Os::V9_4, Os::V9_5];
+        for (i, from) in path.into_iter().enumerate() {
+            for (j, to) in path.into_iter().enumerate() {
+                let verdict = validate_forward_os_upgrade(from, to);
+                // Every later release is reachable, also when it jumps over one.
+                assert_eq!(verdict.is_ok(), j > i, "{from} -> {to}");
+                if let Err(message) = verdict {
+                    assert!(message.contains(&from.to_string()), "{message}");
+                    assert!(message.contains("restore a disk backup made before"), "{message}");
+                }
+            }
+        }
+        for (raw, version, label) in [
+            ("9.2.2", Os::V9_2_2, "9.2.2"),
+            ("9.3.0-beta.1", Os::V9_3_BETA_1, "9.3 Beta 1"),
+            ("9.3", Os::V9_3, "9.3"),
+            ("9.3.0", Os::V9_3, "9.3"),
+            ("9.4", Os::V9_4, "9.4"),
+            ("9.5.0", Os::V9_5, "9.5"),
+        ] {
+            assert_eq!(Os::parse(raw), Ok(version));
+            assert_eq!(version.to_string(), label);
+            assert_eq!(Os::from_receipt(&version.receipt_version()), Ok(version));
+        }
+        // Builds that shipped Beta 1 record it by its target alone, and read nothing else.
+        assert_eq!(Os::from_receipt("9.3"), Ok(Os::V9_3_BETA_1));
+        assert_eq!(Os::V9_3_BETA_1.receipt_version(), "9.3");
+        // Releases nobody has listed anywhere are ordered too.
+        let ordered = ["9.4.0-beta.2", "9.4.0-beta.10", "9.4.0-rc.1", "9.4", "9.4.1", "9.10"];
+        assert!(ordered.map(|raw| Os::parse(raw).unwrap()).is_sorted());
+        for bad in ["9.1", "9.2.1", "10.0", "9", "", "9.03", "9.3.0-", "9.3.0-alpha.1", "9.3 ", "+9.3"] {
+            assert!(Os::parse(bad).is_err(), "{bad:?}");
+        }
 
         // Reject unknown fields and unknown schema on UpgradeDiscCatalog.
         let bad_schema = format!(
@@ -3518,10 +3627,54 @@ mod tests {
         assert!(validate_pinned_sheepbatchimage_payload(&bad_hash).is_err());
     }
 
+    /// Record OS 9.3 on `disk` the way an install does: one file on the disk and its receipt.
+    #[cfg(target_os = "macos")]
+    fn record_os_93(vm_dir: &Path, disk: &Path, key_id: &str, image_sha256: &str) {
+        let path = "/Applications (Mac OS 9)/OS 9.3 Read Me";
+        crate::hfsplus_pkg_fs::install_file(
+            disk,
+            &crate::hfsplus_pkg_fs::HfsPlusFileSpec {
+                install_path: path,
+                data_fork: b"OS 9.3",
+                resource_fork: b"",
+                file_type: *b"TEXT",
+                file_creator: *b"ttxt",
+                fd_flags: 0,
+            },
+        )
+        .unwrap();
+        let receipt = crate::package_install::PackageInstalledReceipt {
+            schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
+            vm_id: "mac.sheepvm".into(),
+            disk_name: "system.dsk".into(),
+            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
+            version: SheepStationOsVersion::V9_3.receipt_version(),
+            key_id: key_id.into(),
+            image_sha256: image_sha256.into(),
+            installed_at: "2026-12-30T00:00:00Z".into(),
+            payloads: vec![crate::package_install::InstalledPayloadRecord {
+                install_path: path.into(),
+                data_fork_sha256: sha256_hex(b"OS 9.3"),
+                data_fork_bytes: 6,
+                resource_fork_sha256: sha256_hex(b""),
+                resource_fork_bytes: 0,
+                file_type: "TEXT".into(),
+                creator: "ttxt".into(),
+                fd_flags: 0,
+            }],
+        };
+        crate::package_install::publish_receipt(vm_dir, &receipt, "test").unwrap();
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn upgrade_disc_forward_only_detection_pinning_and_controls() {
         let dir = crate::test_support::TempDir::new("ss-upgrade-disc-v1");
+        crate::vm::test_with_library_root(dir.path(), || check_forward_only_controls(&dir));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_forward_only_controls(dir: &crate::test_support::TempDir) {
         let vm_dir = dir.path().join("mac.sheepvm");
         std::fs::create_dir_all(&vm_dir).unwrap();
         let disk_path = vm_dir.join("system.dsk");
@@ -3718,25 +3871,7 @@ mod tests {
         // 4. Write host OS receipt for 9.3 -> detect_installed_os_version returns 9.3,
         //    and both 9.3 -> 9.2.2 downgrade AND 9.3 -> 9.3 same-version are refused,
         //    while 9.3 -> 9.5 is admitted!
-        let rdir = crate::package_install::installed_receipts_dir(&vm_dir);
-        std::fs::create_dir_all(&rdir).unwrap();
-        let os_receipt = crate::package_install::PackageInstalledReceipt {
-            schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
-            vm_id: "mac.sheepvm".into(),
-            disk_name: "system.dsk".into(),
-            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
-            version: "9.3".into(),
-            key_id: kp.key_id.clone(),
-            image_sha256: verified.image_sha256.clone(),
-            installed_at: "2026-12-30T00:00:00Z".into(),
-            payloads: vec![],
-        };
-        std::fs::write(
-            crate::package_install::installed_receipt_path(&vm_dir, SHEEPSTATION_OS_PACKAGE_ID)
-                .unwrap(),
-            serde_json::to_vec_pretty(&os_receipt).unwrap(),
-        )
-        .unwrap();
+        record_os_93(&vm_dir, &disk_path, &kp.key_id, &verified.image_sha256);
         assert_eq!(
             detect_installed_os_version(&enhanced_mac, &vm_dir).unwrap(),
             SheepStationOsVersion::V9_3
@@ -3758,7 +3893,7 @@ mod tests {
             &sealed,
         )
         .unwrap_err();
-        assert!(err_down.contains("downgrade") && err_down.contains("Clone"));
+        assert!(err_down.contains("has the older 9.2.2"), "{err_down}");
 
         assert!(verify_and_pin_upgrade_disc(
             &enhanced_mac,
@@ -3951,6 +4086,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn upgrade_disc_pinned_sha256_zero_key_verification_and_controls() {
         let dir = crate::test_support::TempDir::new("ss-upgrade-disc-pinned-sha256");
+        crate::vm::test_with_library_root(dir.path(), || check_pinned_sha256_controls(&dir));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_pinned_sha256_controls(dir: &crate::test_support::TempDir) {
         let vm_dir = dir.path().join("mac.sheepvm");
         std::fs::create_dir_all(&vm_dir).unwrap();
         let disk_path = vm_dir.join("system.dsk");
@@ -4163,25 +4303,7 @@ mod tests {
         .is_err());
 
         // 6. OS same-version (9.3 -> 9.3) and downgrade (9.3 -> 9.2.2) refused.
-        let rdir = crate::package_install::installed_receipts_dir(&vm_dir);
-        std::fs::create_dir_all(&rdir).unwrap();
-        let os_receipt = crate::package_install::PackageInstalledReceipt {
-            schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
-            vm_id: "mac.sheepvm".into(),
-            disk_name: "system.dsk".into(),
-            package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
-            version: "9.3".into(),
-            key_id: UPGRADE_DISC_PINNED_SHA256_KEY_ID.into(),
-            image_sha256: img_sha.clone(),
-            installed_at: "2026-12-30T00:00:00Z".into(),
-            payloads: vec![],
-        };
-        std::fs::write(
-            crate::package_install::installed_receipt_path(&vm_dir, SHEEPSTATION_OS_PACKAGE_ID)
-                .unwrap(),
-            serde_json::to_vec_pretty(&os_receipt).unwrap(),
-        )
-        .unwrap();
+        record_os_93(&vm_dir, &disk_path, UPGRADE_DISC_PINNED_SHA256_KEY_ID, &img_sha);
         assert!(verify_and_pin_pinned_upgrade_disc(
             &enhanced_mac,
             &vm_dir,

@@ -10,7 +10,7 @@ use sheepstation_core::sheeppkg_v2::{
     inspect_offline_payload_file, test_support as pkg_test, validate_pinned_sheepbatchimage_payload,
     verify_and_pin_package_media, verify_and_pin_upgrade_disc, FinderMetadata,
     PackageAdmissionContext, PackageMediaDescriptor, PackagePayloadDescriptor, PackageTrustStore,
-    SheepPkgV2Manifest, TrustedPackageKey, UpgradeDiscCatalog, UpgradeDiscEntry,
+    SheepPkgV2Manifest, SheepStationOsVersion, TrustedPackageKey, UpgradeDiscCatalog, UpgradeDiscEntry,
     UpgradeDiscGuestToolsHook, GUEST_TOOLS_V14_LOCK_COMMIT, SHEEPBATCHIMAGE_CREATOR,
     SHEEPBATCHIMAGE_FILE_TYPE, SHEEPBATCHIMAGE_PACKAGE_ID, SHEEPPKG_V2_SCHEMA,
     SHEEPPKG_V2_SIGNING_CONTEXT, SHEEPSTATION_OS_PACKAGE_ID, UPGRADE_DISC_SCHEMA,
@@ -602,7 +602,9 @@ fn cmd_prepare_upgrade_disc(
     let mut store = PackageTrustStore::new();
     store.insert(kp.trusted_key(None))?;
     let ctrl_vm_dir = out_dir.join("ctrl-vm");
-    let ctrl_93_vm_dir = out_dir.join("ctrl-vm-93");
+    // SheepStation only reads a disk that is in the Mac's own folder in the library.
+    let ctrl_93_lib = out_dir.join("ctrl-lib-93");
+    let ctrl_93_vm_dir = ctrl_93_lib.join("g93-2-ctrl");
     std::fs::create_dir_all(&ctrl_vm_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&ctrl_93_vm_dir).map_err(|e| e.to_string())?;
     let ctrl_disk = ctrl_vm_dir.join("system.dsk");
@@ -622,7 +624,21 @@ fn cmd_prepare_upgrade_disc(
     )
     .is_ok();
 
-    // Simulate an OS 9.3 Mac to verify downgrade (9.3 -> 9.2.2) & same-version (9.3 -> 9.3) refusal.
+    // Simulate a Mac this disc already upgraded, to verify downgrade and same-version refusal.
+    // A receipt counts only when one of its files is on the disk, so the Read Me has to be there.
+    let ctrl_93_disk = ctrl_93_vm_dir.join("system.dsk");
+    pkg_test::build_test_upgrade_disc_image(
+        &ctrl_93_disk,
+        &[HfsPlusFileSpec {
+            install_path: &catalog.packages[0].payloads[0].install_path,
+            data_fork: &readme_bytes,
+            resource_fork: b"",
+            file_type: *b"TEXT",
+            file_creator: *b"ttxt",
+            fd_flags: 0,
+        }],
+    )?;
+    let upgraded_mac = make_profile("g93-2-ctrl", &ctrl_93_disk, Some("enhanced"));
     let rdir_93 = package_install::installed_receipts_dir(&ctrl_93_vm_dir);
     std::fs::create_dir_all(&rdir_93).map_err(|e| e.to_string())?;
     let os_93_receipt = PackageInstalledReceipt {
@@ -630,11 +646,20 @@ fn cmd_prepare_upgrade_disc(
         vm_id: "g93-2-ctrl".into(),
         disk_name: "system.dsk".into(),
         package_id: SHEEPSTATION_OS_PACKAGE_ID.into(),
-        version: "9.3".into(),
+        version: SheepStationOsVersion::parse(os_semver)?.receipt_version(),
         key_id: kp.key_id.clone(),
         image_sha256: img_sha.clone(),
         installed_at: "2026-12-30T00:00:00Z".into(),
-        payloads: vec![],
+        payloads: vec![package_install::InstalledPayloadRecord {
+            install_path: catalog.packages[0].payloads[0].install_path.clone(),
+            data_fork_sha256: sheeppkg_v2::sha256_hex(&readme_bytes),
+            data_fork_bytes: readme_bytes.len() as u64,
+            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+            resource_fork_bytes: 0,
+            file_type: "TEXT".into(),
+            creator: "ttxt".into(),
+            fd_flags: 0,
+        }],
     };
     std::fs::write(
         package_install::installed_receipt_path(&ctrl_93_vm_dir, SHEEPSTATION_OS_PACKAGE_ID)?,
@@ -645,33 +670,30 @@ fn cmd_prepare_upgrade_disc(
     let mut down_cat = catalog.clone();
     down_cat.target_os_version = "9.2.2".into();
     down_cat.disc_version = "9.2.2".into();
+    down_cat.packages[0].version = "9.2.2".into();
     let down_bytes = serde_json::to_vec_pretty(&down_cat).map_err(|e| e.to_string())?;
     let down_sig = kp.sign_manifest(UPGRADE_DISC_SIGNING_CONTEXT, &down_bytes)?;
-    let down_res = verify_and_pin_upgrade_disc(
-        &enhanced_mac,
-        &ctrl_93_vm_dir,
-        &disc_img,
-        &down_bytes,
-        &down_sig,
-        &store,
-        &PackageAdmissionContext::default(),
-        &sealed,
-    );
-    let downgrade_refused = down_res
-        .as_ref()
-        .is_err_and(|e| e.contains("downgrade") && e.contains("Clone"));
-
-    let same_version_refused = verify_and_pin_upgrade_disc(
-        &enhanced_mac,
-        &ctrl_93_vm_dir,
-        &disc_img,
-        &catalog_bytes,
-        &sig_bytes,
-        &store,
-        &PackageAdmissionContext::default(),
-        &sealed,
-    )
-    .is_err();
+    let try_on_upgraded_mac = |catalog: &[u8], sig: &[u8]| {
+        let mut res = Ok(());
+        vm::test_with_library_root(&ctrl_93_lib, || {
+            res = verify_and_pin_upgrade_disc(
+                &upgraded_mac,
+                &ctrl_93_vm_dir,
+                &disc_img,
+                catalog,
+                sig,
+                &store,
+                &PackageAdmissionContext::default(),
+                &sealed,
+            )
+            .map(|_| ());
+        });
+        res
+    };
+    let downgrade_refused = try_on_upgraded_mac(&down_bytes, &down_sig)
+        .is_err_and(|e| e.contains("older 9.2.2") && e.contains("restore a disk backup"));
+    let same_version_refused = try_on_upgraded_mac(&catalog_bytes, &sig_bytes)
+        .is_err_and(|e| e.contains("already has SheepStation OS"));
 
     let mut tampered = img_bytes.clone();
     let last = tampered.len() - 1;
@@ -763,7 +785,7 @@ fn cmd_prepare_upgrade_disc(
         && !grants.folder_sharing_enabled;
 
     let _ = std::fs::remove_dir_all(&ctrl_vm_dir);
-    let _ = std::fs::remove_dir_all(&ctrl_93_vm_dir);
+    let _ = std::fs::remove_dir_all(&ctrl_93_lib);
 
     let report = serde_json::json!({
         "schema": UPGRADE_DISC_SCHEMA,
@@ -856,12 +878,13 @@ fn cmd_install_upgrade_disc(
                 Some((orig_disk, &orig_sha)),
             );
             set_install_fault(None);
-            let receipts = res?;
+            let outcome = res?;
             let os_after = detect_installed_os_version(&profile, &vm_dir)?;
             let report = serde_json::json!({
                 "installed": true,
-                "os_version": os_after.as_str(),
-                "receipts": receipts,
+                "os_version": os_after.to_string(),
+                "receipts": outcome.receipts,
+                "notes": outcome.notes,
                 "original_sha256": orig_sha,
                 "original_byte_identical": sha256_file_stream(orig_disk)? == orig_sha,
             });
@@ -891,7 +914,7 @@ fn cmd_recover(lib_root: &Path, vm_id: &str) -> Result<(), String> {
                 .collect();
             let report = serde_json::json!({
                 "recovered": true,
-                "os_version": os_ver.as_str(),
+                "os_version": os_ver.to_string(),
                 "installed_packages": installed,
                 "orphan_stage_files": orphan_stages,
             });
@@ -912,7 +935,7 @@ fn cmd_detect_os(lib_root: &Path, vm_id: &str) -> Result<(), String> {
             let installed = list_installed_versions(&vm_dir)?;
             let report = serde_json::json!({
                 "vm_id": vm_id,
-                "os_version": os_ver.as_str(),
+                "os_version": os_ver.to_string(),
                 "installed_packages": installed,
             });
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
@@ -1041,7 +1064,7 @@ fn cmd_remove_package(
                 "package_id": package_id,
                 "app_gone": all_gone,
                 "receipt_gone": receipt_gone,
-                "os_version_after": os_after.as_str(),
+                "os_version_after": os_after.to_string(),
                 "user_file_preserved": user_keep_ok,
                 "original_byte_identical": orig_unchanged,
                 "original_sha256": orig_sha,
