@@ -306,14 +306,14 @@ fn run_operation(
 /// The storage lease covers only this Mac's bundle. macOS (an attached image), a Mac that shares
 /// the image, or an engine started without the app can hold the disk itself, and an edit under any
 /// of them can damage it.
-struct ImageLock(std::fs::File);
+pub(crate) struct ImageLock(std::fs::File);
 
 impl ImageLock {
     /// An error only when somebody holds the disk, and before the receipt changes, so a step that
     /// was due stays due. `None` when there is nothing to hold: an image that cannot be opened is
     /// the editor's to report, and a volume without locks is edited unprotected, as the engine
     /// also runs there.
-    fn acquire(image: &Path) -> Result<Option<Self>, String> {
+    pub(crate) fn acquire(image: &Path) -> Result<Option<Self>, String> {
         use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
         let Ok(file) = std::fs::OpenOptions::new()
             .read(true)

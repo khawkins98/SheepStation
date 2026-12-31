@@ -2430,6 +2430,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// Another program can hold the disk without this Mac's storage lease, for example macOS with
+    /// the image attached. Swapping the disk under it would leave it writing to a deleted file.
+    #[test]
+    fn a_disk_that_another_program_holds_is_never_swapped() {
+        use std::os::fd::AsRawFd;
+        let root = crate::test_support::TempDir::new("ss-upgrade-held-disk");
+        vm::test_with_library_root(root.path(), || {
+            let bundle = load_test_bundle(&root.path().join("disc"));
+            let refused_while_held = |id: &str, change: &dyn Fn() -> Result<(), String>| {
+                let before = package_install::sha256_file_stream(&disk_of(id)).unwrap();
+                let other = std::fs::File::open(disk_of(id)).unwrap();
+                let locked = unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                assert_eq!(locked, 0);
+                let error = change().unwrap_err();
+                assert!(error.contains("in use by another program"), "{error}");
+                assert_eq!(package_install::sha256_file_stream(&disk_of(id)).unwrap(), before);
+                drop(other);
+                change().unwrap();
+            };
+
+            make_enhanced_mac("held");
+            refused_while_held("held", &|| install_disc("held", &bundle));
+            assert!(has_sample_tool("held"));
+            refused_while_held("held", &|| remove_sample_tool("held"));
+            assert!(!has_sample_tool("held"));
+
+            // An upgrade that stopped just before the swap is finished by the next start.
+            make_enhanced_mac("held-later");
+            package_install::set_install_fault(Some("commit-rename"));
+            let interrupted = install_disc("held-later", &bundle);
+            package_install::set_install_fault(None);
+            assert!(interrupted.unwrap_err().contains("commit-rename"));
+            refused_while_held("held-later", &|| start_check("held-later"));
+            assert_eq!(os_version_of("held-later"), Ok(SheepStationOsVersion::V9_3_BETA_1));
+            assert_eq!(staged_disks("held-later"), 0);
+        });
+    }
+
     /// Copies made by builds without this fix still hold the source Mac's settled journal.
     #[test]
     fn settled_journal_from_another_mac_or_disk_is_ignored_and_left_alone() {

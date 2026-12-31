@@ -267,6 +267,15 @@ pub(crate) fn publish_json_atomic<T: Serialize>(
     res
 }
 
+/// Held from before the disk is read until its replacement is in place. A program that has the disk
+/// open for writing would otherwise be copied halfway through a change, and would then go on writing
+/// to a deleted file. The storage lease does not cover such programs: see [`ImageLock`].
+///
+/// [`ImageLock`]: crate::software_update::ImageLock
+fn hold_disk_for_swap(disk: &Path) -> Result<Option<crate::software_update::ImageLock>, String> {
+    crate::software_update::ImageLock::acquire(disk)
+}
+
 fn clone_beside_synced(src: &Path, dst: &Path) -> Result<(), String> {
     check_fault("stage-create")?;
     #[cfg(target_os = "macos")]
@@ -613,6 +622,7 @@ pub fn install_verified_package(
             batch_receipts: Vec::new(),
         },
     )?;
+    let _image = hold_disk_for_swap(&disk_path)?;
     journal.before_disk_sha256 = sha256_file_stream(&disk_path)?;
     let op_id = journal.operation_id.clone();
     let staged_path = vm_dir.join(&journal.staged_disk_name);
@@ -858,6 +868,7 @@ pub fn install_verified_upgrade_disc(
     let PreparedUpgrade { disk_path, disk_name, installed, plan, batch_receipts, mut journal } =
         prepare_upgrade(profile, vm_dir, lease, verified, selected_package_ids, retained_original)?;
     let first_os_upgrade = !installed.contains_key(SHEEPSTATION_OS_PACKAGE_ID);
+    let _image = hold_disk_for_swap(&disk_path)?;
     journal.before_disk_sha256 = sha256_file_stream(&disk_path)?;
     let op_id = journal.operation_id.clone();
     let staged_path = vm_dir.join(&journal.staged_disk_name);
@@ -1032,6 +1043,7 @@ pub fn remove_installed_package(
             batch_receipts: Vec::new(),
         },
     )?;
+    let _image = hold_disk_for_swap(&disk_path)?;
     journal.before_disk_sha256 = sha256_file_stream(&disk_path)?;
     let op_id = journal.operation_id.clone();
     let staged_path = vm_dir.join(&journal.staged_disk_name);
@@ -1273,6 +1285,7 @@ pub(crate) fn recover_owned(profile: &VmProfile, vm_dir: &Path) -> Result<(), St
             && sha256_file_stream(&staged_path).ok().as_deref()
                 == Some(journal.after_disk_sha256.as_str())
         {
+            let _image = hold_disk_for_swap(&disk_path)?;
             check_fault("recover-before-rename")?;
             std::fs::rename(&staged_path, &disk_path).map_err(|e| e.to_string())?;
             check_fault("recover-after-rename")?;
