@@ -506,9 +506,6 @@ bool powerpc_cpu::execute_le_memory(uint32 opcode, unsigned mnemo)
 		 * or unmunged EAs gives the same answer. */
 		regs().reserve_valid = 1;
 		regs().reserve_addr = ea;
-#if KPX_MAX_CPUS != 1
-		regs().reserve_data = uint32(v);
-#endif
 		gpr(rd) = uint32(v);
 		increment_pc(4);
 		return true;

@@ -25,6 +25,14 @@ so the race is reproduced by construction rather than by timing:
           CPU object allocated (held NsCpuRef still accesses a live object under libgmalloc),
           and emit 0 NS_CPU_THREAD_ASSERT violations.
 
+One more case checks the other end of the object's life, and runs only under libgmalloc:
+  cold-reservation  libgmalloc fills every new block with 0xAA, so a CPU register that
+          init_registers() forgets starts as 0xaaaaaaaa.  The interpreter then runs stwcx. to that
+          address before any lwarx: it must fail (CR0[EQ] clear) and store nothing.  With the
+          reservation left uninitialised it stores through the garbage address and the process dies.
+          A normal lwarx/stwcx. pair under the same allocator is the positive control.
+          Interpreter only: compiled stwcx. tests bit 0 of the flag, which 0xAA leaves clear.
+
 Each mode runs twice: plain (the in-band witness is the calls' own return values) and under
 macOS libgmalloc, where touching freed memory faults, so a void producer that calls through the
 deleted object kills the process.  No guest, ROM or media; says nothing about how often a request
@@ -133,6 +141,31 @@ if not a.placement_only:
                 assert not missing, (mode, arm, 'missing exercised thread-assert entries', missing, seen_fns, str(log))
                 note = f' thread-assert checks={checks} fns={len(seen_fns)} violations=0'
             print(f'cpu-lifetime {mode}/{arm}: PASS{note}; log {log}')
+
+    for arm, extra in arms:
+        if arm != 'gmalloc':
+            continue   # only this allocator makes the starting bytes known
+        # stwcx. r3,0,r4 / mfcr r5, and the same behind lwarx r6,0,r4. 0x10001000 is harness RAM.
+        for case, code, ea, want_eq in (
+                ('cold-reservation', '7c60212d 7ca00026', 0xaaaaaaaa, 0),
+                ('cold-reservation-control', '7cc02028 7c60212d 7ca00026', 0x10001000, 1)):
+            gprs = [0] * 32
+            gprs[3], gprs[4] = 0x11223344, ea
+            env = dict(base, NS_TEST_HEX=code, NS_TEST_INIT=' '.join(f'{g:08x}' for g in gprs),
+                       MALLOC_FILL_SPACE='1', **extra)
+            q = subprocess.run([str(a.binary.resolve()), '--config', str(prefs)], env=env,
+                               capture_output=True, text=True, timeout=300)
+            text = q.stdout + q.stderr
+            log = out / f'{case}-{arm}.log'
+            log.write_text(text)
+            assert 'GuardMalloc[' in text, ('libgmalloc was not loaded', str(log))
+            assert q.returncode == 0, (case, arm, 'process died: stwcx. used an uninitialised '
+                                       'reservation', q.returncode, str(log))
+            m = re.search(r'REGDUMP:.* GPR5=([0-9a-f]{8})', text)
+            assert m, (case, arm, 'no REGDUMP', str(log))
+            got = (int(m.group(1), 16) >> 29) & 1
+            assert got == want_eq, (case, arm, f'CR0[EQ]={got}, want {want_eq}', str(log))
+            print(f'cpu-lifetime {case}/{arm}: PASS CR0[EQ]={got}; log {log}')
 
 
 # Placement (source text), #2985 follow-up, hardened by the #2985 residue and #3018.

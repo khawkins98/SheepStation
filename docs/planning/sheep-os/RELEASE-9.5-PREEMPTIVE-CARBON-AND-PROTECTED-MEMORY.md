@@ -276,9 +276,12 @@ and `MachineConfigInit`. No environment lookup in the instruction path.
 SPRG through the RAS ring eight bytes earlier and failed the build.
 `powerpc_registers` now keeps one per-vCPU prefix at every count, and
 `SheepShaver/tools/tests/test_vcpu_register_layout.py` compares it with the JIT's own
-offsets for counts 1 and 2. This is layout only: CPU 1 stays disabled, and the
-interpreter's value-compare reservation (`reserve_data`) is not coherent with
-the JIT's inline pair and must be replaced before a second CPU runs.
+offsets for counts 1 and 2. CPU 1 stays disabled. The reservation is the pair
+(valid, EA) in the interpreter and in compiled code, and is cleared at reset. The
+interpreter's extra value compare is gone: compiled `lwarx` never recorded a value,
+so mixed pairs failed at count 2. The pair cannot see another CPU's store. CPUs that
+share one host thread must clear it at every switch; CPUs on separate threads need
+the physical reservation tested below.
 
 The [Spike 5 layout](RISKS-AND-RED-TEAM-LEDGER.md#6-independent-review-and-offline-receipts)
 admits shifted ADD bases and a scaled epoch load. The current hoist is conditional

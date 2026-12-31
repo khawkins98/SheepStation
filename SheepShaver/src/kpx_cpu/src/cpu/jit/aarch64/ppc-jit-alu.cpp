@@ -2034,7 +2034,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			return true;
 		}
 		case 20: /* lwarx rD,rA,rB — load word and reserve (P3a).
-			 * KPX_MAX_CPUS==1 model (ppc-execute.cpp execute_lwarx): EA=(rA|0)+rB;
+			 * same reservation model as the interpreter (ppc-execute.cpp execute_lwarx): EA=(rA|0)+rB;
 			 * rD=mem[EA]; reserve_valid=1; reserve_addr=EA. Reservation lives in the
 			 * shared regs struct (RSTATE+offset), so a JIT-lwarx / interp-stwcx. pair
 			 * stays consistent. Profiler hot spot — see OPTIMIZATION-PLAN §P3a. */
@@ -2089,7 +2089,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			return true;
 		}
 		case 150: /* stwcx. rS,rA,rB — store word conditional (P3a).
-			 * KPX_MAX_CPUS==1 model (ppc-execute.cpp execute_stwcx): EA=(rA|0)+rB;
+			 * same reservation model as the interpreter (ppc-execute.cpp execute_stwcx): EA=(rA|0)+rB;
 			 * CR0=0; if(reserve_valid){ if(reserve_addr==EA){ mem[EA]=rS; CR0.EQ=1 }
 			 * reserve_valid=0 } CR0.SO=XER.SO. We clear reserve_valid unconditionally
 			 * (0→0 when already clear is harmless, matching the conditional clear). */

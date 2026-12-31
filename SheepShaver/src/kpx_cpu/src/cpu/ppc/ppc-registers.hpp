@@ -300,6 +300,9 @@ struct powerpc_registers
 	// both words through RSTATE (PPCR_RESERVE_VALID=1060). They used to be static members
 	// when KPX_MAX_CPUS != 1, which shared one reservation between CPUs and moved every
 	// later field 8 bytes down, under the offsets the JIT hardcodes.
+	// The pair (valid, EA) is the whole reservation, in the interpreter and in compiled code.
+	// Nothing here sees another CPU's store: CPUs that share one host thread must clear
+	// reserve_valid at every switch, and CPUs on separate threads need more than that.
 	uint32 reserve_valid;
 	uint32 reserve_addr;
 	// The JIT hardcodes byte offsets from here through ras_ring (PPCR_* in ppc-jit-internal.h).
@@ -371,13 +374,6 @@ struct powerpc_registers
 	uint8  tau_sample_armed[2];    // 1 while interval timer is counting down
 	uint8  tau_irq_pending;        // 1 while TIE=1 && TIV=1 && TIN=1 thermal IRQ pending
 	uint8  tau_pad1[5];
-#if KPX_MAX_CPUS != 1
-	// Word read by the interpreter's lwarx, compared by its stwcx. Kept behind every
-	// JIT-addressed field so the CPU count cannot move one. This is not a coherence
-	// mechanism: the JIT never writes it, and a value compare cannot see a store that
-	// restores the original value. Replace it before a second CPU runs (#334).
-	uint32 reserve_data;
-#endif
 
 	bool tau_needs_poll(uint32 cur_msr, int cur_execute_depth) const {
 		if ((thrm3 & TAU_THRM3_E) != 0u &&

@@ -7,7 +7,7 @@ for the CPU count the emulator is built with, and that is 1. This test compiles 
 header for counts 1 and 2, needs no configured tree, and compares:
 
   1. every JIT offset constant, taken from the JIT sources, with the real field offset;
-  2. the remaining (not JIT-addressed) fields between the two counts;
+  2. the remaining (not JIT-addressed) fields and the total size between the two counts;
   3. that the lwarx/stwcx. reservation is an instance member, one per CPU, at both counts.
 
 A new PPCR_* constant with no entry in JIT_FIELDS fails the test, so it cannot go unchecked.
@@ -117,7 +117,6 @@ def fixture(constants):
     out = [FIXTURE_HEAD]
     out += [line for _, line in constants.values()]
     out += [f'FIELD({f})' for f in fields]
-    out.append('#if KPX_MAX_CPUS != 1\nFIELD(reserve_data)\n#endif')
     out.append('int main() {\n    typedef powerpc_registers R;')
     for name, (indexed, _) in constants.items():
         field, size, setter = JIT_FIELDS[name]
@@ -130,12 +129,7 @@ def fixture(constants):
             out.append(f'    printf("jit {macro} %ld %ld\\n", (long)({macro}), {actual} + {step}L);')
     for f in OTHER_FIELDS:
         out.append(f'    printf("other {f} 0 %ld\\n", off_{f}<R>());')
-    out.append('    printf("other prefix_end 0 %ld\\n", (long)(offsetof(R, ras_ring) + sizeof(R::ras_ring)));')
-    out.append('''#if KPX_MAX_CPUS != 1
-    printf("tail reserve_data 0 %ld\\n", off_reserve_data<R>());
-#endif
-    return 0;
-}''')
+    out.append('    printf("other sizeof 0 %ld\\n", (long)sizeof(R));\n    return 0;\n}')
     return '\n'.join(out) + '\n'
 
 
@@ -183,9 +177,6 @@ def violations(header_text=None):
     for kind, name, _, actual in by_count[2]:
         if kind == 'other' and actual != one[name]:
             bad.append(f'{name}: {one[name]} with one CPU, {actual} with two')
-        if kind == 'tail' and actual < one['prefix_end']:
-            where = 'is a static member' if actual == STATIC else f'at {actual} is inside the shared prefix'
-            bad.append(f'{name} {where}')
     return bad
 
 
