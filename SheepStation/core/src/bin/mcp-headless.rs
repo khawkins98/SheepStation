@@ -21,6 +21,7 @@ use sheepstation_core::mcp::tools::{
     JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
 };
 use sheepstation_core::mcp::McpRuntime;
+use sheepstation_core::nvram_ownership::{self, TransitionLease, CONTEXT_DIGEST};
 use sheepstation_core::rpc_client::{ConsoleEvent, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::env;
@@ -420,6 +421,8 @@ fn print_usage() {
            --mcp-dir <dir>         MCP state/audit dir (default: /tmp/ss-mcp-headless-<pid>)\n\
            --launch <exe>          Optional child executable spawned with NS_CONSOLE_OWNER_PID=<self>\n\
            --launch-arg <arg>      Repeatable argument passed to --launch child\n\
+           --nvram-bundle <dir>    Create a private NVRAM device in this empty directory and add its\n\
+                                   engine arguments after the --launch-arg ones\n\
            --arm-agent             Pass NS_GUEST_AGENT_ARM=1 and fresh 32-hex nonce to --launch child\n\
            --user-input-file <path> Creating this file acts as physical user input, or as the\n\
          \x20                        button named in it: pause, stop or resume (tests)\n\
@@ -439,6 +442,7 @@ fn run() -> Result<(), String> {
     let mut arm_agent = false;
     let mut user_input_file: Option<PathBuf> = None;
     let mut slow_reads_ms: Option<u32> = None;
+    let mut nvram_bundle: Option<PathBuf> = None;
     let mut socket_mode = false;
     let mut allow_all = false;
 
@@ -494,6 +498,10 @@ fn run() -> Result<(), String> {
                 let ms = args.next().and_then(|v| v.parse().ok());
                 slow_reads_ms = Some(ms.ok_or_else(|| "--slow-reads requires milliseconds".to_string())?);
             }
+            "--nvram-bundle" => {
+                let v = args.next().ok_or_else(|| "--nvram-bundle requires a path".to_string())?;
+                nvram_bundle = Some(PathBuf::from(v));
+            }
             "--socket" => socket_mode = true,
             "--allow-all" => allow_all = true,
             other => return Err(format!("Unknown argument: {other}")),
@@ -506,6 +514,11 @@ fn run() -> Result<(), String> {
         PathBuf::from(format!("/tmp/ss-mcp-headless-{}", process::id()))
     });
 
+    if nvram_bundle.is_some() && launch_exe.is_none() {
+        return Err("--nvram-bundle needs --launch".into());
+    }
+    // Declared before the child, so that it is let go only after the engine has ended.
+    let mut _nvram_lease = None;
     let mut child = None;
     let mut guest_agent_armed = env::var("NS_GUEST_AGENT_ARM").is_ok_and(|v| v == "1")
         && env::var("NS_GUEST_AGENT_NONCE").is_ok_and(|n| is_valid_guest_agent_nonce(&n));
@@ -514,6 +527,9 @@ fn run() -> Result<(), String> {
             build_launch_command(&exe, &launch_args, &vm_dir, arm_agent)?;
         if armed_by_launch {
             guest_agent_armed = true;
+        }
+        if let Some(bundle) = &nvram_bundle {
+            _nvram_lease = Some(add_nvram(&mut cmd, bundle)?);
         }
         let spawned = cmd
             .spawn()
@@ -719,6 +735,20 @@ fn build_launch_command(
     }
     Ok((cmd, armed))
 }
+
+/// Give the launch a new NVRAM device of its own, as SheepStation does for a new Mac. The caller
+/// keeps the lease for as long as the engine runs.
+fn add_nvram(cmd: &mut Command, bundle: &Path) -> Result<TransitionLease, String> {
+    let fail = |e: io::Error| format!("--nvram-bundle: {e}");
+    let lease = TransitionLease::acquire(bundle).map_err(fail)?;
+    let device = lease.begin_new_device(bundle, CONTEXT_DIGEST).map_err(fail)?.identity.id;
+    let native = nvram_ownership::admit_launch(bundle, Some(device.as_str()))?
+        .ok_or("--nvram-bundle: no device was admitted")?;
+    let fd = lease.inherit_for_command(cmd).map_err(fail)?;
+    cmd.args(native.engine_args(fd));
+    Ok(lease)
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("mcp-headless: {err}");
@@ -766,6 +796,29 @@ mod tests {
         assert_eq!(unsafe { libc::getpgid(pid) }, pid);
         drop(group);
         assert_eq!(unsafe { libc::getpgid(pid) }, -1);
+    }
+
+    #[test]
+    fn a_private_nvram_device_reaches_the_launched_command() {
+        let dir = env::temp_dir().join(format!("mcp-headless-nvram-{}", process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let bundle = std::fs::canonicalize(&dir).unwrap();
+        // The last argument is the descriptor of the lease, which must be open in the child.
+        let script = r#"for fd; do :; done; : <&"$fd" || exit 1; printf '%s\n' "$0" "$@""#;
+        let (mut cmd, _) = build_launch_command(
+            "/bin/bash", &["-c".into(), script.into(), "name".into()], &bundle, false,
+        ).unwrap();
+        let lease = add_nvram(&mut cmd, &bundle).unwrap();
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let args: Vec<_> = text.lines().collect();
+        assert_eq!([args[0], args[1]], ["name", "--nvram-id"], "{args:?}");
+        let store = args.iter().position(|a| *a == "--nvram-store-dir").unwrap();
+        assert!(Path::new(args[store + 1]).starts_with(&bundle), "{args:?}");
+        assert_eq!(args[args.len() - 2], "--nvram-transition-fd");
+        drop(lease);
+        std::fs::remove_dir_all(bundle).unwrap();
     }
 
     #[test]
