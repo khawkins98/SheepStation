@@ -307,6 +307,15 @@ retirement and Blue/HLE serialization. Per-vCPU code ownership still requires
 synchronizing invalidation and execution. Do not assume multiple executable
 mappings are available. Evaluate one owned arena with disjoint regions first.
 
+**Taking turns on one host thread: VERIFIED offline, no guest.** `make -C SheepShaver
+test-jit-register-bank-swap` runs two register banks in turns inside one CPU object. For turns
+of 1,000 to 1,000,000 work units, two unrelated loops end as their solo runs do and a shared
+lwarx/stwcx. counter is exact, in compiled code and in the interpreter's decode-cache lane. The
+banks can differ in segment registers, a data BAT or the page table. Keeping cached
+translations, keeping the reservation, or ending turns inside the lwarx/stwcx. loop each gives
+a wrong answer. Interrupts, timers, devices, instruction translation, the BAT shadow arena and
+idle are not covered.
+
 ### 4.2 Guest SMP milestones
 
 **Four steps. Each must pass before the next.** They target stock universal

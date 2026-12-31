@@ -73,6 +73,7 @@ extern "C" void ns_jit_gap_target_observe(uint32_t, uint32_t, uint32_t,
 #include "ns_chrp_transition_observer.h"
 #include "ns_native_transition_observer.h"
 #include "ns_passive_caller_observer.h"
+#include <algorithm>   /* swap_ranges: swap_register_bank */
 #include <new>
 #include <unistd.h>
 #include "rom_patches.h"
@@ -9186,6 +9187,8 @@ extern "C" void ns_xlate_jit_test_counts(uint64_t out[4])
 {
 	out[0] = s_xl_jit_miss; out[1] = s_xl_jit_fill; out[2] = s_xl_jit_keep_route; out[3] = s_xl_jit_slow;
 }
+/* The pending ns_xlate_request_jit_flush() level (0 = none). Fixture read-out, no production caller. */
+extern "C" uint32_t ns_xlate_jit_test_flush_pending(void) { return s_xl_jit_flush_pending; }
 /* Each guest-visible route that empties the mirror, through the same function the real
  * handler calls.  Every latch is raised by the production code path itself, so through
  * ns_jit_flush_latch_request (the #2967 rule jit-test/run-flush-wake.py pins).  Afterwards the
@@ -17903,6 +17906,79 @@ void powerpc_cpu::execute_mtvscr(uint32 opcode)
 	vscr().set(vr(vB).w[3]);
 	increment_pc(4);
 }
+
+#ifdef SHEEPSHAVER
+/* #334: exchange the live registers with `bank`, so that two guest CPUs can take turns in this
+ * one CPU object. A bank is a whole powerpc_registers, which is why the JIT-addressed prefix
+ * must not depend on KPX_MAX_CPUS.
+ *
+ * Call it from a turn hook (check_spcflags, a block boundary) or while execute() is not
+ * running. It refuses, and changes nothing, when the state is not only in the registers:
+ *   - a nested execute(): host C++ frames below it hold this CPU's values;
+ *   - an EXEC_RETURN or TERMINAL_UNWIND request: the running CPU raised it, and the other one
+ *     would return in its place;
+ *   - a pending exact-MSR interrupt poll, which belongs to the running CPU.
+ * The caller tries again at a later boundary.
+ *
+ * What moves: every register except spcflags (host threads set those bits on this object) and
+ * the return-address ring (host addresses; emptied). What must not survive: the reservation,
+ * because the other CPU is about to store without anything snooping it, and every cached
+ * translation, because the caches are not tagged by CPU. Compiled code is kept: it is keyed by
+ * address and mode, and both CPUs run the same RAM.
+ *
+ * Not covered: interrupts, the timebase and decrementer, per-CPU devices, and a processor
+ * number for the second CPU. The BAT shadow arena (ns_m18_bat_arena_notify_bat) is not remapped
+ * either, so banks with different BATs are right only where accesses are translated (XLATE), not
+ * where compiled code reads the arena directly. No guest runs two CPUs with this. */
+bool powerpc_cpu::swap_register_bank(powerpc_registers *bank, bool flush_translations)
+{
+	typedef powerpc_registers R;
+	if (!bank || execute_depth > 1 || wp3_exact_msr_poll_pending ||
+	    (regs().spcflags.get() & (SPCFLAG_CPU_EXEC_RETURN | SPCFLAG_CPU_TERMINAL_UNWIND)) != 0)
+		return false;
+
+	/* The three ranges plus the two exceptions are the whole struct, so a register added
+	 * anywhere moves with the bank. */
+	static_assert(offsetof(R, reserve_valid) == offsetof(R, spcflags) + sizeof(R::spcflags),
+	              "a register next to spcflags would not be swapped");
+	static_assert(offsetof(R, thrm1) == offsetof(R, ras_ring) + sizeof(R::ras_ring),
+	              "a register after ras_ring would not be swapped");
+	static_assert(offsetof(R, ras_ring) == offsetof(R, ras_top) + sizeof(R::ras_top),
+	              "a register between ras_top and ras_ring would not be swapped");
+	R &r = regs();
+	auto exchange = [&](size_t from, size_t to) {
+		std::swap_ranges((uint8 *)&r + from, (uint8 *)&r + to, (uint8 *)bank + from);
+	};
+	exchange(0, offsetof(R, spcflags));
+	exchange(offsetof(R, reserve_valid), offsetof(R, ras_top));
+	exchange(offsetof(R, thrm1), sizeof(R));
+	r.ras_top = 0;
+	r.reserve_valid = 0;
+
+	/* The live MMU keeps its own copy of these registers. Same condition as execute_mtsr. */
+	if (PagedMmuEnabled() || ns_core99_native_engine_active() ||
+	    newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
+	    newsheep::nkdr::internal::guest_isi_live_route_requested() ||
+	    ns_xlate_requested) {
+		for (uint32_t i = 0; i < 16u; ++i)
+			pml_live_notify_sr(i, r.sr[i]);
+		for (uint32_t i = 0; i < 16u; ++i)
+			pml_live_notify_bat(528u + i, r.bat[i]);
+		pml_live_notify_sdr1(r.sdr1);
+	}
+	set_msr_architectural(r.msr, "swap_register_bank");
+
+	/* ns_xlate_flush re-checks the compiled arena alias unless told that only segment
+	 * registers changed. The re-check waits for an IR=1 dispatch and sends every exit through
+	 * C until then, so ask for it only when a BAT or SDR1 really differs. */
+	if (flush_translations) {
+		const bool only_segments = r.sdr1 == bank->sdr1 &&
+			memcmp(r.bat, bank->bat, sizeof r.bat) == 0;
+		ns_xlate_flush(only_segments ? "mtsr" : "bank-swap");
+	}
+	return true;
+}
+#endif
 
 /**
  *		Explicit template instantiations

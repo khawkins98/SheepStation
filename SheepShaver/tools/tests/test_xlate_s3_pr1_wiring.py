@@ -106,10 +106,20 @@ class XlateS3Pr1Wiring(unittest.TestCase):
         # ("broadening it would remap executing code during a DBAT update").
         gates = re.findall(r"guest_isi_live_route_requested\(\)( \|\|\n\s*ns_xlate_requested)?[);]",
                            self.execute)
-        self.assertEqual(len(gates), 6,
-                         "msr, mtsr, mtsrin, sdr1, bat notify gates + bat-arena gate")
+        self.assertEqual(len(gates), 7,
+                         "msr, mtsr, mtsrin, sdr1, bat notify gates + bat-arena gate + "
+                         "swap_register_bank (#334), in source order")
         self.assertTrue(all(g for g in gates[:5]), "every pml_live_notify gate must include XLATE")
         self.assertFalse(gates[5], "the BAT shadow-arena activation gate must not widen to XLATE")
+        # #334: the bank swap writes SR, BAT, SDR1 and MSR at once, so it is held to the same
+        # rules: notify under XLATE too, flush, and leave the BAT shadow arena alone.
+        self.assertTrue(gates[6], "swap_register_bank's notify gate must include XLATE")
+        swap = _body(self.execute, "bool powerpc_cpu::swap_register_bank(")
+        for call in ("pml_live_notify_sr(i, r.sr[i]);", "pml_live_notify_bat(528u + i, r.bat[i]);",
+                     "pml_live_notify_sdr1(r.sdr1);", "set_msr_architectural(r.msr,",
+                     'ns_xlate_flush(only_segments ? "mtsr" : "bank-swap");'):
+            self.assertIn(call, swap)
+        self.assertNotIn("ns_m18_bat_arena_notify_bat", swap)
         # The latch deliberately admits only the process-latched PagedMmuEnabled
         # subset; its behavioral fixture exercises changing runtime routes.
         for name, arg in (("mtsr", "mtsr_idx"), ("mtsrin", "mtsrin_idx")):

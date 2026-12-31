@@ -347,6 +347,7 @@ public:
 			      (strcmp(fixture.vector_case, "xlate-stwcx") == 0 ||
 			       strcmp(fixture.vector_case, "xlate-straddle") == 0 ||
 			       strcmp(fixture.vector_case, "sl-sink-cr-mem") == 0 ||
+			       strcmp(fixture.vector_case, "bank-swap") == 0 ||
 			       strcmp(fixture.vector_case, "xlate-high-va-handoff") == 0))) &&
 			    !s_opcode_test_v0227_instruction_mmu_scope) {
 				s_opcode_test_v0227_instruction_mmu_scope = true;
@@ -4865,6 +4866,7 @@ extern "C" void ns_test_exercise_all_device_diagnostics(
 
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 #include "wp3-line-fixture.inc"
+#include "register-bank-swap-fixture.inc"
 #endif
 
 // Private asset-free fixture adapter. Reuse the production guard and its
@@ -5134,6 +5136,7 @@ have_ram:
 	if ((getenv("NS_TEST_JIT_XLATE_STWCX") && strcmp(getenv("NS_TEST_JIT_XLATE_STWCX"), "1") == 0) ||
 	    (getenv("NS_TEST_JIT_XLATE_STRADDLE") && strcmp(getenv("NS_TEST_JIT_XLATE_STRADDLE"), "1") == 0) ||
 	    (getenv("NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM") && strcmp(getenv("NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM"), "1") == 0) ||
+	    (getenv("NS_TEST_BANK_SWAP") && strcmp(getenv("NS_TEST_BANK_SWAP"), "1") == 0) ||
 	    (getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF") && *getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF")))
 		MachineConfigInit();
 
@@ -5660,8 +5663,12 @@ have_ram:
 		const bool run_xl_straddle = (!run_xlstwcx && xl_straddle && strcmp(xl_straddle, "1") == 0);
 		const bool run_sl_sink_cr_mem = (!run_xlstwcx && !run_xl_straddle &&
 		                                 sl_sink_cr_mem && strcmp(sl_sink_cr_mem, "1") == 0);
-		if (run_xlstwcx || run_xl_straddle || run_sl_sink_cr_mem) {
-			const char *tag = run_xl_straddle ? "JIT-XL-STRADDLE-SELFTEST"
+		const char *bank_swap = getenv("NS_TEST_BANK_SWAP");
+		const bool run_bank_swap = (!run_xlstwcx && !run_xl_straddle && !run_sl_sink_cr_mem &&
+		                            bank_swap && strcmp(bank_swap, "1") == 0);
+		if (run_xlstwcx || run_xl_straddle || run_sl_sink_cr_mem || run_bank_swap) {
+			const char *tag = run_bank_swap ? "BANK-SWAP"
+			                : run_xl_straddle ? "JIT-XL-STRADDLE-SELFTEST"
 			                : (run_sl_sink_cr_mem ? "JIT-SL-SINK-CR-MEM" : "JIT-XLSTWCX-SELFTEST");
 			if (s_in_batch || test_ram_size != NS_TEST_RAM_SIZE) {
 				fprintf(stderr, "[%s] REJECT requires single mode\n", tag);
@@ -5738,7 +5745,8 @@ have_ram:
 
 				NsTestDataMmuFixture xl_scope_fixture;
 				xl_scope_fixture.validated = true;
-				xl_scope_fixture.vector_case = run_xl_straddle ? "xlate-straddle"
+				xl_scope_fixture.vector_case = run_bank_swap ? "bank-swap"
+				                             : run_xl_straddle ? "xlate-straddle"
 				                             : (run_sl_sink_cr_mem ? "sl-sink-cr-mem" : "xlate-stwcx");
 				NsOpcodeTestV0227DataMmuScope scope_guard(xl_scope_fixture);
 
@@ -5805,7 +5813,9 @@ have_ram:
 						clear_fault_regs, read_fault_regs
 					};
 					auto *xl_regs = static_cast<powerpc_registers *>(cpu->regs_for_jit());
-					ok = run_xl_straddle
+					ok = run_bank_swap
+						? ns_bank_swap::run(cpu, xl_regs, test_ram, low_ram)
+						: run_xl_straddle
 						? ppc_jit_aarch64_test_xlate_straddle(test_ram, test_ram_size, xl_regs, &host_cb)
 						: (run_sl_sink_cr_mem
 							? ppc_jit_aarch64_test_self_loop_sink_cr_mem(test_ram, test_ram_size, xl_regs, &host_cb)
