@@ -1154,6 +1154,7 @@ async function init(): Promise<void> {
     const targetId = event.payload?.id;
     if (!targetId) return;
     void refreshSnapshotsForVm(targetId);
+    void refreshUpgradeDiscStatus(targetId);
   });
 
   void listen<{ id?: string }>("sdl3-window-frame-changed", (event) => {

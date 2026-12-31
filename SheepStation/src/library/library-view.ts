@@ -310,6 +310,25 @@ export function renderDetailPane(): string {
     : `Camera ready${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`;
   const resLocked = store.sdl3ResolutionLocked.has(vm.id);
   const cpuLabel = formatSdl3CpuLabel(store.sdl3CpuPctByVm.get(vm.id));
+  const runningUpgradeBlockedOnlyByRunning =
+    upgradeStatus?.eligible === true
+    || upgradeStatus?.ineligibleReason === "Shut down this Mac before installing the OS 9.3 upgrade.";
+  const runningUpgradeReady = Boolean(
+    upgradeStatus?.bundledAvailable
+    && !upgradeStatus.alreadyUpgraded
+    && runningUpgradeBlockedOnlyByRunning
+    && !vm.disposable
+    && vm.machine_target === "newworld"
+    && vm.storage_topology === "native-separate-v1"
+    && vm.newworld_boot_role === "installed"
+    && (vm.machine_capability ?? "faithful") === "enhanced",
+  );
+  const runningUpgradeCallout = runningUpgradeReady
+    ? `<div class="setup-callout upgrade-status-callout" role="note" data-os93-running-upgrade-hint>
+        <strong>OS 9.3 Beta 1 Upgrade Ready</strong>
+        <p>Shut down this Mac (Special &rarr; Shut Down or Power&hellip; &rarr; Shut Down), then choose Install OS 9.3 Beta 1 Upgrade&hellip; here.</p>
+      </div>`
+    : "";
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
   const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached;
@@ -347,6 +366,7 @@ export function renderDetailPane(): string {
         <p>${escapeHtml(vdeNotice.detail)}</p>
         <button class="btn btn-secondary" data-action="dismiss-vde-launch-error" data-id="${id}" data-launch-id="${vdeNotice.launchId}">Dismiss</button>
       </div>` : ""}
+      ${runningUpgradeCallout}
       ${renderConsoleDeviceStatuses(vm, true)}
       ${renderMcpControlBanner(store.mcpControlByVm.get(vm.id) ?? null, vm.id)}
       <div class="sdl3-running-panel__controls">
