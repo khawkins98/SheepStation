@@ -506,10 +506,12 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
 |---|---|
 | Does 9.3 Beta 1 contain a choice we cannot undo later? | **No format blocks a later release.** One bug should be fixed before the tag: a copy of an upgraded Mac refuses to start (below). |
 | Can a 9.3 Mac move to 9.5? | **Not today.** Three host checks refuse it, and an installed app cannot be updated. All of it is app code, so a later app release can fix it. |
+| Do contained modules survive every listed mistake? | **Yes, with our added stack check.** Without it, runaway recursion loses the worker silently. |
 | Is 9.5 one release? | **Split it.** See the proposed scope in [9.5 §1](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#1-confronting-the-copland-paradox-and-the-carbon-reality-check). |
 | Which app should show contained modules? | **NativePhoto, Add Layer.** SheepEdit Replace All is limited to 24 KB and takes under 1 ms on the host, so nobody would notice the gain. |
 | Can media decoding run in a sandboxed helper? | **Yes, with named exceptions.** The guest side is the harder half. |
 | Is the dual-G4 track worth continuing? | **Yes, reordered.** Turn-taking is smaller than planned. Real concurrency waits for a program that benefits. |
+| Does one Mac keep working while another hangs? | **Yes, in one complete run.** Repeat it through the app before claiming it. |
 | Is `SheepNet` needed for 9.6? | **Defer.** It has no caller yet, and its address filter protects nothing while ordinary NAT is open. |
 | Does the rebuild gate need a second Mac? | **No.** A GitHub-hosted Mac rebuilt `SheepBatchImage` and matched both recorded hashes (**VERIFIED**). |
 
@@ -524,6 +526,24 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
   of new documents. Say so before an upgrade starts.
 - `faithful` and `enhanced` are stored values. Do not add a third value or give `enhanced` a new
   meaning without a schema change that an older app refuses cleanly.
+
+### Contained modules in the guest
+
+**VERIFIED** on `v02.28`, stock 9.2.2, one CPU, virtual memory running (Gestalt, last boot of each build).
+C modules only. Source is a draft in [Apps #61](https://github.com/khawkins98/SheepStation-Apps/pull/61).
+
+| Case | Build with our stack check, six boots | Stock w2c2, three boots |
+|---|---|---|
+| Invalid loads, stores, copies, indirect calls, division, conversions and `unreachable` | Every case trapped, guards intact | Same |
+| Valid boundary accesses, growth to and past the limit | Correct | Same |
+| Runaway recursion | Trapped at 49 KB of a 64 KB stack | **The worker never reported back** |
+| 1,000 mixed traps and stops | No failures, free memory unchanged | Not reached |
+
+- The app kept receiving events during an endless loop. Visible drawing is **UNMEASURED**.
+- By instruction count, loop work costs 35% less than stock, because the bounds checks were also narrowed.
+  Code made of tiny calls costs about three times as much. Check only functions that can recurse, then recount.
+- `memory.grow` must not allocate inside a worker. Reserve the memory before the job starts.
+- 1,000 *forced* terminations with requests outstanding, Rust modules and AltiVec are **UNMEASURED**.
 
 ### Media helper
 
@@ -540,6 +560,14 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
 
 ### Several Macs and documents
 
+- **VERIFIED once at engine level, after five runs that did not pass.** Mac A hung for 114 seconds while Mac B
+  typed, saved and shut down cleanly. A's disk did not change in that time, B's file has the right text and
+  forks, and both disks started again. At least one earlier failure came from the harness's own
+  checks. The app, native NVRAM, repeatability and hangs with interrupts on are **UNMEASURED**, so G96-1 stays open.
+- **VERIFIED.** A hung Mac uses one full processor core until someone stops it. The guest tick count keeps
+  rising in a hung Mac, so it is not proof of life.
+- **VERIFIED, source.** The engine opens a hard-disk image without a lock (`dev_ata.cpp`). Only the launchers
+  stop two Macs from writing to one disk.
 - **VERIFIED, source.** A Spare Mac refuses every host file path found except inserting a disc.
   Nothing brings a file back out. The 9.6 document exchange therefore needs a new, narrow
   way in and out before a Spare Mac can be the starting point.
