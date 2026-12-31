@@ -3338,6 +3338,16 @@ textarea.input { resize: vertical; min-height: 50px; }
 /* #3814: native SDL3 transport Library running-Mac control strip */
 .sdl3-running-panel { margin-top: 12px; padding: 12px; border-radius: var(--ss-radius-lg); background: var(--ss-surface); box-shadow: inset 0 0 0 1px var(--ss-border); display: grid; gap: 10px; }
 .sdl3-running-panel__meta { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+/* The tip is positioned against the whole row, not the icon, so it stays inside the narrow,
+   scrolling detail pane instead of being clipped at its edge. */
+.cpu-usage { position: relative; display: flex; align-items: center; gap: 2px; }
+.cpu-usage__help { display: inline-flex; }
+.cpu-usage__info { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin: -4px 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ss-text-muted); }
+.cpu-usage__info:hover { color: var(--ss-text); }
+.cpu-usage__info:focus-visible { outline: 2px solid var(--ss-accent); outline-offset: -2px; }
+.cpu-usage__tip { position: absolute; z-index: 2; top: 100%; left: 0; right: 0; max-width: 320px; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; background: var(--ss-surface); color: var(--ss-text); box-shadow: 0 0 0 1px var(--ss-border), 0 4px 14px rgba(0, 0, 0, 0.25); line-height: 1.45; text-wrap: pretty; visibility: hidden; }
+.cpu-usage__help:hover .cpu-usage__tip,
+.cpu-usage__help:focus-within .cpu-usage__tip { visibility: visible; }
 .sdl3-running-panel__controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .sdl3-running-panel__controls .btn { font-size: 12px; min-height: 32px; padding: 4px 10px; }
 

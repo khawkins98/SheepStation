@@ -22,7 +22,7 @@ import { INSTALLER_MEDIA_GUIDE_URL } from "../shared/media-refusal.ts";
 import { canRestartMac } from "../shared/power-actions.ts";
 import { projectFileUrl } from "../shared/project-links.ts";
 import { renderMcpControlBanner } from "../shared/mcp-consent.ts";
-import { formatSdl3CpuLabel } from "../shared/sdl3-console.ts";
+import { renderCpuUsage } from "./cpu-usage.ts";
 import { renderShutdownStallNotice, type ShutdownWatchView } from "../shared/shutdown-stall.ts";
 import {
   findActiveSuspendedSnapshot,
@@ -309,7 +309,6 @@ export function renderDetailPane(): string {
     ? `Camera live${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`
     : `Camera ready${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`;
   const resLocked = store.sdl3ResolutionLocked.has(vm.id);
-  const cpuLabel = formatSdl3CpuLabel(store.sdl3CpuPctByVm.get(vm.id));
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
   const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached;
@@ -332,7 +331,7 @@ export function renderDetailPane(): string {
     <section class="sdl3-running-panel" aria-label="Running Mac controls">
       <div class="sdl3-running-panel__meta">
         <span>Active app: <strong data-sdl3-front-app>${escapeHtml(frontApp)}</strong></span>
-        <span data-sdl3-cpu>${escapeHtml(cpuLabel)}</span>
+        ${renderCpuUsage(store.sdl3CpuPctByVm.get(vm.id))}
         ${micLive ? `<span data-sdl3-mic-status><strong>${escapeHtml(micBadgeLabel)}</strong></span>` : ""}
         ${camLive ? `<span data-sdl3-camera-status><strong>${escapeHtml(camBadgeLabel)}</strong></span>` : ""}
         <span class="ss-text-muted">${escapeHtml(lockButtonTitle(false, hotkeyPref))}</span>
