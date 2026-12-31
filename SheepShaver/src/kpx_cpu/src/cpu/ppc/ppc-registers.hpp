@@ -305,7 +305,8 @@ struct powerpc_registers
 	// reserve_valid at every switch, and CPUs on separate threads need more than that.
 	uint32 reserve_valid;
 	uint32 reserve_addr;
-	// The JIT hardcodes byte offsets from here through ras_ring (PPCR_* in ppc-jit-internal.h).
+	// The JIT hardcodes byte offsets from gpr (offset 0) through ras_ring: PPCR_* in
+	// ppc-jit-internal.h, PPC_JIT_PPCR_RAS_* in ppc-jit.h.
 	// Add new state after ras_ring, and never make this prefix depend on KPX_MAX_CPUS.
 	uint32 sprg[4];				// SPRG0-3 (SPR 272-275) — OS scratch / per-CPU data pointers.
 								// Previously dropped; the New World parcels nanokernel stashes its

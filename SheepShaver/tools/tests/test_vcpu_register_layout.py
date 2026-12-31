@@ -2,21 +2,24 @@
 """#334: the JIT-addressed register prefix must not depend on KPX_MAX_CPUS.
 
 The AArch64 JIT reads and writes `powerpc_registers` through hardcoded byte offsets
-(PPCR_* and PPC_JIT_PPCR_*). ppc-cpu.cpp pins many of them with static_asserts, but only
-for the CPU count the emulator is built with, and that is 1. This test compiles the real
-header for counts 1 and 2, needs no configured tree, and compares:
+(PPCR_*, PPC_JIT_PPCR_* and NS_XLATE_PPCR_*). ppc-cpu.cpp pins many of them with
+static_asserts, but only for the CPU count the emulator is built with, and that is 1. This
+test compiles the real header for counts 1 and 2, needs no configured tree, and compares:
 
-  1. every JIT offset constant, taken from the JIT sources, with the real field offset;
+  1. every named offset constant, taken from the sources, with the real field offset;
   2. the remaining (not JIT-addressed) fields and the total size between the two counts;
   3. that the lwarx/stwcx. reservation is an instance member, one per CPU, at both counts.
 
-A new PPCR_* constant with no entry in JIT_FIELDS fails the test, so it cannot go unchecked.
-The negative control restores the old static reservation members and must be rejected.
+Every name containing PPCR_ in the code under SheepShaver/src, however it is defined, must be
+in JIT_FIELDS or in NOT_OFFSETS. The negative control restores the old static reservation
+members and must be rejected.
 
-DELIBERATE LIMIT: this proves layout only. It does not show that two CPUs can run, that
-reservations are coherent between them, or that a KPX_MAX_CPUS=2 emulator works.
+DELIBERATE LIMITS: a raw number in an emitter call, such as a64_ldr_w_imm(e, 0, RSTATE, 1224),
+has no name and is not checked. This proves layout only. It does not show that two CPUs can
+run, that reservations are coherent between them, or that a KPX_MAX_CPUS=2 emulator works.
 """
 from pathlib import Path
+import functools
 import os
 import re
 import shutil
@@ -26,11 +29,18 @@ import unittest
 
 SRC = Path(__file__).resolve().parents[2] / 'src'
 CPU = SRC / 'kpx_cpu' / 'src'
-JIT_DIR = CPU / 'cpu' / 'jit' / 'aarch64'
 REGISTERS = CPU / 'cpu' / 'ppc' / 'ppc-registers.hpp'
 
-DEFINE = re.compile(r'^[ \t]*#define[ \t]+((?:PPC_JIT_)?PPCR_\w+)(\(n\))?[ \t]+\S.*$', re.M)
-NOT_OFFSETS = {'PPCR_SPCFLAGS_POLL_MASK'}
+CODE_SUFFIXES = {'.h', '.hh', '.hpp', '.inc', '.c', '.cc', '.cpp', '.m', '.mm', '.s', '.S'}
+NAME = re.compile(r'\b\w*PPCR_\w*')
+# Comments, raw strings, strings and character literals: a name inside one is not code.
+NOT_CODE = re.compile(
+    r'//[^\n]*|/\*.*?\*/|\bR"([^(\s]*)\(.*?\)\1"|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'", re.S)
+MACRO = re.compile(r'^[ \t]*#[ \t]*define[ \t]+(\w*PPCR_\w*)(\([^)]*\))?[ \t]+(\S.*)$', re.M)
+VALUE = re.compile(r'\b(\w*PPCR_\w*)\s*=(?!=)\s*([^,;{}]+)')   # an enumerator or a constant
+# Names that are not register offsets, with the reason.
+NOT_OFFSETS = {'PPCR_SPCFLAGS_POLL_MASK': 'a bit mask'}
 
 # JIT constant -> (field, element size for the (n) macros, XER byte setter)
 JIT_FIELDS = {
@@ -61,6 +71,8 @@ JIT_FIELDS = {
     'PPCR_VSCR': ('vscr', 0, None),
     'PPC_JIT_PPCR_RAS_TOP': ('ras_top', 0, None),
     'PPC_JIT_PPCR_RAS_RING': ('ras_ring', 0, None),
+    'NS_XLATE_PPCR_GPR_OFFSET': ('gpr', 0, None),
+    'NS_XLATE_PPCR_MSR_OFFSET': ('msr', 0, None),
 }
 OTHER_FIELDS = ('sdr1', 'bat', 'high_bat', 'dsisr', 'dar', 'hid0', 'thrm1', 'thrm2', 'thrm3',
                 'tau_pad0', 'tau_sample_start_tb', 'tau_sample_armed', 'tau_irq_pending')
@@ -97,18 +109,45 @@ template<class F> long xer_byte(F set) {
 '''
 
 
+def strip(text):
+    return NOT_CODE.sub(' ', text)
+
+
+@functools.lru_cache(maxsize=None)
+def sources():
+    """[(path, code)] for every source file that names a constant, without comments and strings."""
+    found = []
+    for path in sorted(SRC.rglob('*')):
+        if path.suffix not in CODE_SUFFIXES or 'obj' in path.relative_to(SRC).parts:
+            continue   # obj: build output of a configured tree
+        text = path.read_text(encoding='utf-8', errors='replace')
+        if 'PPCR_' in text:
+            found.append((path, strip(text)))
+    return found
+
+
+def names():
+    """Every name containing PPCR_ that the code uses or defines, with one file each."""
+    return {m.group(0): str(path.relative_to(SRC)) for path, code in sources()
+            for m in NAME.finditer(code)}
+
+
 def jit_constants():
-    """Return {name: (is_macro_of_n, define line)} for every JIT register offset."""
+    """Return {name: (takes an index, C definition)} for every constant in JIT_FIELDS."""
     found = {}
-    for path in sorted(JIT_DIR.iterdir()):
-        if path.suffix not in ('.h', '.hpp', '.cpp', '.inc'):
-            continue
-        for m in DEFINE.finditer(path.read_text(encoding='utf-8')):
-            if m.group(1) in NOT_OFFSETS:
-                continue
-            if m.group(1) in found:
-                raise AssertionError(f'{m.group(1)} is defined twice in {JIT_DIR}')
-            found[m.group(1)] = (bool(m.group(2)), m.group(0))
+    for path, code in sources():
+        here = [(m.group(1), bool(m.group(2)), m.group(0).strip()) for m in MACRO.finditer(code)]
+        here += [(m.group(1), False, f'static const long {m.group(1)} = {m.group(2).strip()};')
+                 for m in VALUE.finditer(code)]
+        for name, indexed, definition in here:
+            if name not in JIT_FIELDS:
+                continue   # test_every_name_is_mapped reports it
+            if name in found:
+                raise AssertionError(f'{name} is defined twice (second: {path})')
+            found[name] = (indexed, definition)
+    missing = set(JIT_FIELDS) - set(found)
+    if missing:
+        raise AssertionError(f'no definition found for {sorted(missing)}')
     return found
 
 
@@ -193,8 +232,19 @@ def restore_old_layout(text):
 class VcpuRegisterLayout(unittest.TestCase):
     maxDiff = None
 
-    def test_every_jit_constant_is_mapped(self):
+    def test_every_name_is_mapped(self):
+        known = set(JIT_FIELDS) | set(NOT_OFFSETS)
+        self.assertEqual({n: f for n, f in names().items() if n not in known}, {})
         self.assertEqual(set(jit_constants()), set(JIT_FIELDS))
+
+    def test_a_new_name_is_seen_in_any_form(self):
+        for code in ('#define PPCR_NEW 9', '# define PPCR_NEW 9', '#define PPCR_NEW(i) (9 + (i))',
+                     '#define PPCR_NEW( n ) (9 + (n))', 'static constexpr uint32_t PPCR_NEW = 9;',
+                     'enum { PPCR_NEW = 9 };', 'enum { A, PPCR_NEW };', '#define JIT_PPCR_NEW 9',
+                     'load(RSTATE, PPCR_NEW);', '#define OFFSET(f) PPCR_##f'):
+            self.assertTrue(NAME.search(strip(code)), code)
+        for code in ('// PPCR_NEW', '/* PPCR_NEW\n */', 'puts("PPCR_NEW");', 'R"x(" PPCR_NEW)x"'):
+            self.assertFalse(NAME.search(strip(code)), code)
 
     def test_layout_matches_jit_for_one_and_two_cpus(self):
         self.assertEqual(violations(), [])
