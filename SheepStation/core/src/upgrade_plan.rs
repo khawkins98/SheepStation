@@ -271,6 +271,8 @@ mod tests {
     const TOOL: &str = "org.sheepstation.tool";
     const SPLASH: &str = "/System Folder/StartupScreen";
     const READ_ME: &str = "/Applications (Mac OS 9)/Read Me";
+    /// The real disc names files after its release too, so the next disc has no such file.
+    const BETA_NOTES: &str = "/Applications (Mac OS 9)/OS 9.3 Beta 1 Notes";
     const PICTURE: &str = "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3";
     const PAINT_APP: &str = "/Applications (Mac OS 9)/Paint";
     const PAINT_HELP: &str = "/Applications (Mac OS 9)/Paint Help";
@@ -284,6 +286,7 @@ mod tests {
         files: &[
             (SPLASH, b"", b"splash 1"),
             (READ_ME, b"read me 1", b""),
+            (BETA_NOTES, b"beta notes", b""),
             (PICTURE, b"picture 1", b""),
         ],
         needs: None,
@@ -394,6 +397,7 @@ mod tests {
                 assert_whole(id, &package);
             }
             assert_eq!(read(id, PAINT_DATA), None, "version 2 has no such file");
+            assert_eq!(read(id, BETA_NOTES), None, "9.4 has no such file");
             assert_eq!(
                 versions(id),
                 pairs(&[(OS, "9.4.0"), (PAINT, "2.0.0"), (TOOL, "2.0.0")])
