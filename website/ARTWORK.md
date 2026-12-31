@@ -65,10 +65,16 @@ source for the app, standalone engine, and Guest Tools setup icons. The browser 
 32 px floating export of `assets/sheep.png`, while the macOS app icons frame the sheep inside an
 Ice Platinum squircle.
 
-The CD generator embeds the selected panel and the unaltered SheepSSL IE 5 screenshot. Text and
-face geometry are code-native, so updated screenshots do not require redrawing the packaging.
-Its artwork master is `assets/copland-studies/silicon/art.webp`; the generated SVGs are checked
-in and served directly. There are no Desktop or Rocket variants in the selected site.
+The CD generator (`tools/build-cd-case.py`) embeds the selected artwork panel and the unaltered
+SheepSSL IE 5 screenshot (`ie5-sheepssl.webp`). Text and face geometry are code-native, so updated
+screenshots do not require redrawing the packaging. For `v1.0.0-rc.5` (SheepStation OS 9.3 Beta 1),
+`front-silicon.svg`, `disc-silicon.svg`, `back.svg`, `spine.svg`, and `sources.json` use
+`assets/os93-beta1-c2-splash.webp`, a 640×480 lossless WebP export of the clean-room C2 startup
+splash (`SheepStation/assets/os93-beta1-startup-screen.png`, preserving decoded RGBA pixel identity,
+with zero Apple logos), framed inside the indigo cover window and the upper disc label so the C2
+emblem and `SheepStation OS 9.3 / beta 1` type remain unclipped. The generated SVGs are checked in
+and served directly (`assets/copland-studies/silicon/art.webp` is retained as the earlier silicon
+processor study). There are no Desktop or Rocket variants in the selected site.
 
 ## Interface captures
 
