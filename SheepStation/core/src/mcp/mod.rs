@@ -1007,6 +1007,13 @@ mod tests {
                     "count": 1,
                     "truncated": false
                 })),
+                "run_script" => Some(json!({
+                    "stage": "ok",
+                    "error_number": 0,
+                    "truncated": false,
+                    "blocked": false,
+                    "text": "2"
+                })),
                 other => Some(json!({ "verb": other })),
             };
             Ok(GuestAgentReply {
@@ -1619,14 +1626,19 @@ mod tests {
         let mut mac = ControlOnly::new(|vm| vm.summary.guest_agent_armed = true);
         mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
         for cap in [McpCapability::ObserveUi, McpCapability::ShareScreen, McpCapability::ControlInput,
-                    McpCapability::AgentVerbs, McpCapability::ReadFiles, McpCapability::Lifecycle] {
+                    McpCapability::AgentVerbs, McpCapability::ReadFiles, McpCapability::RunScripts,
+                    McpCapability::Lifecycle] {
             mac.decide(cap, ConsentDecision::DenySession);
         }
         let payload = list_tools_payload();
         for tool in payload["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
-            // Only this one looks at the call before it asks.
-            let args = if name == "agent_read" { json!({ "path": "HD:" }) } else { json!({}) };
+            // These validate their call before asking for consent.
+            let args = match name {
+                "agent_read" => json!({ "path": "HD:" }),
+                "agent_run_script" => json!({ "script": "1 + 1" }),
+                _ => json!({}),
+            };
             let reason = mac.call(name, &args)["error"]["data"]["reason"].clone();
             let expected = if name == "list_macs" { Value::Null } else { json!("consent-denied") };
             assert_eq!(reason, expected, "{name}");
@@ -2728,6 +2740,7 @@ mod tests {
             "agent_activate",
             "agent_list_finder_windows",
             "agent_read",
+            "agent_run_script",
         ] {
             let tool = tools.iter().find(|t| t["name"] == name).unwrap();
             let description = tool["description"].as_str().unwrap();
@@ -2814,13 +2827,15 @@ mod tests {
             vm.agent_replies.push_back(reply);
         };
         let four = json!(["open", "quit", "activate", "list_finder_windows"]);
-        let all = json!(["open", "quit", "activate", "list_finder_windows", "read"]);
+        let five = json!(["open", "quit", "activate", "list_finder_windows", "read"]);
+        let all = json!(["open", "quit", "activate", "list_finder_windows", "read", "run_script"]);
         for (reported, verbs, state) in [
             (false, four.clone(), "outdated"),
             (true, four, "outdated"),
+            (true, five, "outdated"),
             (true, all, "current"),
             (true, json!(["open", "quit"]), "outdated"),
-            (true, json!(["open", "quit", "activate", "list_finder_windows", "read", "later"]), "current"),
+            (true, json!(["open", "quit", "activate", "list_finder_windows", "read", "run_script", "later"]), "current"),
         ] {
             set(&mac, reply("ok", "ok", json!({ "reported": reported, "verbs": verbs })));
             let got = mac.call("get_vm_status", &ask);
@@ -3118,8 +3133,11 @@ mod tests {
     #[test]
     fn only_a_restart_of_the_mac_ends_the_session_after_an_agent_request() {
         let calls = [
-            ("agent_read", json!({ "path": "HD:x" })), ("agent_open", json!({ "kind": "app", "creator": "ttxt" })),
-            ("agent_quit", json!({ "name": "A" })), ("agent_activate", json!({ "name": "A" })),
+            ("agent_read", json!({ "path": "HD:x" })),
+            ("agent_run_script", json!({ "script": "1 + 1" })),
+            ("agent_open", json!({ "kind": "app", "creator": "ttxt" })),
+            ("agent_quit", json!({ "name": "A" })),
+            ("agent_activate", json!({ "name": "A" })),
             ("agent_list_finder_windows", json!({})),
         ];
         for (tool, args) in calls {
@@ -3133,6 +3151,7 @@ mod tests {
                     let more = if started { json!({ "started": true, "stopped": true }) } else { json!({}) };
                     Some(agent_reply(outcome, more))
                 });
+                mac.decide(McpCapability::RunScripts, ConsentDecision::AllowSession);
                 mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
                 mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
                 let got = mac.call(tool, &args);
@@ -3190,7 +3209,11 @@ mod tests {
             });
             mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
             mac.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let args = if name == "agent_read" { json!({ "path": "HD:" }) } else { json!({}) };
+            let args = match name {
+                "agent_read" => json!({ "path": "HD:" }),
+                "agent_run_script" => json!({ "script": "1 + 1" }),
+                _ => json!({}),
+            };
             let got = mac.call(name, &args);
             if name == "list_macs" {
                 assert_eq!(got["result"]["structuredContent"]["macs"][0]["running"], false, "{got}");
@@ -3324,16 +3347,254 @@ mod tests {
     }
 
     #[test]
-    fn stop_control_ends_permission_to_read_files_only() {
+    fn stop_control_ends_permission_to_read_files_and_run_scripts_only() {
         let mac = reader(|_| None);
+        mac.decide(McpCapability::RunScripts, ConsentDecision::AllowSession);
         mac.rt.clients.record_decision(&mac.client_id, "mac-2", McpCapability::ReadFiles,
+            ConsentDecision::AllowSession).unwrap();
+        mac.rt.clients.record_decision(&mac.client_id, "mac-2", McpCapability::RunScripts,
             ConsentDecision::AllowSession).unwrap();
         mac.rt.stop_vm_control("mac-1");
         mac.rt.resume_vm_control("mac-1");
         let status = |vm, cap| mac.rt.clients.check_grant(&mac.client_id, vm, cap);
         assert_eq!(status("mac-1", McpCapability::ReadFiles), GrantStatus::PromptRequired);
+        assert_eq!(status("mac-1", McpCapability::RunScripts), GrantStatus::PromptRequired);
         assert_eq!(status("mac-1", McpCapability::ControlInput), GrantStatus::Allowed);
         assert_eq!(status("mac-2", McpCapability::ReadFiles), GrantStatus::Allowed);
+        assert_eq!(status("mac-2", McpCapability::RunScripts), GrantStatus::Allowed);
+    }
+
+    fn scripter(
+        reply: impl Fn(&GuestAgentRequest) -> Option<GuestAgentReply> + Send + Sync + 'static,
+    ) -> ControlOnly {
+        let mac = ControlOnly::new(|vm| {
+            vm.summary.guest_agent_armed = true;
+            vm.on_agent_request = Some(Arc::new(reply));
+        });
+        mac.decide(McpCapability::RunScripts, ConsentDecision::AllowSession);
+        mac
+    }
+
+    #[test]
+    fn agent_run_script_schema_and_pre_consent_validation() {
+        let payload = list_tools_payload();
+        let tool = payload["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "agent_run_script")
+            .expect("agent_run_script must be registered");
+        let desc = tool["description"].as_str().unwrap();
+        for expected in ["10 s", "30 s", "16384", "32768", "writable Shared Folders", "-619", "the clipboard"] {
+            assert!(desc.contains(expected), "description missing {expected}: {desc}");
+        }
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["inputSchema"]["properties"]["timeout_ms"]["minimum"], 100);
+        assert_eq!(tool["inputSchema"]["properties"]["timeout_ms"]["maximum"], 30000);
+        assert_eq!(tool["inputSchema"]["properties"]["timeout_ms"]["default"], 10000);
+
+        // Pre-consent validation must fail BEFORE prompting.
+        let mut mac = ControlOnly::new(|vm| vm.summary.guest_agent_armed = true);
+        mac.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for bad in [
+            json!({}),
+            json!({ "script": "" }),
+            json!({ "script": 42 }),
+            json!({ "script": "beep\0" }),
+            json!({ "script": "beep\x01" }),
+            json!({ "script": "beep 🚀" }),
+            json!({ "script": "a".repeat(16_385) }),
+            json!({ "script": "beep", "timeout_ms": 99 }),
+            json!({ "script": "beep", "timeout_ms": 30_001 }),
+            json!({ "script": "beep", "timeout_ms": "1000" }),
+            json!({ "script": "beep", "extra": "SECRET" }),
+        ] {
+            let got = mac.call("agent_run_script", &bad);
+            assert_eq!(got["error"]["code"], -32602, "{bad}: {got}");
+            assert!(mac.rt.consent.pending_prompts().is_empty(), "{bad}");
+            assert!(!got.to_string().contains("SECRET"), "{got}");
+        }
+        // Exactly 16384 MacRoman bytes (with CRLF collapsing to 1 byte CR) is allowed!
+        let crlf_max = "\r\n".repeat(16_384);
+        let mut ok_mac = scripter(|_| {
+            Some(agent_reply("ok", json!({
+                "result": { "stage": "ok", "error_number": 0, "truncated": false, "blocked": false, "text": "ok" },
+                "started": true, "stopped": true
+            })))
+        });
+        assert!(ok_mac.call("agent_run_script", &json!({ "script": crlf_max }))["result"].is_object());
+
+        // Offline / unarmed fail before prompting too.
+        let mut off = ControlOnly::new(|vm| {
+            vm.summary.running = false;
+            vm.summary.guest_agent_armed = true;
+        });
+        off.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(off.call("agent_run_script", &json!({ "script": "1 + 1" }))["error"]["data"]["reason"], "stale-session");
+        assert!(off.rt.consent.pending_prompts().is_empty());
+
+        let mut unarmed = ControlOnly::new(|_| {});
+        unarmed.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(unarmed.call("agent_run_script", &json!({ "script": "1 + 1" }))["error"]["data"]["reason"], "refused");
+        assert!(unarmed.rt.consent.pending_prompts().is_empty());
+    }
+
+    #[test]
+    fn agent_run_script_exempts_outputs_and_errors_from_path_scrubbing_and_redacts_audit() {
+        let secret_script = "return \"/Users/alice/Private/ScriptSecret.txt\"";
+        let secret_result = "see /Users/alice/Desktop/OutputSecret.txt and file:///tmp/x\n";
+        let mut mac = scripter(move |req| {
+            assert_eq!(req.verb, "run_script");
+            assert_eq!(req.timeout_ms, Some(10_000));
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "stage": "ok",
+                    "error_number": 0,
+                    "truncated": true,
+                    "blocked": false,
+                    "text": secret_result,
+                },
+                "started": true,
+                "stopped": true,
+            })))
+        });
+        let ok = mac.call("agent_run_script", &json!({ "script": secret_script }));
+        let sc = &ok["result"]["structuredContent"];
+        assert_eq!(sc["result"], secret_result, "{ok}");
+        assert_eq!(sc["stage"], "ok");
+        assert_eq!(sc["error_number"], 0);
+        assert_eq!(sc["truncated"], true);
+        assert_eq!(sc["started"], true);
+        assert_eq!(sc["timed_out"], false);
+        assert_eq!(sc["content_trust"], "untrusted-guest-content");
+
+        // Compile, run, display, and blocked errors must NOT scrub host paths in message or data.
+        for (stage, err_no, blocked, expected_reason, msg) in [
+            ("compile", -2741, false, "guest-error", "Syntax Error near \"/Users/alice/CompileErr\""),
+            ("run", -1728, false, "guest-error", "Can't get file \"/Users/alice/RunErr\"."),
+            ("display", -1700, false, "guest-error", "Can't make \"/tmp/DisplayErr\" into string."),
+            ("run", -1708, true, "refused", "run script ('syso'/'dsct') blocked for /Users/alice/inline.scpt"),
+        ] {
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request = Some(Arc::new(move |_| {
+                Some(agent_reply("ok", json!({
+                    "result": {
+                        "stage": stage,
+                        "error_number": err_no,
+                        "truncated": false,
+                        "blocked": blocked,
+                        "text": msg,
+                    },
+                    "started": true,
+                    "stopped": true,
+                })))
+            }));
+            let err_resp = mac.call("agent_run_script", &json!({ "script": secret_script, "timeout_ms": 15000 }));
+            let err = &err_resp["error"];
+            assert_eq!(err["code"], MCP_ERR_AGENT, "{err_resp}");
+            assert_eq!(err["message"], msg, "wire error message must not be scrubbed: {err_resp}");
+            assert_eq!(err["data"]["reason"], expected_reason, "{err_resp}");
+            assert_eq!(err["data"]["stage"], stage, "{err_resp}");
+            assert_eq!(err["data"]["error_number"], err_no, "{err_resp}");
+            assert_eq!(err["data"]["message"], msg, "{err_resp}");
+            assert_eq!(err["data"]["started"], true, "{err_resp}");
+            assert_eq!(err["data"]["timed_out"], false, "{err_resp}");
+            assert_eq!(err["data"]["content_trust"], "untrusted-guest-content", "{err_resp}");
+        }
+
+        // Timeout & cancelled engine outcomes preserve started, stopped, and timed_out.
+        for (outcome, timed_out) in [("timeout", true), ("cancelled", false)] {
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request = Some(Arc::new(move |_| {
+                Some(agent_reply(outcome, json!({ "started": true, "stopped": false, "detail": "timed out" })))
+            }));
+            let resp = mac.call("agent_run_script", &json!({ "script": secret_script }));
+            assert_eq!(resp["error"]["data"]["reason"], outcome, "{resp}");
+            assert_eq!(resp["error"]["data"]["started"], true, "{resp}");
+            assert_eq!(resp["error"]["data"]["stopped"], false, "{resp}");
+            assert_eq!(resp["error"]["data"]["timed_out"], timed_out, "{resp}");
+        }
+
+        // Outdated agent & writable shared folder refusal.
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request = Some(Arc::new(|_| {
+            Some(agent_reply("refused", json!({ "detail": "agent-outdated", "started": false, "stopped": true })))
+        }));
+        let outdated = mac.call("agent_run_script", &json!({ "script": secret_script }));
+        assert_eq!(outdated["error"]["data"]["reason"], "agent-outdated", "{outdated}");
+        assert_eq!(outdated["error"]["data"]["started"], false, "{outdated}");
+
+        // Audit log must record only vm_id, timeout_ms, script_bytes — NEVER script, results, or AppleScript errors.
+        let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+        let script_records: Vec<_> = records.iter().filter(|r| r.tool == "agent_run_script").collect();
+        assert!(!script_records.is_empty());
+        for rec in &script_records {
+            assert_eq!(rec.capability.as_deref(), Some("run_scripts"));
+            assert!(rec.args_summary.contains(&format!("\"script_bytes\":{}", secret_script.len())), "{rec:?}");
+        }
+        let disk_log = std::fs::read_to_string(mac.dir.join("audit.jsonl")).unwrap();
+        for forbidden in ["ScriptSecret", "OutputSecret", "CompileErr", "RunErr", "DisplayErr", "inline.scpt"] {
+            assert!(!disk_log.contains(forbidden), "audit log leaked {forbidden}: {disk_log}");
+        }
+    }
+
+    #[test]
+    fn agent_run_script_preserves_started_true_on_all_post_reply_errors() {
+        // 1. allowed() failure after backend returned (e.g. Pause during agent_request_while_allowed).
+        {
+            let target: Arc<Mutex<Option<std::sync::Weak<McpRuntime>>>> = Arc::default();
+            let hook = target.clone();
+            let mut mac = scripter(move |_| {
+                hook.lock().unwrap().clone().unwrap().upgrade().unwrap().pause_vm_control("mac-1");
+                Some(agent_reply("ok", json!({
+                    "result": { "stage": "ok", "error_number": 0, "truncated": false, "blocked": false, "text": "SECRET" },
+                    "started": true, "stopped": true
+                })))
+            });
+            *target.lock().unwrap() = Some(Arc::downgrade(&mac.rt));
+            let got = mac.call("agent_run_script", &json!({ "script": "1 + 1" }));
+            assert_eq!(got["error"]["data"]["reason"], "paused-by-user", "{got}");
+            assert_eq!(got["error"]["data"]["started"], true, "{got}");
+            assert!(!got.to_string().contains("SECRET"), "{got}");
+        }
+
+        // 2. verify_bound_after failure (session epoch changed mid-call).
+        {
+            let mut mac = scripter(|_| None);
+            let backend = Arc::downgrade(&mac.backend);
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request = Some(Arc::new(move |_| {
+                backend.upgrade().unwrap().vms.lock().unwrap().get_mut("mac-1").unwrap().session.epoch += 1;
+                Some(agent_reply("ok", json!({
+                    "result": { "stage": "ok", "error_number": 0, "truncated": false, "blocked": false, "text": "SECRET" },
+                    "started": true, "stopped": true
+                })))
+            }));
+            let got = mac.call("agent_run_script", &json!({ "script": "1 + 1" }));
+            assert_eq!(got["error"]["data"]["reason"], "stale-session", "{got}");
+            assert_eq!(got["error"]["data"]["started"], true, "{got}");
+            assert!(!got.to_string().contains("SECRET"), "{got}");
+        }
+
+        // 3 & 4. check_still_granted and post-reply Pause drop in dispatch_tool_call.
+        let cases: [(&str, fn(&McpRuntime, &str, &UnixStream)); 2] = [
+            ("paused-by-user", |rt, _, _| rt.pause_vm_control("mac-1")),
+            ("consent-revoked", |rt, id, _| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::RunScripts).unwrap();
+            }),
+        ];
+        for (expected_reason, act) in cases {
+            let mut mac = scripter(|_| None);
+            let (backend, act) = (Arc::downgrade(&mac.backend), Arc::new(mac.user_does(act)));
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request = Some(Arc::new(move |_| {
+                let backend = backend.upgrade().unwrap();
+                backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_session_read = Some(act.clone());
+                Some(agent_reply("ok", json!({
+                    "result": { "stage": "ok", "error_number": 0, "truncated": false, "blocked": false, "text": "SECRET" },
+                    "started": true, "stopped": true
+                })))
+            }));
+            let got = mac.call("agent_run_script", &json!({ "script": "1 + 1" }));
+            assert_eq!(got["error"]["data"]["reason"], expected_reason, "{got}");
+            assert_eq!(got["error"]["data"]["started"], true, "{got}");
+            assert!(!got.to_string().contains("SECRET"), "{got}");
+        }
     }
 
     #[test]
@@ -5677,7 +5938,8 @@ mod tests {
         let input = json!({ "vm_id": "mac-1", "x": 1, "y": 1 });
         let agent = json!({ "vm_id": "mac-1", "name": "SimpleText" });
         let read = json!({ "vm_id": "mac-1", "path": "HD:" });
-        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent), ("agent_read", &read)] {
+        let script = json!({ "vm_id": "mac-1", "script": "1 + 1" });
+        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent), ("agent_read", &read), ("agent_run_script", &script)] {
             let refused = call(name, args.clone());
             assert_eq!(refused["error"]["data"]["reason"], "input-observer-unavailable", "{refused}");
             assert_eq!(refused["error"]["data"]["retryable"], true);
@@ -5938,6 +6200,7 @@ mod tests {
             ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
             ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
             ("agent_read", json!({ "vm_id": "mac-1", "path": "Secret HD:" })),
+            ("agent_run_script", json!({ "vm_id": "mac-1", "script": "1 + 1" })),
             ("held_menu_select", json!({ "vm_id": "mac-1", "menu_title": "File",
                 "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })),
             ("select_popup", json!({ "vm_id": "mac-1", "choice": "Secret High",

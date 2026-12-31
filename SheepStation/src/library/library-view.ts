@@ -71,9 +71,10 @@ export function renderVmRow(vm: VmProfile): string {
   const detected = vm.os_version ? escapeHtml(vm.os_version) : "";
   const targetLabel = detected || machineTargetSummary(vm);
   const upgradeStatus = store.upgradeDiscStatusByVm.get(vm.id);
-  const isOs93 = Boolean(upgradeStatus?.alreadyUpgraded || upgradeStatus?.currentOsVersion === "9.3");
   const badges = [
-    isOs93 ? '<span class="vm-row__badge vm-row__badge--os93">OS 9.3 Beta 1</span>' : "",
+    upgradeStatus?.alreadyUpgraded
+      ? `<span class="vm-row__badge vm-row__badge--os93">OS ${escapeHtml(upgradeStatus.currentOsVersion)}</span>`
+      : "",
     vm.disposable ? '<span class="vm-row__badge">Spare</span>' : "",
   ].filter(Boolean).join(" ");
   const launchTs = store.vmLaunchTimestamps.get(vm.id);
@@ -274,17 +275,25 @@ export function renderDetailPane(): string {
         ? `<p class="ss-text-muted" data-guest-tools-staged-note>Guest Tools ${escapeHtml(String(upgradeStatus.guestToolsDiscVersion ?? 17))} will insert on next boot once Finder finishes starting up.</p>`
         : "";
       upgradeCallout = `<div class="setup-callout upgrade-status-callout" role="note" data-os93-upgraded-notice>
-        <strong>OS 9.3 Beta 1</strong>
-        <p>SheepStation OS 9.3 Beta 1 is installed on this Mac.</p>
+        <strong>OS ${escapeHtml(upgradeStatus.currentOsVersion)}</strong>
+        <p>SheepStation OS ${escapeHtml(upgradeStatus.currentOsVersion)} is installed on this Mac.</p>
         ${stagedNote}
         ${removeButtons ? `<div class="upgrade-status-callout__actions">${removeButtons}</div>` : ""}
-        <p class="ss-text-muted" data-os93-downgrade-note>In-place OS downgrade is disabled. Use Clone &amp; Upgrade or Duplicate beforehand to keep a separate Mac OS 9.2.2 copy.</p>
+        <p class="ss-text-muted" data-os93-downgrade-note>To go back to an earlier version, restore a disk backup made before the upgrade.</p>
       </div>`;
-    } else if (upgradeStatus?.bundledAvailable && upgradeStatus.eligible && !upgradeStatus.alreadyUpgraded) {
-      upgradeCallout = `<div class="setup-callout upgrade-status-callout" role="note" data-os93-upgrade-offer>
-        <strong>OS 9.3 Beta 1 Upgrade Available</strong>
-        <p>Install the release-pinned SheepStation OS 9.3 Beta 1 Upgrade Disc while keeping your existing files intact.</p>
-        <button class="btn btn-secondary btn-sm" data-action="install-os93-upgrade" data-id="${id}">Install OS 9.3 Beta 1 Upgrade…</button>
+    } else if (upgradeStatus?.currentOsVersion === "unknown" && upgradeStatus.ineligibleReason) {
+      upgradeCallout = `<div class="setup-callout upgrade-status-callout" role="note" data-os-version-unknown>
+        <strong>OS Version Unknown</strong>
+        <p>${escapeHtml(upgradeStatus.ineligibleReason)}</p>
+      </div>`;
+    }
+    // An upgraded Mac is offered the next release too.
+    if (upgradeStatus?.bundledAvailable && upgradeStatus.eligible) {
+      const target = escapeHtml(upgradeStatus.targetOsVersion ?? "");
+      upgradeCallout += `<div class="setup-callout upgrade-status-callout" role="note" data-os93-upgrade-offer>
+        <strong>OS ${target} Upgrade Available</strong>
+        <p>Install the release-pinned SheepStation OS ${target} Upgrade Disc while keeping your existing files intact.</p>
+        <button class="btn btn-secondary btn-sm" data-action="install-os93-upgrade" data-id="${id}">Install OS ${target} Upgrade…</button>
       </div>`;
     }
     return `<div class="detail-header"><div class="detail-header__actions">
@@ -309,6 +318,25 @@ export function renderDetailPane(): string {
     ? `Camera live${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`
     : `Camera ready${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`;
   const resLocked = store.sdl3ResolutionLocked.has(vm.id);
+  const runningUpgradeBlockedOnlyByRunning =
+    upgradeStatus?.eligible === true
+    || upgradeStatus?.ineligibleReason === "Shut down this Mac before installing the OS upgrade.";
+  const runningUpgradeReady = Boolean(
+    upgradeStatus?.bundledAvailable
+    && runningUpgradeBlockedOnlyByRunning
+    && !vm.disposable
+    && vm.machine_target === "newworld"
+    && vm.storage_topology === "native-separate-v1"
+    && vm.newworld_boot_role === "installed"
+    && (vm.machine_capability ?? "faithful") === "enhanced",
+  );
+  const upgradeTarget = escapeHtml(upgradeStatus?.targetOsVersion ?? "");
+  const runningUpgradeCallout = runningUpgradeReady
+    ? `<div class="setup-callout upgrade-status-callout" role="note" data-os93-running-upgrade-hint>
+        <strong>OS ${upgradeTarget} Upgrade Ready</strong>
+        <p>Shut down this Mac (Special &rarr; Shut Down or Power&hellip; &rarr; Shut Down), then choose Install OS ${upgradeTarget} Upgrade&hellip; here.</p>
+      </div>`
+    : "";
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
   const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached;
@@ -346,6 +374,7 @@ export function renderDetailPane(): string {
         <p>${escapeHtml(vdeNotice.detail)}</p>
         <button class="btn btn-secondary" data-action="dismiss-vde-launch-error" data-id="${id}" data-launch-id="${vdeNotice.launchId}">Dismiss</button>
       </div>` : ""}
+      ${runningUpgradeCallout}
       ${renderConsoleDeviceStatuses(vm, true)}
       ${renderMcpControlBanner(store.mcpControlByVm.get(vm.id) ?? null, vm.id)}
       <div class="sdl3-running-panel__controls">

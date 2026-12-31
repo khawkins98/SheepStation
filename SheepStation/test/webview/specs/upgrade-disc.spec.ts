@@ -111,6 +111,10 @@ describe("SheepStation OS 9.3 Beta 1 Upgrade Disc Wizard", () => {
     expect(await freshSelected(guestToolsSelector)).toBe(false);
     const selectText = await freshText('#install-os93-upgrade-modal [data-upgrade-step="select"]');
     expect(selectText).toContain("Hosted OpenGL Preview, SheepStation Agent, MCP automation, Hybrid, and WebView remain off by default.");
+    await waitForFreshEnabled('#install-os93-upgrade-modal [data-modal="upgrade-install"]', {
+      timeout: 30_000,
+      timeoutMsg: "Install stayed disabled after the check of the Mac's disk",
+    });
     await shoot("03-custom-select.png");
 
     // Step 4 -> Step 5: Install -> Done

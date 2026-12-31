@@ -1,6 +1,6 @@
 use crate::commands::snapshots::SnapshotOpGuard;
 use crate::supervisor::{run_blocking_state, staged_cache_dir, AppState, StoppedVmOpGuard};
-use crate::{package_install, sheeppkg_v2, snapshots, upgrade_disc, vm};
+use crate::{installed_state, package_install, sheeppkg_v2, snapshots, upgrade_disc, vm};
 use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager, State};
 
@@ -12,7 +12,7 @@ fn runtime_busy_reason(state: &AppState, id: &str) -> Option<String> {
         .unwrap_or(true)
     {
         return Some(
-            "Shut down this Mac before installing the OS 9.3 upgrade.".to_string(),
+            "Shut down this Mac before installing the OS upgrade.".to_string(),
         );
     }
     if state
@@ -22,7 +22,7 @@ fn runtime_busy_reason(state: &AppState, id: &str) -> Option<String> {
         .unwrap_or(true)
     {
         return Some(
-            "Wait for startup to finish before installing the OS 9.3 upgrade.".to_string(),
+            "Wait for startup to finish before installing the OS upgrade.".to_string(),
         );
     }
     if state
@@ -32,7 +32,7 @@ fn runtime_busy_reason(state: &AppState, id: &str) -> Option<String> {
         .unwrap_or(true)
     {
         return Some(
-            "Wait for another disk operation on this Mac to finish before installing the OS 9.3 upgrade."
+            "Wait for another disk operation on this Mac to finish before installing the OS upgrade."
                 .to_string(),
         );
     }
@@ -43,7 +43,7 @@ fn runtime_busy_reason(state: &AppState, id: &str) -> Option<String> {
         .unwrap_or(true)
     {
         return Some(
-            "Wait for the snapshot operation on this Mac to finish before installing the OS 9.3 upgrade."
+            "Wait for the snapshot operation on this Mac to finish before installing the OS upgrade."
                 .to_string(),
         );
     }
@@ -67,7 +67,7 @@ pub(crate) fn get_upgrade_disc_status_for_impl(
     let vm_dir = vm::vm_dir_for(id);
     let bundle_res = match bundle_dir {
         Some(dir) => upgrade_disc::load_pinned_upgrade_disc_bundle(dir),
-        None => Err("No bundled SheepStation OS 9.3 Upgrade Disc was found in this build.".into()),
+        None => Err("No bundled SheepStation OS Upgrade Disc was found in this build.".into()),
     };
     Ok(upgrade_disc::evaluate_upgrade_disc_status(
         &profile,
@@ -77,6 +77,80 @@ pub(crate) fn get_upgrade_disc_status_for_impl(
         runtime_busy_reason,
         has_suspended,
     ))
+}
+
+/// The bundled disc, verified for one Mac, whose storage it holds.
+struct ReadyUpgrade {
+    profile: vm::VmProfile,
+    vm_dir: PathBuf,
+    storage_lock: vm::StorageLock,
+    verified: sheeppkg_v2::VerifiedUpgradeDisc,
+    package_ids: Vec<String>,
+    catalog_sha256: String,
+}
+
+fn ready_bundled_upgrade(
+    id: &str,
+    selected_package_ids: &[String],
+    bundle_dir: Option<&Path>,
+    has_suspended: bool,
+    sealed_dir: &Path,
+) -> Result<ReadyUpgrade, String> {
+    vm::require_plain_vm_id(id)?;
+    let vm_dir = vm::vm_dir_for(id);
+    let storage_lock = vm::lock_storage(id)?;
+    storage_lock
+        .owns_bundle(&vm_dir)
+        .map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
+    let profile = vm::get_profile(id)?;
+    package_install::recover_in_bundle(&profile, &vm_dir, &storage_lock)?;
+    let dir = bundle_dir
+        .ok_or_else(|| "No bundled SheepStation OS Upgrade Disc was found in this build.".to_string())?;
+    let loaded = upgrade_disc::load_pinned_upgrade_disc_bundle(dir)?;
+    upgrade_disc::require_upgrade_install_eligible(
+        &profile,
+        &vm_dir,
+        &loaded.catalog,
+        has_suspended,
+    )?;
+    let package_ids =
+        upgrade_disc::validate_selected_packages(&loaded.catalog, selected_package_ids)?;
+
+    let mut ctx = sheeppkg_v2::PackageAdmissionContext::default();
+    ctx.installed_versions =
+        installed_state::versions_of(&installed_state::installed_on_disk(&profile, &vm_dir)?)?;
+    let verified = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
+        &profile,
+        &vm_dir,
+        &loaded.media_path,
+        &loaded.catalog_bytes,
+        &loaded.pin.catalog_sha256,
+        &ctx,
+        sealed_dir,
+    )?;
+    let catalog_sha256 = loaded.pin.catalog_sha256;
+    Ok(ReadyUpgrade { profile, vm_dir, storage_lock, verified, package_ids, catalog_sha256 })
+}
+
+/// What the install would leave as it is, or why it would refuse, before the user commits to it.
+/// It settles an earlier interrupted install, and otherwise leaves the disk alone.
+pub(crate) fn preview_bundled_os93_upgrade_impl(
+    id: &str,
+    selected_package_ids: &[String],
+    bundle_dir: Option<&Path>,
+    has_suspended: bool,
+    sealed_dir: &Path,
+) -> Result<Vec<String>, String> {
+    let ready =
+        ready_bundled_upgrade(id, selected_package_ids, bundle_dir, has_suspended, sealed_dir)?;
+    let selected: Vec<&str> = ready.package_ids.iter().map(String::as_str).collect();
+    package_install::preview_verified_upgrade_disc(
+        &ready.profile,
+        &ready.vm_dir,
+        &ready.storage_lock,
+        &ready.verified,
+        Some(&selected),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -89,54 +163,31 @@ pub(crate) fn install_bundled_os93_upgrade_impl(
     has_suspended: bool,
     sealed_dir: &Path,
 ) -> Result<upgrade_disc::UpgradeInstallResult, String> {
-    vm::require_plain_vm_id(id)?;
-    let vm_dir = vm::vm_dir_for(id);
-    let storage_lock = vm::lock_storage(id)?;
-    storage_lock
-        .owns_bundle(&vm_dir)
-        .map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
-    let profile = vm::get_profile(id)?;
-    package_install::recover_in_bundle(&profile, &vm_dir, &storage_lock)?;
     if stage_guest_tools && !guest_tools_available {
         return Err("This SheepStation build does not include the Guest Tools disc.".into());
     }
-    upgrade_disc::require_upgrade_install_eligible(&profile, &vm_dir, has_suspended)?;
-    let dir = bundle_dir
-        .ok_or_else(|| "No bundled SheepStation OS 9.3 Upgrade Disc was found in this build.".to_string())?;
-    let loaded = upgrade_disc::load_pinned_upgrade_disc_bundle(dir)?;
-    let validated_ids =
-        upgrade_disc::validate_selected_packages(&loaded.catalog, &selected_package_ids)?;
-
-    let mut ctx = sheeppkg_v2::PackageAdmissionContext::default();
-    ctx.installed_versions = package_install::list_installed_versions(&vm_dir)?;
-    let verified = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
-        &profile,
-        &vm_dir,
-        &loaded.media_path,
-        &loaded.catalog_bytes,
-        &loaded.pin.catalog_sha256,
-        &ctx,
-        sealed_dir,
-    )?;
-
-    let selected_refs: Vec<&str> = validated_ids.iter().map(String::as_str).collect();
-    let receipts = package_install::install_verified_upgrade_disc(
-        &profile,
-        &vm_dir,
-        &storage_lock,
-        &verified,
-        Some(&selected_refs),
+    let ready =
+        ready_bundled_upgrade(id, &selected_package_ids, bundle_dir, has_suspended, sealed_dir)?;
+    let selected: Vec<&str> = ready.package_ids.iter().map(String::as_str).collect();
+    let outcome = package_install::install_verified_upgrade_disc(
+        &ready.profile,
+        &ready.vm_dir,
+        &ready.storage_lock,
+        &ready.verified,
+        Some(&selected),
         None,
     )?;
     if stage_guest_tools {
-        vm::set_stage_guest_tools_on_next_boot_with_lock(id, true, &storage_lock)?;
+        vm::set_stage_guest_tools_on_next_boot_with_lock(id, true, &ready.storage_lock)?;
     }
 
     Ok(upgrade_disc::UpgradeInstallResult {
         vm_id: id.to_string(),
-        new_os_version: verified.target_os_version.as_str().to_string(),
-        installed_packages: receipts.into_iter().map(|r| r.package_id).collect(),
-        catalog_sha256: loaded.pin.catalog_sha256,
+        new_os_version: ready.verified.target_os_version.to_string(),
+        startup_picture_installed: outcome.has_startup_picture(),
+        installed_packages: outcome.receipts.into_iter().map(|r| r.package_id).collect(),
+        notes: outcome.notes,
+        catalog_sha256: ready.catalog_sha256,
         guest_tools_staged: stage_guest_tools,
     })
 }
@@ -199,6 +250,42 @@ pub async fn get_upgrade_disc_status(
 }
 
 #[tauri::command]
+pub async fn preview_bundled_os93_upgrade(
+    id: String,
+    selected_package_ids: Vec<String>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Vec<String>, crate::error::CommandError> {
+    let _ = &state;
+    let resource_dir = app.path().resource_dir().ok();
+    let result = run_blocking_state(app, "Check OS Upgrade", move |s| {
+        vm::require_plain_vm_id(&id)?;
+        let _snapshot_guard = SnapshotOpGuard::acquire(s, &id)?;
+        let _stopped_guard = acquire_for_upgrade(s, &id)?;
+        let has_suspended = has_suspended_snapshot(&vm::vm_dir_for(&id))?;
+        preview_bundled_os93_upgrade_impl(
+            &id,
+            &selected_package_ids,
+            resolve_bundle_dir_from_resource(resource_dir.as_deref()).as_deref(),
+            has_suspended,
+            &staged_cache_dir().join("upgrade-disc-sealed"),
+        )
+    })
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+fn acquire_for_upgrade<'a>(state: &'a AppState, id: &str) -> Result<StoppedVmOpGuard<'a>, String> {
+    StoppedVmOpGuard::acquire(
+        state,
+        id,
+        "Shut down this Mac before installing the OS upgrade.",
+        "Wait for startup to finish before installing the OS upgrade.",
+        "Wait for the current disk operation on this Mac to finish before installing the OS upgrade.",
+    )
+}
+
+#[tauri::command]
 pub async fn install_bundled_os93_upgrade(
     id: String,
     selected_package_ids: Vec<String>,
@@ -212,13 +299,7 @@ pub async fn install_bundled_os93_upgrade(
     let result = run_blocking_state(app, "Install OS 9.3 Upgrade", move |s| {
         vm::require_plain_vm_id(&id)?;
         let _snapshot_guard = SnapshotOpGuard::acquire(s, &id)?;
-        let _stopped_guard = StoppedVmOpGuard::acquire(
-            s,
-            &id,
-            "Shut down this Mac before installing the OS 9.3 upgrade.",
-            "Wait for startup to finish before installing the OS 9.3 upgrade.",
-            "Wait for the current disk operation on this Mac to finish before installing the OS 9.3 upgrade.",
-        )?;
+        let _stopped_guard = acquire_for_upgrade(s, &id)?;
         let has_suspended = has_suspended_snapshot(&vm::vm_dir_for(&id))?;
         let bundle_dir = resolve_bundle_dir_from_resource(resource_dir.as_deref());
         let guest_tools_available = crate::commands::optical::load_guest_tools_bundle().is_ok();
@@ -279,7 +360,7 @@ pub async fn remove_upgrade_package(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hfsplus_pkg_fs::{test_support as hfs_test, HfsPlusFileSpec};
+    use crate::hfsplus_pkg_fs::{self, test_support as hfs_test, HfsPlusFileSpec};
     use crate::sheeppkg_v2::{
         self, FinderMetadata, PackageMediaDescriptor, PackagePayloadDescriptor, UpgradeDiscCatalog,
         UpgradeDiscEntry, UpgradeDiscGuestToolsHook, GUEST_TOOLS_V14_LOCK_COMMIT,
@@ -473,6 +554,28 @@ mod tests {
         dir.to_path_buf()
     }
 
+    /// The same test bundle, republished as another OS release.
+    fn republish(bundle: &Path, dir: &Path, target: &str, version: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(bundle.join(name)).unwrap()).unwrap()
+        };
+        let mut catalog = read(UPGRADE_DISC_CATALOG_FILENAME);
+        catalog["disc_version"] = version.into();
+        catalog["target_os_version"] = target.into();
+        catalog["packages"][0]["version"] = version.into();
+        let catalog = serde_json::to_vec_pretty(&catalog).unwrap();
+        let mut pin = read(UPGRADE_DISC_PIN_FILENAME);
+        pin["target_os_version"] = target.into();
+        pin["catalog_sha256"] = sheeppkg_v2::sha256_hex(&catalog).into();
+        let image = pin["image_filename"].as_str().unwrap().to_string();
+        std::fs::copy(bundle.join(&image), dir.join(&image)).unwrap();
+        std::fs::write(dir.join(UPGRADE_DISC_CATALOG_FILENAME), catalog).unwrap();
+        std::fs::write(dir.join(UPGRADE_DISC_PIN_FILENAME), serde_json::to_vec(&pin).unwrap())
+            .unwrap();
+        dir.to_path_buf()
+    }
+
     #[test]
     fn guards_selective_install_badge_preservation_and_removal_work_cross_platform() {
         let root = sheepstation_core::test_support::TempDir::new("ss-cmd-upgrade-disc");
@@ -602,6 +705,20 @@ mod tests {
             )
             .is_err());
 
+            // The preview says what the install will leave out, and changes nothing.
+            let preview = |ids: &[&str], disc: &Path, suspended: bool| {
+                let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+                preview_bundled_os93_upgrade_impl(id, &ids, Some(disc), suspended, &sealed_dir)
+            };
+            let both = [SHEEPSTATION_OS_PACKAGE_ID, "org.sheepstation.sample-tool"];
+            let disk_before = std::fs::read(&sys_disk).unwrap();
+            assert_eq!(preview(&both, &bundle_dir, false), Ok(vec![]));
+            assert!(preview(&both, &bundle_dir, true).unwrap_err().contains("Resume"));
+            assert!(preview(&both[1..], &bundle_dir, false).is_err(), "the OS is not selected");
+            assert!(std::fs::read(&sys_disk).unwrap() == disk_before);
+            assert!(package_install::load_journal(&vm_dir).unwrap().is_none());
+            assert!(package_install::list_installed_versions(&vm_dir).unwrap().is_empty());
+
             // 2. Selective install: OS 9.3 + SampleTool + stage_guest_tools=true.
             let res = install_bundled_os93_upgrade_impl(
                 id,
@@ -616,9 +733,11 @@ mod tests {
                 &sealed_dir,
             )
             .unwrap();
-            assert_eq!(res.new_os_version, "9.3");
+            assert_eq!(res.new_os_version, "9.3 Beta 1");
             assert!(res.guest_tools_staged);
+            assert!(res.startup_picture_installed);
             assert_eq!(res.installed_packages.len(), 2);
+            assert!(preview(&both, &bundle_dir, false).unwrap_err().contains("already has"));
 
             let after_profile = vm::get_profile(id).unwrap();
             assert_eq!(after_profile.os_version.as_deref(), Some("Mac OS 9.2.2"));
@@ -636,6 +755,13 @@ mod tests {
             )
             .is_err());
 
+            // The next release is offered, although this Mac is already upgraded.
+            let disc_94 = republish(&bundle_dir, &root.path().join("bundle-9.4"), "9.4", "9.4.0");
+            let offer =
+                get_upgrade_disc_status_for_impl(id, Some(&disc_94), true, None, false).unwrap();
+            assert!(offer.already_upgraded && offer.eligible, "{:?}", offer.ineligible_reason);
+            assert_eq!(offer.target_os_version.as_deref(), Some("9.4"));
+
             // 3. Status preserves OS 9.3 badge + receipts across running, suspended, Faithful, and missing bundle.
             for (busy, susp, bundle_opt) in [
                 (Some("running"), false, Some(bundle_dir.as_path())),
@@ -644,7 +770,7 @@ mod tests {
             ] {
                 let st =
                     get_upgrade_disc_status_for_impl(id, bundle_opt, true, busy, susp).unwrap();
-                assert_eq!(st.current_os_version, "9.3");
+                assert_eq!(st.current_os_version, "9.3 Beta 1");
                 assert!(st.already_upgraded);
                 assert!(st.guest_tools_staged_on_next_boot);
                 assert!(!st.eligible);
@@ -662,7 +788,7 @@ mod tests {
             vm::save_test_manifest(&[make_profile(id, &sys_disk, None, false)]).unwrap();
             let st_faithful =
                 get_upgrade_disc_status_for_impl(id, Some(&bundle_dir), true, None, false).unwrap();
-            assert_eq!(st_faithful.current_os_version, "9.3");
+            assert_eq!(st_faithful.current_os_version, "9.3 Beta 1");
             assert!(st_faithful.already_upgraded);
             assert!(!st_faithful.eligible);
 
@@ -677,7 +803,7 @@ mod tests {
                 false,
             )
             .unwrap_err()
-            .contains("Clone & Upgrade"));
+            .contains("restore a disk backup made before the upgrade"));
             let after_remove = remove_upgrade_package_impl(
                 id,
                 "org.sheepstation.sample-tool",
@@ -686,7 +812,7 @@ mod tests {
                 false,
             )
             .unwrap();
-            assert_eq!(after_remove.current_os_version, "9.3");
+            assert_eq!(after_remove.current_os_version, "9.3 Beta 1");
             assert!(after_remove.already_upgraded);
             assert!(after_remove
                 .packages
@@ -696,6 +822,129 @@ mod tests {
                 .packages
                 .iter()
                 .any(|p| p.package_id == "org.sheepstation.sample-tool" && p.installed));
+
+            // 5. Beta 1 -> 9.4, past 9.3. After that the Beta 1 disc is refused.
+            let install = |disc: &Path| {
+                install_bundled_os93_upgrade_impl(
+                    id,
+                    vec![SHEEPSTATION_OS_PACKAGE_ID.into(), "org.sheepstation.sample-tool".into()],
+                    false,
+                    Some(disc),
+                    true,
+                    false,
+                    &sealed_dir,
+                )
+            };
+            // The user's own startup picture stays, and both the preview and the result say so.
+            let splash = "/System Folder/StartupScreen";
+            let now = sheeppkg_v2::inspect_offline_payload_file(&sys_disk, splash).unwrap();
+            hfsplus_pkg_fs::remove_file(
+                &sys_disk,
+                &hfsplus_pkg_fs::HfsPlusExpectedRemoval {
+                    install_path: splash.into(),
+                    expected_data_sha256: sheeppkg_v2::sha256_hex(&now.data_fork),
+                    expected_resource_sha256: sheeppkg_v2::sha256_hex(&now.resource_fork),
+                    expected_file_type: now.file_type,
+                    expected_file_creator: now.creator,
+                    expected_fd_flags: now.fd_flags,
+                },
+            )
+            .unwrap();
+            hfsplus_pkg_fs::install_file(
+                &sys_disk,
+                &HfsPlusFileSpec {
+                    install_path: splash,
+                    data_fork: b"",
+                    resource_fork: b"my own picture",
+                    file_type: *b"PICT",
+                    file_creator: *b"ttxt",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+            let expected = preview(&both, &disc_94, false).unwrap();
+            assert_eq!(expected.len(), 1, "{expected:?}");
+            assert!(expected[0].contains("StartupScreen"), "{expected:?}");
+            let upgraded = install(&disc_94).unwrap();
+            assert_eq!(upgraded.new_os_version, "9.4");
+            assert_eq!(upgraded.notes, expected);
+            assert!(!upgraded.startup_picture_installed);
+            assert!(install(&bundle_dir).unwrap_err().contains("has the older 9.3 Beta 1"));
+        });
+    }
+
+    /// The upgrade was interrupted, and the user then restores a snapshot from before it. The
+    /// snapshot's disk replaces the one the install journal describes, under the same name.
+    #[test]
+    fn snapshot_restore_settles_an_interrupted_upgrade_before_it_swaps_the_disk() {
+        let root = sheepstation_core::test_support::TempDir::new("ss-cmd-upgrade-snapshot");
+        vm::test_with_library_root(root.path(), || {
+            let bundle_dir = build_pinned_test_bundle(&root.path().join("bundle"));
+            let id = "snapshot-upgrade-mac";
+            let vm_dir = vm::vm_dir_for(id);
+            std::fs::create_dir_all(&vm_dir).unwrap();
+            let disk = vm_dir.join("system.dsk");
+            hfs_test::write_synthetic_hfsplus_system_image_sized(&disk, 1024);
+            let profile = make_profile(id, &disk, Some("enhanced"), false);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+
+            let snapshot = snapshots::snapshots_root(&vm_dir).join("snap-1-before-upgrade");
+            std::fs::create_dir_all(snapshot.join("disks")).unwrap();
+            std::fs::copy(&disk, snapshot.join("disks/ata0.img")).unwrap();
+            let fixture = sheepstation_core::test_support::repo_root()
+                .join("SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+            let mut manifest =
+                snapshots::parse_manifest_json(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+            manifest.disks = vec![snapshots::SnapshotDisk {
+                role: "ata0".into(),
+                path: "disks/ata0.img".into(),
+                size_bytes: std::fs::metadata(&disk).unwrap().len(),
+                sha256: String::new(),
+                read_only: false,
+                mounted: true,
+            }];
+            std::fs::write(
+                snapshot.join(snapshots::MANIFEST_FILENAME),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+
+            let status = || {
+                let st =
+                    get_upgrade_disc_status_for_impl(id, Some(&bundle_dir), true, None, false)
+                        .unwrap();
+                (st.current_os_version, st.eligible)
+            };
+            let start_check = || {
+                let lease = vm::lock_storage(id).unwrap();
+                package_install::recover_before_start(id, &lease)
+            };
+
+            package_install::set_install_fault(Some("commit-rename"));
+            let interrupted = install_bundled_os93_upgrade_impl(
+                id,
+                vec![SHEEPSTATION_OS_PACKAGE_ID.into()],
+                false,
+                Some(&bundle_dir),
+                true,
+                false,
+                &root.path().join("sealed"),
+            );
+            package_install::set_install_fault(None);
+            assert!(interrupted.unwrap_err().contains("commit-rename"));
+
+            let swapped = crate::commands::snapshots::swap_in_snapshot_disks(
+                id, &profile, &vm_dir, &snapshot, true,
+            )
+            .unwrap();
+            assert!(swapped.is_some());
+            start_check().unwrap();
+            assert_eq!(status(), ("9.2.2".to_string(), true));
+
+            // The Mac did not confirm the restore, so its own disk comes back, upgrade finished.
+            drop(swapped);
+            start_check().unwrap();
+            assert_eq!(status(), ("9.3 Beta 1".to_string(), false));
         });
     }
 }

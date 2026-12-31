@@ -64,7 +64,7 @@ check a new Software Center build and volume icon.
 ## Trust Boundary & Security
 
 - **Mac guest scope:** All Mac OS 9 software shares access to `FE67` v3; treat Mac OS 9 and UnClassic workspaces as single-user disposable environments without secrets.
-- **Network firewall ([egress](../../SheepShaver/tools/unclassic/applications/egress/)):** QEMU runs behind a host-side user-mode egress proxy blocking loopback, RFC1918/link-local, metadata endpoints, and raw DNS tunneling.
+- **Network firewall ([egress](../../SheepShaver/tools/unclassic/applications/egress/)):** QEMU runs behind a host-side user-mode egress proxy blocking loopback, RFC1918/link-local and metadata endpoints. Lookups through the gateway are filtered for private addresses. Port 53 on any public address is allowed like other ports, so this does not stop DNS tunneling.
 - **Flatpak sandboxing:** `uc-pkgd` applies mandatory overrides (`--nofilesystem=host`, `--nofilesystem=home`, `--nosocket=x11`, `--nosocket=session-bus`, `--nosocket=system-bus`, etc.) at install time and startup.
 - **Clipboard gating:** `uc-supervisor` drops unsolicited RFB `ServerCutText` / `ClientCutText` unless explicitly armed by user Copy/Paste under the active focus grant.
 - **Snapshots:** Suspend and snapshot capture/restore are disabled while UnClassic is enabled on a Mac.

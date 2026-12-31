@@ -77,7 +77,7 @@ import type { UpgradeDiscStatus, VmProfile } from "../shared/ipc-types.ts";
 import { renderMachineCapabilityControl } from "../settings/machine-capability.ts";
 import { store } from "../state/app-store.ts";
 import { renderWizardStep } from "../wizard/wizard-view.ts";
-import { handleLibraryAction } from "./library-actions.ts";
+import { handleLibraryAction, runningPoller } from "./library-actions.ts";
 import { renderDetailPane, renderVmRow } from "./library-view.ts";
 import {
   clearUpgradeDiscStatusCache,
@@ -115,7 +115,7 @@ function makeStatus(over: Partial<UpgradeDiscStatus> = {}): UpgradeDiscStatus {
     unavailableReason: null,
     discId: "org.sheepstation.upgrade-disc",
     discVersion: "9.3.0-beta.1",
-    targetOsVersion: "9.3",
+    targetOsVersion: "9.3 Beta 1",
     catalogSha256: "a".repeat(64),
     currentOsVersion: "9.2.2",
     alreadyUpgraded: false,
@@ -156,6 +156,7 @@ function makeStatus(over: Partial<UpgradeDiscStatus> = {}): UpgradeDiscStatus {
 interface FakeEl {
   tagName: string;
   id: string;
+  innerHTML: string;
   checked: boolean;
   disabled: boolean;
   dataset: Record<string, string>;
@@ -169,6 +170,7 @@ function makeFakeEl(tagName: string, attrs: Partial<FakeEl> = {}): FakeEl {
   const el: FakeEl = {
     tagName,
     id: attrs.id ?? "",
+    innerHTML: "",
     checked: attrs.checked ?? false,
     disabled: attrs.disabled ?? false,
     dataset: attrs.dataset ?? {},
@@ -178,6 +180,7 @@ function makeFakeEl(tagName: string, attrs: Partial<FakeEl> = {}): FakeEl {
       this.listeners[ev].push(fn);
     },
     click() {
+      if (this.disabled) return;
       for (const fn of this.listeners.click ?? []) fn({});
     },
     change(checked) {
@@ -218,8 +221,88 @@ function parseFakeWizardDom(html: string): {
     if (id) elements.set(`#${id}`, el);
     if (pkg) packages.push(el);
   }
+  const plan = html.match(/data-upgrade-plan[^>]*>([\s\S]*?)<\/div>/);
+  if (plan) {
+    const el = makeFakeEl("DIV");
+    el.innerHTML = plan[1];
+    elements.set("[data-upgrade-plan]", el);
+  }
   return { elements, packages, cancels };
 }
+
+const mountWizard = (
+  drive: (dom: {
+    html: () => string;
+    plan: () => string;
+    installEnabled: () => boolean;
+    click: (selector: string) => void;
+    clickCancel: () => void;
+    changeCheckbox: (selector: string, checked: boolean) => void;
+  }) => Promise<void> | void,
+) => {
+  openModalMock.mockImplementationOnce(async (opts: {
+    id: string;
+    panelClass?: string;
+    cancelValue: string;
+    busy: () => unknown;
+    wire: (shell: unknown) => unknown;
+  }) => {
+    expect(opts.id).toBe("install-os93-upgrade-modal");
+    expect(opts.panelClass).toContain("upgrade-wizard-panel");
+    let parsed = parseFakeWizardDom("");
+    const root = {
+      _html: "",
+      set innerHTML(val: string) {
+        this._html = val;
+        parsed = parseFakeWizardDom(val);
+      },
+      get innerHTML() {
+        return this._html;
+      },
+      querySelector<E>(selector: string): E | null {
+        if (selector === ".upgrade-wizard__readme") return null;
+        return (parsed.elements.get(selector) ?? null) as unknown as E | null;
+      },
+      querySelectorAll<E>(selector: string): E[] {
+        if (selector === '[data-modal="cancel"]') return parsed.cancels as unknown as E[];
+        if (selector === "input[data-upgrade-package]") return parsed.packages as unknown as E[];
+        return [];
+      },
+    };
+    let resolved: string | null = null;
+    let onResolve: (v: string) => void = () => {};
+    const donePromise = new Promise<string>((r) => { onResolve = r; });
+    const shell = {
+      query: (sel: string) => (sel === "[data-upgrade-wizard]" ? root : null),
+      queryAll: () => [],
+      resolveWith: (val: string) => {
+        resolved = val;
+        onResolve(val);
+      },
+      cancel: () => {
+        if (opts.busy()) return;
+        resolved = opts.cancelValue;
+        onResolve(opts.cancelValue);
+      },
+      isBlocked: () => Boolean(opts.busy()),
+      focus: () => {},
+    };
+    opts.wire(shell);
+    await drive({
+      html: () => root.innerHTML,
+      plan: () => parsed.elements.get("[data-upgrade-plan]")?.innerHTML ?? "",
+      installEnabled: () => parsed.elements.get('[data-modal="upgrade-install"]')?.disabled === false,
+      click: (sel: string) => parsed.elements.get(sel)?.click(),
+      clickCancel: () => parsed.cancels[0]?.click(),
+      changeCheckbox: (sel: string, checked: boolean) => {
+        const el = parsed.elements.get(sel);
+        if (!el) throw new Error(`Missing checkbox ${sel}`);
+        el.change(checked);
+      },
+    });
+    return resolved ?? donePromise;
+  });
+};
 
 describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
   beforeEach(() => {
@@ -314,7 +397,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.upgradeDiscStatusByVm.set(
       spareUpgraded.id,
       makeStatus({
-        currentOsVersion: "9.3",
+        currentOsVersion: "9.3 Beta 1",
         alreadyUpgraded: true,
         eligible: false,
         guestToolsStagedOnNextBoot: true,
@@ -336,7 +419,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(detailHtml).toContain("data-guest-tools-staged-note");
     expect(detailHtml).toContain('data-action="remove-upgrade-package"');
     expect(detailHtml).toContain('data-package-id="org.sheepstation.sheepbatchimage"');
-    expect(detailHtml).toContain("In-place OS downgrade is disabled");
+    expect(detailHtml).toContain("restore a disk backup made before the upgrade");
     expect(detailHtml).not.toContain('data-action="install-os93-upgrade"');
   });
 
@@ -346,6 +429,72 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(detailHtml).toContain("data-os93-upgrade-offer");
     expect(detailHtml).toContain('data-action="install-os93-upgrade"');
     expect(detailHtml).toContain("Install OS 9.3 Beta 1 Upgrade");
+  });
+
+  it("offers the next release on a Mac that is already upgraded, and names the real versions", () => {
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({
+      currentOsVersion: "9.3 Beta 1",
+      targetOsVersion: "9.4",
+      alreadyUpgraded: true,
+      eligible: true,
+    }));
+    expect(renderVmRow(makeMac())).toContain(">OS 9.3 Beta 1</span>");
+    const detail = renderDetailPane();
+    expect(detail).toContain("SheepStation OS 9.3 Beta 1 is installed on this Mac.");
+    expect(detail).toContain("Install OS 9.4 Upgrade…");
+
+    store.runningVmIds = new Set(["mac-922"]);
+    const running = renderDetailPane();
+    expect(running).toContain("data-os93-running-upgrade-hint");
+    expect(running).toContain("OS 9.4 Upgrade Ready");
+
+    const status = store.upgradeDiscStatusByVm.get("mac-922")!;
+    for (const step of ["welcome", "readme", "select", "progress", "done"] as const) {
+      const html = renderUpgradeWizardStep({
+        vm: makeMac(),
+        status: { ...status, packages: [], readMeText: null },
+        step,
+        selectedPackageIds: new Set(),
+        stageGuestTools: false,
+        installError: null,
+        installResult: null,
+      });
+      expect(html.replaceAll("9.3 Beta 1", "")).not.toContain("9.3");
+      if (step !== "select") expect(html).toContain("OS 9.4");
+    }
+  });
+
+  it("keeps installed apps selected, and says which version is there", () => {
+    const [os, app] = makeStatus().packages;
+    const optional = { ...app, defaultSelected: false, version: "1.1.0" };
+    const select = (pkg: typeof app) => {
+      const status = makeStatus({ alreadyUpgraded: true, packages: [os, pkg] });
+      const selected = defaultSelectedPackageIds(status);
+      return { selected, html: renderUpgradeWizardStep({
+        vm: makeMac(), status, step: "select", selectedPackageIds: new Set(selected),
+        stageGuestTools: false, installError: null, installResult: null,
+      }) };
+    };
+    expect(select(optional).selected).toEqual([os.packageId]);
+    const older = select({ ...optional, installed: true, installedVersion: "1.0.0" });
+    expect(older.selected).toEqual([os.packageId, app.packageId]);
+    expect(older.html).toContain("v1.1.0 (v1.0.0 is installed)");
+    const same = select({ ...optional, installed: true, installedVersion: "1.1.0" });
+    expect(same.html).toContain("v1.1.0 (already installed)");
+  });
+
+  it("says so when it cannot tell which version is on the disk", () => {
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({
+      currentOsVersion: "unknown",
+      eligible: false,
+      ineligibleReason: "SheepStation could not read this Mac's disk <reason>.",
+      packages: [],
+    }));
+    expect(renderVmRow(makeMac())).not.toContain("vm-row__badge--os93");
+    const detail = renderDetailPane();
+    expect(detail).toContain("data-os-version-unknown");
+    expect(detail).toContain("disk &lt;reason&gt;.");
+    expect(detail).not.toContain('data-action="install-os93-upgrade"');
   });
 
   it("renders all 5 wizard steps with default selections (OS 9.3 Core + SheepBatchImage checked, Guest Tools unchecked)", () => {
@@ -453,90 +602,22 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     const vm = makeMac();
     const status = makeStatus();
 
-    const mountWizard = (
-      drive: (dom: {
-        html: () => string;
-        click: (selector: string) => void;
-        clickCancel: () => void;
-        changeCheckbox: (selector: string, checked: boolean) => void;
-      }) => Promise<void> | void,
-    ) => {
-      openModalMock.mockImplementationOnce(async (opts: {
-        id: string;
-        panelClass?: string;
-        cancelValue: string;
-        busy: () => unknown;
-        wire: (shell: unknown) => unknown;
-      }) => {
-        expect(opts.id).toBe("install-os93-upgrade-modal");
-        expect(opts.panelClass).toContain("upgrade-wizard-panel");
-        let parsed = parseFakeWizardDom("");
-        const root = {
-          _html: "",
-          set innerHTML(val: string) {
-            this._html = val;
-            parsed = parseFakeWizardDom(val);
-          },
-          get innerHTML() {
-            return this._html;
-          },
-          querySelector<E>(selector: string): E | null {
-            if (selector === ".upgrade-wizard__readme") return null;
-            return (parsed.elements.get(selector) ?? null) as unknown as E | null;
-          },
-          querySelectorAll<E>(selector: string): E[] {
-            if (selector === '[data-modal="cancel"]') return parsed.cancels as unknown as E[];
-            if (selector === "input[data-upgrade-package]") return parsed.packages as unknown as E[];
-            return [];
-          },
-        };
-        let resolved: string | null = null;
-        let onResolve: (v: string) => void = () => {};
-        const donePromise = new Promise<string>((r) => { onResolve = r; });
-        const shell = {
-          query: (sel: string) => (sel === "[data-upgrade-wizard]" ? root : null),
-          queryAll: () => [],
-          resolveWith: (val: string) => {
-            resolved = val;
-            onResolve(val);
-          },
-          cancel: () => {
-            if (opts.busy()) return;
-            resolved = opts.cancelValue;
-            onResolve(opts.cancelValue);
-          },
-          isBlocked: () => Boolean(opts.busy()),
-          focus: () => {},
-        };
-        opts.wire(shell);
-        await drive({
-          html: () => root.innerHTML,
-          click: (sel: string) => parsed.elements.get(sel)?.click(),
-          clickCancel: () => parsed.cancels[0]?.click(),
-          changeCheckbox: (sel: string, checked: boolean) => {
-            const el = parsed.elements.get(sel);
-            if (!el) throw new Error(`Missing checkbox ${sel}`);
-            el.change(checked);
-          },
-        });
-        return resolved ?? donePromise;
-      });
-    };
-
     // 1. Happy path: welcome -> readme -> select (toggle guest tools) -> install -> done -> start
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "install_bundled_os93_upgrade") {
         expect(store.storageBusy).not.toBeNull();
         return {
           vmId: "mac-922",
-          newOsVersion: "9.3",
+          newOsVersion: "9.3 Beta 1",
           installedPackages: ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"],
+          notes: ["“StartupScreen” in “System Folder” stays as it is <because>."],
+          startupPictureInstalled: false,
           catalogSha256: "a".repeat(64),
           guestToolsStaged: true,
         };
       }
       if (cmd === "get_upgrade_disc_status") {
-        return makeStatus({ currentOsVersion: "9.3", alreadyUpgraded: true, eligible: false, guestToolsStagedOnNextBoot: true });
+        return makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true, eligible: false, guestToolsStagedOnNextBoot: true });
       }
       return [];
     });
@@ -548,6 +629,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       dom.click('[data-modal="upgrade-next"]');
       expect(dom.html()).toContain('data-upgrade-step="select"');
       dom.changeCheckbox("#upgrade-stage-guest-tools", true);
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
       dom.click('[data-modal="upgrade-install"]');
       await vi.waitFor(() => {
         expect(dom.html()).toContain('data-upgrade-step="done"');
@@ -556,6 +638,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       expect(dom.html()).toContain("OS 9.3 Core");
       expect(dom.html()).toContain("SheepBatchImage (Native Rust)");
       expect(dom.html()).toContain("Guest Tools 16");
+      expect(dom.html()).toContain("“StartupScreen” in “System Folder” stays as it is &lt;because&gt;.");
       dom.click('[data-modal="upgrade-start"]');
     });
 
@@ -569,17 +652,20 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(emitMock).toHaveBeenCalledWith("vm-updated", { id: "mac-922" });
 
     // 2. Failure path: displays .modal-panel__error, clears storageBusy, allows Back -> Cancel
-    invokeMock.mockImplementationOnce(async () => {
-      throw new Error("Disk busy during upgrade");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "install_bundled_os93_upgrade") throw new Error("Disk busy during upgrade");
+      return [];
     });
     mountWizard(async (dom) => {
       dom.click('[data-modal="upgrade-next"]');
       dom.click('[data-modal="upgrade-next"]');
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
       dom.click('[data-modal="upgrade-install"]');
       await vi.waitFor(() => {
         expect(dom.html()).toContain("modal-panel__error");
       });
       expect(dom.html()).toContain("Disk busy during upgrade");
+      expect(dom.html()).toContain("the installation may still complete");
       expect(store.storageBusy).toBeNull();
       dom.click('[data-modal="upgrade-back"]');
       expect(dom.html()).toContain('data-upgrade-step="select"');
@@ -590,9 +676,96 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(failOutcome).toBe("cancelled");
   });
 
+  it("shows what stays as it is before Install, and again when the selection changes", async () => {
+    const both = ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"];
+    const answers: Array<(notes: string[] | Error) => void> = [];
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "preview_bundled_os93_upgrade"
+        ? new Promise((resolve, reject) => {
+          answers.push((result) => (result instanceof Error ? reject(result) : resolve(result)));
+        })
+        : Promise.resolve([]));
+    const asked = () =>
+      invokeMock.mock.calls
+        .filter(([cmd]) => cmd === "preview_bundled_os93_upgrade")
+        .map(([, args]) => (args as { selectedPackageIds: string[] }).selectedPackageIds);
+    const batch = "#upgrade-pkg-org-sheepstation-sheepbatchimage";
+
+    mountWizard(async (dom) => {
+      dom.click('[data-modal="upgrade-next"]');
+      expect(asked()).toEqual([]);
+      dom.click('[data-modal="upgrade-next"]');
+      expect(dom.plan()).toContain("Checking the disk of My Power Mac");
+      expect(dom.installEnabled()).toBe(false);
+      dom.click('[data-modal="upgrade-install"]');
+      expect(dom.html()).toContain('data-upgrade-step="select"');
+
+      // A change during a check waits for it, and the outdated answer is never shown.
+      dom.changeCheckbox(batch, false);
+      dom.changeCheckbox(batch, true);
+      dom.changeCheckbox(batch, false);
+      expect(asked()).toEqual([both]);
+      answers[0](["Outdated."]);
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      expect(dom.plan()).toContain("Checking");
+      expect(asked()).toEqual([both, both.slice(0, 1)]);
+      answers[1](["“StartupScreen” in “System Folder” stays as it is <because>."]);
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
+      expect(dom.plan()).not.toContain("Outdated.");
+      expect(dom.plan()).toContain("“StartupScreen” in “System Folder” stays as it is &lt;because&gt;.");
+      expect(dom.plan()).toContain("installs only once");
+      expect(dom.plan()).toContain("Put a missing folder back.");
+      expect(dom.plan()).not.toContain("—");
+
+      // A refusal says why and keeps Install off.
+      dom.changeCheckbox(batch, true);
+      expect(dom.installEnabled()).toBe(false);
+      await vi.waitFor(() => expect(answers).toHaveLength(3));
+      answers[2](new Error("It needs <Paint> 2.0.0 or later."));
+      await vi.waitFor(() => expect(dom.plan()).toContain('role="alert"'));
+      expect(dom.plan()).toContain("It needs &lt;Paint&gt; 2.0.0 or later.");
+      expect(dom.installEnabled()).toBe(false);
+
+      // Back and Continue checks again.
+      dom.click('[data-modal="upgrade-back"]');
+      dom.click('[data-modal="upgrade-next"]');
+      await vi.waitFor(() => expect(answers).toHaveLength(4));
+      answers[3]([]);
+      await vi.waitFor(() => expect(dom.installEnabled()).toBe(true));
+      expect(dom.plan()).toContain("Everything you select can be installed.");
+      dom.clickCancel();
+    });
+    expect(await showUpgradeWizardModal(makeMac(), makeStatus())).toBe("cancelled");
+    expect(invokeMock).not.toHaveBeenCalledWith("install_bundled_os93_upgrade", expect.anything());
+  });
+
+  it("promises the new startup picture only when it was installed", () => {
+    const done = (startupPictureInstalled: boolean) =>
+      renderUpgradeWizardStep({
+        vm: makeMac(),
+        status: makeStatus(),
+        step: "done",
+        selectedPackageIds: new Set(["org.sheepstation.os"]),
+        stageGuestTools: false,
+        installError: null,
+        installResult: {
+          vmId: "mac-922",
+          newOsVersion: "9.3 Beta 1",
+          installedPackages: ["org.sheepstation.os"],
+          notes: [],
+          startupPictureInstalled,
+          catalogSha256: "a".repeat(64),
+          guestToolsStaged: false,
+        },
+      });
+    expect(done(true)).toContain("to see the SheepStation OS 9.3 Beta 1 boot splash screen");
+    expect(done(false)).not.toContain("boot splash screen");
+    expect(done(false)).toContain("It keeps the startup picture it had.");
+  });
+
   it("handles remove-upgrade-package action with forward-only confirmation", async () => {
     const statusAfterRemove = makeStatus({
-      currentOsVersion: "9.3",
+      currentOsVersion: "9.3 Beta 1",
       alreadyUpgraded: true,
       eligible: false,
       packages: [
@@ -609,7 +782,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       ],
     });
     store.upgradeDiscStatusByVm.set("mac-922", makeStatus({
-      currentOsVersion: "9.3",
+      currentOsVersion: "9.3 Beta 1",
       alreadyUpgraded: true,
       eligible: false,
       packages: makeStatus().packages.map((p) => ({ ...p, installed: true, installedVersion: p.version })),
@@ -677,5 +850,138 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
 
     store.isInspectorWindow = false;
     store.currentView = "library";
+  });
+
+  it("shows OS 9.3 Beta 1 Upgrade Ready hint while running when only running blocks eligibility", () => {
+    store.runningVmIds = new Set(["mac-922"]);
+    store.upgradeDiscStatusByVm.set(
+      "mac-922",
+      makeStatus({
+        eligible: false,
+        ineligibleReason: "Shut down this Mac before installing the OS upgrade.",
+      }),
+    );
+
+    const runningHtml = renderDetailPane();
+    expect(runningHtml).toContain("data-os93-running-upgrade-hint");
+    expect(runningHtml).toContain("OS 9.3 Beta 1 Upgrade Ready");
+    expect(runningHtml).toContain("Shut down this Mac");
+    const calloutMatch = runningHtml.match(/<div[^>]*data-os93-running-upgrade-hint[\s\S]*?<\/div>/);
+    expect(calloutMatch).not.toBeNull();
+    expect(calloutMatch![0]).not.toContain("—");
+
+    // Cached eligible:true from right before start should also show the running hint.
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ eligible: true, ineligibleReason: null }));
+    expect(renderDetailPane()).toContain("data-os93-running-upgrade-hint");
+  });
+
+  it("hides OS 9.3 running upgrade hint for ineligible Macs and other blockers", () => {
+    store.runningVmIds = new Set(["mac-922"]);
+    const runningStatus = makeStatus({
+      eligible: false,
+      ineligibleReason: "Shut down this Mac before installing the OS upgrade.",
+    });
+
+    // Already upgraded
+    store.upgradeDiscStatusByVm.set(
+      "mac-922",
+      makeStatus({
+        alreadyUpgraded: true,
+        eligible: false,
+        ineligibleReason: "This Mac already has SheepStation OS 9.3 Beta 1, the version on this app's Upgrade Disc.",
+      }),
+    );
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Faithful capability
+    store.vms = [makeMac({ machine_capability: null })];
+    store.upgradeDiscStatusByVm.set("mac-922", runningStatus);
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Disposable Spare Mac
+    store.vms = [makeMac({ disposable: true })];
+    store.upgradeDiscStatusByVm.set("mac-922", runningStatus);
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Still installing
+    store.vms = [makeMac({ newworld_boot_role: "installer" })];
+    store.upgradeDiscStatusByVm.set("mac-922", runningStatus);
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+
+    // Unrelated blocker (e.g., policy marker / unsettled NVRAM)
+    store.vms = [makeMac()];
+    store.upgradeDiscStatusByVm.set(
+      "mac-922",
+      makeStatus({
+        eligible: false,
+        ineligibleReason: "NVRAM changes are pending from the last run.",
+      }),
+    );
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+  });
+
+  it("refreshes upgrade disc status when runningPoller sees start and stop transitions", async () => {
+    const runningStatus = makeStatus({
+      eligible: false,
+      ineligibleReason: "Shut down this Mac before installing the OS upgrade.",
+    });
+    const stoppedStatus = makeStatus({ eligible: true, ineligibleReason: null });
+    let backendRunning: string[] = ["mac-922", "mac-other"];
+    let nextStatus = runningStatus;
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_running_vms") return backendRunning;
+      if (cmd === "get_vm_launch_times") return {};
+      if (cmd === "get_upgrade_disc_status") return nextStatus;
+      if (cmd === "list_vms") return [makeMac()];
+      if (cmd === "library_load_error") return null;
+      return [];
+    });
+
+    // Stopped -> running transition
+    await runningPoller.poll();
+    await vi.waitFor(() => {
+      expect(store.upgradeDiscStatusByVm.get("mac-922")).toEqual(runningStatus);
+    });
+    const callsForMacAfterStart = invokeMock.mock.calls.filter(
+      ([c, args]) => c === "get_upgrade_disc_status" && (args as { id?: string })?.id === "mac-922",
+    ).length;
+    expect(callsForMacAfterStart).toBe(1);
+
+    // Running -> stopped transition while another Mac stays running (loadVms does not run)
+    backendRunning = ["mac-other"];
+    nextStatus = stoppedStatus;
+    await runningPoller.poll();
+    await vi.waitFor(() => {
+      expect(store.upgradeDiscStatusByVm.get("mac-922")).toEqual(stoppedStatus);
+    });
+    const callsForMacAfterStop = invokeMock.mock.calls.filter(
+      ([c, args]) => c === "get_upgrade_disc_status" && (args as { id?: string })?.id === "mac-922",
+    ).length;
+    expect(callsForMacAfterStop).toBe(2);
+  });
+
+  it("explains on Step 2 that OS 9.3 starts from a 9.2.2 installer or system disk", () => {
+    store.wizardStep = 2;
+    store.wizardState.machineTarget = "newworld";
+    store.wizardState.machineCapability = "enhanced";
+    store.wizardState.targetDiskMode = "create";
+    const createHtml = renderWizardStep();
+    expect(createHtml).toContain("data-os93-installer-note");
+    expect(createHtml).toContain("no separate OS 9.3 install disc");
+    expect(createHtml).toContain("OS 9.3 Beta 1 Upgrade");
+    expect(createHtml).not.toContain("—");
+
+    store.wizardState.targetDiskMode = "existing";
+    const existingHtml = renderWizardStep();
+    expect(existingHtml).toContain("data-os93-installer-note");
+    expect(existingHtml).toContain("no separate OS 9.3 install disc");
+    expect(existingHtml).toContain("Import an existing Mac OS 9.2.2 system disk");
+    expect(existingHtml).not.toContain("—");
+
+    store.wizardState.machineCapability = "faithful";
+    store.wizardState.targetDiskMode = "create";
+    const faithfulHtml = renderWizardStep();
+    expect(faithfulHtml).not.toContain("data-os93-installer-note");
   });
 });

@@ -16,6 +16,11 @@ census cannot establish runtime coverage for callbacks or plug-ins.
 Build new apps as a small Classic UI plus contained modules (§2.0). Test recovery
 on a single CPU. SMP and native page isolation are independent research tracks.
 
+**Scope decided by the maintainer on 31 December 2026**, following [the third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026). Three
+separate pieces: [9.4](RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md), which makes upgrading, app updates and going back work and adds small features; 9.5 as
+NativePhoto with contained modules on one CPU (gates G95-3 and G95-3b); and dual G4 on its own
+schedule. The native API, authenticated calls and page isolation below leave 9.5.
+
 ## 2. Core pillars
 
 ### 2.0 Contained modules first
@@ -68,6 +73,8 @@ Native plug-ins and period apps remain outside its scope.
 - Preserve [Wasm trap semantics](https://www.w3.org/TR/wasm-core/#memory-instructions).
   Check the full access width and offset without overflow. Address masking
   can turn an invalid write into a valid one. Bound growth and stack use.
+  Stock w2c2 has no check for runaway recursion, so a function-entry check
+  is required (**VERIFIED**, [third review](RISKS-AND-RED-TEAM-LEDGER.md#contained-modules-in-the-guest)).
 - Prefer cooperative cancellation. The two dedicated loop tests reported
   completion within one tick (**VERIFIED**). Mixed runs took up to eight ticks. Add a check at function entry for
   recursion and bound service calls separately. Discard late replies by job ID.
@@ -189,7 +196,7 @@ as in [G93-7](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md#5-qualification-order).
 | **G95-1: Faithful Non-Regression** | Full `make e2e` + `[READY-WORK]` / `ri_instructions` on `faithful` profile after segment-clear / `PDID` TLB integration | 0 regressions; zero measurable `faithful` performance penalty |
 | **G95-2 Isolation** | Run §2.1 separately for each proposed path | All positive and negative controls observed, including fault type and continued sibling work. No inheritance of a pass between paths. |
 | **G95-3: Preemptive Fairness** | A contained module loops forever while its app animates and Finder handles the mouse. Control with the same loop on the application thread. | Host frame capture shows animation and Finder responding, and the control freezes. The [first in-guest receipt](RISKS-AND-RED-TEAM-LEDGER.md#spike-a-modern-languages-and-containment-in-the-guest) covers events only. |
-| **G95-3b: Containment** | Test invalid loads, stores, indirect calls, divide by zero, stack and growth limits, and 1,000 cancellations including import-free loops and outstanding service requests. Include valid boundary accesses and a deliberate change inside an owned guard buffer. | Observe each expected trap or limit result. Detect the guard control. Require intact guards on all other runs, matching task completions, no outstanding resources or partial outputs, responsive UI and correct retry. **Partial.** [Cancellation, one wild store and the guard control](RISKS-AND-RED-TEAM-LEDGER.md#follow-up-boot-stalls-resolved-and-modules-cancelled) passed. Other traps, stack and growth limits and visible UI remain. |
+| **G95-3b: Containment** | Test invalid loads, stores, indirect calls, divide by zero, stack and growth limits, and 1,000 cancellations including import-free loops and outstanding service requests. Include valid boundary accesses and a deliberate change inside an owned guard buffer. | Observe each expected trap or limit result. Detect the guard control. Require intact guards on all other runs, matching task completions, no outstanding resources or partial outputs, responsive UI and correct retry. **Partial.** [Cancellation, one wild store and the guard control](RISKS-AND-RED-TEAM-LEDGER.md#follow-up-boot-stalls-resolved-and-modules-cancelled) passed. The [third review](RISKS-AND-RED-TEAM-LEDGER.md#contained-modules-in-the-guest) adds every listed trap, the stack and growth limits, valid boundaries and 1,000 mixed cycles: 600 cooperative stops, 200 of them with a request unanswered, and 400 traps. The 1,000 cancellations this gate asks for remain. Visible UI, a real app and clean quit remain. |
 | **G95-4 Hypercall** | Wrong domain, stale token, 68k bridge, faithful PPC and legitimate owner | Reject without side effects, preserve faithful exception state per §2.3 and accept only the authorized control. |
 | **G95-5: Conformance Differential** | Run Retro68 `SheepOS Native` conformance suite on stock 9.2.2 + `CarbonLib 1.6` vs. 9.5 `SheepOS Native` | Pixel/return-code parity across all implemented APIs |
 
@@ -236,7 +243,7 @@ except where marked. **Live** means the driver used it in the
 | Second interrupt bank | OpenPIC CPU 1 window and interprocessor interrupts | Refused, [`dev_openpic.cpp:665`](../../../SheepShaver/src/machine/dev_openpic.cpp) | Window touched |
 | Exception vectors | NanoKernel low-vector stubs read SPRG3-relative slots with translation off | System calls yes. Decrementer and external interrupts no. | Both used |
 | Thermal registers | 7400 thermal assist unit, SPR 1020 to 1022. The driver polls for a valid reading with interrupts disabled | Writes dropped, reads zero. Boot hangs. | Yes |
-| Reset entry | A reset CPU starts in boot firmware, which hands over to the driver. Mailbox at physical 0x80 and 0x84 is **SUSPECTED** | None | No |
+| Reset entry | A reset CPU starts in boot firmware, which hands over to the driver. The driver writes a mailbox at physical 0x80 and 0x84 and its own code at 0x100 just before release (**VERIFIED**, seven boots). That the code reads the mailbox is **SUSPECTED** | None | Yes, writes only |
 
 **Partial discovery only.** The driver reached reset signaling without guest
 patches. Keep the contract behind a separate default-off lab switch under
@@ -324,21 +331,27 @@ storage. Keep faithful at one CPU. Never patch the reported count.
      their own baselines. Refuse suspend and restore before storage changes.
 
 2. **9.3 to 9.5, two CPUs on one host thread.** Keep two complete register sets
-   and per-CPU translation and interrupt state. Bound each turn even when
+   and per-CPU interrupt state. [The third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026)
+   proposes, from reading the code (**SUSPECTED**), that this step needs no per-CPU translation tables: keep one engine object, swap
+   the register set at `check_spcflags()` when nesting depth is 1, and empty the translation caches at
+   every swap. Work in this order: a register-swap test with no guest, the second OpenPIC bank and
+   IPIs, then a kill test that starts CPU 1 and checks whether the unmodified driver carries on.
+   Bound each turn in guest work units, never in host time, even when
    JIT blocks form a cycle or one CPU idles. Test wakeups, shared
    timebase and IPIs. Check that reservations, translations and code are
    invalidated correctly across turns (§4.1b). Require two scheduled CPUs and useful
    work on each. One vCPU runs at a time. Host device threads can still race,
    so record input and timer delivery before comparing traces. This step
    cannot qualify parallel execution.
-3. **9.5 preview, two host threads.** Require the register and coherence work
+3. **Preview, two host threads. Not scheduled** until one named period program and operation
+   dispatches work to both CPUs in step 2. Require the register and coherence work
    in §4.1b, two independently executing vCPUs, per-CPU interrupt delivery and a
    successful guest rendezvous. Observe both CPUs enter useful MP task code and make
    progress concurrently on separate host threads. Exercise a serial control
    and a time-sliced control with two tasks. Neither may score as parallel.
    Keep the preview opt-in and refuse unsupported suspend or restore before
    any disk changes. It need not wait for protected address spaces.
-4. **9.6 support target.** Qualify VM pressure, device I/O, audio, input,
+4. **Support.** Qualify VM pressure, device I/O, audio, input,
    Restart, shutdown and synchronized suspend/resume. Preserve or explicitly
    reject incompatible CPU topology before restore. Require reproducible
    benefit on a new app and an unmodified MP-aware workload. Publish results

@@ -15,7 +15,8 @@ These are independent research goals. A private Classic worker can be tested bef
 
 ### Dual G4 support target
 
-**Proposed, UNMEASURED.** Promote the [9.5 preview](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#42-guest-smp-milestones)
+**Proposed, UNMEASURED.** Dual G4 has its own schedule, and 9.6 does not wait for it. The concurrent preview is not scheduled until a named period program uses both
+CPUs. Promote the [dual G4 preview](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#42-guest-smp-milestones)
 only after steps 1 to 3 there, GSMP-1 and lifecycle qualification. Compare the same
 [native Apps converter](https://github.com/khawkins98/SheepStation-Apps/issues/49)
 build and inputs on one and two CPUs with Hybrid disabled. Record the pinned
@@ -92,8 +93,10 @@ launch request through usable app. Remove the 100 ms promise.
 **SUSPECTED storage risk.** A FindFolder hook cannot cover direct paths.
 `Unix/configure.ac:487,528-529` selects `MacOSX/extfs_macosx.cpp` when Carbon
 is present. It uses named forks and xattrs with fallbacks (421-443, 963-1002).
-Locking Unix sidecars alone misses that path and separate renames cannot commit
-data, resource fork and Finder metadata together. Start with explicit document
+Locking Unix sidecars alone misses that path, and separate renames of sidecar
+files cannot commit data, resource fork and Finder metadata together. On APFS the
+fork and metadata belong to the file, so one rename replaces all three
+(**VERIFIED** on the host). Start with explicit document
 import/export through one writer, version conflicts and permission rechecks.
 Test interruption, stale RPC, revoked roots and conflicting saves. Keep clipboard
 and Apple Events opt-in. Compose whole desktops before individual windows.
@@ -108,6 +111,11 @@ and timeouts. Do not select a design by wall time alone.
 
 ### 2.2 Optional Seamless Desktop Mode & High-DPI Platinum
 
+**Seamless Mode already ships for one Mac at a time** (`seamless_regions.cpp`, View menu). The open
+work is what happens with several Macs: whose menu bar shows, how windows interleave, who owns the
+clipboard, and what a hung Mac's overlay does with clicks. The cheapest useful version keeps each Mac in
+its own titled window and allows Seamless for the front Mac only. The rest of this section is research.
+
 Building on the Mac OS 9 seamless window architecture survey in [`docs/UPSTREAM-LINEAGE-SYNC.md`](../../UPSTREAM-LINEAGE-SYNC.md) (`CurLayer` `0x0A90` / `MBSaveLoc` `0x0B5C` / `LMGetWindowList` `0x09D6` walked safely under `ns_xlate_hle_scope` Coherent VM-on):
 
 - **Window-Server-Native Seamless Mode:** If the proposed compositor ships, test per-window backing buffers against occlusion and redraw. Test Blue offscreen replay separately. Keep desktop mode available without a compositor.
@@ -121,8 +129,8 @@ Red-team security review (`RISKS-AND-RED-TEAM-LEDGER.md` §2) flagged that decod
 
 | Subsystem | 1999 Stock 9.2.2 Limit | SheepStation OS 9.6 Upgrade | Mandatory Security & Fallback Boundary |
 |---|---|---|---|
-| **Networking & TLS (`SheepNet`)** | Open Transport IPv4 + ancient SSL; `SheepSSL` requires MITM CA | Clean-room **SheepNet TLS 1.3 + IPv6 + DoH** CFM library (Lane B) for 9.5/9.6 & modern apps; `SheepSSL` retained for legacy Netscape/IE5 | **Out-of-process egress-filtering proxy** blocking loopback (`127.0.0.0/8`, `::1`), RFC1918, link-local, cloud metadata, and raw DNS tunneling by default (matching `UnClassic` egress firewall); explicit per-Mac opt-in |
-| **QuickTime & Media** | Cinepak/Sorenson/old MP3; no H.264/HEVC/AV1/AAC/Opus | Clean-room **QuickTime Component Manager (`'imdc'`/`'sdec'`) bridge** delegating decode to VideoToolbox / AudioToolbox / FFmpeg over validated page-by-page buffers | **Mandatory out-of-process Seatbelt-sandboxed media helper** (`HostUnixHelperSession`, zero host FS/network entitlements, matching Lane A worker isolation); disable switch per component; stock Apple codecs remain fallback |
+| **Networking & TLS (`SheepNet`)** | Open Transport IPv4 + ancient SSL; `SheepSSL` requires MITM CA | Clean-room **SheepNet TLS 1.3 + IPv6 + DoH** CFM library (Lane B) for 9.5/9.6 & modern apps; `SheepSSL` retained for legacy Netscape/IE5 | **Out-of-process egress-filtering proxy** blocking loopback (`127.0.0.0/8`, `::1`), RFC1918, link-local, cloud metadata, and other private ranges by default; explicit per-Mac opt-in. **It protects `SheepNet` callers only:** the ordinary NAT lets any guest program reach the local network. **Deferred by the maintainer on 31 December 2026** until an app needs it ([review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026)) |
+| **QuickTime & Media** | Cinepak/Sorenson/old MP3; no H.264/HEVC/AV1/AAC/Opus | Clean-room **QuickTime Component Manager (`'imdc'`/`'sdec'`) bridge** delegating decode to VideoToolbox / AudioToolbox / FFmpeg over validated page-by-page buffers | **Mandatory out-of-process Seatbelt-sandboxed media helper** (Lane A's spawn path with its own profile, no user files or network). VideoToolbox and AudioToolbox work there with a few named exceptions ([result](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026)); disable switch per component; stock Apple codecs remain fallback |
 | **3D & Gaming** | Rage 128 Pro / OpenGL 1.2 / RAVE / DrawSprocket | Matured **Metal-backed Hosted OpenGL + RAVE + Game Sprockets** (`DrawSprocket`/`InputSprocket`/`SoundSprocket`) + matured **UnClassic `libkrun` + Venus 3D** once upstream Wayland/WebGL presentation stabilizes | Per-VM opt-in toggle; stock ATI Rage 128 Pro PM4 remains on `faithful` |
 | **Audio** | 16-bit 44.1 kHz legacy Sound Manager mixing | Multi-stream low-latency **CoreAudio-backed Sound Manager / MP-safe mixer** unifying Classic, Native, Hybrid, and UnClassic PipeWire (`uc.audio`) | Automatic fallback to standard emulated audio device |
 | **Filesystem** | 2 GiB legacy PB limits; HFS+ quirks | 64-bit `FSForkIO` in `SheepOS Native` + safe-unmount guards + optional QuickLook/Spotlight metadata sync for Shared Folders | Never exposes host paths outside explicitly shared roots |
@@ -148,5 +156,5 @@ See the [scope decisions](RISKS-AND-RED-TEAM-LEDGER.md#4-honest-buildability-tri
 |---|---|---|
 | **G96-1 Private workers** | Two isolated writable copies, separate IDs and discovery. Hang one while the other saves. Reopen each independently. | Verify distinct leases, sibling input response, persisted prefs and both forks, conflict refusal and clean sibling shutdown. Classify the faulted worker separately. |
 | **G96-2: Seamless Desktop Fidelity** | Open Classic, Native, Hybrid 1.1, and UnClassic windows in Seamless Mode across Retina scaling changes | Zero clipped menu bars, zero occlusion artifacts, pointer accuracy `<= 2` guest pixels |
-| **G96-3: Sandboxed Media & Egress Firewall** | Feed malformed `.mov` fuzz corpus to QuickTime helper + attempt `127.0.0.1`/RFC1918 connects via `SheepNet` | Malformed media crashes only the Seatbelt helper (main `SheepShaver` survives and falls back cleanly); all disallowed network destinations blocked |
-| **G96-4: Full-Stack Hibernate/Snapshot** | Run Classic + Native + Hybrid 1.1 + WebView + UnClassic -> `Special -> Hibernate` -> resume **twice** in fresh processes | Clean save/resume/rehydrate, zero orphan helpers, zero leaked SHM fds, persisted `BootEpoch` has distinct durable reservations allowing gaps, pairwise-distinct `host_instance_id` & `NS_GUEST_AGENT_NONCE` |
+| **G96-3: Sandboxed Media & Egress Firewall** | Feed malformed `.mov` fuzz corpus to QuickTime helper + attempt `127.0.0.1`/RFC1918 connects via `SheepNet` | Malformed media never affects main `SheepShaver`, whether it fails in our helper (AAC, and H.264 stream and parameter-set parsing) or in Apple's decoder service (H.264 picture data), and playback falls back cleanly; all disallowed network destinations blocked |
+| **G96-4: Full-Stack Hibernate/Snapshot** | Run Classic + Native + Hybrid 1.1 + WebView + UnClassic -> `Special -> Hibernate` -> resume **twice** in fresh processes | Clean save/resume/rehydrate, zero orphan helpers, zero leaked SHM fds, persisted `BootEpoch` has distinct durable reservations allowing gaps, pairwise-distinct `host_instance_id` (does not exist yet) & `NS_GUEST_AGENT_NONCE`. Qualify one service at a time |

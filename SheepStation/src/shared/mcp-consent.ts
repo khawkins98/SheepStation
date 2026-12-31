@@ -11,6 +11,7 @@ export const MCP_CONSENT_CAPABILITY_LABELS: Record<string, string> = {
   control_input: "Control keyboard and mouse",
   agent_verbs: "Run Guest Agent actions",
   read_files: "Read files in Mac OS 9",
+  run_scripts: "Run AppleScript in Mac OS 9",
   lifecycle: "Control Mac lifecycle",
 };
 

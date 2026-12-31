@@ -562,6 +562,16 @@ impl GuestAgentRequest {
         Self { verb: "read".to_string(), nonce: None, timeout_ms: None, args: Some(args) }
     }
 
+    /// Run an AppleScript inside the cooperative Guest Agent. Default timeout is 10 s (max 30 s).
+    pub fn run_script(script: &str) -> Self {
+        Self {
+            verb: "run_script".to_string(),
+            nonce: None,
+            timeout_ms: Some(10_000),
+            args: Some(serde_json::json!({ "script": script })),
+        }
+    }
+
     /// Stop the running request with this nonce. Send it on another connection: the first one is
     /// waiting for its reply. The engine answers at once, and the first request then ends within
     /// its stop grace.
@@ -1795,14 +1805,26 @@ impl RpcClient {
                 "GUEST_AGENT_REQUEST JSON must not be empty".to_string(),
             ));
         }
-        // Host guest_agent_bridge can wait up to `timeout_ms` (default 5000 ms, max 30000 ms) and
-        // then 3 s (NS_GA_STOP_GRACE_MS) for the cooperative agent to say it stopped; extend the default 2 s stream read timeout for this call
-        // so slow/timed-out guest operations return structured JSON instead of desyncing the socket.
-        let effective_ms = serde_json::from_str::<serde_json::Value>(request_json)
-            .ok()
+        // Host guest_agent_bridge can wait up to `timeout_ms` (default 5000 ms or 10000 ms for
+        // run_script, max 30000 ms) and then 3 s (NS_GA_STOP_GRACE_MS) for the cooperative agent
+        // to say it stopped; extend the default 2 s stream read timeout for this call so
+        // slow/timed-out guest operations return structured JSON instead of desyncing the socket.
+        let parsed_req = serde_json::from_str::<serde_json::Value>(request_json).ok();
+        let default_ms = if parsed_req
+            .as_ref()
+            .and_then(|v| v.get("verb"))
+            .and_then(|v| v.as_str())
+            == Some("run_script")
+        {
+            10_000
+        } else {
+            5_000
+        };
+        let effective_ms = parsed_req
+            .as_ref()
             .and_then(|v| v.get("timeout_ms").and_then(|t| t.as_u64()))
-            .unwrap_or(5000)
-            .clamp(1, 30_000);
+            .unwrap_or(default_ms)
+            .clamp(100, 30_000);
         let needed_timeout = Duration::from_millis(effective_ms + 5000);
         let previous_timeout = self.stream.read_timeout().ok().flatten();
         let raised_timeout = previous_timeout
