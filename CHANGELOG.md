@@ -24,6 +24,11 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 - **First use of a submenu through MCP.** `held_menu_select` could refuse a submenu item with `menu-not-visible` the first time that submenu was opened over a window, and work the second time. It now works the first time.
 - **MCP waits and verified actions** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). The new tool `wait_for` waits for a window, menu item or control, and `verify` makes `held_menu_select`, `select_popup` and `click_control` report what changed, which also needs **Observe UI structure**.
 - **Smaller UI snapshots** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). `ui_snapshot` accepts `scope: "front_window"`, which returns only the front window with its controls and the menu names.
+- **MCP menu fixes from real use** ([#343](https://github.com/khawkins98/SheepStation/issues/343)).
+  - `held_menu_select` no longer refuses items that only look disabled, such as **File > Save** in SimpleText after typing. It opens the menu, checks the item again, and closes the menu without choosing if the item is disabled or has moved.
+  - `held_menu_select` accepts `Application` as the name of the menu at the right of the menu bar, so MCP can switch programs without the Guest Agent.
+  - Three dots now match the ellipsis character in the names of menus, menu items, controls and windows. If two items differ only in that, both are refused.
+  - `ui_snapshot` marks menu items that share a command key with `cmdKeyAmbiguous`, and its description now explains `plain` and `foreground`.
 - **Pop-up menus on Mac OS 9.2.2** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). UI snapshots now recognise pop-up menus that have no title or carry a caption, such as those in Finder's Get Info window, and list their choices.
 
 ## [v1.0.0-rc.4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4) (2026-12-30)
