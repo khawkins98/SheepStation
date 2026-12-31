@@ -100,6 +100,17 @@ class McpGuestTests(unittest.TestCase):
             self.assertEqual(list(tmp.glob(mcp_guest.PREFIX + "*")), [], "its files must be gone")
         self.assertIn("--- end of launch.log\nsheep: no such profile\n", out.getvalue())
 
+    def test_the_files_go_even_if_the_terminal_has_gone(self):
+        session = types.SimpleNamespace(clone_disk=lambda *_: None, apply_su_schedule=lambda *_: None)
+        with stub_programs() as tmp, \
+                mock.patch.object(mcp_guest, "print_log_ends", side_effect=BrokenPipeError), \
+                mock.patch.object(mcp_guest.tempfile, "tempdir", str(tmp)), \
+                mock.patch.object(mcp_guest.signal, "signal"), \
+                mock.patch.dict(sys.modules, {"sse2e": types.SimpleNamespace(session=session)}):
+            with self.assertRaises(BrokenPipeError), contextlib.redirect_stdout(io.StringIO()):
+                mcp_guest.main(["start", "--system", "unused.dsk"])
+            self.assertEqual(list(tmp.glob(mcp_guest.PREFIX + "*")), [])
+
     def test_the_tool_list_shows_types_values_and_what_is_required(self):
         self.assertEqual(mcp_guest.parameters({
             "properties": {

@@ -1316,10 +1316,11 @@ const DRAG_END_TIMEOUT: Duration = Duration::from_millis(1500);
 const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(3000);
 /// How long to keep trying to read the items of a menu that is held open.
 const OPEN_MENU_READ_TIMEOUT: Duration = Duration::from_millis(1500);
-/// Mac OS 8 and later keep a pop-up open after a quick press and release, taken for a click if it
-/// falls within the double-click time (0.8 s at the slowest setting). Choosing the entry already
-/// under the pointer has no movement to show that it was a drag.
-const POPUP_MIN_HOLD: Duration = Duration::from_secs(1);
+/// Mac OS 8 and later keep a menu open after a quick press and release, taken for a click if it
+/// falls within the double-click time (0.8 s at the slowest setting). There may be no movement to
+/// show that it was a drag: when the chosen pop-up entry is already under the pointer, or when a
+/// menu is closed again over its title.
+const MENU_MIN_HOLD: Duration = Duration::from_secs(1);
 /// How long a held button waits for the pointer to get back to a harmless spot.
 const RELEASE_POINT_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -2315,6 +2316,7 @@ fn execute_mac_tool(
             mouse.move_to(title, &|_| true, POINTER_TIMEOUT)?;
             // Letting go anywhere but the title could choose an item.
             mouse.press(Some(title))?;
+            let pressed = Instant::now();
             let row = mouse
                 .wait_for_row(&|png| target.locate(png, Some(guest_size)).ok())?
                 .ok_or_else(not_visible)?;
@@ -2324,7 +2326,10 @@ fn execute_mac_tool(
                     // Only the marks from before the menu opened are left.
                     None => target.disabled.clone().map_or(Ok(()), Err),
                 };
-                judged.map_err(|e| if e.code == "moved" { not_visible() } else { refused(e) })?;
+                if let Err(e) = judged {
+                    mouse.hold_since(pressed)?;
+                    return Err(if e.code == "moved" { not_visible() } else { refused(e) });
+                }
             }
             let row_point = validate_held_menu_bounds(row, Some(guest_size))
                 .map_err(|_| ToolError::invalid_params("Matched menu item bounds were invalid"))?;
@@ -2370,10 +2375,7 @@ fn execute_mac_tool(
             let point = validate_held_menu_bounds(row, Some(control.guest_size))
                 .map_err(|_| target_unavailable())?;
             mouse.drag(&interpolate_drag(control.point, point), Some(row))?;
-            while pressed.elapsed() < POPUP_MIN_HOLD {
-                mouse.check()?;
-                thread::sleep(Duration::from_millis(50));
-            }
+            mouse.hold_since(pressed)?;
             mouse.move_to(point, &|p| contains(row, p), DRAG_END_TIMEOUT)?;
             mouse.release()?;
             mouse.finish(session, &snap, &|after| popup_effect(&popup, &snap, after))
@@ -3650,6 +3652,15 @@ impl<'a> HeldMouse<'a> {
             }
             thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// Wait until letting go no longer counts as a click, see [`MENU_MIN_HOLD`].
+    fn hold_since(&self, pressed: Instant) -> Result<(), ToolError> {
+        while pressed.elapsed() < MENU_MIN_HOLD {
+            self.check()?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     fn release(&mut self) -> Result<(), ToolError> {

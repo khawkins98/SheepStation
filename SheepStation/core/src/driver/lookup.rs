@@ -122,10 +122,13 @@ pub fn names_application_menu(target: &str) -> bool {
 }
 
 fn menu_title_matches(menu: &Value, target: &str) -> bool {
+    // By this name only, so that callers can tell from the name alone that its items are private.
+    if menu["id"] == APPLICATION_MENU_ID {
+        return names_application_menu(target);
+    }
     names_match(name_of(menu), target)
         || (names_match("apple", target) || target == "\u{0014}" || target == "\u{f8ff}")
             && menu["role"] == "apple"
-        || names_application_menu(target) && menu["id"] == APPLICATION_MENU_ID
 }
 
 /// The one item called `name`. A separator is a refusal.
@@ -841,6 +844,8 @@ mod tests {
         }
         let find = |s: &Value, item| code(resolve_menu_target(s, "Application", item, None));
         assert_eq!(find(&snapshot(527), "-"), "separator");
+        let by_its_title = resolve_menu_target(&snapshot(527), "\u{1}\u{f}8\u{18}\u{0}", "Finder", None);
+        assert_eq!(code(by_its_title), "missing");
         let mut unsized_screen = snapshot(527);
         unsized_screen["screen"] = Value::Null;
         assert_eq!(find(&unsized_screen, "Finder"), "no-geometry");

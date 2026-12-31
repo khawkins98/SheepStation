@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
 use std::process::{self, Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,7 @@ struct HeadlessBackend {
     session_id: u64,
     epoch: AtomicU64,
     frame_tracker: RpcFrameTracker,
-    child: Option<LaunchGroup>,
+    child: Mutex<Option<LaunchGroup>>,
     observing: AtomicBool,
     /// Tests only: how long a stand-in for `agent_read` works in the guest.
     slow_reads_ms: Option<u32>,
@@ -92,6 +92,16 @@ impl Drop for LaunchGroup {
             unsafe { libc::kill(-pgid, libc::SIGKILL); }
         }
         let _ = self.0.wait();
+    }
+}
+
+/// Ends the launched group when `run` returns. A detached thread, such as a cancel that the engine
+/// has not answered, may still hold the backend then, and the process exits without dropping it.
+struct EndsChild(Arc<HeadlessBackend>);
+
+impl Drop for EndsChild {
+    fn drop(&mut self) {
+        drop(self.0.child.lock().unwrap_or_else(|e| e.into_inner()).take());
     }
 }
 
@@ -178,7 +188,7 @@ impl McpBackend for HeadlessBackend {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params(format!("Unknown Mac '{vm_id}'")));
         }
-        let running = self.child.as_ref().is_none_or(LaunchGroup::alive)
+        let running = self.child.lock().unwrap().as_ref().is_none_or(LaunchGroup::alive)
             && (self.vm_dir.join("rpc_socket").exists() || self.vm_dir.join("rpc.sock").exists());
         Ok(MacSummary {
             vm_id: self.vm_id.clone(),
@@ -554,10 +564,11 @@ fn run() -> Result<(), String> {
         session_id: u64::from(process::id()),
         epoch: AtomicU64::new(1),
         frame_tracker: RpcFrameTracker::default(),
-        child,
+        child: Mutex::new(child),
         observing: AtomicBool::new(false),
         slow_reads_ms,
     });
+    let _ends_child = EndsChild(backend.clone());
     runtime.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
 
     let (client_rec, token) = runtime.clients.pair_client("mcp-headless")?;
@@ -786,6 +797,26 @@ mod tests {
     }
 
     #[test]
+    fn the_child_ends_even_if_a_thread_still_holds_the_backend() {
+        let (mut cmd, _) = build_launch_command(
+            "/bin/sleep", &["30".into()], Path::new("/tmp"), false,
+        ).unwrap();
+        let group = LaunchGroup(cmd.spawn().unwrap());
+        let pid = group.0.id() as libc::pid_t;
+        let backend = Arc::new(HeadlessBackend {
+            vm_id: "vm".into(), vm_name: "Mac".into(), vm_dir: "/tmp".into(),
+            guest_agent_armed: false, session_id: 1, epoch: AtomicU64::new(1),
+            frame_tracker: RpcFrameTracker::default(), child: Mutex::new(Some(group)),
+            observing: AtomicBool::new(false), slow_reads_ms: None,
+        });
+        let ends = EndsChild(backend.clone());
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+        drop(ends);
+        assert_eq!(unsafe { libc::getpgid(pid) }, -1);
+        drop(backend);
+    }
+
+    #[test]
     fn launch_group_owns_and_reaps_only_its_child() {
         let (mut cmd, _) = build_launch_command(
             "/bin/sleep", &["30".into()], Path::new("/tmp"), false,
@@ -839,7 +870,7 @@ mod tests {
         let backend = Arc::new(HeadlessBackend {
             vm_id: "vm".into(), vm_name: "Mac".into(), vm_dir: dir.clone(),
             guest_agent_armed: false, session_id: 1, epoch: AtomicU64::new(1),
-            frame_tracker: RpcFrameTracker::default(), child: None,
+            frame_tracker: RpcFrameTracker::default(), child: Mutex::new(None),
             observing: AtomicBool::new(false), slow_reads_ms: None,
         });
         assert!(backend.require_observer().is_err());

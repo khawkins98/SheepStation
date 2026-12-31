@@ -168,11 +168,13 @@ def start(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print("Stopping the Mac.", flush=True)
     finally:
-        if server is not None:
-            stop_server(server)
-            if not up:
-                print_log_ends(work)
-        shutil.rmtree(work, ignore_errors=True)
+        try:
+            if server is not None:
+                stop_server(server)
+                if not up:
+                    print_log_ends(work)  # fails if the terminal has gone
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     return 0
 
 

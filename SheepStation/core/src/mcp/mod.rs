@@ -1914,8 +1914,11 @@ mod tests {
                 scope.spawn(move || {
                     let mut mac = ControlOnly::new(|_| {});
                     mac.on_snapshot(move |n, _, snap| edit(n, snap));
+                    let start = std::time::Instant::now();
                     let reply = mac.call("held_menu_select",
                         &json!({ "menu_title": "File", "item_title": "Open" }));
+                    // Mac OS takes a shorter hold for a click and leaves the menu open.
+                    assert!(refusal.is_none() || start.elapsed() >= Duration::from_secs(1), "{name}");
                     assert_eq!(reply["error"]["message"].as_str(), refusal, "{name}: {reply}");
                     let chosen = mac.vm(|vm| vm.ui.chosen.clone());
                     if refusal.is_none() {
@@ -1952,6 +1955,12 @@ mod tests {
             .collect();
         assert_eq!(refusals.len(), 1, "{refusals:?}");
         assert!(refusals.first().unwrap().contains("cannot be chosen"), "{refusals:?}");
+        // The title it really has, which a client may know from before, tells no more.
+        let refusals = ["Absent", "Show All", "Twin"].map(|item| {
+            let args = json!({ "menu_title": "?", "item_title": item });
+            mac.call("held_menu_select", &args)["error"].to_string()
+        });
+        assert!(refusals.iter().all(|r| *r == refusals[0]), "{refusals:?}");
         assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "opening the menu would tell them apart");
     }
 
