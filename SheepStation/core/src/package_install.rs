@@ -1032,6 +1032,34 @@ fn finalize_receipt_for_committed_journal(
     Ok(())
 }
 
+/// Give a copied Mac its own package receipts. The copy holds the same disk bytes, so the same
+/// packages are installed on it; only the owner's id differs. The journal is the source Mac's
+/// history and is dropped, so callers must settle the source with `recover_in_bundle` before
+/// copying: an unfinished journal dropped here would lose the only record of a half-done install.
+pub(crate) fn rebind_copied_bundle(
+    copy_dir: &Path,
+    source_id: &str,
+    copy_id: &str,
+) -> Result<(), String> {
+    match std::fs::remove_file(journal_path(copy_dir)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Could not drop the copied package journal: {e}")),
+    }
+    for package_id in list_installed_versions(copy_dir)?.into_keys() {
+        let Some(mut receipt) = load_installed_receipt(copy_dir, &package_id)? else {
+            continue;
+        };
+        if receipt.vm_id != source_id {
+            continue;
+        }
+        receipt.vm_id = copy_id.to_string();
+        let path = installed_receipt_path(copy_dir, &package_id)?;
+        publish_json_atomic(&installed_receipts_dir(copy_dir), &path, &receipt, "copy-receipt")?;
+    }
+    Ok(())
+}
+
 /// Idempotent crash recovery for SheepPkg v2 install and removal transitions.
 /// Must run under `StorageLock` before any guest start or further package mutation.
 pub fn recover_in_bundle(
@@ -1048,7 +1076,16 @@ pub fn recover_in_bundle(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| "managed disk has invalid filename".to_string())?;
-    if journal.vm_id != profile.id || journal.disk_name != disk_name {
+    let owned = journal.vm_id == profile.id && journal.disk_name == disk_name;
+    if !owned && matches!(journal.phase.as_str(), PHASE_COMMITTED | PHASE_ABORTED) {
+        // A settled journal has nothing left to do. `committed` is written only after every
+        // receipt was published or retired, and `aborted` only after the disk was left as it
+        // was. A disk backup restore renames the disk, and older copies still carry the source
+        // Mac's journal; neither may block a start. This does not check that the receipts still
+        // describe the disk. An unfinished journal from another Mac or disk refuses below.
+        return Ok(());
+    }
+    if !owned {
         return Err(format!(
             "SheepPkg v2 journal ownership mismatch (journal vm={} disk={}, expected vm={} disk={})",
             journal.vm_id, journal.disk_name, profile.id, disk_name

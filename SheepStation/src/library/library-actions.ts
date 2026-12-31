@@ -510,6 +510,7 @@ export const runningPoller = new RunningPoller({
       invalidateMachineTypeStatus(id);
       invalidateMachineCapabilityStatus(id);
       store.vmMediaHealth.delete(id);
+      void refreshUpgradeDiscStatus(id);
       if (store.selectedVmId === id) {
         syncAdmissionCountdown();
       }
@@ -522,6 +523,7 @@ export const runningPoller = new RunningPoller({
         invalidateMachineTypeStatus(id);
         invalidateMachineCapabilityStatus(id);
         void refreshMediaCaptureStatus(id);
+        void refreshUpgradeDiscStatus(id);
       }
       if (store.runningVmIds.size === 0) {
         store.vms = await loadVms();

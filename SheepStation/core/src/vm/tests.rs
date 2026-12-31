@@ -2368,6 +2368,12 @@ fn default_newworld_profile_keeps_iso_and_system_disk_as_explicit_roles() {
             stale_confirmation.newworld_boot_role.as_deref(),
             Some(NEWWORLD_BOOT_TARGET_FAILED)
         );
+        let stale_installer_confirmation =
+            confirm_native_target_boot_from_installer(&profile.id).unwrap();
+        assert_eq!(
+            stale_installer_confirmation.newworld_boot_role.as_deref(),
+            Some(NEWWORLD_BOOT_TARGET_FAILED)
+        );
         let retried = retry_native_target_boot(&profile.id).unwrap();
         assert_eq!(
             retried.newworld_boot_role.as_deref(),
@@ -2376,6 +2382,17 @@ fn default_newworld_profile_keeps_iso_and_system_disk_as_explicit_roles() {
         let verified = confirm_native_target_boot(&profile.id).unwrap();
         assert_eq!(
             verified.newworld_boot_role.as_deref(),
+            Some(NEWWORLD_BOOT_INSTALLED)
+        );
+        let from_installer_source = return_to_native_installer(&profile.id).unwrap();
+        assert_eq!(
+            from_installer_source.newworld_boot_role.as_deref(),
+            Some(NEWWORLD_BOOT_INSTALLER)
+        );
+        let confirmed_from_installer =
+            confirm_native_target_boot_from_installer(&profile.id).unwrap();
+        assert_eq!(
+            confirmed_from_installer.newworld_boot_role.as_deref(),
             Some(NEWWORLD_BOOT_INSTALLED)
         );
         update_metadata(&profile.id, |vm| vm.hosted_opengl = true).unwrap();

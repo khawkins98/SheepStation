@@ -88,6 +88,25 @@ impl NativeTargetWitness {
     }
 }
 
+/// True only when an installer-role boot redirects `/chosen bootpath` via NVRAM
+/// `boot-device` to the standalone ATA target hard disk (`ata-disk@1:<part>`),
+/// never the ATAPI installer CD (`atapi-disk@0:<part>`).
+pub fn is_nvram_bootpath_to_installer_target_disk(line: &str) -> bool {
+    if !line.starts_with("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device=") {
+        return false;
+    }
+    let Some((_, target)) = line.rsplit_once(" -> '") else {
+        return false;
+    };
+    let Some(path) = target.strip_suffix('\'') else {
+        return false;
+    };
+    let Some(part) = path.strip_prefix("/pci/mac-io/ata-3/ata-disk@1:") else {
+        return false;
+    };
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +197,29 @@ mod tests {
         check.reset();
         assert!(!check.observe("[READY] desktop settled"));
         assert!(check.observe("[SYSV] osVersion=0x0922"));
+    }
+
+    #[test]
+    fn nvram_bootpath_redirect_matches_only_installer_target_ata_disk_unit_1() {
+        assert!(is_nvram_bootpath_to_installer_target_disk(
+            "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='/pci@f2000000/mac-io@0/ata-3@f3020000/@1:6,\\\\:tbxi' -> '/pci/mac-io/ata-3/ata-disk@1:6'"
+        ));
+        assert!(is_nvram_bootpath_to_installer_target_disk(
+            "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='hd:10' -> '/pci/mac-io/ata-3/ata-disk@1:10'"
+        ));
+        for rejected in [
+            "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='cd:8' -> '/pci/mac-io/ata-3/atapi-disk@0:8'",
+            "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='hd:6' -> '/pci/mac-io/ata-3/ata-disk@0:6'",
+            "[OF-BOOTDEV] ignoring NVRAM boot-device='/pci@f2000000/mac-io@0/ata-3@f3020000/@1:6,\\\\:tbxi' (ata-3 unit 1 unavailable or mismatched; live=0); keeping static bootpath",
+            "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='hd:6' -> '/pci/mac-io/ata-3/ata-disk@1:'",
+            "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='hd:6' -> '/pci/mac-io/ata-3/ata-disk@1:6a'",
+            "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='hd:6' -> '/pci/mac-io/ata-3/ata-disk@1:6' extra",
+            "noise [OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='hd:6' -> '/pci/mac-io/ata-3/ata-disk@1:6'",
+        ] {
+            assert!(
+                !is_nvram_bootpath_to_installer_target_disk(rejected),
+                "unexpectedly accepted: {rejected}"
+            );
+        }
     }
 }

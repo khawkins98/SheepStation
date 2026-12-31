@@ -3473,6 +3473,33 @@ pub fn confirm_native_target_boot(id: &str) -> Result<VmProfile, String> {
     Ok(updated)
 }
 
+/// Commit an installer-role native target after the guest switches Startup Disk
+/// to the standalone target hard disk (`ata-disk@1:<part>`) and reaches a settled
+/// Finder reporting the declared OS version. Fail-closed: never overwrites
+/// `target-failed`, `target-pending`, or `installed`.
+pub fn confirm_native_target_boot_from_installer(id: &str) -> Result<VmProfile, String> {
+    let mut vms = load_manifest();
+    let vm = vms
+        .iter_mut()
+        .find(|v| v.id == id)
+        .ok_or_else(|| format!("Mac '{}' not found", id))?;
+    if !vm.is_native_separate_newworld() {
+        return Err("This Mac does not use native separate NewWorld storage".to_string());
+    }
+    if !matches!(
+        vm.newworld_boot_role.as_deref(),
+        None | Some(NEWWORLD_BOOT_INSTALLER)
+    ) {
+        return Ok(vm.clone());
+    }
+    vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+    vm.newworld_boot_detail = None;
+    vm.last_modified = Some(now_timestamp());
+    let updated = vm.clone();
+    save_manifest_checked(&vms)?;
+    Ok(updated)
+}
+
 pub fn retry_native_target_boot(id: &str) -> Result<VmProfile, String> {
     let mut vms = load_manifest();
     let vm = vms
@@ -3769,6 +3796,9 @@ fn clone_bundle_profile(
     } else {
         crate::nvram_ownership::require_legacy_bundle(&vm_dir_for(id), "Duplicate")?;
     }
+    // Finish or roll back an interrupted package install here, so the copy starts from one
+    // complete state. The copy cannot recover it: the journal names the source Mac.
+    crate::package_install::recover_in_bundle(&source, &source_dir, &_lock)?;
     let copy_gets_device = source.native_nvram_device.is_some() && !source.native_nvram_disabled;
     let mut vms = load_manifest();
     let new_id = make_vm_id(new_name);
@@ -3781,6 +3811,7 @@ fn clone_bundle_profile(
     }
     let mut unpublished = UnpublishedCopy(Some(dest_dir.clone()));
     copy_dir_recursive(&source_dir, &dest_dir).map_err(|e| format!("Failed to copy Mac: {}", e))?;
+    crate::package_install::rebind_copied_bundle(&dest_dir, &source.id, &new_id)?;
     // The copy's own new device, under the copy's own (unpublished) lease, held until the
     // manifest publication below. Failure rolls the unpublished copy back, as create does.
     let (copy_device, _copy_lease) = if copy_gets_device {
