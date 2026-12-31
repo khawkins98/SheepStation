@@ -9187,6 +9187,8 @@ extern "C" void ns_xlate_jit_test_counts(uint64_t out[4])
 {
 	out[0] = s_xl_jit_miss; out[1] = s_xl_jit_fill; out[2] = s_xl_jit_keep_route; out[3] = s_xl_jit_slow;
 }
+/* The pending ns_xlate_request_jit_flush() level (0 = none). Fixture read-out, no production caller. */
+extern "C" uint32_t ns_xlate_jit_test_flush_pending(void) { return s_xl_jit_flush_pending; }
 /* Each guest-visible route that empties the mirror, through the same function the real
  * handler calls.  Every latch is raised by the production code path itself, so through
  * ns_jit_flush_latch_request (the #2967 rule jit-test/run-flush-wake.py pins).  Afterwards the

@@ -6,17 +6,22 @@
  * place, must finish exactly as if it had never been stopped. This checks that with the real
  * dispatcher, the real compiled code and real page tables.
  *
- * Two loops use the same virtual pages, but different segment registers send them to different
- * physical frames:
+ * Two loops use the same virtual pages, but each bank sends them to its own physical frames:
  *   loop 0  integer, carry and compare, with a double sum rounded to nearest
  *   loop 1  AltiVec (with saturation), a call, and a double sum rounded toward zero
  * Both keep state live across block boundaries (CA, CR, LR) that a wrong swap would damage.
- * Every register that a loop does not use holds a value that names its bank.
  *
- *   pair     loop 0 and loop 1, swapped every N work units. Every register and both sets of
- *            frames must equal the solo runs, and after each swap the memory-management code
- *            must hold the new bank's segment registers, BATs, SDR1 and MSR. The solo runs use
- *            neither the swap nor the work counter, so they are independent of what is under test.
+ *   pair     loop 0 and loop 1, swapped every N work units; the banks differ in their segment
+ *            registers. Registers and both sets of frames must equal the solo runs. After each
+ *            swap the memory-management code must hold the new bank's SRs, BATs, SDR1 and MSR,
+ *            and a re-check of the compiled arena alias must be pending only if a BAT or SDR1
+ *            changed. The solo runs use neither the swap nor the work counter, so they are
+ *            independent of what is under test.
+ *   pair-bat, pair-table   the same, but only a DBAT, or only SDR1 (a second page table),
+ *            separates the banks' memory.
+ *   bytes    no code runs: every byte of a bank moves, except the ones that must not. This is
+ *            the check for registers the loops and the lists in this file leave out.
+ *   refuse-* no code runs: a swap that is not allowed returns false and changes nothing.
  *   shared   both banks increment one counter in shared memory with lwarx/stwcx. The two
  *            instructions are in different blocks, so a turn can end between them; `split`
  *            counts the turns that did. The counter must equal the sum of both loops.
@@ -32,6 +37,8 @@
  *
  * Says nothing about interrupts, devices, IR=1 fetch, a guest OS, or two host threads. */
 extern "C" void ns_xlate_jit_test_counts(uint64_t out[4]);   /* miss, fill, keep, slow */
+extern "C" uint32_t ns_xlate_jit_test_flush_pending(void);
+extern "C" void ns_xlate_request_jit_flush(uint32_t level);  /* 0 withdraws */
 
 namespace ns_bank_swap {
 
@@ -41,11 +48,17 @@ static const uint32 EA_SHARED = 0x10200000u;   /* the counter */
 static const uint32 PA_SHARED = 0x00500000u;
 static const uint32 PA_DATA[BANKS] = { 0x00300000u, 0x00400000u };
 static const uint32 VSID[BANKS]    = { 0x00123456u, 0x000abcdeu };
+/* What sends the two banks to different frames. Everything else that maps memory is equal. */
+enum Maps { BY_SEGMENT, BY_BAT, BY_TABLE };
+static const uint32 VSID_UNMAPPED = 0x00077777u;   /* BY_BAT: in no page table */
+static const uint32 VSID_BOTH     = 0x00055555u;   /* BY_TABLE: one VSID, a frame per table */
+static const uint32 SDR1[BANKS]   = { NS_TEST_DATA_MMU_SDR1, 0x00e00000u };
 /* VEC, FP, DR; IR=0, EE=0, PR=0. RI differs: it has no effect here, but shows that MSR moves. */
 static const uint32 MSR_RUN[BANKS] = { 0x02002010u, 0x02002012u };
 /* Enough blocks that a turn of 1,000,000 units still ends inside both loops. */
 static const uint32 PAIR_ITERATIONS[BANKS]   = { 900000u, 700000u };
 static const uint32 SHARED_ITERATIONS[BANKS] = { 700000u, 600000u };
+static const uint32 MAPS_ITERATIONS[BANKS]   = { 225000u, 175000u };   /* pair-bat, pair-table */
 /* short-turn never finishes by design, so it stops here. */
 static const uint64 SHORT_TURN_CAP = 20000u;
 
@@ -55,12 +68,15 @@ struct Fixture {
 	uint8 *ram, *low;
 	uint32 ram_base;
 
+	Maps maps;
+	const uint32 *iterations;    /* of the pair loops */
+
 	/* one run */
 	powerpc_registers *parked;   /* the bank that is not running */
 	int running;
 	bool other_finished, flush, keep_reservation, aborted;
 	uint32 kept_valid[BANKS], kept_addr[BANKS];
-	uint64 turn_units, turn_cap, turns, split, deferred, stale_mmu;
+	uint64 turn_units, turn_cap, turns, split, deferred, stale_mmu, bad_recheck;
 };
 static Fixture *s_fx = NULL;
 
@@ -152,12 +168,11 @@ static uint32 write_shared(Fixture &f, uint32 *stwcx_pc)
 	return c.pc;
 }
 
-/* Page tables: the same virtual pages under two VSIDs. R and C are already set, so the walk
- * never writes a PTE. */
-static bool map_page(Fixture &f, uint32 vsid, uint32 ea, uint32 pa)
+/* R and C are already set, so the walk never writes a PTE. */
+static bool map_page(Fixture &f, uint32 sdr1, uint32 vsid, uint32 ea, uint32 pa)
 {
 	const uint32 page = (ea >> 12) & 0xffffu;
-	const uint32 pteg = ns_test_data_mmu_pteg(vsid, page, NS_TEST_DATA_MMU_SDR1);
+	const uint32 pteg = ns_test_data_mmu_pteg(vsid, page, sdr1);
 	for (uint32 slot = 0; slot < 8; ++slot) {
 		uint8 *pte = f.low + pteg + slot * 8u;
 		if (ns_test_data_mmu_load_be32(pte) != 0)
@@ -195,6 +210,8 @@ static void init_bank(Fixture &f, powerpc_registers &r, int b, uint32 pc, uint32
 		for (int w = 0; w < 4; ++w)
 			r.vr[i].w[w] = tag | (0x300u + i * 4u + w);
 	}
+	for (uint32 i = 0; i < 32; ++i)
+		r.gpr_hi[i] = tag | (0x800u + i);
 	r.gpr[1] = f.ram_base + 0x00f00000u;
 	r.gpr[4] = r4;
 	r.gpr[6] = 0;
@@ -205,26 +222,43 @@ static void init_bank(Fixture &f, powerpc_registers &r, int b, uint32 pc, uint32
 	for (int w = 0; w < 4; ++w)
 		r.vr[2].w[w] = 0;
 	r.cr.set(b ? 0x00000421u : 0x00000812u);
+	r.xer.set(b ? 0x80005503u : 0x4000aa11u);  /* SO or OV, compare byte, byte count */
+	r.vscr.set(b ? 0x00010000u : 0u);          /* NJ */
 	r.fpscr = b ? 1u : 0u;                     /* RN: toward zero, nearest */
 	r.lr = tag | 0x40cu;
 	r.ctr = iterations;
 	r.pc = pc;
 	r.vrsave = tag | 0x500u;
-	r.sprg[0] = NS_TEST_DATA_MMU_KDP;
+	r.sprg[0] = NS_TEST_DATA_MMU_KDP - b * 0x1000u;
 	r.sprg[1] = tag | 0x601u;
 	r.sprg[2] = tag | 0x602u;
-	r.sprg[3] = NS_TEST_DATA_MMU_TABLE;
+	r.sprg[3] = NS_TEST_DATA_MMU_TABLE - b * 0x1000u;
 	r.srr0 = tag | 0x700u;
 	r.srr1 = tag | 0x710u;
 	r.dsisr = tag | 0x720u;
 	r.dar = tag | 0x730u;
 	r.hid0 = tag | 0x740u;
-	r.sdr1 = NS_TEST_DATA_MMU_SDR1;
-	for (uint32 i = 0; i < 16; ++i)
+	r.sdr1 = SDR1[f.maps == BY_TABLE ? b : 0];
+	for (uint32 i = 0; i < 16; ++i) {
 		r.sr[i] = 0x40000000u | ((b ? 0x00500000u : 0x00600000u) + i);
-	r.sr[EA_DATA >> 28] = 0x40000000u | VSID[b];
+		r.high_bat[i] = tag | (0x900u + i);    /* stored only */
+	}
+	r.sr[EA_DATA >> 28] = 0x40000000u | (f.maps == BY_BAT ? VSID_UNMAPPED : f.maps == BY_TABLE ? VSID_BOTH : VSID[b]);
+	if (f.maps == BY_BAT) {
+		for (uint32 i = 0; i < 16; i += 2) {   /* not valid (Vs = Vp = 0), but different */
+			r.bat[i] = (0x20000000u + (i << 24)) | (b ? 0x1cu : 0x3cu);
+			r.bat[i + 1] = (b ? 0x00200000u : 0x00400000u) | 2u;
+		}
+		r.bat[8] = EA_DATA | 3u;               /* DBAT0: 128 KB, Vs, Vp */
+		r.bat[9] = PA_DATA[b] | 2u;            /* read and write */
+	}
 	r.msr = MSR_RUN[b];
-	r.thrm1 = tag & 0x7f800000u;               /* a threshold; no valid bit, so no sampling */
+	/* Thresholds and an interval. No valid or enable bit, so nothing samples. */
+	r.thrm1 = tag & 0x3f800000u;
+	r.thrm2 = (tag >> 1) & 0x3f800000u;
+	r.thrm3 = b ? 0x1000u : 0x0800u;
+	r.tau_sample_start_tb[0] = tag | 0xa00u;
+	r.tau_sample_start_tb[1] = tag | 0xa01u;
 }
 
 /* Names the first register that differs, or returns NULL. The reservation and the
@@ -237,6 +271,7 @@ static const char *bank_difference(const powerpc_registers &x, const powerpc_reg
 	BANK_FIELD(sprg) BANK_FIELD(sdr1) BANK_FIELD(bat) BANK_FIELD(high_bat) BANK_FIELD(srr0)
 	BANK_FIELD(srr1) BANK_FIELD(sr) BANK_FIELD(msr) BANK_FIELD(dsisr) BANK_FIELD(dar)
 	BANK_FIELD(hid0) BANK_FIELD(thrm1) BANK_FIELD(thrm2) BANK_FIELD(thrm3)
+	BANK_FIELD(tau_sample_start_tb)
 #undef BANK_FIELD
 	if (x.cr.get() != y.cr.get()) return "cr";
 	if (x.vscr.get() != y.vscr.get()) return "vscr";
@@ -251,6 +286,20 @@ static bool mmu_copy_matches(const powerpc_registers &r)
 	paged_mmu_arch_state_t copy;
 	return pml_live_try_arch_state(&copy) && copy.sdr1 == r.sdr1 && copy.msr == r.msr &&
 	       memcmp(copy.sr, r.sr, sizeof copy.sr) == 0 && memcmp(copy.bat, r.bat, sizeof copy.bat) == 0;
+}
+
+/* The swap under test, with the two checks that need nothing but registers. */
+static bool swap_and_check(Fixture &f, powerpc_cpu *cpu, bool flush)
+{
+	const bool maps_differ = f.live->sdr1 != f.parked->sdr1 ||
+	                         memcmp(f.live->bat, f.parked->bat, sizeof f.live->bat) != 0;
+	/* Only an IR=1 dispatch answers a re-check request, and nothing here runs with IR=1. */
+	ns_xlate_request_jit_flush(0u);
+	if (!cpu->swap_register_bank(f.parked, flush))
+		return false;
+	f.stale_mmu += !mmu_copy_matches(*f.live);
+	f.bad_recheck += flush && (ns_xlate_jit_test_flush_pending() != 0) != maps_differ;
+	return true;
 }
 
 /* The end of a turn, called by check_spcflags() between two blocks. */
@@ -269,12 +318,11 @@ static void turn_hook(powerpc_cpu *cpu)
 		return;
 	}
 	const uint32 valid = f.live->reserve_valid, addr = f.live->reserve_addr;
-	if (!cpu->swap_register_bank(f.parked, f.flush)) {
+	if (!swap_and_check(f, cpu, f.flush)) {
 		++f.deferred;
 		t->deadline = t->work + 1;   /* not a safe point: the next block */
 		return;
 	}
-	f.stale_mmu += !mmu_copy_matches(*f.live);
 	f.split += valid != 0;
 	f.kept_valid[f.running] = valid;
 	f.kept_addr[f.running] = addr;
@@ -298,12 +346,14 @@ static void drop_code(Fixture &f)
 static void run_solo(Fixture &f, int b, uint32 pc, powerpc_registers &end)
 {
 	drop_code(f);
-	init_bank(f, *f.live, b, pc, EA_DATA, PAIR_ITERATIONS[b]);
-	for (uint32 i = 0; i < 16; ++i)
+	init_bank(f, *f.live, b, pc, EA_DATA, f.iterations[b]);
+	for (uint32 i = 0; i < 16; ++i) {
 		pml_live_notify_sr(i, f.live->sr[i]);
+		pml_live_notify_bat(528u + i, f.live->bat[i]);
+	}
 	pml_live_notify_sdr1(f.live->sdr1);
 	f.cpu->set_msr_for_test(MSR_RUN[b]);
-	ns_xlate_flush("mtsr");
+	ns_xlate_flush("mtsr");              /* all translations; no IR=1 code exists to re-check */
 	f.cpu->execute(pc);
 	memcpy((void *)&end, (const void *)f.live, sizeof end);
 }
@@ -322,10 +372,10 @@ static bool run_swapped(Fixture &f, powerpc_registers start[BANKS], powerpc_regi
 	memset(f.kept_valid, 0, sizeof f.kept_valid);
 	f.turn_units = units;
 	f.turn_cap = cap;
-	f.turns = f.split = f.deferred = f.stale_mmu = 0;
+	f.turns = f.split = f.deferred = f.stale_mmu = f.bad_recheck = 0;
 
 	/* Bank 0 goes live; its slot now holds what was live before and is refilled below. */
-	if (!f.cpu->swap_register_bank(&end[0]))
+	if (!swap_and_check(f, f.cpu, true))
 		return false;
 	f.parked = &end[1];
 	ns_virt_tick_rt *t = ns_virt_tick_state();
@@ -338,7 +388,7 @@ static bool run_swapped(Fixture &f, powerpc_registers start[BANKS], powerpc_regi
 		/* One bank reached its end. Run the other to its end without turns. */
 		f.other_finished = true;
 		const int first = f.running;
-		ok = f.cpu->swap_register_bank(f.parked);
+		ok = swap_and_check(f, f.cpu, true);
 		if (ok) {
 			f.running ^= 1;
 			f.cpu->execute(f.live->pc);
@@ -374,11 +424,87 @@ static bool flat_untouched(Fixture &f)
 	return true;
 }
 
+/* Fills every byte of a bank, with a real MSR because the swap acts on that one. */
+static void fill_bank(powerpc_registers &r, uint8 salt, uint32 msr)
+{
+	for (size_t i = 0; i < sizeof r; ++i)
+		((uint8 *)&r)[i] = (uint8)(salt ^ (i * 31u) ^ (i >> 8));
+	r.msr = msr;
+}
+
+/* Puts back what belongs to the host object: its stop flags and its return-address stack. */
+static void keep_host_state(powerpc_registers &r, const powerpc_registers &from)
+{
+	memcpy((void *)&r.spcflags, (const void *)&from.spcflags, sizeof r.spcflags);
+	r.ras_top = from.ras_top;
+	memcpy(r.ras_ring, from.ras_ring, sizeof r.ras_ring);
+}
+
+/* `bytes` and `refuse-*`: see the top of the file. s[] is scratch. */
+static bool check_without_code(Fixture &f, powerpc_registers s[4])
+{
+	powerpc_registers &bank = s[0], &live_before = s[1], &bank_before = s[2], &want = s[3];
+	auto snapshot = [&] {
+		memcpy((void *)&live_before, (const void *)f.live, sizeof live_before);
+		memcpy((void *)&bank_before, (const void *)&bank, sizeof bank_before);
+	};
+	auto same = [](const powerpc_registers &x, const powerpc_registers &y) {
+		return memcmp((const void *)&x, (const void *)&y, sizeof x) == 0;
+	};
+
+	fill_bank(want, 0x5a, MSR_RUN[0]);
+	keep_host_state(want, *f.live);
+	memcpy((void *)f.live, (const void *)&want, sizeof want);
+	fill_bank(bank, 0xa5, MSR_RUN[1]);
+	snapshot();
+	f.parked = &bank;
+	f.stale_mmu = f.bad_recheck = 0;
+	const bool swapped = swap_and_check(f, f.cpu, true);
+	memcpy((void *)&want, (const void *)&bank_before, sizeof want);
+	keep_host_state(want, *f.live);      /* the flags may gain a wake bit */
+	want.ras_top = 0;
+	want.reserve_valid = 0;
+	const bool live_ok = same(*f.live, want) &&
+		memcmp(f.live->ras_ring, live_before.ras_ring, sizeof live_before.ras_ring) == 0;
+	memcpy((void *)&want, (const void *)&live_before, sizeof want);
+	keep_host_state(want, bank_before);
+	const bool bank_ok = same(bank, want);
+	bool ok = swapped && live_ok && bank_ok && f.stale_mmu == 0 && f.bad_recheck == 0;
+	fprintf(stderr, "[BANK-SWAP] bytes n=0 exact=%d swapped=%d live=%d bank=%d stale_mmu=%llu bad_recheck=%llu\n",
+	        ok, swapped, live_ok, bank_ok, (unsigned long long)f.stale_mmu, (unsigned long long)f.bad_recheck);
+
+	auto refuse = [&](const char *what, int depth, void (*arm)(Fixture &), void (*disarm)(Fixture &)) {
+		ns_xlate_request_jit_flush(0u);
+		arm(f);
+		snapshot();
+		paged_mmu_arch_state_t mmu_before = {}, mmu_after = {};
+		pml_live_try_arch_state(&mmu_before);
+		bool accepted = true;
+		f.cpu->test_run_at_depth(depth, [&] { accepted = f.cpu->swap_register_bank(&bank); });
+		pml_live_try_arch_state(&mmu_after);
+		const bool unchanged = same(*f.live, live_before) && same(bank, bank_before) &&
+			memcmp(&mmu_before, &mmu_after, sizeof mmu_before) == 0 && ns_xlate_jit_test_flush_pending() == 0;
+		disarm(f);
+		fprintf(stderr, "[BANK-SWAP] %s n=%d exact=%d refused=%d unchanged=%d\n", what, depth,
+		        !accepted && unchanged, !accepted, unchanged);
+		ok = ok && !accepted && unchanged;
+	};
+	auto nothing = [](Fixture &) {};
+	refuse("refuse-nested", 2, nothing, nothing);
+	refuse("refuse-msr-poll", 1, [](Fixture &x) { x.cpu->test_set_exact_msr_poll_pending(true); },
+	       [](Fixture &x) { x.cpu->test_set_exact_msr_poll_pending(false); });
+	refuse("refuse-exec-return", 1, [](Fixture &x) { x.live->spcflags.set(SPCFLAG_CPU_EXEC_RETURN); },
+	       [](Fixture &x) { x.live->spcflags.clear(SPCFLAG_CPU_EXEC_RETURN); });
+	refuse("refuse-unwind", 1, [](Fixture &x) { x.live->spcflags.set(SPCFLAG_CPU_TERMINAL_UNWIND); },
+	       [](Fixture &x) { x.live->spcflags.clear(SPCFLAG_CPU_TERMINAL_UNWIND); });
+	return ok;
+}
+
 static bool run(sheepshaver_cpu *cpu, powerpc_registers *live, uint8 *ram, uint8 *low)
 {
-	/* Heap: three full banks and two memory images. 16-byte alignment for the vectors. */
+	/* Heap: full banks and two memory images. 16-byte alignment for the vectors. */
 	struct alignas(16) Store {
-		powerpc_registers start[BANKS], solo[BANKS], end[BANKS];
+		powerpc_registers start[BANKS], solo[BANKS], end[BANKS], scratch[4];
 	};
 	void *raw = NULL;
 	if (posix_memalign(&raw, 16, sizeof(Store)) != 0)
@@ -396,28 +522,31 @@ static bool run(sheepshaver_cpu *cpu, powerpc_registers *live, uint8 *ram, uint8
 		fprintf(stderr, "[BANK-SWAP] REJECT the work counter is already in use\n");
 	for (int b = 0; ok && b < BANKS; ++b) {
 		for (uint32 p = 0; p < PAGES; ++p)
-			ok = ok && map_page(f, VSID[b], EA_DATA + p * 0x1000u, PA_DATA[b] + p * 0x1000u);
-		ok = ok && map_page(f, VSID[b], EA_SHARED, PA_SHARED);
+			ok = ok && map_page(f, SDR1[0], VSID[b], EA_DATA + p * 0x1000u, PA_DATA[b] + p * 0x1000u) &&
+			     map_page(f, SDR1[b], VSID_BOTH, EA_DATA + p * 0x1000u, PA_DATA[b] + p * 0x1000u);
+		ok = ok && map_page(f, SDR1[0], VSID[b], EA_SHARED, PA_SHARED);
 	}
 	const uint32 pc[BANKS] = { write_loop0(f), write_loop1(f) };
 	uint32 stwcx_pc = 0;
 	const uint32 pc_shared = write_shared(f, &stwcx_pc);
 
-	/* What each loop does alone. */
-	if (ok) {
+	/* What each loop does alone, under the given maps. The pair runs that follow use the same. */
+	auto alone = [&](Maps maps, const uint32 *iterations, const char *what) {
+		f.maps = maps;
+		f.iterations = iterations;
 		seed_memory(f);
+		bool finished = true;
 		for (int b = 0; b < BANKS; ++b) {
-			init_bank(f, s.start[b], b, pc[b], EA_DATA, PAIR_ITERATIONS[b]);
+			init_bank(f, s.start[b], b, pc[b], EA_DATA, iterations[b]);
 			run_solo(f, b, pc[b], s.solo[b]);
 			memcpy(&want[b * PAGES * 0x1000u], low + PA_DATA[b], PAGES * 0x1000u);
-			const bool finished = s.solo[b].ctr == 0;
-			fprintf(stderr, "[BANK-SWAP] solo bank=%d finished=%d r8=%08x r9=%08x sum=%016llx vscr=%08x\n",
-			        b, finished, s.solo[b].gpr[8], s.solo[b].gpr[9],
+			finished = finished && s.solo[b].ctr == 0;
+			fprintf(stderr, "[BANK-SWAP] solo maps=%s bank=%d finished=%d r8=%08x r9=%08x sum=%016llx vscr=%08x\n",
+			        what, b, s.solo[b].ctr == 0, s.solo[b].gpr[8], s.solo[b].gpr[9],
 			        (unsigned long long)s.solo[b].fpr[2].j, s.solo[b].vscr.get());
-			ok = ok && finished;
 		}
-		ok = ok && memory_equal(f, (const uint8 *)want.data()) && flat_untouched(f);
-	}
+		return finished && memory_equal(f, (const uint8 *)want.data()) && flat_untouched(f);
+	};
 
 	/* The primes matter: a loop of k blocks stops at the same block every turn when k divides
 	 * N, so round numbers alone would never end a turn between lwarx and stwcx. */
@@ -434,11 +563,12 @@ static bool run(sheepshaver_cpu *cpu, powerpc_registers *live, uint8 *ram, uint8
 		const char *d0 = ran ? bank_difference(s.end[0], s.solo[0]) : "did-not-run";
 		const char *d1 = ran ? bank_difference(s.end[1], s.solo[1]) : "did-not-run";
 		const bool mem = ran && memory_equal(f, (const uint8 *)want.data());
-		const bool equal = !d0 && !d1 && mem && flat_untouched(f) && f.stale_mmu == 0;
-		fprintf(stderr, "[BANK-SWAP] %s n=%llu equal=%d turns=%llu deferred=%llu stale_mmu=%llu bank0=%s bank1=%s memory=%d "
+		const bool equal = !d0 && !d1 && mem && flat_untouched(f) &&
+			f.stale_mmu == 0 && f.bad_recheck == 0;
+		fprintf(stderr, "[BANK-SWAP] %s n=%llu equal=%d turns=%llu deferred=%llu stale_mmu=%llu bad_recheck=%llu bank0=%s bank1=%s memory=%d "
 		        "jit_units=%llu interp_units=%llu jit_tlb_fills=%llu\n", what, (unsigned long long)units, equal,
 		        (unsigned long long)f.turns, (unsigned long long)f.deferred,
-		        (unsigned long long)f.stale_mmu, d0 ? d0 : "same", d1 ? d1 : "same", mem,
+		        (unsigned long long)f.stale_mmu, (unsigned long long)f.bad_recheck, d0 ? d0 : "same", d1 ? d1 : "same", mem,
 		        (unsigned long long)(t->lane[NS_VIRT_TICK_LANE_JIT] - lanes[NS_VIRT_TICK_LANE_JIT]),
 		        (unsigned long long)(t->lane[NS_VIRT_TICK_LANE_CACHED] - lanes[NS_VIRT_TICK_LANE_CACHED]),
 		        (unsigned long long)(after[1] - before[1]));
@@ -460,6 +590,14 @@ static bool run(sheepshaver_cpu *cpu, powerpc_registers *live, uint8 *ram, uint8
 		return ran && got == all;
 	};
 	if (ok) {
+		ok = alone(BY_BAT, MAPS_ITERATIONS, "bat");
+		for (uint64 n : { 1009, 10007 })
+			ok = pair(n, true, "pair-bat") && ok;
+		ok = alone(BY_TABLE, MAPS_ITERATIONS, "table") && ok;
+		for (uint64 n : { 1009, 10007 })
+			ok = pair(n, true, "pair-table") && ok;
+		ok = check_without_code(f, s.scratch) && ok;
+		ok = alone(BY_SEGMENT, PAIR_ITERATIONS, "segment") && ok;
 		for (uint64 n : SWEEP)
 			ok = pair(n, true, "pair") && ok;
 		for (uint64 n : SWEEP)

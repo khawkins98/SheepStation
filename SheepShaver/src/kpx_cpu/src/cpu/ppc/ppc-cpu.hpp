@@ -297,6 +297,8 @@ public:
 		fn();
 		execute_depth = saved;
 	}
+	/* #334 fixture hook (NS_TEST_BANK_SWAP only): stand in for present_exact_msr_irq(). */
+	void test_set_exact_msr_poll_pending(bool pending) { wp3_exact_msr_poll_pending = pending; }
 
 	static inline int ppc_to_native_rounding_mode(int round) {
 		switch (round) {
