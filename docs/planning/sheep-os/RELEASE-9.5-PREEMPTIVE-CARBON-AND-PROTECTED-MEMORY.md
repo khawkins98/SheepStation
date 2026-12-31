@@ -17,7 +17,7 @@ Build new apps as a small Classic UI plus contained modules (§2.0). Test recove
 on a single CPU. SMP and native page isolation are independent research tracks.
 
 **Scope decided by the maintainer on 31 December 2026**, following [the third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026). Three
-separate pieces: a small 9.3 follow-up, numbered 9.3.1 or 9.4 (not chosen yet), that makes upgrading, app updates and going back work; 9.5 as
+separate pieces: [9.4](RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md), which makes upgrading, app updates and going back work and adds small features; 9.5 as
 NativePhoto with contained modules on one CPU (gates G95-3 and G95-3b); and dual G4 on its own
 schedule. The native API, authenticated calls and page isolation below leave 9.5.
 
