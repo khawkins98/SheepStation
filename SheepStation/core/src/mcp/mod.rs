@@ -1073,7 +1073,8 @@ mod tests {
             .unwrap()
             .as_nanos();
         // Keep short for tests unless intentionally testing >100-byte paths.
-        PathBuf::from(format!("/tmp/ss_mcp_t_{tag}_{nanos}_{id}"))
+        // The clock ticks in microseconds, so test processes started together can read the same time.
+        PathBuf::from(format!("/tmp/ss_mcp_t_{tag}_{}_{nanos}_{id}", std::process::id()))
     }
 
     fn rpc_exchange(stream: &mut UnixStream, req: &Value) -> Value {
