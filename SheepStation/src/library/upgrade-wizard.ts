@@ -225,7 +225,7 @@ export function renderUpgradePlan(plan: UpgradePlan, macName: string): string {
   return `
     <h4>What stays as it is</h4>
     ${noteList(plan.notes)}
-    <p>You can install now and keep them. This disc installs only once, so to get the new versions as well, cancel first. Then start this Mac, move, unlock or unlabel these files in the Finder, shut it down, and open this installer again.</p>`;
+    <p>You can install now and leave it that way. This disc installs only once, so to get the new versions as well, cancel first and start this Mac. In the Finder, move a listed item to another place, or remove its label or lock. Put a missing folder back. Then shut this Mac down and open this installer again.</p>`;
 }
 
 export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string {

@@ -10,7 +10,8 @@
 //! - Receipts that no longer match move to `sheeppkg-v2-retired/`, so a later restore of the
 //!   newer disk can bring them back. A retired receipt counts only for a file that nothing else
 //!   explains: not one that the current version has too, and not one that an upgrade can leave
-//!   behind, such as a desktop picture.
+//!   behind, such as a desktop picture. An old startup picture counts only when every file that
+//!   speaks for the current version is in the old one too.
 //! - A disk that cannot be read is an error, never "nothing is installed".
 //!
 //! What this does not establish: that an app or OS is complete or unmodified. Callers that
@@ -222,7 +223,7 @@ fn files_present(
     current: Option<&PackageInstalledReceipt>,
 ) -> Result<Option<usize>, String> {
     let is_os = receipt.package_id == SHEEPSTATION_OS_PACKAGE_ID;
-    let (mut present, mut proof) = (0, false);
+    let (mut present, mut proof, mut old_startup_picture) = (0, false, false);
     for payload in &receipt.payloads {
         let state = disk.state_of(payload)?;
         if matches!(state, FileState::Intact | FileState::Marked) {
@@ -232,7 +233,21 @@ fn files_present(
             let left_behind = is_os && (is_picture(payload) || state == FileState::Marked);
             let shared = current.is_some_and(|c| c.payloads.contains(payload));
             proof |= !retired || !(left_behind || shared);
+            old_startup_picture |=
+                !shared && state == FileState::Intact && is_startup_picture(payload);
         }
+    }
+    // An upgrade replaces an untouched startup picture. The old one therefore does show the old
+    // release when all that speaks for the current one is files that both have. An old desktop
+    // picture never does, because upgrades leave it behind.
+    if let (true, false, Some(current)) = (old_startup_picture, proof, current) {
+        let mut held = Vec::new();
+        for payload in &current.payloads {
+            if matches!(disk.state_of(payload)?, FileState::Intact | FileState::Marked) {
+                held.push(payload);
+            }
+        }
+        proof = !held.is_empty() && held.iter().all(|p| receipt.payloads.contains(p));
     }
     Ok(proof.then_some(present))
 }
@@ -240,8 +255,12 @@ fn files_present(
 /// Upgrades leave desktop pictures behind, and a startup picture is what people put back
 /// themselves, so an old one does not show that the old release is there.
 fn is_picture(payload: &InstalledPayloadRecord) -> bool {
-    let path = mac_roman::hfsplus_fold_name(&payload.install_path);
-    path == STARTUP_PICTURE || path.starts_with(DESKTOP_PICTURES)
+    is_startup_picture(payload)
+        || mac_roman::hfsplus_fold_name(&payload.install_path).starts_with(DESKTOP_PICTURES)
+}
+
+fn is_startup_picture(payload: &InstalledPayloadRecord) -> bool {
+    mac_roman::hfsplus_fold_name(&payload.install_path) == STARTUP_PICTURE
 }
 
 fn on_disk(

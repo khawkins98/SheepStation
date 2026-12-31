@@ -714,6 +714,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       expect(dom.plan()).not.toContain("Outdated.");
       expect(dom.plan()).toContain("“StartupScreen” in “System Folder” stays as it is &lt;because&gt;.");
       expect(dom.plan()).toContain("installs only once");
+      expect(dom.plan()).toContain("Put a missing folder back.");
       expect(dom.plan()).not.toContain("—");
 
       // A refusal says why and keeps Install off.

@@ -790,6 +790,73 @@ mod tests {
         }
     }
 
+    /// Beta 1 and a later release can share every OS file except the startup picture and the
+    /// Read Me, and people delete a Read Me.
+    #[test]
+    fn restored_beta_without_its_read_me_is_not_taken_for_the_next_release() {
+        const ABOUT: &str = "/System Folder/Apple Menu Items/About SheepStation OS 9.3";
+        const BETA: &[TestFile<'_>] = &[
+            (SPLASH, b"", b"splash 1"),
+            (ABOUT, b"about", b""),
+            (BETA_NOTES, b"beta notes", b""),
+            (PICTURE, b"picture 1", b""),
+        ];
+        const FINAL: &[TestFile<'_>] = &[
+            (SPLASH, b"", b"splash 2"),
+            (ABOUT, b"about", b""),
+            (READ_ME, b"read me 2", b""),
+            (PICTURE, b"picture 1", b""),
+        ];
+        for deleted in [&[BETA_NOTES][..], &[BETA_NOTES, ABOUT]] {
+            let root = crate::test_support::TempDir::new("ss-plan-no-read-me");
+            vm::test_with_library_root(root.path(), || {
+                let id = "no-read-me-mac";
+                make_enhanced_mac(id);
+                let beta = TestPackage { files: BETA, ..OS_1 };
+                let disc = make_disc(&root.path().join("disc-1"), &[beta, PAINT_1]);
+                install_with_notes(id, &disc).unwrap();
+                for path in deleted {
+                    change_file(id, path, None);
+                }
+                let backup = back_up(id);
+                let packages = [TestPackage { version: "9.3.0", files: FINAL, ..OS_2 }, PAINT_2];
+                let disc = make_disc(&root.path().join("disc-2"), &packages);
+                install_with_notes(id, &disc).unwrap();
+                change_file(id, READ_ME, None);
+                start_check(id).unwrap();
+                assert_eq!(os_version_of(id).unwrap().to_string(), "9.3");
+
+                restore(id, &backup);
+                start_check(id).unwrap();
+                assert_eq!(os_version_of(id).unwrap().to_string(), "9.3 Beta 1");
+                assert_eq!(install_with_notes(id, &disc), Ok(vec![]));
+                assert_whole(id, &packages[0]);
+            });
+        }
+    }
+
+    /// The desktop picture from Beta 1 is next to a file that both releases have.
+    #[test]
+    fn old_desktop_picture_next_to_a_shared_file_does_not_turn_the_mac_back() {
+        let root = crate::test_support::TempDir::new("ss-plan-shared-file");
+        vm::test_with_library_root(root.path(), || {
+            let id = "shared-file-mac";
+            make_enhanced_mac(id);
+            const NOTES: &str = "/Applications (Mac OS 9)/OS 9.4 Notes";
+            let files: &[TestFile<'_>] =
+                &[(SPLASH, b"", b"splash 2"), (READ_ME, b"read me 1", b""), (NOTES, b"notes", b"")];
+            let next = TestPackage { files, ..OS_2 };
+            for (dir, os) in [("disc-1", OS_1), ("disc-2", next)] {
+                install_with_notes(id, &make_disc(&root.path().join(dir), &[os])).unwrap();
+            }
+            write(id, SPLASH, b"", b"my own picture", 0);
+            change_file(id, NOTES, None);
+            assert!(read(id, PICTURE).is_some());
+            start_check(id).unwrap();
+            assert_eq!(os_version_of(id).unwrap().to_string(), "9.4");
+        });
+    }
+
     /// A labelled file stays behind when the next release has a newer one.
     #[test]
     fn labelled_file_from_an_older_release_does_not_turn_the_mac_back() {

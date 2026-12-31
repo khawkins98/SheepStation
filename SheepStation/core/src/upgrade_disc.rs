@@ -2192,6 +2192,28 @@ pub(crate) mod tests {
         });
     }
 
+    /// The refusal gives this advice to people who have no backup.
+    #[test]
+    fn mac_whose_disk_is_unknown_starts_after_a_backup_made_now_is_restored() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-own-backup");
+        vm::test_with_library_root(root.path(), || {
+            let id = "own-backup-mac";
+            make_enhanced_mac(id);
+            stop_install_at(id, &load_test_bundle(&root.path().join("disc")), "commit-rename");
+            add_user_file(id, "/Applications (Mac OS 9)/Written Later");
+            let refusal = start_check(id).unwrap_err();
+            assert!(refusal.contains("make a backup now and restore that one"), "{refusal}");
+            let before = std::fs::read(disk_of(id)).unwrap();
+            assert!(vm::list_disk_backups(id).unwrap().is_empty());
+
+            let backup = back_up(id);
+            restore(id, &backup);
+            start_check(id).unwrap();
+            assert!(std::fs::read(disk_of(id)).unwrap() == before, "the disk was changed");
+            assert_eq!(staged_disks(id), 0);
+        });
+    }
+
     /// The app quit after the new disk was in place and before its receipts were written, and then
     /// the disk changed. Only the journal says what is on it, and a restore drops the journal.
     #[test]

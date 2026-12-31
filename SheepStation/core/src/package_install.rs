@@ -1190,7 +1190,8 @@ pub fn recover_in_bundle(
 
 const UNKNOWN_DISK_STATE: &str = "An OS upgrade or app change on this Mac was interrupted, and \
     its disk is not one SheepStation recognises, so it cannot tell whether the disk is complete. \
-    Nothing was changed. Restore a disk backup to use this Mac again.";
+    Nothing was changed. Restore a disk backup to use this Mac again. If you have none, make a \
+    backup now and restore that one. This keeps the disk as it is, complete or not.";
 
 fn settle_journal(
     vm_dir: &Path,
