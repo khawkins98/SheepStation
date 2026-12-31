@@ -972,6 +972,8 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
     let mut vms = load_manifest();
 
     require_source_clean_for_spare(&source, &source_dir, &vms)?;
+    // As for Duplicate: only the source Mac can recover its own interrupted package install.
+    crate::package_install::recover_in_bundle(&source, &source_dir, &_lock)?;
 
     let spare_name = new_name
         .map(str::trim)
@@ -991,6 +993,7 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
 
     let mut unpublished = UnpublishedCopy(Some(dest_dir.clone()));
     copy_spare_bundle_dir(&source_dir, &dest_dir)?;
+    crate::package_install::rebind_copied_bundle(&dest_dir, &source.id, &new_id)?;
 
     let (copy_device, _copy_lease) = if copy_gets_device {
         match begin_native_nvram_device(&dest_dir) {

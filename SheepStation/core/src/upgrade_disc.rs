@@ -1380,4 +1380,265 @@ mod tests {
         };
         sheeppkg_v2::validate_pinned_sheepbatchimage_payload(&desc).unwrap();
     }
+
+    const SAMPLE_TOOL_ID: &str = "org.sheepstation.sample-tool";
+    const SAMPLE_TOOL_PATH: &str = "/Applications (Mac OS 9)/SampleTool";
+
+    fn load_test_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
+        load_pinned_upgrade_disc_bundle(&build_pinned_bundle(dir, false)).unwrap()
+    }
+
+    /// The same synthetic disc, republished as a later OS version.
+    fn load_test_bundle_for_9_5(dir: &Path) -> LoadedUpgradeDiscBundle {
+        let mut bundle = load_test_bundle(dir);
+        bundle.catalog.disc_version = "9.5.0".into();
+        bundle.catalog.target_os_version = "9.5".into();
+        bundle.catalog_bytes = serde_json::to_vec_pretty(&bundle.catalog).unwrap();
+        bundle.pin.catalog_sha256 = sheeppkg_v2::sha256_hex(&bundle.catalog_bytes);
+        bundle
+    }
+
+    fn make_enhanced_mac(id: &str) -> VmProfile {
+        let vm_dir = vm::vm_dir_for(id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let disk = vm_dir.join("system.dsk");
+        crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(
+            &disk, 1024,
+        );
+        std::fs::write(vm_dir.join("prefs"), "machine newworld\n").unwrap();
+        let profile = make_test_profile(id, &disk, Some("enhanced"));
+        vm::save_test_manifest(&[profile.clone()]).unwrap();
+        profile
+    }
+
+    fn install_disc(id: &str, bundle: &LoadedUpgradeDiscBundle) -> Result<(), String> {
+        let profile = vm::get_profile(id)?;
+        let vm_dir = vm::vm_dir_for(id);
+        let lease = vm::lock_storage(id)?;
+        let verified = sheeppkg_v2::verify_and_pin_pinned_upgrade_disc(
+            &profile,
+            &vm_dir,
+            &bundle.media_path,
+            &bundle.catalog_bytes,
+            &bundle.pin.catalog_sha256,
+            &PackageAdmissionContext::default(),
+            &bundle.dir.join("sealed"),
+        )?;
+        install_verified_upgrade_disc(&profile, &vm_dir, &lease, &verified, None, None).map(|_| ())
+    }
+
+    fn remove_sample_tool(id: &str) -> Result<(), String> {
+        let lease = vm::lock_storage(id)?;
+        remove_installed_package(
+            &vm::get_profile(id)?,
+            &vm::vm_dir_for(id),
+            &lease,
+            SAMPLE_TOOL_ID,
+            None,
+        )
+    }
+
+    /// The package check the supervisor makes before every guest start.
+    fn start_check(id: &str) -> Result<(), String> {
+        let lease = vm::lock_storage(id)?;
+        package_install::recover_before_start(id, &lease)
+    }
+
+    fn disk_of(id: &str) -> PathBuf {
+        PathBuf::from(vm::get_profile(id).unwrap().system_disk.unwrap())
+    }
+
+    fn has_sample_tool(id: &str) -> bool {
+        sheeppkg_v2::inspect_offline_payload_file(&disk_of(id), SAMPLE_TOOL_PATH).is_ok()
+    }
+
+    fn os_version_of(id: &str) -> Result<SheepStationOsVersion, String> {
+        sheeppkg_v2::detect_installed_os_version(&vm::get_profile(id)?, &vm::vm_dir_for(id))
+    }
+
+    /// Every fact a package operation can change, to prove a Mac was left alone.
+    fn package_state(id: &str) -> (Vec<u8>, Vec<u8>, Vec<(PathBuf, Vec<u8>)>) {
+        let vm_dir = vm::vm_dir_for(id);
+        let mut receipts: Vec<_> =
+            std::fs::read_dir(package_install::installed_receipts_dir(&vm_dir))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+                .collect();
+        receipts.sort();
+        (
+            std::fs::read(disk_of(id)).unwrap(),
+            std::fs::read(package_install::journal_path(&vm_dir)).unwrap(),
+            receipts,
+        )
+    }
+
+    #[test]
+    fn duplicate_of_upgraded_mac_starts_and_manages_its_own_packages() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-duplicate");
+        vm::test_with_library_root(root.path(), || {
+            let source = "upgraded-source";
+            make_enhanced_mac(source);
+            install_disc(source, &load_test_bundle(&root.path().join("disc-9.3"))).unwrap();
+            let source_before = package_state(source);
+
+            let copy = vm::duplicate_profile(source, "Copy").unwrap().id;
+            start_check(&copy).unwrap();
+            assert_eq!(os_version_of(&copy), Ok(SheepStationOsVersion::V9_3));
+
+            // An interrupted removal on the copy recovers from the copy's own journal.
+            package_install::set_install_fault(Some("commit-rename"));
+            let interrupted = remove_sample_tool(&copy);
+            package_install::set_install_fault(None);
+            assert!(interrupted.unwrap_err().contains("commit-rename"));
+            start_check(&copy).unwrap();
+            assert!(!has_sample_tool(&copy));
+
+            // A later install works too. Disc 9.5 carries the tool the copy just removed.
+            install_disc(&copy, &load_test_bundle_for_9_5(&root.path().join("disc-9.5"))).unwrap();
+            assert!(has_sample_tool(&copy));
+            assert_eq!(os_version_of(&copy), Ok(SheepStationOsVersion::V9_5));
+            start_check(&copy).unwrap();
+
+            // None of it touched the source Mac's disk, journal or receipts.
+            assert!(package_state(source) == source_before, "the source Mac changed");
+            assert_eq!(os_version_of(source), Ok(SheepStationOsVersion::V9_3));
+            start_check(source).unwrap();
+        });
+    }
+
+    #[test]
+    fn spare_of_upgraded_mac_starts_as_os_9_3() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-spare");
+        vm::test_with_library_root(root.path(), || {
+            let source = "upgraded-source";
+            make_enhanced_mac(source);
+            install_disc(source, &load_test_bundle(&root.path().join("disc"))).unwrap();
+            let source_before = package_state(source);
+
+            let spare = vm::create_spare_mac_profile(source, None).unwrap().id;
+            start_check(&spare).unwrap();
+            assert_eq!(os_version_of(&spare), Ok(SheepStationOsVersion::V9_3));
+            assert!(package_state(source) == source_before, "the source Mac changed");
+        });
+    }
+
+    /// The restore gives the disk a new filename, so the settled journal no longer names it.
+    /// This covers starting only: receipts are not reconciled with the restored disk, and the
+    /// Mac refuses package changes rather than acting on receipts for another disk.
+    #[test]
+    fn upgraded_mac_starts_after_disk_backup_restore() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-restore");
+        vm::test_with_library_root(root.path(), || {
+            let id = "restored-mac";
+            make_enhanced_mac(id);
+            // The synthetic disk has no Apple_Driver_ATA, which an installed Mac's backup must
+            // have. Hold the installer role across backup and restore to skip only that check.
+            let set_role = |role: &str| {
+                vm::update_metadata(id, |v| v.newworld_boot_role = Some(role.to_string())).unwrap()
+            };
+            set_role(vm::NEWWORLD_BOOT_INSTALLER);
+            let backup = vm::create_disk_backup(id, true).unwrap();
+            set_role(vm::NEWWORLD_BOOT_INSTALLED);
+            install_disc(id, &load_test_bundle(&root.path().join("disc"))).unwrap();
+
+            vm::restore_disk_backup(id, &backup.id).unwrap();
+            set_role(vm::NEWWORLD_BOOT_INSTALLED);
+            assert_ne!(disk_of(id).file_name().unwrap(), "system.dsk");
+            assert!(!has_sample_tool(id));
+            start_check(id).unwrap();
+
+            let restored = package_state(id);
+            assert!(remove_sample_tool(id).unwrap_err().contains("ambiguous ownership"));
+            assert!(package_state(id) == restored, "a refused removal changed the Mac");
+        });
+    }
+
+    #[test]
+    fn duplicate_after_interrupted_install_copies_one_complete_state() {
+        // Interrupted just before, and just after, the staged disk replaces the real one.
+        for stage in ["commit-rename", "commit-dir-sync"] {
+            let root = crate::test_support::TempDir::new("ss-upgrade-interrupted-copy");
+            vm::test_with_library_root(root.path(), || {
+                let source = "interrupted-source";
+                make_enhanced_mac(source);
+                let bundle = load_test_bundle(&root.path().join("disc"));
+                package_install::set_install_fault(Some(stage));
+                let interrupted = install_disc(source, &bundle);
+                package_install::set_install_fault(None);
+                assert!(interrupted.unwrap_err().contains(stage));
+
+                let copy = vm::duplicate_profile(source, "Copy").unwrap().id;
+                for id in [source, copy.as_str()] {
+                    start_check(id).unwrap_or_else(|e| panic!("{stage} {id}: {e}"));
+                    assert_eq!(os_version_of(id), Ok(SheepStationOsVersion::V9_3), "{stage} {id}");
+                    assert!(has_sample_tool(id), "{stage} {id}");
+                    let staged = std::fs::read_dir(vm::vm_dir_for(id))
+                        .unwrap()
+                        .filter(|e| {
+                            let name = e.as_ref().unwrap().file_name();
+                            name.to_string_lossy().contains("pkg-stage")
+                        })
+                        .count();
+                    assert_eq!(staged, 0, "{stage} {id} kept a staged disk");
+                }
+            });
+        }
+    }
+
+    /// Copies made by builds without this fix still hold the source Mac's settled journal.
+    #[test]
+    fn settled_journal_from_another_mac_or_disk_is_ignored_and_left_alone() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-settled-journal");
+        vm::test_with_library_root(root.path(), || {
+            let id = "settled-journal";
+            make_enhanced_mac(id);
+            install_disc(id, &load_test_bundle(&root.path().join("disc"))).unwrap();
+            let path = package_install::journal_path(&vm::vm_dir_for(id));
+            let own: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            for (field, other) in [("vmId", "another-mac"), ("diskName", "another.dsk")] {
+                for phase in [package_install::PHASE_COMMITTED, package_install::PHASE_ABORTED] {
+                    let mut journal = own.clone();
+                    journal[field] = other.into();
+                    journal["phase"] = phase.into();
+                    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+                    let before = package_state(id);
+                    start_check(id).unwrap_or_else(|e| panic!("{field} {phase}: {e}"));
+                    assert!(package_state(id) == before, "{field} {phase} changed the Mac");
+                }
+            }
+        });
+    }
+
+    /// Control: only a settled journal may be ignored. An unfinished one that names another Mac
+    /// or another disk still refuses, and changes nothing.
+    #[test]
+    fn unfinished_journal_from_another_mac_or_disk_still_refuses_to_start() {
+        let root = crate::test_support::TempDir::new("ss-upgrade-foreign-journal");
+        vm::test_with_library_root(root.path(), || {
+            let id = "foreign-journal";
+            make_enhanced_mac(id);
+            install_disc(id, &load_test_bundle(&root.path().join("disc"))).unwrap();
+            let path = package_install::journal_path(&vm::vm_dir_for(id));
+            let own: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            for (field, other) in [("vmId", "another-mac"), ("diskName", "another.dsk")] {
+                for phase in [
+                    package_install::PHASE_PREPARED,
+                    package_install::PHASE_COMMITTING,
+                    package_install::PHASE_UNRESOLVED,
+                ] {
+                    let mut journal = own.clone();
+                    journal[field] = other.into();
+                    journal["phase"] = phase.into();
+                    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+                    let before = package_state(id);
+                    let refusal = start_check(id).unwrap_err();
+                    assert!(refusal.contains("ownership mismatch"), "{field} {phase}: {refusal}");
+                    assert!(package_state(id) == before, "{field} {phase} changed the Mac");
+                }
+            }
+        });
+    }
 }
