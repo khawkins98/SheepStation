@@ -5699,10 +5699,12 @@ void powerpc_cpu::init_registers()
 	// HID0 reset 0: the value every read returned before HID0 was stored (#2927), so a read
 	// before the guest's first write is unchanged. Not a claim about Apple firmware's hand-off.
 	regs().hid0 = 0;
-	// No reservation at reset. The registers come from malloc (operator new), so without this
-	// a stwcx. that runs before the first lwarx could succeed against leftover heap bytes.
+#if KPX_MAX_CPUS != 1
+	// These were zero-filled statics; the registers now come from malloc (operator new). The
+	// one-CPU build has never cleared them: a separate change, because it alters shipped code.
 	regs().reserve_valid = 0;
 	regs().reserve_addr = 0;
+#endif
 #ifdef SHEEPSHAVER
 	tau_reset();
 	ns_m18_2337_history_init();
