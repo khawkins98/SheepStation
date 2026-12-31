@@ -6209,6 +6209,19 @@ pub(crate) fn refresh_running_vms(
     events
 }
 
+/// Give the log reader a moment to deliver the last lines of an engine that has just ended.
+///
+/// The engine names the reason for exit 70 only in its log, so judging the exit first can lose the
+/// reason. The bound matters because the caller holds the lock that every window reads the running
+/// Macs through, and a helper program that inherited the log can keep it open after the engine is
+/// gone. When the bound runs out the stop is judged on what was read, as it always was.
+fn wait_for_last_log_lines(reader: &std::thread::JoinHandle<()>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !reader.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 pub fn refresh_running_vms_collecting(
     running: &mut HashMap<String, RunningVm>,
     inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
@@ -6225,6 +6238,9 @@ pub fn refresh_running_vms_collecting(
             Ok(Some(status)) => {
                 r.thumbnail_stop.stop();
                 if let Some(reader) = r.reader_thread.take() {
+                    if status.code() == Some(boot_admission::SOFTWARE_FAILURE_EXIT_CODE) {
+                        wait_for_last_log_lines(&reader);
+                    }
                     reaped_threads.push(reader);
                 }
                 if let Some(ev_thread) = r.event_thread.take() {

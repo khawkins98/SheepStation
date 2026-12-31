@@ -317,6 +317,53 @@ fn a_busy_disk_does_not_mark_a_new_macs_first_start_as_failed_isolated_worker() 
 }
 
 #[test]
+fn a_stop_waits_a_moment_for_the_log_to_be_read() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::a_stop_waits_a_moment_for_the_log_to_be_read_isolated_worker",
+    );
+}
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn a_stop_waits_a_moment_for_the_log_to_be_read_isolated_worker() {
+    (|| {
+        with_temp_dir(|_| {
+            let profile = installed_native_profile();
+            set_boot_role(NEWWORLD_BOOT_TARGET_PENDING);
+            // The engine has ended, but its last lines are still on their way through the reader.
+            let mut vm = ended_run(&profile, 70, "");
+            let queue = std::sync::Arc::clone(&vm.launch_queue);
+            vm.reader_thread = Some(std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                read_line(&queue, DISK_REFUSAL);
+            }));
+            let mut running = HashMap::from([(profile.id.clone(), vm)]);
+            let inspector = Inspector::default();
+            crate::refresh_running_vms(&mut running, &inspector);
+            let shown = inspector.lock().unwrap()[&profile.id].admission_timeout.clone().unwrap();
+            assert_eq!(shown.disk_in_use.as_deref(), Some("macos"));
+            let role = get_profile(&profile.id).unwrap().newworld_boot_role;
+            assert_eq!(role.as_deref(), Some(NEWWORLD_BOOT_TARGET_PENDING));
+
+            // A helper program can keep the log open after the engine is gone. The app must not
+            // wait for that: every window asks for the running Macs through this function.
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let mut vm = ended_run(&profile, 70, "");
+            vm.reader_thread = Some(std::thread::spawn(move || {
+                let _ = held.recv_timeout(std::time::Duration::from_secs(60));
+            }));
+            let mut running = HashMap::from([(profile.id.clone(), vm)]);
+            let began = std::time::Instant::now();
+            let (events, threads) = crate::refresh_running_vms_collecting(&mut running, &inspector);
+            assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+            assert_eq!((events.len(), threads.len(), running.len()), (1, 1, 0));
+            drop(release);
+            crate::join_reaped_threads(threads);
+        });
+    })();
+    crate::manifest_store::test_fork_control_complete();
+}
+
+#[test]
 fn a_refused_start_never_writes_to_the_disk() {
     crate::manifest_store::test_run_isolated_fork_control(
         "vm::tests::a_refused_start_never_writes_to_the_disk_isolated_worker",
