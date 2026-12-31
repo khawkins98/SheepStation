@@ -576,6 +576,25 @@ mod tests {
         });
     }
 
+    /// Removing one app must never take a file from another, so two apps cannot own one file.
+    #[test]
+    fn app_does_not_take_over_a_file_of_another_app() {
+        let root = crate::test_support::TempDir::new("ss-plan-shared");
+        vm::test_with_library_root(root.path(), || {
+            let id = "shared-mac";
+            upgraded_mac(id, root.path());
+            let files: &[TestFile<'_>] =
+                &[(TOOL_APP, b"tool 2", b""), (PAINT_HELP, b"help", b"help rsrc")];
+            let tool = TestPackage { files, needs: None, ..TOOL_2 };
+            let disc = make_disc(&root.path().join("disc-shared"), &[OS_2, tool]);
+            let notes = install_with_notes(id, &disc).unwrap();
+            assert_whole(id, &TOOL_1);
+            assert_whole(id, &PAINT_1);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].starts_with("Tool stays at version 1.0.0"), "{notes:?}");
+        });
+    }
+
     /// The disk of an upgraded Mac, moved to a new Mac that has no receipts for it.
     #[test]
     fn files_that_are_already_there_are_taken_over() {
