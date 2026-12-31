@@ -234,7 +234,6 @@ static NSToolbarItemIdentifier const SSToolbarPowerId = @"SSToolbarPower";
 static NSToolbarItemIdentifier const SSToolbarDevicesId = @"SSToolbarDevices";
 static NSToolbarItemIdentifier const SSToolbarLockResId = @"SSToolbarLockResolution";
 static NSToolbarItemIdentifier const SSToolbarResolutionId = @"SSToolbarResolution";
-static NSToolbarItemIdentifier const SSToolbarSeamlessId = @"SSToolbarSeamless";
 static NSToolbarItemIdentifier const SSToolbarMuteId = @"SSToolbarMute";
 static NSToolbarItemIdentifier const SSToolbarPointerId = @"SSToolbarPointer";
 static NSToolbarItemIdentifier const SSToolbarCpuId = @"SSToolbarCpu";
@@ -322,7 +321,6 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 	NSMenu *_toolbarDevicesMenu;
 	NSButton *_lockResolutionButton;
 	NSButton *_resolutionButton;
-	NSButton *_seamlessButton;
 	NSButton *_muteButton;
 	NSButton *_pointerButton;
 	NSButton *_libraryButton;
@@ -697,12 +695,6 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	[_resolutionButton setTitle:@"Display"];
 	[_resolutionButton sizeToFit];
 
-	_seamlessButton = [[self makeToolbarButtonWithSymbol:@"macwindow.on.rectangle"
-	                                       fallbackTitle:@"Seamless"
-	                                             tooltip:@"Seamless Mode"
-	                                              action:@selector(handleToggleSeamless:)
-	                                          toggleMode:YES] retain];
-
 	_muteButton = [[self makeToolbarButtonWithSymbol:@"speaker.wave.2.fill"
 	                                   fallbackTitle:@"Mute"
 	                                         tooltip:@"Mute Audio"
@@ -801,7 +793,6 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	}
 	[_lockResolutionButton setTarget:nil];
 	[_resolutionButton setTarget:nil];
-	[_seamlessButton setTarget:nil];
 	[_muteButton setTarget:nil];
 	[_pointerButton setTarget:nil];
 	[_libraryButton setTarget:nil];
@@ -835,7 +826,6 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	[_toolbarDevicesMenu release]; _toolbarDevicesMenu = nil;
 	[_lockResolutionButton release]; _lockResolutionButton = nil;
 	[_resolutionButton release]; _resolutionButton = nil;
-	[_seamlessButton release]; _seamlessButton = nil;
 	[_muteButton release]; _muteButton = nil;
 	[_pointerButton release]; _pointerButton = nil;
 	[_libraryButton release]; _libraryButton = nil;
@@ -897,7 +887,6 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 		NSView *retained = nil;
 		if ([identifier isEqualToString:SSToolbarLockResId]) retained = _lockResolutionButton;
 		else if ([identifier isEqualToString:SSToolbarResolutionId]) retained = _resolutionButton;
-		else if ([identifier isEqualToString:SSToolbarSeamlessId]) retained = _seamlessButton;
 		else if ([identifier isEqualToString:SSToolbarMuteId]) retained = _muteButton;
 		else if ([identifier isEqualToString:SSToolbarPointerId]) retained = _pointerButton;
 		else if ([identifier isEqualToString:SSToolbarCpuId]) retained = _cpuLabel;
@@ -1027,10 +1016,6 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 		[_resolutionButton setTitle:label];
 		[_resolutionButton setToolTip:[NSString stringWithFormat:@"Display & Resolution (%@)", label]];
 		[_resolutionButton sizeToFit];
-	}
-	if (_seamlessButton) {
-		[_seamlessButton setState:(_seamless ? NSControlStateValueOn : NSControlStateValueOff)];
-		[_seamlessButton setToolTip:(_seamless ? @"Exit Seamless Mode" : @"Seamless Mode")];
 	}
 	if (_muteButton) {
 		[_muteButton setState:(_hostMuted ? NSControlStateValueOn : NSControlStateValueOff)];
@@ -1270,7 +1255,6 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 		SSToolbarDevicesId,
 		SSToolbarLockResId,
 		SSToolbarResolutionId,
-		SSToolbarSeamlessId,
 		SSToolbarMuteId,
 		SSToolbarPointerId,
 		NSToolbarFlexibleSpaceItemIdentifier,
@@ -1346,14 +1330,6 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 		[item setPaletteLabel:@"Display & Resolution"];
 		[item setToolTip:@"Display & Resolution"];
 		[item setView:_resolutionButton];
-		return item;
-	}
-	if ([itemIdentifier isEqualToString:SSToolbarSeamlessId]) {
-		NSToolbarItem *item = [[[NSToolbarItem alloc] initWithItemIdentifier:itemIdentifier] autorelease];
-		[item setLabel:@"Seamless"];
-		[item setPaletteLabel:@"Seamless Mode"];
-		[item setToolTip:@"Seamless Mode"];
-		[item setView:_seamlessButton];
 		return item;
 	}
 	if ([itemIdentifier isEqualToString:SSToolbarMuteId]) {

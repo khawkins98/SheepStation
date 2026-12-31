@@ -67,6 +67,9 @@ room for it. Your installer file is never changed or copied onto that disk.
 - In SheepStation, choose **Eject Installer CD…** (or **Actions → Finish Installation…**), then
   **Eject CD & Start Mac**. The installed system starts automatically. SheepStation shows **Installation complete** once Mac OS 9.2.2 reaches
   the Finder from its own disk.
+- Setting up **SheepStation OS 9.3 (Recommended)**? There is no separate OS 9.3 install disc. Install
+  Mac OS 9.2.2 first, shut down after setup finishes, and click **Install OS 9.3 Beta 1 Upgrade…**
+  in the Library to apply the built-in Upgrade Disc.
 - If the installed system does not start, choose **Machine → Boot Installer Again** in
   SheepStation's menu bar, or open **Mac Settings → Storage & Recovery → Use Installer Next Time…**
   (and **Choose Another Installer…** or **Choose Installer for Next Start…** if you moved the
