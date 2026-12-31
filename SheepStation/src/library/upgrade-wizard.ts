@@ -198,7 +198,8 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
   const readMeFallback = [
     "SheepStation OS 9.3 Beta 1 Upgrade Disc",
     "",
-    "Installs the SheepStation OS 9.3 Beta 1 boot splash screen (StartupScreen), Read Me,",
+    "Installs the SheepStation OS 9.3 Beta 1 boot splash screen (StartupScreen),",
+    "seamless OS 9.3 desktop wallpapers, Read Me,",
     "and optional native PowerPC applications onto Mac OS 9.2.2.",
     "",
     "Existing Mac files, preferences, and Apple System/Finder files are preserved.",
@@ -227,7 +228,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
           <div class="upgrade-wizard__card">
             <h4>What stays intact</h4>
             <ul>
-              <li>Existing applications, documents, preferences, Apple <code>System</code>, and <code>Finder</code> files remain untouched.</li>
+              <li>Existing applications, documents, preferences, custom desktop backgrounds, Apple <code>System</code>, and <code>Finder</code> files remain untouched.</li>
               <li>An existing custom <code>System Folder:StartupScreen</code> is never overwritten.</li>
               <li>OS upgrades are forward-only (9.2.2 to 9.3). To keep a separate Mac OS 9.2.2 copy, use <strong>Clone &amp; Upgrade</strong> or <strong>Duplicate</strong> first.</li>
             </ul>
@@ -265,7 +266,7 @@ export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string
             <h4>OS 9.3 Core</h4>
             ${renderPackageCheckbox(groups.osCore, true, {
               required: true,
-              note: "Includes the C2 StartupScreen boot splash and Read Me.",
+              note: "Includes the C2 StartupScreen boot splash, seamless OS 9.3 desktop wallpapers (preserving any custom background), and Read Me.",
             })}
           </div>`
         : "";

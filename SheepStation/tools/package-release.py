@@ -2244,7 +2244,23 @@ UPGRADE_DISC_ATTRIBUTION = (
     "GCC Runtime Library Exception",
     "GPL-2.0-or-later",
 )
+UPGRADE_WALLPAPER_PURPLE_NAME = "SheepStation 9.3"
+UPGRADE_WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
+UPGRADE_ALLOWED_SYSTEM_FOLDER_INSTALL_PATHS = frozenset({
+    "/system folder/startupscreen",
+    f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_PURPLE_NAME.lower()}",
+    f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_CLASSIC_NAME.lower()}",
+})
+UPGRADE_DISC_BUILDER = APP_ROOT / "tools" / "build-upgrade-disc.py"
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _upgrade_disc_builder():
+    spec = importlib.util.spec_from_file_location("build_upgrade_disc", UPGRADE_DISC_BUILDER)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> list[str]:
@@ -2484,12 +2500,15 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
             )
 
     try:
+        bud = _upgrade_disc_builder()
         expected_ss_df, expected_ss_rf = startup_screen_pict.build_startup_screen_forks(
             REPO_ROOT / startup_screen_pict.DEFAULT_ASSET_REL
         )
         expected_ss_rf_sha = hashlib.sha256(expected_ss_rf).hexdigest()
+        expected_purple_df = bud.encode_desktop_picture_jpeg(REPO_ROOT / bud.DEFAULT_PURPLE_TILE_REL)
+        expected_classic_df = bud.encode_desktop_picture_jpeg(REPO_ROOT / bud.DEFAULT_CLASSIC_TILE_REL)
     except Exception as exc:
-        return problems + [f"Cannot compute expected StartupScreen forks: {exc}"]
+        return problems + [f"Cannot compute expected StartupScreen or wallpaper payloads: {exc}"]
 
     by_pkg_id: dict[str, dict] = {}
     seen_installs: set[str] = set()
@@ -2524,7 +2543,7 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
             if not src.startswith("/") or not dst.startswith("/"):
                 problems.append(f"Upgrade Disc payload paths must start with '/': {src!r} -> {dst!r}")
                 continue
-            if dst.lower().startswith("/system folder/") and dst.lower() != "/system folder/startupscreen":
+            if dst.lower().startswith("/system folder/") and dst.lower() not in UPGRADE_ALLOWED_SYSTEM_FOLDER_INSTALL_PATHS:
                 problems.append(f"Upgrade Disc payload targets forbidden System Folder path {dst!r}")
             if dst.lower() in seen_installs:
                 problems.append(f"Duplicate Upgrade Disc install_path {dst!r}")
@@ -2584,6 +2603,29 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
                 rm_text = vol.read_fork(rm_rec).decode("mac_roman", "replace")
                 if "\n" in rm_text or "\u2014" in rm_text or "Apple" in rm_text:
                     problems.append("Upgrade Disc Read Me violates MacRoman CR / no-em-dash / zero-Apple-trademark rule")
+        empty_sha = hashlib.sha256(b"").hexdigest()
+        for wp_name, expected_wp in (
+            (UPGRADE_WALLPAPER_PURPLE_NAME, expected_purple_df),
+            (UPGRADE_WALLPAPER_CLASSIC_NAME, expected_classic_df),
+        ):
+            wp_dst = f"/System Folder/Appearance/Desktop Pictures/{wp_name}"
+            wp_src = f"/Desktop Pictures/{wp_name}"
+            wp = by_dst.get(wp_dst)
+            if wp is None:
+                problems.append(f"Upgrade Disc os_upgrade missing {wp_dst}")
+            else:
+                if (
+                    wp.get("source_path") != wp_src
+                    or wp.get("data_fork_bytes") != len(expected_wp)
+                    or wp.get("data_fork_sha256") != hashlib.sha256(expected_wp).hexdigest()
+                    or wp.get("resource_fork_bytes") != 0
+                    or wp.get("resource_fork_sha256") != empty_sha
+                    or wp.get("finder_metadata") != {"file_type": "JPEG", "creator": "apcp", "fd_flags": 0}
+                ):
+                    problems.append(f"Upgrade Disc {wp_dst} differs from deterministic JPEG asset")
+                wp_rec = by_path.get(("Desktop Pictures", wp_name))
+                if wp_rec is not None and not vol.read_fork(wp_rec).startswith(b"\xff\xd8\xff\xe0"):
+                    problems.append(f"Upgrade Disc {wp_src} lacks baseline JFIF header")
 
     sbi_pkg = by_pkg_id.get(UPGRADE_BATCHIMAGE_PACKAGE_ID)
     if sbi_pkg is None:
