@@ -285,6 +285,27 @@ fn resolve_submenu(
     Ok(rows(menu, items, index))
 }
 
+/// Mark the items that share a command key with `cmdKeyAmbiguous`. Shift, Option or Control tells
+/// them apart, and Mac OS gives those only to the application. Items marked disabled count too,
+/// because the marks can be out of date.
+pub fn mark_ambiguous_keys(snapshot: &mut Value) {
+    let Some(bar) = snapshot.get_mut("menuBar") else { return };
+    let mut uses = std::collections::HashMap::<String, u32>::new();
+    for counting in [true, false] {
+        for list in ["menus", "submenus"] {
+            let menus = bar.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten();
+            for item in menus.filter_map(|m| m.get_mut("items")?.as_array_mut()).flatten() {
+                let Some(key) = item["cmdKey"].as_str().map(str::to_lowercase) else { continue };
+                if counting {
+                    *uses.entry(key).or_default() += 1;
+                } else if uses[&key] > 1 {
+                    item["cmdKeyAmbiguous"] = true.into();
+                }
+            }
+        }
+    }
+}
+
 /// A control in the front window, ready to be pressed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlTarget {
@@ -860,5 +881,31 @@ mod tests {
         assert_eq!(check(|items| items[4]["text"] = json!("-")), "moved");
         assert_eq!(check(|items| items[2]["text"] = json!("Close")), "missing");
         assert_eq!(check(|items| items[0]["text"] = json!("open")), "ambiguous");
+    }
+
+    #[test]
+    fn items_that_share_a_command_key_are_marked() {
+        // Save and Save As as AppleWorks has them, one of them marked disabled.
+        let mut snapshot = json!({ "menuBar": {
+            "menus": [{ "title": "File", "items": [
+                { "text": "Save", "cmdKey": "S", "enabled": false },
+                { "text": "Save As", "cmdKey": "S", "style": 128 },
+                { "text": "Close", "cmdKey": "W" }, { "text": "Revert" }] }],
+            "submenus": [{ "title": "Window", "items": [{ "text": "Tile", "cmdKey": "w" }] }]
+        } });
+        mark_ambiguous_keys(&mut snapshot);
+        let bar = &snapshot["menuBar"];
+        let marks: Vec<_> = [&bar["menus"][0], &bar["submenus"][0]].into_iter()
+            .flat_map(|m| m["items"].as_array().unwrap())
+            .map(|i| i.get("cmdKeyAmbiguous").cloned())
+            .collect();
+        let yes = Some(json!(true));
+        assert_eq!(marks, [yes.clone(), yes.clone(), yes.clone(), None, yes]);
+
+        for mut untouched in [dialog(|_| {}), json!({}), json!({ "menuBar": null })] {
+            let before = untouched.clone();
+            mark_ambiguous_keys(&mut untouched);
+            assert_eq!(untouched, before);
+        }
     }
 }

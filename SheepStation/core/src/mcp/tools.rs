@@ -1,7 +1,7 @@
 //! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
 
 use crate::driver::lookup::{
-    contains, find_menu_target, names_application_menu, resolve_control,
+    contains, find_menu_target, mark_ambiguous_keys, names_application_menu, resolve_control,
     resolve_popup, screen_size, ControlTarget, MenuTarget, Refusal,
 };
 use crate::driver::menu::{Bounds, MenuPlace};
@@ -654,12 +654,15 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "ui_snapshot",
-            "description": "Observe open menus, windows, controls, and focus on the Mac without sharing screen pixels.",
+            "description": "Observe open menus, windows, controls, and focus on the Mac without sharing screen pixels. A menu item's enabled can be out of date: many apps update it only when the menu opens or a Command key is pressed. cmdKey leaves out Shift, Option and Control, which Mac OS tells only the app. cmdKeyAmbiguous: true marks items that share a letter, such as Save and Save As; choose those with held_menu_select, because pressing Command and the letter could run the other one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
-                    "mode": { "type": "string", "enum": ["plain", "foreground"] },
+                    "mode": {
+                        "type": "string", "enum": ["plain", "foreground"], "default": "plain",
+                        "description": "plain reads memory as it is, runs nothing in the Mac and works while a menu is open, but can describe a background process instead of the front app; frontApp says which. foreground asks Mac OS which app is in front and describes that one, or fails with foreground-unqualified if it cannot tell."
+                    },
                     "scope": {
                         "type": "string", "enum": ["all", "front_window"], "default": "all",
                         "description": "front_window keeps only the front window, with its controls, and the names of the menus without their items. Much smaller."
@@ -1870,6 +1873,7 @@ fn execute_mac_tool(
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let raw = services.backend.ui_snapshot(vm_id, mode, None)?;
             let mut raw = sanitize_json_value(&raw);
+            mark_ambiguous_keys(&mut raw);
             if front_only {
                 keep_front_window(&mut raw);
             }

@@ -1955,6 +1955,33 @@ mod tests {
     }
 
     #[test]
+    fn ui_snapshot_marks_shared_command_keys_and_explains_its_modes() {
+        let mut mac = ControlOnly::new(|_| {});
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        mac.on_snapshot(|_, _, snap| {
+            snap["menuBar"]["menus"][0]["items"][3]["cmdKey"] = json!("O");
+            Ok(())
+        });
+        let reply = mac.call("ui_snapshot", &json!({}));
+        let items = &reply["result"]["structuredContent"]["snapshot"]["menuBar"]["menus"][0]["items"];
+        assert_eq!([0, 2, 3].map(|i| items[i]["cmdKeyAmbiguous"] == true), [false, true, true], "{reply}");
+
+        let payload = list_tools_payload();
+        let tools = payload["tools"].as_array().unwrap();
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+        let snapshot = tool("ui_snapshot");
+        assert!(snapshot["description"].as_str().unwrap().contains("cmdKeyAmbiguous"));
+        let mode = &snapshot["inputSchema"]["properties"]["mode"];
+        assert_eq!(mode["default"], "plain");
+        for word in ["plain", "foreground", "frontApp"] {
+            assert!(mode["description"].as_str().unwrap().contains(word), "{word}");
+        }
+        // It cannot open the menu, so it must not promise what held_menu_select would do.
+        let wait = tool("wait_for")["description"].as_str().unwrap();
+        assert!(wait.contains("met: false does not prove"), "{wait}");
+    }
+
+    #[test]
     fn a_target_that_changes_or_has_no_screen_size_is_not_pressed() {
         let calls = [
             ("click_control", json!({ "title": "Save" })),
