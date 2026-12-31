@@ -157,10 +157,11 @@ def layout(cpus, header_text=None, constants=None):
         build = subprocess.run(
             [compiler, '-std=c++17', '-Wno-invalid-offsetof', f'-DKPX_MAX_CPUS={cpus}', *includes,
              str(root / 'layout.cpp'), '-o', str(root / 'layout')],
-            capture_output=True, text=True)
+            capture_output=True, text=True, timeout=120)
         if build.returncode:
             raise AssertionError(f'KPX_MAX_CPUS={cpus} does not compile:\n{build.stderr}')
-        run = subprocess.run([str(root / 'layout')], capture_output=True, text=True, check=True)
+        run = subprocess.run([str(root / 'layout')], capture_output=True, text=True, check=True,
+                             timeout=30)
     rows = []
     for line in run.stdout.splitlines():
         kind, name, jit, actual = line.split()
