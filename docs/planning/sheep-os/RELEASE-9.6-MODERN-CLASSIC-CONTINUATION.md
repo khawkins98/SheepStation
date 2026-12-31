@@ -68,6 +68,16 @@ records installed 9.2.2, v02.28, guest-controlled VM-on, pre-shutdown
 interval for one configuration. No new timing run. **UNMEASURED** from
 launch request through usable app. Remove the 100 ms promise.
 
+**VERIFIED prototype, 2026-12-31.** `SheepShaver/e2e/run_g96_1_two_macs.py` ran two
+Macs from private copies of one clean 9.2.2 disk (v02.28, guest-controlled VM,
+`newworld-native-product-v0228`). Mac A hung with interrupts masked. Mac B then
+typed, saved and shut down. A was stopped by the host, then both disks booted
+again and shut down cleanly. `G96-1-VERDICT: PASS`, one complete run.
+B's file had the typed text, its resource fork and TEXT/ttxt. A's disk did not
+change while B worked. This does not close G96-1. **UNMEASURED**: the app's own
+library, native NVRAM, saved preferences, a hang with interrupts enabled, and
+document exchange.
+
 **VERIFIED source.** The restore path includes more than a private mapping.
 
 - Under `SheepShaver/src`, `Unix/main_unix.cpp:5110,5267,5576,5879,5921`

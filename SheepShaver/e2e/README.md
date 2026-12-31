@@ -32,6 +32,32 @@ The Shared Folder test checks that an open file survives a refused delete and
 that closing the fork allows deletion. Both tests run at the engine
 level and leave the app buttons untested.
 
+## Two Macs, one hung (prototype, G96-1)
+
+`run_g96_1_two_macs.py` boots two private copies of one clean Mac OS 9.2.2 disk.
+It hangs Mac A with interrupts masked, then types, saves and shuts down in Mac B.
+It is a manual run and belongs to no gate tier.
+
+```sh
+cd SheepShaver
+tools/core/ns-host-lease shared --purpose two-macs -- \
+  e2e/.venv/bin/python e2e/run_g96_1_two_macs.py
+```
+
+- It takes a second place in the shared boot pool for the second Mac.
+- `--controls-only` runs the seven launch plans that must be refused. It boots nothing.
+- `--reopen` boots both disks again at the end.
+- `--probe-bin` reuses a built hang probe. Without it the run needs Docker and Retro68.
+- Exit codes: 0 for PASS, 1 for FAIL, 4 for UNMEASURED.
+
+Mac A counts as hung only if every host sample shows interrupts masked, the
+guest takes no more timer interrupts, and a menu press draws nothing.
+The guest's Ticks counter is no witness, because a host thread keeps it moving.
+Mac A is stopped by its lease PID and is never reported as a clean shutdown.
+
+This covers separate engine processes only. It does not test the app's own
+library, a hang with interrupts enabled, or opening a document from one Mac in another.
+
 ## Native NVRAM creation and launch transport
 
 `silicon-sheep --nvram-exec --bundle ABSOLUTE_DIR
