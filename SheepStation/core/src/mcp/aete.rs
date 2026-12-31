@@ -255,7 +255,7 @@ pub fn parse_aete(data: &[u8]) -> Result<AeteDictionary, String> {
         let level = cur.read_u16("suite level")?;
         let version = cur.read_u16("suite version")?;
 
-        let event_count = cur.read_bounded_count(30, "events")?;
+        let event_count = cur.read_bounded_count(28, "events")?;
         let mut events = Vec::with_capacity(event_count);
         for _ in 0..event_count {
             // `AEUserTermTypes.r` has no `align word;` between event name and event description.

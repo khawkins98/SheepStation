@@ -3344,9 +3344,9 @@ mod tests {
         let fork = build_resource_fork(&[(b"aete", 0, &aete), (b"DATA", 128, &big_pad)]);
         assert!(fork.len() > 5 * 65_536 && fork.len() <= 6 * 65_536);
 
-        // Simulate the bridge 4-token / 500 ms refill bucket, pre-spent by 1 token so page 3
-        // also exercises a `"rate-limited"` retry.
-        let bucket = Arc::new(Mutex::new((3i32, std::time::Instant::now(), false)));
+        // Simulate the bridge 4-token / 500 ms refill bucket, pre-spent by 1 token so the
+        // 4th burst request exercises a `"rate-limited"` retry even under slow CI scheduling.
+        let bucket = Arc::new(Mutex::new((3i32, Option::<std::time::Instant>::None, false)));
         let fork_for_reply = fork.clone();
         let bucket_for_reply = Arc::clone(&bucket);
         let mut mac = reader(move |req| {
@@ -3355,14 +3355,17 @@ mod tests {
             let limit = args["limit"].as_u64().unwrap() as usize;
             {
                 let mut state = bucket_for_reply.lock().unwrap();
-                let elapsed_ms = state.1.elapsed().as_millis() as i64;
-                let refill = (elapsed_ms / 500) as i32;
-                if refill > 0 {
-                    state.0 = (state.0 + refill).min(4);
-                    state.1 += Duration::from_millis((refill as u64) * 500);
+                if let Some(last_refill) = state.1 {
+                    let elapsed_ms = last_refill.elapsed().as_millis() as i64;
+                    let refill = (elapsed_ms / 500) as i32;
+                    if refill > 0 {
+                        state.0 = (state.0 + refill).min(4);
+                        state.1 = Some(last_refill + Duration::from_millis((refill as u64) * 500));
+                    }
                 }
                 if state.0 <= 0 {
                     state.2 = true;
+                    state.1.get_or_insert_with(std::time::Instant::now);
                     return Some(agent_reply("refused", json!({ "detail": "rate-limited" })));
                 }
                 state.0 -= 1;
@@ -3395,6 +3398,8 @@ mod tests {
         let hook_target = Arc::clone(&target);
         let read_calls = Arc::new(Mutex::new(0usize));
         let hook_calls = Arc::clone(&read_calls);
+        let paused_at: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+        let hook_paused_at = Arc::clone(&paused_at);
         let fork_for_cancel = fork.clone();
         let mut mac_cancel = reader(move |req| {
             if req.verb == "cancel" {
@@ -3409,11 +3414,13 @@ mod tests {
             let limit = args["limit"].as_u64().unwrap() as usize;
             let end = (offset + limit).min(fork_for_cancel.len());
             if n == 4 {
-                // Trigger manual pause ~80 ms later, while page 5's 520 ms pacing sleep is active.
+                // Trigger manual pause ~40 ms later, while page 5's 520 ms pacing sleep is active.
                 let pause_target = hook_target.lock().unwrap().clone();
+                let pause_stamp = Arc::clone(&hook_paused_at);
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(80));
+                    std::thread::sleep(Duration::from_millis(40));
                     if let Some(rt) = pause_target.and_then(|w| w.upgrade()) {
+                        *pause_stamp.lock().unwrap() = Some(std::time::Instant::now());
                         rt.pause_vm_control("mac-1");
                     }
                 });
@@ -3431,10 +3438,10 @@ mod tests {
             })))
         });
         *target.lock().unwrap() = Some(Arc::downgrade(&mac_cancel.rt));
-        let started = std::time::Instant::now();
         let cancelled = mac_cancel.call("agent_get_script_dictionary", &json!({ "path": "HD:Finder" }));
         assert_eq!(cancelled["error"]["data"]["reason"], "paused-by-user", "{cancelled}");
-        assert!(started.elapsed() < Duration::from_millis(400), "pacing wait did not cancel promptly: {:?}", started.elapsed());
+        let cancel_elapsed = paused_at.lock().unwrap().expect("pause callback ran").elapsed();
+        assert!(cancel_elapsed < Duration::from_millis(350), "pacing wait did not cancel promptly after pause: {cancel_elapsed:?}");
         assert_eq!(*read_calls.lock().unwrap(), 4, "must stop before sending page 5");
     }
 
@@ -6250,7 +6257,13 @@ mod tests {
         let agent = json!({ "vm_id": "mac-1", "name": "SimpleText" });
         let read = json!({ "vm_id": "mac-1", "path": "HD:" });
         let script = json!({ "vm_id": "mac-1", "script": "1 + 1" });
-        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent), ("agent_read", &read), ("agent_run_script", &script)] {
+        for (name, args) in [
+            ("input_pointer", &input),
+            ("agent_activate", &agent),
+            ("agent_read", &read),
+            ("agent_get_script_dictionary", &read),
+            ("agent_run_script", &script),
+        ] {
             let refused = call(name, args.clone());
             assert_eq!(refused["error"]["data"]["reason"], "input-observer-unavailable", "{refused}");
             assert_eq!(refused["error"]["data"]["retryable"], true);
