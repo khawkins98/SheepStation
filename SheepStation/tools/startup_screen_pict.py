@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Clean-room Classic Mac OS 9 StartupScreen ('PICT' ID 0) generator.
 
-Encodes a 640x480 PNG (or RGB/RGBA image) into a PackBits-compressed PICT v2
+Encodes a 384x320 PNG (or RGB/RGBA image) into a PackBits-compressed PICT v2
 resource (opcode 0x009A DirectBitsRect, packType=4, 32-bit ARGB component
 planes, even-byte word alignment before 0x00FF EndOfPicture) and wraps it in
 a Classic Mac OS Resource Manager fork with resource 'PICT' ID 0.
@@ -23,8 +23,8 @@ from typing import Sequence
 
 from PIL import Image
 
-TARGET_WIDTH = 640
-TARGET_HEIGHT = 480
+TARGET_WIDTH = 384
+TARGET_HEIGHT = 320
 DEFAULT_ASSET_REL = Path("SheepStation/assets/os93-beta1-startup-screen.png")
 
 # Deterministic fixed Mac epoch timestamp (seconds since 1904-01-01) for
@@ -569,7 +569,7 @@ def _default_input_path() -> Path:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build Classic Mac OS 9 StartupScreen ('PICT' ID 0) forks from a 640x480 image."
+        description="Build Classic Mac OS 9 StartupScreen ('PICT' ID 0) forks from a 384x320 image."
     )
     parser.add_argument(
         "--input",
@@ -611,7 +611,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--resize",
         action="store_true",
-        help="Resize input image to 640x480 with Lanczos if dimensions differ",
+        help="Resize input image to 384x320 with Lanczos if dimensions differ",
     )
     parser.add_argument(
         "--opcode",
