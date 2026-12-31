@@ -3069,8 +3069,8 @@ bool jit_bc_insert(uint32_t pc, uint32_t *code, uint32_t *code_end,
 /* ---- Register offsets in powerpc_registers ----
    Determined from compiled struct layout on aarch64. */
 /* XER is a struct {uint8 so, ov, ca, byte_count} — use byte offsets */
-/* lwarx/stwcx. reservation state (KPX_MAX_CPUS==1 → per-instance uint32 fields in
- * powerpc_registers, right after spcflags). Pinned by static_asserts in ppc-cpu.cpp. */
+/* lwarx/stwcx. reservation state (per-instance uint32 fields in powerpc_registers at every
+ * KPX_MAX_CPUS, right after spcflags). Pinned by static_asserts in ppc-cpu.cpp. */
 /* #2927 WP5 C2: SPRG0-3 (sprg[4], directly after reserve_addr) and SR0-15 (sr[16],
  * directly after srr1) are addressed by the native mfspr/mtspr/mfsr/mfsrin emitters.
  * Pinned by static_asserts in ppc-cpu.cpp next to PPCR_SRR0/PPCR_MSR. */

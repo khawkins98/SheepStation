@@ -165,6 +165,7 @@ test_ramtop_band_guard
 test_s1_lowmem_core
 test_pic_vwin_physical_shadow
 test_xlate_s3_pr1_wiring
+test_vcpu_register_layout
 test_contract_tripwire
 test_wp3_arena_census
 test_wp3_stage1

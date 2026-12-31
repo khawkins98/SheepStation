@@ -296,16 +296,14 @@ struct powerpc_registers
 	uint32 ctr;					// Count Register (SPR 9)
 	uint32 pc;					// Program Counter
 	powerpc_spcflags spcflags;	// Special CPU flags
-#if KPX_MAX_CPUS == 1
+	// lwarx/stwcx. reservation: one per vCPU at every KPX_MAX_CPUS (#334). The JIT addresses
+	// both words through RSTATE (PPCR_RESERVE_VALID=1060). They used to be static members
+	// when KPX_MAX_CPUS != 1, which shared one reservation between CPUs and moved every
+	// later field 8 bytes down, under the offsets the JIT hardcodes.
 	uint32 reserve_valid;
 	uint32 reserve_addr;
-#else
-	static uint32 reserve_valid;
-	static uint32 reserve_addr;
-	static uint32 reserve_data;
-#endif
-	// MUST stay LAST: the JIT hardcodes byte offsets for gpr/lr/ctr/xer/reserve (e.g.
-	// PPCR_RESERVE_VALID=1060). Appending here shifts nothing the JIT references.
+	// The JIT hardcodes byte offsets from here through ras_ring (PPCR_* in ppc-jit-internal.h).
+	// Add new state after ras_ring, and never make this prefix depend on KPX_MAX_CPUS.
 	uint32 sprg[4];				// SPRG0-3 (SPR 272-275) — OS scratch / per-CPU data pointers.
 								// Previously dropped; the New World parcels nanokernel stashes its
 								// per-CPU/KernelData pointer in SPRG0 (mtspr) and reads it back (mfspr),
@@ -373,6 +371,13 @@ struct powerpc_registers
 	uint8  tau_sample_armed[2];    // 1 while interval timer is counting down
 	uint8  tau_irq_pending;        // 1 while TIE=1 && TIV=1 && TIN=1 thermal IRQ pending
 	uint8  tau_pad1[5];
+#if KPX_MAX_CPUS != 1
+	// Word read by the interpreter's lwarx, compared by its stwcx. Kept behind every
+	// JIT-addressed field so the CPU count cannot move one. This is not a coherence
+	// mechanism: the JIT never writes it, and a value compare cannot see a store that
+	// restores the original value. Replace it before a second CPU runs (#334).
+	uint32 reserve_data;
+#endif
 
 	bool tau_needs_poll(uint32 cur_msr, int cur_execute_depth) const {
 		if ((thrm3 & TAU_THRM3_E) != 0u &&
