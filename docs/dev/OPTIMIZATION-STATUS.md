@@ -1,6 +1,6 @@
 # Optimization status for release review
 
-**1.0 recommendation, reviewed 2026-12-30 (`45fe11a0f`).** Keep the three remaining opt-in switches off
+**1.0 recommendation, reviewed 2026-12-30 (`449576187`).** For `v1.0.0-rc.5` (in preparation, zero benchmark sweeps), all three remaining opt-in switches stay off and zero JIT or Metal opt-in defaults changed since `45fe11a0f`. Keep the three remaining opt-in switches off
 (`NS_XLATE_CROSS_PAGE_CCMP`, `NS_M18_RAGE128PS_3D_ASYNC`, and
 `NS_M18_RAGE128PS_3D_ASYNC_CHAIN`). After 2026-12-26, `NS_JIT_CHAIN_VENEER` (`#300`),
 `NS_SHEEPSTATION_DISPLAY_ACCEL_16BIT` (`#313`), and (within opt-in Hosted OpenGL Preview)
@@ -24,7 +24,7 @@ covers the wider set of controls. [Published benchmarks](../BENCHMARKS.md) have 
 
 ## Opt-in decisions
 
-All rows below were assessed on **2026-12-25** (Metal rows unchanged since 2026-12-20) and confirmed still off on **2026-12-30** (`45fe11a0f`).
+All rows below were assessed on **2026-12-25** (Metal rows unchanged since 2026-12-20) and confirmed still off on **2026-12-30** (`449576187`; unchanged since `45fe11a0f`).
 Use one switch at a time unless testing an interaction. For each of these three switches,
 unset it and restart to restore the current default.
 
@@ -43,7 +43,7 @@ verdict. `NS_JIT_DUMP_ARM64` disables reuse and changes the default block pool f
 ## Previous decisions
 
 These examples keep historical experiments out of the opt-in count. Last checked
-2026-12-30 (`45fe11a0f`). A default still requires eligible guest code or hardware.
+2026-12-30 (`449576187`; unchanged since `45fe11a0f`, zero new benchmark sweeps for RC5). A default still requires eligible guest code or hardware.
 
 | Optimization | State and control | Reason to retain or revisit |
 |---|---|---|

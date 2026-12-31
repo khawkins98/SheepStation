@@ -8,13 +8,28 @@ Rewrite when: the next release replaces rc.4. When a known issue's tracking issu
 row here in the same PR.
 -->
 
-[Download the published app](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)
-and check the SHA-256 on its release page. Choose the file ending in `-macos-arm64.zip`.
+> **In preparation:** `v1.0.0-rc.5` (bundling SheepStation OS 9.3 Beta 1) is in preparation and is not yet tagged or published. Download links below remain pointed at the latest published release (`v1.0.0-rc.4`) until the `v1.0.0-rc.5` tag is published. `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac download and upgrade verification remains `UNMEASURED`.
+
+[Download the latest published app (`v1.0.0-rc.4`)](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)
+and check the SHA-256 on its release page (`v1.0.0-rc.5` tag pending). Choose the file ending in `-macos-arm64.zip`.
 The UnClassic runtime is a separate download. SheepStation includes no Apple ROMs or Mac OS media.
 
 Before replacing the app, shut down your guests, quit SheepStation and back up your Macs.
 Keep your existing library in place. If SheepStation reports that storage is busy at startup,
 wait for disk activity to finish and try again. If it persists, use **Help → Create Bug Report**.
+
+## What's new in v1.0.0-rc.5
+
+`v1.0.0-rc.5` is in preparation (tag pending). Once published, it will be a manual download
+(in-app update downloads remain disabled for ad-hoc-signed pre-releases). See
+[RC4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4) for the latest
+published package. `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac
+download and upgrade verification remains `UNMEASURED`.
+
+- **SheepStation OS 9.3 Beta 1 Upgrade Disc & Installer ([#357](https://github.com/khawkins98/SheepStation/pull/357), [#370](https://github.com/khawkins98/SheepStation/pull/370), [#383](https://github.com/khawkins98/SheepStation/pull/383), [#385](https://github.com/khawkins98/SheepStation/pull/385), [#387](https://github.com/khawkins98/SheepStation/pull/387), [#388](https://github.com/khawkins98/SheepStation/pull/388), [#390](https://github.com/khawkins98/SheepStation/pull/390), [#391](https://github.com/khawkins98/SheepStation/pull/391)).** Bundles the release-pinned **SheepStation OS 9.3 Beta 1 Upgrade Disc** (`SheepStation 9.3` volume), verified against its release-pinned SHA-256 digest before touching a Mac's disk with zero private signing keys or online downloads. A Classic Mac OS 5-step Upgrade Installer wizard (`Welcome`, `Read Me`, `Select Packages`, `Install`, `Done`) installs `OS 9.3 Core` (C2 `StartupScreen` boot splash that never overwrites an existing custom `System Folder:StartupScreen`, seamless `SheepStation 9.3` purple default tile wallpaper applied only when the stock Mac OS 9.2.2 background is untouched, `SheepStation 9.3 Classic` periwinkle tile, and Read Me), optional native Rust `SheepBatchImage` v1.0.0 in `Applications (Mac OS 9)`, and optional **Stage Guest Tools 16 Disc on Next Boot**. Existing files, preferences, applications, and Apple `System`/`Finder` files remain untouched, backed by crash-recoverable SheepPkg v2 journaling and a persistent trust store (`sheepstation-sheeppkg-trust/1`) with monotonic rollback epoch and key revocation enforcement.
+- **Per-Mac capability profile, 3-tier New Mac wizard, Spare Mac, and Clone & Upgrade ([#350](https://github.com/khawkins98/SheepStation/pull/350), [#358](https://github.com/khawkins98/SheepStation/pull/358), [#369](https://github.com/khawkins98/SheepStation/pull/369), [#374](https://github.com/khawkins98/SheepStation/pull/374)).** Adds a persisted per-Mac capability profile (`enhanced` vs `faithful`) checked at launch and enforced on snapshot save/restore (Hybrid, WebView, UnClassic, MCP, and Shared Folders remain separately opt-in and off by default). Updates the New Mac assistant to three Mac experience tiers: **SheepStation OS 9.3 (Recommended)**, **Classic Mac OS 9.2.2 (Faithful / RC4 experience)**, and **Older Classic Mac OS 8.6 / 9.0 (Legacy / Advanced)**. Adds cold-boot disposable **Spare Mac** (**New Spare Mac…**, turning off camera, microphone, networking, redirects, clipboard, shared folders, seamless mode, and automation, with change-tracked **Discard Spare Mac…** confirmation) and **Clone & Upgrade to OS 9.3…** to copy an installed Faithful Mac OS 9.2.2 Mac into an independent Enhanced copy and launch the Upgrade Installer.
+- **Guest Tools 16 and Automation (MCP) improvements ([#343](https://github.com/khawkins98/SheepStation/issues/343), [#355](https://github.com/khawkins98/SheepStation/pull/355), [#359](https://github.com/khawkins98/SheepStation/pull/359), [#371](https://github.com/khawkins98/SheepStation/pull/371), [#376](https://github.com/khawkins98/SheepStation/pull/376), [#386](https://github.com/khawkins98/SheepStation/pull/386)).** In Guest Tools 16, `agent_open` brings opened apps and documents in front of the Finder (re-run **Setup Agent** from Guest Tools 16 to update an existing Mac). MCP menu and UI actions gain measured menu tracking, first-open submenu selection (`submenu_item_title`), `select_popup`, `click_control`, `wait_for`, verified action reporting (`verify`), untitled/captioned 9.2.2 pop-up recognition, `capture_frame` `max_width` and `since`/`signature` deduplication, and `ui_snapshot` `scope: "front_window"`. Every public MCP tool except `list_macs` now enforces per-capability permission, and four redundant tools (`capture_region`, `volume_list`, `extfs_list_roots`, `input_button`) were folded into existing tools.
+- **Engine and Core99 lab updates ([#352](https://github.com/khawkins98/SheepStation/pull/352), [#356](https://github.com/khawkins98/SheepStation/pull/356), [#368](https://github.com/khawkins98/SheepStation/pull/368)).** Delivers NewWorld nanokernel interrupts via checked physical `SPRG3` table lookups and prevents a JIT livelock on unresolved decrementer (`DEC`) interrupts, while adding default-off experimental Core99 single-CPU G4 topology (`NS_EXPERIMENTAL_CORE99_G4=1`, double-gated under `enhanced` capability) and opt-in MPC7400 TAU thermal polling.
 
 ## What's new in v1.0.0-rc.4
 
@@ -165,7 +180,7 @@ certificate rather than the site's, and complex modern web apps still need a mod
 
 - **Upgrading from earlier release candidates:** Replace `SheepStation.app` in Applications and keep
   your Macs in place. If **Mac Settings → CD/DVD** or **Devices → Optical Drive** shows a Guest Tools
-  update notice, re-run **Setup Guest Tools** to upgrade to Guest Tools 15.
+  update notice, re-run **Setup Guest Tools** to upgrade to Guest Tools 16 (or use **Stage Guest Tools 16 Disc on Next Boot** in the OS 9.3 Upgrade Installer).
 - **Data folders (`v1.0.0-rc.1` onward):** App data lives under
   `~/Library/Application Support/SheepStation` and the ROM cache under
   `~/Library/Caches/SheepStation/roms`. Earlier `SiliconSheep` alpha folders do not migrate
@@ -177,8 +192,9 @@ certificate rather than the site's, and complex modern web apps still need a mod
   Memory off by default.
 - **Snapshots & cross-build restore:** Whole-machine snapshots (`manifest.json` `format_version: 1`,
   `state.bin` `SSVMST01` v1 with TLV section `schema_version: 1`) and suspended Macs can restore across
-  compatible builds when wire versions, ROM digest/version, profile, machine form factor,
-  CPU PVR, RAM layout, network mode, and disk SHA-256 digests match (fail-closed on mismatch).
+  compatible builds when wire versions, ROM digest/version, profile, capability mode (`faithful` vs
+  `enhanced`), machine form factor, CPU PVR, RAM layout, network mode, and disk SHA-256 digests match
+  (fail-closed on mismatch).
   A successful compatibility check does not guarantee a usable display. In an RC2 engine test,
   Mac OS switched from 800×600 to 1024×768 before saving. Restoring the snapshot showed stripes
   and the desktop did not respond. With matching 1024×768 settings, an early RC3 test build also
@@ -231,6 +247,7 @@ SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.4-macos-arm64
 
 Other limits:
 
+- **OS 9.3 Beta 1 forward-only upgrades and Spare Mac isolation.** Upgrading to SheepStation OS 9.3 Beta 1 is forward-only from Mac OS 9.2.2; removed optional apps cannot be reinstalled from the Beta 1 Upgrade Disc once OS 9.3 is recorded (use **Clone & Upgrade to OS 9.3…** or **Duplicate** first to keep a separate 9.2.2 copy). A disposable **Spare Mac** turns off camera, microphone, networking, redirects, clipboard, shared folders, seamless mode, and automation, and is not a security sandbox.
 - **Hybrid Applications and Host Web Service are not ready for general use.** **SheepStation →
   Settings…** has a section for each. They are unfinished groundwork for future Mac OS 9 apps, RC4
   includes no apps that use them, and both are off by default. Leave them off. While **Hybrid
@@ -272,9 +289,9 @@ Coverage boundaries that remain unverified or untested across setups:
   matching crash report (retrying reached Finder).
 - **Pasted Save filename ignored once:** Reported once (the file saved under a content-derived
   name); cause unresolved.
-- **Clean Mac upgrades and browser downloads.** Formal clean-second-Mac
+- **Clean Mac upgrades and browser downloads (`UNMEASURED`).** Formal clean-second-Mac
   verification of the upgrade and browser-quarantined first-open rows (`U1`, `C1`, `C2`, `Q1`, `S1`,
-  `G1` in [`RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md)) remains pending.
+  `G1` in [`RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md)) remains pending and `UNMEASURED` for RC5.
 - **Localized / non-universal Mac OS 9 installers:** Accepted for installation, but untested for the
   "Updating Apple hard disk drivers" 10-second pause patch (US 9.0.4/9.1/9.2.1 match by code
   inspection only; if a localized installer pauses past one minute, uncheck **Update Apple Hard Disk
