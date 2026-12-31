@@ -118,6 +118,22 @@ fn is_allowed_system_folder_payload_segments(segments: &[String]) -> bool {
     false
 }
 
+/// Public crate helper checking whether a full install path (e.g.
+/// `"/System Folder/Apple Menu Items/About SheepStation OS 9.3"`) is one of the
+/// explicitly allowlisted OS 9.3 payloads inside `/System Folder`.
+/// Keeps callers such as `package_install` in sync with `validate_install_target_path`
+/// without duplicating the allowlist.
+pub(crate) fn is_allowlisted_system_folder_payload_path(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    let segments: Vec<String> = path[1..].split('/').map(str::to_string).collect();
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    is_allowed_system_folder_payload_segments(&segments)
+}
+
 /// Validates and splits an HFS+ destination path like `"/Applications (Mac OS 9)/SheepCount"`.
 /// Refuses protected Apple system folders and special volume metadata files, except
 /// `/System Folder/StartupScreen`, the two allowlisted OS 9.3 Desktop Pictures,

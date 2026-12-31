@@ -730,14 +730,15 @@ pub fn install_verified_upgrade_disc(
 
         for pkg in &selected_pkgs {
             for p in &pkg.payloads {
-                if let Some(slash) = p.descriptor.install_path.rfind('/') {
-                    if slash > 0 {
-                        let parent_path = &p.descriptor.install_path[..slash];
-                        let folded_parent = crate::mac_roman::hfsplus_fold_name(parent_path);
-                        if folded_parent != "/system folder"
-                            && folded_parent != "/system folder/appearance/desktop pictures"
-                        {
-                            hfsplus_pkg_fs::ensure_folder(&staged_path, parent_path)?;
+                if !hfsplus_pkg_fs::is_allowlisted_system_folder_payload_path(
+                    &p.descriptor.install_path,
+                ) {
+                    if let Some(slash) = p.descriptor.install_path.rfind('/') {
+                        if slash > 0 {
+                            hfsplus_pkg_fs::ensure_folder(
+                                &staged_path,
+                                &p.descriptor.install_path[..slash],
+                            )?;
                         }
                     }
                 }
@@ -2464,10 +2465,12 @@ mod tests {
             crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(
                 &disc_img, 1024,
             );
+            let about_bytes = b"About SheepStation OS 9.3\r";
             for (src_path, data, rsrc, ft, fc) in [
                 ("/StartupScreen", b"".as_slice(), startup_rsrc.as_slice(), *b"PICT", *b"ttxt"),
                 ("/SheepStation 9.3", wp_93.as_slice(), b"".as_slice(), *b"JPEG", *b"apcp"),
                 ("/SheepStation 9.3 Classic", wp_classic.as_slice(), b"".as_slice(), *b"JPEG", *b"apcp"),
+                ("/About SheepStation OS 9.3", about_bytes.as_slice(), b"".as_slice(), *b"TEXT", *b"ttxt"),
             ] {
                 hfsplus_pkg_fs::install_file(
                     &disc_img,
@@ -2546,6 +2549,19 @@ mod tests {
                                 fd_flags: 0,
                             },
                         },
+                        sheeppkg_v2::PackagePayloadDescriptor {
+                            source_path: "/About SheepStation OS 9.3".into(),
+                            install_path: "/System Folder/Apple Menu Items/About SheepStation OS 9.3".into(),
+                            data_fork_sha256: sheeppkg_v2::sha256_hex(about_bytes),
+                            data_fork_bytes: about_bytes.len() as u64,
+                            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+                            resource_fork_bytes: 0,
+                            finder_metadata: sheeppkg_v2::FinderMetadata {
+                                file_type: "TEXT".into(),
+                                creator: "ttxt".into(),
+                                fd_flags: 0,
+                            },
+                        },
                     ],
                 }],
             };
@@ -2595,6 +2611,14 @@ mod tests {
                 .data_fork,
                 wp_classic
             );
+            let about = sheeppkg_v2::inspect_offline_payload_file(
+                &disk1,
+                "/System Folder/Apple Menu Items/About SheepStation OS 9.3",
+            )
+            .unwrap();
+            assert_eq!(about.data_fork, about_bytes);
+            assert_eq!(&about.file_type, b"TEXT");
+            assert_eq!(&about.creator, b"ttxt");
             let dpp = sheeppkg_v2::inspect_offline_payload_file(
                 &disk1,
                 "/System Folder/Preferences/Desktop Pictures Prefs",
@@ -2611,7 +2635,7 @@ mod tests {
                 .payloads
                 .iter()
                 .any(|p| p.install_path.contains("Desktop Pictures Prefs")));
-            assert_eq!(os_receipt.payloads.len(), 3);
+            assert_eq!(os_receipt.payloads.len(), 4);
         });
     }
 }
