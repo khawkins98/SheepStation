@@ -105,13 +105,19 @@ pub fn list_disk_backups(id: &str) -> Result<Vec<DiskBackup>, String> {
     Ok(records)
 }
 
-pub(super) fn prune_disk_backups(id: &str) -> Result<(), String> {
+/// Keeps the newest backups. `keep` names one more that must survive: the backup a restore is
+/// about to read, which is often the oldest. It counts as an ordinary backup again next time.
+pub(super) fn prune_disk_backups(id: &str, keep: Option<&str>) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     if *TEST_PRUNE_ERROR.lock().unwrap() {
         return Err("injected backup cleanup failure".to_string());
     }
     let records = list_disk_backups(id)?;
-    for record in records.into_iter().skip(BACKUP_RETENTION_COUNT) {
+    for record in records
+        .into_iter()
+        .skip(BACKUP_RETENTION_COUNT)
+        .filter(|record| keep != Some(record.id.as_str()))
+    {
         fs::remove_dir_all(backups_dir(id).join(&record.id))
             .map_err(|e| format!("Could not prune backup {}: {}", record.id, e))?;
     }
@@ -120,7 +126,7 @@ pub(super) fn prune_disk_backups(id: &str) -> Result<(), String> {
 
 pub fn create_disk_backup(id: &str, confirmed_full_copy: bool) -> Result<DiskBackup, String> {
     let owner = lock_local_storage(id)?;
-    let outcome = create_disk_backup_with_reason(id, confirmed_full_copy, "manual");
+    let outcome = create_disk_backup_with_reason(id, confirmed_full_copy, "manual", None);
     finish_local_storage(owner, outcome)
 }
 
@@ -147,6 +153,7 @@ pub(super) fn create_disk_backup_with_reason(
     id: &str,
     confirmed_full_copy: bool,
     reason: &str,
+    keep: Option<&str>,
 ) -> Result<DiskBackup, String> {
     let profile = get_profile(id)?;
     let src = owned_newworld_disk(&profile)?;
@@ -221,7 +228,7 @@ pub(super) fn create_disk_backup_with_reason(
             return Err(error);
         }
     };
-    if let Err(error) = prune_disk_backups(id) {
+    if let Err(error) = prune_disk_backups(id, keep) {
         record.cleanup_warning = Some(error);
     }
     Ok(record)
@@ -316,7 +323,7 @@ pub(super) fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<Str
     // complete state. If that is impossible, restoring is the way out, so carry on: the journal
     // is dropped below, once the disk it describes has been replaced.
     let settled = crate::package_install::recover_owned(&vms[index], &vm_dir_for(id));
-    let _rollback = create_disk_backup_with_reason(id, true, "pre-restore")?;
+    let _rollback = create_disk_backup_with_reason(id, true, "pre-restore", Some(backup_id))?;
     let disks_dir = vm_dir_for(id).join("disks");
     fs::create_dir_all(&disks_dir)
         .map_err(|e| format!("Could not create restore staging directory: {}", e))?;
@@ -324,9 +331,13 @@ pub(super) fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<Str
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("dsk");
-    let staged = disks_dir.join(format!("restored-{}.{}", backup_id, extension));
-    if staged.exists() {
-        return Err("A restore generation with this backup ID already exists".to_string());
+    // The name can be taken: by the Mac's own disk when this backup was restored before, or by
+    // a restore that stopped halfway. Neither may be written over, so take the next free name.
+    let mut staged = disks_dir.join(format!("restored-{}.{}", backup_id, extension));
+    let mut attempt = 1;
+    while fs::symlink_metadata(&staged).is_ok() {
+        attempt += 1;
+        staged = disks_dir.join(format!("restored-{}.{}.{}", backup_id, attempt, extension));
     }
     copy_or_clone(&backup, &staged, true)?;
     if disk_sha256(&staged)? != record.sha256 {
@@ -403,7 +414,7 @@ pub(super) fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<Str
 
 pub fn backup_disk(id: &str) -> Result<String, String> {
     let owner = lock_local_storage(id)?;
-    let outcome = create_disk_backup_with_reason(id, false, "pre-role-swap").map(|record| {
+    let outcome = create_disk_backup_with_reason(id, false, "pre-role-swap", None).map(|record| {
         format!(
             "Backed up {} using {}",
             record.disk_file, record.copy_method

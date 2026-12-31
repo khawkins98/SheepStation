@@ -4034,6 +4034,84 @@ fn managed_backup_retention_clone_fallback_and_cleanup_warning_are_visible() {
     });
 }
 
+/// With the full number of backups, the safety backup that a restore makes first used to prune
+/// the oldest one, also when that was the backup being restored: the restore failed and the
+/// backup was gone.
+#[test]
+fn restoring_the_oldest_backup_keeps_it_and_brings_its_disk_back() {
+    with_temp_dir(|_| {
+        let profile = small_native_profile();
+        let disk = profile.system_disk.clone().unwrap();
+        let original = fs::read(&disk).unwrap();
+        let oldest = create_disk_backup(&profile.id, true).unwrap();
+        let mut changed = original.clone();
+        *changed.last_mut().unwrap() ^= 0xff;
+        fs::write(&disk, &changed).unwrap();
+        for _ in 1..BACKUP_RETENTION_COUNT {
+            create_disk_backup(&profile.id, true).unwrap();
+        }
+        assert_eq!(list_disk_backups(&profile.id).unwrap().last().unwrap().id, oldest.id);
+
+        restore_disk_backup(&profile.id, &oldest.id).unwrap();
+
+        let restored = get_profile(&profile.id).unwrap().system_disk.unwrap();
+        assert_eq!(fs::read(&restored).unwrap(), original);
+        let kept = list_disk_backups(&profile.id).unwrap();
+        assert!(kept.iter().any(|record| record.id == oldest.id));
+        assert_eq!(kept[0].reason, "pre-restore");
+        assert_eq!(
+            fs::read(backups_dir(&profile.id).join(&kept[0].id).join(&kept[0].disk_file)).unwrap(),
+            changed
+        );
+        // The exception holds for that one restore: the next backup counts to five again.
+        assert_eq!(kept.len(), BACKUP_RETENTION_COUNT + 1);
+        create_disk_backup(&profile.id, true).unwrap();
+        let after = list_disk_backups(&profile.id).unwrap();
+        assert_eq!(after.len(), BACKUP_RETENTION_COUNT);
+        assert!(!after.iter().any(|record| record.id == oldest.id));
+    });
+}
+
+/// The restored disk is named after its backup, so restoring the same backup again, or trying
+/// again after an interrupted restore, used to be refused, and each try cost one older backup.
+#[test]
+fn the_same_backup_can_be_restored_again_and_after_an_interrupted_restore() {
+    with_temp_dir(|_| {
+        let profile = small_native_profile();
+        let original = fs::read(profile.system_disk.as_ref().unwrap()).unwrap();
+        let backup = create_disk_backup(&profile.id, true).unwrap();
+        let restore_after_a_change = |change: u8| {
+            let current = get_profile(&profile.id).unwrap().system_disk.unwrap();
+            let mut changed = original.clone();
+            *changed.last_mut().unwrap() ^= change;
+            fs::write(&current, &changed).unwrap();
+            restore_disk_backup(&profile.id, &backup.id).unwrap();
+            let restored = get_profile(&profile.id).unwrap().system_disk.unwrap();
+            assert_eq!(fs::read(&restored).unwrap(), original);
+            assert!(!Path::new(&current).exists(), "the replaced disk is removed");
+        };
+        restore_after_a_change(1);
+        restore_after_a_change(2);
+
+        // A restore that stopped after staging leaves a file no Mac uses. It is neither
+        // trusted nor removed.
+        let disks_dir = vm_dir_for(&profile.id).join("disks");
+        let mut leftovers = Vec::new();
+        for name in ["", ".2", ".3"] {
+            let path = disks_dir.join(format!("restored-{}{name}.dsk", backup.id));
+            if !path.exists() {
+                fs::write(&path, b"half a disk").unwrap();
+                leftovers.push(path);
+            }
+        }
+        assert_eq!(leftovers.len(), 2, "the third name is the Mac's own disk");
+        restore_after_a_change(3);
+        for path in leftovers {
+            assert_eq!(fs::read(path).unwrap(), b"half a disk");
+        }
+    });
+}
+
 #[test]
 fn restore_manifest_failure_keeps_prior_disk_and_role_active() {
     with_temp_dir(|_| {

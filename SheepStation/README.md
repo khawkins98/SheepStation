@@ -604,7 +604,7 @@ Recovery → Back Up Now…** reports logical size, filesystem allocation, host 
 full-copy size, and the 256 MiB safety reserve before writing. It prefers copy-on-write clones (same
 dialog authorizes full copies when unavailable; disks ≥20 GiB add a warning), atomically publishes a
 verified disk + topology/startup-role descriptor in the bundle's `backups/` directory, and retains
-the newest five. **Restore** saves a `pre-restore` rollback backup, verifies size, SHA-256,
+the newest five (a restore also keeps the backup it restores, until the next backup). **Restore** saves a `pre-restore` rollback backup, verifies size, SHA-256,
 identity, and (when installed) ATA/APM bootability, then atomically switches the manifest path and
 startup role (leaving the current disk active on prior failure; the read-only installer ISO is never
 modified).
