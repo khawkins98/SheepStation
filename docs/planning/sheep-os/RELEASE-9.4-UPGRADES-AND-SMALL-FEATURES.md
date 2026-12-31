@@ -1,7 +1,8 @@
 # SheepStation OS 9.4: Upgrades and Small Features
 
 > **Status:** Decided by the maintainer on 31 December 2026: the release after 9.3 is called 9.4, and it is
-> more than a repair release. The feature list below is **proposed**.
+> more than a repair release. The feature list below is **proposed**, except where a row says
+> the maintainer chose it.
 > **Parent:** [`README.md`](README.md)
 
 ## 1. Purpose
@@ -26,12 +27,13 @@ check passes, and the release does not wait for any one of them.
 | Read why a Mac did not start when its disk is in use | A draft is in [#402](https://github.com/khawkins98/SheepStation/pull/402) | Start a second Mac on one disk. The first keeps running and the message names the cause. |
 | Convert a folder of pictures when a worker is lost | `SheepBatchImage` can stay busy until relaunch | Lose a worker on purpose. The app reports one failed file and carries on. |
 
-## 3. Proposed features
+## 3. Features
 
-These come from the 9.3 plan and from its two finished spikes.
+Most of these come from the 9.3 plan and from its two finished spikes.
 
 | Feature | Evidence so far | Still needed |
 |---|---|---|
+| **Why CPU can read above 100%.** An info icon beside the reading in the library explains that 100% is one processor core. Chosen by the maintainer. | Written in [#404](https://github.com/khawkins98/SheepStation/pull/404), with unit tests | Land after rc.5. Settle a conflict with the upgrade hint, and pass `product-smoke`. |
 | **Busy or stuck?** The host shows the last progress it saw and offers to wait or cancel. It never forces a quit. | [Spike 2](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes) passed | A design in the app, and the idle cost |
 | **What was it doing?** Keep the last few read-only reports of a stalled app on the host | Stack sampling worked in Spike 2 | A place to read them, and a limit on what they contain |
 | **Install without swapping discs.** Attach the read-only app disk to a running Mac | [Spike 3](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes) passed | Two waits, or guards, for the hangs that spike found |
