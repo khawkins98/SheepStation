@@ -14,8 +14,9 @@
  * Every register that a loop does not use holds a value that names its bank.
  *
  *   pair     loop 0 and loop 1, swapped every N work units. Every register and both sets of
- *            frames must equal the solo runs. The solo runs use neither the swap nor the work
- *            counter, so they are independent of what is under test.
+ *            frames must equal the solo runs, and after each swap the memory-management code
+ *            must hold the new bank's segment registers, BATs, SDR1 and MSR. The solo runs use
+ *            neither the swap nor the work counter, so they are independent of what is under test.
  *   shared   both banks increment one counter in shared memory with lwarx/stwcx. The two
  *            instructions are in different blocks, so a turn can end between them; `split`
  *            counts the turns that did. The counter must equal the sum of both loops.
@@ -40,7 +41,8 @@ static const uint32 EA_SHARED = 0x10200000u;   /* the counter */
 static const uint32 PA_SHARED = 0x00500000u;
 static const uint32 PA_DATA[BANKS] = { 0x00300000u, 0x00400000u };
 static const uint32 VSID[BANKS]    = { 0x00123456u, 0x000abcdeu };
-static const uint32 MSR_RUN = 0x02002010u;     /* VEC, FP, DR; IR=0, EE=0, PR=0 */
+/* VEC, FP, DR; IR=0, EE=0, PR=0. RI differs: it has no effect here, but shows that MSR moves. */
+static const uint32 MSR_RUN[BANKS] = { 0x02002010u, 0x02002012u };
 /* Enough blocks that a turn of 1,000,000 units still ends inside both loops. */
 static const uint32 PAIR_ITERATIONS[BANKS]   = { 900000u, 700000u };
 static const uint32 SHARED_ITERATIONS[BANKS] = { 700000u, 600000u };
@@ -58,7 +60,7 @@ struct Fixture {
 	int running;
 	bool other_finished, flush, keep_reservation, aborted;
 	uint32 kept_valid[BANKS], kept_addr[BANKS];
-	uint64 turn_units, turn_cap, turns, split, deferred;
+	uint64 turn_units, turn_cap, turns, split, deferred, stale_mmu;
 };
 static Fixture *s_fx = NULL;
 
@@ -221,7 +223,7 @@ static void init_bank(Fixture &f, powerpc_registers &r, int b, uint32 pc, uint32
 	for (uint32 i = 0; i < 16; ++i)
 		r.sr[i] = 0x40000000u | ((b ? 0x00500000u : 0x00600000u) + i);
 	r.sr[EA_DATA >> 28] = 0x40000000u | VSID[b];
-	r.msr = MSR_RUN;
+	r.msr = MSR_RUN[b];
 	r.thrm1 = tag & 0x7f800000u;               /* a threshold; no valid bit, so no sampling */
 }
 
@@ -239,6 +241,16 @@ static const char *bank_difference(const powerpc_registers &x, const powerpc_reg
 	if (x.cr.get() != y.cr.get()) return "cr";
 	if (x.vscr.get() != y.vscr.get()) return "vscr";
 	return NULL;
+}
+
+/* The memory-management code keeps its own copy of these registers. The loops above read guest
+ * memory through the live registers instead, so a copy left behind would not change their
+ * result: compare it directly. */
+static bool mmu_copy_matches(const powerpc_registers &r)
+{
+	paged_mmu_arch_state_t copy;
+	return pml_live_try_arch_state(&copy) && copy.sdr1 == r.sdr1 && copy.msr == r.msr &&
+	       memcmp(copy.sr, r.sr, sizeof copy.sr) == 0 && memcmp(copy.bat, r.bat, sizeof copy.bat) == 0;
 }
 
 /* The end of a turn, called by check_spcflags() between two blocks. */
@@ -262,6 +274,7 @@ static void turn_hook(powerpc_cpu *cpu)
 		t->deadline = t->work + 1;   /* not a safe point: the next block */
 		return;
 	}
+	f.stale_mmu += !mmu_copy_matches(*f.live);
 	f.split += valid != 0;
 	f.kept_valid[f.running] = valid;
 	f.kept_addr[f.running] = addr;
@@ -289,7 +302,7 @@ static void run_solo(Fixture &f, int b, uint32 pc, powerpc_registers &end)
 	for (uint32 i = 0; i < 16; ++i)
 		pml_live_notify_sr(i, f.live->sr[i]);
 	pml_live_notify_sdr1(f.live->sdr1);
-	f.cpu->set_msr_for_test(MSR_RUN);
+	f.cpu->set_msr_for_test(MSR_RUN[b]);
 	ns_xlate_flush("mtsr");
 	f.cpu->execute(pc);
 	memcpy((void *)&end, (const void *)f.live, sizeof end);
@@ -309,7 +322,7 @@ static bool run_swapped(Fixture &f, powerpc_registers start[BANKS], powerpc_regi
 	memset(f.kept_valid, 0, sizeof f.kept_valid);
 	f.turn_units = units;
 	f.turn_cap = cap;
-	f.turns = f.split = f.deferred = 0;
+	f.turns = f.split = f.deferred = f.stale_mmu = 0;
 
 	/* Bank 0 goes live; its slot now holds what was live before and is refilled below. */
 	if (!f.cpu->swap_register_bank(&end[0]))
@@ -421,10 +434,11 @@ static bool run(sheepshaver_cpu *cpu, powerpc_registers *live, uint8 *ram, uint8
 		const char *d0 = ran ? bank_difference(s.end[0], s.solo[0]) : "did-not-run";
 		const char *d1 = ran ? bank_difference(s.end[1], s.solo[1]) : "did-not-run";
 		const bool mem = ran && memory_equal(f, (const uint8 *)want.data());
-		const bool equal = !d0 && !d1 && mem && flat_untouched(f);
-		fprintf(stderr, "[BANK-SWAP] %s n=%llu equal=%d turns=%llu deferred=%llu bank0=%s bank1=%s memory=%d "
+		const bool equal = !d0 && !d1 && mem && flat_untouched(f) && f.stale_mmu == 0;
+		fprintf(stderr, "[BANK-SWAP] %s n=%llu equal=%d turns=%llu deferred=%llu stale_mmu=%llu bank0=%s bank1=%s memory=%d "
 		        "jit_units=%llu interp_units=%llu jit_tlb_fills=%llu\n", what, (unsigned long long)units, equal,
-		        (unsigned long long)f.turns, (unsigned long long)f.deferred, d0 ? d0 : "same", d1 ? d1 : "same", mem,
+		        (unsigned long long)f.turns, (unsigned long long)f.deferred,
+		        (unsigned long long)f.stale_mmu, d0 ? d0 : "same", d1 ? d1 : "same", mem,
 		        (unsigned long long)(t->lane[NS_VIRT_TICK_LANE_JIT] - lanes[NS_VIRT_TICK_LANE_JIT]),
 		        (unsigned long long)(t->lane[NS_VIRT_TICK_LANE_CACHED] - lanes[NS_VIRT_TICK_LANE_CACHED]),
 		        (unsigned long long)(after[1] - before[1]));
