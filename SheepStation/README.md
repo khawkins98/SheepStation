@@ -801,27 +801,33 @@ explicit consent.
   → Automation (MCP)** lets paired clients ask permission per capability: **Observe UI structure**
   (window titles, menus, controls, process list), **Share screen content** (kept separate because
   screen images can contain open documents or private text), **Control keyboard and mouse**, **Run
-  Guest Agent actions** (`open`, `activate`, `quit`, and listing Finder windows), and **Control Mac
-  lifecycle** (pause, snapshot, restart, shut down). Choose **Deny**, **Deny for This Session**,
-  **Allow This Session**, or **Always Allow**. All host filesystem paths are redacted from replies,
-  and dev-only memory/register tools are compiled out of release builds.
+  Guest Agent actions** (`open`, `activate`, `quit`, and listing Finder windows), **Control Mac
+  lifecycle** (pause, snapshot, restart, shut down), and **Read files in Mac OS 9**. Choose **Deny**, **Deny for This Session**,
+  **Allow This Session**, or **Always Allow**. Reading files has no **Always Allow**, because
+  documents, mail and saved passwords may be on the disk. Paths on your computer are redacted from
+  replies, except inside the contents of a file, and dev-only memory/register tools are compiled out of release builds.
 - **Visible indicator and user priority:** When a client holds control or screen sharing, the Mac
   shows **Remote Control active** with a **Stop Control** button and a `[Remote Control: <Client>]`
   window-title indicator. Moving the mouse or pressing keys in the running Mac window immediately
   pauses client control. After **Pause** or **Stop Control**, clients cannot type, click, run Guest
-  Agent actions, capture the screen or change the Mac's state (snapshot, restart, shut down) until
+  Agent actions, read files, capture the screen or change the Mac's state (snapshot, restart, shut down) until
   you click **Resume**, even if they reconnect. They can still read window and menu structure if you
-  allowed that, but not wait for changes to it.
+  allowed that, but not wait for changes to it. **Stop Control** also ends permission to read files, so the
+  client must ask again.
 - **Audit log and revocation:** **SheepStation → Settings… → Automation (MCP)** logs every tool
   call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
   Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation
-  (MCP)** off disconnects active sessions immediately. Revoking one permission stops any work using it.
+  (MCP)** off disconnects active sessions immediately. Permissions that
+  last until the Mac stops are listed there too. Revoking one permission stops any work using it.
 - **Turning automation on while a Mac is running:** Screenshots, input and most other host-side
   tools work immediately. **SheepStation Agent** actions, the process list (`process_list`) and
   foreground window details (`ui_snapshot`, `wait_for` and `verify`) need settings that are applied when the Mac starts. Choose
   **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
   process keeps running.
-- **Moving files:** MCP has no file tools. Use **Mac Settings → Shared Folders** and put files in the
+- **Reading files:** `agent_read` lists folders and reads files on the Mac's own disks, with both forks,
+  type and creator. It needs **SheepStation Agent** from Guest Tools 17 and never changes anything. It
+  refuses the `Unix` disk, file servers and disks that are not HFS or HFS Plus.
+- **Moving files:** MCP cannot create or change files directly. Use **Mac Settings → Shared Folders** and put files in the
   shared folder on your computer; they appear on the `Unix` volume in Mac OS 9. Changes and deletions
   made there affect the real files at once, and symlinks may lead outside the folder. Classic resource
   forks and Finder metadata may not survive, and only the first 2 GiB or so of a larger file can be

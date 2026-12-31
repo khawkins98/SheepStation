@@ -1,14 +1,15 @@
 //! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
 
 use crate::driver::lookup::{
-    contains, resolve_control, resolve_menu_target, resolve_popup, screen_size, ControlTarget,
+    contains, find_menu_target, mark_ambiguous_keys, names_application_menu, resolve_control,
+    resolve_popup, screen_size, ControlTarget, MenuTarget, Refusal,
 };
 use crate::driver::menu::{Bounds, MenuPlace};
 use crate::driver::observe::{
     control_effect, menu_effect, popup_effect, Condition, Effect, Judgement,
 };
 use crate::mcp::audit::{summarize_tool_args, AuditSink};
-use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
+use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus, RUN_ENDED};
 use crate::mcp::capture::{capture_reply, CaptureOptions};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PendingCleanup, PressedInputState, ReleasePoint};
@@ -19,6 +20,7 @@ use crate::mcp::gestures::{
     CONVERGED_CLICK_SETTLE_MS, DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX,
     MAX_COORDINATE,
 };
+use crate::mac_roman;
 use crate::mcp::redact::{
     looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
     sanitize_volume_list, scrub_host_paths, scrub_host_paths_bounded,
@@ -27,7 +29,7 @@ use crate::mcp::waits::{self, DEFAULT_WAIT_MS, MAX_WAIT_MS};
 use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -193,7 +195,7 @@ pub trait McpBackend: Send + Sync {
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError>;
     fn sync_chrome_indicator(&self, vm_id: &str);
-    /// Checked before `control_input` and `agent_verbs` tools start. Backends must also check it
+    /// Checked before `control_input`, `agent_verbs` and `read_files` tools start. Backends must also check it
     /// in the calls that send input, because the observer can be lost part way through a tool.
     fn input_observer_ready(&self, _vm_id: &str) -> Result<(), ToolError> {
         Ok(())
@@ -425,6 +427,12 @@ fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
             capability: Some(McpCapability::AgentVerbs),
             requires_vm_id: true,
         }),
+        "agent_read" => Some(ToolMeta {
+            name: "agent_read",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::ReadFiles),
+            requires_vm_id: true,
+        }),
         #[cfg(feature = "mcp-dev-tools")]
         "mcp_dev_read_memory" => Some(ToolMeta {
             name: "mcp_dev_read_memory",
@@ -493,12 +501,16 @@ fn parse_region(arguments: &Value) -> Result<Option<[i32; 4]>, ToolError> {
 struct StatusExtras {
     volumes: bool,
     shared_folders: bool,
+    guest_agent: bool,
 }
 
 impl StatusExtras {
     fn parse(arguments: &Value) -> Result<Self, ToolError> {
-        let invalid =
-            || ToolError::invalid_params("Parameter 'include' must list 'volumes' or 'shared_folders'");
+        let invalid = || {
+            ToolError::invalid_params(
+                "Parameter 'include' must list 'volumes', 'shared_folders' or 'guest_agent'",
+            )
+        };
         let mut extras = Self::default();
         let Some(include) = arguments.get("include") else {
             return Ok(extras);
@@ -507,11 +519,55 @@ impl StatusExtras {
             match name.as_str() {
                 Some("volumes") => extras.volumes = true,
                 Some("shared_folders") => extras.shared_folders = true,
+                Some("guest_agent") => extras.guest_agent = true,
                 _ => return Err(invalid()),
             }
         }
         Ok(extras)
     }
+}
+
+/// The verbs this app sends. An agent that does not report all of them needs an update.
+const AGENT_VERBS: [&str; 5] = ["open", "quit", "activate", "list_finder_windows", "read"];
+
+const AGENT_OUTDATED: &str = "The Guest Agent in this Mac is from an older Guest Tools disc. Update Guest Tools: open the Guest Tools disc of this SheepStation version in Mac OS 9, run Setup Agent and click Update.";
+
+/// `guest_agent` in `get_vm_status`. The agent describes itself, so this is no better than its
+/// other replies. Agents from Guest Tools 16 and earlier report nothing, and all have these verbs.
+fn guest_agent_status(
+    backend: &dyn McpBackend,
+    vm_id: &str,
+    armed: bool,
+) -> Result<Value, ToolError> {
+    let state = |state: &str, verbs: Value| {
+        json!({ "state": state, "trust": "guest-cooperative", "verbs": verbs })
+    };
+    if !armed {
+        return Ok(state("not-armed", json!([])));
+    }
+    let reply = backend
+        .agent_request(vm_id, &GuestAgentRequest::agent_info())
+        .and_then(map_guest_agent_reply);
+    let info = match reply {
+        Ok(reply) => reply.result.unwrap_or_default(),
+        Err(err) if err.reason == "agent-absent" => {
+            // The engine's own words: a lost agent needs a restart, one that never came may not.
+            let mut absent = state("absent", json!([]));
+            absent["message"] = json!(err.message);
+            return Ok(absent);
+        }
+        Err(err) => return Err(err),
+    };
+    let (Some(reported), Some(verbs)) = (info["reported"].as_bool(), info["verbs"].as_array())
+    else {
+        return Err(ToolError::internal("The engine gave no Guest Agent information"));
+    };
+    if reported && AGENT_VERBS.iter().all(|verb| verbs.iter().any(|v| v.as_str() == Some(verb))) {
+        return Ok(state("current", json!(verbs)));
+    }
+    let mut outdated = state("outdated", json!(verbs));
+    outdated["message"] = json!(AGENT_OUTDATED);
+    Ok(outdated)
 }
 
 /// Marker carried by every result whose strings or pixels come from inside the emulated Mac.
@@ -536,6 +592,7 @@ fn returns_guest_content(tool: &str) -> bool {
             | "agent_quit"
             | "agent_activate"
             | "agent_list_finder_windows"
+            | "agent_read"
     )
 }
 
@@ -597,12 +654,15 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "ui_snapshot",
-            "description": "Observe open menus, windows, controls, and focus on the Mac without sharing screen pixels.",
+            "description": "Observe open menus, windows, controls, and focus on the Mac without sharing screen pixels. A menu item's enabled can be out of date: many apps update it only when the menu opens or a Command key is pressed. cmdKey leaves out Shift, Option and Control, which Mac OS tells only the app. cmdKeyAmbiguous: true marks items that share a letter, such as Save and Save As; choose those with held_menu_select, because pressing Command and the letter could run the other one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
-                    "mode": { "type": "string", "enum": ["plain", "foreground"] },
+                    "mode": {
+                        "type": "string", "enum": ["plain", "foreground"], "default": "plain",
+                        "description": "plain reads memory as it is, runs nothing in the Mac and works while a menu is open, but can describe a background process instead of the front app; frontApp says which. foreground asks Mac OS which app is in front and describes that one, or fails with foreground-unqualified if it cannot tell."
+                    },
                     "scope": {
                         "type": "string", "enum": ["all", "front_window"], "default": "all",
                         "description": "front_window keeps only the front window, with its controls, and the names of the menus without their items. Much smaller."
@@ -613,7 +673,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "wait_for",
-            "description": "Wait until something is true of the front application, without returning UI text: a visible window with a title is there (window_present) or gone (window_absent), or held_menu_select would accept a menu item (menu_ready), or click_control would accept a control (control_actionable). Only the front application's windows count, so switching applications can also make a window absent. Running out of time is a normal reply with met: false; if unreadable_samples is high, the Mac was too busy to tell. The connection handles no other call meanwhile. Pause or a revoked permission ends the wait with an error; Stop Control closes the connection.",
+            "description": "Wait until something is true of the front application, without returning UI text: a visible window with a title is there (window_present) or gone (window_absent), or a menu item is there and marked enabled (menu_ready), or click_control would accept a control (control_actionable). Only the front application's windows count, so switching applications can also make a window absent. Running out of time is a normal reply with met: false; if unreadable_samples is high, the Mac was too busy to tell. menu_ready opens no menu, and many apps mark an item enabled only when its menu opens, so met: false does not prove that it cannot be chosen: try held_menu_select, which opens the menu and looks again. The connection handles no other call meanwhile. Pause or a revoked permission ends the wait with an error; Stop Control closes the connection.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -636,14 +696,14 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "get_vm_status",
-            "description": "Read running state, sleep state, snapshot restore status, seamless mode, and window dimensions. include adds the attached volumes or the shared folders, with host filesystem paths redacted.",
+            "description": "Read running state, sleep state, snapshot restore status, seamless mode, and window dimensions. include adds the attached volumes or the shared folders, with host filesystem paths redacted, or whether the Guest Agent runs and needs an update.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "include": {
                         "type": "array",
-                        "items": { "type": "string", "enum": ["volumes", "shared_folders"] }
+                        "items": { "type": "string", "enum": ["volumes", "shared_folders", "guest_agent"] }
                     }
                 },
                 "required": ["vm_id"]
@@ -724,7 +784,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "held_menu_select",
-            "description": "Choose an item from the front application's menus with a held mouse gesture, without returning UI text. For an item inside a submenu, name the item that opens it in item_title and the one to choose in submenu_item_title. Refuses disabled items, duplicate names and items that only open a submenu. Success means the gesture was sent; check its effect with verify, ui_snapshot or a capture.",
+            "description": "Choose an item from the front application's menus with a held mouse gesture, without returning UI text. For an item inside a submenu, name the item that opens it in item_title and the one to choose in submenu_item_title. Apple and Application name the menus at the two ends of the menu bar; choose a program in Application to switch to it. Three dots match the ellipsis character. Refuses duplicate names, items that only open a submenu, and disabled items, which it checks with the menu open. Success means the gesture was sent; check its effect with verify, ui_snapshot or a capture.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -898,6 +958,22 @@ pub fn list_tools_payload() -> Value {
                 "required": ["vm_id"]
             }
         }),
+        json!({
+            "name": "agent_read",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] List a folder or read a file on the Mac's own disks through the Guest Agent. path is a full Mac OS path: 'Disk:', 'Disk:Folder:' or 'Disk:Folder:File'. A folder gives result.entries. A file gives result.text, read as Mac Roman with line breaks as LF, or result.data_base64 if it is not plain text; the resource fork is always data_base64. This is decided for each page, so one file can switch between them, and text no longer shows which line breaks the file has: use encoding 'base64' to get the exact bytes throughout. If eof is false, call again with offset = next_offset; if that is null, truncated says why the rest cannot be read. If modified changes between pages, start again. limit counts bytes (default 16384) or folder entries (at most 200). An alias is reported, not followed. Shared Folders, file servers and non-Mac disks are refused.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "path": { "type": "string" },
+                    "fork": { "type": "string", "enum": ["data", "resource"] },
+                    "offset": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 65536 },
+                    "encoding": { "type": "string", "enum": ["base64"] }
+                },
+                "required": ["vm_id", "path"]
+            }
+        }),
     ];
 
     #[cfg(feature = "mcp-dev-tools")]
@@ -1020,6 +1096,8 @@ pub fn dispatch_tool_call(
         if meta.requires_vm_id {
             let vm_id = vm_id_arg
                 .ok_or_else(|| ToolError::invalid_params("Missing required parameter 'vm_id'"))?;
+            // Before the summary, so that a Mac it calls running has not stopped since.
+            let run = services.clients.vm_run(vm_id);
             let summary = services.backend.get_mac_summary(vm_id)?;
             vm_id_for_audit = summary.vm_id.clone();
             vm_name_for_audit = summary.name.clone();
@@ -1047,8 +1125,21 @@ pub fn dispatch_tool_call(
                 effective_tier = McpCapabilityTier::HostInitiatedGuestQuery;
             }
             let verify = verify?;
+            // Do not ask the user about a call that cannot work. Without permission this tells a
+            // client no more than `list_macs` does.
+            if meta.name == "agent_read" {
+                build_agent_read_request(arguments)?;
+            }
+            // No tool can start a Mac, and all of these need a running one. Permission given now
+            // "until the Mac stops" would also carry into its next run.
+            if !summary.running {
+                return Err(ToolError::stale("stale-session", "Mac is not running"));
+            }
+            if meta.name == "agent_read" {
+                check_agent_armed(&summary)?;
+            }
             for &cap in &capabilities {
-                ensure_consent(services, client, &summary, cap, disconnected)?;
+                ensure_consent(services, client, &summary, run, cap, disconnected)?;
             }
             check_connection(disconnected)?;
             let reply = execute_mac_tool(
@@ -1066,8 +1157,9 @@ pub fn dispatch_tool_call(
                     granted => granted?,
                 }
             }
-            if meta.capability == Some(McpCapability::ShareScreen) {
-                check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
+            // Nor if they took control back after it was read.
+            if let Some(cap @ (McpCapability::ShareScreen | McpCapability::ReadFiles)) = meta.capability {
+                check_not_paused(services, vm_id, cap)?;
             }
             Ok(reply)
         } else {
@@ -1103,6 +1195,7 @@ fn ensure_consent(
     services: &ToolServices,
     client: &AuthenticatedClient,
     summary: &MacSummary,
+    run: u64,
     capability: McpCapability,
     disconnected: &dyn Fn() -> bool,
 ) -> Result<(), ToolError> {
@@ -1143,8 +1236,17 @@ fn ensure_consent(
                         &summary.vm_id,
                         capability,
                         decision,
+                        run,
                         disconnected,
-                    ).map_err(ToolError::internal)?;
+                    ).map_err(|err| match err.as_str() {
+                        RUN_ENDED => ToolError::stale(
+                            "stale-session",
+                            "The Mac stopped or restarted before permission was given",
+                        ),
+                        _ => ToolError::internal(err),
+                    })?;
+                    // The app lists session grants.
+                    services.control.notify_change();
                     match decision {
                         ConsentDecision::AllowSession | ConsentDecision::AllowAlways => Ok(()),
                         ConsentDecision::Deny | ConsentDecision::DenySession => Err(ToolError::new(
@@ -1173,7 +1275,10 @@ fn ensure_consent(
 
 /// Capabilities that send input or act through the guest, and so give way to the user's own.
 fn yields_to_user_input(capability: McpCapability) -> bool {
-    matches!(capability, McpCapability::ControlInput | McpCapability::AgentVerbs)
+    matches!(
+        capability,
+        McpCapability::ControlInput | McpCapability::AgentVerbs | McpCapability::ReadFiles
+    )
 }
 
 /// The user's own input holds back input and agent tools. Pause and Stop Control hold back
@@ -1184,7 +1289,7 @@ pub(super) fn check_not_paused(
     capability: McpCapability,
 ) -> Result<(), ToolError> {
     let reason = match capability {
-        McpCapability::ControlInput | McpCapability::AgentVerbs => {
+        McpCapability::ControlInput | McpCapability::AgentVerbs | McpCapability::ReadFiles => {
             services.control.pause_reason(vm_id)
         }
         McpCapability::ShareScreen | McpCapability::Lifecycle => {
@@ -1209,10 +1314,13 @@ const DRAG_END_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long an opened menu may take to be drawn. It is used as soon as it shows, so this only
 /// decides when to give up. On a busy host 1.3 s was measured, and 1.5 s was once not enough.
 const MENU_VISIBLE_TIMEOUT: Duration = Duration::from_millis(3000);
-/// Mac OS 8 and later keep a pop-up open after a quick press and release, taken for a click if it
-/// falls within the double-click time (0.8 s at the slowest setting). Choosing the entry already
-/// under the pointer has no movement to show that it was a drag.
-const POPUP_MIN_HOLD: Duration = Duration::from_secs(1);
+/// How long to keep trying to read the items of a menu that is held open.
+const OPEN_MENU_READ_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Mac OS 8 and later keep a menu open after a quick press and release, taken for a click if it
+/// falls within the double-click time (0.8 s at the slowest setting). There may be no movement to
+/// show that it was a drag: when the chosen pop-up entry is already under the pointer, or when a
+/// menu is closed again over its title.
+const MENU_MIN_HOLD: Duration = Duration::from_secs(1);
 /// How long a held button waits for the pointer to get back to a harmless spot.
 const RELEASE_POINT_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -1766,6 +1874,7 @@ fn execute_mac_tool(
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let raw = services.backend.ui_snapshot(vm_id, mode, None)?;
             let mut raw = sanitize_json_value(&raw);
+            mark_ambiguous_keys(&mut raw);
             if front_only {
                 keep_front_window(&mut raw);
             }
@@ -1870,6 +1979,10 @@ fn execute_mac_tool(
                 include.volumes.then(|| services.backend.volume_list(vm_id)).transpose()?;
             let shared_folders =
                 include.shared_folders.then(|| services.backend.extfs_list_roots(vm_id)).transpose()?;
+            let guest_agent = include
+                .guest_agent
+                .then(|| guest_agent_status(&*services.backend, vm_id, summary.guest_agent_armed))
+                .transpose()?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let mut payload = json!({
                 "vm_id": vm_id,
@@ -1888,7 +2001,10 @@ fn execute_mac_tool(
             if let Some(raw) = shared_folders {
                 payload["shared_folders"] = sanitize_extfs_roots(&raw);
             }
-            // Only volume names come from inside the Mac.
+            if let Some(status) = guest_agent {
+                payload["guest_agent"] = status;
+            }
+            // Of these, only volume names are text from inside the Mac.
             if let Some(raw) = volumes {
                 payload["volumes"] = sanitize_volume_list(&raw);
                 payload = mark_guest_content(payload);
@@ -2168,14 +2284,22 @@ fn execute_mac_tool(
 
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             // Internal hit-testing ONLY; never return UI text or screen content to the caller.
+            // Submenus can list private names, such as recent documents, and the application menu
+            // lists the running programs. A reason, or opening the menu only when the item exists,
+            // would let a client without observe_ui guess them.
+            let private = submenu_item.is_some() || names_application_menu(menu_title);
+            let refused = |e: Refusal| {
+                ToolError::invalid_params(if private {
+                    "The menu, item or submenu item cannot be chosen".into()
+                } else {
+                    e.message
+                })
+            };
             let (snap, target) = foreground_target(services, client, vm_id, disconnected, &|snap| {
-                resolve_menu_target(snap, menu_title, item_title, submenu_item)
-                    .map_err(|e| ToolError::invalid_params(match submenu_item {
-                        None => e.message,
-                        // Submenus can list private names, such as recent documents. A reason
-                        // would let a client without observe_ui guess them.
-                        Some(_) => "The menu, item or submenu item cannot be chosen".into(),
-                    }))
+                match find_menu_target(snap, menu_title, item_title, submenu_item).map_err(refused)? {
+                    MenuTarget { disabled: Some(e), .. } if private => Err(refused(e)),
+                    target => Ok(target),
+                }
             })?;
             let title = target.title_center;
             // Say nothing about what was on screen: consent here does not cover it.
@@ -2192,9 +2316,21 @@ fn execute_mac_tool(
             mouse.move_to(title, &|_| true, POINTER_TIMEOUT)?;
             // Letting go anywhere but the title could choose an item.
             mouse.press(Some(title))?;
+            let pressed = Instant::now();
             let row = mouse
                 .wait_for_row(&|png| target.locate(png, Some(guest_size)).ok())?
                 .ok_or_else(not_visible)?;
+            if submenu_item.is_none() {
+                let judged = match mouse.snapshot_open_menu(&snap)? {
+                    Some(open) => target.check_open(&open, menu_title, item_title),
+                    // Only the marks from before the menu opened are left.
+                    None => target.disabled.clone().map_or(Ok(()), Err),
+                };
+                if let Err(e) = judged {
+                    mouse.hold_since(pressed)?;
+                    return Err(if e.code == "moved" { not_visible() } else { refused(e) });
+                }
+            }
             let row_point = validate_held_menu_bounds(row, Some(guest_size))
                 .map_err(|_| ToolError::invalid_params("Matched menu item bounds were invalid"))?;
             mouse.drag(&drag_from_title(title, row_point), Some(row))?;
@@ -2239,10 +2375,7 @@ fn execute_mac_tool(
             let point = validate_held_menu_bounds(row, Some(control.guest_size))
                 .map_err(|_| target_unavailable())?;
             mouse.drag(&interpolate_drag(control.point, point), Some(row))?;
-            while pressed.elapsed() < POPUP_MIN_HOLD {
-                mouse.check()?;
-                thread::sleep(Duration::from_millis(50));
-            }
+            mouse.hold_since(pressed)?;
             mouse.move_to(point, &|p| contains(row, p), DRAG_END_TIMEOUT)?;
             mouse.release()?;
             mouse.finish(session, &snap, &|after| popup_effect(&popup, &snap, after))
@@ -2656,34 +2789,14 @@ fn execute_mac_tool(
         }
         "agent_open" | "agent_quit" | "agent_activate" | "agent_list_finder_windows" => {
             let req = build_guest_agent_request(meta.name, arguments)?;
-            if !summary.guest_agent_armed {
-                return Err(ToolError::new(
-                    MCP_ERR_AGENT,
-                    "refused",
-                    "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation, then use Shut Down and Start to arm it)",
-                )
-                .with_agent_outcome("refused", None));
-            }
+            check_agent_armed(summary)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             may_act()?;
-            let raw_reply = match services.backend.agent_request(vm_id, &req) {
-                Ok(r) => r,
-                Err(err) => {
-                    if err.code == MCP_ERR_STALE_SESSION {
-                        session.invalidate_vm(vm_id);
-                    }
-                    return Err(err);
-                }
-            };
-            let reply = match map_guest_agent_reply(raw_reply) {
-                Ok(r) => r,
-                Err(err) => {
-                    if err.code == MCP_ERR_STALE_SESSION {
-                        session.invalidate_vm(vm_id);
-                    }
-                    return Err(err);
-                }
-            };
+            let reply = services
+                .backend
+                .agent_request(vm_id, &req)
+                .and_then(map_guest_agent_reply)
+                .inspect_err(|err| invalidate_if_over(session, vm_id, err))?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let scrubbed_result = reply.result.as_ref().map(sanitize_json_value);
             let scrubbed_detail = scrub_host_paths(&reply.detail);
@@ -2697,6 +2810,23 @@ fn execute_mac_tool(
                 "os_err": reply.os_err,
                 "result": scrubbed_result,
                 "detail": scrubbed_detail,
+            }))))
+        }
+        "agent_read" => {
+            let req = build_agent_read_request(arguments)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            may_act()?;
+            let contents = agent_request_while_allowed(&services.backend, vm_id, req, &may_act)
+                .and_then(map_agent_read_reply)
+                .inspect_err(|err| invalidate_if_over(session, vm_id, err))?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            Ok(text_tool_result(&mark_guest_content(json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "trust": "guest-cooperative",
+                "cooperative_only": true,
+                "result": contents,
             }))))
         }
         #[cfg(feature = "mcp-dev-tools")]
@@ -2825,6 +2955,181 @@ fn validate_guest_app_name(name: &str, field: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
+fn check_agent_armed(summary: &MacSummary) -> Result<(), ToolError> {
+    if summary.guest_agent_armed {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        MCP_ERR_AGENT,
+        "refused",
+        "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation, then use Shut Down and Start to arm it)",
+    )
+    .with_agent_outcome("refused", None))
+}
+
+/// End the client's session with this Mac if the engine said that it is over, after a restart or a
+/// restore. Its answers always have `started`. A lost connection gives the same error code but
+/// proves nothing, and the next call compares sessions anyway.
+fn invalidate_if_over(session: &ClientSessionState, vm_id: &str, err: &ToolError) {
+    let from_engine = err.data.as_ref().is_some_and(|data| data.contains_key("started"));
+    if err.code == MCP_ERR_STALE_SESSION && from_engine {
+        session.invalidate_vm(vm_id);
+    }
+}
+
+/// A path as the guest can have it: letters and accents joined, and only Mac Roman characters.
+fn guest_path(path: &str) -> Result<String, String> {
+    let path = mac_roman::compose(path);
+    match path.chars().find(|&c| mac_roman::encode_char(c).is_none()) {
+        None => Ok(path),
+        Some(c) => Err(format!(
+            "The path contains '{c}', which Mac OS 9 does not have in its Mac Roman character set"
+        )),
+    }
+}
+
+fn build_agent_read_request(arguments: &Value) -> Result<GuestAgentRequest, ToolError> {
+    // A misspelt offset would read from the start again. The name may be private, so leave it out.
+    let known = ["vm_id", "path", "fork", "offset", "limit", "encoding"];
+    if arguments.as_object().is_some_and(|args| args.keys().any(|key| !known.contains(&key.as_str()))) {
+        return Err(ToolError::invalid_params(
+            "Unknown argument; agent_read takes vm_id, path, fork, offset, limit and encoding",
+        ));
+    }
+    // Not trimmed: a Mac file name may begin or end with a space.
+    let path = arguments.get("path").and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid_params("Parameter 'path' must be a string"))?;
+    if looks_like_host_path(path) || path.starts_with(':') || !path.contains(':')
+        || path.chars().any(char::is_control) || mac_roman::compose(path).chars().count() > 255
+    {
+        return Err(ToolError::invalid_params(
+            "Parameter 'path' must be a full Mac OS path that starts with the disk name, such as 'Macintosh HD:Folder:File', of at most 255 characters. Names with control characters, such as 'Icon\\r', cannot be read",
+        ));
+    }
+    let path = &guest_path(path).map_err(ToolError::invalid_params)?;
+    let resource_fork = match optional_nonempty_str(arguments, "fork")? {
+        None | Some("data") => false,
+        Some("resource") => true,
+        Some(_) => return Err(ToolError::invalid_params("Parameter 'fork' must be 'data' or 'resource'")),
+    };
+    let base64 = match optional_nonempty_str(arguments, "encoding")? {
+        None => false,
+        Some("base64") => true,
+        Some(_) => return Err(ToolError::invalid_params("Parameter 'encoding' can only be 'base64'")),
+    };
+    let number = |key: &str, least: u64, most: u64| match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (least..=most).contains(n))
+            .map(|n| Some(n as u32))
+            .ok_or_else(|| {
+                ToolError::invalid_params(format!("Parameter '{key}' must be between {least} and {most}"))
+            }),
+    };
+    let offset = number("offset", 0, i32::MAX as u64)?.unwrap_or(0);
+    let limit = number("limit", 1, 65_536)?;
+    Ok(GuestAgentRequest::read(path, resource_fork, offset, limit, base64).with_timeout_ms(AGENT_READ_TIMEOUT_MS))
+}
+
+/// Long enough for a slow disc. The user can stop it at any time.
+const AGENT_READ_TIMEOUT_MS: u32 = 15_000;
+const AGENT_WATCH_INTERVAL: Duration = Duration::from_millis(50);
+/// A cancel can reach the engine before its request does, so repeat it until the request ends.
+const AGENT_CANCEL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Run a request the agent can stop, and stop it once `allowed` fails: Stop Control, Pause, the
+/// user's own input, a withdrawn permission or a client that went away. The engine then ends it
+/// within its stop grace. Whatever it returned is dropped, and the error says what is known.
+fn agent_request_while_allowed(
+    backend: &Arc<dyn McpBackend>,
+    vm_id: &str,
+    mut request: GuestAgentRequest,
+    allowed: &dyn Fn() -> Result<(), ToolError>,
+) -> Result<GuestAgentReply, ToolError> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nonce = format!("mcp-work-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    request.nonce = Some(nonce.clone());
+    std::thread::scope(|scope| {
+        let work = scope.spawn(|| backend.agent_request(vm_id, &request));
+        let mut stopped: Option<(ToolError, Instant)> = None;
+        // Not in this scope: the engine may take its time over a cancel, and the reply must not wait
+        // for it. One at a time, so that a slow engine does not collect threads.
+        let mut cancelling: Option<thread::JoinHandle<()>> = None;
+        while !work.is_finished() {
+            let cancel = match &mut stopped {
+                None => match allowed() {
+                    Ok(()) => false,
+                    Err(why) => {
+                        stopped = Some((why, Instant::now()));
+                        true
+                    }
+                },
+                Some((_, sent)) if sent.elapsed() >= AGENT_CANCEL_INTERVAL => {
+                    *sent = Instant::now();
+                    true
+                }
+                Some(_) => false,
+            };
+            if cancel && cancelling.as_ref().is_none_or(|c| c.is_finished()) {
+                let (backend, vm_id) = (Arc::clone(backend), vm_id.to_string());
+                let request = GuestAgentRequest::cancel(&nonce);
+                cancelling = thread::Builder::new()
+                    .spawn(move || drop(backend.agent_request(&vm_id, &request)))
+                    .ok();
+            }
+            std::thread::sleep(AGENT_WATCH_INTERVAL);
+        }
+        let reply = work
+            .join()
+            .map_err(|_| ToolError::internal("Guest Agent request failed unexpectedly"))?;
+        // Once more: it may have finished between two looks. The newest reason is the best one, as the
+        // first look can fall in the middle of a Pause.
+        let Some(why) = allowed().err().or(stopped.map(|(why, _)| why)) else {
+            return reply;
+        };
+        let known = reply.ok().map_or((None, None), |r| (r.started, r.stopped));
+        Err([("started", known.0), ("stopped", known.1)]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)))
+            .fold(why, |err, (key, value)| err.with_data_field(key, json!(value))))
+    })
+}
+
+/// What was read, as the engine checked it. Unlike other replies it is not scrubbed of host paths:
+/// a file that mentions `/Users/...` holds the guest's own bytes, and must arrive unchanged.
+fn map_agent_read_reply(mut reply: GuestAgentReply) -> Result<Value, ToolError> {
+    let contents = reply.result.take();
+    let mut err = match map_guest_agent_reply(reply) {
+        Ok(_) => {
+            return contents
+                .filter(|c| matches!(c["kind"].as_str(), Some("file" | "folder")))
+                .ok_or_else(|| ToolError::internal("The engine sent no file or folder"))
+        }
+        Err(err) => err,
+    };
+    if err.reason == "guest-error" {
+        let os_err = err.data.as_ref().and_then(|d| d.get("os_err")).and_then(Value::as_i64);
+        let (reason, message) = match os_err {
+            Some(-35) => ("not-found", "No disk with that name is mounted"),
+            Some(-43 | -120) => ("not-found", "No file or folder at that path"),
+            Some(-53) => (
+                "disk-ejected",
+                "That disk is ejected, although it is still on the desktop. Insert it again to read it",
+            ),
+            Some(-123) => (
+                "unsupported-disk",
+                "Only the Mac's own HFS and HFS Plus disks can be read, not Shared Folders, file servers or other formats",
+            ),
+            Some(-47 | -39) => ("changed", "The file changed while it was being read; start again"),
+            _ => return Err(err),
+        };
+        err.reason = reason.to_string();
+        err.message = message.to_string();
+    }
+    Err(err)
+}
+
 pub fn build_guest_agent_request(
     tool_name: &str,
     arguments: &Value,
@@ -2898,7 +3203,11 @@ pub fn build_guest_agent_request(
                         )
                         .with_agent_outcome("refused", None));
                     }
-                    if hfs_path.len() > 255 || hfs_path.chars().any(|c| c.is_control()) {
+                    let refused = |why: String| {
+                        ToolError::new(MCP_ERR_AGENT, "refused", why).with_agent_outcome("refused", None)
+                    };
+                    let hfs_path = &guest_path(hfs_path).map_err(refused)?;
+                    if hfs_path.chars().count() > 255 || hfs_path.chars().any(|c| c.is_control()) {
                         return Err(ToolError::new(
                             MCP_ERR_AGENT,
                             "refused",
@@ -3060,6 +3369,11 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
             detail_or("guest agent did not reply before timeout"),
         )
         .with_agent_outcome("timeout", reply.os_err)),
+        // From the engine: the agent that would have taken the request does not know the verb.
+        GuestAgentOutcome::Refused if reply.detail == "agent-outdated" => {
+            Err(ToolError::new(MCP_ERR_AGENT, "agent-outdated", AGENT_OUTDATED)
+                .with_agent_outcome("refused", reply.os_err))
+        }
         GuestAgentOutcome::Refused => Err(ToolError::new(
             MCP_ERR_AGENT,
             "refused",
@@ -3081,8 +3395,26 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
             detail_or("guest session reset across restart or snapshot restore"),
         )
         .with_agent_outcome("stale-session", reply.os_err)),
+        GuestAgentOutcome::Interrupted => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "agent-interrupted",
+            detail_or("the request was interrupted"),
+        )
+        .with_agent_outcome("interrupted", reply.os_err)),
+        GuestAgentOutcome::Cancelled => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "cancelled",
+            detail_or("the request was cancelled"),
+        )
+        .with_agent_outcome("cancelled", reply.os_err)),
     };
-    outcome.map_err(|err| {
+    let known = [("started", reply.started), ("stopped", reply.stopped)];
+    outcome.map_err(|mut err| {
+        for (key, value) in known {
+            if let Some(value) = value {
+                err = err.with_data_field(key, json!(value));
+            }
+        }
         err.with_data_field("content_trust", json!(GUEST_CONTENT_TRUST))
             .with_data_field("content_trust_note", json!(GUEST_CONTENT_NOTE))
     })
@@ -3299,6 +3631,36 @@ impl<'a> HeldMouse<'a> {
             }
             thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// Read the menus again now that one is drawn, because many applications update their items
+    /// only when a menu opens. `None` if that was not possible.
+    ///
+    /// The application is busy tracking the mouse and answers no foreground query. A plain snapshot
+    /// is enough: no other application gets a turn meanwhile, and `frontApp` confirms it.
+    fn snapshot_open_menu(&self, before: &Value) -> Result<Option<Value>, ToolError> {
+        let deadline = Instant::now() + OPEN_MENU_READ_TIMEOUT;
+        loop {
+            self.check()?;
+            match self.services.backend.ui_snapshot(self.vm_id, "plain", None) {
+                Ok(open) if open["frontApp"] == before["frontApp"] => return Ok(Some(open)),
+                Err(e) if !TEMPORARY_SNAPSHOT_REASONS.contains(&e.reason.as_str()) => return Err(e),
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Wait until letting go no longer counts as a click, see [`MENU_MIN_HOLD`].
+    fn hold_since(&self, pressed: Instant) -> Result<(), ToolError> {
+        while pressed.elapsed() < MENU_MIN_HOLD {
+            self.check()?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     fn release(&mut self) -> Result<(), ToolError> {

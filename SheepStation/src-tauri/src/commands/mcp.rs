@@ -18,7 +18,7 @@ use crate::supervisor::{with_borrowed_rpc, AppState};
 use crate::vm;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -42,6 +42,8 @@ pub struct McpEndpointInfo {
 pub struct McpClientGrant {
     pub vm_id: String,
     pub vm_name: String,
+    /// "Allow This Session": lasts until the Mac stops. Otherwise "Always Allow".
+    pub session_only: bool,
     pub capabilities: Vec<String>,
 }
 
@@ -297,7 +299,9 @@ impl McpBackend for AppMcpBackend {
         vm_id: &str,
         request: &GuestAgentRequest,
     ) -> Result<GuestAgentReply, ToolError> {
-        self.input_observer_ready(vm_id)?;
+        if request.reaches_guest() {
+            self.input_observer_ready(vm_id)?;
+        }
         rpc_backend::agent_request_for_dir(&vm::vm_dir_for(vm_id), request)
     }
 
@@ -404,7 +408,13 @@ fn resolve_bridge_binary_hint() -> String {
     "/Applications/SheepStation.app/Contents/MacOS/mcp-stdio-bridge".to_string()
 }
 
-fn build_client_views(records: Vec<PairedClientRecord>) -> Vec<McpPairedClientView> {
+type GrantsByMac = BTreeMap<String, BTreeSet<McpCapability>>;
+
+/// `session_grants` gives what a client may do until the Mac stops.
+fn build_client_views(
+    records: Vec<PairedClientRecord>,
+    session_grants: impl Fn(&str) -> GrantsByMac,
+) -> Vec<McpPairedClientView> {
     let vm_names: HashMap<String, String> = vm::list_profiles()
         .into_iter()
         .map(|p| (p.id, p.name))
@@ -412,15 +422,22 @@ fn build_client_views(records: Vec<PairedClientRecord>) -> Vec<McpPairedClientVi
     records
         .into_iter()
         .map(|c| {
-            let grants = c
-                .grants
-                .into_iter()
-                .map(|(vm_id, caps)| McpClientGrant {
+            let mut session = session_grants(&c.client_id);
+            for (vm_id, caps) in &mut session {
+                caps.retain(|cap| !c.grants.get(vm_id).is_some_and(|saved| saved.contains(cap)));
+            }
+            let saved = c.grants.into_iter().map(|(vm_id, caps)| (vm_id, caps, false));
+            let session = session.into_iter().map(|(vm_id, caps)| (vm_id, caps, true));
+            let grants = saved
+                .chain(session)
+                .filter(|(_, caps, _)| !caps.is_empty())
+                .map(|(vm_id, caps, session_only)| McpClientGrant {
                     vm_name: vm_names
                         .get(&vm_id)
                         .cloned()
                         .unwrap_or_else(|| vm_id.clone()),
                     vm_id,
+                    session_only,
                     capabilities: caps.into_iter().map(|cap| cap.as_str().to_string()).collect(),
                 })
                 .collect();
@@ -457,7 +474,7 @@ pub fn mcp_get_status(state: State<'_, AppState>) -> Result<McpEndpointInfo, Com
 pub fn mcp_list_clients(
     state: State<'_, AppState>,
 ) -> Result<Vec<McpPairedClientView>, CommandError> {
-    Ok(build_client_views(state.mcp.clients.list_clients()))
+    Ok(build_client_views(state.mcp.clients.list_clients(), |id| state.mcp.clients.session_grants(id)))
 }
 
 #[tauri::command]
@@ -467,7 +484,7 @@ pub fn mcp_pair_client(
 ) -> Result<McpPairResult, CommandError> {
     let result: Result<_, String> = (|| {
         let (record, token) = state.mcp.clients.pair_client(&name)?;
-        let client = build_client_views(vec![record])
+        let client = build_client_views(vec![record], |id| state.mcp.clients.session_grants(id))
             .into_iter()
             .next()
             .ok_or_else(|| "Failed to render paired client".to_string())?;
@@ -483,7 +500,7 @@ pub fn mcp_rotate_client_token(
 ) -> Result<McpPairResult, CommandError> {
     let result: Result<_, String> = (|| {
         let (record, token) = state.mcp.rotate_client_token(&client_id)?;
-        let client = build_client_views(vec![record])
+        let client = build_client_views(vec![record], |id| state.mcp.clients.session_grants(id))
             .into_iter()
             .next()
             .ok_or_else(|| "Failed to render rotated client".to_string())?;
@@ -799,6 +816,34 @@ mod tests {
     use super::*;
     use crate::mcp::redact::sanitize_save_snapshot;
     use crate::snapshots::SnapshotSummary;
+
+    #[test]
+    fn a_client_shows_session_grants_apart_from_saved_ones() {
+        use McpCapability::{AgentVerbs, ObserveUi, ReadFiles};
+        let record = PairedClientRecord {
+            client_id: "c1".into(),
+            name: "Client".into(),
+            token_sha256: String::new(),
+            token_prefix: "p".into(),
+            created_at_utc: "t".into(),
+            last_used_at_utc: None,
+            grants: [("mac-1".to_string(), [ObserveUi].into())].into(),
+        };
+        let views = build_client_views(vec![record], |id| {
+            assert_eq!(id, "c1");
+            [("mac-1".to_string(), [ObserveUi, ReadFiles].into()), ("mac-2".to_string(), [AgentVerbs].into()),
+                ("mac-3".to_string(), BTreeSet::new())].into()
+        });
+        let got: Vec<_> = views[0].grants.iter()
+            .map(|g| (g.vm_id.as_str(), g.session_only, g.capabilities.join(",")))
+            .collect();
+        // Listed once, as the one that lasts.
+        assert_eq!(got, [
+            ("mac-1", false, "observe_ui".to_string()),
+            ("mac-1", true, "read_files".to_string()),
+            ("mac-2", true, "agent_verbs".to_string()),
+        ]);
+    }
 
     #[test]
     fn title_update_is_retried_only_after_a_fast_failure() {

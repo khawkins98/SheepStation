@@ -679,7 +679,7 @@ export async function handleAppSettingsAction(
         await invoke("mcp_revoke_client_grant", { clientId, vmId, capability });
         await refreshMcpAppSettings();
         store.requestRender();
-        showToast("Saved permission revoked", "success", 2000);
+        showToast("Permission revoked", "success", 2000);
       } catch (err) {
         showToast(`Could not revoke permission: ${errorMessage(err)}`, "error", 6000);
       }

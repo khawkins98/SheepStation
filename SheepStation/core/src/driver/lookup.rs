@@ -4,7 +4,7 @@
 //! share. This version is stricter: it needs proof that a target is usable, and where Python
 //! prefers one of several matches it refuses.
 //!
-//! One rule compares every name, see [`names_match`]. Two matches are a refusal, even if one is
+//! One rule compares every name, see [`names_match`]; Python wants the exact name. Two matches are a refusal, even if one is
 //! disabled or matches the case exactly: nothing here can tell which the caller meant.
 
 use super::menu::{locate_row, Bounds, GuestImage, LocateError, MenuPlace};
@@ -27,11 +27,12 @@ fn clean(name: &str) -> &str {
     name.trim_start_matches('\0').trim()
 }
 
-/// Leading NULs and surrounding spaces are ignored, and so is the case of ASCII letters. The
-/// whole name must match, and an empty name matches nothing.
+/// Leading NULs and surrounding spaces are ignored, and so is the case of ASCII letters. Three dots
+/// equal the ellipsis character. The whole name must match, and an empty name matches nothing.
 pub(super) fn names_match(name: &str, wanted: &str) -> bool {
-    let wanted = clean(wanted);
-    !wanted.is_empty() && clean(name).eq_ignore_ascii_case(wanted)
+    let plain = |s: &str| clean(s).replace("...", "\u{2026}");
+    let wanted = plain(wanted);
+    !wanted.is_empty() && plain(name).eq_ignore_ascii_case(&wanted)
 }
 
 pub(super) fn name_of(record: &Value) -> &str {
@@ -82,6 +83,9 @@ pub struct MenuTarget {
     /// The item, or the parent item when `submenu` is set.
     pub rows: MenuRows,
     pub submenu: Option<MenuRows>,
+    /// Set when the item is marked disabled. Many applications correct the marks only when the
+    /// menu opens, so [`MenuTarget::check_open`] decides.
+    pub disabled: Option<Refusal>,
 }
 
 impl MenuTarget {
@@ -89,15 +93,45 @@ impl MenuTarget {
         let place = MenuPlace::MenuBar { left: Some(self.menu_left), bar_height: self.bar_height };
         self.rows.locate(png, guest_size, &place)
     }
+
+    /// Judge an item of the menu bar again from a snapshot taken while its menu is open: it must
+    /// be enabled, and still in the row where [`MenuTarget::locate`] looks for it.
+    ///
+    /// A submenu that turns up only now is no refusal. Apple Menu Options gives the Apple menu's
+    /// folders theirs as the menu opens, and choosing such an item opens the folder.
+    pub fn check_open(
+        &self, snapshot: &Value, menu_title: &str, item_title: &str,
+    ) -> Result<(), Refusal> {
+        let (menu, items) = find_menu(snapshot, menu_title.trim())?;
+        let (index, item) = find_item(items, item_title.trim(), menu_title)?;
+        refuse_disabled(item, item_title)?;
+        let now = rows(menu, items, index);
+        if (now.target, &now.separators) != (self.rows.target, &self.rows.separators) {
+            return refuse("moved", format!("Menu '{menu_title}' changed as it opened"));
+        }
+        Ok(())
+    }
+}
+
+/// The application menu at the right of the menu bar. Its title is an icon, so it has no name.
+const APPLICATION_MENU_ID: i32 = -16489;
+
+/// Whether `target` asks for the application menu. Its items name the running programs.
+pub fn names_application_menu(target: &str) -> bool {
+    names_match("application", target)
 }
 
 fn menu_title_matches(menu: &Value, target: &str) -> bool {
+    // By this name only, so that callers can tell from the name alone that its items are private.
+    if menu["id"] == APPLICATION_MENU_ID {
+        return names_application_menu(target);
+    }
     names_match(name_of(menu), target)
         || (names_match("apple", target) || target == "\u{0014}" || target == "\u{f8ff}")
             && menu["role"] == "apple"
 }
 
-/// The one item called `name`. A separator or disabled item is a refusal.
+/// The one item called `name`. A separator is a refusal.
 fn find_item<'a>(items: &'a [Value], name: &str, menu: &str) -> Result<(usize, &'a Value), Refusal> {
     let mut found = None;
     for (idx, item) in items.iter().enumerate() {
@@ -114,15 +148,16 @@ fn find_item<'a>(items: &'a [Value], name: &str, menu: &str) -> Result<(usize, &
         }
         found = Some((idx, item));
     }
-    let Some((idx, item)) = found else {
-        return refuse(
-            "missing", format!("Menu item '{name}' was not found in menu '{menu}'"),
-        );
-    };
+    found.map_or_else(
+        || refuse("missing", format!("Menu item '{name}' was not found in menu '{menu}'")), Ok,
+    )
+}
+
+fn refuse_disabled(item: &Value, name: &str) -> Result<(), Refusal> {
     if item["enabled"] == false {
         return refuse("disabled", format!("Menu item '{name}' is disabled"));
     }
-    Ok((idx, item))
+    Ok(())
 }
 
 fn rows(menu: &Value, items: &[Value], target: usize) -> MenuRows {
@@ -146,8 +181,43 @@ fn refuse_submenu_parent(item: &Value, name: &str) -> Result<(), Refusal> {
     )
 }
 
-/// Find `item_title` in the menu bar, or `submenu_item_title` in the submenu it opens.
+/// The one menu called `title`, and its items.
+fn find_menu<'a>(snapshot: &'a Value, title: &str) -> Result<(&'a Value, &'a [Value]), Refusal> {
+    let bar = &snapshot["menuBar"];
+    let Some(menus) = bar["menus"].as_array().or_else(|| snapshot["menus"].as_array()) else {
+        return refuse("missing", "UI snapshot does not contain menuBar.menus");
+    };
+    let mut matches = menus.iter().filter(|m| menu_title_matches(m, title));
+    let Some(menu) = matches.next() else {
+        return refuse("missing", format!("Menu '{title}' was not found in menu bar"));
+    };
+    if matches.next().is_some() {
+        return refuse("ambiguous", format!("There is more than one menu named '{title}'"));
+    }
+    if menu["enabled"] == false {
+        return refuse("disabled", format!("Menu '{title}' is currently disabled"));
+    }
+    match menu["items"].as_array() {
+        Some(items) => Ok((menu, items)),
+        None => refuse("missing", format!("Menu '{title}' has no items")),
+    }
+}
+
+/// Find `item_title` in the menu bar, or `submenu_item_title` in the submenu it opens. Refuses an
+/// item marked disabled.
 pub fn resolve_menu_target(
+    snapshot: &Value,
+    menu_title: &str,
+    item_title: &str,
+    submenu_item_title: Option<&str>,
+) -> Result<MenuTarget, Refusal> {
+    let target = find_menu_target(snapshot, menu_title, item_title, submenu_item_title)?;
+    target.disabled.clone().map_or(Ok(target), Err)
+}
+
+/// The same, but an item of the menu bar that is marked disabled is found, with the refusal in
+/// `disabled`. Submenu items and what opens them must be marked enabled.
+pub fn find_menu_target(
     snapshot: &Value,
     menu_title: &str,
     item_title: &str,
@@ -155,27 +225,21 @@ pub fn resolve_menu_target(
 ) -> Result<MenuTarget, Refusal> {
     let bar = &snapshot["menuBar"];
     let bar_height = int(&bar["height"]).filter(|&h| h > 0).unwrap_or(20);
-    let Some(menus) = bar["menus"].as_array().or_else(|| snapshot["menus"].as_array()) else {
-        return refuse("missing", "UI snapshot does not contain menuBar.menus");
-    };
     let (menu_title, item_title) = (menu_title.trim(), item_title.trim());
-    let mut matches = menus.iter().filter(|m| menu_title_matches(m, menu_title));
-    let Some(menu) = matches.next() else {
-        return refuse("missing", format!("Menu '{menu_title}' was not found in menu bar"));
-    };
-    if matches.next().is_some() {
-        return refuse("ambiguous", format!("There is more than one menu named '{menu_title}'"));
-    }
-    if menu["enabled"] == false {
-        return refuse("disabled", format!("Menu '{menu_title}' is currently disabled"));
-    }
+    let (menu, items) = find_menu(snapshot, menu_title)?;
     let left = int(&menu["menuLeft"]);
-    // The last left-hand menu reports the far-right application menu as its neighbour.
-    // Its title really ends at lastRight; the space between is empty menu bar.
-    let right = int(&menu["menuTitleRight"]).map(|r| match (left, int(&bar["lastRight"])) {
-        (Some(left), Some(last)) if left < last => r.min(last),
-        _ => r,
-    });
+    let right = if menu["id"] == APPLICATION_MENU_ID {
+        // It reaches the edge of the screen, whether it shows the application's name or only its
+        // icon. The engine reports the end of the left-hand menus here.
+        screen_size(snapshot).map(|(width, _)| width)
+    } else {
+        // The last left-hand menu reports the far-right application menu as its neighbour.
+        // Its title really ends at lastRight; the space between is empty menu bar.
+        int(&menu["menuTitleRight"]).map(|r| match (left, int(&bar["lastRight"])) {
+            (Some(left), Some(last)) if left < last => r.min(last),
+            _ => r,
+        })
+    };
     let bounds = bounds_of(menu);
     let title_center = match (left, right, bounds) {
         (Some(l), Some(r), _) if r > l => ((l + r) / 2, bar_height / 2),
@@ -184,19 +248,20 @@ pub fn resolve_menu_target(
     };
     let menu_left =
         left.or(bounds.map(|b| b[0])).unwrap_or_else(|| title_center.0.saturating_sub(12));
-    let Some(items) = menu["items"].as_array() else {
-        return refuse("missing", format!("Menu '{menu_title}' has no items"));
-    };
     let (index, item) = find_item(items, item_title, menu_title)?;
-    let submenu = match submenu_item_title.map(str::trim) {
+    let marked = refuse_disabled(item, item_title);
+    let (submenu, disabled) = match submenu_item_title.map(str::trim) {
         None => {
             refuse_submenu_parent(item, item_title)?;
-            None
+            (None, marked.err())
         }
-        Some(name) => Some(resolve_submenu(bar, item, item_title, name)?),
+        Some(name) => {
+            marked?;
+            (Some(resolve_submenu(bar, item, item_title, name)?), None)
+        }
     };
     Ok(MenuTarget {
-        title_center, bar_height, menu_left, rows: rows(menu, items, index), submenu,
+        title_center, bar_height, menu_left, rows: rows(menu, items, index), submenu, disabled,
     })
 }
 
@@ -218,8 +283,30 @@ fn resolve_submenu(
     }
     let items = menu["items"].as_array().map(Vec::as_slice).unwrap_or_default();
     let (index, item) = find_item(items, name, parent_title)?;
+    refuse_disabled(item, name)?;
     refuse_submenu_parent(item, name)?;
     Ok(rows(menu, items, index))
+}
+
+/// Mark the items that share a command key with `cmdKeyAmbiguous`. Shift, Option or Control tells
+/// them apart, and Mac OS gives those only to the application. Items marked disabled count too,
+/// because the marks can be out of date.
+pub fn mark_ambiguous_keys(snapshot: &mut Value) {
+    let Some(bar) = snapshot.get_mut("menuBar") else { return };
+    let mut uses = std::collections::HashMap::<String, u32>::new();
+    for counting in [true, false] {
+        for list in ["menus", "submenus"] {
+            let menus = bar.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten();
+            for item in menus.filter_map(|m| m.get_mut("items")?.as_array_mut()).flatten() {
+                let Some(key) = item["cmdKey"].as_str().map(str::to_lowercase) else { continue };
+                if counting {
+                    *uses.entry(key).or_default() += 1;
+                } else if uses[&key] > 1 {
+                    item["cmdKeyAmbiguous"] = true.into();
+                }
+            }
+        }
+    }
 }
 
 /// A control in the front window, ready to be pressed.
@@ -711,5 +798,119 @@ mod tests {
         assert_eq!(resolve_menu_target(&snap, "Apple", "AirPort", None).unwrap().title_center, (24, 10));
         assert_eq!(resolve_menu_target(&snap, "Help", "Help Center", None).unwrap().title_center, (297, 10));
         assert!(resolve_menu_target(&snap, "Finder", "Hide Finder", None).is_err());
+    }
+
+    #[test]
+    fn three_dots_and_the_ellipsis_are_one_name() {
+        let snapshot = |names: &[&str]| {
+            let items: Vec<_> =
+                names.iter().map(|n| json!({ "enabled": true, "text": n })).collect();
+            dialog(|s| s["menuBar"]["menus"][0]["items"] = json!(items))
+        };
+        let find = |names: &[&str], wanted| {
+            resolve_menu_target(&snapshot(names), "File", wanted, None).map(|t| t.rows.target)
+        };
+        for names in [["Save", "Save As..."], ["Save", "Save As\u{2026}"]] {
+            for wanted in ["Save As...", "save as\u{2026}"] {
+                assert_eq!(find(&names, wanted), Ok(1), "{names:?} {wanted}");
+            }
+            assert_eq!(find(&names, "Save"), Ok(0));
+            assert_eq!(code(find(&names, "Save As")), "missing");
+        }
+        let twins = ["Save As...", "Save As\u{2026}"];
+        assert_eq!(twins.map(|wanted| code(find(&twins, wanted))), ["ambiguous"; 2]);
+        let snapshot = dialog(|s| item(s, "Save")["text"] = json!("Options\u{2026}"));
+        assert_eq!(code(resolve_control(&snapshot, "Options...", None)), "found");
+    }
+
+    /// As on a live 9.2.2 SimpleText and Finder: the title is an icon suite, and what the engine
+    /// reports as its right edge is where the left-hand menus end.
+    #[test]
+    fn the_application_menu_is_found_by_name_whatever_its_width() {
+        let snapshot = |left: i32| json!({
+            "screen": { "width": 640, "height": 480 },
+            "menuBar": { "height": 20, "lastRight": 326, "menus": [
+                { "id": 128, "menuLeft": 38, "menuTitleRight": 73, "title": "File", "items": [] },
+                { "id": -16489, "menuLeft": left, "menuTitleRight": 326, "title": "\u{1}\u{f}8\u{18}\u{0}",
+                  "items": [
+                    { "enabled": true, "text": "Hide SimpleText" }, { "enabled": true, "text": "-" },
+                    { "enabled": true, "text": "Finder" }, { "enabled": true, "text": "SimpleText" }] }
+            ] }
+        });
+        // With the application's name beside the icon, and without.
+        for (left, x) in [(527, 583), (601, 620)] {
+            let target = resolve_menu_target(&snapshot(left), "application", "Finder", None).unwrap();
+            assert_eq!((target.title_center, target.menu_left, target.rows.target), ((x, 10), left, 2));
+        }
+        let find = |s: &Value, item| code(resolve_menu_target(s, "Application", item, None));
+        assert_eq!(find(&snapshot(527), "-"), "separator");
+        let by_its_title = resolve_menu_target(&snapshot(527), "\u{1}\u{f}8\u{18}\u{0}", "Finder", None);
+        assert_eq!(code(by_its_title), "missing");
+        let mut unsized_screen = snapshot(527);
+        unsized_screen["screen"] = Value::Null;
+        assert_eq!(find(&unsized_screen, "Finder"), "no-geometry");
+        let mut twice = snapshot(527);
+        twice["menuBar"]["menus"][0]["title"] = json!("Application");
+        assert_eq!(find(&twice, "Finder"), "ambiguous");
+    }
+
+    #[test]
+    fn only_an_item_of_the_menu_bar_may_be_found_while_marked_disabled() {
+        let snapshot = dialog(|_| {});
+        let found = find_menu_target(&snapshot, "File", "Print", None).unwrap();
+        assert_eq!((found.rows.target, found.disabled.unwrap().code), (4, "disabled"));
+        assert_eq!(code(resolve_menu_target(&snapshot, "File", "Print", None)), "disabled");
+        assert_eq!(find_menu_target(&snapshot, "File", "Open", None).unwrap().disabled, None);
+
+        let dimmed = dialog(|s| s["menuBar"]["menus"][0]["items"][3]["enabled"] = json!(false));
+        let find = |s: &Value, menu, item, sub| code(find_menu_target(s, menu, item, sub));
+        assert_eq!(find(&snapshot, "File", "Open Recent", Some("Old")), "disabled");
+        assert_eq!(find(&dimmed, "File", "Open Recent", Some("Letter")), "disabled");
+        assert_eq!(find(&dimmed, "File", "Open Recent", None), "opens-submenu");
+        assert_eq!(find(&snapshot, "Edit", "Undo", None), "disabled");
+    }
+
+    /// Live 9.2.2 with Apple Menu Options: Control Panels has a submenu only while the menu is open.
+    #[test]
+    fn an_open_menu_may_gain_submenus_but_not_move_or_lose_the_item() {
+        let before = dialog(|_| {});
+        let open = resolve_menu_target(&before, "File", "Open", None).unwrap();
+        let check = |edit: fn(&mut Vec<Value>)| {
+            let now = dialog(|s| edit(s["menuBar"]["menus"][0]["items"].as_array_mut().unwrap()));
+            code(open.check_open(&now, "File", "Open"))
+        };
+        assert_eq!(check(|_| {}), "found");
+        assert_eq!(check(|items| items[2]["submenu"] = json!(200)), "found");
+        assert_eq!(check(|items| items[2]["enabled"] = json!(false)), "disabled");
+        assert_eq!(check(|items| items.swap(0, 2)), "moved");
+        assert_eq!(check(|items| items[4]["text"] = json!("-")), "moved");
+        assert_eq!(check(|items| items[2]["text"] = json!("Close")), "missing");
+        assert_eq!(check(|items| items[0]["text"] = json!("open")), "ambiguous");
+    }
+
+    #[test]
+    fn items_that_share_a_command_key_are_marked() {
+        // Save and Save As as AppleWorks has them, one of them marked disabled.
+        let mut snapshot = json!({ "menuBar": {
+            "menus": [{ "title": "File", "items": [
+                { "text": "Save", "cmdKey": "S", "enabled": false },
+                { "text": "Save As", "cmdKey": "S", "style": 128 },
+                { "text": "Close", "cmdKey": "W" }, { "text": "Revert" }] }],
+            "submenus": [{ "title": "Window", "items": [{ "text": "Tile", "cmdKey": "w" }] }]
+        } });
+        mark_ambiguous_keys(&mut snapshot);
+        let bar = &snapshot["menuBar"];
+        let marks: Vec<_> = [&bar["menus"][0], &bar["submenus"][0]].into_iter()
+            .flat_map(|m| m["items"].as_array().unwrap())
+            .map(|i| i.get("cmdKeyAmbiguous").cloned())
+            .collect();
+        let yes = Some(json!(true));
+        assert_eq!(marks, [yes.clone(), yes.clone(), yes.clone(), None, yes]);
+
+        for mut untouched in [dialog(|_| {}), json!({}), json!({ "menuBar": null })] {
+            let before = untouched.clone();
+            mark_ambiguous_keys(&mut untouched);
+            assert_eq!(untouched, before);
+        }
     }
 }

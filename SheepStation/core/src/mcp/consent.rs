@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Five distinct user-consent capabilities per `(client_id, vm_id)`.
+/// Distinct user-consent capabilities per `(client_id, vm_id)`.
 ///
 /// Screen content (`ShareScreen`) is kept separate from UI structure observation (`ObserveUi`)
 /// per pre-approved default Q2 (`099b6ace`).
@@ -16,17 +16,27 @@ pub enum McpCapability {
     ShareScreen,
     ControlInput,
     AgentVerbs,
+    /// Separate from `AgentVerbs`, so an existing "Always Allow" for that one gains nothing (#353).
+    ReadFiles,
     Lifecycle,
 }
 
 impl McpCapability {
-    pub const ALL: [McpCapability; 5] = [
+    pub const ALL: [McpCapability; 6] = [
         McpCapability::ObserveUi,
         McpCapability::ShareScreen,
         McpCapability::ControlInput,
         McpCapability::AgentVerbs,
+        McpCapability::ReadFiles,
         McpCapability::Lifecycle,
     ];
+
+    /// Never kept beyond the session: "Always Allow" is refused here, not only hidden in the app.
+    /// Saving one would also make `clients.json` unreadable to releases that do not know the name,
+    /// and they would then let no client connect.
+    pub fn session_only(self) -> bool {
+        matches!(self, McpCapability::ReadFiles)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -34,6 +44,7 @@ impl McpCapability {
             McpCapability::ShareScreen => "share_screen",
             McpCapability::ControlInput => "control_input",
             McpCapability::AgentVerbs => "agent_verbs",
+            McpCapability::ReadFiles => "read_files",
             McpCapability::Lifecycle => "lifecycle",
         }
     }
@@ -44,6 +55,7 @@ impl McpCapability {
             "share_screen" => Some(McpCapability::ShareScreen),
             "control_input" => Some(McpCapability::ControlInput),
             "agent_verbs" => Some(McpCapability::AgentVerbs),
+            "read_files" => Some(McpCapability::ReadFiles),
             "lifecycle" => Some(McpCapability::Lifecycle),
             _ => None,
         }
@@ -55,6 +67,7 @@ impl McpCapability {
             McpCapability::ShareScreen => "Share screen content",
             McpCapability::ControlInput => "Control keyboard and mouse",
             McpCapability::AgentVerbs => "Run Guest Agent actions",
+            McpCapability::ReadFiles => "Read files in Mac OS 9",
             McpCapability::Lifecycle => "Control Mac lifecycle",
         }
     }
@@ -65,6 +78,7 @@ impl McpCapability {
             McpCapability::ShareScreen => "share screen content",
             McpCapability::ControlInput => "control keyboard and mouse",
             McpCapability::AgentVerbs => "run Guest Agent actions",
+            McpCapability::ReadFiles => "read files in Mac OS 9",
             McpCapability::Lifecycle => "control Mac lifecycle",
         }
     }
@@ -74,7 +88,10 @@ impl McpCapability {
     pub fn shows_control_indicator(self) -> bool {
         matches!(
             self,
-            McpCapability::ControlInput | McpCapability::AgentVerbs | McpCapability::ShareScreen
+            McpCapability::ControlInput
+                | McpCapability::AgentVerbs
+                | McpCapability::ReadFiles
+                | McpCapability::ShareScreen
         )
     }
 }
@@ -138,6 +155,12 @@ pub struct PendingConsentPrompt {
     pub title: String,
     pub body: String,
     pub created_at_ms: u64,
+    /// "Always Allow" is not offered, and `respond` refuses it.
+    pub session_only: bool,
+}
+
+pub(super) fn session_only_error(capability: McpCapability) -> String {
+    format!("'{}' can only be allowed for this session.", capability.display_name())
 }
 
 /// Build user-facing consent title and body matching D1 §3.2 (`099b6ace`).
@@ -162,6 +185,9 @@ pub fn prompt_copy(
         ),
         McpCapability::AgentVerbs => format!(
             "This lets {client_name} run allowlisted Guest Agent actions (open, quit, activate, or list Finder windows) on {vm_name}. Actions run cooperatively inside Mac OS and results are sent to {client_name}."
+        ),
+        McpCapability::ReadFiles => format!(
+            "This lets {client_name} list and read any file on {vm_name}'s own disks, including the System Folder. Those files can include mail, saved passwords, and private documents, and what is read will be sent outside SheepStation to {client_name}. It cannot change files or read Shared Folders."
         ),
         McpCapability::Lifecycle => format!(
             "This lets {client_name} pause, resume, save a snapshot of, restart, or shut down {vm_name}. Unsaved work inside Mac OS could be affected."
@@ -298,6 +324,7 @@ impl ConsentBroker {
                     title,
                     body,
                     created_at_ms,
+                    session_only: capability.session_only(),
                 };
                 let entry_arc = Arc::new((
                     Mutex::new(InFlightEntry {
@@ -387,6 +414,9 @@ impl ConsentBroker {
                 .0
                 .lock()
                 .map_err(|_| "Consent entry lock poisoned".to_string())?;
+            if decision == ConsentDecision::AllowAlways && entry.prompt.session_only {
+                return Err(session_only_error(entry.prompt.capability));
+            }
             entry.decision = Some(decision);
             entry_arc.1.notify_all();
         }
@@ -446,6 +476,33 @@ mod tests {
         assert!(ui_body.contains("does not share screen images"));
         assert!(screen_body.contains("capture images of what is currently"));
         assert!(screen_body.contains("sent outside SheepStation to Claude Desktop"));
+    }
+
+    #[test]
+    fn reading_files_is_asked_for_plainly_and_never_for_good() {
+        let (title, body) = prompt_copy("Claude Desktop", "My Mac", McpCapability::ReadFiles);
+        assert_eq!(title, "\"Claude Desktop\" wants to read files in Mac OS 9 on \"My Mac\"");
+        for needed in ["System Folder", "mail", "saved passwords", "sent outside SheepStation to Claude Desktop"] {
+            assert!(body.contains(needed), "{needed}: {body}");
+        }
+        let (_, agent) = prompt_copy("Claude Desktop", "My Mac", McpCapability::AgentVerbs);
+        assert!(!agent.contains("read any file"));
+
+        let broker = Arc::new(ConsentBroker::new(Duration::from_secs(5)));
+        let asked = Arc::clone(&broker);
+        let caller = std::thread::spawn(move || {
+            asked.request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ReadFiles, &|| false)
+        });
+        while broker.pending_prompts().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let prompt = broker.pending_prompts().remove(0);
+        assert!(prompt.session_only);
+        // Refused, and the prompt stays up for a real answer.
+        assert!(broker.respond(&prompt.request_id, ConsentDecision::AllowAlways).is_err());
+        assert_eq!(broker.pending_prompts().len(), 1);
+        broker.respond(&prompt.request_id, ConsentDecision::AllowSession).unwrap();
+        assert_eq!(caller.join().unwrap(), Ok(ConsentDecision::AllowSession));
     }
 
     #[test]

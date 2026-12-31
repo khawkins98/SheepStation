@@ -133,3 +133,8 @@ option(NS_FINDER_SELECTION_SPIKE "Enable experimental Finder selection query" OF
 if(NS_FINDER_SELECTION_SPIKE)
     target_compile_definitions(SheepStationAgent PRIVATE NS_FINDER_SELECTION_SPIKE=1)
 endif()
+# Long work and long messages on demand, to test parts, cancel and time limits (#353). Never ship it.
+option(NS_GUEST_AGENT_TEST_VERB "Add the test_work verb to SheepStation Agent" OFF)
+if(NS_GUEST_AGENT_TEST_VERB)
+    target_compile_definitions(SheepStationAgent PRIVATE NS_GUEST_AGENT_TEST_VERB=1)
+endif()

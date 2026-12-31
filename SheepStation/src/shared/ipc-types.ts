@@ -866,6 +866,7 @@ export type McpCapability =
   | "share_screen"
   | "control_input"
   | "agent_verbs"
+  | "read_files"
   | "lifecycle";
 
 export interface McpEndpointInfo {
@@ -878,6 +879,7 @@ export interface McpEndpointInfo {
 export interface McpClientGrant {
   vmId: string;
   vmName: string;
+  sessionOnly: boolean;
   capabilities: string[];
 }
 
@@ -922,6 +924,7 @@ export interface PendingConsentPrompt {
   title: string;
   body: string;
   createdAtMs: number;
+  sessionOnly: boolean;
 }
 
 export interface McpControlStatus {

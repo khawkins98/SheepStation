@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline unit tests for Guest Tools host-presence guard and testbench_bridge.h."""
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -231,6 +232,79 @@ class GuestToolsHostGuardTest(unittest.TestCase):
         ):
             text = (LAUNCHER / rel).read_text(encoding="utf-8")
             self.assertIn(sym, text, f"{rel} missing host-presence guard {sym}")
+
+    def test_agent_never_touches_an_ejected_disk(self):
+        """Seen live: reading, opening or searching a disk that is ejected but still on the desktop
+        stopped the Mac behind a request to insert it. Only the volume list is safe before the check."""
+        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+
+        def body(start):
+            rest = text[text.index(start):]
+            return rest[:rest.index("\n}\n")]
+
+        def disk_calls(code):
+            return re.findall(r"\b((?:PB|FS|gt_find)\w+)\(", code)
+
+        self.assertEqual(disk_calls(body("static OSErr find_volume(")), ["PBHGetVInfoSync"])
+        checks = {
+            "static OSErr find_local_volume(": ("if (is_ejected(&pb)) return volOffLinErr;", []),
+            "static Boolean find_app_by_creator(": ("if (is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
+            "    /* Catalog search across mounted": ("if (is_ejected(&vp)) continue;", ["PBHGetVInfoSync"]),
+            "    if (flags == kGaOpenDoc) {": ("is_ejected(&volume)) {\n            return volOffLinErr;", []),
+        }
+        for start, (check, allowed) in checks.items():
+            code = body(start)
+            self.assertEqual(code.count(check), 1, start)
+            before, after = code.split(check)
+            self.assertEqual(disk_calls(before), allowed, start)
+            self.assertTrue(disk_calls(after), start)
+        read = body("static OSErr handle_read_verb(")
+        self.assertEqual(disk_calls(read[:read.index("find_local_volume(")]), [])
+        # It searches every disk, ejected ones too.
+        self.assertNotIn("gt_find_app(", text)
+
+    def test_ejected_is_told_from_a_disk_without_a_drive(self):
+        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+        rule = re.search(r"static Boolean is_ejected\(.*?return (.*?);", text, re.S).group(1)
+        program = """
+            #include <assert.h>
+            typedef struct { struct { short ioVDrvInfo, ioVDRefNum, ioVFSID; } volumeParam; } HParamBlockRec;
+            static int is_ejected(const HParamBlockRec *pb) { return %s; }
+            static int t(short drv, short dref, short fs) { HParamBlockRec p = {{drv, dref, fs}}; return is_ejected(&p); }
+            int main(void) {
+                assert(!t(4, -65, 0));      /* in its drive, seen live */
+                assert(t(0, 4, 0));         /* ejected, seen live */
+                assert(t(0, -4, 0));        /* taken offline */
+                assert(!t(1, -63, 25185));  /* Shared Folders, seen live */
+                assert(!t(0, -50, 26985));  /* a server without a drive */
+                assert(!t(0, 0, 26985));
+                assert(t(0, 4, 18504));     /* an ejected foreign disc */
+                return 0;
+            }""" % rule
+        with tempfile.TemporaryDirectory() as tmp:
+            source, binary = Path(tmp) / "t.c", Path(tmp) / "t"
+            source.write_text(program, encoding="utf-8")
+            subprocess.run(["cc", "-o", str(binary), str(source)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
+    def test_agent_reports_exactly_the_verbs_it_handles(self):
+        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+        optional = re.compile(r"#ifdef (?:NS_FINDER_SELECTION_SPIKE|NS_GUEST_AGENT_TEST_VERB)\n.*?#endif\n", re.S)
+        standard = optional.sub("", text)
+        self.assertNotIn("TestWork", re.sub(r"kGaVerbTestWork = 23U,", "", standard))
+        cmake = (LAUNCHER / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(cmake, r'option\(NS_GUEST_AGENT_TEST_VERB "[^"]*" OFF\)')
+        for build, source in (("standard", standard), ("all options", text)):
+            handled = set(re.findall(r"case (kGaVerb\w+):", source))
+            reported = set(re.findall(r"1UL << (kGaVerb\w+)", source))
+            self.assertGreaterEqual(len(handled), 4, build)
+            self.assertEqual(reported, handled, build)
+        # The mark the engine looks for, and the plain poll that RC4 and earlier need.
+        engine = (SHAVER / "src" / "guest_agent_bridge.h").read_text(encoding="utf-8")
+        self.assertIn("kGaPollCaps = 0x43000000UL", text)
+        self.assertRegex(engine, r"NS_GA_POLL_CAPS\s+= 0x43000000u")
+        self.assertRegex(text, r"kGaPollCaps, poll_cmd, regs\);\s+if \(regs\[0\] == kGaResultRejected\)"
+                               r"\s+call_0xfe67\([^;]*kGaBufMaxLen, 0UL, poll_cmd, regs\);")
 
     def test_offline_guard_refuses_without_signature_and_testbench_bridge(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -6,6 +6,17 @@ This public changelog lists releases only. SheepStation (earlier alphas were cal
 SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
 AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
+## Unreleased
+
+- **MCP can tell that the Guest Agent is out of date** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). `get_vm_status` accepts `include: ["guest_agent"]`, which says whether the Guest Agent is running and whether to update Guest Tools. Older agents keep working for `open`, `quit`, `activate` and the Finder window list.
+- **MCP can read files in Mac OS 9** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). The new tool `agent_read` lists folders and reads files on the Mac's own disks, with both forks, type and creator. It has its own permission, **Read files in Mac OS 9**, which lasts until the Mac stops or you click **Stop Control**. Shared Folders and file servers are refused, and nothing is ever changed. It needs the Guest Agent from Guest Tools 17.
+- **MCP permissions for one session are listed.** **SheepStation → Settings… → Automation (MCP)** now also shows what you allowed with **Allow This Session**, and you can revoke it there.
+- **MCP menu fixes from real use** ([#343](https://github.com/khawkins98/SheepStation/issues/343)).
+  - `held_menu_select` no longer refuses items that only look disabled, such as **File > Save** in SimpleText after typing. It opens the menu, checks the item again, and closes the menu without choosing if the item is disabled or has moved.
+  - `held_menu_select` accepts `Application` as the name of the menu at the right of the menu bar, so MCP can switch programs without the Guest Agent.
+  - Three dots now match the ellipsis character in the names of menus, menu items, controls and windows. If two items differ only in that, both are refused.
+  - `ui_snapshot` marks menu items that share a command key with `cmdKeyAmbiguous`, and its description now explains `plain` and `foreground`.
+
 ## v1.0.0-rc.5 (2026-12-30, in preparation; tag pending)
 
 Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc5). Note: `v1.0.0-rc.5` is in preparation and not yet tagged or published; it includes zero new benchmark sweeps, and clean second-Mac download/upgrade testing remains `UNMEASURED`.

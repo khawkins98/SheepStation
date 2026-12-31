@@ -49,6 +49,11 @@ pub fn encode_char(c: char) -> Option<u8> {
         .map(|idx| 0x80 + idx as u8)
 }
 
+/// Join letters and accents, as Mac Roman has them. macOS often writes them apart.
+pub fn compose(text: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text).into_owned()
+}
+
 /// Encode a string strictly into MacRoman, failing if any character is unrepresentable.
 pub fn encode_strict(text: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(text.len());
@@ -364,6 +369,15 @@ pub fn sanitize_hfs_volume_name(raw: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn composing_changes_no_mac_roman_character() {
+        for byte in 0u8..=255 {
+            let text = super::decode(&[byte]);
+            assert_eq!(super::compose(&text), text);
+        }
+        assert_eq!(super::compose("Cafe\u{301} u\u{308}"), "Caf\u{e9} \u{fc}");
+    }
+
     use super::*;
 
     #[test]

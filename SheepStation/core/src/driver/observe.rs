@@ -50,7 +50,8 @@ impl Fresh {
 pub enum Condition {
     WindowPresent { title: String },
     WindowAbsent { title: String },
-    /// `held_menu_select` would accept the item.
+    /// The item is there and marked enabled. The mark can be out of date until the menu opens, and
+    /// a wait must not open menus.
     MenuReady { menu: String, item: String, submenu_item: Option<String> },
     /// `click_control` would accept the control.
     ControlActionable { title: String, window: Option<String> },

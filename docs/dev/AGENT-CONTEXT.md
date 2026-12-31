@@ -229,11 +229,20 @@ only if the instrument proves that its observation boundary executed.
 | Prove it, or check it again later | an `e2e/run_*.py` runner, which owns the disk, the evidence and the verdict |
 
 `start` copies `disk-bench-clean` (or `--system DISK`), boots it hidden through the normal slot, and says
-when the Finder is up. `call` alone lists the tools; `call capture_frame` prints the path of a picture.
+when the Finder is up, or prints the end of its logs if that never happened. `call` alone lists the
+tools with their arguments; `call capture_frame` prints the path of a picture.
 The [recipes](MCP-SERVER-DESIGN.md#opening-things-and-working-dialogs) cover Finder items and file
 dialogs. The guest stops after 30 minutes unless you pass `--minutes`; `stop` deletes the copy and its
 pictures. Each checkout can reach only the guest it started. It does not start the Guest
 Agent, so the `agent_*` tools refuse.
+
+The guest gets its own NVRAM, so settings such as the time zone last until `stop`. Two options of
+`start` connect it to your Mac:
+
+- `--share FOLDER` shows the folder in the guest as the disk `Unix`. The guest can change and delete
+  files in it, and the Finder adds its own folders, so share a copy and not your work.
+- `--forward PORT` passes `127.0.0.1:PORT` on your Mac to the same TCP port in the guest, which must
+  get its address by DHCP, as a new system does. Ports below 1024 are not available.
 
 ## Oracle boundaries
 

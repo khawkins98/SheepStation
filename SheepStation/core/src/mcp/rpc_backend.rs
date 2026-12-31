@@ -359,7 +359,22 @@ pub fn agent_request_with_client(
         )
         .with_agent_outcome("refused", reply.os_err));
     }
-    map_guest_agent_reply(reply)
+    if request.verb == "read" {
+        // File contents are the guest's own bytes. Scrubbing host paths would damage them, even
+        // where base64 happens to look like a path. `agent_read` checks and maps this reply.
+        return Ok(reply);
+    }
+    map_guest_agent_reply(reply).map_err(explain_ejected_disk)
+}
+
+/// The agent touches no disk that is ejected but still on the desktop. Say so, as `agent_read` does.
+fn explain_ejected_disk(mut err: ToolError) -> ToolError {
+    let os_err = err.data.as_ref().and_then(|d| d.get("os_err")).and_then(Value::as_i64);
+    if err.reason == "guest-error" && os_err == Some(-53) {
+        err.reason = "disk-ejected".into();
+        err.message = "That disk is ejected, although it is still on the desktop. Insert it again to use it".into();
+    }
+    err
 }
 
 #[cfg(feature = "mcp-dev-tools")]
@@ -490,6 +505,24 @@ pub fn dev_set_pref_for_dir(vm_dir: &Path, key: &str, value: &str) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_ejected_disk_is_explained_as_one() {
+        let err = |outcome: &str, os_err: i16| {
+            let reply = serde_json::from_value(json!({
+                "ok": false, "trust": "guest-cooperative", "outcome": outcome, "os_err": os_err,
+                "started": true, "stopped": true,
+            }))
+            .unwrap();
+            explain_ejected_disk(map_guest_agent_reply(reply).unwrap_err())
+        };
+        let ejected = err("guest-error", -53);
+        assert_eq!(ejected.reason, "disk-ejected");
+        assert!(ejected.message.contains("Insert it again"));
+        assert_eq!(ejected.into_jsonrpc_data()["os_err"], -53);
+        assert_eq!(err("guest-error", -43).reason, "guest-error");
+        assert_eq!(err("timeout", -53).reason, "timeout");
+    }
 
     #[test]
     fn ui_snapshot_options_match_ui_introspect_and_are_mutually_exclusive() {
@@ -630,6 +663,36 @@ mod tests {
                 .to_string(),
             );
 
+            // File contents that look like a path, then a read that failed.
+            for (outcome, os_err, result) in [
+                ("ok", 0, json!({ "text": "see /Users/alice/x", "data_base64": "AAAA/Users/alice/BBBB" })),
+                ("guest-error", -43, Value::Null),
+            ] {
+                let req = read_rpc_request(&mut server_stream);
+                assert_eq!(req["verb"], "read");
+                write_rpc_reply(
+                    &mut server_stream,
+                    &json!({
+                        "ok": outcome == "ok", "trust": "guest-cooperative", "nonce": req["nonce"],
+                        "outcome": outcome, "os_err": os_err, "result": result, "detail": "",
+                        "started": true, "stopped": true
+                    })
+                    .to_string(),
+                );
+            }
+
+            // An item on an ejected disk.
+            let req = read_rpc_request(&mut server_stream);
+            write_rpc_reply(
+                &mut server_stream,
+                &json!({
+                    "ok": false, "trust": "guest-cooperative", "nonce": req["nonce"],
+                    "outcome": "guest-error", "os_err": -53, "result": null, "detail": "",
+                    "started": true, "stopped": true
+                })
+                .to_string(),
+            );
+
             // 10. RPC_MESSAGE_FAILURE -> refused
             let _req10 = read_rpc_request(&mut server_stream);
             server_stream
@@ -686,6 +749,19 @@ mod tests {
             .unwrap_err();
         assert_eq!(err9.code, MCP_ERR_AGENT);
         assert_eq!(err9.reason, "refused");
+
+        let read = GuestAgentRequest::read("HD:x", false, 0, None, false);
+        let contents = agent_request_with_client(&mut client, &read).unwrap();
+        assert_eq!(
+            contents.result,
+            Some(json!({ "text": "see /Users/alice/x", "data_base64": "AAAA/Users/alice/BBBB" }))
+        );
+        // Left for agent_read, which explains it.
+        let failed = agent_request_with_client(&mut client, &read).unwrap();
+        assert_eq!((failed.outcome, failed.os_err), (GuestAgentOutcome::GuestError, Some(-43)));
+
+        let open = GuestAgentRequest::open_doc("CD:ReadMe", None, None);
+        assert_eq!(agent_request_with_client(&mut client, &open).unwrap_err().reason, "disk-ejected");
 
         let err10 = agent_request_with_client(&mut client, &GuestAgentRequest::list_finder_windows(None))
             .unwrap_err();

@@ -61,6 +61,7 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
       title: '"Claude Desktop" wants to share screen content on "Mac OS 9.2.2"',
       body: "This lets Claude Desktop capture images of what is currently on Mac OS 9.2.2's screen.",
       createdAtMs: 1234,
+      sessionOnly: false,
     };
     const html = renderConsentPromptBody(prompt);
     expect(html).toContain('id="mcp-consent-desc"');
@@ -69,6 +70,12 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(html).toContain('data-consent-decision="deny_session"');
     expect(html).toContain('data-consent-decision="allow_session"');
     expect(html).toContain('data-consent-decision="allow_always"');
+
+    const reading = renderConsentPromptBody({ ...prompt, capability: "read_files", sessionOnly: true });
+    expect(reading).toContain("Read files in Mac OS 9");
+    expect(reading).toContain('data-consent-decision="deny_session"');
+    expect(reading).toContain('data-consent-decision="allow_session"');
+    expect(reading).not.toContain("allow_always");
   });
 
   it("renders accessible active-control banner for active and paused leases", () => {
@@ -149,7 +156,8 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
             createdAtUtc: "2026-12-22T12:00:00Z",
             lastUsedAtUtc: null,
             grants: [
-              { vmId: "mac-922", vmName: "Mac OS 9.2.2", capabilities: ["observe_ui"] },
+              { vmId: "mac-922", vmName: "Mac OS 9.2.2", sessionOnly: false, capabilities: ["observe_ui"] },
+              { vmId: "mac-922", vmName: "Mac OS 9.2.2", sessionOnly: true, capabilities: ["read_files"] },
             ],
           },
         ],
@@ -183,7 +191,13 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(html).toContain('aria-label="Filter audit log by client"');
     expect(html).toContain('aria-label="Filter audit log by Mac"');
     expect(html).toContain("ui_snapshot");
-    expect(html).toContain('aria-label="Revoke observe_ui permission for Claude Desktop on Mac OS 9.2.2"');
+    expect(html).toContain('aria-label="Revoke permission for Claude Desktop on Mac OS 9.2.2: Observe UI structure"');
+    expect(html).toContain("<span>Mac OS 9.2.2: Observe UI structure</span>");
+    // A session permission can be seen and withdrawn too.
+    expect(html).toContain("<span>Mac OS 9.2.2: Read files in Mac OS 9 (until the Mac stops)</span>");
+    expect(html).toMatch(/data-action="mcp-revoke-grant"[^>]*data-capability="read_files"/);
+    ctx.mcp!.clients[0].grants = [];
+    expect(renderAppSettings(ctx)).toContain("No permissions");
   });
 
   it("preserves Remote Control window-title indicator across frontApp refreshes", () => {
@@ -222,6 +236,7 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
       title: "Expired prompt",
       body: "Already expired",
       createdAtMs: 0,
+      sessionOnly: false,
     };
     await expect(promptUserForConsent(prompt, controller.signal)).resolves.toBeNull();
   });

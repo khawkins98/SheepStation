@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 url = "2"
+# Already in the build through url.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha1 = "0.10"
 dirs = "6"

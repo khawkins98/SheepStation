@@ -257,14 +257,16 @@ inline std::atomic<bool> g_test_ga_block{false};
 inline std::atomic<bool> g_test_ga_entered{false};
 inline std::atomic<bool> g_test_ga_release{false};
 inline void ns_guest_agent_configure(bool, const char *) {}
+inline int g_test_ga_resets = 0, g_test_ga_quiesces = 0;
 inline void ns_guest_agent_reset_guest_session(void) {
+    ++g_test_ga_resets;
     {
         std::lock_guard<std::mutex> lk(g_test_ga_mu);
         g_test_ga_release.store(true);
     }
     g_test_ga_cv.notify_all();
 }
-inline void ns_guest_agent_prepare_snapshot_quiesce(void) {}
+inline void ns_guest_agent_prepare_snapshot_quiesce(void) { ++g_test_ga_quiesces; }
 inline void ns_guest_agent_on_snapshot_restore(void) {}
 // Transport tests use an empty request. Nonce validation lives in guest_agent_bridge_test.
 inline std::string ns_guest_agent_rpc_busy(const std::string &) {
@@ -1209,6 +1211,10 @@ int main(int argc, char **argv) {
             });
             assert(entered);
         }
+        // The Mac runs on until it hibernates, so its agent has not stopped and is not reset.
+        const int resets = g_test_ga_resets;
+        ns_rpc_schedule_guest_hibernate(60000);
+        assert(g_test_ga_quiesces == 1 && g_test_ga_resets == resets);
         // Poll loop must still deliver user_input_observed immediately while worker is blocked.
         ns_rpc_emit_user_input_observed("mouse_button");
         int ev_fd = rpc_connection_fd(ev_c);

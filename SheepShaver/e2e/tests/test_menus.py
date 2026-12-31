@@ -847,6 +847,12 @@ def test_duplicate_cmd_key_refuses_shortcut_and_uses_held_menu_and_submenu():
     assert res_sub.method == "held_submenu"
     assert ("key", "super-o") not in vnc.events
 
+    # An item marked disabled still collides: the key itself can make the application enable it.
+    colliding.raw["menuBar"]["menus"][-1]["items"][0]["enabled"] = False
+    res_marked = menus.select_menu(vnc, "File", "New Folder", snapshot=uidump.Snapshot(colliding.raw),
+                                   review=lambda _p: (40, 22, 160, 40))
+    assert res_marked.method == "held_menu"
+
     # Unique when the colliding menu is disabled -> shortcut fast path remains enabled.
     colliding.raw["menuBar"]["menus"][-1]["enabled"] = False
     unique_snap = uidump.Snapshot(colliding.raw)

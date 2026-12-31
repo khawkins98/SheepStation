@@ -90,6 +90,8 @@ mod tests {
         guest_screen_size: Option<(i32, i32)>,
         agent_requests: Vec<GuestAgentRequest>,
         agent_replies: VecDeque<GuestAgentReply>,
+        /// Answers first, without holding up other calls, so it may block like the engine.
+        on_agent_request: Option<Arc<dyn Fn(&GuestAgentRequest) -> Option<GuestAgentReply> + Send + Sync>>,
         census_override: Option<Value>,
         ownership_override: Option<Value>,
         key_call_count: usize,
@@ -336,6 +338,7 @@ mod tests {
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
                     agent_replies: VecDeque::new(),
+                    on_agent_request: None,
                     census_override: None,
                     ownership_override: None,
                     key_call_count: 0,
@@ -410,6 +413,7 @@ mod tests {
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
                     agent_replies: VecDeque::new(),
+                    on_agent_request: None,
                     census_override: None,
                     ownership_override: None,
                     key_call_count: 0,
@@ -974,11 +978,19 @@ mod tests {
             vm_id: &str,
             request: &GuestAgentRequest,
         ) -> Result<GuestAgentReply, ToolError> {
+            let hook = {
+                let mut guard = self.vms.lock().unwrap();
+                let vm = guard
+                    .get_mut(vm_id)
+                    .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
+                vm.agent_requests.push(request.clone());
+                vm.on_agent_request.clone()
+            };
+            if let Some(reply) = hook.and_then(|hook| hook(request)) {
+                return Ok(reply);
+            }
             let mut guard = self.vms.lock().unwrap();
-            let vm = guard
-                .get_mut(vm_id)
-                .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
-            vm.agent_requests.push(request.clone());
+            let vm = guard.get_mut(vm_id).unwrap();
             if let Some(reply) = vm.agent_replies.pop_front() {
                 return Ok(reply);
             }
@@ -1005,6 +1017,8 @@ mod tests {
                 os_err: Some(0),
                 result,
                 detail: "ok".to_string(),
+                started: Some(true),
+                stopped: Some(true),
             })
         }
 
@@ -1059,7 +1073,8 @@ mod tests {
             .unwrap()
             .as_nanos();
         // Keep short for tests unless intentionally testing >100-byte paths.
-        PathBuf::from(format!("/tmp/ss_mcp_t_{tag}_{nanos}_{id}"))
+        // The clock ticks in microseconds, so test processes started together can read the same time.
+        PathBuf::from(format!("/tmp/ss_mcp_t_{tag}_{}_{nanos}_{id}", std::process::id()))
     }
 
     fn rpc_exchange(stream: &mut UnixStream, req: &Value) -> Value {
@@ -1601,16 +1616,18 @@ mod tests {
     /// A tool added without a permission, or missing from the permission table, fails here.
     #[test]
     fn every_tool_but_list_macs_needs_permission() {
-        let mut mac = ControlOnly::new(|_| {});
+        let mut mac = ControlOnly::new(|vm| vm.summary.guest_agent_armed = true);
         mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
         for cap in [McpCapability::ObserveUi, McpCapability::ShareScreen, McpCapability::ControlInput,
-                    McpCapability::AgentVerbs, McpCapability::Lifecycle] {
+                    McpCapability::AgentVerbs, McpCapability::ReadFiles, McpCapability::Lifecycle] {
             mac.decide(cap, ConsentDecision::DenySession);
         }
         let payload = list_tools_payload();
         for tool in payload["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
-            let reason = mac.call(name, &json!({}))["error"]["data"]["reason"].clone();
+            // Only this one looks at the call before it asks.
+            let args = if name == "agent_read" { json!({ "path": "HD:" }) } else { json!({}) };
+            let reason = mac.call(name, &args)["error"]["data"]["reason"].clone();
             let expected = if name == "list_macs" { Value::Null } else { json!("consent-denied") };
             assert_eq!(reason, expected, "{name}");
         }
@@ -1852,6 +1869,126 @@ mod tests {
             assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
         }
         assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.cursor)), (0, (100, 100)));
+    }
+
+    /// SimpleText marks Save enabled only once its menu opens. The marks before that must not
+    /// decide, in either direction, and nothing may be released on a row that is not the item's.
+    #[test]
+    fn a_menu_item_is_judged_with_its_menu_open() {
+        type Edit = fn(u32, &mut Value) -> Result<(), ToolError>;
+        fn items(snap: &mut Value) -> &mut Value {
+            &mut snap["menuBar"]["menus"][0]["items"]
+        }
+        fn busy() -> Result<(), ToolError> {
+            Err(ToolError::new(MCP_ERR_INTERNAL, "snapshot-timeout", "busy"))
+        }
+        const DISABLED: Option<&str> = Some("Menu item 'Open' is disabled");
+        const NOT_SEEN: Option<&str> =
+            Some("The menu item was not found on screen, so nothing was chosen");
+        // The first snapshot comes before the press, the later ones while the menu is open.
+        let cases: [(&str, Edit, Option<&str>); 8] = [
+            ("enabled on opening", |n, s| { items(s)[2]["enabled"] = json!(n > 1); Ok(()) }, None),
+            ("disabled", |_, s| { items(s)[2]["enabled"] = json!(false); Ok(()) }, DISABLED),
+            ("disabled on opening", |n, s| { items(s)[2]["enabled"] = json!(n == 1); Ok(()) }, DISABLED),
+            ("disabled, then unreadable", |n, s| {
+                items(s)[2]["enabled"] = json!(false);
+                if n > 1 { busy() } else { Ok(()) }
+            }, DISABLED),
+            ("enabled, then unreadable", |n, _| if n > 1 { busy() } else { Ok(()) }, None),
+            ("another program's menus at first", |n, s| {
+                items(s)[2]["enabled"] = json!(n > 2);
+                s["frontApp"] = json!(if n == 2 { "Control Strip Extension" } else { "SimpleText" });
+                Ok(())
+            }, None),
+            ("renamed on opening", |n, s| {
+                if n > 1 { items(s)[2]["text"] = json!("Secret"); }
+                Ok(())
+            }, Some("Menu item 'Open' was not found in menu 'File'")),
+            ("moved on opening", |n, s| {
+                if n > 1 { items(s).as_array_mut().unwrap().swap(0, 2); }
+                Ok(())
+            }, NOT_SEEN),
+        ];
+        thread::scope(|scope| {
+            for (name, edit, refusal) in cases {
+                scope.spawn(move || {
+                    let mut mac = ControlOnly::new(|_| {});
+                    mac.on_snapshot(move |n, _, snap| edit(n, snap));
+                    let start = std::time::Instant::now();
+                    let reply = mac.call("held_menu_select",
+                        &json!({ "menu_title": "File", "item_title": "Open" }));
+                    // Mac OS takes a shorter hold for a click and leaves the menu open.
+                    assert!(refusal.is_none() || start.elapsed() >= Duration::from_secs(1), "{name}");
+                    assert_eq!(reply["error"]["message"].as_str(), refusal, "{name}: {reply}");
+                    let chosen = mac.vm(|vm| vm.ui.chosen.clone());
+                    if refusal.is_none() {
+                        assert_eq!(chosen, ["Open"], "{name}");
+                    } else {
+                        assert!(chosen.is_empty(), "{name}: {chosen:?}");
+                        assert_eq!(mac.vm(|vm| vm.released_at.clone()), [(40, 10)], "{name}");
+                    }
+                });
+            }
+        });
+    }
+
+    /// The running programs are for `observe_ui` to tell.
+    #[test]
+    fn application_menu_refusals_do_not_tell_which_programs_run() {
+        let mut mac = ControlOnly::new(|_| {});
+        mac.on_snapshot(|_, _, snap| {
+            snap["menuBar"]["menus"].as_array_mut().unwrap().push(json!({
+                "id": -16489, "menuLeft": 700, "menuTitleRight": 140, "enabled": true, "title": "?",
+                "items": [
+                    { "index": 1, "enabled": false, "text": "Show All" },
+                    { "index": 2, "enabled": true, "text": "Twin" },
+                    { "index": 3, "enabled": true, "text": "Twin" }]
+            }));
+            Ok(())
+        });
+        let refusals: std::collections::BTreeSet<_> = ["Absent", "Show All", "Twin"]
+            .into_iter()
+            .map(|item| {
+                let args = json!({ "menu_title": "Application", "item_title": item });
+                mac.call("held_menu_select", &args)["error"].to_string()
+            })
+            .collect();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(refusals.first().unwrap().contains("cannot be chosen"), "{refusals:?}");
+        // The title it really has, which a client may know from before, tells no more.
+        let refusals = ["Absent", "Show All", "Twin"].map(|item| {
+            let args = json!({ "menu_title": "?", "item_title": item });
+            mac.call("held_menu_select", &args)["error"].to_string()
+        });
+        assert!(refusals.iter().all(|r| *r == refusals[0]), "{refusals:?}");
+        assert_eq!(mac.vm(|vm| vm.button_call_count), 0, "opening the menu would tell them apart");
+    }
+
+    #[test]
+    fn ui_snapshot_marks_shared_command_keys_and_explains_its_modes() {
+        let mut mac = ControlOnly::new(|_| {});
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        mac.on_snapshot(|_, _, snap| {
+            snap["menuBar"]["menus"][0]["items"][3]["cmdKey"] = json!("O");
+            Ok(())
+        });
+        let reply = mac.call("ui_snapshot", &json!({}));
+        let items = &reply["result"]["structuredContent"]["snapshot"]["menuBar"]["menus"][0]["items"];
+        assert_eq!([0, 2, 3].map(|i| items[i]["cmdKeyAmbiguous"] == true), [false, true, true], "{reply}");
+
+        let payload = list_tools_payload();
+        let tools = payload["tools"].as_array().unwrap();
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+        let snapshot = tool("ui_snapshot");
+        assert!(snapshot["description"].as_str().unwrap().contains("cmdKeyAmbiguous"));
+        let mode = &snapshot["inputSchema"]["properties"]["mode"];
+        assert_eq!(mode["default"], "plain");
+        for word in ["plain", "foreground", "frontApp"] {
+            assert!(mode["description"].as_str().unwrap().contains(word), "{word}");
+        }
+        // It cannot open the menu, so it must not promise what held_menu_select would do.
+        let wait = tool("wait_for")["description"].as_str().unwrap();
+        assert!(wait.contains("met: false does not prove"), "{wait}");
     }
 
     #[test]
@@ -2590,6 +2727,7 @@ mod tests {
             "agent_quit",
             "agent_activate",
             "agent_list_finder_windows",
+            "agent_read",
         ] {
             let tool = tools.iter().find(|t| t["name"] == name).unwrap();
             let description = tool["description"].as_str().unwrap();
@@ -2627,6 +2765,575 @@ mod tests {
         for bad in [json!("volumes"), json!(["disks"]), json!([1]), json!({})] {
             assert_eq!(status(bad.clone())["error"]["code"], -32602, "{bad}");
         }
+    }
+
+    #[test]
+    fn agent_errors_say_what_is_known_about_the_work() {
+        let reply = |body: Value| serde_json::from_value::<GuestAgentReply>(body).unwrap();
+        for (outcome, reason) in [
+            ("cancelled", "cancelled"), ("timeout", "timeout"), ("stale-session", "stale-session"),
+            ("agent-busy", "agent-busy"), ("guest-error", "guest-error"), ("refused", "refused"),
+        ] {
+            let err = crate::mcp::tools::map_guest_agent_reply(reply(json!({
+                "ok": false, "trust": "guest-cooperative", "outcome": outcome, "detail": "d",
+                "started": true, "stopped": false,
+            })))
+            .unwrap_err();
+            assert_eq!(err.reason, reason);
+            let data = err.into_jsonrpc_data();
+            assert_eq!((&data["started"], &data["stopped"]), (&json!(true), &json!(false)), "{outcome}");
+        }
+        // An engine that does not say is not taken to have said no.
+        let err = crate::mcp::tools::map_guest_agent_reply(reply(json!({
+            "ok": false, "trust": "guest-cooperative", "outcome": "timeout", "detail": "d",
+        })))
+        .unwrap_err();
+        assert!(err.into_jsonrpc_data().get("stopped").is_none());
+    }
+
+    #[test]
+    fn status_says_whether_the_guest_agent_needs_an_update() {
+        let ask = json!({ "include": ["guest_agent"] });
+        let reply = |outcome: &str, detail: &str, result: Value| -> GuestAgentReply {
+            serde_json::from_value(json!({
+                "ok": outcome == "ok", "trust": "guest-cooperative", "outcome": outcome,
+                "detail": detail, "result": result,
+            }))
+            .unwrap()
+        };
+        // Only `observe_ui` is granted: asking about the agent needs no `agent_verbs`.
+        let mut mac = observer();
+        let got = mac.call("get_vm_status", &ask);
+        assert_eq!(got["result"]["structuredContent"]["guest_agent"]["state"], "not-armed", "{got}");
+        assert!(mac.vm(|vm| vm.agent_requests.is_empty()));
+
+        let set = |mac: &ControlOnly, reply: GuestAgentReply| {
+            let mut vms = mac.backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.summary.guest_agent_armed = true;
+            vm.agent_replies.push_back(reply);
+        };
+        let four = json!(["open", "quit", "activate", "list_finder_windows"]);
+        let all = json!(["open", "quit", "activate", "list_finder_windows", "read"]);
+        for (reported, verbs, state) in [
+            (false, four.clone(), "outdated"),
+            (true, four, "outdated"),
+            (true, all, "current"),
+            (true, json!(["open", "quit"]), "outdated"),
+            (true, json!(["open", "quit", "activate", "list_finder_windows", "read", "later"]), "current"),
+        ] {
+            set(&mac, reply("ok", "ok", json!({ "reported": reported, "verbs": verbs })));
+            let got = mac.call("get_vm_status", &ask);
+            let agent = &got["result"]["structuredContent"]["guest_agent"];
+            assert_eq!(agent["state"], state, "{got}");
+            assert_eq!(agent["verbs"], verbs);
+            assert_eq!(agent["trust"], "guest-cooperative");
+            let says_how = agent["message"].as_str().is_some_and(|m| m.contains("Setup Agent"));
+            assert_eq!(says_how, state == "outdated", "{got}");
+        }
+        assert!(mac.vm(|vm| vm.agent_requests.iter().all(|r| r.verb == "agent_info")));
+
+        set(&mac, reply("agent-absent", "Open it from the Startup Items folder", Value::Null));
+        let got = mac.call("get_vm_status", &ask);
+        let agent = &got["result"]["structuredContent"]["guest_agent"];
+        assert_eq!(agent["state"], "absent", "{got}");
+        // What a request to the agent would say.
+        set(&mac, reply("agent-absent", "Open it from the Startup Items folder", Value::Null));
+        mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
+        let refused = mac.call("agent_quit", &json!({ "name": "SimpleText" }));
+        assert_eq!(agent["message"], refused["error"]["message"], "{got} {refused}");
+        assert!(agent["message"].as_str().unwrap().contains("Startup Items"), "{got}");
+
+        // No answer must not pass for a healthy or an old agent.
+        for bad in [reply("refused", "unlisted verb", Value::Null), reply("ok", "ok", json!({}))] {
+            set(&mac, bad);
+            let got = mac.call("get_vm_status", &ask);
+            assert!(got["error"].is_object(), "{got}");
+        }
+    }
+
+    #[test]
+    fn a_verb_the_agent_lacks_says_to_update_guest_tools() {
+        let mut mac = ControlOnly::new(|vm| {
+            vm.summary.guest_agent_armed = true;
+            vm.agent_replies.push_back(
+                serde_json::from_value(json!({
+                    "ok": false, "trust": "guest-cooperative", "outcome": "refused",
+                    "detail": "agent-outdated",
+                }))
+                .unwrap(),
+            );
+        });
+        mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
+        let got = mac.call("agent_quit", &json!({ "name": "SimpleText" }));
+        assert_eq!(got["error"]["data"]["reason"], "agent-outdated", "{got}");
+        assert_eq!(got["error"]["data"]["outcome"], "refused");
+        assert!(got["error"]["message"].as_str().unwrap().contains("Update Guest Tools"), "{got}");
+    }
+
+    fn agent_reply(outcome: &str, more: Value) -> GuestAgentReply {
+        let mut body = json!({ "ok": outcome == "ok", "trust": "guest-cooperative", "outcome": outcome });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(body).unwrap()
+    }
+
+    /// A client that may read files, on a Mac that answers with `reply`.
+    fn reader(
+        reply: impl Fn(&GuestAgentRequest) -> Option<GuestAgentReply> + Send + Sync + 'static,
+    ) -> ControlOnly {
+        let mac = ControlOnly::new(|vm| {
+            vm.summary.guest_agent_armed = true;
+            vm.on_agent_request = Some(Arc::new(reply));
+        });
+        mac.decide(McpCapability::ReadFiles, ConsentDecision::AllowSession);
+        mac
+    }
+
+    #[test]
+    fn agent_read_passes_contents_on_unchanged_and_logs_none_of_them() {
+        // Guest text can look like a host path. Changing it would corrupt the file.
+        let text = "SECRET-CONTENT see /Users/alice/x and file:///tmp/y\n";
+        let contents = json!({ "kind": "file", "text": text, "total": 9, "eof": false, "next_offset": 7 });
+        let result = contents.clone();
+        let mut mac = reader(move |_| Some(agent_reply("ok", json!({ "result": result }))));
+        let got = mac.call("agent_read", &json!({ "path": "HD:Folder:Note ", "fork": "resource", "offset": 3, "limit": 4 }));
+        let payload = &got["result"]["structuredContent"];
+        assert_eq!(payload["result"], contents, "{got}");
+        assert_eq!(payload["content_trust"], "untrusted-guest-content");
+        assert_eq!(payload["trust"], "guest-cooperative");
+        // The trailing space is part of the name.
+        let sent = mac.vm(|vm| vm.agent_requests.clone());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].verb, "read");
+        assert_eq!(sent[0].args, Some(json!({ "path": "HD:Folder:Note ", "fork": "resource", "offset": 3, "limit": 4 })));
+
+        // Errors made from guest text do not reach the log either.
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request = Some(Arc::new(|_| {
+            Some(agent_reply("refused", json!({ "detail": "SECRET-CONTENT" })))
+        }));
+        assert_eq!(mac.call("agent_read", &json!({ "path": "HD:" }))["error"]["data"]["reason"], "refused");
+        let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+        assert_eq!(records.iter().filter(|r| r.tool == "agent_read").count(), 2);
+        assert!(records.iter().all(|r| r.capability.as_deref() == Some("read_files")));
+        assert!(!format!("{records:?}").contains("SECRET-CONTENT"));
+        for file in std::fs::read_dir(&mac.dir).unwrap().flatten().filter(|f| f.path().is_file()) {
+            let bytes = std::fs::read(file.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("SECRET-CONTENT"), "{:?}", file.path());
+        }
+    }
+
+    #[test]
+    fn agent_read_needs_its_own_permission_and_good_arguments() {
+        let mut mac = reader(|_| Some(agent_reply("ok", json!({ "result": {} }))));
+        mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ReadFiles).unwrap();
+        mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowAlways);
+        mac.decide(McpCapability::ReadFiles, ConsentDecision::DenySession);
+        let got = mac.call("agent_read", &json!({ "path": "HD:" }));
+        assert_eq!(got["error"]["data"]["reason"], "consent-denied", "{got}");
+
+        let mut mac2 = reader(|_| Some(agent_reply("ok", json!({ "result": {} }))));
+        for bad in [
+            json!({}), json!({ "path": "" }), json!({ "path": 1 }), json!({ "path": "NoDisk" }),
+            json!({ "path": ":Partial" }), json!({ "path": "/Users/alice:x" }), json!({ "path": "HD:a\nb" }),
+            json!({ "path": format!("HD:{}", "x".repeat(253)) }), json!({ "path": "HD:", "fork": "both" }),
+            json!({ "path": "HD:", "offset": -1 }), json!({ "path": "HD:", "offset": 2147483648u64 }),
+            json!({ "path": "HD:", "limit": 0 }), json!({ "path": "HD:", "limit": 65537 }),
+            json!({ "path": "HD:", "limit": "9" }), json!({ "path": "HD:", "encoding": "text" }),
+            json!({ "path": "HD:", "dictionary": true }), json!({ "path": "HD:", "Hunter2": 5 }),
+        ] {
+            let got = mac2.call("agent_read", &bad);
+            assert_eq!(got["error"]["code"], -32602, "{bad}");
+            assert!(!got.to_string().contains("Hunter2"), "{got}");
+        }
+        let log = mac2.rt.audit.query(&AuditQuery::default()).unwrap();
+        assert!(!format!("{log:?}").contains("Hunter2") && !format!("{log:?}").contains("dictionary"), "{log:?}");
+        for mac in [&mac, &mac2] {
+            assert!(mac.vm(|vm| vm.agent_requests.is_empty()));
+        }
+    }
+
+    #[test]
+    fn agent_read_errors_say_what_to_do() {
+        for (os_err, reason) in [
+            (-35, "not-found"), (-43, "not-found"), (-120, "not-found"), (-123, "unsupported-disk"), (-53, "disk-ejected"),
+            (-47, "changed"), (-39, "changed"), (-36, "guest-error"),
+        ] {
+            let mut mac = reader(move |_| {
+                Some(agent_reply("guest-error", json!({ "os_err": os_err, "started": true, "stopped": true })))
+            });
+            let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+            assert_eq!(got["error"]["data"]["reason"], reason, "{got}");
+            assert_eq!(got["error"]["data"]["os_err"], os_err);
+            assert_eq!(got["error"]["data"]["content_trust"], "untrusted-guest-content");
+        }
+        // An engine that sends nothing to read must not pass for an empty file.
+        for odd in [json!({}), json!({ "result": {} }), json!({ "result": { "kind": "disk" } })] {
+            let mut mac = reader(move |_| Some(agent_reply("ok", odd.clone())));
+            assert_eq!(mac.call("agent_read", &json!({ "path": "HD:x" }))["error"]["data"]["reason"], "internal-error");
+        }
+        let mut old = reader(|_| Some(agent_reply("refused", json!({ "detail": "agent-outdated" }))));
+        let got = old.call("agent_read", &json!({ "path": "HD:x" }));
+        assert_eq!(got["error"]["data"]["reason"], "agent-outdated", "{got}");
+        let mut unarmed = reader(|_| None);
+        unarmed.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().summary.guest_agent_armed = false;
+        let got = unarmed.call("agent_read", &json!({ "path": "HD:x" }));
+        assert!(got["error"]["message"].as_str().unwrap().contains("not armed"), "{got}");
+        assert!(unarmed.vm(|vm| vm.agent_requests.is_empty()));
+    }
+
+    #[test]
+    fn taking_control_back_cancels_a_read_and_drops_what_it_got() {
+        type Interrupt = fn(&McpRuntime, &str);
+        let interrupts: [(&str, Interrupt); 6] = [
+            // An empty reason: the connection closes instead.
+            ("", |rt, _| { rt.stop_vm_control("mac-1"); }),
+            ("paused-by-user", |rt, _| rt.pause_vm_control("mac-1")),
+            ("paused-by-user", |rt, _| rt.on_user_input("mac-1", None)),
+            ("consent-revoked", |rt, id| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ReadFiles).unwrap();
+            }),
+            ("", |rt, id| { rt.revoke_client(id).unwrap(); }),
+            ("", |rt, _| rt.on_vm_disabled("mac-1", true)),
+        ];
+        for (index, (reason, interrupt)) in interrupts.into_iter().enumerate() {
+            // The request blocks until a cancel names it. The first cancel comes too early, as when
+            // it overtakes the request on its way to the engine.
+            let state = Arc::new((Mutex::new(0u32), Condvar::new()));
+            let target: Arc<Mutex<Option<(std::sync::Weak<McpRuntime>, String)>>> = Arc::default();
+            let (hook_state, hook_target) = (state.clone(), target.clone());
+            let running: Arc<Mutex<String>> = Arc::default();
+            let mut mac = reader(move |request| {
+                let (cancels, changed) = &*hook_state;
+                if request.verb == "cancel" {
+                    if request.args.as_ref().unwrap()["request"] == running.lock().unwrap().as_str() {
+                        *cancels.lock().unwrap() += 1;
+                        changed.notify_all();
+                    }
+                    return Some(agent_reply("ok", json!({ "result": { "found": true } })));
+                }
+                *running.lock().unwrap() = request.nonce.clone().unwrap();
+                let (rt, id) = hook_target.lock().unwrap().clone().unwrap();
+                interrupt(&rt.upgrade().unwrap(), &id);
+                let count = cancels.lock().unwrap();
+                let (count, _) = changed
+                    .wait_timeout_while(count, Duration::from_secs(10), |n| *n < 2)
+                    .unwrap();
+                assert!(*count >= 2, "never cancelled");
+                // The guest was done before the cancel got there, so contents came back after all.
+                Some(agent_reply("ok", json!({ "result": { "kind": "file", "text": "SECRET" }, "started": true, "stopped": true })))
+            });
+            *target.lock().unwrap() = Some((Arc::downgrade(&mac.rt), mac.client_id.clone()));
+            let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+            assert!(!got.to_string().contains("SECRET"), "{index}: {got}");
+            if !reason.is_empty() {
+                assert_eq!(got["error"]["data"]["reason"], reason, "{index}: {got}");
+                assert_eq!(got["error"]["data"]["started"], true, "{index}: {got}");
+                assert_eq!(got["error"]["data"]["stopped"], true, "{index}: {got}");
+            }
+            let count = state.0.lock().unwrap();
+            let (count, _) = state.1.wait_timeout_while(count, Duration::from_secs(8), |n| *n < 2).unwrap();
+            assert!(*count >= 2, "{index}: never cancelled");
+        }
+    }
+
+    #[test]
+    fn a_client_that_goes_away_cancels_its_read() {
+        let cancelled = Arc::new((Mutex::new(false), Condvar::new()));
+        let (hook, started) = (cancelled.clone(), Arc::new((Mutex::new(false), Condvar::new())));
+        let hook_started = started.clone();
+        let mut mac = reader(move |request| {
+            if request.verb == "cancel" {
+                *hook.0.lock().unwrap() = true;
+                hook.1.notify_all();
+                return Some(agent_reply("ok", json!({ "result": { "found": true } })));
+            }
+            *hook_started.0.lock().unwrap() = true;
+            hook_started.1.notify_all();
+            let _ = hook.1.wait_timeout_while(hook.0.lock().unwrap(), Duration::from_secs(10), |c| !*c);
+            Some(agent_reply("cancelled", json!({})))
+        });
+        mac.send("agent_read", &json!({ "path": "HD:x" }));
+        let _ = started.1.wait_timeout_while(started.0.lock().unwrap(), Duration::from_secs(10), |s| !*s);
+        mac.stream.shutdown(std::net::Shutdown::Both).unwrap();
+        let (done, _) = cancelled
+            .1
+            .wait_timeout_while(cancelled.0.lock().unwrap(), Duration::from_secs(8), |c| !*c)
+            .unwrap();
+        assert!(*done, "the read went on without its client");
+    }
+
+    #[test]
+    fn a_read_that_ends_as_permission_goes_is_dropped() {
+        let target: Arc<Mutex<Option<(std::sync::Weak<McpRuntime>, String)>>> = Arc::default();
+        let hook = target.clone();
+        let mut mac = reader(move |_| {
+            let (rt, id) = hook.lock().unwrap().clone().unwrap();
+            rt.upgrade().unwrap().pause_vm_control("mac-1");
+            let _ = id;
+            Some(agent_reply("ok", json!({ "result": { "kind": "file", "text": "SECRET" } })))
+        });
+        *target.lock().unwrap() = Some((Arc::downgrade(&mac.rt), mac.client_id.clone()));
+        let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+        assert_eq!(got["error"]["data"]["reason"], "paused-by-user", "{got}");
+    }
+
+    /// Checking the session takes several engine calls, and the user can act during them.
+    #[test]
+    fn taking_control_back_just_after_a_read_drops_it() {
+        let cases: [(&str, fn(&McpRuntime, &str, &UnixStream)); 3] = [
+            ("paused-by-user", |rt, _, _| rt.pause_vm_control("mac-1")),
+            ("paused-by-user", |rt, _, _| rt.on_user_input("mac-1", None)),
+            ("consent-revoked", |rt, id, _| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ReadFiles).unwrap();
+            }),
+        ];
+        for (index, (reason, act)) in cases.into_iter().enumerate() {
+            let mut mac = reader(|_| None);
+            let (backend, act) = (Arc::downgrade(&mac.backend), Arc::new(mac.user_does(act)));
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_agent_request =
+                Some(Arc::new(move |_| {
+                    let backend = backend.upgrade().unwrap();
+                    backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_session_read = Some(act.clone());
+                    Some(agent_reply("ok", json!({ "result": { "kind": "file", "text": "SECRET" } })))
+                }));
+            let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+            assert!(mac.vm(|vm| vm.on_session_read.is_none()), "{index}: nobody acted");
+            assert_eq!(got["error"]["data"]["reason"], reason, "{index}: {got}");
+            assert!(!got.to_string().contains("SECRET"), "{index}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_read_can_ask_for_bytes() {
+        let mut mac = reader(|_| Some(agent_reply("ok", json!({ "result": { "kind": "file" } }))));
+        for args in [json!({ "path": "HD:x" }), json!({ "path": "HD:x", "encoding": "base64" })] {
+            assert!(mac.call("agent_read", &args)["result"].is_object());
+            let sent = mac.vm(|vm| vm.agent_requests.last().unwrap().args.clone().unwrap());
+            assert_eq!(sent.get("encoding"), args.get("encoding"));
+        }
+    }
+
+    /// Only the engine knows that the Mac restarted. An agent that restarted or a connection that
+    /// broke must not cost the client its session.
+    #[test]
+    fn only_a_restart_of_the_mac_ends_the_session_after_an_agent_request() {
+        let calls = [
+            ("agent_read", json!({ "path": "HD:x" })), ("agent_open", json!({ "kind": "app", "creator": "ttxt" })),
+            ("agent_quit", json!({ "name": "A" })), ("agent_activate", json!({ "name": "A" })),
+            ("agent_list_finder_windows", json!({})),
+        ];
+        for (tool, args) in calls {
+            for (outcome, started, reason, ends) in [
+                ("interrupted", true, "agent-interrupted", false),
+                // As `map_agent_rpc_err` reports a broken connection.
+                ("stale-session", false, "stale-session", false),
+                ("stale-session", true, "stale-session", true),
+            ] {
+                let mut mac = reader(move |_| {
+                    let more = if started { json!({ "started": true, "stopped": true }) } else { json!({}) };
+                    Some(agent_reply(outcome, more))
+                });
+                mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
+                mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+                let got = mac.call(tool, &args);
+                assert_eq!(got["error"]["data"]["reason"], reason, "{tool}: {got}");
+                let next = mac.call("get_vm_status", &json!({}));
+                assert_eq!(next["error"].is_object(), ends, "{tool} {outcome} {started}: {next}");
+            }
+        }
+    }
+
+    fn wait_for_prompt(mac: &ControlOnly) -> crate::mcp::consent::PendingConsentPrompt {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(p) = mac.rt.consent.pending_prompts().pop() { break p; }
+            assert!(std::time::Instant::now() < deadline, "nobody was asked");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn read_line(mac: &ControlOnly) -> String {
+        let mut line = String::new();
+        BufReader::new(mac.stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn the_user_is_not_asked_about_a_read_that_cannot_work() {
+        let ready = || ControlOnly::new(|vm| vm.summary.guest_agent_armed = true);
+        let mut off = ready();
+        off.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().summary.running = false;
+        let mut unarmed = ControlOnly::new(|_| {});
+        let mut bad = ready();
+        for (mac, args, reason) in [
+            (&mut off, json!({ "path": "HD:" }), "stale-session"),
+            (&mut unarmed, json!({ "path": "HD:" }), "refused"),
+            (&mut bad, json!({ "path": "/etc" }), "invalid-params"),
+        ] {
+            // Asking would block until the answer.
+            mac.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let got = mac.call("agent_read", &args);
+            assert_eq!(got["error"]["data"]["reason"], reason, "{got}");
+            assert!(mac.rt.consent.pending_prompts().is_empty());
+        }
+    }
+
+    /// A grant given now would last into the Mac's next run.
+    #[test]
+    fn the_user_is_not_asked_about_a_mac_that_is_off() {
+        let payload = list_tools_payload();
+        for tool in payload["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let mut mac = ControlOnly::new(|vm| {
+                vm.summary.running = false;
+                vm.summary.guest_agent_armed = true;
+            });
+            mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
+            mac.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let args = if name == "agent_read" { json!({ "path": "HD:" }) } else { json!({}) };
+            let got = mac.call(name, &args);
+            if name == "list_macs" {
+                assert_eq!(got["result"]["structuredContent"]["macs"][0]["running"], false, "{got}");
+                continue;
+            }
+            assert_eq!(got["error"]["data"]["reason"], "stale-session", "{name}: {got}");
+            assert!(mac.rt.consent.pending_prompts().is_empty(), "{name}");
+            assert!(mac.rt.clients.session_grants(&mac.client_id).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_path_may_have_its_accents_apart_but_only_mac_roman_characters() {
+        let mut mac = reader(|_| Some(agent_reply("ok", json!({ "result": { "kind": "file" } }))));
+        mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
+        let last = |mac: &ControlOnly| mac.vm(|vm| vm.agent_requests.last().unwrap().args.clone().unwrap());
+        assert!(mac.call("agent_read", &json!({ "path": "HD:Cafe\u{301}" }))["result"].is_object());
+        assert_eq!(last(&mac)["path"], "HD:Caf\u{e9}");
+        let _ = mac.call("agent_open", &json!({ "kind": "doc", "hfs_path": "HD:Cafe\u{301}" }));
+        assert!(last(&mac).to_string().contains("HD:Caf\u{e9}"));
+        // 255 characters, however macOS writes them.
+        let long = format!("HD:{}", "e\u{301}".repeat(252));
+        assert!(mac.call("agent_read", &json!({ "path": long }))["result"].is_object());
+        let sent = mac.vm(|vm| vm.agent_requests.len());
+        for (tool, args) in [
+            ("agent_read", json!({ "path": "HD:\u{6f22}" })),
+            // No single letter exists for this one.
+            ("agent_read", json!({ "path": "HD:x\u{301}" })),
+            ("agent_open", json!({ "kind": "doc", "hfs_path": "HD:\u{6f22}" })),
+        ] {
+            let got = mac.call(tool, &args);
+            assert!(got["error"]["message"].as_str().unwrap().contains("Mac Roman"), "{got}");
+        }
+        assert_eq!(mac.vm(|vm| vm.agent_requests.len()), sent);
+    }
+
+    #[test]
+    fn a_slow_cancel_does_not_hold_back_the_reply() {
+        let target: Arc<Mutex<Option<std::sync::Weak<McpRuntime>>>> = Arc::default();
+        let hook = target.clone();
+        let cancel = Arc::new((Mutex::new((0, false)), Condvar::new()));
+        let hook_cancel = cancel.clone();
+        let mut mac = reader(move |request| {
+            let (state, changed) = &*hook_cancel;
+            if request.verb == "cancel" {
+                let mut state = state.lock().unwrap();
+                state.0 += 1;
+                changed.notify_all();
+                drop(changed.wait_timeout_while(state, Duration::from_secs(10), |s| !s.1).unwrap());
+                return Some(agent_reply("ok", json!({ "result": { "found": true } })));
+            }
+            hook.lock().unwrap().clone().unwrap().upgrade().unwrap().pause_vm_control("mac-1");
+            // Time for a second cancel, which must not be sent while the first is on its way.
+            let state = state.lock().unwrap();
+            drop(changed.wait_timeout_while(state, Duration::from_secs(10), |s| s.0 == 0).unwrap());
+            thread::sleep(Duration::from_millis(600));
+            Some(agent_reply("cancelled", json!({ "started": true, "stopped": true })))
+        });
+        *target.lock().unwrap() = Some(Arc::downgrade(&mac.rt));
+        let started = std::time::Instant::now();
+        let got = mac.call("agent_read", &json!({ "path": "HD:x" }));
+        let took = started.elapsed();
+        let sent = cancel.0.lock().unwrap().0;
+        cancel.0.lock().unwrap().1 = true;
+        cancel.1.notify_all();
+        assert_eq!(got["error"]["data"]["reason"], "paused-by-user", "{got}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(sent, 1);
+    }
+
+    /// The Mac ended between the look at it and the answer, but the prompt itself outlived that.
+    #[test]
+    fn an_answer_about_an_earlier_run_gives_no_grant() {
+        for decision in [ConsentDecision::AllowSession, ConsentDecision::DenySession, ConsentDecision::AllowAlways] {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.send("process_list", &json!({}));
+            let prompt = wait_for_prompt(&mac);
+            mac.rt.clients.clear_session_grants_for_vm("mac-1");
+            mac.rt.consent.respond(&prompt.request_id, decision).unwrap();
+            let line = read_line(&mac);
+            let status = mac.rt.clients.check_grant(&mac.client_id, "mac-1", McpCapability::ObserveUi);
+            if decision == ConsentDecision::AllowAlways {
+                assert!(line.contains("\"result\""), "{line}");
+                assert_eq!(status, GrantStatus::Allowed);
+            } else {
+                assert!(line.contains("stale-session"), "{line}");
+                assert_eq!(status, GrantStatus::PromptRequired);
+            }
+        }
+        // Another Mac's run does not matter.
+        let mut mac = ControlOnly::new(|_| {});
+        mac.send("process_list", &json!({}));
+        let prompt = wait_for_prompt(&mac);
+        mac.rt.clients.clear_session_grants_for_vm("mac-2");
+        mac.rt.consent.respond(&prompt.request_id, ConsentDecision::AllowSession).unwrap();
+        assert!(read_line(&mac).contains("\"result\""));
+    }
+
+    #[test]
+    fn every_end_of_a_run_counts_as_one() {
+        let mac = ControlOnly::new(|_| {});
+        for end in [
+            (|rt| rt.on_vm_stopped_or_restarted("mac-1")) as fn(&McpRuntime),
+            |rt| rt.on_vm_disabled("mac-1", true),
+        ] {
+            let run = mac.rt.clients.vm_run("mac-1");
+            end(&mac.rt);
+            assert_ne!(mac.rt.clients.vm_run("mac-1"), run);
+        }
+    }
+
+    #[test]
+    fn session_grants_are_listed_and_the_app_hears_of_them() {
+        let mut mac = ControlOnly::new(|_| {});
+        let heard = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = heard.clone();
+        mac.rt.control.set_on_change(move || { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
+        mac.send("process_list", &json!({}));
+        let prompt = wait_for_prompt(&mac);
+        let before = heard.load(std::sync::atomic::Ordering::SeqCst);
+        mac.rt.consent.respond(&prompt.request_id, ConsentDecision::AllowSession).unwrap();
+        assert!(read_line(&mac).contains("\"result\""));
+        assert!(heard.load(std::sync::atomic::Ordering::SeqCst) > before);
+        let listed = mac.rt.clients.session_grants(&mac.client_id);
+        assert_eq!(listed["mac-1"], [McpCapability::ObserveUi, McpCapability::ControlInput].into());
+        assert!(mac.rt.clients.session_grants("someone-else").is_empty());
+        for cap in [McpCapability::ObserveUi, McpCapability::ControlInput] {
+            mac.rt.revoke_client_grant(&mac.client_id, "mac-1", cap).unwrap();
+        }
+        assert!(mac.rt.clients.session_grants(&mac.client_id).is_empty());
+    }
+
+    #[test]
+    fn stop_control_ends_permission_to_read_files_only() {
+        let mac = reader(|_| None);
+        mac.rt.clients.record_decision(&mac.client_id, "mac-2", McpCapability::ReadFiles,
+            ConsentDecision::AllowSession).unwrap();
+        mac.rt.stop_vm_control("mac-1");
+        mac.rt.resume_vm_control("mac-1");
+        let status = |vm, cap| mac.rt.clients.check_grant(&mac.client_id, vm, cap);
+        assert_eq!(status("mac-1", McpCapability::ReadFiles), GrantStatus::PromptRequired);
+        assert_eq!(status("mac-1", McpCapability::ControlInput), GrantStatus::Allowed);
+        assert_eq!(status("mac-2", McpCapability::ReadFiles), GrantStatus::Allowed);
     }
 
     #[test]
@@ -3047,6 +3754,8 @@ mod tests {
                     os_err,
                     result: None,
                     detail: detail.to_string(),
+                    started: Some(false),
+                    stopped: Some(true),
                 });
             }
             q.push_back(GuestAgentReply {
@@ -3057,6 +3766,8 @@ mod tests {
                 os_err: None,
                 result: None,
                 detail: "guest session reset".to_string(),
+                started: Some(true),
+                stopped: Some(false),
             });
         }
 
@@ -4965,7 +5676,8 @@ mod tests {
         };
         let input = json!({ "vm_id": "mac-1", "x": 1, "y": 1 });
         let agent = json!({ "vm_id": "mac-1", "name": "SimpleText" });
-        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent)] {
+        let read = json!({ "vm_id": "mac-1", "path": "HD:" });
+        for (name, args) in [("input_pointer", &input), ("agent_activate", &agent), ("agent_read", &read)] {
             let refused = call(name, args.clone());
             assert_eq!(refused["error"]["data"]["reason"], "input-observer-unavailable", "{refused}");
             assert_eq!(refused["error"]["data"]["retryable"], true);
@@ -4996,7 +5708,7 @@ mod tests {
             let (rec, token) = rt.clients.pair_client("Client").unwrap();
             for cap in McpCapability::ALL {
                 rt.clients.record_decision(&rec.client_id, "mac-1", cap,
-                    ConsentDecision::AllowAlways).unwrap();
+                    ConsentDecision::AllowSession).unwrap();
             }
             let (hook_rt, hook_id) = (rt.clone(), rec.client_id.clone());
             let revoke = move |cap| {
@@ -5225,6 +5937,7 @@ mod tests {
             ("input_key", json!({ "vm_id": "mac-1", "key": "a", "down": false })),
             ("input_gesture", json!({ "vm_id": "mac-1", "steps": [{ "x": 1, "y": 1, "buttons": 0 }] })),
             ("agent_activate", json!({ "vm_id": "mac-1", "name": "SimpleText" })),
+            ("agent_read", json!({ "vm_id": "mac-1", "path": "Secret HD:" })),
             ("held_menu_select", json!({ "vm_id": "mac-1", "menu_title": "File",
                 "item_title": "Open Recent", "submenu_item_title": "Secret Plan" })),
             ("select_popup", json!({ "vm_id": "mac-1", "choice": "Secret High",
@@ -5244,7 +5957,7 @@ mod tests {
         let (rec, token) = rt.clients.pair_client("Late").unwrap();
         for cap in McpCapability::ALL {
             rt.clients.record_decision(&rec.client_id, "mac-1", cap,
-                ConsentDecision::AllowAlways).unwrap();
+                ConsentDecision::AllowSession).unwrap();
         }
         {
             let mut vms = backend.vms.lock().unwrap();
@@ -5312,7 +6025,7 @@ mod tests {
         let (rec, token) = rt.clients.pair_client("Held").unwrap();
         for cap in McpCapability::ALL {
             rt.clients.record_decision(&rec.client_id, "mac-1", cap,
-                ConsentDecision::AllowAlways).unwrap();
+                ConsentDecision::AllowSession).unwrap();
         }
         let mut stream = connect_and_authenticate(&dir, &token).unwrap();
         let mut code = |tool: &str, args: &Value| {

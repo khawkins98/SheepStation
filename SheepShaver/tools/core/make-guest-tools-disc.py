@@ -229,6 +229,18 @@ def check_guest_apps(inputs, artifact_dir, overridden=()):
     return contents
 
 
+# Compiled into SheepStation Agent only with NS_GUEST_AGENT_TEST_VERB (sheepstation_agent.c).
+TEST_BUILD_MARKER = b"NS-TEST-BUILD-NOT-FOR-GUEST-TOOLS-DISC"
+
+
+def refuse_test_builds(inputs):
+    """No disc, and no reviewed fork list, may hold a program made only for tests."""
+    for key, data in inputs.items():
+        if TEST_BUILD_MARKER in data:
+            sys.exit(f"Guest Tools artifact {key} is a test build (NS_GUEST_AGENT_TEST_VERB). "
+                     "Rebuild it with make -C SheepShaver guest-tools-launcher.")
+
+
 def candidate_forks():
     """Print candidates only from a maintainer's default build, never from overrides."""
     pins = {}
@@ -239,6 +251,7 @@ def candidate_forks():
         data = path.read_bytes()
         if len(data) < 128 or data[2:2 + data[1]] != path.stem.encode("ascii"):
             sys.exit(f"unexpected MacBinary name in {path}")
+        refuse_test_builds({key: data})
         pins[key] = fork_hashes(*macbinary_forks(data))
     return json.dumps(pins, sort_keys=True, indent=2)
 
@@ -989,6 +1002,7 @@ def main(argv=None):
             sys.exit(f"--artifact {key}: no file at {path}")
     # Hash, verify and stage one snapshot even if a concurrent build replaces files.
     inputs = {k: path.read_bytes() for k, path in artifacts.items()}
+    refuse_test_builds(inputs)
     if artifact_dir is not None and not a.template and m == load_manifest(DEFAULT_MANIFEST):
         # A launcher directory from before the move holds older programs under the same names.
         check_guest_apps(inputs, artifact_dir,

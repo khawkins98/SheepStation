@@ -1,7 +1,8 @@
 //! Host filesystem path redaction and opaque ID mapping (#160 D1 §4).
 //!
 //! No host filesystem path (`/Users/...`, `/tmp/...`, `/var/...`, `/Volumes/...`) may ever
-//! cross the MCP boundary in tool outputs or error strings.
+//! cross the MCP boundary in tool outputs or error strings. The one exception is the contents of a
+//! guest file (`agent_read`), which are passed on as they are.
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

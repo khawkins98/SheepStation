@@ -457,9 +457,10 @@ to profiling instruction sequences and eliminating redundant work across them.
   [shared folders](https://github.com/insidegui/VirtualBuddy/commit/ff855c2808ab4252f285e30db8db12a73298db7d),
   [file drop](https://github.com/zats/VirtualBuddy/commit/09df6a6df8242d171630cb1a5fda0e98fac46995).
 - **George Böhnisch**, [Sprout](https://github.com/georgebohnisch/sprout): the ideas of limiting the
-  width of screenshots for AI clients, skipping unchanged ones, waiting for a window, and
-  describing only the front window. No code was used.
+  width of screenshots for AI clients, skipping unchanged ones, waiting for a window,
+  describing only the front window, and reading files in pages. No code was used.
   Source: [`capture.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/native/classic/capture.c),
+  [`files.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/guest/files.c),
   [native extensions](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/docs/native-extensions.md).
 - **[UTM](https://github.com/utmapp/UTM)** (including **Steve Shreeve**) and
   **[OpenEmu](https://github.com/OpenEmu/OpenEmu)** (including **LorenzoRD2003**): design

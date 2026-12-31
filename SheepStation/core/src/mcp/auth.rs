@@ -51,6 +51,9 @@ pub enum GrantStatus {
     PromptRequired,
 }
 
+/// From `record_live_decision`: the run the user was asked about has ended.
+pub(super) const RUN_ENDED: &str = "run-ended";
+
 struct StoreInner {
     dir: PathBuf,
     clients: Vec<PairedClientRecord>,
@@ -58,6 +61,9 @@ struct StoreInner {
     session_grants: HashMap<(String, String), BTreeSet<McpCapability>>,
     /// In-memory "Deny This Session" grants: `(client_id, vm_id) -> set(cap)`.
     session_denies: HashMap<(String, String), BTreeSet<McpCapability>>,
+    /// Goes up whenever the session grants of a Mac end, so a late answer to a prompt cannot give one
+    /// to the next run.
+    runs: HashMap<String, u64>,
     /// Short per-session deny cooldown to stop prompt spam (`#160` D1 §6).
     deny_cooldowns: HashMap<(String, String, McpCapability), Instant>,
 }
@@ -83,7 +89,15 @@ impl ClientStore {
             if parsed.schema != 1 {
                 return Err(format!("Unsupported MCP clients schema {}", parsed.schema));
             }
-            parsed.clients
+            let mut clients = parsed.clients;
+            // This app never saves these. If the file has one, it was edited, so it gives nothing.
+            for client in &mut clients {
+                for set in client.grants.values_mut() {
+                    set.retain(|cap| !cap.session_only());
+                }
+                client.grants.retain(|_, set| !set.is_empty());
+            }
+            clients
         } else {
             Vec::new()
         };
@@ -92,6 +106,7 @@ impl ClientStore {
                 dir: dir.to_path_buf(),
                 clients,
                 session_grants: HashMap::new(),
+                runs: HashMap::new(),
                 session_denies: HashMap::new(),
                 deny_cooldowns: HashMap::new(),
             }),
@@ -224,8 +239,40 @@ impl ClientStore {
         Ok(())
     }
 
+    /// The "Allow This Session" grants of a client, by Mac.
+    pub fn session_grants(&self, client_id: &str) -> BTreeMap<String, BTreeSet<McpCapability>> {
+        self.inner.lock().map_or_else(
+            |_| BTreeMap::new(),
+            |guard| {
+                guard
+                    .session_grants
+                    .iter()
+                    .filter(|((client, _), caps)| client == client_id && !caps.is_empty())
+                    .map(|((_, vm_id), caps)| (vm_id.clone(), caps.clone()))
+                    .collect()
+            },
+        )
+    }
+
+    /// Withdraw one permission from every client for the rest of this session.
+    pub fn end_session_capability(&self, vm_id: &str, capability: McpCapability) {
+        if let Ok(mut guard) = self.inner.lock() {
+            for ((_, granted_vm), caps) in &mut guard.session_grants {
+                if granted_vm == vm_id {
+                    caps.remove(&capability);
+                }
+            }
+        }
+    }
+
+    pub(super) fn vm_run(&self, vm_id: &str) -> u64 {
+        self.inner.lock().map_or(0, |guard| guard.runs.get(vm_id).copied().unwrap_or(0))
+    }
+
+    /// Call when a run of the Mac ends or it is restarted in place.
     pub fn clear_session_grants_for_vm(&self, vm_id: &str) {
         if let Ok(mut guard) = self.inner.lock() {
+            *guard.runs.entry(vm_id.to_string()).or_default() += 1;
             guard.session_grants.retain(|(_, vid), _| vid != vm_id);
             guard.session_denies.retain(|(_, vid), _| vid != vm_id);
             guard.deny_cooldowns.retain(|(_, vid, _), _| vid != vm_id);
@@ -327,7 +374,7 @@ impl ClientStore {
         capability: McpCapability,
         decision: crate::mcp::consent::ConsentDecision,
     ) -> Result<(), String> {
-        self.record_live_decision(client_id, vm_id, capability, decision, &|| false)
+        self.record_live_decision(client_id, vm_id, capability, decision, self.vm_run(vm_id), &|| false)
     }
 
     pub(super) fn record_live_decision(
@@ -336,6 +383,7 @@ impl ClientStore {
         vm_id: &str,
         capability: McpCapability,
         decision: crate::mcp::consent::ConsentDecision,
+        run: u64,
         disconnected: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         use crate::mcp::consent::ConsentDecision;
@@ -348,9 +396,16 @@ impl ClientStore {
         if disconnected() {
             return Err("client-disconnected".into());
         }
+        // Always Allow is for every run, so it does not matter which one was asked about.
+        if decision != ConsentDecision::AllowAlways && guard.runs.get(vm_id).copied().unwrap_or(0) != run {
+            return Err(RUN_ENDED.into());
+        }
         let key = (client_id.to_string(), vm_id.to_string());
         let cd_key = (client_id.to_string(), vm_id.to_string(), capability);
         match decision {
+            ConsentDecision::AllowAlways if capability.session_only() => {
+                return Err(crate::mcp::consent::session_only_error(capability));
+            }
             ConsentDecision::AllowAlways => {
                 if let Some(client) = guard.clients.iter_mut().find(|c| c.client_id == client_id) {
                     client
@@ -537,6 +592,37 @@ mod tests {
 
         assert!(store.revoke_client(&rec.client_id).unwrap());
         assert!(store.authenticate(&rotated).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_only_permission_is_never_saved_or_loaded() {
+        let dir = std::env::temp_dir().join(format!("ss-mcp-session-only-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = ClientStore::open(&dir).unwrap();
+        let (rec, _) = store.pair_client("Client").unwrap();
+        let allowed = |store: &ClientStore, cap| store.check_grant(&rec.client_id, "mac1", cap);
+        let (read, agent) = (McpCapability::ReadFiles, McpCapability::AgentVerbs);
+
+        // Always Allow for the agent does not cover reading, and reading cannot have its own.
+        store.record_decision(&rec.client_id, "mac1", agent, ConsentDecision::AllowAlways).unwrap();
+        assert_eq!(allowed(&store, read), GrantStatus::PromptRequired);
+        assert!(store.record_decision(&rec.client_id, "mac1", read, ConsentDecision::AllowAlways).is_err());
+        assert_eq!(allowed(&store, read), GrantStatus::PromptRequired);
+
+        store.record_decision(&rec.client_id, "mac1", read, ConsentDecision::AllowSession).unwrap();
+        store.record_decision(&rec.client_id, "mac1", agent, ConsentDecision::AllowAlways).unwrap();
+        assert_eq!(allowed(&store, read), GrantStatus::Allowed);
+        let path = dir.join(CLIENTS_FILE_NAME);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("agent_verbs") && !saved.contains("read_files"), "{saved}");
+        assert_eq!(allowed(&ClientStore::open(&dir).unwrap(), read), GrantStatus::PromptRequired);
+
+        // Written in by hand: ignored, and the client keeps its other grants.
+        fs::write(&path, saved.replace("\"agent_verbs\"", "\"agent_verbs\", \"read_files\"")).unwrap();
+        let edited = ClientStore::open(&dir).unwrap();
+        assert_eq!(allowed(&edited, read), GrantStatus::PromptRequired);
+        assert_eq!(allowed(&edited, agent), GrantStatus::Allowed);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -193,7 +193,7 @@ function renderPackageCheckbox(
 export function renderUpgradeWizardStep(model: UpgradeWizardRenderModel): string {
   const { vm, status, step, selectedPackageIds, stageGuestTools, installError, installResult } = model;
   const groups = upgradeWizardPackageGroups(status.packages);
-  const discVersion = status.guestToolsDiscVersion ?? 16;
+  const discVersion = status.guestToolsDiscVersion ?? 17;
   const shaSnippet = status.catalogSha256 ? status.catalogSha256.slice(0, 16) : null;
   const readMeFallback = [
     "SheepStation OS 9.3 Beta 1 Upgrade Disc",

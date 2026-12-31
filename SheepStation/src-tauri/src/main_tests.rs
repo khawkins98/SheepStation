@@ -8920,10 +8920,12 @@ mod tests {
                 let _ = stderr.read_to_end(&mut buf);
             }));
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            while !pid_file.exists() && std::time::Instant::now() < deadline {
+            // The shell creates the file before it writes the number.
+            let written = || fs::read_to_string(pid_file).is_ok_and(|pid| pid.ends_with('\n'));
+            while !written() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(pid_file.exists(), "descendant pid file was not written");
+            assert!(written(), "descendant pid file was not written");
             let lease = vm::lock_storage(vm_id).unwrap();
             RunningVm {
                 child,

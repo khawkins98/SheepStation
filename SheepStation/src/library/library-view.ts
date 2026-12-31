@@ -271,7 +271,7 @@ export function renderDetailPane(): string {
         .map((pkg) => `<button class="btn btn-secondary btn-sm" data-action="remove-upgrade-package" data-id="${id}" data-package-id="${escapeAttr(pkg.packageId)}">Remove ${escapeHtml(pkg.title)}…</button>`)
         .join("");
       const stagedNote = upgradeStatus.guestToolsStagedOnNextBoot
-        ? `<p class="ss-text-muted" data-guest-tools-staged-note>Guest Tools ${escapeHtml(String(upgradeStatus.guestToolsDiscVersion ?? 16))} will insert on next boot once Finder finishes starting up.</p>`
+        ? `<p class="ss-text-muted" data-guest-tools-staged-note>Guest Tools ${escapeHtml(String(upgradeStatus.guestToolsDiscVersion ?? 17))} will insert on next boot once Finder finishes starting up.</p>`
         : "";
       upgradeCallout = `<div class="setup-callout upgrade-status-callout" role="note" data-os93-upgraded-notice>
         <strong>OS 9.3 Beta 1</strong>

@@ -766,10 +766,11 @@ or run allowlisted Guest Agent actions when you explicitly allow it.
 - **Separate consent prompts:** Each client starts with zero permissions and must ask per Mac and
   per capability: **Observe UI structure** (window titles, menus, controls, process list), **Share
   screen content** (kept separate because screenshots can show open documents), **Control keyboard
-  and mouse**, **Run Guest Agent actions** (`open`, `activate`, `quit`, `list Finder windows`), and
-  **Control Mac lifecycle** (pause, snapshot, restart, shut down). Choose **Deny**, **Deny for This
-  Session**, **Allow This Session**, or **Always Allow**. Host filesystem paths are stripped from
-  MCP replies.
+  and mouse**, **Run Guest Agent actions** (`open`, `activate`, `quit`, `list Finder windows`),
+  **Control Mac lifecycle** (pause, snapshot, restart, shut down), and **Read files in Mac OS 9**
+  (folders and files on the Mac's own disks; needs Guest Tools 17). Choose **Deny**, **Deny for This
+  Session**, **Allow This Session**, or **Always Allow**, which reading files does not offer. Host
+  filesystem paths are stripped from MCP replies, except inside the contents of a file.
 - **Your input always wins:** Active control shows **Remote Control active** in the Library and
   `[Remote Control: <Client>]` in the running Mac's title bar, with a **Stop Control** button.
   Moving the mouse or typing in the Mac window immediately pauses MCP automation.

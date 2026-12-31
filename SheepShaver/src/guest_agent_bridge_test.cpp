@@ -3,18 +3,20 @@
  *
  * Exercises arming, 32-hex nonce chunking, strict VM-aware buffer bounds (positive
  * and negative controls with canary bytes), allowlist/refusal rules, pre-queue rate
- * limits, depth-1 concurrency, all 5 verbs, MacRoman->UTF-8 window names, and
+ * limits, depth-1 concurrency, every verb, requests and replies in parts, cancel, MacRoman->UTF-8 window names, and
  * Restart / Hibernate / snapshot-restore session fences.
  */
 #include "guest_agent_bridge.h"
 #include "vm_guest_buffer.h"
 
 #include <assert.h>
+#include <atomic>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -100,7 +102,8 @@ GuestAgentMemOps make_ops(MockGuestMem *m) {
 }
 
 struct FakeClock {
-	int64_t now_ms = 10000;
+	/* Read by the caller's thread while the test moves it on. */
+	std::atomic<int64_t> now_ms{10000};
 };
 
 int64_t fake_now_ms(void *opaque) {
@@ -608,7 +611,7 @@ void test_restart_hibernate_and_snapshot_restore() {
 	                                      NS_GA_PROTO_MAGIC, 0x2000u, 2048u, 0u,
 	                                      clk.now_ms, &ops, regs) == 1);
 
-	/* 1. Restart / Hibernate resets pending request to stale-session. */
+	/* 1. Restart resets pending request to stale-session. */
 	std::string rst_res;
 	std::thread t_rst([&] {
 		rst_res = ns_guest_agent_rpc_request(
@@ -740,6 +743,815 @@ void test_reply_refreshes_heartbeat_after_long_verb() {
 	assert(res2.find("\"outcome\":\"ok\"") != std::string::npos);
 }
 
+/* What an agent supports comes from D3 of its poll, and an agent that says nothing is one from
+ * Guest Tools 14 or 15. */
+void test_agent_info_and_outdated_agents() {
+	ns_guest_agent_test_reset_all();
+	MockGuestMem mem;
+	const GuestAgentMemOps ops = make_ops(&mem);
+	FakeClock clk;
+	uint32_t regs[4] = {};
+	const std::string poll_cmd = std::string("[SHEEPSTATION-AGENT]poll nonce=") + kNonceA;
+	const uint32_t kStandard = NS_GA_POLL_CAPS | 0x1eu;
+
+	auto poll = [&](uint32_t d3) {
+		clk.now_ms += 20;
+		assert(ns_guest_agent_dispatch_0xfe67(poll_cmd.c_str(), poll_cmd.size(),
+		                                      NS_GA_PROTO_MAGIC, 0x2000u, 2048u, d3,
+		                                      clk.now_ms, &ops, regs) == 1);
+		return regs[0];
+	};
+	auto info = [&] {
+		return ns_guest_agent_rpc_request(R"({"nonce":"i","verb":"agent_info"})",
+		                                  nullptr, nullptr, fake_now_ms, &clk);
+	};
+	auto says = [](const std::string &reply, const char *part) {
+		return reply.find(part) != std::string::npos;
+	};
+	const char *four = R"("verbs":["open","quit","activate","list_finder_windows"]})";
+
+	assert(says(info(), "agent-unarmed"));
+	ns_guest_agent_configure(true, kNonceA);
+	assert(says(info(), R"("outcome":"agent-absent")"));
+
+	/* Old agent: accepted as before, reported as saying nothing about itself. */
+	assert(poll(0u) == NS_GA_RESULT_IDLE);
+	assert(says(info(), R"("reported":false)") && says(info(), four));
+	/* Current agent. A bit from a newer agent is ignored and does not break the poll. */
+	for (uint32_t d3 : {kStandard, kStandard | 0x00c00000u}) {
+		assert(poll(d3) == NS_GA_RESULT_IDLE);
+		assert(says(info(), R"("reported":true)") && says(info(), four));
+	}
+	assert(poll(kStandard | 0x40u) == NS_GA_RESULT_IDLE);
+	assert(says(info(), R"("list_finder_windows","read"])"));
+	assert(poll(kStandard | 0x20u) == NS_GA_RESULT_IDLE);
+	assert(says(info(), R"("list_finder_windows","get_finder_selection"])"));
+	/* The last poll decides, so putting the old agent back shows at once. */
+	assert(poll(0u) == NS_GA_RESULT_IDLE && says(info(), R"("reported":false)"));
+	/* A refused poll changes nothing. */
+	assert(poll(0x44000000u) == NS_GA_RESULT_REJECTED);
+	assert(says(info(), R"("reported":false)"));
+	assert(says(ns_guest_agent_rpc_request(R"({"verb":"agent_info","args":{}})",
+	                                       nullptr, nullptr, fake_now_ms, &clk),
+	            "agent_info takes no args"));
+	/* The worker-pool-busy path answers too. It uses the real clock, so the agent is stale here. */
+	assert(says(ns_guest_agent_rpc_busy(R"({"nonce":"i","verb":"agent_info"})"), R"("nonce":"i")"));
+	assert(!says(ns_guest_agent_rpc_busy(R"({"nonce":"i","verb":"agent_info"})"), "agent-busy"));
+
+	/* More questions than the bucket holds, at one instant, and a real request still gets in. A
+	 * verb missing from the poll that would take it is refused before the guest sees it. */
+	clk.now_ms += 5000;
+	poll(kStandard);
+	for (int i = 0; i < 2 * NS_GA_RPC_BUCKET_CAP; ++i)
+		assert(says(info(), R"("ok":true)"));
+	auto quit_from = [&](uint32_t d3, bool delivered) {
+		auto service = [&] {
+			memset(mem.ram + 0x2000u, 0, 64);
+			assert(poll(d3) == (delivered ? NS_GA_RESULT_OK : NS_GA_RESULT_IDLE));
+			assert((be32(mem.ram + 0x2000u) == NS_GA_REQ_PACKET_MAGIC) == delivered);
+			if (!delivered)
+				return;
+			/* Busy with a request, so it does not poll, but it is not absent. */
+			clk.now_ms += NS_GA_HEARTBEAT_STALE_MS + 1;
+			assert(says(info(), R"("ok":true)"));
+			char reply[128];
+			uint32_t out[4];
+			snprintf(reply, sizeof(reply),
+			         "[SHEEPSTATION-AGENT]reply seq=%u status=ok oserr=0 nonce=%s",
+			         (unsigned)regs[1], kNonceA);
+			ns_guest_agent_dispatch_0xfe67(reply, strlen(reply), NS_GA_PROTO_MAGIC,
+			                               0u, 0u, regs[1], clk.now_ms, &ops, out);
+			assert(out[0] == NS_GA_RESULT_OK);
+		};
+		return ns_guest_agent_rpc_request(
+			R"({"nonce":"q","verb":"quit","args":{"creator":"ttxt"},"timeout_ms":1000})",
+			[](void *ctx) { (*static_cast<decltype(service) *>(ctx))(); return true; },
+			&service, fake_now_ms, &clk);
+	};
+	const std::string outdated = quit_from(NS_GA_POLL_CAPS | 0x1au, false);
+	assert(says(outdated, R"("outcome":"refused")") && says(outdated, "agent-outdated"));
+	assert(says(quit_from(kStandard, true), R"("ok":true)"));
+	assert(says(quit_from(0u, true), R"("ok":true)"));
+
+	/* A restart or a restore may bring another agent, so nothing is remembered. */
+	for (auto forget : {ns_guest_agent_reset_guest_session, ns_guest_agent_on_snapshot_restore}) {
+		assert(poll(kStandard) == NS_GA_RESULT_IDLE && says(info(), R"("ok":true)"));
+		forget();
+		assert(says(info(), "agent-absent") && !says(info(), "verbs"));
+	}
+}
+
+bool has(const std::string &s, const char *part) {
+	return s.find(part) != std::string::npos;
+}
+
+/* A guest that sends whatever a test tells it to, and one host request on its own thread. */
+struct Rig {
+	MockGuestMem mem;
+	GuestAgentMemOps ops;
+	FakeClock clk;
+	std::string nonce = kNonceA;
+	uint32_t caps = NS_GA_POLL_CAPS | 0x1eu | (1u << NS_GA_VERB_TEST_WORK) | (1u << 6);
+	uint32_t regs[4] = {};
+	uint32_t seq = 0;
+	std::string reply;
+	std::thread caller;
+
+	Rig() {
+		ns_guest_agent_test_reset_all();
+		ns_guest_agent_configure(true, kNonceA);
+		ns_guest_agent_test_set_stop_grace_ms(60);
+		memset(mem.ram, 0xaa, sizeof(mem.ram));
+		ops = make_ops(&mem);
+		assert(poll() == NS_GA_RESULT_IDLE);
+	}
+	~Rig() { assert(!caller.joinable()); }
+
+	uint32_t send(const std::string &cmd, uint32_t d1, uint32_t d2, uint32_t d3) {
+		const std::string full = "[SHEEPSTATION-AGENT]" + cmd;
+		assert(ns_guest_agent_dispatch_0xfe67(full.c_str(), full.size(), NS_GA_PROTO_MAGIC,
+		                                      d1, d2, d3, clk.now_ms, &ops, regs) == 1);
+		return regs[0];
+	}
+	uint32_t poll() {
+		clk.now_ms += 20;
+		return send("poll nonce=" + nonce, 0x2000u, 2048u, caps);
+	}
+	uint32_t more(uint32_t off, uint32_t ptr = 0x2000u, uint32_t len = 2048u) {
+		return send("more seq=" + std::to_string(seq) + " off=" + std::to_string(off) +
+		            " nonce=" + nonce, ptr, len, seq);
+	}
+	uint32_t part(uint32_t off, const std::string &bytes) {
+		memcpy(mem.ram + 0x2000u, bytes.data(), bytes.size());
+		return part_at(off, 0x2000u, static_cast<uint32_t>(bytes.size()));
+	}
+	uint32_t part_at(uint32_t off, uint32_t ptr, uint32_t len) {
+		return send("part seq=" + std::to_string(seq) + " off=" + std::to_string(off) +
+		            " nonce=" + nonce, ptr, len, seq);
+	}
+	uint32_t check() {
+		return send("check seq=" + std::to_string(seq) + " nonce=" + nonce, 0, 0, seq);
+	}
+	uint32_t finish(uint32_t total, int oserr = 0) {
+		return send("reply seq=" + std::to_string(seq) + " status=" + (oserr ? "err" : "ok") +
+		            " oserr=" + std::to_string(oserr) + " nonce=" + nonce, 0, total, seq);
+	}
+	std::string rpc(const std::string &json) {
+		return ns_guest_agent_rpc_request(json, nullptr, nullptr, fake_now_ms, &clk);
+	}
+	/* Start a request and return once the guest has taken it. */
+	void start(const std::string &json) {
+		clk.now_ms += 500;
+		assert(poll() == NS_GA_RESULT_IDLE);
+		caller = std::thread([this, json] { reply = rpc(json); });
+		for (int i = 0; i < 1000 && poll() != NS_GA_RESULT_OK; ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		assert(regs[0] == NS_GA_RESULT_OK);
+		seq = regs[1];
+	}
+	void start_work(const char *args = "{}", int timeout_ms = 15000) {
+		start("{\"nonce\":\"w1\",\"verb\":\"test_work\",\"timeout_ms\":" + std::to_string(timeout_ms) +
+		      ",\"args\":" + args + "}");
+	}
+	/* The reply, once the request is over. */
+	const std::string &result() {
+		caller.join();
+		return reply;
+	}
+};
+
+std::string content_of_first_packet(const Rig &rig, uint32_t *total) {
+	const uint8_t *buf = rig.mem.ram + 0x2000u;
+	*total = be32(buf + 16);
+	assert(be16(buf + 14) == rig.regs[2] - 16u);
+	return std::string(reinterpret_cast<const char *>(buf) + 20, rig.regs[2] - 20u);
+}
+
+/* A long request: the guest pulls the rest by offset, as often as it likes, and nothing else. */
+void test_long_request_in_parts() {
+	Rig rig;
+	const std::string text(5000, 'x');
+	rig.start_work(("{\"text\":\"" + text + "END\"}").c_str());
+	uint32_t total = 0;
+	std::string got = content_of_first_packet(rig, &total);
+	assert(total == 8u + 5003u && got.size() == 2028u);
+
+	/* Bad offsets, buffers, numbers and nonces copy nothing and do not end the request. */
+	memset(rig.mem.ram + 0x2000u, 0xaa, 4096);
+	assert(rig.more(total) == NS_GA_RESULT_REJECTED);
+	assert(rig.more(0xffffffffu) == NS_GA_RESULT_REJECTED);
+	assert(rig.more(0, 0x2001u) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.more(0, 0x2900u, 2048) == NS_GA_RESULT_INVALID_BUF); /* crosses a page */
+	assert(rig.more(0, 0x2000u, 2049) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.more(0, 0x2000u, 63) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.more(0, kRomBase) == NS_GA_RESULT_INVALID_BUF);
+	const uint32_t seq = rig.seq;
+	rig.seq = seq + 1;
+	assert(rig.more(0) == NS_GA_RESULT_REJECTED);
+	assert(rig.part(0, "x") == NS_GA_RESULT_REJECTED);
+	assert(rig.check() == NS_GA_RESULT_REJECTED);
+	rig.seq = seq;
+	rig.nonce = kNonceB;
+	assert(rig.more(0) == NS_GA_RESULT_BAD_NONCE);
+	assert(rig.part(0, "x") == NS_GA_RESULT_BAD_NONCE);
+	assert(rig.check() == NS_GA_RESULT_BAD_NONCE);
+	rig.nonce = kNonceA;
+	const std::string tail = std::string(" nonce=") + kNonceA, num = std::to_string(seq);
+	const std::string malformed[] = {
+		"more seq=" + num + tail, "more seq=" + num + " off=-1" + tail,
+		"more seq=" + num + " off=01" + tail, "more seq=" + num + " off=4294967296" + tail,
+		"more seq=" + num + " off=" + tail, "more off=0 seq=" + num + tail,
+		"more seq=" + num + " off=0", "more seq=" + num + " off=0" + tail + "0",
+		"check seq=" + num + " off=0" + tail, "check " + num, "part ", "check", "more seq=",
+	};
+	for (const std::string &cmd : malformed)
+		assert(rig.send(cmd, 0x2000u, 2048u, seq) == NS_GA_RESULT_REJECTED);
+	assert(rig.send("more seq=" + num + " off=0" + tail, 0x2000u, 2048u, seq + 1) == NS_GA_RESULT_REJECTED);
+	for (size_t i = 1; i < 4096; ++i)
+		assert(rig.mem.ram[0x2000u + i] == 0xaa); /* byte 0 is the test's own part */
+
+	/* Asking twice gives the same bytes. The last piece is short and writes no further. */
+	for (int twice = 0; twice < 2; ++twice) {
+		assert(rig.more(2028, 0x2000u, 64) == NS_GA_RESULT_OK && rig.regs[1] == 2028u && rig.regs[2] == 64u);
+		assert(rig.mem.ram[0x2000u + 64] == 0xaa);
+	}
+	while (got.size() < total) {
+		memset(rig.mem.ram + 0x2000u, 0xaa, 2048);
+		assert(rig.more(static_cast<uint32_t>(got.size())) == NS_GA_RESULT_OK);
+		got.append(reinterpret_cast<const char *>(rig.mem.ram) + 0x2000u, rig.regs[2]);
+	}
+	assert(rig.regs[2] < 2048u && rig.mem.ram[0x2000u + rig.regs[2]] == 0xaa);
+	assert(got.size() == total && got.substr(8) == text + "END");
+	assert(rig.finish(0) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"ok\":true"));
+	assert(has(rig.reply, "\"started\":true,\"stopped\":true"));
+}
+
+/* A long reply: whole and in order, or the caller gets nothing of it. */
+void test_long_reply_in_parts() {
+	for (size_t size : { 0u, 1u, 2047u, 2048u, 2049u, 65536u }) {
+		Rig rig;
+		rig.start_work();
+		const std::string bytes(size, 'q');
+		for (size_t off = 0; off < size; off += 2048)
+			assert(rig.part(static_cast<uint32_t>(off), bytes.substr(off, 2048)) == NS_GA_RESULT_OK);
+		assert(rig.finish(static_cast<uint32_t>(size)) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), ("\"text\":\"" + bytes + "\"").c_str()));
+	}
+
+	struct Bad { const char *detail; void (*act)(Rig &); };
+	const Bad bad[] = {
+		{ "reply-out-of-order", [](Rig &r) { r.part(1, "secret"); } },
+		{ "reply-out-of-order", [](Rig &r) { r.part(0, "secret"); r.part(0, "secret"); } },
+		{ "reply-out-of-order", [](Rig &r) { r.part(0, "secret"); r.part(5, "secret"); } },
+		{ "reply-out-of-order", [](Rig &r) { r.part(0, "secret"); r.part(7, "secret"); } },
+		{ "reply-out-of-order", [](Rig &r) { r.part(0xffffffffu, "secret"); } },
+		{ "reply-length-mismatch", [](Rig &r) { r.part(0, "secret"); r.finish(5); } },
+		{ "reply-length-mismatch", [](Rig &r) { r.part(0, "secret"); r.finish(0); } },
+		{ "reply-length-mismatch", [](Rig &r) { r.finish(0xffffffffu); } },
+		{ "reply-too-long", [](Rig &r) {
+			const std::string full(2048, 's');
+			uint32_t off = 0;
+			while (r.part(off, full) == NS_GA_RESULT_OK)
+				off += 2048;
+			assert(off <= NS_GA_MAX_LONG_REPLY && off + 2048 > NS_GA_MAX_LONG_REPLY);
+		} },
+	};
+	for (const Bad &c : bad) {
+		Rig rig;
+		rig.start_work();
+		c.act(rig);
+		assert(rig.regs[0] == NS_GA_RESULT_REJECTED);
+		assert(has(rig.result(), "\"outcome\":\"refused\"") && has(rig.reply, c.detail));
+		assert(has(rig.reply, "\"result\":null") && !has(rig.reply, "secret"));
+	}
+
+	/* A bad buffer or a zero length adds nothing, and an error reply drops the parts. */
+	Rig rig;
+	rig.start_work();
+	assert(rig.part(0, "secret") == NS_GA_RESULT_OK);
+	assert(rig.part_at(6, 0x2000u, 0) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.part_at(6, 0x2000u, 2049) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.part_at(6, 0x2f00u, 2048) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.part_at(6, 0xfffffff0u, 32) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.part_at(6, kKd1Base, 32) == NS_GA_RESULT_INVALID_BUF);
+	assert(rig.finish(0, -43) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"os_err\":-43,\"result\":null") && !has(rig.reply, "secret"));
+	/* The next request starts with an empty reply. */
+	rig.start_work();
+	assert(rig.part(0, "new") == NS_GA_RESULT_OK && rig.finish(3) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"text\":\"new\""));
+}
+
+/* The old verbs have no parts, and parts need a request that is running. */
+void test_parts_need_a_long_request() {
+	Rig rig;
+	rig.seq = 1;
+	assert(rig.more(0) == NS_GA_RESULT_REJECTED);
+	assert(rig.part(0, "x") == NS_GA_RESULT_REJECTED);
+	assert(rig.check() == NS_GA_RESULT_REJECTED);
+	rig.start("{\"nonce\":\"l1\",\"verb\":\"activate\",\"args\":{\"creator\":\"ttxt\"}}");
+	assert(rig.more(0) == NS_GA_RESULT_REJECTED);
+	assert(rig.part(0, "x") == NS_GA_RESULT_REJECTED);
+	assert(rig.check() == NS_GA_RESULT_REJECTED);
+	assert(rig.finish(0) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"ok\":true"));
+	/* Guessing the number of a request the guest has not taken yet does not help. */
+	rig.clk.now_ms += 500;
+	rig.poll();
+	rig.caller = std::thread([&] { rig.reply = rig.rpc("{\"nonce\":\"g1\",\"verb\":\"test_work\",\"timeout_ms\":300}"); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	rig.seq += 1;
+	assert(rig.more(0) == NS_GA_RESULT_REJECTED);
+	assert(rig.part(0, "x") == NS_GA_RESULT_REJECTED);
+	assert(rig.finish(0) == NS_GA_RESULT_REJECTED);
+	assert(has(rig.result(), "\"started\":false"));
+
+	/* A test verb never reaches an agent that does not have it. */
+	rig.caps = NS_GA_POLL_CAPS | 0x1eu;
+	rig.clk.now_ms += 500;
+	std::string refused;
+	std::atomic<bool> done(false);
+	std::thread t([&] { refused = rig.rpc("{\"verb\":\"test_work\"}"); done = true; });
+	while (!done) {
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	t.join();
+	assert(has(refused, "agent-outdated") && has(refused, "\"started\":false,\"stopped\":true"));
+}
+
+void test_check_deadline_and_heartbeat() {
+	Rig rig;
+	rig.start_work("{}", 9000);
+	assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] > 0 && rig.regs[1] <= 9000u);
+	const uint32_t left = rig.regs[1];
+	rig.clk.now_ms += 5500; /* longer than a heartbeat */
+	assert(rig.check() == NS_GA_RESULT_OK && rig.regs[1] == left - 5500u);
+	assert(has(rig.rpc("{\"verb\":\"agent_info\"}"), "\"ok\":true"));
+	assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-busy\""));
+	rig.clk.now_ms += left - 5500;
+	assert(rig.check() == NS_GA_RESULT_STOP);
+	assert(rig.more(0) == NS_GA_RESULT_STOP);
+	assert(rig.part(0, "x") == NS_GA_RESULT_STOP);
+	assert(rig.finish(0, NS_GA_ERR_STOPPED) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"outcome\":\"timeout\"") && has(rig.reply, "\"started\":true,\"stopped\":true"));
+
+	/* The host waits a little past the limit, so the guest's own word gets here. */
+	ns_guest_agent_test_set_stop_grace_ms(5000);
+	rig.start_work("{}", 100);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	rig.clk.now_ms += 200;
+	assert(rig.check() == NS_GA_RESULT_STOP);
+	assert(rig.finish(0, NS_GA_ERR_STOPPED) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "stopped at the time limit") && has(rig.reply, "\"stopped\":true"));
+	ns_guest_agent_test_set_stop_grace_ms(60);
+
+	/* -128 without being told to stop is only an error. */
+	rig.start_work();
+	assert(rig.finish(0, NS_GA_ERR_STOPPED) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"outcome\":\"guest-error\""));
+
+	/* Never taken: nothing ran, and the slot is free. */
+	rig.clk.now_ms += 500;
+	rig.poll();
+	const std::string late = rig.rpc("{\"verb\":\"test_work\",\"timeout_ms\":100}");
+	assert(has(late, "\"outcome\":\"timeout\"") && has(late, "\"started\":false,\"stopped\":true"));
+	assert(rig.poll() == NS_GA_RESULT_IDLE);
+}
+
+void test_cancel() {
+	const char *cancel = "{\"nonce\":\"c1\",\"verb\":\"cancel\",\"args\":{\"request\":\"w1\"}}";
+	const char *other = "{\"nonce\":\"c1\",\"verb\":\"cancel\",\"args\":{\"request\":\"w2\"}}";
+	{
+		/* Before the guest took it: over at once, and the guest never sees it. */
+		Rig rig;
+		assert(has(rig.rpc(cancel), "\"found\":false"));
+		rig.caller = std::thread([&] { rig.reply = rig.rpc("{\"nonce\":\"w1\",\"verb\":\"test_work\"}"); });
+		while (!has(rig.rpc(cancel), "\"found\":true"))
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":false,\"stopped\":true"));
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+	}
+	{
+		/* During the work. The cancel names its request, needs no token and works when all the
+		 * engine's agent workers are taken. */
+		Rig rig;
+		rig.start_work();
+		for (int i = 0; i < 20; ++i)
+			assert(has(rig.rpc(other), "\"found\":false"));
+		assert(rig.check() == NS_GA_RESULT_OK);
+		assert(has(ns_guest_agent_rpc_busy(cancel), "\"found\":true"));
+		assert(rig.check() == NS_GA_RESULT_STOP);
+		assert(rig.finish(0, NS_GA_ERR_STOPPED) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":true,\"stopped\":true"));
+		/* The next request is not cancelled by the last one's cancel. */
+		rig.start_work();
+		assert(rig.check() == NS_GA_RESULT_OK);
+		assert(rig.finish(0) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+	}
+	{
+		/* Finished just before: the permission may be gone, so the contents are not passed on. */
+		Rig rig;
+		rig.start_work();
+		assert(rig.part(0, "secret") == NS_GA_RESULT_OK);
+		assert(has(rig.rpc(cancel), "\"found\":true"));
+		assert(rig.finish(6) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"outcome\":\"cancelled\"") && !has(rig.reply, "secret"));
+	}
+	{
+		/* No answer: over after the grace, not at the deadline 15 s away, and busy until the agent
+		 * polls, even once it counts as absent. */
+		Rig rig;
+		rig.start_work();
+		const auto began = std::chrono::steady_clock::now();
+		assert(has(rig.rpc(cancel), "\"found\":true"));
+		rig.result();
+		assert(std::chrono::steady_clock::now() - began < std::chrono::seconds(5));
+		assert(has(rig.reply, "\"outcome\":\"cancelled\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		rig.clk.now_ms += 500;
+		assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-busy\""));
+		rig.clk.now_ms += 6000;
+		assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-busy\""));
+		assert(rig.check() == NS_GA_RESULT_REJECTED);
+		assert(rig.finish(0) == NS_GA_RESULT_REJECTED);
+		ns_guest_agent_reset_guest_session(); /* a restart ends it too */
+		assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-absent\""));
+		rig.start_work();
+		assert(rig.finish(0) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+	}
+	{
+		/* An old verb cannot be stopped; its slot too stays taken after a timeout. */
+		Rig rig;
+		rig.start("{\"nonce\":\"w1\",\"verb\":\"activate\",\"timeout_ms\":100,\"args\":{\"creator\":\"ttxt\"}}");
+		assert(has(rig.rpc(cancel), "\"found\":false"));
+		assert(has(rig.result(), "\"outcome\":\"timeout\"") && has(rig.reply, "\"started\":true,\"stopped\":false"));
+		rig.clk.now_ms += 500;
+		assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-busy\""));
+	}
+	const char *bad[] = {
+		"{\"verb\":\"cancel\"}", "{\"verb\":\"cancel\",\"args\":{}}",
+		"{\"verb\":\"cancel\",\"args\":{\"request\":\"\"}}",
+		"{\"verb\":\"cancel\",\"args\":{\"request\":\"w1\",\"name\":\"x\"}}",
+		"{\"verb\":\"activate\",\"args\":{\"name\":\"x\",\"request\":\"w1\"}}",
+	};
+	for (const char *json : bad) {
+		Rig rig;
+		assert(has(rig.rpc(json), "\"outcome\":\"refused\""));
+	}
+}
+
+/* An agent that never comes back from a request, or does so late. */
+void test_lost_agent() {
+	const char *info = "{\"verb\":\"agent_info\"}", *list = "{\"verb\":\"list_finder_windows\"}";
+	const char *lost = "stopped responding during an earlier request";
+	for (const char *verb : { "test_work", "list_finder_windows" }) {
+		Rig rig;
+		auto agree = [&](const char *expected) {
+			const std::string a = rig.rpc(info), b = rig.rpc(list);
+			assert(has(b, expected) && has(b, "\"ok\":false"));
+			/* Busy means there, and anything else is the same answer. */
+			assert(has(a, has(b, "\"outcome\":\"agent-busy\"") ? "\"ok\":true" : expected));
+		};
+		rig.start(std::string("{\"nonce\":\"w1\",\"verb\":\"") + verb + "\",\"timeout_ms\":100}");
+		rig.clk.now_ms += 14000; /* silent, but the request is still running */
+		assert(has(rig.rpc(info), "\"ok\":true"));
+		assert(has(rig.result(), "\"started\":true,\"stopped\":false"));
+		agree("\"outcome\":\"agent-busy\"");
+		rig.clk.now_ms += NS_GA_LOST_MS;
+		agree("\"outcome\":\"agent-busy\"");
+		rig.clk.now_ms += 1000;
+		agree(lost);
+		agree("\"outcome\":\"agent-absent\"");
+		rig.clk.now_ms += 3600000;
+		agree(lost);
+		/* A late reply counts for nothing but shows it is there. A poll makes it free again. */
+		rig.finish(0);
+		assert(rig.regs[0] == NS_GA_RESULT_REJECTED);
+		agree("\"outcome\":\"agent-busy\"");
+		rig.clk.now_ms += NS_GA_LOST_MS + 1000;
+		agree(lost);
+		assert(rig.poll() == NS_GA_RESULT_IDLE);
+		assert(has(rig.rpc(info), "\"ok\":true"));
+		rig.start_work();
+		assert(rig.finish(0) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"ok\":true"));
+	}
+	{
+		/* It ignores the stop but goes on asking, so it is not lost, however long it takes. */
+		Rig rig;
+		rig.start_work("{}", 100);
+		rig.result();
+		for (int i = 0; i < 10; ++i) {
+			rig.clk.now_ms += 10000;
+			assert(rig.check() == NS_GA_RESULT_REJECTED);
+			assert(has(rig.rpc(list), "\"outcome\":\"agent-busy\"") && has(rig.rpc(info), "\"ok\":true"));
+		}
+	}
+	{
+		/* After a restore only a poll says that there is an agent, and which. */
+		Rig rig;
+		rig.start_work();
+		ns_guest_agent_on_snapshot_restore();
+		assert(has(rig.result(), "\"stopped\":false"));
+		assert(rig.check() == NS_GA_RESULT_REJECTED);
+		assert(has(rig.rpc(list), "\"outcome\":\"agent-absent\"") && has(rig.rpc(info), "\"outcome\":\"agent-absent\""));
+	}
+}
+
+/* The host writes to the guest's page for more, and only reads it for part. */
+void test_parts_ask_for_the_right_access() {
+	Rig rig;
+	rig.mem.paged_vm = rig.mem.high_va_mapped = true;
+	rig.ops = make_ops(&rig.mem);
+	const uint32_t page = rig.mem.high_va_addr;
+	rig.start_work(("{\"text\":\"" + std::string(3000, 'x') + "\"}").c_str());
+	rig.mem.high_va_writable = true;
+	assert(rig.more(2028, page) == NS_GA_RESULT_OK);
+	rig.mem.high_va_writable = false;
+	assert(rig.more(2028, page) == NS_GA_RESULT_INVALID_BUF);
+	memcpy(rig.mem.ram + rig.mem.high_va_ram_off, "hello", 5);
+	assert(rig.part_at(0, page, 5) == NS_GA_RESULT_OK);
+	assert(rig.finish(5) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"text\":\"hello\""));
+}
+
+/* The engine log gets nothing of a request or reply, good or bad. */
+void test_contents_stay_out_of_the_log() {
+	FILE *log = tmpfile();
+	assert(log);
+	fflush(stderr);
+	const int saved = dup(2);
+	assert(saved >= 0 && dup2(fileno(log), 2) == 2);
+	{
+		Rig rig;
+		rig.start_work("{\"text\":\"SeCrEt\"}");
+		rig.part(0, "SeCrEt");
+		rig.finish(6);
+		rig.result();
+		rig.start_work("{\"text\":\"SeCrEt\"}");
+		rig.part(3, "SeCrEt");
+		rig.result();
+		rig.clk.now_ms += 500;
+		rig.poll();
+		rig.rpc("{\"verb\":\"test_work\",\"args\":{\"text\":\"SeCrEt\\u0000\"}}");
+		rig.send("part seq=SeCrEt", 0, 0, 0);
+		ns_guest_agent_rpc_busy("{\"verb\":\"test_work\",\"args\":{\"text\":\"SeCrEt\"}}");
+	}
+	fflush(stderr);
+	dup2(saved, 2);
+	close(saved);
+	rewind(log);
+	char line[4096];
+	const size_t n = fread(line, 1, sizeof(line) - 1, log);
+	fclose(log);
+	line[n] = 0;
+	assert(!strstr(line, "SeCrEt") && !strstr(line, "53654372"));
+}
+
+/* Restart, snapshot save and restore, and a restarted agent, each in the middle of a reply. */
+void test_session_changes_during_parts() {
+	enum { Restart, Save, Restore, AgentRestart };
+	for (int what : { Restart, Save, Restore, AgentRestart }) {
+		Rig rig;
+		rig.start_work();
+		assert(rig.part(0, "secret") == NS_GA_RESULT_OK);
+		if (what == Restart) {
+			ns_guest_agent_reset_guest_session();
+		} else if (what == Save) {
+			ns_guest_agent_prepare_snapshot_quiesce();
+		} else if (what == Restore) {
+			ns_guest_agent_configure(true, kNonceB);
+			ns_guest_agent_on_snapshot_restore();
+		} else {
+			assert(rig.poll() == NS_GA_RESULT_IDLE);
+		}
+		/* Only a restart or a restore makes another session of the Mac. */
+		assert(has(rig.result(), what == Restart || what == Restore ? "\"outcome\":\"stale-session\""
+		                                                            : "\"outcome\":\"interrupted\""));
+		assert(!has(rig.reply, "secret"));
+		const bool over = what == Restart || what == AgentRestart;
+		assert(has(rig.reply, over ? "\"started\":true,\"stopped\":true" : "\"started\":true,\"stopped\":false"));
+
+		/* The old work goes on in the guest, and nothing it sends counts any more. */
+		const uint32_t stop = what == Restore ? NS_GA_RESULT_BAD_NONCE : NS_GA_RESULT_REJECTED;
+		assert(rig.check() == stop && rig.more(0) == stop && rig.part(6, "secret") == stop);
+		assert(rig.finish(12) == stop);
+		if (what == Save)
+			assert(has(rig.rpc("{\"verb\":\"list_finder_windows\"}"), "\"outcome\":\"agent-busy\""));
+		if (what == Restore)
+			rig.nonce = kNonceB;
+		rig.start_work();
+		assert(rig.part(0, "new") == NS_GA_RESULT_OK && rig.finish(3) == NS_GA_RESULT_OK);
+		assert(has(rig.result(), "\"text\":\"new\""));
+	}
+}
+
+/* Line breaks and tabs only in the text field, as CR in the guest and LF outside. */
+void test_line_breaks_only_in_text() {
+	Rig rig;
+	rig.start_work("{\"text\":\"a\\nb\\r\\nc\\rd\\te\\u000a\\n\\u00e9\"}");
+	uint32_t total = 0;
+	assert(content_of_first_packet(rig, &total).substr(8) == "a\rb\rc\rd\te\r\r\x8e");
+	assert(rig.part(0, "a\rb\r\nc\nd\te\x8e") == NS_GA_RESULT_OK && rig.finish(11) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"text\":\"a\\nb\\nc\\nd\\te\xc3\xa9\""));
+	/* Anything else that is not text comes back as bytes. */
+	rig.start_work();
+	assert(rig.part(0, std::string("a\0b", 3)) == NS_GA_RESULT_OK && rig.finish(3) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"data_base64\":\"YQBi\""));
+
+	const char *bad[] = {
+		"{\"verb\":\"test_work\",\"args\":{\"text\":\"a\\u0000\"}}",
+		"{\"verb\":\"test_work\",\"args\":{\"text\":\"a\\u001b\"}}",
+		"{\"verb\":\"test_work\",\"args\":{\"text\":\"a\\b\"}}",
+		"{\"verb\":\"test_work\",\"args\":{\"text\":\"a\nb\"}}",
+		"{\"verb\":\"test_work\",\"args\":{\"text\":\"\xe6\xbc\xa2\"}}",
+		"{\"verb\":\"test_work\",\"args\":{\"name\":\"a\"}}",
+		"{\"verb\":\"activate\",\"args\":{\"name\":\"a\",\"text\":\"b\"}}",
+		"{\"verb\":\"activate\",\"args\":{\"name\":\"a\\nb\"}}",
+		"{\"verb\":\"activate\",\"args\":{\"name\":\"a\\u000db\"}}",
+		"{\"verb\":\"activate\",\"args\":{\"name\":\"a\\tb\"}}",
+		"{\"verb\":\"open\",\"args\":{\"kind\":\"doc\",\"hfs_path\":\"HD:a\\nb\"}}",
+	};
+	for (const char *json : bad) {
+		rig.clk.now_ms += 600;
+		rig.poll();
+		assert(has(rig.rpc(json), "\"outcome\":\"refused\""));
+	}
+	rig.clk.now_ms += 600;
+	rig.poll();
+	assert(has(rig.rpc("{\"verb\":\"test_work\",\"args\":{\"text\":\"" + std::string(65537, 'x') + "\"}}"),
+	           "invalid or oversized text"));
+}
+
+std::string read_header(uint8_t kind, uint32_t size_a, uint32_t size_b, uint32_t date = 0) {
+	uint8_t h[24] = { kind, 0, 0, 0, 'T', 'E', 'X', 'T', 't', 't', 'x', 't' };
+	write_be32_raw(h + 12, size_a);
+	write_be32_raw(h + 16, size_b);
+	write_be32_raw(h + 20, date);
+	return std::string(reinterpret_cast<char *>(h), sizeof(h));
+}
+
+std::string read_entry(uint8_t kind, const std::string &name) {
+	uint8_t e[22] = { kind, static_cast<uint8_t>(name.size()), 'A', 'P', 'P', 'L', 0, 0, 0, 1 };
+	write_be32_raw(e + 10, 5u);
+	write_be32_raw(e + 14, 6u);
+	return std::string(reinterpret_cast<char *>(e), sizeof(e)) + name;
+}
+
+std::string answer_read(const char *args, const std::string &bytes) {
+	Rig rig;
+	rig.start(std::string("{\"nonce\":\"r1\",\"verb\":\"read\",\"args\":") + args + "}");
+	uint32_t off = 0;
+	while (off < bytes.size()) {
+		const std::string piece = bytes.substr(off, 2048);
+		assert(rig.part(off, piece) == NS_GA_RESULT_OK);
+		off += static_cast<uint32_t>(piece.size());
+	}
+	rig.finish(off);
+	return rig.result();
+}
+
+void test_read_request() {
+	Rig rig;
+	rig.start("{\"nonce\":\"r1\",\"verb\":\"read\",\"args\":{\"path\":\"HD:Caf\xc3\xa9\",\"fork\":\"resource\","
+	          "\"offset\":70000,\"limit\":65536}}");
+	assert(rig.regs[3] == ((6u << 16) | 1u));
+	uint32_t total = 0;
+	const std::string got = content_of_first_packet(rig, &total);
+	assert(total == got.size());
+	assert(got == std::string("\x00\x01\x11\x70\x00\x01\x00\x00\x07HD:Caf\x8e", 16));
+	assert(rig.finish(0, -43) == NS_GA_RESULT_OK);
+	assert(has(rig.result(), "\"os_err\":-43"));
+
+	const std::string long_path = "HD:" + std::string(253, 'x');
+	const std::string bad[] = {
+		"{}", "{\"path\":\"\"}", "{\"path\":\"NoDisk\"}", "{\"path\":\":Partial\"}", "{\"path\":\"/etc/passwd\"}",
+		"{\"path\":\"/a:b\"}", "{\"path\":\"HD:a\\nb\"}", "{\"path\":\"HD:\\u0000\"}", "{\"path\":\"HD:\xe6\xbc\xa2\"}",
+		"{\"path\":\"" + long_path + "\"}", "{\"path\":\"HD:\",\"fork\":\"both\"}",
+		"{\"path\":\"HD:\",\"encoding\":\"text\"}", "{\"path\":\"HD:\",\"encoding\":\"base64\",\"encoding\":\"base64\"}",
+		"{\"path\":\"HD:\",\"offset\":-1}", "{\"path\":\"HD:\",\"offset\":2147483648}",
+		"{\"path\":\"HD:\",\"limit\":0}", "{\"path\":\"HD:\",\"limit\":65537}",
+		"{\"path\":\"HD:\",\"name\":\"x\"}", "{\"path\":\"HD:\",\"text\":\"x\"}", "{\"path\":\"HD:\",\"path\":\"HD:\"}",
+	};
+	for (const std::string &args : bad) {
+		rig.clk.now_ms += 600;
+		rig.poll();
+		assert(has(rig.rpc("{\"verb\":\"read\",\"args\":" + args + "}"), "\"outcome\":\"refused\""));
+	}
+	rig.clk.now_ms += 600;
+	rig.poll();
+	assert(has(rig.rpc("{\"verb\":\"activate\",\"args\":{\"name\":\"x\",\"path\":\"HD:\"}}"), "\"outcome\":\"refused\""));
+}
+
+void test_read_file_reply() {
+	/* 3869987445 is 2026-08-19 12:30:45 in Mac OS time. */
+	std::string r = answer_read("{\"path\":\"HD:a\"}", read_header(2, 3, 9, 3869987445u) + "a\r\x8e");
+	assert(has(r, "\"result\":{\"kind\":\"file\",\"alias\":false,\"type\":\"TEXT\",\"creator\":\"ttxt\","
+	              "\"data_size\":3,\"resource_size\":9,\"modified\":\"2026-08-19T12:30:45\",\"total\":3,"
+	              "\"next_offset\":null,\"eof\":true,\"text\":\"a\\n\xc3\xa9\"}"));
+	/* Dates at the ends of the range and on a leap day. */
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 0)), "\"1904-01-01T00:00:00\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 0xffffffffu)), "\"2040-02-06T06:28:15\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 3034627199u)), "\"2000-02-28T23:59:59\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 0, 0, 3034627200u)), "\"2000-02-29T00:00:00\""));
+
+	/* A page in the middle, a short last one, one past the end, and the resource fork as bytes. */
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":10,\"limit\":4}", read_header(2, 20, 0) + "wxyz");
+	assert(has(r, "\"total\":20,\"next_offset\":14,\"eof\":false,\"text\":\"wxyz\""));
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":18,\"limit\":4}", read_header(2, 20, 0) + "yz");
+	assert(has(r, "\"next_offset\":null,\"eof\":true,\"text\":\"yz\""));
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":30}", read_header(2, 20, 0));
+	assert(has(r, "\"next_offset\":null,\"eof\":true,\"text\":\"\""));
+	r = answer_read("{\"path\":\"HD:a\",\"fork\":\"resource\",\"limit\":2}", read_header(2, 20, 3) + "ab");
+	assert(has(r, "\"total\":3,\"next_offset\":2,\"eof\":false,\"data_base64\":\"YWI=\""));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 1, 0) + "\x01"), "\"data_base64\":\"AQ==\""));
+	/* Text as bytes if the client asks, so that it gets the CR. The next request is on its own. */
+	r = answer_read("{\"path\":\"HD:a\",\"encoding\":\"base64\"}", read_header(2, 3, 0) + "a\rb");
+	assert(has(r, "\"eof\":true,\"data_base64\":\"YQ1i\"}"));
+	assert(has(answer_read("{\"path\":\"HD:a\"}", read_header(2, 3, 0) + "a\rb"), "\"text\":\"a\\nb\""));
+	std::string odd = read_header(2, 0, 0);
+	odd[1] = 1;
+	odd[4] = 0x01;
+	r = answer_read("{\"path\":\"HD:a\"}", odd);
+	assert(has(r, "\"alias\":true,\"type\":\"0x01455854\",\"creator\":\"ttxt\""));
+	const std::string page(65536, 'p');
+	/* No offset that the next request could not use. */
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":2147483647,\"limit\":1}", read_header(2, 0x80000010u, 0) + "x");
+	assert(has(r, "\"next_offset\":null,\"eof\":false,\"truncated\":\"too-large-to-page\""));
+	r = answer_read("{\"path\":\"HD:a\",\"offset\":2147483646,\"limit\":1}", read_header(2, 0x80000010u, 0) + "x");
+	assert(has(r, "\"next_offset\":2147483647,\"eof\":false,\"text\""));
+	assert(has(answer_read("{\"path\":\"HD:a\",\"limit\":65536}", read_header(2, 65537, 0) + page), page.c_str()));
+
+	/* Sizes that do not add up, and headers that are not ours. */
+	std::string flag = read_header(2, 1, 0) + "s", zero = flag;
+	flag[1] = 2;
+	zero[3] = 1;
+	const std::string bad[] = {
+		"", "s", read_header(2, 1, 0).substr(0, 23), read_header(0, 1, 0) + "s", read_header(3, 1, 0) + "s", flag, zero,
+		read_header(2, 6, 0) + "secre", read_header(2, 5, 0) + "secret", read_header(2, 0, 6) + "secret",
+		read_header(2, 0xffffffffu, 0) + "secret",
+	};
+	for (const std::string &bytes : bad) {
+		r = answer_read("{\"path\":\"HD:a\"}", bytes);
+		assert(has(r, "\"outcome\":\"refused\"") && has(r, "\"result\":null") && has(r, "invalid read reply"));
+	}
+	r = answer_read("{\"path\":\"HD:a\",\"limit\":4}", read_header(2, 6, 0) + "secret");
+	assert(has(r, "invalid read reply"));
+}
+
+void test_read_folder_reply() {
+	const std::string three = read_entry(0, "Caf\x8e") + read_entry(1, "Sub") + read_entry(2, "Icon\r");
+	std::string r = answer_read("{\"path\":\"HD:\"}", read_header(1, 3, 0) + three);
+	assert(has(r, "\"result\":{\"kind\":\"folder\",\"modified\":\"1904-01-01T00:00:00\",\"total\":3,"
+	              "\"next_offset\":null,\"eof\":true,\"entries\":[{\"name\":\"Caf\xc3\xa9\",\"kind\":\"file\","
+	              "\"type\":\"APPL\",\"creator\":\"0x00000001\",\"data_size\":5,\"resource_size\":6,"));
+	assert(has(r, "{\"name\":\"Sub\",\"kind\":\"folder\",\"modified\"") && has(r, "{\"name\":\"Icon\\r\",\"kind\":\"alias\""));
+	r = answer_read("{\"path\":\"HD:\",\"limit\":3}", read_header(1, 9, 0) + three);
+	assert(has(r, "\"total\":9,\"next_offset\":3,\"eof\":false"));
+	/* The folder shrank: the page is short, so it is the last, or a client would ask for ever. */
+	r = answer_read("{\"path\":\"HD:\",\"offset\":5,\"limit\":4}", read_header(1, 9, 0) + three);
+	assert(has(r, "\"next_offset\":null,\"eof\":true"));
+	r = answer_read("{\"path\":\"HD:\"}", read_header(1, 9, 0));
+	assert(has(r, "\"next_offset\":null,\"eof\":true,\"entries\":[]"));
+	std::string many;
+	for (int i = 0; i < 200; ++i)
+		many += read_entry(0, std::string(31, 'n'));
+	assert(has(answer_read("{\"path\":\"HD:\"}", read_header(1, 201, 0) + many), "\"next_offset\":200,\"eof\":false"));
+
+	/* The File Manager cannot count past item 32,767. */
+	struct { int offset; uint32_t total; const char *page; } far_pages[] = {
+		{ 32763, 32767, "\"next_offset\":32766,\"eof\":false,\"entries\"" },
+		{ 32764, 32767, "\"next_offset\":null,\"eof\":true,\"entries\"" },
+		{ 32764, 32768, "\"next_offset\":null,\"eof\":false,\"truncated\":\"too-large-to-page\"" },
+	};
+	for (const auto &f : far_pages) {
+		r = answer_read(("{\"path\":\"HD:\",\"limit\":" + std::string(f.total == 32768 ? "4" : "3") + ",\"offset\":" +
+		                 std::to_string(f.offset) + "}").c_str(), read_header(1, f.total, 0) + three);
+		assert(has(r, f.page));
+	}
+	r = answer_read("{\"path\":\"HD:\",\"offset\":40000}", read_header(1, 50000, 0));
+	assert(has(r, "\"eof\":false,\"truncated\":\"too-large-to-page\""));
+	r = answer_read("{\"path\":\"HD:\",\"offset\":40000}", read_header(1, 3, 0));
+	assert(has(r, "\"next_offset\":null,\"eof\":true"));
+
+	std::string long_name = read_entry(0, "x");
+	long_name[1] = 64;
+	const std::string bad[] = {
+		three.substr(0, three.size() - 1), three + "x", read_entry(3, "x"), read_entry(0, ""),
+		long_name + std::string(63, 'x'), read_entry(0, "x").substr(0, 21), many + read_entry(0, "x"),
+	};
+	for (const std::string &bytes : bad) {
+		r = answer_read("{\"path\":\"HD:\"}", read_header(1, 300, 0) + bytes);
+		assert(has(r, "invalid read reply") && has(r, "\"result\":null"));
+	}
+	assert(has(answer_read("{\"path\":\"HD:\"}", read_header(3, 0, 0)), "invalid read reply"));
+	assert(has(answer_read("{\"path\":\"HD:\",\"limit\":2}", read_header(1, 3, 0) + three), "invalid read reply"));
+}
+
 } // namespace
 
 int main() {
@@ -749,6 +1561,20 @@ int main() {
 	test_verbs_roundtrip_canaries_and_errors();
 	test_restart_hibernate_and_snapshot_restore();
 	test_reply_refreshes_heartbeat_after_long_verb();
+	test_agent_info_and_outdated_agents();
+	test_long_request_in_parts();
+	test_long_reply_in_parts();
+	test_parts_need_a_long_request();
+	test_check_deadline_and_heartbeat();
+	test_cancel();
+	test_lost_agent();
+	test_parts_ask_for_the_right_access();
+	test_contents_stay_out_of_the_log();
+	test_session_changes_during_parts();
+	test_line_breaks_only_in_text();
+	test_read_request();
+	test_read_file_reply();
+	test_read_folder_reply();
 	printf("guest_agent_bridge_test: ALL PASS\n");
 	return 0;
 }

@@ -3118,6 +3118,7 @@ version = "1.0.0"
 dependencies = [
  "cc",
  "dirs",
+ "icu_normalizer",
  "libc",
  "md-5",
  "plist",

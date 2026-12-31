@@ -271,10 +271,12 @@ def _shortcut_combo(cmd_key: str) -> str:
 
 
 def _is_unique_shortcut(menu_bar: uidump.MenuBar, shortcut: str) -> bool:
-    """Return True iff ``shortcut`` matches at most one enabled item in ``menu_bar``.
+    """Return True iff ``shortcut`` matches at most one item in ``menu_bar``.
 
     Bare ``Cmd-<key>`` dispatches case-insensitively across the live ``MenuBar``
-    and collides when two enabled items share the same letter. Does not model
+    and collides when two items share the same letter. An item marked disabled
+    counts too: many applications correct the marks when the key arrives, so
+    Save As... could run a Save that looked disabled. Does not model
     modifier-qualified shortcuts (Option/Shift) or unlisted dynamic items.
     """
     target = shortcut.lower()
@@ -283,8 +285,6 @@ def _is_unique_shortcut(menu_bar: uidump.MenuBar, shortcut: str) -> bool:
         if not candidate_menu.enabled:
             continue
         for candidate in candidate_menu.items:
-            if not candidate.enabled:
-                continue
             cand_key = _valid_shortcut(candidate)
             if cand_key is not None and cand_key.lower() == target:
                 hits += 1

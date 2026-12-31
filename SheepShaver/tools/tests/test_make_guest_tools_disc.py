@@ -223,7 +223,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 16)
+        self.assertEqual(MANIFEST["disc_version"], 17)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -743,6 +743,32 @@ class Build(unittest.TestCase):
                          "--artifact", f"guest-system-report={changed}", "--bundle-dir", str(bundle)])
         self.assertFalse(bundle.exists())
 
+    def test_a_test_build_of_the_agent_never_gets_on_a_disc(self):
+        marker = gt.TEST_BUILD_MARKER.decode()
+        source = (gt.LAUNCHER_NOTICE.parent / "sheepstation_agent.c").read_text()
+        guarded = source[source.index("#ifdef NS_GUEST_AGENT_TEST_VERB\n/*"):]
+        self.assertIn(marker, guarded[:guarded.index("#endif")])
+        self.assertEqual(source.count(marker), 1)
+
+        for key in gt.known_artifacts(MANIFEST):
+            name = gt.ARTIFACT_FILENAMES[key]
+            data = bytearray(macbinary())
+            data[1:2 + len(name) - 4] = bytes([len(name) - 4]) + name[:-4].encode()
+            (self.tmp / name).write_bytes(data)
+        agent = self.tmp / "SheepStationAgent.bin"
+        agent.write_bytes(agent.read_bytes().replace(bytes(64), marker.encode().ljust(64, b"\0"), 1))
+        bundle, disc = self.tmp / "bundle", self.tmp / "dev.img"
+        for args in (["--release-bundle", "--artifact-dir", str(self.tmp), "--bundle-dir", str(bundle)],
+                     ["--out", str(disc), "--without-ca", "--artifact-dir", str(self.tmp)],
+                     ["--out", str(disc), "--without-ca", "--without-launcher",
+                      "--artifact", f"sheepstation-agent={agent}"]):
+            with self.assertRaisesRegex(SystemExit, "sheepstation-agent is a test build"):
+                gt.main(args)
+        with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", self.tmp), \
+                self.assertRaisesRegex(SystemExit, "sheepstation-agent is a test build"):
+            gt.main(["--print-fork-pins"])
+        self.assertFalse(bundle.exists() or disc.exists())
+
     def test_release_refuses_a_cached_launcher_dir_that_does_not_match_the_lock(self):
         """Forks pass throughout: only the guest apps lock can tell these directories apart."""
         for key in gt.known_artifacts(MANIFEST):
@@ -916,7 +942,7 @@ class Build(unittest.TestCase):
             "get-classic-software": 2,
             "sheepstation-settings": 1,
             "sheepstation-dock": 2,
-            "guest-agent": 2,
+            "guest-agent": 3,
             "pointer": 1,
             "webcam": 2,
         })

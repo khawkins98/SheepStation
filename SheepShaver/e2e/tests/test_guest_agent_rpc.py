@@ -206,7 +206,7 @@ def test_guest_agent_rpc_verbs_roundtrip_over_socketpair():
         t.join(timeout=2.0)
 
 
-@pytest.mark.parametrize("outcome", ["agent-absent", "agent-busy", "timeout", "refused", "stale-session"])
+@pytest.mark.parametrize("outcome", ["agent-absent", "agent-busy", "timeout", "refused", "stale-session", "interrupted"])
 def test_guest_agent_structured_negative_outcomes_preserve_cooperative_trust(outcome):
     raw = json.dumps({
         "ok": False,

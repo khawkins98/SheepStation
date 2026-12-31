@@ -21,6 +21,7 @@ use sheepstation_core::mcp::tools::{
     JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
 };
 use sheepstation_core::mcp::McpRuntime;
+use sheepstation_core::nvram_ownership::{self, TransitionLease, CONTEXT_DIGEST};
 use sheepstation_core::rpc_client::{ConsoleEvent, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::env;
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
 use std::process::{self, Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,8 +42,31 @@ struct HeadlessBackend {
     session_id: u64,
     epoch: AtomicU64,
     frame_tracker: RpcFrameTracker,
-    child: Option<LaunchGroup>,
+    child: Mutex<Option<LaunchGroup>>,
     observing: AtomicBool,
+    /// Tests only: how long a stand-in for `agent_read` works in the guest.
+    slow_reads_ms: Option<u32>,
+}
+
+/// A real read is over in milliseconds, too fast to interrupt. This sends the test build's
+/// `test_work` in its place, which takes as long as asked. All else is the same: permission checks,
+/// nonce, cancel, engine and agent. The result is never passed on, as it is no file.
+fn slow_stand_in(request: &GuestAgentRequest, work_ms: u32) -> GuestAgentRequest {
+    GuestAgentRequest {
+        verb: "test_work".into(),
+        args: Some(json!({ "work_ms": work_ms })),
+        ..request.clone()
+    }
+}
+
+/// What the user does, by the contents of the file given with `--user-input-file`.
+fn act_as_user(rt: &McpRuntime, vm_id: &str, action: &str) {
+    match action.trim() {
+        "pause" => rt.pause_vm_control(vm_id),
+        "stop" => drop(rt.stop_vm_control(vm_id)),
+        "resume" => drop(rt.resume_vm_control(vm_id)),
+        _ => rt.on_user_input(vm_id, Some("User input simulated")),
+    }
 }
 
 // Only --launch creates an owned group. Keep its leader unreaped until
@@ -71,6 +95,16 @@ impl Drop for LaunchGroup {
     }
 }
 
+/// Ends the launched group when `run` returns. A detached thread, such as a cancel that the engine
+/// has not answered, may still hold the backend then, and the process exits without dropping it.
+struct EndsChild(Arc<HeadlessBackend>);
+
+impl Drop for EndsChild {
+    fn drop(&mut self) {
+        drop(self.0.child.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+}
+
 impl HeadlessBackend {
     fn require_observer(&self) -> Result<(), ToolError> {
         if self.observing.load(Ordering::Acquire) {
@@ -89,7 +123,8 @@ struct InputObserver {
 
 impl InputObserver {
     /// `simulate`: creating this file has the same effect as the engine reporting physical input,
-    /// so a test can interrupt MCP without touching the host's mouse. It is removed when seen.
+    /// so a test can interrupt MCP without touching the host's mouse. It is removed when seen. With
+    /// `pause`, `stop` or `resume` in it, it acts as that button.
     fn start(
         runtime: Arc<McpRuntime>,
         backend: Arc<HeadlessBackend>,
@@ -106,8 +141,12 @@ impl InputObserver {
                         rpc.set_read_timeout(Some(Duration::from_millis(200)));
                         backend.observing.store(true, Ordering::Release);
                         while !stopping.load(Ordering::Acquire) {
-                            if simulate.as_ref().is_some_and(|f| std::fs::remove_file(f).is_ok()) {
-                                rt.on_user_input(&backend.vm_id, Some("User input simulated"));
+                            let action = simulate.as_ref().and_then(|f| {
+                                let action = std::fs::read_to_string(f).ok()?;
+                                std::fs::remove_file(f).ok().map(|()| action)
+                            });
+                            if let Some(action) = action {
+                                act_as_user(&rt, &backend.vm_id, &action);
                             }
                             match rpc.read_event_or_timeout() {
                                 Ok(Some(ConsoleEvent::UserInputObserved { .. })) => {
@@ -149,7 +188,7 @@ impl McpBackend for HeadlessBackend {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params(format!("Unknown Mac '{vm_id}'")));
         }
-        let running = self.child.as_ref().is_none_or(LaunchGroup::alive)
+        let running = self.child.lock().unwrap().as_ref().is_none_or(LaunchGroup::alive)
             && (self.vm_dir.join("rpc_socket").exists() || self.vm_dir.join("rpc.sock").exists());
         Ok(MacSummary {
             vm_id: self.vm_id.clone(),
@@ -333,7 +372,13 @@ impl McpBackend for HeadlessBackend {
             )
             .with_agent_outcome("refused", None));
         }
-        agent_request_for_dir(&self.vm_dir, request)
+        match self.slow_reads_ms {
+            // Raw, as the reply to a read is.
+            Some(ms) if request.verb == "read" => connect_vm_rpc(&self.vm_dir)?
+                .guest_agent_request(&slow_stand_in(request, ms))
+                .map_err(|e| ToolError::stale("stale-session", format!("{e:?}"))),
+            _ => agent_request_for_dir(&self.vm_dir, request),
+        }
     }
 
     fn sync_chrome_indicator(&self, _vm_id: &str) {}
@@ -386,8 +431,12 @@ fn print_usage() {
            --mcp-dir <dir>         MCP state/audit dir (default: /tmp/ss-mcp-headless-<pid>)\n\
            --launch <exe>          Optional child executable spawned with NS_CONSOLE_OWNER_PID=<self>\n\
            --launch-arg <arg>      Repeatable argument passed to --launch child\n\
+           --nvram-bundle <dir>    Create a private NVRAM device in this empty directory and add its\n\
+                                   engine arguments after the --launch-arg ones\n\
            --arm-agent             Pass NS_GUEST_AGENT_ARM=1 and fresh 32-hex nonce to --launch child\n\
-           --user-input-file <path> Creating this file acts as physical user input (tests)\n\
+           --user-input-file <path> Creating this file acts as physical user input, or as the\n\
+         \x20                        button named in it: pause, stop or resume (tests)\n\
+           --slow-reads <ms>       agent_read runs the test agent's test_work this long instead (tests)\n\
            --socket                Listen on <mcp-dir>/mcp.sock instead of stdio JSON-RPC\n\
            --allow-all             Pre-grant all v1 capabilities for headless CI session\n"
     );
@@ -402,6 +451,8 @@ fn run() -> Result<(), String> {
     let mut launch_args: Vec<String> = Vec::new();
     let mut arm_agent = false;
     let mut user_input_file: Option<PathBuf> = None;
+    let mut slow_reads_ms: Option<u32> = None;
+    let mut nvram_bundle: Option<PathBuf> = None;
     let mut socket_mode = false;
     let mut allow_all = false;
 
@@ -453,6 +504,14 @@ fn run() -> Result<(), String> {
                     .ok_or_else(|| "--user-input-file requires a path".to_string())?;
                 user_input_file = Some(PathBuf::from(v));
             }
+            "--slow-reads" => {
+                let ms = args.next().and_then(|v| v.parse().ok());
+                slow_reads_ms = Some(ms.ok_or_else(|| "--slow-reads requires milliseconds".to_string())?);
+            }
+            "--nvram-bundle" => {
+                let v = args.next().ok_or_else(|| "--nvram-bundle requires a path".to_string())?;
+                nvram_bundle = Some(PathBuf::from(v));
+            }
             "--socket" => socket_mode = true,
             "--allow-all" => allow_all = true,
             other => return Err(format!("Unknown argument: {other}")),
@@ -465,6 +524,11 @@ fn run() -> Result<(), String> {
         PathBuf::from(format!("/tmp/ss-mcp-headless-{}", process::id()))
     });
 
+    if nvram_bundle.is_some() && launch_exe.is_none() {
+        return Err("--nvram-bundle needs --launch".into());
+    }
+    // Declared before the child, so that it is let go only after the engine has ended.
+    let mut _nvram_lease = None;
     let mut child = None;
     let mut guest_agent_armed = env::var("NS_GUEST_AGENT_ARM").is_ok_and(|v| v == "1")
         && env::var("NS_GUEST_AGENT_NONCE").is_ok_and(|n| is_valid_guest_agent_nonce(&n));
@@ -473,6 +537,9 @@ fn run() -> Result<(), String> {
             build_launch_command(&exe, &launch_args, &vm_dir, arm_agent)?;
         if armed_by_launch {
             guest_agent_armed = true;
+        }
+        if let Some(bundle) = &nvram_bundle {
+            _nvram_lease = Some(add_nvram(&mut cmd, bundle)?);
         }
         let spawned = cmd
             .spawn()
@@ -497,9 +564,11 @@ fn run() -> Result<(), String> {
         session_id: u64::from(process::id()),
         epoch: AtomicU64::new(1),
         frame_tracker: RpcFrameTracker::default(),
-        child,
+        child: Mutex::new(child),
         observing: AtomicBool::new(false),
+        slow_reads_ms,
     });
+    let _ends_child = EndsChild(backend.clone());
     runtime.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
 
     let (client_rec, token) = runtime.clients.pair_client("mcp-headless")?;
@@ -677,6 +746,20 @@ fn build_launch_command(
     }
     Ok((cmd, armed))
 }
+
+/// Give the launch a new NVRAM device of its own, as SheepStation does for a new Mac. The caller
+/// keeps the lease for as long as the engine runs.
+fn add_nvram(cmd: &mut Command, bundle: &Path) -> Result<TransitionLease, String> {
+    let fail = |e: io::Error| format!("--nvram-bundle: {e}");
+    let lease = TransitionLease::acquire(bundle).map_err(fail)?;
+    let device = lease.begin_new_device(bundle, CONTEXT_DIGEST).map_err(fail)?.identity.id;
+    let native = nvram_ownership::admit_launch(bundle, Some(device.as_str()))?
+        .ok_or("--nvram-bundle: no device was admitted")?;
+    let fd = lease.inherit_for_command(cmd).map_err(fail)?;
+    cmd.args(native.engine_args(fd));
+    Ok(lease)
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("mcp-headless: {err}");
@@ -691,6 +774,49 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn a_slow_stand_in_keeps_the_nonce_and_time_limit() {
+        let read = GuestAgentRequest { nonce: Some("n".into()), ..GuestAgentRequest::read("HD:", false, 0, None, false) }
+            .with_timeout_ms(9);
+        let slow = slow_stand_in(&read, 700);
+        assert_eq!((slow.verb.as_str(), slow.args), ("test_work", Some(json!({ "work_ms": 700 }))));
+        assert_eq!((slow.nonce, slow.timeout_ms), (Some("n".into()), Some(9)));
+    }
+
+    #[test]
+    fn the_input_file_can_press_the_users_buttons() {
+        let dir = PathBuf::from(format!("/tmp/ss-act-{}", process::id()));
+        let rt = McpRuntime::open(&dir).unwrap();
+        for (action, manual) in [("pause\n", true), ("resume", false), ("stop", true), ("resume", false)] {
+            act_as_user(&rt, "vm", action);
+            assert_eq!(rt.control.status_for_vm("vm").is_some_and(|s| s.manually_paused), manual, "{action}");
+        }
+        act_as_user(&rt, "vm", "");
+        assert!(rt.control.is_paused_by_user("vm"));
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_child_ends_even_if_a_thread_still_holds_the_backend() {
+        let (mut cmd, _) = build_launch_command(
+            "/bin/sleep", &["30".into()], Path::new("/tmp"), false,
+        ).unwrap();
+        let group = LaunchGroup(cmd.spawn().unwrap());
+        let pid = group.0.id() as libc::pid_t;
+        let backend = Arc::new(HeadlessBackend {
+            vm_id: "vm".into(), vm_name: "Mac".into(), vm_dir: "/tmp".into(),
+            guest_agent_armed: false, session_id: 1, epoch: AtomicU64::new(1),
+            frame_tracker: RpcFrameTracker::default(), child: Mutex::new(Some(group)),
+            observing: AtomicBool::new(false), slow_reads_ms: None,
+        });
+        let ends = EndsChild(backend.clone());
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+        drop(ends);
+        assert_eq!(unsafe { libc::getpgid(pid) }, -1);
+        drop(backend);
+    }
+
+    #[test]
     fn launch_group_owns_and_reaps_only_its_child() {
         let (mut cmd, _) = build_launch_command(
             "/bin/sleep", &["30".into()], Path::new("/tmp"), false,
@@ -701,6 +827,29 @@ mod tests {
         assert_eq!(unsafe { libc::getpgid(pid) }, pid);
         drop(group);
         assert_eq!(unsafe { libc::getpgid(pid) }, -1);
+    }
+
+    #[test]
+    fn a_private_nvram_device_reaches_the_launched_command() {
+        let dir = env::temp_dir().join(format!("mcp-headless-nvram-{}", process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let bundle = std::fs::canonicalize(&dir).unwrap();
+        // The last argument is the descriptor of the lease, which must be open in the child.
+        let script = r#"for fd; do :; done; : <&"$fd" || exit 1; printf '%s\n' "$0" "$@""#;
+        let (mut cmd, _) = build_launch_command(
+            "/bin/bash", &["-c".into(), script.into(), "name".into()], &bundle, false,
+        ).unwrap();
+        let lease = add_nvram(&mut cmd, &bundle).unwrap();
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let args: Vec<_> = text.lines().collect();
+        assert_eq!([args[0], args[1]], ["name", "--nvram-id"], "{args:?}");
+        let store = args.iter().position(|a| *a == "--nvram-store-dir").unwrap();
+        assert!(Path::new(args[store + 1]).starts_with(&bundle), "{args:?}");
+        assert_eq!(args[args.len() - 2], "--nvram-transition-fd");
+        drop(lease);
+        std::fs::remove_dir_all(bundle).unwrap();
     }
 
     #[test]
@@ -721,8 +870,8 @@ mod tests {
         let backend = Arc::new(HeadlessBackend {
             vm_id: "vm".into(), vm_name: "Mac".into(), vm_dir: dir.clone(),
             guest_agent_armed: false, session_id: 1, epoch: AtomicU64::new(1),
-            frame_tracker: RpcFrameTracker::default(), child: None,
-            observing: AtomicBool::new(false),
+            frame_tracker: RpcFrameTracker::default(), child: Mutex::new(None),
+            observing: AtomicBool::new(false), slow_reads_ms: None,
         });
         assert!(backend.require_observer().is_err());
         let observer = InputObserver::start(runtime.clone(), backend.clone(), None);

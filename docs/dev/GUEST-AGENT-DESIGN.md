@@ -2,7 +2,8 @@
 
 > **Status** The original four-verb design (#158) is implemented (#159).
 > The [selection experiment](FINDER-SELECTION-SPIKE.md) adds an optional
-> diagnostic extension (#289). Standard Guest Tools retain four verbs.
+> diagnostic extension (#289). Standard Guest Tools do not have it.
+> [Guest files and AppleScript](GUEST-FILES-AND-SCRIPTS-DESIGN.md) (#353) extends it, in stages.
 > **Parent epic:** `#154` (guest-driving API) under `#98`.
 > **Product target:** Universal Mac OS 9.2.2 with `v02.28` ROM on Coherent Memory (`NS_M18_XLATE=1`).
 
@@ -41,11 +42,12 @@ The guest agent constructs a 68k Mixed Mode stub identical in calling convention
   - `D0`: Protocol magic/version `0x47410100` (`'GA'`, version `1`, `0x00`) for `poll` and `reply` calls (ignored/unused on `nonce` queries, which only read `D0..D3` outputs).
   - `D1`: `guest_buf_ptr` (`uint32_t`, guest logical address of the agent's request/reply buffer). On `reply` with no payload (e.g. `open`, `quit`, `activate`, or error replies), the agent MUST pass `D1 = 0, D2 = 0` so the host skips `VMGB_ACCESS_READ` buffer validation completely.
   - `D2`: `guest_buf_max_len` (`uint32_t`, byte capacity on `poll` in `[64, 2048]`; on `reply`, exact payload length in `[0, 2048]`).
-  - `D3`: `0` on ordinary `poll`, `0x53454c31` for selection-capable polls, `request_seq` (`uint32_t`) on `reply`.
+  - `D3`: on `poll`, what the agent supports (see [Capability report](#capability-report-353)); `request_seq` (`uint32_t`) on `reply`.
 - Command Pascal string forms (all <= 255 bytes):
   - `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"` (zero guest RAM writes; returns up to 12 ASCII hex chars per part of the 32-char `NS_GUEST_AGENT_NONCE` in `D1..D3` when `NS_GUEST_AGENT_ARM=1`, else `0`).
   - `"[SHEEPSTATION-AGENT]poll nonce=<32-hex>"`
   - `"[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<32-hex>"`
+  - `more`, `part` and `check`: see [Requests and replies in parts](#requests-and-replies-in-parts-353)
 
 #### Exact `D0..D3` Output Register Contract
 
@@ -60,6 +62,7 @@ Numeric status constants (`NS_GA_RESULT_*` returned in `D0`):
 | `NS_GA_RESULT_RATE_LIMITED` | `4` | Guest polled faster than `10 ms` or over-rate reply; zero guest RAM written (`D1=D2=D3=0`). |
 | `NS_GA_RESULT_INVALID_BUF` | `5` | Invalid `(ptr, max_len)` or VM/bounds/span check failed; zero guest RAM written (`D1=D2=D3=0`). |
 | `NS_GA_RESULT_REJECTED` | `6` | Malformed Pascal string, unknown subcommand, or stale/unmatched `reply` `seq` (`D1=D2=D3=0`). |
+| `NS_GA_RESULT_STOP` | `7` | On `more`, `part` and `check`: the request was cancelled or its time is up. |
 
 For `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"`:
 - When `NS_GUEST_AGENT_ARM=1` and `part` is `0`, `1`, or `2`: `D0 = 0x47410000u | (part << 8) | chunk_len` (`chunk_len` is `12` for parts `0` and `1`, `8` for part `2` of the 32-hex nonce), and `D1..D3` hold 4 big-endian ASCII bytes per register (matching `ns_testbench_pack_nonce_regs()` in `testbench_bridge.h:69-84`, zero-padded in `D3` for `part=2`).
@@ -164,7 +167,7 @@ If maintainer review or future policy rejects **all** host writes to guest RAM o
   - When restored later (possibly in a new host PID with a **new** 32-hex `NS_GUEST_AGENT_NONCE`), the agent cannot keep a stale pre-snapshot nonce hardcoded forever, yet an unarmed session must never reveal a nonce:
     1. **Chunked nonce resync (`[SHEEPSTATION-AGENT]nonce part=<0|1|2>`):** Because `ns_testbench_pack_nonce_regs()` (`SheepShaver/src/include/testbench_bridge.h:29, 70-84`) enforces `NS_TB_NONCE_REG_MAX_LEN = 12u` and zeroes `out_regs[0..3]` for `len > 12`, the full 128-bit (`32`-hex) `NS_GUEST_AGENT_NONCE` is read across 3 zero-RAM register calls (`part=0` bytes `0..11`, `part=1` bytes `12..23`, `part=2` bytes `24..31`). On startup, and whenever a `poll` returns `NS_GA_RESULT_BAD_NONCE (3)` after a snapshot restore, the agent queries `part=0..2`; if `NS_GUEST_AGENT_ARM != 1`, all three calls return `0` (`refused`) without revealing anything.
     2. **Epoch / sequence fencing across snapshot restore:** Host bridge tracks a monotonic `host_epoch` (random 32-bit epoch generated at host process start and bumped on `ss_vm_snapshot_restore_status` completion) and `request_seq` starting from a fresh counter. Any guest `reply` whose `seq` does not match the currently active `in_flight_seq` (for example, a pre-snapshot `reply` arriving right after restore) is discarded cleanly as `NS_GA_RESULT_REJECTED (6)` without completing any new request.
-    3. **In-flight RPC during snapshot save:** Before `ss_vm_snapshot_save()` quiesces the guest, any pending agent RPC is either drained or cancelled with `stale-session` / `timeout` so no pre-snapshot RPC blocks indefinitely across save/restore.
+    3. **In-flight RPC during snapshot save:** Before `ss_vm_snapshot_save()` quiesces the guest, any pending agent RPC is either drained or ended with `interrupted` / `timeout` so no pre-snapshot RPC blocks indefinitely across save/restore.
 
 ---
 
@@ -230,25 +233,122 @@ The host-side agent bridge is **default OFF** at both compile-time configuration
 
 ## 5. Verb Allowlist v1
 
-Only four verbs exist in v1. Unknown verbs, extra/unknown JSON fields, embedded NULs, or oversized arguments are rejected fail-closed (`refused`) on **both** the host bridge (before queueing to the guest) and inside the guest agent (before invoking any Toolbox/Apple Event API).
+v1 has the first four verbs below. #353 adds `read`. Unknown verbs, extra/unknown JSON fields, embedded NULs, or oversized arguments are rejected fail-closed (`refused`) on **both** the host bridge (before queueing to the guest) and inside the guest agent (before invoking any Toolbox/Apple Event API).
 
 | Verb | Allowed arguments | Allowed targets | Explicit refusals |
 |---|---|---|---|
-| `open` | `{ "kind": "app", "name"?: string, "creator"?: 4-char OSType }` OR `{ "kind": "doc", "hfs_path": string, "app_name"?: string, "app_creator"?: 4-char OSType }` | **App:** launch/open an `'APPL'` resolved via Desktop DB / catalog search (`gt_find_app`) or `Startup HD:Applications (Mac OS 9):...` (`LaunchApplication`). **Doc:** open an existing HFS file path (`FSMakeFSSpec`, length <= 255, must contain `:` and no `\0`) in Finder (`open_doc_explicit_timeout` brings the Finder to the front before the request, not after, so that the app it starts ends up in front; the Finder also stays there if it reports an error) or a specified app (`gt_open_document_in_app` in `guest_tools_common.h:296-339`). | Refuses host filesystem paths (anything starting with `/`), raw Apple Event descriptors, arbitrary scripts/applescript, `'INIT'`/`'cdev'`/`'DRVR'` raw execution, or paths > 255 bytes. |
+| `open` | `{ "kind": "app", "name"?: string, "creator"?: 4-char OSType }` OR `{ "kind": "doc", "hfs_path": string, "app_name"?: string, "app_creator"?: 4-char OSType }` | **App:** launch/open an `'APPL'` resolved via Desktop DB / catalog search or `Startup HD:Applications (Mac OS 9):...` (`LaunchApplication`). **Doc:** open an existing HFS file path (`FSMakeFSSpec`, length <= 255, must contain `:` and no `\0`) in Finder (`open_doc_explicit_timeout` brings the Finder to the front before the request, not after, so that the app it starts ends up in front; the Finder also stays there if it reports an error) or a specified app (`gt_open_document_in_app` in `guest_tools_common.h:296-339`). | Refuses host filesystem paths (anything starting with `/`), raw Apple Event descriptors, arbitrary scripts/applescript, `'INIT'`/`'cdev'`/`'DRVR'` raw execution, or paths > 255 bytes. |
 | `quit` | `{ "name"?: string, "creator"?: 4-char OSType }` (at least one required) | Running non-system user application (`ProcessSerialNumber` matched via `GetNextProcess` / `GetProcessInformation`), sent standard `kCoreEventClass / kAEQuitApplication` (`'aevt'`/`'quit'`) via `AESend` with `kAEWaitReply` and an explicit `120`-tick (`2 s`) bounded timeout (never `kAEDefaultTimeout`). | **Refuses** quitting Finder (`'MACS'`), refusing `kCurrentProcess` (the agent itself), refusing `'System'` / kernel pseudo-processes, refusing `processModeOnlyBackground` system daemons (except explicit user background apps if not protected), and refusing force-kill (`ExitToShell` on another process). If a dirty-document "Save changes?" modal sheet/dialog blocks quit beyond `120` ticks, `AESend` returns `errAETimeout` (`-1712`), surfaced cleanly as `guest-error(-1712)`; callers should inspect `UI_SNAPSHOT` for modal dialogs. |
 | `activate` | `{ "name"?: string, "creator"?: 4-char OSType }` | Any running visible process (`GetNextProcess` / `GetProcessInformation`) brought to front via `SetFrontProcess(&psn)`. (`'MACS'` Finder IS allowed for `activate`.) | Refuses background-only (`modeOnlyBackground`) processes that have no foreground UI, and refuses non-running targets (`guest-error(-600)` / `procNotFound`). |
 | `list Finder windows` | `{}` (empty object, max_windows capped at `32`) | Queries **Finder (`'MACS'`)** via standard Apple Event Core Suite (`kAECoreSuite / kAEGetData` for `cWindow` properties: `pName`, `pIndex`, `pBounds`, `pVisible`, or target folder `FSSpec` name) with `kAEWaitReply` and an explicit `120`-tick (`2 s`) timeout (never `kAEDefaultTimeout`). Returns bounded array (<= 32 windows, title <= 127 UTF-8 bytes) with zero host paths. | Refuses querying non-Finder applications, refuses reading file contents, refuses AppleScript `do script`, and refuses unbounded lists (truncates cleanly at 32 with `"truncated": true`). |
+| `read` (#353) | `{ "path": string, "fork"?: "data" \| "resource", "offset"?: int, "limit"?: int }` | A folder or file on a local HFS or HFS Plus disk, System Folder included. See [Reading folders and files](#reading-folders-and-files-353). | Refuses Shared Folders, file servers and other formats by file system, whatever the disk is called (-123). Never follows an alias. |
 
 **Mandatory `AESend` timeout rule (`AppleEvents.h`):** Never pass `kAEDefaultTimeout` (`-1`) on any `AESend` call. In Classic Mac OS 9 `AppleEvents.h`, `kAEDefaultTimeout` is 60 seconds (`3600` ticks), not ~2 s, which would wedge the single-threaded agent for a full minute whenever a target app shows a modal dialog (such as an unsaved-document "Save changes?" sheet during `quit`). Every `AESend` call MUST pass an explicit tick count of **`120` ticks (`2 s`)**. On `quit` (`kAEQuitApplication`), using `kAEWaitReply` with `120` ticks guarantees dirty-document modal sheets return `guest-error(-1712)` (`errAETimeout`) cleanly instead of hanging, directing callers to inspect `UI_SNAPSHOT` for modal dialogs (and confirm process exit via `processes:"census-v1"`).
 
-**Explicitly excluded from v1:** `list processes` (owned by `#157` Process Manager census), `do script` / AppleScript compilation, raw `AESend` passthrough, file read/write/copy/delete, Shutdown/Restart verbs (handled by host lifecycle / `OP_POWEROFF` / MCP lifecycle tools).
+**Explicitly excluded from v1:** `list processes` (owned by `#157` Process Manager census), `do script` / AppleScript compilation, raw `AESend` passthrough, file read/write/copy/delete, Shutdown/Restart verbs (handled by host lifecycle / `OP_POWEROFF` / MCP lifecycle tools). #353 has since added reading. Writing, copying and deleting files stay excluded, and so does AppleScript until its own stage ships.
 
 ---
 
+### Capability report (#353)
+
+With each poll the agent says which verbs it has, in `D3`:
+
+| `D3` on `poll` | Agent | Verbs |
+|---|---|---|
+| `0` | Guest Tools 14 to 16 | `1` to `4`, assumed |
+| `0x53454c31` (`SEL1`) | Finder selection builds before #353 | `1` to `5`, assumed |
+| `0x43000000` plus bits 1 to 23 | Guest Tools 17 | verb `n` if bit `n` is set. The standard agent sends `0x4300005e` |
+
+- **An old agent** keeps working. The engine never sends it a verb it does not have, because the
+  answer would be `paramErr` (-50), which the Finder also returns for other reasons. The caller gets
+  `refused` with `agent-outdated`, and MCP turns that into "Update Guest Tools". The check uses the
+  poll that would take the request, not an earlier one.
+- **A new agent on an old engine:** RC4 rejects this `D3` before it touches the buffer or mailbox. The
+  agent then polls again at once with `D3 = 0`.
+- **A newer agent on this engine:** unknown bits are ignored.
+- **Asking:** the verb `agent_info` returns `{"reported": bool, "verbs": [...]}` from the last poll.
+  The engine answers it, so nothing reaches the guest and it takes no rate-limit token. MCP shows it
+  in `get_vm_status` with `include: ["guest_agent"]`.
+
+This is the agent's own word, like its replies. It is never a gate verdict.
+
+Seen in a live Mac OS 9.2.2 guest on 2026-12-30: `get_vm_status` said `absent`, then `outdated` with the
+RC4 agent, whose four verbs still worked, then `current` after **Setup Agent > Update**. The new agent
+under a released RC4 app has not been tried; only RC4's engine source was tested, offline.
+
+### Requests and replies in parts (#353)
+
+Verbs `1` to `5` fit in one buffer each way. Later verbs can send and return more, and can be stopped.
+Having the capability bit of such a verb means the agent also knows these calls.
+
+- **Request.** `poll` delivers the usual packet. Its body starts with the total length of the content
+  (`uint32_t`), then the first bytes of it. The agent fetches the rest with
+  `more seq=<u32> off=<u32> nonce=<32-hex>` and its buffer; the engine copies what fits and answers with
+  `D1` = offset, `D2` = length. Asking twice is harmless.
+- **Reply.** `part seq=<u32> off=<u32> nonce=<32-hex>` hands over the next `D2` bytes of the buffer, in
+  order. The final `reply` has `D1 = 0` and repeats the total length in `D2`. Until then the caller sees
+  nothing. A gap, an overlap, a repeat, more than 65,600 bytes or a different total ends the request with
+  `refused`, and an error `reply` drops the parts.
+- **`check seq=<u32> nonce=<32-hex>`** asks whether to go on, at least every 250 ms during long work.
+  `D1` is the time left in ms.
+- **Stop.** Any answer other than `NS_GA_RESULT_OK` to these calls means stop: cancelled, out of time, a
+  new session after a restart or snapshot restore, or a request that is no longer active. The agent then
+  replies with -128 (`userCanceledErr`).
+- **Cancel.** The host verb `cancel` with `args.request`, the nonce of the request to stop, goes over a
+  second connection. The engine answers it, without a rate-limit token and also while all its agent
+  workers are busy. `found: false` means that request is not waiting or running, perhaps not yet.
+- **Time limit.** The engine alone keeps the time. After the limit or a cancel it waits 3 s
+  (`NS_GA_STOP_GRACE_MS`) for the agent to confirm that it stopped.
+- **`started` and `stopped`** are in every answer. `started: false` means the guest never took the request.
+  `stopped: false` means it may still be running. Then, also for verbs `1` to `5`, new requests get
+  `agent-busy` until the agent polls: it runs one request at a time, so a poll proves the old one is over.
+- **A lost agent.** If nothing is heard from the agent for 15 s after that (`NS_GA_LOST_MS`), the answer
+  becomes `agent-absent`, saying that it stopped responding and how to start it again. New requests stay
+  refused. `agent_info` gives the same answer at every moment. `more`, `part`, `check` and a late
+  reply count as signs of life.
+- **`interrupted`** means the request ended early but the Mac session goes on: the agent polled without
+  replying, or the Mac was being saved or hibernated. `stale-session` is only for a restart or a restore.
+- **Text.** Only the field `text` may hold tabs and line breaks. LF and CRLF become CR in the guest, and CR
+  and CRLF become LF on the way out. A character Mac Roman lacks is refused.
+
+`test_work` (verb `23`) waits and returns text or a pattern, to test all this. The engine knows it, but only
+an agent built with `NS_GUEST_AGENT_TEST_VERB=ON` runs it. That build contains a marker, and
+`make-guest-tools-disc.py` refuses any program with it, for development discs too.
+
+### Reading folders and files (#353)
+
+`read` is verb `6`. It only reads: the agent opens files with read permission and never writes to the disk.
+
+- **Request.** `flags` is the fork: `0` data, `1` resource. After the total length: `offset` and `limit`
+  (`uint32_t` each), `path_len: uint8_t` and the path in Mac Roman. `limit` counts bytes (16,384 by default,
+  65,536 at most) or folder entries (200 at most).
+- **Which disks.** The agent finds the mounted disk with that name, ignoring case. It must have file system ID 0, an HFS
+  or HFS Plus signature and no server address. Otherwise the answer is -123 (`wrgVolTypErr`). A disk that is
+  ejected but still on the desktop has no drive and gets -53 (`volOffLinErr`): touching it would make
+  Mac OS ask for the disk, and that alert stops the whole Mac. `open` answers the same for an item on such a
+  disk, whatever kind of disk it is, and its search for an application passes over them. The rest of
+  the path is looked up on that disk only.
+- **Reply header (24 bytes).** `kind: uint8_t` (`1` folder, `2` file), `alias: uint8_t`, two zero bytes,
+  then `uint32_t` each: type, creator, data size (or the number of items in a folder), resource size, modified.
+- **After the header.** For a file, the bytes asked for. For a folder, one record per item:
+  `kind: uint8_t` (`0` file, `1` folder, `2` alias), `name_len: uint8_t`, `uint32_t` each for type, creator,
+  data size, resource size and modified, then the name.
+- **Too large to page.** The File Manager numbers folder items up to 32,767, and file positions are signed
+  32-bit numbers. A page that ends there with more to come has `eof: false`, `next_offset: null` and
+  `truncated: "too-large-to-page"`.
+- **Checked by the engine.** Kind, lengths, counts and names must fit the request exactly, or the caller gets
+  `refused` and nothing from the reply.
+- **Text.** The data fork comes back as `text` if it holds only printable Mac Roman, tabs and line
+  breaks, otherwise as `data_base64`. This is decided for each page, so a file can mix both. In `text`,
+  CR and CRLF both become LF, so it does not show which one the file has. With `args.encoding: "base64"` text
+  comes as `data_base64` too. The engine handles this; the agent is not told.
+- **Changes.** `modified` has a resolution of one second, and may not move while an application still has the file open.
+  The agent compares date and sizes before and after each page, and answers -47 (`fBsyErr`) if they differ.
+
 ### Optional Finder selection diagnostics (#289)
 
-Only a guest compiled with `NS_FINDER_SELECTION_SPIKE=ON` advertises
-`SEL1` in poll D3. The host checks the actual poll delivering the request.
+Only a guest compiled with `NS_FINDER_SELECTION_SPIKE=ON` reports
+verb 5 in poll D3. The host checks the actual poll delivering the request.
 A standard agent receives no packet for verb 5 and the caller receives
 `refused` with `selection-unsupported`. A legacy host rejects the extended
 poll before delivery, so the guest falls back to the ordinary poll. No
@@ -295,12 +395,14 @@ Defined `outcome` values (exhaustive for v1):
 | Outcome | Meaning & exact trigger condition |
 |---|---|
 | `ok` | Verb executed and agent returned `os_err == 0` (`noErr`) with valid matching `seq` and `nonce`. |
-| `refused` | Host-side policy/validation refusal: `NS_GUEST_AGENT_ARM != 1` (`agent-unarmed`), unauthorized RPC peer (`NS_CONSOLE_OWNER_PID` mismatch), unlisted verb, disallowed target (e.g. `quit` Finder `'MACS'`), malformed args, rate limit exceeded, or invalid guest buffer `(ptr, max_len)`. Nothing queued to guest. |
+| `refused` | Host-side policy/validation refusal: `NS_GUEST_AGENT_ARM != 1` (`agent-unarmed`), unauthorized RPC peer (`NS_CONSOLE_OWNER_PID` mismatch), unlisted verb, disallowed target (e.g. `quit` Finder `'MACS'`), a verb the running agent does not have (`agent-outdated`), malformed args, rate limit exceeded, or invalid guest buffer `(ptr, max_len)`. Nothing queued to guest. |
 | `agent-absent` | Channel is armed, but no valid authenticated `poll` from `SheepStation Agent` has been seen in the current boot generation (agent not installed, not running, or Finder has not finished launching `Startup Items`), OR last poll was > `NS_GA_HEARTBEAT_STALE_MS` (e.g., `5000` ms) ago while CPU was running. |
-| `agent-busy` | Another `GUEST_AGENT_REQUEST` is currently `Pending` or `InFlight` in the depth-1 mailbox. Caller should retry rather than queuing behind an unknown backlog. |
-| `timeout` | Request was queued (or claimed by the agent), and `timeout_ms` (default `5000`, capped at `15000`) elapsed without a matching `reply` from the agent (e.g., guest hung in a modal dialog, VM paused, or agent stalled). Mailbox resets cleanly after cancelling the expired `seq`. |
+| `agent-busy` | Another `GUEST_AGENT_REQUEST` is currently `Pending` or `InFlight` in the depth-1 mailbox, or an earlier one may still be running in the guest. Caller should retry rather than queuing behind an unknown backlog. |
+| `timeout` | Request was queued (or claimed by the agent), and `timeout_ms` (default `5000`, capped at `15000`) elapsed without a matching `reply` from the agent (e.g., guest hung in a modal dialog, VM paused, or agent stalled). See `started` and `stopped` for what is known about the work. |
 | `guest-error(OSErr)` | Agent claimed and executed the request, and Mac OS 9 returned a non-zero `OSErr` (e.g., `-600` `procNotFound`, `-43` `fnfErr`, `-1712` `errAETimeout` such as a dirty-document "Save changes?" modal blocking `quit` past the explicit `120`-tick `AESend` timeout, `-1700` `errAECoercionFail`). JSON carries `"outcome": "guest-error"`, `"os_err": <int16>`, and human-readable `"detail"` (on `-1712` during `quit`, callers should inspect `UI_SNAPSHOT` for modal dialogs). |
-| `stale-session` | Guest Restart (`EmulOpResetGuestServices`), snapshot save/restore, or VM exit occurred while the request was pending/in-flight. |
+| `stale-session` | Guest Restart (`EmulOpResetGuestServices`), snapshot restore, or VM exit occurred while the request was pending/in-flight. |
+| `interrupted` | The agent polled again without replying to the request, or the Mac was being saved or hibernated. The Mac session goes on. |
+| `cancelled` | A `cancel` named this request. |
 
 ---
 
@@ -341,6 +443,6 @@ Because guest agent replies are **cooperative-only** (any guest code can forge `
 | **Host-initiated Apple Events from `OP_IDLE_TIME` (`Execute68k` / `Execute68kTrap`)** | Violates `docs/ARCHITECTURE.md` ("Limits that hold without a guest agent") and repeats the `#42` / `#2043` hazard class: host code running inside `OP_IDLE_TIME` borrows whatever process context happens to be at idle, cannot safely construct arbitrary Apple Event / `AESend` / `LaunchApplication` parameter blocks across arbitrary Finder/modal states, and risks nested `Execute68k` hangs (`emul_op.cpp:3721-3765`). Using a dedicated background-only Mac OS 9 process keeps `AESend` / `LaunchApplication` in genuine Process Manager context. |
 | **Time Manager task (`SheepStation Pointer` pattern)** | `SheepStation Pointer` runs at interrupt time (`Time Manager` task). Mac OS 9 explicitly prohibits `AESend`, `LaunchApplication`, and `GetProcessInformation` at interrupt time (`Inside Macintosh: Processes`, `UI-INTROSPECTION.md` §"Source and ABI"). |
 | **HTTP server or ExtFS shared-folder file polling** | Rejected per the `#35` decision and `#154` Non-goals: HTTP adds network/firewall surface inside the guest/host, and ExtFS requires Shared Folder (`Unix`) to be configured and mounted (many VMs have Shared Folder disabled or read-only, and file polling touches disk state and leaks host paths). |
-| **Arbitrary AppleScript (`OSA` / `do script`) or raw Apple Event passthrough** | Unbounded attack surface inside the guest (can run Finder file deletions, modify System Folder, quit Finder, or execute arbitrary scripting additions). A 4-verb allowlist covers real automation needs with auditable bounds. |
+| **Arbitrary AppleScript (`OSA` / `do script`) or raw Apple Event passthrough** | Unbounded attack surface inside the guest (can run Finder file deletions, modify System Folder, quit Finder, or execute arbitrary scripting additions). A short allowlist covers real automation needs with auditable bounds. #353 approved AppleScript behind its own session-only permission, because reading files and scripting are common tasks no allowlist covers. It is not built. Raw Apple events stay rejected. |
 | **New EmulOp selector (e.g., `0xfe80`)** | Breaks `rom_compat_plan.hpp`'s sealed `FE40..FE79` EmulOp bridge schema (`emul_op.cpp:3583-3586`, `3707`). Reusing `OP_DEBUG_STR` (`0xfe67`) behind `'SHST'`/`'Baah'` keeps the sealed plan unchanged. |
 | **Host choosing guest RAM addresses (`SheepMem` or overwriting lowmem)** | `SheepMem` / lowmem are emulator apertures or fixed OS globals, not arbitrary writeable app scratch under Coherent Memory VM-on. Guest-allocated `(ptr, max_len)` validated through `guest_range_ok_vm` + `ns_hle_guest_span_access(..., VMGB_ACCESS_WRITE)` is safe under both VM-off and VM-on. |
