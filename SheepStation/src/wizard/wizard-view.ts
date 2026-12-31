@@ -62,7 +62,7 @@ export function renderWizardStep(): string {
         <h3 class="assistant-question">Choose your Mac experience</h3>
         <div class="assistant-methods" role="radiogroup" aria-label="Mac experience">
           <button class="target-card assistant-method ${os93Selected ? "selected" : ""}" data-action="experience-tier" data-tier="os93" data-target="newworld" data-capability="enhanced" role="radio" aria-checked="${os93Selected}">
-            <strong>SheepStation OS 9.3 (Recommended)</strong><span>Mac OS 9.2.2 with enhanced capabilities: ready for the release-pinned SheepStation Upgrade Disc (OS 9.3 Beta 1 Upgrade), native Rust apps, and Spare Mac. Hybrid, WebView, MCP, and folder sharing stay off by default.</span>
+            <strong>SheepStation OS 9.3 (Recommended)</strong><span>Starts from your Mac OS 9.2.2 installer or system disk, then unlocks the release-pinned SheepStation Upgrade Disc (OS 9.3 Beta 1 Upgrade), native Rust apps, and Spare Mac. Hybrid, WebView, MCP, and folder sharing stay off by default.</span>
           </button>
           <button class="target-card assistant-method ${faithful922Selected ? "selected" : ""}" data-action="experience-tier" data-tier="faithful922" data-target="newworld" data-capability="faithful" role="radio" aria-checked="${faithful922Selected}">
             <strong>Classic Mac OS 9.2.2 (Faithful / RC4 experience)</strong><span>Stock Mac OS 9.2.2 baseline without OS 9.3 upgrade capabilities. Matches RC4 behavior.</span>
@@ -130,11 +130,13 @@ export function renderWizardStep(): string {
             <p class="assistant-choice">${wizardState.targetDiskMode === "existing" ? "Import Existing System Disk" : "Fresh Install"} <button class="btn-link" data-action="wizard-goto" data-step="0">Change…</button></p>
             ${wizardState.targetDiskMode === "create" ? `
               <p>Choose a universal Mac OS 9.2.2 installer ISO. SheepStation reads its ROM automatically, keeps the ISO read-only and creates a separate system disk for the installation.</p>
+              ${wizardState.machineCapability === "enhanced" ? `<p class="ss-text-muted" data-os93-installer-note><strong>Setting up OS 9.3?</strong> There is no separate OS 9.3 install disc. Install Mac OS 9.2.2 first with your universal 9.2.2 installer ISO, then apply the built-in <strong>OS 9.3 Beta 1 Upgrade</strong> from the Library after setup finishes and the Mac shuts down.</p>` : ""}
               ${renderDropZone({ action: "pick-disk", icon: "💿", chooseLabel: wizardState.diskPath ? "Choose Another…" : undefined, inner: `<div class="drop-text">${wizardState.diskPath
                   ? `<span class="file-chosen">${escapeHtml(fileName(wizardState.diskPath))}</span>`
                   : "Choose a Mac OS 9.2.2 installer ISO"}</div>` })}
             ` : `
               <p>Choose a hard-disk image with Mac OS 9.2.2 already installed. SheepStation copies it into this Mac; the original file is never used or changed.</p>
+              ${wizardState.machineCapability === "enhanced" ? `<p class="ss-text-muted" data-os93-installer-note><strong>Setting up OS 9.3?</strong> There is no separate OS 9.3 install disc. Import an existing Mac OS 9.2.2 system disk here, then apply the built-in <strong>OS 9.3 Beta 1 Upgrade</strong> from the Library once the copy finishes.</p>` : ""}
               ${renderDropZone({ action: "pick-target-disk", icon: "💾", chooseLabel: wizardState.targetDiskPath ? "Choose Another…" : undefined, inner: `<div class="drop-text">${wizardState.targetDiskPath
                   ? `<span class="file-chosen">${escapeHtml(fileName(wizardState.targetDiskPath))}</span>`
                   : "Choose a Mac OS 9.2.2 hard-disk image"}</div>` })}
