@@ -1,6 +1,41 @@
 use super::*;
 
+/// Put back a disk that an earlier version left under its temporary name.
+///
+/// Imports used to rename `exchange.dsk` to `.exchange.dsk.previous` before moving the new image
+/// into place, so stopping between the two left the only copy hidden, and a later import deleted
+/// it. Imports now replace the disk in one rename and never create this file. The caller must hold
+/// the storage lock. A disk already in place is never replaced.
+fn recover_stranded_exchange_disk(vm_dir: &Path) -> Result<(), String> {
+    let disk = vm_dir.join("exchange.dsk");
+    let previous = vm_dir.join(".exchange.dsk.previous");
+    if fs::symlink_metadata(&disk).is_ok()
+        || !fs::symlink_metadata(&previous).is_ok_and(|meta| meta.is_file())
+    {
+        return Ok(());
+    }
+    fs::rename(&previous, &disk).map_err(|e| {
+        format!("Could not recover the Exchange Disk from an interrupted import: {e}")
+    })
+}
+
+/// Replace the managed disk with a verified staged image. `rename` swaps the directory entry in
+/// one step, so an interruption leaves either the old disk or the new one, never neither.
+fn publish_staged_exchange_disk(staged: &Path, disk: &Path) -> Result<(), String> {
+    fs::File::open(staged)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("Could not make the imported Exchange Disk durable: {e}"))?;
+    fs::rename(staged, disk)
+        .map_err(|e| format!("Could not publish the imported Exchange Disk: {e}"))?;
+    if let Some(parent) = disk.parent() {
+        let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
+/// The caller must hold the storage lock.
 pub(super) fn exchange_disk_for_host_access(id: &str) -> Result<PathBuf, String> {
+    recover_stranded_exchange_disk(&vm_dir_for(id))?;
     let profile = get_profile(id)?;
     if profile.exchange_disk_kind.as_deref() == Some(REMOVABLE_KIND_IMPORTED) {
         return Err("Host file import/export is available only for the generated Exchange Disk; imported removable images keep their own filesystem and metadata.".to_string());
@@ -154,7 +189,6 @@ pub(super) fn import_exchange_with_copy(
     crate::volumes::reconcile_native_recovery(&vm_dir, &disk)?;
     crate::volumes::reconcile_native_recovery(&vm_dir, &staged)?;
     let _ = fs::remove_file(&staged);
-    let _ = fs::remove_file(&previous);
 
     let available = available_space(&vm_dir)?;
     if available < EXCHANGE_DISK_BYTES.saturating_add(EXCHANGE_DISK_HEADROOM_BYTES) {
@@ -200,16 +234,11 @@ pub(super) fn import_exchange_with_copy(
         return Err(error);
     }
 
-    fs::rename(&disk, &previous)
-        .map_err(|e| format!("Could not stage the prior Exchange Disk: {}", e))?;
-    if let Err(error) = fs::rename(&staged, &disk) {
-        let _ = fs::rename(&previous, &disk);
+    if let Err(error) = publish_staged_exchange_disk(&staged, &disk) {
         let _ = fs::remove_file(&staged);
-        return Err(format!(
-            "Could not publish the imported Exchange Disk: {}",
-            error
-        ));
+        return Err(error);
     }
+    // With the disk in place, a leftover from an older version is a superseded copy.
     let _ = fs::remove_file(&previous);
     Ok(ExchangeTransfer {
         guest_name: name.to_string(),
@@ -725,6 +754,7 @@ pub fn reconnect_imported_removable_disk(id: &str) -> Result<VmProfile, String> 
 
 pub fn create_managed_exchange_disk(id: &str) -> Result<VmProfile, String> {
     let _storage_lock = lock_storage(id)?;
+    recover_stranded_exchange_disk(&vm_dir_for(id))?;
     let plan = exchange_disk_plan(id)?;
     let existing = get_profile(id)?;
     if existing.exchange_disk.is_some() {
