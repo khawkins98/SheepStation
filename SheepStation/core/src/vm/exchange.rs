@@ -16,12 +16,19 @@ fn leftover_exchange_disk(vm_dir: &Path) -> Option<PathBuf> {
 /// deleted: it goes back if the disk is missing, and otherwise gets a visible name. Imports now
 /// replace the disk in one rename and never create this file. The caller must hold the storage
 /// lock. A disk already in place is never replaced.
-fn settle_leftover_exchange_disk(vm_dir: &Path) -> Result<(), String> {
+///
+/// A leftover that cannot be read may be the only copy, and the error may pass. So it stays where
+/// it is and the caller gets the error, unless `creating` says the user asked for a new disk.
+fn settle_leftover_exchange_disk(vm_dir: &Path, creating: bool) -> Result<(), String> {
     let Some(leftover) = leftover_exchange_disk(vm_dir) else {
         return Ok(());
     };
     let disk = vm_dir.join("exchange.dsk");
-    let target = if is_missing(&disk) && inspect_exchange_disk(&leftover).is_ok() {
+    let readable = inspect_exchange_disk(&leftover);
+    let target = if is_missing(&disk) && (readable.is_ok() || !creating) {
+        readable.map_err(|e| {
+            format!("Could not read the Exchange Disk left by an interrupted import: {e}")
+        })?;
         disk
     } else {
         (1..1000)
@@ -58,7 +65,7 @@ fn publish_staged_exchange_disk(staged: &Path, disk: &Path) -> Result<(), String
 
 /// The caller must hold the storage lock.
 pub(super) fn exchange_disk_for_host_access(id: &str) -> Result<PathBuf, String> {
-    settle_leftover_exchange_disk(&vm_dir_for(id))?;
+    settle_leftover_exchange_disk(&vm_dir_for(id), false)?;
     let profile = get_profile(id)?;
     if profile.exchange_disk_kind.as_deref() == Some(REMOVABLE_KIND_IMPORTED) {
         return Err("Host file import/export is available only for the generated Exchange Disk; imported removable images keep their own filesystem and metadata.".to_string());
@@ -782,7 +789,7 @@ pub fn reconnect_imported_removable_disk(id: &str) -> Result<VmProfile, String> 
 
 pub fn create_managed_exchange_disk(id: &str) -> Result<VmProfile, String> {
     let _storage_lock = lock_storage(id)?;
-    settle_leftover_exchange_disk(&vm_dir_for(id))?;
+    settle_leftover_exchange_disk(&vm_dir_for(id), true)?;
     let plan = exchange_disk_plan(id)?;
     let existing = get_profile(id)?;
     if existing.exchange_disk.is_some() {

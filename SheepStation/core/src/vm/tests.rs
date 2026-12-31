@@ -3204,14 +3204,22 @@ fn exchange_creation_recovers_a_stranded_disk_instead_of_a_blank_one_isolated_wo
         assert!(!previous.exists());
         assert_eq!(disk_sha256(managed).unwrap(), before);
 
-        // A leftover that is not a disk must not block a new one, and is kept.
-        set_managed_exchange_disk(id, None).unwrap();
+        // An unreadable leftover may be the only copy, so host access leaves it alone.
         fs::remove_file(managed).unwrap();
         fs::write(previous, b"not a disk").unwrap();
+        assert!(exchange_disk_for_host_access(id).is_err());
+        assert_eq!(fs::read(previous).unwrap(), b"not a disk");
+        assert!(!managed.exists());
+
+        // It must not block a new disk either. It is kept, and so is an earlier kept copy.
+        let kept = managed.with_file_name("exchange-earlier-copy.dsk");
+        fs::write(&kept, b"kept before").unwrap();
+        set_managed_exchange_disk(id, None).unwrap();
         create_managed_exchange_disk(id).unwrap();
         inspect_exchange_disk(managed).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), b"kept before");
         assert_eq!(
-            fs::read(managed.with_file_name("exchange-earlier-copy.dsk")).unwrap(),
+            fs::read(managed.with_file_name("exchange-earlier-copy-2.dsk")).unwrap(),
             b"not a disk"
         );
     });
