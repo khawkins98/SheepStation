@@ -241,7 +241,7 @@ except where marked. **Live** means the driver used it in the
 | Second interrupt bank | OpenPIC CPU 1 window and interprocessor interrupts | Refused, [`dev_openpic.cpp:665`](../../../SheepShaver/src/machine/dev_openpic.cpp) | Window touched |
 | Exception vectors | NanoKernel low-vector stubs read SPRG3-relative slots with translation off | System calls yes. Decrementer and external interrupts no. | Both used |
 | Thermal registers | 7400 thermal assist unit, SPR 1020 to 1022. The driver polls for a valid reading with interrupts disabled | Writes dropped, reads zero. Boot hangs. | Yes |
-| Reset entry | A reset CPU starts in boot firmware, which hands over to the driver. Mailbox at physical 0x80 and 0x84 is **SUSPECTED** | None | No |
+| Reset entry | A reset CPU starts in boot firmware, which hands over to the driver. The driver writes a mailbox at physical 0x80 and 0x84 and its own code at 0x100 just before release (**VERIFIED**, seven boots). That the code reads the mailbox is **SUSPECTED** | None | Yes, writes only |
 
 **Partial discovery only.** The driver reached reset signaling without guest
 patches. Keep the contract behind a separate default-off lab switch under

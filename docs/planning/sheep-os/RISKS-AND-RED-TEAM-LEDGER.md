@@ -549,6 +549,12 @@ Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews 
 
 ### Dual G4
 
+- **VERIFIED in seven two-CPU boots, absent in four controls.** Before it releases CPU 1, the stock driver
+  fills the mailbox at 0x80 and 0x84, sets two interprocessor interrupt vectors and CPU 1's interrupt priority,
+  and installs its own code at 0x100. Our OpenPIC drops those three interrupt writes.
+- **VERIFIED.** CPU 0 then waits with interrupts off for up to about one guest second, reading nothing CPU 1
+  could answer, and restores low memory. CPU 1 must run inside that window, so a turn switch
+  that needs an interrupt is too late. What counts as success stays unknown until CPU 1 runs.
 - Four public kernels start a second G4 at physical address 0x100. None documents the state
   Apple's firmware leaves behind, so any invented value must be labelled.
 - **Public reports, not reproduced here.** Patched QEMU starts Mac OS 9 on two CPUs and then freezes.
