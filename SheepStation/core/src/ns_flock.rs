@@ -49,10 +49,12 @@ pub(crate) fn app_pool_wait_duration(env_vars: Option<&HashMap<String, String>>)
 #[cfg(unix)]
 const MAX_TEXT_BYTES: usize = 4096;
 /// How long `Drop` waits for a lock that no started child should hold. On a busy Mac the first
-/// probe sometimes finds the lock still held just after a failed exec, although that child was
-/// reaped; what holds it was not found, and it lets go soon after. One probe took it for a
-/// running emulator and left `holders/<pid>` and `owner` behind. If the lock is still held at
-/// the end, another child of this process may own it, and the files stay.
+/// probe sometimes finds the lock still held after a child kept the descriptor across exec and
+/// that exec failed, although the child was reaped. The longest delay measured was 4.3 ms. No
+/// process was found holding the file, so late cleanup by macOS is suspected. One probe took this
+/// for a running emulator and left `holders/<pid>` and `owner` behind. If the lock is still held
+/// at the end, another child of this process may own it, and the files stay. A failed launch next
+/// to a running one therefore always waits this long; it runs on a worker thread.
 #[cfg(unix)]
 const UNCOMMITTED_RELEASE_WAIT: Duration = Duration::from_millis(500);
 #[cfg(unix)]
@@ -1871,6 +1873,8 @@ pool.release()
         lease_a.inherit_for_command(&mut cmd_a).unwrap();
         let mut child_a = cmd_a.spawn().unwrap();
         lease_a.commit_inherited();
+        // Without the marker every normal launch would wait UNCOMMITTED_RELEASE_WAIT in `Drop`.
+        assert!(lease_a.handed_to_child.load(Ordering::Relaxed));
         drop(lease_a);
 
         assert!(child_a.try_wait().unwrap().is_none());
