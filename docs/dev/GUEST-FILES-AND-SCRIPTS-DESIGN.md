@@ -1,8 +1,10 @@
 # Guest files and AppleScript for MCP (#353)
 
-> **Decisions 1 to 5 approved on 2026-12-30.** Stages 1 and 2 (messages and cancel, then reading) are
-> built. Scripts (Stage 3) and creating files (Stage 4) are not built, and each waits for its own
-> review. Decision 6 is provisional; 7 and 8 are open. See [Decisions](#decisions).
+> **Decisions 1 to 5 approved on 2026-12-30; Decisions 6 to 8 updated on 2026-12-31 after the
+> 300-script in-process soak and architecture review.** Stages 1 and 2 (messages and cancel, then
+> reading) are built in #389. Stage 3 (scripts, in-process in the resident agent) is ready to build;
+> dictionaries move to a separate pure-Rust follow-up PR, and Stage 4 (creating files) is dropped.
+> See [Decisions](#decisions).
 
 An AI client could see and drive Mac OS 9 but not read a file in it or run a script. This adds both
 through the one Guest Agent channel, with three new permissions and three new MCP tools.
@@ -59,7 +61,8 @@ Built in Stage 1. The exact calls are in
   frees the slot at once and the next request waits behind the old work.
 - **Mac restarts or is restored:** `stale-session`, with `started`. **Agent restarts:** `interrupted`, which
   MCP shows as `agent-interrupted`; the client keeps its session. Temporary files are removed when the agent
-  next starts. Saving a snapshot during a script is refused.
+  next starts. Saving a snapshot during a request ends the request and saves anyway; a restored script stops
+  at its next `check` because the slot is gone (avoiding blocking Hibernate behind a lost agent).
 
 ## Permissions
 
@@ -84,14 +87,15 @@ Built in Stage 1. The exact calls are in
 
 Three tools, one per permission. All replies are marked as untrusted guest content.
 
-**`agent_read`** (`read_files`, Stage 2; dictionaries in Stage 3)
+**`agent_read`** (`read_files`, Stage 2; dictionaries in a separate follow-up PR)
 
 - Takes `vm_id`, `path`, `fork?` (`data` or `resource`), `offset?`, `limit?`, `encoding?` (`base64`, to get
-  text as exact bytes) and, from Stage 3, `dictionary?`. Any other argument is refused.
+  text as exact bytes). Any other argument is refused.
 - A folder returns `entries`: name, kind, type, creator, both fork sizes, modified date.
 - A file returns `text` or, if it is not plain text, `data_base64`, with type, creator and fork sizes.
-- `dictionary: true` returns an application's commands without starting it. It reads the static `aete`
-  resource only.
+- Script dictionaries (`aete`) are deferred to a separate follow-up PR decoded purely in Rust on top of
+  `agent_read` `fork: "resource"` (zero Guest Agent C code; live 9.2.2 checks confirmed `aete` resources are
+  uncompressed).
 - Every reply has `total`, `next_offset`, `eof` and `modified`. If `modified` changes between pages, the
   client must start again.
 
@@ -101,21 +105,19 @@ Three tools, one per permission. All replies are marked as untrusted guest conte
 - Returns `result`, or an error with `stage` (`compile`, `run` or `display`), `error_number`, `message`,
   `started` and `timed_out`.
 
-**`agent_create_file`** (`create_files`, Stage 4)
+**`agent_create_file`** (`create_files`, Stage 4: **dropped**)
 
-- Takes `vm_id`, `path`, `type`, `creator`, and either `text` or `data_base64`. Data fork only.
-- Returns the size written. Refuses if the name exists.
+- Dropped per Decision 8. No permission or tool is planned.
 
 ## Limits
 
-These numbers are proposals. None has been measured on Mac OS 9.
+Updated after Stage 3 measurements and review:
 
 | Item | Limit |
 |---|---|
 | Read | 16 KB per page by default, 64 KB at most. Folders: 200 entries per page |
-| Script source, result | 32 KB, 32 KB. A longer result is cut and says so |
-| New file | 256 KB, only if the disk keeps 5 MB free |
-| Script time | 10 s by default, 60 s at most. Other verbs keep 15 s |
+| Script source, result | 16 KB source, 32 KB result. A longer result is cut and says so (no paging) |
+| Script time | 10 s by default, 30 s at most (matching the Rust RPC client). Other verbs keep 15 s |
 | Rate | The existing limit. One request at a time |
 
 ### How a runaway script stops
@@ -132,9 +134,9 @@ Sprout's `script.c`; the code would be ours.
 - Work another app has already started, or a dialog it opened. The script ends, the app carries on.
 - Anything the script saved or left running, such as an applet in Startup Items.
 
-AppleScript also needs more memory than the agent's 256 to 384 KB. Stage 3 must measure this and raise the
-agent's size, or load AppleScript into temporary memory. The agent must still start if the AppleScript
-extension is off.
+The agent's 256 to 384 KB is enough for small scripts only, and a large one crashes the Mac. The agent must
+still start if the AppleScript extension is off. Both are measured in
+[Measurements for Stage 3](#measurements-for-stage-3).
 
 ## Risks and refusals
 
@@ -220,12 +222,130 @@ Differences from the plan above: the agent asks `check` for the time left and ke
 own; a cancelled request has its own outcome, `cancelled`; the slot rule after an unconfirmed stop also
 applies to the old verbs; and only `text` may hold line breaks until scripts exist.
 
+### Measurements for Stage 3
+
+A spike on 2026-12-31, before any script feature exists: throwaway builds of the agent on private clones of
+Mac OS 9.2.2 (ROM v02.28). VERIFIED means seen live there; REASONED means not tested.
+
+**Memory (VERIFIED).** Free memory the agent needs when a script starts:
+
+| Script | Runs with | Fails with |
+|---|---|---|
+| `1 + 1` | 60 KB | 40 KB |
+| Names of all disks, from the Finder | 130 KB | 120 KB |
+| 4 KB, 8 KB and 16 KB of handlers | 140, 250 and 500 KB | 120, 200 and 400 KB |
+| 32 KB source | 800 to 900 KB | 700 to 800 KB |
+
+- Opening AppleScript takes about 75 KB. The agent as built now has 468 KB free, so it runs sources up to
+  8 KB. A 16 KB source gave "Out of memory", and a 32 KB source crashed the whole Mac.
+- **Being short of memory is not safe.** Just below the limit AppleScript returns -108. Further below, it
+  crashed the whole Mac, even with a 4 KB source and 120 KB free.
+- **The stack matters too.** With the default stack of 36 KB, `the clipboard` crashed the whole Mac. With
+  100 KB or more it returned an error.
+- **Temporary memory is no way out.** A heap zone there works, but scripting additions leave something in it.
+  Once the zone was disposed of, the next addition crashed the Mac. A zone that is never freed worked.
+- **With the AppleScript extension off,** the agent starts, `open`, `activate`, `list_finder_windows` and
+  `read` work, and opening the component fails cleanly.
+
+**Stopping (VERIFIED).** Time from the deadline to the end of the script:
+
+| Script | Stops after |
+|---|---|
+| Endless `repeat`, also inside a `tell` | up to 0.25 s |
+| `delay`, or an event to an application that does not answer | at once |
+| Endless loop of Finder events | at once |
+| One long Finder event (every item on the disk) | 2.1 s: the Finder does not give way |
+| `say` with a long sentence | 3.6 s, or more for a longer text |
+| A loop that catches every error with `try` | **never**, whatever error the callback returns |
+
+- A cancel through `check` ended the same loops, a `delay` and an unanswered event within 0.25 s.
+- The loop with `try` can be left by jumping out of the callback (over 25 times, no harm seen) or
+  by ending the process there (once). Both took about 0.5 s, by choice.
+- **Not stoppable:** `run script` with an endless loop (it runs in a second AppleScript without our
+  callbacks; the Mac stays usable, the agent is lost), `mount volume` to a server that is not there (the whole Mac
+  stood still for over 11 s), and compiling.
+- **Compiling makes no callbacks** and stops the whole Mac meanwhile. It grows with the square of the number of
+  names: 16 KB with 800 variables took 3.5 s, 32 KB took 13.5 s.
+- 1,000 nested brackets crashed the agent or the whole Mac.
+- The Finder opened a window in 0.2 s during an endless loop, as when idle, but only if the callback calls
+  `WaitNextEvent`. Without it the Finder waited until the script ended.
+
+**Dialogs (VERIFIED).** `display dialog` and `choose file` return -1713 and show nothing. In a background-only
+program this holds whatever mode is asked for. `tell application "Finder" to display dialog` is refused with
+`kOSAModeNeverInteract`. With `kOSAModeAlwaysInteract` the dialog appeared and stayed after the script had ended.
+
+**Building (VERIFIED).** The pinned Retro68 image has the import library (`AppleScriptLib`) but no OSA headers. The
+spike declares nine functions itself and looks them up with `GetSharedLibrary` and `FindSymbol`, so nothing is
+needed at start.
+
+**Dictionaries and `aete` compression (VERIFIED, 2026-12-31).** `aete` can be read without starting the
+application. 2,295 files on the clean disk took 0.3 s. Sizes: Finder 44 KB, AppleWorks 6 32 KB, Outlook
+Express 27 KB, Standard Additions 21 KB, QuickTime Player 20 KB, most others under 10 KB. Reading the raw
+resource forks of Finder (44,020 B `aete`), Standard Additions (21,134 B), Appearance (4,602 B) and QuickTime
+Player (20,408 B) on 9.2.2 via `agent_read` `fork: "resource"` confirmed none have `resCompressed` (`0x01`) or
+the `0xA89F6572` compressed header. Dictionaries can therefore be decoded purely in Rust in a separate follow-up
+PR with zero Guest Agent C changes. Finder's `scsz` resource (`0x8000` dynamic flag) means its static copy may
+be incomplete; the reply should note that.
+
+**In-process 300-script soak (VERIFIED, 2026-12-31).** Throwaway build of `SheepStationAgent` with a 2 MB
+partition (preferred = minimum) and 256 KB stack (`SetApplLimit`) on a private clone of 9.2.2 (ROM v02.28):
+
+- **300 / 300 scripts completed** without crashing, hanging, or losing the agent (mixing arithmetic, Finder
+  version and disk names, Standard Additions text/date/path commands, 2 KB string growth, compile errors,
+  runtime errors, 50 `try`-wrapped infinite loops, 25 `run script` refusals, 13 bare `quit` calls, and 25
+  clipboard calls), with **30 / 30** interleaved `read` and `list_finder_windows` calls passing.
+- **Heap:** `FreeMem` went from `1865.4 KiB` to `1855.6 KiB` (`9.8 KiB` total drop across 300 scripts, ~33 B
+  per script, ~128 B per forced `try/delay` `longjmp`). `MaxBlock` stayed within `0.2 KiB` of `FreeMem`
+  throughout (`1865.3` to `1855.4 KiB`). `CurResFile` drifted `0 / 300` times.
+- **Forced exits:** all 50 `try`-wrapped loops timed out cleanly (25/25 `try/delay` via `longjmp`, 25/25
+  `try/spin` via 8 `longjmp` and 17 clean exits between `end try` and `end repeat`).
+- **Guards:** refusing `'syso'/'dsct'` (`run script`) in the send callback stopped all 25 calls (both bare
+  `run script` and `tell application "Finder" to run script`). Refusing self-sourced `kAEQuitApplication`
+  (`keyEventSourceAttr == kAESameProcess`) survived all 13 bare `quit` scripts (0 B leaked), while real
+  `Special > Shut Down` still quit the agent and powered the Mac down cleanly (`POWERDOWN acknowledged`).
+- **Background-only clipboard:** with the 256 KB stack, `the clipboard` did not crash; it returned `-619`
+  (`noUserInteractionAllowed`) because the agent is `onlyBackground`. Document this in the tool description.
+
+**Selected architecture: run scripts in-process inside the resident Guest Agent (no helper app).**
+
+- **Why not a helper app:** the bridge and writable Shared Folder gate rely on one invariant: a `poll` means
+  no work is running (`guest_agent_bridge.cpp`). A separate helper breaks that invariant (the resident agent
+  would either clear `unconfirmed_stop` / kill the in-flight request on poll, or need full process supervision),
+  adds multi-binary Setup Agent install/upgrade skew, and saves only 2 MB (<1%) on a 256 to 512 MB Mac.
+- **Agent requirements:**
+  - `sheepstation_agent.r`: 2 MB preferred **and** 2 MB minimum; `SetApplLimit` 256 KB stack before `MaxApplZone`.
+  - Load `AppleScriptLib` on first script and keep it loaded; open/close the OSA component per script; restore
+    `CurResFile` afterward; never call `poll` from a callback.
+  - Free-memory floors: refuse before starting if `FreeMem < 1 MB` (advise restarting the agent); stop in the
+    active callback if `FreeMem < 256 KB`.
+  - `longjmp` after 0.5 s grace only when `!sending`.
+  - Refuse `'syso'/'dsct'` (`run script`) for **every** target in the send callback (including `tell application
+    "Finder" to run script ...`), returning a clear message to inline the script text.
+  - Refuse self-sourced `kAEQuitApplication` (`keyEventSourceAttr == kAESameProcess`) so a bare `quit` in a
+    script cannot kill the agent, while still delivering real Quit events via `WaitNextEvent(everyEvent, ...)`.
+- **Engine and MCP requirements (caught in pre-implementation review):**
+  - Allow `part` after the deadline (stop `part` only on `cancel_requested`; keep deadline on `check`/`more`) so
+    a script that finishes right at the deadline can still deliver its result instead of losing it.
+  - Carry AppleScript compile/runtime/display errors inside an `ok` reply with a small structured header (stage,
+    error number, flags, text), because error replies carry 0 bytes and `oserr -128` collides with timeout.
+  - Raise script timeout cap to 30 s (matching the Rust RPC client, instead of 60 s). Limit source to 16 KB
+    and result to 32 KB (cut with a flag, no paging).
+  - Writable Shared Folder check in the **engine only** (`extfs` primary `RootPath` is always writable and is
+    not in `roots`, so check `RootPath` set OR any non-read-only root) with a two-way reservation under the
+    bridge lock and a script-only `unconfirmed` flag cleared on poll, restart, and restore.
+  - Exempt script replies from host-path scrubbing in both `rpc_backend.rs` and `tools.rs` (like `read`), and
+    preserve `started: true` on post-reply consent/session errors.
+  - Wire `run_scripts` in `consent.rs` (session-only + indicator) and `tools.rs` (including post-Pause drop),
+    and add `agent_run_script` to the fixed audit allowlist (`vm_id`, `timeout_ms`, source length only).
+
+**Not measured:** a Mac with very little memory left, AppleScript versions other than 9.2.2, and what a user
+sees after a guest crash.
+
 ## Decisions
 
 Approved on 2026-12-30:
 
-1. **Reverse the "no AppleScript, no file transfer" rule**, for these three tools only. A script has no
-   real sandbox.
+1. **Reverse the "no AppleScript, no file transfer" rule**, for these tools only. A script has no real sandbox.
 2. **No Always Allow for the new permissions.** Session only, refused in the backend too.
 3. **Reading covers every local HFS and HFS Plus disk, System Folder included.** The prompt warns that
    mail and saved passwords may be in there. Blocking the System Folder would hide the preferences and
@@ -235,14 +355,15 @@ Approved on 2026-12-30:
 5. **One permission per session, no approval for each script.** People stop reading after a few, and it
    would make unattended work impossible.
 
-Not answered:
+Updated on 2026-12-31 after the soak spike and review:
 
-6. **Paths in the audit log.** Provisional: logged, as `agent_open` does. You can see what was read, but
-   file names can be private.
-7. **Run scripts inside the agent, or in a separate helper app?** Recommended: inside, if the memory
-   measurement allows. A helper would keep the agent alive after a script crash, but in Mac OS 9 a crash
-   often takes everything down anyway, and it is one more thing to install.
-8. **Is Stage 4 wanted?** Recommended: decide after Stage 3. Scripts can already write small files.
+6. **Paths in the audit log:** log paths for `agent_read` (as `agent_open` does); for `agent_run_script`, log
+   only `vm_id`, `timeout_ms`, and source length (never script text, results, or AppleScript error strings).
+7. **Run scripts inside the resident agent (2 MB preferred=min, 256 KB stack), no helper app.** Validated by
+   the 300-script in-process soak above.
+8. **Stage 4 (`agent_create_file`) is dropped.** Scripts can already create small files when needed, and
+   `create_files` has the same risk profile as `run_scripts`. Script dictionaries (`aete`) move to a separate,
+   later PR decoded purely in Rust via `agent_read` `fork: "resource"`.
 
 ## Edits after approval
 
