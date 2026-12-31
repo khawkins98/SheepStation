@@ -56,6 +56,12 @@ NOTICE_FILENAME = "NOTICE.txt"
 IMAGE_BYTES = 4 * 1024 * 1024
 DEFAULT_OUT_DIR = APP_ROOT / "build" / "upgrade-disc"
 DEFAULT_ASSET_PATH = REPO_ROOT / startup_screen_pict.DEFAULT_ASSET_REL
+DEFAULT_PURPLE_TILE_REL = Path("SheepStation/assets/os93-beta1-desktop-tile-purple.png")
+DEFAULT_CLASSIC_TILE_REL = Path("SheepStation/assets/os93-beta1-desktop-tile-classic.png")
+DEFAULT_PURPLE_TILE_PATH = REPO_ROOT / DEFAULT_PURPLE_TILE_REL
+DEFAULT_CLASSIC_TILE_PATH = REPO_ROOT / DEFAULT_CLASSIC_TILE_REL
+WALLPAPER_PURPLE_NAME = "SheepStation 9.3"
+WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
 GUEST_TOOLS_MANIFEST = SHAVER_TOOLS / "guest-tools" / "guest-tools.json"
 GUEST_APPS_LOCK = SHAVER_TOOLS / "guest-tools" / "guest-apps.lock.json"
 GUEST_APPS_LOCK_COMMIT = "c53454be6d9624bb30b78d9287f87d08b438ad9e"
@@ -320,6 +326,8 @@ def build_read_me_text(guest_tools_disc_version: int) -> bytes:
         "----------------------",
         "1. OS 9.3 Core (org.sheepstation.os):",
         "   - System Folder:StartupScreen (SheepStation OS 9.3 Beta 1 boot splash screen).",
+        "   - System Folder:Appearance:Desktop Pictures:SheepStation 9.3 (default seamless tile).",
+        "   - System Folder:Appearance:Desktop Pictures:SheepStation 9.3 Classic.",
         "   - Applications (Mac OS 9):SheepStation OS 9.3 Beta 1 Read Me (this file).",
         "",
         "2. SheepBatchImage (org.sheepstation.sheepbatchimage, version 1.0.0):",
@@ -333,8 +341,8 @@ def build_read_me_text(guest_tools_disc_version: int) -> bytes:
         "",
         "Safety and compatibility",
         "------------------------",
-        "- This upgrade preserves all existing Mac files and refuses to overwrite an",
-        "  existing System Folder:StartupScreen.",
+        "- This upgrade preserves existing custom desktop backgrounds and all Mac files,",
+        "  and refuses to overwrite an existing System Folder:StartupScreen.",
         "- System and Finder files on your startup volume are never modified.",
         "- OS upgrades are forward-only (9.2.2 to 9.3). To keep a separate Mac OS 9.2.2",
         "  installation, use Clone and Upgrade or Duplicate in SheepStation first.",
@@ -779,7 +787,8 @@ def build_notice_text() -> str:
         "=============================================================",
         "",
         "1. SheepStation OS 9.3 Core (org.sheepstation.os)",
-        "   - StartupScreen ('PICT' ID 0) and Read Me (OS 9.3 Beta 1).",
+        "   - StartupScreen ('PICT' ID 0), Desktop Pictures ('SheepStation 9.3' and",
+        "     'SheepStation 9.3 Classic'), and Read Me (OS 9.3 Beta 1).",
         "   - Original SheepStation artwork and clean-room text, licensed GPL-2.0-or-later.",
         "   - Zero Apple binaries, headers, or ROM bytes are included.",
         "",
@@ -801,6 +810,29 @@ def build_notice_text() -> str:
     ])
 
 
+def encode_desktop_picture_jpeg(png_path: Path) -> bytes:
+    """Deterministically encode a seamless PNG tile as a Mac-compatible baseline RGB JFIF JPEG."""
+    if not png_path.is_file():
+        raise UpgradeDiscBuildError(f"missing desktop wallpaper asset {png_path}")
+    with Image.open(png_path) as im:
+        rgb = im.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(
+            buf,
+            format="JPEG",
+            quality=92,
+            progressive=False,
+            optimize=False,
+            subsampling=0,
+        )
+    data = buf.getvalue()
+    if not data.startswith(b"\xff\xd8\xff\xe0") or not data.endswith(b"\xff\xd9"):
+        raise UpgradeDiscBuildError(f"encoded JPEG for {png_path} is not a clean baseline JFIF")
+    if b"Exif\x00" in data[:256] or b"ICC_PROFILE" in data[:1024]:
+        raise UpgradeDiscBuildError(f"encoded JPEG for {png_path} contains unexpected EXIF/ICC metadata")
+    return data
+
+
 def _run_hfs(argv: Sequence[str], env: Mapping[str, str]) -> None:
     subprocess.run(argv, check=True, env=env, capture_output=True, text=True)
 
@@ -810,6 +842,8 @@ def verify_built_disc(
     *,
     expected_startup_rsrc: bytes,
     expected_readme_df: bytes,
+    expected_purple_df: bytes,
+    expected_classic_df: bytes,
     expected_batch_df: bytes,
     expected_batch_rf: bytes,
 ) -> None:
@@ -875,6 +909,24 @@ def verify_built_disc(
     if vol.read_fork(rm_rec) != expected_readme_df or vol.read_fork(rm_rec, resource=True) != b"":
         raise UpgradeDiscBuildError("/Read Me (OS 9.3 Beta 1) forks mismatch")
 
+    for wp_name, expected_wp in (
+        (WALLPAPER_PURPLE_NAME, expected_purple_df),
+        (WALLPAPER_CLASSIC_NAME, expected_classic_df),
+    ):
+        wp_rec = by_path.get(("Desktop Pictures", wp_name))
+        if (
+            wp_rec is None
+            or wp_rec.ftype != b"JPEG"
+            or wp_rec.creator != b"apcp"
+            or wp_rec.fd_flags != 0
+        ):
+            raise UpgradeDiscBuildError(f"missing or mistyped /Desktop Pictures/{wp_name}")
+        wp_df = vol.read_fork(wp_rec)
+        if wp_df != expected_wp or vol.read_fork(wp_rec, resource=True) != b"":
+            raise UpgradeDiscBuildError(f"/Desktop Pictures/{wp_name} forks mismatch")
+        if not wp_df.startswith(b"\xff\xd8\xff\xe0"):
+            raise UpgradeDiscBuildError(f"/Desktop Pictures/{wp_name} lacks baseline JFIF header")
+
     sbi_rec = by_path.get(("Applications", "SheepBatchImage"))
     if (
         sbi_rec is None
@@ -894,6 +946,8 @@ def build_upgrade_disc_bundle(
     out_dir: Path,
     *,
     asset_path: Path = DEFAULT_ASSET_PATH,
+    purple_tile_path: Path = DEFAULT_PURPLE_TILE_PATH,
+    classic_tile_path: Path = DEFAULT_CLASSIC_TILE_PATH,
     sheepbatchimage_bin: Path | None = None,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
@@ -916,6 +970,8 @@ def build_upgrade_disc_bundle(
     )
     startup_df, startup_rf = startup_screen_pict.build_startup_screen_forks(asset_path)
     readme_df = build_read_me_text(int(guest_tools_hook["disc_version"]))
+    purple_df = encode_desktop_picture_jpeg(purple_tile_path)
+    classic_df = encode_desktop_picture_jpeg(classic_tile_path)
     icon_mb = build_volume_icon_macbinary(asset_path)
 
     startup_mb = startup_screen_pict.build_macbinary_ii(
@@ -948,17 +1004,26 @@ def build_upgrade_disc_bundle(
         ss_file.write_bytes(startup_mb)
         rm_file = td / "ReadMe.txt"
         rm_file.write_bytes(readme_df)
+        purple_file = td / "SheepStation93.jpg"
+        purple_file.write_bytes(purple_df)
+        classic_file = td / "SheepStation93Classic.jpg"
+        classic_file.write_bytes(classic_df)
         sbi_file = td / "SheepBatchImage.bin"
         sbi_file.write_bytes(batch_mb)
 
         _run_hfs(["hformat", "-l", VOLUME_NAME, str(raw_hfs)], env)
         try:
             _run_hfs(["hmkdir", ":Applications"], env)
+            _run_hfs(["hmkdir", ":Desktop Pictures"], env)
             _run_hfs(["hcopy", "-m", str(icon_file), ":Icon\r"], env)
             _run_hfs(["hattrib", "+i", ":Icon\r"], env)
             _run_hfs(["hcopy", "-m", str(ss_file), ":StartupScreen"], env)
             _run_hfs(["hcopy", "-r", str(rm_file), ":Read Me (OS 9.3 Beta 1)"], env)
             _run_hfs(["hattrib", "-t", "TEXT", "-c", "ttxt", ":Read Me (OS 9.3 Beta 1)"], env)
+            _run_hfs(["hcopy", "-r", str(purple_file), f":Desktop Pictures:{WALLPAPER_PURPLE_NAME}"], env)
+            _run_hfs(["hattrib", "-t", "JPEG", "-c", "apcp", f":Desktop Pictures:{WALLPAPER_PURPLE_NAME}"], env)
+            _run_hfs(["hcopy", "-r", str(classic_file), f":Desktop Pictures:{WALLPAPER_CLASSIC_NAME}"], env)
+            _run_hfs(["hattrib", "-t", "JPEG", "-c", "apcp", f":Desktop Pictures:{WALLPAPER_CLASSIC_NAME}"], env)
             _run_hfs(["hcopy", "-m", str(sbi_file), ":Applications:SheepBatchImage"], env)
         finally:
             subprocess.run(["humount"], env=env, check=False, capture_output=True)
@@ -972,6 +1037,8 @@ def build_upgrade_disc_bundle(
         disc_bytes,
         expected_startup_rsrc=startup_rf,
         expected_readme_df=readme_df,
+        expected_purple_df=purple_df,
+        expected_classic_df=classic_df,
         expected_batch_df=batch_df,
         expected_batch_rf=batch_rf,
     )
@@ -1024,6 +1091,32 @@ def build_upgrade_disc_bundle(
                         "finder_metadata": {
                             "file_type": "TEXT",
                             "creator": "ttxt",
+                            "fd_flags": 0,
+                        },
+                    },
+                    {
+                        "source_path": f"/Desktop Pictures/{WALLPAPER_PURPLE_NAME}",
+                        "install_path": f"/System Folder/Appearance/Desktop Pictures/{WALLPAPER_PURPLE_NAME}",
+                        "data_fork_sha256": sha256_hex(purple_df),
+                        "data_fork_bytes": len(purple_df),
+                        "resource_fork_sha256": sha256_hex(b""),
+                        "resource_fork_bytes": 0,
+                        "finder_metadata": {
+                            "file_type": "JPEG",
+                            "creator": "apcp",
+                            "fd_flags": 0,
+                        },
+                    },
+                    {
+                        "source_path": f"/Desktop Pictures/{WALLPAPER_CLASSIC_NAME}",
+                        "install_path": f"/System Folder/Appearance/Desktop Pictures/{WALLPAPER_CLASSIC_NAME}",
+                        "data_fork_sha256": sha256_hex(classic_df),
+                        "data_fork_bytes": len(classic_df),
+                        "resource_fork_sha256": sha256_hex(b""),
+                        "resource_fork_bytes": 0,
+                        "finder_metadata": {
+                            "file_type": "JPEG",
+                            "creator": "apcp",
                             "fd_flags": 0,
                         },
                     },
@@ -1096,6 +1189,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
         "--out-dir",
+        "--out",
+        dest="out_dir",
         type=Path,
         default=DEFAULT_OUT_DIR,
         help=f"Output bundle directory (default: {DEFAULT_OUT_DIR})",

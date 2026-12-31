@@ -255,9 +255,9 @@ With each poll the agent says which verbs it has, in `D3`:
 
 | `D3` on `poll` | Agent | Verbs |
 |---|---|---|
-| `0` | Guest Tools 14 and 15 | `1` to `4`, assumed |
+| `0` | Guest Tools 14 to 16 | `1` to `4`, assumed |
 | `0x53454c31` (`SEL1`) | Finder selection builds before #353 | `1` to `5`, assumed |
-| `0x43000000` plus bits 1 to 23 | Guest Tools 16 | verb `n` if bit `n` is set. The standard agent sends `0x4300005e` |
+| `0x43000000` plus bits 1 to 23 | Guest Tools 17 | verb `n` if bit `n` is set. The standard agent sends `0x4300005e` |
 
 - **An old agent** keeps working. The engine never sends it a verb it does not have, because the
   answer would be `paramErr` (-50), which the Finder also returns for other reasons. The caller gets

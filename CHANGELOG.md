@@ -8,28 +8,27 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased
 
-- **MCP menu selection** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). `held_menu_select` no longer reports success for an item that only opens a submenu. It refuses those, separators and duplicate names before touching the mouse. A drag cut short by an error, Stop, Pause, a revoked permission or your own mouse or keyboard now goes back to the menu title before letting go, instead of releasing over whichever item is under the pointer. Its reply is now `gesture: "sent"` and `effect: "unverified"` in place of `selected: true`. It now measures the drawn menu instead of estimating row positions, and closes the menu without choosing anything if it cannot match the item to a row on screen. It no longer drags across a neighbouring menu title, which could choose from the wrong menu, and it now works for **Help**, for Apple menu items and while background programs are running. When the Mac is too busy to report its windows in time, tools now say `snapshot-timeout` instead of claiming the session is stale.
-  It can now choose submenu items (`submenu_item_title`), and two new tools, `select_popup` and `click_control`, choose pop-up entries and click controls by name. None of them returns UI text or logs the names of controls, windows, choices or submenu items.
-- **Smaller MCP screenshots** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). `capture_frame` accepts `max_width`, which shrinks the returned image, and `since`, which skips the image when no pixel has changed since an earlier capture. Every capture reply now includes a `signature` to pass as `since`. The MCP audit log also leaves out arguments that could hold a script or file content.
-- **Fewer MCP tools** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). Four tools are now options of others, with the same permissions. Update any client setting that names them:
-  - `capture_region`: use `capture_frame` with `x`, `y`, `width` and `height`.
-  - `volume_list`: use `get_vm_status` with `include: ["volumes"]`. The reply is in its `volumes` field.
-  - `extfs_list_roots`: use `get_vm_status` with `include: ["shared_folders"]`. The reply is in its `shared_folders` field.
-  - `input_button`: use `input_pointer` with `button` and `down`.
-- **MCP opens anything in the Finder** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). The description of `agent_open` now says how to open a disk, folder, document or app by its path. Clicking a control or pop-up by name is refused in a window whose controls could not all be listed, and a slow Mac gets 3 seconds to draw a menu, up from 1.5.
-- **Opened apps and documents come to the front.** When MCP's `agent_open` opened an app or document by its path, the Finder stayed in front of it. This is fixed in the Guest Agent on Guest Tools 16: run **Setup Agent** from the disc again to get it.
 - **MCP can tell that the Guest Agent is out of date** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). `get_vm_status` accepts `include: ["guest_agent"]`, which says whether the Guest Agent is running and whether to update Guest Tools. Older agents keep working for `open`, `quit`, `activate` and the Finder window list.
-- **MCP can read files in Mac OS 9** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). The new tool `agent_read` lists folders and reads files on the Mac's own disks, with both forks, type and creator. It has its own permission, **Read files in Mac OS 9**, which lasts until the Mac stops or you click **Stop Control**. Shared Folders and file servers are refused, and nothing is ever changed. It needs the Guest Agent from Guest Tools 16.
+- **MCP can read files in Mac OS 9** ([#353](https://github.com/khawkins98/SheepStation/issues/353)). The new tool `agent_read` lists folders and reads files on the Mac's own disks, with both forks, type and creator. It has its own permission, **Read files in Mac OS 9**, which lasts until the Mac stops or you click **Stop Control**. Shared Folders and file servers are refused, and nothing is ever changed. It needs the Guest Agent from Guest Tools 17.
 - **MCP permissions for one session are listed.** **SheepStation → Settings… → Automation (MCP)** now also shows what you allowed with **Allow This Session**, and you can revoke it there.
-- **First use of a submenu through MCP.** `held_menu_select` could refuse a submenu item with `menu-not-visible` the first time that submenu was opened over a window, and work the second time. It now works the first time.
-- **MCP waits and verified actions** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). The new tool `wait_for` waits for a window, menu item or control, and `verify` makes `held_menu_select`, `select_popup` and `click_control` report what changed, which also needs **Observe UI structure**.
-- **Smaller UI snapshots** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). `ui_snapshot` accepts `scope: "front_window"`, which returns only the front window with its controls and the menu names.
 - **MCP menu fixes from real use** ([#343](https://github.com/khawkins98/SheepStation/issues/343)).
   - `held_menu_select` no longer refuses items that only look disabled, such as **File > Save** in SimpleText after typing. It opens the menu, checks the item again, and closes the menu without choosing if the item is disabled or has moved.
   - `held_menu_select` accepts `Application` as the name of the menu at the right of the menu bar, so MCP can switch programs without the Guest Agent.
   - Three dots now match the ellipsis character in the names of menus, menu items, controls and windows. If two items differ only in that, both are refused.
   - `ui_snapshot` marks menu items that share a command key with `cmdKeyAmbiguous`, and its description now explains `plain` and `foreground`.
-- **Pop-up menus on Mac OS 9.2.2** ([#343](https://github.com/khawkins98/SheepStation/issues/343)). UI snapshots now recognise pop-up menus that have no title or carry a caption, such as those in Finder's Get Info window, and list their choices.
+
+## v1.0.0-rc.5 (2026-12-30, in preparation; tag pending)
+
+Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc5). Note: `v1.0.0-rc.5` is in preparation and not yet tagged or published; it includes zero new benchmark sweeps, and clean second-Mac download/upgrade testing remains `UNMEASURED`.
+
+- **SheepStation OS 9.3 Beta 1 Upgrade Disc & Installer** ([#357](https://github.com/khawkins98/SheepStation/pull/357), [#370](https://github.com/khawkins98/SheepStation/pull/370), [#383](https://github.com/khawkins98/SheepStation/pull/383), [#385](https://github.com/khawkins98/SheepStation/pull/385), [#387](https://github.com/khawkins98/SheepStation/pull/387), [#388](https://github.com/khawkins98/SheepStation/pull/388), [#390](https://github.com/khawkins98/SheepStation/pull/390), [#391](https://github.com/khawkins98/SheepStation/pull/391)). Bundles the release-pinned **SheepStation OS 9.3 Beta 1 Upgrade Disc** (`SheepStation 9.3` volume, `sheepstation-upgrade-disc/1` forward-only catalog), verified against its release-pinned SHA-256 digest before modifying a Mac's disk with zero private signing keys or online downloads. Adds a custom C2 `"SheepStation 9.3"` CD volume icon, a C2 `StartupScreen` boot splash (`'PICT'` ID 0, preserving any existing custom `System Folder:StartupScreen`), and two seamless tiling desktop wallpapers (`SheepStation 9.3` purple default tile applied only when the stock Mac OS 9.2.2 background is untouched, plus `SheepStation 9.3 Classic` periwinkle tile). Adds the Classic Mac OS 5-step Upgrade Installer wizard (`Welcome`, `Read Me`, `Select Packages`, `Install`, `Done`) installing `OS 9.3 Core`, optional native Rust `SheepBatchImage` (`org.sheepstation.sheepbatchimage` v1.0.0) into `Applications (Mac OS 9)`, and optional **Stage Guest Tools 16 Disc on Next Boot**, backed by crash-recoverable SheepPkg v2 install journaling and a persistent trust store (`sheepstation-sheeppkg-trust/1`) enforcing monotonic rollback epoch and key custody/revocation checks.
+- **Per-Mac capability profile, 3-tier New Mac wizard, Spare Mac, & Clone & Upgrade** ([#350](https://github.com/khawkins98/SheepStation/pull/350), [#358](https://github.com/khawkins98/SheepStation/pull/358), [#369](https://github.com/khawkins98/SheepStation/pull/369), [#374](https://github.com/khawkins98/SheepStation/pull/374), [#382](https://github.com/khawkins98/SheepStation/pull/382), [#383](https://github.com/khawkins98/SheepStation/pull/383)). Adds a persisted per-Mac `machine_capability` profile (`faithful` default vs `enhanced`) resolved once at launch with fail-closed snapshot compatibility and host-grant isolation (Hybrid, WebView, UnClassic, MCP, and Shared Folders remain separately opt-in and off by default). Updates the New Mac setup wizard to three Mac experience tiers (**SheepStation OS 9.3 (Recommended)**, **Classic Mac OS 9.2.2 (Faithful / RC4 experience)**, and **Older Classic Mac OS 8.6 / 9.0 (Legacy / Advanced)**, alongside the optional UnClassic Linux apps step on Mac OS 9.2.2), adds cold-boot disposable **Spare Mac** (`New Spare Mac…`, disabling camera, microphone, networking, redirects, clipboard, shared folders, seamless mode, and automation with change-tracked **Discard Spare Mac…** confirmation), and adds **Clone & Upgrade to OS 9.3…** to copy a Faithful Mac OS 9.2.2 Mac into an Enhanced Mac and open the Upgrade Installer.
+- **Guest Tools 16 & MCP automation improvements** ([#343](https://github.com/khawkins98/SheepStation/issues/343), [#355](https://github.com/khawkins98/SheepStation/pull/355), [#359](https://github.com/khawkins98/SheepStation/pull/359), [#371](https://github.com/khawkins98/SheepStation/pull/371), [#376](https://github.com/khawkins98/SheepStation/pull/376), [#381](https://github.com/khawkins98/SheepStation/pull/381), [#386](https://github.com/khawkins98/SheepStation/pull/386)):
+  - **MCP menu selection and verified actions** ([#355](https://github.com/khawkins98/SheepStation/pull/355), [#371](https://github.com/khawkins98/SheepStation/pull/371), [#386](https://github.com/khawkins98/SheepStation/pull/386)). `held_menu_select` refuses submenus, separators, and duplicate names before touching the mouse, measures the drawn menu instead of estimating row positions, works on the first opening of a submenu over a window, returns to the menu title when a drag is interrupted (by an error, Stop, Pause, revoked permission, or physical input) instead of releasing over another item, works for **Help**, Apple menu items, and background activity, and replies `gesture: "sent"` and `effect: "unverified"` by default. Adds `submenu_item_title`, `select_popup`, `click_control`, `wait_for`, and `verify` (requiring **Observe UI structure**), reports `snapshot-timeout` instead of stale session errors when Mac OS is busy, lists up to 255 controls with `itemsIncomplete` (refusing named control/pop-up clicks when incomplete), allows 3 seconds to draw a menu, and omits UI text and control/window/choice/submenu names from replies and logs.
+  - **Opened apps and documents come to the front** ([#386](https://github.com/khawkins98/SheepStation/pull/386)). `agent_open` documents how to open a disk, folder, document, or app by path, and the Guest Agent on Guest Tools 16 now brings opened apps and documents in front of the Finder (run **Setup Agent** from Guest Tools 16 to update).
+  - **Smaller MCP screenshots and UI snapshots** ([#355](https://github.com/khawkins98/SheepStation/pull/355)). `capture_frame` accepts `max_width` and `since` (returning a `signature` in every capture reply), `ui_snapshot` accepts `scope: "front_window"`, UI snapshots recognise untitled or captioned Mac OS 9.2.2 pop-up menus (such as Finder Get Info), and the MCP audit log omits arguments that could hold scripts or file content.
+  - **Fewer MCP tools and stricter permission enforcement** ([#359](https://github.com/khawkins98/SheepStation/pull/359), [#376](https://github.com/khawkins98/SheepStation/pull/376), [#381](https://github.com/khawkins98/SheepStation/pull/381)). Consolidated four redundant tools (`capture_region` into `capture_frame` with `x`/`y`/`width`/`height`; `volume_list` into `get_vm_status` with `include: ["volumes"]`; `extfs_list_roots` into `get_vm_status` with `include: ["shared_folders"]`; `input_button` into `input_pointer` with `button` and `down`), enforced per-capability permissions across every public MCP tool except `list_macs`, and added an on-demand 9.2.2 guest MCP runner (`SheepStation/tools/mcp_guest.py` / `make mcp-guest`).
+- **Engine & Core99 lab updates** ([#352](https://github.com/khawkins98/SheepStation/pull/352), [#356](https://github.com/khawkins98/SheepStation/pull/356), [#368](https://github.com/khawkins98/SheepStation/pull/368)). Delivers NK interrupts via physical `SPRG3` table lookups through shared checked physical reads and prevents JIT livelock on unresolved `live_dec` while keeping the `DEC` latch intact ([#352](https://github.com/khawkins98/SheepStation/pull/352)); adds gated single-CPU Core99 G4 topology (`NS_EXPERIMENTAL_CORE99_G4=1`, default off, double-gated under NewWorld `enhanced` capability) with UniNorth/KeyLargo GPIO MMIO and fail-closed snapshot refusals ([#368](https://github.com/khawkins98/SheepStation/pull/368)); and adds experimental opt-in MPC7400 TAU thermal polling (`#323`, [#356](https://github.com/khawkins98/SheepStation/pull/356)).
 
 ## [v1.0.0-rc.4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4) (2026-12-30)
 
@@ -121,7 +120,7 @@ Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-
   and the unified forward-only Upgrade Disc catalog uses `sheepstation-upgrade-disc/1`. See
   [`docs/dev/PERSISTENT-FORMATS.md`](docs/dev/PERSISTENT-FORMATS.md).
 
-## v1.0.0-rc.1 — 2026-12-10
+## v1.0.0-rc.1 (2026-12-10)
 
 The first public release and the release candidate for 1.0.
 
@@ -179,7 +178,7 @@ The first public release and the release candidate for 1.0.
   ported.
 - First public release of the source tree.
 
-## v0.1.0-alpha.3 — 2026-12-02
+## v0.1.0-alpha.3 (2026-12-02)
 
 Taken from the published alpha.3 release notes.
 
@@ -201,7 +200,7 @@ Taken from the published alpha.3 release notes.
 - **Exchange and Work Disk tools are bundled**, with `GPL-2.0-or-later` notices packaged, so
   supported flows do not depend on Homebrew tools.
 
-## v0.1.0-alpha.2 — 2026-11-01
+## v0.1.0-alpha.2 (2026-11-01)
 
 - **PRAM settings persist.** Each new Mac OS 9.2.2 Mac gets its own emulated NVRAM, so settings
   such as the highlight colour and time zone survive restarts. It can be switched off per Mac.
@@ -212,7 +211,7 @@ Taken from the published alpha.3 release notes.
 - Waking from sleep no longer hangs the Mac, and the ATI graphics option draws correctly at more
   resolutions and colour depths.
 
-## v0.1.0-alpha.1 — 2026-10-25
+## v0.1.0-alpha.1 (2026-10-25)
 
 - First alpha: install universal Mac OS 9.2.2 from your own installer CD image and reach the
   Finder on an Apple silicon Mac. No ROM file is needed; the app reads the ROM from the

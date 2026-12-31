@@ -533,7 +533,7 @@ const AGENT_VERBS: [&str; 5] = ["open", "quit", "activate", "list_finder_windows
 const AGENT_OUTDATED: &str = "The Guest Agent in this Mac is from an older Guest Tools disc. Update Guest Tools: open the Guest Tools disc of this SheepStation version in Mac OS 9, run Setup Agent and click Update.";
 
 /// `guest_agent` in `get_vm_status`. The agent describes itself, so this is no better than its
-/// other replies. Agents from Guest Tools 15 and earlier report nothing, and all have these verbs.
+/// other replies. Agents from Guest Tools 16 and earlier report nothing, and all have these verbs.
 fn guest_agent_status(
     backend: &dyn McpBackend,
     vm_id: &str,

@@ -92,17 +92,29 @@ fn now_mac_time() -> u32 {
     unix.saturating_add(MAC_EPOCH_DELTA)
 }
 
-/// Returns `true` only for `/System Folder/StartupScreen` (HFS+ case-folded).
-/// All other paths inside `/System Folder` remain strictly forbidden.
-fn is_allowed_startup_screen_segments(segments: &[String]) -> bool {
-    segments.len() == 2
-        && mac_roman::hfsplus_fold_name(&segments[0]) == "system folder"
-        && mac_roman::hfsplus_fold_name(&segments[1]) == "startupscreen"
+/// Returns `true` only for `/System Folder/StartupScreen` and the two bundled
+/// OS 9.3 desktop wallpapers under `/System Folder/Appearance/Desktop Pictures`
+/// (HFS+ case-folded). All other paths inside `/System Folder` remain strictly forbidden.
+fn is_allowed_system_folder_payload_segments(segments: &[String]) -> bool {
+    if segments.is_empty() || mac_roman::hfsplus_fold_name(&segments[0]) != "system folder" {
+        return false;
+    }
+    if segments.len() == 2 {
+        return mac_roman::hfsplus_fold_name(&segments[1]) == "startupscreen";
+    }
+    if segments.len() == 4
+        && mac_roman::hfsplus_fold_name(&segments[1]) == "appearance"
+        && mac_roman::hfsplus_fold_name(&segments[2]) == "desktop pictures"
+    {
+        let leaf = mac_roman::hfsplus_fold_name(&segments[3]);
+        return leaf == "sheepstation 9.3" || leaf == "sheepstation 9.3 classic";
+    }
+    false
 }
 
 /// Validates and splits an HFS+ destination path like `"/Applications (Mac OS 9)/SheepCount"`.
 /// Refuses protected Apple system folders and special volume metadata files, except
-/// `/System Folder/StartupScreen`.
+/// `/System Folder/StartupScreen` and the two allowlisted OS 9.3 Desktop Pictures.
 pub fn validate_install_target_path(path: &str) -> Result<Vec<String>, String> {
     if !path.starts_with('/') {
         return Err(format!(
@@ -141,7 +153,7 @@ pub fn validate_install_target_path(path: &str) -> Result<Vec<String>, String> {
         "sheepstation receipts",
     ];
     if PROTECTED_TOP_LEVEL.contains(&first_folded.as_str())
-        && !is_allowed_startup_screen_segments(&segments)
+        && !is_allowed_system_folder_payload_segments(&segments)
     {
         return Err(format!(
             "Refusing to modify protected Apple system path {path:?}."
@@ -1285,7 +1297,7 @@ fn check_volume_writable_header(
 /// intermediate folders cleanly without mounting). Refuses system paths and file collisions.
 pub fn ensure_folder(image: &Path, folder_path: &str) -> Result<u32, String> {
     let segments = validate_install_target_path(folder_path)?;
-    if is_allowed_startup_screen_segments(&segments) {
+    if is_allowed_system_folder_payload_segments(&segments) {
         return Err(format!(
             "Refusing to create folder inside protected Apple system path {folder_path:?}."
         ));
@@ -1385,13 +1397,13 @@ pub fn ensure_folder(image: &Path, folder_path: &str) -> Result<u32, String> {
 }
 
 /// Install one verified payload onto a stopped HFS+ disk image without mounting.
-/// Refuses system paths (except `/System Folder/StartupScreen`), collisions,
+/// Refuses system paths (except allowlisted OS 9.3 system payloads), collisions,
 /// fragmented/dirty/journaled volumes, and reads back both forks + Finder metadata
 /// after syncing to verify persistence.
 pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusInstalledResult, String> {
     let segments = validate_install_target_path(spec.install_path)?;
-    let allow_startup_screen = is_allowed_startup_screen_segments(&segments);
-    let (part_start, part_count, mut vol, mut vh, mut alloc_bytes, cat_bytes) = {
+    let allow_system_payload = is_allowed_system_folder_payload_segments(&segments);
+    let (part_start, part_count, mut vol, vh, alloc_bytes, cat_bytes) = {
         let mut reader = FileDiskReader::open(image)?;
         let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
         let (vol, vh) = check_volume_writable_header(&mut reader, ps, pc)?;
@@ -1406,7 +1418,7 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
     };
 
     // Resolve parent directory path (parent folders must already exist and never be OS X System
-    // Folder, or blessed System Folder except for `/System Folder/StartupScreen`).
+    // Folder, or blessed System Folder except for allowlisted OS 9.3 payloads).
     let (parent_segments, file_name) = (&segments[..segments.len() - 1], &segments[segments.len() - 1]);
     let mut parent_cnid = 2u32;
     for seg in parent_segments {
@@ -1435,7 +1447,7 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
         }
         if vol.finder_system_cnid >= 2
             && found.cnid == vol.finder_system_cnid
-            && !allow_startup_screen
+            && !allow_system_payload
         {
             return Err(format!(
                 "refusing to install inside blessed System Folder ({:?})",
@@ -1445,6 +1457,38 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
         parent_cnid = found.cnid;
     }
 
+    let canonical_path = format!("/{}", segments.join("/"));
+    install_file_in_parent(
+        image,
+        part_start,
+        part_count,
+        vol,
+        vh,
+        alloc_bytes,
+        cat_bytes,
+        &items,
+        parent_cnid,
+        file_name,
+        &canonical_path,
+        spec,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_file_in_parent(
+    image: &Path,
+    part_start: u64,
+    part_count: u64,
+    vol: HfsPlusVolume,
+    mut vh: Vec<u8>,
+    mut alloc_bytes: Vec<u8>,
+    cat_bytes: Vec<u8>,
+    items: &[crate::hfs_receipt::CatalogItem],
+    parent_cnid: u32,
+    file_name: &str,
+    canonical_path: &str,
+    spec: &HfsPlusFileSpec<'_>,
+) -> Result<HfsPlusInstalledResult, String> {
     // Refuse collision if any existing file or folder matches folded name under parent.
     let target_folded = mac_roman::hfsplus_fold_name(file_name);
     if items
@@ -1573,7 +1617,6 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
     }
 
     // Re-open read-only and verify both forks + Finder metadata match byte-for-byte.
-    let canonical_path = format!("/{}", segments.join("/"));
     let mut verify_reader = FileDiskReader::open(image)?;
     let mut verify_vol = HfsPlusVolume::open(&mut verify_reader, part_start, part_count, true)?;
     let item = find_hfsplus_file_folded(&mut verify_vol, &mut verify_reader, &canonical_path)?
@@ -1611,7 +1654,7 @@ pub fn install_file(image: &Path, spec: &HfsPlusFileSpec<'_>) -> Result<HfsPlusI
 /// Refuses if target is missing, system-protected, or modified in either fork or Finder metadata.
 pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<(), String> {
     let segments = validate_install_target_path(&expected.install_path)?;
-    let allow_startup_screen = is_allowed_startup_screen_segments(&segments);
+    let allow_system_payload = is_allowed_system_folder_payload_segments(&segments);
     let (part_start, part_count, vol, mut vh, mut alloc_bytes, cat_bytes, item, df_resolved, rf_resolved) = {
         let mut reader = FileDiskReader::open(image)?;
         let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
@@ -1631,7 +1674,7 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
         }
         if vol.finder_system_cnid >= 2
             && item.parent_cnid == vol.finder_system_cnid
-            && !allow_startup_screen
+            && !allow_system_payload
         {
             return Err("refusing removal inside blessed System Folder".into());
         }
@@ -1764,6 +1807,496 @@ pub fn remove_file(image: &Path, expected: &HfsPlusExpectedRemoval) -> Result<()
     Ok(())
 }
 
+
+fn find_classic_resource(fork: &[u8], target_type: [u8; 4], target_id: i16) -> Result<Option<Vec<u8>>, String> {
+    if fork.len() < 16 {
+        return Err("resource fork shorter than its header".into());
+    }
+    let doff = be32(fork, 0)? as usize;
+    let moff = be32(fork, 4)? as usize;
+    let dlen = be32(fork, 8)? as usize;
+    let mlen = be32(fork, 12)? as usize;
+    if doff.checked_add(dlen).is_none_or(|e| e > fork.len())
+        || moff.checked_add(mlen).is_none_or(|e| e > fork.len())
+        || mlen < 30
+    {
+        return Err("resource fork map or data exceeds bounds".into());
+    }
+    let rmap = &fork[moff..moff + mlen];
+    let tl_off = be16(rmap, 24)? as usize;
+    if tl_off + 2 > rmap.len() {
+        return Err("resource map type list truncated".into());
+    }
+    let types = &rmap[tl_off..];
+    let count = (be16(types, 0)? as usize).wrapping_add(1) & 0xFFFF;
+    if 2 + 8 * count > types.len() {
+        return Err("resource type list count exceeds map bounds".into());
+    }
+    for k in 0..count {
+        let off = 2 + 8 * k;
+        if types[off..off + 4] != target_type {
+            continue;
+        }
+        let n = be16(types, off + 4)? as usize;
+        let ref_off = be16(types, off + 6)? as usize;
+        for j in 0..=n {
+            let roff = ref_off + 12 * j;
+            if roff + 12 > types.len() {
+                return Err("resource reference list truncated".into());
+            }
+            let rid = i16::from_be_bytes([types[roff], types[roff + 1]]);
+            if rid != target_id {
+                continue;
+            }
+            let attrs = be32(types, roff + 4)?;
+            let at = doff + (attrs & 0x00FF_FFFF) as usize;
+            if at + 4 > doff + dlen {
+                return Err("resource data length exceeds data area".into());
+            }
+            let length = be32(fork, at)? as usize;
+            if at.checked_add(4 + length).is_none_or(|e| e > doff + dlen) {
+                return Err("resource data payload exceeds data area".into());
+            }
+            return Ok(Some(fork[at + 4..at + 4 + length].to_vec()));
+        }
+    }
+    Ok(None)
+}
+
+fn parse_coln_desktop_pattern_name(coln: &[u8]) -> Result<Option<String>, String> {
+    if coln.len() < 16 {
+        return Err("'coln' resource too short".into());
+    }
+    let version = be32(coln, 0)?;
+    if version != 0x0001_0000 {
+        return Err(format!("unexpected 'coln' version 0x{version:08x}"));
+    }
+    let count = be32(coln, 8)? as usize;
+    if count > 1024 {
+        return Err("'coln' item count exceeds safety bound".into());
+    }
+    let end_off_pos = 12usize
+        .checked_add(count.saturating_mul(16))
+        .ok_or_else(|| "'coln' table overflow".to_string())?;
+    let data_base = end_off_pos
+        .checked_add(4)
+        .ok_or_else(|| "'coln' header overflow".to_string())?;
+    if data_base > coln.len() {
+        return Err("'coln' header exceeds resource bounds".into());
+    }
+    let total_data_len = be32(coln, end_off_pos)? as usize;
+    if data_base
+        .checked_add(total_data_len)
+        .is_none_or(|e| e > coln.len())
+    {
+        return Err("'coln' data section exceeds resource bounds".into());
+    }
+    for i in 0..count {
+        let entry_off = 12 + i * 16;
+        if &coln[entry_off..entry_off + 4] != b"dtpn" {
+            continue;
+        }
+        let item_off = be32(coln, entry_off + 12)? as usize;
+        if item_off < 4 {
+            return Err("'dtpn' offset precedes length prefix".into());
+        }
+        let abs_data = data_base + item_off;
+        if abs_data > coln.len() {
+            return Err("'dtpn' offset exceeds bounds".into());
+        }
+        let item_len = be32(coln, abs_data - 4)? as usize;
+        if item_len == 0
+            || abs_data
+                .checked_add(item_len)
+                .is_none_or(|e| e > data_base + total_data_len)
+        {
+            return Err("'dtpn' payload exceeds bounds".into());
+        }
+        let payload = &coln[abs_data..abs_data + item_len];
+        let pstr_len = payload[0] as usize;
+        if 1 + pstr_len > payload.len() {
+            return Err("'dtpn' Pascal string exceeds item length".into());
+        }
+        return Ok(Some(mac_roman::decode(&payload[1..1 + pstr_len])));
+    }
+    Ok(None)
+}
+
+fn build_classic_resource_fork(entries: &[([u8; 4], i16, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    if entries.is_empty() {
+        return Err("classic resource fork requires at least one entry".into());
+    }
+    let mut data_sec = Vec::new();
+    let mut grouped: std::collections::BTreeMap<[u8; 4], Vec<(i16, u32)>> =
+        std::collections::BTreeMap::new();
+    for (rtype, rid, payload) in entries {
+        let off_in_data = data_sec.len();
+        if off_in_data > 0x00FF_FFFF {
+            return Err("classic resource fork data section exceeds 24-bit offset limit".into());
+        }
+        let len_u32 = u32::try_from(payload.len())
+            .map_err(|_| "classic resource entry exceeds u32 size".to_string())?;
+        data_sec.extend_from_slice(&len_u32.to_be_bytes());
+        data_sec.extend_from_slice(payload);
+        grouped.entry(*rtype).or_default().push((*rid, off_in_data as u32));
+    }
+
+    let type_count_minus_1 = u16::try_from(grouped.len().saturating_sub(1))
+        .map_err(|_| "classic resource type count overflow".to_string())?;
+    let type_header_bytes = 2 + grouped.len() * 8;
+    let mut type_list = Vec::with_capacity(type_header_bytes);
+    type_list.extend_from_slice(&type_count_minus_1.to_be_bytes());
+    let mut ref_lists = Vec::new();
+
+    for (rtype, refs) in &grouped {
+        let ref_count_minus_1 = u16::try_from(refs.len().saturating_sub(1))
+            .map_err(|_| "classic resource ref count overflow".to_string())?;
+        let ref_off = u16::try_from(type_header_bytes + ref_lists.len())
+            .map_err(|_| "classic resource ref offset overflow".to_string())?;
+        type_list.extend_from_slice(rtype);
+        type_list.extend_from_slice(&ref_count_minus_1.to_be_bytes());
+        type_list.extend_from_slice(&ref_off.to_be_bytes());
+
+        for &(rid, off_in_data) in refs {
+            ref_lists.extend_from_slice(&rid.to_be_bytes());
+            ref_lists.extend_from_slice(&(-1i16).to_be_bytes());
+            let off_bytes = off_in_data.to_be_bytes();
+            ref_lists.push(0);
+            ref_lists.extend_from_slice(&off_bytes[1..4]);
+            ref_lists.extend_from_slice(&0u32.to_be_bytes());
+        }
+    }
+    type_list.extend_from_slice(&ref_lists);
+
+    let type_list_offset = 28u16;
+    let name_list_offset = u16::try_from(28 + type_list.len())
+        .map_err(|_| "classic resource name list offset overflow".to_string())?;
+    let mut map_sec = vec![0u8; 28];
+    map_sec[24..26].copy_from_slice(&type_list_offset.to_be_bytes());
+    map_sec[26..28].copy_from_slice(&name_list_offset.to_be_bytes());
+    map_sec.extend_from_slice(&type_list);
+
+    let data_offset = 256u32;
+    let map_offset = data_offset
+        .checked_add(u32::try_from(data_sec.len()).map_err(|_| "resource fork overflow".to_string())?)
+        .ok_or_else(|| "resource fork map offset overflow".to_string())?;
+    let data_len = data_sec.len() as u32;
+    let map_len = u32::try_from(map_sec.len())
+        .map_err(|_| "classic resource map exceeds u32 size".to_string())?;
+
+    let mut fork = vec![0u8; 256 + data_sec.len() + map_sec.len()];
+    put_be32(&mut fork, 0, data_offset);
+    put_be32(&mut fork, 4, map_offset);
+    put_be32(&mut fork, 8, data_len);
+    put_be32(&mut fork, 12, map_len);
+    fork[256..256 + data_sec.len()].copy_from_slice(&data_sec);
+    fork[256 + data_sec.len()..].copy_from_slice(&map_sec);
+    Ok(fork)
+}
+
+fn push_alias_tag(buf: &mut Vec<u8>, tag: i16, payload: &[u8]) -> Result<(), String> {
+    let tlen = u16::try_from(payload.len())
+        .map_err(|_| "alias extra tag exceeds u16 length".to_string())?;
+    buf.extend_from_slice(&tag.to_be_bytes());
+    buf.extend_from_slice(&tlen.to_be_bytes());
+    buf.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        buf.push(0);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_clean_room_wallpaper_alias(
+    vol_name: &str,
+    vol_create_date: u32,
+    sys_name: &str,
+    sys_cnid: u32,
+    appearance_name: &str,
+    appearance_cnid: u32,
+    dp_name: &str,
+    dp_cnid: u32,
+    pic_name: &str,
+    pic_cnid: u32,
+) -> Result<Vec<u8>, String> {
+    let vol_mr = mac_roman::encode_strict(vol_name)?;
+    if vol_mr.is_empty() || vol_mr.len() > 27 {
+        return Err("volume name length invalid for Classic Mac OS Alias Record".into());
+    }
+    let pic_mr = mac_roman::encode_strict(pic_name)?;
+    if pic_mr.is_empty() || pic_mr.len() > 63 {
+        return Err("picture name length invalid for Classic Mac OS Alias Record".into());
+    }
+    let dp_mr = mac_roman::encode_strict(dp_name)?;
+    let colon_path = format!("{vol_name}:{sys_name}:{appearance_name}:{dp_name}:{pic_name}");
+    let colon_mr = mac_roman::encode_strict(&colon_path)?;
+
+    let mut alis = vec![0u8; 150];
+    put_be16(&mut alis, 6, 2); // version = 2
+    put_be16(&mut alis, 8, 0); // aliasKind = file (0)
+    alis[0x0a] = vol_mr.len() as u8;
+    alis[0x0b..0x0b + vol_mr.len()].copy_from_slice(&vol_mr);
+    put_be32(&mut alis, 0x26, vol_create_date);
+    put_be16(&mut alis, 0x2a, 0x4244); // HFS/HFS+ 'BD' volSig
+    put_be16(&mut alis, 0x2c, 0);
+    put_be32(&mut alis, 0x2e, dp_cnid);
+    alis[0x32] = pic_mr.len() as u8;
+    alis[0x33..0x33 + pic_mr.len()].copy_from_slice(&pic_mr);
+    put_be32(&mut alis, 0x72, pic_cnid);
+    put_be32(&mut alis, 0x76, 0); // fileCreateDate
+    alis[0x7a..0x7e].copy_from_slice(b"JPEG");
+    alis[0x7e..0x82].copy_from_slice(b"apcp");
+    alis[0x82..0x84].copy_from_slice(&(-1i16).to_be_bytes());
+    alis[0x84..0x86].copy_from_slice(&(-1i16).to_be_bytes());
+
+    push_alias_tag(&mut alis, 0, &dp_mr)?;
+    let mut ancestors = Vec::with_capacity(12);
+    ancestors.extend_from_slice(&dp_cnid.to_be_bytes());
+    ancestors.extend_from_slice(&appearance_cnid.to_be_bytes());
+    ancestors.extend_from_slice(&sys_cnid.to_be_bytes());
+    push_alias_tag(&mut alis, 1, &ancestors)?;
+    push_alias_tag(&mut alis, 2, &colon_mr)?;
+    push_alias_tag(&mut alis, -1, &[])?;
+
+    let total_len = u16::try_from(alis.len())
+        .map_err(|_| "Alias Record exceeds u16 length".to_string())?;
+    put_be16(&mut alis, 4, total_len);
+    Ok(alis)
+}
+
+fn build_clean_room_dkp_resource(pic_name: &str) -> Result<Vec<u8>, String> {
+    let pic_mr = mac_roman::encode_strict(pic_name)?;
+    if pic_mr.is_empty() || pic_mr.len() > 63 {
+        return Err("picture name length invalid for Appearance desktop picture pref".into());
+    }
+    let mut dkp = vec![0u8; 380];
+    put_be32(&mut dkp, 0x00, 1); // version = 1
+    put_be32(&mut dkp, 0x04, 372); // 0x174
+    put_be32(&mut dkp, 0x08, 128); // 'alis' ID 128
+    dkp[0x0c..0x10].copy_from_slice(b"JPEG");
+    put_be32(&mut dkp, 0x10, 0); // main monitor
+    put_be32(&mut dkp, 0x14, 1); // 1 = Tile on Screen
+    put_be32(&mut dkp, 0x18, 1); // enabled
+    put_be32(&mut dkp, 0x1c, 0x0100); // 256
+    dkp[0x30..0x34].copy_from_slice(&[0x03, 0x00, 0x04, 0x00]);
+    dkp[0x34..0x38].copy_from_slice(b"JPEG");
+    dkp[0x38] = pic_mr.len() as u8;
+    dkp[0x39..0x39 + pic_mr.len()].copy_from_slice(&pic_mr);
+    Ok(dkp)
+}
+
+/// Apply the OS 9.3 Beta 1 default desktop wallpaper (`/System Folder/Preferences/Desktop Pictures Prefs`)
+/// on a stopped, non-journaled HFS+ system disk **only if** the user's Mac OS 9 desktop background
+/// appears untouched (still on stock `Mac OS Default` pattern with no Appearance/Desktop Pictures
+/// customization files present). Fails closed by returning `Ok(false)` whenever any customization or
+/// ambiguity is detected so existing user desktop preferences are never overwritten.
+pub fn apply_default_desktop_wallpaper_if_untouched(
+    image: &Path,
+    picture_install_path: &str,
+) -> Result<bool, String> {
+    if mac_roman::hfsplus_fold_name(picture_install_path)
+        != "/system folder/appearance/desktop pictures/sheepstation 9.3"
+    {
+        return Err(format!(
+            "Refusing default wallpaper target path {picture_install_path:?}."
+        ));
+    }
+
+    let (part_start, part_count, vol, vh, alloc_bytes, cat_bytes, items, mac_os_prefs_rsrc) = {
+        let mut reader = FileDiskReader::open(image)?;
+        let (ps, pc) = locate_hfsplus_partition(&mut reader)?;
+        let (mut vol, vh) = check_volume_writable_header(&mut reader, ps, pc)?;
+        let items = vol.catalog_inventory(&mut reader)?;
+
+        let sys_item = if vol.finder_system_cnid >= 2 {
+            items
+                .iter()
+                .find(|i| i.is_folder && i.cnid == vol.finder_system_cnid)
+        } else {
+            items.iter().find(|i| {
+                i.is_folder
+                    && i.parent_cnid == 2
+                    && mac_roman::hfsplus_fold_name(&i.name) == "system folder"
+            })
+        };
+        let Some(sys_item) = sys_item else {
+            return Ok(false);
+        };
+        if vol.finder_osx_system_cnid >= 2
+            && sys_item.cnid == vol.finder_osx_system_cnid
+            && vol.finder_osx_system_cnid != vol.finder_system_cnid
+        {
+            return Err("refusing to modify OS X System Folder".into());
+        }
+
+        let Some(prefs_item) = items.iter().find(|i| {
+            i.is_folder
+                && i.parent_cnid == sys_item.cnid
+                && mac_roman::hfsplus_fold_name(&i.name) == "preferences"
+        }) else {
+            return Ok(false);
+        };
+
+        let mut mac_os_prefs_item = None;
+        for item in items.iter().filter(|i| i.parent_cnid == prefs_item.cnid) {
+            let folded = mac_roman::hfsplus_fold_name(&item.name);
+            if matches!(
+                folded.as_str(),
+                "desktop pictures prefs"
+                    | "appearance preferences"
+                    | "appearance prefs"
+                    | "custom desktop patterns"
+            ) {
+                return Ok(false);
+            }
+            if folded == "mac os preferences" {
+                mac_os_prefs_item = Some(item);
+            }
+        }
+
+        let mac_os_prefs_rsrc = if let Some(mop) = mac_os_prefs_item {
+            if mop.is_folder {
+                return Ok(false);
+            }
+            let Some(rf_fact) = mop.resource_fork.as_ref() else {
+                return Ok(false);
+            };
+            if rf_fact.size == 0 || rf_fact.size > 4 * 1024 * 1024 {
+                return Ok(false);
+            }
+            let rf_resolved = match vol.resolve_fork(
+                &mut reader,
+                &Fork {
+                    logical_size: rf_fact.size,
+                    total_blocks: rf_fact.total_blocks,
+                    extents: rf_fact.extents.clone(),
+                },
+                mop.cnid,
+                255,
+            ) {
+                Ok(r) => r,
+                Err(_) => return Ok(false),
+            };
+            match vol.read_fork(&mut reader, &rf_resolved, "Mac OS Preferences resource fork") {
+                Ok(bytes) => Some(bytes),
+                Err(_) => return Ok(false),
+            }
+        } else {
+            None
+        };
+
+        let alloc_bytes = vol.read_fork(&mut reader, &vol.allocation, "allocation bitmap")?;
+        let cat_bytes = vol.read_fork(&mut reader, &vol.catalog, "catalog")?;
+        (ps, pc, vol, vh, alloc_bytes, cat_bytes, items, mac_os_prefs_rsrc)
+    };
+
+    if let Some(rsrc_bytes) = mac_os_prefs_rsrc {
+        let Ok(Some(coln)) = find_classic_resource(&rsrc_bytes, *b"coln", 27733) else {
+            return Ok(false);
+        };
+        match parse_coln_desktop_pattern_name(&coln) {
+            Ok(Some(name)) if name == "Mac OS Default" => {}
+            _ => return Ok(false),
+        }
+    }
+
+    let Some(root_item) = items
+        .iter()
+        .find(|i| i.is_folder && i.parent_cnid == 1 && i.cnid == 2)
+    else {
+        return Ok(false);
+    };
+    let sys_item = if vol.finder_system_cnid >= 2 {
+        items
+            .iter()
+            .find(|i| i.is_folder && i.cnid == vol.finder_system_cnid)
+    } else {
+        items.iter().find(|i| {
+            i.is_folder
+                && i.parent_cnid == 2
+                && mac_roman::hfsplus_fold_name(&i.name) == "system folder"
+        })
+    };
+    let Some(sys_item) = sys_item else {
+        return Ok(false);
+    };
+    let Some(prefs_item) = items.iter().find(|i| {
+        i.is_folder
+            && i.parent_cnid == sys_item.cnid
+            && mac_roman::hfsplus_fold_name(&i.name) == "preferences"
+    }) else {
+        return Ok(false);
+    };
+    let Some(appearance_item) = items.iter().find(|i| {
+        i.is_folder
+            && i.parent_cnid == sys_item.cnid
+            && mac_roman::hfsplus_fold_name(&i.name) == "appearance"
+    }) else {
+        return Ok(false);
+    };
+    let Some(dp_item) = items.iter().find(|i| {
+        i.is_folder
+            && i.parent_cnid == appearance_item.cnid
+            && mac_roman::hfsplus_fold_name(&i.name) == "desktop pictures"
+    }) else {
+        return Ok(false);
+    };
+    let Some(pic_item) = items.iter().find(|i| {
+        !i.is_folder
+            && i.parent_cnid == dp_item.cnid
+            && mac_roman::hfsplus_fold_name(&i.name) == "sheepstation 9.3"
+    }) else {
+        return Ok(false);
+    };
+
+    let vol_create_date = be32(&vh, 16)?;
+    let Ok(alis) = build_clean_room_wallpaper_alias(
+        &root_item.name,
+        vol_create_date,
+        &sys_item.name,
+        sys_item.cnid,
+        &appearance_item.name,
+        appearance_item.cnid,
+        &dp_item.name,
+        dp_item.cnid,
+        &pic_item.name,
+        pic_item.cnid,
+    ) else {
+        return Ok(false);
+    };
+    let Ok(dkp) = build_clean_room_dkp_resource(&pic_item.name) else {
+        return Ok(false);
+    };
+    let rsrc_fork = build_classic_resource_fork(&[
+        (*b"alis", 128, alis),
+        ([0x64, 0x6b, 0x70, 0xc5], 0, dkp),
+    ])?;
+
+    let canonical_path = format!("/{}/{}/Desktop Pictures Prefs", sys_item.name, prefs_item.name);
+    install_file_in_parent(
+        image,
+        part_start,
+        part_count,
+        vol,
+        vh,
+        alloc_bytes,
+        cat_bytes,
+        &items,
+        prefs_item.cnid,
+        "Desktop Pictures Prefs",
+        &canonical_path,
+        &HfsPlusFileSpec {
+            install_path: "/System Folder/Preferences/Desktop Pictures Prefs",
+            data_fork: &[],
+            resource_fork: &rsrc_fork,
+            file_type: *b"PREF",
+            file_creator: *b"dkpx",
+            fd_flags: 0,
+        },
+    )?;
+    Ok(true)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use super::*;
@@ -1840,7 +2373,7 @@ pub mod test_support {
         put_be16(&mut img, vh + 2, HFSPLUS_VERSION);
         put_be32(&mut img, vh + 4, HFSPLUS_ATTR_UNMOUNTED);
         put_be32(&mut img, vh + 32, 0); // fileCount
-        put_be32(&mut img, vh + 36, 2); // folderCount (excluding root)
+        put_be32(&mut img, vh + 36, 5); // folderCount (excluding root)
         put_be32(&mut img, vh + 40, bs as u32);
         put_be32(&mut img, vh + 44, total_blocks);
         // Reserve blocks 0..16 for system/allocation/extents/catalog
@@ -1884,7 +2417,7 @@ pub mod test_support {
         let mut cat_hdr = vec![0u8; 106];
         put_be16(&mut cat_hdr, 0, 1); // treeDepth
         put_be32(&mut cat_hdr, 2, 1); // rootNode
-        put_be32(&mut cat_hdr, 6, 3); // leafRecords
+        put_be32(&mut cat_hdr, 6, 6); // leafRecords
         put_be32(&mut cat_hdr, 10, 1); // firstLeafNode
         put_be32(&mut cat_hdr, 14, 1); // lastLeafNode
         put_be16(&mut cat_hdr, 18, cat_node_size as u16);
@@ -1905,10 +2438,22 @@ pub mod test_support {
         );
 
         let r_root = cat_folder_rec(2, 1, "MacHD", 2);
-        let r_sys = cat_folder_rec(10, 2, "System Folder", 0);
+        let r_sys = cat_folder_rec(10, 2, "System Folder", 2);
+        let r_appearance = cat_folder_rec(11, 10, "Appearance", 1);
+        let r_prefs = cat_folder_rec(12, 10, "Preferences", 0);
+        let r_dp = cat_folder_rec(13, 11, "Desktop Pictures", 0);
         let r_apps = cat_folder_rec(20, 2, "Applications (Mac OS 9)", 0);
-        // Sorted by (parent, folded_name): (1, "MacHD"), (2, "Applications (Mac OS 9)"), (2, "System Folder")
-        let cat_n1 = build_node(cat_node_size, 0, 0, BT_NODE_LEAF, 1, &[r_root, r_apps, r_sys]);
+        // Sorted by (parent, folded_name):
+        // (1, "MacHD"), (2, "Applications (Mac OS 9)"), (2, "System Folder"),
+        // (10, "Appearance"), (10, "Preferences"), (11, "Desktop Pictures")
+        let cat_n1 = build_node(
+            cat_node_size,
+            0,
+            0,
+            BT_NODE_LEAF,
+            1,
+            &[r_root, r_apps, r_sys, r_appearance, r_prefs, r_dp],
+        );
 
         let cat_base = base + 4 * bs;
         img[cat_base..cat_base + cat_node_size].copy_from_slice(&cat_n0);
@@ -2338,5 +2883,370 @@ mod tests {
         )
         .unwrap_err();
         assert!(osx_err.contains("OS X System Folder"), "{osx_err}");
+    }
+
+    fn build_test_coln_27733(pattern_name: &str) -> Vec<u8> {
+        let pstr_payload = mac_roman::encode_strict(pattern_name).unwrap();
+        let mut dtpn_bytes = Vec::with_capacity(1 + pstr_payload.len());
+        dtpn_bytes.push(pstr_payload.len() as u8);
+        dtpn_bytes.extend_from_slice(&pstr_payload);
+
+        let dtpt_bytes = vec![0xAAu8, 0x55, 0xAA, 0x55];
+        let mut data_sec = Vec::new();
+        data_sec.extend_from_slice(&(dtpt_bytes.len() as u32).to_be_bytes());
+        let dtpt_off = data_sec.len() as u32;
+        data_sec.extend_from_slice(&dtpt_bytes);
+        data_sec.extend_from_slice(&(dtpn_bytes.len() as u32).to_be_bytes());
+        let dtpn_off = data_sec.len() as u32;
+        data_sec.extend_from_slice(&dtpn_bytes);
+        if data_sec.len() % 2 == 1 {
+            data_sec.push(0);
+        }
+
+        let count = 2u32;
+        let mut coln = Vec::new();
+        coln.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        coln.extend_from_slice(&0x4000_0000u32.to_be_bytes());
+        coln.extend_from_slice(&count.to_be_bytes());
+        coln.extend_from_slice(b"dtpn");
+        coln.extend_from_slice(&0u32.to_be_bytes());
+        coln.extend_from_slice(&0x4000_0000u32.to_be_bytes());
+        coln.extend_from_slice(&dtpn_off.to_be_bytes());
+        coln.extend_from_slice(b"dtpt");
+        coln.extend_from_slice(&0u32.to_be_bytes());
+        coln.extend_from_slice(&0x4000_0000u32.to_be_bytes());
+        coln.extend_from_slice(&dtpt_off.to_be_bytes());
+        coln.extend_from_slice(&(data_sec.len() as u32).to_be_bytes());
+        coln.extend_from_slice(&data_sec);
+        coln
+    }
+
+    fn write_pref_file_for_test(
+        img: &Path,
+        file_name: &str,
+        data_fork: &[u8],
+        resource_fork: &[u8],
+        file_type: [u8; 4],
+        file_creator: [u8; 4],
+    ) {
+        let mut reader = FileDiskReader::open(img).unwrap();
+        let (ps, pc) = locate_hfsplus_partition(&mut reader).unwrap();
+        let (mut vol, vh) = check_volume_writable_header(&mut reader, ps, pc).unwrap();
+        let alloc_bytes = vol.read_fork(&mut reader, &vol.allocation, "alloc").unwrap();
+        let cat_bytes = vol.read_fork(&mut reader, &vol.catalog, "cat").unwrap();
+        let items = vol.catalog_inventory(&mut reader).unwrap();
+        let prefs = items
+            .iter()
+            .find(|i| i.is_folder && i.parent_cnid == 10 && i.name == "Preferences")
+            .unwrap();
+        let canonical = format!("/System Folder/Preferences/{file_name}");
+        drop(reader);
+        install_file_in_parent(
+            img,
+            ps,
+            pc,
+            vol,
+            vh,
+            alloc_bytes,
+            cat_bytes,
+            &items,
+            prefs.cnid,
+            file_name,
+            &canonical,
+            &HfsPlusFileSpec {
+                install_path: &canonical,
+                data_fork,
+                resource_fork,
+                file_type,
+                file_creator,
+                fd_flags: 0,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn desktop_pictures_allowlist_permits_only_os93_wallpapers() {
+        let dir = crate::test_support::TempDir::new("ss-hfsplus-dp-allow");
+        let img = dir.path().join("sys.dsk");
+        test_support::write_synthetic_hfsplus_system_image(&img);
+
+        for bad in [
+            "/System Folder/Appearance/Desktop Pictures/Other",
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3/sub",
+            "/System Folder/Appearance/SomethingElse",
+            "/System Folder/Preferences/Desktop Pictures Prefs",
+            "/System Folder/Preferences/Appearance Preferences",
+            "/System Folder/Preferences/Mac OS Preferences",
+        ] {
+            assert!(validate_install_target_path(bad).is_err(), "{bad} must fail");
+            assert!(
+                install_file(
+                    &img,
+                    &HfsPlusFileSpec {
+                        install_path: bad,
+                        data_fork: b"x",
+                        resource_fork: b"",
+                        file_type: *b"JPEG",
+                        file_creator: *b"apcp",
+                        fd_flags: 0,
+                    },
+                )
+                .is_err(),
+                "{bad} install must fail"
+            );
+        }
+        assert!(ensure_folder(&img, "/System Folder/Appearance/Desktop Pictures").is_err());
+
+        for good in [
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3 Classic",
+        ] {
+            let res = install_file(
+                &img,
+                &HfsPlusFileSpec {
+                    install_path: good,
+                    data_fork: b"\xff\xd8\xff\xd9",
+                    resource_fork: b"",
+                    file_type: *b"JPEG",
+                    file_creator: *b"apcp",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(res.data_fork_bytes, 4);
+            remove_file(
+                &img,
+                &HfsPlusExpectedRemoval {
+                    install_path: good.into(),
+                    expected_data_sha256: sha256_hex(b"\xff\xd8\xff\xd9"),
+                    expected_resource_sha256: sha256_hex(b""),
+                    expected_file_type: *b"JPEG",
+                    expected_file_creator: *b"apcp",
+                    expected_fd_flags: 0,
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn apply_default_desktop_wallpaper_only_when_stock_untouched_and_fails_closed() {
+        let dir = crate::test_support::TempDir::new("ss-hfsplus-default-wp");
+
+        let setup_base = |name: &str| {
+            let img = dir.path().join(name);
+            test_support::write_synthetic_hfsplus_system_image(&img);
+            install_file(
+                &img,
+                &HfsPlusFileSpec {
+                    install_path: "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+                    data_fork: b"\xff\xd8\xff\xe0jpeg-data",
+                    resource_fork: b"",
+                    file_type: *b"JPEG",
+                    file_creator: *b"apcp",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+            img
+        };
+
+        // 1. Untouched stock volume with Mac OS Preferences ('coln' 27733 == "Mac OS Default") -> applies cleanly!
+        let stock_img = setup_base("stock.dsk");
+        let coln_default = build_test_coln_27733("Mac OS Default");
+        let mop_rsrc = build_classic_resource_fork(&[(*b"coln", 27733, coln_default)]).unwrap();
+        write_pref_file_for_test(
+            &stock_img,
+            "Mac OS Preferences",
+            b"",
+            &mop_rsrc,
+            *b"pref",
+            *b"MACS",
+        );
+
+        let applied = apply_default_desktop_wallpaper_if_untouched(
+            &stock_img,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap();
+        assert!(applied);
+
+        let mut reader = FileDiskReader::open(&stock_img).unwrap();
+        let (ps, pc) = locate_hfsplus_partition(&mut reader).unwrap();
+        let mut vol = HfsPlusVolume::open(&mut reader, ps, pc, true).unwrap();
+        let dp_prefs = find_hfsplus_file_folded(
+            &mut vol,
+            &mut reader,
+            "/System Folder/Preferences/Desktop Pictures Prefs",
+        )
+        .unwrap()
+        .expect("Desktop Pictures Prefs should exist");
+        assert_eq!(dp_prefs.file_type, *b"PREF");
+        assert_eq!(dp_prefs.file_creator, *b"dkpx");
+        assert_eq!(dp_prefs.fd_flags, 0);
+        let rf_fact = dp_prefs.resource_fork.as_ref().unwrap();
+        let rf_res = vol
+            .resolve_fork(
+                &mut reader,
+                &Fork {
+                    logical_size: rf_fact.size,
+                    total_blocks: rf_fact.total_blocks,
+                    extents: rf_fact.extents.clone(),
+                },
+                dp_prefs.cnid,
+                255,
+            )
+            .unwrap();
+        let rf_bytes = vol.read_fork(&mut reader, &rf_res, "verify dpp").unwrap();
+
+        let alis = find_classic_resource(&rf_bytes, *b"alis", 128)
+            .unwrap()
+            .expect("alis 128");
+        assert_eq!(be16(&alis, 4).unwrap() as usize, alis.len());
+        assert_eq!(be16(&alis, 6).unwrap(), 2);
+        assert_eq!(be16(&alis, 0x2a).unwrap(), 0x4244);
+        assert_eq!(mac_roman::decode_pstring(&alis[0x0a..0x26]), "MacHD");
+        assert_eq!(be32(&alis, 0x2e).unwrap(), 13);
+        assert_eq!(mac_roman::decode_pstring(&alis[0x32..0x72]), "SheepStation 9.3");
+        assert_eq!(&alis[0x7a..0x7e], b"JPEG");
+        assert_eq!(&alis[0x7e..0x82], b"apcp");
+        let alis_colon = b"MacHD:System Folder:Appearance:Desktop Pictures:SheepStation 9.3";
+        assert!(alis.windows(alis_colon.len()).any(|w| w == alis_colon));
+
+        let dkp = find_classic_resource(&rf_bytes, [0x64, 0x6b, 0x70, 0xc5], 0)
+            .unwrap()
+            .expect("dkp 0");
+        assert_eq!(dkp.len(), 380);
+        assert_eq!(be32(&dkp, 0x00).unwrap(), 1);
+        assert_eq!(be32(&dkp, 0x04).unwrap(), 372);
+        assert_eq!(be32(&dkp, 0x08).unwrap(), 128);
+        assert_eq!(&dkp[0x0c..0x10], b"JPEG");
+        assert_eq!(be32(&dkp, 0x14).unwrap(), 1);
+        assert_eq!(be32(&dkp, 0x18).unwrap(), 1);
+        assert_eq!(be32(&dkp, 0x1c).unwrap(), 0x0100);
+        assert_eq!(&dkp[0x34..0x38], b"JPEG");
+        assert_eq!(mac_roman::decode_pstring(&dkp[0x38..0x78]), "SheepStation 9.3");
+        assert!(dkp[0x39 + 16..].iter().all(|&b| b == 0));
+
+        // Second invocation when Desktop Pictures Prefs already exists must return Ok(false) and leave bytes identical!
+        let pre_existing_sha = sha256_hex(&rf_bytes);
+        let applied_again = apply_default_desktop_wallpaper_if_untouched(
+            &stock_img,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap();
+        assert!(!applied_again);
+        let mut r2 = FileDiskReader::open(&stock_img).unwrap();
+        let mut v2 = HfsPlusVolume::open(&mut r2, ps, pc, true).unwrap();
+        let dp2 = find_hfsplus_file_folded(
+            &mut v2,
+            &mut r2,
+            "/System Folder/Preferences/Desktop Pictures Prefs",
+        )
+        .unwrap()
+        .unwrap();
+        let rf2_fact = dp2.resource_fork.as_ref().unwrap();
+        let rf2_res = v2
+            .resolve_fork(
+                &mut r2,
+                &Fork {
+                    logical_size: rf2_fact.size,
+                    total_blocks: rf2_fact.total_blocks,
+                    extents: rf2_fact.extents.clone(),
+                },
+                dp2.cnid,
+                255,
+            )
+            .unwrap();
+        let rf2_bytes = v2.read_fork(&mut r2, &rf2_res, "re-verify").unwrap();
+        assert_eq!(sha256_hex(&rf2_bytes), pre_existing_sha);
+
+        // 2. Existing Desktop Pictures Prefs (user customized) stays untouched.
+        let custom_dpp_img = setup_base("custom-dpp.dsk");
+        write_pref_file_for_test(
+            &custom_dpp_img,
+            "Desktop Pictures Prefs",
+            b"custom-user-data",
+            b"custom-user-rsrc",
+            *b"PREF",
+            *b"dkpx",
+        );
+        assert!(!apply_default_desktop_wallpaper_if_untouched(
+            &custom_dpp_img,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap());
+        let mut rd = FileDiskReader::open(&custom_dpp_img).unwrap();
+        let mut vd = HfsPlusVolume::open(&mut rd, ps, pc, true).unwrap();
+        let existing_dpp = find_hfsplus_file_folded(
+            &mut vd,
+            &mut rd,
+            "/System Folder/Preferences/Desktop Pictures Prefs",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(existing_dpp.data_fork.as_ref().unwrap().size, 16);
+
+        // 3. Appearance Preferences, Appearance Prefs, and Custom Desktop Patterns refuse cleanly.
+        for marker_file in [
+            "Appearance Preferences",
+            "Appearance Prefs",
+            "Custom Desktop Patterns",
+        ] {
+            let marker_img = setup_base(&format!("{}.dsk", marker_file.replace(' ', "_")));
+            write_pref_file_for_test(
+                &marker_img,
+                marker_file,
+                b"user-pref",
+                b"",
+                *b"pref",
+                *b"apcp",
+            );
+            assert!(
+                !apply_default_desktop_wallpaper_if_untouched(
+                    &marker_img,
+                    "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+                )
+                .unwrap(),
+                "{marker_file} should fail closed"
+            );
+            let mut rm = FileDiskReader::open(&marker_img).unwrap();
+            let mut vm = HfsPlusVolume::open(&mut rm, ps, pc, true).unwrap();
+            assert!(find_hfsplus_file_folded(
+                &mut vm,
+                &mut rm,
+                "/System Folder/Preferences/Desktop Pictures Prefs",
+            )
+            .unwrap()
+            .is_none());
+        }
+
+        // 4. Mac OS Preferences with non-default pattern name fails closed.
+        let custom_pat_img = setup_base("custom-pattern.dsk");
+        let coln_custom = build_test_coln_27733("Periwinkle");
+        let mop_custom = build_classic_resource_fork(&[(*b"coln", 27733, coln_custom)]).unwrap();
+        write_pref_file_for_test(
+            &custom_pat_img,
+            "Mac OS Preferences",
+            b"",
+            &mop_custom,
+            *b"pref",
+            *b"MACS",
+        );
+        assert!(!apply_default_desktop_wallpaper_if_untouched(
+            &custom_pat_img,
+            "/System Folder/Appearance/Desktop Pictures/SheepStation 9.3",
+        )
+        .unwrap());
+        let mut rc = FileDiskReader::open(&custom_pat_img).unwrap();
+        let mut vc = HfsPlusVolume::open(&mut rc, ps, pc, true).unwrap();
+        assert!(find_hfsplus_file_folded(
+            &mut vc,
+            &mut rc,
+            "/System Folder/Preferences/Desktop Pictures Prefs",
+        )
+        .unwrap()
+        .is_none());
     }
 }

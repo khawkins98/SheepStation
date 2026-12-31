@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 16,
+  "disc_version": 17,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -570,7 +570,7 @@
     {
       "id": "guest-agent",
       "name": "SheepStation Agent",
-      "version": 2,
+      "version": 3,
       "description": "Opt-in background helper for cooperative host-driven open, activate, quit, Finder window inspection, and read-only file access (off by default unless NS_GUEST_AGENT_ARM=1).",
       "folder": "SheepStation Agent",
       "wizard_summary": "Opt-in: install background helper for host-armed automation (off by default).",

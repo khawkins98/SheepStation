@@ -825,7 +825,7 @@ explicit consent.
   **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
   process keeps running.
 - **Reading files:** `agent_read` lists folders and reads files on the Mac's own disks, with both forks,
-  type and creator. It needs **SheepStation Agent** from Guest Tools 16 and never changes anything. It
+  type and creator. It needs **SheepStation Agent** from Guest Tools 17 and never changes anything. It
   refuses the `Unix` disk, file servers and disks that are not HFS or HFS Plus.
 - **Moving files:** MCP cannot create or change files directly. Use **Mac Settings → Shared Folders** and put files in the
   shared folder on your computer; they appear on the `Unix` volume in Mac OS 9. Changes and deletions
