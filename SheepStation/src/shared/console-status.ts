@@ -54,6 +54,22 @@ export interface LaunchQueueState {
   exitSignal?: string | null;
   /** The launcher's last line, for diagnostics only: never put into user-facing copy. */
   lastLine?: string | null;
+  /** The disk was busy: `mac`, `macos`, `self`, or `unknown` when the engine cannot tell. */
+  diskInUse?: string | null;
+}
+
+/** Who is using this Mac's disk and what to do. Never names a cause the engine did not see. */
+function diskInUseCopy(holder: string): string {
+  switch (holder) {
+    case "mac":
+      return "Its disk is in use by another Mac in SheepStation. Shut that Mac down, then start this Mac again.";
+    case "macos":
+      return "Its disk is in use by macOS, which has it mounted. Eject the disk in the Finder, then start this Mac again.";
+    case "self":
+      return "Its disk is set as both of this Mac's disks. Remove one of the two, then start this Mac again.";
+    default:
+      return "Its disk is in use by another program. Close that program, then start this Mac again.";
+  }
 }
 
 export type ConsoleTransportState = "idle" | "connecting" | "connected" | "failed";
@@ -156,6 +172,7 @@ export function admissionTimeoutView(name: string, queue: LaunchQueueState | nul
     };
   }
   const heading = `${name} did not start`;
+  if (queue?.diskInUse) return { heading, copy: diskInUseCopy(queue.diskInUse) };
   if (queue?.failed && queue.exitSignal) {
     return {
       heading,

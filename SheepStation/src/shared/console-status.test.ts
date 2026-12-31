@@ -202,6 +202,33 @@ describe("unexpected launcher exit before admission (#2979 third review)", () =>
   });
 });
 
+describe("a disk that something else is using", () => {
+  const copyFor = (diskInUse: string) => {
+    const view = admissionTimeoutView("Work Mac", {
+      waiting: false, failed: true, exitCode: 70, diskInUse, lastLine: "vncport = 5901",
+    });
+    expect(view.heading).toBe("Work Mac did not start");
+    // The cause is known, so the general advice and the raw last line stay out.
+    expect(view.copy).not.toMatch(/log has the details|exit 70|vncport/);
+    expect(view.copy).toMatch(/^Its disk is .*\. .*then start this Mac again\.$/);
+    return view.copy;
+  };
+
+  it("names another Mac, or macOS, when the engine could tell", () => {
+    expect(copyFor("mac")).toContain("another Mac in SheepStation. Shut that Mac down");
+    expect(copyFor("macos")).toContain("macOS, which has it mounted. Eject the disk in the Finder");
+    expect(copyFor("self")).toContain("both of this Mac's disks");
+  });
+
+  it("says another program, and does not guess, when it could not", () => {
+    for (const holder of ["unknown", "a-later-word"]) {
+      const copy = copyFor(holder);
+      expect(copy).toContain("in use by another program");
+      expect(copy).not.toMatch(/another Mac|macOS|Finder/);
+    }
+  });
+});
+
 describe("engine ended by a signal before admission", () => {
   it("names the signal instead of saying nothing about the cause", () => {
     const view = admissionTimeoutView("Work Mac", {

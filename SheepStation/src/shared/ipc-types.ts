@@ -660,6 +660,7 @@ export interface LaunchQueueState {
   exitCode: number | null;
   exitSignal: string | null;
   lastLine: string | null;
+  diskInUse: string | null;
 }
 
 export interface ExchangeTransfer {
