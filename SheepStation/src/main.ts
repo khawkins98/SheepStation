@@ -6,6 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { OPEN_SHEEP_APPS_EVENT, renderHelpWindow } from "./help/window.ts";
 import { renderInspectorWindow } from "./inspector/window.ts";
 import { showCatalogModal } from "./library/catalog-modal.ts";
+import { bindCpuUsageHelp } from "./library/cpu-usage.ts";
 import {
   applyLaunchQueue,
   checkRunning,
@@ -1245,6 +1246,8 @@ async function init(): Promise<void> {
     event.preventDefault();
     primary.click();
   });
+
+  bindCpuUsageHelp(document);
 
   document.addEventListener("keydown", (event) => {
     // isComposing: Escape that dismisses an input method's candidate window is not a request to
