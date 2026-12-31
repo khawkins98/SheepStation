@@ -55,7 +55,7 @@ offers forward-only upgrades from any earlier supported version to a newer upgra
 (refusing OS downgrades and pointing users to Clone/Duplicate instead), and provides clean
 catalog hooks for Guest Tools installation alongside OS upgrade payloads and native Rust apps.
 **OS 9.3 Beta 1** ships on this unified Upgrade Disc carrying **`SheepBatchImage`**, with Guest
-Tools v14 pinned untouched for Beta 1. Hybrid, WebView, UnClassic, MCP, and folder sharing remain
+Tools 17 staged as a separate disc. Hybrid, WebView, UnClassic, MCP, and folder sharing remain
 opt-in and default-off.
 
 > **Governance note ([`MACHINE-LAYER-PLAN.md §8`](../MACHINE-LAYER-PLAN.md#8-enhanced-substrate-parked)):** This roadmap is a structured design reference, not an open-ended mega-epic. Every implementation stage must be filed as an individual bounded outcome issue, and core OS stages are gated behind **7 mandatory pre-commitment spikes** documented in [`RISKS-AND-RED-TEAM-LEDGER.md`](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes).
@@ -86,7 +86,7 @@ meet at release qualification. Neither waits for Core99.
 tracks [Apps #47, native builds](https://github.com/khawkins98/SheepStation-Apps/issues/47),
 [Apps #48, SheepKit bindings](https://github.com/khawkins98/SheepStation-Apps/issues/48)
 and [Apps #49, batch conversion (`SheepBatchImage`)](https://github.com/khawkins98/SheepStation-Apps/issues/49).
-Rebuild on two independent machines with the same declared host platform and
+Rebuild on the maintainer's Mac and on a hosted runner of the same declared host platform, and
 qualify the [pinned build](UNIFIED-PACKAGE-AND-ECOSYSTEM.md#5-guest-sdk-ownership-and-handoff)
 on a single stock guest CPU for **OS 9.3 Beta 1**.
 
@@ -109,11 +109,11 @@ stopped-only Settings capability toggle, **"Clone & Upgrade to OS 9.3..."** flow
 unified OS-detecting forward-only **SheepStation Upgrade Disc** (`9.2.2`, `9.3`, schema-ready
 for `9.5` and `9.6`; no in-place OS downgrades). Repeat
 [G93-2](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md#4-verification--acceptance-criteria-host-observed-witnesses)
-with **`SheepBatchImage`** after G93-7 for **OS 9.3 Beta 1**, keeping Guest Tools v14 pinned untouched for Beta 1.
+with **`SheepBatchImage`** after G93-7 for **OS 9.3 Beta 1**, with Guest Tools 17 staged as a separate disc.
 
 | Horizon | Next useful outcome | Conditions for expanding scope |
 |---|---|---|
-| 9.3 | New apps from a modern SDK, reversible installs, better hang reporting and a Spare Mac preview. | Ship on one CPU. Run CPU step 1 independently. |
+| 9.3 | New apps from a modern SDK, installs that survive interruption, better hang reporting and a Spare Mac preview. | Ship on one CPU. Run CPU step 1 independently. |
 | 9.5 | Recover from tested module traps and cancel runaway work. Opt-in dual G4 preview. | Containment ships without SMP. The preview needs real concurrent guest execution. |
 | 9.6 | Target supported two-CPU configurations and a qualified app list. Offer separate Classic desktops for independent legacy apps. | Require device, storage, lifecycle and workload evidence. Defer more CPUs until two are reliable. |
 

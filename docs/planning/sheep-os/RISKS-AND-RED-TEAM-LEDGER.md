@@ -1,10 +1,10 @@
 # SheepStation OS Risks, Adversarial Red-Team Ledger, & Mandatory Spikes
 
-> **Status** Original reviews at `d7321a484`. [Independent review and offline receipts](#6-independent-review-and-offline-receipts) at `fd850131f`. [Second independent review with live guest spikes](#7-second-independent-review-and-live-guest-spikes) at `2b2e523ce`, with [follow-up experiments](#follow-up-boot-stalls-resolved-and-modules-cancelled) at `a08014a96`.
-> **Publication scope** Short revision IDs identify the original research checkouts. Local research commits, fixture sources, experimental patches and receipt files are outside this branch. Sections 6 and 7 report the observations and their limits.
+> **Status** Original reviews at `d7321a484`. [Independent review and offline receipts](#6-independent-review-and-offline-receipts) at `fd850131f`. [Second independent review with live guest spikes](#7-second-independent-review-and-live-guest-spikes) at `2b2e523ce`, with [follow-up experiments](#follow-up-boot-stalls-resolved-and-modules-cancelled) at `a08014a96`. [Third review](#8-third-review-spike-wave-of-31-december-2026) at `f91d700cb`.
+> **Publication scope** Short revision IDs identify the original research checkouts. Local research commits, fixture sources, experimental patches and receipt files are outside this branch. Sections 6 to 8 report the observations and their limits.
 > **Parent:** [`README.md`](README.md)
 
-Sections 1 and 1b preserve the earlier proposals as history (SUSPECTED unless independently verified below). Sections 2 through 7 and the release pages govern new work, and section 7 wins where they differ. No mandatory spike has passed its full gate.
+Sections 1 and 1b preserve the earlier proposals as history (SUSPECTED unless independently verified below). Sections 2 through 8 and the release pages govern new work, and the later section wins where they differ. Spike 2 has passed its full gate. No other mandatory spike has.
 
 ---
 
@@ -44,8 +44,8 @@ An independent **Gemini Carbon** architectural review audited the post-red-team 
 
 1. **`enhanced` never auto-enables host capability lanes:** Turning on `enhanced` (including the Setup Wizard default for new Macs) must keep `hybrid.enabled`, `webview.enabled`, `allow_mcp_automation`, `unclassic`, and folder sharing **default OFF** in their independent host JSON stores (`HOST-SERVICE-ARCHITECTURE.md`). Existing Macs omitting `machine_capability`, CLI `sheep boot`, `make e2e`, direct `./SheepShaver`, `oldworld`, `newclassic`, missing or malformed prefs or env, and legacy v1 snapshots fail closed to `faithful`.
 2. **Zero user-callable supervisor backdoors:** Never expose an arbitrary page-table or `FlatPageList` write trap to user-mode guest code (it would destroy 9.5 process isolation).
-3. **Out-of-process Seatbelt sandbox for untrusted media decode:** Any 9.6 QuickTime codec bridge (`VideoToolbox` / `FFmpeg`) **must** run in a Seatbelt-sandboxed `HostUnixHelperSession` with zero host filesystem or network entitlements (never in-process inside `SheepShaver`).
-4. **Out-of-process egress firewall for `SheepNet` TLS 1.3:** Must enforce the same default deny rules as `UnClassic` (blocking loopback, RFC1918, link-local, metadata endpoints, and raw DNS tunneling).
+3. **Out-of-process Seatbelt sandbox for untrusted media decode:** Any 9.6 QuickTime codec bridge (`VideoToolbox` / `FFmpeg`) **must** run in a Seatbelt-sandboxed helper with no user-file or network access (Lane A's spawn path; `HostUnixHelperSession` applies no sandbox) (never in-process inside `SheepShaver`).
+4. **Out-of-process egress firewall for `SheepNet` TLS 1.3:** Must block loopback, RFC1918, link-local and metadata endpoints, and the IPv6 forms that wrap them (NAT64, 6to4, Teredo), which the `UnClassic` list allows today because its guest is IPv4 only. DNS tunneling is not blocked by either.
 5. **SheepPkg v2.** Verify the [detached P-256 manifest](UNIFIED-PACKAGE-AND-ECOSYSTEM.md#23-unified-package-format-sheeppkg-v2--host-verified-trust) on the host before staging or insertion. Keep package trust independent of Hybrid, app updates and guest receipts. Enforce forward-only OS upgrades on the unified Upgrade Disc (`9.2.2`, `9.3`, schema-ready for `9.5`/`9.6`); refuse in-place OS downgrades and point users to Clone/Duplicate (or "Clone & Upgrade to OS 9.3...") instead.
 6. **Snapshot replay.** Follow the [service lifecycle contract](UNIFIED-PACKAGE-AND-ECOSYSTEM.md#4-solving-the-snapshot--hibernate-blocking-gap-honest-boundaries). Reserve epochs durably, reject prior sessions and retain existing blockers until each service is qualified.
 7. **Strict `faithful` isolation & host-observed gate verdicts:** Every `enhanced` PR must pass `faithful` non-regression (`[READY-WORK]`, `ri_instructions`, `ss-fastpath.py`, 3-part boot verdict). Cooperative Guest Agent replies are **never** gate verdicts (`HOW-WE-WORK.md`).
@@ -494,3 +494,77 @@ Keep period apps in Blue.
 | An invented temperature is mistaken for a real one | Give it a named constant inside the lab switch. Describe it as synthetic. Keep faithful unchanged until compared with hardware. |
 | Nightly Rust, the AIX code path and w2c2 drift | Pin all three by hash. Rerun both probes on every bump. |
 | Driver observations leak into replacement code | Keep observations at the hardware interface. Apply §3 and the clean-room rules in [the roadmap](README.md#2-naming-trademark-and-legal-hygiene) to any replacement. |
+
+## 8. Third review: spike wave of 31 December 2026
+
+Ten bounded reviews and prototypes at `f91d700cb`, each with its own worktree and evidence folder.
+Raw evidence stays local. Prototype PRs are drafts until the maintainer reviews them.
+
+### Verdicts
+
+| Question | Verdict |
+|---|---|
+| Does 9.3 Beta 1 contain a choice we cannot undo later? | **No format blocks a later release.** One bug should be fixed before the tag: a copy of an upgraded Mac refuses to start (below). |
+| Can a 9.3 Mac move to 9.5? | **Not today.** Three host checks refuse it, and an installed app cannot be updated. All of it is app code, so a later app release can fix it. |
+| Is 9.5 one release? | **Split it.** See the proposed scope in [9.5 §1](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md#1-confronting-the-copland-paradox-and-the-carbon-reality-check). |
+| Which app should show contained modules? | **NativePhoto, Add Layer.** SheepEdit Replace All is limited to 24 KB and takes under 1 ms on the host, so nobody would notice the gain. |
+| Can media decoding run in a sandboxed helper? | **Yes, with named exceptions.** The guest side is the harder half. |
+| Is the dual-G4 track worth continuing? | **Yes, reordered.** Turn-taking is smaller than planned. Real concurrency waits for a program that benefits. |
+| Is `SheepNet` needed for 9.6? | **Defer.** It has no caller yet, and its address filter protects nothing while ordinary NAT is open. |
+| Does the rebuild gate need a second Mac? | **No.** A GitHub-hosted Mac rebuilt `SheepBatchImage` and matched both recorded hashes (**VERIFIED**). |
+
+### Upgrade and copies
+
+- **VERIFIED, host tests.** Duplicate, Spare Mac and disk-backup restore of a Mac upgraded to 9.3
+  carry the source Mac's install journal. The start check compares the owner before it checks
+  whether the journal is finished, so the copy refuses to start. The original is unaffected.
+- **VERIFIED, source.** Beta 1 cannot install 9.3 final, because an equal version is refused. An
+  edited or labelled Read Me stops a whole upgrade. Restoring an older disk leaves records that say 9.3.
+- "Reversible" covers an interrupted install only. It does not cover changing your mind after a month
+  of new documents. Say so before an upgrade starts.
+- `faithful` and `enhanced` are stored values. Do not add a third value or give `enhanced` a new
+  meaning without a schema change that an older app refuses cleanly.
+
+### Media helper
+
+- **VERIFIED on macOS 27.0, one Mac.** H.264, HEVC and AAC decode inside a Seatbelt helper with no
+  user-file or network access. The existing Hybrid (Lane A) worker profile refuses them, so media
+  needs its own profile with a few named service exceptions. 1,200 damaged files produced no crash
+  and no hang. That is a smoke test, not a security campaign.
+- Apple's own decoder service parses H.264 video, so our profile does not contain a decoder bug
+  there. Force software decoding, which keeps the data away from the hardware driver.
+- **SUSPECTED.** An `'imdc'` component alone mishandles ordinary H.264 files, because separate decode
+  and display order arrived with QuickTime 7. macOS 26.2 is **UNMEASURED**.
+- Prior art already in the [lineage ledger](../../UPSTREAM-LINEAGE-SYNC.md) plays H.264 inside
+  Mac OS 9 with no host helper. Try it before building one.
+
+### Several Macs and documents
+
+- **VERIFIED, source.** A Spare Mac refuses every host file path found except inserting a disc.
+  Nothing brings a file back out. The 9.6 document exchange therefore needs a new, narrow
+  way in and out before a Spare Mac can be the starting point.
+- **VERIFIED, source.** All Macs share one host clipboard, and `BootEpoch` restarts at 1 in each process.
+- **VERIFIED, source.** `configure.ac` picks the shared-folder code by testing for Carbon. A future
+  SDK without Carbon would silently switch how resource forks are stored. Make that a build error.
+
+### Dual G4
+
+- Four public kernels start a second G4 at physical address 0x100. None documents the state
+  Apple's firmware leaves behind, so any invented value must be labelled.
+- **Public reports, not reproduced here.** Patched QEMU starts Mac OS 9 on two CPUs and then freezes.
+  Agree in advance how much effort a freeze gets.
+- **VERIFIED, source.** `sync` and `eieio` emit no host instruction. That is correct on one host
+  thread and wrong on two. Idle sleeps would stop both guest CPUs.
+- **VERIFIED, source.** A Hybrid app can already use up to four host workers. Dual G4 is for unmodified
+  period software.
+
+### Added risks
+
+| Risk | Guard |
+|---|---|
+| A worker that never replies leaves `SheepBatchImage` busy until relaunch. A reply counted twice reports a finished picture too early (**VERIFIED** in the job engine on the host) | Settle each job on two recorded messages, its result and its termination. Never use a shared countdown. |
+| A Rust panic inside a worker calls `ExitToShell` (**SUSPECTED**) | End the task with an error instead. |
+| One hosted copy of the Retro68 image, and nightly Rust pinned by version only | Archive both with SHA-256 sums and prove an offline rebuild. |
+| `sandbox-exec` profiles are unsupported for third parties | Recheck Lane A and media on every macOS release. |
+| "OS 9.3" without "SheepStation" reads as an Apple version | Use the full name in public text. |
+| Test combinations grow with every OS version and capability | Name the supported pairs and refuse the rest. |

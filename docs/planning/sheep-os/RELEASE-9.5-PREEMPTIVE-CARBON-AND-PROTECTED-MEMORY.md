@@ -16,6 +16,11 @@ census cannot establish runtime coverage for callbacks or plug-ins.
 Build new apps as a small Classic UI plus contained modules (§2.0). Test recovery
 on a single CPU. SMP and native page isolation are independent research tracks.
 
+**Proposed scope, awaiting a maintainer decision.** [The third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026) recommends three
+separate pieces: a small 9.3 follow-up that makes upgrading, app updates and going back work; 9.5 as
+one photo editor with contained modules on one CPU (gates G95-3 and G95-3b); and dual G4 on its own
+schedule. The native API, authenticated calls and page isolation below would then leave 9.5.
+
 ## 2. Core pillars
 
 ### 2.0 Contained modules first
@@ -324,14 +329,20 @@ storage. Keep faithful at one CPU. Never patch the reported count.
      their own baselines. Refuse suspend and restore before storage changes.
 
 2. **9.3 to 9.5, two CPUs on one host thread.** Keep two complete register sets
-   and per-CPU translation and interrupt state. Bound each turn even when
+   and per-CPU interrupt state. [The third review](RISKS-AND-RED-TEAM-LEDGER.md#8-third-review-spike-wave-of-31-december-2026)
+   found that this step does not need per-CPU translation tables: keep one engine object, swap
+   the register set at `check_spcflags()` when nesting depth is 1, and empty the translation caches at
+   every swap. Work in this order: a register-swap test with no guest, the second OpenPIC bank and
+   IPIs, then a kill test that starts CPU 1 and checks whether the unmodified driver carries on.
+   Bound each turn in guest work units, never in host time, even when
    JIT blocks form a cycle or one CPU idles. Test wakeups, shared
    timebase and IPIs. Check that reservations, translations and code are
    invalidated correctly across turns (§4.1b). Require two scheduled CPUs and useful
    work on each. One vCPU runs at a time. Host device threads can still race,
    so record input and timer delivery before comparing traces. This step
    cannot qualify parallel execution.
-3. **9.5 preview, two host threads.** Require the register and coherence work
+3. **Preview, two host threads. Not scheduled** until one named period program and operation
+   dispatches work to both CPUs in step 2. Require the register and coherence work
    in §4.1b, two independently executing vCPUs, per-CPU interrupt delivery and a
    successful guest rendezvous. Observe both CPUs enter useful MP task code and make
    progress concurrently on separate host threads. Exercise a serial control
