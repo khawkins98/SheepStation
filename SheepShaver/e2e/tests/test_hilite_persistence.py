@@ -87,6 +87,20 @@ def test_find_highlight_popup_follows_a_moved_window_and_refuses_other_layouts()
     assert hp.find_highlight_popup(two_tabs) is None
 
 
+def test_find_highlight_popup_ignores_outer_tab_widget_when_all_controls_listed():
+    """#371 raised kMaxWindowItems from 64 to 255, exposing the outer 1..6 tab widget (#72)."""
+    with_outer = snap()
+    with_outer.windows[0].items.append(
+        uidump.Item(_control(72, _rect(86, 76, 552, 377), 1, 1, 6, True))
+    )
+    popup = hp.find_highlight_popup(with_outer)
+    assert popup is not None and popup.item.rect.left == 208 and popup.source == "geometry"
+    with_outer.windows[0].items.append(
+        uidump.Item(_control(77, _rect(0, 0, 500, 300), 0, 0, 0, True))
+    )
+    assert hp.find_highlight_popup(with_outer) is None
+
+
 def test_find_highlight_popup_prefers_an_authenticated_inventory():
     inv = {"state": "available", "menuID": 7, "selectedIndex": 2, "selectedLabel": "Blue",
            "items": [{"index": 1, "label": "Black & White", "enabled": True},
