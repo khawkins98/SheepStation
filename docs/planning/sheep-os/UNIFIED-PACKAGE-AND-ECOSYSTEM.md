@@ -1,6 +1,6 @@
 # Unified Upgrade Package & Ecosystem Consolidation
 
-> **Status** Proposed architecture (`#330` signed `SheepPkg v2` install and recovery foundation landed on `main`; synced with locked product direction 2026-12-30; post-Beta-2 consolidation into one unified `SheepStation` CD tracked in [#434](https://github.com/khawkins98/SheepStation/issues/434)). Guest Rust and contained modules have [live evidence](RISKS-AND-RED-TEAM-LEDGER.md#spike-a-modern-languages-and-containment-in-the-guest). Other new guest outcomes are UNMEASURED.
+> **Status** Proposed architecture (`#330` signed `SheepPkg v2` install and recovery foundation landed on `main`; synced with locked product direction 2026-12-30; post-Beta-2 consolidation into one unified `SheepStation` CD tracked in [#434](https://github.com/khawkins98/SheepStation/issues/434) and hardened after Carbon source review on 2027-01-01). Guest Rust and contained modules have [live evidence](RISKS-AND-RED-TEAM-LEDGER.md#spike-a-modern-languages-and-containment-in-the-guest). Other new guest outcomes are UNMEASURED.
 > **Created:** 2026-12-29 · **Updated:** 2027-01-01
 > **Parent:** [`README.md`](README.md)
 
@@ -26,45 +26,57 @@ The target model consolidates SheepStation's read-only discs into one unified, v
 - **Ships offline Read Me & Release Notes** on the same disc.
 - **Keeps Beta 1 and Beta 2 unblocked:** OS 9.3 Beta 1/Beta 2 still ship Guest Tools and `SheepStation 9.3` separately while [#434](https://github.com/khawkins98/SheepStation/issues/434) sequences consolidation after [#409](https://github.com/khawkins98/SheepStation/issues/409).
 
-**Immutability vs. per-host dynamic data.** Start with one verified immutable image. **VERIFIED source** in `SheepStation/core/src/guest_tools.rs` (host inputs from line 551, catalog patching from 813) shows why a release signature cannot simply cover a template that is personalized later. Treat run-once actions separately from installable payloads, and resolve per-host inputs (`SheepStation CA.crt`, `Fingerprints`, `Host Time Zone`, and AutoStart) with one of two explicit contracts:
+**Immutability, per-host dynamic data, and host capability queries.** Start with one verified immutable image. **VERIFIED source** in `SheepStation/core/src/guest_tools.rs` (host inputs from line 551, catalog patching from 813) shows why a release signature cannot simply cover a template that is personalized later. Treat run-once actions separately from installable payloads, and enforce these concrete wire contracts (all new guest changes **UNMEASURED** until tested):
 
-- **Preferred (strictly immutable CD):** deliver per-host SheepSSL CA, fingerprints, and Host Time Zone over an explicit read-only host-guest query when the user runs `Install Certificate` or `Set Time Zone`. That keeps whole-disc SHA-256 (and optional detached ECDSA P-256) verification intact and eliminates per-host disc rebuilds on time-zone/DST or CA changes.
-- **Alternative (if standalone non-SheepStation fallback is kept):** verify immutable `template_sha256` before patching declared placeholder extents, keep CA and time-zone provisioning outside the signed bytes, and verify `SheepPkg v2` payloads by individual fork digests.
+- **Per-host SheepSSL CA and fingerprints (`VERIFIED source`):** `install_certificate.c` never reads `SheepStation CA.crt` or `Fingerprints`. Both `install-in-netscape.html` and `install-in-internet-explorer.html` already fetch `http://10.0.2.2:4430/sheepssl-ca.crt` with `Content-Type: application/x-x509-ca-cert` (required to trigger each browser's accept-CA dialog). Removing the patched files requires three coordinated fixes:
+  1. Replace `setup_guest_tools.c:452-490` (`sheepssl_ca_ready()`) file probing with the live `[SHEEPSTATION-SETTINGS]status` bit `NS_GS_FLAG_SHEEPSSL_EFFECTIVE` (`d0` bit 1, `guest_settings_bridge.h:42`), avoiding permanent `"Certificate not ready"` warnings and reflecting live SheepSSL state.
+  2. Remove the stale local `<A HREF="SheepStation%20CA.crt">` fallback link in `install-in-netscape.html:63` and tell users to turn on SheepSSL in Networking first.
+  3. Render live SHA-1 (`TBSCertificate`) and MD5 (DER) fingerprints directly on `http://10.0.2.2:4430/` (`SheepShaver/src/sheepssl/sheepssl_guide.h`, which omits them today) and point `secure-web-certificate/read-me.txt` there.
+- **Per-host Time Zone (`VERIFIED source`):** Add register-only, zero-guest-RAM-write `[SHEEPSTATION-SETTINGS]timezone` and `tzname:<0..2>` queries in `guest_settings_bridge.cpp` (calling live `tzset()` / `localtime_r()`, modeled on `read_name_chunk`). Update `SetTimeZone` in `SheepStation-Apps` across `guest-tools-launcher/shared-headers.json` and the unified apps lock, keeping a fallback to sibling `Host Time Zone` when `!gt_host_present()` or unsupported.
+- **QuickTime AutoStart hazard (`VERIFIED source`):** Keep HFS boot block `hfs.base + 106..122` **all zeros** on the immutable `SheepStation` CD and drop the duplicate hidden `Start Setup` binary. Baking `\0jph\x0bStart Setup` into the unified CD would auto-launch `Start Setup` over Apple's `Mac OS Install` during two-disc 9.2.2 setup (where QuickTime CD AutoStart is enabled on the Apple CD). Use **HFS MDB `drFndrInfo[2] = 2`** (root CNID 2) so Classic Finder natively auto-opens the CD's root window on mount without executing code or mutating boot blocks.
+- **Guest capability detection (`VERIFIED source`):** `MachineCapabilityIsEnhanced()` is not currently exposed to the guest (`'SHST'`/`'Baah'` low memory is identical on `faithful` and `enhanced`). Add an `enhanced` capability bit to `[SHEEPSTATION-SETTINGS]status`, populated directly in `ns_build_guest_settings_fallback()` so it works even without a Tauri RPC subscriber while making zero low-memory writes on `faithful`.
+- **Standalone fallback (optional):** If a standalone non-SheepStation fallback image is retained, verify immutable `template_sha256` before patching declared placeholder extents, keep CA and time-zone provisioning outside signed bytes, and verify `SheepPkg v2` payloads by individual fork digests.
 
-### 2.1 Unified Layout of the "SheepStation" CD
+### 2.1 Unified Layout and Entry Point of the "SheepStation" CD
 
-Beta 1/Beta 2 still stage Guest Tools and `SheepStation 9.3` as separate discs; [#434](https://github.com/khawkins98/SheepStation/issues/434) consolidates them into this layout after [#409](https://github.com/khawkins98/SheepStation/issues/409):
+Beta 1/Beta 2 still stage Guest Tools and `SheepStation 9.3` as separate discs; [#434](https://github.com/khawkins98/SheepStation/issues/434) consolidates them into this layout after [#409](https://github.com/khawkins98/SheepStation/issues/409). Rather than three competing installers at the root (`Setup Guest Tools`, `Install SheepStation OS 9.3`, `Sheep Update`/`SheepPkg`), ship **one primary root launcher: `SheepStation Setup`** (lifting `kMaxWizardItems = 16` in `setup_guest_tools.c:60` to dynamic allocation with a scrollable Appearance list box that fits 640x480) alongside five clean top-level items:
 
 ```text
-SheepStation (APM-wrapped HFS CD, read-only companion or optical disc)
-├── Install SheepStation OS          (Version-aware, forward-only OS installer; enhanced only)
-├── Read Me & Release Notes          (Offline plain-text notes per release)
-├── OS Upgrades/                     (Versioned clean-room OS payloads: 9.3, schema-ready 9.4/9.5/9.6)
-│   ├── SheepStation Runtime (Core)  (Shared host-presence, Gestalt, version registry)
-│   ├── SheepWatchdog Bridge         [9.3/9.4] (Host-assisted liveness + safe-point hook)
-│   ├── SheepEnforcer                [Spike 1 deferred behind #329] (SetApplLimit-4096 + shadow guard)
-│   ├── Memory Advisor               [read-only, no allocation hooks]
-│   └── SheepOS Native & WindowSrv   [9.5+ research, Spike 4 required]
-├── Guest Tools/                     (Full Guest Tools catalog; faithful 9.2.2 and enhanced)
-│   ├── SheepStation Hibernate
-│   ├── SheepStation Pointer
-│   ├── SheepStation Webcam (VDIG)
-│   ├── SheepStation PDF Printer + PPDs
-│   ├── SheepSSL Certificate & Classic Web Starter (host query preferred over patched extents)
-│   ├── Hosted OpenGL (opt-in, reversible backup/restore of Apple OpenGLLibrary)
-│   └── SheepStation Agent (opt-in cooperative automation)
-├── Applications/                    (Pinned SheepStation-Apps & Control Panels)
+SheepStation (APM-wrapped HFS CD, 16 MiB budget, zero boot-block AutoStart)
+├── SheepStation Setup               (Single context-aware launcher; 3 modes below)
+├── Read Me                          (Offline plain-text notes per release)
+├── Applications/                    (Pinned SheepStation-Apps & Control Panels, -16455 icons)
 │   ├── SheepBatchImage              (Native Rust batch converter from SheepStation-Apps)
 │   ├── SheepStation Software Update / SheepPkg (Catalog selection, updates, rollback)
 │   ├── SheepStation Settings
 │   ├── SheepStation Dock
 │   ├── SheepMonitor / SheepDisk / SheepShell / SheepEdit (and future NativePhoto)
 │   └── SheepWeb (Lane B WebView browser shell, opt-in)
-├── Hybrid & UnClassic/              (Opt-in modern app bridges; UnClassic.dsk stays separate)
-│   ├── Hybrid Runtime Support & Sample Apps (Lane A Wasm + SHM Surface)
-│   └── UnClassic Shortcut / Launcher notes (opt-in; writable UnClassic.dsk remains separate)
-└── Recovery & Diagnostics           (Per-package recovery via SheepPkg v2; no in-place OS downgrade)
+├── Guest Tools/                     (Full Guest Tools catalog; faithful 9.2.2 and enhanced)
+│   ├── SheepStation Hibernate
+│   ├── SheepStation Pointer
+│   ├── SheepStation Webcam (VDIG)
+│   ├── SheepStation PDF Printer + PPDs
+│   ├── SheepSSL Certificate & Classic Web Starter (uses live 0xfe67 + HTTP bridge)
+│   ├── Hosted OpenGL (opt-in, reversible backup/restore of Apple OpenGLLibrary)
+│   └── SheepStation Agent (opt-in cooperative automation)
+├── OS Upgrades/                     (Versioned clean-room OS payloads: 9.3, schema-ready 9.4/9.5/9.6)
+│   ├── Install SheepStation OS      (Checks enhanced bit + forward-only OS version)
+│   ├── SheepStation Runtime (Core)  (Shared host-presence, Gestalt, version registry)
+│   ├── SheepWatchdog Bridge         [9.3/9.4] (Host-assisted liveness + safe-point hook)
+│   ├── SheepEnforcer                [Spike 1 deferred behind #329] (SetApplLimit-4096 + shadow guard)
+│   ├── Memory Advisor               [read-only, no allocation hooks]
+│   └── SheepOS Native & WindowSrv   [9.5+ research, Spike 4 required]
+└── Extras & Recovery/               (Opt-in bridge notes + per-package SheepPkg v2 recovery)
+    ├── Hybrid Runtime Support & Sample Apps (Lane A Wasm + SHM Surface)
+    └── UnClassic Shortcut / Launcher notes (opt-in; writable UnClassic.dsk remains separate)
 ```
+
+**Three context-aware modes for `SheepStation Setup`** (driven by `(boot_is_locked_cd, host_is_enhanced, detected_os_version)`):
+
+1. **`Faithful` running HD (`enhanced == 0`):** shows **Guest Tools** and Classic-compatible **Applications** only, with zero OS 9.3+ prompts. Opening `:OS Upgrades:Install SheepStation OS` directly reads `enhanced == 0`, directs the user to **Clone & Upgrade to OS 9.3...** in SheepStation, and makes zero disk writes.
+2. **`Enhanced` two-disc Apple 9.2.2 CD boot (`#409` flow):** targets the inactive writable `drive == 8` HD for OS install, bundled Apps, wallpaper, and optional **pure file-based Guest Tools** (`Direct Pointer`, `Hibernate`, `Webcam` `INIT`s, `SheepStation Settings`, `Dock`) copied directly into `t.system:Extensions` / `Control Panels`, eliminating a second Restart. Run-once interactive tools (`Install Certificate`, `Set Time Zone`, `Setup Printer`) state they are available after restarting from the hard disk. Add a shared **`gt_boot_volume_is_writable()`** guard in `guest_tools_common.h` across every individual Guest Tool and `SheepPkg` so opening them during locked Apple CD boot never hits `-44`/`-46` errors or silently drops receipts (`setup_guest_tools.c:1508`, which currently ignores `publish_tools_receipt_atomic` failure).
+3. **`Enhanced` running HD (`9.2.2`, `9.3`, `9.4+`):** supports **live hard-disk forward-only OS upgrades** without requiring the Apple 9.2.2 CD (safe because `System`, `Finder`, and `Mac OS ROM` are never modified; stages extensions/assets for Restart, detects installed version from `:System Folder:Preferences:SheepStation OS Receipt` plus Beta 1's `SS93-v1` marker rather than `System` `vers 1 == 0x0922` alone, and preserves user-edited `Read Me` / custom `StartupScreen` per 9.4 §2), alongside Guest Tools and `SheepPkg` app updates/rollback. Host `reconcile_installed_packages` adopts verified newer in-guest OS receipts on stop even when `os93_setup == None` (fixing the current gap where `adopt_guest_install` only runs under `Os93Setup::Checking`).
 
 ### 2.2 Solving ATA Slot-1 Contention Correctly
 
@@ -80,6 +92,12 @@ ATA-3/IDE (`ata-3@20000`) supports only two devices: Master (`@0`) and Slave (`@
 **Recommendation for Spike 3.** First ship on user-requested optical media. Then test a transient read-only depot through the existing volume RPC, outside the persisted auto-attach list. Wait for Work to settle, refuse path/identity conflicts or an active write window, and block suspend while the depot is attached, even if it occupies slot zero. Detach before planned Restart or save, verify the remaining inventory is restorable, and revalidate on unexpected Restart. Preserve all existing refusals. If this fails, retain optical delivery. A second bus is a separate project.
 
 **Deferred persistent variant.** Version a per-volume binding record with role, immutable content identity, effective protection, geometry, drive and driver identity. Validate the entire bijection before publishing any binding or swapping writable targets. Reject missing, duplicate, reordered-without-identity, stale and same-size substituted images. Preserve legacy one-drive restore.
+
+**Dual-driver policy and Snapshot/Hibernate restore contract (#434, `VERIFIED source`):**
+
+- **ATAPI-first when slot 1 is free:** insert the unified `SheepStation` CD via `METHOD_OPTICAL_INSERT` across `faithful`, `enhanced`, and `newclassic` (note `newclassic` never installs `.Disk`). Today `prune_session_optical_media` (and `guest_services::Session::Drop`) clears `runtime_optical_media`, causing Resume to fail with `missing runtime disk for snapshot role 'atapi0'` if the user hibernated with the disc still mounted. Because the unified CD is strictly immutable, fix `restore_vm_snapshot` to re-bind `atapi0` from the bundled/cached `SheepStation` CD matching `manifest.disks["atapi0"].sha256`.
+- **Transient read-only `.Disk` fallback when ATAPI/slot 1 is occupied** (Apple 9.2.2 CD during setup, user CD, `exchange_disk`, or `UnClassic.dsk` on coherent NewWorld): require Spike 3's Work-mount settle check before attach and `PBUnmountVol` `fBsyErr` (-47) handling on detach. **Explicitly block Snapshot/Suspend whenever any transient `.Disk` companion is attached**, even in `hle_disk_0` (today `CheckClassicDiskForSave` allows saving a read-only `hle_disk_0` when no Work Disk is attached, which `ClassicRestoreTarget::validate` skips on restore via `!disk.read_only`, breaking Resume). Detach before planned Restart unless inside active two-disc setup.
+- **Invariants from PR #432 (`feat/os93-two-disc-setup` through `a3f362b97`):** preserve permanent `ata-disk@0` target placement; generation-fenced detach (`boot_generation >= 2`) plus live `SysMap` (`0xA58`) `PBGetFCBInfoSync` drive-8 proof and idempotent `NS_VOL_ALREADY` on repeat Restart; guest-trampoline `PBEject` for the Apple CD (`kVolumeEjectOffset`); setup-wide fencing of Work Disks, volume RPC, and snapshots; `0400` process-private companion staging; and stopped-disk adoption under `StorageLock`. Note that the `c509c56e3` parked-Guest-Tools-on-Restart bug disappears once Guest Tools and setup share one disc.
 
 ### 2.3 Unified Package Format (`SheepPkg` v2) & Host-Verified Trust
 
@@ -113,23 +131,39 @@ approvals and updater keys. Supervisor integration remains **UNMEASURED**.
 - **Guest Tools catalog hooks and Beta 1 scope.** Provide clean catalog hooks for Guest Tools installation alongside OS upgrade payloads and native Rust apps while keeping **Guest Tools 17 a separate disc for OS 9.3 Beta 1**, which ships carrying **`SheepBatchImage`**.
 - **Recovery boundary.** Start on a stopped, clean private clone with an independently retained original. Stage beside the destination, validate both forks and Finder metadata, journal each rename, then publish. Recover interrupted transitions idempotently. Refuse collisions, ambiguous ownership, stale receipts and modified targets. A guest receipt cannot authorize host writes. A rollback of an individual app package or disk checkpoint discards later changes, so require a separate explicit choice and preserve the newer disk; never support in-place OS downgrades. Never pair an older RAM snapshot with a changed disk. Existing snapshot blockers remain in force.
 - **Stock Apple System File Boundary:** Original Apple system files (`System`, `Finder`, `Mac OS ROM`) are **never modified in place** on disk. Side-by-side opt-in replacements (such as `OpenGLLibrary` or `Software Update`) follow the verified side-by-side backup/restore protocol in [`SOFTWARE-UPDATE.md`](../../dev/SOFTWARE-UPDATE.md).
+- **Unified packaging, lockfile, size budget, and out-of-band refresh (#434, `VERIFIED source`):**
+  - Replace the three fractured `SheepStation-Apps` pins (`guest-apps.lock.json`, triple-hardcoded `SHEEPBATCHIMAGE_APPS_REV` in `build-upgrade-disc.py`/`package-release.py`/`sheeppkg_v2.rs`, and the 4-filename `Sheep Updates.dsk` witness) with **one declarative `sheepstation-apps-disc.lock.json`** consuming a single versioned artifact bundle from `SheepStation-Apps` ([Apps #14](https://github.com/khawkins98/SheepStation-Apps/issues/14)), audited under one `Contents/Resources/Licenses/sheepstation-disc/` directory (still banning any `shlb` / `OpenGLLibrary` / Apple binary).
+  - Raise the disc image budget from hardcoded `4 MiB` (Guest Tools v20 ~2.3 MiB + OS 9.3 ~0.6 MiB + Sheep Apps + 9.4-9.6 assets reaches ~6-12 MiB) to **16 MiB** (`8,192 x 2,048`-byte optical sectors, or tight 2,048-byte-aligned sizing within `MAX_PACKAGE_MEDIA_BYTES = 64 MiB`), retiring `update_cache.rs:14`'s hardcoded `8 MiB + 32 KiB` check.
+  - Replace `update_cache.rs:30-32`'s compile-time `option_env!("SHEEPSTATION_BUNDLED_UPDATES_SHA256")` (cannot accept out-of-band disc refreshes without shipping a new `.app`) with **`SheepPkg v2`'s ECDSA P-256 `PackageTrustStore`** (`SSPKG-UNIFIED-DISC-V1` context plus monotonic `disc_version >= bundled.disc_version`) for optional out-of-band disc refreshes, while keeping release-pinned SHA-256 for the bundled disc.
+  - **Hidden callers to migrate before retiring `Resources/guest-tools/`:** `SheepShaver/tools/sheeplib/classic_software.py:857-935` (`_extract_launcher_from_template` / `_resolve_launcher`), `SheepStation/tools/mcp_guest.py:36, 276`, and `SheepStation/core/src/printer.rs:2275`.
 
 ### 2.4 Classic Finder Presentation & Optional Mosaic Artwork (Stage 4 Polish, `UNMEASURED`)
 
-Classic Mac OS 9 Finder windows have no native background-image property. Presentation polish on the unified `SheepStation` CD is therefore an optional, decoupled Stage 4 enhancement in [#434](https://github.com/khawkins98/SheepStation/issues/434):
+Classic Mac OS 9 Finder windows have no native background-image property. Presentation polish on the unified `SheepStation` CD is therefore an optional, decoupled Stage 4 enhancement in [#434](https://github.com/khawkins98/SheepStation/issues/434) (verified catalog layout facts from `SheepStation-OS-9.3-Beta-1-Upgrade-Disc.dsk` and `extfs_defs.h:330-390`):
 
-- **Deterministic Finder layout and icons:** write HFS catalog `DInfo`/`DXInfo`/`FInfo` fields (`frRect`, `frView` set to Icon View, and `frLocation`/`fdLocation`) alongside bespoke 32x32/16x16 custom icons (`-16455` `icns`/`icl8`/`ICN#`) for the volume root and top-level items.
-- **Optional icon-tile mosaic artwork:** the classic CD-ROM technique of arranging custom-icon tiles inside an Icon View window can create backdrop art, but carries real Mac OS 9 tradeoffs: tiles appear in List View, scatter after **View -> Clean Up**, show up in programmatic directory scans, and empty "fake folders" open blank windows if double-clicked. Prefer **locked zero-byte custom-icon tile files** (or a compact top header banner plus bespoke icons on the real folders) over dozens of empty folders.
-- **Decoupled from verification:** offline `sheeplib.hfs` validators, guest installers, and Finder automation must remain accurate and resilient regardless of Icon View coordinates, List View, or Clean Up.
+- **Zeroed `hfsutils` fields and coordinate byte order:** `hfsutils` leaves `DInfo`, `DXInfo`, `FInfo.fdLocation`, `kHasBeenInited (0x0100)`, and `MDB.drFndrInfo` all zeroed. QuickDraw `Point` fields (`fdLocation` at `CdrFilRec + 14..18`, `frLocation` at `CdrDirRec + 32..36`, `frScroll` at `CdrDirRec + 38..42`) are big-endian **`(v, h)` = `(y, x)`**, and `Rect` (`frRect` at `CdrDirRec + 22..30`) is **`(top, left, bottom, right)`**.
+- **640x480-safe auto-open geometry:** set **`MDB drFndrInfo[2] = 2`** to auto-open the CD root window, with **`frRect = (46, 18, 386, 514)`** (`496 x 340`, leaving `x = 514..640` clear for Desktop drive icons at 640x480), Icon View (`frView` constant verified live on 9.2.2 in Stage 4), and a clean 3x2 grid of 6 top-level items (`SheepStation Setup`, `Read Me`, `Applications`, `Guest Tools`, `OS Upgrades`, `Extras & Recovery`).
+- **`kHasBeenInited (0x0100)` double rule:** set `0x0100` on positioned CD items and emit the final post-layout `fd_flags` into the disc catalog (so `verify_guest_companion` agrees). When copying apps or files onto the user's hard disk, **strip `~kHasBeenInited` and zero `fdLocation = (0, 0)`** (matching `classic_software_copy.c:89-100`; fix `install.c` which currently leaves `FSpCreate` defaults) so installed items do not inherit CD coordinates and pile up on existing icons.
+- **Custom icons (`-16455`) without `Desktop DB`:** files use `FInfo.fdFlags |= 0x0400` plus `-16455` (`il32`/`l8mk`, `icl8`, `ICN#`, etc.) in their own resource fork; folders use `DInfo.frFlags |= 0x0400` plus invisible `:Icon\r` (`'icon'/'MACS'`, `fdFlags = 0x4000`). Require `-16455` icon resources on every bundled app (Beta 1's `SheepBatchImage` currently has zero icon resources and renders a generic icon).
+- **Optional mosaic artwork tradeoff:** Classic Mac OS 9 Icon View always draws a filename label pill under every icon, and HFS caps unique non-breaking-space (`0xCA`) sibling names at 31 bytes (31 tiles max), cluttering List View and scattering on **View -> Clean Up**. Prefer the clean 6-item custom-icon showcase; if an optional 3-to-4-tile top emblem banner is added, make each tile a locked (`filFlags |= 0x01`, `fdFlags = 0x1500`) `'TEXT'/'ttxt'` file containing the Read Me text so double-clicking opens Read Me in SimpleText rather than an empty folder or missing-app error.
+- **Offline validator extensions:** extend `SheepShaver/tools/sheeplib/hfs.py` and `SheepStation/core/src/hfs_classic.rs` to decode `frRect`, `frLocation`, `frView`, `DXInfo`, `fdLocation`, and `FolderRec.frFlags`; keep installers and Finder automation resilient to List View and Clean Up.
 
-### 2.5 Staged Rollout (#434)
+### 2.5 Staged Rollout and Dogfooding Matrix (#434)
+
+| Scenario | Core check (all `UNMEASURED` on unified CD) |
+|---|---|
+| Fresh `Enhanced` Mac | Apple 9.2.2 CD + unified `SheepStation` CD (no AutoStart); `SheepStation Setup` installs OS + Apps + optional file-based Guest Tools (`Pointer`, `Hibernate`, `Webcam`, `Settings`) onto HD; one Restart; auto-detach + Apple CD eject; first HD boot already has Pointer/Hibernate loaded |
+| Fresh `Faithful` Mac | Stock 9.2.2 install untouched; insert unified CD via ATAPI; `SheepStation Setup` shows Guest Tools + Classic Apps only; OS installer refuses with zero writes; Hibernate + Resume re-binds immutable `atapi0` |
+| Existing `9.2.2 -> 9.3 -> 9.4` | Live-HD forward-only OS upgrade without Apple 9.2.2 CD; user-edited `Read Me` / custom `StartupScreen` preserved; stopped-disk adoption updates Library even when `os93_setup == None`; restoring 9.2.2 backup retires newer receipt |
+| Running Mac (occupied ATAPI + Work Disk) | Attaches via read-only `.Disk` fallback after Work-mount settle; live `timezone` (DST) + `NS_GS_FLAG_SHEEPSSL_EFFECTIVE` + `http://10.0.2.2:4430/` fingerprints work without disc rebuild; Suspend refused while `.Disk` attached; Detach + Hibernate/Resume succeeds |
+| Finder layout (640x480 & 1024x768) | Auto-opens at `(46, 18, 386, 514)` keeping Desktop drives visible at 640x480; 6 items with `-16455` icons; clean List View and Clean Up; copied apps land unpositioned on HD |
 
 Consolidation follows four bounded stages on the post-Beta-2 / 9.4 horizon and does not block [#409](https://github.com/khawkins98/SheepStation/issues/409) (open bounded leaf issues before coding):
 
-1. **Stage 1: Unified manifest, builder, and host staging** (single versioned disc schema, deterministic builder consuming pinned `SheepStation-Apps` artifacts, unified host pinning and validation across `guest_tools.rs`, `upgrade_disc.rs`, and `guest_services.rs`).
-2. **Stage 2: Decouple per-host inputs and unify guest installers** (CA, fingerprints, and Host Time Zone moved out of patched extents or bounded template fallback; lift `kMaxWizardItems = 16`; `faithful` vs. `enhanced` gating and forward-only OS version detection).
-3. **Stage 3: Consolidate attachment, detach, and eject lifecycle** (reuse the read-only companion channel proven in [#409](https://github.com/khawkins98/SheepStation/issues/409) and Spike 3 [#366](https://github.com/khawkins98/SheepStation/issues/366), retiring separate swap choreography and ejected-disc race paths such as [#392](https://github.com/khawkins98/SheepStation/issues/392), [#425](https://github.com/khawkins98/SheepStation/issues/425), and #428).
-4. **Stage 4 (optional polish): Classic Finder layout and mosaic artwork** (Section 2.4 above, gated separately).
+1. **Stage 1: Unified manifest, builder, lockfile, and host staging** (single versioned disc schema, 16 MiB budget, `sheepstation-apps-disc.lock.json`, unified `Licenses/sheepstation-disc/`, `PackageTrustStore` `SSPKG-UNIFIED-DISC-V1` refresh channel replacing compile-time `update_cache.rs` pin, and migrating `classic_software.py`, `mcp_guest.py`, and `printer.rs`).
+2. **Stage 2: Decouple per-host inputs and unify guest setup** (`NS_GS_FLAG_SHEEPSSL_EFFECTIVE` in `setup_guest_tools.c`, live fingerprints on `sheepssl_guide.h`, remove dead `.crt` link in `install-in-netscape.html`, `enhanced` + `timezone`/`tzname` `0xfe67` queries, zeroed boot block `106..122` + `MDB drFndrInfo[2] = 2`, `gt_boot_volume_is_writable()` guard, unified `SheepStation Setup` lifting `kMaxWizardItems = 16`, two-disc optional Guest Tools pre-install, live-HD forward-only OS upgrades, and stopped-disk receipt adoption when `os93_setup == None`).
+3. **Stage 3: Dual-driver attachment, snapshot restore, and PR #432 invariants** (ATAPI-first with immutable `atapi0` SHA-256 restore re-bind, `.Disk` fallback with Spike 3 guards and Suspend refusal even in `hle_disk_0`, plus all 7 invariants from `feat/os93-two-disc-setup` through `a3f362b97`, retiring separate swap choreography and ejected-disc races `#392`, `#425`, `#428`).
+4. **Stage 4 (optional polish): Classic Finder layout and emblem tiles** (Section 2.4 above, gated separately).
 
 ## 3. Unifying the Four App Classes Without Merging Trust Boundaries
 
