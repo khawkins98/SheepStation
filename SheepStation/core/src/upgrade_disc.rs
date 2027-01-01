@@ -373,6 +373,19 @@ fn verified_guest_bundle(
     {
         return Err("The companion has no valid guest installer application.".into());
     }
+    // The #424 app also passed the Finder and PowerPC checks. Require an
+    // explicit declaration of the selection record checked on shutdown.
+    let resources = crate::hfs_classic::parse_resource_fork(&app.resource_fork)
+        .map_err(|detail| format!("Cannot read the guest installer's resources: {detail}"))?;
+    if !resources
+        .get(&("SS93".into(), 128))
+        .is_some_and(|(_, body)| body == b"SS93-v1")
+    {
+        return Err(
+            "Use the current 9.3 companion. This installer lacks the SS93-v1 completion record protocol."
+                .into(),
+        );
+    }
     Ok(fresh)
 }
 
@@ -1799,6 +1812,13 @@ pub(crate) mod tests {
 
     fn guest_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
         let mut b = load_test_bundle(dir);
+        let resources =
+            crate::preformat::build_resource_fork(&[("SS93", 128, b"SS93-v1")]).unwrap();
+        add_guest_installer(&mut b, &resources);
+        b
+    }
+
+    fn add_guest_installer(b: &mut LoadedUpgradeDiscBundle, resources: &[u8]) {
         let paths: Vec<_> = b
             .catalog
             .packages
@@ -1826,7 +1846,7 @@ pub(crate) mod tests {
         specs.push(HfsPlusFileSpec {
             install_path: "/Install SheepStation OS 9.3",
             data_fork: b"Joy!peffpwpcinstaller",
-            resource_fork: b"resources",
+            resource_fork: resources,
             file_type: *b"APPL",
             file_creator: *b"SS93",
             fd_flags: 0x0400,
@@ -1844,7 +1864,6 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::write(b.dir.join(UPGRADE_DISC_CATALOG_FILENAME), &b.catalog_bytes).unwrap();
-        b
     }
 
     #[test]
@@ -2149,6 +2168,24 @@ pub(crate) mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn guest_companion_requires_the_completion_protocol_even_when_pinned() {
+        let root = crate::test_support::TempDir::new("guest-protocol");
+        // The #424 application has resources and the same APPL/SS93 identity.
+        // The protocol must be at the declared type and ID, with an exact value.
+        for (case, item) in [
+            ("pr424", ("DLOG", 128, b"installer".as_slice())),
+            ("wrong-id", ("SS93", 129, b"SS93-v1".as_slice())),
+            ("future", ("SS93", 128, b"SS93-v10".as_slice())),
+        ] {
+            let resources = crate::preformat::build_resource_fork(&[item]).unwrap();
+            let mut b = load_test_bundle(&root.path().join(case));
+            add_guest_installer(&mut b, &resources);
+            assert!(verify_guest_companion(&b).unwrap_err().contains("SS93-v1"));
+        }
+        verify_guest_companion(&guest_bundle(&root.path().join("current"))).unwrap();
     }
 
     #[test]

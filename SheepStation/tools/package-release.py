@@ -2475,12 +2475,6 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
     if len(root_folders) != 1 or (root_folders[0].fd_flags & 0x0400) == 0:
         problems.append("Upgrade Disc root directory is missing kHasCustomIcon (0x0400)")
 
-    companion = by_path.get(("Install SheepStation OS 9.3",))
-    if (companion is None or companion.ftype != b"APPL" or companion.creator != b"SS93"
-            or companion.fd_flags != 0x0400 or companion.dlen < 12 or companion.rlen == 0
-            or vol.read_fork(companion)[:12] != b"Joy!peffpwpc"):
-        problems.append("Upgrade Disc requires /Install SheepStation OS 9.3 (APPL/SS93 PowerPC)")
-
     icon_rec = by_path.get(("Icon\r",))
     if (
         icon_rec is None
@@ -2519,6 +2513,18 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
         expected_about_df = bud.build_about_os93_text(expected_gt_ver)
     except Exception as exc:
         return problems + [f"Cannot compute expected StartupScreen or wallpaper payloads: {exc}"]
+
+    # A pre-staged bundle can bypass the MacBinary builder. Check the actual disc application.
+    companion = by_path.get(("Install SheepStation OS 9.3",))
+    try:
+        if (companion is None or companion.ftype != b"APPL" or companion.creator != b"SS93"
+                or companion.fd_flags != 0x0400 or companion.dlen < 12 or companion.rlen == 0
+                or vol.read_fork(companion)[:12] != b"Joy!peffpwpc"):
+            problems.append("Upgrade Disc requires /Install SheepStation OS 9.3 (APPL/SS93 PowerPC)")
+        else:
+            bud.require_installer_protocol(vol.read_fork(companion, resource=True))
+    except (hfs.HfsError, bud.UpgradeDiscBuildError) as exc:
+        problems.append(f"Upgrade Disc installer is incompatible: {exc}")
 
     by_pkg_id: dict[str, dict] = {}
     seen_installs: set[str] = set()

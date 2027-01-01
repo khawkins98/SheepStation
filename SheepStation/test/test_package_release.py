@@ -3079,7 +3079,7 @@ class UpgradeDiscTests(unittest.TestCase):
         self.assertEqual(Path(run.call_args.args[0][0]).name, "build.sh")
         self.assertIn("os93-installer", run.call_args.args[0][0])
 
-    def test_experimental_installer_rejects_other_apps_and_truncation(self):
+    def test_installer_rejects_other_apps_and_truncation(self):
         import startup_screen_pict
 
         app, *_ = self._make_synthetic_batchimage()
@@ -3093,12 +3093,31 @@ class UpgradeDiscTests(unittest.TestCase):
         with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "incomplete"):
             self.bud.guest_installer_forks(app)
 
+    def test_installer_rejects_pr424_and_unknown_completion_protocols(self):
+        import startup_screen_pict
+
+        app = self.tmp / "InstallOS93.bin"
+        # A nonempty #424 resource fork and the right Finder codes alone are insufficient.
+        for resource in ((b"DLOG", 128, 0, b"installer"), (b"SS93", 129, 0, b"SS93-v1"),
+                         (b"SS93", 128, 0, b"SS93-v10")):
+            with self.subTest(resource=resource):
+                app.write_bytes(startup_screen_pict.build_macbinary_ii(
+                    "InstallOS93", b"Joy!peffpwpc" + bytes(200),
+                    self.bud.build_resource_fork_multi([resource]),
+                    file_type=b"APPL", creator=b"SS93", fd_flags=0,
+                ))
+                with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "SS93-v1"):
+                    self.bud.guest_installer_forks(app)
+
+    def _installer_resources(self):
+        return self.bud.build_resource_fork_multi([(b"SS93", 128, 0, b"SS93-v1")])
+
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
     def test_installer_is_disc_only(self):
         import startup_screen_pict
 
         app = self.tmp / "InstallOS93.bin"
-        forks = b"Joy!peffpwpc" + bytes(200), b"resources"
+        forks = b"Joy!peffpwpc" + bytes(200), self._installer_resources()
         app.write_bytes(startup_screen_pict.build_macbinary_ii(
             "InstallOS93", *forks, file_type=b"APPL", creator=b"SS93", fd_flags=0,
         ))
@@ -3180,7 +3199,7 @@ class UpgradeDiscTests(unittest.TestCase):
             import startup_screen_pict
             installer = self.tmp / "InstallOS93.bin"
             installer.write_bytes(startup_screen_pict.build_macbinary_ii(
-                "InstallOS93", b"Joy!peffpwpc" + bytes(200), b"resources",
+                "InstallOS93", b"Joy!peffpwpc" + bytes(200), self._installer_resources(),
                 file_type=b"APPL", creator=b"SS93", fd_flags=0))
             info = self.bud.build_upgrade_disc_bundle(bundle, sheepbatchimage_bin=bin_path,
                                                        guest_installer=installer)
@@ -3217,14 +3236,19 @@ class UpgradeDiscTests(unittest.TestCase):
             hfs_part = [p for p in parts if p.type == "Apple_HFS"][0]
             vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=hfs_part.start * apm.BS)
             # A correctly re-pinned older bundle must still be rejected when the
-            # companion is absent or has changed Finder identity.
+            # companion has changed Finder identity or lacks the protocol.
             companion_offset = disc_bytes.index(b"APPLSS93")
-            for metadata, flags in ((b"APPLnope", b"\x04\x00"),
-                                    (b"TEXTSS93", b"\x04\x00"),
-                                    (b"APPLSS93", b"\x00\x00")):
+            resources = self._installer_resources()
+            type_offset = disc_bytes.index(resources) + resources.rindex(b"SS93")
+            for offset, replacement, expected in (
+                (companion_offset, b"APPLnope", "APPL/SS93"),
+                (companion_offset, b"TEXTSS93", "APPL/SS93"),
+                (companion_offset + 8, b"\x00\x00", "APPL/SS93"),
+                (type_offset, b"DLOG", "SS93-v1"),
+                (disc_bytes.index(b"SS93-v1"), b"SS93-v2", "SS93-v1"),
+            ):
                 broken = bytearray(disc_bytes)
-                broken[companion_offset:companion_offset + 8] = metadata
-                broken[companion_offset + 8:companion_offset + 10] = flags
+                broken[offset:offset + len(replacement)] = replacement
                 disc_path.write_bytes(broken)
                 changed_catalog = json.loads((bundle / "upgrade-disc.json").read_text())
                 changed_catalog["media"]["image_sha256"] = hashlib.sha256(broken).hexdigest()
@@ -3234,7 +3258,7 @@ class UpgradeDiscTests(unittest.TestCase):
                 changed_pin["image_sha256"] = hashlib.sha256(broken).hexdigest()
                 changed_pin["catalog_sha256"] = hashlib.sha256(changed_bytes).hexdigest()
                 (bundle / "upgrade-disc-pin.json").write_text(json.dumps(changed_pin))
-                self.assertTrue(any("APPL/SS93" in problem
+                self.assertTrue(any(expected in problem
                                     for problem in pr.upgrade_disc_bundle_problems(bundle)))
             disc_path.write_bytes(disc_bytes)
             original_catalog = (json.dumps(catalog, indent=2) + "\n").encode()

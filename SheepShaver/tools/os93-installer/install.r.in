@@ -11,6 +11,11 @@ resource 'SIZE' (-1) {
 
 @artwork@
 
+/* The #424 installer had the same Finder identity and payload version.
+ * Declare the completion record protocol separately so a stale application
+ * is rejected before setup. Keep this in step with marker_text in install.c. */
+data 'SS93' (128) { "SS93-v1" };
+
 resource 'DLOG' (128, purgeable) {
     {0, 0, 290, 444}, movableDBoxProc, visible, noGoAway, 0, 128,
     "Install SheepStation OS 9.3", centerMainScreen

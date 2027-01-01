@@ -879,6 +879,18 @@ def _run_hfs(argv: Sequence[str], env: Mapping[str, str]) -> None:
     subprocess.run(argv, check=True, env=env, capture_output=True, text=True)
 
 
+def require_installer_protocol(resource_fork: bytes) -> None:
+    """The #424 app also identifies as APPL/SS93 but never writes a completion record."""
+    try:
+        protocol = hfs.parse_resource_fork(resource_fork).get(("SS93", 128))
+    except hfs.HfsError as exc:
+        raise UpgradeDiscBuildError(f"unreadable guest installer resource fork: {exc}") from exc
+    if protocol is None or protocol[1] != b"SS93-v1":
+        raise UpgradeDiscBuildError(
+            "guest installer lacks the SS93-v1 completion record protocol. Rebuild InstallOS93.bin."
+        )
+
+
 def guest_installer_forks(path: Path) -> tuple[bytes, bytes]:
     """Read the PowerPC installer emitted by the standalone Retro68 build."""
     raw = path.read_bytes()
@@ -889,7 +901,9 @@ def guest_installer_forks(path: Path) -> tuple[bytes, bytes]:
     roff = 128 + (dlen + 127) // 128 * 128
     if not rlen or roff + rlen > len(raw) or raw[128:140] != b"Joy!peffpwpc" or dlen < 12:
         raise UpgradeDiscBuildError(f"{path}: incomplete PowerPC installer")
-    return raw[128:128 + dlen], raw[roff:roff + rlen]
+    resources = raw[roff:roff + rlen]
+    require_installer_protocol(resources)
+    return raw[128:128 + dlen], resources
 
 
 def verify_built_disc(
