@@ -223,7 +223,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 19)
+        self.assertEqual(MANIFEST["disc_version"], 20)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -309,7 +309,7 @@ class Manifest(unittest.TestCase):
         self.assertIn("Apple Menu Items", text)
 
         self.assertEqual(SYS_REPORT["name"], "Guest System Report")
-        self.assertEqual(SYS_REPORT["version"], 3)
+        self.assertEqual(SYS_REPORT["version"], 4)
         self.assertEqual(SYS_REPORT["folder"], "Guest System Report")
         self.assertEqual(SYS_REPORT["wizard_order"], 50)
         self.assertIs(SYS_REPORT["wizard_default"], False)
@@ -935,14 +935,14 @@ class Build(unittest.TestCase):
             "hibernate": 2,
             "hosted-opengl": 1,
             "network-check": 2,
-            "shared-folder-helper": 2,
+            "shared-folder-helper": 3,
             "desktop-setup": 2,
-            "guest-system-report": 3,
+            "guest-system-report": 4,
             "system-preset": 3,
-            "get-classic-software": 2,
+            "get-classic-software": 3,
             "sheepstation-settings": 1,
             "sheepstation-dock": 2,
-            "guest-agent": 5,
+            "guest-agent": 6,
             "pointer": 1,
             "webcam": 2,
         })

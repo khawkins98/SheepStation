@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 19,
+  "disc_version": 20,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -317,7 +317,7 @@
     {
       "id": "shared-folder-helper",
       "name": "Shared Folder Helper",
-      "version": 2,
+      "version": 3,
       "description": "Opens the shared folder (Unix) in the Finder or puts an alias on the Desktop or Apple Menu.",
       "folder": "Shared Folder Helper",
       "wizard_summary": "Open the shared folder in Finder or put an alias on the Desktop or in the Apple menu.",
@@ -401,7 +401,7 @@
     {
       "id": "guest-system-report",
       "name": "Guest System Report",
-      "version": 3,
+      "version": 4,
       "description": "Writes a read-only summary of Mac OS, memory, display, network, volumes, and time zone settings on the Desktop.",
       "folder": "Guest System Report",
       "wizard_summary": "Save a report of memory, display, network, volumes and time zone settings on the Desktop.",
@@ -457,7 +457,7 @@
     {
       "id": "get-classic-software",
       "name": "Get Classic Software",
-      "version": 2,
+      "version": 3,
       "description": "Copy selected classic apps and add-ons from a prepared software folder.",
       "folder": "Get Classic Software",
       "wizard_summary": "Copy selected applications and add-ons from a software folder you have prepared.",
@@ -570,7 +570,7 @@
     {
       "id": "guest-agent",
       "name": "SheepStation Agent",
-      "version": 5,
+      "version": 6,
       "description": "Opt-in background helper for host-armed open, activate, quit, Finder windows, read-only files, and AppleScript execution (off by default unless NS_GUEST_AGENT_ARM=1).",
       "folder": "SheepStation Agent",
       "wizard_summary": "Opt-in: install background helper for host-armed automation (off by default).",

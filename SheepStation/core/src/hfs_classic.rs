@@ -604,36 +604,66 @@ fn claim_ref_list(
     Ok(())
 }
 
-/// Parse a classic Mac OS Resource Manager fork into `(type, id) -> (attributes, body)`.
-pub fn parse_resource_fork(
-    fork: &[u8],
-) -> Result<BTreeMap<(String, i16), (u8, Vec<u8>)>, String> {
-    if fork.len() < 16 {
+/// Parsed 16-byte classic Mac OS Resource Manager fork header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceForkHeader {
+    pub data_off: usize,
+    pub map_off: usize,
+    pub data_len: usize,
+    pub map_len: usize,
+}
+
+/// Validate a 16-byte Resource Manager fork header against the total fork length.
+pub fn parse_resource_fork_header(
+    header: &[u8],
+    fork_len: usize,
+) -> Result<ResourceForkHeader, String> {
+    if header.len() < 16 || fork_len < 16 {
         return Err("resource fork is empty or truncated".into());
     }
-    let data_off = be32(fork, 0)? as usize;
-    let map_off = be32(fork, 4)? as usize;
-    let data_len = be32(fork, 8)? as usize;
-    let map_len = be32(fork, 12)? as usize;
-    if data_off.checked_add(data_len).is_none_or(|e| e > fork.len())
-        || map_off.checked_add(map_len).is_none_or(|e| e > fork.len())
+    let data_off = be32(header, 0)? as usize;
+    let map_off = be32(header, 4)? as usize;
+    let data_len = be32(header, 8)? as usize;
+    let map_len = be32(header, 12)? as usize;
+    if data_off.checked_add(data_len).is_none_or(|e| e > fork_len)
+        || map_off.checked_add(map_len).is_none_or(|e| e > fork_len)
         || map_len < 30
     {
         return Err("resource fork header points outside the fork".into());
     }
-    let rmap = &fork[map_off..map_off + map_len];
+    Ok(ResourceForkHeader {
+        data_off,
+        map_off,
+        data_len,
+        map_len,
+    })
+}
+
+/// One resource reference parsed from a classic Mac OS Resource Manager map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceMapEntry {
+    pub rtype: String,
+    pub id: i16,
+    pub attrs: u8,
+    pub data_rel_off: usize,
+}
+
+/// Parse a classic Mac OS Resource Manager map without needing the data area loaded.
+/// Enforces disjoint reference lists and verifies each 4-byte length header lies inside `data_len`.
+pub fn parse_resource_map_entries(
+    rmap: &[u8],
+    data_len: usize,
+) -> Result<Vec<ResourceMapEntry>, String> {
+    if rmap.len() < 30 {
+        return Err("resource fork header points outside the fork".into());
+    }
     let type_list_off = be16(rmap, 24)? as usize;
     if type_list_off + 2 > rmap.len() {
         return Err("resource map type list extends past map".into());
     }
     let n_types = be16(rmap, type_list_off)?;
     let num_types = ((n_types as usize).wrapping_add(1)) & 0xFFFF;
-    let mut out = BTreeMap::new();
-    // Every reference copies its body, and nothing in the format stops many references (or
-    // many type entries sharing one reference list) from naming the same body. A well-formed
-    // fork never references more body bytes than its data area holds, so the data length is
-    // the budget: without it a map of about 1 KiB can request tens of GiB and abort the app.
-    let mut body_budget = data_len;
+    let mut entries = Vec::new();
     let mut claimed_ref_lists = BTreeMap::new();
     for i in 0..num_types {
         let entry_off = type_list_off + 2 + 8 * i;
@@ -652,31 +682,57 @@ pub fn parse_resource_fork(
             }
             let rid = i16_at(rmap, ref_entry)?;
             let attr_off = be32(rmap, ref_entry + 4)?;
-            let attr = (attr_off >> 24) as u8;
-            let body_at = data_off + (attr_off & 0xFF_FFFF) as usize;
-            if body_at + 4 > data_off + data_len {
+            let attrs = (attr_off >> 24) as u8;
+            let data_rel_off = (attr_off & 0xFF_FFFF) as usize;
+            if data_rel_off.checked_add(4).is_none_or(|e| e > data_len) {
                 return Err("resource entry header runs past data area".into());
             }
-            let length = be32(fork, body_at)? as usize;
-            if body_at + 4 + length > data_off + data_len {
-                return Err(format!(
-                    "resource {rtype:?} {rid} runs past the data area"
-                ));
-            }
-            // Charge the 4-byte length word as well: every stored resource occupies
-            // 4 + length bytes of the data area, so an empty body is not free and the
-            // number of references is bounded by the data length / 4.
-            let cost = length
-                .checked_add(4)
-                .ok_or_else(|| "resource body overflow".to_string())?;
-            body_budget = body_budget.checked_sub(cost).ok_or_else(|| {
-                "resource map references more body bytes than the fork holds".to_string()
-            })?;
-            out.insert(
-                (rtype.clone(), rid),
-                (attr, fork[body_at + 4..body_at + 4 + length].to_vec()),
-            );
+            entries.push(ResourceMapEntry {
+                rtype: rtype.clone(),
+                id: rid,
+                attrs,
+                data_rel_off,
+            });
         }
+    }
+    Ok(entries)
+}
+
+/// Parse a classic Mac OS Resource Manager fork into `(type, id) -> (attributes, body)`.
+pub fn parse_resource_fork(
+    fork: &[u8],
+) -> Result<BTreeMap<(String, i16), (u8, Vec<u8>)>, String> {
+    let hdr = parse_resource_fork_header(fork, fork.len())?;
+    let rmap = &fork[hdr.map_off..hdr.map_off + hdr.map_len];
+    let entries = parse_resource_map_entries(rmap, hdr.data_len)?;
+    let mut out = BTreeMap::new();
+    // Every reference copies its body, and nothing in the format stops many references (or
+    // many type entries sharing one reference list) from naming the same body. A well-formed
+    // fork never references more body bytes than its data area holds, so the data length is
+    // the budget: without it a map of about 1 KiB can request tens of GiB and abort the app.
+    let mut body_budget = hdr.data_len;
+    for entry in entries {
+        let body_at = hdr.data_off + entry.data_rel_off;
+        let length = be32(fork, body_at)? as usize;
+        if body_at + 4 + length > hdr.data_off + hdr.data_len {
+            return Err(format!(
+                "resource {:?} {} runs past the data area",
+                entry.rtype, entry.id
+            ));
+        }
+        // Charge the 4-byte length word as well: every stored resource occupies
+        // 4 + length bytes of the data area, so an empty body is not free and the
+        // number of references is bounded by the data length / 4.
+        let cost = length
+            .checked_add(4)
+            .ok_or_else(|| "resource body overflow".to_string())?;
+        body_budget = body_budget.checked_sub(cost).ok_or_else(|| {
+            "resource map references more body bytes than the fork holds".to_string()
+        })?;
+        out.insert(
+            (entry.rtype, entry.id),
+            (entry.attrs, fork[body_at + 4..body_at + 4 + length].to_vec()),
+        );
     }
     Ok(out)
 }

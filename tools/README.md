@@ -42,6 +42,7 @@ were, why they went, and how to bring one back.
 
 | Tool | One-liner |
 |---|---|
+| `tools/virtual-mac/throwaway-mac.sh` | Run a command in a throwaway copy of a clean macOS virtual Mac; `guest_screen.py` beside it takes pictures, clicks and types there. See [`../docs/dev/VIRTUAL-MAC.md`](../docs/dev/VIRTUAL-MAC.md) |
 | `tools/screenshot.sh` | Capture the guest display to PNG via an lldb framebuffer dump (no Screen Recording permission needed) — see below |
 | `tools/test-sheep-net-module.sh` | Linux-only: build, load, transmit through, and unload the `sheep_net` kernel module |
 

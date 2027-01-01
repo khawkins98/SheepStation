@@ -4,11 +4,11 @@
     "resource": "42afcbe4057503af544de5e051d012b0a32fa2bc1c6fcef76073fcb8eec131e7"
   },
   "get-classic-software": {
-    "data": "d2895fa463222561d102ac701d41f5afcd6c1d564eafc3ccb280234cbdad984b",
+    "data": "108c198dbc70d78b92d4a3a99f5d67954d42d25640a366a9ceefe4e5bef4f102",
     "resource": "e69e469d0d43d004fd714d9d2c406b2c6c17f3ae67bebcc7414d58bea66a7da6"
   },
   "guest-system-report": {
-    "data": "4e7f36d03a64f31efb38c993bd33fc90a8e9ba5d9f7417d27f8bb8dcc65f6a76",
+    "data": "0c39c1b7684273a01d2e2820de63573864313c093a0d820a3a0dac918a84499e",
     "resource": "47af08527fb42a6405532a21d74836574489ad68de5c6d0e1c8bed846bd528db"
   },
   "hibernate-extension": {
@@ -68,11 +68,11 @@
     "resource": "6b82acf1944f2b993fe339b3b1e7b9b183e93115f8039f3251408f8b5c123bb7"
   },
   "shared-folder-helper": {
-    "data": "011343a7aa56bcbf6756b3c3c08275420d6b11ebc779223e44100da603ad3ff4",
+    "data": "63d875570fea6674640b0fdd497f97c85f84d423ecb826ad561898f6227487d2",
     "resource": "515e8aa91c279dc86623bdbde609f7138bd2226c571d731276b55e9ef1eac6d4"
   },
   "sheepstation-agent": {
-    "data": "64f59fe19122a91bb4af12370cf3dfe7dd2631331c161879d8b4ca64fb5565b0",
+    "data": "61badda89c5215dcde2f5888f22122a509311bc9109addcea2c81fa4a844162a",
     "resource": "d8d68844d101da07644323f8a1259625a1004ebc174383fd4be85a12b4cc72c1"
   },
   "sheepstation-dock": {

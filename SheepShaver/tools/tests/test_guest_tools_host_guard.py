@@ -632,6 +632,82 @@ int main(void) {
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("PASS setup_guest_tools_update_mechanics", run.stdout)
 
+    def test_get_classic_software_skips_ejected_disks(self):
+        """#425: Get Classic Software must skip ejected discs before calling FSMakeFSSpec."""
+        text = (LAUNCHER / "get_classic_software.c").read_text(encoding="utf-8")
+
+        def body(start):
+            rest = text[text.index(start):]
+            return rest[:rest.index("\n}\n")]
+
+        vol_still = body("static Boolean volume_still_mounted(")
+        self.assertIn("PBHGetVInfoSync(&pb) == noErr && !gt_is_ejected(&pb)", vol_still)
+
+        find_body = body("static Boolean find_mounted_payload(")
+        check = "if (gt_is_ejected(&pb)) continue;"
+        self.assertEqual(find_body.count(check), 1)
+        before, after = find_body.split(check)
+        self.assertEqual(re.findall(r"\b((?:PB|FS)\w+)\(", before), ["PBHGetVInfoSync"])
+        self.assertIn("FSMakeFSSpec(", after)
+
+    def test_script_send_proc_enforces_shared_deadline_and_stop_flags(self):
+        """#425: script_send_proc must clamp outgoing AE timeouts to remaining host ms,
+        short-circuit sends after host_stop/oom_stop, and re-check on errAETimeout."""
+        text = (LAUNCHER / "sheepstation_agent.c").read_text(encoding="utf-8")
+        clamp_fn = re.search(
+            r"static long clamp_ae_timeout_ticks\(long requested, UInt32 rem_ms\)\n\{.*?\n\}",
+            text, re.S,
+        )
+        self.assertIsNotNone(clamp_fn, "missing clamp_ae_timeout_ticks")
+
+        send_start = text.index("static pascal OSErr script_send_proc(")
+        send_body = text[send_start:text.index("\n}\n", send_start)]
+        call_pos = send_body.index("++g_script.in_osa_send;")
+        before_send = send_body[:call_pos]
+        after_send = send_body[call_pos:]
+        self.assertIn("if (g_should_quit || g_script.host_stop || g_script.oom_stop)", before_send)
+        self.assertIn("check_host_status(true, &rem_ms)", before_send)
+        self.assertIn("clamp_ae_timeout_ticks(timeOutInTicks, rem_ms)", before_send)
+        self.assertIn("timeOutInTicks = clamped_ticks;", before_send)
+        self.assertIn("if (err == kGaErrAETimeout && !g_script.host_stop)", after_send)
+        self.assertIn("check_host_status(true, NULL)", after_send)
+
+        program = f"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t UInt32;
+
+{clamp_fn.group(0)}
+
+int main(void) {{
+    /* 0 ms left stops immediately. */
+    assert(clamp_ae_timeout_ticks(120L, 0UL) == 0L);
+    assert(clamp_ae_timeout_ticks(-1L, 0UL) == 0L);
+
+    /* kAEDefaultTimeout (-1) and kNoTimeOut (-2) clamp to remaining ticks (ceil). */
+    assert(clamp_ae_timeout_ticks(-1L, 1000UL) == 60L);
+    assert(clamp_ae_timeout_ticks(-2L, 1001UL) == 61L);
+    assert(clamp_ae_timeout_ticks(0L, 2500UL) == 150L);
+    assert(clamp_ae_timeout_ticks(-1L, 1UL) == 1L);
+
+    /* Longer explicit timeout clamps to remaining budget; shorter explicit stays intact. */
+    assert(clamp_ae_timeout_ticks(36000L, 2500UL) == 150L);
+    assert(clamp_ae_timeout_ticks(60L, 2500UL) == 60L);
+    assert(clamp_ae_timeout_ticks(150L, 2500UL) == 150L);
+
+    /* Huge rem_ms (49.7 days) converts cleanly without overflowing 32-bit signed ticks. */
+    assert(clamp_ae_timeout_ticks(-1L, 0xFFFFFFFFUL) == 257698038L);
+    assert(clamp_ae_timeout_ticks(500L, 0xFFFFFFFFUL) == 500L);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source, binary = Path(tmp) / "clamp.c", Path(tmp) / "clamp"
+            source.write_text(program, encoding="utf-8")
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-o", str(binary), str(source)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()

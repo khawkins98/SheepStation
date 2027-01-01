@@ -3330,6 +3330,18 @@ class HostGateLock(unittest.TestCase):
         self.assertEqual([r["event"] for r in rows], ["acquire", "gate", "release"], rows)
         self.assertEqual({r["mode"] for r in rows}, {"shared"})
         self.assertEqual((rows[1]["name"], rows[1]["status"], rows[1]["secs"]), ("machine%20suite", "PASS", "73"))
+        self.assertRegex(rows[1]["load5"], r"^[0-9]+(\.[0-9]+)?$")
+
+    def test_load_note_appears_only_on_an_overloaded_host(self):
+        def note(load):
+            return subprocess.run(
+                ["bash", "-c", 'source "$1"; gates_load5() { echo "$LOAD"; }; getconf() { echo 10; }; gates_load_note',
+                 "fixture", str(GATES)], env=lock_env(self.root, LOAD=load), text=True, capture_output=True, timeout=60)
+        for load, expected in (("50.00", True), ("72.31", True), ("49.99", False), ("2.35", False), ("?", False)):
+            with self.subTest(load=load):
+                result = note(load)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("host load is " + load in result.stdout, expected, result.stdout)
 
     def test_cli_still_queued_is_unmeasured_and_runs_no_gate(self):
         self.hold()
