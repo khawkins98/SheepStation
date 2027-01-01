@@ -1,17 +1,17 @@
 {
   "schema": "sheepstation-guest-apps-lock/1",
   "version": 3,
-  "content_sha256": "cd131d596e8a9e38f8f9a8000a833228fb26577ce0ce23459fab190c273c797f",
+  "content_sha256": "388a22d6e826a5b170f80f1bed1bcc0a5a985297ecbfe598c3985b65cec4cd71",
   "shared_headers": {
-    "version": 3,
+    "version": 4,
     "files": {
       "gt_host_guard.h": "09b93e6a4014a6d7458c019f084fd7839cefaaa5c945bc8d9ecd447c1426e427",
-      "guest_tools_common.h": "27f07209d05ee72df7a7e820be5b10949b31a55b15e1f777e87175a142dfafa9",
+      "guest_tools_common.h": "7bda5f3c0477057252c7e67a9cdec0bca9b1c78a21a1815e0cb2763564516b06",
       "restart_request.h": "25ed19b8abf21a937ec064dd5b034abe63fae326704f6f74035338daa5ea96a4"
     }
   },
   "repository": "https://github.com/khawkins98/SheepStation-Apps",
-  "commit": "28b2c0f7859bbf61ebdd3d3bf3544fbb5f288eaa",
+  "commit": "890865c068614566183e502f2ec6883129e9e31a",
   "disc_apps": {
     "sheepbatchimage": {
       "package_id": "org.sheepstation.sheepbatchimage",
