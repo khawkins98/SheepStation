@@ -34,6 +34,10 @@ def program(emul_op, main):
     if "static void e2e_clear_shutdown_state(void)\n{" in emul_op:
         helpers.append(function(emul_op, "static void e2e_clear_shutdown_state(void)"))
     helpers.append(function(emul_op, "static void e2e_reset_shutdown_state(void)"))
+    wait = "static bool power_request_waits_for_wake(void)"
+    if wait + "\n{" in emul_op:
+        helpers.append(emul_op[emul_op.index("static double s_power_wake_t"):emul_op.index(wait)])
+        helpers.append(function(emul_op, wait))
     return r'''
 #include "ns_shutdown_dialog_ready.h"
 #include <cassert>
@@ -42,7 +46,7 @@ def program(emul_op, main):
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-using uint8=uint8_t;using uint32=uint32_t;using int16=int16_t;
+using uint8=uint8_t;using uint32=uint32_t;using int16=int16_t;using uint64=uint64_t;
 #define EMULATED_PPC 0
 static bool power_off_requested=false,restart_requested=false;
 static volatile int host_shutdown_requested=0,host_restart_requested=0;
@@ -50,8 +54,16 @@ static bool host_quiet=false,power_held=false,reads_ok=true;
 static int muted=0,unmuted=0,action_downs=0;
 struct Edge {bool down;int code;};static std::vector<Edge> edges;
 static void audio_set_host_quiet(bool q){host_quiet=q;if(q)++muted;else ++unmuted;}
+// The guest's side of a sleep, as measured on 9.2.2: a press while it sleeps does nothing,
+// and its handler discards a press in the 480 Ticks after it woke.
+static double now_s=1000,woke_s=0;static bool asleep=false,can_wake=true;static int wakes=0,heard=0;
+static double power_receipt_now(){return now_s;}
+static bool newworld_wake_guest(uint64_t settle_ns){
+ if(asleep){if(can_wake){++wakes;asleep=false;woke_s=now_s;}return false;}
+ return (now_s-woke_s)*1e9>=settle_ns;
+}
 static void ADBKeyDown(int code){
- if(code==0x7f){assert(!power_held);power_held=true;}else{assert(code==0x0f||code==0x24);++action_downs;}
+ if(code==0x7f){assert(!power_held);power_held=true;if(!asleep&&now_s-woke_s>=8)++heard;}else{assert(code==0x0f||code==0x24);++action_downs;}
  edges.push_back({true,code});
 }
 static void ADBKeyUp(int code){if(code==0x7f){assert(power_held);power_held=false;}edges.push_back({false,code});}
@@ -100,6 +112,7 @@ static void fresh(){
  reads_ok=true;power_held=false;edges.clear();muted=unmuted=action_downs=0;host_quiet=false;
  std::fill(mem.begin(),mem.end(),0);unsetenv("NS_E2E_SHUTDOWN_PAUSE_AT_MODAL");
  setenv("NS_ADB_KEY_TRACE","0",1);setenv("NS_QUIET_SHUTDOWN","1",1);
+ now_s=1000;woke_s=0;asleep=false;can_wake=true;wakes=heard=0;call();
 }
 static void start_restart(){sighup_handler(0);call();assert(s_shutdown_phase==HOLD&&power_held);}
 static void release(){call(3);assert(power_held&&count(false,0x7f)==0);call();assert(!power_held&&s_shutdown_phase==WAIT);}
@@ -208,6 +221,27 @@ int main(){
  ticks(800);call();ticks(860);call();assert(s_shutdown_phase==DONE&&s_done_quiesced);
  sigusr1_handler(0);e2e_reset_shutdown_state();call();
  assert(s_shutdown_phase==IDLE&&!host_shutdown_requested&&!s_done_quiesced);
+ // A request to a sleeping guest used to press Power into its sleep, where Mac OS
+ // drops it, and never again. It must wake the guest and press once, when heard.
+ for(int restart=0;restart<2;++restart){fresh();asleep=true;
+  if(restart)sighup_handler(0);else sigusr1_handler(0);
+  call();assert(s_shutdown_phase==IDLE&&count(true,0x7f)==0&&wakes==1);
+  assert(restart?host_restart_requested:host_shutdown_requested);
+  now_s+=5;call(50);assert(count(true,0x7f)==0&&!host_quiet);
+  now_s+=5;call();assert(s_shutdown_phase==HOLD&&s_action_kind==restart&&heard==1);
+  release();ready();assert(s_shutdown_phase==VERIFY&&count(true,0x7f)==1);
+ }
+ // Nobody asked for anything: a sleeping guest stays asleep.
+ fresh();asleep=true;call(50);assert(asleep&&wakes==0&&edges.empty());
+ // The user woke the Mac two seconds ago: Mac OS would take the press for the waking one.
+ fresh();woke_s=now_s-2;sigusr1_handler(0);call(50);assert(count(true,0x7f)==0);
+ now_s+=8;call();assert(s_shutdown_phase==HOLD&&heard==1&&wakes==0);
+ // A guest that cannot be woken gets the key after a bounded wait, as before.
+ fresh();asleep=true;can_wake=false;sigusr1_handler(0);call();now_s+=24;call();
+ assert(count(true,0x7f)==0);now_s+=1;call();assert(s_shutdown_phase==HOLD&&heard==0);
+ // A request retired during the wait must not use up the wait of the next one.
+ fresh();asleep=true;can_wake=false;sigusr1_handler(0);call();host_shutdown_requested=0;
+ now_s+=60;call();sigusr1_handler(0);call();assert(s_shutdown_phase==IDLE&&count(true,0x7f)==0);
  puts("production power request retry: PASS");
 }
 '''
@@ -297,6 +331,11 @@ int main(){
             "acknowledgement": ("if (power_off_requested || restart_requested)", "if (false)"),
             "drop-initial-intent": ("if (s_shutdown_phase != 0)", "if (true)"),
             "keep-retired-intent": ("if (s_shutdown_phase != 0)", "if (false)"),
+            "no-wake": ("else if (power_request_waits_for_wake())", "else if (false)"),
+            "short-settle": ("settle_ns = 10000000000ull", "settle_ns = 5000000000ull"),
+            "endless-wait": ("if (!awake && now - s_power_wake_t < give_up_s)", "if (!awake)"),
+            "wake-unasked": ("if (!host_restart_requested && !host_shutdown_requested)", "if (false)"),
+            "stale-wait": ("s_power_wake_t = -1.0;\t// a retired request", ";\t// a retired request"),
         }
         with tempfile.TemporaryDirectory(prefix="power-request-retry-") as temp:
             cpp = Path(temp) / "retry.cpp"

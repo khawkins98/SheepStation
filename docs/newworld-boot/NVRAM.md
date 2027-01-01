@@ -83,6 +83,15 @@ guest crashed before Finder (S3-22..27). With the wire off, the old mac-io `nvra
 and has no backing. Details:
 [NVRAM-NATIVE-WIRE](NVRAM-NATIVE-WIRE.md).
 
+**With the wire off the guest has no real-time clock service either** (VERIFIED 2027-01-02 on
+v02.28 x private clones of `disk-bench-clean`). The ROM starts NVRAMServicesLib first and
+RTCServicesLib after it. NVRAMServicesLib finds no usable NVRAM and fails, and RTCServicesLib is
+then never entered, so `ExpandMem+0x300` stays null as `+0x2fc` does. Publishing the `rtc` child
+alone does not help. In use this is hidden, because the host writes the right time to low memory
+(`$20C`) once a second. While Mac OS **sleeps** it reads the clock chip itself about once a second,
+gets no answer and stores 0, so the menu clock that is still on the screen shows 12:00 AM. It is
+right again after the wake. With the wire on, Cuda answers the reads and the clock stays right.
+
 ## Components
 
 | Component | Role on the accepted route | Source | Owning doc |

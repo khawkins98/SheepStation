@@ -47,6 +47,9 @@ void newworld_runtime_stop(void);
 void nw_host_irq_pic_configure(void);
 void nw_host_irq_raise_pic(void);
 bool newworld_bus_wiring_reset_for_restart(void);
+/* Wake a sleeping guest through its USB mouse, as mouse input does (#2804). True once it
+ * has been awake for settle_ns, and always true without the USB controller. CPU thread. */
+bool newworld_wake_guest(uint64_t settle_ns);
 void nw_pic_vwin_shadow_reset(void);
 void pic_vwin_sync_locked(void *opaque);
 void via_tick60_pic_locked(void *opaque);

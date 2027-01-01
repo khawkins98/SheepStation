@@ -177,6 +177,7 @@ struct UsbOhci {
 
 	uint32_t control;
 	uint64_t suspend_started_ns; /* USB remote wake requires >=5 ms suspended */
+	uint64_t resumed_ns;         /* guest last ended a suspend here; 0 = never. Not saved */
 	uint32_t cmdstatus;
 	uint32_t intstatus;
 	uint32_t intenable;
@@ -325,9 +326,16 @@ extern bool UsbOhciIsQuiet(const UsbOhci *u);
 /* Flush HccaFrameNumber (hcca + 0x80) if OPERATIONAL and the clock-derived frame
  * advanced since the last HCCA write (called before HcFmNumber/HcFmRemaining reads). */
 extern void UsbOhciSyncHccaFrame(UsbOhci *u);
-/* Called for actual bound mouse input, under the region lock. Requires guest
- * remote-wake permission; never consumes reports or forces OPERATIONAL. */
+/* Called for actual bound mouse input, and for a host power request to a sleeping
+ * guest, under the region lock. Requires guest remote-wake permission; never
+ * consumes reports or forces OPERATIONAL. */
 extern bool UsbOhciHidMouseWakeup(UsbOhci *u);
+/* Mac OS suspends this controller while it sleeps and makes it OPERATIONAL again when it
+ * wakes. True if the guest is not in such a suspend and its last one ended at least
+ * settle_ns ago. A controller that was never suspended, that was reset, or whose state
+ * was loaded from a snapshot counts as long awake. Reports the bus only: it does not
+ * establish that the system software has finished waking. */
+extern bool UsbOhciAwakeFor(const UsbOhci *u, uint64_t settle_ns);
 
 /* MMIODevice trampolines (signatures match mmio_bus.h MMIODevice). */
 extern uint64_t UsbOhciRead(void *opaque, uint32_t addr, unsigned size);
