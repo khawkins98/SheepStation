@@ -325,15 +325,20 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         return summarize_args(&Value::Object(kept.collect()));
     }
     if !matches!(known_tool, None | Some("type_text" | "input_key")) {
-        if let Some(then_val) = map.get("then") {
-            let valid = then_val
-                .as_str()
-                .is_some_and(|s| matches!(s, "none" | "front_state" | "screenshot"));
-            if !valid {
-                let mut filtered = map.clone();
-                filtered.remove("then");
-                return summarize_args(&Value::Object(filtered));
+        let mut filtered: Option<serde_json::Map<String, Value>> = None;
+        for (k, v) in map {
+            if !k.eq_ignore_ascii_case("then") {
+                continue;
             }
+            let valid = k == "then"
+                && v.as_str()
+                    .is_some_and(|s| matches!(s, "none" | "front_state" | "screenshot"));
+            if !valid {
+                filtered.get_or_insert_with(|| map.clone()).remove(k);
+            }
+        }
+        if let Some(filtered) = filtered {
+            return summarize_args(&Value::Object(filtered));
         }
         return summarize_args(args);
     }
@@ -862,6 +867,14 @@ mod tests {
                 assert!(!summary.contains("then"), "{tool}: {summary}");
                 assert!(!summary.contains("secret-payload"), "{tool}: {summary}");
             }
+
+            let upper = summarize_tool_args(
+                Some(tool),
+                &serde_json::json!({ "vm_id": "mac-1", "THEN": "secret-payload", "Then": "front_state" }),
+            );
+            assert!(upper.contains(r#""vm_id":"mac-1""#), "{tool}: {upper}");
+            assert!(!upper.to_ascii_lowercase().contains("then"), "{tool}: {upper}");
+            assert!(!upper.contains("secret-payload"), "{tool}: {upper}");
         }
     }
 }

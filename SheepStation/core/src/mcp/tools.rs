@@ -1278,6 +1278,14 @@ pub fn dispatch_tool_call(
         if wait.needs_screen() {
             primary_caps.push(McpCapability::ShareScreen);
         }
+    } else if meta.name == "wait_for"
+        && arguments.get("condition").and_then(Value::as_str) == Some("frame_stable")
+    {
+        // Keep audit tier/capability consistent when a malformed frame_stable call is refused.
+        effective_tier = McpCapabilityTier::HostObservedReadonly;
+        if !primary_caps.contains(&McpCapability::ShareScreen) {
+            primary_caps.push(McpCapability::ShareScreen);
+        }
     }
     let mut capabilities = primary_caps.clone();
     if let Some(cap) = after_cap {
@@ -3080,7 +3088,6 @@ fn execute_mac_tool(
         }
         "agent_open" | "agent_quit" | "agent_activate" | "agent_list_finder_windows" => {
             let req = build_guest_agent_request(meta.name, arguments)?;
-            check_agent_armed(summary)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             may_act()?;
             let reply = services
@@ -4734,10 +4741,17 @@ fn capture_follow_up(
             loop {
                 check_connection(disconnected)?;
                 check_authority(services, client, vm_id, follow_cap)?;
+                // A multi-attempt polling loop is work in progress, not a single look,
+                // so manual Pause stops retries just as it stops wait_for.
+                check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
                 let before = check_bound_before(&*services.backend, session, vm_id, false)?;
                 let raw = match services.backend.ui_snapshot(vm_id, "foreground", None) {
                     Ok(raw) => raw,
                     Err(e) if TEMPORARY_SNAPSHOT_REASONS.contains(&e.reason.as_str()) => {
+                        check_connection(disconnected)?;
+                        check_authority(services, client, vm_id, follow_cap)?;
+                        check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
+                        let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
                         let remaining = deadline.saturating_duration_since(Instant::now());
                         if remaining.is_zero() {
                             return Err(e);
@@ -4747,10 +4761,15 @@ fn capture_follow_up(
                     }
                     Err(e) => return Err(e),
                 };
+                // Check disconnect, consent, manual pause, and session continuity before
+                // inspecting uiOwnership so revoked calls never leak guest status or sleep.
+                check_connection(disconnected)?;
+                check_authority(services, client, vm_id, follow_cap)?;
+                check_not_paused(services, vm_id, McpCapability::ShareScreen)?;
+                let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
                 let mut raw = sanitize_json_value(&raw);
                 mark_ambiguous_keys(&mut raw);
                 keep_front_window(&mut raw);
-                let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
                 let ownership = raw.get("uiOwnership").ok_or_else(|| {
                     ToolError::new(
                         MCP_ERR_INTERNAL,
@@ -4763,8 +4782,6 @@ fn capture_follow_up(
                     .and_then(Value::as_str)
                     .unwrap_or("UNAVAILABLE");
                 if status == "QUALIFIED" {
-                    check_connection(disconnected)?;
-                    check_authority(services, client, vm_id, follow_cap)?;
                     return Ok((
                         json!({
                             "kind": "front_state",
@@ -4796,6 +4813,20 @@ fn capture_follow_up(
             }
         }
         AfterAction::Screenshot => {
+            let check_lease = || {
+                let owner = services.control.status_for_vm(vm_id);
+                if !owner.is_some_and(|s| s.active && s.client_id == client.client_id) {
+                    return Err(ToolError::new(
+                        MCP_ERR_CONTROL_BUSY,
+                        "control-stopped",
+                        "Screen sharing was stopped",
+                    ));
+                }
+                Ok(())
+            };
+            // Verify the client still holds the Mac lease (e.g., if a concurrent grant
+            // revocation released it after button-up with verify: true + then: "screenshot").
+            check_lease()?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let guest_size = services
                 .backend
@@ -4812,6 +4843,7 @@ fn capture_follow_up(
             }
             check_connection(disconnected)?;
             check_authority(services, client, vm_id, follow_cap)?;
+            check_lease()?;
             session.update_snapshot(vm_id, after);
             let crop = [0, 0, frame.width, frame.height];
             let guest_rect = guest_size.map(|(w, h)| [0, 0, w, h]);

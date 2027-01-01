@@ -270,9 +270,12 @@ fn watch_frames(
                 break;
             }
             thread::sleep(POLL);
-            verify_bound_after(backend, &before, vm_id, true)?;
+            check()?;
+            before = verify_bound_after(backend, &before, vm_id, true)?;
+            session.update_snapshot(vm_id, before.clone());
+        } else {
+            check()?;
         }
-        check()?;
         if !timeout.is_zero() && Instant::now() >= deadline {
             break;
         }
@@ -286,7 +289,9 @@ fn watch_frames(
             };
             check()?;
             if size.is_none() {
-                verify_bound_after(backend, &before, vm_id, true)?;
+                before = verify_bound_after(backend, &before, vm_id, true)?;
+                session.update_snapshot(vm_id, before.clone());
+                check()?;
                 watched.samples += 1;
                 watched.unreadable += 1;
                 frames = FrameStability::default();
