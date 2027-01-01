@@ -135,18 +135,49 @@ class PackagedAcceptance:
 
     def insert_guest_tools(self, vm_id: str) -> dict[str, Any]:
         """Insert the unified SheepStation Disc (legacy CLI verb alias)."""
-        return self.one_shot("insert-guest-tools", "--id", vm_id)
+        if self.console_owner_pid is None:
+            return self.one_shot("insert-guest-tools", "--id", vm_id)
+        return self._disc_owner_op(
+            "insert-guest-tools", vm_id, (),
+            allowed={
+                "volumeList", "volumeStats", "volumeAttach",
+                "opticalStats", "opticalInsert", "opticalEject",
+            },
+            success="guestToolsInserted",
+        )
 
     def insert_sheepstation_disc(self, vm_id: str) -> dict[str, Any]:
         """Insert the unified SheepStation Disc (ATAPI-first, or transient `.Disk` fallback)."""
-        return self.one_shot("insert-sheepstation-disc", "--id", vm_id)
+        if self.console_owner_pid is None:
+            return self.one_shot("insert-sheepstation-disc", "--id", vm_id)
+        return self._disc_owner_op(
+            "insert-sheepstation-disc", vm_id, (),
+            allowed={
+                "volumeList", "volumeStats", "volumeAttach",
+                "opticalStats", "opticalInsert", "opticalEject",
+            },
+            success="guestToolsInserted",
+        )
 
     def detach_sheepstation_disc(self, vm_id: str, path: Path | str | None = None) -> dict[str, Any]:
         """Detach a transient `.Disk` SheepStation Disc cleanly without force-eject."""
-        args = ["--id", vm_id]
-        if path is not None:
-            args.extend(["--path", str(path)])
-        return self.one_shot("detach-sheepstation-disc", *args)
+        args = ("--path", str(path)) if path is not None else ()
+        if self.console_owner_pid is None:
+            return self.one_shot("detach-sheepstation-disc", "--id", vm_id, *args)
+        return self._disc_owner_op(
+            "detach-sheepstation-disc", vm_id, args,
+            allowed={"volumeList", "volumeDetach"},
+            success="sheepstationDiscDetached",
+        )
+
+    def retain_snapshot(
+        self, vm_id: str, bundle_dir: Path | str, *, label: str | None = None,
+    ) -> dict[str, Any]:
+        """Retain snapshotted `atapi0` media and optionally set a snapshot label."""
+        args = ["--id", vm_id, "--bundle-dir", str(bundle_dir)]
+        if label is not None:
+            args.extend(["--label", label])
+        return self.one_shot("retain-snapshot", *args)
 
     def import_plan(self, path: Path) -> dict[str, Any]:
         return self.one_shot("plan-import", "--path", str(path))
@@ -261,16 +292,99 @@ class PackagedAcceptance:
                     raise AcceptanceError(f"packaged acceptance {action} failed: {result}")
                 return result
 
+    def _disc_owner_op(
+        self, action: str, vm_id: str, extra_args: tuple[str, ...], *, allowed: set[str], success: str,
+    ) -> dict[str, Any]:
+        if self.console_owner_pid != os.getpid() or not vm_id or Path(vm_id).name != vm_id or vm_id == "..":
+            raise AcceptanceError("invalid disc console owner or VM identifier")
+        from ._rpc_schema import (
+            METHOD_GET_STATS, METHOD_OPTICAL_EJECT, METHOD_OPTICAL_INSERT,
+            METHOD_VOLUME_ATTACH, METHOD_VOLUME_DETACH, METHOD_VOLUME_LIST,
+            RPC_TYPE_INT32,
+        )
+        from .rpc import RPC_MESSAGE_START, RPC_MESSAGE_END
+        from .volumes import _REQUEST_IDS, _string_arg
+
+        cmd = self.command(
+            action, "--id", vm_id, *extra_args,
+            "--console-owner-pid", str(self.console_owner_pid),
+        )
+        endpoint = (self.library / vm_id / "rpc_socket").read_text().strip()
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.connect(endpoint)
+            with subprocess.Popen(
+                cmd, stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, env=self.environment(), **self.child_options(),
+            ) as child:
+                assert child.stdout is not None
+                result = None
+                for line in child.stdout:
+                    for event in parse_events(line):
+                        name = event["event"]
+                        if result is not None:
+                            raise AcceptanceError("unexpected disc event after terminal reply")
+                        if name in ("guestToolsInserted", "sheepstationDiscDetached", "error"):
+                            result = event
+                            continue
+                        if name not in allowed:
+                            raise AcceptanceError(f"unexpected disc request {name}")
+                        if name in ("opticalStats", "volumeStats"):
+                            frame = struct.pack("!3i", RPC_MESSAGE_START, METHOD_GET_STATS, RPC_MESSAGE_END)
+                        elif name == "opticalEject":
+                            frame = struct.pack("!3i", RPC_MESSAGE_START, METHOD_OPTICAL_EJECT, RPC_MESSAGE_END)
+                        elif name == "opticalInsert":
+                            frame = (
+                                struct.pack("!2i", RPC_MESSAGE_START, METHOD_OPTICAL_INSERT)
+                                + _string_arg(event["path"])
+                                + struct.pack("!i", RPC_MESSAGE_END)
+                            )
+                        elif name == "volumeList":
+                            frame = struct.pack("!3i", RPC_MESSAGE_START, METHOD_VOLUME_LIST, RPC_MESSAGE_END)
+                        elif name == "volumeAttach":
+                            req_id = next(_REQUEST_IDS)
+                            frame = (
+                                struct.pack("!2i", RPC_MESSAGE_START, METHOD_VOLUME_ATTACH)
+                                + _string_arg(event["path"])
+                                + struct.pack("!4i", RPC_TYPE_INT32, 1 if event.get("readOnly") else 0,
+                                              RPC_TYPE_INT32, req_id)
+                                + struct.pack("!i", RPC_MESSAGE_END)
+                            )
+                        elif name == "volumeDetach":
+                            req_id = next(_REQUEST_IDS)
+                            frame = (
+                                struct.pack("!2i", RPC_MESSAGE_START, METHOD_VOLUME_DETACH)
+                                + _string_arg(event["path"])
+                                + struct.pack("!3i", RPC_TYPE_INT32, req_id, RPC_MESSAGE_END)
+                            )
+                        else:
+                            raise AcceptanceError(f"unhandled disc request {name}")
+                        stream.sendall(frame)
+                rc = child.wait()
+                if result and result.get("event") == "error":
+                    raise AcceptanceError(str(result.get("detail", "unknown packaged acceptance error")))
+                if rc or not result or result["event"] != success:
+                    raise AcceptanceError(f"packaged acceptance {action} failed ({rc}): {result}")
+                return result
+
     def insert_optical(self, vm_id: str, path: Path) -> dict[str, Any]:
         return self._optical(vm_id, path)
 
     def eject_optical(self, vm_id: str) -> dict[str, Any]:
         return self._optical(vm_id, None)
 
-    def launch(self, vm_id: str, overlays: dict[str, str], *, launcher=None) -> subprocess.Popen[str]:
+    def launch(
+        self,
+        vm_id: str,
+        overlays: dict[str, str],
+        *,
+        launcher=None,
+        restore_snapshot: str | None = None,
+    ) -> subprocess.Popen[str]:
         args: list[str] = ["--id", vm_id]
         for key, value in sorted(overlays.items()):
             args.extend(["--env", f"{key}={value}"])
+        if restore_snapshot is not None:
+            args.extend(["--restore-snapshot", restore_snapshot])
         if self.console_owner_pid is not None:
             args.extend(["--console-owner-pid", str(self.console_owner_pid)])
         return (launcher or subprocess.Popen)(

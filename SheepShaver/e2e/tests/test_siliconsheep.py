@@ -57,6 +57,11 @@ def test_command_always_carries_explicit_isolated_library(tmp_path):
         "--library", str(library.resolve()), "--id", "fresh",
         "--path", "/tmp/d.img",
     ]
+    assert adapter.command("retain-snapshot", "--id", "fresh", "--bundle-dir", "/tmp/snap-1", "--label", "S2") == [
+        str(binary.resolve()), "--acceptance", "retain-snapshot",
+        "--library", str(library.resolve()), "--id", "fresh",
+        "--bundle-dir", "/tmp/snap-1", "--label", "S2",
+    ]
     assert adapter.environment()["NS_SHEEPSSL_DIR"] == str(library.resolve().parent / "sheepssl")
 
 
@@ -141,10 +146,15 @@ def test_packaged_launch_names_console_owner_only_when_asked(tmp_path):
     adapter = siliconsheep.PackagedAcceptance(binary, tmp_path / "VMs", emulator=emulator)
     adapter.launch("vm", {"A": "1"}, launcher=launcher)
     assert "--console-owner-pid" not in seen[-1]
+    assert "--restore-snapshot" not in seen[-1]
+    adapter.launch("vm", {"A": "1"}, launcher=launcher, restore_snapshot="snap-1")
+    assert seen[-1][-2:] == ["--restore-snapshot", "snap-1"]
     adapter.console_owner_pid = 4242
     adapter.launch("vm", {"A": "1"}, launcher=launcher)
     assert seen[-1][-2:] == ["--console-owner-pid", "4242"]
     assert seen[-1][seen[-1].index("--env") + 1] == "A=1"
+    adapter.launch("vm", {"A": "1"}, launcher=launcher, restore_snapshot="snap-2")
+    assert seen[-1][-4:] == ["--restore-snapshot", "snap-2", "--console-owner-pid", "4242"]
 
 
 def test_optical_subprocess_uses_fresh_owner_connection(tmp_path, monkeypatch):
@@ -217,3 +227,63 @@ def test_optical_subprocess_uses_fresh_owner_connection(tmp_path, monkeypatch):
         adapter.console_owner_pid += 1
         with pytest.raises(siliconsheep.AcceptanceError, match="owner"):
             adapter.eject_optical("vm")
+
+
+def test_disc_owner_subprocess_uses_fresh_owner_connection(tmp_path, monkeypatch):
+    import io
+    import os
+    import socket
+    import tempfile
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    adapter = siliconsheep.PackagedAcceptance(
+        Path(__file__), tmp_path, emulator=Path(__file__))
+    adapter.console_owner_pid = os.getpid()
+    vm = tmp_path / "vm"
+    vm.mkdir()
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as server:
+        endpoint = tmp + "/rpc"
+        server.bind(endpoint)
+        server.listen()
+        server.settimeout(1)
+        (vm / "rpc_socket").write_text(endpoint + "\n")
+
+        events = []
+        writes = []
+
+        @contextmanager
+        def child(args, **kw):
+            assert args[-2:] == ["--console-owner-pid", str(os.getpid())]
+            with server.accept()[0] as peer:
+                try:
+                    yield SimpleNamespace(
+                        stdout=io.StringIO("".join(json.dumps(e) + "\n" for e in events)),
+                        wait=lambda: 0,
+                    )
+                finally:
+                    peer.setblocking(False)
+                    try:
+                        writes.append(peer.recv(1024))
+                    except BlockingIOError:
+                        writes.append(b"")
+
+        monkeypatch.setattr(siliconsheep.subprocess, "Popen", child)
+        events[:] = [
+            {"event": "volumeList"},
+            {"event": "volumeStats"},
+            {"event": "volumeAttach", "path": "/tmp/disc.img", "readOnly": True},
+            {"event": "guestToolsInserted", "route": "transient-disk", "disc": "/tmp/disc.img"},
+        ]
+        res = adapter.insert_sheepstation_disc("vm")
+        assert res["route"] == "transient-disk"
+        assert len(writes.pop()) > 0
+
+        events[:] = [
+            {"event": "volumeList"},
+            {"event": "volumeDetach", "path": "/tmp/disc.img"},
+            {"event": "sheepstationDiscDetached", "disc": "/tmp/disc.img"},
+        ]
+        det = adapter.detach_sheepstation_disc("vm")
+        assert det["disc"] == "/tmp/disc.img"
+        assert len(writes.pop()) > 0

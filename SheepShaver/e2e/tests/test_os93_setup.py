@@ -145,3 +145,10 @@ def test_live_state_cannot_clear_on_desktop_or_restart_alone(unwind):
     with pytest.raises(RuntimeError):
         setup.verify_live_state(checking, target, 6)
     setup.verify_live_state(checking, target, 8)
+
+
+def test_unified_disc_constants_match_installer_resources():
+    assert setup.engine.DISC == setup.UNIFIED_DISC == "SheepStation"
+    assert setup.engine.GT_PREINSTALL_LABEL == (
+        "Pre-install Guest Tools (Pointer, Hibernate, Webcam, Settings, Dock)"
+    )
