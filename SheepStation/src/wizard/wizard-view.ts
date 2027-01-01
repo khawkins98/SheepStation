@@ -1,6 +1,7 @@
 import { wantsOs93, os93Installer, os93Steps, os93SetupConflict } from "../shared/os93-setup.ts";
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
+import { renderOsIcon } from "../shared/os-icons.ts";
 import { displayResolution, fileName, formatGiB } from "../shared/format.ts";
 import { NEW_MAC_DEFAULT_GRAPHICS_ADAPTER, wizardDisplaySummary, wizardTargetSummary } from "../shared/graphics-start-choice.ts";
 import { INITIALIZE_REVIEW_LINE, freshDiskReviewStatus } from "../shared/initialize-notice.ts";
@@ -78,17 +79,26 @@ export function renderWizardStep(): string {
       content = `<div class="wizard-section">
         <h2 id="wizard-step-title" tabindex="-1">${existing ? "How would you like to use your disk?" : "What would you like to install?"}</h2>
         <div class="assistant-methods" role="radiogroup" aria-label="Mac experience">
-          <button class="target-card assistant-method ${os93Selected ? "selected" : ""}" data-action="experience-tier" data-tier="os93" data-target="newworld" data-capability="enhanced" role="radio" aria-checked="${os93Selected}">
-            <strong>${existing ? "Upgrade a copy to SheepStation OS 9.3" : "SheepStation OS 9.3 (Recommended)"}</strong>
-            <span>${existing ? "Start from your universal Mac OS 9.2.2 CD and run the SheepStation 9.3 companion on a copy of your 9.2.2 disk. Your original stays unchanged." : "Install Mac OS 9.2.2 from your universal CD, then run the included SheepStation 9.3 companion before restarting."}</span>
+          <button class="target-card assistant-method assistant-method--with-icon ${os93Selected ? "selected" : ""}" data-action="experience-tier" data-tier="os93" data-target="newworld" data-capability="enhanced" role="radio" aria-checked="${os93Selected}">
+            ${renderOsIcon("os93", { className: "assistant-method__icon", size: 38 })}
+            <div class="assistant-method__copy">
+              <strong>${existing ? "Upgrade a copy to SheepStation OS 9.3" : "SheepStation OS 9.3 (Recommended)"}</strong>
+              <span>${existing ? "Start from your universal Mac OS 9.2.2 CD and run the SheepStation 9.3 companion on a copy of your 9.2.2 disk. Your original stays unchanged." : "Install Mac OS 9.2.2 from your universal CD, then run the included SheepStation 9.3 companion before restarting."}</span>
+            </div>
           </button>
-          <button class="target-card assistant-method ${faithful922Selected ? "selected" : ""}" data-action="experience-tier" data-tier="faithful922" data-target="newworld" data-capability="faithful" role="radio" aria-checked="${faithful922Selected}">
-            <strong>${existing ? "Keep Mac OS 9.2.2 (Faithful)" : "Classic Mac OS 9.2.2 (Faithful)"}</strong>
-            <span>${existing ? "Start directly from a verified copy of your 9.2.2 disk. No CD is needed." : "Install just Mac OS 9.2.2 from your universal CD image."}</span>
+          <button class="target-card assistant-method assistant-method--with-icon ${faithful922Selected ? "selected" : ""}" data-action="experience-tier" data-tier="faithful922" data-target="newworld" data-capability="faithful" role="radio" aria-checked="${faithful922Selected}">
+            ${renderOsIcon("macos9", { className: "assistant-method__icon", size: 38 })}
+            <div class="assistant-method__copy">
+              <strong>${existing ? "Keep Mac OS 9.2.2 (Faithful)" : "Classic Mac OS 9.2.2 (Faithful)"}</strong>
+              <span>${existing ? "Start directly from a verified copy of your 9.2.2 disk. No CD is needed." : "Install just Mac OS 9.2.2 from your universal CD image."}</span>
+            </div>
           </button>
-          <button class="target-card assistant-method ${legacySelected ? "selected" : ""}" data-action="experience-tier" data-tier="legacy" data-target="oldworld" data-capability="faithful" role="radio" aria-checked="${legacySelected}">
-            <strong>Older Mac OS versions (Legacy)</strong>
-            <span>${existing ? "Use a System 7.5 to Mac OS 9.0.4 disk in place. Back it up first. You’ll also need a separate ROM file." : "Install System 7.5 to Mac OS 9.0.4 using your own ROM file and installation media."}</span>
+          <button class="target-card assistant-method assistant-method--with-icon ${legacySelected ? "selected" : ""}" data-action="experience-tier" data-tier="legacy" data-target="oldworld" data-capability="faithful" role="radio" aria-checked="${legacySelected}">
+            ${renderOsIcon("macos8", { className: "assistant-method__icon", size: 38 })}
+            <div class="assistant-method__copy">
+              <strong>Older Mac OS versions (Legacy)</strong>
+              <span>${existing ? "Use a System 7.5 to Mac OS 9.0.4 disk in place. Back it up first. You’ll also need a separate ROM file." : "Install System 7.5 to Mac OS 9.0.4 using your own ROM file and installation media."}</span>
+            </div>
           </button>
         </div>
         ${wizardState.machineTarget === "newworld" ? `
