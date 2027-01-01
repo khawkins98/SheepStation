@@ -1028,7 +1028,7 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "agent_run_script",
-            "description": "[guest-cooperative; setup/convenience only, never a verdict] Compile and run AppleScript in Mac OS 9 through the resident SheepStation Agent. Default timeout is 10 s (10000 ms), maximum 30 s (30000 ms); script source is limited to 16384 Mac Roman bytes and output or error text to 32768 bytes (truncated cleanly if longer). Requires no writable Shared Folders (read-only Shared Folders are allowed). Note: 'the clipboard' returns error -619 in the background-only agent (does not crash).",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Compile and run AppleScript in Mac OS 9 through the resident SheepStation Agent. Default timeout is 10 s (10000 ms), maximum 30 s (30000 ms); script source is limited to 16384 Mac Roman bytes and output or error text to 32768 bytes (truncated cleanly if longer). Requires no writable Shared Folders (read-only Shared Folders are allowed). 'run script' ('syso'/'dsct') is refused; inline the script text instead. Note: 'the clipboard' returns error -619 in the background-only agent (does not crash).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3295,7 +3295,19 @@ impl<'a> DictionaryForkReader<'a> {
                 )
                 .with_agent_outcome("refused", None));
             }
-            self.total_fork_bytes = Some(total as usize);
+            let total_usize = total as usize;
+            match self.total_fork_bytes {
+                None => self.total_fork_bytes = Some(total_usize),
+                Some(first) if first != total_usize => {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "changed",
+                        "The file changed while its resource fork was being read; start again",
+                    )
+                    .with_agent_outcome("guest-error", Some(-47)));
+                }
+                Some(_) => {}
+            }
         }
         if page.get("truncated").is_some_and(|v| !v.is_null() && *v != Value::Bool(false)) {
             return Err(ToolError::new(

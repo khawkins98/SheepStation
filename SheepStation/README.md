@@ -342,7 +342,7 @@ If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-cl
 
 When opened automatically on first start (`Start Setup`), the wizard leaves **Network Check**,
 **Shared Folder Helper**, and optional extras unchecked by default; opening **Setup Guest Tools**
-manually checks its full default set. In **Guest Tools 17**, click a tool name or use Up and Down
+manually checks its full default set. In **Guest Tools 20**, click a tool name or use Up and Down
 to read its description beneath the list without changing checkboxes. Press Space or click a
 checkbox to toggle a tool. **Clear All** lets you start with one tool. **Defaults** restores the
 choices for the way you opened the wizard.
@@ -726,7 +726,7 @@ best effort and not a safety filter; see
     non-rectangular clips fall back transparently to stock Color QuickDraw), desktop and widescreen
     resolutions (filtered for BAR0 and classic 14-bit PixMap pitch), custom startup sizes,
     **Available Resolutions**, **Follow Window Size** on by default, and optional **Hosted OpenGL
-    Preview** (default Off, via Guest Tools 17 or the standalone `Hosted OpenGL Setup.iso` recovery
+    Preview** (default Off, via Guest Tools 17 or later or the standalone `Hosted OpenGL Setup.iso` recovery
     disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later, with reversible backup/restore of
     Apple's `OpenGLLibrary`). **Hosted OpenGL Preview** accelerates OpenGL 1.1 / AGL titles (such as
     Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses saved-session snapshots
@@ -828,7 +828,7 @@ explicit consent.
   **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
   process keeps running.
 - **Reading files and script dictionaries:** `agent_read` lists folders and reads files on the Mac's own disks, with both forks,
-  type and creator. `agent_get_script_dictionary` decodes an application's static AppleScript dictionary (`aete` and `scsz` resources) from its resource fork without launching the app, noting when dynamic terminology (`0x8000`) is declared. Both need **SheepStation Agent** from Guest Tools 17 and never change anything; they
+  type and creator. `agent_get_script_dictionary` decodes an application's static AppleScript dictionary (`aete` and `scsz` resources) from its resource fork without launching the app, noting when dynamic terminology (`0x8000`) is declared. Both need **SheepStation Agent** from Guest Tools 17 or later and never change anything; they
   refuse the `Unix` disk, file servers and disks that are not HFS or HFS Plus.
 - **Running AppleScript:** `agent_run_script` compiles and runs AppleScript inside **SheepStation
   Agent** from Guest Tools 18 or later (10 s default / 30 s max timeout, 16 KB source / 32 KB result limits). It is refused while a

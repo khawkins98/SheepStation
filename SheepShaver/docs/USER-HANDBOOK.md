@@ -93,7 +93,7 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
 - **Display adapters (NewWorld):** New managed 9.2.2 VMs default to **SheepStation Display**
   (native framebuffer with accelerated 2D QuickDraw enabled by default, desktop and widescreen
   modes, custom startup sizes within host limits, **Follow Window Size** on by default, and optional
-  **Hosted OpenGL Preview** via Guest Tools 17 or the standalone `Hosted OpenGL Setup.iso` disc).
+  **Hosted OpenGL Preview** via Guest Tools 17 or later or the standalone `Hosted OpenGL Setup.iso` disc).
   Stock NDRV 2D acceleration handles 16-bit and 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`)
   with zero Guest Tools installed; 8-bit depths, masked or blended transfer modes, and complex
   non-rectangular clips fall back transparently to stock Color QuickDraw. **Hosted OpenGL Preview**
@@ -768,7 +768,7 @@ or run allowlisted Guest Agent actions when you explicitly allow it.
   screen content** (kept separate because screenshots can show open documents), **Control keyboard
   and mouse**, **Run Guest Agent actions** (`open`, `activate`, `quit`, `list Finder windows`),
   **Control Mac lifecycle** (pause, snapshot, restart, shut down), **Read files in Mac OS 9**
-  (folders and files on the Mac's own disks; needs Guest Tools 17), and **Run AppleScript in Mac OS 9**
+  (folders and files on the Mac's own disks; needs Guest Tools 17 or later), and **Run AppleScript in Mac OS 9**
   (bounded AppleScript execution; refused while a writable Shared Folder is mounted, and `the clipboard`
   returns `-619` in the background agent). Choose **Deny**, **Deny for This Session**, **Allow This
   Session**, or **Always Allow**, which reading files and running AppleScript do not offer. Host

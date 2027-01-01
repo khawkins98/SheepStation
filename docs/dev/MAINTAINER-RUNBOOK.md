@@ -242,6 +242,9 @@ prepare and check, then stop. Run every live check on the final commit; a check 
 - [x] Date the RC4 heading in [`CHANGELOG.md`](../../CHANGELOG.md) and check the
       [release notes](../RELEASE-NOTES.md) against what merged. If this changes the commit, only docs
       may differ from the one tested.
+- [x] Standing reminder for future releases: verify Guest Tools disc version references in
+      [`README.md`](../../README.md), [`SheepStation/README.md`](../../SheepStation/README.md),
+      [`docs/FAQ.md`](../FAQ.md), and `website/` match `SheepShaver/tools/guest-tools/guest-tools.json`.
 
 **Release, with the maintainer**
 

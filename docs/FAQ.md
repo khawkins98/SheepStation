@@ -238,9 +238,9 @@ so the shutdown is quiet, like
 **Special → Shut Down** on a real Mac. Your Mac OS sound settings, including your own mute, are
 not changed. (Developers can keep the beep with `NS_QUIET_SHUTDOWN=0`; it is not an app option.)
 
-### What is in Guest Tools 17, and how do I install or update it?
+### What is in Guest Tools 20, and how do I install or update it?
 
-**Guest Tools 17** is a built-in Mac OS 9.2.2 CD carrying 17 small utilities for day-to-day Mac OS 9
+**Guest Tools 20** is a built-in Mac OS 9.2.2 CD carrying 17 small utilities for day-to-day Mac OS 9
 use. During **Finish Installation**, SheepStation can insert and open it automatically, or you can
 mount it any time from **Devices → Optical Drive → Insert Guest Tools**.
 

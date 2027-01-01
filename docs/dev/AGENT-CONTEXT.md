@@ -230,17 +230,24 @@ only if the instrument proves that its observation boundary executed.
 
 `start` copies `disk-bench-clean` (or `--system DISK`), boots it hidden through the normal slot, and says
 when the Finder is up, or prints the end of its logs if that never happened. `call` alone lists the
-tools with their arguments; `call capture_frame` prints the path of a picture.
+tools with their arguments; `call capture_frame` prints the path of a picture. Use `name=@path` to
+pass a file's raw UTF-8 text (for example `call agent_run_script script=@probe.applescript`), or
+`@@text` for a literal leading `@`. `start` warns if `mcp-headless` or `mcp-stdio-bridge` is older
+than `SheepStation/core/src`.
 The [recipes](MCP-SERVER-DESIGN.md#opening-things-and-working-dialogs) cover Finder items and file
 dialogs. The guest stops after 30 minutes unless you pass `--minutes`; `stop` deletes the copy and its
-pictures. Each checkout can reach only the guest it started. It does not start the Guest
-Agent, so the `agent_*` tools refuse.
+pictures. Each checkout can reach only the guest it started. Pass `--with-agent` to arm and launch
+`SheepStation Agent` from the built Guest Tools disc so `agent_read`, `agent_get_script_dictionary`,
+`agent_run_script`, and the other `agent_*` tools work.
 
-The guest gets its own NVRAM, so settings such as the time zone last until `stop`. Two options of
+The guest gets its own NVRAM, so settings such as the time zone last until `stop`. Three options of
 `start` connect it to your Mac:
 
 - `--share FOLDER` shows the folder in the guest as the disk `Unix`. The guest can change and delete
-  files in it, and the Finder adds its own folders, so share a copy and not your work.
+  files in it, and the Finder adds its own folders, so share a copy and not your work. Writable
+  Shared Folders block `agent_run_script`.
+- `--share-ro FOLDER` mounts the folder read-only as an extra Shared Folder root, which keeps
+  `agent_run_script` available.
 - `--forward PORT` passes `127.0.0.1:PORT` on your Mac to the same TCP port in the guest, which must
   get its address by DHCP, as a new system does. Ports below 1024 are not available.
 

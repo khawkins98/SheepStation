@@ -3270,6 +3270,39 @@ mod tests {
     }
 
     #[test]
+    fn agent_get_script_dictionary_rejects_mid_read_size_change() {
+        use crate::mcp::tools::encode_base64;
+
+        let valid_fork = crate::mcp::aete::tests::build_resource_fork(&[(b"TEXT", 128, b"hello")]);
+        let fork_size = valid_fork.clone();
+        let mut mac_size = reader(move |req| {
+            let off = req.args.as_ref().unwrap()["offset"].as_u64().unwrap() as usize;
+            let limit = req.args.as_ref().unwrap()["limit"].as_u64().unwrap() as usize;
+            let end = (off + limit).min(fork_size.len());
+            let eof = end == fork_size.len();
+            // Same HFS timestamp, different reported fork total on the second read.
+            let reported_total = if off == 0 {
+                fork_size.len()
+            } else {
+                fork_size.len() + 16
+            };
+            Some(agent_reply("ok", json!({
+                "result": {
+                    "kind": "file",
+                    "modified": "2026-12-31T12:00:00",
+                    "total": reported_total,
+                    "eof": eof,
+                    "next_offset": if eof { Value::Null } else { json!(end) },
+                    "data_base64": encode_base64(&fork_size[off..end]),
+                }
+            })))
+        });
+        let got = mac_size.call("agent_get_script_dictionary", &json!({ "path": "HD:App" }));
+        assert_eq!(got["error"]["data"]["reason"], "changed", "{got}");
+        assert_eq!(got["error"]["data"]["os_err"], -47, "{got}");
+    }
+
+    #[test]
     fn agent_get_script_dictionary_rejects_modified_change_bad_offsets_folders_and_old_agents() {
         use crate::mcp::tools::encode_base64;
 
