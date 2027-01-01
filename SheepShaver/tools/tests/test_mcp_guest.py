@@ -150,10 +150,73 @@ class McpGuestTests(unittest.TestCase):
     def test_arguments(self):
         for text, expected in (("x=10", ("x", 10)), ("verify=true", ("verify", True)),
                                ("title=Save", ("title", "Save")), ('text="10"', ("text", "10")),
-                               ("text=a=b", ("text", "a=b"))):
+                               ("text=a=b", ("text", "a=b")), ("text=@@hello", ("text", "@hello")),
+                               ("text=@", ("text", "@"))):
             self.assertEqual(mcp_guest.argument(text), expected)
         with self.assertRaises(mcp_guest.argparse.ArgumentTypeError):
             mcp_guest.argument("Save")
+        with self.assertRaises(mcp_guest.argparse.ArgumentTypeError):
+            mcp_guest.argument("script=@/nonexistent/mcp-guest-missing.applescript")
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "probe.applescript"
+            script.write_text('return "line1"\n-- 42\n', encoding="utf-8")
+            self.assertEqual(mcp_guest.argument(f"script=@{script}"), ("script", 'return "line1"\n-- 42\n'))
+            num = Path(tmp) / "num.txt"
+            num.write_text("42", encoding="utf-8")
+            self.assertEqual(mcp_guest.argument(f"script=@{num}"), ("script", "42"))
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(mcp_guest.argument("script=@~/num.txt"), ("script", "42"))
+
+    def test_share_and_share_ro_are_mutually_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                mcp_guest.main(["start", "--share", tmp, "--share-ro", tmp])
+
+    def test_agent_ready_checks_current_state_and_handles_nulls(self):
+        with mock.patch.object(mcp_guest, "_guest_call", return_value={
+            "result": {"structuredContent": {"guest_agent": {"state": "current", "verbs": None}}}
+        }):
+            self.assertTrue(mcp_guest._agent_ready(Path(".")))
+        with mock.patch.object(mcp_guest, "_guest_call", return_value={
+            "result": {"structuredContent": {"guest_agent": {"state": "absent", "verbs": None}}}
+        }):
+            self.assertFalse(mcp_guest._agent_ready(Path(".")))
+
+    def test_read_only_share_and_agent_reach_the_emulator(self):
+        with stub_programs() as tmp:
+            ro = tmp / "ro dir"
+            ro.mkdir()
+            optical = tmp / "guest-tools.img"
+            args = emulator_args(tmp, optical=optical, arm_agent=True, share_ro=mcp_guest.folder(str(ro)))
+        self.assertIn("--system", args)
+        self.assertIn("--optical", args)
+        self.assertIn(str(optical), args)
+        self.assertNotIn("NS_M18_ATA_IMAGE=" + str(tmp / "run/system.dsk"), args)
+        self.assertEqual(args[args.index("true") + 1:], ["--extfs_root", f"ro:{ro}"])
+
+    def test_warn_if_stale_detects_older_binaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b1, b2 = root / "mcp-headless", root / "mcp-stdio-bridge"
+            src_dir = root / "src"
+            src_dir.mkdir()
+            src_file = src_dir / "tools.rs"
+            manifest = root / "Cargo.toml"
+            for p in (b1, b2, src_file, manifest):
+                p.write_text("x")
+            os.utime(src_file, (1000, 1000))
+            os.utime(manifest, (1000, 1000))
+            os.utime(b1, (2000, 2000))
+            os.utime(b2, (2000, 2000))
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                self.assertFalse(mcp_guest.warn_if_stale((b1, b2), src_dir, manifest))
+            self.assertEqual(buf.getvalue(), "")
+            os.utime(b2, (500, 500))
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                self.assertTrue(mcp_guest.warn_if_stale((b1, b2), src_dir, manifest))
+            self.assertIn("make -C SheepShaver mcp-guest", buf.getvalue())
 
 
 if __name__ == "__main__":

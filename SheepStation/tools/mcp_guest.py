@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Drive a throwaway Mac OS 9.2.2 through MCP from the shell, for exploring and reproducing bugs.
 
-    mcp_guest.py start [--system DISK] [--share FOLDER] [--forward PORT]
+    mcp_guest.py start [--system DISK] [--with-agent] [--share FOLDER | --share-ro FOLDER] [--forward PORT]
                                            boots a private copy and stays until stopped
     mcp_guest.py call held_menu_select menu_title=Apple item_title="Control Panels"
+    mcp_guest.py call agent_run_script script=@probe.applescript
     mcp_guest.py call capture_frame        saves the picture and prints its path
     mcp_guest.py stop
 
-Run ``start`` in the background; it says when the Finder is up. ``call`` without a tool name lists
-the tools and their arguments. Nothing here is a test result: a check worth repeating belongs in an e2e runner.
+Run ``start`` in the background; it says when the Finder (and, with ``--with-agent``, SheepStation
+Agent) is up. ``call`` without a tool name lists the tools and their arguments. Use ``name=@path``
+to pass a file's raw UTF-8 text (or ``@@text`` for a literal leading ``@``). Nothing here is a test
+result: a check worth repeating belongs in an e2e runner.
 Build first: make -C SheepShaver mcp-guest
 """
 from __future__ import annotations
@@ -30,32 +33,54 @@ REPO = Path(__file__).resolve().parents[2]
 SHEEP = REPO / "SheepShaver/tools/sheep"
 BINARIES = REPO / "SheepStation/src-tauri/target/debug"
 SERVER, BRIDGE = BINARIES / "mcp-headless", BINARIES / "mcp-stdio-bridge"
+GUEST_TOOLS_IMG = REPO / "SheepShaver/build/guest-tools/sheepstation-guest-tools.img"
+CORE_SRC = REPO / "SheepStation/core/src"
+CORE_MANIFEST = REPO / "SheepStation/core/Cargo.toml"
 PROFILE = "newworld-native-product-v0228"
 PREFIX = "mcp-guest-"
 GUEST_ADDRESS = "10.0.2.15"  # what the emulator's own DHCP server gives the only guest
+KC_COMMAND = 0x37
+KC_RETURN = 0x24
+KC_O = 0x1F
 # The server owns the console and passes its identity to its child, so the shell adds those here.
 # "$@" is what --nvram-bundle adds.
-LAUNCH = """"$SS_SHEEP" boot --profile "$SS_PROFILE" --label "$SS_LABEL" --timeout "$SS_TIMEOUT" \
-  --env NS_M18_ATA_IMAGE="$SS_RUN/system.dsk" --env NS_UI_DUMP_DIR="$SS_RUN/ui" \
+LAUNCH = """if [ -n "$SS_OPTICAL" ]; then
+  SS_DISK_ARGS=(--system "$SS_RUN/system.dsk" --optical "$SS_OPTICAL")
+else
+  SS_DISK_ARGS=(--env NS_M18_ATA_IMAGE="$SS_RUN/system.dsk")
+fi
+"$SS_SHEEP" boot --profile "$SS_PROFILE" --label "$SS_LABEL" --timeout "$SS_TIMEOUT" \
+  "${SS_DISK_ARGS[@]}" \
+  --env NS_UI_DUMP_DIR="$SS_RUN/ui" \
   --env NS_UI_AUTH=1 --env NS_UI_FOREGROUND_SNAPSHOT=1 --env NS_UI_PROCESS_CENSUS=1 \
   --env NS_UI_PROCESS_CENSUS_GUEST_FULL=1 --env NS_SDL_HIDE_WINDOW=1 --env NS_SHEEPSSL=0 \
+  ${NS_GUEST_AGENT_ARM:+--env} ${NS_GUEST_AGENT_ARM:+NS_GUEST_AGENT_ARM="$NS_GUEST_AGENT_ARM"} \
+  ${NS_GUEST_AGENT_NONCE:+--env} ${NS_GUEST_AGENT_NONCE:+NS_GUEST_AGENT_NONCE="$NS_GUEST_AGENT_NONCE"} \
   --env NS_NVRAM_NATIVE_WIRE="$SS_NVRAM" --env NS_CONSOLE_MANAGED=1 \
   --env NS_RPC_DISCOVERY_FILE="$NS_RPC_DISCOVERY_FILE" --env NS_CONSOLE_OWNER_PID="$NS_CONSOLE_OWNER_PID" \
   -- --test-boot -- --fastappletalk false --noclipboard true \
-  ${SS_SHARE:+--extfs "$SS_SHARE"} ${SS_FORWARD:+--redir "$SS_FORWARD"} "$@" >"$SS_RUN/launch.log" 2>&1
+  ${SS_SHARE:+--extfs} ${SS_SHARE:+"$SS_SHARE"} \
+  ${SS_SHARE_RO:+--extfs_root} ${SS_SHARE_RO:+"ro:$SS_SHARE_RO"} \
+  ${SS_FORWARD:+--redir} ${SS_FORWARD:+"$SS_FORWARD"} "$@" >"$SS_RUN/launch.log" 2>&1
 echo $? >"$SS_RUN/ended\""""
 
 
 def start_server(work: Path, label: str, timeout: int, *extra: str, nvram: bool = False,
-                 share: Path | None = None, forward: int | None = None) -> subprocess.Popen:
+                 share: Path | None = None, forward: int | None = None,
+                 optical: Path | None = None, arm_agent: bool = False,
+                 share_ro: Path | None = None) -> subprocess.Popen:
     """Start the MCP server, which boots ``work/system.dsk``. Closing its stdin ends both."""
     (work / "ui").mkdir(exist_ok=True)
     if nvram:
         (work / "nvram").mkdir(mode=0o700)
         extra = ("--nvram-bundle", str(work / "nvram"), *extra)
+    if arm_agent:
+        extra = ("--arm-agent", *extra)
     env = {**os.environ, "SS_SHEEP": str(SHEEP), "SS_PROFILE": PROFILE, "SS_RUN": str(work),
            "SS_LABEL": label, "SS_TIMEOUT": str(timeout), "SS_NVRAM": str(int(nvram)),
            "SS_SHARE": str(share or ""),
+           "SS_SHARE_RO": str(share_ro or ""),
+           "SS_OPTICAL": str(optical or ""),
            # The emulator listens on 127.0.0.1 only.
            "SS_FORWARD": f"tcp:{forward}:{GUEST_ADDRESS}:{forward}" if forward else ""}
     with open(work / "mcp.err", "w") as errors:
@@ -66,6 +91,103 @@ def start_server(work: Path, label: str, timeout: int, *extra: str, nvram: bool 
              "--launch-arg", "mcp-guest", *extra],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True, env=env,
             start_new_session=True)
+
+
+def warn_if_stale(binaries: tuple[Path, ...] = (SERVER, BRIDGE),
+                  src_dir: Path = CORE_SRC, manifest: Path = CORE_MANIFEST) -> bool:
+    """Warn if mcp-headless or mcp-stdio-bridge is older than core sources. Returns True if stale."""
+    try:
+        oldest_bin = min(p.stat().st_mtime for p in binaries)
+    except OSError:
+        return False
+    newest_src = 0.0
+    if manifest.is_file():
+        newest_src = max(newest_src, manifest.stat().st_mtime)
+    if src_dir.is_dir():
+        for path in src_dir.rglob("*"):
+            if path.is_file():
+                try:
+                    newest_src = max(newest_src, path.stat().st_mtime)
+                except OSError:
+                    pass
+    if newest_src > oldest_bin:
+        print(
+            "mcp-guest: warning: mcp-headless/mcp-stdio-bridge are older than "
+            "SheepStation/core/src; run make -C SheepShaver mcp-guest",
+            file=sys.stderr,
+            flush=True,
+        )
+        return True
+    return False
+
+
+def _guest_call(work: Path, name: str, args: dict | None = None) -> dict:
+    return request(work, "tools/call", {"name": name, "arguments": {"vm_id": "mac", **(args or {})}})
+
+
+def _guest_sc(reply: dict) -> dict:
+    return reply.get("result", {}).get("structuredContent", {})
+
+
+def _agent_ready(work: Path) -> bool:
+    ga = _guest_sc(_guest_call(work, "get_vm_status", {"include": ["guest_agent"]})).get("guest_agent") or {}
+    return ga.get("state") == "current" or "run_script" in (ga.get("verbs") or ())
+
+
+def _tap_key(work: Path, mac_keycode: int, delay: float = 0.4) -> None:
+    _guest_call(work, "input_key", {"mac_keycode": mac_keycode, "down": True})
+    time.sleep(0.08)
+    _guest_call(work, "input_key", {"mac_keycode": mac_keycode, "down": False})
+    time.sleep(delay)
+
+
+def _cmd_key(work: Path, mac_keycode: int, delay: float = 1.5) -> None:
+    _guest_call(work, "input_key", {"mac_keycode": KC_COMMAND, "down": True})
+    time.sleep(0.08)
+    _guest_call(work, "input_key", {"mac_keycode": mac_keycode, "down": True})
+    time.sleep(0.08)
+    _guest_call(work, "input_key", {"mac_keycode": mac_keycode, "down": False})
+    time.sleep(0.08)
+    _guest_call(work, "input_key", {"mac_keycode": KC_COMMAND, "down": False})
+    time.sleep(delay)
+
+
+def _open_selected(work: Path, label: str, delay: float = 2.0) -> dict:
+    _guest_call(work, "type_text", {"text": label})
+    time.sleep(0.6)
+    _guest_call(work, "held_menu_select", {"menu_title": "File", "item_title": "Open"})
+    time.sleep(delay)
+    return _guest_sc(_guest_call(work, "ui_snapshot", {"mode": "foreground"})).get("snapshot", {})
+
+
+def start_guest_agent(work: Path, timeout_s: int = 60) -> bool:
+    """Start SheepStation Agent from the mounted Guest Tools disc if not already running."""
+    if _agent_ready(work):
+        return True
+    time.sleep(2.0)
+    # Focus Desktop so type-selection targets the mounted Guest Tools disc icon.
+    _guest_call(work, "converged_click", {"x": 300, "y": 300})
+    time.sleep(0.4)
+    snap = _open_selected(work, "SheepStation")
+    if not any("Guest Tools" in (w.get("title") or "") for w in (snap.get("windows") or ())):
+        _cmd_key(work, KC_O, 2.0)
+    _open_selected(work, "SheepStation A")
+    _open_selected(work, "Setup A", delay=2.5)
+    for _ in range(25):
+        snap = _guest_sc(_guest_call(work, "ui_snapshot", {"mode": "foreground"})).get("snapshot") or {}
+        if (snap.get("frontApp") or "").startswith("Setup Agent"):
+            _tap_key(work, KC_RETURN, 2.0)
+            snap2 = _guest_sc(_guest_call(work, "ui_snapshot", {"mode": "foreground"})).get("snapshot") or {}
+            if (snap2.get("frontApp") or "").startswith("Setup Agent"):
+                _tap_key(work, KC_RETURN, 1.5)
+            break
+        time.sleep(0.5)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _agent_ready(work):
+            return True
+        time.sleep(1.0)
+    return False
 
 
 def stop_server(server: subprocess.Popen) -> None:
@@ -82,19 +204,26 @@ def stop_server(server: subprocess.Popen) -> None:
                 os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+    finally:
+        if server.stdout is not None:
+            try:
+                server.stdout.close()
+            except OSError:
+                pass
 
 
 def request(work: Path, method: str, params: dict) -> dict:
     message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    bridge = subprocess.Popen(
+    with subprocess.Popen(
         [str(BRIDGE), "--mcp-dir", str(work / "mcp"), "--token-file", str(work / "token")],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    # Closing stdin early would cancel the call, so read the reply first.
-    bridge.stdin.write(json.dumps(message) + "\n")
-    bridge.stdin.flush()
-    line = bridge.stdout.readline()
-    bridge.stdin.close()
-    bridge.wait(10)
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as bridge:
+        # Closing stdin early would cancel the call, so read the reply first.
+        bridge.stdin.write(json.dumps(message) + "\n")
+        bridge.stdin.flush()
+        line = bridge.stdout.readline()
+        bridge.stdin.close()
+        bridge.wait(10)
     if not line:
         raise SystemExit("mcp-guest: no reply; the Mac may have been stopped")
     return json.loads(line)
@@ -133,6 +262,20 @@ def start(args: argparse.Namespace) -> int:
     for binary in (SERVER, BRIDGE):
         if not binary.is_file():
             raise SystemExit(f"mcp-guest: {binary} is missing; run make -C SheepShaver mcp-guest")
+    warn_if_stale()
+    if args.with_agent and args.share:
+        raise SystemExit(
+            "mcp-guest: --with-agent cannot be combined with writable --share "
+            "(it blocks agent_run_script); use --share-ro instead"
+        )
+    optical: Path | None = None
+    if args.with_agent:
+        if not GUEST_TOOLS_IMG.is_file():
+            raise SystemExit(
+                f"mcp-guest: {GUEST_TOOLS_IMG} is missing; "
+                "run make -C SheepShaver guest-tools-launcher guest-tools-disc"
+            )
+        optical = GUEST_TOOLS_IMG
     system = args.system or Path(subprocess.run(
         [str(SHEEP), "resolve", "disk-bench-clean"], check=True, capture_output=True, text=True
     ).stdout.strip())
@@ -146,7 +289,8 @@ def start(args: argparse.Namespace) -> int:
         session.clone_disk(system, work / "system.dsk")
         session.apply_su_schedule("off", system, work / "system.dsk", {})
         server = start_server(work, "mcp-guest", args.minutes * 60, "--socket", nvram=True,
-                              share=args.share, forward=args.forward)
+                              share=args.share, share_ro=args.share_ro, forward=args.forward,
+                              optical=optical, arm_agent=args.with_agent)
         ready = json.loads(server.stdout.readline() or "null")
         if ready is None:
             raise SystemExit("mcp-guest: the MCP server ended at once")
@@ -163,6 +307,11 @@ def start(args: argparse.Namespace) -> int:
                 up = reply.get("result", {}).get("structuredContent", {}).get("met") is True
                 if up:
                     print("The Finder is up. Try: mcp_guest.py call capture_frame", flush=True)
+                    if args.with_agent:
+                        if start_guest_agent(work):
+                            print("Guest Agent is ready.", flush=True)
+                        else:
+                            print("mcp-guest: warning: Guest Agent did not become ready", file=sys.stderr, flush=True)
             time.sleep(1)
         print("The Mac has stopped.", flush=True)
     except KeyboardInterrupt:
@@ -201,6 +350,13 @@ def argument(text: str) -> tuple[str, object]:
     key, equals, value = text.partition("=")
     if not equals:
         raise argparse.ArgumentTypeError(f"{text!r} is not name=value")
+    if value.startswith("@@"):
+        return key, value[1:]
+    if value.startswith("@") and len(value) > 1:
+        try:
+            return key, Path(value[1:]).expanduser().read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise argparse.ArgumentTypeError(f"cannot read {value[1:]!r}: {exc}") from exc
     try:
         return key, json.loads(value)
     except ValueError:
@@ -266,8 +422,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = commands.add_parser("start", help="boot a private copy and stay until stopped")
     sub.add_argument("--system", type=Path, help="installed 9.2.2 disk to copy (default: disk-bench-clean)")
     sub.add_argument("--minutes", type=int, default=30, help="stop on its own after this long (default: 30)")
-    sub.add_argument("--share", type=folder, metavar="FOLDER",
-                     help="show this folder of your Mac in the guest, which can also change and delete its files")
+    sub.add_argument("--with-agent", action="store_true",
+                     help="arm and launch SheepStation Agent from the built Guest Tools disc")
+    shares = sub.add_mutually_exclusive_group()
+    shares.add_argument("--share", type=folder, metavar="FOLDER",
+                        help="show this folder of your Mac in the guest, which can also change and delete its files")
+    shares.add_argument("--share-ro", type=folder, metavar="FOLDER",
+                        help="show this folder of your Mac read-only in the guest (allows agent_run_script)")
     sub.add_argument("--forward", type=free_port, metavar="PORT",
                      help="pass 127.0.0.1:PORT of your Mac on to the same TCP port in the guest")
     sub.set_defaults(run=start)
