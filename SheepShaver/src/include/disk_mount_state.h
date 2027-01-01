@@ -2,6 +2,35 @@
 #define DISK_MOUNT_STATE_H
 
 #include <stdint.h>
+#include <string>
+
+// CPU-thread-owned across warm Restarts. The setup launcher stages one
+// private path per process. Retiring only that path leaves ordinary .Disk
+// startup media and the next setup launch independent.
+class NsOs93SetupMedia {
+public:
+	// Zero denotes a request outside a settled Finder desktop. Generation 1
+	// is the cold installer boot. An early Restart back to CD need not
+	// prevent cleanup after a later, independently verified target Restart.
+	static bool same_desktop(uint32_t submitted, uint32_t current)
+	{
+		return submitted >= 2 && submitted == current;
+	}
+
+	bool can_detach(const char *path, bool installed, int16_t drive,
+	                uint32_t submitted, uint32_t current) const
+	{
+		// During the startup delay a retained backend has no registered
+		// drive yet. Detaching then would let the pending install reopen it.
+		return installed && drive > 0 && !retired(path) && same_desktop(submitted, current);
+	}
+
+	void retire(const char *path) { retired_path_ = path; }
+	bool retired(const char *path) const { return retired_path_ == path; }
+
+private:
+	std::string retired_path_;
+};
 
 struct NsM18DiskMountKey {
 	int16_t drive;

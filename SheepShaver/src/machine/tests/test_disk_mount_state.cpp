@@ -14,6 +14,27 @@ static NsM18DiskMountKey key(int drive, int refnum)
 
 int main()
 {
+	// A retained startup backing file may predate its guest drive. A
+	// request must belong to this settled, post-Restart desktop throughout.
+	const char *companion = "/private/setup/companion.dsk";
+	NsOs93SetupMedia setup;
+	assert(!setup.can_detach(companion, true, 1, 1, 1));
+	assert(!setup.can_detach(companion, true, 1, 0, 2));
+	assert(!setup.can_detach(companion, true, 1, 2, 0));
+	assert(!setup.can_detach(companion, true, 1, 2, 3));
+	assert(!setup.can_detach(companion, false, 1, 2, 2));
+	assert(!setup.can_detach(companion, true, 0, 2, 2));
+	assert(setup.can_detach(companion, true, 1, 2, 2));
+	// Restart back to the installer, then boot the target on another
+	// Restart. Only a successful detach retires the startup path.
+	assert(!setup.retired(companion));
+	assert(setup.can_detach(companion, true, 1, 3, 3));
+	setup.retire(companion);
+	assert(setup.retired(companion));
+	assert(!setup.can_detach(companion, true, 1, 4, 4));
+	assert(!setup.retired("/private/other/companion.dsk"));
+	assert(!NsOs93SetupMedia().retired(companion));
+
 	NsM18DiskMountRetryState state;
 	const NsM18DiskMountKey volume = key(9, -54);
 	const NsM18DiskMountKey other = key(10, -54);
