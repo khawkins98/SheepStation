@@ -400,8 +400,10 @@ pub(crate) fn is_guest_tools_disc(path: &Path) -> bool {
     guest_tools::is_guest_tools_disc_in(path, &guest_tools_disc_dir())
 }
 
-// Call under the Mac's storage lease. These discs belong to a live session. Leaving
-// their selection in the profile after teardown makes the Library report missing media.
+// Call under the Mac's storage lease before launch or after exit. A crash can
+// leave a session disc recorded even after setup has switched to the installer
+// role. Forget only that exact reference. The live optical setter requires an
+// installed Mac, and setup may already own the drive with a different CD.
 pub(crate) fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::VmProfile, String> {
     if profile
         .runtime_optical_media
@@ -409,7 +411,12 @@ pub(crate) fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::
         .map(Path::new)
         .is_some_and(|path| is_guest_tools_disc(path) || guest_services::is_session_disc(path))
     {
-        return vm::set_runtime_optical_media(&profile.id, None);
+        vm::update_metadata(&profile.id, |current| {
+            if current.runtime_optical_media == profile.runtime_optical_media {
+                current.runtime_optical_media = None;
+            }
+        })?;
+        return vm::get_profile(&profile.id);
     }
     Ok(profile)
 }
@@ -810,8 +817,8 @@ pub(crate) fn prepare_guest_tools_disc(startup: bool) -> Result<guest_tools::Ens
 }
 
 fn startup_disc_is_live(profile: &VmProfile, disc_dir: &Path) -> bool {
-    // Setup parks the saved Guest Tools startup disc while the Apple CD
-    // occupies the actual drive. A Restart must not eject or forget either.
+    // A Guest Tools path left over from an earlier session cannot describe
+    // the Apple CD in the drive. Only session cleanup can retire that record.
     if profile.os93_setup == Some(vm::Os93Setup::Checking)
         || (profile.os93_setup.is_some() && profile.boots_native_newworld_installer())
     {
