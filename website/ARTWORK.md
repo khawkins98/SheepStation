@@ -78,6 +78,12 @@ first-party Remastered Luminous Compact-Mac WebP exports hosted on
 All compact-Mac silhouettes are clean-room original illustrations (zero Apple logos or copied
 Apple bitmaps), rendered from `SheepStation/assets/dock-icons/` with chassis-aligned scaling.
 
+Social preview cards (`og:image`, 1200×630 WebP, hosted on
+`https://media.allaboutken.com/n/sheepstation/website/`): four Graphite & Ice editorial cards
+(`og-home.webp`, `og-download.webp`, `og-setup.webp`, `og-brand.webp`) pairing Georgia headlines
+with live captures (`console-native-about.webp`, `setup-disk-choices.webp`) and the compact-Mac
+icon family.
+
 The CD generator (`tools/build-cd-case.py`) embeds the selected artwork panel and the unaltered
 SheepSSL IE 5 screenshot (`ie5-sheepssl.webp`). Text and face geometry are code-native, so updated
 screenshots do not require redrawing the packaging. For `v1.0.0-rc.5` (SheepStation OS 9.3 Beta 1),
