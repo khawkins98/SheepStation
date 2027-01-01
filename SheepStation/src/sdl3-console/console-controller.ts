@@ -56,6 +56,7 @@ import { colourLabel, resolutionPreview } from "../shared/resolution-preview.ts"
 import {
   buildRestoredConsoleWindowState,
   buildSdl3ChromePayload,
+  dockOsVersionForVm,
   formatSdl3WindowTitle,
   partitionSdl3DroppedPaths,
   planSdl3NoWorkDiskDrop,
@@ -444,6 +445,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
   const stateJson = buildSdl3ChromePayload({
     vm_id: vm.id,
     mac_name: vm.name,
+    os_version: dockOsVersionForVm(vm, store.upgradeDiscStatusByVm.get(vm.id)),
     resolution_locked: store.sdl3ResolutionLocked.has(vm.id),
     host_muted: store.sdl3HostAudioQuietByVm.get(vm.id) ?? false,
     mouse_grabbed: store.sdl3MouseGrabbedByVm.get(vm.id) ?? false,

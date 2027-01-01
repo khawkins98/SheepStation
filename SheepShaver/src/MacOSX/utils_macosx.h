@@ -21,7 +21,9 @@
 #ifndef UTILS_MACOSX_H
 #define UTILS_MACOSX_H
 
-#ifdef USE_SDL
+struct SDL_Window;
+
+#if defined(USE_SDL) && defined(SDL_VERSION_ATLEAST)
 #if SDL_VERSION_ATLEAST(2,0,0)
 void disable_SDL2_macosx_menu_bar_keyboard_shortcuts();
 bool is_fullscreen_osx(SDL_Window * window);
@@ -57,6 +59,9 @@ void ns_frame_buffer_release_osx(void *buffer);
 #endif
 
 void set_menu_bar_visible_osx(bool visible);
+
+void ns_macosx_set_dock_identity(const char *display_name, const char *os_version);
+void ns_macosx_notify_guest_os_version(int major, int minor, int patch);
 
 void set_current_directory();
 

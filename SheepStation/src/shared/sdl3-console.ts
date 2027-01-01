@@ -126,6 +126,7 @@ export interface Sdl3ChromeOpenMac {
 export interface Sdl3ChromeState {
   vm_id: string;
   mac_name: string;
+  os_version?: string | null;
   resolution_locked: boolean;
   host_muted: boolean;
   mouse_grabbed: boolean;
@@ -147,6 +148,22 @@ export interface Sdl3ChromeState {
   shared_folder_reason: string | null;
   resolution_label: string;
   open_macs: Sdl3ChromeOpenMac[];
+}
+
+export function dockOsVersionForVm(
+  vm: Pick<VmProfile, "machine_target" | "os_version">,
+  upgradeStatus?: { alreadyUpgraded: boolean; currentOsVersion: string } | null,
+): string {
+  if (
+    upgradeStatus?.alreadyUpgraded
+    && upgradeStatus.currentOsVersion
+    && upgradeStatus.currentOsVersion !== "unknown"
+  ) {
+    return `SheepStation OS ${upgradeStatus.currentOsVersion}`;
+  }
+  const recorded = vm.os_version?.trim();
+  if (recorded) return recorded;
+  return vm.machine_target === "oldworld" ? "Mac OS 8" : "Mac OS 9";
 }
 
 export function buildSdl3ChromePayload(state: Sdl3ChromeState): string {

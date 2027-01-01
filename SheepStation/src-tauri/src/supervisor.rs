@@ -478,6 +478,8 @@ pub(crate) fn validate_newworld_env_vars(
         "NS_SILICONSHEEP_CONSOLE",
         "NS_CONSOLE_MANAGED",
         "NS_SDL_HIDE_WINDOW",
+        "NS_DOCK_NAME",
+        "NS_DOCK_OS",
         "NS_VNC_MACOS_MODIFIERS",
         "NS_CONSOLE_TRANSPORT",
         "NS_CONSOLE_OWNER_PID",
@@ -560,6 +562,8 @@ pub(crate) fn scrub_console_transport_env(command: &mut Command) {
         "NS_SILICONSHEEP_CONSOLE",
         "NS_SDL_HIDE_WINDOW",
         "NS_WINDOW_TITLE",
+        "NS_DOCK_NAME",
+        "NS_DOCK_OS",
         "NS_CONSOLE_TRANSPORT",
         "NS_GUEST_AGENT_ARM",
         "NS_GUEST_AGENT_NONCE",
@@ -568,6 +572,49 @@ pub(crate) fn scrub_console_transport_env(command: &mut Command) {
         "NS_UI_PROCESS_CENSUS_GUEST_FULL",
     ] {
         command.env_remove(key);
+    }
+}
+
+/// Effective OS label for the guest process's macOS Dock icon: prefers an installed
+/// SheepStation OS upgrade (e.g. `SheepStation OS 9.3 Beta 1`) over `profile.os_version`
+/// (which still reads `Mac OS 9.2.2` from Gestalt under OS 9.3), falling back to the
+/// machine target before first boot.
+pub(crate) fn dock_os_version_for_profile(profile: &VmProfile, vm_dir: &Path) -> String {
+    if let Ok(ver) = sheeppkg_v2::detect_installed_os_version(profile, vm_dir) {
+        if ver > sheeppkg_v2::SheepStationOsVersion::V9_2_2 {
+            return format!("SheepStation OS {ver}");
+        }
+    }
+    if let Some(os) = profile
+        .os_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return os.to_string();
+    }
+    if profile.machine_target == "oldworld" {
+        "Mac OS 8".to_string()
+    } else {
+        "Mac OS 9".to_string()
+    }
+}
+
+pub(crate) fn apply_guest_dock_identity_env(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    transport: vm::ConsoleTransport,
+    cmd: &mut Command,
+) {
+    cmd.env_remove("NS_DOCK_NAME").env_remove("NS_DOCK_OS");
+    match transport {
+        vm::ConsoleTransport::Sdl3 => {
+            let name = profile.name.trim();
+            if !name.is_empty() {
+                cmd.env("NS_DOCK_NAME", name);
+            }
+            cmd.env("NS_DOCK_OS", dock_os_version_for_profile(profile, vm_dir));
+        }
     }
 }
 
@@ -3656,6 +3703,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         &mut cmd,
     );
     apply_spare_mac_launch_isolation(&profile, &mut resolved_env_vars, &mut cmd);
+    apply_guest_dock_identity_env(&profile, &vm_dir, console_transport, &mut cmd);
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
 
     cmd.env_remove("NS_UNCLASSIC_DIR")
@@ -7871,5 +7919,50 @@ mod sdl3_event_stream_tests {
         run_id.store(2, Ordering::Release);
         assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), Some(2));
         assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), None);
+    }
+
+    #[test]
+    fn guest_dock_identity_env_carries_vm_name_and_os_version() {
+        let dir = std::env::temp_dir().join(format!("ss-dock-env-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut profile: VmProfile = serde_json::from_value(serde_json::json!({
+            "id": "mac-dock",
+            "name": "Workstation 9.2.2",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "os_version": "Mac OS 9.2.2"
+        }))
+        .unwrap();
+
+        let mut cmd = Command::new("/usr/bin/true");
+        apply_guest_dock_identity_env(&profile, &dir, vm::ConsoleTransport::Sdl3, &mut cmd);
+        let envs: HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|val| val.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(envs.get("NS_DOCK_NAME").and_then(|v| v.as_deref()), Some("Workstation 9.2.2"));
+        assert_eq!(envs.get("NS_DOCK_OS").and_then(|v| v.as_deref()), Some("Mac OS 9.2.2"));
+
+        // Before first boot, fall back to machine target family.
+        profile.os_version = None;
+        profile.machine_target = "oldworld".into();
+        assert_eq!(dock_os_version_for_profile(&profile, &dir), "Mac OS 8");
+        profile.machine_target = "newworld".into();
+        assert_eq!(dock_os_version_for_profile(&profile, &dir), "Mac OS 9");
+
+        // Launcher-owned guard rejects caller-forged NS_DOCK_NAME / NS_DOCK_OS.
+        for key in ["NS_DOCK_NAME", "NS_DOCK_OS"] {
+            let mut vars = HashMap::new();
+            vars.insert(key.to_string(), "forged".to_string());
+            assert!(
+                validate_newworld_env_vars(Some(&vars)).is_err(),
+                "{key} must be reserved in LAUNCHER_OWNED"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
