@@ -14,10 +14,16 @@ Use **universal Mac OS 9.2.2**. SheepStation is built and tuned for it on Apple 
 the ROM it needs from your installer (no separate ROM file), and picks the recommended settings
 for you.
 
-Older releases (System 7.5 to Mac OS 9.0.4) are under **Advanced: older Mac OS releases (less
-tested)** on **Select a Setup Method** in the New Mac window. They have worked well in testing,
-but setup guidance, defaults and testing focus on 9.2.2, so your mileage may vary. There is no
-scheduled removal.
+In the Beta 2 version of **New Mac…**, choose a new or existing disk, then click **Continue**.
+The next page offers [SheepStation OS 9.3](#how-does-the-future-beta-2-os-93-setup-work)
+by default. Choose **Classic Mac OS 9.2.2 (Faithful)** for a fresh Apple installation or
+**Keep Mac OS 9.2.2 (Faithful)** to start from a copy of an existing disk without a CD.
+
+For System 7.5 through Mac OS 9.0.4, choose **Older Mac OS versions (Legacy)** on the
+second page. These systems are less tested and need a separate Power Macintosh ROM.
+There is no scheduled removal. Back up an existing disk first. Legacy uses the disk in
+place. In downloadable **v1.0.0-rc.5**, look for **Older Classic Mac OS 8.6 / 9.0
+(Legacy / Advanced)** on **Select a Setup Method**.
 
 If broad compatibility through a conventional full-machine emulator matters most to you, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html). That is a different approach,
@@ -72,17 +78,21 @@ You can change the answer later in macOS **System Settings → Privacy & Securit
 
 ### How do I boot an installer ISO and install onto a new disk?
 
-Choose **New Mac…**, then your installer on **Choose Your Mac OS Installer**. SheepStation creates
-a new disk to install onto (4 GiB unless you pick another **Disk size**) and checks that you have
-room for it. Your installer file is never changed or copied onto that disk.
+Open **New Mac…**. In downloadable **v1.0.0-rc.5**, choose **Install Mac OS onto a new Mac**.
+In Beta 2, choose **Install Mac OS on a new Mac**, click **Continue**, then choose
+**Classic Mac OS 9.2.2 (Faithful)** for Mac OS 9.2.2 alone. If you choose OS 9.3 in Beta 2,
+follow the [two-disc instructions](#how-does-the-future-beta-2-os-93-setup-work) instead.
+
+Select your installer on **Choose Your Mac OS Installer**. SheepStation creates a new disk
+(4 GiB unless you pick another **Disk size**) and checks that you have room for it. Your
+installer file is never changed or copied onto that disk.
 
 - When Setup finishes, choose **Special → Shut Down** inside Mac OS.
 - In SheepStation, choose **Eject Installer CD…** (or **Actions → Finish Installation…**), then
   **Eject CD & Start Mac**. The installed system starts automatically. SheepStation shows **Installation complete** once Mac OS 9.2.2 reaches
   the Finder from its own disk.
-- Setting up **SheepStation OS 9.3 (Recommended)**? There is no separate OS 9.3 install disc. Install
-  Mac OS 9.2.2 first, shut down after setup finishes, and click **Install OS 9.3 Beta 1 Upgrade…**
-  in the Library to apply the built-in Upgrade Disc.
+- In downloadable **v1.0.0-rc.5**, setting up OS 9.3 requires a successful Mac OS 9.2.2
+  hard-disk boot, then a normal shutdown. Click **Install OS 9.3 Beta 1 Upgrade…** in the Library.
 - If the installed system does not start, choose **Machine → Boot Installer Again** in
   SheepStation's menu bar, or open **Mac Settings → Storage & Recovery → Use Installer Next Time…**
   (and **Choose Another Installer…** or **Choose Installer for Next Start…** if you moved the
@@ -90,6 +100,46 @@ room for it. Your installer file is never changed or copied onto that disk.
 
 The full walkthrough is in the
 [app guide](https://github.com/khawkins98/SheepStation/blob/main/SheepStation/README.md#install-mac-os-922-on-a-new-disk).
+
+### How does the future Beta 2 OS 9.3 setup work?
+
+The new assistant is in development for Beta 2. The companion installs **OS 9.3 Beta 1**.
+Downloadable **v1.0.0-rc.5** still uses the [Library upgrade](#how-do-i-boot-an-installer-iso-and-install-onto-a-new-disk).
+
+Before changing an existing disk, back it up yourself if you want to return to 9.2.2.
+The confirmation names the target Mac. Cancel leaves it unchanged. There is no uninstall
+option or automatic restore point. Returning to 9.2.2 requires restoring your own backup.
+
+Open **New Mac…**. On **How would you like to create your Mac?**, choose a disk type
+and click **Continue**.
+
+- For a new Mac, choose **Install Mac OS on a new Mac**. On **What would you like to install?**
+  keep **SheepStation OS 9.3 (Recommended)** selected.
+- For an existing 9.2.2 disk, choose **Use an existing Mac OS system disk**. On **How would you
+  like to use your disk?** choose **Upgrade a copy to SheepStation OS 9.3**. Select the disk
+  image and the CD image. SheepStation leaves the original disk untouched.
+
+Both options need your universal Apple Mac OS 9.2.2 CD image. On **Review Your Mac**,
+look for **SheepStation OS 9.3 (Enhanced)** and click **Create & Start**. To update a Mac
+already in the Library, shut down an eligible Enhanced Mac and click **Choose CD & Set Up…**.
+Select the same universal CD, check the target and click **Prepare & Start**. This updates
+the Mac's own disk in place.
+
+- Keep **256 MB**, the automatic **v02.28 ROM**, **Remember PRAM settings** on and **Apple OpenGL**.
+- Start from the Apple CD. For a fresh disk, run **Mac OS Install** and choose **Quit** at the end.
+  For an existing 9.2.2 disk, skip Apple's installer.
+- Open **Install SheepStation OS 9.3** on the read-only **SheepStation 9.3** companion.
+  Confirm the hard disk and options, then choose **Install** and **Restart**.
+  Keep both discs through Restart.
+- Once Finder starts from the hard disk, SheepStation ejects both discs automatically.
+  If the Apple CD stays on the desktop, close any files on it and eject it in Finder.
+  Setup Assistant may still appear on a new Mac.
+- Shut down normally so the Library can verify the additions and show OS 9.3. Mac OS itself
+  still reports 9.2.2. If setup is interrupted, shut down and choose **Continue Setup** or
+  **Retry with CD…** with the same CD. Preserve your files and resolve any reported conflict
+  before retrying. An incomplete install does not count as success.
+- Guest Tools are separate and optional. Either **Faithful** option skips the OS 9.3
+  prompts, companion media and upgrade writes.
 
 ### The installer says "This program cannot update the hard disk drivers... the disk has been formatted with a non-Apple disk utility." Is that a bug?
 
@@ -138,21 +188,22 @@ disk at the next startup, which takes a little longer.
 ### What does “Import SheepShaver” import? How do I bring a disk image or Mac bundle?
 
 **File → Import SheepShaver Settings…** (or **File → Import Mac…** in the running Mac window)
-imports a SheepShaver preferences file, not a `.dsk` or ISO. To bring an installed system disk,
-choose **New Mac… → Use an existing Mac OS system disk**; for an installer ISO, choose **New Mac… →
-Install Mac OS onto a new Mac**. If you have a `.sheepvm` bundle or `.sheepstation` file, you can
-also double-click it in Finder (or drop it onto SheepStation) to open or import it directly.
+imports a SheepShaver preferences file. For a disk image or installer, open **New Mac…**.
+To open or import a `.sheepvm` bundle or `.sheepstation` file, double-click it in Finder
+or drop it onto SheepStation.
 
-- Mac OS 9.2.2 **Fresh Install** keeps the installer ISO read-only and creates a new system disk
+- **Install Mac OS on a new Mac** keeps the installer ISO read-only and creates a new system disk
   that belongs to the new Mac.
-- Mac OS 9.2.2 **Import Existing System Disk** copies a bootable ATA/APM disk with
+- **Use an existing Mac OS system disk** with Mac OS 9.2.2 copies a bootable ATA/APM disk with
   `Apple_Driver_ATA` into a managed `system.dsk`, showing the space it will need first. Your
   original is never attached or changed. Optical media, bare HFS volumes, locked masters and
   damaged partition maps are refused, and the copy is accepted only after it starts Mac OS 9.2.2
   up to the Finder
   ([details](https://github.com/khawkins98/SheepStation/blob/main/SheepStation/README.md#import-an-existing-mac-os-922-system-disk)).
-- Older Mac OS (Advanced) **Use Existing** attaches the disk you chose directly, so Mac OS writes
-  to that file.
+- In Beta 2, choose **Keep Mac OS 9.2.2 (Faithful)** to start the copy directly, or **Upgrade a
+  copy to SheepStation OS 9.3** and provide your universal 9.2.2 CD.
+- With **Older Mac OS versions (Legacy)**, Mac OS writes directly to the disk image you
+  choose. Keep a separate backup.
 
 ### Why is my Mac's disk called "My Mac.dsk" and its volume "My Mac"?
 

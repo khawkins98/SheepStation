@@ -41,7 +41,11 @@ upgrade_disc_bundle="${NS_UPGRADE_DISC_DIR:-$app_root/build/upgrade-disc}"
 if [[ -n "${NS_UPGRADE_DISC_DIR:-}" ]]; then
   echo "Upgrade Disc: using pre-staged directory $upgrade_disc_bundle"
 else
-  python3 "$app_root/tools/build-upgrade-disc.py" --out-dir "$upgrade_disc_bundle"
+  if [[ -n "${NS_OS93_GUEST_INSTALLER:-}" ]]; then
+    python3 "$app_root/tools/build-upgrade-disc.py" --out-dir "$upgrade_disc_bundle" --guest-installer "$NS_OS93_GUEST_INSTALLER"
+  else
+    python3 "$app_root/tools/build-upgrade-disc.py" --out-dir "$upgrade_disc_bundle"
+  fi
 fi
 
 # SheepSSL (#3757): release engines ship the HTTPS bridge, linked statically against the pinned,

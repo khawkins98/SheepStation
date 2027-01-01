@@ -206,6 +206,9 @@ pub(crate) fn insert_runtime_optical_impl(
     if let Some(reason) = profile.optical_device_topology_reason() {
         return Err(reason);
     }
+    if profile.os93_setup == Some(vm::Os93Setup::Checking) {
+        return Err("Shut down this Mac to finish 9.3 setup before inserting another disc.".into());
+    }
     if !profile.is_installed_newworld() {
         return Err(
             "Insert Disc is available after the managed NewWorld system has been verified"
@@ -397,8 +400,10 @@ pub(crate) fn is_guest_tools_disc(path: &Path) -> bool {
     guest_tools::is_guest_tools_disc_in(path, &guest_tools_disc_dir())
 }
 
-// Call under the Mac's storage lease. These discs belong to a live session. Leaving
-// their selection in the profile after teardown makes the Library report missing media.
+// Call under the Mac's storage lease before launch or after exit. A crash can
+// leave a session disc recorded even after setup has switched to the installer
+// role. Forget only that exact reference. The live optical setter requires an
+// installed Mac, and setup may already own the drive with a different CD.
 pub(crate) fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::VmProfile, String> {
     if profile
         .runtime_optical_media
@@ -406,7 +411,12 @@ pub(crate) fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::
         .map(Path::new)
         .is_some_and(|path| is_guest_tools_disc(path) || guest_services::is_session_disc(path))
     {
-        return vm::set_runtime_optical_media(&profile.id, None);
+        vm::update_metadata(&profile.id, |current| {
+            if current.runtime_optical_media == profile.runtime_optical_media {
+                current.runtime_optical_media = None;
+            }
+        })?;
+        return vm::get_profile(&profile.id);
     }
     Ok(profile)
 }
@@ -514,6 +524,7 @@ pub(crate) fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u6
         && expected != 0
         && profile.is_native_separate_newworld()
         && profile.is_installed_newworld()
+        && profile.os93_setup.is_none()
         && profile.system_disk_import.is_none()
         && !profile.guest_tools_prompt_dismissed
         && profile.guest_tools_seen.is_none()
@@ -805,6 +816,20 @@ pub(crate) fn prepare_guest_tools_disc(startup: bool) -> Result<guest_tools::Ens
     )
 }
 
+fn startup_disc_is_live(profile: &VmProfile, disc_dir: &Path) -> bool {
+    // A Guest Tools path left over from an earlier session cannot describe
+    // the Apple CD in the drive. Only session cleanup can retire that record.
+    if profile.os93_setup == Some(vm::Os93Setup::Checking)
+        || (profile.os93_setup.is_some() && profile.boots_native_newworld_installer())
+    {
+        return false;
+    }
+    profile
+        .runtime_optical_media
+        .as_deref()
+        .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
+}
+
 pub(crate) fn retire_startup_disc_for_state(
     state: &AppState,
     id: &str,
@@ -816,33 +841,27 @@ pub(crate) fn retire_startup_disc_for_state(
         let running = state.running.lock().map_err(|e| e.to_string())?;
         running
             .get(id)
-            .is_some_and(|current| current.run_id.load(Ordering::Acquire) == run_id)
+            .is_some_and(|current| {
+                current.os93_companion.is_none() && current.run_id.load(Ordering::Acquire) == run_id
+            })
     };
     if !session_matches {
         return Ok(false);
     }
-    let profile = vm::get_profile(id)?;
-    if !profile
-        .runtime_optical_media
-        .as_deref()
-        .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
-    {
+    if !startup_disc_is_live(&vm::get_profile(id)?, disc_dir) {
         return Ok(false);
     }
     before_checked_rpc();
     let retired = with_checked_rpc_context(
         state,
         id,
-        |current| Ok(current.run_id.load(Ordering::Acquire)),
-        |client, actual_run_id| {
-            if actual_run_id != run_id {
+        |current| Ok(current.os93_companion.is_none().then(|| current.run_id.clone())),
+        |client, generation| {
+            let Some(generation) = generation else {
                 return Ok(false);
-            }
-            let profile = vm::get_profile(id)?;
-            if !profile
-                .runtime_optical_media
-                .as_deref()
-                .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
+            };
+            if !startup_disc_is_live(&vm::get_profile(id)?, disc_dir)
+                || generation.load(Ordering::Acquire) != run_id
             {
                 return Ok(false);
             }
@@ -906,6 +925,11 @@ pub(crate) fn eject_runtime_optical_for_state(
         state,
         id,
         |current| {
+            // Setup asks Mac OS to eject the Apple CD on unit 1 after
+            // Restart. Its event must never clear a saved runtime disc.
+            if current.os93_companion.is_some() {
+                return Err("9.3 setup ejects the Apple CD after Restart. If it stays mounted, eject it in Finder.".into());
+            }
             if expected_path.is_some()
                 && Some(current.run_id.load(Ordering::Acquire)) != expected_run_id
             {

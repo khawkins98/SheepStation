@@ -100,6 +100,7 @@ export function shouldPromptGuestTools(
   status: GuestToolsStatus | null | undefined,
   promptedThisSession: boolean,
 ): boolean {
+  if (vm.os93_setup) return false;
   if (!running || promptedThisSession || vm.guest_tools_prompt_dismissed) return false;
   if (!status || status.seenDiscVersion != null) return false;
   if (status.installedDiscVersion != null || status.certInstalled || status.tzInstalled) {
@@ -110,7 +111,7 @@ export function shouldPromptGuestTools(
 
 /** Offer insertion at native installer ejection only for Macs without prior Guest Tools use. */
 function freshInstaller(vm: VmProfile, status?: GuestToolsStatus | null): boolean {
-  return vm.machine_target === "newworld" && vm.storage_topology === "native-separate-v1"
+  return !vm.os93_setup && vm.machine_target === "newworld" && vm.storage_topology === "native-separate-v1"
     && vm.newworld_boot_role === "installer" && !vm.system_disk_import
     && !vm.runtime_optical_media && !vm.exchange_disk && !vm.guest_tools_prompt_dismissed
     && !vm.guest_tools_seen && !vm.guest_tools_installed && status?.seenDiscVersion == null

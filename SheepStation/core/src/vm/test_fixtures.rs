@@ -32,6 +32,7 @@ pub fn sample_request() -> CreateVmRequest {
         native_nvram: None,
         sheepssl: None,
         machine_type: None,
+        os93_installer: None,
         machine_capability: None,
     }
 }
@@ -68,6 +69,13 @@ pub fn path_without_hfsutils(dir: &Path) -> std::ffi::OsString {
     std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap()
 }
 
+// Fail before even creating prefs or truncating a disk if a caller forgot
+// with_temp_dir. The default Library can already contain the fixture ID.
+pub(crate) fn fixture_vm_dir(id: &str) -> PathBuf {
+    require_plain_vm_id(id).unwrap();
+    fixture_library_dir().unwrap().join(id)
+}
+
 pub fn small_native_profile() -> VmProfile {
     small_native_profile_with_disk(LEGACY_SYSTEM_DISK_FILE)
 }
@@ -76,7 +84,7 @@ pub fn small_native_profile() -> VmProfile {
 /// Mac-named file for one made after it.
 pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
     let id = "small-native.sheepvm".to_string();
-    let dir = vm_library_dir().join(&id);
+    let dir = fixture_vm_dir(&id);
     fs::create_dir_all(&dir).unwrap();
     let disk = dir.join(disk_file);
     fs::File::create(&disk)
@@ -134,6 +142,8 @@ pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
         exchange_disk: None,
         exchange_disk_kind: None,
         exchange_disk_import: None,
+        os93_setup: None,
+        os93_setup_deferred: false,
         newworld_boot_role: Some(NEWWORLD_BOOT_INSTALLER.to_string()),
         newworld_boot_detail: None,
         system_disk_import: None,

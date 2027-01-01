@@ -5,8 +5,8 @@
 // This separate 0x80-byte reservation is above the 0x2fd840 IRQ stub and below
 // the next 4 KiB ROM page. The planner and legacy writer both validate filler;
 // it shares the established ROM fetch mapping, not clipboard-owned storage.
-// Only the mount trap moves out of the idle
-// EmulOp: registration and the other volume verbs retain their existing paths.
+// The optional OS 9.3 installer CD eject also needs depth one. Its separate
+// entry shares DONE and cleanup without changing any mount instructions.
 // D3:D4 is the request ID, D5 the boot generation; A2 owns the guest PB. These
 // are preserved by OS traps. The host saves the post-idle register continuation;
 // this stub saves CCR on the guest stack and restores it before FINISH restores
@@ -18,7 +18,8 @@
 static const uint32_t kVolumeMountStubOffset = 0x2fd900;
 static const uint32_t kVolumeMountStubValidation = 0x80;
 static const uint32_t kVolumeMountMagic = 0x4e53564d; // NSVM
-static const uint32_t kVolumeMountStubSize = 0x3e;
+static const uint32_t kVolumeMountStubSize = 0x44;
+static const uint32_t kVolumeEjectOffset = 0x3e;
 static const uint32_t kVolumeMountRefusalOffset = 0x38;
 // A rejected callback has no authority over A2 or its heap generation. Return
 // directly to ILLEGAL, bypassing every guest cleanup/stack-restore instruction.
@@ -67,7 +68,10 @@ inline std::vector<uint8_t> VolumeMountStubBytes(uint16_t op)
   /* 34 */ 0x44,0xdf,                     // move.w (sp)+,ccr
   /* 36 */ h,l,                           // FINISH restores saved PC
   /* 38 */ 0x4a,0xfc,                     // illegal: rejected ownership must not fall through
-  /* 3a */ 0x4e,0x71,0x4e,0x71
+  /* 3a */ 0x4e,0x71,0x4e,0x71,
+  /* 3e */ 0x20,0x4a,                     // movea.l a2,a0
+  /* 40 */ 0xa0,0x17,                     // PBEject (synchronous)
+  /* 42 */ 0x60,0xd6                      // bra.s DONE (1a)
  };
  static_assert(sizeof bytes == kVolumeMountStubSize, "mount stub reservation");
  return std::vector<uint8_t>(bytes, bytes + sizeof bytes);

@@ -9,6 +9,7 @@ import { escapeAttr, escapeHtml } from "./escape.ts";
 export type InstallPhase = "installer" | "pending" | "failed" | "installed";
 
 export interface InstallCalloutInput {
+  os93Setup?: string | null;
   phase: InstallPhase | string | null | undefined;
   vmId: string;
   running: boolean;
@@ -46,6 +47,7 @@ function button(action: string, vmId: string, label: string, primary = false): s
 
 /** One callout for the Mac's install phase, or "" when there is nothing to say. */
 export function renderInstallCallout(input: InstallCalloutInput): string {
+  if (input.os93Setup) return "";
   const { phase, vmId, running, imported, separateInstaller } = input;
   if (phase === "installer") {
     if (running) {

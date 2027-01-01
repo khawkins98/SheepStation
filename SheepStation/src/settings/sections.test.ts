@@ -1351,3 +1351,36 @@ describe("release chord and same-PID restart copy in sections", () => {
     expect(html).not.toContain("<img src=x");
   });
 });
+
+
+describe("companion setup storage guidance", () => {
+  it("keeps Apple-only finish and repair controls out of an active setup", () => {
+    const vm = { ...profile(), storage_topology: "native-separate-v1", newworld_boot_role: "installer" as const, installer_media: "/apple.cdr", os93_setup: "pending" as const };
+    const html = renderSettingsSectionContent(vm, false, "storage", context);
+    expect(html).toContain("OS 9.3 setup in progress");
+    expect(html).toContain("Change CD");
+    expect(html).not.toContain('data-action="mark-installed"');
+    expect(html).not.toContain('data-action="boot-installer-again"');
+    expect(renderSettingsSectionContent({ ...vm, os93_setup: null }, false, "storage", context)).toContain('data-action="mark-installed"');
+    const checking = renderSettingsSectionContent({ ...vm, os93_setup: "checking", newworld_boot_role: "installed", runtime_optical_media: "/unrelated.iso" }, true, "storage", context);
+    expect(checking).toContain("If the Apple CD stays on the desktop, eject it in Finder.");
+    expect(checking).not.toContain("Install SheepStation OS 9.3");
+    expect(checking).not.toContain("unrelated.iso");
+    expect(checking).toMatch(/data-action="insert-runtime-optical"[^>]+disabled/);
+    expect(checking).toMatch(/data-action="eject-runtime-optical"[^>]+disabled/);
+  });
+});
+
+
+it("retains normal optical controls after an interrupted installed-disk session", () => {
+  const vm = { ...profile(), storage_topology: "native-separate-v1", newworld_boot_role: "installed" as const, installer_media: "/apple.cdr", os93_setup: "incomplete" as const, runtime_optical_media: "/saved.iso" };
+  const html = renderSettingsSectionContent(vm, true, "storage", context);
+  expect(html).toContain("saved.iso");
+  expect(html).not.toContain("OS 9.3 setup CD");
+  expect(html).toMatch(/data-action="insert-runtime-optical"[^>]*>Insert Disc/);
+  expect(html).not.toMatch(/data-action="insert-runtime-optical"[^>]*disabled/);
+  expect(html).not.toMatch(/data-action="eject-runtime-optical"[^>]*disabled/);
+  expect(html).toContain("Retry with CD");
+  expect(html).not.toContain("Change CD");
+  expect(html).not.toContain("Install SheepStation OS 9.3");
+});

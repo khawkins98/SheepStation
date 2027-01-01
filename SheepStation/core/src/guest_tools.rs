@@ -1302,19 +1302,21 @@ pub fn validate_installed_report(disc: u32, cert: bool, tz: bool) -> Option<Inst
     })
 }
 
+// A stale session image can already be missing. Match the names written by
+// ensure_variant, so cleanup never claims another CD just for sharing a prefix.
+fn is_cached_disc_name(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix(DISC_PREFIX))
+        .and_then(|n| n.strip_suffix(".img"))
+        .is_some_and(|digest| digest.len() == 16 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub fn is_startup_disc(path: &Path, disc_dir: &Path) -> bool {
-    path.parent() == Some(disc_dir.join(STARTUP_DIR).as_path())
-        && path.file_name().and_then(|n| n.to_str())
-            .and_then(|n| n.strip_prefix(DISC_PREFIX))
-            .and_then(|n| n.strip_suffix(".img"))
-            .is_some_and(|digest| digest.len() == 16 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    path.parent() == Some(disc_dir.join(STARTUP_DIR).as_path()) && is_cached_disc_name(path)
 }
 
 pub fn is_guest_tools_disc_in(path: &Path, disc_dir: &Path) -> bool {
-    (path.parent() == Some(disc_dir) || path.parent() == Some(disc_dir.join(STARTUP_DIR).as_path()))
-        && path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(DISC_PREFIX))
+    (path.parent() == Some(disc_dir) && is_cached_disc_name(path)) || is_startup_disc(path, disc_dir)
 }
 
 pub fn current_stamp(out_dir: &Path) -> Option<Stamp> {

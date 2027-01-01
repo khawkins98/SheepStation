@@ -96,7 +96,7 @@ export function machineCapabilityHelpText(
   } else {
     parts.push(
       effective === "enhanced"
-        ? "Next start uses SheepStation OS 9.3 (Enhanced). Switching back to Faithful keeps all guest files and disks intact."
+        ? "Next start enables Enhanced capabilities. This does not install OS 9.3; choose a universal 9.2.2 CD in the Library for companion setup. Switching back to Faithful keeps all guest files and disks intact."
         : "Next start uses Classic Mac OS 9.2.2 (Faithful). Switching keeps all guest files and disks intact.",
     );
   }
@@ -121,7 +121,7 @@ export function renderMachineCapabilityControl(
   const enhancedOptions = selected === "enhanced" && !unavailable
     ? `<div class="setup-callout" data-enhanced-capability-options>
         <strong>SheepStation OS 9.3 capabilities enabled</strong>
-        <p class="ss-text-muted">Ready for the release-pinned SheepStation Upgrade Disc (OS 9.3 Beta 1 Upgrade), native Rust apps, and Spare Mac. Hybrid, WebView, Automation (MCP), and Shared Folders remain separately opt-in.</p>
+        <p class="ss-text-muted">Enhanced capabilities enable native Rust apps and Spare Mac. To install OS 9.3, select this Mac in the Library and choose your universal Mac OS 9.2.2 CD for companion setup. Hybrid, WebView, Automation (MCP), and Shared Folders remain separately opt-in.</p>
       </div>`
     : `<p class="ss-text-muted" data-faithful-capability-note>OS 9.3 enhanced features are hidden while in Faithful mode. Installed guest files and disks remain intact.</p>`;
   return `

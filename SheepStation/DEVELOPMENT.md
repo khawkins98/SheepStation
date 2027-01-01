@@ -113,6 +113,28 @@ Before tagging a release, review the [optimization defaults and open candidates]
 #   NS_SOURCE_OFFER_URL=https://github.com/<owner>/<repo>
 ```
 
+For the in-tree two-disc setup intended for future Beta 2, the bundled OS 9.3 companion must
+include **Install SheepStation OS 9.3**. The guest payload still carries the Beta 1 name.
+The downloadable RC5 bundle predates this requirement.
+
+Build the companion from the repository root before packaging when preparing or replacing its
+artifacts. `build-upgrade-disc.py` now invokes `SheepShaver/tools/os93-installer/build.sh`
+automatically unless `--guest-installer` supplies an already built MacBinary application.
+The build needs Docker with the pinned Retro68 image available locally, hfsutils and Pillow,
+plus the usual SheepBatchImage binary. The Docker compiler runs with networking disabled.
+Keep output outside the checkout on APFS with no whitespace in its path.
+
+```sh
+python3 SheepStation/tools/build-upgrade-disc.py --out /absolute/path/os93-companion
+```
+
+Pass that output directory to `package-release.py --upgrade-disc-bundle` when packaging a custom
+bundle. Do not reuse an older companion without the guest installer. For an explicit guest
+application build and a disposable-disk test recipe, see
+[the guest installer notes](../docs/dev/OS93-GUEST-INSTALLER.md#reproduce-the-experiment).
+Building media alone does not verify the setup journey. Run the required release checks on the
+final packaged app and record unrun checks as UNMEASURED.
+
 Verify the public tag points at the reviewed commit using the
 [release checklist](../docs/dev/RELEASE-CLEAN-MAC-TEST.md#1-release-operator--prepare-the-candidate-and-record-its-identity).
 The preflight checks public availability. It cannot establish that the checkout matches the tag.

@@ -89,6 +89,15 @@ describe("snapshot formatting and state", () => {
     expect(busy.canDelete).toBe(false);
   });
 
+  it("can refuse restore during setup without blocking deletion of previous sessions", () => {
+    const row = snapshotRowView(sampleSnapshot(), {
+      isRunning: false, isBusy: false, restoreRestriction: "Finish OS 9.3 setup first.",
+    });
+    expect(row.canRestore).toBe(false);
+    expect(row.restoreTitle).toBe("Finish OS 9.3 setup first.");
+    expect(row.canDelete).toBe(true);
+  });
+
   it("exposes Save Snapshot and Suspend & Close running actions", () => {
     const idleActions = runningSnapshotActions(false);
     expect(idleActions.map((a) => ({ action: a.action, label: a.label, disabled: a.disabled }))).toEqual([

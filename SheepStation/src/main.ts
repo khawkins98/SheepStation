@@ -1,3 +1,4 @@
+import { os93SnapshotRestriction, usesOs93SetupCd } from "./shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -148,10 +149,10 @@ async function syncMacMenu(): Promise<void> {
   const state = {
     vmName: vm?.name ?? null,
     running,
-    snapshotBusy: Boolean(vm && store.snapshotBusyByVm.has(vm.id)),
+    snapshotBusy: Boolean(vm && (store.snapshotBusyByVm.has(vm.id) || os93SnapshotRestriction(vm))),
     canRestart: Boolean(vm && canRestartMac(vm)),
     canUseOptical: Boolean(vm && opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached),
-    hasDisc: Boolean(vm?.runtime_optical_media),
+    hasDisc: !usesOs93SetupCd(vm) && Boolean(vm?.runtime_optical_media),
     isConsole: running,
     pointerLocked: Boolean(vm && (store.sdl3MouseGrabbedByVm.get(vm.id) ?? false)),
     isMacWindow: false,
@@ -159,13 +160,13 @@ async function syncMacMenu(): Promise<void> {
     hasWorkDisk: Boolean(vm && (writableVolumesFor(vm.id)?.hasWorkDisk ?? false)),
     workDiskOnTheMac: Boolean(vm && workDiskVolume(vm.id)?.present),
     canMarkInstalled: Boolean(
-      vm && !running && (
+      vm && !vm.os93_setup && !running && (
         (vm.storage_topology === "native-separate-v1" && vm.newworld_boot_role === "installer")
         || (vm.installed_partition != null && vm.active_boot_partition !== vm.installed_partition)
       ),
     ),
     canBootInstaller: Boolean(
-      vm && !running && vm.storage_topology === "native-separate-v1" && vm.installer_media,
+      vm && !vm.os93_setup && !running && vm.storage_topology === "native-separate-v1" && vm.installer_media,
     ),
     expertMode: store.developerToolsEnabled,
     openMacs: [...store.runningVmIds]
@@ -1032,7 +1033,7 @@ async function init(): Promise<void> {
   void listen("vm-updated", async (event) => {
     const updatedId = (event.payload as { id?: string })?.id;
     const setup = event.payload as { created?: boolean; setupError?: string; reason?: string; runId?: number };
-    if (updatedId && setup.reason === "native-target-confirmed") {
+    if (updatedId && !store.vms.find((vm) => vm.id === updatedId)?.os93_setup && setup.reason === "native-target-confirmed") {
       store.toolsAfterInstall.confirmed(
         updatedId,
         setup.runId,

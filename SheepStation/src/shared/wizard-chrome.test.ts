@@ -57,7 +57,7 @@ describe("wizard button bar", () => {
 
 describe("Connectix-style setup sequence", () => {
   it("requires naming before the conclusion even though conclusion keeps its legacy id", () => {
-    expect(setupStepOrder(false)).toEqual([0, 2, 4, 3]);
+    expect(setupStepOrder(false)).toEqual([0, 6, 2, 4, 3]);
     expect(setupStepMove(false, 2, 1)).toBe(4);
     expect(setupStepMove(false, 4, 1)).toBe(3);
     expect(setupStepMove(false, 3, -1)).toBe(4);
@@ -65,8 +65,12 @@ describe("Connectix-style setup sequence", () => {
     expect(setupCanRevisit(false, 3, 4)).toBe(true);
   });
   it("preserves the Old World ROM requirement and refuses absent or out-of-range steps", () => {
-    expect(setupStepOrder(true)).toEqual([0, 1, 2, 4, 3]);
-    expect(setupStepMove(true, 0, 1)).toBe(1);
+    expect(setupStepOrder(true)).toEqual([0, 6, 1, 2, 4, 3]);
+    expect(setupStepMove(true, 0, 1)).toBe(6);
+    expect(setupStepMove(true, 6, 1)).toBe(1);
+    expect(setupStepMove(false, 2, -1)).toBe(6);
+    expect(setupCanRevisit(false, 2, 6)).toBe(true);
+    expect(setupCanRevisit(false, 6, 2)).toBe(false);
     expect(setupStepMove(false, 0, -1)).toBeNull();
     expect(setupStepMove(false, 3, 1)).toBeNull();
     expect(setupStepMove(false, 1, 1)).toBeNull();

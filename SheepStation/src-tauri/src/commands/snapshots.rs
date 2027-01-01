@@ -247,12 +247,8 @@ pub(crate) fn save_vm_snapshot_impl_with_flags(
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<snapshots::SnapshotSummary, String> {
-    let _profile = vm::get_profile(id)?;
-    let mac_dir = vm::vm_dir_for(id);
-    let root = snapshots::snapshots_root(&mac_dir);
-    std::fs::create_dir_all(&root)
-        .map_err(|e| format!("Could not create snapshots folder: {}", e))?;
-
+    vm::require_plain_vm_id(id)?;
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(id));
     let trimmed_name = name
         .as_deref()
         .map(str::trim)
@@ -273,6 +269,9 @@ pub(crate) fn save_vm_snapshot_impl_with_flags(
     // Check the exact process lending the socket. External Linux workers
     // and the UnClassic volume cannot be captured or restored with the Mac's RAM.
     let reply = match with_checked_rpc(state, id, |rv| {
+        // Check the profile while this exact session still owns the disk, before
+        // asking the guest to quiesce for Save, Suspend or the in-app MCP.
+        vm::require_os93_snapshot_save(&vm::get_profile(id)?)?;
         if rv._companion.is_some() {
             return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
         }
@@ -281,6 +280,8 @@ pub(crate) fn save_vm_snapshot_impl_with_flags(
         }
         Ok(())
     }, |client| {
+        std::fs::create_dir_all(&root)
+            .map_err(|e| format!("Could not create snapshots folder: {}", e))?;
         client.save_snapshot(&output_dir_str, clock_policy_mode)
     })
     .map_err(sanitize_snapshot_error)?
@@ -579,6 +580,9 @@ pub(crate) fn preflight_restore_vm_snapshot(
     String,
 > {
     let profile = vm::get_profile(id)?;
+    if profile.os93_setup.is_some() {
+        return Err("Finish 9.3 setup before restoring a saved session.".into());
+    }
     if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
         return Err(reason.into());
     }

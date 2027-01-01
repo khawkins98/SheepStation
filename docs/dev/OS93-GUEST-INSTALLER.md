@@ -1,10 +1,173 @@
-# SheepStation OS 9.3 guest installer proof of concept
+# SheepStation OS 9.3 guest installer and setup checks
 
 [Issue #409](https://github.com/khawkins98/SheepStation/issues/409) asks how to simplify a new Mac.
-This experiment tests a single installation session with a companion disc. The normal SheepStation
-wizard and release build are unchanged.
+PR #424 tested a single installation session with a companion disc while leaving the shipping
+wizard unchanged. That historical experiment and its results are retained below. The in-tree
+wizard and Library now integrate the two-disc journey for future Beta 2 work under #409.
+Downloadable v1.0.0-rc.5 still uses the earlier offline Library upgrade. The guest payload
+remains named Beta 1. See the [current setup guide](../../SheepStation/README.md#os-93-setup-in-development-for-beta-2).
 
-## What the user does
+## Current integration contract
+
+New Mac first asks whether to install on a new disk or use an existing system disk.
+The next screen offers OS 9.3 for a fresh disk or an upgrade on a copied import. An eligible stopped Enhanced 9.2.2 Mac can
+update its owned disk after a named-target, one-way confirmation. The user manages backups.
+There is no required automatic disk copy, restore point, uninstaller or earlier-beta migration.
+The universal Apple CD is required even for an existing disk because it supplies the active
+System Folder while the target is inactive. The companion stays read-only and the guest is the
+only writer during setup. Use native PRAM, 256 MB, automatic v02.28 ROM and Apple OpenGL.
+
+For a fresh disk, finish Apple's installer with Quit. For an existing 9.2.2 disk, skip it.
+Run the companion installer and retain both discs through Restart. After hard-disk Finder is
+confirmed, the app detaches the companion and asks Mac OS to eject the original Apple CD.
+If the CD stays on the desktop, close any files on it and eject it in Finder.
+Normal shutdown permits Library verification of the additions before reporting OS 9.3.
+Interrupted setup can continue or retry with the same CD. Preserve files and resolve conflicts
+before retrying. Partial installation must not count as success. Guest Tools are separate.
+Faithful Macs opt out of the prompts, companion and writes.
+
+## Testing the integrated journey
+
+The app stages a private copy of the verified companion for the session. The release builder,
+bundle audit and launcher require the installer’s `SS93` resource 128 to contain `SS93-v1`.
+This excludes the older proof-of-concept installer that never produced a completion record.
+The guest publishes
+a completion record under System Folder/Preferences only after flushing the selected files.
+The host checks that record and both forks of every selected payload on the clean HFS+ volume
+before recording the OS version. An interrupted attempt cannot reuse an old OS receipt.
+Disk backups and duplicates retain the unverified state, even if a later attempt on
+the original Mac succeeded. Saved sessions cannot carry this state. Save Session and
+Suspend require a completed setup or a return to a clean disk backup. This also applies
+to the automatic snapshot at the start of a New Classic session. Shared Folders
+and Work Disks are unavailable until the installer has released the drives.
+At launch and teardown the app clears stale session disc references left by Guest Tools
+or Guest Services. A user-selected CD stays parked for the next normal launch.
+
+The system disk remains on ATA unit 0. Only cold entry into two-disc setup forces the
+Apple CD on unit 1. Guest Restart follows Startup Disk. The app requires a redirect to
+the correct hard-disk partition, followed by the expected system version and desktop.
+Both discs report 9.2.2, so the emulator also asks the guest File Manager which volume
+holds the running System file. Only drive 8 on that same Restart confirms the hard disk.
+The host can then request ejection, which checks the running volume again. For an empty
+disk initialized by Drive Setup, the first confirmed hard-disk boot supplies the
+partition number. The stopped disk must agree.
+
+Use a UI-test app build and a new private evidence directory for each run. The acceptance
+launcher uses the app's create, launch and profile commands. It has no graphical event loop,
+so the test explicitly detaches the observed companion through the volume service. Test
+the automatic detach separately in the graphical app.
+
+```sh
+SheepShaver/tools/core/ns-host-lease shared --purpose "two-disc install" -- \
+  SheepShaver/e2e/.venv/bin/python -u SheepShaver/e2e/run_os93_setup.py \
+  --package-binary "$ui_test_binary" --emulator SheepShaver/src/Unix/SheepShaver \
+  --iso "$iso" --disc "$companion" --out "$evidence"
+```
+
+Add `--existing "$stopped_image"` to exercise a copied import. Use `--cancel-first` to
+cancel and reopen the installer, `--without-app` to verify an OS-only receipt, and
+`--shared-folder` to check that the saved folder survives. The `--display` choices are
+`sheepstation`, `default` and `rage128`. The separate engine runner checks cold starts
+with an empty and an occupied optical drive.
+
+### Stable disk placement on 2027-01-01
+
+**VERIFIED** on the universal English 9.2.2 CD, v02.28 ROM, guest-controlled VM, 256 MiB,
+native PRAM and SheepStation Display with companion SHA-256
+`5a29a09f234e4b2cabf10d237e10a82bc6b5e3d76b785759b33e069de71b5884`.
+The standalone runner installed onto a new 4 GiB disk, quit the Apple installer and ran
+the companion. It recorded one guest Restart to `ata-disk@0:6`, clean shutdown and
+two more clean hard-disk boots, first with an empty drive and then with the Apple CD.
+The guest’s own completion record and all selected payloads matched after every stop.
+A copied existing disk passed the same three launches in the layout experiment.
+
+The packaged app’s acceptance commands used independent private Libraries. The test
+driver removed the companion through the volume service. The earlier graphical run
+below checked automatic removal.
+
+| Private target | Result with stable disk placement |
+|---|---|
+| Fresh 4 GiB disk on SheepStation Display, Standard Display and ATI Rage 128 Pro | All three finished Apple’s copy with Quit, restarted once, launched SheepBatchImage and shut down cleanly. The installer patch check, six payload files and two host receipts passed on each display. |
+| Copied 2 GiB 9.2.2 disk | Cancel and reopen worked. Leaving SheepBatchImage unchecked produced only the five-file OS receipt. The source hash stayed the same and the saved Shared Folder remained available. |
+| Hard disk and CD both using partition 8 | A test-only copy of the 9.2.2 disk moved the HFS partition descriptor from entry 6 to 8, leaving volume data in place. The packaged import succeeded. The standalone runner observed the real firmware redirect to `ata-disk@0:8` on Restart and both cold launches. |
+| Existing 9.2.2 Library disk | Stopping the emulator at the Restart dialog left setup incomplete with no host receipts. During retry on the same disk, the test moved the original bundle after staging. Setup succeeded. An independent check used the relocated catalog to verify all files and receipts. Both cold launches with the bundle unavailable preserved the installed state. |
+
+A separate **interrupted copy** check used a test-only companion with a dialog
+after the first successful 16 KiB write to a file fork with more data to copy. The
+test confirmed the installer’s signature and dialog, then sent `SIGTERM` to that
+private emulator before Restart. The Library reported `incomplete`, neither receipt
+existed, the staged image was released and the import source hash was unchanged.
+Retrying on the same disk with the normal companion above took one Restart.
+All six files and both receipts matched after clean shutdown. Physical power loss,
+quitting or updating the app during setup and suspend remain **UNMEASURED**.
+
+The Faithful control created a Mac through the WebView, installed 9.2.2 and booted its
+hard disk. The packaged WebView tour also checked the new and existing disk screens,
+the Legacy ROM page and a real CD image up to Review. The tour simulates file selection.
+The normal desktop build uses the native file chooser.
+
+### Earlier integration results on 2027-01-01
+
+The following runs predate stable ATA placement and installer protocol identification.
+
+**VERIFIED** with the universal English 9.2.2 CD, v02.28 ROM, guest-controlled VM,
+256 MiB and native PRAM. The UI-test app used private Libraries and the Beta 1 companion
+with SHA-256 `6ccd5f96b7a88fdf0850f60650ba7643496e39f621645787e1986f70f516fd79`.
+These are functional checks under load. They make no speed claim.
+
+| Private target | Observations |
+|---|---|
+| Fresh 4 GiB disk on each of SheepStation Display, Standard Display and ATI Rage 128 Pro | Apple Quit, guest install, one Restart to the hard disk, 9.3 Apple menu, SheepBatchImage launch and clean shutdown. All three stopped targets matched the six selected files and both receipts. |
+| Copied 2 GiB 9.2.2 disk on SheepStation Display | Cancel returned to Finder. Reopening and deselecting SheepBatchImage produced only the five-file OS receipt. The source hash and saved Shared Folder survived. |
+
+A separate local exercise used the core Library setup command on an owned disk after a
+normal 9.2.2 boot. Forcing the emulator to stop at the companion's Restart dialog left
+`incomplete` with no receipts. Retrying on that same disk succeeded even after the test
+moved its source bundle out of the way following staging. An independent stopped-disk
+check against that bundle verified all six files and both receipts. With the bundle still
+unavailable, the same Mac then cold-booted twice, first with an empty drive and again
+with the Apple CD inserted. Both reached hard-disk Finder, retained the receipts and
+shut down cleanly.
+
+Separate packaged WebView checks used a simulated picker with the real Apple CD image.
+New Mac created a stopped Enhanced Mac with setup pending and a single **Continue Setup**
+action. The Faithful control had no setup state. The Library check cancelled the CD picker
+and named-disk confirmation before writes, then checked an installed badge on a synthetic
+disk.
+
+A local WebDriver run followed **Create** and **Continue Setup** into a real guest on
+SheepStation Display. It used the UI-test app's SDL3 input, guest window observations and
+an isolated 4 GiB disk. Apple's installer returned to Finder on Quit. The 9.3 installer
+then restarted the same Mac into hard-disk Finder. The app moved to `checking` and
+detached the companion automatically. The engine recorded removal of the exact staged,
+read-only image on drive 1 after the second Finder. The test sent no detach request.
+Finder ejected the Apple CD and launched SheepBatchImage. After normal shutdown the
+Library displayed OS 9.3 Beta 1, all six files and both receipts matched, and the staged
+image was gone.
+
+The first WebView run through shutdown lacked a CD-phase guest error sample.
+The repeat with `NS_UI_AUTH=1` recorded clean guest error readings in both boots.
+With the desktop locked, a file-only wait expired after 135 seconds in `checking`.
+When WebDriver next read the Library, it showed the installed badge. A separate
+stopped-disk check then confirmed the six files and both receipts. The Library's
+running-status poll collects the child exit that triggers verification. The final
+WebDriver run watched the Library during shutdown in parallel with the file checks.
+It passed from New Mac through the installed badge, including both boot health checks,
+one guest Restart, one guest power-down and the installer patch check.
+
+**Open reliability question.** A separate standalone Rage 128 run finished the Apple
+copy and quit, but failed the installer patch check with `status=page-cut` and 15 of 17
+words matched. The successful app run reported `status=applied`. Neither result establishes
+a display-specific cause. The first Standard Display run also exposed a test race after
+quitting SheepBatchImage. Finder briefly kept a hidden record for the window it had just
+closed. The rerun passed with a bounded wait that still requires the desktop alone.
+
+**UNMEASURED** in these runs are visible Console presentation on the locked desktop
+and a live power interruption during a file copy. The forced stop
+above occurred after the installer had published the files. The following sections
+describe the historical #424 trial.
+
+## What the proof of concept user does
 
 Use a disposable disk for this trial. **There is no 9.3 uninstaller.** If you want the
 option to return to 9.2.2, shut down the Mac and back up its disk before installing.
@@ -64,11 +227,11 @@ runs per the [maintainer runbook](MAINTAINER-RUNBOOK.md#load-recording-and-ns-lo
   preference file only on an apparently stock desktop.
 - StartLib selects and reads back the hard disk. Finder receives the Restart Apple event. If the
   startup choice fails, the application directs the user to the Startup Disk control panel.
-- The [runner](../../SheepShaver/e2e/run_os93_guest_install.py) requires a CD desktop, one guest
+- The original [runner](../../SheepShaver/e2e/run_os93_guest_install.py) required a CD desktop, one guest
   reset in the same process, retained NVRAM ownership and an Open Firmware switch to ATA unit 1,
-  partition 6. It verifies the new Finder and the Apple menu entry, handles Setup Assistant, ejects
-  the media and waits for a guest powerdown. A separate cold start with only the hard disk on
-  ATA unit 0 checks persistence and launches the installed SheepBatchImage.
+  partition 6. It verified the new Finder and the Apple menu entry, handled Setup Assistant, ejected
+  the media and waited for a guest powerdown. A separate cold start with only the hard disk on
+  ATA unit 0 checked persistence and launched the installed SheepBatchImage.
 - Each stopped disk is [read independently](../../SheepShaver/e2e/sse2e/os93_guest_receipt.py).
   The check requires a clean HFS+ unmount, three system files and exact catalog paths, fork sizes,
   SHA-256 digests, file types and creators. See `install/` and `cold/` for `boot-proof.json`,
@@ -94,6 +257,8 @@ StartupScreen without changing any of the six installed files or their catalog I
 
 ## Limits
 
+These limits describe the historical proof of concept.
+
 The test launcher presents the companion through the read-only virtual disk driver. The Apple CD
 occupies the only ATAPI drive. Startup media cleanup is separate from the guest application.
 The guest installer targets the fixed Beta 1 file set. The test checks the disc against its local
@@ -101,8 +266,8 @@ build catalog. There is no guest signature verification, host-side upgrade recei
 power-loss recovery, or automatic installation of the separate Guest Tools package.
 
 For Beta 2, the user manages any backup. The test runner clones existing disks to isolate each
-trial. The product installer should explain the backup choice before writing, flag interrupted
-installs and let the Library recognise a completed installation without offering it again.
+trial. The current integration contract above requires a backup explanation before writing, interrupted
+install handling and Library recognition of a verified installation.
 
 The successful trials used 800 x 600. On the earlier Rage 128 configuration at `22c0ab8f9`,
 two blank-disk trials stopped at the Apple driver update. Both reported

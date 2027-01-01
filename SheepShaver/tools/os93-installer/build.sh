@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the standalone proof of concept without touching the Guest Tools release.
+# Build the upgrade companion with pinned Retro68, without changing Guest Tools.
 set -eu
 tools=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "${1:?pass an output directory}"

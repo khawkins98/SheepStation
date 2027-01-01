@@ -19,7 +19,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::boot_admission::LaunchQueueState;
 use crate::commands::lifecycle::{force_stop_vm_for_state, ForceStopEscalation};
-use crate::commands::optical::retire_startup_disc_for_state;
+use crate::commands::optical::{
+    guest_tools_disc_dir, prune_session_optical_media, retire_startup_disc_for_state,
+};
 use crate::commands::volumes::{
     drop_files_on_volume_for_state, ensure_drop_allowed, with_host_write_window,
 };
@@ -173,6 +175,7 @@ fn make_running_vm(child: std::process::Child, lease: vm::StorageLock, run_id: u
         managed_by_sheep: false,
         rom_selection: None,
         _companion: None,
+        os93_companion: None,
         unclassic_disk_attached: false,
         guest_services: None,
         _storage_lock: lease,
@@ -268,6 +271,8 @@ fn make_in_memory_native_profile(id: &str, name: &str, boot_role: &str) -> VmPro
         exchange_disk: None,
         exchange_disk_kind: None,
         exchange_disk_import: None,
+        os93_setup: None,
+        os93_setup_deferred: false,
         newworld_boot_role: Some(boot_role.to_string()),
         newworld_boot_detail: None,
         system_disk_import: None,
@@ -737,6 +742,78 @@ fn file_drop_cancel_and_retarget_write_only_final_eligible_target() {
 }
 
 #[test]
+fn os93_setup_prunes_only_session_discs_on_launch_retry_and_stop() {
+    let tmp = TempDir::new("os93-session-cds");
+    let library = tmp.path.join("VMs");
+    vm::test_with_library_root(&library, || {
+        let id = "setup.sheepvm";
+        let dir = vm::vm_dir_for(id);
+        fs::create_dir_all(&dir).unwrap();
+        let system = dir.join("system.dsk");
+        let cd = tmp.path.join("Apple.iso");
+        fs::write(&system, b"managed disk").unwrap();
+        fs::write(&cd, b"preflighted separately").unwrap();
+        let cd = cd.to_str().unwrap();
+        let mut profile = make_in_memory_native_profile(id, "Setup", vm::NEWWORLD_BOOT_INSTALLED);
+        profile.system_disk = Some(system.to_string_lossy().into_owned());
+        profile.installer_media = Some(cd.into());
+        profile.native_nvram_device = Some("test".into());
+        profile.machine_capability = Some("enhanced".into());
+
+        let cache = guest_tools_disc_dir();
+        let tools = "sheepstation-guest-tools-0123456789abcdef.img";
+        let services = crate::guest_services::Session::new().unwrap();
+        let depot = services.disc(crate::guest_services::Disc::Depot);
+        drop(services); // A crashed session can leave a reference to a missing disc.
+        for (path, session_only) in [
+            (cache.join("first-start").join(tools), true),
+            (cache.join(tools), true),
+            (depot, true),
+            (tmp.path.join(tools), false),
+            (cache.join("sheepstation-guest-tools-custom.img"), false),
+            (tmp.path.join("Sheep Depot.dsk"), false),
+        ] {
+            profile.runtime_optical_media = Some(path.to_string_lossy().into_owned());
+            write_manifest(&library, std::slice::from_ref(&profile));
+            let lease = vm::lock_storage(id).unwrap();
+            let prune = |phase, installer| {
+                let ready = prune_session_optical_media(
+                    vm::prune_session_only_volumes_with_lock(id, &lease).unwrap(),
+                )
+                .unwrap();
+                let expected = (!session_only).then(|| path.to_str().unwrap());
+                assert_eq!(ready.runtime_optical_media.as_deref(), expected, "{path:?}");
+                assert_eq!(
+                    vm::get_profile(id).unwrap().runtime_optical_media,
+                    ready.runtime_optical_media
+                );
+                assert_eq!(ready.installer_media.as_deref(), Some(cd));
+                assert_eq!(ready.os93_setup, phase);
+                assert_eq!(ready.boots_native_newworld_installer(), installer);
+            };
+            if !session_only {
+                prune(None, false); // A normal boot also keeps a saved user CD.
+            }
+            let pending = vm::begin_os93_setup(id, cd, &lease).unwrap();
+            assert!(vm::set_runtime_optical_media(id, None).is_err());
+            assert!(vm::set_runtime_optical_media(id, Some(cd.into())).is_err());
+            prune(Some(vm::Os93Setup::Pending), true);
+
+            // Older builds already persisted the installer role before cleanup failed.
+            write_manifest(&library, std::slice::from_ref(&pending));
+            vm::begin_os93_setup(id, cd, &lease).unwrap();
+            prune(Some(vm::Os93Setup::Pending), true);
+            write_manifest(&library, std::slice::from_ref(&pending));
+            crate::commands::os93::finish(id, &lease, None, false).unwrap();
+            prune(Some(vm::Os93Setup::Incomplete), true);
+            write_manifest(&library, &[pending]);
+            vm::confirm_native_target_boot_from_installer(id).unwrap();
+            prune(Some(vm::Os93Setup::Checking), false);
+        }
+    });
+}
+
+#[test]
 fn retire_startup_disc_paused_before_checked_rpc_guards_run_id_and_media_swap() {
     #[derive(Clone, Copy)]
     enum ExpectedMedia {
@@ -905,7 +982,19 @@ fn retire_startup_disc_paused_before_checked_rpc_guards_run_id_and_media_swap() 
         ExpectedMedia::Ordinary,
     );
 
-    // Case 3: Unchanged wizard startup media -> exactly one eject and manifest cleared.
+    // An old Guest Tools reference does not describe the CD in the running Mac.
+    run_case(
+        "setup-parked",
+        |_state, vm_id, _| {
+            vm::update_metadata(vm_id, |p| p.os93_setup = Some(vm::Os93Setup::Checking))
+                .expect("mark the hard-disk boot under verification");
+        },
+        false,
+        0,
+        ExpectedMedia::Startup,
+    );
+
+    // Unchanged wizard startup media -> exactly one eject and manifest cleared.
     run_case(
         "unchanged-wizard",
         |_state, _vm_id, _ordinary_disc| {},

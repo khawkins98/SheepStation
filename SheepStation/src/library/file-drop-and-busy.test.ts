@@ -243,6 +243,36 @@ describe("library-actions FIFO drops, storage-busy wrapping, snapshot re-check, 
     expect(busyElRemoved).toBe(true);
   });
 
+  it.each(["success", "cancel", "failure", "refresh failure"])("signals only committed Settings restores (%s)", async (outcome) => {
+    store.isSettingsWindow = true;
+    store.currentView = "settings";
+    store.runningVmIds.clear();
+    askConfirmMock.mockResolvedValueOnce(outcome !== "cancel");
+    if (outcome === "refresh failure") emitMock.mockRejectedValueOnce(new Error("Event unavailable"));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "restore_vm_backup") {
+        if (outcome === "failure") throw new Error("Backup unavailable");
+        return "Restored";
+      }
+      if (cmd === "list_vms") return store.vms;
+      if (cmd === "list_vm_backups") return [];
+      return null;
+    });
+    const target = { dataset: { backupId: "partial" } } as unknown as HTMLElement;
+    await handleLibraryAction("restore-backup", target, "mac-1", vi.fn());
+    const restores = invokeMock.mock.calls.filter(([cmd]) => cmd === "restore_vm_backup");
+    expect(restores).toHaveLength(outcome === "cancel" ? 0 : 1);
+    if (outcome === "success" || outcome === "refresh failure") {
+      expect(emitMock).toHaveBeenCalledWith("vm-updated", { id: "mac-1" });
+      expect(showToastMock).toHaveBeenCalledWith("Restored", "success", expect.any(Number));
+      if (outcome === "refresh failure") {
+        expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining("Reopen SheepStation"), "error");
+      }
+    } else {
+      expect(emitMock).not.toHaveBeenCalled();
+    }
+  });
+
   it("re-checks snapshotBusyByVm after askConfirm in delete-snapshot before invoking delete_vm_snapshot", async () => {
     askConfirmMock.mockImplementationOnce(async () => {
       // Simulate another snapshot operation starting while the confirm dialog is open.

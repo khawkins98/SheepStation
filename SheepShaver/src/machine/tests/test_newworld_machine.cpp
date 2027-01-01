@@ -238,6 +238,9 @@ static void test_storage_lifecycle()
 	config.atapi_irq_output = fake_atapi_output;
 	assert(machine.ConfigureStorage(config));
 	assert(!machine.ConfigureStorage(config));
+	assert(machine.InitialSharedCdPresent(shared_path));
+	assert(!machine.InitialSharedCdPresent(replacement_path));
+	assert(!machine.InitialSharedCdPresent(NULL));
 
 	assert(machine.ata().base == ATA_CORE99_BASE);
 	assert(machine.ata().backend.opaque != NULL);
@@ -262,6 +265,7 @@ static void test_storage_lifecycle()
 	machine.ata_dbdma().reads = 5;
 	machine.ResetStorage();
 	assert(machine.ata().reads == 0 && machine.atapi().reads == 0);
+	assert(machine.InitialSharedCdPresent(shared_path));
 	assert(machine.ata_dbdma().reads == 0);
 	assert(machine.ata().slave_present == 1);
 	assert(machine.ata().atapi_present == 1);
@@ -281,6 +285,7 @@ static void test_storage_lifecycle()
 		assert(AtapiExecutePacket(&machine.ata().atapi, eject_cdb) == 0);
 		assert(machine.ata().atapi.present == 0);
 		assert(machine.ata().atapi.guest_ejects == 1);
+		assert(!machine.InitialSharedCdPresent(shared_path));
 		assert(AtapiExecutePacket(&machine.atapi(), eject_cdb) == 0);
 		assert(machine.atapi().present == 0);
 		assert(machine.atapi().guest_ejects == 1);
@@ -329,6 +334,7 @@ static void test_storage_lifecycle()
 		assert(machine.ata().atapi.present == 1);
 		machine.ResetStorage();
 		assert(machine.SharedAtapiBackendInfo().open);
+		assert(!machine.InitialSharedCdPresent(shared_path));
 		assert(machine.ata().atapi.present == 1);
 		assert(machine.ata().atapi.backend.opaque != NULL);
 	}

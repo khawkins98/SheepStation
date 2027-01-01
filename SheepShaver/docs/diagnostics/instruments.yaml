@@ -13988,6 +13988,20 @@ records:
     added: "2026-12-28"
     superseded_by: null
     receipt: "hybrid-broker-unit-test / hybrid-e2e-bridge-broker-unit-test"
+  - name: "NS_OS93_STARTUP"
+    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    purpose: "With installer set, keep the Apple CD boot path on cold OS 9.3 setup entry. Guest Restart honors Startup Disk without rewriting NVRAM. SheepShaver/src/extfs.cpp also leaves Shared Folders disconnected for the setup process."
+    default: "unset"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[OF-BOOTDEV]"
+    output_marker_source_file: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    lane_visibility: "Native NVRAM with a recognized saved boot device, hard disk on ATA unit 0 and CD on unit 1"
+    blind_to: "The setup message records a skipped redirect. It cannot establish Finder readiness or installation success."
+    issue: 409
+    added: "2027-01-01"
+    superseded_by: null
+    receipt: "[OF-BOOTDEV] ignoring setup NVRAM boot-device="
   - name: "NS_MACHINE_CAPABILITY"
     source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigInit"
     purpose: "Selects per-Mac NewWorld capability profile: faithful (default, stock Mac OS 9.2.2 behaviour) or enhanced (opt-in for SheepStation OS package admission). Missing/malformed values and non-NewWorld profiles force faithful; grants no Core99/CPU experiments or host service permissions."

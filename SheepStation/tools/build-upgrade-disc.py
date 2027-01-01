@@ -836,7 +836,11 @@ def build_notice_text() -> str:
         "   - Licensed under GNU General Public License, version 2 or later (GPL-2.0-or-later).",
         "   - Embeds the #![no_std] Rust staticlib sheep-batch-filter (GPL-2.0-or-later).",
         "",
-        "Retro68 toolchain runtime libraries linked into SheepBatchImage",
+        "3. Install SheepStation OS 9.3 companion (APPL/SS93)",
+        "   - SheepStation source: SheepShaver/tools/os93-installer (GPL-2.0-or-later).",
+        "   - Built with pinned ghcr.io/autc04/retro68; see os93-installer/build.sh.",
+        "",
+        "Retro68 toolchain runtime libraries linked into SheepBatchImage and the installer",
         "---------------------------------------------------------------",
         "- Retro68 libretrocrt (https://github.com/autc04/Retro68): GNU GPL version 3 or later",
         "  with the GCC Runtime Library Exception, version 3.1.",
@@ -875,6 +879,18 @@ def _run_hfs(argv: Sequence[str], env: Mapping[str, str]) -> None:
     subprocess.run(argv, check=True, env=env, capture_output=True, text=True)
 
 
+def require_installer_protocol(resource_fork: bytes) -> None:
+    """The #424 app also identifies as APPL/SS93 but never writes a completion record."""
+    try:
+        protocol = hfs.parse_resource_fork(resource_fork).get(("SS93", 128))
+    except hfs.HfsError as exc:
+        raise UpgradeDiscBuildError(f"unreadable guest installer resource fork: {exc}") from exc
+    if protocol is None or protocol[1] != b"SS93-v1":
+        raise UpgradeDiscBuildError(
+            "guest installer lacks the SS93-v1 completion record protocol. Rebuild InstallOS93.bin."
+        )
+
+
 def guest_installer_forks(path: Path) -> tuple[bytes, bytes]:
     """Read the PowerPC installer emitted by the standalone Retro68 build."""
     raw = path.read_bytes()
@@ -885,7 +901,9 @@ def guest_installer_forks(path: Path) -> tuple[bytes, bytes]:
     roff = 128 + (dlen + 127) // 128 * 128
     if not rlen or roff + rlen > len(raw) or raw[128:140] != b"Joy!peffpwpc" or dlen < 12:
         raise UpgradeDiscBuildError(f"{path}: incomplete PowerPC installer")
-    return raw[128:128 + dlen], raw[roff:roff + rlen]
+    resources = raw[roff:roff + rlen]
+    require_installer_protocol(resources)
+    return raw[128:128 + dlen], resources
 
 
 def verify_built_disc(
@@ -1027,9 +1045,11 @@ def build_upgrade_disc_bundle(
                 f"missing required hfsutils binary {tool!r}; run `brew install hfsutils`"
             )
 
-    installer = guest_installer_forks(guest_installer) if guest_installer else None
-    if installer and out_dir.resolve() == DEFAULT_OUT_DIR.resolve():
-        raise UpgradeDiscBuildError("use a separate --out directory for the experimental installer")
+    if guest_installer is None:
+        build_dir = out_dir.resolve() / "guest-installer-build"
+        subprocess.run([str(SHAVER_TOOLS / "os93-installer" / "build.sh"), str(build_dir)], check=True)
+        guest_installer = build_dir / "InstallOS93.bin"
+    installer = guest_installer_forks(guest_installer)
     guest_tools_hook = load_guest_tools_hook()
     sbi_source, batch_df, batch_rf = resolve_sheepbatchimage_bin(
         sheepbatchimage_bin,
@@ -1304,7 +1324,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Path to pinned SheepBatchImage.bin MacBinary II file",
     )
     parser.add_argument("--guest-installer", type=Path,
-                        help="Include experimental InstallOS93.bin on a separate test disc")
+                        help="Use an explicitly built InstallOS93.bin (otherwise build with pinned Retro68)")
     args = parser.parse_args(argv)
     try:
         info = build_upgrade_disc_bundle(

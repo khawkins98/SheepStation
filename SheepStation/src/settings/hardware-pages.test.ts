@@ -720,3 +720,20 @@ describe("Guest Services", () => {
     expect(html).toContain("&lt;report&gt;");
   });
 });
+
+
+it.each(["checking", "incomplete"] as const)("shows optical ownership for installed %s after relaunch", (os93_setup) => {
+  const vm: VmProfile = { ...mac, storage_topology: "native-separate-v1", newworld_boot_role: "installed", os93_setup, runtime_optical_media: "/saved.iso", installer_media: "/apple.cdr" };
+  const html = renderHardwarePage(vm, true, "optical", context);
+  if (os93_setup === "checking") {
+    expect(html).toContain("If the Apple CD stays on the desktop, eject it in Finder.");
+    expect(html).not.toContain("saved.iso");
+    expect(html).toMatch(/data-action="eject-runtime-optical"[^>]*disabled/);
+    expect(hardwareSummary(vm, "optical")).toBe("Setup discs eject automatically");
+  } else {
+    expect(html).toContain("saved.iso");
+    expect(html).not.toContain("setup CD");
+    expect(html).not.toMatch(/data-action="eject-runtime-optical"[^>]*disabled/);
+    expect(hardwareSummary(vm, "optical")).toBe("saved.iso");
+  }
+});

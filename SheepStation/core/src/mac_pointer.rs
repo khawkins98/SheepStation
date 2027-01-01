@@ -281,6 +281,7 @@ mod tests {
             native_nvram: None,
             sheepssl: None,
             machine_type: None,
+            os93_installer: None,
             machine_capability: None,
         }
     }

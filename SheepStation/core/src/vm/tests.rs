@@ -2131,6 +2131,32 @@ fn a_duplicated_mac_owns_its_own_copy_of_the_work_disk_isolated_worker() {
 }
 
 #[test]
+fn only_the_fixture_owner_can_seed_disks_and_replace_the_manifest() {
+    test_without_library_override(|| assert!(fixture_library_dir().is_err()));
+    // Exercise the refusal against disposable files, even if a guard regresses.
+    with_temp_dir(|dir| {
+        let profile = installed_native_profile();
+        let disk = PathBuf::from(profile.system_disk.unwrap());
+        fs::write(&disk, b"preserve").unwrap();
+        let manifest = fs::read(manifest_path()).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(vm_library_dir(), dir);
+                assert!(save_test_manifest(&[]).is_err());
+                assert!(std::panic::catch_unwind(installed_native_profile).is_err());
+                assert!(std::panic::catch_unwind(|| {
+                    crate::upgrade_disc::tests::make_enhanced_mac("enhanced");
+                })
+                .is_err());
+            });
+        });
+        assert!(!dir.join("enhanced").exists());
+        assert_eq!(fs::read(disk).unwrap(), b"preserve");
+        assert_eq!(fs::read(manifest_path()).unwrap(), manifest);
+    });
+}
+
+#[test]
 fn parallel_vm_fixtures_are_serialized_and_isolated() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;

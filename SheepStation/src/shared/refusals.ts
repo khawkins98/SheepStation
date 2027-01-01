@@ -37,6 +37,11 @@ export interface Refusal {
 
 export const REFUSALS = {
   /** `opticalDeviceReadiness`: `vm.machine_target !== "newworld"` (shared/vm-state.ts). */
+  opticalSetup: {
+    consequence: "Setup ejects both discs after the Mac restarts from the hard disk. If the Apple CD stays on the desktop, eject it in Finder.",
+    mechanism: "Normal insert and swap controls are unavailable while companion setup is active.",
+    guard: "usesOs93SetupCd(vm)",
+  },
   opticalOldWorld: {
     consequence:
       "This Mac's CD drive is set up in its settings rather than swapped while it runs. "

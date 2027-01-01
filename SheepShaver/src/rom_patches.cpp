@@ -42,6 +42,7 @@
 #include "sony.h"
 
 #include "disk.h"
+#include "disk_mount_state.h"
 #include "extfs.h"	// #38: ExtFSUnixDriveRefNum() is defined here
 #include "cdrom.h"
 #include "audio.h"
@@ -7013,6 +7014,8 @@ enum DiskClassicNwInstallState {
 	DISK_CLASSIC_NW_RESTORED = 4
 };
 
+static NsOs93SetupMedia ns_os93_media;
+
 // The startup image the idle-seam install presents, or NULL when the classic
 // path is opted out, this is not the NewWorld profile, or no image is named.
 // One parser for the tick and for the #169 restore pre-attach, so a restored
@@ -7022,7 +7025,7 @@ static const char *ns_disk_classic_startup_image(bool *read_only)
 	if (!ns_disk_classic_env_int("NS_M18_DISK_CLASSIC", 1) || !MachineProfileIsNewWorld())
 		return NULL;
 	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
-	if (image == NULL || image[0] == 0)
+	if (image == NULL || image[0] == 0 || ns_os93_media.retired(image))
 		return NULL;
 	*read_only = ns_disk_classic_env_int("NS_M18_DISK_CLASSIC_RO", 0) != 0;
 	return image;
@@ -8139,6 +8142,8 @@ void ns_extfs_disk_unit62_tick(bool extfs_mounted)
 enum {
 	ns_vol_fBsyErr = -47,		// "File is busy" - B1
 	ns_vol_ioVolIndex = 28,		// HVolumeParam.ioVolIndex (i16)
+	ns_vol_ioVAtrb = 38,		// HVolumeParam.ioVAtrb
+	ns_vol_ioFCBVRefNum = 52,	// FCBPBRec.ioFCBVRefNum
 	ns_vol_ioVDrvInfo = 66,		// HVolumeParam.ioVDrvInfo (u16, drive number)
 	ns_vol_SIZEOF_HVolumeParam = 122
 };
@@ -8162,6 +8167,7 @@ struct NsVolumeRequest {
 	uint64 request_id;
 	uint64 enqueue_idle;
 	uint64 dequeue_idle;
+	uint32 boot_generation;
 };
 
 static const int NS_VOL_SLOTS = 4;
@@ -8175,6 +8181,7 @@ static bool ns_vol_servicing = false;
 static uint32 ns_vol_boot_generation = 1;
 static int ns_vol_mount_slot = -1;
 static int16 ns_vol_pending_mount = 0;
+static uint32 ns_vol_eject_generation = 0;
 static M68kRegisters ns_vol_mount_saved;
 static NsVolumeResult ns_vol_mount_result;
 static uint64 ns_vol_mount_started = 0;
@@ -8241,11 +8248,11 @@ static uint64 ns_vol_now_ns(void)
 // ioVolIndex = 1..N and comparing ioVDrvInfo can only ever answer for a volume
 // that really is on our drive.  Returns 0 - never a guess - when none is.
 // Positive synchronous PB result sentinel: unchanged means no measured receipt,
-// never noErr. Only diagnostic callers opt in; product resolver callers do not.
+// never noErr. The setup CD check and diagnostic probes opt in.
 static const int16 ns_probe_pending_result = 32767;
 
 static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_size,
-                                     uint32 expected_generation = 0)
+                                     uint32 expected_generation = 0, bool *locked = NULL)
 {
 	if (name != NULL && name_size > 0)
 		name[0] = 0;
@@ -8272,6 +8279,8 @@ static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_siz
 			break;
 		if ((int16)ReadMacInt16(pb + ns_vol_ioVDrvInfo) != drive)
 			continue;
+		if (locked)
+			*locked = (ReadMacInt16(pb + ns_vol_ioVAtrb) & 0x8080) != 0;
 		if (name != NULL && name_size > 0) {
 			unsigned len = ReadMacInt8(name_var.addr());
 			if (len > name_size - 1)
@@ -8287,7 +8296,7 @@ static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_siz
 }
 
 // PBUnmountVol on a vRefNum resolved above.  Returns the File Manager's error.
-static int16 ns_vol_unmount(int16 vrefnum)
+static int16 ns_vol_unmount(int16 vrefnum, uint32 expected_generation = 0)
 {
 	SheepVar pb_var(ns_vol_SIZEOF_HVolumeParam);
 	const uint32 pb = pb_var.addr();
@@ -8295,9 +8304,13 @@ static int16 ns_vol_unmount(int16 vrefnum)
 		WriteMacInt16(pb + i, 0);
 	WriteMacInt32(pb + ioNamePtr, 0);
 	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
+	if (expected_generation)
+		WriteMacInt16(pb + ioResult, ns_probe_pending_result);
 	M68kRegisters r;
 	r.a[0] = pb;
 	Execute68kTrap(0xa00e, &r);		// PBUnmountVol()
+	if (expected_generation && expected_generation != ns_vol_boot_generation)
+		return ns_probe_pending_result;
 	return (int16)ReadMacInt16(pb + ioResult);
 }
 
@@ -8388,20 +8401,149 @@ static void ns_vol_execute_attach(const char *path, bool read_only, NsVolumeResu
 	// VCB queue and never turns PBMountVol's return into an invented mount claim.
 }
 
-static void ns_vol_execute_detach(const char *path, NsVolumeResult *out)
+extern bool ns_os93_initial_cd_present();
+extern "C" volatile uint32_t g_ns_boot_generation;
+
+// OP_RESET can invalidate the volume mailbox even during startup. The
+// machine generation advances only on a real same-process Restart. The
+// same reset clears the [READY] latch before guest execution resumes.
+static uint32 ns_os93_desktop_generation()
 {
+	const uint32 boot = __atomic_load_n(&g_ns_boot_generation, __ATOMIC_ACQUIRE);
+	return EmulOpGuestDesktopReady() ? boot : 0;
+}
+
+// OS 9.2.2 reports drive 8 for the sole writable setup target and drive 4
+// for the CD. Verify the System resource file's actual volume via SysMap and
+// PBGetFCBInfo. A boot-device preference alone cannot prove it was used.
+static int16 ns_os93_system_drive(uint32 generation)
+{
+	const int16 system_file = (int16)ReadMacInt16(0xa58);
+	if (system_file <= 0)
+		return 0;
+	SheepVar pb_var(ns_vol_SIZEOF_HVolumeParam);
+	const uint32 pb = pb_var.addr();
+	for (unsigned i = 0; i < ns_vol_SIZEOF_HVolumeParam; i += 2)
+		WriteMacInt16(pb + i, 0);
+	WriteMacInt16(pb + ioResult, ns_probe_pending_result);
+	WriteMacInt16(pb + ioRefNum, (uint16)system_file);
+	M68kRegisters r = {};
+	r.a[0] = pb;
+	r.d[0] = 8; // PBGetFCBInfoSync
+	Execute68kTrap(0xa260, &r);
+	if (generation != ns_vol_boot_generation || ReadMacInt16(pb + ioResult) != noErr)
+		return 0;
+	const int16 system = (int16)ReadMacInt16(pb + ns_vol_ioFCBVRefNum);
+	if (!system) return 0;
+	if (system == ns_vol_vrefnum_for_drive(8, NULL, 0, generation)) return 8;
+	if (generation == ns_vol_boot_generation &&
+	    system == ns_vol_vrefnum_for_drive(4, NULL, 0, generation)) return 4;
+	return 0;
+}
+
+// Run at the same non-reentrant idle seam as detach, but before the host
+// commits the boot role or asks for any media changes. A busy companion
+// must not veto an otherwise verified hard-disk boot.
+static void ns_os93_report_system_drive()
+{
+	static const bool setup = [] {
+		const char *mode = getenv("NS_OS93_STARTUP");
+		return mode && !strcmp(mode, "installer");
+	}();
+	if (!setup) return;
+	const uint32 boot = ns_os93_desktop_generation();
+	static uint32 reported = 0;
+	if (!boot || reported == boot || !ns_vol_mount_continuation_available()) return;
+
+	// A transient File Manager failure gets a bounded retry. Never carry
+	// the result of a trap across a reset, even if the drive number matches.
+	static uint32 probing = 0;
+	static unsigned attempts = 0;
+	static uint64 retry_at = 0;
+	if (probing != boot) {
+		probing = boot;
+		attempts = 0;
+		retry_at = 0;
+	}
+	const uint64 now = ns_vol_now_ns();
+	if (now < retry_at) return;
+	const uint32 generation = ns_vol_boot_generation;
+	const int16 drive = ns_os93_system_drive(generation);
+	if (generation != ns_vol_boot_generation || boot != ns_os93_desktop_generation()) return;
+	if (!drive && ++attempts < 5) {
+		retry_at = now + 250000000ULL;
+		return;
+	}
+	reported = boot;
+	fprintf(stderr, "[OS93] System file drive=%d generation=%u\n", (int)drive, boot);
+}
+
+// The launcher requests the staged companion's detach after seeing hard-disk
+// Finder on Restart. Only that detach may also retire the original Apple CD.
+// This runs on the File Manager idle seam. A raw ATAPI swap would pull the
+// medium from a still-mounted volume and leave a stale icon or a read error.
+static void ns_os93_eject_setup_cd(uint32 generation, uint32 boot_generation)
+{
+	if (generation != ns_vol_boot_generation || !ns_vol_mount_continuation_available() ||
+	    !NsOs93SetupMedia::same_desktop(boot_generation, ns_os93_desktop_generation()) ||
+	    !ns_os93_initial_cd_present())
+		return;
+	const int16 drive = 4;
+	bool locked = false;
+	char name[32];
+	const int16 cd = ns_vol_vrefnum_for_drive(drive, name, sizeof(name), generation, &locked);
+	if (!cd || !locked || strcmp(name, "Mac OS 9.2.2") || !ns_os93_initial_cd_present()) {
+		fprintf(stderr, "[OS93] Apple CD retained: installer volume unconfirmed\n");
+		return;
+	}
+	// Refuse a busy CD before asking the driver to eject. The companion
+	// has already detached, independently of this optional cleanup.
+	const int16 err = ns_vol_unmount(cd, generation);
+	if (err != noErr || generation != ns_vol_boot_generation || !ns_os93_initial_cd_present()) {
+		fprintf(stderr, "[OS93] Apple CD eject skipped after unmount result=%d\n", (int)err);
+		return;
+	}
+	// PBEjectSync stalled inside nested Execute68kTrap on 9.2.2. Return
+	// to the guest before entering its driver, just as for PBMountVol.
+	ns_vol_pending_mount = drive;
+	ns_vol_eject_generation = boot_generation;
+}
+
+static void ns_vol_execute_detach(const char *path, uint32 boot_generation, NsVolumeResult *out)
+{
+	const uint32 generation = ns_vol_boot_generation;
 	DiskVolumeState state;
 	if (!DiskVolumeStateForPath(path, &state)) {
-		out->outcome = NS_VOL_NOT_ATTACHED;
+		// A later warm Restart can confirm the same installation again.
+		// Only the absent setup medium we already detached is idempotent.
+		out->outcome = ns_os93_media.retired(path) ? NS_VOL_ALREADY : NS_VOL_NOT_ATTACHED;
 		return;
 	}
 	ns_vol_result_from_state(state, out);
 
+	const char *setup = getenv("NS_OS93_STARTUP");
+	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
+	const bool companion = setup && !strcmp(setup, "installer") && state.read_only &&
+	                       image && image[0] && !strcmp(image, state.path);
+	// No unmount until the actual System file is on the target. An earlier
+	// request may arrive during a restart back to the Apple installer.
+	if (companion && (!ns_os93_media.can_detach(state.path, state.installed, state.drive,
+	                                           boot_generation, ns_os93_desktop_generation()) ||
+	                  ns_os93_system_drive(generation) != 8)) {
+		out->outcome = NS_VOL_BUSY;
+		return;
+	}
+
 	if (state.drive != 0) {
+		const uint32 expected = companion ? generation : 0;
 		const int16 vrefnum = ns_vol_vrefnum_for_drive(state.drive, out->volume_name,
-		                                               sizeof(out->volume_name));
+		                                               sizeof(out->volume_name), expected);
+		if (companion && generation != ns_vol_boot_generation) {
+			out->outcome = NS_VOL_BUSY;
+			return;
+		}
 		if (vrefnum != 0) {
-			const int16 err = ns_vol_unmount(vrefnum);
+			const int16 err = ns_vol_unmount(vrefnum, expected);
 			out->os_err = err;
 			if (err == ns_vol_fBsyErr) {
 				// B1 again, and for the same reason: an open file.  Detaching
@@ -8423,6 +8565,10 @@ static void ns_vol_execute_detach(const char *path, NsVolumeResult *out)
 		return;
 	}
 	out->outcome = NS_VOL_OK;
+	if (companion) {
+		ns_os93_media.retire(state.path);
+		ns_os93_eject_setup_cd(generation, boot_generation);
+	}
 }
 
 static void ns_vol_execute_window_open(const char *path, NsVolumeResult *out)
@@ -8543,6 +8689,7 @@ static void ns_vol_request(uint64 request_id, NsVolumeRequestKind kind, const ch
 	req.request_id = request_id;
 	req.enqueue_idle = ns_vol_idle_generation;
 	req.kind = kind;
+	req.boot_generation = kind == NS_VOL_REQ_DETACH ? ns_os93_desktop_generation() : 0;
 	req.read_only = read_only;
 	snprintf(req.path, sizeof(req.path), "%s", path ? path : "");
 	out->enqueue_idle = req.enqueue_idle;
@@ -8643,6 +8790,7 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 #endif
 	ns_vol_servicing = true;
 	struct Guard { ~Guard() { ns_vol_servicing = false; } } guard;
+	ns_os93_report_system_drive();
 	for (;;) {
 		// Take one request out under the lock, then run it WITHOUT holding it:
 		// the guest traps below can take arbitrarily long, and an RPC thread
@@ -8664,6 +8812,7 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 		ns_vol_slots[slot].dequeue_idle = ++ns_vol_idle_generation;
 		ns_vol_lifecycle(ns_vol_slots[slot], slot, "idle-owned");
 		const NsVolumeRequestKind kind = ns_vol_slots[slot].kind;
+		const uint32 boot_generation = ns_vol_slots[slot].boot_generation;
 		const bool read_only = ns_vol_slots[slot].read_only;
 		char path[1024];
 		snprintf(path, sizeof(path), "%s", ns_vol_slots[slot].path);
@@ -8679,12 +8828,13 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 		result.loss_boundary = "none";
 		const uint64 t0 = ns_vol_now_ns();
 		ns_vol_pending_mount = 0;
+		ns_vol_eject_generation = 0;
 		const int owner_status = ns_shared_disk_owner_status(g_shared_owner_sysv);
 		if (owner_status != NS_SHARED_OWNER_OFF && owner_status != NS_SHARED_OWNER_VERIFIED) {
 			result.outcome = NS_VOL_NOT_INSTALLED;
 		} else switch (kind) {
 			case NS_VOL_REQ_ATTACH:       ns_vol_execute_attach(path, read_only, &result); break;
-			case NS_VOL_REQ_DETACH:       ns_vol_execute_detach(path, &result); break;
+			case NS_VOL_REQ_DETACH:       ns_vol_execute_detach(path, boot_generation, &result); break;
 			case NS_VOL_REQ_WINDOW_OPEN:  ns_vol_execute_window_open(path, &result); break;
 			case NS_VOL_REQ_WINDOW_CLOSE: ns_vol_execute_window_close(path, &result); break;
 		}
@@ -9319,7 +9469,10 @@ void ns_disk_volume_mount_step(M68kRegisters *r)
 		uint8 *drive = r->a[0] && r->a[0] <= UINT32_MAX - ns_vol_SIZEOF_HVolumeParam
 			? vm_guest_buffer_host_access_ex(r->a[0] + ioVRefNum, 2,
 			    VMGB_ACCESS_WRITE, NULL, NULL, NULL) : NULL;
-		const bool ok = drive != NULL && r->a[0] == r->a[2];
+		const bool ok = drive != NULL && r->a[0] == r->a[2] &&
+			(!ns_vol_eject_generation ||
+			 (NsOs93SetupMedia::same_desktop(ns_vol_eject_generation, ns_os93_desktop_generation()) &&
+			  ns_os93_initial_cd_present()));
 		if (ok) {
 			drive[0] = (uint16)ns_vol_pending_mount >> 8;
 			drive[1] = (uint16)ns_vol_pending_mount;
@@ -9327,11 +9480,25 @@ void ns_disk_volume_mount_step(M68kRegisters *r)
 		fprintf(stderr, "[DISK-VOL] mount fill request=%llu generation=%u pc=%08x pb=%08x drive=%d copied=%d depth=1\n",
 		        (unsigned long long)request, ns_vol_boot_generation, r->pc,
 		        r->a[0], (int)ns_vol_pending_mount, (int)ok);
-		ns_vol_mount_result.os_err = ok ? 0 : (r->a[0] ? -50 : -108);
+		if (ns_vol_eject_generation) {
+			// The RPC reports the companion's detach. An optional eject
+			// failure must leave that independently measured result intact.
+			if (ok) {
+				r->pc = ROMBase + kVolumeMountStubOffset + kVolumeEjectOffset;
+				fprintf(stderr, "[OS93] Apple CD PBEject staged depth=1\n");
+			} else {
+				fprintf(stderr, "[OS93] Apple CD eject skipped before driver entry\n");
+			}
+		} else
+			ns_vol_mount_result.os_err = ok ? 0 : (r->a[0] ? -50 : -108);
 		r->d[0] = ok ? 1 : 0;
 		ns_vol_mount_phase = ok ? kVolumeMountDone : kVolumeMountFinish;
 	} else if (step == kVolumeMountDone) {
-		ns_vol_mount_result.os_err = (int16)r->d[0]; // authentic PBMountVol return
+		if (ns_vol_eject_generation)
+			fprintf(stderr, "[OS93] Apple CD eject drive=%d result=%d\n",
+			        (int)ns_vol_pending_mount, (int)(int16)r->d[0]);
+		else
+			ns_vol_mount_result.os_err = (int16)r->d[0]; // authentic PBMountVol return
 		ns_vol_mount_phase = kVolumeMountFinish;
 	} else {
 		const int slot = ns_vol_mount_slot;
@@ -9345,6 +9512,7 @@ void ns_disk_volume_mount_step(M68kRegisters *r)
 		ns_vol_complete(slot, ns_vol_mount_result);
 		ns_vol_mount_slot = -1;
 		ns_vol_pending_mount = 0;
+		ns_vol_eject_generation = 0;
 	}
 }
 
@@ -9358,12 +9526,15 @@ void ns_disk_volume_mount_reset(void)
 	if (ns_vol_mount_slot >= 0) {
 		// Restart discards the old guest heap and continuation. Wake a live
 		// caller or clean an abandoned owner; do not dispose an old-heap PB.
-		ns_vol_mount_result.outcome = NS_VOL_TIMEOUT;
-		ns_vol_mount_result.loss_boundary = "guest-restarted";
+		if (!ns_vol_eject_generation) {
+			ns_vol_mount_result.outcome = NS_VOL_TIMEOUT;
+			ns_vol_mount_result.loss_boundary = "guest-restarted";
+		}
 		ns_vol_complete(ns_vol_mount_slot, ns_vol_mount_result);
 	}
 	ns_vol_mount_slot = -1;
 	ns_vol_pending_mount = 0;
+	ns_vol_eject_generation = 0;
 	ns_vol_servicing = false;
 }
 

@@ -24,7 +24,7 @@ export type ConsolePowerDecision = "sleep" | "wake" | "restart" | "shutdown" | "
  */
 export function renderConsoleCloseDecision(
   vmName: string,
-  options?: { canRestart?: boolean },
+  options?: { canRestart?: boolean; canSuspend?: boolean },
 ): string {
   const includeRestart = Boolean(options?.canRestart);
   return `
@@ -39,9 +39,9 @@ export function renderConsoleCloseDecision(
             <button class="console-close-choice console-close-choice--primary" data-close-decision="keep-running">
               <strong>Close Window &amp; Keep Running</strong><span>Close only this display. In Mac List, select this Mac and choose Open Mac to return.</span>
             </button>
-            <button class="console-close-choice" data-close-decision="suspend">
+            ${options?.canSuspend === false ? "" : `<button class="console-close-choice" data-close-decision="suspend">
               <strong>Suspend &amp; Close</strong><span>Save this Mac's memory and disk state to a snapshot, then stop cleanly.</span>
-            </button>
+            </button>`}
             ${includeRestart ? `<button class="console-close-choice" data-close-decision="restart">
               <strong>Restart &amp; Keep Open</strong><span>Ask Mac OS to close its files and restart in place.</span>
             </button>` : ""}

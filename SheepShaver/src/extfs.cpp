@@ -1560,6 +1560,12 @@ void ExtFSInit(void)
 
 	// Find path for primary root ("false" disables the primary root cleanly).
 	*RootPath = 0;
+	// A Shared Folder presents as another writable volume even for a
+	// read-only root. The CD installer must see one unambiguous target.
+	// Keep the stored roots intact for the next normal launch.
+	const char *setup = getenv("NS_OS93_STARTUP");
+	if (setup && strcmp(setup, "installer") == 0)
+		return;
 	const char *path = PrefsFindString("extfs");
 	if (path != NULL && *path && strcmp(path, "false") != 0) {
 		std::string canon;

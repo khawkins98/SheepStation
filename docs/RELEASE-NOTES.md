@@ -16,6 +16,18 @@ Before replacing the app, shut down your guests, quit SheepStation and back up y
 Keep your existing library in place. If SheepStation reports that storage is busy at startup,
 wait for disk activity to finish and try again. If it persists, use **Help → Create Bug Report**.
 
+## In development for Beta 2
+
+In the [Beta 2 assistant](https://github.com/khawkins98/SheepStation/issues/409), **New Mac…**
+asks about your disk first. Click **Continue** to choose OS 9.3, Faithful or Legacy.
+Both OS 9.3 options use your universal Apple Mac OS 9.2.2 CD and the included companion in
+one session. Both discs eject automatically once Finder starts from the hard disk.
+Faithful can start a copy of an existing 9.2.2 disk without a CD.
+
+The [two-disc setup guide](../SheepStation/README.md#os-93-setup-in-development-for-beta-2)
+covers backups, restart and verification after shutdown. The companion installs OS 9.3 Beta 1.
+The downloadable RC5 release below still uses the earlier Library upgrade.
+
 ## What's new in v1.0.0-rc.5
 
 RC5 is a manual download. In-app update downloads remain disabled for this

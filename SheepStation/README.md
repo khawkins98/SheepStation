@@ -95,15 +95,77 @@ verifies (SHA-256), or removes the optional Debian 13 ARM64 Linux runtime bundle
 
 ## Create your first VM
 
-SheepStation targets **Mac OS 9.2.2**. Choose **New Mac…**; **Select a Setup Method** defaults
-to **Mac OS 9.2.2 (recommended)** with **Install Mac OS onto a new Mac** and **Use an existing Mac
-OS system disk**. Older releases live in the collapsed **Advanced: older Mac OS releases (less
-tested)** disclosure; they are less tested, so your mileage may vary:
+### OS 9.3 setup in development for Beta 2
 
-| I want to run | Choose | What you provide |
-|---|---|---|
-| **Mac OS 9.2.2 or its installer (recommended)** | **Install Mac OS onto a new Mac** or **Use an existing Mac OS system disk** under **Mac OS 9.2.2 (recommended)** (NewWorld) | Universal 9.2.2 installer ISO for a fresh install, or a writable ATA/APM system disk to import into a managed copy |
-| System 7.5 through Mac OS 9.0.4 (softly deprecated, less tested) | **Advanced: older Mac OS releases (less tested) → System 7.5 to Mac OS 9.0.4** (OldWorld) | A compatible Power Macintosh ROM, plus a new or existing writable disk; an install CD is optional |
+The in-tree setup flow for [#409](https://github.com/khawkins98/SheepStation/issues/409)
+targets a future Beta 2 release. The guest payload is still named **OS 9.3 Beta 1**.
+The downloadable **v1.0.0-rc.5** uses the earlier Library upgrade wizard after a
+successful 9.2.2 hard-disk boot and shutdown. It does not include this two-disc setup flow.
+
+Before updating an existing disk, back it up yourself if you want to return to 9.2.2.
+This one-way install has no uninstall option or automatic restore point. The confirmation
+names the target Mac and lets you cancel before changes. To return to 9.2.2 later, restore
+your own backup.
+
+Open **New Mac…**. On **How would you like to create your Mac?**, choose the disk type and
+click **Continue**. The second page offers OS 9.3 by default.
+
+| First page | Second page | To set up OS 9.3 | For Mac OS 9.2.2 alone |
+|---|---|---|---|
+| **Install Mac OS on a new Mac** (default) | **What would you like to install?** | **SheepStation OS 9.3 (Recommended)** | **Classic Mac OS 9.2.2 (Faithful)** |
+| **Use an existing Mac OS system disk** | **How would you like to use your disk?** | **Upgrade a copy to SheepStation OS 9.3** | **Keep Mac OS 9.2.2 (Faithful)** |
+
+Both paths also offer **Older Mac OS versions (Legacy)**. For these systems, read the
+[Old World disk precautions](#mac-os-922-and-older-systems) before you continue.
+
+For OS 9.3, click **Continue** and supply your universal Apple Mac OS 9.2.2 CD image.
+For an existing disk, select the [system disk image](#import-an-existing-mac-os-922-system-disk)
+as well. SheepStation upgrades a copy and leaves the original untouched. Name your Mac.
+On **Review Your Mac**, the OS 9.3 choice appears as **SheepStation OS 9.3 (Enhanced)**.
+
+To update an eligible **Enhanced** Mac already in the Library, shut it down and click
+**Choose CD & Set Up…**. Supply the same universal CD. This updates the Mac's own 9.2.2 disk
+in place.
+
+Use a clean Mac OS Extended (HFS+) target. Keep **256 MB** memory, the automatic **v02.28 ROM**,
+**Remember PRAM settings** on and **Apple OpenGL**. Shared Folders and Work Disks stay
+disconnected during setup and keep their saved settings for normal boots.
+
+1. Click **Create & Start** for a new Mac or **Prepare & Start** in the Library confirmation.
+   The Mac starts from the universal Apple CD with the read-only **SheepStation 9.3** companion
+   alongside it. The CD supplies the running System Folder while the hard disk is updated.
+2. For a fresh disk, run **Mac OS Install** and choose **Quit** when it finishes.
+   For an existing 9.2.2 disk, skip Apple's installer.
+3. Open **Install SheepStation OS 9.3** on the companion. Confirm the hard disk and options,
+   then choose **Install** and **Restart**. Keep both discs attached through Restart.
+4. Once Finder starts from the hard disk, SheepStation ejects both discs automatically.
+   If the Apple CD stays on the desktop, close any files on it and eject it in Finder.
+   Apple's Setup Assistant can still appear on a new Mac.
+5. Shut down normally. The Library verifies the installed additions before showing OS 9.3.
+   Mac OS itself continues to report its 9.2.2 base version. An incomplete install is not success.
+
+After an early restart or interrupted setup, shut down the Mac and use the Library's
+**Continue Setup** or **Retry with CD…** action with the same universal CD. During CD setup,
+both discs are reattached. If the companion reports a conflict, preserve your files and resolve
+it before retrying. Keep your backup until installation has been verified. To save a
+session or suspend a Mac with an unfinished installation, first finish setup in
+Enhanced mode or restore a disk backup from before setup.
+
+**Guest Tools** remain a separate optional installation. The
+[guest installer notes](../docs/dev/OS93-GUEST-INSTALLER.md) retain the earlier proof of
+concept and its measured limits.
+
+### Mac OS 9.2.2 and older systems
+
+In the Beta 2 assistant, either **Faithful** option skips the OS 9.3 prompts, companion and
+upgrade. A [fresh install](#install-mac-os-922-on-a-new-disk) needs the Apple CD.
+[Importing a 9.2.2 disk](#import-an-existing-mac-os-922-system-disk) with **Keep Mac OS 9.2.2
+(Faithful)** starts from a verified copy without a CD.
+
+In downloadable **v1.0.0-rc.5**, **Select a Setup Method** puts the OS and disk choices on
+one page. Choose **Classic Mac OS 9.2.2 (Faithful / RC4 experience)** for 9.2.2 alone.
+For OS 9.3, keep **SheepStation OS 9.3 (Recommended)**, start Mac OS 9.2.2 from its hard
+disk to Finder, shut down normally and choose **Install OS 9.3 Beta 1 Upgrade…** in the Library.
 
 Default 9.2.2 settings: **SheepStation Display** graphics (**Mac Settings → Display**; 2D
 QuickDraw acceleration on, optional **Hosted OpenGL Preview** via Guest Tools, and deprecated
@@ -130,17 +192,20 @@ Mac generation (New World vs Old World, shown in **Mac Settings → Mac Name**) 
 because it sets the ROM, media ownership, and launch path; create a separate Mac for the other
 generation.
 
-- **OldWorld:** expand **Advanced: older Mac OS releases (less tested)** → **System 7.5 to Mac OS
-  9.0.4**, complete **Select a Setup Method → Macintosh ROM File → Choose a Disk Image → Select a
-  Mac Name → Review Your Mac**, and click **Create & Start**. The disk remains directly writable
-  with ordinary SheepShaver semantics. For Mac OS 8.6, use a copy of your existing startup disk
+- For **System 7.5 through Mac OS 9.0.4** (Old World, less tested), choose **Older Mac OS
+  versions (Legacy)** on the second page in Beta 2. Supply a compatible Power Macintosh ROM on
+  **Macintosh ROM File**. On **Choose a Disk Image**, a new disk requires an install CD.
+  With an existing disk, Mac OS writes directly to the image you select. Back it up first.
+  Use **Change…** to revisit the disk choice. In RC5 choose **Older Classic Mac OS 8.6 / 9.0
+  (Legacy / Advanced)** and pick the disk type after choosing the ROM.
+  For Mac OS 8.6, use a copy of your existing startup disk
   and choose **Mac OS 8.6** under **Target Mac OS Version** on **Select a Mac Name**. Check the
-  preset on **Review Your Mac**. In Finder, open **Apple menu → About This Computer** to confirm
-  which system actually started.
-- **NewWorld:** pick universal Mac OS 9.2.2 media on **Choose Your Mac OS Installer** (validated
-  with its embedded ROM; no separate ROM file needed). **Advanced: use a different ROM (optional)**
-  allows a manual override, but only Mac OS 9.2.2/v02.28 with Follow Mac OS Virtual Memory is the
-  supported product path; other admitted ROMs do not establish supported OS/VM pairings.
+  preset on **Review Your Mac** and click **Create & Start**. In Finder, open **Apple menu →
+  About This Computer** to confirm which system actually started.
+- For a **New World** installation, SheepStation reads the ROM from the Mac OS 9.2.2
+  installer. The supported pairing uses universal 9.2.2, its own v02.28 ROM and Follow Mac OS
+  Virtual Memory. The optional ROM override is for other, less tested pairings. Leave it off
+  for OS 9.3 setup.
 
 ### Existing NewWorld VMs
 
@@ -153,8 +218,11 @@ was already selected. Raw `sheep boot` CLI `newworld-native-product-v0228` defau
 
 ### Import an existing Mac OS 9.2.2 system disk
 
-1. Under **Select a Setup Method**, pick **Use an existing Mac OS system disk**, then choose the
-   image on **Choose an Existing System Disk** (**Import Existing System Disk**).
+1. Choose **New Mac… → Use an existing Mac OS system disk**. In Beta 2, click **Continue**,
+   then **Keep Mac OS 9.2.2 (Faithful)** to start without a CD or **Upgrade a copy to
+   SheepStation OS 9.3** to [run the companion](#os-93-setup-in-development-for-beta-2).
+   On **Choose an Existing System Disk**, select the disk image. The Beta 2 upgrade also
+   asks for the universal Mac OS 9.2.2 CD image.
 2. SheepStation accepts only writable ATA/APM images with `Apple_Driver_ATA` and a bootable
    `Apple_HFS` partition (optical images, bare HFS volumes, locked installer masters, and malformed
    maps are refused).
@@ -164,12 +232,19 @@ was already selected. Raw `sheep boot` CLI `newworld-native-product-v0228` defau
 4. SheepStation hashes the source, stages/validates `system.dsk` inside the new `.sheepvm`,
    re-verifies the source, and publishes the manifest. The source file stays outside the VM and is
    never attached.
-5. Start the Mac. Import stays provisional until the managed copy reports Mac OS 9.2.2 at a settled
-   Finder desktop; Guest Restart, backup, restore, and writes use only the managed copy.
+5. Start the Mac. For Beta 2 OS 9.3 setup, boot from the Apple CD and skip Apple's installer.
+   Import stays provisional until Mac OS 9.2.2 reaches Finder on the managed copy. Guest
+   Restart, backup, restore and writes use only that copy.
 
 ### Install Mac OS 9.2.2 on a new disk
 
-1. Select the universal Mac OS 9.2.2 installer image in **Choose Your Mac OS Installer**.
+Follow these steps for downloadable RC5 or a Beta 2 **Faithful** install. For Beta 2 OS 9.3,
+follow the [two-disc instructions](#os-93-setup-in-development-for-beta-2) instead.
+
+1. Open **New Mac…**. In RC5 choose **Install Mac OS onto a new Mac**. In Beta 2 choose
+   **Install Mac OS on a new Mac**, click **Continue** and select **Classic Mac OS 9.2.2
+   (Faithful)**. Select your universal Mac OS 9.2.2 installer image on **Choose Your Mac OS
+   Installer**.
 2. Pick **Disk size** (2–32 GiB, default 4 GiB; sparse file). SheepStation checks host free space
    before creating the VM, then attaches the ISO as read-only native optical media.
 3. If prompted, initialize the disk in **Utilities → Drive Setup**, run **Install Mac OS**, and
@@ -550,9 +625,11 @@ no Apple ROM bytes are included in the app or repository.
   desktop, with a macOS menu-bar item and **Exit Seamless** Library button to switch back), and
   **Enter Full Screen**; its toolbar mirrors **Power**, **Devices**, **Lock** (Lock Resolution),
   **Display**, **Seamless**, **Mute**, **Pointer**, **CPU**, and **Library**.
-- **New Mac & Mac Settings windows:** **New Mac** opens the Setup Assistant (Setup Method, installer/existing disk, Mac Name/memory/PRAM, UnClassic when installed on 9.2.2, Review Your Mac; Old World adds the
-  ROM page; Cancel/Close confirm before discarding and refuse to interrupt creation). **Mac
-  Settings…** opens a separate window for that Mac without moving or covering its display. Left-hand
+- **New Mac** opens the Setup Assistant. In Beta 2 you choose a disk type, an OS and your
+  media, then name and review your Mac. Old World adds a ROM page. UnClassic appears on
+  eligible 9.2.2 installs when the runtime is present. After the first page, cancelling asks
+  before discarding your choices. You cannot interrupt creation. **Mac Settings…** opens a
+  separate window for that Mac without moving or covering its display. Left-hand
   Setting/Value rows mirror device menus and keep a stable inventory while running (locked controls
   explain why shutdown is required; **?** buttons open contextual help; Display and Advanced use
   flat aligned groups, with disclosures only for actual optional controls): **Mac Name**, **Mac
@@ -599,8 +676,8 @@ no Apple ROM bytes are included in the app or repository.
   JIT cache/expert settings, **Inspector** ([panels](DEVELOPMENT.md#feature-internals)), and **Host
   Runs…** (live emulators + recent slot runs with `DSErrCode [$AF0]`, matching `sheep runs --json`).
   These cannot fix an unbootable Mac.
-  *Old World / New World* appear only with context (in the Advanced fold and **Mac Settings → Mac
-  Name**); Macs that have reported an OS version show that instead. The host UI uses system
+  **Mac Settings → Mac Name** shows the Mac generation (Old World or New World).
+  Macs that have reported an OS version show that instead. The host UI uses system
   typography, light/dark appearance, line icons, and native title bars.
 
 ### Back up and restore

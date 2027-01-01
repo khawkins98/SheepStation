@@ -514,4 +514,8 @@ describe("Guest Tools surfaces", () => {
       certInstalled: true,
     }), false)).toBe(false);
   });
+  it("does not auto-prompt during setup after target confirmation", () => {
+    expect(shouldPromptGuestTools(mac({ os93_setup: "checking", newworld_boot_role: "installed" }), true, status(), false)).toBe(false);
+  });
+
 });

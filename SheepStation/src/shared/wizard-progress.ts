@@ -1,9 +1,8 @@
 /**
  * The New Mac wizard's default and its "is there anything to lose?" test (#2530).
  *
- * Mac OS 9.2.2 is the one supported product path (#2503), so the wizard opens with it already
- * chosen and runs its support check at once: a newcomer can press Next without first clicking the
- * only recommended card. Old World stays in the Advanced fold, unchanged.
+ * Check support for the default Mac while the user chooses a new or existing disk.
+ * Only the subsequent OS choice requires that support check to have succeeded.
  */
 
 /** The target and capability the wizard preselects when it opens. */
