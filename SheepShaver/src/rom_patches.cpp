@@ -8139,6 +8139,8 @@ void ns_extfs_disk_unit62_tick(bool extfs_mounted)
 enum {
 	ns_vol_fBsyErr = -47,		// "File is busy" - B1
 	ns_vol_ioVolIndex = 28,		// HVolumeParam.ioVolIndex (i16)
+	ns_vol_ioVAtrb = 38,		// HVolumeParam.ioVAtrb
+	ns_vol_ioFCBVRefNum = 52,	// FCBPBRec.ioFCBVRefNum
 	ns_vol_ioVDrvInfo = 66,		// HVolumeParam.ioVDrvInfo (u16, drive number)
 	ns_vol_SIZEOF_HVolumeParam = 122
 };
@@ -8241,11 +8243,11 @@ static uint64 ns_vol_now_ns(void)
 // ioVolIndex = 1..N and comparing ioVDrvInfo can only ever answer for a volume
 // that really is on our drive.  Returns 0 - never a guess - when none is.
 // Positive synchronous PB result sentinel: unchanged means no measured receipt,
-// never noErr. Only diagnostic callers opt in; product resolver callers do not.
+// never noErr. The setup CD check and diagnostic probes opt in.
 static const int16 ns_probe_pending_result = 32767;
 
 static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_size,
-                                     uint32 expected_generation = 0)
+                                     uint32 expected_generation = 0, bool *locked = NULL)
 {
 	if (name != NULL && name_size > 0)
 		name[0] = 0;
@@ -8272,6 +8274,8 @@ static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_siz
 			break;
 		if ((int16)ReadMacInt16(pb + ns_vol_ioVDrvInfo) != drive)
 			continue;
+		if (locked)
+			*locked = (ReadMacInt16(pb + ns_vol_ioVAtrb) & 0x8080) != 0;
 		if (name != NULL && name_size > 0) {
 			unsigned len = ReadMacInt8(name_var.addr());
 			if (len > name_size - 1)
@@ -8287,7 +8291,7 @@ static int16 ns_vol_vrefnum_for_drive(int16 drive, char *name, unsigned name_siz
 }
 
 // PBUnmountVol on a vRefNum resolved above.  Returns the File Manager's error.
-static int16 ns_vol_unmount(int16 vrefnum)
+static int16 ns_vol_unmount(int16 vrefnum, uint32 expected_generation = 0)
 {
 	SheepVar pb_var(ns_vol_SIZEOF_HVolumeParam);
 	const uint32 pb = pb_var.addr();
@@ -8295,9 +8299,13 @@ static int16 ns_vol_unmount(int16 vrefnum)
 		WriteMacInt16(pb + i, 0);
 	WriteMacInt32(pb + ioNamePtr, 0);
 	WriteMacInt16(pb + ioVRefNum, (uint16)vrefnum);
+	if (expected_generation)
+		WriteMacInt16(pb + ioResult, ns_probe_pending_result);
 	M68kRegisters r;
 	r.a[0] = pb;
 	Execute68kTrap(0xa00e, &r);		// PBUnmountVol()
+	if (expected_generation && expected_generation != ns_vol_boot_generation)
+		return ns_probe_pending_result;
 	return (int16)ReadMacInt16(pb + ioResult);
 }
 
@@ -8388,8 +8396,80 @@ static void ns_vol_execute_attach(const char *path, bool read_only, NsVolumeResu
 	// VCB queue and never turns PBMountVol's return into an invented mount claim.
 }
 
+extern bool ns_os93_initial_cd_present();
+
+// OS 9.2.2 reports drive 8 for the sole writable setup target and drive 4
+// for the CD. Verify the System resource file's actual volume via SysMap and
+// PBGetFCBInfo. A boot-device preference alone cannot prove it was used.
+static bool ns_os93_booted_target(uint32 generation)
+{
+	const int16 system_file = (int16)ReadMacInt16(0xa58);
+	if (system_file <= 0)
+		return false;
+	SheepVar pb_var(ns_vol_SIZEOF_HVolumeParam);
+	const uint32 pb = pb_var.addr();
+	for (unsigned i = 0; i < ns_vol_SIZEOF_HVolumeParam; i += 2)
+		WriteMacInt16(pb + i, 0);
+	WriteMacInt16(pb + ioResult, ns_probe_pending_result);
+	WriteMacInt16(pb + ioRefNum, (uint16)system_file);
+	M68kRegisters r = {};
+	r.a[0] = pb;
+	r.d[0] = 8; // PBGetFCBInfoSync
+	Execute68kTrap(0xa260, &r);
+	if (generation != ns_vol_boot_generation || ReadMacInt16(pb + ioResult) != noErr)
+		return false;
+	const int16 system = (int16)ReadMacInt16(pb + ns_vol_ioFCBVRefNum);
+	return system != 0 && system == ns_vol_vrefnum_for_drive(8, NULL, 0, generation);
+}
+
+// The launcher requests the staged companion's detach after seeing hard-disk
+// Finder on Restart. Only that detach may also retire the original Apple CD.
+// This runs on the File Manager idle seam. A raw ATAPI swap would pull the
+// medium from a still-mounted volume and leave a stale icon or a read error.
+static void ns_os93_eject_setup_cd(const DiskVolumeState &disc, uint32 generation)
+{
+	const char *setup = getenv("NS_OS93_STARTUP");
+	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
+	if (!setup || strcmp(setup, "installer") || !disc.read_only || !image ||
+	    !image[0] || strcmp(image, disc.path) || generation == 1 ||
+	    generation != ns_vol_boot_generation || !ns_os93_initial_cd_present())
+		return;
+	if (!ns_os93_booted_target(generation)) {
+		fprintf(stderr, "[OS93] Apple CD retained: startup disk unconfirmed\n");
+		return;
+	}
+	const int16 drive = 4;
+	bool locked = false;
+	char name[32];
+	const int16 cd = ns_vol_vrefnum_for_drive(drive, name, sizeof(name), generation, &locked);
+	if (!cd || !locked || strcmp(name, "Mac OS 9.2.2") || !ns_os93_initial_cd_present()) {
+		fprintf(stderr, "[OS93] Apple CD retained: installer volume unconfirmed\n");
+		return;
+	}
+	// Refuse a busy CD before asking the driver to eject. The companion
+	// has already detached, independently of this optional cleanup.
+	const int16 err = ns_vol_unmount(cd, generation);
+	if (err != noErr || generation != ns_vol_boot_generation || !ns_os93_initial_cd_present()) {
+		fprintf(stderr, "[OS93] Apple CD eject skipped after unmount result=%d\n", (int)err);
+		return;
+	}
+	SheepVar pb_var(SIZEOF_IOParam);
+	const uint32 pb = pb_var.addr();
+	for (unsigned i = 0; i < SIZEOF_IOParam; i += 2)
+		WriteMacInt16(pb + i, 0);
+	WriteMacInt16(pb + ioVRefNum, drive);
+	WriteMacInt16(pb + ioResult, ns_probe_pending_result);
+	M68kRegisters r = {};
+	r.a[0] = pb;
+	Execute68kTrap(0xa017, &r); // PBEjectSync by drive after successful unmount
+	if (generation == ns_vol_boot_generation)
+		fprintf(stderr, "[OS93] Apple CD eject drive=%d result=%d\n",
+		        (int)drive, (int)(int16)ReadMacInt16(pb + ioResult));
+}
+
 static void ns_vol_execute_detach(const char *path, NsVolumeResult *out)
 {
+	const uint32 generation = ns_vol_boot_generation;
 	DiskVolumeState state;
 	if (!DiskVolumeStateForPath(path, &state)) {
 		out->outcome = NS_VOL_NOT_ATTACHED;
@@ -8423,6 +8503,7 @@ static void ns_vol_execute_detach(const char *path, NsVolumeResult *out)
 		return;
 	}
 	out->outcome = NS_VOL_OK;
+	ns_os93_eject_setup_cd(state, generation);
 }
 
 static void ns_vol_execute_window_open(const char *path, NsVolumeResult *out)

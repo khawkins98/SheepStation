@@ -1697,6 +1697,17 @@ NewWorldBackendInfo NewWorldMachine::SharedAtapiBackendInfo() const
 	return info;
 }
 
+bool NewWorldMachine::InitialSharedCdPresent(const char *path) const
+{
+	// A Restart rebuilds the device's media_generation. The backend generation
+	// survives it and advances even on reinsertion of the same pathname.
+	return path && path[0] && shared_atapi_backend_open_ &&
+	       storage_backend_generations_[2] == 1 && !shared_atapi_backend_.writable &&
+	       storage_config_.shared_atapi_slave && !storage_config_.shared_atapi_zip &&
+	       ata_.atapi_present && ata_.atapi.present &&
+	       strcmp(path, shared_atapi_backend_path_) == 0;
+}
+
 NewWorldBackendInfo NewWorldMachine::StandaloneAtapiBackendInfo() const
 {
 	NewWorldBackendInfo info = {
