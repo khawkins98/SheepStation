@@ -907,9 +907,13 @@ explicit consent.
   last until the Mac stops are listed there too. Revoking one permission stops any work using it.
 - **Turning automation on while a Mac is running:** Screenshots, input and most other host-side
   tools work immediately. **SheepStation Agent** actions, the process list (`process_list`) and
-  foreground window details (`ui_snapshot`, `wait_for` and `verify`) need settings that are applied when the Mac starts. Choose
+  foreground window details (`ui_snapshot`, foreground `wait_for` conditions and `verify`) need settings that are applied when the Mac starts. Choose
   **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
   process keeps running.
+- **Checking a redraw** takes both **Observe UI structure** and **Share screen content**.
+  A client can call `wait_for` with `condition: "frame_stable"` to compare three samples of the
+  screen or a rectangle, then use `capture_frame` to check what appeared. If the client already
+  saw a blank window, it can pass that capture's `signature` as `since` to require a change.
 - **Reading files and script dictionaries:** `agent_read` lists folders and reads files on the Mac's own disks, with both forks,
   type and creator. `agent_get_script_dictionary` decodes an application's static AppleScript dictionary (`aete` and `scsz` resources) from its resource fork without launching the app, noting when dynamic terminology (`0x8000`) is declared. Both need **SheepStation Agent** from Guest Tools 17 or later and never change anything; they
   refuse the `Unix` disk, file servers and disks that are not HFS or HFS Plus.

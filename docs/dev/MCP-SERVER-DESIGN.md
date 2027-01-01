@@ -96,7 +96,7 @@ Every paired client starts with **zero** capabilities granted for any Mac. Conse
 | Capability ID | User-facing name | What it covers | Risk note |
 |---|---|---|---|
 | `observe_ui` | **Observe UI structure** | Window titles/bounds, menu bar items, dialog text/items, foreground app, process list, volumes, ExtFS share names, sleep/snapshot status. | **Separated from screen content (Q2).** Text in window titles or dialog boxes may still contain document names or status text. |
-| `share_screen` | **Share screen content** | Full console framebuffer capture or part of it (`capture_frame`). | Pixels can contain open user documents, images, email, or passwords shown on screen. |
+| `share_screen` | **Share screen content** | Capture the whole display or a rectangle with `capture_frame`, or compare the pixels locally with `wait_for` and `frame_stable`. | Pixels can contain open user documents, images, email, or passwords shown on screen. |
 | `control_input` | **Control keyboard and mouse** | Pointer moves, clicks, converged clicks, held-menu selection, key presses, typed text. | Can interact with any open classic Mac application or Finder window. |
 | `agent_verbs` | **Run Guest Agent actions** | `open`, `quit`, `activate`, `list Finder windows` (requires `"Allow automation (MCP)"` + Guest Agent installed). | Sends Apple Events to launch/quit apps or inspect Finder windows. |
 | `read_files` | **Read files in Mac OS 9** | `agent_read` (list folders and read files) and `agent_get_script_dictionary` (decode static `'aete'`/`'scsz'` script dictionaries) on every local HFS and HFS Plus disk, System Folder included (needs the same as `agent_verbs`). | **Session only:** there is no Always Allow, and the backend refuses it too. The prompt warns about mail and saved passwords. `agent_verbs` does not include it. |
@@ -140,7 +140,7 @@ Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "
 |---|---|---|---|---|---|
 | `list_macs` | `{}` | Host-observed read-only | *(none: only lists VMs with MCP enabled & running/available, no host paths)* | No | App library metadata (sanitized: `vm_id`, `name`, `state`, `mcp_enabled`) |
 | `ui_snapshot` | `{ vm_id, mode?: "plain" \| "foreground", scope?: "all" \| "front_window" }` | `plain`: Host-observed read-only; `foreground`: Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17), returning `tier` label (`host-observed` or `host-initiated-query`). `scope: "front_window"` keeps the front window with its controls, and the menu names without items. `plain` reads memory whenever it is asked, so it can catch a background process: `frontApp` says which one it shows. `cmdKeyAmbiguous: true` is added to menu items that share a `cmdKey`; the snapshot cannot show Shift, Option or Control |
-| `wait_for` | `{ vm_id, condition, window_title?, menu_title?, item_title?, submenu_item_title?, title?, timeout_ms? }` | Host-initiated guest query | `observe_ui` | No | repeated foreground `UI_SNAPSHOT` (17) + `driver::observe`; returns `met`, `elapsed_ms`, `samples` and `unreadable_samples`, never UI text. See [waits and verified gestures](#waits-and-verified-gestures) |
+| `wait_for` | `{ vm_id, condition, window_title?, menu_title?, item_title?, submenu_item_title?, title?, x?, y?, width?, height?, since?, timeout_ms? }` | Host-initiated guest query for UI conditions, host-observed read-only for `frame_stable` | `observe_ui`, plus `share_screen` for `frame_stable` | No | Samples foreground UI or compares frames. Returns `met`, `elapsed_ms`, `samples` and `unreadable_samples`, without UI text, pixels or signatures. See [waits and verified gestures](#waits-and-verified-gestures) |
 | `process_list` | `{ vm_id }` | Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17) with `processes:"census-v1"` (`#157` B) |
 | `get_vm_status` | `{ vm_id, include?: ["volumes" \| "shared_folders" \| "guest_agent"] }` | Host-observed read-only | `observe_ui` | No | `GET_VM_SLEEP` (61), `GET_SNAPSHOT_STATUS` (66), `GET_WINDOW_FRAME` (51), `GET_SEAMLESS` (68); `include` adds `VOLUME_LIST` (37) as `volumes` and `EXTFS_LIST_ROOTS` (71) as `shared_folders` (host paths stripped), and `GUEST_AGENT_REQUEST` (75) `agent_info` as `guest_agent`: `state` is `not-armed`, `absent`, `outdated` or `current`, and `outdated` and `absent` come with a `message`. For `absent` it is the engine's own text, the same that a request gets: a lost agent's says how to start it again. That part is `guest-cooperative`. If one of those fails, the call fails |
 | `capture_frame` | `{ vm_id, x?, y?, width?, height?, max_width?, since? }` | Host-observed read-only | `share_screen` | No | `RPC_METHOD_CONSOLE_FRAME` (46) + `console_frame::capture_frame_to_png`, cropped to the validated guest rectangle if one is given (`#156` Step 2 contract). A rectangle needs all four values; naming only some is an error. See [scaled and unchanged captures](#scaled-and-unchanged-captures) |
@@ -225,21 +225,33 @@ These still go by the first snapshot:
 
 `driver::observe` decides what the snapshots mean, and `waits` in `ui-lookup-contract-v1` holds its window rules to those of `uidump.py`. `mcp/waits.rs` takes the snapshots.
 
-**`wait_for`** takes one `condition`:
+**`wait_for`** takes one `condition`. All conditions require **Observe UI structure**.
 
-| Condition | Names | Met when |
+| Condition | Parameters | Met when |
 |---|---|---|
 | `window_present` | `window_title` | a visible window has that title |
 | `window_absent` | `window_title` | no visible window has that title in two consecutive good samples |
 | `menu_ready` | `menu_title`, `item_title`, `submenu_item_title?` | the item is there and marked enabled, see [stale menu marks](#stale-menu-marks) |
 | `control_actionable` | `title`, `window_title?` | `click_control` would accept the control |
+| `frame_stable` | optional `x`, `y`, `width`, `height` as a group, optional `since` | three consecutive fresh captures of the same area have identical pixels and differ from `since` if supplied |
+
+**Visual waits** also require **Share screen content**. They use the same per-Mac lease and indicator as `capture_frame`. No permission to send input is needed.
+
+- Omit the rectangle for the full display. To exclude a blinking caret or a clock, supply all four coordinates in guest pixels. The server reads the guest screen size for this conversion. If the guest is busy, the sample counts as unreadable and the three-frame count starts over. A stale session, a resize during the wait or a repeated frame sequence ends the call with an error.
+- Use `since` only when a change is expected. Pass a `capture_frame` signature from the same rectangle and screen size, or the `follow_up.signature` of a full-screen screenshot for a full-screen wait. Signatures cover the original pixels even if the image was scaled. A return to that baseline resets the count.
+- The server leaves at least 250 ms between captures. This measures equality at the sampling times. A blank window can stay blank and an animation can change between samples. Inspect a subsequent capture to confirm the content you need.
+
+**Foreground UI waits** use the following rules.
 
 - **Scope.** Only the front application's windows are listed. A window also counts as absent once another application is in front.
 - **Good samples.** A sample must be `QUALIFIED` as the front application's, have a nonce different from the last one and guest ticks that did not go back. Anything else counts in `unreadable_samples` and restarts the absence count. So does an empty window list, as in the Python driver, so closing the only window of an application that then lists none is never reported as absent.
-- **Time.** `timeout_ms` is 10000 by default and at most 30000. Samples are 250 ms apart, with the last one just before the deadline. A snapshot that returns after the deadline is not used. Running out of time is a normal reply with `met: false`. 0 means one check, which for `window_absent` takes a second sample if the first shows no window. A slow last snapshot can take the call about 5 s past its timeout.
-- **Interruptions.** Before and after each sample it checks the connection, token, grant, manual pause and session, and ends with the usual error. A snapshot already under way is not cut short. The user's own mouse and keyboard do not end a wait.
-- **Other work.** A wait runs inline on its connection, which answers nothing else until it ends. It takes no control lease, and other connections carry on. A client that wants to act meanwhile needs a second connection.
 - **Foreground snapshots are required.** On a Mac started before automation was allowed, it fails with `foreground-unqualified`. A plain snapshot can show a background process, which would look like a window that closed.
+
+**Timing and interruptions** apply to every wait.
+
+- **Time.** `timeout_ms` defaults to 10000 and accepts 0 through 30000. A positive timeout returns `met: false` if there is no match in time. A sample finishing after the deadline cannot establish a match. An in-progress request may finish several seconds later. Zero requests one check, including any confirmation samples. That takes up to two snapshots for `window_absent` or three captures for `frame_stable` and stops on the first mismatch.
+- **Interruptions.** Before and after each sample it checks the connection, token, grant, manual pause and session, and ends with the usual error. A snapshot already under way is not cut short. The user's own mouse and keyboard do not end a wait.
+- **Other work.** A wait runs inline on its connection, which answers nothing else until it ends. Other connections carry on. Foreground UI waits take no control lease. A visual wait can return `control-busy` if another client holds the Mac.
 
 **`verify: true`** on `held_menu_select`, `select_popup` and `click_control` asks for `control_input` and then `observe_ui` before any input. If either is refused, or `observe_ui` is withdrawn before the press, nothing is pressed. After the gesture it compares snapshots for up to 3 s with the one taken before the press:
 
@@ -263,12 +275,20 @@ Menu items and push buttons are always `unknown`: windows also open and close by
 
 **A window can appear before it finishes drawing.** In an exploratory session on a private 9.2.2-based disk with `mcp_guest.py` (v02.28, guest-controlled VM), choosing Apple > About This Computer with `verify: true` and `then: "screenshot"` returned `gesture: "sent"`, `effect: "unknown"`, `evidence: "front-window-changed"` and `follow_up.ok: true`. The window had a title and a blank interior. The next capture showed the artwork and version.
 
-Send the command once. Use `wait_for` with `window_present` if you still need to confirm the title. To check the artwork, call `capture_frame` for the same full frame with `since` set to the follow-up signature. Inspect the returned image for the content you need. Even a blinking caret can change the signature.
+Send the command once. Use `window_present` if you still need to confirm the title. If you saw a blank window, pass its screenshot signature as `since` to `frame_stable`. If it may have already finished drawing, omit `since`. For example, with a private test Mac running in `mcp_guest.py`, use the following calls to check the artwork area on a 640 by 480 display.
+
+```sh
+python3 SheepStation/tools/mcp_guest.py call wait_for condition=frame_stable x=110 y=55 width=390 height=80
+python3 SheepStation/tools/mcp_guest.py call capture_frame
+```
+
+Check `met` and inspect the captured artwork and version. A timeout or `effect: "unknown"` alone is no reason to repeat a command.
 
 **After typing**, `chars_sent` counts characters whose last key-down was sent. Check the destination before retrying interrupted input. For example, the [live MCP test](../../SheepShaver/e2e/run_mcp_live_922.py) checks the filename in SimpleText's Save dialog and reads the saved text from the disk after shutdown.
 
 ### Scaled and unchanged captures
 
+- **Cropped captures** need the guest screen size to map the rectangle. If it is unavailable, retry the capture later. A full-screen capture still works without it.
 - **`signature`** is in every capture reply: a SHA-256 of the full-size, full-colour pixels, the frame size and the captured rectangle, taken before scaling. The frame counters are left out, because they move even when nothing on screen does.
 - **`since`** takes an earlier `signature`. If it still matches, the reply has `unchanged: true` and no image, whatever `max_width` is. The comparison runs only after consent, pause and session checks, so a refused or stale capture says nothing about the pixels. The server keeps no signatures.
 - **`max_width`** (1 to 4096) shrinks the PNG and never enlarges it. `width` and `height` stay the full captured size; `image_width` and `image_height` give the returned size. Input tools still take guest coordinates: `guest_x = guest_rect.x + (image_x + 0.5) * guest_rect.width / image_width`, rounded down, and likewise for `y`. `guest_rect` is left out if the Mac did not report its screen size, because a guess could send a click to the wrong place.
@@ -330,7 +350,7 @@ Every MCP tool call, including **every refusal** (unpaired, revoked, wrong token
 }
 ```
 
-- **Redaction rules:** `args_summary` is truncated to 256 bytes, never logs tokens or secrets, never logs pixel buffers, and never logs host filesystem paths. Any argument whose name contains `key`, `text` or `char` is redacted, so typed text cannot be rebuilt from key events. Names containing `script`, `source`, `content`, `data` or `body`, and capture signatures (`since`), are redacted too. The names of controls, windows, pop-up choices and submenu items given to `click_control`, `select_popup` and `held_menu_select` are logged as `<redacted>`; menu and top-level item titles are kept. `wait_for` logs its condition and timeout and redacts every name, menu titles included. A call with `verify` records `control_input+observe_ui` as its capability, and calls using `then` similarly record the combined capability (`+observe_ui` or `+share_screen`) while logging only the `then` enum value (`"none"`, `"front_state"`, or `"screenshot"`) in `args_summary` without typed text or private window/control names. `agent_read` logs its path, fork, offset, limit and encoding, and `agent_get_script_dictionary` logs only `vm_id` and `path`, never contents, decoded dictionaries, or unknown arguments. `agent_run_script` uses a fixed allowlist logging only `vm_id`, `timeout_ms` (if provided), and `script_bytes`, never script source, results, or AppleScript error text (neither in `args_summary` nor in `reason`). Every recorded field, including the tool name and `vm_id`, is length-limited and scrubbed.
+- **Redaction rules:** `args_summary` is truncated to 256 bytes, never logs tokens or secrets, never logs pixel buffers, and never logs host filesystem paths. Any argument whose name contains `key`, `text` or `char` is redacted, so typed text cannot be rebuilt from key events. Names containing `script`, `source`, `content`, `data` or `body`, and capture signatures (`since`), are redacted too. The names of controls, windows, pop-up choices and submenu items given to `click_control`, `select_popup` and `held_menu_select` are logged as `<redacted>`; menu and top-level item titles are kept. `wait_for` logs its condition and timeout and redacts every name, menu titles included. Visual waits record `observe_ui+share_screen` and omit the rectangle and `since` signature. A call with `verify` records `control_input+observe_ui` as its capability, and calls using `then` similarly record the combined capability (`+observe_ui` or `+share_screen`) while logging only the `then` enum value (`"none"`, `"front_state"`, or `"screenshot"`) in `args_summary` without typed text or private window/control names. `agent_read` logs its path, fork, offset, limit and encoding, and `agent_get_script_dictionary` logs only `vm_id` and `path`, never contents, decoded dictionaries, or unknown arguments. `agent_run_script` uses a fixed allowlist logging only `vm_id`, `timeout_ms` (if provided), and `script_bytes`, never script source, results, or AppleScript error text (neither in `args_summary` nor in `reason`). Every recorded field, including the tool name and `vm_id`, is length-limited and scrubbed.
 - **Persistence & retention:** Stored in `~/Library/Application Support/SheepStation/mcp/audit.jsonl` (`0600`), surviving app restarts. Bounded rotation: rotate at `10 MiB` (keeping 1 rotated archive `audit.1.jsonl`, max ~20 MiB total on disk) and prune entries older than `30 days` on startup.
 - **App UI (`#162` D3):** Viewable in Settings -> Automation (MCP) -> Audit Log with filters by `client_id` and `vm_id`, a **"Clear Log"** button, and **"Export as Text..."** (writing sanitized readable lines via NSSavePanel).
 

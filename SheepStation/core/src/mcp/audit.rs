@@ -1,6 +1,6 @@
 //! Persistent JSONL audit log for MCP tool calls and refusals (#160 D1 §8).
 
-use crate::driver::observe::Condition;
+use super::waits;
 use crate::mcp::redact::scrub_host_paths_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -304,7 +304,7 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         ];
         // A name can also end up in the wrong argument.
         let well_formed = |key: &str, v: &Value| match key {
-            "condition" => v.as_str().is_some_and(|c| Condition::NAMES.contains(&c)),
+            "condition" => v.as_str().is_some_and(|c| waits::condition_names().any(|name| name == c)),
             "timeout_ms" | "offset" | "limit" => v.is_u64(),
             "fork" => matches!(v.as_str(), Some("data" | "resource")),
             "encoding" => v == "base64",
