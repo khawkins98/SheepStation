@@ -11,8 +11,16 @@ from sse2e import os93_guest_receipt as receipt
 import test_ns_hfs_disk_receipt as fixture
 
 
-def install_record(image, *, data=b"SS93-v1 app=1", resource=b"", creator=b"SS93",
-                   file_type=b"TEXT", parent=11, name="SheepStation 9.3 Install"):
+def install_record(
+    image,
+    *,
+    data=b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r",
+    resource=b"",
+    creator=b"SSOS",
+    file_type=b"TEXT",
+    parent=11,
+    name="SheepStation OS Receipt",
+):
     record = bytearray(fixture.catalog_record(
         cnid=200, name_text=name, parent=parent, extent_start=40, size=len(data),
         resource_size=len(resource), resource_total=1 if resource else 0,
@@ -87,7 +95,7 @@ def test_selected_packages_and_clean_unmount(target):
     packages.pop()
     with pytest.raises(ValueError, match="sheepbatchimage"):
         verify()
-    install_record(image, data=b"SS93-v1 app=0")
+    install_record(image, data=receipt.expected_os_receipt_bytes(include_app=False, gt_preinstalled=False))
     assert list(verify(include_app=False)["packages"]) == [receipt.OS_PACKAGE]
     image[(fixture.BASE + 2) * fixture.BS + 6] = 0
     with pytest.raises(ValueError, match="cleanly unmounted"):
@@ -110,27 +118,32 @@ def test_wrong_file_rejected(target, field, replacement, error):
         verify()
 
 
-@pytest.mark.parametrize('include_app', [True, False])
-def test_exact_install_record(target, include_app):
+@pytest.mark.parametrize("include_app", [True, False])
+@pytest.mark.parametrize("gt_preinstalled", [True, False])
+def test_exact_install_record(target, include_app, gt_preinstalled):
     verify, _, image = target
-    data = b'SS93-v1 app=1' if include_app else b'SS93-v1 app=0'
+    data = receipt.expected_os_receipt_bytes(
+        include_app=include_app,
+        gt_preinstalled=gt_preinstalled,
+    )
     install_record(image, data=data)
-    record = verify(include_app=include_app)['install_record']
-    assert record['install_path'] == receipt.INSTALL_RECORD
-    assert record['file_type'] == 'TEXT'
-    assert record['creator'] == 'SS93'
-    assert record['data_fork_sha256'] == hashlib.sha256(data).hexdigest()
-    assert record['resource_fork_bytes'] == 0
+    record = verify(include_app=include_app, gt_preinstalled=gt_preinstalled)["install_record"]
+    assert record["install_path"] == receipt.INSTALL_RECORD
+    assert record["file_type"] == "TEXT"
+    assert record["creator"] == "SSOS"
+    assert record["data_fork_sha256"] == hashlib.sha256(data).hexdigest()
+    assert record["resource_fork_bytes"] == 0
 
 
-@pytest.mark.parametrize(('kwargs', 'error'), [
-    ({'data': b'SS93-v1 app=1\n'}, 'data fork length'),
-    ({'data': b'SS93-v2 app=1'}, 'data fork SHA-256'),
-    ({'resource': b'x'}, 'resource fork length'),
-    ({'file_type': b'APPL'}, 'file_type'),
-    ({'creator': b'ttxt'}, 'creator'),
-    ({'parent': 10}, 'missing installed file'),
-    ({'name': 'Other record'}, 'missing installed file'),
+@pytest.mark.parametrize(("kwargs", "error"), [
+    ({"data": b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\n"}, "data fork SHA-256"),
+    ({"data": b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r\n"}, "data fork length"),
+    ({"data": b"SHEEPSTATION-OS-RECEIPT/2\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r"}, "data fork SHA-256"),
+    ({"resource": b"x"}, "resource fork length"),
+    ({"file_type": b"APPL"}, "file_type"),
+    ({"creator": b"SS93"}, "creator"),
+    ({"parent": 10}, "missing installed file"),
+    ({"name": "SheepStation 9.3 Install"}, "missing installed file"),
 ])
 def test_invalid_install_record(target, kwargs, error):
     verify, _, image = target
@@ -139,9 +152,12 @@ def test_invalid_install_record(target, kwargs, error):
         verify()
 
 
-@pytest.mark.parametrize('include_app', [True, False])
+@pytest.mark.parametrize("include_app", [True, False])
 def test_record_selection_discrepancy(target, include_app):
     verify, _, image = target
-    install_record(image, data=b'SS93-v1 app=0' if include_app else b'SS93-v1 app=1')
-    with pytest.raises(ValueError, match='data fork SHA-256'):
+    install_record(
+        image,
+        data=receipt.expected_os_receipt_bytes(include_app=not include_app, gt_preinstalled=False),
+    )
+    with pytest.raises(ValueError, match="data fork SHA-256"):
         verify(include_app=include_app)

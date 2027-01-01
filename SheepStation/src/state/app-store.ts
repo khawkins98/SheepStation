@@ -262,6 +262,7 @@ export class AppStore {
   readonly pendingStarts = new Set<string>();
   vmLaunchTimestamps = new Map<string, number>();
   unclassicDiskAttachedVmIds = new Set<string>();
+  readonly transientDiscAttachedVmIds = new Set<string>();
   readonly guestVmRuntimeStatusByVm = new GuestVmStatusCache();
   readonly vmBackups = new Map<string, DiskBackup[]>();
   readonly writableVolumesByVm = new Map<string, WritableVolumesStatus>();

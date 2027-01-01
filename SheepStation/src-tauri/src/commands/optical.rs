@@ -134,7 +134,7 @@ pub(crate) fn live_optical_preflight(
         if let Some(OpticalGuard::Startup(current, expected)) = guard {
             if current.load(Ordering::Acquire) != expected || started.elapsed().as_secs() >= 2 {
                 return Err(
-                    "Setup changed or timed out. Use Insert Guest Tools in the optical drive menu."
+                    "Setup changed or timed out. Use Insert SheepStation Disc in the optical drive menu."
                         .into(),
                 );
             }
@@ -536,86 +536,446 @@ pub(crate) fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u6
         && profile.guest_tools_installed.is_none()
 }
 
+pub(crate) const TRANSIENT_SHEEPSTATION_DISC_SENTINEL: &str = "__transient_sheepstation_disc__";
+
+pub(crate) trait VolumeControlRpc {
+    fn stats(&mut self) -> Result<String, String>;
+    fn list_volumes(&mut self) -> Result<String, String>;
+    fn attach_volume(&mut self, path: &str, read_only: bool) -> Result<String, String>;
+    fn detach_volume(&mut self, path: &str) -> Result<String, String>;
+}
+
+impl VolumeControlRpc for rpc_client::RpcClient {
+    fn stats(&mut self) -> Result<String, String> {
+        self.with_read_timeout(std::time::Duration::from_secs(2), |c| {
+            c.invoke_get_string(rpc_client::METHOD_GET_STATS)
+        })
+    }
+
+    fn list_volumes(&mut self) -> Result<String, String> {
+        self.with_read_timeout(VOLUME_LIST_TIMEOUT, |c| {
+            c.invoke_get_string(rpc_client::METHOD_VOLUME_LIST)
+        })
+    }
+
+    fn attach_volume(&mut self, path: &str, read_only: bool) -> Result<String, String> {
+        self.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+            c.invoke_string_int32(
+                rpc_client::METHOD_VOLUME_ATTACH,
+                path,
+                if read_only { 1 } else { 0 },
+            )
+        })
+    }
+
+    fn detach_volume(&mut self, path: &str) -> Result<String, String> {
+        self.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+            c.invoke_string(rpc_client::METHOD_VOLUME_DETACH, path)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SheepStationDiscInsertRoute {
+    Atapi,
+    TransientDisk,
+}
+
+fn paths_match_or_same_inode(a: &str, b: &Path) -> bool {
+    let path_a = Path::new(a);
+    if path_a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(path_a), std::fs::canonicalize(b)) {
+        if ca == cb {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(ma), Ok(mb)) = (std::fs::metadata(&ca), std::fs::metadata(&cb)) {
+                if ma.dev() == mb.dev() && ma.ino() == mb.ino() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn is_transient_sheepstation_disk_path(path: &str, profile: &vm::VmProfile) -> bool {
+    path != "hle_disk_0" && !profile.writable_volumes.iter().any(|w| w.path == path)
+}
+
+/// Coherent NewWorld dual-driver insert routing:
+/// - ATAPI-first (`atapi0`) when slot 1 is completely free.
+/// - Transient read-only `.Disk` companion fallback when slot 1 is occupied (`runtime_optical_media`,
+///   `exchange_disk`, or `unclassic_disk_attached`) on an installed Coherent NewWorld Mac.
+/// - Excludes New Classic (`system_architecture::NEWCLASSIC`), non-installed / OldWorld Macs,
+///   active `os93_setup`, and prevents double-attach (`NS_VOL_ALREADY`) when already attached.
+pub(crate) fn sheepstation_disc_insert_route(
+    running: bool,
+    unclassic_disk_attached: bool,
+    os93_companion_active: bool,
+    transient_disk_attached: Option<&str>,
+    profile: &vm::VmProfile,
+) -> Result<SheepStationDiscInsertRoute, String> {
+    if !running {
+        return Err(GUEST_TOOLS_NOT_RUNNING.into());
+    }
+    if system_architecture::effective(profile) == system_architecture::NEWCLASSIC {
+        return Err(
+            "Insert SheepStation Disc is only available on Coherent NewWorld Macs, not New Classic."
+                .into(),
+        );
+    }
+    if !profile.is_native_separate_newworld() || !profile.is_installed_newworld() {
+        return Err("Insert SheepStation Disc requires an installed Coherent NewWorld Mac.".into());
+    }
+    if os93_companion_active || profile.os93_setup.is_some() {
+        return Err("Finish 9.3 setup before inserting the SheepStation Disc.".into());
+    }
+    if transient_disk_attached
+        .is_some_and(|path| is_transient_sheepstation_disk_path(path, profile))
+    {
+        return Err(
+            "SheepStation Disc is already attached in the companion drive. Detach it first."
+                .into(),
+        );
+    }
+    if profile
+        .runtime_optical_media
+        .as_deref()
+        .is_some_and(|p| is_guest_tools_disc(Path::new(p)))
+    {
+        return Err(
+            "SheepStation Disc is already in the optical drive. Eject it first before inserting again."
+                .into(),
+        );
+    }
+    if profile.runtime_optical_media.is_some()
+        || profile.exchange_disk.is_some()
+        || unclassic_disk_attached
+    {
+        Ok(SheepStationDiscInsertRoute::TransientDisk)
+    } else {
+        Ok(SheepStationDiscInsertRoute::Atapi)
+    }
+}
+
+const TRANSIENT_SETTLE_MAX_ATTEMPTS: usize = 12;
+const TRANSIENT_SETTLE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Spike 3 invariant: never attach a transient `.Disk` companion until `WorkDisk` (and every
+/// launch-attachable writable volume) has finished mounting on the Desktop, the `.Disk` driver
+/// is open, no host-window coherence pass is active, and the disc path is not already attached.
+pub(crate) fn verify_work_mount_settled_for_transient_disk_with(
+    vm_dir: &Path,
+    profile: &vm::VmProfile,
+    disc_path: &Path,
+    rpc: &mut dyn VolumeControlRpc,
+    max_attempts: usize,
+    retry_delay: std::time::Duration,
+) -> Result<(), String> {
+    if profile
+        .writable_volumes
+        .iter()
+        .any(|v| paths_match_or_same_inode(&v.path, disc_path))
+    {
+        return Err(
+            "SheepStation Disc conflicts with a writable volume path on this Mac (`NS_VOL_ALREADY`)."
+                .into(),
+        );
+    }
+    let launch_volumes: Vec<&str> = profile
+        .writable_volumes
+        .iter()
+        .filter(|v| volume_attachable_at_launch(vm_dir, v))
+        .map(|v| v.path.as_str())
+        .collect();
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        let stats = rpc.stats()?;
+        let ready = stats
+            .split_ascii_whitespace()
+            .any(|field| field == "ready=true");
+        if !ready {
+            if attempt + 1 < attempts {
+                if !retry_delay.is_zero() {
+                    std::thread::sleep(retry_delay);
+                }
+                continue;
+            }
+            return Err(
+                "Wait for Finder to finish starting before attaching the SheepStation Disc."
+                    .into(),
+            );
+        }
+        let listing_reply = rpc.list_volumes()?;
+        let listing = volumes::parse_listing(&listing_reply)?;
+        if listing
+            .volumes
+            .iter()
+            .any(|entry| paths_match_or_same_inode(&entry.path, disc_path))
+        {
+            return Err(
+                "SheepStation Disc is already attached (`NS_VOL_ALREADY`). Detach it first."
+                    .into(),
+            );
+        }
+        if !listing.driver_open {
+            if attempt + 1 < attempts {
+                if !retry_delay.is_zero() {
+                    std::thread::sleep(retry_delay);
+                }
+                continue;
+            }
+            return Err(
+                "The companion disk driver is not ready yet. Wait for Finder or restart this Mac."
+                    .into(),
+            );
+        }
+        if listing.volumes.iter().any(|entry| entry.host_window) {
+            if attempt + 1 < attempts {
+                if !retry_delay.is_zero() {
+                    std::thread::sleep(retry_delay);
+                }
+                continue;
+            }
+            return Err(
+                "Wait for the current Work Disk operation to finish before inserting the SheepStation Disc."
+                    .into(),
+            );
+        }
+        let work_settled = launch_volumes.iter().all(|vol_path| {
+            listing.volumes.iter().any(|entry| {
+                paths_match_or_same_inode(&entry.path, Path::new(vol_path))
+                    && entry.installed
+                    && entry.mount_state == volumes::MOUNT_STATE_MOUNTED
+            })
+        });
+        if work_settled {
+            return Ok(());
+        }
+        if attempt + 1 < attempts {
+            if !retry_delay.is_zero() {
+                std::thread::sleep(retry_delay);
+            }
+            continue;
+        }
+        return Err(
+            "Wait for Work Disk to finish mounting on the Desktop before inserting the SheepStation Disc."
+                .into(),
+        );
+    }
+    unreachable!("attempts >= 1")
+}
+
+pub(crate) fn verify_work_mount_settled_for_transient_disk(
+    id: &str,
+    profile: &vm::VmProfile,
+    disc_path: &Path,
+    rpc: &mut dyn VolumeControlRpc,
+) -> Result<(), String> {
+    verify_work_mount_settled_for_transient_disk_with(
+        &vm::vm_dir_for(id),
+        profile,
+        disc_path,
+        rpc,
+        TRANSIENT_SETTLE_MAX_ATTEMPTS,
+        TRANSIENT_SETTLE_RETRY_DELAY,
+    )
+}
+
+pub(crate) fn attach_transient_sheepstation_disc_impl(
+    disc_path: &Path,
+    rpc: &mut dyn VolumeControlRpc,
+) -> Result<String, String> {
+    let path_str = disc_path.to_string_lossy().into_owned();
+    let reply = rpc.attach_volume(&path_str, true)?;
+    let status = volumes::parse_status(&reply)?;
+    if status.outcome == volumes::OUTCOME_OK {
+        Ok(path_str)
+    } else if status.outcome == volumes::OUTCOME_ALREADY {
+        Err("SheepStation Disc is already attached (`NS_VOL_ALREADY`). Detach it first.".into())
+    } else {
+        Err(status.sentence())
+    }
+}
+
+pub(crate) fn detach_transient_disk_with_rpc(
+    rpc: &mut dyn VolumeControlRpc,
+    path: &str,
+) -> Result<(), String> {
+    let reply = rpc.detach_volume(path)?;
+    let status = volumes::parse_status(&reply)?;
+    if status.outcome == volumes::OUTCOME_OK {
+        Ok(())
+    } else {
+        Err(status.sentence())
+    }
+}
+
+/// Detach any active transient `.Disk` SheepStation Disc via RPC (`PBUnmountVol`),
+/// respecting `fBsyErr` (-47 / `OUTCOME_REFUSED_BUSY`) without force-ejecting.
+/// Clears `RunningVm.transient_disk_attached` ONLY on confirmed detach (`Ok(())`).
+pub(crate) fn detach_transient_disk_path_for_state(
+    id: &str,
+    state: &AppState,
+) -> Result<bool, String> {
+    let profile = vm::get_profile(id)?;
+    let has_transient = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running
+            .get(id)
+            .and_then(|rv| rv.transient_disk_attached())
+            .is_some_and(|path| is_transient_sheepstation_disk_path(&path, &profile))
+    };
+    if !has_transient {
+        return Ok(false);
+    }
+    let outcome = with_checked_rpc_context(
+        state,
+        id,
+        |current| {
+            if current.os93_companion.is_some() {
+                return Err("9.3 setup owns the companion disc. Finish 9.3 setup first.".into());
+            }
+            Ok(current
+                .transient_disk_attached()
+                .filter(|path| is_transient_sheepstation_disk_path(path, &profile)))
+        },
+        |client, maybe_path| {
+            let Some(path) = maybe_path else {
+                return Ok(false);
+            };
+            detach_transient_disk_with_rpc(client, &path)?;
+            Ok(true)
+        },
+    )?;
+    if outcome == Some(true) {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if let Some(rv) = running.get(id) {
+            rv.set_transient_disk_attached(None);
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub(crate) fn insert_guest_tools_for_state(
     id: &str,
     expected_run_id: Option<u64>,
     state: &AppState,
 ) -> Result<VmProfile, String> {
-    // Snapshot running state briefly before reading profile JSON or building the Guest Tools ISO.
-    let (is_running, unclassic_disk_attached, current_run_id) = {
+    // Snapshot running state briefly before reading profile JSON or building the SheepStation Disc.
+    let (
+        is_running,
+        unclassic_disk_attached,
+        os93_companion_active,
+        transient_disk_attached,
+        current_run_id,
+    ) = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
         match running.get(id) {
             Some(rv) => (
                 true,
                 rv.unclassic_disk_attached,
+                rv.os93_companion.is_some(),
+                rv.transient_disk_attached(),
                 Some(rv.run_id.load(Ordering::Acquire)),
             ),
-            None => (false, false, None),
+            None => (false, false, false, None, None),
         }
     };
     let profile = vm::get_profile(id)?;
-    if let Some(reason) =
-        guest_tools_insert_refusal_for_run(is_running, unclassic_disk_attached, &profile)
-    {
-        return Err(reason);
-    }
+    let _route = sheepstation_disc_insert_route(
+        is_running,
+        unclassic_disk_attached,
+        os93_companion_active,
+        transient_disk_attached.as_deref(),
+        &profile,
+    )?;
     // A one-time choice made at installer ejection must never follow a
     // different launch or displace media inserted during first boot.
     if let Some(expected) = expected_run_id {
         let run_id = current_run_id.ok_or(GUEST_TOOLS_NOT_RUNNING)?;
         if !first_disc_allowed(&profile, expected, run_id) {
-            return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
+            return Err(
+                "Setup changed. Use Insert SheepStation Disc in the optical drive menu.".into(),
+            );
         }
     }
     let disc = prepare_guest_tools_disc(expected_run_id.is_some())?;
-    with_checked_rpc_context(
+    let outcome = with_checked_rpc_context(
         state,
         id,
         |current| {
-            if current.unclassic_disk_attached {
-                return Err(UNCLASSIC_GUEST_TOOLS_SLOT_BUSY.into());
-            }
+            let live_profile = vm::get_profile(id)?;
+            let route = sheepstation_disc_insert_route(
+                true,
+                current.unclassic_disk_attached,
+                current.os93_companion.is_some(),
+                current.transient_disk_attached().as_deref(),
+                &live_profile,
+            )?;
             if let Some(expected) = expected_run_id {
-                if current.run_id.load(Ordering::Acquire) != expected {
+                if current.run_id.load(Ordering::Acquire) != expected
+                    || !first_disc_allowed(&live_profile, expected, expected)
+                {
                     return Err(
-                        "Setup changed. Use Insert Guest Tools in the optical drive menu.".into(),
+                        "Setup changed. Use Insert SheepStation Disc in the optical drive menu."
+                            .into(),
                     );
                 }
             }
             Ok((
+                route,
+                live_profile,
                 current.rom_selection.clone(),
                 current.run_id.clone(),
                 current.run_id.load(Ordering::Acquire),
             ))
         },
-        |client, (rom_selection, run_id, epoch)| {
-            let profile = vm::get_profile(id)?;
-            if let Some(reason) = guest_tools_insert_refusal_for_run(true, false, &profile) {
-                return Err(reason);
-            }
-            if let Some(expected) = expected_run_id {
-                if !first_disc_allowed(&profile, expected, run_id.load(Ordering::Acquire)) {
-                    return Err(
-                        "Setup changed. Use Insert Guest Tools in the optical drive menu.".into(),
-                    );
+        |client, (route, live_profile, rom_selection, run_id, epoch)| {
+            match route {
+                SheepStationDiscInsertRoute::Atapi => {
+                    insert_runtime_optical_impl(
+                        id,
+                        &disc.path.to_string_lossy(),
+                        Some(client),
+                        rom_selection.as_ref(),
+                        expected_run_id.map(|run| OpticalGuard::Startup(run_id.as_ref(), run)),
+                        Some(SessionOpticalOwner {
+                            state,
+                            run_id: &run_id,
+                            epoch,
+                        }),
+                    )?;
+                    Ok(None)
+                }
+                SheepStationDiscInsertRoute::TransientDisk => {
+                    verify_work_mount_settled_for_transient_disk(
+                        id,
+                        &live_profile,
+                        &disc.path,
+                        client,
+                    )?;
+                    let attached_path =
+                        attach_transient_sheepstation_disc_impl(&disc.path, client)?;
+                    Ok(Some(attached_path))
                 }
             }
-            insert_runtime_optical_impl(
-                id,
-                &disc.path.to_string_lossy(),
-                Some(client),
-                rom_selection.as_ref(),
-                expected_run_id.map(|run| OpticalGuard::Startup(run_id.as_ref(), run)),
-                Some(SessionOpticalOwner {
-                    state,
-                    run_id: &run_id,
-                    epoch,
-                }),
-            )?;
-            vm::set_guest_tools_seen(id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
         },
     )?
-    .ok_or_else(|| GUEST_TOOLS_NOT_RUNNING.to_string())
+    .ok_or_else(|| GUEST_TOOLS_NOT_RUNNING.to_string())?;
+    if let Some(attached_path) = outcome {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if let Some(rv) = running.get(id) {
+            rv.set_transient_disk_attached(Some(attached_path));
+        }
+    }
+    vm::set_guest_tools_seen(id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
 }
 
 const STAGED_GUEST_TOOLS_MAX_ATTEMPTS: usize = 6;
@@ -774,8 +1134,8 @@ pub(crate) fn insert_staged_guest_tools_after_boot(
     Ok(false)
 }
 
-/// Build (or reuse) this host's Guest Tools disc and put it in the running Mac's drive through
-/// the same runtime optical-insert path the Software Library uses.
+/// Build (or reuse) this host's SheepStation Disc and put it in the running Mac's ATAPI drive
+/// (or transient read-only `.Disk` companion when ATAPI slot 1 is occupied on Coherent NewWorld).
 #[tauri::command]
 pub async fn insert_guest_tools(
     id: String,
@@ -784,11 +1144,26 @@ pub async fn insert_guest_tools(
     app: tauri::AppHandle,
 ) -> Result<VmProfile, crate::error::CommandError> {
     let result: Result<_, String> = async move {
-        let _ = &state;
-        run_blocking_state(app, "Insert Guest Tools", move |s| {
+        let app_emit = app.clone();
+        let id_emit = id.clone();
+        let profile = run_blocking_state(app, "Insert SheepStation Disc", move |s| {
             insert_guest_tools_for_state(&id, expected_run_id, s)
         })
-        .await
+        .await?;
+        let transient_path = state
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| running.get(&id_emit).and_then(|rv| rv.transient_disk_attached()));
+        let _ = app_emit.emit(
+            "transient-disk-changed",
+            serde_json::json!({
+                "id": id_emit,
+                "attached": transient_path.is_some(),
+                "path": transient_path,
+            }),
+        );
+        Ok(profile)
     }
     .await;
     result.map_err(crate::error::CommandError::from)
@@ -909,6 +1284,33 @@ pub(crate) fn eject_runtime_optical_for_state(
     expected_run_id: Option<u64>,
     state: &AppState,
 ) -> Result<VmProfile, String> {
+    if expected_path == Some(TRANSIENT_SHEEPSTATION_DISC_SENTINEL) {
+        let (is_running, current_run_id, os93_active) = {
+            let running = state.running.lock().map_err(|e| e.to_string())?;
+            match running.get(id) {
+                Some(rv) => (
+                    true,
+                    Some(rv.run_id.load(Ordering::Acquire)),
+                    rv.os93_companion.is_some(),
+                ),
+                None => (false, None, false),
+            }
+        };
+        if !is_running {
+            return Err("This Mac is not running.".into());
+        }
+        if os93_active {
+            return Err("9.3 setup owns the companion disc. Finish 9.3 setup first.".into());
+        }
+        if expected_run_id.is_some() && current_run_id != expected_run_id {
+            return Err("The disc or Mac session changed. Check the drive before detaching.".into());
+        }
+        let detached = detach_transient_disk_path_for_state(id, state)?;
+        if !detached {
+            return Err("SheepStation Disc is not attached in the companion drive.".into());
+        }
+        return vm::get_profile(id);
+    }
     // Manual selections carry the disc and launch shown before confirmation.
     // The guest's own ATAPI eject notification does not ask a question.
     if let Some(expected) = expected_path {
@@ -979,10 +1381,25 @@ pub async fn eject_runtime_optical(
 ) -> Result<VmProfile, crate::error::CommandError> {
     let result: Result<_, String> = async move {
         let _ = &state;
-        run_blocking_state(app, "Eject optical disc", move |s| {
+        let is_transient_detach =
+            expected_path.as_deref() == Some(TRANSIENT_SHEEPSTATION_DISC_SENTINEL);
+        let app_emit = app.clone();
+        let id_emit = id.clone();
+        let profile = run_blocking_state(app, "Eject optical disc", move |s| {
             eject_runtime_optical_for_state(&id, expected_path.as_deref(), expected_run_id, s)
         })
-        .await
+        .await?;
+        if is_transient_detach {
+            let _ = app_emit.emit(
+                "transient-disk-changed",
+                serde_json::json!({
+                    "id": id_emit,
+                    "attached": false,
+                    "path": serde_json::Value::Null,
+                }),
+            );
+        }
+        Ok(profile)
     }
     .await;
     result.map_err(crate::error::CommandError::from)
@@ -1453,5 +1870,315 @@ mod tests {
             assert!(vm::get_profile(id).unwrap().stage_guest_tools_on_next_boot);
             drop(lock);
         });
+    }
+
+    struct MockVolumeControlRpc {
+        stats_seq: std::collections::VecDeque<String>,
+        listings_seq: std::collections::VecDeque<String>,
+        attach_reply: String,
+        detach_reply: String,
+        attached_calls: Vec<(String, bool)>,
+        detached_calls: Vec<String>,
+    }
+
+    impl VolumeControlRpc for MockVolumeControlRpc {
+        fn stats(&mut self) -> Result<String, String> {
+            Ok(self
+                .stats_seq
+                .pop_front()
+                .unwrap_or_else(|| "ready=true reads=10".into()))
+        }
+
+        fn list_volumes(&mut self) -> Result<String, String> {
+            Ok(self
+                .listings_seq
+                .pop_front()
+                .unwrap_or_else(|| r#"{"ok":true,"driver_open":true,"volumes":[]}"#.into()))
+        }
+
+        fn attach_volume(&mut self, path: &str, read_only: bool) -> Result<String, String> {
+            self.attached_calls.push((path.to_string(), read_only));
+            Ok(self.attach_reply.clone())
+        }
+
+        fn detach_volume(&mut self, path: &str) -> Result<String, String> {
+            self.detached_calls.push(path.to_string());
+            Ok(self.detach_reply.clone())
+        }
+    }
+
+    #[test]
+    fn sheepstation_disc_dual_driver_route_policy() {
+        let dir = sheepstation_core::test_support::TempDir::new("ss-dual-route");
+        vm::test_with_library_root(dir.path(), || {
+            let sys_disk = dir.path().join("system.dsk");
+            std::fs::write(&sys_disk, vec![0u8; 4096]).unwrap();
+            let make_nw = |extra: serde_json::Value| -> VmProfile {
+                let mut base = serde_json::json!({
+                    "id": "nw-mac",
+                    "name": "NW",
+                    "rom_path": "",
+                    "ram_mb": 256,
+                    "disk_paths": [sys_disk.to_string_lossy()],
+                    "cd_path": "",
+                    "screen": "win/800/600",
+                    "machine_target": "newworld",
+                    "storage_topology": "native-separate-v1",
+                    "system_disk": sys_disk.to_string_lossy(),
+                    "newworld_boot_role": "installed",
+                    "os_target": "macos922",
+                    "machine_capability": "faithful",
+                });
+                if let (Some(obj), Some(ext)) = (base.as_object_mut(), extra.as_object()) {
+                    for (k, v) in ext {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+                serde_json::from_value(base).unwrap()
+            };
+
+            let free = make_nw(serde_json::json!({}));
+            assert_eq!(
+                sheepstation_disc_insert_route(true, false, false, None, &free).unwrap(),
+                SheepStationDiscInsertRoute::Atapi
+            );
+            assert_eq!(
+                sheepstation_disc_insert_route(
+                    true,
+                    false,
+                    false,
+                    None,
+                    &make_nw(serde_json::json!({"machine_capability": "enhanced"})),
+                )
+                .unwrap(),
+                SheepStationDiscInsertRoute::Atapi
+            );
+
+            // Slot 1 occupied by user CD, exchange_disk, or unclassic routes to TransientDisk.
+            assert_eq!(
+                sheepstation_disc_insert_route(
+                    true,
+                    false,
+                    false,
+                    None,
+                    &make_nw(serde_json::json!({"runtime_optical_media": "/tmp/user.iso"})),
+                )
+                .unwrap(),
+                SheepStationDiscInsertRoute::TransientDisk
+            );
+            assert_eq!(
+                sheepstation_disc_insert_route(
+                    true,
+                    false,
+                    false,
+                    None,
+                    &make_nw(serde_json::json!({"exchange_disk": "/tmp/exch.dsk"})),
+                )
+                .unwrap(),
+                SheepStationDiscInsertRoute::TransientDisk
+            );
+            assert_eq!(
+                sheepstation_disc_insert_route(true, true, false, None, &free).unwrap(),
+                SheepStationDiscInsertRoute::TransientDisk
+            );
+
+            // Refusals: stopped, double-attach in .Disk, SheepStation disc already in ATAPI,
+            // os93_setup, New Classic, and OldWorld.
+            assert_eq!(
+                sheepstation_disc_insert_route(false, false, false, None, &free).unwrap_err(),
+                GUEST_TOOLS_NOT_RUNNING
+            );
+            assert!(sheepstation_disc_insert_route(
+                true,
+                false,
+                false,
+                Some("/tmp/sheepstation-disc.img"),
+                &free
+            )
+            .unwrap_err()
+            .contains("already attached"));
+
+            let gt_dir = guest_tools_disc_dir();
+            std::fs::create_dir_all(&gt_dir).unwrap();
+            let existing_ss_disc = gt_dir.join("sheepstation-guest-tools-0123456789abcdef.img");
+            assert!(sheepstation_disc_insert_route(
+                true,
+                false,
+                false,
+                None,
+                &make_nw(serde_json::json!({"runtime_optical_media": existing_ss_disc.to_string_lossy()})),
+            )
+            .unwrap_err()
+            .contains("already in the optical drive"));
+
+            assert!(sheepstation_disc_insert_route(
+                true,
+                false,
+                true,
+                None,
+                &free,
+            )
+            .unwrap_err()
+            .contains("9.3 setup"));
+
+            let new_classic: VmProfile = serde_json::from_value(serde_json::json!({
+                "id": "nc-mac",
+                "name": "NC",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [sys_disk.to_string_lossy()],
+                "cd_path": "",
+                "screen": "win/800/600",
+                "machine_target": "newworld",
+                "system_architecture": "newclassic",
+                "storage_topology": "native-separate-v1",
+                "system_disk": sys_disk.to_string_lossy(),
+                "newworld_boot_role": "installed",
+                "os_target": "macos922",
+            }))
+            .unwrap();
+            assert!(
+                sheepstation_disc_insert_route(true, false, false, None, &new_classic)
+                    .unwrap_err()
+                    .contains("New Classic")
+            );
+        });
+    }
+
+    #[test]
+    fn transient_disk_settle_check_attach_ro_and_busy_detach() {
+        let dir = sheepstation_core::test_support::TempDir::new("ss-transient-disk");
+        let vm_dir = dir.path().join("vm");
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let work_path = vm_dir.join("work.dsk");
+        std::fs::write(&work_path, vec![0u8; 4096]).unwrap();
+        let disc_path = dir.path().join("sheepstation-guest-tools-1.img");
+        std::fs::write(&disc_path, vec![0u8; 4096]).unwrap();
+
+        let profile: VmProfile = serde_json::from_value(serde_json::json!({
+            "id": "vm",
+            "name": "VM",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installed",
+            "os_target": "macos922",
+            "writable_volumes": [{
+                "path": work_path.to_string_lossy(),
+                "kind": "work-disk",
+                "label": "Work",
+                "read_only": false,
+                "attach_at_start": true
+            }]
+        }))
+        .unwrap();
+
+        // 1. Settle check polls past `not-mounted` Work Disk until `mounted` appears.
+        let not_mounted = serde_json::json!({
+            "ok": true,
+            "driver_open": true,
+            "volumes": [{
+                "path": work_path.to_string_lossy(),
+                "installed": true,
+                "mount_state": "not-mounted",
+                "host_window": false
+            }]
+        })
+        .to_string();
+        let mounted = serde_json::json!({
+            "ok": true,
+            "driver_open": true,
+            "volumes": [{
+                "path": work_path.to_string_lossy(),
+                "installed": true,
+                "mount_state": "mounted",
+                "host_window": false
+            }]
+        })
+        .to_string();
+        let mut rpc = MockVolumeControlRpc {
+            stats_seq: vec!["ready=true".into(), "ready=true".into()].into(),
+            listings_seq: vec![not_mounted.clone(), mounted.clone()].into(),
+            attach_reply: r#"{"ok":true,"outcome":"ok","drive":8}"#.into(),
+            detach_reply: r#"{"ok":false,"outcome":"refused-busy","os_err":-47,"error":"File in use on SheepStation."}"#.into(),
+            attached_calls: vec![],
+            detached_calls: vec![],
+        };
+        verify_work_mount_settled_for_transient_disk_with(
+            &vm_dir,
+            &profile,
+            &disc_path,
+            &mut rpc,
+            2,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        let attached = attach_transient_sheepstation_disc_impl(&disc_path, &mut rpc).unwrap();
+        assert_eq!(attached, disc_path.to_string_lossy());
+        assert_eq!(rpc.attached_calls, vec![(attached.clone(), true)]);
+
+        // 2. Detach refuses on fBsyErr (-47 / refused-busy) without force-ejecting.
+        let busy_err = detach_transient_disk_with_rpc(&mut rpc, &attached).unwrap_err();
+        assert!(busy_err.contains("File in use"));
+        assert_eq!(rpc.detached_calls.len(), 1);
+
+        // 3. Confirmed ok clears cleanly.
+        rpc.detach_reply = r#"{"ok":true,"outcome":"ok"}"#.into();
+        detach_transient_disk_with_rpc(&mut rpc, &attached).unwrap();
+
+        // 4. Work Disk still not-mounted at retry limit blocks .Disk attach.
+        let mut stuck_rpc = MockVolumeControlRpc {
+            stats_seq: vec!["ready=true".into()].into(),
+            listings_seq: vec![not_mounted].into(),
+            attach_reply: r#"{"ok":true,"outcome":"ok"}"#.into(),
+            detach_reply: r#"{"ok":true,"outcome":"ok"}"#.into(),
+            attached_calls: vec![],
+            detached_calls: vec![],
+        };
+        assert!(verify_work_mount_settled_for_transient_disk_with(
+            &vm_dir,
+            &profile,
+            &disc_path,
+            &mut stuck_rpc,
+            1,
+            std::time::Duration::ZERO,
+        )
+        .unwrap_err()
+        .contains("Work Disk"));
+
+        // 5. Already present in VOLUME_LIST refuses NS_VOL_ALREADY immediately.
+        let already_listed = serde_json::json!({
+            "ok": true,
+            "driver_open": true,
+            "volumes": [{
+                "path": disc_path.to_string_lossy(),
+                "installed": true,
+                "mount_state": "mounted",
+                "host_window": false
+            }]
+        })
+        .to_string();
+        let mut dup_rpc = MockVolumeControlRpc {
+            stats_seq: vec!["ready=true".into()].into(),
+            listings_seq: vec![already_listed].into(),
+            attach_reply: r#"{"ok":false,"outcome":"already"}"#.into(),
+            detach_reply: r#"{"ok":true,"outcome":"ok"}"#.into(),
+            attached_calls: vec![],
+            detached_calls: vec![],
+        };
+        assert!(verify_work_mount_settled_for_transient_disk_with(
+            &vm_dir,
+            &profile,
+            &disc_path,
+            &mut dup_rpc,
+            1,
+            std::time::Duration::ZERO,
+        )
+        .unwrap_err()
+        .contains("NS_VOL_ALREADY"));
     }
 }

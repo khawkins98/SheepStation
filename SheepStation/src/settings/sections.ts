@@ -139,6 +139,8 @@ export interface SettingsRenderContext {
   unclassicRuntimeAvailable?: boolean | null;
   /** Whether the UnClassic volume currently holds ATA device 1 during this run. */
   unclassicDiskAttached?: boolean;
+  /** Whether the unified SheepStation Disc is attached via the transient `.Disk` companion. */
+  transientDiscAttached?: boolean;
   /** Full UnClassic runtime status/install/remove view for direct control inside UnClassic settings. */
   unclassicView?: UnclassicView | null;
   /** Backend-computed RAM / Virtual Memory / System Architecture eligibility DTOs (`get_vm_policies`). */
@@ -178,15 +180,28 @@ export function printerEnabled(saved: string | null | undefined): boolean {
 }
 
 /**
- * "Insert Guest Tools" under the Optical Drive (#3757). Enabled only while the Mac runs with an
- * empty drive (shared/guest-tools.ts); otherwise disabled with the short reason. Each component
- * then adds its own line from the manifest: what to do inside the Mac, its help page, and a
- * note when it does not apply to this Mac (the certificate when SheepSSL is off). The help page
- * is inside the Mac (10.0.2.2 is the host as the guest sees it), so it is shown as an address to
- * type there, not as a link the host browser would open.
+ * "Insert SheepStation Disc" under the Optical Drive (#3757, #434). Enabled on running Coherent
+ * NewWorld Macs via ATAPI-first (when slot 1 is free) or transient read-only `.Disk` fallback
+ * (when slot 1 is occupied); otherwise disabled with the short reason. Each component then adds
+ * its own line from the manifest: what to do inside the Mac, its help page, and a note when it
+ * does not apply to this Mac (the certificate when SheepSSL is off). The help page is inside
+ * the Mac (10.0.2.2 is the host as the guest sees it), so it is shown as an address to type
+ * there, not as a link the host browser would open.
  */
-export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status: GuestToolsStatus | null | undefined): string {
-  const readiness = guestToolsReadiness(vm, isRunning, status);
+export function renderGuestToolsGroup(
+  vm: VmProfile,
+  isRunning: boolean,
+  status: GuestToolsStatus | null | undefined,
+  transientDiscAttached = false,
+  unclassicDiskAttached = false,
+): string {
+  const readiness = guestToolsReadiness(
+    vm,
+    isRunning,
+    status,
+    transientDiscAttached,
+    unclassicDiskAttached,
+  );
   const updateCue = guestToolsUpdateCue(status);
   const installSummary = guestToolsInstallSummary(status);
   const notes = guestToolsNotes(status).map((note) => `<p class="ss-text-muted" data-guest-tools-component>
@@ -194,14 +209,15 @@ export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status:
         ? ` Or, inside the Mac, open <code>${escapeHtml(note.guideUrl)}</code> in its web browser.`
         : ""}</p>`).join("");
   return `<div class="form-group" id="guest-tools-group">
-      <span class="form-label">Guest Tools</span>
+      <span class="form-label">SheepStation Disc</span>
       <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
-        <button class="btn btn-secondary btn-sm" data-action="insert-guest-tools" data-id="${escapeAttr(vm.id)}" ${readiness.enabled ? "" : 'disabled aria-describedby="guest-tools-reason"'}>Insert Guest Tools</button>
+        <button class="btn btn-secondary btn-sm" data-action="insert-guest-tools" data-id="${escapeAttr(vm.id)}" ${readiness.enabled ? "" : 'disabled aria-describedby="guest-tools-reason"'}>Insert SheepStation Disc</button>
+        ${transientDiscAttached ? `<button class="btn btn-secondary btn-sm" data-action="detach-transient-sheepstation-disc" data-id="${escapeAttr(vm.id)}">Detach SheepStation Disc</button>` : ""}
       </div>
       ${installSummary ? `<p class="ss-text-muted" id="guest-tools-install-status" data-guest-tools-install-status="${escapeAttr(installSummary.kind)}"><strong>Guest status:</strong> ${escapeHtml(installSummary.text)}</p>` : ""}
       ${updateCue ? `<p class="ss-text-muted" id="guest-tools-update" data-guest-tools-update><strong>Update available:</strong> ${escapeHtml(updateCue)}</p>` : ""}
       ${readiness.reason ? `<p class="ss-text-muted" id="guest-tools-reason"><strong>${escapeHtml(readiness.reason)}</strong></p>` : ""}
-      <p class="ss-text-muted">With the Mac running, insert Guest Tools, open the disc on its desktop and double-click "Setup Guest Tools". If you can’t see it, type “setup” in the disc window and press Command-O. Each tool’s folder also has a Read Me.</p>
+      <p class="ss-text-muted">With the Mac running, choose Insert SheepStation Disc, open the disc on its desktop and double-click "Setup Guest Tools" (or open a tool or app installer folder directly). If you can’t see it, type “setup” in the disc window and press Command-O.</p>
       ${notes}
     </div>`;
 }
@@ -241,7 +257,7 @@ function renderSheepSslSetting(sheepsslEngine: boolean | null | undefined, autom
           <option value="off" ${choice === "off" ? "selected" : ""}>Off</option>
         </select>
         ${reason ? `<p class="ss-text-muted" id="sheepssl-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
-        <p class="ss-text-muted" id="sheepssl-help">${automaticNow ? `<strong id="sheepssl-automatic-now">${automaticNow}</strong> ` : ""}Lets classic browsers open secure (https://) web pages. macOS checks each site’s certificate. Each classic browser needs the SheepStation certificate installed once: start the Mac, choose Insert Guest Tools in its CD/DVD settings, and run "Setup Guest Tools" (or inside the Mac open <code>http://10.0.2.2:4430/</code>). Covers secure web pages (port 443) only. Automatic follows SheepStation’s default. Takes effect the next time this Mac starts.</p>
+        <p class="ss-text-muted" id="sheepssl-help">${automaticNow ? `<strong id="sheepssl-automatic-now">${automaticNow}</strong> ` : ""}Lets classic browsers open secure (https://) web pages. macOS checks each site’s certificate. Each classic browser needs the SheepStation certificate installed once: start the Mac, choose Insert SheepStation Disc in its CD/DVD settings, and run "Setup Guest Tools" (or inside the Mac open <code>http://10.0.2.2:4430/</code>). Covers secure web pages (port 443) only. Automatic follows SheepStation’s default. Takes effect the next time this Mac starts.</p>
       </div>`;
 }
 
@@ -323,7 +339,7 @@ function renderPrinterSetting(
           <option value="off" ${!on ? "selected" : ""}>Off</option>
         </select>
         ${reason ? `<p class="ss-text-muted" id="printer-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
-        <p class="ss-text-muted" id="printer-help">Receives Mac OS 9 LaserWriter 8 LPR print jobs on <code>10.0.2.2:515</code> without binding a host port. Start this Mac, choose Insert Guest Tools in its CD/DVD settings, and run "Setup Printer" to install the SheepStation PDF desktop printer.</p>
+        <p class="ss-text-muted" id="printer-help">Receives Mac OS 9 LaserWriter 8 LPR print jobs on <code>10.0.2.2:515</code> without binding a host port. Start this Mac, choose Insert SheepStation Disc in its CD/DVD settings, and run "Setup Printer" to install the SheepStation PDF desktop printer.</p>
       </div>
       <div class="form-group">
         <label for="setting-printer_dir">Save prints to</label>
@@ -969,7 +985,7 @@ export function renderSettingsSectionContent(
                      <p class="ss-text-muted configuration-mechanism">${escapeHtml(refusalText("opticalUnclassicDiskHolds").mechanism)}</p>`
                   : '<p class="ss-text-muted">Disc images are mounted read-only. While the Mac is running, eject the disc inside Mac OS first, then choose Eject Disc here to forget it for the next start.</p>'}
             </div>
-            ${renderGuestToolsGroup(vm, isRunning, context.guestTools)}
+            ${renderGuestToolsGroup(vm, isRunning, context.guestTools, Boolean(context.transientDiscAttached), Boolean(isRunning && context.unclassicDiskAttached))}
             <div class="form-group" id="software-library-group">
               <span class="form-label">Software Library</span>
               <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">

@@ -111,6 +111,7 @@ import {
   announceVolumeAction,
   confirmForceEject,
   copyFilesOntoVolume,
+  detachTransientSheepstationDisc,
   guestToolsReadinessFor,
   insertGuestTools,
   invalidateMachineCapabilityStatus,
@@ -501,6 +502,7 @@ export const runningPoller = new RunningPoller({
       store.sdl3FrontAppInFlight.delete(id);
       store.sleepingVmIds.delete(id);
       store.unclassicDiskAttachedVmIds.delete(id);
+      store.transientDiscAttachedVmIds.delete(id);
       store.consoleActivityLastByVm.delete(id);
       store.consoleActivityPollBusy.delete(id);
       for (const kind of ["system", "exchange", "optical"] as const) {
@@ -754,6 +756,7 @@ export function showDeviceMenu(
       workDiskOnTheMac: Boolean(workDiskVolume(vmId)?.present),
       writableVolumesSupported: status?.supported ?? true,
       unclassicDiskAttached: store.runningVmIds.has(vmId) && store.unclassicDiskAttachedVmIds.has(vmId),
+      transientDiscAttached: store.runningVmIds.has(vmId) && store.transientDiscAttachedVmIds.has(vmId),
       guestTools: guestToolsReadinessFor(vm),
     };
     return renderDeviceMenuHtml(deviceMenu(kind, vm, view), deviceMenuMechanism(kind, vm, view), vmId);
@@ -2535,6 +2538,10 @@ export async function handleLibraryAction(
 
       case "insert-guest-tools":
         if (id) await insertGuestTools(id);
+        return true;
+
+      case "detach-transient-sheepstation-disc":
+        if (id) await detachTransientSheepstationDisc(id);
         return true;
 
       case "insert-software-folder": {
