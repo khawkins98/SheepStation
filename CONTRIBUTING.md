@@ -177,6 +177,12 @@ the daemon. Repeat the checks to confirm a new PID and lower CPU and memory use.
 Maintainer-only assets (`/Users/Shared/macemu/`), `NS_DUMPS_DIR`, Contabo self-hosted CI runners,
 and Orca remote naming are documented in [`docs/dev/MAINTAINER-RUNBOOK.md`](docs/dev/MAINTAINER-RUNBOOK.md#1-maintainer-host-specifics).
 
+### Throwaway virtual Mac
+
+`tools/virtual-mac/throwaway-mac.sh` runs a command in a fresh copy of a clean macOS and deletes the copy.
+Use it for release zips and for tests that change macOS settings. Only copies are changed, never the
+clean image. See [`docs/dev/VIRTUAL-MAC.md`](docs/dev/VIRTUAL-MAC.md).
+
 ### Media host for images and clips
 
 Screenshots, GIFs, and clips for docs, READMEs, issues, PRs, and the website go on

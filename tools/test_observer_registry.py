@@ -7,6 +7,7 @@ pin reviewed C++ inputs, their direct fixtures and both sides of the RPC links.
 Neither check discovers an arbitrary C++ include graph or infers observer semantics.
 """
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -217,21 +218,34 @@ class ObserverRegistryCoverage(unittest.TestCase):
         self.select(root, "gates_task_observer_scope", 0)
 
     def test_registered_reader_and_fixture_changes_require_task_observer(self):
-        for name in (*CPP_CONTROLS, *DISK_REPAIR_TOOL_CONTROLS):
+        # Each path gets its own copy of one clean baseline repository, so no Git
+        # restore step can hide a failed selector assertion and no path sees another
+        # path's edit. Building that baseline again for every path, one path at a time,
+        # made this one test 26 s of the 30 s runner inventory in every observer gate.
+        baseline = self.selector_fixture()
+        names = (*CPP_CONTROLS, *DISK_REPAIR_TOOL_CONTROLS)
+
+        def check(name):
+            with tempfile.TemporaryDirectory(prefix="observer-path-") as tmp:
+                root = Path(tmp) / "repo"
+                shutil.copytree(baseline, root, symlinks=True)
+                with (root / name).open("a") as source:
+                    source.write("\n")
+                return [self.select(root, command, status) for command, status in (
+                    ("gates_task_observer_scope", 0),
+                    ("gates_task_requires_observer task", 2),
+                    ("gates_observer_select_mode fast", 0))]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = {name: pool.submit(check, name) for name in names}
+        for name in names:
             with self.subTest(path=name):
                 if name in CPP_CONTROLS:
                     self.assertTrue((ROOT / name).is_file())
-                # Each path has a clean baseline. A failed selector assertion
-                # has no Git restore step that can hide it.
-                root = self.selector_fixture()
-                path = root / name
-                with path.open("a") as source:
-                    source.write("\n")
-                self.assertEqual(self.select(root, "gates_task_observer_scope", 0), name + "\n")
-                self.assertIn("tools/gates.sh task-observer",
-                              self.select(root, "gates_task_requires_observer task", 2))
-                self.assertIn("FAST (ordinary observer surface",
-                              self.select(root, "gates_observer_select_mode fast", 0))
+                scope, required, mode = pending[name].result()
+                self.assertEqual(scope, name + "\n")
+                self.assertIn("tools/gates.sh task-observer", required)
+                self.assertIn("FAST (ordinary observer surface", mode)
 
     def test_unrelated_and_similarly_named_cpp_changes_do_not_select_observer(self):
         root = self.selector_fixture()

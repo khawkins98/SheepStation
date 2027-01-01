@@ -244,6 +244,12 @@ The guest gets its own NVRAM, so settings such as the time zone last until `stop
 - `--forward PORT` passes `127.0.0.1:PORT` on your Mac to the same TCP port in the guest, which must
   get its address by DHCP, as a new system does. Ports below 1024 are not available.
 
+### Trying things on a clean Mac
+
+To test a release zip, or anything that changes macOS settings or opens windows, use a throwaway macOS
+copy: `tools/virtual-mac/throwaway-mac.sh -- 'command'`. [`VIRTUAL-MAC.md`](VIRTUAL-MAC.md) says when it
+helps and when it does not: never for timing, graphics speed or Hypervisor.framework.
+
 ## Oracle boundaries
 
 QEMU `mac99` with the same ROM is the primary behavioral oracle from NanoKernel entry onward. Its

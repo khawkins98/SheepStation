@@ -166,6 +166,33 @@ Use [`SheepShaver/tools/diagnostics/ns-loadgate.sh`](../../SheepShaver/tools/dia
 - **Functional runs** record `sample --phase pre`, `monitor`, and `report --phase during` (never run `wait` or require `load5 <= 4` or `QUIET`). Report **functional / load-recorded / timing-unqualified**.
 - **Load-sensitive seconds/convergence claims** retain `wait` (`load5 <= 4` for 3 samples in 300 s; `INVADED` feeds the void rule). `NS_LOADGATE_ACCEPT_HIGH=1` (`verdict=ACCEPTED-HIGH`) is the only sanctioned bypass for non-regime throughput runs. Always quote the full verdict line with denominator. (Historical `#1709`/`#1829` note: the former rationale table used retracted `sel 9 VMMarkCleanUnused` and ungated K2 and was removed; executable `wait` behavior is unchanged.)
 
+### Where gate time goes
+
+In the week to 31 December 2026, gates held the host lock for 124 hours in 352 runs on the maintainer Mac
+(`history.log`). One `task-observer` run on the quiet Mac took 18 min 17 s:
+
+| Part | Time | Share |
+|---|---|---|
+| Tool tests (255 modules, 4 workers) | 639 s | 58% |
+| `test-jit` | 171 s | 16% |
+| Machine suite | 121 s | 11% |
+| Offline and host e2e tests | 99 s | 9% |
+| Runner inventory | 37 s | 3% |
+
+- **Host load costs more than any single test.** On 31 December one gate ran for 85 minutes and another for 30, and
+  both failed on time limits. The code of the second passed in 18 minutes once the Mac was quiet. `test-jit`
+  took 171 s in that run, against a median of 380 s for the week.
+- **Time limits expire under load.** The 180 s compile limit and a 300 s test limit expired at loads of about 65 and 90,
+  not at 44. `gates.sh` prints a note from 5 times the core count, and `history.log` records `load5=` with
+  each result.
+- **After a failure on a busy Mac,** run only the failed test alone. If it passes, wait for a quiet Mac
+  before you start the whole gate again.
+- **Gate related PRs once.** Eight PRs were combined on one local branch and gated together. Each then merged on its
+  own green CI, and one gate on final `main` confirmed the result.
+- **`test_gates_task_portable` is 39% of the tool-test work,** so look there first. Its stand-in gates run the real runner
+  inventory several times. A virtual Mac does not help: it shares the same processor
+  ([when to use one](VIRTUAL-MAC.md#when-to-use-it)).
+
 ### VM-on census denominator (`ss-vmon-census.py`)
 
 For the VM-on recipe arm, quote the full `RATE` line produced by `SheepShaver/tools/diagnostics/ss-vmon-census.py` (denominator, outcome split, load strata, binary count, `recipe_env_fp`) per [FINDER-VM-ON-RECIPE §6.1 / §6.4](../newworld-boot/FINDER-VM-ON-RECIPE.md#61-definition-a-gate-passing-attempt-and-its-outcomes). Empty denominator = `REFUSED`, never `0`.
