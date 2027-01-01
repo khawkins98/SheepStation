@@ -262,15 +262,22 @@ static UInt32 transfer(const char *word, Boolean has_off, UInt32 off, UInt32 len
     return regs[0];
 }
 
-/* Call often during long work. */
-static OSErr check_continue(void)
+/* Call often during long work. Optionally returns host's remaining ms (regs[1]). */
+static OSErr check_host_status(Boolean force, UInt32 *out_rem_ms)
 {
     UInt32 regs[4];
 
     if (g_should_quit) return userCanceledErr;
-    if ((long)(TickCount() - g_next_check) < 0) return noErr;
+    if (!force && (long)(TickCount() - g_next_check) < 0) return noErr;
     g_next_check = TickCount() + kGaCheckTicks;
-    return transfer("check", false, 0UL, 0UL, regs) == kGaResultOk ? noErr : userCanceledErr;
+    if (transfer("check", false, 0UL, 0UL, regs) != kGaResultOk) return userCanceledErr;
+    if (out_rem_ms != NULL) *out_rem_ms = regs[1];
+    return noErr;
+}
+
+static OSErr check_continue(void)
+{
+    return check_host_status(false, NULL);
 }
 
 static OSErr send_pending(void)
@@ -1442,6 +1449,39 @@ static pascal OSErr script_active_proc(long refcon)
     return noErr;
 }
 
+/* Clamp an outgoing Apple Event timeout (in 60 Hz ticks) to the host's remaining
+ * script budget (in ms). Negative/zero requests cover kAEDefaultTimeout (-1) and
+ * kNoTimeOut (-2), which must not outlive the shared script deadline. */
+static long clamp_ae_timeout_ticks(long requested, UInt32 rem_ms)
+{
+    UInt32 secs;
+    UInt32 frac_ms;
+    UInt32 rem_ticks;
+
+    if (rem_ms == 0UL) return 0L;
+    secs = rem_ms / 1000UL;
+    frac_ms = rem_ms % 1000UL;
+    if (secs > (0x7FFFFFFFUL / 60UL) - 1UL) {
+        rem_ticks = 0x7FFFFFFFUL;
+    } else {
+        rem_ticks = secs * 60UL + (frac_ms * 60UL + 999UL) / 1000UL;
+        if (rem_ticks > 0x7FFFFFFFUL) rem_ticks = 0x7FFFFFFFUL;
+    }
+    if (requested <= 0L || (UInt32)requested > rem_ticks) {
+        return (long)rem_ticks;
+    }
+    return requested;
+}
+
+static void mark_script_host_stop(void)
+{
+    g_script.host_stop = true;
+    if (!g_script.stop_timer_started) {
+        g_script.stop_timer_started = true;
+        g_script.stop_start_ticks = TickCount();
+    }
+}
+
 static pascal OSErr script_send_proc(const AppleEvent *theAppleEvent,
                                      AppleEvent *reply,
                                      AESendMode sendMode,
@@ -1455,6 +1495,8 @@ static pascal OSErr script_send_proc(const AppleEvent *theAppleEvent,
     Size actual_size = 0;
     OSType ev_class = 0;
     OSType ev_id = 0;
+    UInt32 rem_ms = 0UL;
+    long clamped_ticks;
     OSErr err;
     (void)refcon;
 
@@ -1506,6 +1548,20 @@ static pascal OSErr script_send_proc(const AppleEvent *theAppleEvent,
         }
     }
 
+    if (g_should_quit || g_script.host_stop || g_script.oom_stop) {
+        return userCanceledErr;
+    }
+    if (check_host_status(true, &rem_ms) != noErr || rem_ms == 0UL) {
+        mark_script_host_stop();
+        return userCanceledErr;
+    }
+    clamped_ticks = clamp_ae_timeout_ticks(timeOutInTicks, rem_ms);
+    if (clamped_ticks <= 0L) {
+        mark_script_host_stop();
+        return userCanceledErr;
+    }
+    timeOutInTicks = clamped_ticks;
+
     ++g_script.in_osa_send;
     if (g_script.orig_send_proc != NULL) {
         err = (OSErr)CallUniversalProc(g_script.orig_send_proc,
@@ -1519,6 +1575,14 @@ static pascal OSErr script_send_proc(const AppleEvent *theAppleEvent,
                      (int32_t)timeOutInTicks, idleProc, filterProc);
     }
     --g_script.in_osa_send;
+    if (err == kGaErrAETimeout && !g_script.host_stop) {
+        /* If the host deadline expired while waiting on AESend, flag host_stop
+         * so the script reports timed_out cleanly instead of AppleScript -1712. */
+        if (check_host_status(true, NULL) != noErr) {
+            mark_script_host_stop();
+            return userCanceledErr;
+        }
+    }
     return err;
 }
 

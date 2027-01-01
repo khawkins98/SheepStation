@@ -65,7 +65,7 @@ WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
 ABOUT_OS93_NAME = "About SheepStation OS 9.3"
 GUEST_TOOLS_MANIFEST = SHAVER_TOOLS / "guest-tools" / "guest-tools.json"
 GUEST_APPS_LOCK = SHAVER_TOOLS / "guest-tools" / "guest-apps.lock.json"
-GUEST_APPS_LOCK_COMMIT = "30be5bad2756843a5f6fef3a538b002e0e898df2"
+GUEST_APPS_LOCK_COMMIT = "28b2c0f7859bbf61ebdd3d3bf3544fbb5f288eaa"
 MIN_GUEST_TOOLS_DISC_VERSION = 15
 
 SHEEPSTATION_OS_PACKAGE_ID = "org.sheepstation.os"

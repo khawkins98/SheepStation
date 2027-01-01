@@ -12,7 +12,7 @@ use crate::mac_roman;
 /// `kAESupportsDynamicTerminology` bit in the `'scsz'` resource flags word.
 pub const SCSZ_DYNAMIC_TERMINOLOGY_FLAG: u16 = 0x8000;
 /// Resource Manager `resCompressed` attribute bit (`0x01`).
-const RES_COMPRESSED: u8 = 0x01;
+pub const RES_COMPRESSED: u8 = 0x01;
 
 /// Parsed `'aete'` resource payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -668,16 +668,26 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn build_resource_fork(entries: &[(&[u8; 4], i16, &[u8])]) -> Vec<u8> {
-        let mut by_type: BTreeMap<[u8; 4], Vec<(i16, &[u8])>> = BTreeMap::new();
-        for &(rtype, rid, body) in entries {
-            by_type.entry(*rtype).or_default().push((rid, body));
+        let with_attrs: Vec<_> = entries
+            .iter()
+            .map(|&(rtype, rid, body)| (rtype, rid, 0u8, body))
+            .collect();
+        build_resource_fork_with_attrs(&with_attrs)
+    }
+
+    pub(crate) fn build_resource_fork_with_attrs(
+        entries: &[(&[u8; 4], i16, u8, &[u8])],
+    ) -> Vec<u8> {
+        let mut by_type: BTreeMap<[u8; 4], Vec<(i16, u8, &[u8])>> = BTreeMap::new();
+        for &(rtype, rid, attrs, body) in entries {
+            by_type.entry(*rtype).or_default().push((rid, attrs, body));
         }
 
         let data_off = 256u32;
         let mut data_area = Vec::new();
         let mut data_offsets = BTreeMap::new();
         for (&rtype, items) in &by_type {
-            for &(rid, body) in items {
+            for &(rid, _attrs, body) in items {
                 let off = data_area.len() as u32;
                 data_offsets.insert((rtype, rid), off);
                 data_area.extend_from_slice(&(body.len() as u32).to_be_bytes());
@@ -701,11 +711,12 @@ pub(crate) mod tests {
             type_entries.extend_from_slice(&rtype);
             type_entries.extend_from_slice(&((items.len() - 1) as u16).to_be_bytes());
             type_entries.extend_from_slice(&ref_off.to_be_bytes());
-            for &(rid, _) in items {
+            for &(rid, attrs, _) in items {
                 let body_off = data_offsets[&(rtype, rid)];
+                let attr_off = ((attrs as u32) << 24) | (body_off & 0x00FF_FFFF);
                 ref_lists.extend_from_slice(&rid.to_be_bytes());
                 ref_lists.extend_from_slice(&(-1i16).to_be_bytes()); // no name
-                ref_lists.extend_from_slice(&(body_off & 0x00FF_FFFF).to_be_bytes());
+                ref_lists.extend_from_slice(&attr_off.to_be_bytes());
                 ref_lists.extend_from_slice(&0u32.to_be_bytes()); // handle placeholder
             }
         }

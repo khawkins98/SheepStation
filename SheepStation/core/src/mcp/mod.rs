@@ -3155,7 +3155,6 @@ mod tests {
             assert_eq!(args["encoding"], "base64");
             let offset = args["offset"].as_u64().unwrap() as usize;
             let limit = args["limit"].as_u64().unwrap() as usize;
-            assert_eq!(limit, 65_536);
             let end = (offset + limit).min(fork_for_reply.len());
             let chunk = &fork_for_reply[offset..end];
             let eof = end == fork_for_reply.len();
@@ -3192,11 +3191,13 @@ mod tests {
         // Host-path-like guest text must NOT be scrubbed!
         assert_eq!(suite["description"], "See /Users/alice/docs");
 
-        // Verify 2 pages were requested and audit log recorded only vm_id and path.
+        // Selective fetch reads header, map, 'aete', and 'scsz' (4 reads), skipping 70 KB DATA.
         let reqs = mac.vm(|vm| vm.agent_requests.clone());
-        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs.len(), 4);
         assert_eq!(reqs[0].args.as_ref().unwrap()["offset"], 0);
-        assert_eq!(reqs[1].args.as_ref().unwrap()["offset"], 65_536);
+        assert_eq!(reqs[0].args.as_ref().unwrap()["limit"], 16);
+        let bytes_requested: u64 = reqs.iter().map(|r| r.args.as_ref().unwrap()["limit"].as_u64().unwrap()).sum();
+        assert!(bytes_requested < fork.len() as u64, "expected DATA resource to be skipped");
 
         let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
         let dict_rec = records.iter().find(|r| r.tool == "agent_get_script_dictionary").unwrap();
@@ -3206,26 +3207,93 @@ mod tests {
     }
 
     #[test]
+    fn agent_get_script_dictionary_skips_non_scriptable_and_compressed_bodies() {
+        use crate::mcp::aete::tests::build_resource_fork_with_attrs;
+        use crate::mcp::tools::encode_base64;
+
+        // 1. 2 MiB non-scriptable fork finishes in exactly 2 reads (header + map).
+        let huge_data = vec![0x11u8; 2 * 1024 * 1024];
+        let fork_plain = build_resource_fork_with_attrs(&[(b"DATA", 128, 0, &huge_data)]);
+        let fork_plain_clone = fork_plain.clone();
+        let mut mac_plain = reader(move |req| {
+            let args = req.args.as_ref().unwrap();
+            let offset = args["offset"].as_u64().unwrap() as usize;
+            let limit = args["limit"].as_u64().unwrap() as usize;
+            let end = (offset + limit).min(fork_plain_clone.len());
+            let eof = end == fork_plain_clone.len();
+            let mut result = json!({
+                "kind": "file",
+                "alias": false,
+                "modified": "2026-12-31T12:00:00",
+                "total": fork_plain_clone.len(),
+                "truncated": false,
+                "eof": eof,
+                "data_base64": encode_base64(&fork_plain_clone[offset..end]),
+            });
+            if !eof {
+                result["next_offset"] = json!(end);
+            }
+            Some(agent_reply("ok", json!({ "result": result })))
+        });
+        let got_plain = mac_plain.call("agent_get_script_dictionary", &json!({ "path": "HD:NonScriptable" }));
+        assert_eq!(got_plain["result"]["structuredContent"]["result"]["has_aete"], false, "{got_plain}");
+        assert_eq!(got_plain["result"]["structuredContent"]["result"]["fork_bytes"], fork_plain.len());
+        assert_eq!(mac_plain.vm(|vm| vm.agent_requests.len()), 2);
+
+        // 2. Compressed 'aete' (resCompressed = 0x01) is rejected after map without fetching its body.
+        let compressed_body = vec![0xA8, 0x9F, 0x65, 0x72, 0, 1, 0, 0, 1, 2, 3, 4];
+        let fork_comp = build_resource_fork_with_attrs(&[(b"aete", 0, 0x01, &compressed_body)]);
+        let fork_comp_clone = fork_comp.clone();
+        let mut mac_comp = reader(move |req| {
+            let args = req.args.as_ref().unwrap();
+            let offset = args["offset"].as_u64().unwrap() as usize;
+            let limit = args["limit"].as_u64().unwrap() as usize;
+            let end = (offset + limit).min(fork_comp_clone.len());
+            let eof = end == fork_comp_clone.len();
+            let mut result = json!({
+                "kind": "file",
+                "alias": false,
+                "modified": "2026-12-31T12:00:00",
+                "total": fork_comp_clone.len(),
+                "truncated": false,
+                "eof": eof,
+                "data_base64": encode_base64(&fork_comp_clone[offset..end]),
+            });
+            if !eof {
+                result["next_offset"] = json!(end);
+            }
+            Some(agent_reply("ok", json!({ "result": result })))
+        });
+        let got_comp = mac_comp.call("agent_get_script_dictionary", &json!({ "path": "HD:CompressedApp" }));
+        assert_eq!(got_comp["error"]["data"]["reason"], "invalid-dictionary", "{got_comp}");
+        assert_eq!(mac_comp.vm(|vm| vm.agent_requests.len()), 2);
+    }
+
+    #[test]
     fn agent_get_script_dictionary_rejects_modified_change_bad_offsets_folders_and_old_agents() {
         use crate::mcp::tools::encode_base64;
 
-        // 1. Modified timestamp changing across pages fails cleanly.
-        let mut mac_mod = reader(|req| {
-            let off = req.args.as_ref().unwrap()["offset"].as_u64().unwrap();
-            let (modified, eof, next) = if off == 0 {
-                ("2026-12-31T12:00:00", false, json!(65_536))
+        // 1. Modified timestamp changing across header -> map reads fails cleanly.
+        let valid_fork = crate::mcp::aete::tests::build_resource_fork(&[(b"TEXT", 128, b"hello")]);
+        let fork_mod = valid_fork.clone();
+        let mut mac_mod = reader(move |req| {
+            let off = req.args.as_ref().unwrap()["offset"].as_u64().unwrap() as usize;
+            let limit = req.args.as_ref().unwrap()["limit"].as_u64().unwrap() as usize;
+            let end = (off + limit).min(fork_mod.len());
+            let eof = end == fork_mod.len();
+            let modified = if off == 0 {
+                "2026-12-31T12:00:00"
             } else {
-                ("2026-12-31T12:00:01", true, Value::Null)
+                "2026-12-31T12:00:01"
             };
-            let chunk = vec![0u8; if off == 0 { 65_536 } else { 10 }];
             Some(agent_reply("ok", json!({
                 "result": {
                     "kind": "file",
                     "modified": modified,
-                    "total": 65_546,
+                    "total": fork_mod.len(),
                     "eof": eof,
-                    "next_offset": next,
-                    "data_base64": encode_base64(&chunk),
+                    "next_offset": if eof { Value::Null } else { json!(end) },
+                    "data_base64": encode_base64(&fork_mod[off..end]),
                 }
             })))
         });
@@ -3338,11 +3406,11 @@ mod tests {
         use crate::mcp::aete::tests::{build_resource_fork, build_sample_aete};
         use crate::mcp::tools::encode_base64;
 
-        // > 384 KiB resource fork requiring 6 pages of 65,536 bytes each.
-        let aete = build_sample_aete(b"Finder", b"Finder terms", false);
-        let big_pad = vec![0x42u8; 340_000];
-        let fork = build_resource_fork(&[(b"aete", 0, &aete), (b"DATA", 128, &big_pad)]);
-        assert!(fork.len() > 5 * 65_536 && fork.len() <= 6 * 65_536);
+        // Large 'aete' (> 256 KB) requiring header + map + 4+ body reads (>= 6 reads total).
+        let mut aete = build_sample_aete(b"Finder", b"Finder terms", false);
+        aete.extend_from_slice(&vec![0u8; 260_000]);
+        let fork = build_resource_fork(&[(b"aete", 0, &aete)]);
+        assert!(fork.len() > 260_000);
 
         // Simulate the bridge 4-token / 500 ms refill bucket, pre-spent by 1 token so the
         // 4th burst request exercises a `"rate-limited"` retry even under slow CI scheduling.
@@ -3839,7 +3907,7 @@ mod tests {
         assert_eq!(outdated["error"]["data"]["reason"], "agent-outdated", "{outdated}");
         assert_eq!(outdated["error"]["data"]["started"], false, "{outdated}");
 
-        // Audit log must record only vm_id, timeout_ms, script_bytes — NEVER script, results, or AppleScript errors.
+        // Audit log must record only vm_id, timeout_ms, script_bytes: NEVER script, results, or AppleScript errors.
         let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
         let script_records: Vec<_> = records.iter().filter(|r| r.tool == "agent_run_script").collect();
         assert!(!script_records.is_empty());

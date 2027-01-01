@@ -239,7 +239,7 @@ static Boolean volume_still_mounted(short vref)
     if (vref == 0) return false;
     HParamBlockRec pb = {0};
     pb.volumeParam.ioVRefNum = vref;
-    return PBHGetVInfoSync(&pb) == noErr;
+    return PBHGetVInfoSync(&pb) == noErr && !gt_is_ejected(&pb);
 }
 
 static Boolean find_mounted_payload(short ignore_volume, short *out_volume, long *out_directory)
@@ -253,6 +253,7 @@ static Boolean find_mounted_payload(short ignore_volume, short *out_volume, long
         pb.volumeParam.ioNamePtr = name;
         pb.volumeParam.ioVolIndex = i;
         if (PBHGetVInfoSync(&pb) != noErr) break;
+        if (gt_is_ejected(&pb)) continue;
 
         short vref = pb.volumeParam.ioVRefNum;
         if (ignore_volume != 0 && vref == ignore_volume) continue;

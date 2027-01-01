@@ -2917,7 +2917,7 @@ fn execute_mac_tool(
         "agent_get_script_dictionary" => {
             let path = validate_agent_script_dictionary_args(arguments)?;
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
-            let fetched = fetch_resource_fork_for_dictionary(
+            let fetched = fetch_script_dictionary_resources(
                 &services.backend,
                 session,
                 vm_id,
@@ -2925,15 +2925,26 @@ fn execute_mac_tool(
                 &may_act,
             )?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
-            let report = crate::mcp::aete::decode_resource_fork_dictionaries(&fetched.bytes)
-                .map_err(|e| {
+            let report = if fetched.total_fork_bytes == 0 {
+                crate::mcp::aete::ScriptDictionaryReport {
+                    has_aete: false,
+                    dynamic_terminology: false,
+                    note: Some(
+                        "This file has an empty resource fork and no 'aete' scripting terminology resource."
+                            .to_string(),
+                    ),
+                    dictionaries: Vec::new(),
+                }
+            } else {
+                crate::mcp::aete::decode_resources_map(&fetched.resources).map_err(|e| {
                     ToolError::new(
                         MCP_ERR_AGENT,
                         "invalid-dictionary",
                         format!("Could not decode script dictionary resource: {e}"),
                     )
                     .with_agent_outcome("refused", None)
-                })?;
+                })?
+            };
             let mut note = report.note;
             if fetched.alias && !report.has_aete {
                 note = Some(
@@ -2943,7 +2954,7 @@ fn execute_mac_tool(
             }
             let mut result = json!({
                 "path": path,
-                "fork_bytes": fetched.bytes.len(),
+                "fork_bytes": fetched.total_fork_bytes,
                 "has_aete": report.has_aete,
                 "dynamic_terminology": report.dynamic_terminology,
                 "dictionaries": report.dictionaries,
@@ -3139,6 +3150,8 @@ fn guest_path(path: &str) -> Result<String, String> {
 }
 
 const MAX_SCRIPT_DICTIONARY_FORK_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SCRIPT_DICTIONARY_MAP_BYTES: usize = 1024 * 1024;
+const MAX_SCRIPT_DICTIONARY_RESOURCE_BYTES: usize = 1024 * 1024;
 const SCRIPT_DICTIONARY_PAGE_LIMIT: u32 = 65_536;
 /// Bridge token bucket: `NS_GA_RPC_BUCKET_CAP = 4`, `NS_GA_RPC_BUCKET_REFILL_MS = 500`.
 const SCRIPT_DICTIONARY_BURST_PAGES: usize = 4;
@@ -3163,12 +3176,6 @@ fn wait_for_agent_token_refill(
 
 fn is_rate_limited_err(err: &ToolError) -> bool {
     err.reason == "rate-limited" || (err.reason == "refused" && err.message == "rate-limited")
-}
-
-struct FetchedResourceFork {
-    bytes: Vec<u8>,
-    modified: Option<Value>,
-    alias: bool,
 }
 
 fn validate_agent_read_path(arguments: &Value) -> Result<String, ToolError> {
@@ -3198,36 +3205,37 @@ fn validate_agent_script_dictionary_args(arguments: &Value) -> Result<String, To
     validate_agent_read_path(arguments)
 }
 
-fn fetch_resource_fork_for_dictionary(
-    backend: &Arc<dyn McpBackend>,
-    session: &ClientSessionState,
-    vm_id: &str,
-    path: &str,
-    may_act: &dyn Fn() -> Result<(), ToolError>,
-) -> Result<FetchedResourceFork, ToolError> {
-    let mut offset: u32 = 0;
-    let mut fork = Vec::new();
-    let mut expected_modified: Option<Option<Value>> = None;
-    let mut is_alias = false;
-    let mut page_idx: usize = 0;
+struct FetchedDictionaryResources {
+    resources: std::collections::BTreeMap<(String, i16), (u8, Vec<u8>)>,
+    total_fork_bytes: usize,
+    modified: Option<Value>,
+    alias: bool,
+}
 
-    loop {
-        if page_idx >= SCRIPT_DICTIONARY_BURST_PAGES {
-            wait_for_agent_token_refill(SCRIPT_DICTIONARY_PACE_WAIT, may_act)?;
+struct DictionaryForkReader<'a> {
+    backend: &'a Arc<dyn McpBackend>,
+    session: &'a ClientSessionState,
+    vm_id: &'a str,
+    path: &'a str,
+    may_act: &'a dyn Fn() -> Result<(), ToolError>,
+    req_count: usize,
+    expected_modified: Option<Option<Value>>,
+    total_fork_bytes: Option<usize>,
+    is_alias: bool,
+}
+
+impl<'a> DictionaryForkReader<'a> {
+    fn read_page(&mut self, offset: u32, limit: u32) -> Result<(Vec<u8>, bool, Option<u32>), ToolError> {
+        if self.req_count >= SCRIPT_DICTIONARY_BURST_PAGES {
+            wait_for_agent_token_refill(SCRIPT_DICTIONARY_PACE_WAIT, self.may_act)?;
         }
 
         let mut retries: usize = 0;
         let page = loop {
-            may_act()?;
-            let req = GuestAgentRequest::read(
-                path,
-                true,
-                offset,
-                Some(SCRIPT_DICTIONARY_PAGE_LIMIT),
-                true,
-            )
-            .with_timeout_ms(AGENT_READ_TIMEOUT_MS);
-            match agent_request_while_allowed(backend, vm_id, req, may_act)
+            (self.may_act)()?;
+            let req = GuestAgentRequest::read(self.path, true, offset, Some(limit), true)
+                .with_timeout_ms(AGENT_READ_TIMEOUT_MS);
+            match agent_request_while_allowed(self.backend, self.vm_id, req, self.may_act)
                 .and_then(map_agent_read_reply)
             {
                 Ok(page) => break page,
@@ -3235,14 +3243,15 @@ fn fetch_resource_fork_for_dictionary(
                     if is_rate_limited_err(&err) && retries < SCRIPT_DICTIONARY_RATE_LIMIT_RETRIES =>
                 {
                     retries += 1;
-                    wait_for_agent_token_refill(SCRIPT_DICTIONARY_PACE_WAIT, may_act)?;
+                    wait_for_agent_token_refill(SCRIPT_DICTIONARY_PACE_WAIT, self.may_act)?;
                 }
                 Err(err) => {
-                    invalidate_if_over(session, vm_id, &err);
+                    invalidate_if_over(self.session, self.vm_id, &err);
                     return Err(err);
                 }
             }
         };
+        self.req_count += 1;
 
         let kind = page.get("kind").and_then(Value::as_str);
         if kind == Some("folder") {
@@ -3258,8 +3267,8 @@ fn fetch_resource_fork_for_dictionary(
         }
 
         let page_modified = page.get("modified").cloned();
-        match &expected_modified {
-            None => expected_modified = Some(page_modified),
+        match &self.expected_modified {
+            None => self.expected_modified = Some(page_modified),
             Some(first) if first != &page_modified => {
                 return Err(ToolError::new(
                     MCP_ERR_AGENT,
@@ -3271,8 +3280,8 @@ fn fetch_resource_fork_for_dictionary(
             Some(_) => {}
         }
 
-        if offset == 0 {
-            is_alias = page.get("alias").and_then(Value::as_bool).unwrap_or(false);
+        if offset == 0 && self.req_count == 1 {
+            self.is_alias = page.get("alias").and_then(Value::as_bool).unwrap_or(false);
         }
 
         if let Some(total) = page.get("total").and_then(Value::as_u64) {
@@ -3286,6 +3295,7 @@ fn fetch_resource_fork_for_dictionary(
                 )
                 .with_agent_outcome("refused", None));
             }
+            self.total_fork_bytes = Some(total as usize);
         }
         if page.get("truncated").is_some_and(|v| !v.is_null() && *v != Value::Bool(false)) {
             return Err(ToolError::new(
@@ -3307,47 +3317,191 @@ fn fetch_resource_fork_for_dictionary(
         let chunk = crate::mcp::aete::decode_base64_standard(b64)
             .map_err(|e| ToolError::internal(format!("Invalid base64 in resource fork reply: {e}")))?;
 
-        if fork.len().saturating_add(chunk.len()) > MAX_SCRIPT_DICTIONARY_FORK_BYTES {
-            return Err(ToolError::new(
+        let next_offset = if eof {
+            None
+        } else {
+            if chunk.is_empty() {
+                return Err(ToolError::internal(
+                    "The engine read reply returned an empty chunk before EOF",
+                ));
+            }
+            let expected_next = (offset as usize)
+                .checked_add(chunk.len())
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| ToolError::internal("Resource fork offset overflow"))?;
+            let got_next = page
+                .get("next_offset")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            if got_next != Some(expected_next) {
+                return Err(ToolError::internal(
+                    "The engine read reply returned an unexpected next_offset",
+                ));
+            }
+            Some(expected_next)
+        };
+
+        Ok((chunk, eof, next_offset))
+    }
+
+    fn read_range(&mut self, start_offset: usize, want_len: usize) -> Result<Vec<u8>, ToolError> {
+        let mut buf = Vec::with_capacity(want_len.min(SCRIPT_DICTIONARY_PAGE_LIMIT as usize));
+        let mut offset = u32::try_from(start_offset)
+            .map_err(|_| ToolError::internal("Resource fork offset overflow"))?;
+        while buf.len() < want_len {
+            let need = (want_len - buf.len()).min(SCRIPT_DICTIONARY_PAGE_LIMIT as usize) as u32;
+            let (chunk, eof, next_offset) = self.read_page(offset, need)?;
+            let take = chunk.len().min(want_len - buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+            if buf.len() >= want_len || eof {
+                break;
+            }
+            offset = next_offset
+                .ok_or_else(|| ToolError::internal("Missing next_offset before end of range"))?;
+        }
+        Ok(buf)
+    }
+}
+
+fn invalid_dictionary_err(msg: impl Into<String>) -> ToolError {
+    ToolError::new(
+        MCP_ERR_AGENT,
+        "invalid-dictionary",
+        format!("Could not decode script dictionary resource: {}", msg.into()),
+    )
+    .with_agent_outcome("refused", None)
+}
+
+/// Fetch only the 16-byte Resource Manager header, the resource map, and any `'aete'` / `'scsz'`
+/// resource data ranges instead of downloading the entire resource fork.
+fn fetch_script_dictionary_resources(
+    backend: &Arc<dyn McpBackend>,
+    session: &ClientSessionState,
+    vm_id: &str,
+    path: &str,
+    may_act: &dyn Fn() -> Result<(), ToolError>,
+) -> Result<FetchedDictionaryResources, ToolError> {
+    let mut reader = DictionaryForkReader {
+        backend,
+        session,
+        vm_id,
+        path,
+        may_act,
+        req_count: 0,
+        expected_modified: None,
+        total_fork_bytes: None,
+        is_alias: false,
+    };
+
+    // Phase 1: 16-byte Resource Manager header.
+    let header = reader.read_range(0, 16)?;
+    let total_fork_bytes = reader.total_fork_bytes.unwrap_or(header.len());
+    if total_fork_bytes == 0 {
+        return Ok(FetchedDictionaryResources {
+            resources: std::collections::BTreeMap::new(),
+            total_fork_bytes: 0,
+            modified: reader.expected_modified.flatten(),
+            alias: reader.is_alias,
+        });
+    }
+    if header.len() < 16 {
+        return Err(invalid_dictionary_err("resource fork is empty or truncated"));
+    }
+    let hdr = crate::hfs_classic::parse_resource_fork_header(&header, total_fork_bytes)
+        .map_err(invalid_dictionary_err)?;
+    if hdr.map_len > MAX_SCRIPT_DICTIONARY_MAP_BYTES {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "too-large",
+            format!(
+                "Resource map ({} bytes) exceeds the {MAX_SCRIPT_DICTIONARY_MAP_BYTES}-byte limit",
+                hdr.map_len
+            ),
+        )
+        .with_agent_outcome("refused", None));
+    }
+
+    // Phase 2: resource map only (non-scriptable apps finish here in 2 reads).
+    let rmap = reader.read_range(hdr.map_off, hdr.map_len)?;
+    if rmap.len() < hdr.map_len {
+        return Err(invalid_dictionary_err("resource fork is truncated in resource map"));
+    }
+    let map_entries = crate::hfs_classic::parse_resource_map_entries(&rmap, hdr.data_len)
+        .map_err(invalid_dictionary_err)?;
+    let wanted: Vec<_> = map_entries
+        .into_iter()
+        .filter(|e| e.rtype == "aete" || e.rtype == "scsz")
+        .collect();
+    for entry in &wanted {
+        if (entry.attrs & crate::mcp::aete::RES_COMPRESSED) != 0 {
+            return Err(invalid_dictionary_err(format!(
+                "compressed '{}' resource id {} is unsupported",
+                entry.rtype, entry.id
+            )));
+        }
+    }
+
+    // Phase 3: fetch only matching 'aete' and 'scsz' data slices.
+    let mut resources = std::collections::BTreeMap::new();
+    let mut body_budget = hdr.data_len.min(MAX_SCRIPT_DICTIONARY_RESOURCE_BYTES);
+    for entry in wanted {
+        let entry_off = hdr
+            .data_off
+            .checked_add(entry.data_rel_off)
+            .ok_or_else(|| invalid_dictionary_err("resource entry offset overflow"))?;
+        let avail = hdr
+            .data_len
+            .checked_sub(entry.data_rel_off)
+            .ok_or_else(|| invalid_dictionary_err("resource entry header runs past data area"))?;
+        let first_want = avail.min(SCRIPT_DICTIONARY_PAGE_LIMIT as usize);
+        let first = reader.read_range(entry_off, first_want)?;
+        if first.len() < 4 {
+            return Err(invalid_dictionary_err(format!(
+                "truncated '{}' resource id {} header",
+                entry.rtype, entry.id
+            )));
+        }
+        let body_len = crate::hfs_receipt::be32(&first, 0).map_err(invalid_dictionary_err)? as usize;
+        let full_len = body_len
+            .checked_add(4)
+            .ok_or_else(|| invalid_dictionary_err("resource body overflow"))?;
+        if full_len > avail {
+            return Err(invalid_dictionary_err(format!(
+                "resource {:?} {} runs past the data area",
+                entry.rtype, entry.id
+            )));
+        }
+        body_budget = body_budget.checked_sub(full_len).ok_or_else(|| {
+            ToolError::new(
                 MCP_ERR_AGENT,
                 "too-large",
                 format!(
-                    "Resource fork exceeds the {MAX_SCRIPT_DICTIONARY_FORK_BYTES}-byte limit"
+                    "Script dictionary resources exceed the {MAX_SCRIPT_DICTIONARY_RESOURCE_BYTES}-byte limit"
                 ),
             )
-            .with_agent_outcome("refused", None));
+            .with_agent_outcome("refused", None)
+        })?;
+        let mut body = Vec::with_capacity(body_len);
+        let have_body = first.len().saturating_sub(4).min(body_len);
+        body.extend_from_slice(&first[4..4 + have_body]);
+        if have_body < body_len {
+            let rem = reader.read_range(entry_off + first.len(), body_len - have_body)?;
+            if rem.len() < body_len - have_body {
+                return Err(invalid_dictionary_err(format!(
+                    "resource {:?} {} truncated in data area",
+                    entry.rtype, entry.id
+                )));
+            }
+            body.extend_from_slice(&rem);
         }
-        fork.extend_from_slice(&chunk);
-
-        if eof {
-            break;
-        }
-        if chunk.is_empty() {
-            return Err(ToolError::internal(
-                "The engine read reply returned an empty chunk before EOF",
-            ));
-        }
-        let expected_next = (offset as usize)
-            .checked_add(chunk.len())
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| ToolError::internal("Resource fork offset overflow"))?;
-        let next_offset = page
-            .get("next_offset")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok());
-        if next_offset != Some(expected_next) {
-            return Err(ToolError::internal(
-                "The engine read reply returned an unexpected next_offset",
-            ));
-        }
-        offset = expected_next;
-        page_idx += 1;
+        resources.insert((entry.rtype, entry.id), (entry.attrs, body));
     }
 
-    Ok(FetchedResourceFork {
-        bytes: fork,
-        modified: expected_modified.flatten(),
-        alias: is_alias,
+    Ok(FetchedDictionaryResources {
+        resources,
+        total_fork_bytes,
+        modified: reader.expected_modified.flatten(),
+        alias: reader.is_alias,
     })
 }
 

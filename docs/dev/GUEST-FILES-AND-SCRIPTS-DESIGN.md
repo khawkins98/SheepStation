@@ -99,8 +99,9 @@ Three tools across two permissions. All replies are marked as untrusted guest co
 **`agent_get_script_dictionary`** (`read_files`, #422)
 
 - Takes `vm_id`, `path`.
-- Reads the target's resource fork via `agent_read` (`fork: "resource"`) and decodes static `aete` and
-  `scsz` resources purely in Rust without launching the app (zero Guest Agent C changes).
+- Reads only the 16-byte Resource Manager header, resource map, and matching `aete` and `scsz` slices
+  via `agent_read` (`fork: "resource"`) and decodes them purely in Rust without launching the app
+  (zero Guest Agent C changes).
 - Flags dynamic terminology (`scsz` `0x8000`) when declared, noting that the static copy may be
   incomplete.
 
@@ -129,9 +130,10 @@ Updated after Stage 3 measurements and review:
 
 The agent hands AppleScript two callbacks. One runs regularly during the script: it gives time to other
 apps, calls `check` and ends the script at the deadline. The other handles each Apple event the script
-sends, refusing `run script` (`'syso'/'dsct'`) for every target and self-sourced `quit` events; clamping
-outgoing Apple Event `timeOutInTicks` to the remaining deadline is tracked in #425. Scripts may not show
-dialogs of their own. The idea is from Sprout's `script.c`; the code is ours.
+sends, refusing `run script` (`'syso'/'dsct'`) for every target and self-sourced `quit` events, rejecting
+new sends once stopped, and clamping outgoing Apple Event `timeOutInTicks` to the remaining deadline
+returned by `check`. Scripts may not show dialogs of their own. The idea is from Sprout's `script.c`;
+the code is ours.
 
 **What this cannot stop:**
 
