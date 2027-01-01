@@ -2,7 +2,7 @@ import { openAssistant, waitForAssistantClosed } from "../workspace.ts";
 import { expect } from "@wdio/globals";
 import fs from "node:fs";
 import path from "node:path";
-import { freshClick, waitForFreshEnabled } from "../fresh-element.ts";
+import { freshAttr, freshClick, freshText, waitForFreshEnabled } from "../fresh-element.ts";
 
 /**
  * The two confirmations that guarded actions nobody could reach, driven through the real webview.
@@ -23,9 +23,8 @@ import { freshClick, waitForFreshEnabled } from "../fresh-element.ts";
  *     the same guard, so the one flow a new user is most likely to want out of was the one that
  *     trapped them.
  *
- * Both are asset-free: no ROM, no disc, no emulator. The wizard reaches "has progress" by
- * choosing the Old World target, which is the one path that becomes ready with no media at all
- * (`targetReady = machineTarget === "oldworld" ? true : null`).
+ * Neither case needs a ROM, a disc or an emulator. Advancing to the OS choices already
+ * counts as progress, even if the New World support check fails on this host.
  */
 
 const PHASE = "confirms";
@@ -221,59 +220,25 @@ describe("SheepStation confirmations", () => {
       timeoutMsg: "The empty Library has no enabled New Mac button; check the runner's engine fixture",
     });
     await openAssistant();
-    await $(".assistant-methods").waitForExist({ timeout: 10_000, timeoutMsg: "The wizard never opened" });
+    expect(await freshText("#wizard-step-title")).toBe("How would you like to create your Mac?");
+    expect(await freshText(".wizard-page-count")).toBe("1 / 5");
+    expect(await freshAttr('[data-action="target-disk-mode"][data-mode="create"]', "aria-checked")).toBe("true");
+    // The preselected setup method and any automatic support check are not user progress.
+    await browser.keys(["Escape"]);
+    await expectBackInLibrary("pressing Escape in an untouched wizard");
 
-    // Nothing chosen yet, so there is nothing to lose and nothing to ask about. A dialog here
-    // would be the opposite failure: ceremony in front of an empty form. Since #2530 the wizard
-    // opens with Mac OS 9.2.2 preselected and its support check records a ROM path; that is the
-    // wizard's own default, not the user's choice, so it must not count as progress. Wait for
-    // the preselection to show, then give the check a moment to answer (it may fail on a host
-    // without SheepShaver; either way the ROM path it records is not progress).
-    // Each poll re-queries and swallows a stale reference: the support check answering
-    // re-renders #app, which detaches any element captured just before.
-    await browser.waitUntil(async () => {
-      try {
-        return (await $('[data-action="experience-tier"][data-tier="os93"]').getAttribute("aria-checked")) === "true";
-      } catch {
-        return false;
-      }
-    }, { timeout: 10_000, timeoutMsg: "The wizard did not open with SheepStation OS 9.3 preselected (#360)" });
-    await browser.waitUntil(async () => {
-      try {
-        return (await $(".assistant-methods").getAttribute("aria-busy")) !== "true";
-      } catch {
-        return false;
-      }
-    }, { timeout: 20_000 }).catch(() => undefined);
-    // Switching experience tier on step 0 does not count as progress (#360).
-    await freshClick('[data-action="experience-tier"][data-tier="faithful922"]');
-    await browser.waitUntil(async () => {
-      try {
-        return (await $('[data-action="experience-tier"][data-tier="faithful922"]').getAttribute("aria-checked")) === "true";
-      } catch {
-        return false;
-      }
-    }, { timeout: 10_000, timeoutMsg: "Switching to Classic Mac OS 9.2.2 did not update selection" });
-    await freshClick('[data-action="wizard-cancel"]');
-    await waitForAssistantClosed();
-    expect(await $("#cancel-wizard-confirm").isExisting()).toBe(false);
-    await expectBackInLibrary("cancelling an untouched wizard");
-
-    // Now give it progress. Legacy Old World is the one target that becomes ready with no media,
-    // so this stays asset-free.
+    // Stop on the OS page. Requiring a ROM or media choice here would miss a regression
+    // where Cancel silently discarded the setup method on this new intermediate page.
     await openAssistant();
-    await $(".assistant-methods").waitForExist({ timeout: 10_000 });
-    await freshClick('[data-action="experience-tier"][data-tier="legacy"]');
-    // Choosing a target re-renders the step, so a Next handle taken now would go stale (#2559).
-    await waitForFreshEnabled('[data-action="wizard-next"]', {
-      timeout: 10_000,
-      timeoutMsg: "Choosing Old World never enabled Next, so the wizard could not gain progress",
-    });
-    await freshClick('[data-action="wizard-next"]', { what: "wizard Next" });
-    await browser.waitUntil(async () => !(await $(".assistant-methods").isExisting()), {
-      timeout: 10_000,
-      timeoutMsg: "Next did not advance the wizard past the first step",
-    });
+    await freshClick('[data-action="target-disk-mode"][data-mode="existing"]');
+    await waitForFreshEnabled('[data-action="wizard-next"]');
+    await freshClick('[data-action="wizard-next"]', { what: "continue to OS choices" });
+    expect(await freshText("#wizard-step-title")).toBe("How would you like to use your disk?");
+    expect(await freshText(".wizard-page-count")).toBe("2 / 5");
+    const legacy = '[data-action="experience-tier"][data-tier="legacy"]';
+    await freshClick(legacy);
+    expect(await freshAttr(legacy, "aria-checked")).toBe("true");
+    expect(await freshText(".wizard-page-count")).toBe("2 / 6");
 
     const control = '[data-action="wizard-cancel"]';
     await freshClick(control);
@@ -281,17 +246,18 @@ describe("SheepStation confirmations", () => {
     // be cancelled at all -- not by this button and not by Escape.
     await expectDialogOpened("cancel-wizard-confirm", control);
 
-    // Keep Setting Up must return to the wizard with the progress intact.
-    await freshClick('#cancel-wizard-confirm [data-modal="cancel"]');
-    await expectDialogClosed("cancel-wizard-confirm", "choosing Keep Setting Up");
-    expect(await $(control).isExisting()).toBe(true);
+    // Return must choose Keep Setting Up and preserve the OS choice.
+    expect(await describeFocus()).toBe("button[data-modal=cancel]");
+    await browser.keys(["Enter"]);
+    await expectDialogClosed("cancel-wizard-confirm", "pressing Return on Keep Setting Up");
+    expect(await freshText("#wizard-step-title")).toBe("How would you like to use your disk?");
+    expect(await freshText(".wizard-page-count")).toBe("2 / 6");
+    expect(await freshAttr(legacy, "aria-checked")).toBe("true");
 
     // Escape reaches the same confirmation, which is the half that had no workaround.
     await browser.keys(["Escape"]);
     await expectDialogOpened("cancel-wizard-confirm", "Escape");
     await freshClick('#cancel-wizard-confirm [data-modal="confirm"]');
-    await waitForAssistantClosed();
-    await expectDialogClosed("cancel-wizard-confirm", "confirming the discard");
     await expectBackInLibrary("confirming the discard");
   });
 });
