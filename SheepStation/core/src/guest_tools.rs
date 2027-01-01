@@ -413,9 +413,9 @@ fn exe_inside_dir(exe: &Path, dir: &Path) -> bool {
 }
 
 /// Where the unified SheepStation Disc bundle lives. Release: `Contents/Resources/sheepstation-disc`
-/// (package-release.py). `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds —
-/// including release-profile `pnpm build` bundles run out of Cargo's `target/` directory before
-/// `package-release.py` stages `Contents/Resources/sheepstation-disc` — fall back to the checkout's
+/// (package-release.py). `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds
+/// (including release-profile `pnpm build` bundles run out of Cargo's `target/` directory before
+/// `package-release.py` stages `Contents/Resources/sheepstation-disc`) fall back to the checkout's
 /// `SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle` output. Installed or relocated
 /// release apps never fall back to the build checkout.
 pub fn locate_bundle_dir() -> Option<PathBuf> {
@@ -3918,26 +3918,41 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Cross-check against the hfsutils-built release template when it has been built
-    /// (`make -C SheepShaver guest-tools-launcher`, then `make-guest-tools-disc.py
-    /// --release-bundle`); the in-memory template
-    /// above only mirrors the fields this writer uses. Skipped (and says so) otherwise.
+    /// Cross-check against the hfsutils-built unified 16 MiB SheepStation disc when it has been
+    /// built (`make -C SheepShaver guest-tools-launcher`, then `make-guest-tools-disc.py
+    /// --release-bundle`); the in-memory template above only mirrors the fields this writer uses.
+    /// Skipped (and says so) otherwise.
     #[test]
     fn fills_the_real_hfsutils_template_when_built() {
         let dir = crate::test_support::repo_root()
-            .join("SheepShaver/build/guest-tools/bundle");
+            .join("SheepShaver/build/sheepstation-disc");
         let Ok(bundle) = Bundle::load(&dir) else {
-            eprintln!("SKIPPED (not measured): no built Guest Tools bundle at {}", dir.display());
+            eprintln!("SKIPPED (not measured): no built SheepStation disc bundle at {}", dir.display());
             return;
         };
-        let mut img = fs::read(bundle.template_path()).unwrap();
+        let mut img = fs::read(bundle.verified_template_path().unwrap()).unwrap();
+        assert_eq!(img.len(), MAX_UNIFIED_DISC_BYTES);
         let ca = fake_ca();
-        fill_template(&bundle.manifest, &mut img, &HostInputs { ca_der: Some(ca.clone()), ..HostInputs::default() }).unwrap();
-        assert_eq!(read_file(&img, "Secure Web Certificate", "SheepStation CA.crt").unwrap(), ca);
+        fill_template(&bundle.manifest, &mut img, &HostInputs { ca_der: Some(ca), ..HostInputs::default() }).unwrap();
+        verify_unified_startup_disc(&bundle, &img).unwrap();
+        let hfs = HfsImage::open(&img).unwrap();
         assert_eq!(
-            read_file(&img, "Secure Web Certificate", "Fingerprints").unwrap(),
-            fingerprints_text(Some(&ca))
+            &img[hfs.base + 106..hfs.base + 122],
+            &[0u8; 16],
+            "unified disc AutoStart slot must be all zeros"
         );
+        assert_eq!(
+            be32(&img, hfs.base + 1024 + 0x64).unwrap(),
+            2,
+            "unified disc MDB drFndrInfo[2] must equal 2"
+        );
+        assert!(
+            hfs.find_file(&img, "", "Start Setup").is_err(),
+            "unified disc must not carry legacy Start Setup"
+        );
+        if hfs.find_file(&img, "OS Upgrades", "Install SheepStation OS").is_ok() {
+            check_updates_disc(&img).unwrap();
+        }
         if let Ok(out) = std::env::var("NS_GUEST_TOOLS_TEST_DUMP") {
             fs::write(out, &img).unwrap();
         }

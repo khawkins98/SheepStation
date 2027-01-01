@@ -2012,3 +2012,302 @@ fn save_snapshot_refuses_transient_disk_in_hle_disk_0() {
         vm_guard.stop_and_reap();
     });
 }
+
+#[test]
+fn save_snapshot_keep_quiesced_pre_retains_optical_and_never_leaves_cpu_parked_on_post_save_failure() {
+    let build_manifest_json = |cd_path: &Path, cd_bytes: &[u8], sha: &str| {
+        serde_json::json!({
+            "format_version": 1,
+            "snapshot_uuid": "uuid-b1-test",
+            "created_unix_ms": 1_750_000_000_000u64,
+            "build_id": "test",
+            "profile": "newworld-native-product-v0228",
+            "rom_digest_sha256": "a".repeat(64),
+            "rom_version": "v02.28",
+            "machine_form_factor": "desktop",
+            "pvr": 0x000c_0000u32,
+            "ram_size_bytes": 256u64 * 1024 * 1024,
+            "ram_page_size": 16384u64,
+            "ram_offset": 0u64,
+            "ram_layout": {
+                "ram": { "filename": "ram.bin", "size_bytes": 16384, "payload_bytes": 16384, "sha256": "b".repeat(64) },
+                "emu_lowmem": { "filename": "emu.bin", "size_bytes": 16384, "payload_bytes": 16384, "sha256": "c".repeat(64) },
+                "vram": { "filename": "vram.bin", "size_bytes": 16384, "sha256": "d".repeat(64), "width": 640, "height": 480, "depth": 32, "bytes_per_row": 2560 },
+                "nvram": { "filename": "nvram.bin", "size_bytes": 8192, "payload_bytes": 8192, "sha256": "e".repeat(64) },
+                "state": { "filename": "state.bin", "size_bytes": 4096, "payload_bytes": 4096, "sha256": "f".repeat(64) },
+            },
+            "disks": [{
+                "role": "atapi0",
+                "path": cd_path.to_string_lossy(),
+                "size_bytes": cd_bytes.len() as u64,
+                "sha256": sha,
+                "read_only": true,
+                "mounted": true
+            }],
+            "clock_policy": { "mode": "frozen", "ticks_16a": 1, "mac_time_20c": 2, "tb_raw": 3 },
+            "network": { "mac_address": "52:54:00:12:34:56", "mode": "slirp" },
+            "snapshot_digest": "1".repeat(64),
+        })
+    };
+
+    #[derive(Clone, Copy)]
+    enum Case {
+        PreRetainSuccess,
+        MissingOpticalAbortsBeforeRpc,
+        PostSaveLabelFailWakeSucceeds,
+        PostSaveOpticalFailWakeSucceeds,
+        PostSaveLabelFailWakeFailsStopsVm,
+    }
+
+    for case in [
+        Case::PreRetainSuccess,
+        Case::MissingOpticalAbortsBeforeRpc,
+        Case::PostSaveLabelFailWakeSucceeds,
+        Case::PostSaveOpticalFailWakeSucceeds,
+        Case::PostSaveLabelFailWakeFailsStopsVm,
+    ] {
+        let tmp = TempDir::new("ss-b1-quiesced");
+        let sock = TempSocket::new("ss-b1-rpc");
+        let library = tmp.path.join("VMs");
+        let vm_id = "b1-quiesced.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).unwrap();
+        let system = vm_dir.join("system.dsk");
+        fs::write(&system, b"system-disk").unwrap();
+
+        let cd_path = tmp.path.join("SheepStation.img");
+        let cd_bytes = b"PRE-RETAIN-OPTICAL-CONTENT";
+        let cd_sha = sha256_hex(cd_bytes);
+        if !matches!(
+            case,
+            Case::MissingOpticalAbortsBeforeRpc | Case::PostSaveOpticalFailWakeSucceeds
+        ) {
+            fs::write(&cd_path, cd_bytes).unwrap();
+        }
+
+        let mut profile =
+            make_in_memory_native_profile(vm_id, "B1 Test", vm::NEWWORLD_BOOT_INSTALLED);
+        profile.system_disk = Some(system.to_string_lossy().into_owned());
+        profile.runtime_optical_media = (!matches!(case, Case::PostSaveOpticalFailWakeSucceeds))
+            .then(|| cd_path.to_string_lossy().into_owned());
+        write_manifest(&library, &[profile]);
+        fs::write(
+            vm_dir.join("rpc_socket"),
+            sock.path.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+
+        if matches!(
+            case,
+            Case::PostSaveLabelFailWakeSucceeds | Case::PostSaveLabelFailWakeFailsStopsVm
+        ) {
+            // Make set_snapshot_label fail AFTER save_snapshot parks the guest CPU.
+            fs::create_dir_all(crate::snapshots::snapshots_root(&vm_dir).join(".labels.json"))
+                .unwrap();
+        }
+
+        let expected_retained =
+            crate::snapshots::snapshot_optical_path(&vm_dir, &cd_sha).unwrap();
+        let manifest_value = build_manifest_json(&cd_path, cd_bytes, &cd_sha);
+
+        let save_calls = Arc::new(AtomicUsize::new(0));
+        let wake_calls = Arc::new(AtomicUsize::new(0));
+        let retained_before_rpc = Arc::new(AtomicBool::new(false));
+        let cpu_parked = Arc::new(AtomicBool::new(false));
+
+        let save_calls_srv = Arc::clone(&save_calls);
+        let wake_calls_srv = Arc::clone(&wake_calls);
+        let retained_srv = Arc::clone(&retained_before_rpc);
+        let parked_srv = Arc::clone(&cpu_parked);
+        let expected_retained_srv = expected_retained.clone();
+        let wake_should_succeed = matches!(
+            case,
+            Case::PostSaveLabelFailWakeSucceeds | Case::PostSaveOpticalFailWakeSucceeds
+        );
+
+        let listener = UnixListener::bind(&sock.path).unwrap();
+        let stop_srv = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop_srv);
+
+        let server = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_flag.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        while !stop_flag.load(Ordering::Acquire) {
+                            let start = match read_rpc_i32(&mut stream) {
+                                Ok(v) => v,
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::TimedOut
+                                    ) =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            };
+                            assert_eq!(start, rpc_client::RPC_MESSAGE_START);
+                            let method = read_rpc_i32(&mut stream).unwrap();
+                            if method == rpc_client::METHOD_SAVE_SNAPSHOT {
+                                assert_eq!(
+                                    read_rpc_i32(&mut stream).unwrap(),
+                                    rpc_client::RPC_TYPE_STRING
+                                );
+                                let len = read_rpc_i32(&mut stream).unwrap() as usize;
+                                let mut buf = vec![0u8; len];
+                                stream.read_exact(&mut buf).unwrap();
+                                let out_dir = PathBuf::from(String::from_utf8(buf).unwrap());
+                                assert_eq!(
+                                    read_rpc_i32(&mut stream).unwrap(),
+                                    rpc_client::RPC_TYPE_INT32
+                                );
+                                let mode = read_rpc_i32(&mut stream).unwrap();
+                                assert_eq!(mode & 2, 2, "keep_quiesced flag must be set");
+                                assert_eq!(
+                                    read_rpc_i32(&mut stream).unwrap(),
+                                    rpc_client::RPC_MESSAGE_END
+                                );
+
+                                save_calls_srv.fetch_add(1, Ordering::SeqCst);
+                                if expected_retained_srv.is_file() {
+                                    retained_srv.store(true, Ordering::Release);
+                                }
+                                parked_srv.store(true, Ordering::Release);
+                                fs::create_dir_all(&out_dir).unwrap();
+                                fs::write(
+                                    out_dir.join(crate::snapshots::MANIFEST_FILENAME),
+                                    serde_json::to_vec_pretty(&manifest_value).unwrap(),
+                                )
+                                .unwrap();
+                                let reply = serde_json::json!({
+                                    "ok": true,
+                                    "path": out_dir.to_string_lossy(),
+                                    "snapshot_uuid": "uuid-b1-test",
+                                    "snapshot_digest": "1".repeat(64),
+                                });
+                                write_rpc_string_reply(&mut stream, &reply.to_string()).unwrap();
+                            } else if method == rpc_client::METHOD_SET_VM_SLEEP {
+                                assert_eq!(
+                                    read_rpc_i32(&mut stream).unwrap(),
+                                    rpc_client::RPC_TYPE_INT32
+                                );
+                                let sleeping = read_rpc_i32(&mut stream).unwrap();
+                                assert_eq!(
+                                    read_rpc_i32(&mut stream).unwrap(),
+                                    rpc_client::RPC_TYPE_STRING
+                                );
+                                let len = read_rpc_i32(&mut stream).unwrap() as usize;
+                                let mut buf = vec![0u8; len];
+                                stream.read_exact(&mut buf).unwrap();
+                                assert_eq!(
+                                    read_rpc_i32(&mut stream).unwrap(),
+                                    rpc_client::RPC_MESSAGE_END
+                                );
+                                wake_calls_srv.fetch_add(1, Ordering::SeqCst);
+                                let reply = if sleeping == 0 && wake_should_succeed {
+                                    parked_srv.store(false, Ordering::Release);
+                                    serde_json::json!({ "ok": true, "sleeping": false })
+                                } else {
+                                    serde_json::json!({ "ok": false, "sleeping": true })
+                                };
+                                write_rpc_string_reply(&mut stream, &reply.to_string()).unwrap();
+                            } else {
+                                panic!("unexpected RPC method {method}");
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        vm::test_with_library_root(&library, || {
+            let state = test_app_state();
+            let lease = vm::lock_storage(vm_id).unwrap();
+            let (vm_guard, child_pid) = RunningVmChildGuard::spawn_sleep(&state, vm_id, lease, 1);
+
+            let res = crate::commands::snapshots::save_vm_snapshot_for_state(
+                vm_id,
+                Some(crate::snapshots::SUSPENDED_SNAPSHOT_NAME.to_string()),
+                Some(false),
+                true,
+                &state,
+            );
+
+            match case {
+                Case::PreRetainSuccess => {
+                    let summary = res.expect("pre-retain + save_snapshot should succeed");
+                    assert_eq!(save_calls.load(Ordering::SeqCst), 1);
+                    assert!(
+                        retained_before_rpc.load(Ordering::Acquire),
+                        "runtime_optical_media must be retained BEFORE save_snapshot parks the CPU"
+                    );
+                    assert!(expected_retained.is_file());
+                    assert_eq!(summary.name.as_deref(), Some("Suspended"));
+                    assert!(cpu_parked.load(Ordering::Acquire));
+                    vm_guard.stop_and_reap();
+                }
+                Case::MissingOpticalAbortsBeforeRpc => {
+                    assert!(res.is_err(), "missing runtime_optical_media must fail pre-retain");
+                    assert_eq!(
+                        save_calls.load(Ordering::SeqCst),
+                        0,
+                        "save_snapshot RPC must not be called when optical pre-retain fails"
+                    );
+                    assert!(!cpu_parked.load(Ordering::Acquire));
+                    assert!(state.running.lock().unwrap().contains_key(vm_id));
+                    assert!(pid_alive(child_pid));
+                    vm_guard.stop_and_reap();
+                }
+                Case::PostSaveLabelFailWakeSucceeds | Case::PostSaveOpticalFailWakeSucceeds => {
+                    assert!(res.is_err(), "post-save failure must return Err");
+                    assert_eq!(save_calls.load(Ordering::SeqCst), 1);
+                    assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+                    assert!(
+                        !cpu_parked.load(Ordering::Acquire),
+                        "guest CPU must be unparked when post-save fails with keep_quiesced=true"
+                    );
+                    assert!(state.running.lock().unwrap().contains_key(vm_id));
+                    assert!(pid_alive(child_pid));
+                    assert!(
+                        crate::snapshots::list_snapshots(&crate::snapshots::snapshots_root(&vm_dir))
+                            .unwrap()
+                            .is_empty(),
+                        "failed snapshot bundle must be cleaned up"
+                    );
+                    vm_guard.stop_and_reap();
+                }
+                Case::PostSaveLabelFailWakeFailsStopsVm => {
+                    assert!(res.is_err(), "post-save label failure must return Err");
+                    assert_eq!(save_calls.load(Ordering::SeqCst), 1);
+                    assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+                    assert!(
+                        !state.running.lock().unwrap().contains_key(vm_id),
+                        "VM must be removed and stopped if waking parked CPU fails"
+                    );
+                    assert!(
+                        !pid_alive(child_pid),
+                        "parked child pid {child_pid} must be stopped and reaped"
+                    );
+                    assert!(
+                        crate::snapshots::list_snapshots(&crate::snapshots::snapshots_root(&vm_dir))
+                            .unwrap()
+                            .is_empty(),
+                        "failed snapshot bundle must be cleaned up"
+                    );
+                    vm_guard.stop_and_reap();
+                }
+            }
+        });
+
+        stop_srv.store(true, Ordering::Release);
+        server.join().unwrap();
+    }
+}
