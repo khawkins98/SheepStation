@@ -579,7 +579,14 @@ def _validate_upgrade_disc(path: Path) -> None:
     if data.get("requires_profile") not in ("faithful", "enhanced"):
         raise ValueError("upgrade-disc-v1.json: invalid requires_profile")
     media = data.get("media")
-    if not isinstance(media, dict) or not _is_hex64(media.get("image_sha256")):
+    if (
+        not isinstance(media, dict)
+        or not _is_hex64(media.get("image_sha256"))
+        or not isinstance(media.get("image_size_bytes"), int)
+        or isinstance(media.get("image_size_bytes"), bool)
+        or media["image_size_bytes"] <= 0
+        or media["image_size_bytes"] > 16 * 1024 * 1024
+    ):
         raise ValueError("upgrade-disc-v1.json: invalid media descriptor")
     pkgs = data.get("packages")
     if not isinstance(pkgs, list) or not pkgs:

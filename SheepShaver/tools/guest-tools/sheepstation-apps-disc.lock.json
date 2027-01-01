@@ -11,5 +11,17 @@
     }
   },
   "repository": "https://github.com/khawkins98/SheepStation-Apps",
-  "commit": "28b2c0f7859bbf61ebdd3d3bf3544fbb5f288eaa"
+  "commit": "28b2c0f7859bbf61ebdd3d3bf3544fbb5f288eaa",
+  "disc_apps": {
+    "sheepbatchimage": {
+      "package_id": "org.sheepstation.sheepbatchimage",
+      "name": "SheepBatchImage",
+      "install_path": "/Applications (Mac OS 9)/SheepBatchImage",
+      "source_commit": "74e1d2086edd34e6e11198faa9aed351c8725c3d",
+      "file_type": "APPL",
+      "creator": "SbI1",
+      "pef_sha256": "6d62fd93f1874f48a6202788b304273960203fe52c7b7ff9f6e7df54151da2f9",
+      "resource_sha256": "fb42566898c00f61d6d623558935bf839076e7307f051251a755852298e3e955"
+    }
+  }
 }

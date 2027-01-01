@@ -172,14 +172,14 @@ class ReadMeContent(unittest.TestCase):
     def test_top_read_me_lists_every_component_from_the_manifest(self):
         text = gt.top_read_me(MANIFEST).decode("ascii")
         self.assertNotIn("\n", text)
-        self.assertIn('Double-click "Setup Guest Tools"', text)
+        self.assertIn('Double-click "SheepStation Setup"', text)
         for c in MANIFEST["components"]:
             self.assertIn(c["folder"], text)
             self.assertIn(f"version {c['version']}", text)
         self.assertIn(f"disc version {MANIFEST['disc_version']}", text)
         no_wiz = dict(MANIFEST)
         no_wiz.pop("wizard", None)
-        self.assertNotIn("Setup Guest Tools", gt.top_read_me(no_wiz).decode("ascii"))
+        self.assertNotIn("SheepStation Setup", gt.top_read_me(no_wiz).decode("ascii"))
 
     def test_ie_fingerprint_is_sha1_of_the_tbs_and_navigator_md5_of_the_der(self):
         # As the browsers display them (measured on 9.2.2, r5).
@@ -223,7 +223,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 20)
+        self.assertEqual(MANIFEST["disc_version"], 21)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -257,9 +257,9 @@ class Manifest(unittest.TestCase):
         standalone_gl = gt.load_manifest(gt.DEFAULT_MANIFEST.with_name("hosted-opengl-setup.json"))
         self.assertEqual(standalone_gl["volume_name"], "Hosted OpenGL Setup")
         self.assertIn("Isaac Braud", standalone_gl["components"][0]["description"])
-        self.assertEqual(MANIFEST["volume_name"], "SheepStation Guest Tools")
+        self.assertEqual(MANIFEST["volume_name"], "SheepStation")
         self.assertEqual(MANIFEST["wizard"], {
-            "name": "Setup Guest Tools",
+            "name": "SheepStation Setup",
             "artifact": "setup-guest-tools",
             "type": "APPL",
             "creator": "NSGT",
@@ -283,10 +283,10 @@ class Manifest(unittest.TestCase):
         self.assertEqual(tz_files["Set Time Zone"]["artifact"], "set-time-zone")
         self.assertEqual((tz_files["Set Time Zone"]["type"], tz_files["Set Time Zone"]["creator"]),
                          ("APPL", "NSGT"))
-        self.assertEqual(tz_files["Host Time Zone"]["host"], "host-timezone")
-        self.assertEqual(tz_files["Host Time Zone"]["reserve_bytes"], 512)
-        self.assertEqual((tz_files["Host Time Zone"]["type"], tz_files["Host Time Zone"]["creator"]),
-                         ("TEXT", "ttxt"))
+        self.assertNotIn("Host Time Zone", tz_files)
+        for comp in MANIFEST["components"]:
+            for entry in comp["files"]:
+                self.assertNotIn("host", entry)
 
         self.assertEqual(NET["folder"], "Network Check")
         self.assertEqual(NET["wizard_order"], 30)
@@ -466,8 +466,12 @@ class Manifest(unittest.TestCase):
         bad(lambda m: m["components"][0].update(folder="guest tools index"), "already used")
         bad(lambda m: m["components"][0].update(version="1"), "version")
         bad(lambda m: m["components"][0].update(applies_when="moon"), "applies_when")
-        bad(lambda m: m["components"][0]["files"][4].update(host="key"), "host generator")
-        bad(lambda m: m["components"][0]["files"][4].update(reserve_bytes=0), "reserve_bytes")
+        bad(lambda m: m["components"][0]["files"].append(
+            {"name": "Cert", "host": "key", "reserve_bytes": 1024, "type": "BINA", "creator": "????"}
+        ), "host generator")
+        bad(lambda m: m["components"][0]["files"].append(
+            {"name": "Cert", "host": "sheepssl-ca-der", "reserve_bytes": 0, "type": "BINA", "creator": "????"}
+        ), "reserve_bytes")
         bad(lambda m: m["components"][0]["files"][1].update(source="../x"), "beside the manifest")
         bad(lambda m: m["components"][0]["files"][1].update(artifact="x"), "exactly one")
         bad(lambda m: m["components"][0]["files"][1].update(type="TXT"), "4 characters")
@@ -497,12 +501,12 @@ class Manifest(unittest.TestCase):
             row = next(r for r in rows if f"|{first['id']}|" in r)
             self.assertEqual(row.split("|")[-1], gt._sanitize_summary(first["description"], limit))
         count = sum("wizard_entry" in c for c in manifest["components"])
-        self.assertLessEqual(count, 16)
-        for i in range(count, 16):
+        self.assertLessEqual(count, gt.WIZARD_MAX_ITEMS)
+        for i in range(count, gt.WIZARD_MAX_ITEMS):
             manifest["components"].append(dict(first, id=f"test-{i}", folder=f"Test {i}", wizard_order=100+i))
         gt.validate_manifest(manifest)
-        manifest["components"].append(dict(first, id="test-over", folder="Test Over", wizard_order=200))
-        with self.assertRaisesRegex(gt.ManifestError, "at most 16"):
+        manifest["components"].append(dict(first, id="test-over", folder="Test Over", wizard_order=500))
+        with self.assertRaisesRegex(gt.ManifestError, f"at most {gt.WIZARD_MAX_ITEMS}"):
             gt.validate_manifest(manifest)
 
     def test_wizard_index_generation_sorting_and_sanitization(self):
@@ -645,17 +649,20 @@ class Build(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def test_missing_ca_is_refused_unless_without_ca(self):
+        m_path, _ = two_components(self.tmp)
         with self.assertRaises(SystemExit) as cm:
-            gt.main(["--out", str(self.tmp / "x.img"), "--without-launcher",
-                     "--state-dir", str(self.tmp / "none")])
+            gt.main(["--manifest", str(m_path), "--out", str(self.tmp / "x.img"),
+                     "--without-launcher", "--state-dir", str(self.tmp / "none")])
         self.assertIn("no CA", str(cm.exception))
         self.assertFalse((self.tmp / "x.img").exists())
 
     def test_non_der_ca_is_refused(self):
+        m_path, _ = two_components(self.tmp)
         bad = self.tmp / "ca.der"
         bad.write_bytes(b"-----BEGIN CERTIFICATE-----")
         with self.assertRaises(SystemExit):
-            gt.main(["--out", str(self.tmp / "x.img"), "--without-launcher", "--ca", str(bad)])
+            gt.main(["--manifest", str(m_path), "--out", str(self.tmp / "x.img"),
+                     "--without-launcher", "--ca", str(bad)])
 
     def test_launcher_choice_is_required_and_checked(self):
         ca = self.tmp / "ca.der"
@@ -829,17 +836,21 @@ class Build(unittest.TestCase):
         home = os.environ.get("HOME")
         launcher = self.tmp / "launcher.bin"
         launcher.write_bytes(macbinary())
-        gt.main(["--out", str(out), "--ca", str(ca), "--launcher", str(launcher)])
+        gt.main(["--out", str(out), "--launcher", str(launcher)])
         self.assertEqual(os.environ.get("HOME"), home)  # hfsutils ran with a private HOME
         info = media.inspect(str(out))
         self.assertEqual(info.kind, "apm-hfs-data")  # what --optical and the insert RPC take
         self.assertEqual(info.volume, MANIFEST["volume_name"])
+        self.assertEqual(info.size, 16 * 1024 * 1024)
         self.assertEqual(info.size % 2048, 0)
         self.assertFalse(out.with_name(out.name + ".part").exists())
-        files = self._files(out.read_bytes())
+        raw_disc = out.read_bytes()
+        base = gt.apm_hfs_base(raw_disc)
+        self.assertEqual(raw_disc[base + 106:base + 122], bytes(16))
+        self.assertEqual(int.from_bytes(raw_disc[base + 1024 + 0x64:base + 1024 + 0x68], "big"), 2)
+        files = self._files(raw_disc)
+        self.assertNotIn(("Start Setup",), files)
         folder = CERT["folder"]
-        self.assertEqual(files[(folder, "SheepStation CA.crt")], FAKE_CA)
-        self.assertEqual(files[(folder, "Fingerprints")], gt.fingerprints_text(FAKE_CA))
         self.assertIn(b"10.0.2.2:4430/sheepssl-ca.crt", files[(folder, "Install in Netscape")])
         self.assertIn((folder, "Install Certificate"), files)
         self.assertIn(("Read Me",), files)
@@ -849,8 +860,6 @@ class Build(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("hformat") and shutil.which("hmkdir"), "hfsutils not installed")
     def test_built_image_with_artifact_dir_includes_guest_system_report(self):
-        ca = self.tmp / "ca.der"
-        ca.write_bytes(FAKE_CA)
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
@@ -861,9 +870,9 @@ class Build(unittest.TestCase):
             )
         guest_apps_fixture.pin_launcher_dir(self, art_dir, self.tmp / "lock.json")
         out = self.tmp / "gt-all.img"
-        gt.main(["--out", str(out), "--ca", str(ca), "--artifact-dir", str(art_dir)])
+        gt.main(["--out", str(out), "--artifact-dir", str(art_dir)])
         files = self._files(out.read_bytes())
-        self.assertIn(("Setup Guest Tools",), files)
+        self.assertIn(("SheepStation Setup",), files)
         self.assertIn(("Guest Tools Index",), files)
         self.assertIn(("Guest System Report", "Guest System Report"), files)
         self.assertIn(("Guest System Report", "Read Me"), files)
@@ -956,7 +965,7 @@ class Build(unittest.TestCase):
         self.assertIn(b"\r\n", files[("Classic Web Starter", "Bookmarks.html")])
         self.assertNotIn(b"\n", files[("Classic Web Starter", "Read Me")])
         self.assertIn(("Set Time Zone", "Set Time Zone"), files)
-        self.assertEqual(files[("Set Time Zone", "Host Time Zone")], bytes(512))
+        self.assertNotIn(("Set Time Zone", "Host Time Zone"), files)
         self.assertNotIn(b"\n", files[("Set Time Zone", "Read Me")])
         self.assertIn(("Network Check", "Network Check"), files)
         self.assertIn(("Shared Folder Helper", "Shared Folder Helper"), files)
@@ -968,12 +977,13 @@ class Build(unittest.TestCase):
         self.assertTrue(files[("Desktop Setup", "SheepStation Pale Moon.jpg")].startswith(b"\xff\xd8\xff"))
         self.assertTrue(files[("Desktop Setup", "SheepStation Silicon.jpg")].startswith(b"\xff\xd8\xff"))
         disc = (bundle / gt.TEMPLATE_NAME).read_bytes()
+        self.assertEqual(len(disc), 16 * 1024 * 1024)
         base = gt.apm_hfs_base(disc)
         self.assertEqual(disc[base+106:base+122], bytes(16))
-        self.assertTrue(self._fd_flags(disc, ("Start Setup",)) & 0x4000)
-        self.assertFalse(self._fd_flags(disc, ("Setup Guest Tools",)) & 0x4000)
-        self.assertEqual(files[("Start Setup",)], files[("Setup Guest Tools",)])
-        self.assertIn(("Setup Guest Tools",), files)
+        self.assertEqual(int.from_bytes(disc[base + 1024 + 0x64:base + 1024 + 0x68], "big"), 2)
+        self.assertNotIn(("Start Setup",), files)
+        self.assertFalse(self._fd_flags(disc, ("SheepStation Setup",)) & 0x4000)
+        self.assertIn(("SheepStation Setup",), files)
         self.assertIn(("Guest Tools Index",), files)
         self.assertIn(("Guest System Report", "Guest System Report"), files)
         self.assertIn(("System Preset", "System Preset"), files)
@@ -1065,9 +1075,76 @@ class Build(unittest.TestCase):
             app = self.tmp / "SetupGuestTools.bin"
             app.write_bytes(macbinary(rsrc=rsrc))
             out = self.tmp / "icons.img"
-            gt.main(["--out", str(out), "--ca", str(ca), "--without-launcher",
+            gt.main(["--out", str(out), "--without-launcher",
                      "--artifact", f"setup-guest-tools={app}"])
-            self.assertEqual(self._fd_flags(out.read_bytes(), ("Setup Guest Tools",)) & 0x2400, 0x2400)
+            self.assertEqual(self._fd_flags(out.read_bytes(), ("SheepStation Setup",)) & 0x2400, 0x2400)
+
+    @unittest.skipUnless(shutil.which("hformat") and shutil.which("hmkdir"), "hfsutils not installed")
+    def test_unified_os93_release_bundle_contract(self):
+        art_dir = self.tmp / "launchers"
+        art_dir.mkdir()
+        for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
+            ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
+            creator = b"NSGA" if artifact_id == "sheepstation-agent" else b"NSGT"
+            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
+                macbinary(ftype=ftype, creator=creator)
+            )
+        lock_path = self.tmp / "lock.json"
+        guest_apps_fixture.pin_launcher_dir(self, art_dir, lock_path)
+
+        ssp = gt._startup_screen_pict_mod()
+        inst_rsrc = gt._build_resource_fork_multi([(b"SS93", 128, 0, b"SS93-v1")])
+        inst_path = self.tmp / "InstallOS93.bin"
+        inst_path.write_bytes(ssp.build_macbinary_ii(
+            "InstallOS93", b"Joy!peffpwpc" + bytes(64), inst_rsrc,
+            file_type=b"APPL", creator=b"SS93", fd_flags=0x0400,
+        ))
+        sbi_df = b"Joy!peffpwpc" + b"batch-img"
+        sbi_rf = gt._build_resource_fork_multi([(b"DATA", 128, 0, b"rsrc")])
+        sbi_path = self.tmp / "SheepBatchImage.bin"
+        sbi_path.write_bytes(ssp.build_macbinary_ii(
+            "SheepBatchImage", sbi_df, sbi_rf,
+            file_type=b"APPL", creator=b"SbI1", fd_flags=0,
+        ))
+        repo_lock = json.loads((gt.HERE / "guest-tools" / "sheepstation-apps-disc.lock.json").read_text())
+        repo_lock["disc_apps"]["sheepbatchimage"]["pef_sha256"] = gt.sha256_hex(sbi_df)
+        repo_lock["disc_apps"]["sheepbatchimage"]["resource_sha256"] = gt.sha256_hex(sbi_rf)
+        test_lock = json.loads(lock_path.read_text())
+        test_lock["disc_apps"] = repo_lock["disc_apps"]
+        lock_path.write_text(json.dumps(test_lock))
+
+        bundle = self.tmp / "unified-bundle"
+        pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
+        with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir), \
+                mock.patch.object(gt, "release_forks", return_value=pins):
+            gt.main([
+                "--release-bundle",
+                "--bundle-dir", str(bundle),
+                "--with-os93",
+                "--guest-installer", str(inst_path),
+                "--sheepbatchimage-bin", str(sbi_path),
+            ])
+
+        disc = (bundle / gt.TEMPLATE_NAME).read_bytes()
+        self.assertEqual(len(disc), 16 * 1024 * 1024)
+        self.assertEqual(len(disc) % 2048, 0)
+        base = gt.apm_hfs_base(disc)
+        self.assertEqual(disc[base + 106:base + 122], bytes(16))
+        self.assertEqual(int.from_bytes(disc[base + 1024 + 0x64:base + 1024 + 0x68], "big"), 2)
+        files = self._files(disc)
+        self.assertNotIn(("Start Setup",), files)
+        self.assertIn(("SheepStation Setup",), files)
+        self.assertIn(("OS Upgrades", "Install SheepStation OS"), files)
+        self.assertIn(("OS Upgrades", "StartupScreen"), files)
+        self.assertIn(("OS Upgrades", "Read Me (OS 9.3)"), files)
+        self.assertIn(("OS Upgrades", "About SheepStation OS 9.3"), files)
+        self.assertIn(("OS Upgrades", "Desktop Pictures", "SheepStation 9.3"), files)
+        self.assertIn(("OS Upgrades", "Desktop Pictures", "SheepStation 9.3 Classic"), files)
+        self.assertIn(("Applications", "SheepBatchImage"), files)
+        self.assertIn(("Icon\r",), files)
+        self.assertTrue((bundle / gt.UPGRADE_CATALOG_FILENAME).is_file())
+        self.assertTrue((bundle / gt.UPGRADE_PIN_FILENAME).is_file())
+        self.assertTrue((bundle / gt.UNIFIED_NOTICE).is_file())
 
     def test_artifact_dir_resolution_and_fail_closed(self):
         art_dir = self.tmp / "launchers"

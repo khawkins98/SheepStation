@@ -353,9 +353,13 @@ class CheckoutTest(unittest.TestCase):
 
     def test_lock_records_the_current_shared_headers(self):
         """Editing a shared header needs a rebuilt bundle, not only a new hash here."""
+        self.assertEqual(guest_apps.LOCK.name, "sheepstation-apps-disc.lock.json")
         lock = json.loads(guest_apps.LOCK.read_text())
         self.assertEqual(lock["shared_headers"], guest_apps.local_headers(),
                          "rebuild the bundle in SheepStation-Apps with these headers and pin it")
+        sbi = guest_apps.disc_app_pin("sheepbatchimage", lock)
+        self.assertEqual(sbi["package_id"], "org.sheepstation.sheepbatchimage")
+        self.assertEqual((sbi["file_type"], sbi["creator"]), ("APPL", "SbI1"))
 
     def test_moved_programs_keep_their_slots_and_are_not_built_here(self):
         spec = importlib.util.spec_from_file_location(

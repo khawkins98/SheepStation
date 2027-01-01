@@ -33,7 +33,7 @@ REPO = Path(__file__).resolve().parents[2]
 SHEEP = REPO / "SheepShaver/tools/sheep"
 BINARIES = REPO / "SheepStation/src-tauri/target/debug"
 SERVER, BRIDGE = BINARIES / "mcp-headless", BINARIES / "mcp-stdio-bridge"
-GUEST_TOOLS_IMG = REPO / "SheepShaver/build/guest-tools/sheepstation-guest-tools.img"
+GUEST_TOOLS_IMG = REPO / "SheepShaver/build/sheepstation-disc/sheepstation-disc.img"
 CORE_SRC = REPO / "SheepStation/core/src"
 CORE_MANIFEST = REPO / "SheepStation/core/Cargo.toml"
 PROFILE = "newworld-native-product-v0228"
@@ -169,7 +169,7 @@ def start_guest_agent(work: Path, timeout_s: int = 60) -> bool:
     _guest_call(work, "converged_click", {"x": 300, "y": 300})
     time.sleep(0.4)
     snap = _open_selected(work, "SheepStation")
-    if not any("Guest Tools" in (w.get("title") or "") for w in (snap.get("windows") or ())):
+    if not any("SheepStation" in (w.get("title") or "") for w in (snap.get("windows") or ())):
         _cmd_key(work, KC_O, 2.0)
     _open_selected(work, "SheepStation A")
     _open_selected(work, "Setup A", delay=2.5)
@@ -273,7 +273,8 @@ def start(args: argparse.Namespace) -> int:
         if not GUEST_TOOLS_IMG.is_file():
             raise SystemExit(
                 f"mcp-guest: {GUEST_TOOLS_IMG} is missing; "
-                "run make -C SheepShaver guest-tools-launcher guest-tools-disc"
+                "run make -C SheepShaver guest-tools-launcher && "
+                "python3 SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle"
             )
         optical = GUEST_TOOLS_IMG
     system = args.system or Path(subprocess.run(
@@ -423,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("--system", type=Path, help="installed 9.2.2 disk to copy (default: disk-bench-clean)")
     sub.add_argument("--minutes", type=int, default=30, help="stop on its own after this long (default: 30)")
     sub.add_argument("--with-agent", action="store_true",
-                     help="arm and launch SheepStation Agent from the built Guest Tools disc")
+                     help="arm and launch SheepStation Agent from the built SheepStation disc")
     shares = sub.add_mutually_exclusive_group()
     shares.add_argument("--share", type=folder, metavar="FOLDER",
                         help="show this folder of your Mac in the guest, which can also change and delete its files")

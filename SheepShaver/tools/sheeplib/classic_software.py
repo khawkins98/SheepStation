@@ -918,15 +918,13 @@ def _resolve_launcher(
     if dev_launcher.is_file():
         return dev_launcher, None
     dev_template = (
-        sheepshaver_dir / "build" / "guest-tools" / "bundle"
-        / "sheepstation-guest-tools-template.img")
+        sheepshaver_dir / "build" / "sheepstation-disc" / "sheepstation-disc.img")
     if dev_template.is_file():
         return None, dev_template
     contents = software_stage._app_contents_dir()
     if contents is not None:
         bundled_template = (
-            contents / "Resources" / "guest-tools"
-            / "sheepstation-guest-tools-template.img")
+            contents / "Resources" / "sheepstation-disc" / "sheepstation-disc.img")
         if bundled_template.is_file():
             return None, bundled_template
     raise software_stage.StageError(
