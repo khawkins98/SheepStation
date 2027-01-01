@@ -8164,6 +8164,7 @@ struct NsVolumeRequest {
 	uint64 request_id;
 	uint64 enqueue_idle;
 	uint64 dequeue_idle;
+	uint32 boot_generation;
 };
 
 static const int NS_VOL_SLOTS = 4;
@@ -8397,6 +8398,7 @@ static void ns_vol_execute_attach(const char *path, bool read_only, NsVolumeResu
 }
 
 extern bool ns_os93_initial_cd_present();
+extern "C" volatile uint32_t g_ns_boot_generation;
 
 // OS 9.2.2 reports drive 8 for the sole writable setup target and drive 4
 // for the CD. Verify the System resource file's actual volume via SysMap and
@@ -8415,10 +8417,12 @@ static bool ns_os93_booted_target(uint32 generation)
 	M68kRegisters r = {};
 	r.a[0] = pb;
 	r.d[0] = 8; // PBGetFCBInfoSync
+	fprintf(stderr, "[OS93] PBGetFCBInfo begin system_file=%d\n", (int)system_file);
 	Execute68kTrap(0xa260, &r);
 	if (generation != ns_vol_boot_generation || ReadMacInt16(pb + ioResult) != noErr)
 		return false;
 	const int16 system = (int16)ReadMacInt16(pb + ns_vol_ioFCBVRefNum);
+	fprintf(stderr, "[OS93] PBGetFCBInfo end system=%d\n", (int)system);
 	return system != 0 && system == ns_vol_vrefnum_for_drive(8, NULL, 0, generation);
 }
 
@@ -8426,14 +8430,12 @@ static bool ns_os93_booted_target(uint32 generation)
 // Finder on Restart. Only that detach may also retire the original Apple CD.
 // This runs on the File Manager idle seam. A raw ATAPI swap would pull the
 // medium from a still-mounted volume and leave a stale icon or a read error.
-static void ns_os93_eject_setup_cd(const DiskVolumeState &disc, uint32 generation)
+static void ns_os93_eject_setup_cd(uint32 generation)
 {
-	const char *setup = getenv("NS_OS93_STARTUP");
-	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
-	if (!setup || strcmp(setup, "installer") || !disc.read_only || !image ||
-	    !image[0] || strcmp(image, disc.path) || generation == 1 ||
-	    generation != ns_vol_boot_generation || !ns_os93_initial_cd_present())
+	fprintf(stderr, "[OS93] checking original media generation=%u\n", (unsigned)generation);
+	if (generation != ns_vol_boot_generation || !ns_os93_initial_cd_present())
 		return;
+	fprintf(stderr, "[OS93] original media present\n");
 	if (!ns_os93_booted_target(generation)) {
 		fprintf(stderr, "[OS93] Apple CD retained: startup disk unconfirmed\n");
 		return;
@@ -8441,6 +8443,7 @@ static void ns_os93_eject_setup_cd(const DiskVolumeState &disc, uint32 generatio
 	const int16 drive = 4;
 	bool locked = false;
 	char name[32];
+	fprintf(stderr, "[OS93] checking Apple CD drive\n");
 	const int16 cd = ns_vol_vrefnum_for_drive(drive, name, sizeof(name), generation, &locked);
 	if (!cd || !locked || strcmp(name, "Mac OS 9.2.2") || !ns_os93_initial_cd_present()) {
 		fprintf(stderr, "[OS93] Apple CD retained: installer volume unconfirmed\n");
@@ -8448,7 +8451,9 @@ static void ns_os93_eject_setup_cd(const DiskVolumeState &disc, uint32 generatio
 	}
 	// Refuse a busy CD before asking the driver to eject. The companion
 	// has already detached, independently of this optional cleanup.
+	fprintf(stderr, "[OS93] Apple CD PBUnmountVol begin vref=%d\n", (int)cd);
 	const int16 err = ns_vol_unmount(cd, generation);
+	fprintf(stderr, "[OS93] Apple CD PBUnmountVol end result=%d\n", (int)err);
 	if (err != noErr || generation != ns_vol_boot_generation || !ns_os93_initial_cd_present()) {
 		fprintf(stderr, "[OS93] Apple CD eject skipped after unmount result=%d\n", (int)err);
 		return;
@@ -8461,13 +8466,14 @@ static void ns_os93_eject_setup_cd(const DiskVolumeState &disc, uint32 generatio
 	WriteMacInt16(pb + ioResult, ns_probe_pending_result);
 	M68kRegisters r = {};
 	r.a[0] = pb;
+	fprintf(stderr, "[OS93] Apple CD PBEject begin\n");
 	Execute68kTrap(0xa017, &r); // PBEjectSync by drive after successful unmount
 	if (generation == ns_vol_boot_generation)
 		fprintf(stderr, "[OS93] Apple CD eject drive=%d result=%d\n",
 		        (int)drive, (int)(int16)ReadMacInt16(pb + ioResult));
 }
 
-static void ns_vol_execute_detach(const char *path, NsVolumeResult *out)
+static void ns_vol_execute_detach(const char *path, uint32 boot_generation, NsVolumeResult *out)
 {
 	const uint32 generation = ns_vol_boot_generation;
 	DiskVolumeState state;
@@ -8476,6 +8482,19 @@ static void ns_vol_execute_detach(const char *path, NsVolumeResult *out)
 		return;
 	}
 	ns_vol_result_from_state(state, out);
+
+	const char *setup = getenv("NS_OS93_STARTUP");
+	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
+	const bool companion = setup && !strcmp(setup, "installer") && state.read_only &&
+	                       image && image[0] && !strcmp(image, state.path);
+	// OP_RESET can invalidate the volume mailbox even during startup. The
+	// machine generation advances only on a real same-process Restart. Reject
+	// a delayed request before it can touch either newly mounted disc.
+	if (companion && (boot_generation != 2 ||
+	    __atomic_load_n(&g_ns_boot_generation, __ATOMIC_ACQUIRE) != boot_generation)) {
+		out->outcome = NS_VOL_BUSY;
+		return;
+	}
 
 	if (state.drive != 0) {
 		const int16 vrefnum = ns_vol_vrefnum_for_drive(state.drive, out->volume_name,
@@ -8503,7 +8522,8 @@ static void ns_vol_execute_detach(const char *path, NsVolumeResult *out)
 		return;
 	}
 	out->outcome = NS_VOL_OK;
-	ns_os93_eject_setup_cd(state, generation);
+	if (companion)
+		ns_os93_eject_setup_cd(generation);
 }
 
 static void ns_vol_execute_window_open(const char *path, NsVolumeResult *out)
@@ -8624,6 +8644,7 @@ static void ns_vol_request(uint64 request_id, NsVolumeRequestKind kind, const ch
 	req.request_id = request_id;
 	req.enqueue_idle = ns_vol_idle_generation;
 	req.kind = kind;
+	req.boot_generation = __atomic_load_n(&g_ns_boot_generation, __ATOMIC_ACQUIRE);
 	req.read_only = read_only;
 	snprintf(req.path, sizeof(req.path), "%s", path ? path : "");
 	out->enqueue_idle = req.enqueue_idle;
@@ -8745,6 +8766,7 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 		ns_vol_slots[slot].dequeue_idle = ++ns_vol_idle_generation;
 		ns_vol_lifecycle(ns_vol_slots[slot], slot, "idle-owned");
 		const NsVolumeRequestKind kind = ns_vol_slots[slot].kind;
+		const uint32 boot_generation = ns_vol_slots[slot].boot_generation;
 		const bool read_only = ns_vol_slots[slot].read_only;
 		char path[1024];
 		snprintf(path, sizeof(path), "%s", ns_vol_slots[slot].path);
@@ -8765,7 +8787,7 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 			result.outcome = NS_VOL_NOT_INSTALLED;
 		} else switch (kind) {
 			case NS_VOL_REQ_ATTACH:       ns_vol_execute_attach(path, read_only, &result); break;
-			case NS_VOL_REQ_DETACH:       ns_vol_execute_detach(path, &result); break;
+			case NS_VOL_REQ_DETACH:       ns_vol_execute_detach(path, boot_generation, &result); break;
 			case NS_VOL_REQ_WINDOW_OPEN:  ns_vol_execute_window_open(path, &result); break;
 			case NS_VOL_REQ_WINDOW_CLOSE: ns_vol_execute_window_close(path, &result); break;
 		}
