@@ -239,9 +239,16 @@ pub(crate) fn launch(
     Ok(Some(disc))
 }
 
-/// Finder can put a fixed .Disk volume straight back after Eject. A detach
-/// belongs to the confirmed HD generation only, never to a later run or one
-/// of the user's ordinary disks. The Apple CD remains under Finder's control.
+fn can_detach_setup(profile: &VmProfile, generation: &AtomicU64, run: u64) -> bool {
+    profile.os93_setup == Some(Os93Setup::Checking)
+        && profile.is_installed_newworld()
+        && machine_capability::effective(profile) == machine_capability::ENHANCED
+        && generation.load(Ordering::Acquire) == run
+}
+
+/// The engine asks the guest File Manager to put away the original Apple CD
+/// when this exact companion detaches. Never use Force Eject or change the
+/// runtime disc saved for a normal launch, even if the guest refuses.
 pub(crate) fn detach_after_restart(app: tauri::AppHandle, id: String, run: u64) {
     std::thread::spawn(move || {
         for _ in 0..5 {
@@ -249,18 +256,23 @@ pub(crate) fn detach_after_restart(app: tauri::AppHandle, id: String, run: u64) 
                 app.state::<AppState>().inner(),
                 &id,
                 |rv| {
-                    if rv.run_id.load(Ordering::Relaxed) != run {
+                    if rv.run_id.load(Ordering::Acquire) != run {
                         return Ok(None);
                     }
                     rv.os93_companion
                         .as_ref()
-                        .map(|d| d.media_path().map(str::to_owned))
+                        .map(|d| d.media_path().map(|p| (p.to_owned(), Arc::clone(&rv.run_id))))
                         .transpose()
                 },
-                |client, path| {
-                    let Some(path) = path else {
+                |client, context| {
+                    let Some((path, generation)) = context else {
                         return Ok(true);
                     };
+                    // The log reader can advance the generation while this
+                    // thread is opening RPC or reading the manifest.
+                    if !can_detach_setup(&vm::get_profile(&id)?, &generation, run) {
+                        return Ok(true);
+                    }
                     let reply = client.with_read_timeout(VOLUME_RPC_TIMEOUT, |client| {
                         client.invoke_string(rpc_client::METHOD_VOLUME_DETACH, &path)
                     })?;
@@ -331,6 +343,28 @@ pub(crate) fn finish(
 mod tests {
     use super::*;
     use vm::test_fixtures::{installed_native_profile, with_temp_dir};
+
+    #[test]
+    fn setup_discs_are_retired_only_for_the_confirmed_hard_disk_generation() {
+        with_temp_dir(|_| {
+            let mut profile = installed_native_profile();
+            profile.machine_capability = Some("enhanced".into());
+            profile.runtime_optical_media = Some("/saved-for-next-boot.iso".into());
+            let generation = AtomicU64::new(2);
+            assert!(!can_detach_setup(&profile, &generation, 2));
+            profile.os93_setup = Some(Os93Setup::Pending);
+            profile.newworld_boot_role = Some(vm::NEWWORLD_BOOT_INSTALLER.into());
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+            assert!(!can_detach_setup(&profile, &generation, 2));
+            let mut checking = vm::confirm_native_target_boot_from_installer(&profile.id).unwrap();
+            assert!(can_detach_setup(&checking, &generation, 2));
+            assert_eq!(checking.runtime_optical_media, profile.runtime_optical_media);
+            generation.store(3, Ordering::Release);
+            assert!(!can_detach_setup(&checking, &generation, 2));
+            checking.machine_capability = None;
+            assert!(!can_detach_setup(&checking, &generation, 3));
+        });
+    }
 
     #[test]
     fn only_a_fresh_uninitialized_disk_can_defer_its_partition_to_drive_setup() {

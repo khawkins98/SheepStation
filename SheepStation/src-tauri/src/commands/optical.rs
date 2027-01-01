@@ -207,7 +207,7 @@ pub(crate) fn insert_runtime_optical_impl(
         return Err(reason);
     }
     if profile.os93_setup == Some(vm::Os93Setup::Checking) {
-        return Err("Eject the 9.2.2 CD in Finder, then shut down before inserting another disc.".into());
+        return Err("Shut down this Mac to finish 9.3 setup before inserting another disc.".into());
     }
     if !profile.is_installed_newworld() {
         return Err(
@@ -910,10 +910,10 @@ pub(crate) fn eject_runtime_optical_for_state(
         state,
         id,
         |current| {
-            // Finder ejects the Apple installer on unit 0 after Restart.
-            // That event must never clear the saved disc for normal boots.
+            // Setup asks Mac OS to eject the Apple CD on unit 1 after
+            // Restart. Its event must never clear a saved runtime disc.
             if current.os93_companion.is_some() {
-                return Err("Eject the Mac OS 9.2.2 CD in Finder after Restart.".into());
+                return Err("9.3 setup ejects the Apple CD after Restart. If it stays mounted, eject it in Finder.".into());
             }
             if expected_path.is_some()
                 && Some(current.run_id.load(Ordering::Acquire)) != expected_run_id
