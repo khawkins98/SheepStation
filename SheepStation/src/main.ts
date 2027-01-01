@@ -26,7 +26,7 @@ import {
   syncAdmissionCountdown,
   handOverVolume,
 } from "./library/library-actions.ts";
-import { bindLibraryEvents, refreshSnapshotsForVm, renderLibrary, refreshShutdownWatch } from "./library/library-view.ts";
+import { bindLibraryEvents, readMissingSnapshotLists, refreshSnapshotsForVm, renderLibrary, refreshShutdownWatch } from "./library/library-view.ts";
 import {
   clearUpgradeDiscStatusCache,
   refreshAllUpgradeDiscStatuses,
@@ -656,6 +656,11 @@ async function init(): Promise<void> {
   if (store.isInspectorWindow) {
     store.currentView = "inspector";
   }
+  // Before the first load: until this is set the window counts as the Library, and one redraw from a
+  // background read would select the first Mac here, where Machine menu commands then act on it.
+  if (initParams.get("appsettings")) {
+    store.currentView = "app-settings";
+  }
 
   store.vms = await loadVms();
   store.runningVmIds = await checkRunning();
@@ -1271,6 +1276,8 @@ async function init(): Promise<void> {
     await guardLibraryCloseWhileMacsRun();
     render();
     void offerSoftwareUpdateChanges();
+    // Only the Library shows these, and only after its first draw, when the running Macs are known.
+    void readMissingSnapshotLists(store.vms);
     void listen("open-paths-available", () => {
       void drainPendingOpenPaths();
     });

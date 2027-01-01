@@ -214,9 +214,9 @@ const snapshotListsInFlight = new Set<string>();
 /**
  * Read the snapshot list of every Mac that has none yet, so the Mac list can say "Suspended"
  * before anyone selects that Mac. Without this a suspended Mac read "Stopped" after each launch.
+ * Call it from the Library window only, after its first draw: it may redraw the Library.
  *
- * A list that cannot be read stays unread on purpose: Clone & Upgrade takes "read" to mean it has
- * checked for a suspended session, and selecting or starting the Mac reads the list again.
+ * A list that cannot be read stays unread, so selecting or starting that Mac reads it again.
  */
 export async function readMissingSnapshotLists(profiles: readonly Pick<VmProfile, "id">[]): Promise<void> {
   const unread = profiles

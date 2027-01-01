@@ -78,7 +78,7 @@ prepare_fixture() {
       # deliberately owns no ROM, disk, or ISO: adding one would make an assets-free UI assertion
       # depend on proprietary media even though no emulator process is started.
       # The synthetic media_rom binding exercises v02.28 settings with empty paths and digests.
-      mkdir -p "$library/tour-mac.sheepvm" "$library/backup.sheepvm"
+      mkdir -p "$library/tour-mac.sheepvm" "$library/backup.sheepvm" "$library/asleep.sheepvm"
       printf '%s\n' \
         '[{' \
         '  "id": "tour-mac.sheepvm",' \
@@ -102,6 +102,11 @@ prepare_fixture() {
         '  "rom_path": "", "disk_paths": [], "cd_path": "", "ram_mb": 256,' \
         '  "screen": "win/800/600", "machine_target": "newworld",' \
         '  "ati_graphics": true, "r100_graphics": false, "graphics_policy_version": 1' \
+        '}, {' \
+        '  "id": "asleep.sheepvm", "name": "Asleep Mac",' \
+        '  "rom_path": "", "disk_paths": [], "cd_path": "", "ram_mb": 256,' \
+        '  "screen": "win/800/600", "machine_target": "newworld",' \
+        '  "ati_graphics": true, "r100_graphics": false, "graphics_policy_version": 1' \
         '}]' > "$library/vms.json"
       printf '%s\n' \
         'machine newworld' \
@@ -120,6 +125,31 @@ prepare_fixture() {
         'fastappletalk true' \
         'ether slirp' > "$library/tour-mac.sheepvm/prefs"
       cp "$library/tour-mac.sheepvm/prefs" "$library/backup.sheepvm/prefs"
+      cp "$library/tour-mac.sheepvm/prefs" "$library/asleep.sheepvm/prefs"
+      # Only the manifest and its label: enough to be listed as suspended, nothing to resume.
+      python3 - "$library/asleep.sheepvm/snapshots" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+bundle = root / "snap-tour-suspended"
+bundle.mkdir(parents=True)
+digest = "0" * 64
+region = {"filename": "synthetic", "size_bytes": 0, "payload_bytes": 0, "sha256": digest}
+(bundle / "manifest.json").write_text(json.dumps({
+    "format_version": 1, "snapshot_uuid": "synthetic-tour", "created_unix_ms": 1798675200000,
+    "build_id": "synthetic-tour", "profile": "newworld-native-product-v0228",
+    "rom_digest_sha256": digest, "rom_version": "v02.28", "machine_form_factor": "PowerMac3,1",
+    "ram_size_bytes": 268435456, "ram_page_size": 16384, "ram_offset": 0,
+    "ram_layout": {"ram": region, "emu_lowmem": region, "nvram": region, "state": region,
+                   "vram": {"filename": "synthetic", "size_bytes": 0, "sha256": digest,
+                            "width": 800, "height": 600, "depth": 32, "bytes_per_row": 3200}},
+    "disks": [], "clock_policy": {"mode": "synthetic", "ticks_16a": 0, "mac_time_20c": 0, "tb_raw": 0},
+    "network": {"mac_address": "", "mode": "none"}, "snapshot_digest": digest,
+}) + "\n", encoding="utf-8")
+(root / ".labels.json").write_text(json.dumps({bundle.name: "Suspended"}) + "\n", encoding="utf-8")
+PY
       ;;
     seeded)
       if [ ! -d "$seed_from" ]; then

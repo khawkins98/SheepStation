@@ -64,7 +64,8 @@ The first time a Mac starts from its own disk, macOS asks **Allow "SheepStation 
 devices on local networks?** SheepStation Machine is the part of SheepStation that runs your Mac.
 Mac OS 9 pauses until you answer, so if startup seems stuck, look for this question.
 
-- Choose **Allow** if you want Mac OS 9 to reach other computers or printers on your own network.
+- **Allow** lets SheepStation Machine reach other devices on your own network. We have not tested
+  which Mac OS 9 features need it.
 - With **Don't Allow**, Mac OS 9 still starts, and a secure website still loaded in our test.
 
 You can change the answer later in macOS **System Settings → Privacy & Security → Local Network**.

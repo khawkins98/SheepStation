@@ -199,7 +199,12 @@ describe("SheepStation surface tour", () => {
       expect(loadFailed).toBe(false);
       expect(await $(".empty-state:not([role='alert'])").isDisplayed()).toBe(true);
     } else if (fixtureState === "populated") {
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
+      // Nobody has selected this Mac yet, so its row cannot depend on the detail pane reading it.
+      await browser.waitUntil(async () =>
+        await freshText('.vm-row[data-id="asleep.sheepvm"] .vm-row__state') === "Suspended", {
+        timeout: 10_000, timeoutMsg: "A suspended Mac that was never selected is not listed as Suspended",
+      });
       expect(await $('.vm-row[data-id="tour-mac.sheepvm"]').isDisplayed()).toBe(true);
       expect(loadFailed).toBe(false);
     } else if (fixtureState === "unreadable") {

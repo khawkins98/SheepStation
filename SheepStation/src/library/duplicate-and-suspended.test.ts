@@ -81,8 +81,9 @@ vi.mock("../settings/prefs-cache.ts", async (importOriginal) => {
 
 import type { SnapshotSummary, VmProfile } from "../shared/ipc-types.ts";
 import { store } from "../state/app-store.ts";
-import { handleLibraryAction } from "./library-actions.ts";
+import { handleLibraryAction, loadVms } from "./library-actions.ts";
 import { readMissingSnapshotLists, refreshSnapshotsForVm, renderVmRow } from "./library-view.ts";
+import mainTs from "../main.ts?raw";
 
 function makeMac(overrides: Partial<VmProfile> = {}): VmProfile {
   return {
@@ -197,6 +198,22 @@ describe("the Mac list says Suspended without the Mac being selected", () => {
     expect(render).toHaveBeenCalledTimes(1);
     await readMissingSnapshotLists(store.vms);
     expect(snapshotReads()).toEqual(["mac-1", "mac-2"]);
+  });
+
+  it("is not part of loadVms, which every window calls before it knows what it shows", async () => {
+    invokeMock.mockImplementation(async (command: string) => (command === "list_vms" ? store.vms : null));
+    await loadVms();
+    expect(snapshotReads()).toEqual([]);
+  });
+
+  it("starts from the Library branch after its first draw, and SheepStation Settings is never a Library", () => {
+    // main.ts runs on import, so its order is read from the source; the packaged tour covers the result.
+    expect(mainTs).toMatch(
+      /await guardLibraryCloseWhileMacsRun\(\);\n\s*render\(\);\n(?:\s*(?:\/\/|void offer).*\n)*\s*void readMissingSnapshotLists\(store\.vms\);/,
+    );
+    const settingsNamed = mainTs.indexOf('if (initParams.get("appsettings")) {\n    store.currentView = "app-settings";');
+    expect(settingsNamed).toBeGreaterThan(-1);
+    expect(settingsNamed).toBeLessThan(mainTs.indexOf("store.vms = await loadVms();"));
   });
 
   it("does not redraw when no Mac is suspended", async () => {

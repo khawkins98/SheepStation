@@ -47,7 +47,7 @@ after rc.5.
 
 | What was wrong in rc.5 | Now |
 |---|---|
-| The orange quarantine banner said a downloaded engine usually will not start. It does start. | It says your Macs should still start, and when to use **Clear Quarantine** |
+| The orange quarantine banner said a downloaded engine usually will not start. It does start. | It says the built-in engine starts anyway, and when to use **Clear Quarantine** |
 | macOS asks about the local network the first time a Mac starts from its own disk, and Mac OS 9 waits. No page said so. | In the release notes, FAQ, app guide and setup page |
 | macOS wants **Open Anyway** again after every update. The release notes did not say so. | In the release notes, FAQ, app guide and download page |
 | **Duplicate** in the Machine menu named the copy "Copy (Copy)" | The copy is named after its Mac |

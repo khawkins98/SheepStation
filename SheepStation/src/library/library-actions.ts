@@ -104,7 +104,6 @@ import {
 import {
   blockedWhenNoEngine,
   refreshShutdownWatch,
-  readMissingSnapshotLists,
   refreshSnapshotsForVm,
 } from "./library-view.ts";
 import {
@@ -151,7 +150,6 @@ export async function loadVms(): Promise<VmProfile[]> {
       : null;
     if (!store.isInspectorWindow && !store.isSettingsWindow && !store.isAssistantWindow && store.currentView === "library" && Array.isArray(profiles)) {
       void refreshAllUpgradeDiscStatuses(profiles);
-      void readMissingSnapshotLists(profiles);
     }
     return profiles;
   } catch (err) {

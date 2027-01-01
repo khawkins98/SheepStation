@@ -68,7 +68,7 @@ describe("quarantine banner", () => {
 
   it("does not say the mark stops SheepShaver, because a marked engine starts", () => {
     expect(QUARANTINE_EXPLANATION).not.toMatch(/usually stops|will not start|cannot start/);
-    expect(QUARANTINE_EXPLANATION).toContain("Your Macs should still start.");
+    expect(QUARANTINE_EXPLANATION).toContain("The engine built into SheepStation starts anyway.");
   });
 
   it("is announced and named, and hides its warning glyph from screen readers", () => {
