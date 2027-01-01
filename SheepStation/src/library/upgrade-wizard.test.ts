@@ -1001,6 +1001,34 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(copied).toContain("Installer CD: Apple.iso");
   });
 
+  it("blocks saving and suspending active or deferred setup without blocking ordinary Macs", () => {
+    const vm = store.vms[0];
+    store.upgradeDiscStatusByVm.set(vm.id, makeStatus());
+    store.snapshotsLoadedForVm.add(vm.id);
+    store.runningVmIds.add(vm.id);
+    const check = (blocked: boolean) => {
+      const html = renderDetailPane();
+      for (const action of ["save-snapshot", "suspend-to-disk"]) {
+        const button = html.match(new RegExp(`<button [^>]*data-action="${action}"[^>]*>`))?.[0];
+        expect(button).toBeDefined();
+        expect(button?.includes(" disabled")).toBe(blocked);
+      }
+      return html;
+    };
+    check(false);
+    vm.os93_setup = "incomplete";
+    expect(check(true)).toContain("Retry with CD");
+    vm.os93_setup = "checking";
+    expect(check(true)).not.toContain("Save a snapshot or suspend");
+    vm.os93_setup = null;
+    vm.os93_setup_deferred = true;
+    expect(check(true)).toContain("disk backup from before setup");
+    vm.machine_capability = null;
+    check(true);
+    vm.os93_setup_deferred = false;
+    check(false);
+  });
+
   it("resumes installer setup with normal launch and retries incomplete installed disks with a CD", () => {
     store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ eligible: false }));
     const vm = store.vms.find((vm) => vm.id === "mac-922")!;

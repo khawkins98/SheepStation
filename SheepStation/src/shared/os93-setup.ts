@@ -13,6 +13,16 @@ export function usesOs93SetupCd(vm: Pick<VmProfile, "os93_setup" | "newworld_boo
   return Boolean(vm?.os93_setup && (vm.newworld_boot_role === "installer" || vm.os93_setup === "checking"));
 }
 
+/** Snapshot bundles cannot preserve an unverified setup. A disk backup can. */
+export function os93SnapshotRestriction(vm: Pick<VmProfile, "os93_setup" | "os93_setup_deferred" | "newworld_boot_role">): string | null {
+  if (vm.os93_setup_deferred) {
+    return "To save snapshots or suspend, finish OS 9.3 setup in Enhanced mode or restore a disk backup from before setup.";
+  }
+  if (!vm.os93_setup) return null;
+  if (needsOs93RetryCd(vm)) return "Choose Retry with CD in the Library after shutdown to finish OS 9.3 setup before using snapshots.";
+  return "Finish OS 9.3 setup and shut down normally before using snapshots or suspending.";
+}
+
 export const OS93_DISC_GUIDANCE = "Setup ejects both discs after the Mac restarts from the hard disk.";
 export const OS93_EJECT_FALLBACK = "If the Apple CD stays on the desktop, eject it in Finder.";
 

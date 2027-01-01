@@ -1,4 +1,4 @@
-import { OS93_EJECT_FALLBACK, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
+import { OS93_EJECT_FALLBACK, os93SnapshotRestriction, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
@@ -273,7 +273,10 @@ export function renderDetailPane(): string {
   }
   const snapshotBusyLabel = store.snapshotBusyByVm.get(vm.id) ?? null;
   const snapshotBusy = Boolean(snapshotBusyLabel);
+  const snapshotRestriction = os93SnapshotRestriction(vm);
   const snapshotsHtml = renderSnapshotsSection({
+    saveRestriction: snapshotRestriction,
+    restoreRestriction: vm.os93_setup ? snapshotRestriction : null,
     macId: vm.id,
     isRunning: running,
     isBusy: snapshotBusy,
@@ -385,7 +388,7 @@ export function renderDetailPane(): string {
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
   const queue = store.launchQueueByVm.get(vm.id);
   const queueView = queue?.waiting ? transportStatusView("connecting", queue) : null;
-  const snapshotButtons = runningSnapshotActions(snapshotBusy)
+  const snapshotButtons = runningSnapshotActions(snapshotBusy, snapshotRestriction)
     .map((item) => `<button class="btn btn-secondary" data-action="${item.action}" data-id="${id}" title="${escapeAttr(item.title)}"${item.disabled ? " disabled" : ""}>${escapeHtml(item.label)}</button>`)
     .join("");
   return `

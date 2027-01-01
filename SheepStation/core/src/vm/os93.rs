@@ -91,6 +91,26 @@ pub fn require_os93_machine(profile: &VmProfile) -> Result<(), String> {
     Ok(())
 }
 
+/// A session cannot carry the setup companion or the disk's verification state.
+/// Saving a deferred disk would let a later restore claim a newer OS receipt
+/// from a partial install. Suspend publishes the same snapshot before labeling
+/// it, so even a failed suspend can leave such a session behind.
+pub fn require_os93_snapshot_save(profile: &VmProfile) -> Result<(), String> {
+    match profile.unverified_os93_setup() {
+        None => Ok(()),
+        Some(UnverifiedOs93Setup::Deferred) => Err(
+            "OS 9.3 setup is unfinished. Shut down and finish setup in Enhanced mode or restore a disk backup from before setup to use snapshots and suspend.".into(),
+        ),
+        Some(UnverifiedOs93Setup::Retry) if profile.os93_setup == Some(Os93Setup::Incomplete)
+            && profile.is_installed_newworld() => Err(
+            "Shut down and choose Retry with CD in the Library to finish OS 9.3 setup before saving a snapshot or suspending.".into(),
+        ),
+        Some(UnverifiedOs93Setup::Retry) => Err(
+            "Finish OS 9.3 setup and shut down normally before saving a snapshot or suspending.".into(),
+        ),
+    }
+}
+
 /// Begin or retry from the Library. The caller preflights the CD and companion
 /// first. Commit the media, boot role and explicit consent together.
 pub fn begin_os93_setup(id: &str, cd: &str, lease: &StorageLock) -> Result<VmProfile, String> {
@@ -188,6 +208,9 @@ mod tests {
             // One Read Me can identify a previous release during normal
             // reconciliation. It cannot certify this unfinished setup.
             copy(1);
+            assert!(require_os93_snapshot_save(&profile)
+                .unwrap_err()
+                .contains("Retry with CD"));
             let partial = create_disk_backup(id, true).unwrap();
             assert_eq!(partial.os93_unverified, Some(UnverifiedOs93Setup::Retry));
             copy(0);
@@ -213,6 +236,7 @@ mod tests {
 
             restore_disk_backup(id, &complete.id).unwrap();
             assert_eq!(get_profile(id).unwrap().os93_setup, None);
+            require_os93_snapshot_save(&get_profile(id).unwrap()).unwrap();
             assert!(disc::status_of(id, &bundle).already_upgraded);
 
             let rollback = list_disk_backups(id)
@@ -231,6 +255,9 @@ mod tests {
             set_machine_capability(id, Some("enhanced".into())).unwrap();
             let status = disc::status_of(id, &bundle);
             assert!(!status.already_upgraded && status.eligible);
+            // This disk could otherwise be saved, successfully upgraded, then
+            // restored without the flag that keeps its newer receipt suppressed.
+            assert!(require_os93_snapshot_save(&get_profile(id).unwrap()).is_err());
             // Opting out of an active attempt must also keep the later
             // receipt suppressed on this installed-role disk.
             restore_disk_backup(id, &rollback.id).unwrap();
@@ -253,6 +280,35 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_save_stays_blocked_after_opt_out_until_a_clean_disk_is_restored() {
+        with_temp_dir(|_| {
+            let mut profile = super::super::test_fixtures::small_native_profile();
+            profile.machine_capability = Some("enhanced".into());
+            save_test_manifest(&[profile.clone()]).unwrap();
+            let id = &profile.id;
+            let clean = create_disk_backup(id, true).unwrap();
+            let can_save = || require_os93_snapshot_save(&get_profile(id).unwrap());
+            can_save().unwrap();
+            for phase in [
+                Os93Setup::Pending,
+                Os93Setup::Checking,
+                Os93Setup::Incomplete,
+            ] {
+                update_metadata(id, |p| p.os93_setup = Some(phase)).unwrap();
+                assert!(can_save().is_err());
+            }
+            set_machine_capability(id, None).unwrap();
+            assert!(can_save().unwrap_err().contains("disk backup"));
+            set_machine_capability(id, Some("enhanced".into())).unwrap();
+            assert!(can_save().is_err());
+            restore_disk_backup(id, &clean.id).unwrap();
+            can_save().unwrap();
+            set_machine_capability(id, None).unwrap();
+            can_save().unwrap();
+        });
+    }
+
+    #[test]
     fn opting_out_retains_verification_without_restoring_consent() {
         with_temp_dir(|_| {
             let mut profile = super::super::test_fixtures::small_native_profile();
@@ -264,6 +320,7 @@ mod tests {
             let duplicate = duplicate_profile(id, "Copy").unwrap();
             assert_eq!(duplicate.os93_setup, None);
             assert!(duplicate.os93_setup_deferred);
+            assert!(require_os93_snapshot_save(&duplicate).is_err());
             set_machine_capability(id, None).unwrap();
             let deferred = create_disk_backup(id, true).unwrap();
             assert_eq!(

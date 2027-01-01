@@ -31,6 +31,12 @@ function visibleText(html: string): string {
 }
 
 describe("Console decision panels", () => {
+  it("omits unavailable suspend without hiding a normal shutdown", () => {
+    const close = renderConsoleCloseDecision("Setup Mac", { canSuspend: false });
+    expect(close).not.toContain('data-close-decision="suspend"');
+    expect(close).toContain('data-close-decision="shutdown"');
+  });
+
   it("keeps every hook the webview specs click", () => {
     const close = renderConsoleCloseDecision("Tour Mac");
     for (const value of ["keep-running", "suspend", "shutdown", "force-stop", "cancel"]) {

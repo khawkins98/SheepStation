@@ -1,4 +1,4 @@
-import { usesOs93SetupCd } from "./shared/os93-setup.ts";
+import { os93SnapshotRestriction, usesOs93SetupCd } from "./shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -149,7 +149,7 @@ async function syncMacMenu(): Promise<void> {
   const state = {
     vmName: vm?.name ?? null,
     running,
-    snapshotBusy: Boolean(vm && store.snapshotBusyByVm.has(vm.id)),
+    snapshotBusy: Boolean(vm && (store.snapshotBusyByVm.has(vm.id) || os93SnapshotRestriction(vm))),
     canRestart: Boolean(vm && canRestartMac(vm)),
     canUseOptical: Boolean(vm && opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached),
     hasDisc: !usesOs93SetupCd(vm) && Boolean(vm?.runtime_optical_media),

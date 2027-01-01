@@ -1,4 +1,4 @@
-import { os93DiscLabel, usesOs93SetupCd } from "../shared/os93-setup.ts";
+import { os93DiscLabel, os93SnapshotRestriction, usesOs93SetupCd } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { availableMonitors, getCurrentWindow, primaryMonitor } from "@tauri-apps/api/window";
@@ -450,7 +450,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     fullscreen: store.sdl3FullscreenByVm.get(vm.id) ?? false,
     seamless: store.sdl3SeamlessByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
-    snapshot_busy: store.snapshotBusyByVm.has(vm.id),
+    snapshot_busy: store.snapshotBusyByVm.has(vm.id) || Boolean(os93SnapshotRestriction(vm)),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached,
     has_disc: !usesOs93SetupCd(vm) && Boolean(vm.runtime_optical_media),
     optical_label: usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
@@ -1090,7 +1090,7 @@ export function showConsoleCloseDecision(
     id: "console-close-modal",
     titleId: "console-close-title",
     descriptionId: "console-close-description",
-    html: renderConsoleCloseDecision(vm.name, options),
+    html: renderConsoleCloseDecision(vm.name, { ...options, canSuspend: !os93SnapshotRestriction(vm) }),
     attr: "closeDecision",
     initialFocus: "keep-running",
   });
