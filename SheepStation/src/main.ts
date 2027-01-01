@@ -146,10 +146,11 @@ async function syncMacMenu(): Promise<void> {
   const vm = menuTargetVm();
   const running = vm ? store.runningVmIds.has(vm.id) : false;
   const unclassicDiskAttached = Boolean(vm && running && store.unclassicDiskAttachedVmIds.has(vm.id));
+  const transientDiscAttached = Boolean(vm && running && store.transientDiscAttachedVmIds.has(vm.id));
   const state = {
     vmName: vm?.name ?? null,
     running,
-    snapshotBusy: Boolean(vm && (store.snapshotBusyByVm.has(vm.id) || os93SnapshotRestriction(vm))),
+    snapshotBusy: Boolean(vm && (store.snapshotBusyByVm.has(vm.id) || os93SnapshotRestriction(vm) || transientDiscAttached)),
     canRestart: Boolean(vm && canRestartMac(vm)),
     canUseOptical: Boolean(vm && opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached),
     hasDisc: !usesOs93SetupCd(vm) && Boolean(vm?.runtime_optical_media),
@@ -181,6 +182,7 @@ async function syncMacMenu(): Promise<void> {
             workDiskOnTheMac: Boolean(workDiskVolume(vm.id)?.present),
             writableVolumesSupported: writableVolumesFor(vm.id)?.supported ?? true,
             unclassicDiskAttached,
+            transientDiscAttached,
           };
           const reason = (kind: DeviceKind) =>
             deviceMenuItems(kind, vm, deviceView).find((item) => item.explanation)?.label ?? null;
@@ -1048,7 +1050,7 @@ async function init(): Promise<void> {
           showToast(
             disc !== "tools"
               ? "Setup timed out. Choose a disc in Mac Settings → Guest Services."
-              : "Guest Tools setup timed out. Choose Insert Guest Tools when you’re ready.",
+              : "SheepStation Disc setup timed out. Choose Insert SheepStation Disc when you’re ready.",
             "error",
             10000,
           );
@@ -1081,6 +1083,21 @@ async function init(): Promise<void> {
   void listen("vm-deleted", (event) => {
     const deletedId = (event.payload as { id?: string })?.id;
     clearUpgradeDiscStatusCache(deletedId);
+  });
+
+  void listen<{ id?: string; attached?: boolean }>("transient-disk-changed", (event) => {
+    const targetId = event.payload?.id;
+    if (!targetId) return;
+    if (event.payload?.attached) {
+      store.transientDiscAttachedVmIds.add(targetId);
+    } else {
+      store.transientDiscAttachedVmIds.delete(targetId);
+    }
+    if (store.runningVmIds.has(targetId)) {
+      void refreshGuestToolsStatus(targetId, false);
+      void syncSdl3ChromeForVm(targetId, true);
+    }
+    render();
   });
 
   void listen("vm-samepid-restarted", async (event) => {

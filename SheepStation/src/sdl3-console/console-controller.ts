@@ -424,6 +424,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     maybePromptGuestTools(vm.id);
   }
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
+  const transientDiscAttached = store.transientDiscAttachedVmIds.has(vm.id);
   const guestTools = guestToolsReadinessFor(vm);
   const writableStatus = writableVolumesFor(vm.id);
   const writableSupported = writableStatus ? writableStatus.supported : opticalDeviceReadiness(vm).ready;
@@ -433,6 +434,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     workDiskOnTheMac: Boolean(workDiskVolume(vm.id)?.present),
     writableVolumesSupported: writableSupported,
     unclassicDiskAttached,
+    transientDiscAttached,
   };
   const reason = (kind: DeviceKind) =>
     deviceMenuItems(kind, vm, deviceView).find((item) => item.explanation)?.label ?? null;
@@ -450,7 +452,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     fullscreen: store.sdl3FullscreenByVm.get(vm.id) ?? false,
     seamless: store.sdl3SeamlessByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
-    snapshot_busy: store.snapshotBusyByVm.has(vm.id) || Boolean(os93SnapshotRestriction(vm)),
+    snapshot_busy: store.snapshotBusyByVm.has(vm.id) || Boolean(os93SnapshotRestriction(vm)) || transientDiscAttached,
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached,
     has_disc: !usesOs93SetupCd(vm) && Boolean(vm.runtime_optical_media),
     optical_label: usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
@@ -1090,7 +1092,10 @@ export function showConsoleCloseDecision(
     id: "console-close-modal",
     titleId: "console-close-title",
     descriptionId: "console-close-description",
-    html: renderConsoleCloseDecision(vm.name, { ...options, canSuspend: !os93SnapshotRestriction(vm) }),
+    html: renderConsoleCloseDecision(vm.name, {
+      ...options,
+      canSuspend: !os93SnapshotRestriction(vm) && !store.transientDiscAttachedVmIds.has(vm.id),
+    }),
     attr: "closeDecision",
     initialFocus: "keep-running",
   });
@@ -1110,6 +1115,7 @@ export async function setMacSleep(id: string, wantSleep: boolean): Promise<void>
     } else {
       store.sleepingVmIds.delete(id);
       store.unclassicDiskAttachedVmIds.delete(id);
+      store.transientDiscAttachedVmIds.delete(id);
     }
     store.requestRender();
   } catch (err) {

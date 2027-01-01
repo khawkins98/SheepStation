@@ -1038,7 +1038,7 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	// readiness. Missing initial state stays disabled; insertion rechecks in Rust.
 	BOOL enabled = ssJsonBool(dict, @"guest_tools_enabled", NO);
 	NSString *label = ssJsonBool(dict, @"guest_tools_update_available", NO)
-	    ? @"Insert Guest Tools (Update Available)" : @"Insert Guest Tools";
+	    ? @"Insert SheepStation Disc (Update Available)" : @"Insert SheepStation Disc";
 	NSString *reason = ssJsonString(dict, @"guest_tools_reason");
 	NSMenuItem *item = [self makeActionItem:label actionId:@"devices.optical.guesttools" enabled:enabled];
 	if ([reason length] > 0) [item setToolTip:reason];

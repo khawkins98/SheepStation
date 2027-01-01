@@ -36,21 +36,24 @@ describe("focused hardware editors", () => {
     expect(renderHardwarePage(target, true, "optical", opticalContext)).toContain("No disc inserted");
   });
 
-  it("offers Guest Tools in CD/DVD Settings with shared readiness and update reasons", () => {
+  it("offers SheepStation Disc in CD/DVD Settings with shared readiness and update reasons", () => {
     const installed = { ...mac, storage_topology: "native-separate-v1" as const, newworld_boot_role: "installed" as const };
     const status: GuestToolsStatus = {
-      available: true, unavailableReason: null, volumeName: "SheepStation Guest Tools",
+      available: true, unavailableReason: null, volumeName: "SheepStation",
       discVersion: 2, components: [], updateAvailable: false, seenDiscVersion: null,
       updatedComponents: [], holdingOlderDisc: false,
     };
-    const optical = (vm = installed, running = true, guestTools = status) =>
-      renderHardwarePage(vm, running, "optical", { ...context, guestTools });
+    const optical = (vm = installed, running = true, guestTools = status, transientDiscAttached = false) =>
+      renderHardwarePage(vm, running, "optical", { ...context, guestTools, transientDiscAttached });
     expect(optical()).toContain('data-action="insert-guest-tools"');
     expect(optical()).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
+    // Occupied slot 1 still enables Insert SheepStation Disc via .Disk fallback on Coherent NewWorld.
+    expect(optical({ ...installed, runtime_optical_media: "/tmp/current.iso" })).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
+    expect(optical({ ...installed, exchange_disk: "/tmp/exchange.dsk" })).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
     for (const html of [
-      optical({ ...installed, runtime_optical_media: "/tmp/current.iso" }),
+      optical({ ...installed, runtime_optical_media: "/tmp/guest-tools/sheepstation-guest-tools-2.img" }),
+      optical(installed, true, status, true),
       optical(installed, false),
-      optical({ ...installed, exchange_disk: "/tmp/exchange.dsk" }),
       renderHardwarePage({ ...installed, machine_target: "oldworld" }, true, "optical", { ...context, guestTools: status }),
       optical(installed, true, { ...status, available: false, unavailableReason: "Disc unavailable in this build" }),
       renderHardwarePage(installed, true, "optical", context),
@@ -59,7 +62,8 @@ describe("focused hardware editors", () => {
       expect(html).toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
       expect(html).toContain('id="guest-tools-reason"');
     }
-    expect(optical({ ...installed, runtime_optical_media: "/tmp/current.iso" })).toContain("Eject the current disc first.");
+    expect(optical(installed, true, status, true)).toContain('data-action="detach-transient-sheepstation-disc"');
+    expect(optical({ ...installed, runtime_optical_media: "/tmp/guest-tools/sheepstation-guest-tools-2.img" })).toContain("already attached");
     expect(optical(installed, true, { ...status, updateAvailable: true })).toContain('id="guest-tools-update"');
   });
 
@@ -665,9 +669,9 @@ describe("Guest Services", () => {
       expect(page({ private_updates: true, ready: false })).not.toContain(action);
       expect(page({ private_updates: true, updates: true })).not.toContain(action);
     }
-    expect(page({})).toContain("Insert Sheep Updates…");
+    expect(page({})).toContain("Insert SheepStation Disc…");
     expect(page({ private_updates: true })).toContain("Download and Insert Sheep Apps");
-    expect(page({ private_updates: true })).toContain("Insert Sheep Updates…");
+    expect(page({ private_updates: true })).toContain("Insert SheepStation Disc…");
   });
   it("shows Sheep Apps in the catalog and only enables delivery for an eligible drive", () => {
     const channel = { ...diskService, private_updates: true };

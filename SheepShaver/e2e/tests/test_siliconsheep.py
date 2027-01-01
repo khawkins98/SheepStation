@@ -48,6 +48,15 @@ def test_command_always_carries_explicit_isolated_library(tmp_path):
         str(binary.resolve()), "--acceptance", "insert-guest-tools",
         "--library", str(library.resolve()), "--id", "fresh",
     ]
+    assert adapter.command("insert-sheepstation-disc", "--id", "fresh") == [
+        str(binary.resolve()), "--acceptance", "insert-sheepstation-disc",
+        "--library", str(library.resolve()), "--id", "fresh",
+    ]
+    assert adapter.command("detach-sheepstation-disc", "--id", "fresh", "--path", "/tmp/d.img") == [
+        str(binary.resolve()), "--acceptance", "detach-sheepstation-disc",
+        "--library", str(library.resolve()), "--id", "fresh",
+        "--path", "/tmp/d.img",
+    ]
     assert adapter.environment()["NS_SHEEPSSL_DIR"] == str(library.resolve().parent / "sheepssl")
 
 

@@ -797,7 +797,7 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
         expect(off).not.toContain('id="sheepssl-reason"');
         expect(off).toContain("Automatic: currently off.");
         expect(off).toContain("macOS checks each site’s certificate");
-        expect(off).toContain("Insert Guest Tools");
+        expect(off).toContain("Insert SheepStation Disc");
         expect(off).toContain('"Setup Guest Tools"');
         expect(off).toContain("<code>http://10.0.2.2:4430/</code>");
         expect(off).toContain("(port 443) only");

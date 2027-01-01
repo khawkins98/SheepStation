@@ -134,8 +134,19 @@ class PackagedAcceptance:
         return self.one_shot("set-sheepssl", "--id", vm_id, "--choice", choice)
 
     def insert_guest_tools(self, vm_id: str) -> dict[str, Any]:
-        """Insert the SheepStation Guest Tools disc into the live VM."""
+        """Insert the unified SheepStation Disc (legacy CLI verb alias)."""
         return self.one_shot("insert-guest-tools", "--id", vm_id)
+
+    def insert_sheepstation_disc(self, vm_id: str) -> dict[str, Any]:
+        """Insert the unified SheepStation Disc (ATAPI-first, or transient `.Disk` fallback)."""
+        return self.one_shot("insert-sheepstation-disc", "--id", vm_id)
+
+    def detach_sheepstation_disc(self, vm_id: str, path: Path | str | None = None) -> dict[str, Any]:
+        """Detach a transient `.Disk` SheepStation Disc cleanly without force-eject."""
+        args = ["--id", vm_id]
+        if path is not None:
+            args.extend(["--path", str(path)])
+        return self.one_shot("detach-sheepstation-disc", *args)
 
     def import_plan(self, path: Path) -> dict[str, Any]:
         return self.one_shot("plan-import", "--path", str(path))

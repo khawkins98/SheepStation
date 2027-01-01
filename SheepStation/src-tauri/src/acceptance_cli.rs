@@ -447,7 +447,7 @@ fn optical_client(
 /// and SHM frames when a ui-test `launch` names the harness as console owner (#29).
 pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     let command = args.first().ok_or(
-        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|set-sheepssl-simplify|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
+        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|set-sheepssl-simplify|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|insert-sheepstation-disc|detach-sheepstation-disc|eject-optical|volume-probe|launch> ...".to_string(),
     )?;
     let library =
         vm::set_acceptance_vm_library(Path::new(&acceptance_arg(args, "--library")?).into())?;
@@ -798,34 +798,80 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             acceptance_emit(serde_json::json!({"event": "opticalInserted", "profile": profile}));
             Ok(0)
         }
-        // #3757: Insert Guest Tools against a Mac another `--acceptance launch` is running. A
-        // connected RPC socket is this seam's "running"; the tray check is the command's own.
-        "insert-guest-tools" => {
+        // #3757 / #434: Insert SheepStation Disc (ATAPI-first, or transient read-only `.Disk`
+        // fallback when slot 1 is occupied on Coherent NewWorld) against a live `--acceptance launch`.
+        "insert-guest-tools" | "insert-sheepstation-disc" => {
             let id = acceptance_arg(args, "--id")?;
             let profile = vm::get_profile(&id)?;
-            let client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id));
-            if let Some(reason) = guest_tools_insert_refusal(client.is_ok(), &profile) {
-                return Err(reason);
-            }
-            let mut client = client?;
+            let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))
+                .map_err(|err| format!("{GUEST_TOOLS_NOT_RUNNING} ({err})"))?;
+            let route = sheepstation_disc_insert_route(true, false, false, None, &profile)?;
             let disc = prepare_guest_tools_disc(false)?;
-            let selection = external_live_rom(&id, &client)?;
             let path = disc.path.to_string_lossy().into_owned();
-            insert_runtime_optical_impl(
-                &id,
-                &path,
-                Some(&mut client),
-                Some(&selection),
-                None,
-                None,
-            )?;
+            match route {
+                SheepStationDiscInsertRoute::Atapi => {
+                    let selection = external_live_rom(&id, &client)?;
+                    insert_runtime_optical_impl(
+                        &id,
+                        &path,
+                        Some(&mut client),
+                        Some(&selection),
+                        None,
+                        None,
+                    )?;
+                }
+                SheepStationDiscInsertRoute::TransientDisk => {
+                    verify_work_mount_settled_for_transient_disk(
+                        &id,
+                        &profile,
+                        &disc.path,
+                        &mut client,
+                    )?;
+                    attach_transient_sheepstation_disc_impl(&disc.path, &mut client)?;
+                }
+            }
             let profile = vm::set_guest_tools_seen(
                 &id,
                 guest_tools::SeenGuestTools::from_stamp(&disc.stamp),
             )?;
             acceptance_emit(serde_json::json!({
-                "event": "guestToolsInserted", "profile": profile, "disc": path,
-                "rebuilt": disc.rebuilt, "stamp": disc.stamp,
+                "event": "guestToolsInserted",
+                "route": match route {
+                    SheepStationDiscInsertRoute::Atapi => "atapi",
+                    SheepStationDiscInsertRoute::TransientDisk => "transient-disk",
+                },
+                "profile": profile,
+                "disc": path,
+                "rebuilt": disc.rebuilt,
+                "stamp": disc.stamp,
+            }));
+            Ok(0)
+        }
+        "detach-sheepstation-disc" => {
+            let id = acceptance_arg(args, "--id")?;
+            let explicit_path = args
+                .windows(2)
+                .find(|pair| pair[0] == "--path")
+                .map(|pair| pair[1].clone());
+            let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
+            let target_path = if let Some(path) = explicit_path {
+                path
+            } else {
+                let listing_reply = client.list_volumes()?;
+                let listing = volumes::parse_listing(&listing_reply)?;
+                listing
+                    .volumes
+                    .into_iter()
+                    .find(|v| is_guest_tools_disc(Path::new(&v.path)))
+                    .map(|v| v.path)
+                    .ok_or_else(|| {
+                        "SheepStation Disc is not attached in the companion drive.".to_string()
+                    })?
+            };
+            detach_transient_disk_with_rpc(&mut client, &target_path)?;
+            acceptance_emit(serde_json::json!({
+                "event": "sheepstationDiscDetached",
+                "disc": target_path,
             }));
             Ok(0)
         }

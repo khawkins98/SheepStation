@@ -53,13 +53,15 @@ export interface GuestToolsStatus {
   unclassicDiskAttached?: boolean;
 }
 
-export const GUEST_TOOLS_LABEL = "Insert Guest Tools";
-export const GUEST_TOOLS_UPDATE_LABEL = "Insert Guest Tools (Update Available)";
+export const GUEST_TOOLS_LABEL = "Insert SheepStation Disc";
+export const GUEST_TOOLS_UPDATE_LABEL = "Insert SheepStation Disc (Update Available)";
 export const GUEST_TOOLS_NOT_RUNNING = "Start this Mac first. Guest Tools goes in while Mac OS is running.";
 export const GUEST_TOOLS_TRAY_FULL = "Eject the current disc first.";
 export const GUEST_TOOLS_UNCLASSIC_SLOT_BUSY =
-  "UnClassic is using the second disk slot for this run. Shut down and turn off UnClassic in Mac Settings → UnClassic to insert Guest Tools.";
-export const GUEST_TOOLS_CHECKING = "Checking for the Guest Tools disc…";
+  "UnClassic is using the second disk slot for this run. Shut down and turn off UnClassic in Mac Settings → UnClassic to insert SheepStation Disc.";
+export const GUEST_TOOLS_CHECKING = "Checking for the SheepStation disc…";
+export const SHEEPSTATION_DISC_ALREADY_ATTACHED = "SheepStation Disc is already attached. Eject or detach it first.";
+export const TRANSIENT_SHEEPSTATION_DISC_SENTINEL = "__transient_sheepstation_disc__";
 
 export interface GuestToolsReadiness {
   enabled: boolean;
@@ -67,25 +69,44 @@ export interface GuestToolsReadiness {
   reason: string | null;
 }
 
+function isSheepStationDiscOpticalPath(path: string | null | undefined): boolean {
+  if (!path) return false;
+  return /sheepstation-guest-tools-[^/\\]*\.img$/i.test(path);
+}
+
 /**
- * Whether "Insert Guest Tools" can be used now. Order matters: a drive that cannot take a disc
- * at all says so first (its own refusal), then a missing bundle, then the two run-time states.
- * `status` undefined means not checked yet.
+ * Whether "Insert SheepStation Disc" can be used now.
+ * Coherent NewWorld dual-driver policy:
+ * - Excludes New Classic, OldWorld, non-installed, and active `os93_setup`.
+ * - Allows insertion even when ATAPI slot 1 is occupied by a non-SheepStation disc,
+ *   removable disk, or UnClassic (backend falls back to transient read-only `.Disk`).
+ * - Refuses double-attach when already attached in `.Disk` or ATAPI slot 1.
  */
 export function guestToolsReadiness(
   vm: VmProfile,
   running: boolean,
   status: GuestToolsStatus | null | undefined,
+  transientDiscAttached = false,
+  _unclassicDiskAttached = false,
 ): GuestToolsReadiness {
+  if (vm.system_architecture === "newclassic") {
+    return {
+      enabled: false,
+      reason: "SheepStation Disc is only available on Coherent NewWorld Macs, not New Classic.",
+    };
+  }
   const refusal = opticalRefusalKey(vm);
-  if (refusal) return { enabled: false, reason: REFUSALS[refusal].consequence };
+  if (refusal === "opticalSetup" || refusal === "opticalOldWorld" || refusal === "opticalNotInstalled") {
+    return { enabled: false, reason: REFUSALS[refusal].consequence };
+  }
+  if (transientDiscAttached || isSheepStationDiscOpticalPath(vm.runtime_optical_media)) {
+    return { enabled: false, reason: SHEEPSTATION_DISC_ALREADY_ATTACHED };
+  }
   if (status === undefined || status === null) return { enabled: false, reason: GUEST_TOOLS_CHECKING };
   if (!status.available) {
-    return { enabled: false, reason: status.unavailableReason ?? "This build has no Guest Tools disc." };
+    return { enabled: false, reason: status.unavailableReason ?? "This build has no SheepStation disc." };
   }
   if (!running) return { enabled: false, reason: GUEST_TOOLS_NOT_RUNNING };
-  if (status.unclassicDiskAttached) return { enabled: false, reason: GUEST_TOOLS_UNCLASSIC_SLOT_BUSY };
-  if (vm.runtime_optical_media) return { enabled: false, reason: GUEST_TOOLS_TRAY_FULL };
   return { enabled: true, reason: null };
 }
 
@@ -102,6 +123,7 @@ export function shouldPromptGuestTools(
 ): boolean {
   if (vm.os93_setup) return false;
   if (!running || promptedThisSession || vm.guest_tools_prompt_dismissed) return false;
+  if (vm.runtime_optical_media || vm.exchange_disk || status?.unclassicDiskAttached) return false;
   if (!status || status.seenDiscVersion != null) return false;
   if (status.installedDiscVersion != null || status.certInstalled || status.tzInstalled) {
     return false;
@@ -132,11 +154,9 @@ export function setupDiscChoices(tools: boolean, updates: boolean, version: numb
   if (!tools && !updates) return "";
   return `<div role="radiogroup" aria-label="When Finder opens">
     <label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="skip" checked> Start without extras</label>
-    ${tools ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="tools" id="tools-after-install"> ${version >= 9 ? "Start Guest Tools setup" : "Insert Guest Tools"} when Finder opens</label>
-    <p>Choose what to install in the wizard. If needed, double-click <strong>Setup Guest Tools</strong> on the disc.</p>` : ""}
-    ${updates ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="updates" id="updates-after-install"> Choose recommended applications…</label>
-    <p>When Finder opens, SheepStation downloads and checks a disc of recommended apps called Sheep Updates, or asks for a trusted local copy of it. Copy its folder to the Mac OS desktop and open <strong>Sheep Update</strong> there.</p>
-    <label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="runtime" id="runtime-after-install"> Choose runtime installers…</label>
+    ${tools ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="tools" id="tools-after-install"> ${version >= 9 ? "Insert SheepStation Disc and start setup" : "Insert SheepStation Disc"} when Finder opens</label>
+    <p>Choose tools and apps to install from the unified SheepStation Disc. If needed, double-click <strong>Setup Guest Tools</strong> on the disc.</p>` : ""}
+    ${updates ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="runtime" id="runtime-after-install"> Choose runtime installers…</label>
     <p>For apps that ask for a newer CarbonLib or AppleScript. English Mac OS 9.2.2 only. You supply the installer disc file (.dsk) from a source you trust. Disconnect Shared Folders and back up first.</p>` : ""}
   </div>`;
 }
@@ -208,13 +228,13 @@ export function guestToolsNotes(status: GuestToolsStatus | null | undefined): Gu
  * "Setup Guest Tools" wizard on the disc (and notes standalone tool folders).
  */
 export function guestToolsInsertedMessage(status?: GuestToolsStatus | null): string {
-  const volumeName = status?.volumeName || "SheepStation Guest Tools";
-  return `Inserted Guest Tools -- look for "${volumeName}" on the Mac's desktop and double-click "Setup Guest Tools" (or open a tool's folder directly).`;
+  const volumeName = status?.volumeName || "SheepStation";
+  return `Inserted SheepStation Disc -- look for "${volumeName}" on the Mac's desktop and double-click "Setup Guest Tools" (or open a tool or app installer folder directly).`;
 }
 
 /**
  * Human-readable update cue when `updateAvailable` is true, or null otherwise.
- * Mentions updated components (when any changed) and whether an older Guest Tools disc
+ * Mentions updated components (when any changed) and whether an older SheepStation Disc
  * is still sitting in the drive. When `updateAvailable` is false, `holdingOlderDisc` is
  * ignored so a non-update disc difference (e.g. a host-input rebuild or an unseen Mac;
  * Guest Tools v1 never shipped publicly) never leaks an actionable older-disc update cue.
@@ -227,11 +247,11 @@ export function guestToolsUpdateCue(status: GuestToolsStatus | null | undefined)
     ? `disc v${status.discVersion}, last inserted v${status.seenDiscVersion}`
     : `disc v${status.discVersion}`;
   const base = updatedNames.length > 0
-    ? `Newer Guest Tools available (${versionDetail}; updated: ${updatedNames.join(", ")}).`
-    : `Newer Guest Tools available (${versionDetail}).`;
+    ? `Newer SheepStation Disc available (${versionDetail}; updated: ${updatedNames.join(", ")}).`
+    : `Newer SheepStation Disc available (${versionDetail}).`;
   const showHoldingOlderDisc = status.updateAvailable && status.holdingOlderDisc;
   return showHoldingOlderDisc
-    ? `${base} An older Guest Tools disc is in the drive — eject it, then insert Guest Tools to update.`
+    ? `${base} An older SheepStation Disc is in the drive — eject it, then choose Insert SheepStation Disc to update.`
     : base;
 }
 
