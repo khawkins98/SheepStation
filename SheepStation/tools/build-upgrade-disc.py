@@ -48,6 +48,7 @@ TARGET_OS_VERSION = "9.3"
 MIN_OS_VERSION = "9.2.2"
 REQUIRES_PROFILE = "enhanced"
 VOLUME_NAME = "SheepStation 9.3"
+INSTALLER_NAME = "Install SheepStation OS 9.3"
 IMAGE_FILENAME = "SheepStation-OS-9.3-Beta-1-Upgrade-Disc.dsk"
 CATALOG_FILENAME = "upgrade-disc.json"
 PIN_FILENAME = "upgrade-disc-pin.json"
@@ -874,6 +875,19 @@ def _run_hfs(argv: Sequence[str], env: Mapping[str, str]) -> None:
     subprocess.run(argv, check=True, env=env, capture_output=True, text=True)
 
 
+def guest_installer_forks(path: Path) -> tuple[bytes, bytes]:
+    """Read the PowerPC installer emitted by the standalone Retro68 build."""
+    raw = path.read_bytes()
+    if len(raw) < 128 or raw[65:73] != b"APPLSS93" or raw[0] or raw[74]:
+        raise UpgradeDiscBuildError(f"{path}: expected an APPL/SS93 MacBinary")
+    dlen = int.from_bytes(raw[83:87], "big")
+    rlen = int.from_bytes(raw[87:91], "big")
+    roff = 128 + (dlen + 127) // 128 * 128
+    if not rlen or roff + rlen > len(raw) or raw[128:140] != b"Joy!peffpwpc" or dlen < 12:
+        raise UpgradeDiscBuildError(f"{path}: incomplete PowerPC installer")
+    return raw[128:128 + dlen], raw[roff:roff + rlen]
+
+
 def verify_built_disc(
     disc_bytes: bytes,
     *,
@@ -884,6 +898,7 @@ def verify_built_disc(
     expected_classic_df: bytes,
     expected_batch_df: bytes,
     expected_batch_rf: bytes,
+    installer: tuple[bytes, bytes] | None = None,
 ) -> None:
     """Independently parse the built APM + HFS image with sheeplib.hfs and verify every contract."""
     _ddr_cnt, parts = apm.parse(disc_bytes)
@@ -909,6 +924,13 @@ def verify_built_disc(
         )
 
     by_path = {vol.path_of(f): f for f in files}
+
+    if installer is not None:
+        app = by_path.get((INSTALLER_NAME,))
+        if (app is None or app.ftype != b"APPL" or app.creator != b"SS93"
+                or not app.fd_flags & 0x0400
+                or (vol.read_fork(app), vol.read_fork(app, resource=True)) != installer):
+            raise UpgradeDiscBuildError("guest installer metadata or forks mismatch")
 
     icon_rec = by_path.get(("Icon\r",))
     if icon_rec is None:
@@ -993,6 +1015,7 @@ def build_upgrade_disc_bundle(
     purple_tile_path: Path = DEFAULT_PURPLE_TILE_PATH,
     classic_tile_path: Path = DEFAULT_CLASSIC_TILE_PATH,
     sheepbatchimage_bin: Path | None = None,
+    guest_installer: Path | None = None,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     shared_dump: Path | None = None,
@@ -1004,6 +1027,9 @@ def build_upgrade_disc_bundle(
                 f"missing required hfsutils binary {tool!r}; run `brew install hfsutils`"
             )
 
+    installer = guest_installer_forks(guest_installer) if guest_installer else None
+    if installer and out_dir.resolve() == DEFAULT_OUT_DIR.resolve():
+        raise UpgradeDiscBuildError("use a separate --out directory for the experimental installer")
     guest_tools_hook = load_guest_tools_hook()
     sbi_source, batch_df, batch_rf = resolve_sheepbatchimage_bin(
         sheepbatchimage_bin,
@@ -1060,6 +1086,12 @@ def build_upgrade_disc_bundle(
 
         _run_hfs(["hformat", "-l", VOLUME_NAME, str(raw_hfs)], env)
         try:
+            if installer is not None:
+                app_file = td / "InstallOS93.bin"
+                app_file.write_bytes(startup_screen_pict.build_macbinary_ii(
+                    INSTALLER_NAME, *installer, file_type=b"APPL", creator=b"SS93", fd_flags=0x0400,
+                ))
+                _run_hfs(["hcopy", "-m", str(app_file), f":{INSTALLER_NAME}"], env)
             _run_hfs(["hmkdir", ":Applications"], env)
             _run_hfs(["hmkdir", ":Desktop Pictures"], env)
             _run_hfs(["hcopy", "-m", str(icon_file), ":Icon\r"], env)
@@ -1091,6 +1123,7 @@ def build_upgrade_disc_bundle(
         expected_classic_df=classic_df,
         expected_batch_df=batch_df,
         expected_batch_rf=batch_rf,
+        installer=installer,
     )
 
     image_sha = sha256_hex(disc_bytes)
@@ -1270,12 +1303,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Path to pinned SheepBatchImage.bin MacBinary II file",
     )
+    parser.add_argument("--guest-installer", type=Path,
+                        help="Include experimental InstallOS93.bin on a separate test disc")
     args = parser.parse_args(argv)
     try:
         info = build_upgrade_disc_bundle(
             args.out_dir,
             asset_path=args.asset,
             sheepbatchimage_bin=args.sheepbatchimage_bin,
+            guest_installer=args.guest_installer,
         )
     except UpgradeDiscBuildError as exc:
         print(f"build-upgrade-disc: {exc}", file=sys.stderr)

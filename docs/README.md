@@ -75,6 +75,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/OPTIMIZATION-STATUS.md`](dev/OPTIMIZATION-STATUS.md) | Performance switches, evidence, default decisions and pre-tag review. |
 | [`dev/DOOM-CPU-JIT-OPTIMIZATIONS.md`](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md) | Instruction-count-driven AArch64 JIT optimization campaign inspired by Tony Samaritano's Doom CPU video: microbenchmark `ri_instructions` deltas, Mac OS 9.2.2 VM-on and Speedometer 4.02 ABBA evidence, and remaining audit backlog. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
+| [`dev/OS93-GUEST-INSTALLER.md`](dev/OS93-GUEST-INSTALLER.md) | Two-disc proof of concept for installing SheepStation OS 9.3 inside Mac OS 9.2.2 before the first restart. |
 | [`dev/SHEEPRAZOR-OPENGL-SPIKE.md`](dev/SHEEPRAZOR-OPENGL-SPIKE.md) | OpenGL guest library bridge prototype and estimate for a per-VM option. |
 | [`dev/NATIVE-SERVICES-ARCHITECTURE.md`](dev/NATIVE-SERVICES-ARCHITECTURE.md) | SheepStation Native Services contract companion (Issue #205 Section 9): verified source inventory, 6-axis host-guest boundary rules, three anchor specs (Hosted GL, clipped padded QuickDraw `srcCopy`, Mixed-Mode callback), and website visibility review notes. |
 | [`dev/SHEEPSTATION-DISPLAY-PLAN.md`](dev/SHEEPSTATION-DISPLAY-PLAN.md) | New-Mac default native display adapter (SheepStation Display): design, Waves 1-4 receipts, new-Mac default cutover, and deprecated manual adapter options. |
