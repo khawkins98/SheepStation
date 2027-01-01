@@ -117,6 +117,8 @@ mod tests {
         ignore_cancels: u32,
         /// Runs once, during the session read that precedes an action.
         on_session_read: Option<Arc<dyn Fn() + Send + Sync>>,
+        /// Runs once, during a session read taken after at least `n` key events.
+        on_session_read_after_keys: Option<(usize, Arc<dyn Fn() + Send + Sync>)>,
         snapshot_calls: u32,
         control: Option<Arc<ControlCoordinator>>,
         ui: FakeUi,
@@ -361,6 +363,7 @@ mod tests {
                     on_capture: None,
                     ignore_cancels: 0,
                     on_session_read: None,
+                    on_session_read_after_keys: None,
                     snapshot_calls: 0,
                     control: None,
                     ui: FakeUi::default(),
@@ -436,6 +439,7 @@ mod tests {
                     on_capture: None,
                     ignore_cancels: 0,
                     on_session_read: None,
+                    on_session_read_after_keys: None,
                     snapshot_calls: 0,
                     control: None,
                     ui: FakeUi::default(),
@@ -466,9 +470,27 @@ mod tests {
         }
 
         fn read_session_snapshot(&self, vm_id: &str) -> Result<(SessionSnapshot, bool), ToolError> {
-            let callback =
-                self.vms.lock().unwrap().get_mut(vm_id).and_then(|vm| vm.on_session_read.take());
+            let (callback, after_keys_callback) = {
+                let mut guard = self.vms.lock().unwrap();
+                let vm = guard.get_mut(vm_id);
+                let mut cb = None;
+                let mut after_keys = None;
+                if let Some(vm) = vm {
+                    cb = vm.on_session_read.take();
+                    if vm
+                        .on_session_read_after_keys
+                        .as_ref()
+                        .is_some_and(|(min_keys, _)| vm.key_call_count >= *min_keys)
+                    {
+                        after_keys = vm.on_session_read_after_keys.take().map(|(_, f)| f);
+                    }
+                }
+                (cb, after_keys)
+            };
             if let Some(callback) = callback {
+                callback();
+            }
+            if let Some(callback) = after_keys_callback {
                 callback();
             }
             self.strike(vm_id, Event::SessionRead);
@@ -4409,6 +4431,16 @@ mod tests {
 
         let mut stream = connect_and_authenticate(&dir, &token).unwrap();
 
+        // Arm mac-1 before checking consent denial so pre-consent agent-unarmed does not shadow it.
+        backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .summary
+            .guest_agent_armed = true;
+
         // 2. Consent gating refuses AgentVerbs when denied.
         let denied = rpc_exchange(
             &mut stream,
@@ -4453,6 +4485,14 @@ mod tests {
         assert_eq!(mac_off["error"]["code"], MCP_ERR_DISABLED);
 
         // 4. Unarmed at launch (guest_agent_armed == false) refuses with outcome=refused.
+        backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .summary
+            .guest_agent_armed = false;
         let unarmed = rpc_exchange(
             &mut stream,
             &json!({
@@ -7419,5 +7459,101 @@ mod tests {
             assert_eq!(reply["error"]["data"]["chars_sent"], 1, "{reply}");
             assert_eq!(reply["error"]["data"]["total_chars"], 3, "{reply}");
         }
+    }
+
+    #[test]
+    fn follow_up_front_state_retries_transient_errors_and_fails_fast_when_disabled() {
+        // Use type_text because it takes 0 UI snapshots of its own, so ui_snapshot_calls counts
+        // only capture_follow_up attempts.
+        // Transient snapshot-busy retries once and succeeds.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.snapshot_failures = (1, "snapshot-busy");
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], true, "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 2, "expected 1 retry after snapshot-busy");
+        }
+
+        // Transient non-QUALIFIED foreground frame retries once and succeeds.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.background_snapshots = 1;
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], true, "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 2, "expected 1 retry after unqualified frame");
+        }
+
+        // Permanent foreground_disabled fails fast on the first attempt without retrying.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.foreground_disabled = true;
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "foreground-unqualified", "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 1);
+        }
+    }
+
+    #[test]
+    fn type_text_post_loop_revocation_preserves_chars_sent_and_total_chars() {
+        let mut mac = ControlOnly::new(|_| {});
+        let rt = mac.rt.clone();
+        let cid = mac.client_id.clone();
+        mac.backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .on_session_read_after_keys = Some((
+            2,
+            Arc::new(move || {
+                let _ = rt
+                    .clients
+                    .revoke_client_grant(&cid, "mac-1", McpCapability::ControlInput);
+            }),
+        ));
+        let reply = mac.call("type_text", &json!({ "text": "a" }));
+        assert_eq!(reply["error"]["code"], MCP_ERR_CONSENT, "{reply}");
+        assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{reply}");
+        assert_eq!(reply["error"]["data"]["chars_sent"], 1, "{reply}");
+        assert_eq!(reply["error"]["data"]["total_chars"], 1, "{reply}");
+    }
+
+    #[test]
+    fn agent_verbs_refuse_unarmed_before_asking_for_consent() {
+        let mut mac = ControlOnly::new(|vm| {
+            vm.summary.guest_agent_armed = false;
+        });
+        mac.decide(McpCapability::AgentVerbs, ConsentDecision::DenySession);
+        mac.decide(McpCapability::ShareScreen, ConsentDecision::DenySession);
+        let reply = mac.call(
+            "agent_open",
+            &json!({ "kind": "app", "name": "SimpleText", "then": "screenshot" }),
+        );
+        assert_eq!(reply["error"]["code"], MCP_ERR_AGENT, "{reply}");
+        assert_eq!(reply["error"]["data"]["reason"], "refused", "{reply}");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("agent-unarmed"),
+            "{reply}"
+        );
     }
 }

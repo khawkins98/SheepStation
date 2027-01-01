@@ -325,6 +325,16 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         return summarize_args(&Value::Object(kept.collect()));
     }
     if !matches!(known_tool, None | Some("type_text" | "input_key")) {
+        if let Some(then_val) = map.get("then") {
+            let valid = then_val
+                .as_str()
+                .is_some_and(|s| matches!(s, "none" | "front_state" | "screenshot"));
+            if !valid {
+                let mut filtered = map.clone();
+                filtered.remove("then");
+                return summarize_args(&Value::Object(filtered));
+            }
+        }
         return summarize_args(args);
     }
     let mut kept = serde_json::Map::new();
@@ -828,5 +838,30 @@ mod tests {
         let query = AuditQuery { vm_id: Some(id.into()), ..Default::default() };
         assert_eq!(sink.query(&query).unwrap().len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summarize_tool_args_filters_invalid_then_uniformly() {
+        for tool in ["input_pointer", "agent_open"] {
+            let valid = summarize_tool_args(
+                Some(tool),
+                &serde_json::json!({ "vm_id": "mac-1", "then": "front_state" }),
+            );
+            assert!(valid.contains(r#""then":"front_state""#), "{tool}: {valid}");
+
+            for bad in [
+                serde_json::json!("secret-payload"),
+                serde_json::json!(123),
+                serde_json::json!(["front_state"]),
+            ] {
+                let summary = summarize_tool_args(
+                    Some(tool),
+                    &serde_json::json!({ "vm_id": "mac-1", "then": bad }),
+                );
+                assert!(summary.contains(r#""vm_id":"mac-1""#), "{tool}: {summary}");
+                assert!(!summary.contains("then"), "{tool}: {summary}");
+                assert!(!summary.contains("secret-payload"), "{tool}: {summary}");
+            }
+        }
     }
 }

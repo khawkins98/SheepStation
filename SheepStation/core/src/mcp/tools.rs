@@ -1337,7 +1337,13 @@ pub fn dispatch_tool_call(
             }
             if matches!(
                 meta.name,
-                "agent_read" | "agent_get_script_dictionary" | "agent_run_script"
+                "agent_open"
+                    | "agent_quit"
+                    | "agent_activate"
+                    | "agent_list_finder_windows"
+                    | "agent_read"
+                    | "agent_get_script_dictionary"
+                    | "agent_run_script"
             ) {
                 check_agent_armed(&summary)?;
             }
@@ -1372,6 +1378,21 @@ pub fn dispatch_tool_call(
                     }
                     Err(err) if meta.name == "agent_run_script" => {
                         return Err(err.with_data_field("started", json!(true)));
+                    }
+                    Err(err) if meta.name == "type_text" => {
+                        let sent = reply
+                            .get("structuredContent")
+                            .and_then(|sc| sc.get("chars_sent"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let total = reply
+                            .get("structuredContent")
+                            .and_then(|sc| sc.get("length"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(sent);
+                        return Err(err
+                            .with_data_field("chars_sent", json!(sent))
+                            .with_data_field("total_chars", json!(total)));
                     }
                     granted => granted?,
                 }
@@ -4689,6 +4710,8 @@ fn require_u32(args: &Value, key: &str) -> Result<u32, ToolError> {
 }
 
 const FOLLOW_UP_SCREENSHOT_MAX_WIDTH: i32 = 1024;
+const FOLLOW_UP_FRONT_STATE_TIMEOUT: Duration = Duration::from_secs(1);
+const FOLLOW_UP_FRONT_STATE_POLL: Duration = Duration::from_millis(100);
 
 fn capture_follow_up(
     services: &ToolServices,
@@ -4707,46 +4730,70 @@ fn capture_follow_up(
     match after_action {
         AfterAction::None => Err(ToolError::internal("Unexpected AfterAction::None")),
         AfterAction::FrontState => {
-            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
-            let raw = services.backend.ui_snapshot(vm_id, "foreground", None)?;
-            let mut raw = sanitize_json_value(&raw);
-            mark_ambiguous_keys(&mut raw);
-            keep_front_window(&mut raw);
-            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
-            let ownership = raw.get("uiOwnership").ok_or_else(|| {
-                ToolError::new(
-                    MCP_ERR_INTERNAL,
-                    "foreground-unqualified",
-                    "Foreground ui_snapshot response omitted uiOwnership evidence",
-                )
-            })?;
-            let status = ownership
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("UNAVAILABLE");
-            if status != "QUALIFIED" {
+            let deadline = Instant::now() + FOLLOW_UP_FRONT_STATE_TIMEOUT;
+            loop {
+                check_connection(disconnected)?;
+                check_authority(services, client, vm_id, follow_cap)?;
+                let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+                let raw = match services.backend.ui_snapshot(vm_id, "foreground", None) {
+                    Ok(raw) => raw,
+                    Err(e) if TEMPORARY_SNAPSHOT_REASONS.contains(&e.reason.as_str()) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            return Err(e);
+                        }
+                        thread::sleep(FOLLOW_UP_FRONT_STATE_POLL.min(remaining));
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let mut raw = sanitize_json_value(&raw);
+                mark_ambiguous_keys(&mut raw);
+                keep_front_window(&mut raw);
+                let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+                let ownership = raw.get("uiOwnership").ok_or_else(|| {
+                    ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "foreground-unqualified",
+                        "Foreground ui_snapshot response omitted uiOwnership evidence",
+                    )
+                })?;
+                let status = ownership
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("UNAVAILABLE");
+                if status == "QUALIFIED" {
+                    check_connection(disconnected)?;
+                    check_authority(services, client, vm_id, follow_cap)?;
+                    return Ok((
+                        json!({
+                            "kind": "front_state",
+                            "ok": true,
+                            "snapshot": raw,
+                        }),
+                        None,
+                    ));
+                }
                 let reason = ownership
                     .get("reason")
                     .and_then(Value::as_str)
                     .unwrap_or("unqualified");
-                return Err(ToolError::new(
+                let err = ToolError::new(
                     MCP_ERR_INTERNAL,
                     "foreground-unqualified",
                     format!(
                         "Foreground UI ownership is not QUALIFIED (status={status}, reason={reason})"
                     ),
-                ));
+                );
+                if reason == "disabled" {
+                    return Err(err);
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(err);
+                }
+                thread::sleep(FOLLOW_UP_FRONT_STATE_POLL.min(remaining));
             }
-            check_connection(disconnected)?;
-            check_authority(services, client, vm_id, follow_cap)?;
-            Ok((
-                json!({
-                    "kind": "front_state",
-                    "ok": true,
-                    "snapshot": raw,
-                }),
-                None,
-            ))
         }
         AfterAction::Screenshot => {
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
