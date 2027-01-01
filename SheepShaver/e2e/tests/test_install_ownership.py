@@ -152,6 +152,7 @@ def test_child_retains_claim_after_caller_closes_it(tmp_path):
         try:
             assert worker.stdout.readline().strip() == "holding"
             active.close()
+            assert_writer_excluded(disk)
             with pytest.raises(AcceptanceError, match="already owns"), ExitStack() as contender:
                 ExistingInstall(library, vm_id, contender)
         finally:
