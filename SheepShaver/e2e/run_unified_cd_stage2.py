@@ -22,6 +22,10 @@ import time
 from types import SimpleNamespace
 from typing import Any
 
+_DIAG_DIR = str(Path(__file__).resolve().parents[1] / "tools" / "diagnostics")
+if _DIAG_DIR not in sys.path:
+    sys.path.insert(0, _DIAG_DIR)
+
 import ns_hfs_disk_receipt as hfs
 import run_os93_guest_install as engine
 import run_os93_setup as os93_setup
@@ -468,7 +472,7 @@ def _create_locked_cd_request(iso: Path, *, name: str) -> dict[str, Any]:
         "osTarget": "macos922",
         "machineTarget": "newworld",
         "machineCapability": "enhanced",
-        "nativeNvram": True,
+        "nativeNvram": False,
         "diskMode": "existing",
         "diskSizeGb": 0,
         "diskPath": str(iso),

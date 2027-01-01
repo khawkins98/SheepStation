@@ -1,7 +1,10 @@
 """Offline harness contract checks for Stage 2 Unified CD acceptance scenarios."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -238,3 +241,32 @@ def test_stage2_product_passes_tz_and_strips_ns_env(tmp_path, monkeypatch):
     env = adapter.environment()
     assert "NS_M18_DISK_CLASSIC" not in env
     assert env["TZ"] == "America/Los_Angeles"
+
+
+def test_create_requests_match_native_nvram_eligibility(tmp_path):
+    iso = tmp_path / "macos922.iso"
+    disk = tmp_path / "system.dsk"
+
+    locked_req = stage2._create_locked_cd_request(iso, name="Locked CD")
+    assert locked_req["targetDiskMode"] == "none"
+    assert locked_req["diskPath"] == str(iso)
+    assert locked_req["nativeNvram"] is False
+
+    import_req = stage2._create_import_request(disk, name="Import", machine_capability="enhanced")
+    assert import_req["targetDiskMode"] == "existing"
+    assert import_req["targetDiskPath"] == str(disk)
+    assert import_req["nativeNvram"] is True
+
+
+def test_run_unified_cd_stage2_runs_directly_without_pythonpath():
+    script = Path(stage2.__file__).resolve()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Stage 2 Unified SheepStation CD acceptance witnesses" in proc.stdout
