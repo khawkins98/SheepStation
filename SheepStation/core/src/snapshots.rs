@@ -231,27 +231,41 @@ fn set_readonly_file_mode(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Retains any read-only `atapi0` optical image referenced by `manifest` under
-/// `<mac_dir>/snapshot-optical/<sha256>.img` (`0444`, CoW-cloned via `clone_file_cow`).
-/// Returns `Ok(None)` when the snapshot has no `atapi0` disk.
-pub fn retain_snapshot_optical(
+/// Ensures `snapshots_root` exists and accepts new files before asking a running
+/// Mac to quiesce for snapshot capture.
+pub fn ensure_snapshots_dir_writable(snapshots_root: &Path) -> Result<(), String> {
+    fs::create_dir_all(snapshots_root)
+        .map_err(|e| format!("Could not create snapshots folder: {}", e))?;
+    let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
+    let probe = snapshots_root.join(format!(".write-probe-{}-{}.tmp", std::process::id(), nonce));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|e| {
+            format!(
+                "Snapshots folder '{}' is not writable: {}",
+                snapshots_root.display(),
+                e
+            )
+        })?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
+fn retain_snapshot_optical_inner(
     mac_dir: &Path,
-    manifest: &SnapshotManifest,
-) -> Result<Option<PathBuf>, String> {
-    let Some(disk) = manifest
-        .disks
-        .iter()
-        .find(|d| d.role == "atapi0" && d.read_only)
-    else {
-        return Ok(None);
-    };
-    if !is_valid_sha256_hex(&disk.sha256) {
+    src: &Path,
+    expected_len: u64,
+    expected_sha: &str,
+) -> Result<PathBuf, String> {
+    if !is_valid_sha256_hex(expected_sha) {
         return Err(format!(
-            "Snapshot manifest has an invalid SHA-256 digest for 'atapi0': '{}'.",
-            disk.sha256
+            "Invalid optical SHA-256 digest '{}'.",
+            expected_sha
         ));
     }
-    let expected_sha = disk.sha256.to_ascii_lowercase();
+    let expected_sha = expected_sha.to_ascii_lowercase();
     let optical_dir = snapshot_optical_dir(mac_dir);
     match fs::symlink_metadata(&optical_dir) {
         Ok(meta) => {
@@ -288,11 +302,11 @@ pub fn retain_snapshot_optical(
                 dst.display()
             ));
         }
-        if meta.len() == disk.size_bytes {
+        if meta.len() == expected_len {
             if let Ok((len, sha)) = sha256_regular_file(&dst) {
-                if len == disk.size_bytes && sha == expected_sha {
+                if len == expected_len && sha == expected_sha {
                     set_readonly_file_mode(&dst)?;
-                    return Ok(Some(dst));
+                    return Ok(dst);
                 }
             }
         }
@@ -310,7 +324,6 @@ pub fn retain_snapshot_optical(
         })?;
     }
 
-    let src = Path::new(&disk.path);
     let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
     let tmp = optical_dir.join(format!(
         ".tmp-{}-{}-{}.img",
@@ -326,7 +339,7 @@ pub fn retain_snapshot_optical(
             return Err(err);
         }
     };
-    if actual_len != disk.size_bytes || actual_sha != expected_sha {
+    if actual_len != expected_len || actual_sha != expected_sha {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
             "Optical image '{}' changed while retaining snapshot copy (expected {}, got {}).",
@@ -347,7 +360,43 @@ pub fn retain_snapshot_optical(
             err
         ));
     }
-    Ok(Some(dst))
+    Ok(dst)
+}
+
+/// Pre-retains a read-only optical image `src` under `<mac_dir>/snapshot-optical/<sha256>.img`
+/// (`0444`, CoW-cloned via `clone_file_cow`) before asking the emulator to quiesce and save.
+pub fn retain_snapshot_optical_path(mac_dir: &Path, src: &Path) -> Result<PathBuf, String> {
+    let (expected_len, expected_sha) = sha256_regular_file(src)?;
+    retain_snapshot_optical_inner(mac_dir, src, expected_len, &expected_sha)
+}
+
+/// Retains any read-only `atapi0` optical image referenced by `manifest` under
+/// `<mac_dir>/snapshot-optical/<sha256>.img` (`0444`, CoW-cloned via `clone_file_cow`).
+/// Returns `Ok(None)` when the snapshot has no `atapi0` disk.
+pub fn retain_snapshot_optical(
+    mac_dir: &Path,
+    manifest: &SnapshotManifest,
+) -> Result<Option<PathBuf>, String> {
+    let Some(disk) = manifest
+        .disks
+        .iter()
+        .find(|d| d.role == "atapi0" && d.read_only)
+    else {
+        return Ok(None);
+    };
+    if !is_valid_sha256_hex(&disk.sha256) {
+        return Err(format!(
+            "Snapshot manifest has an invalid SHA-256 digest for 'atapi0': '{}'.",
+            disk.sha256
+        ));
+    }
+    let retained = retain_snapshot_optical_inner(
+        mac_dir,
+        Path::new(&disk.path),
+        disk.size_bytes,
+        &disk.sha256,
+    )?;
+    Ok(Some(retained))
 }
 
 /// Resolves the exact `atapi0` optical image required to restore `manifest`.

@@ -239,6 +239,28 @@ pub(crate) fn parse_snapshot_restore_refusal(line: &str) -> Option<String> {
     }
 }
 
+fn abort_quiesced_snapshot_save(id: &str, state: &AppState) {
+    // First attempt to wake the parked CPU so a failed suspend keeps the Mac running cleanly.
+    let woken = with_borrowed_rpc(state, id, |client| {
+        client.set_vm_sleep(false, Some("snapshot-save-abort"))
+    })
+    .is_ok_and(|opt| opt == Some(false));
+    if woken {
+        if let Ok(mut guard) = state.sleeping_vm_ids.lock() {
+            guard.remove(id);
+        }
+        return;
+    }
+    // If waking fails or the RPC link is lost, stop and reap the child rather than leaving
+    // a parked zombie VM frozen in place.
+    let removed = state.running.lock().ok().and_then(|mut r| r.remove(id));
+    if let Some(rv) = removed {
+        state.mcp.on_vm_stopped_or_restarted(id);
+        state.mcp_frame_tracker.clear(id);
+        stop_uninserted_running_vm(Some(id), rv);
+    }
+}
+
 pub(crate) fn save_vm_snapshot_for_state(
     id: &str,
     name: Option<String>,
@@ -269,10 +291,11 @@ pub(crate) fn save_vm_snapshot_for_state(
     // Check the exact process lending the socket. External Linux workers,
     // UnClassic, 9.3 setup, and transient .Disk companions cannot be captured
     // or restored with the Mac's RAM.
-    let reply = match with_checked_rpc(state, id, |rv| {
+    let (reply, active_optical) = match with_checked_rpc_context(state, id, |rv| {
         // Check the profile while this exact session still owns the disk, before
         // asking the guest to quiesce for Save, Suspend or the in-app MCP.
-        vm::require_os93_snapshot_save(&vm::get_profile(id)?)?;
+        let profile = vm::get_profile(id)?;
+        vm::require_os93_snapshot_save(&profile)?;
         if rv._companion.is_some() {
             return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
         }
@@ -285,15 +308,34 @@ pub(crate) fn save_vm_snapshot_for_state(
         if rv.env_vars.as_ref().and_then(|vars| vars.get(HOSTED_OPENGL_ENV)).is_some_and(|value| value == "1") {
             return Err("Shut down this Mac and turn off Hosted OpenGL before saving or suspending a session.".into());
         }
-        Ok(())
-    }, |client| {
-        std::fs::create_dir_all(&root)
-            .map_err(|e| format!("Could not create snapshots folder: {}", e))?;
-        client.save_snapshot(&output_dir_str, clock_policy_mode)
+        let active_optical = (!profile.boots_native_newworld_installer())
+            .then(|| {
+                profile
+                    .runtime_optical_media
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+            .flatten();
+        Ok(active_optical)
+    }, |client, active_optical| {
+        // Verify writable snapshot storage and pre-retain any active read-only optical disc
+        // BEFORE asking the engine to quiesce/park the guest CPU.
+        snapshots::ensure_snapshots_dir_writable(&root)?;
+        if let Some(ref optical_path) = active_optical {
+            snapshots::retain_snapshot_optical_path(&mac_dir, optical_path)?;
+        }
+        match client.save_snapshot(&output_dir_str, clock_policy_mode) {
+            Ok(reply) => Ok((reply, active_optical)),
+            Err(err) => {
+                snapshots::gc_snapshot_optical(&root, active_optical.as_deref());
+                Err(err)
+            }
+        }
     })
     .map_err(sanitize_snapshot_error)?
     {
-        Some(reply) => reply,
+        Some(res) => res,
         None => return Err("That Mac is not running".to_string()),
     };
 
@@ -302,22 +344,25 @@ pub(crate) fn save_vm_snapshot_for_state(
     } else {
         PathBuf::from(&reply.path)
     };
+    let fail_post_save = |err: String| {
+        let _ = snapshots::delete_snapshot(&root, &snapshot_id);
+        snapshots::gc_snapshot_optical(&root, active_optical.as_deref());
+        if keep_quiesced {
+            abort_quiesced_snapshot_save(id, state);
+        }
+        Err(err)
+    };
     let manifest = match snapshots::load_manifest(&bundle_dir) {
         Ok(m) => m,
-        Err(e) => {
-            let _ = snapshots::delete_snapshot(&root, &snapshot_id);
-            return Err(e);
-        }
+        Err(e) => return fail_post_save(e),
     };
     if let Err(e) = snapshots::retain_snapshot_optical(&mac_dir, &manifest) {
-        let _ = snapshots::delete_snapshot(&root, &snapshot_id);
-        return Err(e);
+        return fail_post_save(e);
     }
 
     if let Some(ref label) = trimmed_name {
         if let Err(e) = snapshots::set_snapshot_label(&root, &snapshot_id, label) {
-            let _ = snapshots::delete_snapshot(&root, &snapshot_id);
-            return Err(e);
+            return fail_post_save(e);
         }
     }
 
@@ -842,7 +887,12 @@ pub(crate) fn restore_vm_snapshot_impl(
                                 .as_ref()
                                 .map(|p| p.to_string_lossy().into_owned());
                             if profile.runtime_optical_media != optical_str {
-                                vm::set_runtime_optical_media(id, optical_str)?;
+                                if let Err(err) = vm::set_runtime_optical_media(id, optical_str) {
+                                    eprintln!(
+                                        "[SNAPSHOT-RESTORE] warning: failed to update runtime_optical_media for '{}': {}",
+                                        id, err
+                                    );
+                                }
                             }
                             let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
                         }
