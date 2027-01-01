@@ -365,37 +365,44 @@ static void check_nvram_boot_device(void)
 		of_ci_destroy(ctx);
 	}
 
-	/* Explicit setup policy must not rewrite guest-owned NVRAM. */
+	/* A disk's partition can also be 8. Its ATA unit stays fixed after
+	 * setup, including when another disc or an exchange disk is present. */
 	{
-		static const uint8_t hd[] = "boot-device=/pci/mac-io/ata-3/@1:6";
-		init_fake_nvram_common(&fake, hd, sizeof(hd));
-		auto original = fake;
-		setenv("NS_OS93_STARTUP", "installer", 1);
-		of_ci_context *ctx = of_ci_create_core99_nvram_legacy_wire(&backend);
-		CHECK(!of_ci_apply_nvram_boot_device(ctx, &atapi0_disk1, false));
-		expect_chosen_bootpath(ctx, static_bp);
-		CHECK(of_ci_apply_nvram_boot_device(ctx, &atapi0_disk1, true));
-		expect_chosen_bootpath(ctx, "/pci/mac-io/ata-3/ata-disk@1:6");
-		of_ci_destroy(ctx);
-		setenv("NS_OS93_STARTUP", "installed", 1);
-		ctx = of_ci_create_core99_nvram_legacy_wire(&backend);
-		CHECK(!of_ci_apply_nvram_boot_device(ctx, &disk0_atapi1));
-		expect_chosen_bootpath(ctx, static_bp);
-		of_ata_bus_topology disks = {{OF_ATA_DEV_DISK, OF_ATA_DEV_DISK}};
-		CHECK(!of_ci_apply_nvram_boot_device(ctx, &disks));
-		of_ci_destroy(ctx);
-		CHECK(memcmp(original.bank, fake.bank, sizeof(fake.bank)) == 0);
-		static const uint8_t cd[] = "boot-device=/pci/mac-io/ata-3/@1:8";
-		init_fake_nvram_common(&fake, cd, sizeof(cd));
-		const char *modes[] = {"installer", "installed"};
-		for (const char *mode : modes) {
-			setenv("NS_OS93_STARTUP", mode, 1);
+		const char *setup_bp = "/pci/mac-io/ata-3/atapi-disk@1:8";
+		setenv("NS_M18_OFCI_BOOTPATH", setup_bp, 1);
+		const of_ata_bus_topology disks = {{OF_ATA_DEV_DISK, OF_ATA_DEV_DISK}};
+		const of_ata_bus_topology *normal[] = {&disk0_only, &disk0_atapi1, &disks};
+		const int parts[] = {6, 8};
+		for (int part : parts) {
+			char hd[64], expected[64];
+			snprintf(hd, sizeof(hd), "boot-device=/pci/mac-io/ata-3/@0:%d", part);
+			snprintf(expected, sizeof(expected), "/pci/mac-io/ata-3/ata-disk@0:%d", part);
+			init_fake_nvram_common(&fake, (const uint8_t *)hd, strlen(hd) + 1);
+			auto original = fake;
+			setenv("NS_OS93_STARTUP", "installer", 1);
+			of_ci_context *ctx = of_ci_create_core99_nvram_legacy_wire(&backend);
+			CHECK(!of_ci_apply_nvram_boot_device(ctx, &disk0_atapi1, false));
+			expect_chosen_bootpath(ctx, setup_bp);
+			CHECK(of_ci_apply_nvram_boot_device(ctx, &disk0_atapi1, true));
+			expect_chosen_bootpath(ctx, expected);
+			of_ci_destroy(ctx);
+			unsetenv("NS_OS93_STARTUP");
+			for (auto topology : normal) {
+				ctx = of_ci_create_core99_nvram_legacy_wire(&backend);
+				CHECK(of_ci_apply_nvram_boot_device(ctx, topology));
+				expect_chosen_bootpath(ctx, expected);
+				of_ci_destroy(ctx);
+			}
+			CHECK(memcmp(original.bank, fake.bank, sizeof(fake.bank)) == 0);
+			snprintf(hd, sizeof(hd), "boot-device=/pci/mac-io/ata-3/@1:%d", part);
+			snprintf(expected, sizeof(expected), "/pci/mac-io/ata-3/atapi-disk@1:%d", part);
+			init_fake_nvram_common(&fake, (const uint8_t *)hd, strlen(hd) + 1);
 			ctx = of_ci_create_core99_nvram_legacy_wire(&backend);
 			CHECK(of_ci_apply_nvram_boot_device(ctx, &disk0_atapi1));
-			expect_chosen_bootpath(ctx, "/pci/mac-io/ata-3/atapi-disk@1:8");
+			expect_chosen_bootpath(ctx, expected);
 			of_ci_destroy(ctx);
 		}
-		unsetenv("NS_OS93_STARTUP");
+		setenv("NS_M18_OFCI_BOOTPATH", static_bp, 1);
 	}
 
 	/* 4. Multiple boot-device entries in common: last non-empty wins */

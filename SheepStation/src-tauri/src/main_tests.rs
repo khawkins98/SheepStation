@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn os93_startup_policy_only_reaches_the_intended_child_session() {
     let key = "NS_OS93_STARTUP";
-    for mode in [Some("installer"), Some("installed"), None] {
+    for mode in [Some("installer"), None] {
         let mut cmd = std::process::Command::new("SheepShaver");
         cmd.env(key, "ambient");
         let vars = mode.map(|value| HashMap::from([(key.to_owned(), value.to_owned())]));
@@ -3572,6 +3572,29 @@ fn native_newworld_commands_use_first_class_storage_arguments() {
     ));
     assert!(has_env(&install, "NS_CONSOLE_MANAGED", "1"));
 
+    for partition in [6, 8] {
+        let setup = build_native_newworld_command_with_transport(
+            "/bin/SheepShaver",
+            Some("/tmp/Mac OS 9.2.2.iso"),
+            Some("/tmp/Test Native Mac.sheepvm/system.dsk"),
+            None,
+            None,
+            Some(crate::supervisor::NativeBootPath::Os93Installer(partition)),
+            dir,
+            false,
+            None,
+            crate::vm::ConsoleTransport::Sdl3,
+            "Test Mac",
+            None,
+        )
+        .unwrap();
+        assert!(has_env(&setup, "NS_M18_ATA_IMAGE", "/tmp/Test Native Mac.sheepvm/system.dsk"));
+        assert!(!setup.get_envs().any(|(k, _)| k == "NS_M18_ATA_SLAVE_IMAGE"));
+        assert!(has_env(&setup, "NS_M18_ATAPI_IMAGE", "/tmp/Mac OS 9.2.2.iso"));
+        assert!(has_env(&setup, "NS_M18_ATAPI_DEVICE", "1"));
+        assert!(has_env(&setup, "NS_M18_OFCI_BOOTPATH", &format!("/pci/mac-io/ata-3/atapi-disk@1:{partition}")));
+    }
+
     let target = build_native_newworld_command(
         "/bin/SheepShaver",
         None,
@@ -4346,6 +4369,7 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
             None,
             Some("/tmp/s.dsk"),
             None,
+            None,
             dir,
             false,
             None,
@@ -4660,6 +4684,7 @@ fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_
         None,
         None,
         Some(system.to_str().unwrap()),
+        None,
         None,
         &bundle,
         false,

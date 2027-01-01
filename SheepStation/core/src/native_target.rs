@@ -88,23 +88,28 @@ impl NativeTargetWitness {
     }
 }
 
-/// True only when an installer-role boot redirects `/chosen bootpath` via NVRAM
-/// `boot-device` to the standalone ATA target hard disk (`ata-disk@1:<part>`),
-/// never the ATAPI installer CD (`atapi-disk@0:<part>`).
+/// The Apple-only installer has the CD on unit 0 and its target on unit 1.
 pub fn is_nvram_bootpath_to_installer_target_disk(line: &str) -> bool {
-    if !line.starts_with("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device=") {
-        return false;
+    nvram_ata_partition(line, "1:").is_some()
+}
+
+/// Two-disc setup keeps the hard disk on unit 0, even on first boot.
+/// A cold redirect cannot confirm that the guest restarted into the target.
+pub fn is_os93_target_restart(line: &str, restarted: bool, partition: usize) -> bool {
+    restarted && nvram_ata_partition(line, "0:") == Some(partition)
+}
+
+fn nvram_ata_partition(line: &str, unit: &str) -> Option<usize> {
+    let entry = line.strip_prefix("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device=")?;
+    let (_, target) = entry.rsplit_once(" -> '")?;
+    let part = target
+        .strip_suffix('\'')?
+        .strip_prefix("/pci/mac-io/ata-3/ata-disk@")?
+        .strip_prefix(unit)?;
+    if !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    let Some((_, target)) = line.rsplit_once(" -> '") else {
-        return false;
-    };
-    let Some(path) = target.strip_suffix('\'') else {
-        return false;
-    };
-    let Some(part) = path.strip_prefix("/pci/mac-io/ata-3/ata-disk@1:") else {
-        return false;
-    };
-    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+    part.parse().ok().filter(|&p| p > 0)
 }
 
 #[cfg(test)]
@@ -197,6 +202,19 @@ mod tests {
         check.reset();
         assert!(!check.observe("[READY] desktop settled"));
         assert!(check.observe("[SYSV] osVersion=0x0922"));
+    }
+
+    #[test]
+    fn os93_requires_a_restart_to_the_exact_hard_disk_partition() {
+        for p in [6, 8] {
+            let line = format!("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='@0:{p}' -> '/pci/mac-io/ata-3/ata-disk@0:{p}'");
+            assert!(is_os93_target_restart(&line, true, p));
+            assert!(!is_os93_target_restart(&line, false, p));
+            assert!(!is_os93_target_restart(&line, true, p + 1));
+            assert!(!is_os93_target_restart(&line.replace("@0:", "@1:"), true, p));
+            assert!(!is_os93_target_restart(&line.replace("ata-disk", "atapi-disk"), true, p));
+            assert!(!is_nvram_bootpath_to_installer_target_disk(&line));
+        }
     }
 
     #[test]

@@ -4365,18 +4365,13 @@ bool of_ci_apply_nvram_boot_device(of_ci_context *ctx,
 		        "keeping static bootpath\n", raw);
 		return false;
 	}
-	/* Setup changes ATA unit order between installer and installed launches.
-	 * StartLib saves a kindless unit, not a durable disk identity. Keep this
-	 * policy explicit: normal Macs retain their existing Startup Disk behavior.
-	 * This only retains the launcher path; it neither validates a System Folder
-	 * nor modifies the guest-owned NVRAM selection. */
+	/* StartLib can save a kindless boot-device. Keep the disk on unit 0
+	 * throughout setup, and force the launcher's CD path only on entry.
+	 * Restart then follows the guest's choice even when the hard disk and
+	 * CD have the same partition number. Never edit guest NVRAM here. */
 	const char *startup = getenv("NS_OS93_STARTUP");
-	const bool stale_installed = startup && strcmp(startup, "installed") == 0 &&
-	    named_kind == OF_ATA_DEV_NONE && unit == 1 && part == 6;
-	const bool installer_cold_disk = startup && strcmp(startup, "installer") == 0 &&
-	    !guest_restart && (named_kind == OF_ATA_DEV_DISK ||
-	    (named_kind == OF_ATA_DEV_NONE && part != 8));
-	if (stale_installed || installer_cold_disk) {
+	if (startup && strcmp(startup, "installer") == 0 && !guest_restart &&
+	    topology->unit[0] == OF_ATA_DEV_DISK && topology->unit[1] == OF_ATA_DEV_ATAPI) {
 		fprintf(stderr, "[OF-BOOTDEV] ignoring setup NVRAM boot-device='%s' "
 		        "startup=%s restart=%u; keeping static bootpath\n",
 		        raw, startup, (unsigned)guest_restart);

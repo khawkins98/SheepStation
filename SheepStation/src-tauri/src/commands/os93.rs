@@ -29,12 +29,12 @@ fn bundle() -> Result<LoadedUpgradeDiscBundle, String> {
 
 // The classic installer recognises the running Apple System Folder by
 // its exact locked CD volume name. An equivalent ROM alone is insufficient.
-fn check_cd(cd: &str) -> Result<(), String> {
+fn check_cd(cd: &str) -> Result<usize, String> {
     let media = crate::media_ops::inspect_media(std::path::Path::new(cd))?;
     if media.volume != "Mac OS 9.2.2" || !media.is_bootable() {
         return Err("Choose the universal install CD named Mac OS 9.2.2.".into());
     }
-    Ok(())
+    media.partition_index.ok_or("Choose a partitioned Mac OS 9.2.2 install CD.".into())
 }
 
 pub(crate) fn preflight(cd: &str) -> Result<(), String> {
@@ -85,6 +85,8 @@ pub async fn begin_os93_setup(
 /// its path to the engine. Keep it out of the user's volume list and backups.
 pub(crate) struct Companion {
     bundle: LoadedUpgradeDiscBundle,
+    pub(crate) cd_partition: usize,
+    pub(crate) target_partition: usize,
 }
 
 impl Drop for Companion {
@@ -101,7 +103,11 @@ impl Drop for Companion {
 }
 
 impl Companion {
-    fn stage(mut source: LoadedUpgradeDiscBundle) -> Result<Self, String> {
+    fn stage(
+        mut source: LoadedUpgradeDiscBundle,
+        cd_partition: usize,
+        target_partition: usize,
+    ) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, Ordering::Relaxed);
         let now = std::time::SystemTime::now()
@@ -115,7 +121,11 @@ impl Companion {
             .map_err(|e| format!("Could not prepare the 9.3 companion: {e}"))?;
         let image = std::mem::replace(&mut source.media_path, dir.join(&source.pin.image_filename));
         source.dir = dir;
-        let staged = Self { bundle: source };
+        let staged = Self {
+            bundle: source,
+            cd_partition,
+            target_partition,
+        };
         let b = &staged.bundle;
         let write = |path: PathBuf, data: &[u8]| {
             fs::OpenOptions::new()
@@ -176,14 +186,10 @@ pub(crate) fn launch(
     profile: &VmProfile,
     rom: Option<&str>,
     env: &mut HashMap<String, String>,
-    installed: bool,
 ) -> Result<Option<Companion>, String> {
     env.remove(STARTUP);
     if machine_capability::effective(profile) != machine_capability::ENHANCED {
         return Ok(None);
-    }
-    if profile.is_installed_newworld() && (installed || profile.os93_setup.is_some()) {
-        env.insert(STARTUP.into(), "installed".into());
     }
     if profile.os93_setup.is_none() || !profile.boots_native_newworld_installer() {
         return Ok(None);
@@ -192,13 +198,19 @@ pub(crate) fn launch(
     if rom != Some("v02.28") {
         return Err("9.3 setup requires the universal Mac OS 9.2.2 CD.".into());
     }
-    check_cd(
+    let cd_partition = check_cd(
         profile
             .installer_media
             .as_deref()
             .ok_or("Choose the Mac OS 9.2.2 CD again.")?,
     )?;
-    let disc = Companion::stage(bundle()?)?;
+    // Record the partition before the guest owns the disk. A matching
+    // restart must select this partition, even if the CD has the same index.
+    let target = profile.system_disk.as_deref().ok_or("Missing 9.3 setup disk.")?;
+    let target_partition = crate::media_ops::inspect_media(std::path::Path::new(target))?
+        .partition_index
+        .ok_or("The 9.3 setup disk needs an Apple Partition Map.")?;
+    let disc = Companion::stage(bundle()?, cd_partition, target_partition)?;
     env.insert(STARTUP.into(), "installer".into());
     env.insert("NS_M18_DISK_CLASSIC".into(), "1".into());
     env.insert(
@@ -304,27 +316,27 @@ mod tests {
             let mut env = HashMap::from([(STARTUP.to_string(), "installer".into())]);
             profile.os93_setup = Some(Os93Setup::Pending);
             profile.newworld_boot_role = Some(vm::NEWWORLD_BOOT_INSTALLER.into());
-            assert!(launch(&profile, Some("v02.28"), &mut env, false)
+            assert!(launch(&profile, Some("v02.28"), &mut env)
                 .unwrap()
                 .is_none());
             assert!(env.is_empty());
             profile.machine_capability = Some("enhanced".into());
             profile.os93_setup = None;
-            assert!(launch(&profile, Some("v02.28"), &mut env, false)
+            assert!(launch(&profile, Some("v02.28"), &mut env)
                 .unwrap()
                 .is_none());
             assert!(env.is_empty());
             profile.os93_setup = Some(Os93Setup::Pending);
             profile.ram_mb = 256;
             profile.native_nvram_device = Some("test".into());
-            assert!(launch(&profile, Some("v02.27"), &mut env, false).is_err());
+            assert!(launch(&profile, Some("v02.27"), &mut env).is_err());
             assert!(env.is_empty());
             profile.newworld_boot_role = Some(vm::NEWWORLD_BOOT_INSTALLED.into());
             profile.os93_setup = Some(Os93Setup::Checking);
-            assert!(launch(&profile, Some("v02.28"), &mut env, false)
+            assert!(launch(&profile, Some("v02.28"), &mut env)
                 .unwrap()
                 .is_none());
-            assert_eq!(env, HashMap::from([(STARTUP.into(), "installed".into())]));
+            assert!(env.is_empty());
         });
     }
 

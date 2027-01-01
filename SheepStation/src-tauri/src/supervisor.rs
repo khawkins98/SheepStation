@@ -666,6 +666,7 @@ pub(crate) fn build_native_newworld_command(
         target,
         system,
         exchange,
+        None,
         vm_dir,
         false,
         env_vars,
@@ -675,6 +676,11 @@ pub(crate) fn build_native_newworld_command(
     )
 }
 
+pub(crate) enum NativeBootPath {
+    Os93Installer(usize),
+    System(usize),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_native_newworld_command_with_transport(
     emulator: &str,
@@ -682,6 +688,7 @@ pub(crate) fn build_native_newworld_command_with_transport(
     target: Option<&str>,
     system: Option<&str>,
     exchange: Option<&str>,
+    bootpath: Option<NativeBootPath>,
     vm_dir: &Path,
     needs_driver_overlay: bool,
     env_vars: Option<&HashMap<String, String>>,
@@ -691,18 +698,32 @@ pub(crate) fn build_native_newworld_command_with_transport(
 ) -> Result<Command, String> {
     validate_newworld_env_vars(env_vars)?;
     let profile_name = selected_product_profile(true, env_vars)?;
-    let slave = target.or(exchange);
+    // Keep the 9.3 target at its permanent ATA address so StartLib's
+    // kindless choice survives the next cold launch. Preflight still
+    // treats a blank disk as an installer target.
+    let (master, slave, path) = match bootpath {
+        Some(NativeBootPath::Os93Installer(p)) => {
+            if optical.is_none() || target.is_none() || system.is_some() || exchange.is_some() {
+                return Err("OS 9.3 setup needs an install CD and one destination disk.".into());
+            }
+            (target, None, Some(format!("/pci/mac-io/ata-3/atapi-disk@1:{p}")))
+        }
+        Some(NativeBootPath::System(p)) => {
+            (system, exchange, Some(format!("/pci/mac-io/ata-3/ata-disk@0:{p}")))
+        }
+        None => (system, target.or(exchange), None),
+    };
     let slave_removable = exchange.is_some();
     native_launcher::build_direct_managed_command(
         crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
-        system,
+        master,
         slave,
         slave_removable,
         optical,
-        None,
+        path.as_deref(),
         false,
         needs_driver_overlay,
         transport,
@@ -846,12 +867,22 @@ pub(crate) fn build_installed_native_newworld_command_with_transport(
         explicit,
         inherited,
     );
+    // When PRAM is empty, the normal profile defaults to partition 6.
+    // Use the partition we actually resolved from this Enhanced system disk.
+    let bootpath = resolved_rom
+        .filter(|binding| {
+            machine_capability::effective(profile) == machine_capability::ENHANCED
+                && binding.source_path == system
+        })
+        .and_then(|binding| binding.partition_index)
+        .map(NativeBootPath::System);
     build_native_newworld_command_with_transport(
         emulator,
         optical,
         None,
         Some(system),
         exchange,
+        bootpath,
         vm_dir,
         needs_driver_overlay,
         Some(&vars),
@@ -3272,7 +3303,6 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         &profile,
         rom_selection.as_ref().map(|(binding, _)| binding.family.as_str()),
         &mut resolved_env_vars,
-        installed_os.is_some(),
     )?;
     apply_hosted_opengl_env(
         &profile,
@@ -3380,6 +3410,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     Some(system),
                     None,
                     None,
+                    os93_companion.as_ref().map(|d| NativeBootPath::Os93Installer(d.cd_partition)),
                     &vm_dir,
                     preflight.needs_driver_overlay,
                     env_vars.as_ref(),
@@ -3732,7 +3763,8 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let launch_queue_for_reader = Arc::clone(&launch_queue);
     let shutdown_watch = Arc::new(Mutex::new(shutdown_watch::ShutdownWatch::default()));
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
-    let has_os93_disc = os93_companion.is_some();
+    let os93_partition = os93_companion.as_ref().map(|d| d.target_partition);
+    let has_os93_disc = os93_partition.is_some();
     let stage_guest_tools_at_launch = profile.stage_guest_tools_on_next_boot && !has_os93_disc;
     let staged_gt_attempted_run = Arc::new(AtomicU64::new(0));
     let staged_gt_attempted_for_reader = Arc::clone(&staged_gt_attempted_run);
@@ -3776,6 +3808,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 native_system_target.unwrap_or(native_target::NativeTarget::MacOs922),
             );
             let mut native_target_committed = false;
+            let mut installer_restarted = false;
             let mut installer_booted_target_disk = false;
 
             // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
@@ -3907,7 +3940,11 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             }
                         }
                     } else if installer_native_target_watch && !native_target_committed {
-                        if native_target::is_nvram_bootpath_to_installer_target_disk(&line) {
+                        let matched = match os93_partition {
+                            Some(p) => native_target::is_os93_target_restart(&line, installer_restarted, p),
+                            None => native_target::is_nvram_bootpath_to_installer_target_disk(&line),
+                        };
+                        if matched {
                             installer_booted_target_disk = true;
                             native_target_witness.reset();
                         } else if installer_booted_target_disk
@@ -4017,6 +4054,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                         app_handle.as_ref(),
                         &vm_id,
                     ) {
+                        installer_restarted = true;
                         installer_booted_target_disk = false;
                         // Startup images are mounted again on every in-process
                         // Restart. Require fresh HD and desktop evidence before

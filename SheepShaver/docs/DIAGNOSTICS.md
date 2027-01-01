@@ -6880,19 +6880,16 @@ exact `v02.28` / Coherent Memory:
 
 ### Explicit OS 9.3 setup startup policy (#409)
 
-`NS_OS93_STARTUP=installer` retains the launcher's CD bootpath on a cold
-launch when NVRAM selects a hard disk. A same-process guest Restart honors
-that selection so the companion can restart onto the installed target.
-During the installer session, Shared Folders stay disconnected to leave
-one writable destination. The next normal launch uses the saved roots.
-`NS_OS93_STARTUP=installed` retains the launcher's system bootpath instead of
-following the stale kindless StartLib `@1:6` selection after unit reordering,
-including when unit 1 contains an optical disc or another hard disk. Both
-modes preserve a legitimate CD choice such as `@1:8`. Unset or unknown values
-leave existing startup behavior unchanged. The policy reads NVRAM without
-changing its bytes and does not establish installation readiness.
+`NS_OS93_STARTUP=installer` keeps the launcher's CD bootpath on a cold
+setup launch with the hard disk on ATA unit 0 and the Apple CD on unit 1.
+The guest's Restart then honors Startup Disk. The hard disk stays on unit 0
+for normal launches, so even a kindless StartLib selection such as `@0:8`
+still identifies the hard disk with another CD in the drive. The policy
+never modifies NVRAM. Normal launches need no override. During setup,
+Shared Folders stay disconnected to leave one writable destination.
+The next normal launch uses the saved roots.
 
-The local verification recipe (UNRUN live after this change) is:
+To check the guest install and both cold launches locally, run
 
 ```sh
 python3 SheepShaver/e2e/run_os93_guest_install.py \
