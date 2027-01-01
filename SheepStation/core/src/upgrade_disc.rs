@@ -378,10 +378,10 @@ fn verified_guest_bundle(
         .map_err(|detail| format!("Cannot read the guest installer's resources: {detail}"))?;
     if !resources
         .get(&("SS93".into(), 128))
-        .is_some_and(|(_, body)| body == b"SS93-v1" || body == b"SHEEPSTATION-OS-RECEIPT/1")
+        .is_some_and(|(_, body)| body == b"SHEEPSTATION-OS-RECEIPT/1")
     {
         return Err(
-            "Use the current 9.3 companion. This installer lacks the SS93-v1 completion record protocol."
+            "Use the current 9.3 companion. This installer lacks the SHEEPSTATION-OS-RECEIPT/1 completion record protocol."
                 .into(),
         );
     }
@@ -1813,7 +1813,8 @@ pub(crate) mod tests {
     pub(crate) fn guest_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
         let mut b = load_test_bundle(dir);
         let resources =
-            crate::preformat::build_resource_fork(&[("SS93", 128, b"SS93-v1")]).unwrap();
+            crate::preformat::build_resource_fork(&[("SS93", 128, b"SHEEPSTATION-OS-RECEIPT/1")])
+                .unwrap();
         add_guest_installer(&mut b, &resources);
         b
     }
@@ -2213,13 +2214,16 @@ pub(crate) mod tests {
         // The protocol must be at the declared type and ID, with an exact value.
         for (case, item) in [
             ("pr424", ("DLOG", 128, b"installer".as_slice())),
-            ("wrong-id", ("SS93", 129, b"SS93-v1".as_slice())),
-            ("future", ("SS93", 128, b"SS93-v10".as_slice())),
+            ("wrong-id", ("SS93", 129, b"SHEEPSTATION-OS-RECEIPT/1".as_slice())),
+            ("legacy-v1", ("SS93", 128, b"SS93-v1".as_slice())),
+            ("future", ("SS93", 128, b"SHEEPSTATION-OS-RECEIPT/2".as_slice())),
         ] {
             let resources = crate::preformat::build_resource_fork(&[item]).unwrap();
             let mut b = load_test_bundle(&root.path().join(case));
             add_guest_installer(&mut b, &resources);
-            assert!(verify_guest_companion(&b).unwrap_err().contains("SS93-v1"));
+            assert!(verify_guest_companion(&b)
+                .unwrap_err()
+                .contains("SHEEPSTATION-OS-RECEIPT/1"));
         }
         verify_guest_companion(&guest_bundle(&root.path().join("current"))).unwrap();
     }

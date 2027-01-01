@@ -113,24 +113,28 @@ Before tagging a release, review the [optimization defaults and open candidates]
 #   NS_SOURCE_OFFER_URL=https://github.com/<owner>/<repo>
 ```
 
-For the in-tree two-disc setup intended for future Beta 2, the bundled OS 9.3 companion must
-include **Install SheepStation OS 9.3**. The guest payload still carries the Beta 1 name.
-The downloadable RC5 bundle predates this requirement.
+For the in-tree two-disc setup on the unified **SheepStation** CD, the bundled bundle under
+`Contents/Resources/sheepstation-disc/` carries Guest Tools, `SheepBatchImage`, and
+`:OS Upgrades:Install SheepStation OS` (built with `SHEEPSTATION-OS-RECEIPT/1` in `'SS93'`
+resource 128). The older downloadable RC5 bundle predates this unified disc.
 
-Build the companion from the repository root before packaging when preparing or replacing its
-artifacts. `build-upgrade-disc.py` now invokes `SheepShaver/tools/os93-installer/build.sh`
-automatically unless `--guest-installer` supplies an already built MacBinary application.
+Build the unified disc bundle from the repository root before packaging when preparing or
+replacing its artifacts. `make-guest-tools-disc.py --release-bundle --with-os93` builds
+`SheepShaver/build/sheepstation-disc/` and invokes `SheepShaver/tools/os93-installer/build.sh`
+automatically unless `--guest-installer` supplies an already built MacBinary application
+(`build-upgrade-disc.py` was retired into `make-guest-tools-disc.py` under `#434`).
 The build needs Docker with the pinned Retro68 image available locally, hfsutils and Pillow,
-plus the usual SheepBatchImage binary. The Docker compiler runs with networking disabled.
-Keep output outside the checkout on APFS with no whitespace in its path.
+plus the pinned `SheepStation-Apps` bundle (`sheepstation-apps-disc.lock.json`). The Docker
+compiler runs with networking disabled. Keep custom output outside the checkout on APFS with no
+whitespace in its path.
 
 ```sh
-python3 SheepStation/tools/build-upgrade-disc.py --out /absolute/path/os93-companion
+make -C SheepShaver guest-tools-launcher
+python3 SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle --with-os93
 ```
 
-Pass that output directory to `package-release.py --upgrade-disc-bundle` when packaging a custom
-bundle. Do not reuse an older companion without the guest installer. For an explicit guest
-application build and a disposable-disk test recipe, see
+Pass `--sheepstation-disc-bundle /path/to/bundle` to `package-release.py` when packaging a custom
+bundle. For an explicit guest application build and a disposable-disk test recipe, see
 [the guest installer notes](../docs/dev/OS93-GUEST-INSTALLER.md#reproduce-the-experiment).
 Building media alone does not verify the setup journey. Run the required release checks on the
 final packaged app and record unrun checks as UNMEASURED.
@@ -204,23 +208,28 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `libssl`/`libcrypto` itself, defines an OpenSSL symbol, or defines no `gnutls_*` symbol. Release
   engines have no VNC server, so neither `libvncserver` nor OpenSSL enters the bundle;
   SheepSSL adds none.
-- **Guest Tools:** `build-release.sh` first needs the pinned SheepStation-Apps bundle (see [Guest
-  Tools disc internals](#guest-tools-disc-internals)). It then builds the other PowerPC helper
-  and wizard programs ([`guest-tools-launcher`](../SheepShaver/tools/guest-tools-launcher/)) in the
-  pinned Retro68 image (`make -C SheepShaver guest-tools-launcher`; **Docker must be running**), or
-  takes a cached artifact directory from `NS_GUEST_TOOLS_LAUNCHER_DIR` (single-file
-  `NS_GUEST_TOOLS_LAUNCHER` is rejected because a release bundle needs all helper artifacts). Then
-  `SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle --artifact-dir ...` (hfsutils) writes
-  the disc template, and packaging ships it as `Contents/Resources/guest-tools/`
-  (`guest-tools.json`, `guest-tools-bundle.json`, the template). `--verify` checks `Guest Tools
-  Index` and any top-level `wizard` entry, and refuses an app whose template lacks a manifest file
-  or any artifact's resource fork, or whose host-generated files are not all-zero placeholders (no
-  build host's CA or timezone ships). The programs' shared runtime notice is
-  `Licenses/guest-tools/NOTICE.txt` (Retro68 libretrocrt and libgcc: GPL-3.0-or-later with the GCC
-  Runtime Library Exception 3.1; newlib: BSD-style). Programs built in SheepStation-Apps have their
-  own notice, `Licenses/guest-tools/guest-apps-NOTICE.txt`; the licence index names their source
-  repository and commit. Users need neither Docker nor hfsutils. See
-  [Guest Tools disc internals](#guest-tools-disc-internals).
+- **Unified SheepStation Disc (Guest Tools + OS 9.3 + Apps):** `build-release.sh` first needs
+  the pinned `SheepStation-Apps` bundle (see [Guest Tools disc internals](#guest-tools-disc-internals)).
+  It then builds the PowerPC helper and wizard programs
+  ([`guest-tools-launcher`](../SheepShaver/tools/guest-tools-launcher/)) and
+  [`os93-installer`](../SheepShaver/tools/os93-installer/) in the pinned Retro68 image
+  (`make -C SheepShaver guest-tools-launcher`; **Docker must be running**), or takes a cached
+  artifact directory from `NS_GUEST_TOOLS_LAUNCHER_DIR` (single-file `NS_GUEST_TOOLS_LAUNCHER` is
+  rejected because a release bundle needs all helper artifacts). Then
+  `SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle --with-os93 --artifact-dir ...`
+  (hfsutils) writes the 16 MiB immutable disc bundle (`SheepShaver/build/sheepstation-disc/`), and
+  packaging ships it as `Contents/Resources/sheepstation-disc/` (`guest-tools.json`,
+  `guest-tools-bundle.json`, `upgrade-disc.json`, `upgrade-disc-pin.json`, and
+  `sheepstation-disc.img`). `--verify` checks `Guest Tools Index`, `SheepStation Setup`,
+  `:OS Upgrades:Install SheepStation OS` (`'SS93'` #128 `SHEEPSTATION-OS-RECEIPT/1`),
+  `:Applications:SheepBatchImage`, zero boot-block AutoStart `106..122`, `MDB drFndrInfo[2] = 2`,
+  and zero `shlb`/`OpenGLLibrary`/legacy `Start Setup`, and refuses any legacy
+  `Resources/guest-tools/` or `Resources/upgrade-disc/` directories. The programs' shared runtime
+  and `SheepStation-Apps` notices ship in `Licenses/sheepstation-disc/NOTICE.txt` and
+  `Licenses/sheepstation-disc/guest-apps-NOTICE.txt` (Retro68 libretrocrt and libgcc:
+  GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; newlib: BSD-style); the licence
+  index names the `SheepStation-Apps` repository and commit. Users need neither Docker nor
+  hfsutils. See [Guest Tools disc internals](#guest-tools-disc-internals).
 - **Licence notices (`Contents/Resources/Licenses/`):** `package-release.py` copies each bundled
   library's and `unar`'s Homebrew keg notices (`LICENSE*`/`COPYING*`/`NOTICE*`) into
   `Licenses/<formula>-<version>/`, [`../COPYING`](../COPYING), [`../COPYRIGHT`](../COPYRIGHT)
@@ -291,7 +300,7 @@ texts and package metadata, not legal advice.**
 | **libunistring** (included in GnuTLS) | Static in `SheepShaver` (`--with-included-unistring`) | `GPL-2.0-or-later` taken (`COPYINGv2` shipped via `gmp`/`nettle`; upstream `LGPL-3.0-or-later OR GPL-2.0-or-later`, with 45 files `LGPL-2.1-or-later`) | **GPLv2-compatible** under the elected `GPL-2.0-or-later` option. |
 | **unar** (`unar`) | `Contents/MacOS/unar` (separate executable, links only macOS system frameworks) | `LGPL-2.1-or-later` (`LICENSE`) | **GPLv2-compatible**, and invoked across a process boundary by SheepStation's native staging helpers. |
 | **MCP stdio bridge** (`mcp-stdio-bridge`) | `Contents/MacOS/mcp-stdio-bridge` (separate Rust executable) | `GPL-2.0-or-later` (first-party Rust binary in `SheepStation/core`) | **Separate process (aggregation).** Connects paired local desktop MCP clients to SheepStation's `0600` Unix domain socket only when Automation (MCP) is enabled. |
-| **Guest Tools disc** (`#3757`, `#3769`) | `Contents/Resources/guest-tools/` (PowerPC Mac OS 9 helper apps) | `GPL-2.0-or-later` (SheepStation C sources) + Retro68 `libretrocrt` / GCC `libgcc` (`GPL-3.0-or-later` with GCC Runtime Library Exception 3.1) + `newlib` (BSD-style) | **GPLv2-compatible.** The GCC Runtime Library Exception 3.1 permits distributing the compiled guest helpers under `GPL-2.0-or-later`, and they execute inside the Mac OS 9 guest, separate from the host engine. |
+| **Unified SheepStation Disc** (`#3757`, `#434`) | `Contents/Resources/sheepstation-disc/` (PowerPC Mac OS 9 helper apps, OS 9.3 installer, `SheepBatchImage`) | `GPL-2.0-or-later` (SheepStation C and Apps sources) + Retro68 `libretrocrt` / GCC `libgcc` (`GPL-3.0-or-later` with GCC Runtime Library Exception 3.1) + `newlib` (BSD-style) | **GPLv2-compatible.** The GCC Runtime Library Exception 3.1 permits distributing the compiled guest helpers under `GPL-2.0-or-later`, and they execute inside the Mac OS 9 guest, separate from the host engine. |
 | **First-party guest Ethernet NDRV & assets** | `Contents/Resources/ether-ndrv/ethernet-pci.pef`, `Contents/Resources/docs/FAQ.md`, `icon.icns`, embedded `newsheep-startup-chime.wav` | `GPL-2.0-or-later` (first-party repo sources and synthesized chime; no Apple or third-party media) | **GPLv2-compatible.** |
 | **SheepStation Tauri app & frontend** (`#2549`) | `Contents/MacOS/SheepStation` (separate executable + bundled web assets) | `GPL-2.0-or-later` (`Cargo.toml`, `package.json`) with Rust crates + bundled npm packages (`Licenses/third-party.json`) | **Separate process from `SheepShaver` (aggregation); see Rust/npm note below.** |
 
@@ -496,42 +505,58 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
 What users see is in the [user guide](README.md#guest-tools); release packaging of the disc is
 under [Packaging, licences, and limits](#packaging-licences-and-limits).
 
-**Host-side disc assembly (`guest_tools.rs`).** The app builds the disc per host in
-`~/Library/Application Support/SheepStation/guest-tools/` from the shipped template
-(`Contents/Resources/guest-tools/`). It fills every `host`-generated file in place from host inputs:
-`sheepssl-ca-der` (`sheepssl/sheepssl-ca.der`, read-only; the private key is never read),
-`sheepssl-ca-fingerprints`, and `host-timezone` (`SHEEPSTATION-TIMEZONE/1`, recording
-`GMT_OFFSET_SECONDS`, `DST`, and `TZ_NAME` from the host's local timezone, then `LATITUDE_SECONDS`
-and `LONGITUDE_SECONDS`, in signed arc seconds with north and east positive). The coordinates are
-those of the zone's reference city in the system's `zone.tab`, not the user's location: Mac OS 9's
-Network Time rejects a zone with no Apple-listed city within about 9 km, so some zones still warn.
-Both lines are left out when the zone has no usable entry, as with UTC. The minimal HFS writer
-([`guest_tools.rs`](core/src/guest_tools.rs)) writes into the template's preallocated
-single-extent zero placeholders and sets their logical lengths; it never allocates or restructures
-the B-tree, and refuses any file that is not an untouched placeholder. Nothing is mounted on the
-host, and users need no hfsutils. A stamp (`current.json`) beside the disc records `disc_version`,
-each component's `version`, `template_sha256`, and `host_inputs` fingerprints; any change builds a
-new, content-addressed disc, while any older disc a running Mac still holds in its drive is kept.
+**Unified 16 MiB immutable disc (`guest_tools.rs`, `sheepstation-disc/`).** Release bundles ship
+one immutable 16 MiB (`8,192 x 2,048`-byte optical sectors) APM+HFS CD bundle under
+`Contents/Resources/sheepstation-disc/` (falling back to `SheepShaver/build/sheepstation-disc/` in
+checkout dev builds) containing `guest-tools.json`, `guest-tools-bundle.json`, `upgrade-disc.json`,
+`upgrade-disc-pin.json`, and `sheepstation-disc.img`. The shipped manifest declares zero `"host"`
+placeholder files, so there is zero host-side file patching of CA bytes, fingerprints, or time-zone
+files on the release disc:
 
-**Per-Mac update tracking (`guest_tools_seen`).** Each Mac profile stores `guest_tools_seen`
-(`disc_version` and the per-component `version` map last inserted for that Mac). When a newer app
-bundle ships a higher `disc_version` or any new/upgraded component compared to `guest_tools_seen`
-(unseen Macs never show an update banner), `guest_tools::status` sets `update_available = true`,
-listing `updated_components` and setting `holding_older_disc` if the Mac's drive still holds an
-older Guest Tools image. The UI surfaces this as **Insert Guest Tools (Update Available)** in the
-Optical Drive menu and an **Update available:** cue in **Mac Settings → CD/DVD**.
+- **SheepSSL CA and fingerprints:** `Install Certificate` and the browser HTML launchers
+  (`install-in-netscape.html`, `install-in-internet-explorer.html`) fetch directly from
+  `http://10.0.2.2:4430/sheepssl-ca.crt` (the dead local `SheepStation%20CA.crt` link is removed).
+  `SheepStation Setup` checks live SheepSSL readiness via `0xfe67` `[SHEEPSTATION-SETTINGS]status`
+  (`NS_GS_FLAG_SHEEPSSL_EFFECTIVE`), and `SheepShaver/src/sheepssl/sheepssl_guide.h` renders live
+  SHA-1 (`TBSCertificate`) and MD5 (DER) fingerprints on `http://10.0.2.2:4430/`.
+- **Live host queries (`0xfe67`):** `guest_settings_bridge.cpp` serves register-only,
+  zero-guest-RAM-write queries for `[SHEEPSTATION-SETTINGS]capability` (`NS_GS_CAP_FLAG_ENHANCED`),
+  `timezone` (`NS_GS_TZ_HEADER`), and `tzname:<0..2>` (`NS_GS_TZNAME_HEADER`) from live engine
+  state and `tzset()`/`localtime_r()`.
+
+The app stages content-addressed copies into `~/Library/Application Support/SheepStation/guest-tools/`
+from the verified template (`current.json` stamp recording `disc_version`, component versions, and
+`template_sha256`), keeping any older disc still held by a running Mac until ejected. Nothing is
+mounted on the host, and users need no hfsutils. (`guest_tools.rs` retains `fill_template` only for
+synthetic/test manifests with `"host"` placeholders.)
+
+**Per-Mac update tracking (`guest_tools_seen`) and dual-driver insertion.** Each Mac profile stores
+`guest_tools_seen` (`disc_version` and the per-component `version` map last inserted for that Mac).
+When a newer app bundle ships a higher `disc_version` or any new/upgraded non-opt-in component
+compared to `guest_tools_seen` (unseen Macs never show an update banner), `guest_tools::status` sets
+`update_available = true`, listing `updated_components` and setting `holding_older_disc` if the
+Mac's drive still holds an older disc image. The UI surfaces this as **Insert SheepStation Disc**
+(**Insert SheepStation Disc (Update Available)** when newer) in the Optical Drive menu and an
+**Update available:** cue in **Mac Settings -> CD/DVD**. On Coherent NewWorld Macs (excluding New
+Classic), `commands/optical.rs` inserts ATAPI-first (`atapi0`) when slot 1 is free and falls back
+to a transient read-only `.Disk` companion when slot 1 is occupied (blocking Snapshot/Suspend while
+attached, including `hle_disk_0`, while content-addressed `atapi0` retention under
+`<mac_dir>/snapshot-optical/<sha256>.img` preserves Hibernate/Resume across app updates).
 
 **Manifest, wizard metadata, and `Guest Tools Index`.**
 [`SheepShaver/tools/guest-tools/guest-tools.json`](../SheepShaver/tools/guest-tools/guest-tools.json)
-(schema `sheepstation-guest-tools/1`) defines the disc:
+(schema `sheepstation-guest-tools/1`, volume name `"SheepStation"`) defines the Guest Tools side of
+the disc:
 
-- Top-level `wizard` (optional object with `name`, `artifact`, `type`, `creator`, e.g.
-  `Setup Guest Tools` / `setup-guest-tools` / `APPL` / `NSGT`) places the wizard app at the disc
-  root.
+- Top-level `wizard` (`SheepStation Setup` / `setup-guest-tools` / `APPL` / `NSGT`) places the
+  context-aware setup launcher at the disc root alongside `Read Me`, `Applications/`,
+  `OS Upgrades/`, and the 17 flat Guest Tools component folders (grouping under `Guest Tools/` is
+  deferred to Stage 4 polish).
 - Each component defines `id`, `name`, `version`, `description`, `folder` (31-character HFS limit),
-  optional `instructions` and `guide_url`, optional `applies_when` (`sheepssl-on`, `printer-on`) with
-  `not_applicable_note`, and `files` (each with `name`, `type`, `creator`, and exactly one of
-  `source`, `artifact`, or `host` with `reserve_bytes`).
+  optional `instructions` and `guide_url`, optional `applies_when` (`sheepssl-on`, `printer-on`,
+  `hosted-opengl-display`) with `not_applicable_note`, and `files` (each with `name`, `type`,
+  `creator`, and `source` or `artifact`, with `"host"` + `reserve_bytes` reserved for synthetic
+  tests).
 - Components participating in the wizard set all four wizard fields: `wizard_order` (integer
   `>= 1`, sorted by `(wizard_order, id)`), `wizard_default` (`bool`), `wizard_entry` (file name in
   that component's folder), and `wizard_mode` (`"run"` to wait cooperatively until the launched
@@ -539,65 +564,64 @@ Optical Drive menu and an **Update available:** cue in **Mac Settings → CD/DVD
   Wizard** before continuing).
 - From those fields, `make-guest-tools-disc.py` generates the root-level `Guest Tools Index`
   (`TEXT`/`ttxt`, hidden from Finder with `hattrib +i`, schema `SHEEPSTATION-WIZARD/1`,
-  `DISC_VERSION=<n>`, followed by
+  `DISC_VERSION=<n>`, `TOOLS_DIGEST=<sha256>`, followed by
   `ITEM|<order>|<default>|<mode>|<id>|<name>|<folder>|<entry>|<applies_when_or_->|<summary>` lines).
-  The index controls membership and order for up to 16 steps. Disc 10 allows 120
-  printable characters per summary in its lower pane. Older discs allow 48.
-  Optional icon mappings in the launcher CMake file generate both the lookup table
-  and the small Finder resources. New tools default to the wizard icon.
+  `setup_guest_tools.c` dynamically allocates up to `kMaxWizardItemsCap = 256` entries with a
+  scrollable Appearance list box and enforces `gt_boot_volume_is_writable()` on locked CD boots.
+  Disc 10+ allows 120 printable characters per summary. Optional icon mappings in the launcher
+  CMake file generate both the lookup table and the small Finder resources.
 
-**First startup (disc v9 and later).** The unchecked option at installer ejection belongs to a single
-supervisor run. Only its installed-target confirmation may insert the disc. The automatic
-variant has its own `first-start` directory and stamp. The wrapper verifies the template
-and writes a QuickTime CD AutoStart request into the HFS boot block of the derived image.
-The eleven-byte target `Start Setup` is an invisible copy of the wizard. The normal template
-has no AutoStart request. On a same-process restart the supervisor checks the new run ID and
-disc path under the running lock before requesting ejection.
+**Zero AutoStart and cooperative restart.** The unified disc keeps HFS boot-block bytes `106..122`
+strictly zeroed (no QuickTime CD AutoStart request and no duplicate hidden `Start Setup` binary,
+which would collide with Apple's `Mac OS Install` during two-disc setup) and sets HFS MDB
+`drFndrInfo[2] = 2` so Classic Finder natively opens the CD root window on mount.
 
-The wizard waits for each restart-capable child to quit. After a successful change the child
-sends an `NSGT/rReq` Apple event to its launcher. The wizard verifies the sender against the
-process it is waiting for and acknowledges the request. The summary combines requests and
-sends Finder a restart event only on an explicit click. Standalone tools retain local instructions.
-For acceptance, check the installed desktop, insertion order, automatic launch, cancellation,
-a non-restart step, **Later**, and a combined Hibernate and Webcam restart. Check Finder’s Special
-menu and QuickTime registration after restart, since an early desktop message alone can precede
-a guest error.
+In `SheepStation Setup`, the wizard waits for each restart-capable child to quit. After a successful
+change the child sends an `NSGT/rReq` Apple event to its launcher. The wizard verifies the sender
+against the process it is waiting for and acknowledges the request. The summary combines requests
+and sends Finder a restart event only on an explicit click. Standalone tools retain local
+instructions.
 
 **Multi-artifact Retro68 builds.** `make -C SheepShaver guest-tools-launcher` builds all PowerPC
 CFM targets in [`guest-tools-launcher/CMakeLists.txt`](../SheepShaver/tools/guest-tools-launcher/CMakeLists.txt)
 inside the pinned Retro68 Docker image (`SheepShaver/build/guest-tools/launcher/*.bin`, never
-committed). `make-guest-tools-disc.py --release-bundle` (or `--template --bundle-dir ...
---artifact-dir DIR`) maps every manifest `artifact` ID (across both `components` and `wizard`) via
-`ARTIFACT_FILENAMES` (or explicit `--artifact ID=PATH` flags), checks each MacBinary header, writes
-`guest-tools-bundle.json` (with per-artifact SHA-256 digests), and copies
-`guest-tools-launcher/NOTICE.txt`. `build-release.sh` runs `make guest-tools-launcher` followed by
-`make-guest-tools-disc.py --release-bundle --artifact-dir "$PWD/build/guest-tools/launcher"` (or
-accepts `NS_GUEST_TOOLS_LAUNCHER_DIR`; single-file `NS_GUEST_TOOLS_LAUNCHER` is rejected because a
-release bundle needs all helper artifacts), and `package-release.py`
-verifies every artifact's resource fork, `Guest Tools Index`, `wizard`, and untouched placeholders
-before staging `Contents/Resources/guest-tools/` and `Licenses/guest-tools/NOTICE.txt`.
+committed). `make-guest-tools-disc.py --release-bundle --with-os93` (accepting `--artifact-dir DIR`
+and `--guest-installer`, or building `os93-installer` automatically) maps every manifest
+`artifact` ID across `components` and `wizard`, resolves pinned `SheepStation-Apps` binaries
+(including `SheepBatchImage`), checks each MacBinary header, builds the unified 16 MiB
+`sheepstation-disc.img`, writes `guest-tools-bundle.json`, `upgrade-disc.json`,
+`upgrade-disc-pin.json`, `guest-apps-bundle.json`, `NOTICE.txt`, and `guest-apps-NOTICE.txt` into
+`SheepShaver/build/sheepstation-disc/`. `build-release.sh` runs `make guest-tools-launcher` followed
+by `make-guest-tools-disc.py --release-bundle --with-os93 --artifact-dir "$PWD/build/guest-tools/launcher"`
+(or accepts `NS_GUEST_TOOLS_LAUNCHER_DIR`; single-file `NS_GUEST_TOOLS_LAUNCHER` is rejected), and
+`package-release.py` verifies every artifact's resource fork, `Guest Tools Index`, `SheepStation
+Setup`, `:OS Upgrades:Install SheepStation OS`, `:Applications:SheepBatchImage`, zero AutoStart,
+`drFndrInfo[2] = 2`, and zero `shlb`/`OpenGLLibrary` before staging
+`Contents/Resources/sheepstation-disc/` and `Contents/Resources/Licenses/sheepstation-disc/`.
 
-**Programs from SheepStation-Apps.** Some programs on the disc are built in
+**Programs from SheepStation-Apps.** Some programs on the disc (including Guest Tools apps and
+pinned `disc_apps` such as `SheepBatchImage`) are built in
 [SheepStation-Apps](https://github.com/khawkins98/SheepStation-Apps) and arrive as one verified
-bundle. [`guest-apps.lock.json`](../SheepShaver/tools/guest-tools/guest-apps.lock.json) pins its
-content hash, and [`guest_apps.py`](../SheepShaver/tools/core/guest_apps.py) lists the programs.
-They are built with that repository's compiler, not the one pinned here. `make guest-tools-launcher`
-uses the bundle at the absolute path in `NS_GUEST_APPS_BUNDLE`, or else the cache in
-`~/Library/Caches/SheepStation/guest-apps/`. If neither has it, the error prints the commands that
-build and cache it. Nothing is downloaded. The launcher directory keeps a copy of the bundle, so a
-cached `NS_GUEST_TOOLS_LAUNCHER_DIR` older than the lock is refused.
+bundle. [`sheepstation-apps-disc.lock.json`](../SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json)
+pins its content hash and `disc_apps` metadata, and [`guest_apps.py`](../SheepShaver/tools/core/guest_apps.py)
+resolves the programs. They are built with that repository's compiler, not the one pinned here.
+`make guest-tools-launcher` uses the bundle at the absolute path in `NS_GUEST_APPS_BUNDLE`, or else
+the cache in `~/Library/Caches/SheepStation/guest-apps/`. If neither has it, the error prints the
+commands that build and cache it. Nothing is downloaded. The launcher directory keeps a copy of the
+bundle, so a cached `NS_GUEST_TOOLS_LAUNCHER_DIR` older than the lock is refused.
 
 To take a new bundle, build it in SheepStation-Apps, copy `version`, `content_sha256`,
-`shared_headers` and the source `commit` from its `bundle.json` to the lock, run
-`make -C SheepShaver guest-tools-launcher`, then review `forks.json` as below. The commit must be one that others can fetch.
+`shared_headers`, any updated `disc_apps` entries, and the source `commit` from its `bundle.json`
+to `sheepstation-apps-disc.lock.json`, run `make -C SheepShaver guest-tools-launcher`, then review
+`forks.json` as below. The commit must be one that others can fetch.
 
 [`shared-headers.json`](../SheepShaver/tools/guest-tools-launcher/shared-headers.json) pins the
 headers SheepStation-Apps copies from here. After editing any of them, update its hash, raise
 `version`, run `guest_contract.py --sync` in SheepStation-Apps, and pin a bundle rebuilt there.
 
-**Optional runtime `Sheep Updates.dsk` and artwork.** Optional user-facing apps can be supplied at
-runtime through the compile-time pinned `Sheep Updates.dsk` channel
-(`SHEEPSTATION_BUNDLED_UPDATES_URL` and `SHEEPSTATION_BUNDLED_UPDATES_SHA256`, default off; see
+**Optional runtime unified disc channel and artwork.** Optional private or downloaded 16 MiB
+unified `SheepStation` discs are validated by `guest_tools::check_updates_disc` (`update_cache.rs`
+enforces `MAX_UNIFIED_DISC_BYTES = 16 MiB`; see
 [`../docs/dev/STATION-DISK.md#private-full-disc-channel`](../docs/dev/STATION-DISK.md#private-full-disc-channel)),
 keeping emulator-only and dev builds independent of any Apps checkout. `SheepStation` builds never
 require a `SheepStation-Assets` checkout.
@@ -607,10 +631,11 @@ require a `SheepStation-Assets` checkout.
 To add a component, add its manifest entry and files, bump its `version` (and `disc_version` when
 the disc layout changes), and rebuild with `make -C SheepShaver guest-tools-launcher` (if it adds
 or changes a Retro68 binary, also registering the artifact in `ARTIFACT_FILENAMES` and `NOTICE.txt`)
-followed by `python3 SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle`. The app needs no
-Rust or UI change unless the component introduces a new `host` generator or `applies_when` check,
-which must be added to both `make-guest-tools-disc.py` and `guest_tools.rs`. Development builds
-pick up `SheepShaver/build/guest-tools/bundle` automatically (`NS_GUEST_TOOLS_BUNDLE` overrides).
+followed by `python3 SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle --with-os93`.
+The app needs no Rust or UI change unless the component introduces a new `host` generator or
+`applies_when` check, which must be added to both `make-guest-tools-disc.py` and `guest_tools.rs`.
+Development builds pick up `SheepShaver/build/sheepstation-disc` automatically
+(`NS_GUEST_TOOLS_BUNDLE` overrides).
 
 ### Review Guest Tools payload changes
 

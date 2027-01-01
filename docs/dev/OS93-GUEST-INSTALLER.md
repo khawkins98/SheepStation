@@ -18,30 +18,35 @@ System Folder while the target is inactive. The companion stays read-only and th
 only writer during setup. Use native PRAM, 256 MB, automatic v02.28 ROM and Apple OpenGL.
 
 For a fresh disk, finish Apple's installer with Quit. For an existing 9.2.2 disk, skip it.
-Run the companion installer and retain both discs through Restart. After hard-disk Finder is
-confirmed, the app detaches the companion and asks Mac OS to eject the original Apple CD.
-If the CD stays on the desktop, close any files on it and eject it in Finder.
-Normal shutdown permits Library verification of the additions before reporting OS 9.3.
-Interrupted setup can continue or retry with the same CD. Preserve files and resolve conflicts
-before retrying. Partial installation must not count as success. Guest Tools are separate.
-Faithful Macs opt out of the prompts, companion and writes.
+Insert the unified **SheepStation** CD (volume name `"SheepStation"`), open **SheepStation Setup**
+(or `:OS Upgrades:Install SheepStation OS` directly), and optionally include pure file-based Guest
+Tools (`SheepStation Pointer`, `SheepStation Hibernate`, `SheepStation Webcam`,
+`SheepStation Settings`, `SheepStation Dock`) so the first hard-disk boot already has them active
+without a second Restart. Retain both discs through Restart. After hard-disk Finder is confirmed,
+the app detaches the companion and asks Mac OS to eject the original Apple CD. If the CD stays on
+the desktop, close any files on it and eject it in Finder. Normal shutdown permits Library
+verification of `:System Folder:Preferences:SheepStation OS Receipt` and installed payloads before
+reporting OS 9.3. Interrupted setup can continue or retry with the same CD. Preserve files and
+resolve conflicts before retrying. Partial installation must not count as success. Faithful Macs opt
+out of the OS upgrade prompts, companion writes, and OS 9.3 receipt; `Install SheepStation OS`
+queries `[SHEEPSTATION-SETTINGS]capability` and refuses with zero disk writes.
 
 ## Testing the integrated journey
 
-The app stages a private copy of the verified companion for the session. The release builder,
-bundle audit and launcher require the installer’s `SS93` resource 128 to contain `SS93-v1`.
-This excludes the older proof-of-concept installer that never produced a completion record.
-The guest publishes
-a completion record under System Folder/Preferences only after flushing the selected files.
-The host checks that record and both forks of every selected payload on the clean HFS+ volume
-before recording the OS version. An interrupted attempt cannot reuse an old OS receipt.
-Disk backups and duplicates retain the unverified state, even if a later attempt on
-the original Mac succeeded. Saved sessions cannot carry this state. Save Session and
-Suspend require a completed setup or a return to a clean disk backup. This also applies
-to the automatic snapshot at the start of a New Classic session. Shared Folders
-and Work Disks are unavailable until the installer has released the drives.
-At launch and teardown the app clears stale session disc references left by Guest Tools
-or Guest Services. A user-selected CD stays parked for the next normal launch.
+The app stages a private copy of the verified unified `"SheepStation"` disc for the session. The
+release builder, bundle audit, and `upgrade_disc.rs` require the installer's `'SS93'` resource 128
+to contain `SHEEPSTATION-OS-RECEIPT/1`. This excludes older proof-of-concept and `SS93-v1`
+installers. The guest publishes `:System Folder:Preferences:SheepStation OS Receipt`
+(`SHEEPSTATION-OS-RECEIPT/1`, `'TEXT'`/`'SSOS'`, recording `OS=9.3`, `APP=0|1`, and
+`GT_PREINSTALLED=0|1`) only after flushing the selected files. The host checks that receipt and both
+forks of every selected payload on the clean HFS+ volume before recording the OS version. An
+interrupted attempt cannot reuse an old OS receipt, and legacy Beta 1 files without the receipt are
+not migrated. Disk backups and duplicates retain the unverified state, even if a later attempt on
+the original Mac succeeded. Saved sessions cannot carry this state. Save Session and Suspend require
+a completed setup or a return to a clean disk backup. This also applies to the automatic snapshot at
+the start of a New Classic session. Shared Folders and Work Disks are unavailable until the installer
+has released the drives. At launch and teardown the app clears stale session disc references left by
+Guest Tools or Guest Services. A user-selected CD stays parked for the next normal launch.
 
 The system disk remains on ATA unit 0. Only cold entry into two-disc setup forces the
 Apple CD on unit 1. Guest Restart follows Startup Disk. The app requires a redirect to
@@ -69,6 +74,21 @@ cancel and reopen the installer, `--without-app` to verify an OS-only receipt, a
 `--shared-folder` to check that the saved folder survives. The `--display` choices are
 `sheepstation`, `default` and `rage128`. The separate engine runner checks cold starts
 with an empty and an occupied optical drive.
+
+For the unified 16 MiB `"SheepStation"` CD (Stage 2 Scenarios 1-4: Enhanced two-disc with optional
+file-based Guest Tools pre-install, Faithful ATAPI control, occupied-ATAPI `.Disk` fallback +
+Suspend refusal, and locked CD boot guard), use `SheepShaver/e2e/run_unified_cd_stage2.py`:
+
+```sh
+SheepShaver/tools/core/ns-host-lease shared --purpose "unified cd stage2" -- \
+  SheepShaver/e2e/.venv/bin/python -u SheepShaver/e2e/run_unified_cd_stage2.py \
+  --scenario all --package-binary "$ui_test_binary" \
+  --emulator SheepShaver/src/Unix/SheepShaver \
+  --iso "$iso" --disc-bundle "$unified_disc_bundle" --out "$evidence"
+```
+
+Note: `SheepShaver/e2e/tests/test_unified_cd_stage2.py` verifies the evidence contracts offline;
+live Mac OS 9.2.2 acceptance runs of `run_unified_cd_stage2.py` remain `UNMEASURED` until executed.
 
 ### Stable disk placement on 2027-01-01
 
@@ -203,13 +223,19 @@ SheepShaver/tools/sheep doctor
 make -C SheepShaver build-ss nvram-creator
 out=$(mktemp -d "${TMPDIR:-/tmp}/os93-proof.XXXXXX")
 iso="$HOME/Downloads/macos-922-uni.iso"
+make -C SheepShaver guest-tools-launcher
 SheepShaver/tools/os93-installer/build.sh "$out/ppc"
-python3 SheepStation/tools/build-upgrade-disc.py --out "$out/companion" \
+python3 SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle --with-os93 \
+    --artifact-dir SheepShaver/build/guest-tools/launcher \
+    --bundle-dir "$out/companion" \
     --guest-installer "$out/ppc/InstallOS93.bin"
 SheepShaver/tools/core/ns-host-lease shared --purpose "OS 9.3 companion" -- \
     SheepShaver/e2e/.venv/bin/python -u SheepShaver/e2e/run_os93_guest_install.py \
     --iso "$iso" --disc "$out/companion" --out "$out/new-mac"
 ```
+
+(`build-upgrade-disc.py` was retired when Stage 1 of `#434` consolidated upgrade disc assembly into
+`make-guest-tools-disc.py --release-bundle --with-os93`.)
 
 For the existing-disk case use a new output directory and add `--existing PATH` to the last command.
 Use a stopped, single-volume system disk. The runner clones it before boot. Record load for functional

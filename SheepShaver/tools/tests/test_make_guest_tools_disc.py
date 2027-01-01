@@ -94,9 +94,12 @@ class LauncherContent(unittest.TestCase):
                 self.assertNotIn(tag, html.upper())
 
     def test_disc_ca_link_only_where_the_browser_can_import_it(self):
-        # IE5 types a local .crt as application/macbinary (measured); Navigator imports it.
-        self.assertIn('HREF="SheepStation%20CA.crt"', source_text("Install in Netscape"))
-        self.assertNotIn("SheepStation%20CA.crt", source_text("Install in Internet Explorer"))
+        # Both browser launchers fetch from the live bridge; the dead local .crt link is gone.
+        netscape = source_text("Install in Netscape")
+        ie = source_text("Install in Internet Explorer")
+        self.assertIn('HREF="http://10.0.2.2:4430/sheepssl-ca.crt"', netscape)
+        self.assertNotIn("SheepStation%20CA.crt", netscape)
+        self.assertNotIn("SheepStation%20CA.crt", ie)
 
     def test_launcher_creators_name_the_browsers(self):
         # Read off the stock 9.2.2 disk: Navigator is MOSS, IE5 is MSIE.
