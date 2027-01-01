@@ -29,6 +29,7 @@ RESTART = f"""{session.CUDA_UNWIND_MARKER}
 [SYSV] osVersion=0x0922
 [READY] desktop settled
 [ATAPI-MEDIA] guest-ejected
+[OS93] Apple CD eject drive=4 result=0
 """
 STOP = session.POWERDOWN_ACK_MARKER
 EMPTY = "[ATAPI] empty removable drive at device 1"
@@ -56,10 +57,19 @@ def test_install_and_media_free_boot_have_different_evidence(partition):
 @pytest.mark.parametrize("missing", [
     session.CUDA_UNWIND_MARKER, session.NVRAM_RESTART_RETAINED_MARKER, session.RESTART_REBIND_MARKER,
     "[SYSV]", "[READY]", "ata-disk@0:6", "[ATAPI-MEDIA] guest-ejected", "[UI-AUTH]",
+    "[OS93] Apple CD eject drive=4 result=0",
 ])
 def test_pre_restart_receipts_cannot_satisfy_restart(missing):
     with pytest.raises(RuntimeError):
         verify_boot(BOTH + RESTART.replace(missing, "") + STOP, cold=False, partition=6)
+
+
+def test_only_successful_automatic_eject_after_target_finder_counts():
+    event = "[OS93] Apple CD eject drive=4 result=0"
+    early = RESTART.replace(event, "").replace("[READY]", event + "\n[READY]")
+    for restart in (RESTART.replace(event, event + "1"), early):
+        with pytest.raises(RuntimeError, match="automatic Apple CD eject"):
+            verify_boot(BOTH + restart + STOP, cold=False, partition=6)
 
 
 def test_extra_boot_or_unhealthy_guest_is_rejected():

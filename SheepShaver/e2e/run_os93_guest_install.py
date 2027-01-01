@@ -28,6 +28,8 @@ DISC = "SheepStation 9.3"
 INSTALLER = "Install SheepStation OS 9.3"
 ABOUT = "About SheepStation OS 9.3"
 READY = "[READY] desktop settled"
+APPLE_EJECT = "[OS93] Apple CD eject drive=4 result=0"
+GUEST_EJECT = "[ATAPI-MEDIA] guest-ejected"
 SYSTEM = "[SYSV] osVersion=0x0922"
 CD_PATH = "/pci/mac-io/ata-3/atapi-disk@1:8"
 
@@ -109,7 +111,11 @@ def verify_boot(text, *, cold, partition, occupied=None):
         require(selected_target(after, partition),
                 "firmware did not select the installed ATA partition")
         require(SYSTEM in after and READY in after, "new Finder did not start")
-        require("[ATAPI-MEDIA] guest-ejected" in after, "missing guest CD eject")
+        # A manual eject or a stale event from the installer cannot prove that
+        # detaching this companion caused a guest-safe eject after HD startup.
+        desktop = after.partition(READY)[2]
+        require(GUEST_EJECT in desktop and APPLE_EJECT in desktop.splitlines(),
+                "missing automatic Apple CD eject after hard-disk Finder")
         # A healthy CD desktop alone says nothing about the installed system.
         for stage, segment in (("CD", before), ("hard disk", after)):
             require(failure_bundle.analyze_dserr(segment).status == "clean",
@@ -302,16 +308,13 @@ class Desktop:
     def eject(self, image):
         # The Apple CD supplies the live System Folder until Restart. Never take
         # it away from the guest while Mac OS is running from it.
-        status = self.guard.action(lambda: volumes.detach(self.client, str(image)))
-        require(status.ok and not self.guard.action(self.client.volume_list).by_path(str(image)),
-                f"could not eject the companion {status}")
-        self.console.key("esc")
-        self.console.type_text(CD, delay=0.06)
-        time.sleep(uidump.FINDER_SELECT_SETTLE)
-        snap = self.finder()
-        require(uidump.find_menu_item(snap, "Eject", menu="Special").enabled, "CD eject unavailable")
-        self.console.key("super-e")
-        self.wait("[ATAPI-MEDIA] guest-ejected", 20, after=self.restart_marker)
+        if self.guard.action(self.client.volume_list).by_path(str(image)):
+            status = self.guard.action(lambda: volumes.detach(self.client, str(image)))
+            require(status.ok, f"could not eject the companion {status}")
+        require(not self.guard.action(self.client.volume_list).by_path(str(image)),
+                "companion still attached")
+        self.wait(APPLE_EJECT, 20, after=self.restart_marker)
+        self.wait(GUEST_EJECT, 20, after=self.restart_marker)
         self.capture("discs-ejected")
 
     def run_app(self, target):

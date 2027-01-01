@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import run_os93_guest_install as engine
 import run_siliconsheep_install as apple
 import run_newworld
-from sse2e import fast_path, rpc, session, siliconsheep, volumes
+from sse2e import fast_path, rpc, session, siliconsheep
 
 require = engine.require
 write_json = engine.write_json
@@ -232,18 +232,7 @@ def run(args):
             guest.desktop(name, fresh=source is None)
             # Acceptance has no Tauri handle for auto-detach. Only detach the
             # authenticated path observed on this launch after the target boots.
-            if guard.action(client.volume_list).by_path(str(staged)):
-                guard.action(lambda: volumes.detach(client, str(staged)))
-            require(not guard.action(client.volume_list).by_path(str(staged)), "companion detach failed")
-            # Eject the Apple CD through Finder after the target owns the system.
-            guest.console.key("esc")
-            guest.console.type_text(engine.CD, delay=.06)
-            time.sleep(1)
-            snap = guest.finder()
-            from sse2e import uidump
-            require(uidump.find_menu_item(snap, "Eject", menu="Special").enabled, "CD eject unavailable")
-            guest.console.key("super-e")
-            guest.wait("[ATAPI-MEDIA] guest-ejected", 20, after=guest.restart_marker)
+            guest.eject(staged)
             if not args.without_app:
                 guest.run_app(name)
             apple.stop_authentically(home, proc, boot_log=boot, owned_pid=lambda: guard.action(lambda: guard.pid))
