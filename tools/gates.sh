@@ -1316,16 +1316,38 @@ gates_auto_select_tier() {
     return 0
 }
 
+# gates_load5 -- the host's 5-minute load average, or `?` when it cannot be read.
+gates_load5() {
+    local raw=""
+    if [[ -r /proc/loadavg ]]; then read -r _ raw _ < /proc/loadavg
+    else raw="$(LC_ALL=C sysctl -n vm.loadavg 2>/dev/null)"; raw="${raw#*\{ }"; raw="${raw#* }"; raw="${raw%% *}"
+    fi
+    [[ "$raw" =~ ^[0-9]+(\.[0-9]+)?$ ]] && echo "$raw" || echo "?"
+}
+
+# gates_load_note -- one line when the host is so busy that time limits inside the gates
+# can expire. 2026-12-31, 10 cores: the 180 s compile limit and the 300 s limit in
+# test_gates_task_portable expired in gates whose load5 ended at 65 and 82. Plain test-jit
+# passed at 55 to 57, so the note means "can expire", not "will". Advice only: it never changes, delays or softens a verdict.
+gates_load_note() {
+    local load cores
+    load="$(gates_load5)"; cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
+    [[ "$load" != "?" && "$cores" =~ ^[1-9][0-9]*$ ]] || return 0
+    (( ${load%.*} >= 5 * cores )) || return 0
+    echo "gates.sh: NOTE host load is $load on $cores cores; time limits inside the gates can expire at this load."
+}
+
 # gates_history_gate <name> <status> <seconds> -- one `event=gate` line per gate in
 # the lock's history.log, beside the acquire/release lines (#2133 asked for the
 # wait distribution; this adds where the HOLD goes). Written only by a run that
 # took the lock. Same single-append, never-blocking rule as the holder's lines; a
 # write failure is ignored. Spaces are %20-encoded like cwd so `k=v` parsing holds.
+# load5 is read as the gate ends, so a slow or failed gate can be told from a busy host.
 gates_history_gate() {
     [[ -n "${GATES_LOCK_HOLDER:-}" && -n "${GATES_LOCK_ROOT:-}" ]] || return 0
     local name="${1// /%20}" cwd="${PWD// /%20}"
-    printf 'event=gate at=%d tier=%s pid=%d name=%s status=%s secs=%d mode=%s cwd=%s\n' \
-        "$(date +%s)" "${TIER:-?}" "$$" "$name" "$2" "$3" "${GATES_LOCK_MODE:-exclusive}" "$cwd" \
+    printf 'event=gate at=%d tier=%s pid=%d name=%s status=%s secs=%d mode=%s load5=%s cwd=%s\n' \
+        "$(date +%s)" "${TIER:-?}" "$$" "$name" "$2" "$3" "${GATES_LOCK_MODE:-exclusive}" "$(gates_load5)" "$cwd" \
         >> "$GATES_LOCK_ROOT/history.log" 2>/dev/null || true
     return 0
 }
@@ -1643,6 +1665,7 @@ run_gate() {
         echo "---- last 20 lines of $name ----"
         tail -20 "$logf"
         echo "--------------------------------"
+        gates_load_note
         FAILED_GATE="$name"
         return 1
     fi
@@ -1899,6 +1922,7 @@ gates_require_host_lock() {
 if gates_tier_needs_host_lock "$TIER"; then
     gates_require_host_lock
 fi
+gates_load_note
 
 gates_run_doc_gates() {
     local check include_test_refs=0
