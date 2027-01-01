@@ -307,33 +307,33 @@ static NSImage *ssLoadDockIcon(SSDockOsFamily family) {
 		return cached;
 	}
 
-	// Embedded PNG bytes keep bare dev builds and packaged .app bundles identical
-	// with zero runtime asset-path coupling (generated from SheepStation/assets/dock-icons/).
-	const unsigned char *bytes = kSSDockIconBootPng;
-	size_t length = kSSDockIconBootPngSize;
+	// Embedded Base64 WebP payloads (decoded natively by NSImage on macOS 11+)
+	// keep bare dev builds and packaged .app bundles identical with zero
+	// runtime asset-path coupling (generated from SheepStation/assets/dock-icons/).
+	const char *b64 = kSSDockIconBootWebpB64;
 	switch (family) {
 		case SSDockOs7:
-			bytes = kSSDockIconSystem7Png;
-			length = kSSDockIconSystem7PngSize;
+			b64 = kSSDockIconSystem7WebpB64;
 			break;
 		case SSDockOs8:
-			bytes = kSSDockIconMacOs8Png;
-			length = kSSDockIconMacOs8PngSize;
+			b64 = kSSDockIconMacOs8WebpB64;
 			break;
 		case SSDockOs9:
-			bytes = kSSDockIconMacOs9Png;
-			length = kSSDockIconMacOs9PngSize;
+			b64 = kSSDockIconMacOs9WebpB64;
 			break;
 		case SSDockOs93:
-			bytes = kSSDockIconOs93Png;
-			length = kSSDockIconOs93PngSize;
+			b64 = kSSDockIconOs93WebpB64;
 			break;
 		case SSDockOsClassic:
 		default:
 			break;
 	}
 
-	NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:(NSUInteger)length freeWhenDone:NO];
+	NSString *b64Str = [NSString stringWithUTF8String:b64];
+	NSData *data = b64Str
+	    ? [[[NSData alloc] initWithBase64EncodedString:b64Str
+	                                           options:NSDataBase64DecodingIgnoreUnknownCharacters] autorelease]
+	    : nil;
 	NSImage *img = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
 	if (img) {
 		[img setSize:NSMakeSize(256.0, 256.0)];
