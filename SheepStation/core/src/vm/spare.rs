@@ -1060,6 +1060,7 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         source.guest_tools_installed.clone()
     };
 
+    let os93_setup_deferred = source.unverified_os93_setup().is_some();
     let spare_media_rom = source.media_rom.map(|mut mr| {
         mr.source_path = mr.source_path.replace(&source_dir_str, &dest_dir_str);
         mr
@@ -1120,6 +1121,7 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         exchange_disk_kind: source.exchange_disk_kind,
         exchange_disk_import: source.exchange_disk_import,
         os93_setup: None,
+        os93_setup_deferred,
         newworld_boot_role: source.newworld_boot_role,
         newworld_boot_detail: source.newworld_boot_detail,
         system_disk_import: source.system_disk_import,

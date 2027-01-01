@@ -270,6 +270,7 @@ fn make_in_memory_native_profile(id: &str, name: &str, boot_role: &str) -> VmPro
         exchange_disk_kind: None,
         exchange_disk_import: None,
         os93_setup: None,
+        os93_setup_deferred: false,
         newworld_boot_role: Some(boot_role.to_string()),
         newworld_boot_detail: None,
         system_disk_import: None,

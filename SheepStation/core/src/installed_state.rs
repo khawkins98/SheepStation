@@ -12,8 +12,8 @@
 //!   explains: not one that the current version has too, and not one that an upgrade can leave
 //!   behind, such as a desktop picture. An old startup picture counts only when every file that
 //!   speaks for the current version is in the old one too.
-//! - Explicit OS setup suppresses OS receipts until its owner completes adoption and clears
-//!   the attempt. Partial copies and interrupted host publication cannot certify setup.
+//! - An unverified OS setup suppresses OS receipts even after restoring the unfinished
+//!   disk or switching to Faithful. Only successful adoption clears the attempt.
 //! - A disk that cannot be read is an error, never "nothing is installed".
 //!
 //! What this does not establish: that an app or OS is complete or unmodified. Callers that
@@ -331,13 +331,14 @@ fn on_disk(
     // Take the receipt with the largest share of its files on the disk. Two versions of one
     // package share files, so a match alone does not say which one this is. On a tie the
     // current receipt wins: deleting a Read Me must not turn 9.3 back into Beta 1.
+    let unverified = profile.unverified_os93_setup().is_some();
     let mut best: BTreeMap<String, (usize, PackageInstalledReceipt)> = BTreeMap::new();
     for (receipt, is_retired) in
         recorded.values().map(|r| (r, false)).chain(retired.iter().map(|r| (r, true)))
     {
         // During explicit setup even an intact old file can be a partial second install.
         // Only stopped-disk adoption may certify it; app receipts retain their usual rules.
-        if profile.os93_setup.is_some() && receipt.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+        if unverified && receipt.package_id == SHEEPSTATION_OS_PACKAGE_ID {
             continue;
         }
         let current = recorded.get(&receipt.package_id).filter(|_| is_retired);
@@ -356,7 +357,7 @@ fn on_disk(
     // One disc installs its OS and its apps in one step. An app from that disc therefore proves
     // the OS too, even when the user deleted every cosmetic file the OS package came with. A
     // retired OS receipt gets no such help: its disk was replaced, and people copy apps back.
-    if profile.os93_setup.is_none() && !best.contains_key(SHEEPSTATION_OS_PACKAGE_ID) {
+    if !unverified && !best.contains_key(SHEEPSTATION_OS_PACKAGE_ID) {
         let same_disc = recorded.get(SHEEPSTATION_OS_PACKAGE_ID).filter(|os| {
             best.values().any(|(_, app)| app.image_sha256 == os.image_sha256)
         });
@@ -408,7 +409,7 @@ pub fn recorded_for_display(
         let name = disk.file_name().and_then(|s| s.to_str());
         recorded.retain(|_, r| r.vm_id == profile.id && Some(r.disk_name.as_str()) == name);
     }
-    if profile.os93_setup.is_some() {
+    if profile.unverified_os93_setup().is_some() {
         recorded.remove(SHEEPSTATION_OS_PACKAGE_ID);
     }
     Ok(recorded)

@@ -1677,7 +1677,7 @@ pub(crate) mod tests {
         file.sync_all().unwrap();
     }
 
-    fn guest_test_baseline(disk: &Path) {
+    pub(crate) fn guest_test_baseline(disk: &Path) {
         fixture_system_name(disk, "System Folder", "System Foldez");
         for name in ["System", "Finder", "Mac OS ROM"] {
             crate::hfsplus_pkg_fs::install_file(
@@ -1703,7 +1703,7 @@ pub(crate) mod tests {
         fixture_system_name(disk, "System Foldez", "System Folder");
     }
 
-    fn write_guest_marker(disk: &Path, bytes: &[u8]) {
+    pub(crate) fn write_guest_marker(disk: &Path, bytes: &[u8]) {
         fixture_system_name(disk, "System Folder", "System Foldez");
         crate::hfsplus_pkg_fs::ensure_folder(disk, "/System Foldez/Preferences").unwrap();
         crate::hfsplus_pkg_fs::install_file(
@@ -1810,7 +1810,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn guest_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
+    pub(crate) fn guest_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
         let mut b = load_test_bundle(dir);
         let resources =
             crate::preformat::build_resource_fork(&[("SS93", 128, b"SS93-v1")]).unwrap();

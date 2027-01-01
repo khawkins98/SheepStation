@@ -651,6 +651,10 @@ pub struct VmProfile {
     /// must never silently attach the installer or authorise package adoption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os93_setup: Option<Os93Setup>,
+    /// Opting out or copying the disk drops setup consent. The disk may
+    /// still contain a partial install that resembles an older OS receipt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub os93_setup_deferred: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newworld_boot_detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -737,6 +741,14 @@ pub struct VmProfile {
 }
 
 impl VmProfile {
+    pub(crate) fn unverified_os93_setup(&self) -> Option<UnverifiedOs93Setup> {
+        if self.os93_setup_deferred {
+            Some(UnverifiedOs93Setup::Deferred)
+        } else {
+            self.os93_setup.map(|_| UnverifiedOs93Setup::Retry)
+        }
+    }
+
     /// A plain NewWorld VM points at protected source media and receives a disposable runtime
     /// copy on each launch. Native role metadata or legacy partition-role metadata instead marks
     /// VM-owned writable storage. Keep this distinction in one place: treating either persistent
@@ -937,6 +949,9 @@ pub struct DiskBackup {
     pub installed_partition: Option<u32>,
     pub active_boot_partition: Option<u32>,
     pub newworld_boot_role: Option<String>,
+    /// The disk may have reached Finder without a verified OS publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os93_unverified: Option<UnverifiedOs93Setup>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hosted_opengl: bool,
 }
@@ -2646,6 +2661,7 @@ pub fn create_profile_with_installer(
         exchange_disk_import: None,
         newworld_boot_role,
         os93_setup: req.os93_installer.as_ref().map(|_| Os93Setup::Pending),
+        os93_setup_deferred: false,
         newworld_boot_detail,
         system_disk_import,
         system_disk_format,
@@ -2896,6 +2912,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         exchange_disk_import: None,
         newworld_boot_role: None,
         os93_setup: None,
+        os93_setup_deferred: false,
         newworld_boot_detail: None,
         system_disk_import: None,
         system_disk_format: None,
@@ -3044,9 +3061,11 @@ pub fn set_machine_capability(id: &str, value: Option<String>) -> Result<(), Str
         None
     };
     let previous_setup = updated.os93_setup;
+    let previous_deferred = updated.os93_setup_deferred;
     update_metadata(id, |vm| {
         vm.machine_capability = normalized.clone();
         if normalized.is_none() {
+            vm.os93_setup_deferred = vm.unverified_os93_setup().is_some();
             vm.os93_setup = None;
         }
     })?;
@@ -3055,6 +3074,7 @@ pub fn set_machine_capability(id: &str, value: Option<String>) -> Result<(), Str
             let _ = update_metadata(id, |vm| {
                 vm.machine_capability = previous_cap.clone();
                 vm.os93_setup = previous_setup;
+                vm.os93_setup_deferred = previous_deferred;
             });
             return Err(err);
         }
@@ -3935,6 +3955,7 @@ fn clone_bundle_profile(
             .then(|| crate::machine_capability::ENHANCED.to_string())
     };
     let is_native_separate = source.is_native_separate_newworld();
+    let os93_setup_deferred = source.unverified_os93_setup().is_some();
 
     let new_profile = VmProfile {
         id: new_id,
@@ -4003,6 +4024,7 @@ fn clone_bundle_profile(
         exchange_disk_import: source.exchange_disk_import,
         newworld_boot_role: source.newworld_boot_role,
         os93_setup: None,
+        os93_setup_deferred,
         newworld_boot_detail: source.newworld_boot_detail,
         system_disk_import: source.system_disk_import,
         system_disk_format: source.system_disk_format,

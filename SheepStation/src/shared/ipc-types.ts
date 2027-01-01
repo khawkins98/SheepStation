@@ -203,6 +203,7 @@ export interface VmProfile {
   exchange_disk_import?: SystemDiskImport | null;
   writable_volumes?: WritableVolume[];
   os93_setup?: Os93Setup | null;
+  os93_setup_deferred?: boolean;
   newworld_boot_role?: "installer" | "target-pending" | "target-failed" | "installed" | null;
   newworld_boot_detail?: string | null;
   system_disk_import?: SystemDiskImport | null;
@@ -349,6 +350,7 @@ export interface DiskBackup {
   installedPartition?: number | null;
   activeBootPartition?: number | null;
   newworldBootRole?: string | null;
+  os93Unverified?: "retry" | "deferred" | null;
   hostedOpengl?: boolean;
 }
 

@@ -143,6 +143,7 @@ pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
         exchange_disk_kind: None,
         exchange_disk_import: None,
         os93_setup: None,
+        os93_setup_deferred: false,
         newworld_boot_role: Some(NEWWORLD_BOOT_INSTALLER.to_string()),
         newworld_boot_detail: None,
         system_disk_import: None,

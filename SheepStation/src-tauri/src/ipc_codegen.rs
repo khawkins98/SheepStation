@@ -210,7 +210,7 @@ mod codegen {
             installed_partition: _, active_boot_partition: _, storage_topology: _,
             installer_media: _, system_disk: _, runtime_optical_media: _, exchange_disk: _,
             exchange_disk_kind: _, exchange_disk_import: _, newworld_boot_role: _, os93_setup: _,
-            newworld_boot_detail: _, system_disk_import: _, system_disk_format: _,
+            os93_setup_deferred: _, newworld_boot_detail: _, system_disk_import: _, system_disk_format: _,
             system_disk_bytes: _, unclassic: _, startup_sound: _, startup_sound_name: _,
             writable_volumes: _, native_nvram_device: _, native_nvram_disabled: _,
             guest_tools_seen: _, guest_tools_installed: _, guest_tools_prompt_dismissed: _,
@@ -260,7 +260,7 @@ mod codegen {
             id: _, vm_id: _, vm_name: _, created_at: _, disk_file: _, logical_bytes: _,
             allocated_bytes: _, sha256: _, copy_method: _, reason: _, cleanup_warning: _,
             storage_topology: _, installer_partition: _, installed_partition: _,
-            active_boot_partition: _, newworld_boot_role: _, hosted_opengl: _,
+            active_boot_partition: _, newworld_boot_role: _, os93_unverified: _, hosted_opengl: _,
         } = disk_backup;
         let TargetSupport { available: _, rom_path: _, detail: _ } = target_support;
         let EmulatorStatus {
@@ -1010,6 +1010,7 @@ export interface VmProfile {
   exchange_disk_import?: SystemDiskImport | null;
   writable_volumes?: WritableVolume[];
   os93_setup?: Os93Setup | null;
+  os93_setup_deferred?: boolean;
   newworld_boot_role?: "installer" | "target-pending" | "target-failed" | "installed" | null;
   newworld_boot_detail?: string | null;
   system_disk_import?: SystemDiskImport | null;
@@ -1156,6 +1157,7 @@ export interface DiskBackup {
   installedPartition?: number | null;
   activeBootPartition?: number | null;
   newworldBootRole?: string | null;
+  os93Unverified?: "retry" | "deferred" | null;
   hostedOpengl?: boolean;
 }
 

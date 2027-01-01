@@ -11,6 +11,15 @@ pub enum Os93Setup {
     Incomplete,
 }
 
+/// A disk backup can preserve the need to verify, never a live check.
+/// A deferred attempt has no consent to attach setup media on restore.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnverifiedOs93Setup {
+    Retry,
+    Deferred,
+}
+
 pub(super) fn validate_os93_request(
     request: &CreateVmRequest,
     native: bool,
@@ -113,6 +122,8 @@ pub fn begin_os93_setup(id: &str, cd: &str, lease: &StorageLock) -> Result<VmPro
         }
     }
     vm.os93_setup = Some(Os93Setup::Pending);
+    // The active attempt now suppresses receipts until adoption succeeds.
+    vm.os93_setup_deferred = false;
     vm.installer_media = Some(cd.to_owned());
     vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLER.into());
     vm.newworld_boot_detail = None;
@@ -124,8 +135,153 @@ pub fn begin_os93_setup(id: &str, cd: &str, lease: &StorageLock) -> Result<VmPro
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_fixtures::{installed_native_profile, sample_request};
+    use super::super::test_fixtures::{installed_native_profile, sample_request, with_temp_dir};
     use super::*;
+    use crate::upgrade_disc::{self, tests as disc};
+
+    #[test]
+    fn restored_partial_setup_cannot_borrow_a_later_verified_receipt() {
+        with_temp_dir(|root| {
+            let id = "partial-backup";
+            let mut profile = disc::make_enhanced_mac(id);
+            let dir = vm_dir_for(id);
+            let disk = disc::disk_of(id);
+            let bundle = disc::guest_bundle(&root.join("disc"));
+            // Give the HFS+ fixture a real ATA partition map so restore can
+            // exercise the installed role and its usual validation.
+            let image = fs::read(&disk).unwrap();
+            let (_, parts) = crate::apm::parse(&image).unwrap();
+            let hfs = &parts[1];
+            let mut ata = crate::apm::synthetic_apm_prefix(
+                hfs.count,
+                &crate::ata_driver::padded_driver_image(),
+                true,
+                b"MacHD",
+                true,
+            )
+            .unwrap();
+            ata.extend_from_slice(&image[hfs.start as usize * crate::apm::BS..]);
+            ata.resize(ata.len() + 16 * crate::apm::BS, 0);
+            fs::write(&disk, ata).unwrap();
+            disc::guest_test_baseline(&disk);
+            let copy = |index: usize| {
+                let p = &bundle.catalog.packages[0].payloads[index];
+                let file =
+                    sheeppkg_v2::inspect_offline_payload_file(&bundle.media_path, &p.source_path)
+                        .unwrap();
+                crate::hfsplus_pkg_fs::install_file(
+                    &disk,
+                    &crate::hfsplus_pkg_fs::HfsPlusFileSpec {
+                        install_path: &p.install_path,
+                        data_fork: &file.data_fork,
+                        resource_fork: &file.resource_fork,
+                        file_type: file.file_type,
+                        file_creator: file.creator,
+                        fd_flags: file.fd_flags,
+                    },
+                )
+                .unwrap();
+            };
+            profile.native_nvram_device = Some("test".into());
+            profile.os93_setup = Some(Os93Setup::Incomplete);
+            save_test_manifest(&[profile.clone()]).unwrap();
+            // One Read Me can identify a previous release during normal
+            // reconciliation. It cannot certify this unfinished setup.
+            copy(1);
+            let partial = create_disk_backup(id, true).unwrap();
+            assert_eq!(partial.os93_unverified, Some(UnverifiedOs93Setup::Retry));
+            copy(0);
+            disc::write_guest_marker(&disk, b"SS93-v1 app=0");
+            let lease = lock_storage(id).unwrap();
+            assert!(upgrade_disc::adopt_guest_install(&profile, &dir, &lease, &bundle).unwrap());
+            update_metadata(id, |p| p.os93_setup = None).unwrap();
+            drop(lease);
+            assert!(disc::status_of(id, &bundle).already_upgraded);
+            let complete = create_disk_backup(id, true).unwrap();
+            assert!(serde_json::to_value(&complete)
+                .unwrap()
+                .get("os93Unverified")
+                .is_none());
+
+            restore_disk_backup(id, &partial.id).unwrap();
+            assert!(!disc::status_of(id, &bundle).already_upgraded);
+            let restored = get_profile(id).unwrap();
+            assert!(restored.is_installed_newworld());
+            assert_eq!(restored.os93_setup, Some(Os93Setup::Incomplete));
+            disc::start_check(id).unwrap();
+            assert!(!disc::status_of(id, &bundle).already_upgraded);
+
+            restore_disk_backup(id, &complete.id).unwrap();
+            assert_eq!(get_profile(id).unwrap().os93_setup, None);
+            assert!(disc::status_of(id, &bundle).already_upgraded);
+
+            let rollback = list_disk_backups(id)
+                .unwrap()
+                .into_iter()
+                .find(|b| b.reason == "pre-restore" && b.sha256 == partial.sha256)
+                .unwrap();
+            assert_eq!(rollback.os93_unverified, Some(UnverifiedOs93Setup::Retry));
+            set_machine_capability(id, None).unwrap();
+            assert!(disc::status_of(id, &bundle).already_upgraded);
+            restore_disk_backup(id, &rollback.id).unwrap();
+            let faithful = get_profile(id).unwrap();
+            assert_eq!(faithful.os93_setup, None);
+            assert!(faithful.os93_setup_deferred);
+            assert!(!disc::status_of(id, &bundle).already_upgraded);
+            set_machine_capability(id, Some("enhanced".into())).unwrap();
+            let status = disc::status_of(id, &bundle);
+            assert!(!status.already_upgraded && status.eligible);
+            // Opting out of an active attempt must also keep the later
+            // receipt suppressed on this installed-role disk.
+            restore_disk_backup(id, &rollback.id).unwrap();
+            assert_eq!(
+                get_profile(id).unwrap().os93_setup,
+                Some(Os93Setup::Incomplete)
+            );
+            set_machine_capability(id, None).unwrap();
+            assert!(!disc::status_of(id, &bundle).already_upgraded);
+            set_machine_capability(id, Some("enhanced".into())).unwrap();
+            assert!(!disc::status_of(id, &bundle).already_upgraded);
+            let cd = root.join("apple.iso");
+            fs::write(&cd, b"preflighted separately").unwrap();
+            let lease = lock_storage(id).unwrap();
+            let retry = begin_os93_setup(id, cd.to_str().unwrap(), &lease).unwrap();
+            assert!(!retry.os93_setup_deferred);
+            assert_eq!(retry.os93_setup, Some(Os93Setup::Pending));
+            assert!(retry.boots_native_newworld_installer());
+        });
+    }
+
+    #[test]
+    fn opting_out_retains_verification_without_restoring_consent() {
+        with_temp_dir(|_| {
+            let mut profile = super::super::test_fixtures::small_native_profile();
+            profile.machine_capability = Some("enhanced".into());
+            profile.os93_setup = Some(Os93Setup::Pending);
+            save_test_manifest(&[profile.clone()]).unwrap();
+            let id = &profile.id;
+            let active = create_disk_backup(id, true).unwrap();
+            let duplicate = duplicate_profile(id, "Copy").unwrap();
+            assert_eq!(duplicate.os93_setup, None);
+            assert!(duplicate.os93_setup_deferred);
+            set_machine_capability(id, None).unwrap();
+            let deferred = create_disk_backup(id, true).unwrap();
+            assert_eq!(
+                deferred.os93_unverified,
+                Some(UnverifiedOs93Setup::Deferred)
+            );
+            set_machine_capability(id, Some("enhanced".into())).unwrap();
+            restore_disk_backup(id, &active.id).unwrap();
+            let active = get_profile(id).unwrap();
+            assert!(active.boots_native_newworld_installer());
+            assert_eq!(active.os93_setup, Some(Os93Setup::Incomplete));
+            restore_disk_backup(id, &deferred.id).unwrap();
+            let inactive = get_profile(id).unwrap();
+            assert!(inactive.boots_native_newworld_installer());
+            assert_eq!(inactive.os93_setup, None);
+            assert!(inactive.os93_setup_deferred);
+        });
+    }
 
     #[test]
     fn only_explicit_enhanced_native_setup_can_add_a_companion() {

@@ -201,6 +201,7 @@ pub(super) fn create_disk_backup_with_reason(
             installed_partition: profile.installed_partition,
             active_boot_partition: profile.active_boot_partition,
             newworld_boot_role: profile.newworld_boot_role.clone(),
+            os93_unverified: profile.unverified_os93_setup(),
             hosted_opengl: profile.hosted_opengl,
         };
         let metadata_path = staging.join("backup.json");
@@ -359,7 +360,14 @@ pub(super) fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<Str
     vms[index].installed_partition = record.installed_partition;
     vms[index].active_boot_partition = record.active_boot_partition;
     vms[index].newworld_boot_role = record.newworld_boot_role.clone();
-    vms[index].os93_setup = None;
+    // A previous launch's Finder observation cannot authorise adoption of
+    // these bytes. Preserve the boot role for Retry and suppress stale OS
+    // receipts before reconciliation, even when Faithful hides setup.
+    let resume = record.os93_unverified == Some(UnverifiedOs93Setup::Retry)
+        && !vms[index].disposable
+        && crate::machine_capability::effective(&vms[index]) == crate::machine_capability::ENHANCED;
+    vms[index].os93_setup = resume.then_some(Os93Setup::Incomplete);
+    vms[index].os93_setup_deferred = record.os93_unverified.is_some() && !resume;
     vms[index].newworld_boot_detail = None;
     // Older backups default to the Apple path. A disk-only restore cannot opt
     // the user in, and an installer cannot own the hosted bridge.
