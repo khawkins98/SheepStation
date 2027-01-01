@@ -69,6 +69,7 @@ static std::string pascal(uint32 a) {unsigned n=ReadMacInt8(a);std::string s;for
 """
 GLOBALS = r"""
 static uint32 ns_vol_boot_generation=1;
+static uint32 ns_vol_eject_generation=0;
 static int ns_vol_mount_slot=-1,ns_vol_pending_mount=0;
 static bool ns_vol_servicing=false;
 enum{NS_VOL_TIMEOUT=1};

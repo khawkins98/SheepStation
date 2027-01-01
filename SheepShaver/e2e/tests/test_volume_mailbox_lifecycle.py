@@ -54,6 +54,9 @@ static pthread_cond_t ns_vol_cond = PTHREAD_COND_INITIALIZER;
 static uint64 ns_vol_idle_generation = 0;
 static bool ns_vol_servicing = false;
 static uint32 ns_vol_boot_generation = 1;
+static uint32 ns_vol_eject_generation = 0;
+static uint32 g_ns_boot_generation = 2;
+static bool EmulOpGuestDesktopReady() {return true;}
 static int ns_vol_mount_slot = -1;
 static int16 ns_vol_pending_mount = 0;
 static NsVolumeResult ns_vol_mount_result;
@@ -61,7 +64,8 @@ static NsProbeHeldFork ns_probe_held[2];
 static bool ns_probe_uncertain_ref = false;
 static void ns_vol_lifecycle(const NsVolumeRequest &, int, const char *) {}
 """)
-        for marker in ("static void ns_vol_request(", "static void ns_vol_complete(",
+        for marker in ("static uint32 ns_os93_desktop_generation(",
+                       "static void ns_vol_request(", "static void ns_vol_complete(",
                        "void ns_disk_volume_mount_reset("):
             pieces.append(declaration(source, marker) + "\n")
         pieces.append(r"""
@@ -116,6 +120,17 @@ int main() {
  ns_vol_mount_slot=0;ns_vol_mount_result={};ns_vol_mount_result.request_id=5;
  ns_disk_volume_mount_reset();
  assert(!ns_vol_slots[0].in_use && ns_vol_slots[0].result.mailbox_cleaned);
+ // The companion detach has succeeded by the time the Apple CD eject
+ // continuation is staged. A Restart must preserve that detach result.
+ std::thread detach([&] {ns_vol_request(6,NS_VOL_REQ_DETACH,"companion",false,500,&out);});
+ wait_ready(0);claim(0);
+ assert(ns_vol_slots[0].boot_generation==g_ns_boot_generation);
+ ns_vol_mount_slot=0;ns_vol_mount_result={};ns_vol_mount_result.request_id=6;
+ ns_vol_mount_result.outcome=NS_VOL_OK;
+ ns_vol_eject_generation=ns_vol_slots[0].boot_generation;
+ ns_disk_volume_mount_reset();detach.join();
+ assert(out.outcome==NS_VOL_OK && out.mailbox_completed && out.mailbox_cleaned);
+ assert(!ns_vol_slots[0].in_use && !ns_vol_eject_generation && ns_vol_mount_slot==-1);
  puts("production volume mailbox lifecycle: PASS");
 }
 """)
