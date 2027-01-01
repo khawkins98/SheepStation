@@ -288,8 +288,8 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
     // Names of windows, controls and choices can be private, such as a document's. The log says
     // only that one was given. Menu and item titles stay, being the application's own.
     let shown: Option<&[&str]> = match known_tool {
-        Some("held_menu_select") => Some(&["vm_id", "menu_title", "item_title", "verify"]),
-        Some("select_popup" | "click_control") => Some(&["vm_id", "verify"]),
+        Some("held_menu_select") => Some(&["vm_id", "menu_title", "item_title", "verify", "then"]),
+        Some("select_popup" | "click_control") => Some(&["vm_id", "verify", "then"]),
         Some("wait_for") => Some(&["vm_id", "condition", "timeout_ms"]),
         // Only what was asked for, never what was read. Whether paths belong here is still open
         // (#353, decision 6); agent_open logs them too.
@@ -309,6 +309,7 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
             "fork" => matches!(v.as_str(), Some("data" | "resource")),
             "encoding" => v == "base64",
             "verify" => v.is_boolean(),
+            "then" => matches!(v.as_str(), Some("none" | "front_state" | "screenshot")),
             _ => v.is_string(),
         };
         let kept = map.iter().filter_map(|(k, v)| match k.as_str() {
@@ -332,6 +333,11 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
     }
     if let Some(down @ Value::Bool(_)) = map.get("down") {
         kept.insert("down".to_string(), down.clone());
+    }
+    if let Some(then_val @ Value::String(s)) = map.get("then") {
+        if matches!(s.as_str(), "none" | "front_state" | "screenshot") {
+            kept.insert("then".to_string(), then_val.clone());
+        }
     }
     summarize_args(&Value::Object(kept))
 }

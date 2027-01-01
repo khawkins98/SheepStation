@@ -459,13 +459,19 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **George Böhnisch**, [Sprout](https://github.com/georgebohnisch/sprout): the ideas of limiting the
   width of screenshots for AI clients, skipping unchanged ones, waiting for a window,
   describing only the front window, reading files in pages, decoding static script dictionaries
-  without launching an application, and running AppleScript under a shared deadline with
-  structured error stages (`compile`, `run`, `display`). No code was used.
+  without launching an application, running AppleScript under a shared deadline with
+  structured error stages (`compile`, `run`, `display`), and (from Sprout 0.5.7) MCP tool
+  annotations with `openWorldHint`, optional post-action views (`then`) that preserve action
+  success on follow-up capture failure, partial character counts on interrupted `type_text`, and
+  per-argument schema descriptions. No code was used.
   Source: [`capture.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/native/classic/capture.c),
   [`dictionary.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/native/classic/dictionary.c),
   [`files.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/guest/files.c),
   [`script.c`](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/native/classic/script.c),
-  [native extensions](https://github.com/georgebohnisch/sprout/blob/38063041fd2735612a2c358583b0f1c710563fbf/docs/native-extensions.md).
+  [`schema.c`](https://github.com/georgebohnisch/sprout/blob/ecbcc8d76582de853ef70304bc29fb57fa4b8f76/native/kit/schema.c),
+  [`glue.c`](https://github.com/georgebohnisch/sprout/blob/ecbcc8d76582de853ef70304bc29fb57fa4b8f76/native/kit/glue.c),
+  [`controls.c`](https://github.com/georgebohnisch/sprout/blob/ecbcc8d76582de853ef70304bc29fb57fa4b8f76/guest/controls.c),
+  [native extensions](https://github.com/georgebohnisch/sprout/blob/ecbcc8d76582de853ef70304bc29fb57fa4b8f76/docs/native-extensions.md).
 - **[UTM](https://github.com/utmapp/UTM)** (including **Steve Shreeve**) and
   **[OpenEmu](https://github.com/OpenEmu/OpenEmu)** (including **LorenzoRD2003**): design
   references for the library and app windows, separating DMA writes after code from overlapping
