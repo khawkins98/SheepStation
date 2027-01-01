@@ -18,6 +18,8 @@ int main()
 	// request must belong to this settled, post-Restart desktop throughout.
 	const char *companion = "/private/setup/companion.dsk";
 	NsOs93SetupMedia setup;
+	assert(!setup.retired(""));
+	assert(!setup.retired(nullptr));
 	assert(!setup.can_detach(companion, true, 1, 1, 1));
 	assert(!setup.can_detach(companion, true, 1, 0, 2));
 	assert(!setup.can_detach(companion, true, 1, 2, 0));
@@ -31,6 +33,8 @@ int main()
 	assert(setup.can_detach(companion, true, 1, 3, 3));
 	setup.retire(companion);
 	assert(setup.retired(companion));
+	assert(!setup.retired(""));
+	assert(!setup.retired(nullptr));
 	assert(!setup.can_detach(companion, true, 1, 4, 4));
 	assert(!setup.retired("/private/other/companion.dsk"));
 	assert(!NsOs93SetupMedia().retired(companion));

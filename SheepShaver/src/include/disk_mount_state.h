@@ -26,7 +26,10 @@ public:
 	}
 
 	void retire(const char *path) { retired_path_ = path; }
-	bool retired(const char *path) const { return retired_path_ == path; }
+	bool retired(const char *path) const
+	{
+		return path && !retired_path_.empty() && retired_path_ == path;
+	}
 
 private:
 	std::string retired_path_;

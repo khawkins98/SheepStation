@@ -8473,7 +8473,9 @@ static void ns_vol_execute_detach(const char *path, uint32 boot_generation, NsVo
 	const uint32 generation = ns_vol_boot_generation;
 	DiskVolumeState state;
 	if (!DiskVolumeStateForPath(path, &state)) {
-		out->outcome = NS_VOL_NOT_ATTACHED;
+		// A later warm Restart can confirm the same installation again.
+		// Only the absent setup medium we already detached is idempotent.
+		out->outcome = ns_os93_media.retired(path) ? NS_VOL_ALREADY : NS_VOL_NOT_ATTACHED;
 		return;
 	}
 	ns_vol_result_from_state(state, out);
