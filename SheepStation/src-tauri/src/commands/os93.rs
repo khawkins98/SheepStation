@@ -214,6 +214,14 @@ pub(crate) fn launch(
     if machine_capability::effective(profile) != machine_capability::ENHANCED {
         return Ok(None);
     }
+    if profile.os93_setup.is_some()
+        && matches!(
+            profile.newworld_boot_role.as_deref(),
+            Some(vm::NEWWORLD_BOOT_TARGET_PENDING | vm::NEWWORLD_BOOT_TARGET_FAILED)
+        )
+    {
+        return Err("Retry OS 9.3 setup with the Mac OS 9.2.2 CD.".into());
+    }
     if profile.os93_setup.is_none() || !profile.boots_native_newworld_installer() {
         return Ok(None);
     }
@@ -407,6 +415,11 @@ mod tests {
             profile.native_nvram_device = Some("test".into());
             assert!(launch(&profile, Some("v02.27"), &mut env).is_err());
             assert!(env.is_empty());
+            for role in [vm::NEWWORLD_BOOT_TARGET_PENDING, vm::NEWWORLD_BOOT_TARGET_FAILED] {
+                profile.newworld_boot_role = Some(role.into());
+                assert!(launch(&profile, Some("v02.28"), &mut env)
+                    .is_err_and(|reason| reason.contains("Retry")));
+            }
             profile.newworld_boot_role = Some(vm::NEWWORLD_BOOT_INSTALLED.into());
             profile.os93_setup = Some(Os93Setup::Checking);
             assert!(launch(&profile, Some("v02.28"), &mut env)

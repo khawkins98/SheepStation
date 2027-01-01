@@ -111,6 +111,7 @@ pub struct Os93BootWitness {
     expected: Arc<OnceLock<usize>>,
     generation: u32,
     redirected: Option<usize>,
+    system_on_target: bool,
     desktop: NativeTargetWitness,
 }
 
@@ -121,6 +122,7 @@ impl Os93BootWitness {
             // g_ns_boot_generation starts at 1 for each emulator process.
             generation: 1,
             redirected: None,
+            system_on_target: false,
             desktop: NativeTargetWitness::new(NativeTarget::MacOs922),
         }
     }
@@ -128,22 +130,32 @@ impl Os93BootWitness {
     pub fn restart(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.redirected = None;
+        self.system_on_target = false;
         self.desktop.reset();
     }
 
     pub fn observe(&mut self, line: &str) -> bool {
+        // The supervisor delivers restart() after processing this line.
+        if line.starts_with(crate::SAMEPID_RESTART_RECEIPT) {
+            return false;
+        }
         if line.starts_with("[OF-BOOTDEV] /chosen bootpath from NVRAM") {
             self.redirected = os93_restart_partition(line, self.generation > 1);
+            self.system_on_target = false;
             self.desktop.reset();
             return false;
         }
         let Some(partition) = self.redirected else {
             return false;
         };
-        if !self.desktop.observe(line) || !line.starts_with("[OS93] System file ") {
-            return false;
+        let settled = self.desktop.observe(line);
+        if line.starts_with("[OS93] System file ") {
+            // The engine reports once. Keep the proof for this desktop so
+            // a transient Library write collision can retry on a later line.
+            self.system_on_target = settled
+                && line == format!("[OS93] System file drive=8 generation={}", self.generation);
         }
-        if line != format!("[OS93] System file drive=8 generation={}", self.generation) {
+        if !settled || !self.system_on_target {
             return false;
         }
         // Drive Setup can partition a blank disk during the session. Don't
@@ -286,7 +298,13 @@ mod tests {
         assert!(!boot.observe("[OS93] System file drive=8 generation=3 extra"));
         assert!(boot.observe("[OS93] System file drive=8 generation=3"));
         assert_eq!(expected.get(), Some(&8));
+        assert!(boot.observe("[APP] frontApp='Finder'"));
+        assert!(!boot.observe("[OS93] System file drive=4 generation=3"));
+        assert!(!boot.observe("[APP] frontApp='Finder'"));
+        assert!(boot.observe("[OS93] System file drive=8 generation=3"));
+        assert!(!boot.observe(crate::SAMEPID_RESTART_RECEIPT));
         boot.restart();
+        assert!(!boot.observe("[APP] frontApp='Finder'"));
         desktop(&mut boot, 6);
         assert!(!boot.observe("[OS93] System file drive=8 generation=4"));
         assert_eq!(expected.get(), Some(&8));
