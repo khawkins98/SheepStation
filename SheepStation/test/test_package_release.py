@@ -3070,6 +3070,15 @@ class UpgradeDiscTests(unittest.TestCase):
         }
         return bin_path, df, rf, pins
 
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_default_disc_requires_successful_pinned_installer_build(self):
+        import subprocess
+        with patch.object(self.bud.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "build")) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.bud.build_upgrade_disc_bundle(self.tmp / "release")
+        self.assertEqual(Path(run.call_args.args[0][0]).name, "build.sh")
+        self.assertIn("os93-installer", run.call_args.args[0][0])
+
     def test_experimental_installer_rejects_other_apps_and_truncation(self):
         import startup_screen_pict
 
@@ -3085,7 +3094,7 @@ class UpgradeDiscTests(unittest.TestCase):
             self.bud.guest_installer_forks(app)
 
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
-    def test_experimental_installer_is_disc_only(self):
+    def test_installer_is_disc_only(self):
         import startup_screen_pict
 
         app = self.tmp / "InstallOS93.bin"
@@ -3094,8 +3103,6 @@ class UpgradeDiscTests(unittest.TestCase):
             "InstallOS93", *forks, file_type=b"APPL", creator=b"SS93", fd_flags=0,
         ))
         self.assertEqual(self.bud.guest_installer_forks(app), forks)
-        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "separate"):
-            self.bud.build_upgrade_disc_bundle(self.bud.DEFAULT_OUT_DIR, guest_installer=app)
         batch, _, _, pins = self._make_synthetic_batchimage()
         out = self.tmp / "proof"
         with patch.multiple(self.bud, **pins):
@@ -3170,7 +3177,13 @@ class UpgradeDiscTests(unittest.TestCase):
         }
         bundle = self.tmp / "upgrade-disc-bundle"
         with patch.multiple(self.bud, **pins), patch.multiple(pr, **pr_pins):
-            info = self.bud.build_upgrade_disc_bundle(bundle, sheepbatchimage_bin=bin_path)
+            import startup_screen_pict
+            installer = self.tmp / "InstallOS93.bin"
+            installer.write_bytes(startup_screen_pict.build_macbinary_ii(
+                "InstallOS93", b"Joy!peffpwpc" + bytes(200), b"resources",
+                file_type=b"APPL", creator=b"SS93", fd_flags=0))
+            info = self.bud.build_upgrade_disc_bundle(bundle, sheepbatchimage_bin=bin_path,
+                                                       guest_installer=installer)
             self.assertEqual(pr.upgrade_disc_bundle_problems(bundle), [])
 
             gt_version = json.loads(
@@ -3203,6 +3216,32 @@ class UpgradeDiscTests(unittest.TestCase):
             _, parts = apm.parse(disc_bytes)
             hfs_part = [p for p in parts if p.type == "Apple_HFS"][0]
             vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=hfs_part.start * apm.BS)
+            # A correctly re-pinned older bundle must still be rejected when the
+            # companion is absent or has changed Finder identity.
+            companion_offset = disc_bytes.index(b"APPLSS93")
+            for metadata, flags in ((b"APPLnope", b"\x04\x00"),
+                                    (b"TEXTSS93", b"\x04\x00"),
+                                    (b"APPLSS93", b"\x00\x00")):
+                broken = bytearray(disc_bytes)
+                broken[companion_offset:companion_offset + 8] = metadata
+                broken[companion_offset + 8:companion_offset + 10] = flags
+                disc_path.write_bytes(broken)
+                changed_catalog = json.loads((bundle / "upgrade-disc.json").read_text())
+                changed_catalog["media"]["image_sha256"] = hashlib.sha256(broken).hexdigest()
+                changed_bytes = (json.dumps(changed_catalog, indent=2) + "\n").encode()
+                (bundle / "upgrade-disc.json").write_bytes(changed_bytes)
+                changed_pin = json.loads((bundle / "upgrade-disc-pin.json").read_text())
+                changed_pin["image_sha256"] = hashlib.sha256(broken).hexdigest()
+                changed_pin["catalog_sha256"] = hashlib.sha256(changed_bytes).hexdigest()
+                (bundle / "upgrade-disc-pin.json").write_text(json.dumps(changed_pin))
+                self.assertTrue(any("APPL/SS93" in problem
+                                    for problem in pr.upgrade_disc_bundle_problems(bundle)))
+            disc_path.write_bytes(disc_bytes)
+            original_catalog = (json.dumps(catalog, indent=2) + "\n").encode()
+            (bundle / "upgrade-disc.json").write_bytes(original_catalog)
+            changed_pin["image_sha256"] = hashlib.sha256(disc_bytes).hexdigest()
+            changed_pin["catalog_sha256"] = hashlib.sha256(original_catalog).hexdigest()
+            (bundle / "upgrade-disc-pin.json").write_text(json.dumps(changed_pin))
             self.assertEqual(vol.volname, "SheepStation 9.3")
             files, folders = vol.catalog_records()
             root_dir = next(f for f in folders if f.parent == 1 and f.dirid == 2)
@@ -3384,6 +3423,26 @@ class UpgradeDiscTests(unittest.TestCase):
                 self.assertEqual(jpg1, jpg2)
                 self.assertTrue(jpg1.startswith(b"\xff\xd8\xff\xe0"))
                 self.assertTrue(jpg1.endswith(b"\xff\xd9"))
+
+    def test_release_installer_options_under_macos_bash(self):
+        import subprocess
+        script = (HERE.parent / "tools" / "build-release.sh").read_text()
+        start = script.index('  if [[ -n "${NS_OS93_GUEST_INSTALLER:-}" ]]')
+        end = script.index('\n  fi', start) + len('\n  fi')
+        block = script[start:end]
+        for supplied in (False, True):
+            env = dict(os.environ)
+            env.pop("NS_OS93_GUEST_INSTALLER", None)
+            if supplied:
+                env["NS_OS93_GUEST_INSTALLER"] = "/tmp/built app.bin"
+            result = subprocess.run(['/bin/bash', '-uc',
+                'python3() { printf "<%s>\\n" "$@"; }; app_root=/tmp/app; '
+                'upgrade_disc_bundle=/tmp/disc; ' + block],
+                env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual("<--guest-installer>" in result.stdout, supplied)
+            if supplied:
+                self.assertIn("</tmp/built app.bin>", result.stdout)
 
     def test_build_release_wires_upgrade_disc(self):
         script = (HERE.parent / "tools" / "build-release.sh").read_text()

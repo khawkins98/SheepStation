@@ -1,0 +1,48 @@
+import type { VmProfile, UpgradeDiscStatus } from "./ipc-types.ts";
+
+export function wantsOs93(w: { machineTarget: string; machineCapability: string; osTarget: string }): boolean {
+  return w.machineTarget === "newworld" && w.machineCapability === "enhanced" && w.osTarget === "macos922";
+}
+
+export function os93Installer(w: { machineTarget: string; machineCapability: string; osTarget: string; targetDiskMode: string; diskPath: string; cdPath: string }): string | null {
+  return wantsOs93(w) ? (w.targetDiskMode === "existing" ? w.cdPath : w.diskPath) || null : null;
+}
+
+/** Optical ownership only: an interrupted HD boot must retain normal disc controls. */
+export function usesOs93SetupCd(vm: Pick<VmProfile, "os93_setup" | "newworld_boot_role"> | null | undefined): boolean {
+  return Boolean(vm?.os93_setup && (vm.newworld_boot_role === "installer" || vm.os93_setup === "checking"));
+}
+
+export const OS93_STEPS = `<ol class="os93-setup-steps">
+  <li><strong>Start from the universal Mac OS 9.2.2 CD.</strong> The read-only SheepStation 9.3 companion appears alongside it.</li>
+  <li><strong>New disk:</strong> run Mac OS Install, then choose Quit. <strong>Existing 9.2.2 disk:</strong> skip Apple's installer.</li>
+  <li>Open <strong>Install SheepStation OS 9.3</strong> on the companion. Confirm the hard disk and options, then choose <strong>Install</strong> and <strong>Restart</strong>.</li>
+  <li>After the hard-disk desktop is confirmed, SheepStation automatically detaches the 9.3 companion. Eject the Apple CD in Finder. Apple's Setup Assistant may still appear on a new Mac.</li>
+</ol>`;
+
+export function canBeginOs93(vm: VmProfile, status?: UpgradeDiscStatus): boolean {
+  return vm.machine_target === "newworld"
+    && vm.machine_capability === "enhanced" && vm.system_architecture !== "newclassic" && vm.storage_topology === "native-separate-v1"
+    && !vm.disposable && !status?.alreadyUpgraded
+    && (Boolean(vm.os93_setup) || (status?.eligible === true && status.currentOsVersion === "9.2.2"));
+}
+
+export function os93SetupConflict(w: { machineTarget: string; machineCapability: string; osTarget: string; nativeNvram: boolean; romOverride: boolean; ramMb: number }): string | null {
+  if (!wantsOs93(w)) return null;
+  if (w.romOverride) return "OS 9.3 setup needs the automatic v02.28 ROM from your universal 9.2.2 CD. Turn off the custom ROM override.";
+  if (w.ramMb !== 256) return "OS 9.3 setup needs 256 MB of Mac memory.";
+  if (!w.nativeNvram) return "Turn on Remember PRAM settings so the companion can select the hard disk for Restart.";
+  return null;
+}
+
+/** Recorded inspection wins over a remembered boot version, including after restore. */
+export function installedOsLabel(vm: Pick<VmProfile, "os_version">, status?: Pick<UpgradeDiscStatus, "currentOsVersion" | "alreadyUpgraded">): string {
+  const detected = vm.os_version || "";
+  if (!status) return detected;
+  // Upgrade eligibility reports a fallback 9.2.2 baseline even for an
+  // unidentified Mac. Only a verified package can rename the operating system.
+  if (status.currentOsVersion === "unknown") return "OS version unknown";
+  if (status.alreadyUpgraded) return `SheepStation OS ${status.currentOsVersion}`;
+  if (detected.startsWith("SheepStation OS ") && status.currentOsVersion === "9.2.2") return "Mac OS 9.2.2";
+  return detected;
+}

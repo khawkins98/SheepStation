@@ -647,6 +647,10 @@ pub struct VmProfile {
     pub exchange_disk_import: Option<SystemDiskImport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newworld_boot_role: Option<String>,
+    /// Explicit two-disc setup intent. Enhanced alone also describes older Macs and
+    /// must never silently attach the installer or authorise package adoption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os93_setup: Option<Os93Setup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newworld_boot_detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -865,6 +869,9 @@ pub struct CreateVmRequest {
     /// Old World, Mac OS 9.2.1, or any profile ineligible for `enhanced`.
     #[serde(default)]
     pub machine_capability: Option<String>,
+    /// A separate Apple CD is also required when importing an existing disk.
+    #[serde(default)]
+    pub os93_installer: Option<String>,
 }
 
 pub(crate) fn default_machine_target() -> String {    "oldworld".to_string()
@@ -990,6 +997,10 @@ pub struct ExchangeDiskPlan {
 pub const REMOVABLE_KIND_EXCHANGE: &str = "managed-exchange";
 pub const REMOVABLE_KIND_IMPORTED: &str = "imported-image";
 
+
+#[path = "vm/os93.rs"]
+mod os93;
+pub use os93::*;
 
 #[path = "vm/writable_volumes.rs"]
 mod writable_volumes;
@@ -1605,6 +1616,7 @@ pub fn migrate_library_manifest_format() -> Result<(), String> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn save_test_manifest(profiles: &[VmProfile]) -> Result<(), String> {
+    overridden_library_dir().ok_or("save_test_manifest requires an isolated test library")?;
     let mut snapshot = load_manifest();
     *snapshot = profiles.to_vec();
     if profiles.is_empty() {
@@ -2259,6 +2271,7 @@ pub fn create_profile_with_installer(
     ensure_manifest_readable()?;
     let resolved_storage = resolved_newworld_storage_topology(req)?;
     let uses_native_storage = resolved_storage == Some(NEWWORLD_STORAGE_NATIVE_SEPARATE_V1);
+    validate_os93_request(req, uses_native_storage, machine_capability.as_deref())?;
     let uses_legacy_combined = resolved_storage == Some(NEWWORLD_STORAGE_LEGACY_COMBINED_V1);
     let imports_native_system = req.machine_target == "newworld"
         && uses_native_storage
@@ -2302,6 +2315,9 @@ pub fn create_profile_with_installer(
         // Default-on only where it is qualified; an ineligible default silently stays off.
         (None, unavailable) => unavailable.is_none(),
     };
+    if req.os93_installer.is_some() && !wants_native_nvram {
+        return Err("Turn on Remember PRAM settings and use the universal 9.2.2 CD to install OS 9.3.".into());
+    }
     let mut vms = load_manifest();
     let id = make_vm_id(&req.name);
 
@@ -2355,7 +2371,7 @@ pub fn create_profile_with_installer(
             disk_paths.push(target.clone());
             storage_topology = Some(NEWWORLD_STORAGE_NATIVE_SEPARATE_V1.to_string());
             installer_media = if imported {
-                None
+                req.os93_installer.clone()
             } else {
                 // #3013: only a newly installed 9.2.2 Mac gets the pending
                 // receipt that authorizes the automatic setting edit after boot.
@@ -2370,7 +2386,7 @@ pub fn create_profile_with_installer(
                 Some(req.disk_path.clone())
             };
             system_disk = Some(target);
-            newworld_boot_role = Some(if imported {
+            newworld_boot_role = Some(if imported && req.os93_installer.is_none() {
                 NEWWORLD_BOOT_TARGET_PENDING.to_string()
             } else {
                 NEWWORLD_BOOT_INSTALLER.to_string()
@@ -2605,6 +2621,7 @@ pub fn create_profile_with_installer(
         exchange_disk_kind: None,
         exchange_disk_import: None,
         newworld_boot_role,
+        os93_setup: req.os93_installer.as_ref().map(|_| Os93Setup::Pending),
         newworld_boot_detail,
         system_disk_import,
         system_disk_format,
@@ -2854,6 +2871,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         exchange_disk_kind: None,
         exchange_disk_import: None,
         newworld_boot_role: None,
+        os93_setup: None,
         newworld_boot_detail: None,
         system_disk_import: None,
         system_disk_format: None,
@@ -3001,10 +3019,19 @@ pub fn set_machine_capability(id: &str, value: Option<String>) -> Result<(), Str
     } else {
         None
     };
-    update_metadata(id, |vm| vm.machine_capability = normalized.clone())?;
+    let previous_setup = updated.os93_setup;
+    update_metadata(id, |vm| {
+        vm.machine_capability = normalized.clone();
+        if normalized.is_none() {
+            vm.os93_setup = None;
+        }
+    })?;
     if let Some((prefs_path, pf)) = pending_prefs {
         if let Err(err) = crate::prefs::save_prefs(&prefs_path, &pf) {
-            let _ = update_metadata(id, |vm| vm.machine_capability = previous_cap.clone());
+            let _ = update_metadata(id, |vm| {
+                vm.machine_capability = previous_cap.clone();
+                vm.os93_setup = previous_setup;
+            });
             return Err(err);
         }
     }
@@ -3476,6 +3503,9 @@ pub fn confirm_native_target_boot(id: &str) -> Result<VmProfile, String> {
         return Ok(vm.clone());
     }
     vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+    if vm.os93_setup.is_some() {
+        vm.os93_setup = Some(Os93Setup::Checking);
+    }
     vm.newworld_boot_detail = None;
     vm.last_modified = Some(now_timestamp());
     let updated = vm.clone();
@@ -3503,6 +3533,9 @@ pub fn confirm_native_target_boot_from_installer(id: &str) -> Result<VmProfile, 
         return Ok(vm.clone());
     }
     vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+    if vm.os93_setup.is_some() {
+        vm.os93_setup = Some(Os93Setup::Checking);
+    }
     vm.newworld_boot_detail = None;
     vm.last_modified = Some(now_timestamp());
     let updated = vm.clone();
@@ -3945,6 +3978,7 @@ fn clone_bundle_profile(
         exchange_disk_kind: source.exchange_disk_kind,
         exchange_disk_import: source.exchange_disk_import,
         newworld_boot_role: source.newworld_boot_role,
+        os93_setup: None,
         newworld_boot_detail: source.newworld_boot_detail,
         system_disk_import: source.system_disk_import,
         system_disk_format: source.system_disk_format,
@@ -4176,7 +4210,7 @@ pub(crate) fn copy_dir_recursive_inner(    src: &std::path::Path,
     Ok(())
 }
 
-pub(crate) fn owned_newworld_disk(profile: &VmProfile) -> Result<PathBuf, String> {
+pub fn owned_newworld_disk(profile: &VmProfile) -> Result<PathBuf, String> {
     if !profile.has_persistent_newworld_disk() {
         return Err(
             "Automatic recovery is available only for a Mac-owned NewWorld system disk".to_string(),

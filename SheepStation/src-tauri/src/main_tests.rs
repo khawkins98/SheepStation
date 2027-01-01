@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn os93_startup_policy_only_reaches_the_intended_child_session() {
+    let key = "NS_OS93_STARTUP";
+    for mode in [Some("installer"), Some("installed"), None] {
+        let mut cmd = std::process::Command::new("SheepShaver");
+        cmd.env(key, "ambient");
+        let vars = mode.map(|value| HashMap::from([(key.to_owned(), value.to_owned())]));
+        set_child_session_env(&mut cmd, vars.as_ref());
+        assert_eq!(
+            cmd.get_envs().find(|(k, _)| *k == key).unwrap().1,
+            mode.map(std::ffi::OsStr::new)
+        );
+    }
+}
+
+#[test]
 fn cold_boot_and_pending_restore_cannot_consume_suspension() {
     for restoring in [false, true] {
         let mut status = rpc_client::SnapshotStatusReply {
@@ -3048,6 +3063,7 @@ fn update_vm_setting_acquires_storage_lock_for_host_3d_and_auto_confirm_repair_i
             managed_by_sheep: false,
             rom_selection: None,
             _companion: None,
+            os93_companion: None,
             unclassic_disk_attached: false,
             guest_services: None,
             _storage_lock: lease,
@@ -5347,6 +5363,7 @@ fn request_guest_restart_and_refresh_running_vms_handle_unsupported_and_exit70_i
             managed_by_sheep,
             rom_selection: None,
             _companion: None,
+            os93_companion: None,
             unclassic_disk_attached: false,
             guest_services: None,
             _storage_lock: lease,
@@ -6175,6 +6192,7 @@ fn update_vm_setting_validates_and_persists_altivec_for_newworld_and_newclassic_
             managed_by_sheep: false,
             rom_selection: None,
             _companion: None,
+            os93_companion: None,
             unclassic_disk_attached: false,
             guest_services: None,
             _storage_lock: lease,
@@ -7467,6 +7485,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -7935,6 +7954,7 @@ mod tests {
                     managed_by_sheep: true,
                     rom_selection: None,
                     _companion: Some(unclassic_mac::Session::test_stub()),
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -8271,6 +8291,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -8403,6 +8424,7 @@ mod tests {
                             managed_by_sheep: false,
                             rom_selection: None,
                             _companion: None,
+                            os93_companion: None,
                             unclassic_disk_attached: false,
                             guest_services: None,
                             _storage_lock: lease,
@@ -8549,6 +8571,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -8717,6 +8740,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -8850,6 +8874,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -8979,6 +9004,7 @@ mod tests {
                 managed_by_sheep: false,
                 rom_selection: None,
                 _companion: None,
+                os93_companion: None,
                 unclassic_disk_attached: false,
                 guest_services: None,
                 _storage_lock: lease,
@@ -9088,6 +9114,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease_a,
@@ -9144,6 +9171,7 @@ mod tests {
                             managed_by_sheep: false,
                             rom_selection: None,
                             _companion: None,
+                            os93_companion: None,
                             unclassic_disk_attached: false,
                             guest_services: None,
                             _storage_lock: lease_b,
@@ -9258,6 +9286,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -9365,6 +9394,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -9490,6 +9520,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -10434,6 +10465,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    os93_companion: None,
                     unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
@@ -11322,6 +11354,7 @@ fn update_vm_setting_machine_capability_idle_guards_and_status_running_as() {
                 managed_by_sheep: false,
                 rom_selection: None,
                 _companion: None,
+                os93_companion: None,
                 unclassic_disk_attached: false,
                 guest_services: None,
                 _storage_lock: lease,

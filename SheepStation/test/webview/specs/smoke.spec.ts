@@ -876,6 +876,9 @@ describe("SheepStation packaged WebView", () => {
     await expect($('button[data-action="experience-tier"][data-tier="os93"]')).toHaveAttribute("aria-checked", "true");
     await expect($('button[data-action="experience-tier"][data-tier="faithful922"]')).toHaveAttribute("aria-checked", "false");
     await expect($('button[data-action="experience-tier"][data-tier="legacy"]')).toHaveAttribute("aria-checked", "false");
+    // This lane checks the Apple-only 9.2.2 install and legacy completion controls.
+    // Companion setup has its own acceptance lane; Faithful also permits the PRAM-off arm.
+    if (guest.release === "922") await freshClick('button[data-action="experience-tier"][data-tier="faithful922"]');
     // The explicit click still exercises the user's selection path; on an already-selected,
     // ready card it is a no-op, so Next stays enabled.
     await freshClick('button[data-action="target-disk-mode"][data-mode="create"]');
@@ -896,12 +899,12 @@ describe("SheepStation packaged WebView", () => {
     await nativePicker.mockResolvedValue(iso);
     await freshClick('button[data-action="pick-disk"]');
     await browser.waitUntil(async () => {
-      const classes = (await freshAttr(".setup-callout", "class")) ?? "";
+      const classes = (await freshAttr("[data-wizard-media-verdict]", "class")) ?? "";
       return classes.includes("success") || classes.includes("error");
     }, { timeout: 30_000, timeoutMsg: "media preflight produced no terminal verdict" });
     // The verdict re-renders the step, so read the callout fresh rather than through a handle.
-    if (!((await freshAttr(".setup-callout", "class")) ?? "").includes("success")) {
-      throw new Error(`real media preflight rejected the picker result: ${await freshText(".setup-callout")}`);
+    if (!((await freshAttr("[data-wizard-media-verdict]", "class")) ?? "").includes("success")) {
+      throw new Error(`real media preflight rejected the picker result: ${await freshText("[data-wizard-media-verdict]")}`);
     }
     // A manual choice has precedence even when the media itself contains a
     // valid ROM. An ISO is deliberately an invalid override: refuse it instead
@@ -909,15 +912,15 @@ describe("SheepStation packaged WebView", () => {
     await freshClick(".wizard-section details > summary");
     await nativePicker.mockResolvedValue(iso);
     await freshClick("[data-action='pick-rom-override']");
-    await browser.waitUntil(async () => ((await freshAttr(".setup-callout", "class")) ?? "").includes("error"),
+    await browser.waitUntil(async () => ((await freshAttr("[data-wizard-media-verdict]", "class")) ?? "").includes("error"),
       { timeout: 30_000, timeoutMsg: "invalid manual ROM was not refused" });
     await waitForFreshDisabled("[data-action='wizard-next']", { what: "wizard Next (invalid manual ROM)" });
     await freshClick(".wizard-section details > summary");
     await freshClick("[data-action='clear-rom-override']");
-    await browser.waitUntil(async () => ((await freshAttr(".setup-callout", "class")) ?? "").includes("success"),
+    await browser.waitUntil(async () => ((await freshAttr("[data-wizard-media-verdict]", "class")) ?? "").includes("success"),
       { timeout: 30_000, timeoutMsg: "returning to automatic ROM selection did not revalidate media" });
     await waitForFreshEnabled('button[data-action="wizard-next"]');
-    await expect($(".setup-callout.success")).toBeDisplayed();
+    await expect($("[data-wizard-media-verdict].success")).toBeDisplayed();
     const systemDiskGiB = await nativeSystemDiskGiB();
     await expect($(".install-target-picker")).toHaveText(
       expect.stringContaining(`New ${systemDiskGiB} GiB standalone disk`),

@@ -10,6 +10,7 @@ import ns_hfs_disk_receipt as hfs
 
 OS_PACKAGE = "org.sheepstation.os"
 APP_PACKAGE = "org.sheepstation.sheepbatchimage"
+INSTALL_RECORD = "/System Folder/Preferences/SheepStation 9.3 Install"
 
 
 def _file(entries: dict, path: str) -> dict:
@@ -97,10 +98,22 @@ def verify_install(disk: Path, catalog: Path, *, include_app: bool = True) -> di
                     raise ValueError(f"duplicate install path {path!r}")
                 seen.add(path)
                 packages[package_id].append(_verify_payload(volume, _file(entries, path), payload))
+        # The companion writes this only after the selected payloads finish.
+        # Bind it to this verification's selection; a record alone cannot prove
+        # the payloads are complete, so they must also pass the checks above.
+        record_data = b"SS93-v1 app=1" if include_app else b"SS93-v1 app=0"
+        install_record = _verify_payload(volume, _file(entries, INSTALL_RECORD), {
+            "finder_metadata": {"file_type": "TEXT", "creator": "SS93"},
+            "data_fork_bytes": len(record_data),
+            "data_fork_sha256": hashlib.sha256(record_data).hexdigest(),
+            "resource_fork_bytes": 0,
+            "resource_fork_sha256": hashlib.sha256(b"").hexdigest(),
+        })
         return {
             "catalog_sha256": hashlib.sha256(raw).hexdigest(),
             "partition": part["index"],
             "clean_unmount": True,
             "system_files": system_files,
             "packages": packages,
+            "install_record": install_record,
         }

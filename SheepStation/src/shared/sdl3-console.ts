@@ -1,3 +1,4 @@
+import { installedOsLabel } from "./os93-setup.ts";
 import type { StoredConsoleWindowState } from "./console-window-state.ts";
 import { formatConsoleWindowTitle } from "./front-app.ts";
 import type { McpControlStatus, VmProfile } from "./ipc-types.ts";
@@ -197,8 +198,10 @@ export function formatSdl3WindowTitle(
   frontApp: string | null | undefined,
   running: boolean,
   mcpControl?: Pick<McpControlStatus, "active" | "clientName" | "pausedByUser"> | null,
+  installedStatus?: { currentOsVersion: string; alreadyUpgraded: boolean },
 ): string {
-  const base = vm.os_version ? `${vm.os_version} — ${vm.name}` : vm.name;
+  const version = installedOsLabel(vm, installedStatus);
+  const base = version ? `${version} — ${vm.name}` : vm.name;
   const titled = formatConsoleWindowTitle(base, frontApp, running);
   if (!running || !mcpControl || !(mcpControl.active || mcpControl.pausedByUser)) return titled;
   const tag = mcpControl.pausedByUser

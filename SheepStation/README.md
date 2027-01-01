@@ -95,6 +95,49 @@ verifies (SHA-256), or removes the optional Debian 13 ARM64 Linux runtime bundle
 
 ## Create your first VM
 
+### OS 9.3 setup in development for Beta 2
+
+The in-tree setup flow for [#409](https://github.com/khawkins98/SheepStation/issues/409)
+targets a future Beta 2 release. The guest payload is still named **OS 9.3 Beta 1**.
+The downloadable **v1.0.0-rc.5** uses the earlier Library upgrade wizard after a
+successful 9.2.2 hard-disk boot and shutdown. It does not include this two-disc setup flow.
+
+Choose **SheepStation OS 9.3 (Enhanced)** in **New Mac…** and supply your universal
+Mac OS 9.2.2 installer image. You can create a new disk or import an existing system disk.
+Import creates a managed copy and leaves the source untouched. To update an existing Mac
+in place, shut down an eligible **Enhanced** Mac with its own Mac OS 9.2.2 disk and choose
+**Choose CD & Set Up…** in the Library. Both routes require the universal Apple CD.
+Use a clean Mac OS Extended (HFS+) target. Shared Folders and Work Disks stay disconnected
+during setup and keep their saved settings for normal boots.
+
+Keep **256 MB** memory, the automatic **v02.28 ROM**, **Remember PRAM settings** on,
+and **Apple OpenGL** during setup. Before changing an existing disk, back it up yourself
+if you want to return to 9.2.2. This is a one-way install with no uninstall option.
+The confirmation names the target Mac and lets you cancel before changes. To return to
+9.2.2 later, restore your own backup. Setup does not make an automatic restore point.
+
+1. Start from the universal Apple CD. The read-only **SheepStation 9.3** companion
+   appears alongside it. The CD supplies the running System Folder while the hard disk is updated.
+2. For a fresh disk, run **Mac OS Install** and choose **Quit** when it finishes.
+   For an existing 9.2.2 disk, skip Apple's installer.
+3. Open **Install SheepStation OS 9.3** on the companion. Confirm the hard disk and options,
+   then choose **Install** and **Restart**. Keep both discs attached through Restart.
+4. After Finder is confirmed on the hard disk, SheepStation automatically detaches the companion.
+   Eject the Apple CD through Finder. Apple's Setup Assistant can still appear on a new Mac.
+5. Shut down normally. The Library verifies the installed additions before showing OS 9.3.
+   Mac OS itself continues to report its 9.2.2 base version. An incomplete install is not success.
+
+After an early restart or interrupted setup, shut down the Mac and use the Library's
+**Continue Setup** or **Retry with CD…** action with the same universal CD. During CD setup,
+both discs are reattached. If the companion reports a conflict, preserve your files and resolve
+it before retrying. Keep your backup until installation has been verified.
+
+**Guest Tools** remain a separate optional installation. Choose **Classic Mac OS 9.2.2
+(Faithful)** to opt out of OS 9.3 prompts, companion media and upgrade writes.
+The [guest installer notes](../docs/dev/OS93-GUEST-INSTALLER.md) retain the earlier proof
+of concept and its measured limits. The steps below describe the earlier 9.2.2 setup path
+used by the downloadable RC5 and the Faithful option.
+
 SheepStation targets **Mac OS 9.2.2**. Choose **New Mac…**; **Select a Setup Method** defaults
 to **Mac OS 9.2.2 (recommended)** with **Install Mac OS onto a new Mac** and **Use an existing Mac
 OS system disk**. Older releases live in the collapsed **Advanced: older Mac OS releases (less

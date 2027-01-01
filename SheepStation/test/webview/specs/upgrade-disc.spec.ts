@@ -3,8 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   freshClick,
-  freshEnabled,
-  freshSelected,
   freshText,
   waitForFreshDisplayed,
   waitForFreshEnabled,
@@ -13,7 +11,7 @@ import {
 const PHASE = "upgrade-disc";
 const VM_ID = "upgrade-mac.sheepvm";
 
-describe("SheepStation OS 9.3 Beta 1 Upgrade Disc Wizard", () => {
+describe("SheepStation OS 9.3 setup and installed packages", () => {
   const phase = process.env.NS_SILICONSHEEP_UI_TEST_PHASE ?? "create";
   const run = phase === PHASE ? it : it.skip;
 
@@ -51,7 +49,7 @@ describe("SheepStation OS 9.3 Beta 1 Upgrade Disc Wizard", () => {
     });
   });
 
-  run("walks the 5-step Upgrade Wizard, verifies OS 9.3 badge, refuses downgrade, and removes SheepBatchImage", async () => {
+  run("cancels CD setup before writes, then verifies synthetic receipts, downgrade refusal and package removal", async () => {
     const screenshotDir = process.env.NS_UPGRADE_SCREENSHOT_DIR
       || path.join(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!, "..", "installer-ui-screenshots");
     fs.mkdirSync(screenshotDir, { recursive: true });
@@ -62,88 +60,47 @@ describe("SheepStation OS 9.3 Beta 1 Upgrade Disc Wizard", () => {
     };
 
     await freshClick(`.vm-row[data-id="${VM_ID}"]`, { what: "synthetic 9.2.2 Mac row" });
-    await waitForFreshEnabled('[data-action="install-os93-upgrade"]', {
+    await waitForFreshEnabled('[data-action="begin-os93-setup"]', {
       timeout: 15_000,
-      timeoutMsg: "Install OS 9.3 Beta 1 Upgrade button never appeared for eligible 9.2.2 Mac",
+      timeoutMsg: "Choose CD & Set Up never appeared for the eligible Enhanced Mac",
     });
-    await freshClick('[data-action="install-os93-upgrade"]', {
-      what: "Install OS 9.3 Beta 1 Upgrade button",
+    const picker = await browser.tauri.mock("plugin:dialog|open");
+    await picker.mockResolvedValue(null);
+    await freshClick('[data-action="begin-os93-setup"]', { what: "Choose CD & Set Up" });
+    expect(await $("#begin-os93-confirm").isExisting()).toBe(false);
+    // No Apple media is needed to test cancellation: this path must never be opened.
+    await picker.mockResolvedValue("/not-opened/universal-922.iso");
+    await freshClick('[data-action="begin-os93-setup"]', { what: "Choose CD & Set Up" });
+    await waitForFreshDisplayed("#begin-os93-confirm", {
+      timeout: 5_000, timeoutMsg: "CD setup confirmation never opened",
     });
+    const plan = await freshText("#begin-os93-confirm");
+    for (const text of ["Beta 1 Test Mac", "no uninstall", "backup", "skip Apple's installer", "Restart", "Eject the Apple CD in Finder"]) expect(plan).toContain(text);
+    await shoot("01-cd-setup-confirm.png");
+    await freshClick('#begin-os93-confirm [data-modal="cancel"]', { what: "Cancel before changes" });
+    await browser.waitUntil(async () => !(await $("#begin-os93-confirm").isExisting()), {
+      timeout: 5_000, timeoutMsg: "CD setup confirmation did not close",
+    });
+    await picker.mockRestore();
+    const setup = await browser.execute(async (vmId) => {
+      const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: object) => Promise<unknown> } }).__TAURI_INTERNALS__;
+      const profiles = await api.invoke("list_vms", {}) as { id: string; os93_setup?: string | null }[];
+      return profiles.find((vm) => vm.id === vmId)?.os93_setup ?? null;
+    }, VM_ID);
+    expect(setup).toBeNull();
 
-    // Step 1: Welcome
-    await waitForFreshDisplayed('#install-os93-upgrade-modal [data-upgrade-step="welcome"]', {
-      timeout: 10_000,
-      timeoutMsg: "Upgrade Wizard Step 1 (Welcome) did not open",
-    });
-    const welcomeText = await freshText('#install-os93-upgrade-modal [data-upgrade-step="welcome"]');
-    expect(welcomeText).toContain("SheepStation OS 9.3 Beta 1");
-    expect(welcomeText).toContain("Release-pinned SHA-256 verification");
-    await shoot("01-welcome.png");
-
-    // Step 2: Read Me
-    await freshClick('#install-os93-upgrade-modal [data-modal="upgrade-next"]', {
-      what: "Welcome Continue button",
-    });
-    await waitForFreshDisplayed('#install-os93-upgrade-modal [data-upgrade-step="readme"]', {
-      timeout: 10_000,
-      timeoutMsg: "Upgrade Wizard Step 2 (Read Me) did not appear",
-    });
-    const readmeText = await freshText("#install-os93-upgrade-modal .upgrade-wizard__readme");
-    expect(readmeText).toContain("SheepStation OS 9.3 Beta 1 Upgrade Disc");
-    await shoot("02-readme.png");
-
-    // Step 3: Custom Select Packages
-    await freshClick('#install-os93-upgrade-modal [data-modal="upgrade-next"]', {
-      what: "Read Me Continue button",
-    });
-    await waitForFreshDisplayed('#install-os93-upgrade-modal [data-upgrade-step="select"]', {
-      timeout: 10_000,
-      timeoutMsg: "Upgrade Wizard Step 3 (Custom Select Packages) did not appear",
-    });
-    const osCoreSelector = '#install-os93-upgrade-modal input[data-upgrade-package="org.sheepstation.os"]';
-    const batchSelector = '#install-os93-upgrade-modal input[data-upgrade-package="org.sheepstation.sheepbatchimage"]';
-    const guestToolsSelector = "#install-os93-upgrade-modal #upgrade-stage-guest-tools";
-
-    expect(await freshSelected(osCoreSelector)).toBe(true);
-    expect(await freshEnabled(osCoreSelector)).toBe(false);
-    expect(await freshSelected(batchSelector)).toBe(true);
-    expect(await freshEnabled(batchSelector)).toBe(true);
-    expect(await freshSelected(guestToolsSelector)).toBe(false);
-    const selectText = await freshText('#install-os93-upgrade-modal [data-upgrade-step="select"]');
-    expect(selectText).toContain("Hosted OpenGL Preview, SheepStation Agent, MCP automation, Hybrid, and WebView remain off by default.");
-    await waitForFreshEnabled('#install-os93-upgrade-modal [data-modal="upgrade-install"]', {
-      timeout: 30_000,
-      timeoutMsg: "Install stayed disabled after the check of the Mac's disk",
-    });
-    // The package list is taller than the dialog, so the buttons must stay put while it scrolls.
-    const installPastDialog = await browser.execute(() => {
-      const dialog = document.querySelector("#install-os93-upgrade-modal .modal-panel")!;
-      const install = dialog.querySelector('[data-modal="upgrade-install"]')!;
-      return Math.round(install.getBoundingClientRect().bottom - dialog.getBoundingClientRect().bottom);
-    });
-    expect(installPastDialog).toBeLessThan(0);
-    await shoot("03-custom-select.png");
-
-    // Step 4 -> Step 5: Install -> Done
-    await freshClick('#install-os93-upgrade-modal [data-modal="upgrade-install"]', {
-      what: "Upgrade Install button",
-    });
-    await waitForFreshDisplayed('#install-os93-upgrade-modal [data-upgrade-step="done"]', {
-      timeout: 30_000,
-      timeoutMsg: "Upgrade Wizard Step 5 (Done) did not appear after installation",
-    });
-    const doneText = await freshText('#install-os93-upgrade-modal [data-upgrade-step="done"]');
-    expect(doneText).toContain("OS 9.3 Core");
-    expect(doneText).toContain("SheepBatchImage");
-    await shoot("04-progress-done.png");
-
-    await freshClick('#install-os93-upgrade-modal [data-modal="upgrade-done"]', {
-      what: "Upgrade Done button",
-    });
-    await browser.waitUntil(async () => !(await $("#install-os93-upgrade-modal").isExisting()), {
-      timeout: 10_000,
-      timeoutMsg: "Upgrade Wizard modal did not close after Done",
-    });
+    // Keep coverage of the available offline backend on synthetic HFS+ media. This is
+    // receipt/package-management evidence, not a guest installer acceptance result.
+    // The retired five-step host wizard remains covered by its focused unit tests.
+    await browser.execute(async (vmId) => {
+      const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: object) => Promise<unknown> } }).__TAURI_INTERNALS__;
+      await api.invoke("install_bundled_os93_upgrade", {
+        id: vmId, selectedPackageIds: ["org.sheepstation.os", "org.sheepstation.sheepbatchimage"], stageGuestTools: false,
+      });
+    }, VM_ID);
+    await browser.refresh();
+    await waitForFreshDisplayed(`.vm-row[data-id="${VM_ID}"]`, { timeout: 15_000, timeoutMsg: "Synthetic Mac did not reload" });
+    await freshClick(`.vm-row[data-id="${VM_ID}"]`, { what: "installed synthetic Mac row" });
 
     // Verify OS 9.3 Beta 1 badge appears and Upgrade Wizard is no longer offered
     await waitForFreshDisplayed(`.vm-row[data-id="${VM_ID}"] .vm-row__badge--os93`, {
@@ -152,7 +109,7 @@ describe("SheepStation OS 9.3 Beta 1 Upgrade Disc Wizard", () => {
     });
     const badgeText = await freshText(`.vm-row[data-id="${VM_ID}"] .vm-row__badge--os93`);
     expect(badgeText).toBe("OS 9.3 Beta 1");
-    expect(await $('[data-action="install-os93-upgrade"]').isExisting()).toBe(false);
+    expect(await $('[data-action="begin-os93-setup"]').isExisting()).toBe(false);
     await waitForFreshDisplayed("[data-os93-downgrade-note]", {
       timeout: 10_000,
       timeoutMsg: "OS 9.3 downgrade disabled notice never appeared",

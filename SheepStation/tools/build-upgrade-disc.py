@@ -836,7 +836,11 @@ def build_notice_text() -> str:
         "   - Licensed under GNU General Public License, version 2 or later (GPL-2.0-or-later).",
         "   - Embeds the #![no_std] Rust staticlib sheep-batch-filter (GPL-2.0-or-later).",
         "",
-        "Retro68 toolchain runtime libraries linked into SheepBatchImage",
+        "3. Install SheepStation OS 9.3 companion (APPL/SS93)",
+        "   - SheepStation source: SheepShaver/tools/os93-installer (GPL-2.0-or-later).",
+        "   - Built with pinned ghcr.io/autc04/retro68; see os93-installer/build.sh.",
+        "",
+        "Retro68 toolchain runtime libraries linked into SheepBatchImage and the installer",
         "---------------------------------------------------------------",
         "- Retro68 libretrocrt (https://github.com/autc04/Retro68): GNU GPL version 3 or later",
         "  with the GCC Runtime Library Exception, version 3.1.",
@@ -1027,9 +1031,11 @@ def build_upgrade_disc_bundle(
                 f"missing required hfsutils binary {tool!r}; run `brew install hfsutils`"
             )
 
-    installer = guest_installer_forks(guest_installer) if guest_installer else None
-    if installer and out_dir.resolve() == DEFAULT_OUT_DIR.resolve():
-        raise UpgradeDiscBuildError("use a separate --out directory for the experimental installer")
+    if guest_installer is None:
+        build_dir = out_dir.resolve() / "guest-installer-build"
+        subprocess.run([str(SHAVER_TOOLS / "os93-installer" / "build.sh"), str(build_dir)], check=True)
+        guest_installer = build_dir / "InstallOS93.bin"
+    installer = guest_installer_forks(guest_installer)
     guest_tools_hook = load_guest_tools_hook()
     sbi_source, batch_df, batch_rf = resolve_sheepbatchimage_bin(
         sheepbatchimage_bin,
@@ -1304,7 +1310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Path to pinned SheepBatchImage.bin MacBinary II file",
     )
     parser.add_argument("--guest-installer", type=Path,
-                        help="Include experimental InstallOS93.bin on a separate test disc")
+                        help="Use an explicitly built InstallOS93.bin (otherwise build with pinned Retro68)")
     args = parser.parse_args(argv)
     try:
         info = build_upgrade_disc_bundle(

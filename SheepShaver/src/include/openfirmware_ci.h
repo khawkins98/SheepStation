@@ -196,9 +196,14 @@ typedef struct of_ata_bus_topology {
  * `/pci/mac-io/ata-3/<ata-disk|atapi-disk>@<unit>:<part>`.  Returns true iff
  * `/chosen/bootpath` was updated from NVRAM; returns false (leaving the static
  * bootpath untouched) on absent, malformed, non-ata-3, or absent-unit inputs.
+ * NS_OS93_STARTUP=installer retains the launcher path for cold saved disk
+ * selections, but honors them when guest_restart is true. installed refuses
+ * stale kindless @1:6 after setup unit reordering. Both preserve CD @1:8.
+ * Unset/unknown values retain normal behavior. Never modifies NVRAM bytes.
  * Does NOT establish that the target partition holds a valid System Folder. */
 bool of_ci_apply_nvram_boot_device(of_ci_context *ctx,
-                                   const of_ata_bus_topology *topology);
+                                   const of_ata_bus_topology *topology,
+                                   bool guest_restart = false);
 
 /* Optional host-side guest-RAM bounds [host_base, host_base + size) for the
  * legacy OF-CI dispatcher (#2932). When configured (non-NULL and size > 0),

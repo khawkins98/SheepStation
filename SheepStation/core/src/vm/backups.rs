@@ -359,6 +359,7 @@ pub(super) fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<Str
     vms[index].installed_partition = record.installed_partition;
     vms[index].active_boot_partition = record.active_boot_partition;
     vms[index].newworld_boot_role = record.newworld_boot_role.clone();
+    vms[index].os93_setup = None;
     vms[index].newworld_boot_detail = None;
     // Older backups default to the Apple path. A disk-only restore cannot opt
     // the user in, and an installer cannot own the hosted bridge.

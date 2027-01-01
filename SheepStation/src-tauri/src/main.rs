@@ -119,6 +119,7 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::lifecycle::get_quit_blocking_vm_ids,
             commands::lifecycle::confirm_app_quit,
             commands::volumes::disk_size_gb,
+            commands::os93::begin_os93_setup,
             commands::lifecycle::create_vm,
             commands::lifecycle::delete_vm,
             commands::lifecycle::duplicate_vm,

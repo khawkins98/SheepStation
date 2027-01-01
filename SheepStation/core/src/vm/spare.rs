@@ -1119,6 +1119,7 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
             .map(|path| path.replace(&source_dir_str, &dest_dir_str)),
         exchange_disk_kind: source.exchange_disk_kind,
         exchange_disk_import: source.exchange_disk_import,
+        os93_setup: None,
         newworld_boot_role: source.newworld_boot_role,
         newworld_boot_detail: source.newworld_boot_detail,
         system_disk_import: source.system_disk_import,

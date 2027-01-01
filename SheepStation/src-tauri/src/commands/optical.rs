@@ -206,6 +206,9 @@ pub(crate) fn insert_runtime_optical_impl(
     if let Some(reason) = profile.optical_device_topology_reason() {
         return Err(reason);
     }
+    if profile.os93_setup == Some(vm::Os93Setup::Checking) {
+        return Err("Eject the 9.2.2 CD in Finder, then shut down before inserting another disc.".into());
+    }
     if !profile.is_installed_newworld() {
         return Err(
             "Insert Disc is available after the managed NewWorld system has been verified"
@@ -514,6 +517,7 @@ pub(crate) fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u6
         && expected != 0
         && profile.is_native_separate_newworld()
         && profile.is_installed_newworld()
+        && profile.os93_setup.is_none()
         && profile.system_disk_import.is_none()
         && !profile.guest_tools_prompt_dismissed
         && profile.guest_tools_seen.is_none()
@@ -906,6 +910,11 @@ pub(crate) fn eject_runtime_optical_for_state(
         state,
         id,
         |current| {
+            // Finder ejects the Apple installer on unit 0 after Restart.
+            // That event must never clear the saved disc for normal boots.
+            if current.os93_companion.is_some() {
+                return Err("Eject the Mac OS 9.2.2 CD in Finder after Restart.".into());
+            }
             if expected_path.is_some()
                 && Some(current.run_id.load(Ordering::Acquire)) != expected_run_id
             {

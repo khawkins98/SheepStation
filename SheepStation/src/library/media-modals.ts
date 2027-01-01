@@ -1,3 +1,4 @@
+import { usesOs93SetupCd } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { openDialog } from "../native-dialog.ts";
@@ -509,6 +510,7 @@ export function maybePromptGuestTools(vmId: string): void {
 }
 
 export async function showGuestToolsPrompt(vm: VmProfile): Promise<void> {
+  if (vm.os93_setup) return;
   store.guestToolsPromptOpen = true;
   const promptState: { checkbox: HTMLInputElement | null } = { checkbox: null };
   try {
@@ -704,6 +706,10 @@ export async function stageAndInsert(
     onFailure?: (headline: string, detail?: string) => void;
   },
 ): Promise<void> {
+  if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) {
+    showToast("OS 9.3 setup owns this CD drive. Eject the Apple CD in Finder if present.", "info");
+    return;
+  }
   const run = async () => {
     try {
       const requestedVolumeName = opts?.title ? volumeNameFor(opts.title) : undefined;

@@ -3753,3 +3753,11 @@ body .vm-row__badge--os93,
 .upgrade-wizard__spacer {
   flex: 1 1 auto;
 }
+
+/* Shared setup sequence stays legible in both the assistant and Library. */
+.os93-setup-steps {
+  margin: 12px 0;
+  padding-inline-start: 24px;
+  line-height: 1.5;
+}
+.os93-setup-steps li + li { margin-top: 8px; }

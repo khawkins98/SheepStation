@@ -11,6 +11,21 @@ from sse2e import os93_guest_receipt as receipt
 import test_ns_hfs_disk_receipt as fixture
 
 
+def install_record(image, *, data=b"SS93-v1 app=1", resource=b"", creator=b"SS93",
+                   file_type=b"TEXT", parent=11, name="SheepStation 9.3 Install"):
+    record = bytearray(fixture.catalog_record(
+        cnid=200, name_text=name, parent=parent, extent_start=40, size=len(data),
+        resource_size=len(resource), resource_total=1 if resource else 0,
+        resource_start=41 if resource else 0))
+    at = len(record) - 248 + 48
+    record[at:at + 8] = file_type + creator
+    offset = (fixture.BASE + 13) * fixture.BS
+    image[offset:offset + fixture.BS] = fixture.node(-1, [record], blink=7)
+    for block, body in ((40, data), (41, resource)):
+        offset = (fixture.BASE + block) * fixture.BS
+        image[offset:offset + len(body)] = body
+
+
 @pytest.fixture
 def target(monkeypatch, tmp_path):
     image = fixture.image()
@@ -18,16 +33,17 @@ def target(monkeypatch, tmp_path):
     bs, base = fixture.BS, fixture.BASE
     vh = (base + 2) * bs
     struct.pack_into(">I", image, vh + 4, 0x100)
-    fixture.fork(image, vh + 272, 8 * bs, 8, 5, 8)
+    fixture.fork(image, vh + 272, 9 * bs, 9, 5, 9)
 
     def put(block, data):
         offset = (base + block) * bs
         image[offset:offset + len(data)] = data
 
-    put(5, fixture.header_node(first_leaf=2, last_leaf=7, total_nodes=8, root=1))
+    put(5, fixture.header_node(first_leaf=2, last_leaf=8, total_nodes=9, root=1))
     put(6, fixture.node(0, [b"index"]))
     put(7, fixture.node(-1, [fixture.catalog_folder_record(2, 1, "Disk"),
-                             fixture.catalog_folder_record(10, 2, "System Folder")], flink=3))
+                             fixture.catalog_folder_record(10, 2, "System Folder"),
+                             fixture.catalog_folder_record(11, 10, "Preferences")], flink=3))
     for n, name in enumerate(("System", "Finder", "Mac OS ROM", "StartupScreen", "App")):
         record = bytearray(fixture.catalog_record(
             cnid=100 + n, name_text=name, parent=10, extent_start=20 + n,
@@ -35,9 +51,11 @@ def target(monkeypatch, tmp_path):
         ))
         at = len(record) - 248 + 48
         record[at:at + 10] = b"TEXTttxt\x01\x00"  # Finder has already set a flag.
-        put(8 + n, fixture.node(-1, [record], flink=4 + n if n < 4 else 0, blink=2 + n))
+        put(8 + n, fixture.node(-1, [record], flink=4 + n, blink=2 + n))
         put(20 + n, b"d")
         put(30 + n, b"rs")
+
+    install_record(image)
 
     class Reader(receipt.hfs.Reader):
         def __init__(self, path):
@@ -69,6 +87,7 @@ def test_selected_packages_and_clean_unmount(target):
     packages.pop()
     with pytest.raises(ValueError, match="sheepbatchimage"):
         verify()
+    install_record(image, data=b"SS93-v1 app=0")
     assert list(verify(include_app=False)["packages"]) == [receipt.OS_PACKAGE]
     image[(fixture.BASE + 2) * fixture.BS + 6] = 0
     with pytest.raises(ValueError, match="cleanly unmounted"):
@@ -89,3 +108,40 @@ def test_wrong_file_rejected(target, field, replacement, error):
     packages[0]["payloads"][0][field] = replacement
     with pytest.raises(ValueError, match=error):
         verify()
+
+
+@pytest.mark.parametrize('include_app', [True, False])
+def test_exact_install_record(target, include_app):
+    verify, _, image = target
+    data = b'SS93-v1 app=1' if include_app else b'SS93-v1 app=0'
+    install_record(image, data=data)
+    record = verify(include_app=include_app)['install_record']
+    assert record['install_path'] == receipt.INSTALL_RECORD
+    assert record['file_type'] == 'TEXT'
+    assert record['creator'] == 'SS93'
+    assert record['data_fork_sha256'] == hashlib.sha256(data).hexdigest()
+    assert record['resource_fork_bytes'] == 0
+
+
+@pytest.mark.parametrize(('kwargs', 'error'), [
+    ({'data': b'SS93-v1 app=1\n'}, 'data fork length'),
+    ({'data': b'SS93-v2 app=1'}, 'data fork SHA-256'),
+    ({'resource': b'x'}, 'resource fork length'),
+    ({'file_type': b'APPL'}, 'file_type'),
+    ({'creator': b'ttxt'}, 'creator'),
+    ({'parent': 10}, 'missing installed file'),
+    ({'name': 'Other record'}, 'missing installed file'),
+])
+def test_invalid_install_record(target, kwargs, error):
+    verify, _, image = target
+    install_record(image, **kwargs)
+    with pytest.raises(ValueError, match=error):
+        verify()
+
+
+@pytest.mark.parametrize('include_app', [True, False])
+def test_record_selection_discrepancy(target, include_app):
+    verify, _, image = target
+    install_record(image, data=b'SS93-v1 app=0' if include_app else b'SS93-v1 app=1')
+    with pytest.raises(ValueError, match='data fork SHA-256'):
+        verify(include_app=include_app)

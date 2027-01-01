@@ -190,6 +190,7 @@ fn fake_running_vm(child: std::process::Child, lease: StorageLock) -> crate::Run
     crate::RunningVm {
         child,
         _companion: None,
+        os93_companion: None,
         unclassic_disk_attached: false,
         guest_services: None,
         startup_sound: None,

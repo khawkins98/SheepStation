@@ -6877,3 +6877,36 @@ exact `v02.28` / Coherent Memory:
   interpreted vector-leaf loads/stores; emits `[NK-MEMRETRY-Q7] ARMED` / `NOT-ARMED` and exit `DSI`,
   `HANDLER`, `FAULT-PC`, `LANE`, `INTERP-VEC-LEAF`, `PAGES`, and `VERDICT` (`NON-MEASUREMENT` unless both
   `first_level_vec` DSIs and vector-leaf executions are nonzero).
+
+### Explicit OS 9.3 setup startup policy (#409)
+
+`NS_OS93_STARTUP=installer` retains the launcher's CD bootpath on a cold
+launch when NVRAM selects a hard disk. A same-process guest Restart honors
+that selection so the companion can restart onto the installed target.
+During the installer session, Shared Folders stay disconnected to leave
+one writable destination. The next normal launch uses the saved roots.
+`NS_OS93_STARTUP=installed` retains the launcher's system bootpath instead of
+following the stale kindless StartLib `@1:6` selection after unit reordering,
+including when unit 1 contains an optical disc or another hard disk. Both
+modes preserve a legitimate CD choice such as `@1:8`. Unset or unknown values
+leave existing startup behavior unchanged. The policy reads NVRAM without
+changing its bytes and does not establish installation readiness.
+
+The local verification recipe (UNRUN live after this change) is:
+
+```sh
+python3 SheepShaver/e2e/run_os93_guest_install.py \
+  --iso /path/to/universal-922.iso --disc /path/to/companion-bundle \
+  --out /path/to/new-evidence --display sheepstation
+```
+
+Use a new evidence directory for each run. Add `--existing /path/to/stopped.dsk`
+to clone an existing target and skip Apple's installer. Use `--display rage128`
+for the shipping Rage 128 adapter settings; the default keeps the proven
+SheepStation Display lane. The runner sets the startup flags explicitly,
+allows 900 seconds for Apple's copy phase within a 1200-second session, then
+checks guest Restart, an empty-optical cold start, and an occupied-optical cold
+start using the same native NVRAM. Each cold start authenticates Finder and
+launches the installed application. Every lane checks real installed file
+forks after authenticated shutdown before printing PASS. Live guest acceptance
+and final gates remain maintainer work.

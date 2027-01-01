@@ -1,3 +1,4 @@
+import { usesOs93SetupCd } from "../shared/os93-setup.ts";
 import { renderGuestServices } from "./guest-services.ts";
 import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-choice.ts";
 /** Focused editors for the item/value settings list, using the existing save actions. */
@@ -181,16 +182,20 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
     case "storage": return renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "recovery" });
     case "optical": {
       const unclassicHoldsSlot = Boolean(running && context.unclassicDiskAttached);
-      const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+      const opticalBlocked = usesOs93SetupCd(vm) || Boolean(vm.exchange_disk) || unclassicHoldsSlot;
       const installer = startupInstallerPath(vm);
-      const discLabel = vm.runtime_optical_media
+      const discLabel = usesOs93SetupCd(vm)
+        ? (vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)")
+        : vm.runtime_optical_media
         ? context.discLabelFor(vm.runtime_optical_media)
         : installer
           ? `Startup disc · ${context.discLabelFor(installer)}`
           : unclassicHoldsSlot
             ? "In use by UnClassic volume"
             : "No disc inserted";
-      const opticalNote = vm.exchange_disk
+      const opticalNote = usesOs93SetupCd(vm)
+        ? "Eject the Apple CD in Finder if present."
+        : vm.exchange_disk
         ? "Disconnect the removable disk before inserting a disc."
         : unclassicHoldsSlot
           ? refusalText("opticalUnclassicDiskHolds").consequence
@@ -202,10 +207,10 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <div class="hardware-page-actions">
           <button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Insert Disc…</button>
           <button class="btn btn-secondary" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Software Library…</button>
-          <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
+          <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${!usesOs93SetupCd(vm) && vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
         </div>
         <p class="ss-text-muted"${unclassicHoldsSlot && !vm.exchange_disk ? ' role="status" data-unclassic-slot-notice' : ""}>${escapeHtml(opticalNote)}</p>
-        ${vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>To mount the UnClassic volume, eject the disc and start this Mac from SheepStation with the second disk slot free. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
+        ${!usesOs93SetupCd(vm) && vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>To mount the UnClassic volume, eject the disc and start this Mac from SheepStation with the second disk slot free. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
       ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
@@ -297,6 +302,7 @@ export function hardwareSummary(
     case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
     case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
     case "optical": {
+      if (usesOs93SetupCd(vm)) return vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)";
       if (vm.runtime_optical_media) return discLabelFor(vm.runtime_optical_media);
       const installer = startupInstallerPath(vm);
       if (installer) return `Startup disc · ${discLabelFor(installer)}`;

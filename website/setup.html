@@ -102,7 +102,7 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-cd-stack.webp" alt="A stack of CD jewel cases" width="960" height="960" loading="lazy">
 <figcaption>
 <h3>Your Mac OS installer</h3>
-<p>A legally obtained universal Mac OS 9.2.2 installer ISO (extracted from any archive). No separate ROM file needed. Setting up SheepStation OS 9.3? You still use the universal Mac OS 9.2.2 installer first; there is no separate OS 9.3 install disc, and SheepStation applies the built-in OS 9.3 Beta 1 Upgrade in-app after installation. <a href="download.html#installer">Supported discs &amp; where to look →</a></p>
+<p>A legally obtained universal Mac OS 9.2.2 installer ISO (extracted from any archive). No separate ROM file needed. Setting up SheepStation OS 9.3? In the downloadable v1.0.0-rc.5, install Mac OS 9.2.2 first, boot its hard disk to Finder, then shut down and apply the built-in OS 9.3 Beta 1 Upgrade in the Library. <a href="download.html#installer">Supported discs &amp; where to look →</a></p>
 </figcaption>
 </figure>
  <figure>
@@ -120,7 +120,7 @@
  <header>
 <p class="booklet-folio">2 / Make it your Mac</p>
 <h2>How do I set up my Mac?</h2>
-<p>The New Mac assistant keeps every choice in one place.</p>
+<p>The steps here describe downloadable v1.0.0-rc.5. The New Mac assistant keeps every choice in one place.</p>
 </header>
  <div class="booklet-diagram booklet-assistant">
  <figure class="booklet-screen">
@@ -181,6 +181,19 @@
 </figure>
 </div>
  </div>
+</section>
+<section class="booklet-spread" id="beta2-setup">
+<header><h2>OS 9.3 setup in development for Beta 2</h2></header>
+<p>This future setup flow is in development for Beta 2 under <a href="https://github.com/khawkins98/SheepStation/issues/409">#409</a>. It is absent from the downloadable v1.0.0-rc.5. The guest payload still carries the OS 9.3 Beta 1 name.</p>
+<p>Choose <strong>OS 9.3 (Enhanced)</strong> in New Mac with a new disk or an imported copy. Import leaves the source untouched. An existing stopped Enhanced Mac can instead update its owned 9.2.2 disk through <strong>Choose CD &amp; Set Up…</strong> in the Library. All routes need your universal Apple Mac OS 9.2.2 CD. Keep 256 MB memory, the automatic v02.28 ROM, Remember PRAM settings on and Apple OpenGL during setup.</p>
+<p>Back up an existing disk yourself if you want to return to 9.2.2. The confirmation names the target Mac and allows cancellation before changes. This is a one-way install with no uninstall option or automatic restore point. Returning to 9.2.2 requires your backup.</p>
+<ol>
+<li>Start from the Apple CD with the read-only <strong>SheepStation 9.3</strong> companion mounted. On a fresh disk, run Mac OS Install and choose <strong>Quit</strong> when it finishes. On an existing 9.2.2 disk, skip Apple's installer.</li>
+<li>Open <strong>Install SheepStation OS 9.3</strong> on the companion. Confirm the hard disk and options, then choose <strong>Install</strong> and <strong>Restart</strong>. Keep both discs attached through Restart.</li>
+<li>After Finder is confirmed on the hard disk, SheepStation automatically detaches the companion. Eject the Apple CD in Finder. Setup Assistant may still appear on a new Mac.</li>
+<li>Shut down normally so the Library can verify the additions and show OS 9.3. Mac OS itself still reports its 9.2.2 base version.</li>
+</ol>
+<p>After a failure or early restart, shut down and use <strong>Continue Setup</strong> or <strong>Retry with CD…</strong> in the Library with the same universal CD. Preserve your files and resolve any reported conflict before retrying. An incomplete install does not count as success. Guest Tools are separate and optional. Choose <strong>Classic Mac OS 9.2.2 (Faithful)</strong> to opt out of OS 9.3 prompts, companion media and upgrade writes.</p>
 </section>
 <section class="booklet-spread" id="start-exploring">
  <header>

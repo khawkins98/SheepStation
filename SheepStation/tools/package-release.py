@@ -2475,6 +2475,12 @@ def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> l
     if len(root_folders) != 1 or (root_folders[0].fd_flags & 0x0400) == 0:
         problems.append("Upgrade Disc root directory is missing kHasCustomIcon (0x0400)")
 
+    companion = by_path.get(("Install SheepStation OS 9.3",))
+    if (companion is None or companion.ftype != b"APPL" or companion.creator != b"SS93"
+            or companion.fd_flags != 0x0400 or companion.dlen < 12 or companion.rlen == 0
+            or vol.read_fork(companion)[:12] != b"Joy!peffpwpc"):
+        problems.append("Upgrade Disc requires /Install SheepStation OS 9.3 (APPL/SS93 PowerPC)")
+
     icon_rec = by_path.get(("Icon\r",))
     if (
         icon_rec is None
@@ -2706,7 +2712,8 @@ def stage_upgrade_disc(bundle: Path, stage_dir: Path) -> dict[str, Path]:
             "---------------------------------------",
             "upgrade-disc/",
             f"  Provides: Contents/{UPGRADE_DISC_DIR}",
-            "  Bundles SheepStation OS 9.3 StartupScreen, Read Me, and the SheepBatchImage",
+            "  Bundles the Install SheepStation OS 9.3 companion, StartupScreen, Read Me,",
+            "  and the SheepBatchImage",
             "  PowerPC application built from SheepStation-Apps (GPL-2.0-or-later; zero Apple",
             "  binaries are bundled). NOTICE.txt names the SheepStation-Apps commit, the",
             "  #![no_std] sheep-batch-filter staticlib, and the Retro68, libgcc, and newlib",

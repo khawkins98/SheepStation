@@ -247,7 +247,11 @@ pub(crate) fn save_vm_snapshot_impl_with_flags(
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<snapshots::SnapshotSummary, String> {
-    let _profile = vm::get_profile(id)?;
+    let profile = vm::get_profile(id)?;
+    // A snapshot cannot restore a process-private companion from a prior launch.
+    if profile.os93_setup.is_some() {
+        return Err("Shut down normally to finish 9.3 setup before suspending or saving a session.".into());
+    }
     let mac_dir = vm::vm_dir_for(id);
     let root = snapshots::snapshots_root(&mac_dir);
     std::fs::create_dir_all(&root)
@@ -579,6 +583,9 @@ pub(crate) fn preflight_restore_vm_snapshot(
     String,
 > {
     let profile = vm::get_profile(id)?;
+    if profile.os93_setup.is_some() {
+        return Err("Finish 9.3 setup before restoring a saved session.".into());
+    }
     if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
         return Err(reason.into());
     }

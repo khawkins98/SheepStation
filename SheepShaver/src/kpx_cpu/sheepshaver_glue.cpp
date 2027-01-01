@@ -15674,7 +15674,11 @@ void init_emul_ppc(void)
             if (ns_nvram::native_wire_enabled()) {
                 of_ata_bus_topology ata_topo;
                 NSQueryNewWorldAtaBusTopology(&ata_topo);
-                of_ci_apply_nvram_boot_device(g_s2b_ofci_ctx, &ata_topo);
+                // Process lifetime distinguishes a cold launch from the guest's
+                // in-place Restart, whose newly selected target must be honored.
+                static bool firmware_entered = false;
+                of_ci_apply_nvram_boot_device(g_s2b_ofci_ctx, &ata_topo, firmware_entered);
+                firmware_entered = true;
             }
 			ofci_claim_epoch_configure(ns_ofci_claim_read_byte, NULL);
 			ofci_claim_epoch_reset();

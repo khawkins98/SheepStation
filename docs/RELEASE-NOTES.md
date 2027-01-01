@@ -16,6 +16,15 @@ Before replacing the app, shut down your guests, quit SheepStation and back up y
 Keep your existing library in place. If SheepStation reports that storage is busy at startup,
 wait for disk activity to finish and try again. If it persists, use **Help → Create Bug Report**.
 
+## In development for Beta 2
+
+[#409](https://github.com/khawkins98/SheepStation/issues/409) integrates a two-disc OS 9.3
+setup journey in the source tree. It is not part of the downloadable RC5 release described below.
+The guest payload is still named Beta 1. See the
+[setup guide](../SheepStation/README.md#os-93-setup-in-development-for-beta-2) for the universal
+Apple CD requirement, user-managed backups, restart sequence and verification after shutdown.
+No new test results are claimed here.
+
 ## What's new in v1.0.0-rc.5
 
 RC5 is a manual download. In-app update downloads remain disabled for this

@@ -1,3 +1,4 @@
+import { wantsOs93, os93Installer, os93SetupConflict } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -351,6 +352,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       const ram = document.getElementById("ram-select") as HTMLSelectElement | null;
       if (name) wizardState.vmName = name.value.trim();
       if (ram) wizardState.ramMb = Number(ram.value);
+      if (store.wizardStep === 2 && wantsOs93(wizardState) && !os93Installer(wizardState)) return true;
       if (store.wizardStep === 4 && !wizardState.vmName) return true;
       const next = setupStepMove(
         wizardState.machineTarget === "oldworld",
@@ -484,10 +486,11 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
     }
 
     case "pick-cd": {
+      const selection = [wizardState.machineTarget, wizardState.machineCapability, wizardState.osTarget, wizardState.targetDiskMode].join("|");
       const path = await pickFile("Select CD Image", [
         { name: "CD Images", extensions: ["iso", "toast", "cdr", "dmg"] },
       ]);
-      if (path) {
+      if (path && selection === [wizardState.machineTarget, wizardState.machineCapability, wizardState.osTarget, wizardState.targetDiskMode].join("|")) {
         wizardState.cdPath = path;
         store.requestRender();
       }
@@ -536,7 +539,24 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
     case "wizard-create": {
       const startAfterCreate = action === "wizard-create";
       if (store.wizardBusy) return true;
+      if (os93SetupConflict(wizardState)) {
+        store.wizardError = os93SetupConflict(wizardState)!;
+        store.requestRender();
+        return true;
+      }
+      if (wantsOs93(wizardState) && !os93Installer(wizardState)) {
+        store.wizardError = "Choose the universal Mac OS 9.2.2 CD before creating this Mac.";
+        store.requestRender();
+        return true;
+      }
+      const reviewedSelection = JSON.stringify(wizardState);
       if (!await confirmNewWorldImport()) return true;
+      if (reviewedSelection !== JSON.stringify(wizardState)) {
+        store.wizardError = "Setup changed while confirmation was open. Review your disk and CD choices, then try again.";
+        store.requestRender();
+        return true;
+      }
+      if (store.wizardBusy) return true;
       const nameInput = document.getElementById("vm-name") as HTMLInputElement | null;
       const ramSelect = document.getElementById("ram-select") as HTMLSelectElement | null;
       if (nameInput) wizardState.vmName = nameInput.value;
@@ -549,6 +569,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       try {
         const vm = await invokeIpc("create_vm", {
           request: {
+            os93Installer: os93Installer(wizardState),
             name: wizardState.vmName,
             romPath: wizardState.romPath,
             osTarget: wizardState.osTarget,
@@ -558,7 +579,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
             diskMode: wizardState.diskMode,
             diskSizeGb: wizardState.diskSizeGb,
             diskPath: wizardState.diskPath,
-            cdPath: wizardState.cdPath,
+            cdPath: wizardState.machineTarget === "newworld" ? "" : wizardState.cdPath,
             screen: wizardState.screen,
             targetDiskMode: wizardState.targetDiskMode,
             targetDiskSizeGb: wizardState.targetDiskSizeGb,

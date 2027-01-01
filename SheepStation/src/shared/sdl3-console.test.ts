@@ -205,4 +205,18 @@ describe("sdl3 console helpers", () => {
     expect(libraryActionsTs).toContain("store.consoleActivityPollBusy.delete(id)");
     expect(libraryActionsTs).toContain("store.consoleActivityHoldUntil.delete(`${id}:${kind}`)");
   });
+  it("preserves older systems and leaves an undetected Mac unnamed", () => {
+    const vm = { name: "Old Mac", os_version: "Mac OS 8.6" };
+    const status = { currentOsVersion: "8.6", alreadyUpgraded: false };
+    expect(formatSdl3WindowTitle(vm, null, false, null, status)).toContain("Mac OS 8.6");
+    expect(formatSdl3WindowTitle({ name: vm.name }, null, false, null, { ...status, currentOsVersion: "9.2.2" })).toBe(vm.name);
+  });
+
+  it("uses verified versions and rollback results instead of a remembered boot version", () => {
+    const vm = { name: "My Mac", os_version: "Mac OS 9.2.2" };
+    expect(formatSdl3WindowTitle(vm, "Finder", true, null, { currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true })).toContain("SheepStation OS 9.3 Beta 1");
+    expect(formatSdl3WindowTitle({ ...vm, os_version: "SheepStation OS 9.3 Beta 1" }, "Finder", true, null, { currentOsVersion: "9.2.2", alreadyUpgraded: false })).not.toContain("9.3");
+    expect(formatSdl3WindowTitle(vm, "Finder", true, null, { currentOsVersion: "unknown", alreadyUpgraded: false })).toContain("OS version unknown");
+  });
+
 });

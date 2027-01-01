@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Drive the 5-step OS 9.3 Beta 1 Upgrade Disc Installer Wizard against the packaged WKWebView.
+# Exercise CD setup cancellation and synthetic installed-package UI in the packaged WKWebView.
+# No guest installer is run; receipt/removal coverage uses the offline synthetic backend.
 #
 # Kept outside run-all.sh's assets-free phases (same contract as smoke) because building the
 # Upgrade Disc requires the pinned SheepBatchImage.bin binary from SheepStation-Apps.
@@ -109,7 +110,7 @@ export NS_SILICONSHEEP_UI_TEST_ISO="$library"
 export NS_SILICONSHEEP_UI_TEST_PHASE="upgrade-disc"
 export NS_UPGRADE_DISC_BUNDLE="$upgrade_bundle"
 
-echo "=== SheepStation OS 9.3 Beta 1 Upgrade Disc Wizard ==="
+echo "=== SheepStation OS 9.3 setup and installed packages ==="
 (cd "$app_root" && "$host_lease" gui --purpose "SheepStation webview upgrade-disc" -- \
   env PYTHONPATH="$e2e_root${PYTHONPATH:+:$PYTHONPATH}" "$ports_python" -m sse2e.ports -- \
   pnpm exec wdio run test/webview/wdio.conf.ts)

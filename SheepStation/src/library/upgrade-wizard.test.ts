@@ -426,9 +426,9 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
   it("offers Install OS 9.3 Beta 1 Upgrade button in detail pane when eligible", () => {
     store.upgradeDiscStatusByVm.set("mac-922", makeStatus());
     const detailHtml = renderDetailPane();
-    expect(detailHtml).toContain("data-os93-upgrade-offer");
-    expect(detailHtml).toContain('data-action="install-os93-upgrade"');
-    expect(detailHtml).toContain("Install OS 9.3 Beta 1 Upgrade");
+    expect(detailHtml).toContain("data-os93-setup");
+    expect(detailHtml.match(/data-action="begin-os93-setup"/g)).toHaveLength(1);
+    expect(detailHtml).toContain("Choose CD & Set Up");
   });
 
   it("offers the next release on a Mac that is already upgraded, and names the real versions", () => {
@@ -441,12 +441,12 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(renderVmRow(makeMac())).toContain(">OS 9.3 Beta 1</span>");
     const detail = renderDetailPane();
     expect(detail).toContain("SheepStation OS 9.3 Beta 1 is installed on this Mac.");
-    expect(detail).toContain("Install OS 9.4 Upgrade…");
+    expect(detail).not.toContain("data-os93-setup");
 
     store.runningVmIds = new Set(["mac-922"]);
     const running = renderDetailPane();
-    expect(running).toContain("data-os93-running-upgrade-hint");
-    expect(running).toContain("OS 9.4 Upgrade Ready");
+    expect(running).not.toContain("data-os93-running-upgrade-hint");
+    expect(running).not.toContain("OS 9.4 Upgrade Ready");
 
     const status = store.upgradeDiscStatusByVm.get("mac-922")!;
     for (const step of ["welcome", "readme", "select", "progress", "done"] as const) {
@@ -815,7 +815,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
 
   it("uses release-pinned wording (no stale 'signed' Upgrade Disc phrasing, zero em dashes)", () => {
     const capHtml = renderMachineCapabilityControl(makeMac(), false);
-    expect(capHtml).toContain("release-pinned SheepStation Upgrade Disc");
+    expect(capHtml).toContain("universal Mac OS 9.2.2 CD");
     expect(capHtml).not.toContain("signed SheepStation Upgrade Disc");
     expect(capHtml).not.toContain("—");
 
@@ -824,7 +824,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.wizardState.machineCapability = "enhanced";
     store.wizardState.targetReady = true;
     const wizHtml = renderWizardStep();
-    expect(wizHtml).toContain("release-pinned SheepStation Upgrade Disc");
+    expect(wizHtml).toContain("SheepStation 9.3 companion");
     expect(wizHtml).not.toContain("signed Upgrade Disc");
     expect(wizHtml).not.toContain("—");
 
@@ -852,27 +852,11 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.currentView = "library";
   });
 
-  it("shows OS 9.3 Beta 1 Upgrade Ready hint while running when only running blocks eligibility", () => {
+  it("does not offer setup from a stale eligible status while running", () => {
     store.runningVmIds = new Set(["mac-922"]);
-    store.upgradeDiscStatusByVm.set(
-      "mac-922",
-      makeStatus({
-        eligible: false,
-        ineligibleReason: "Shut down this Mac before installing the OS upgrade.",
-      }),
-    );
-
-    const runningHtml = renderDetailPane();
-    expect(runningHtml).toContain("data-os93-running-upgrade-hint");
-    expect(runningHtml).toContain("OS 9.3 Beta 1 Upgrade Ready");
-    expect(runningHtml).toContain("Shut down this Mac");
-    const calloutMatch = runningHtml.match(/<div[^>]*data-os93-running-upgrade-hint[\s\S]*?<\/div>/);
-    expect(calloutMatch).not.toBeNull();
-    expect(calloutMatch![0]).not.toContain("—");
-
-    // Cached eligible:true from right before start should also show the running hint.
-    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ eligible: true, ineligibleReason: null }));
-    expect(renderDetailPane()).toContain("data-os93-running-upgrade-hint");
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ eligible: true }));
+    expect(renderDetailPane()).not.toContain("data-os93-running-upgrade-hint");
+    expect(renderDetailPane()).not.toContain('data-action="begin-os93-setup"');
   });
 
   it("hides OS 9.3 running upgrade hint for ineligible Macs and other blockers", () => {
@@ -928,12 +912,13 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     const stoppedStatus = makeStatus({ eligible: true, ineligibleReason: null });
     let backendRunning: string[] = ["mac-922", "mac-other"];
     let nextStatus = runningStatus;
+    let nextProfile = makeMac({ os93_setup: "checking" });
 
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "get_running_vms") return backendRunning;
       if (cmd === "get_vm_launch_times") return {};
       if (cmd === "get_upgrade_disc_status") return nextStatus;
-      if (cmd === "list_vms") return [makeMac()];
+      if (cmd === "list_vms") return [nextProfile];
       if (cmd === "library_load_error") return null;
       return [];
     });
@@ -948,9 +933,10 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     ).length;
     expect(callsForMacAfterStart).toBe(1);
 
-    // Running -> stopped transition while another Mac stays running (loadVms does not run)
+    // A normal stop must reload the verified profile even while another Mac stays running.
     backendRunning = ["mac-other"];
     nextStatus = stoppedStatus;
+    nextProfile = makeMac({ os93_setup: null });
     await runningPoller.poll();
     await vi.waitFor(() => {
       expect(store.upgradeDiscStatusByVm.get("mac-922")).toEqual(stoppedStatus);
@@ -958,7 +944,8 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     const callsForMacAfterStop = invokeMock.mock.calls.filter(
       ([c, args]) => c === "get_upgrade_disc_status" && (args as { id?: string })?.id === "mac-922",
     ).length;
-    expect(callsForMacAfterStop).toBe(2);
+    expect(callsForMacAfterStop).toBeGreaterThanOrEqual(2);
+    expect(store.vms.find((vm) => vm.id === "mac-922")?.os93_setup).toBeNull();
   });
 
   it("explains on Step 2 that OS 9.3 starts from a 9.2.2 installer or system disk", () => {
@@ -968,15 +955,15 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.wizardState.targetDiskMode = "create";
     const createHtml = renderWizardStep();
     expect(createHtml).toContain("data-os93-installer-note");
-    expect(createHtml).toContain("no separate OS 9.3 install disc");
-    expect(createHtml).toContain("OS 9.3 Beta 1 Upgrade");
+    expect(createHtml).toContain("universal Mac OS 9.2.2 CD");
+    expect(createHtml).toContain("Install SheepStation OS 9.3");
     expect(createHtml).not.toContain("—");
 
     store.wizardState.targetDiskMode = "existing";
     const existingHtml = renderWizardStep();
     expect(existingHtml).toContain("data-os93-installer-note");
-    expect(existingHtml).toContain("no separate OS 9.3 install disc");
-    expect(existingHtml).toContain("Import an existing Mac OS 9.2.2 system disk");
+    expect(existingHtml).toContain("universal Mac OS 9.2.2 CD");
+    expect(existingHtml).toContain("skip Apple's installer");
     expect(existingHtml).not.toContain("—");
 
     store.wizardState.machineCapability = "faithful";
@@ -984,4 +971,60 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     const faithfulHtml = renderWizardStep();
     expect(faithfulHtml).not.toContain("data-os93-installer-note");
   });
+  it("resumes installer setup with normal launch and retries incomplete installed disks with a CD", () => {
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ eligible: false }));
+    const vm = store.vms.find((vm) => vm.id === "mac-922")!;
+    vm.os93_setup = "pending";
+    vm.newworld_boot_role = "installer";
+    expect(renderDetailPane()).toContain("Continue Setup");
+    expect(renderDetailPane()).toContain("both discs are reattached");
+    vm.os93_setup = "checking";
+    expect(renderDetailPane()).toContain("Shut down normally to verify");
+    vm.os93_setup = "incomplete";
+    vm.newworld_boot_role = "installed";
+    expect(renderDetailPane()).toContain("Retry with CD");
+    expect(renderDetailPane().match(/data-action="begin-os93-setup"/g)).toHaveLength(1);
+    expect(renderDetailPane()).toContain("installation is incomplete");
+    store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ alreadyUpgraded: true }));
+    expect(renderDetailPane()).not.toContain("data-os93-setup");
+  });
+
+  it("requires a separate CD for Enhanced imports and omits that choice for Faithful", () => {
+    store.wizardStep = 2;
+    Object.assign(store.wizardState, { machineTarget: "newworld", machineCapability: "enhanced", osTarget: "macos922", targetDiskMode: "existing", mediaReady: true, cdPath: "" });
+    expect(renderWizardStep()).toContain("No CD selected");
+    expect(renderWizardStep()).toMatch(/data-action="wizard-next" disabled/);
+    store.wizardState.cdPath = "/universal.iso";
+    expect(renderWizardStep()).not.toMatch(/data-action="wizard-next" disabled/);
+    store.wizardState.machineCapability = "faithful";
+    expect(renderWizardStep()).not.toContain("Also required");
+  });
+
+  it("puts Change CD first and uses recorded versions after verification or rollback", () => {
+    const vm = store.vms.find((vm) => vm.id === "mac-922")!;
+    vm.os93_setup = "pending";
+    vm.newworld_boot_role = "target-failed";
+    store.upgradeDiscStatusByVm.set(vm.id, makeStatus({ eligible: false }));
+    const detail = renderDetailPane();
+    expect(detail.indexOf('data-action="begin-os93-setup"')).toBeLessThan(detail.indexOf("<strong>Set up OS 9.3"));
+    expect(detail).toContain("Change CD…");
+    store.upgradeDiscStatusByVm.set(vm.id, makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }));
+    expect(renderVmRow(vm)).toContain("SheepStation OS 9.3 Beta 1");
+    vm.os_version = "SheepStation OS 9.3 Beta 1";
+    store.upgradeDiscStatusByVm.set(vm.id, makeStatus({ currentOsVersion: "9.2.2" }));
+    expect(renderVmRow(vm)).not.toContain("SheepStation OS 9.3 Beta 1");
+  });
+
+  it("resynchronizes a running title when recorded status changes without a new polling loop", async () => {
+    store.runningVmIds = new Set(["mac-922"]);
+    store.sdl3WindowTitleByVm.clear();
+    invokeMock.mockImplementation(async (cmd) => cmd === "get_upgrade_disc_status"
+      ? makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }) : null);
+    await refreshUpgradeDiscStatus("mac-922");
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_vm_window_title", expect.objectContaining({ id: "mac-922", title: expect.stringContaining("SheepStation OS 9.3 Beta 1") })));
+    const titleWrites = invokeMock.mock.calls.filter(([cmd]) => cmd === "set_vm_window_title").length;
+    await refreshUpgradeDiscStatus("mac-922");
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "set_vm_window_title")).toHaveLength(titleWrites);
+  });
+
 });

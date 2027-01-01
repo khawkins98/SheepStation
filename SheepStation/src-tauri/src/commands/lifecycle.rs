@@ -67,6 +67,11 @@ pub async fn create_vm(request: CreateVmRequest) -> Result<VmProfile, crate::err
 }
 
 pub(crate) fn create_vm_impl(mut request: CreateVmRequest) -> Result<VmProfile, String> {
+    if let Some(cd) = request.os93_installer.as_deref() {
+        // Reject an unavailable or mismatched companion before creating a Mac
+        // or copying an import. Launch rechecks the exact staged bytes.
+        crate::commands::os93::preflight(cd)?;
+    }
     if request.machine_target == "newworld" {
         let native = vm::resolved_newworld_storage_topology(&request)?
             == Some(vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1);
@@ -91,6 +96,9 @@ pub(crate) fn create_vm_impl(mut request: CreateVmRequest) -> Result<VmProfile, 
                 // Creation rechecks the same read-only original as selection;
                 // writable launch admission applies only to the later owned copy.
                 run_system_import_preflight(source, &env)?;
+                if request.os93_installer.is_some() {
+                    crate::upgrade_disc::verify_guest_target(std::path::Path::new(source))?;
+                }
             } else {
                 run_native_newworld_preflight(Some(source), None, None, None, Some(&env))?;
             }

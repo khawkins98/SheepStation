@@ -645,6 +645,7 @@ pub fn import_sheepvm_bundle(
             exchange_disk: None,
             exchange_disk_kind: None,
             exchange_disk_import: None,
+            os93_setup: None,
             newworld_boot_role: None,
             newworld_boot_detail: None,
             system_disk_import: None,
@@ -768,6 +769,7 @@ mod tests {
                 native_nvram: None,
                 sheepssl: None,
                 machine_type: None,
+                os93_installer: None,
                 machine_capability: None,
             })
             .unwrap();
@@ -858,6 +860,7 @@ mod tests {
                 native_nvram: None,
                 sheepssl: None,
                 machine_type: None,
+                os93_installer: None,
                 machine_capability: None,
             })
             .unwrap();

@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { VmProfile } from "./ipc-types.ts";
-import { opticalDeviceReadiness } from "./vm-state.ts";
+import { startupInstallerPath, opticalDeviceReadiness } from "./vm-state.ts";
 
 function baseVm(overrides: Partial<VmProfile> = {}): VmProfile {
   return {
@@ -60,4 +60,15 @@ describe("opticalDeviceReadiness", () => {
     });
     expect(opticalDeviceReadiness(vm)).toEqual({ ready: true });
   });
+  it.each(["pending", "checking", "incomplete"] as const)("keeps %s setup media separate on the installer role", (os93_setup) => {
+    const vm = baseVm({ storage_topology: "native-separate-v1", newworld_boot_role: "installer", os93_setup, installer_media: "/apple.cdr", runtime_optical_media: "/saved.iso" });
+    expect(opticalDeviceReadiness(vm)).toEqual({ ready: false, reason: "os93-setup" });
+    expect(startupInstallerPath(vm)).toBe("/apple.cdr");
+  });
+  it.each(["pending", "checking", "incomplete"] as const)("selects optical ownership for installed %s", (os93_setup) => {
+    const vm = baseVm({ storage_topology: "native-separate-v1", newworld_boot_role: "installed", os93_setup, installer_media: "/apple.cdr", runtime_optical_media: "/saved.iso" });
+    expect(opticalDeviceReadiness(vm)).toEqual(os93_setup === "checking" ? { ready: false, reason: "os93-setup" } : { ready: true });
+    expect(startupInstallerPath(vm)).toBe(os93_setup === "checking" ? "/apple.cdr" : null);
+  });
+
 });

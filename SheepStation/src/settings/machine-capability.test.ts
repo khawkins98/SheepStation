@@ -75,7 +75,7 @@ describe("machine capability settings", () => {
     );
     expect(enhancedHtml).toContain('id="setting-machine-capability"');
     expect(enhancedHtml).toContain("data-enhanced-capability-options");
-    expect(enhancedHtml).toContain("release-pinned SheepStation Upgrade Disc");
+    expect(enhancedHtml).toContain("universal Mac OS 9.2.2 CD");
     expect(enhancedHtml).not.toContain("signed");
     expect(enhancedHtml).not.toContain("data-faithful-capability-note");
 

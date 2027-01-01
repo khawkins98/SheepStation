@@ -12,6 +12,8 @@
 //!   explains: not one that the current version has too, and not one that an upgrade can leave
 //!   behind, such as a desktop picture. An old startup picture counts only when every file that
 //!   speaks for the current version is in the old one too.
+//! - Explicit OS setup suppresses OS receipts until its owner completes adoption and clears
+//!   the attempt. Partial copies and interrupted host publication cannot certify setup.
 //! - A disk that cannot be read is an error, never "nothing is installed".
 //!
 //! What this does not establish: that an app or OS is complete or unmodified. Callers that
@@ -74,6 +76,45 @@ impl DiskView {
         let mut volume = HfsPlusVolume::open(&mut reader, start, count, true)?;
         let items = volume.catalog_inventory(&mut reader)?;
         Ok(Self { reader, volume, items })
+    }
+
+    /// Adoption requires a clean stopped volume and readable, nonempty system forks.
+    /// This proves structural completeness only, not the identity of Apple's installation.
+    pub(crate) fn verify_guest_baseline(&mut self) -> Result<(), String> {
+        use crate::hfs_receipt::DiskReader;
+        let header = self
+            .reader
+            .read_at(self.volume.base + 1024, 512, "HFS+ header")?;
+        let attrs = crate::hfs_receipt::be32(&header, 4)?;
+        if header[..4] != [0x48, 0x2b, 0, 4] || attrs & (1 << 8) == 0 || attrs & (1 << 11) != 0 {
+            return Err("The target HFS+ volume was not cleanly unmounted.".into());
+        }
+        for path in [
+            "/System Folder/System",
+            "/System Folder/Finder",
+            "/System Folder/Mac OS ROM",
+        ] {
+            let index = self
+                .find(path)
+                .ok_or_else(|| format!("Incomplete system: missing {path}"))?;
+            let item = self.items[index].clone();
+            let df = item
+                .data_fork
+                .as_ref()
+                .ok_or("System destination is not a file")?;
+            let rf = item
+                .resource_fork
+                .as_ref()
+                .ok_or("Missing system resource fork")?;
+            if df.size == 0 || (path.ends_with("/System") && rf.size == 0) {
+                return Err(format!("Incomplete system forks: {path}"));
+            }
+            for (fork, kind) in [(df, 0), (rf, 255)] {
+                self.volume
+                    .read_fork_fact(&mut self.reader, item.cnid, kind, fork, path)?;
+            }
+        }
+        Ok(())
     }
 
     /// The file or folder at `path`, matching names the way HFS+ does.
@@ -294,6 +335,11 @@ fn on_disk(
     for (receipt, is_retired) in
         recorded.values().map(|r| (r, false)).chain(retired.iter().map(|r| (r, true)))
     {
+        // During explicit setup even an intact old file can be a partial second install.
+        // Only stopped-disk adoption may certify it; app receipts retain their usual rules.
+        if profile.os93_setup.is_some() && receipt.package_id == SHEEPSTATION_OS_PACKAGE_ID {
+            continue;
+        }
         let current = recorded.get(&receipt.package_id).filter(|_| is_retired);
         let Some(present) = files_present(&mut disk, receipt, is_retired, current)
             .map_err(|e| unreadable(&e))?
@@ -310,7 +356,7 @@ fn on_disk(
     // One disc installs its OS and its apps in one step. An app from that disc therefore proves
     // the OS too, even when the user deleted every cosmetic file the OS package came with. A
     // retired OS receipt gets no such help: its disk was replaced, and people copy apps back.
-    if !best.contains_key(SHEEPSTATION_OS_PACKAGE_ID) {
+    if profile.os93_setup.is_none() && !best.contains_key(SHEEPSTATION_OS_PACKAGE_ID) {
         let same_disc = recorded.get(SHEEPSTATION_OS_PACKAGE_ID).filter(|os| {
             best.values().any(|(_, app)| app.image_sha256 == os.image_sha256)
         });
@@ -361,6 +407,9 @@ pub fn recorded_for_display(
         let disk = vm::owned_newworld_disk(profile)?;
         let name = disk.file_name().and_then(|s| s.to_str());
         recorded.retain(|_, r| r.vm_id == profile.id && Some(r.disk_name.as_str()) == name);
+    }
+    if profile.os93_setup.is_some() {
+        recorded.remove(SHEEPSTATION_OS_PACKAGE_ID);
     }
     Ok(recorded)
 }

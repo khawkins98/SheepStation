@@ -4339,7 +4339,7 @@ static bool parse_core99_ata3_boot_device(const char *raw,
 }
 
 bool of_ci_apply_nvram_boot_device(of_ci_context *ctx,
-                                   const of_ata_bus_topology *topology)
+                                   const of_ata_bus_topology *topology, bool guest_restart)
 {
 	/* Only applies when native NVRAM is attached and the normal ATA/ATAPI
 	 * /chosen/bootpath lane is active (not .Disk HLE StartLib mode, and not
@@ -4363,6 +4363,23 @@ bool of_ci_apply_nvram_boot_device(of_ci_context *ctx,
 		fprintf(stderr,
 		        "[OF-BOOTDEV] ignoring unsupported NVRAM boot-device='%s'; "
 		        "keeping static bootpath\n", raw);
+		return false;
+	}
+	/* Setup changes ATA unit order between installer and installed launches.
+	 * StartLib saves a kindless unit, not a durable disk identity. Keep this
+	 * policy explicit: normal Macs retain their existing Startup Disk behavior.
+	 * This only retains the launcher path; it neither validates a System Folder
+	 * nor modifies the guest-owned NVRAM selection. */
+	const char *startup = getenv("NS_OS93_STARTUP");
+	const bool stale_installed = startup && strcmp(startup, "installed") == 0 &&
+	    named_kind == OF_ATA_DEV_NONE && unit == 1 && part == 6;
+	const bool installer_cold_disk = startup && strcmp(startup, "installer") == 0 &&
+	    !guest_restart && (named_kind == OF_ATA_DEV_DISK ||
+	    (named_kind == OF_ATA_DEV_NONE && part != 8));
+	if (stale_installed || installer_cold_disk) {
+		fprintf(stderr, "[OF-BOOTDEV] ignoring setup NVRAM boot-device='%s' "
+		        "startup=%s restart=%u; keeping static bootpath\n",
+		        raw, startup, (unsigned)guest_restart);
 		return false;
 	}
 	const of_ata_dev_kind live_kind = topology->unit[unit];

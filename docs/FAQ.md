@@ -72,7 +72,8 @@ You can change the answer later in macOS **System Settings → Privacy & Securit
 
 ### How do I boot an installer ISO and install onto a new disk?
 
-Choose **New Mac…**, then your installer on **Choose Your Mac OS Installer**. SheepStation creates
+For downloadable **v1.0.0-rc.5** or **Classic Mac OS 9.2.2 (Faithful)**, choose
+**New Mac…**, then your installer on **Choose Your Mac OS Installer**. SheepStation creates
 a new disk to install onto (4 GiB unless you pick another **Disk size**) and checks that you have
 room for it. Your installer file is never changed or copied onto that disk.
 
@@ -80,9 +81,8 @@ room for it. Your installer file is never changed or copied onto that disk.
 - In SheepStation, choose **Eject Installer CD…** (or **Actions → Finish Installation…**), then
   **Eject CD & Start Mac**. The installed system starts automatically. SheepStation shows **Installation complete** once Mac OS 9.2.2 reaches
   the Finder from its own disk.
-- Setting up **SheepStation OS 9.3 (Recommended)**? There is no separate OS 9.3 install disc. Install
-  Mac OS 9.2.2 first, shut down after setup finishes, and click **Install OS 9.3 Beta 1 Upgrade…**
-  in the Library to apply the built-in Upgrade Disc.
+- In downloadable **v1.0.0-rc.5**, setting up OS 9.3 requires a successful Mac OS 9.2.2
+  hard-disk boot, then a normal shutdown. Click **Install OS 9.3 Beta 1 Upgrade…** in the Library.
 - If the installed system does not start, choose **Machine → Boot Installer Again** in
   SheepStation's menu bar, or open **Mac Settings → Storage & Recovery → Use Installer Next Time…**
   (and **Choose Another Installer…** or **Choose Installer for Next Start…** if you moved the
@@ -90,6 +90,31 @@ room for it. Your installer file is never changed or copied onto that disk.
 
 The full walkthrough is in the
 [app guide](https://github.com/khawkins98/SheepStation/blob/main/SheepStation/README.md#install-mac-os-922-on-a-new-disk).
+
+### How does the future Beta 2 OS 9.3 setup work?
+
+The in-tree flow for #409 targets a future Beta 2 release. The installed guest payload is still
+named **OS 9.3 Beta 1**. Downloadable **v1.0.0-rc.5** uses the earlier Library upgrade above.
+
+- Choose **OS 9.3 (Enhanced)** in New Mac with a fresh disk or an imported copy. An existing
+  stopped Enhanced Mac can use **Choose CD & Set Up…** in the Library to update its owned disk.
+  Every route needs the universal Apple Mac OS 9.2.2 CD and the read-only **SheepStation 9.3** companion.
+- Keep **256 MB**, the automatic **v02.28 ROM**, **Remember PRAM settings** on and **Apple OpenGL**.
+  Back up an existing disk yourself before continuing if you want to return to 9.2.2.
+  The confirmation names the target Mac. Cancel leaves it unchanged. There is no uninstall option
+  or automatic restore point. Returning to 9.2.2 requires restoring your own backup.
+- Start from the Apple CD. For a fresh disk, run **Mac OS Install** and choose **Quit** at the end.
+  For an existing 9.2.2 disk, skip Apple's installer.
+- Open **Install SheepStation OS 9.3** on the companion, confirm the hard disk and options,
+  then choose **Install** and **Restart**. Keep both discs through Restart.
+- Once Finder on the hard disk is confirmed, SheepStation detaches the companion automatically.
+  Eject the Apple CD in Finder. Setup Assistant may still appear on a new Mac.
+- Shut down normally so the Library can verify the additions and show OS 9.3. Mac OS itself
+  still reports 9.2.2. If setup is interrupted, shut down and choose **Continue Setup** or
+  **Retry with CD…** with the same CD. Preserve your files and resolve any reported conflict
+  before retrying. An incomplete install does not count as success.
+- Guest Tools are separate and optional. Choose **Classic Mac OS 9.2.2 (Faithful)** to avoid
+  OS 9.3 prompts, companion media and upgrade writes.
 
 ### The installer says "This program cannot update the hard disk drivers... the disk has been formatted with a non-Apple disk utility." Is that a bug?
 

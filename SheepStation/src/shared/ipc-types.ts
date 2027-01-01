@@ -145,6 +145,8 @@ export interface UnclassicInstallation {
 
 export type ConsoleTransport = "sdl3";
 
+export type Os93Setup = "pending" | "checking" | "incomplete";
+
 export interface VmProfile {
   id: string;
   name: string;
@@ -200,6 +202,7 @@ export interface VmProfile {
   exchange_disk_kind?: "managed-exchange" | "imported-image" | null;
   exchange_disk_import?: SystemDiskImport | null;
   writable_volumes?: WritableVolume[];
+  os93_setup?: Os93Setup | null;
   newworld_boot_role?: "installer" | "target-pending" | "target-failed" | "installed" | null;
   newworld_boot_detail?: string | null;
   system_disk_import?: SystemDiskImport | null;
@@ -232,6 +235,7 @@ export interface CreateVmRequest {
   targetDiskPath?: string;
   storageTopology?: string;
   confirmedFullCopy?: boolean;
+  os93Installer?: string | null;
   systemDiskGib?: number | null;
   installUnclassic?: boolean;
   nativeNvram?: boolean | null;
@@ -1066,6 +1070,7 @@ export interface IpcCommandMap {
   get_quit_blocking_vm_ids: { args: void; result: string[] };
   confirm_app_quit: { args: { confirmedRunningIds: string[] }; result: void };
   disk_size_gb: { args: { path: string }; result: number };
+  begin_os93_setup: { args: { id: string; installerPath: string }; result: VmProfile };
   create_vm: { args: { request: CreateVmRequest }; result: VmProfile };
   delete_vm: { args: { id: string }; result: void };
   duplicate_vm: { args: { id: string; newName: string }; result: VmProfile };

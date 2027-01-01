@@ -32,6 +32,7 @@ pub fn sample_request() -> CreateVmRequest {
         native_nvram: None,
         sheepssl: None,
         machine_type: None,
+        os93_installer: None,
         machine_capability: None,
     }
 }
@@ -76,7 +77,11 @@ pub fn small_native_profile() -> VmProfile {
 /// Mac-named file for one made after it.
 pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
     let id = "small-native.sheepvm".to_string();
-    let dir = vm_library_dir().join(&id);
+    // Fail before even creating prefs or truncating a disk if a caller forgot
+    // with_temp_dir. The default library can already contain this fixture ID.
+    let dir = overridden_library_dir()
+        .expect("small_native_profile requires an isolated test library")
+        .join(&id);
     fs::create_dir_all(&dir).unwrap();
     let disk = dir.join(disk_file);
     fs::File::create(&disk)
@@ -134,6 +139,7 @@ pub fn small_native_profile_with_disk(disk_file: &str) -> VmProfile {
         exchange_disk: None,
         exchange_disk_kind: None,
         exchange_disk_import: None,
+        os93_setup: None,
         newworld_boot_role: Some(NEWWORLD_BOOT_INSTALLER.to_string()),
         newworld_boot_detail: None,
         system_disk_import: None,

@@ -1,3 +1,4 @@
+import { usesOs93SetupCd, OS93_STEPS } from "../shared/os93-setup.ts";
 /**
  * Hardware editors rendered directly or via `hardware-pages.ts`: Disks & CDs, Display,
  * Network, Input, Audio, Advanced, Diagnostics.
@@ -849,14 +850,14 @@ export function renderSettingsSectionContent(
         if (hasPersistentDisk) {
           const nativeStorage = vm.storage_topology === "native-separate-v1";
           const backups = context.backups.get(vm.id) || [];
-          const stateTitle = installPhase === "installed"
+          const stateTitle = vm.os93_setup ? "OS 9.3 setup in progress" : installPhase === "installed"
             ? (nativeStorage ? "Mac OS is installed on this Mac's disk." : "Installation target is selected.")
             : installPhase === "pending"
               ? (isRunning ? "Starting Mac OS…" : "Ready to start Mac OS.")
               : installPhase === "failed"
                 ? "This Mac's disk did not start up."
               : "This Mac is using its installer.";
-          const stateDetail = installPhase === "installed"
+          const stateDetail = vm.os93_setup ? "Continue setup in the Library. To replace a moved or invalid CD, choose Change CD there. After a restore, check the installed version and resume with your universal 9.2.2 CD if needed." : installPhase === "installed"
             ? (nativeStorage
               ? "It started up to the Finder on its own, without the installer disc."
               : "This writable disk belongs to this Mac and keeps changes between starts.")
@@ -868,8 +869,8 @@ export function renderSettingsSectionContent(
           const systemPage = `
             <div class="setup-callout success" role="status">
               <strong>${escapeHtml(stateTitle)}</strong>
-              <p>${escapeHtml(stateDetail)}</p>
-              ${installPhase !== "installed" && installPhase !== "pending" && installPhase !== "failed" && !isRunning
+              <p>${escapeHtml(stateDetail)}</p>${vm.os93_setup ? OS93_STEPS : ""}
+              ${!vm.os93_setup && installPhase !== "installed" && installPhase !== "pending" && installPhase !== "failed" && !isRunning
                 ? `<button class="btn btn-primary btn-sm" data-action="mark-installed" data-id="${escapeAttr(vm.id)}">Finish Installation…</button>`
                 : ""}
             </div>
@@ -883,7 +884,7 @@ export function renderSettingsSectionContent(
             </div>
             <div class="form-group">
               <span class="form-label">How This Mac Starts</span>
-              <p class="ss-text-muted">${nativeStorage
+              <p class="ss-text-muted">${vm.os93_setup ? "Setup uses the Apple CD and companion until the hard-disk restart. Eject the Apple CD in Finder after reaching the desktop." : nativeStorage
                 ? (installPhase === "installer"
                   ? "Starts from the installer disc, with this Mac's own disk attached to install onto."
                   : "Starts from this Mac's own disk. The installer CD is ejected.")
@@ -906,7 +907,7 @@ export function renderSettingsSectionContent(
                     <button class="btn btn-secondary btn-sm" data-action="restore-backup" data-id="${escapeAttr(vm.id)}" data-backup-id="${escapeAttr(backup.id)}" ${isRunning ? "disabled" : ""}>Restore…</button>
                   </div>`).join("")}
             </div>
-            ${nativeStorage ? `<div class="form-group">
+            ${nativeStorage && !vm.os93_setup ? `<div class="form-group">
               <span class="form-label">Installer Disc</span>
               <div class="file-input"><span class="file-path">${escapeHtml(vm.installer_media || "Not set")}</span><span class="managed-badge" title="Read-only. Used only to repair or reinstall Mac OS.">For repairs</span></div>
               ${isRunning || installPhase === "installer" || !vm.installer_media ? "" : `<button class="btn btn-secondary btn-sm" data-action="boot-installer-again" data-id="${escapeAttr(vm.id)}">Use Installer Next Time…</button>`}
@@ -935,8 +936,8 @@ export function renderSettingsSectionContent(
             </div>` : ""}
           `;
           const unclassicHoldsSlot = Boolean(isRunning && context.unclassicDiskAttached);
-          const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
-          const opticalLabel = vm.runtime_optical_media
+          const opticalBlocked = usesOs93SetupCd(vm) || Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+          const opticalLabel = usesOs93SetupCd(vm) ? (vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)") : vm.runtime_optical_media
             ? context.discLabelFor(vm.runtime_optical_media)
             : unclassicHoldsSlot
               ? "In use by UnClassic volume"
@@ -950,7 +951,7 @@ export function renderSettingsSectionContent(
               </div>
               <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
                 <button class="btn btn-secondary btn-sm" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Insert Disc…</button>
-                <button class="btn btn-secondary btn-sm" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
+                <button class="btn btn-secondary btn-sm" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${!usesOs93SetupCd(vm) && vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
               </div>
               ${vm.exchange_disk
                 ? `<p class="ss-text-muted">${escapeHtml(refusalText("opticalExchangeDiskHolds").consequence)}</p>

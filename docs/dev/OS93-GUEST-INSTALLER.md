@@ -1,10 +1,56 @@
 # SheepStation OS 9.3 guest installer proof of concept
 
 [Issue #409](https://github.com/khawkins98/SheepStation/issues/409) asks how to simplify a new Mac.
-This experiment tests a single installation session with a companion disc. The normal SheepStation
-wizard and release build are unchanged.
+PR #424 tested a single installation session with a companion disc while leaving the shipping
+wizard unchanged. That historical experiment and its results are retained below. The in-tree
+wizard and Library now integrate the two-disc journey for future Beta 2 work under #409.
+Downloadable v1.0.0-rc.5 still uses the earlier offline Library upgrade. The guest payload
+remains named Beta 1. See the [current setup guide](../../SheepStation/README.md#os-93-setup-in-development-for-beta-2).
 
-## What the user does
+## Current integration contract
+
+New Mac supports a fresh disk or a copied import. An eligible stopped Enhanced 9.2.2 Mac can
+update its owned disk after a named-target, one-way confirmation. The user manages backups.
+There is no required automatic disk copy, restore point, uninstaller or earlier-beta migration.
+The universal Apple CD is required even for an existing disk because it supplies the active
+System Folder while the target is inactive. The companion stays read-only and the guest is the
+only writer during setup. Use native PRAM, 256 MB, automatic v02.28 ROM and Apple OpenGL.
+
+For a fresh disk, finish Apple's installer with Quit. For an existing 9.2.2 disk, skip it.
+Run the companion installer and retain both discs through Restart. After hard-disk Finder is
+confirmed, the app detaches the companion automatically. The user ejects Apple media in Finder.
+Normal shutdown permits Library verification of the additions before reporting OS 9.3.
+Interrupted setup can continue or retry with the same CD. Preserve files and resolve conflicts
+before retrying. Partial installation must not count as success. Guest Tools are separate.
+Faithful Macs opt out of the prompts, companion and writes.
+
+## Testing the integrated journey
+
+The app stages a private copy of the verified companion for the session. The guest publishes
+a completion record under System Folder/Preferences only after flushing the selected files.
+The host checks that record and both forks of every selected payload on the clean HFS+ volume
+before recording the OS version. An interrupted attempt cannot reuse an old OS receipt.
+Shared Folders and Work Disks are unavailable until the installer has released the drives.
+
+Use a UI-test app build and a new private evidence directory for each run. The acceptance
+launcher uses the app's create, launch and profile commands. It has no graphical event loop,
+so the test explicitly detaches the observed companion through the volume service. Test
+the automatic detach separately in the graphical app.
+
+```sh
+SheepShaver/tools/core/ns-host-lease shared --purpose "two-disc install" -- \
+  SheepShaver/e2e/.venv/bin/python -u SheepShaver/e2e/run_os93_setup.py \
+  --package-binary "$ui_test_binary" --emulator SheepShaver/src/Unix/SheepShaver \
+  --iso "$iso" --disc "$companion" --out "$evidence"
+```
+
+Add `--existing "$stopped_image"` to exercise a copied import. Use `--cancel-first` to
+cancel and reopen the installer, `--without-app` to verify an OS-only receipt, and
+`--shared-folder` to check that the saved folder survives. The `--display` choices are
+`sheepstation`, `default` and `rage128`. The separate engine runner checks cold starts
+with an empty and an occupied optical drive. Results below describe the historical #424 trial.
+
+## What the proof of concept user does
 
 Use a disposable disk for this trial. **There is no 9.3 uninstaller.** If you want the
 option to return to 9.2.2, shut down the Mac and back up its disk before installing.
@@ -94,6 +140,8 @@ StartupScreen without changing any of the six installed files or their catalog I
 
 ## Limits
 
+These limits describe the historical proof of concept.
+
 The test launcher presents the companion through the read-only virtual disk driver. The Apple CD
 occupies the only ATAPI drive. Startup media cleanup is separate from the guest application.
 The guest installer targets the fixed Beta 1 file set. The test checks the disc against its local
@@ -101,8 +149,8 @@ build catalog. There is no guest signature verification, host-side upgrade recei
 power-loss recovery, or automatic installation of the separate Guest Tools package.
 
 For Beta 2, the user manages any backup. The test runner clones existing disks to isolate each
-trial. The product installer should explain the backup choice before writing, flag interrupted
-installs and let the Library recognise a completed installation without offering it again.
+trial. The current integration contract above requires a backup explanation before writing, interrupted
+install handling and Library recognition of a verified installation.
 
 The successful trials used 800 x 600. On the earlier Rage 128 configuration at `22c0ab8f9`,
 two blank-disk trials stopped at the Apple driver update. Both reported
