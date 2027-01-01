@@ -112,7 +112,7 @@ Pass `--without-sheepssl` to omit it; see
   offline dev builds need neither checkout. Only Guest Tools disc and release packaging
   (`make -C SheepShaver guest-tools-launcher`, `SheepStation/tools/build-release.sh`) requires the
   offline `SheepStation-Apps` bundle pinned in
-  [`SheepShaver/tools/guest-tools/guest-apps.lock.json`](../SheepShaver/tools/guest-tools/guest-apps.lock.json)
+  [`SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json`](../SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json)
   via `NS_GUEST_APPS_BUNDLE` or `~/Library/Caches/SheepStation/guest-apps/` (see
   [`SheepStation/DEVELOPMENT.md#guest-tools-disc-internals`](../SheepStation/DEVELOPMENT.md#guest-tools-disc-internals)).
 

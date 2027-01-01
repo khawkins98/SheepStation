@@ -2290,7 +2290,7 @@ fn save_snapshot_keep_quiesced_pre_retains_optical_and_never_leaves_cpu_parked_o
                     assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
                     assert!(
                         !state.running.lock().unwrap().contains_key(vm_id),
-                        "VM must be removed and stopped if waking parked CPU fails"
+                        "Mac must be removed and stopped if waking parked CPU fails"
                     );
                     assert!(
                         !pid_alive(child_pid),
