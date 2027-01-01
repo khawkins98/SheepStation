@@ -66,12 +66,15 @@ source for the app, standalone engine, and Guest Tools setup icons. The browser 
 Ice Platinum tile export for Safari and iOS bookmarks, and macOS app icons frame the sheep inside
 an Ice Platinum squircle.
 
-Guest Mac Dock icons (`brand.html#dock-icons`, `index.html#release-promo-modal`): seven original
+Guest Mac Dock icons (`brand.html#dock-icons`, `index.html#release-promo-modal`,
+`product.html#display`, `architecture.html#native-console`, `download.html#whats-new`,
+`setup.html#create-your-mac`): nine original
 first-party Remastered Luminous Compact-Mac WebP exports hosted on
 `https://media.allaboutken.com/n/sheepstation/website/` (`dock-icon-app-squircle.webp`,
 `dock-icon-boot-squircle.webp`, `dock-icon-system7-squircle.webp`,
 `dock-icon-macos8-squircle.webp`, `dock-icon-macos9-squircle.webp`,
-`dock-icon-os93-squircle.webp` at 256×256, plus `dock-icon-os93-standalone.webp` at 512×512).
+`dock-icon-os93-squircle.webp` at 256×256; `dock-icon-os93-standalone.webp` at 512×512; and
+`dock-icon-macos9-standalone.webp`, `dock-icon-macos8-standalone.webp` at 384×384).
 All compact-Mac silhouettes are clean-room original illustrations (zero Apple logos or copied
 Apple bitmaps), rendered from `SheepStation/assets/dock-icons/` with chassis-aligned scaling.
 
