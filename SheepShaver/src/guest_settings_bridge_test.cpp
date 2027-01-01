@@ -236,6 +236,44 @@ static void test_parser_allowlists(void) {
 	}
 	assert(ns_guest_settings_parse_request(gt_oversized.c_str(), gt_oversized.size(), &req) == 1);
 	assert(req.kind == NS_GS_REQ_REJECTED);
+
+	/* Capability and timezone / tzname queries */
+	assert(ns_guest_settings_parse_request("[SHEEPSTATION-SETTINGS]capability", 33, &req) == 1);
+	assert(req.kind == NS_GS_REQ_CAPABILITY);
+
+	const char *bad_cap[] = {
+		"[SHEEPSTATION-SETTINGS]capability:1",
+		"[SHEEPSTATION-SETTINGS]capability ",
+		"[SHEEPSTATION-SETTINGS]capabilities",
+	};
+	for (const char *m : bad_cap) {
+		assert(ns_guest_settings_parse_request(m, strlen(m), &req) == 1);
+		assert(req.kind == NS_GS_REQ_REJECTED);
+	}
+
+	assert(ns_guest_settings_parse_request("[SHEEPSTATION-SETTINGS]timezone", 31, &req) == 1);
+	assert(req.kind == NS_GS_REQ_TIMEZONE);
+
+	for (int c = 0; c < (int)NS_GS_TZNAME_MAX_CHUNKS; ++c) {
+		std::string msg = std::string("[SHEEPSTATION-SETTINGS]tzname:") + std::to_string(c);
+		assert(ns_guest_settings_parse_request(msg.c_str(), msg.size(), &req) == 1);
+		assert(req.kind == NS_GS_REQ_TZNAME);
+		assert(req.value == c);
+	}
+
+	const char *bad_tz[] = {
+		"[SHEEPSTATION-SETTINGS]timezone:1",
+		"[SHEEPSTATION-SETTINGS]timezone ",
+		"[SHEEPSTATION-SETTINGS]tzname:",
+		"[SHEEPSTATION-SETTINGS]tzname:3",
+		"[SHEEPSTATION-SETTINGS]tzname:-1",
+		"[SHEEPSTATION-SETTINGS]tzname:00",
+		"[SHEEPSTATION-SETTINGS]tzname:a",
+	};
+	for (const char *m : bad_tz) {
+		assert(ns_guest_settings_parse_request(m, strlen(m), &req) == 1);
+		assert(req.kind == NS_GS_REQ_REJECTED);
+	}
 }
 
 static void test_pre_queue_rate_limits(void) {
@@ -411,10 +449,185 @@ static void test_status_snapshot_name_and_live_overlays(void) {
 	assert(((d3 >> 16) & 0xfu) == 0u);
 }
 
+static std::string read_full_tzname_via_chunks(int subscriber_connected) {
+	std::string out;
+	for (unsigned chunk = 0; chunk < NS_GS_TZNAME_MAX_CHUNKS; ++chunk) {
+		uint32_t regs[4] = {0, 0, 0, 0};
+		char cmd[48];
+		snprintf(cmd, sizeof(cmd), "[SHEEPSTATION-SETTINGS]tzname:%u", chunk);
+		assert(ns_guest_settings_dispatch(cmd, strlen(cmd), subscriber_connected, nullptr, 1000, mock_emit,
+		                                  &regs[0], &regs[1], &regs[2], &regs[3]) == 1);
+		assert((regs[0] & 0xffff0000u) == NS_GS_TZNAME_HEADER);
+		const unsigned total_len = (regs[0] >> 8) & 0xffu;
+		const unsigned chunk_len = regs[0] & 0xffu;
+		assert(total_len <= NS_GS_TZNAME_MAX_LEN);
+		assert(chunk_len <= NS_GS_TZNAME_CHUNK_BYTES);
+		for (unsigned i = 0; i < chunk_len; ++i) {
+			const uint32_t word = regs[1 + (i / 4)];
+			const unsigned shift = 24u - 8u * (i % 4u);
+			out.push_back(static_cast<char>((word >> shift) & 0xffu));
+		}
+		if (out.size() >= total_len)
+			break;
+	}
+	return out;
+}
+
+static void test_capability_wire(void) {
+	ns_guest_settings_reset_for_test();
+	g_emitted.clear();
+
+	const char *cap_req = "[SHEEPSTATION-SETTINGS]capability";
+	uint32_t d0 = 99, d1 = 99, d2 = 99, d3 = 99;
+
+	/* Default faithful (0): distinct from NS_GS_RESULT_REJECTED (0), works without subscriber and without snapshot. */
+	assert(ns_guest_settings_dispatch(cap_req, strlen(cap_req), 0, nullptr, 1000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+	assert(d0 == NS_GS_CAP_HEADER);
+	assert(d0 != NS_GS_RESULT_REJECTED);
+	assert((d0 & NS_GS_CAP_FLAG_ENHANCED) == 0u);
+	assert(d1 == 0u && d2 == 0u && d3 == 0u);
+
+	/* Enhanced (1) with has_snap == true and subscriber_connected == 0 or 1. */
+	ns_guest_settings_set_snapshot(NS_GS_FLAG_SHEEPSSL_EFFECTIVE, NS_GS_NET_SLIRP, NS_GS_RAM_BIT_256);
+	ns_guest_settings_set_machine_capability_enhanced(1);
+	for (int sub = 0; sub <= 1; ++sub) {
+		assert(ns_guest_settings_dispatch(cap_req, strlen(cap_req), sub, nullptr, 1000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+		assert(d0 == (NS_GS_CAP_HEADER | NS_GS_CAP_FLAG_ENHANCED));
+		assert(d1 == 0u && d2 == 0u && d3 == 0u);
+	}
+
+	/* Faithful (0) with has_snap == true still reports faithful. */
+	ns_guest_settings_set_machine_capability_enhanced(0);
+	for (int sub = 0; sub <= 1; ++sub) {
+		assert(ns_guest_settings_dispatch(cap_req, strlen(cap_req), sub, nullptr, 1000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+		assert(d0 == NS_GS_CAP_HEADER);
+		assert((d0 & NS_GS_CAP_FLAG_ENHANCED) == 0u);
+	}
+
+	/* Rapid-fire flood bypasses rate limiting and never calls emit_fn. */
+	for (int i = 0; i < 1000; ++i) {
+		assert(ns_guest_settings_dispatch(cap_req, strlen(cap_req), 1, nullptr, 1000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+		assert(d0 == NS_GS_CAP_HEADER);
+	}
+	assert(g_emitted.empty());
+}
+
+static void test_timezone_wire(void) {
+	ns_guest_settings_reset_for_test();
+	g_emitted.clear();
+
+	uint32_t regs[4] = {0, 0, 0, 0};
+
+	/* Pure encoder: positive/negative/zero GMT offsets, DST=0/1, boundary +/-86400. */
+	ns_guest_settings_encode_timezone(3600, 0, "CET", 1, regs);
+	assert(regs[0] == (NS_GS_TZ_HEADER | NS_GS_TZ_FLAG_VALID | (3u << 8)));
+	assert(static_cast<int32_t>(regs[1]) == 3600);
+	assert(regs[2] == 0u && regs[3] == 0u);
+
+	ns_guest_settings_encode_timezone(7200, 1, "CEST", 1, regs);
+	assert(regs[0] == (NS_GS_TZ_HEADER | NS_GS_TZ_FLAG_VALID | NS_GS_TZ_FLAG_DST | (4u << 8)));
+	assert(static_cast<int32_t>(regs[1]) == 7200);
+	assert(regs[2] == 1u && regs[3] == 0u);
+
+	ns_guest_settings_encode_timezone(-28800, 0, "PST", 1, regs);
+	assert(regs[0] == (NS_GS_TZ_HEADER | NS_GS_TZ_FLAG_VALID | (3u << 8)));
+	assert(static_cast<int32_t>(regs[1]) == -28800);
+	assert(regs[2] == 0u && regs[3] == 0u);
+
+	ns_guest_settings_encode_timezone(-25200, 1, "PDT", 1, regs);
+	assert(regs[0] == (NS_GS_TZ_HEADER | NS_GS_TZ_FLAG_VALID | NS_GS_TZ_FLAG_DST | (3u << 8)));
+	assert(static_cast<int32_t>(regs[1]) == -25200);
+	assert(regs[2] == 1u && regs[3] == 0u);
+
+	ns_guest_settings_encode_timezone(0, 0, "UTC", 1, regs);
+	assert(regs[0] == (NS_GS_TZ_HEADER | NS_GS_TZ_FLAG_VALID | (3u << 8)));
+	assert(regs[1] == 0u && regs[2] == 0u && regs[3] == 0u);
+
+	ns_guest_settings_encode_timezone(86400, 0, "MAX", 1, regs);
+	assert((regs[0] & NS_GS_TZ_FLAG_VALID) != 0u && static_cast<int32_t>(regs[1]) == 86400);
+	ns_guest_settings_encode_timezone(-86400, 0, "MIN", 1, regs);
+	assert((regs[0] & NS_GS_TZ_FLAG_VALID) != 0u && static_cast<int32_t>(regs[1]) == -86400);
+
+	/* Out-of-range offsets (> +/-86400) or valid==0 clear NS_GS_TZ_FLAG_VALID. */
+	ns_guest_settings_encode_timezone(86401, 1, "BAD", 1, regs);
+	assert(regs[0] == NS_GS_TZ_HEADER && (regs[0] & NS_GS_TZ_FLAG_VALID) == 0u);
+	assert(regs[1] == 0u && regs[2] == 0u && regs[3] == 0u);
+
+	ns_guest_settings_encode_timezone(-86401, 1, "BAD", 1, regs);
+	assert(regs[0] == NS_GS_TZ_HEADER && (regs[0] & NS_GS_TZ_FLAG_VALID) == 0u);
+
+	ns_guest_settings_encode_timezone(3600, 1, "CET", 0, regs);
+	assert(regs[0] == NS_GS_TZ_HEADER && (regs[0] & NS_GS_TZ_FLAG_VALID) == 0u);
+
+	/* Sanitization & truncation: null/empty/non-ASCII -> "UTC", >35 chars truncated to 35. */
+	ns_guest_settings_encode_timezone(0, 0, nullptr, 1, regs);
+	assert(((regs[0] >> 8) & 0xffu) == 3u);
+	ns_guest_settings_encode_tzname_chunk(nullptr, 0, regs);
+	assert(regs[0] == (NS_GS_TZNAME_HEADER | (3u << 8) | 3u));
+	assert(regs[1] == 0x55544300u && regs[2] == 0u && regs[3] == 0u);
+
+	ns_guest_settings_encode_tzname_chunk(" \x01\x7f\xff   ", 0, regs);
+	assert(regs[0] == (NS_GS_TZNAME_HEADER | (3u << 8) | 3u));
+	assert(regs[1] == 0x55544300u);
+
+	std::string long_tz = "America/Argentina/Comodoro_Rivadavia_Extra";
+	ns_guest_settings_encode_timezone(-10800, 0, long_tz.c_str(), 1, regs);
+	assert(((regs[0] >> 8) & 0xffu) == NS_GS_TZNAME_MAX_LEN);
+	std::string rebuilt;
+	for (unsigned c = 0; c < NS_GS_TZNAME_MAX_CHUNKS; ++c) {
+		ns_guest_settings_encode_tzname_chunk(long_tz.c_str(), c, regs);
+		assert((regs[0] & 0xffff0000u) == NS_GS_TZNAME_HEADER);
+		assert(((regs[0] >> 8) & 0xffu) == NS_GS_TZNAME_MAX_LEN);
+		unsigned clen = regs[0] & 0xffu;
+		for (unsigned i = 0; i < clen; ++i) {
+			uint32_t w = regs[1 + (i / 4)];
+			rebuilt.push_back(static_cast<char>((w >> (24u - 8u * (i % 4u))) & 0xffu));
+		}
+	}
+	assert(rebuilt == long_tz.substr(0, NS_GS_TZNAME_MAX_LEN));
+	/* Chunk index >= 3 returns zeros. */
+	ns_guest_settings_encode_tzname_chunk("PST", 3, regs);
+	assert(regs[0] == 0u && regs[1] == 0u && regs[2] == 0u && regs[3] == 0u);
+
+	/* Dispatch with test override + has_snap == true + subscriber 0/1, no rate limit, no emit_fn. */
+	ns_guest_settings_set_snapshot(NS_GS_FLAG_SHEEPSSL_EFFECTIVE, NS_GS_NET_SLIRP, NS_GS_RAM_BIT_256);
+	ns_guest_settings_set_tz_override_for_test(1, -25200, 1, "PDT", 1);
+	const char *tz_req = "[SHEEPSTATION-SETTINGS]timezone";
+	for (int sub = 0; sub <= 1; ++sub) {
+		uint32_t d0 = 0, d1 = 0, d2 = 0, d3 = 0;
+		for (int i = 0; i < 50; ++i) {
+			assert(ns_guest_settings_dispatch(tz_req, strlen(tz_req), sub, nullptr, 1000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+			assert((d0 & 0xffff0000u) == NS_GS_TZ_HEADER);
+			assert((d0 & NS_GS_TZ_FLAG_VALID) != 0u);
+			assert((d0 & NS_GS_TZ_FLAG_DST) != 0u);
+			assert(static_cast<int32_t>(d1) == -25200);
+			assert(d2 == 1u && d3 == 0u);
+		}
+		assert(read_full_tzname_via_chunks(sub) == "PDT");
+	}
+	assert(g_emitted.empty());
+
+	/* Live host localtime_r path (override disabled). */
+	ns_guest_settings_set_tz_override_for_test(0, 0, 0, nullptr, 0);
+	uint32_t ld0 = 0, ld1 = 0, ld2 = 0, ld3 = 0;
+	assert(ns_guest_settings_dispatch(tz_req, strlen(tz_req), 0, nullptr, 1000, mock_emit, &ld0, &ld1, &ld2, &ld3) == 1);
+	assert((ld0 & 0xffff0000u) == NS_GS_TZ_HEADER);
+	assert((ld0 & NS_GS_TZ_FLAG_VALID) != 0u);
+	assert(static_cast<int32_t>(ld1) >= -NS_GS_TZ_MAX_GMT_OFFSET_SEC &&
+	       static_cast<int32_t>(ld1) <= NS_GS_TZ_MAX_GMT_OFFSET_SEC);
+	assert(ld2 == 0u || ld2 == 1u);
+	assert(ld3 == 0u);
+	std::string live_name = read_full_tzname_via_chunks(0);
+	assert(!live_name.empty() && live_name.size() <= NS_GS_TZNAME_MAX_LEN);
+	assert(g_emitted.empty());
+}
+
 int main(void) {
 	test_parser_allowlists();
 	test_pre_queue_rate_limits();
 	test_status_snapshot_name_and_live_overlays();
+	test_capability_wire();
+	test_timezone_wire();
 	printf("guest_settings_bridge_test: ALL PASS\n");
 	return 0;
 }

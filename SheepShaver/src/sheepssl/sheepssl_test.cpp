@@ -242,6 +242,61 @@ static void test_guide_page()
     const std::string hr = ca_http_response("HEAD / HTTP/1.0\r\n\r\n", der, served);
     CHECK(served == "index" && body_of(hr).empty() &&
           hr.find("\r\nContent-Length: " + std::to_string(bu.size()) + "\r\n") != std::string::npos);
+
+    // Valid DER certificate: canonical SHA-1 (TBSCertificate) + MD5 (full DER) fingerprints
+    // rendered in plain ASCII HTML 3.2 without scripts, styles, images, or em dashes.
+    std::string tbs;
+    tbs.push_back('\x30');
+    tbs.push_back('\x82');
+    tbs.push_back('\x01');
+    tbs.push_back('\x2c');
+    for (int i = 0; i < 256; ++i) tbs.push_back(static_cast<char>(i));
+    tbs.append(44, '\x00');
+    std::string body = tbs + std::string("\x30\x03\x02\x01\x00", 5);
+    std::string fake_ca;
+    fake_ca.push_back('\x30');
+    fake_ca.push_back('\x82');
+    fake_ca.push_back(static_cast<char>((body.size() >> 8) & 0xffu));
+    fake_ca.push_back(static_cast<char>(body.size() & 0xffu));
+    fake_ca += body;
+
+    std::string sha1_tbs, md5_der;
+    CHECK(ca_fingerprints(fake_ca, sha1_tbs, md5_der));
+    CHECK(sha1_tbs == "0E:83:BC:B7:4A:2A:8C:16:CB:63:08:3F:43:F5:1A:49:EF:82:BB:F1");
+    CHECK(md5_der == "AA:18:45:53:07:0F:53:7F:DA:B4:DC:DC:43:C2:86:09");
+
+    // Short-form DER certificate (< 128 bytes)
+    const std::string tbs2("\x30\x05\x02\x01\x01\x02\x00", 7);
+    const std::string body2 = tbs2 + std::string("\x30\x03\x02\x01\x00", 5);
+    std::string ca2 = std::string("\x30", 1) + std::string(1, static_cast<char>(body2.size())) + body2;
+    CHECK(ca_fingerprints(ca2, sha1_tbs, md5_der));
+    CHECK(sha1_tbs == "A5:D4:0A:A2:4E:34:B6:7F:CD:72:47:B8:AC:E9:AD:9C:71:B4:B1:6E");
+    CHECK(md5_der == "52:5A:4F:7F:CC:40:ED:C4:99:8D:F4:36:DF:DF:6C:A2");
+
+    // Rendered page includes both fingerprints in plain ASCII HTML 3.2.
+    const std::string fp_resp = ca_http_response(nav, fake_ca, served);
+    const std::string fp_body = body_of(fp_resp);
+    CHECK(served == "index");
+    CHECK(fp_body.find("Internet Explorer (Fingerprint): <TT>0E:83:BC:B7:4A:2A:8C:16:CB:63:08:3F:43:F5:1A:49:EF:82:BB:F1</TT>") != std::string::npos);
+    CHECK(fp_body.find("Netscape (More Info, Certificate Fingerprint): <TT>AA:18:45:53:07:0F:53:7F:DA:B4:DC:DC:43:C2:86:09</TT>") != std::string::npos);
+    bool fp_ascii = true;
+    for (unsigned char c : fp_body) fp_ascii = fp_ascii && (c == '\r' || c == '\n' || (c >= 0x20 && c < 0x7f));
+    CHECK(fp_ascii);
+    for (const char *tag : {"<SCRIPT", "<STYLE", "<IMG", "<script", "<style", "<img"})
+        CHECK(fp_body.find(tag) == std::string::npos);
+
+    // Negative DER bounds: empty, synthetic short, truncated outer/inner, trailing byte, indefinite, non-canonical length.
+    CHECK(!ca_fingerprints("", sha1_tbs, md5_der) && sha1_tbs.empty() && md5_der.empty());
+    CHECK(!ca_fingerprints(der, sha1_tbs, md5_der));
+    CHECK(!ca_fingerprints(fake_ca.substr(0, fake_ca.size() - 1), sha1_tbs, md5_der));
+    CHECK(!ca_fingerprints(fake_ca + '\x00', sha1_tbs, md5_der));
+    CHECK(!ca_fingerprints(std::string("\x30\x80\x30\x00\x00\x00", 6), sha1_tbs, md5_der)); // indefinite
+    CHECK(!ca_fingerprints(std::string("\x30\x81\x04\x30\x02\x05\x00", 7), sha1_tbs, md5_der)); // non-canonical length (<128)
+    CHECK(!ca_fingerprints(std::string("\x30\x82\x00\x04\x30\x02\x05\x00", 8), sha1_tbs, md5_der)); // leading zero in length
+    CHECK(!ca_fingerprints(std::string("\x31\x04\x30\x02\x05\x00", 6), sha1_tbs, md5_der)); // non-SEQUENCE outer
+    CHECK(!ca_fingerprints(std::string("\x30\x04\x04\x02\x00\x00", 6), sha1_tbs, md5_der)); // non-SEQUENCE TBS
+    CHECK(!ca_fingerprints(std::string("\x30\x04\x30\x10\x00\x00", 6), sha1_tbs, md5_der)); // inner TBS overflows outer
+    CHECK(!ca_fingerprints(std::string("\x30\x02\x30\x00", 4), sha1_tbs, md5_der)); // empty TBS
 }
 
 static void test_log_safe()

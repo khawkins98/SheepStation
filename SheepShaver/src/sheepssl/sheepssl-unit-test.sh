@@ -377,6 +377,10 @@ http-out-max-ignored|sheepssl_http.cpp|s/if (ok \&\& rw.body.size() > held_->out
 css-request-strip-any-path|sheepssl_css.cpp|s/if (path.size() < 4 || path.compare(path.size() - 4, 4, ".css") != 0) return head;//
 css-request-query-counted|sheepssl_css.cpp|s/std::string path = lower_c(target.substr(0, target.find_first_of("?#")));/std::string path = lower_c(target);/
 css-request-strip-none|sheepssl_css.cpp|s/            stripped = true;/            stripped = true; out += l;/
+ca-fp-tbs-uses-whole-der|sheepssl_policy.cpp|s/sha1_raw(buf + outer_hdr, tbs_total, sha1_digest);/sha1_raw(buf, n, sha1_digest);/
+ca-fp-md5-uses-tbs|sheepssl_policy.cpp|s/md5_raw(buf, n, md5_digest);/md5_raw(buf + outer_hdr, tbs_total, md5_digest);/
+ca-fp-outer-len-unchecked|sheepssl_policy.cpp|s/if (outer_tag != 0x30u [|][|] outer_hdr + outer_val != n) return false;/if (outer_tag != 0x30u) return false;/
+ca-fp-guide-omits-der|sheepssl_policy.cpp|s/guide_page(head, ca_der)/guide_page(head)/
 EOF
 
 # HTML simplifier (#47 slice 2). Its own test binary and mutant list: the test

@@ -29,13 +29,30 @@ enum {
 	NS_GS_MAGIC = 0x53u,
 	NS_GS_VERSION = 0x01u,
 	NS_GS_NAME_VERSION = 0x02u,
+	NS_GS_CAP_VERSION = 0x03u,
+	NS_GS_TZ_VERSION = 0x04u,
+	NS_GS_TZNAME_VERSION = 0x05u,
 	NS_GS_HEADER = (NS_GS_MAGIC << NS_GS_MAGIC_SHIFT) | (NS_GS_VERSION << NS_GS_VERSION_SHIFT),
 	NS_GS_NAME_HEADER = (NS_GS_MAGIC << NS_GS_MAGIC_SHIFT) | (NS_GS_NAME_VERSION << NS_GS_VERSION_SHIFT),
+	NS_GS_CAP_HEADER = (NS_GS_MAGIC << NS_GS_MAGIC_SHIFT) | (NS_GS_CAP_VERSION << NS_GS_VERSION_SHIFT),
+	NS_GS_TZ_HEADER = (NS_GS_MAGIC << NS_GS_MAGIC_SHIFT) | (NS_GS_TZ_VERSION << NS_GS_VERSION_SHIFT),
+	NS_GS_TZNAME_HEADER = (NS_GS_MAGIC << NS_GS_MAGIC_SHIFT) | (NS_GS_TZNAME_VERSION << NS_GS_VERSION_SHIFT),
 
 	/* VM name bounds (MacRoman bytes visible inside Classic Mac OS 9) */
 	NS_GS_NAME_MAX_LEN = 63u,
 	NS_GS_NAME_CHUNK_BYTES = 12u,
 	NS_GS_NAME_MAX_CHUNKS = 6u,
+
+	/* Machine capability flags (d0 bits in NS_GS_REQ_CAPABILITY) */
+	NS_GS_CAP_FLAG_ENHANCED = 1u << 0,
+
+	/* Live host timezone flags & bounds */
+	NS_GS_TZ_FLAG_VALID = 1u << 0,
+	NS_GS_TZ_FLAG_DST   = 1u << 1,
+	NS_GS_TZNAME_MAX_LEN = 35u,
+	NS_GS_TZNAME_CHUNK_BYTES = 12u,
+	NS_GS_TZNAME_MAX_CHUNKS = 3u,
+	NS_GS_TZ_MAX_GMT_OFFSET_SEC = 86400,
 
 	/* d0 flag bits (bits 0..15) */
 	NS_GS_FLAG_HOST_APP_CONNECTED       = 1u << 0,
@@ -105,7 +122,10 @@ typedef enum {
 	NS_GS_REQ_READ_NAME = 5,
 	NS_GS_REQ_SET_VM_NAME = 6,
 	NS_GS_REQ_SET_RAM_MB = 7,
-	NS_GS_REQ_GUEST_TOOLS_INSTALLED = 8
+	NS_GS_REQ_GUEST_TOOLS_INSTALLED = 8,
+	NS_GS_REQ_CAPABILITY = 9,
+	NS_GS_REQ_TIMEZONE = 10,
+	NS_GS_REQ_TZNAME = 11
 } NsGuestSettingsReqKind;
 
 typedef struct {
@@ -137,8 +157,36 @@ void ns_guest_settings_set_vm_name(const char *utf8_name);
  * to keep live engine-observed bits fresh immediately without waiting for the next push. */
 void ns_guest_settings_set_live_flag(uint32_t flag_bit, int enabled);
 
-/* Reset global snapshot, name, and rate limiter state (intended for unit tests). */
+/* Called from MachineConfigInit() to publish whether the resolved machine
+ * capability is Enhanced (1) or Faithful (0). */
+void ns_guest_settings_set_machine_capability_enhanced(int enhanced);
+
+/* Reset global snapshot, name, capability, timezone override, and rate limiter state (intended for unit tests). */
 void ns_guest_settings_reset_for_test(void);
+
+/* Read current machine capability into out_regs[0..3] (register-only, no guest RAM writes). */
+void ns_guest_settings_read_capability(uint32_t out_regs[4]);
+
+/* Pure encoders for live host timezone and 12-byte ASCII tzname chunks (register-only). */
+void ns_guest_settings_encode_timezone(int32_t gmt_offset_sec,
+                                       int is_dst,
+                                       const char *tz_name,
+                                       int valid,
+                                       uint32_t out_regs[4]);
+void ns_guest_settings_encode_tzname_chunk(const char *tz_name,
+                                           unsigned chunk_index,
+                                           uint32_t out_regs[4]);
+
+/* Read live host timezone / tzname chunk (or test override when armed) into out_regs[0..3]. */
+void ns_guest_settings_read_timezone(uint32_t out_regs[4]);
+void ns_guest_settings_read_tzname_chunk(unsigned chunk_index, uint32_t out_regs[4]);
+
+/* Test-only timezone override (cleared by ns_guest_settings_reset_for_test). */
+void ns_guest_settings_set_tz_override_for_test(int enabled,
+                                                int32_t gmt_offset_sec,
+                                                int is_dst,
+                                                const char *tz_name,
+                                                int valid);
 
 /* Read current packed status into out_regs[0..3] without blocking or guest RAM writes. */
 void ns_guest_settings_read_status(int subscriber_connected,
