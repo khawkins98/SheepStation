@@ -42,16 +42,17 @@ Most of these come from the 9.3 plan and from its two finished spikes.
 
 ### Small fixes noted while testing rc.5
 
-Seen once each on a clean virtual Mac on 31 December 2026 (**VERIFIED**). None blocks a release.
+Seen once each on a clean virtual Mac on 31 December 2026 (**VERIFIED**). All six were fixed on 1 January 2027,
+after rc.5.
 
-- The orange quarantine banner says a downloaded engine usually will not start. It does start.
-- macOS asks about the local network the first time a Mac starts from its own disk, and Mac OS 9 waits for
-  the answer. No page mentions it.
-- macOS wants **Open Anyway** again after every update. The release notes do not say so.
-- **Duplicate** in the Machine menu names the copy "Copy (Copy)".
-- After an update, a suspended Mac can be listed as "Stopped" until it is selected.
-- At the default window size, the third card of the New Mac assistant and the **Install** button of the
-  9.3 upgrade are partly out of view.
+| What was wrong in rc.5 | Now |
+|---|---|
+| The orange quarantine banner said a downloaded engine usually will not start. It does start. | It says your Macs should still start, and when to use **Clear Quarantine** |
+| macOS asks about the local network the first time a Mac starts from its own disk, and Mac OS 9 waits. No page said so. | In the release notes, FAQ, app guide and setup page |
+| macOS wants **Open Anyway** again after every update. The release notes did not say so. | In the release notes, FAQ, app guide and download page |
+| **Duplicate** in the Machine menu named the copy "Copy (Copy)" | The copy is named after its Mac |
+| A suspended Mac was listed as "Stopped" until it was selected | The Library reads every Mac's snapshots when it opens |
+| The third card of the New Mac assistant and the **Install** button of the 9.3 upgrade were partly out of view | Both are in view at the default window sizes |
 
 **Left out on purpose:** contained modules and NativePhoto (9.5), a second CPU (its own schedule), `SheepNet`
 (deferred until an app needs it), the media helper and shared windows (9.6).

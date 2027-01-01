@@ -466,6 +466,14 @@ describe("SheepStation surface tour", () => {
       expect(await freshText("#wizard-step-title")).toBe("Select a Setup Method");
       expect(await freshText(".wizard-page-count")).toBe("1 / 4");
       expect(await browser.execute(() => { const el = document.querySelector(".wizard-content")!; return el.scrollWidth - el.clientWidth; })).toBeLessThanOrEqual(1);
+      // At the assistant's own size, no Mac experience card may sit behind the button row.
+      const cardsPastButtons = await browser.execute(() => {
+        const buttons = document.querySelector(".wizard-nav")!.getBoundingClientRect().top;
+        return [...document.querySelectorAll('[data-action="experience-tier"]')]
+          .map((card) => Math.round(card.getBoundingClientRect().bottom - buttons));
+      });
+      expect(cardsPastButtons).toHaveLength(3);
+      expect(Math.max(...cardsPastButtons)).toBeLessThanOrEqual(0);
       await shoot("04-assistant-method", "Separate Setup Assistant: choose Fresh Install or an existing system disk");
       await browser.execute(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
       await waitForAssistantClosed();

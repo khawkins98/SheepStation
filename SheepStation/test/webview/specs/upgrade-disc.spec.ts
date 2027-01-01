@@ -115,6 +115,13 @@ describe("SheepStation OS 9.3 Beta 1 Upgrade Disc Wizard", () => {
       timeout: 30_000,
       timeoutMsg: "Install stayed disabled after the check of the Mac's disk",
     });
+    // The package list is taller than the dialog, so the buttons must stay put while it scrolls.
+    const installPastDialog = await browser.execute(() => {
+      const dialog = document.querySelector("#install-os93-upgrade-modal .modal-panel")!;
+      const install = dialog.querySelector('[data-modal="upgrade-install"]')!;
+      return Math.round(install.getBoundingClientRect().bottom - dialog.getBoundingClientRect().bottom);
+    });
+    expect(installPastDialog).toBeLessThan(0);
     await shoot("03-custom-select.png");
 
     // Step 4 -> Step 5: Install -> Done

@@ -104,6 +104,7 @@ import {
 import {
   blockedWhenNoEngine,
   refreshShutdownWatch,
+  readMissingSnapshotLists,
   refreshSnapshotsForVm,
 } from "./library-view.ts";
 import {
@@ -150,6 +151,7 @@ export async function loadVms(): Promise<VmProfile[]> {
       : null;
     if (!store.isInspectorWindow && !store.isSettingsWindow && !store.isAssistantWindow && store.currentView === "library" && Array.isArray(profiles)) {
       void refreshAllUpgradeDiscStatuses(profiles);
+      void readMissingSnapshotLists(profiles);
     }
     return profiles;
   } catch (err) {
@@ -1985,7 +1987,8 @@ export async function handleLibraryAction(
 
       case "duplicate":
         if (id) {
-          const vmName = target.dataset.name || "Copy";
+          // The Machine menu sends only the id, so the name comes from the Library then.
+          const vmName = target.dataset.name || store.vms.find((vm) => vm.id === id)?.name || "Mac";
           if (store.runningVmIds.has(id)) {
             showToast(`Shut down “${vmName}” first, then duplicate it.`, "info", 6000);
             return true;

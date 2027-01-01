@@ -217,8 +217,14 @@ Trash**. That can happen with an ad hoc signature. To open it anyway:
    see a message that "SheepStation.app" was blocked. Click **Open Anyway**.
 3. Confirm with **Open Anyway** again if asked, and enter your password or use Touch ID.
 
-macOS remembers this, so later launches open normally. On macOS 15 and later, the old
-Control-click → **Open** shortcut no longer works; use the steps above.
+macOS remembers this, so later launches open normally. After you replace the app with a newer
+release, macOS asks again: repeat the steps above. On macOS 15 and later, the old
+Control-click → **Open** shortcut no longer works.
+
+**One more question, later.** The first time a Mac starts from its own disk, macOS asks **Allow
+"SheepStation Machine" to find devices on local networks?** Mac OS 9 pauses until you answer, so look
+for the question if startup seems stuck. Mac OS 9 starts with either answer. See
+[the FAQ](FAQ.md#macos-asks-about-devices-on-local-networks-what-should-i-choose).
 
 **Prefer Terminal?** After moving the app to Applications, this removes the download quarantine
 from the whole app in one step:

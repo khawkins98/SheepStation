@@ -42,8 +42,8 @@ British English); there is no **Open**.
    **Open Anyway**.
 3. Confirm the second prompt if shown, and authenticate with your password or Touch ID.
 
-macOS remembers the choice for later launches (macOS 15 and later removed the older
-Control-click → **Open** bypass). Terminal alternative for the whole bundle:
+macOS remembers the choice for later launches, and asks again after each update (macOS 15 and later
+removed the older Control-click → **Open** bypass). Terminal alternative for the whole bundle:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/SheepStation.app
@@ -51,6 +51,12 @@ xattr -dr com.apple.quarantine /Applications/SheepStation.app
 
 Use either only on a copy from this project's releases. Developer ID signing and notarisation require
 Apple Developer credentials and hardened-runtime JIT entitlements and are deferred for pre-releases.
+
+### The local network question
+
+The first time a Mac starts from its own disk, macOS asks **Allow "SheepStation Machine" to find
+devices on local networks?** Mac OS 9 pauses until you answer, and starts with either answer. See the
+[FAQ](../docs/FAQ.md#macos-asks-about-devices-on-local-networks-what-should-i-choose).
 
 ### Upgrading from SiliconSheep
 

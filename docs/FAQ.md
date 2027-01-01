@@ -51,11 +51,23 @@ the first launch.
 - Click **Done** (or **Cancel**) on the macOS warning dialog.
 - Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway**
   next to SheepStation.
-- Confirm when prompted. You only need to do this once per downloaded release.
+- Confirm when prompted. You only need to do this once per downloaded release. After an update,
+  macOS asks again.
 
 When upgrading from an earlier release, keep your existing Macs in place: replace `SheepStation.app`
 in Applications, launch it, and if a Mac shows a **Guest Tools** update notice in **Mac Settings**,
 re-run **Setup Guest Tools** to pick up the newest utilities.
+
+### macOS asks about devices on local networks. What should I choose?
+
+The first time a Mac starts from its own disk, macOS asks **Allow "SheepStation Machine" to find
+devices on local networks?** SheepStation Machine is the part of SheepStation that runs your Mac.
+Mac OS 9 pauses until you answer, so if startup seems stuck, look for this question.
+
+- Choose **Allow** if you want Mac OS 9 to reach other computers or printers on your own network.
+- With **Don't Allow**, Mac OS 9 still starts, and a secure website still loaded in our test.
+
+You can change the answer later in macOS **System Settings → Privacy & Security → Local Network**.
 
 ### How do I boot an installer ISO and install onto a new disk?
 

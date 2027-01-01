@@ -65,7 +65,7 @@ export function hangWatchNoticeFor(vm: VmProfile, placement: "console" | "librar
 export function renderVmRow(vm: VmProfile): string {
   const isRunning = store.runningVmIds.has(vm.id);
   const isSleeping = isRunning && store.sleepingVmIds.has(vm.id);
-  const hasSuspended = !isRunning && Boolean(findActiveSuspendedSnapshot(store.snapshotsByVm.get(vm.id) ?? []));
+  const hasSuspended = !isRunning && hasSuspendedSession(store.snapshotsByVm.get(vm.id));
   const isSelected = vm.id === store.selectedVmId;
   const screenshotSrc = store.vmScreenshots.get(vm.id);
   const detected = vm.os_version ? escapeHtml(vm.os_version) : "";
@@ -204,6 +204,42 @@ export function renderErrorBanner(): string {
   return html;
 }
 
+function hasSuspendedSession(snapshots: SnapshotSummary[] | undefined): boolean {
+  return Boolean(findActiveSuspendedSnapshot(snapshots ?? []));
+}
+
+/** Macs whose snapshot list readMissingSnapshotLists() is reading right now. */
+const snapshotListsInFlight = new Set<string>();
+
+/**
+ * Read the snapshot list of every Mac that has none yet, so the Mac list can say "Suspended"
+ * before anyone selects that Mac. Without this a suspended Mac read "Stopped" after each launch.
+ *
+ * A list that cannot be read stays unread on purpose: Clone & Upgrade takes "read" to mean it has
+ * checked for a suspended session, and selecting or starting the Mac reads the list again.
+ */
+export async function readMissingSnapshotLists(profiles: readonly Pick<VmProfile, "id">[]): Promise<void> {
+  const unread = profiles
+    .map((profile) => profile.id)
+    .filter((id) => !store.snapshotsLoadedForVm.has(id) && !snapshotListsInFlight.has(id));
+  const foundSuspended = await Promise.all(unread.map(async (id) => {
+    snapshotListsInFlight.add(id);
+    try {
+      const list = await invoke<SnapshotSummary[]>("list_vm_snapshots", { id });
+      // refreshSnapshotsForVm() may have stored a newer list while this one was waiting.
+      if (store.snapshotsLoadedForVm.has(id)) return false;
+      store.snapshotsByVm.set(id, list);
+      store.snapshotsLoadedForVm.add(id);
+      return hasSuspendedSession(list);
+    } catch {
+      return false;
+    } finally {
+      snapshotListsInFlight.delete(id);
+    }
+  }));
+  if (foundSuspended.includes(true) && store.currentView === "library") store.requestRender();
+}
+
 export async function refreshSnapshotsForVm(macId: string, shouldRender = true): Promise<void> {
   try {
     const list = await invoke<SnapshotSummary[]>("list_vm_snapshots", { id: macId });
@@ -211,12 +247,11 @@ export async function refreshSnapshotsForVm(macId: string, shouldRender = true):
     const wasLoaded = store.snapshotsLoadedForVm.has(macId);
     store.snapshotsByVm.set(macId, list);
     store.snapshotsLoadedForVm.add(macId);
-    if (
-      shouldRender
-      && store.currentView === "library"
-      && store.selectedVmId === macId
-      && (!wasLoaded || JSON.stringify(prev) !== JSON.stringify(list))
-    ) {
+    // The selected Mac shows its whole list; any other Mac shows only whether it is suspended.
+    const visibleChange = store.selectedVmId === macId
+      ? !wasLoaded || JSON.stringify(prev) !== JSON.stringify(list)
+      : hasSuspendedSession(prev) !== hasSuspendedSession(list);
+    if (shouldRender && store.currentView === "library" && visibleChange) {
       store.requestRender();
     }
   } catch {
@@ -255,7 +290,7 @@ export function renderDetailPane(): string {
       mergeProfileMediaHealth(vm, store.vmMediaHealth.get(vm.id) ?? null),
       vm.id,
     );
-    const hasSuspended = Boolean(findActiveSuspendedSnapshot(store.snapshotsByVm.get(vm.id) ?? []));
+    const hasSuspended = hasSuspendedSession(store.snapshotsByVm.get(vm.id));
     const launchLabel = escapeHtml(primaryLaunchButtonLabel(hasSuspended));
     const launchDisabled = snapshotBusy ? " disabled" : blockedWhenNoEngine();
     const spareBanner = vm.disposable

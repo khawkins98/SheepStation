@@ -66,6 +66,11 @@ describe("quarantine banner", () => {
     expect(html).not.toMatch(/binary|Gatekeeper/);
   });
 
+  it("does not say the mark stops SheepShaver, because a marked engine starts", () => {
+    expect(QUARANTINE_EXPLANATION).not.toMatch(/usually stops|will not start|cannot start/);
+    expect(QUARANTINE_EXPLANATION).toContain("Your Macs should still start.");
+  });
+
   it("is announced and named, and hides its warning glyph from screen readers", () => {
     const html = renderQuarantineBanner();
     expect(html).toContain('role="status"');
