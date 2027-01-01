@@ -809,6 +809,20 @@ pub(crate) fn prepare_guest_tools_disc(startup: bool) -> Result<guest_tools::Ens
     )
 }
 
+fn startup_disc_is_live(profile: &VmProfile, disc_dir: &Path) -> bool {
+    // Setup parks the saved Guest Tools startup disc while the Apple CD
+    // occupies the actual drive. A Restart must not eject or forget either.
+    if profile.os93_setup == Some(vm::Os93Setup::Checking)
+        || (profile.os93_setup.is_some() && profile.boots_native_newworld_installer())
+    {
+        return false;
+    }
+    profile
+        .runtime_optical_media
+        .as_deref()
+        .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
+}
+
 pub(crate) fn retire_startup_disc_for_state(
     state: &AppState,
     id: &str,
@@ -820,33 +834,27 @@ pub(crate) fn retire_startup_disc_for_state(
         let running = state.running.lock().map_err(|e| e.to_string())?;
         running
             .get(id)
-            .is_some_and(|current| current.run_id.load(Ordering::Acquire) == run_id)
+            .is_some_and(|current| {
+                current.os93_companion.is_none() && current.run_id.load(Ordering::Acquire) == run_id
+            })
     };
     if !session_matches {
         return Ok(false);
     }
-    let profile = vm::get_profile(id)?;
-    if !profile
-        .runtime_optical_media
-        .as_deref()
-        .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
-    {
+    if !startup_disc_is_live(&vm::get_profile(id)?, disc_dir) {
         return Ok(false);
     }
     before_checked_rpc();
     let retired = with_checked_rpc_context(
         state,
         id,
-        |current| Ok(current.run_id.load(Ordering::Acquire)),
-        |client, actual_run_id| {
-            if actual_run_id != run_id {
+        |current| Ok(current.os93_companion.is_none().then(|| current.run_id.clone())),
+        |client, generation| {
+            let Some(generation) = generation else {
                 return Ok(false);
-            }
-            let profile = vm::get_profile(id)?;
-            if !profile
-                .runtime_optical_media
-                .as_deref()
-                .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
+            };
+            if !startup_disc_is_live(&vm::get_profile(id)?, disc_dir)
+                || generation.load(Ordering::Acquire) != run_id
             {
                 return Ok(false);
             }

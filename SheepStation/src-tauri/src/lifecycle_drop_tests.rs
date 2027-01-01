@@ -908,7 +908,20 @@ fn retire_startup_disc_paused_before_checked_rpc_guards_run_id_and_media_swap() 
         ExpectedMedia::Ordinary,
     );
 
-    // Case 3: Unchanged wizard startup media -> exactly one eject and manifest cleared.
+    // The setup launch keeps the Guest Tools path for a future normal
+    // launch. That path no longer describes the CD in the running Mac.
+    run_case(
+        "setup-parked",
+        |_state, vm_id, _| {
+            vm::update_metadata(vm_id, |p| p.os93_setup = Some(vm::Os93Setup::Checking))
+                .expect("mark the hard-disk boot under verification");
+        },
+        false,
+        0,
+        ExpectedMedia::Startup,
+    );
+
+    // Unchanged wizard startup media -> exactly one eject and manifest cleared.
     run_case(
         "unchanged-wizard",
         |_state, _vm_id, _ordinary_disc| {},
