@@ -1365,6 +1365,7 @@ export async function handleLibraryAction(
         try {
           await invoke("update_vm_setting", { id, key: "name", value: outcome.name });
           store.vms = await loadVms();
+          if (store.runningVmIds.has(id)) void syncSdl3ChromeForVm(id, true);
           showToast("Renamed", "success", 2500);
           store.requestRender();
         } catch (err) {

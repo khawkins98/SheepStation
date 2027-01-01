@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
 <title>Features · SheepStation</title>
 <meta name="description" content="Explore SheepStation’s nine standout features for Mac OS 9.2.2 on Apple silicon, Guest Tools 17, UnClassic Linux apps, opt-in MCP automation, live screenshots, and frequently asked questions.">
 <meta property="og:title" content="Features · SheepStation">
@@ -328,10 +329,20 @@
 <div class="product-detail-card" id="display">
 <h3>Native Windows, Graphics, Sound &amp; Input</h3>
 <ul>
-<li>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a> in Command-Tab, remembering window size and full-screen state, showing the active Mac OS app in the title bar, and supporting 32×32 color cursors, <strong>Direct Pointer</strong>, USB HID gamepads, and opt-in <strong>Seamless Mode</strong>.</li>
+<li>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a> in Command-Tab with its own OS-version Dock icon and live VM name (<a href="brand.html#dock-icons">icon family →</a>), remembering window size and full-screen state, showing the active Mac OS app in the title bar, and supporting 32×32 color cursors, <strong>Direct Pointer</strong>, USB HID gamepads, and opt-in <strong>Seamless Mode</strong>.</li>
 <li><strong>SheepStation Display</strong> is the default graphics adapter for new Macs (accelerated 2D QuickDraw, <strong>Follow Window Size</strong>, and optional <strong>Hosted OpenGL Preview</strong> on Metal via Guest Tools 17); deprecated <strong>Standard Display</strong> and <strong>ATI Rage 128 Pro</strong> options remain available in Display settings. <a href="compare.html#display-opengl">2D &amp; OpenGL benchmarks →</a></li>
 <li id="personal"><strong>Sound, Mic, Camera &amp; Memory:</strong> Power Mac audio (startup chime included), optional macOS microphone and QuickTime webcam support behind standard macOS privacy prompts, persistent PRAM, in-place <strong>Special → Restart</strong>, and <code>64 MB</code> to <code>1 GB</code> of RAM (Virtual Memory works at <code>128–768 MB</code>; off at <code>1024 MB</code>).</li>
 </ul>
+<figure class="dock-showcase" aria-label="Example macOS Dock showing SheepStation beside running OS 9.3, Mac OS 9.2.2, and Legacy Mac OS 8.6 guests">
+<div class="dock-showcase-shelf">
+<span class="dock-showcase-item"><span class="dock-showcase-tip">SheepStation</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-app-squircle.webp" width="256" height="256" loading="lazy" alt="SheepStation app icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+<span class="dock-showcase-sep" aria-hidden="true"></span>
+<span class="dock-showcase-item is-featured"><span class="dock-showcase-tip">OS 9.3 Studio</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-os93-squircle.webp" width="256" height="256" loading="lazy" alt="Running SheepStation OS 9.3 guest Mac icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+<span class="dock-showcase-item"><span class="dock-showcase-tip">Mac OS 9.2.2</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-macos9-squircle.webp" width="256" height="256" loading="lazy" alt="Running Mac OS 9.2.2 guest Mac icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+<span class="dock-showcase-item"><span class="dock-showcase-tip">Mac OS 8.6 (Legacy)</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-macos8-squircle.webp" width="256" height="256" loading="lazy" alt="Running Legacy Mac OS 8.6 guest Mac icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+</div>
+<figcaption>Each running Mac gets its own OS icon and VM name beside <strong>SheepStation</strong> in the macOS Dock and Command-Tab. Hover any icon to preview its label.</figcaption>
+</figure>
 </div>
 
 <div class="product-detail-card" id="network">

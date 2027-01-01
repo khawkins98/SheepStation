@@ -14016,3 +14016,31 @@ records:
     added: "2026-12-29"
     superseded_by: null
     receipt: "[MACHINE-CAPABILITY] capability=faithful|enhanced profile=newworld|paravirtual|newclassic source=env|pref|default|refused"
+  - name: "NS_DOCK_NAME"
+    source_anchor: "SheepShaver/src/MacOSX/utils_macosx.mm"
+    purpose: "Sets the macOS Dock and Cmd+Tab runtime display name for a running guest Mac process via SDL app metadata and LaunchServices (_LSSetApplicationInformationItem). Launcher-owned and scrubbed from user env."
+    default: "unset (process/bundle default name)"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "macOS GUI launches (skipped when NS_SDL_HIDE_WINDOW=1 or SDL_VIDEODRIVER=dummy|offscreen)"
+    blind_to: "Non-Apple platforms and headless/hidden runs"
+    issue: 436
+    added: "2027-01-01"
+    superseded_by: null
+    receipt: "lsappinfo info -only name -app <pid> / supervisor::sdl3_event_stream_tests::guest_dock_identity_env_carries_vm_name_and_os_version"
+  - name: "NS_DOCK_OS"
+    source_anchor: "SheepShaver/src/MacOSX/utils_macosx.mm"
+    purpose: "Selects the initial macOS Dock OS-version icon family (boot, System 7, Mac OS 8, Mac OS 9, or SheepStation OS 9.3) for a running guest Mac process and locks host-declared OS 9.3 against guest 0x0922 Gestalt downgrades. Launcher-owned and scrubbed from user env."
+    default: "unset (Booting Happy CRT until guest [SYSV] or live chrome sync reports an OS version)"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "macOS GUI launches (skipped when NS_SDL_HIDE_WINDOW=1 or SDL_VIDEODRIVER=dummy|offscreen)"
+    blind_to: "Non-Apple platforms and headless/hidden runs"
+    issue: 436
+    added: "2027-01-01"
+    superseded_by: null
+    receipt: "supervisor::sdl3_event_stream_tests::guest_dock_identity_env_carries_vm_name_and_os_version"

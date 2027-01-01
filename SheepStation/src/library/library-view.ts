@@ -34,7 +34,7 @@ import {
 } from "../shared/snapshots.ts";
 import { startBlockedAttributes } from "../shared/start-blocked.ts";
 import { machineTargetSummary, newWorldInstallPhase, opticalDeviceReadiness } from "../shared/vm-state.ts";
-import { workspaceIcon } from "../shared/workspace-icons.ts";
+import { osIconFamilyForVm, renderOsIcon } from "../shared/os-icons.ts";
 import { store } from "../state/app-store.ts";
 import { workDiskVolume, writableVolumesFor } from "./media-modals.ts";
 import { refreshUpgradeDiscStatus } from "./upgrade-wizard.ts";
@@ -97,7 +97,7 @@ export function renderVmRow(vm: VmProfile): string {
       <div class="vm-row__thumb">
         ${screenshotSrc
           ? `<img src="${screenshotSrc}" alt="" class="vm-row__thumb-img" />`
-          : workspaceIcon("display")
+          : renderOsIcon(osIconFamilyForVm(vm, upgradeStatus), { className: "vm-row__os-icon", size: 36 })
         }
         ${isRunning ? '<span class="vm-row__live-dot"></span>' : ""}
       </div>
