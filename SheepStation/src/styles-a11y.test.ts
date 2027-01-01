@@ -51,6 +51,25 @@ describe("styles accessibility and zoom scaling", () => {
     );
   });
 
+  it("lets the New Mac cards shrink to their text, so all three fit the assistant window", () => {
+    // .target-card is declared later with a 176px minimum and wins over .assistant-method at equal
+    // specificity, which pushed the third card out of a 600 x 660 window.
+    expect(rule(stylesCss, ".target-card")).toMatch(/min-height:\s*176px;/);
+    expect(rule(stylesCss, ".assistant-method.target-card")).toMatch(/min-height:\s*56px;/);
+  });
+
+  it("keeps the 9.3 upgrade buttons in view while the packages scroll behind them", () => {
+    const actions = rule(stylesCss, ".upgrade-wizard__actions");
+    expect(actions).toMatch(/position:\s*sticky;/);
+    expect(actions).toMatch(/bottom:\s*0;/);
+    expect(actions).toMatch(/background:\s*var\(--ss-surface\);/);
+    // The body's own bottom padding would leave a gap under the buttons, and a focused package
+    // must not scroll to a place the buttons cover.
+    const body = rule(stylesCss, ".upgrade-wizard-panel .modal-panel__body");
+    expect(body).toMatch(/padding-bottom:\s*0;/);
+    expect(body).toMatch(/scroll-padding-bottom:\s*\d+px;/);
+  });
+
   it("sizes Mac Settings sidebar wide enough for '256 MB · Follow Mac OS'", () => {
     const nav = rule(workspaceCss, "body .configuration-window .console-settings__nav");
     const tab = rule(workspaceCss, "body .configuration-window .console-settings__tab");

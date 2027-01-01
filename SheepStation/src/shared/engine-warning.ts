@@ -32,13 +32,16 @@ export function engineWarning(status: EngineWarningSource | null | undefined): s
  * SheepStation → Settings so the two never drift apart.
  *
  * "Gatekeeper quarantine detected on SheepShaver binary" named three mechanisms and no action.
- * This says what macOS did, what it means for the user, and what the button does. The button's
+ * This says what macOS did, what it means for the user, and what the button does. It does not say
+ * the mark stops SheepShaver: on a clean Mac the built-in engine started with the mark in place
+ * (rc.5, 2026-12-31). It promises nothing for an engine chosen from outside the app, which was not
+ * tried. The button's
  * own label stays "Clear Quarantine": docs/RELEASE-CLEAN-MAC-TEST.md step 5 cites it.
  */
 export const QUARANTINE_EXPLANATION =
-  "macOS has marked SheepShaver as downloaded from the internet, which usually stops it from "
-  + "starting. Clear Quarantine removes that mark. Only do this for a copy you built yourself "
-  + "or downloaded on purpose.";
+  "macOS has marked SheepShaver as downloaded from the internet. The engine built into "
+  + "SheepStation starts anyway. If macOS stops a Mac from starting, Clear Quarantine removes that "
+  + "mark. Only do this for a copy you built yourself or downloaded on purpose.";
 
 /** The Library banner shown when SheepShaver carries the quarantine flag. */
 export function renderQuarantineBanner(): string {

@@ -162,7 +162,7 @@ without a checkout, Homebrew, or Python. Its minimum macOS comes from the newest
 `minos` among bundled binaries (macOS Tahoe 26.2 as of release packaging), and license notices live
 in `Contents/Resources/Licenses/`. Because pre-release builds are ad-hoc signed rather than
 notarized with a Developer ID, macOS quarantines downloaded copies and blocks the first double-click
-with **"SheepStation.app" Not Opened** — follow the one-time [Gatekeeper steps](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper)
+with **"SheepStation.app" Not Opened** — follow the [Gatekeeper steps](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper)
 (packaging details: [Release app with a built-in engine](../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine)).
 A release build needs a release tag, given as `NS_RELEASE_TAG` (for example `v1.0.0-rc.4`), and a
 GPL source offer that resolves (checked before the engine build so a missing tag or offer fails in

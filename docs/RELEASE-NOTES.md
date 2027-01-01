@@ -20,8 +20,9 @@ wait for disk activity to finish and try again. If it persists, use **Help → C
 
 RC5 is a manual download. In-app update downloads remain disabled for this
 ad-hoc-signed release. See [RC4](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)
-for the previous package. `v1.0.0-rc.5` includes zero new benchmark sweeps, and clean second-Mac
-download and upgrade verification remains `UNMEASURED`.
+for the previous package. `v1.0.0-rc.5` includes zero new benchmark sweeps. The published download
+passed its first-open, install and RC4 update checks on a clean virtual Mac on 31 December 2026; a
+second physical Mac remains `UNMEASURED`.
 
 - **SheepStation OS 9.3 Beta 1 Upgrade Disc & Installer ([#357](https://github.com/khawkins98/SheepStation/pull/357), [#370](https://github.com/khawkins98/SheepStation/pull/370), [#383](https://github.com/khawkins98/SheepStation/pull/383), [#385](https://github.com/khawkins98/SheepStation/pull/385), [#387](https://github.com/khawkins98/SheepStation/pull/387), [#388](https://github.com/khawkins98/SheepStation/pull/388), [#390](https://github.com/khawkins98/SheepStation/pull/390), [#391](https://github.com/khawkins98/SheepStation/pull/391), [#403](https://github.com/khawkins98/SheepStation/pull/403), [#407](https://github.com/khawkins98/SheepStation/pull/407), [#412](https://github.com/khawkins98/SheepStation/pull/412), [#415](https://github.com/khawkins98/SheepStation/pull/415)).** Bundles the release-pinned **SheepStation OS 9.3 Beta 1 Upgrade Disc** (`SheepStation 9.3` volume), verified against its release-pinned SHA-256 digest before touching a Mac's disk with zero private signing keys or online downloads. A Classic Mac OS 5-step Upgrade Installer wizard (`Welcome`, `Read Me`, `Select Packages`, `Install`, `Done`) installs `OS 9.3 Core` (centered `384x320` C2 `StartupScreen` boot splash card that never overwrites an existing custom `System Folder:StartupScreen`, clean-room **About SheepStation OS 9.3** item in the Apple menu since unmodified Mac OS 9.2.2 `System`/`Finder` files keep *About This Computer* and *Apple System Profiler* reporting 9.2.2 for compatibility, seamless `SheepStation 9.3` purple default tile wallpaper applied automatically when the stock Mac OS 9.2.2 background is untouched across dynamic `'coln'` preference IDs, `SheepStation 9.3 Classic` periwinkle tile, and Read Me), optional native Rust `SheepBatchImage` v1.0.0 in `Applications (Mac OS 9)`, and optional **Stage Guest Tools 17 Disc on Next Boot**. Existing files, preferences, applications, and Apple `System`/`Finder` files remain untouched, backed by crash-recoverable SheepPkg v2 journaling and a persistent trust store (`sheepstation-sheeppkg-trust/1`) with monotonic rollback epoch and key revocation enforcement. Duplicated, Spare, and restored copies of OS 9.3 Macs start cleanly ([#403](https://github.com/khawkins98/SheepStation/pull/403)), an **OS 9.3 Beta 1 Upgrade Ready** callout appears while a newly installed Mac is running, and upgrade eligibility refreshes immediately when the Mac shuts down or snapshots change ([#407](https://github.com/khawkins98/SheepStation/pull/407)).
 - **Per-Mac capability profile, 3-tier New Mac wizard, Spare Mac, and Clone & Upgrade ([#350](https://github.com/khawkins98/SheepStation/pull/350), [#358](https://github.com/khawkins98/SheepStation/pull/358), [#369](https://github.com/khawkins98/SheepStation/pull/369), [#374](https://github.com/khawkins98/SheepStation/pull/374), [#406](https://github.com/khawkins98/SheepStation/pull/406), [#408](https://github.com/khawkins98/SheepStation/pull/408)).** Adds a persisted per-Mac capability profile (`enhanced` vs `faithful`) checked at launch and enforced on snapshot save/restore (Hybrid, WebView, UnClassic, MCP, and Shared Folders remain separately opt-in and off by default). Updates the New Mac assistant to three Mac experience tiers: **SheepStation OS 9.3 (Recommended)** (starts from a universal Mac OS 9.2.2 installer ISO or imported 9.2.2 system disk, then applies the built-in Upgrade Disc from the Library; there is no separate OS 9.3 install disc, clarified directly on Step 2 in [#406](https://github.com/khawkins98/SheepStation/pull/406)), **Classic Mac OS 9.2.2 (Faithful / RC4 experience)**, and **Older Classic Mac OS 8.6 / 9.0 (Legacy / Advanced)**. Switching **Control Panels -> Startup Disk** to the standalone target hard disk during installation now automatically confirms the installed system once Mac OS 9.2.2 reaches Finder ([#408](https://github.com/khawkins98/SheepStation/pull/408)). Adds cold-boot disposable **Spare Mac** (**New Spare Mac…**, turning off camera, microphone, networking, redirects, clipboard, shared folders, seamless mode, and automation, with change-tracked **Discard Spare Mac…** confirmation) and **Clone & Upgrade to OS 9.3…** to copy an installed Faithful Mac OS 9.2.2 Mac into an independent Enhanced copy and launch the Upgrade Installer.
@@ -217,8 +218,14 @@ Trash**. That can happen with an ad hoc signature. To open it anyway:
    see a message that "SheepStation.app" was blocked. Click **Open Anyway**.
 3. Confirm with **Open Anyway** again if asked, and enter your password or use Touch ID.
 
-macOS remembers this, so later launches open normally. On macOS 15 and later, the old
-Control-click → **Open** shortcut no longer works; use the steps above.
+macOS remembers this, so later launches open normally. After you replace the app with a newer
+release, macOS asks again: repeat the steps above. On macOS 15 and later, the old
+Control-click → **Open** shortcut no longer works.
+
+**One more question, later.** The first time a Mac starts from its own disk, macOS asks **Allow
+"SheepStation Machine" to find devices on local networks?** Mac OS 9 pauses until you answer, so look
+for the question if startup seems stuck. Mac OS 9 starts with either answer. See
+[the FAQ](FAQ.md#macos-asks-about-devices-on-local-networks-what-should-i-choose).
 
 **Prefer Terminal?** After moving the app to Applications, this removes the download quarantine
 from the whole app in one step:
@@ -287,9 +294,10 @@ Coverage boundaries that remain unverified or untested across setups:
   matching crash report (retrying reached Finder).
 - **Pasted Save filename ignored once:** Reported once (the file saved under a content-derived
   name); cause unresolved.
-- **Clean Mac upgrades and browser downloads (`UNMEASURED`).** Formal clean-second-Mac
-  verification of the upgrade and browser-quarantined first-open rows (`U1`, `C1`, `C2`, `Q1`, `S1`,
-  `G1` in [`RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md)) remains pending and `UNMEASURED` for RC5.
+- **Clean Mac upgrades and browser downloads (partly tested).** On a clean virtual Mac, RC5 passed
+  the download, install and RC4 update rows (`C1`, `C2`, `U1`, `U2`) of
+  [`RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md). Rows `Q1`, `S1` and `G1`, and a second
+  physical Mac, remain `UNMEASURED` for RC5.
 - **Localized / non-universal Mac OS 9 installers:** Accepted for installation, but untested for the
   "Updating Apple hard disk drivers" 10-second pause patch (US 9.0.4/9.1/9.2.1 match by code
   inspection only; if a localized installer pauses past one minute, uncheck **Update Apple Hard Disk
