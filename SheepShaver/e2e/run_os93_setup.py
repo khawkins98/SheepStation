@@ -114,9 +114,9 @@ def camel(field):
     return first + "".join(word.title() for word in rest)
 
 
-def verify_live_state(profile, text):
+def verify_live_state(profile, text, partition):
     after = engine.split_restart(text)[2]
-    reached = engine.HD_PATH in after and engine.SYSTEM in after
+    reached = engine.selected_target(after, partition) and engine.SYSTEM in after
     if not reached:
         setup_state(profile, "pending")
     else:
@@ -171,6 +171,7 @@ def run(args):
     home = contained(adapter.library / profile["id"], adapter.library)
     target = contained(profile["system_disk"], home)
     require(source is None or not target.samefile(source), "product reused source disk")
+    partition = engine.target_partition(target)
     if args.display:
         configured = adapter.set_graphics_adapter(profile["id"], args.display)
         require(configured.get("adapter") == args.display, "saved display selection changed")
@@ -192,9 +193,9 @@ def run(args):
         guard = OwnedLaunch(home, proc, boot)
         def observe(text):
             stored = stored_profile(adapter.library, profile["id"])
-            verify_live_state(stored, text)
+            verify_live_state(stored, text, partition)
         guard.observe = observe
-        guest = engine.Desktop(root, guard, proc)
+        guest = engine.Desktop(root, guard, proc, partition)
         guest.boot = boot
         guest.wait(engine.READY, 120)
         setup_state(adapter.profile(profile["id"])["profile"], "pending")
@@ -249,12 +250,13 @@ def run(args):
         require(proc.wait(timeout=30) == 0, "product exited unsuccessfully")
         text = boot.read_text(errors="replace")
         (root / "boot.log").write_text(text)
-        proof = engine.verify_boot(text, cold=False)
+        proof = engine.verify_boot(text, cold=False, partition=partition)
         final = adapter.profile(profile["id"])["profile"]
         setup_state(final, None)
         setup_state(stored_profile(adapter.library, profile["id"]), None)
         write_json(root / "final.json", final)
         files = engine.verify_install(target, catalog, include_app=not args.without_app)
+        require(files["partition"] == partition, "installed files are on a different partition")
         receipts = verify_receipts(home, final, catalog, pin, include_app=not args.without_app)
         if args.shared_folder:
             require(str(folder) in (home / "prefs").read_text(), "lost the saved Shared Folder")

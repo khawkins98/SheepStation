@@ -27,10 +27,13 @@ def test_environment_cannot_inject_companion_or_user_state(tmp_path, monkeypatch
     binary = tmp_path / "silicon-sheep"
     binary.touch()
     monkeypatch.setenv("NS_M18_DISK_CLASSIC_IMAGE", "/untrusted.img")
+    monkeypatch.setenv("NS_OS93_STARTUP", "installer")
+    monkeypatch.setenv("NS_M18_OFCI_BOOTPATH", "/pci/mac-io/ata-3/ata-disk@0:6")
     monkeypatch.setenv("NS_SHEEPSSL_DIR", "/user/Library")
     adapter = setup.Product(binary, tmp_path / "private" / "Library", emulator=binary, disc=tmp_path)
     env = adapter.environment()
     assert "NS_M18_DISK_CLASSIC_IMAGE" not in env
+    assert "NS_OS93_STARTUP" not in env and "NS_M18_OFCI_BOOTPATH" not in env
     assert env["TMPDIR"] == str(adapter.library.parent)
     assert env["NS_UPGRADE_DISC_BUNDLE"] == str(tmp_path)
     assert env["NS_SHEEPSSL_DIR"] == str(tmp_path / "private" / "sheepssl")
@@ -123,11 +126,18 @@ def test_adoption_receipts_bind_private_disk_and_every_fork(tmp_path, mutation):
 @pytest.mark.parametrize("unwind", [setup.session.CUDA_UNWIND_MARKER, setup.session.PMU_UNWIND_MARKER])
 def test_live_state_cannot_clear_on_desktop_or_restart_alone(unwind):
     engine = setup.engine
-    target = unwind + engine.HD_PATH + engine.SYSTEM
+    choice = ("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='target' "
+              "-> '/pci/mac-io/ata-3/ata-disk@0:8'")
+    target = "\n".join((unwind, choice, engine.SYSTEM))
     for text in (engine.READY, unwind, target):
-        setup.verify_live_state({"os93_setup": "pending"}, text)
+        setup.verify_live_state({"os93_setup": "pending"}, text, 8)
         with pytest.raises(RuntimeError):
-            setup.verify_live_state({}, text)
+            setup.verify_live_state({}, text, 8)
+    checking = {"os93_setup": "checking"}
+    for text in (engine.READY, target.replace("ata-disk@0", "atapi-disk@1"),
+                 target.replace("ata-disk@0", "ata-disk@1"), choice + "\n" + unwind + engine.SYSTEM):
+        with pytest.raises(RuntimeError):
+            setup.verify_live_state(checking, text, 8)
     with pytest.raises(RuntimeError):
-        setup.verify_live_state({"os93_setup": "checking"}, engine.READY)
-    setup.verify_live_state({"os93_setup": "checking"}, target)
+        setup.verify_live_state(checking, target, 6)
+    setup.verify_live_state(checking, target, 8)

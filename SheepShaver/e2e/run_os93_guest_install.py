@@ -20,7 +20,7 @@ import run_siliconsheep_install as apple
 from run_display_mode_matrix import STANDARD_DISPLAY_ENV
 from run_newworld_922_coexistence import parse_dump_queues
 
-from sheeplib import preformat
+from sheeplib import media, preformat
 from sse2e.os93_guest_receipt import verify_install
 
 CD = "Mac OS 9.2.2"
@@ -29,7 +29,7 @@ INSTALLER = "Install SheepStation OS 9.3"
 ABOUT = "About SheepStation OS 9.3"
 READY = "[READY] desktop settled"
 SYSTEM = "[SYSV] osVersion=0x0922"
-HD_PATH = "-> '/pci/mac-io/ata-3/ata-disk@1:6'"
+CD_PATH = "/pci/mac-io/ata-3/atapi-disk@1:8"
 
 
 def require(ok, message):
@@ -53,29 +53,60 @@ def split_restart(text):
     return text.partition(found[1]) if found else (text, "", "")
 
 
-def verify_boot(text, *, cold, occupied=None):
+def target_partition(target):
+    # Read the private disk before launch. The Apple CD and an imported ATA
+    # disk can both have their system volume at APM entry 8.
+    info = media.inspect(target)
+    require(info.ata_ready and info.partition_locked is False and info.partition_index,
+            "expected a writable ATA target with an Apple_HFS partition")
+    return info.partition_index
+
+
+def hd_path(partition):
+    return f"/pci/mac-io/ata-3/ata-disk@0:{partition}"
+
+
+def redirects(text):
+    return [line for line in text.splitlines() if line.startswith("[OF-BOOTDEV]") and " -> " in line]
+
+
+def selected_cd(text):
+    return f"/chosen bootpath '{CD_PATH}'" in text and not redirects(text)
+
+
+def selected_target(text, partition):
+    # The static /chosen path is logged before NVRAM is consulted. Require
+    # the actual firmware choice, including the unit and the exact partition.
+    choices = redirects(text)
+    return (len(choices) == 1
+            and choices[0].startswith("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='")
+            and choices[0].endswith(f"' -> '{hd_path(partition)}'"))
+
+
+def verify_boot(text, *, cold, partition, occupied=None):
     """A Finder on the CD or a second boot in a new emulator cannot stand in for Restart."""
     require(native_nvram.witness(text, "on")["ok"], "missing native NVRAM ownership")
     require("rom=v02.28" in text and SYSTEM in text and READY in text, "missing 9.2.2 boot")
     resets = session.reset_ack_count(text)
     require(resets == (0 if cold else 1), f"unexpected reset count {resets}")
     if cold:
-        require("/chosen bootpath '/pci/mac-io/ata-3/ata-disk@0:6'" in text
+        require(f"/chosen bootpath '{hd_path(partition)}'" in text
                 and "[DISK-CLASSIC] MOUNTED" not in text, "missing standalone ATA boot")
         if occupied is not None:
             require(re.search(r"^\[ATAPI\] backend: " + re.escape(str(occupied)) +
                               r" \([1-9][0-9]* blocks x 2048 bytes", text, re.M),
                     "missing actual occupied ATAPI backend")
-            require(not any(line.startswith("[OF-BOOTDEV]") and " -> " in line
-                            for line in text.splitlines()), "unexpected NVRAM redirect")
+        else:
+            require("[ATAPI] empty removable drive at device 1" in text and "[ATAPI] backend:" not in text,
+                    "missing empty optical drive on unit 1")
+        require(selected_target(text, partition), "wrong or missing NVRAM redirect to the target")
     else:
         before, boundary, after = split_restart(text)
-        require(boundary and READY in before and SYSTEM in before
-                and "/chosen bootpath '/pci/mac-io/ata-3/atapi-disk@0:8'" in before,
+        require(boundary and READY in before and SYSTEM in before and selected_cd(before),
                 "missing CD boot or guest reset")
         require(session.NVRAM_RESTART_RETAINED_MARKER in after, "NVRAM owner lost on restart")
         require(session.RESTART_REBIND_MARKER in after, "machine did not restart in place")
-        require(any(line.startswith("[OF-BOOTDEV]") and HD_PATH in line for line in after.splitlines()),
+        require(selected_target(after, partition),
                 "firmware did not select the installed ATA partition")
         require(SYSTEM in after and READY in after, "new Finder did not start")
         require("[ATAPI-MEDIA] guest-ejected" in after, "missing guest CD eject")
@@ -87,12 +118,13 @@ def verify_boot(text, *, cold, occupied=None):
     require(session.powerdown_ack_count(text) == 1, "missing authentic shutdown")
     ds = failure_bundle.analyze_dserr(text)
     require(ds.status == "clean", f"unhealthy or unmeasured guest {ds.to_dict()}")
-    return {"guest_resets": resets, "powerdowns": 1, "dserr": ds.to_dict()}
+    return {"guest_resets": resets, "powerdowns": 1, "dserr": ds.to_dict(), "partition": partition}
 
 
 class Desktop:
-    def __init__(self, path, guard, proc):
+    def __init__(self, path, guard, proc, partition):
         self.path, self.guard, self.proc = path, guard, proc
+        self.partition = partition
         self.ui = path / "ui"
         self.pid = guard.identity.emulator_pid
         self.boot = guard.identity.run_dir / "boot.log"
@@ -201,7 +233,8 @@ class Desktop:
         raise RuntimeError(f"installer never offered {label}\n{snap.render()}")
 
     def install_upgrade(self, image, fresh, *, cancel_first=False, include_app=True):
-        self.wait("[DISK-CLASSIC] MOUNTED", 40)
+        text = self.wait("[DISK-CLASSIC] MOUNTED", 40)
+        require(selected_cd(text), "setup did not start from the Apple CD on unit 1")
         status = self.guard.action(self.client.volume_list).by_path(str(image))
         require(status and status.read_only and status.mount_state == "mounted",
                 "9.3 companion is not mounted read-only")
@@ -247,8 +280,9 @@ class Desktop:
                 break
             self.capture(f"startup-{n:02}")
             time.sleep(0.6)
-        self.wait(READY, 65, after=self.restart_marker)
-        self.wait(HD_PATH, 5, after=self.restart_marker)
+        text = self.wait(READY, 65, after=self.restart_marker)
+        require(selected_target(split_restart(text)[2], self.partition),
+                "firmware did not select the installed ATA partition")
         return target
 
     def desktop(self, target, *, fresh=False):
@@ -299,6 +333,20 @@ class Desktop:
         raise RuntimeError("installed application did not open\n" + snap.render())
 
 
+def boot_media(target, partition, *, iso=None, image=None, occupied=None):
+    # --system places the prepared private disk at ATA0 even before Apple
+    # installs a System Folder. --target would move that same disk to ATA1.
+    args = ["--system", str(target)]
+    if iso is not None:
+        return args + ["--optical", str(iso)], dict(
+            NS_OS93_STARTUP="installer", NS_M18_OFCI_BOOTPATH=CD_PATH,
+            NS_M18_DISK_CLASSIC="1", NS_M18_DISK_CLASSIC_IMAGE=str(image),
+            NS_M18_DISK_CLASSIC_RO="1", NS_M18_DISK_CLASSIC_DELAY="3")
+    if occupied is not None:
+        args += ["--optical", str(occupied)]
+    return args, {"NS_M18_OFCI_BOOTPATH": hd_path(partition)}
+
+
 @contextmanager
 def boot(path, native, target, *, iso=None, image=None, occupied=None, display="sheepstation"):
     cold = iso is None
@@ -310,22 +358,16 @@ def boot(path, native, target, *, iso=None, image=None, occupied=None, display="
            "NS_MACHINE_CAPABILITY": "enhanced", "NS_UI_DUMP_DIR": str(ui),
            "NS_UI_FOREGROUND_SNAPSHOT": "1", "NS_UI_AUTH": "1", "NS_INPUT_LOCKOUT": "1",
            "NS_SDL_HIDE_WINDOW": "1", "NS_TIME_SCALE": "1", "NS_SHEEPSSL": "0"}
-    env["NS_OS93_STARTUP"] = "installed" if cold else "installer"
+    partition = target_partition(target)
+    media_args, startup = boot_media(target, partition, iso=iso, image=image, occupied=occupied)
+    env.update(startup)
     if display == "rage128":
         env.update({key: "1" for key in STANDARD_DISPLAY_ENV
                     if key != "NS_EXPERIMENTAL_ATI_R100_IDENTITY"})
         env.update(NS_SHEEPSTATION_DISPLAY="0", NS_SHEEPSTATION_DISPLAY_ACCEL="off")
-    if cold:
-        media = ["--system", str(target)]
-        if occupied is not None:
-            media += ["--optical", str(occupied)]
-    else:
-        media = ["--optical", str(iso), "--target", str(target)]
-        env.update(NS_M18_DISK_CLASSIC="1", NS_M18_DISK_CLASSIC_IMAGE=str(image),
-                   NS_M18_DISK_CLASSIC_RO="1", NS_M18_DISK_CLASSIC_DELAY="3")
     session.apply_console_transport_env(env, "shm")
     args = [str(session.SHEEP), "boot", "--profile", "newworld-native-product-v0228",
-            *media, "--timeout", "1200", "--label", label]
+            *media_args, "--timeout", "1200", "--label", label]
     for key, value in env.items():
         args += ["--env", key + "=" + value]
     for overlay in native.env:
@@ -334,13 +376,15 @@ def boot(path, native, target, *, iso=None, image=None, occupied=None, display="
     write_json(path / "args.json", args)
     start, binary = int(time.time()), session.EMULATOR.resolve()
     with (path / "run.log").open("w") as log:
+        child_env = {**os.environ, "NS_SLOT_BINARY": str(binary)}
+        child_env.pop("NS_OS93_STARTUP", None)
         proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, pass_fds=native.pass_fds,
-                                env={**os.environ, "NS_SLOT_BINARY": str(binary)}, text=True)
+                                env=child_env, text=True)
         identity = session.wait_for_lifecycle_lease(
             proc, invocation_start=start, expected_binary=binary, expected_label=label, timeout=45)
         write_json(path / "lease.json", identity.to_dict())
         guard = session.LifecycleLeaseGuard(identity, proc.pid, start, binary, label)
-        guest = Desktop(path, guard, proc)
+        guest = Desktop(path, guard, proc, partition)
         try:
             with ExitStack() as stack:
                 text = guest.wait(READY, 90)
@@ -368,7 +412,7 @@ def boot(path, native, target, *, iso=None, image=None, occupied=None, display="
                 shutil.copyfile(identity.run_dir / name, path / name)
         require(rc == 0, f"guest exited {rc}")
         text = (path / "boot.log").read_text(errors="replace")
-        result = verify_boot(text, cold=cold, occupied=occupied)
+        result = verify_boot(text, cold=cold, partition=partition, occupied=occupied)
         result["bootLogReceipts"] = fast_path.receipts(text, runner=label)
         result["nvram"] = native_nvram.store_witness(native)
         require(result["nvram"]["ok"], "missing valid NVRAM store")
@@ -387,8 +431,9 @@ def verify_files(path, target, catalog):
     # Shutdown is authenticated by boot() before inspecting the stopped disk.
     # Neither a desktop nor a partial copy is sufficient for a lane PASS.
     result = verify_install(target, catalog)
-    write_json(path / "files.json", result)
     proof = json.loads((path / "boot-proof.json").read_text())
+    require(result["partition"] == proof["partition"], "installed files are on a different partition")
+    write_json(path / "files.json", result)
     print(f"{path.name} verdict=PASS shutdown=clean dserr={proof['dserr']['status']} "
           f"guest_resets={proof['guest_resets']} powerdowns={proof['powerdowns']}", flush=True)
 
