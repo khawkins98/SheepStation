@@ -878,7 +878,11 @@ describe("SheepStation packaged WebView", () => {
     await expect($('button[data-action="experience-tier"][data-tier="legacy"]')).toHaveAttribute("aria-checked", "false");
     // This lane checks the Apple-only 9.2.2 install and legacy completion controls.
     // Companion setup has its own acceptance lane; Faithful also permits the PRAM-off arm.
-    if (guest.release === "922") await freshClick('button[data-action="experience-tier"][data-tier="faithful922"]');
+    if (guest.release === "922") {
+      const faithful = 'button[data-action="experience-tier"][data-tier="faithful922"]';
+      await freshClick(faithful);
+      await expect($(faithful)).toHaveAttribute("aria-checked", "true");
+    }
     // The explicit click still exercises the user's selection path; on an already-selected,
     // ready card it is a no-op, so Next stays enabled.
     await freshClick('button[data-action="target-disk-mode"][data-mode="create"]');
@@ -986,6 +990,13 @@ describe("SheepStation packaged WebView", () => {
     { timeout: 30_000, timeoutMsg: `Review did not say the new disk is ${diskStatus}` });
     await browser.saveScreenshot(path.join(artifacts, "webview-review.png"));
     await freshClick('button[data-action="wizard-create-only"]');
+    // The assistant stays open while a new disk is formatted. Spend the Library
+    // settle budget on publication and rendering together, and keep the normal
+    // window-close check for the handoff after publication.
+    const settleBy = Date.now() + 30_000;
+    await browser.waitUntil(() => fs.existsSync(path.join(library, "vms.json"))
+      && readManifest(library).length === 1,
+    { timeout: 30_000, timeoutMsg: "New Mac did not publish the formatted disk in the Library" });
     await waitForAssistantClosed();
 
     await browser.waitUntil(async () => {
@@ -994,7 +1005,7 @@ describe("SheepStation packaged WebView", () => {
       } catch {
         return false;
       }
-    }, { timeout: 30_000, timeoutMsg: "created VM did not settle in the Library" });
+    }, { timeout: Math.max(1, settleBy - Date.now()), timeoutMsg: "created VM did not settle in the Library" });
 
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
@@ -1045,7 +1056,9 @@ describe("SheepStation packaged WebView", () => {
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
     expect(manifest[0].machine_type).toBe("auto");
-    expect(manifest[0].machine_capability).toBe(guest.release === "922" ? "enhanced" : undefined);
+    // Native profiles omit the default Faithful capability.
+    expect(manifest[0].machine_capability).toBeUndefined();
+    expect(manifest[0].os93_setup).toBeUndefined();
     const createdId = manifest[0].id as string;
     await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
     await focusMacSettings(createdId);
