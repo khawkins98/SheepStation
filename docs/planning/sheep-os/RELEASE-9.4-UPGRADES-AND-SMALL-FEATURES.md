@@ -37,6 +37,7 @@ Most of these come from the 9.3 plan and from its two finished spikes.
 | **Busy or stuck?** The host shows the last progress it saw and offers to wait or cancel. It never forces a quit. | [Spike 2](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes) passed | A design in the app, and the idle cost |
 | **What was it doing?** Keep the last few read-only reports of a stalled app on the host | Stack sampling worked in Spike 2 | A place to read them, and a limit on what they contain |
 | **Install without swapping discs.** Attach the read-only app disk to a running Mac | [Spike 3](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes) passed | Two waits, or guards, for the hangs that spike found |
+| **One SheepStation CD.** Combine Guest Tools, SheepStation Apps, and versioned OS installers (9.3 to 9.6) on one read-only disc ([#434](https://github.com/khawkins98/SheepStation/issues/434)). | Separate builders and verifiers exist today; [#409](https://github.com/khawkins98/SheepStation/issues/409) and Spike 3 proved read-only companion attachment. | Unified schema and builder, decoupled host CA/time-zone delivery, faithful/enhanced gating, and optional Classic Finder layout polish (post-Beta-2). |
 | **Bring one file back from a Spare Mac** | None. A Spare Mac refuses every host file path found except inserting a disc | A design. 9.6 document exchange also needs it. |
 | **Memory advice before launch.** Read-only | None (**UNMEASURED**) | One app whose advice prevents a real failure |
 
