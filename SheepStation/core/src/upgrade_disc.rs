@@ -1731,10 +1731,6 @@ pub(crate) mod tests {
         let Some(target) = std::env::var_os("SS409_STOPPED_TARGET") else {
             return;
         };
-        // A historical completed target can be checked against its own matching release.
-        let b = std::env::var_os("SS409_TARGET_COMPANION")
-            .map(|dir| load_pinned_upgrade_disc_bundle(Path::new(&dir)).unwrap())
-            .unwrap_or(b);
         let root = crate::test_support::TempDir::new("real-guest-adoption");
         vm::test_with_library_root(root.path(), || {
             let mut p = make_enhanced_mac("real-guest");
@@ -1751,18 +1747,11 @@ pub(crate) mod tests {
             let dir = vm::vm_dir_for(&p.id);
             let lease = vm::lock_storage(&p.id).unwrap();
             let before = package_install::sha256_file_stream(&dest).unwrap();
-            let result = adopt_guest_install(&p, &dir, &lease, &b);
-            eprintln!("real target adoption: {result:?}");
-            assert_eq!(before, package_install::sha256_file_stream(&dest).unwrap());
-            assert!(
-                result.is_err(),
-                "earlier guest trial has no completion record"
-            );
-            write_guest_marker(&dest, b"SS93-v1 app=1");
-            let complete = adopt_guest_install(&p, &dir, &lease, &b);
-            eprintln!("real clone with completion record: {complete:?}");
-            assert!(complete.unwrap());
+            // The real guest must publish its own selection record. Keep missing
+            // and malformed marker controls in the synthetic tests below.
             assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert_eq!(before, package_install::sha256_file_stream(&dest).unwrap());
         });
     }
 

@@ -9,7 +9,8 @@ remains named Beta 1. See the [current setup guide](../../SheepStation/README.md
 
 ## Current integration contract
 
-New Mac supports a fresh disk or a copied import. An eligible stopped Enhanced 9.2.2 Mac can
+New Mac first asks whether to install on a new disk or use an existing system disk.
+The next screen offers OS 9.3 for a fresh disk or an upgrade on a copied import. An eligible stopped Enhanced 9.2.2 Mac can
 update its owned disk after a named-target, one-way confirmation. The user manages backups.
 There is no required automatic disk copy, restore point, uninstaller or earlier-beta migration.
 The universal Apple CD is required even for an existing disk because it supplies the active
@@ -26,11 +27,23 @@ Faithful Macs opt out of the prompts, companion and writes.
 
 ## Testing the integrated journey
 
-The app stages a private copy of the verified companion for the session. The guest publishes
+The app stages a private copy of the verified companion for the session. The release builder,
+bundle audit and launcher require the installer’s `SS93` resource 128 to contain `SS93-v1`.
+This excludes the older proof-of-concept installer that never produced a completion record.
+The guest publishes
 a completion record under System Folder/Preferences only after flushing the selected files.
 The host checks that record and both forks of every selected payload on the clean HFS+ volume
 before recording the OS version. An interrupted attempt cannot reuse an old OS receipt.
-Shared Folders and Work Disks are unavailable until the installer has released the drives.
+Restoring or duplicating an unverified setup disk keeps it unverified, even if a later
+attempt on the original Mac succeeded. Shared Folders and Work Disks are unavailable
+until the installer has released the drives.
+
+The system disk remains on ATA unit 0. Only cold entry into two-disc setup forces the
+Apple CD on unit 1. Guest Restart follows Startup Disk. The app requires a redirect to
+the correct hard-disk partition, followed by the expected system version and desktop.
+For an empty disk initialized by Drive Setup, the first hard-disk redirect supplies the
+partition number. The stopped disk must agree. Neither a CD boot nor a matching
+partition number alone establishes a successful upgrade.
 
 Use a UI-test app build and a new private evidence directory for each run. The acceptance
 launcher uses the app's create, launch and profile commands. It has no graphical event loop,
@@ -50,7 +63,21 @@ cancel and reopen the installer, `--without-app` to verify an OS-only receipt, a
 `sheepstation`, `default` and `rage128`. The separate engine runner checks cold starts
 with an empty and an occupied optical drive.
 
-### Local integration results on 2027-01-01
+### Stable disk placement on 2027-01-01
+
+**VERIFIED** on the universal English 9.2.2 CD, v02.28 ROM, guest-controlled VM, 256 MiB,
+native PRAM and SheepStation Display with companion SHA-256
+`5a29a09f234e4b2cabf10d237e10a82bc6b5e3d76b785759b33e069de71b5884`.
+The standalone runner installed onto a new 4 GiB disk, quit the Apple installer and ran
+the companion. It recorded one guest Restart to `ata-disk@0:6`, clean shutdown and
+two more clean hard-disk boots, first with an empty drive and then with the Apple CD.
+The guest’s own completion record and all selected payloads matched after every stop.
+A copied existing disk passed the same three launches in the layout experiment.
+Partition 8 hard disks have synthetic coverage only.
+
+### Earlier integration results on 2027-01-01
+
+The following runs predate stable ATA placement and installer protocol identification.
 
 **VERIFIED** with the universal English 9.2.2 CD, v02.28 ROM, guest-controlled VM,
 256 MiB and native PRAM. The UI-test app used private Libraries and the Beta 1 companion
@@ -169,11 +196,11 @@ runs per the [maintainer runbook](MAINTAINER-RUNBOOK.md#load-recording-and-ns-lo
   preference file only on an apparently stock desktop.
 - StartLib selects and reads back the hard disk. Finder receives the Restart Apple event. If the
   startup choice fails, the application directs the user to the Startup Disk control panel.
-- The [runner](../../SheepShaver/e2e/run_os93_guest_install.py) requires a CD desktop, one guest
+- The original [runner](../../SheepShaver/e2e/run_os93_guest_install.py) required a CD desktop, one guest
   reset in the same process, retained NVRAM ownership and an Open Firmware switch to ATA unit 1,
-  partition 6. It verifies the new Finder and the Apple menu entry, handles Setup Assistant, ejects
-  the media and waits for a guest powerdown. A separate cold start with only the hard disk on
-  ATA unit 0 checks persistence and launches the installed SheepBatchImage.
+  partition 6. It verified the new Finder and the Apple menu entry, handled Setup Assistant, ejected
+  the media and waited for a guest powerdown. A separate cold start with only the hard disk on
+  ATA unit 0 checked persistence and launched the installed SheepBatchImage.
 - Each stopped disk is [read independently](../../SheepShaver/e2e/sse2e/os93_guest_receipt.py).
   The check requires a clean HFS+ unmount, three system files and exact catalog paths, fork sizes,
   SHA-256 digests, file types and creators. See `install/` and `cold/` for `boot-proof.json`,
