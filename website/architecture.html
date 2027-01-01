@@ -4,11 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
 <title>How it works · SheepStation</title>
 <meta name="description" content="Inside SheepStation: PowerPC-to-ARM64 JIT, NEON-accelerated AltiVec, SheepStation Display, APFS snapshots, SheepSSL, local MCP automation, and the native Rust + SDL3 app.">
 <meta property="og:title" content="How it works · SheepStation">
 <meta property="og:description" content="Inside SheepStation: PowerPC-to-ARM64 JIT, NEON-accelerated AltiVec, SheepStation Display, APFS snapshots, SheepSSL, local MCP automation, and the native Rust + SDL3 app.">
 <meta property="og:type" content="website">
+<meta property="og:image" content="https://media.allaboutken.com/n/sheepstation/website/og-home.webp">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://media.allaboutken.com">
 <link rel="stylesheet" href="styles.css">
 <script src="site.js" defer></script>
@@ -121,7 +126,17 @@
 <h2>Put a Mac around the engine.</h2>
 <p>The SheepStation app pairs a Tauri desktop shell with a shared, Tauri-free Rust core for VM services, native HFS+/APM/ATA disk helpers, kernel file-lock lease custody, snapshots, media, PDF printing, settings, and local MCP automation. Retiring the bundled ~39 MB Python runtime and shell wrapper scripts lets <code>SheepStation.app</code> launch and manage Macs natively, and the in-guest <strong>SheepStation Settings</strong> control panel even links straight back to host <strong>Mac Settings</strong>.</p>
 <img class="arch-sdl-logo" src="assets/sdl-logo.png" width="457" height="266" alt="Simple DirectMedia Layer (SDL) logo" loading="lazy">
-<p id="native-console"><strong>Native SDL3 Console.</strong> Each running Mac opens in an isolated SDL3/Metal helper window (<code>SheepStation Machine.app</code>) with a compact native toolbar and menus, talking to the Library over local RPC and shared-memory frames. The legacy browser frontend, engine VNC server, <code>libvncserver</code>, and OpenSSL are completely removed from the emulator engine. Command-Tab switches directly to running Macs while the Library manages your collection, and SDL3 lays a shared display foundation for future ports.</p>
+<p id="native-console"><strong>Native SDL3 Console.</strong> Each running Mac opens in an isolated SDL3/Metal helper window (<code>SheepStation Machine.app</code>) with a compact native toolbar, menus, and its own OS-version Dock icon and live VM name (<a href="brand.html#dock-icons">icon family →</a>), talking to the Library over local RPC and shared-memory frames. The legacy browser frontend, engine VNC server, <code>libvncserver</code>, and OpenSSL are completely removed from the emulator engine. Command-Tab switches directly to running Macs while the Library manages your collection, and SDL3 lays a shared display foundation for future ports.</p>
+<figure class="dock-showcase" aria-label="Example macOS Dock showing SheepStation beside running OS 9.3, Mac OS 9.2.2, and Legacy Mac OS 8.6 guests">
+<div class="dock-showcase-shelf">
+<span class="dock-showcase-item"><span class="dock-showcase-tip">SheepStation</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-app-squircle.webp" width="256" height="256" loading="lazy" alt="SheepStation app icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+<span class="dock-showcase-sep" aria-hidden="true"></span>
+<span class="dock-showcase-item is-featured"><span class="dock-showcase-tip">OS 9.3 Studio</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-os93-squircle.webp" width="256" height="256" loading="lazy" alt="Running SheepStation OS 9.3 guest Mac icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+<span class="dock-showcase-item"><span class="dock-showcase-tip">Mac OS 9.2.2</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-macos9-squircle.webp" width="256" height="256" loading="lazy" alt="Running Mac OS 9.2.2 guest Mac icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+<span class="dock-showcase-item"><span class="dock-showcase-tip">Mac OS 8.6 (Legacy)</span><img src="https://media.allaboutken.com/n/sheepstation/website/dock-icon-macos8-squircle.webp" width="256" height="256" loading="lazy" alt="Running Legacy Mac OS 8.6 guest Mac icon"><span class="dock-showcase-dot" aria-hidden="true"></span></span>
+</div>
+<figcaption>Separate native processes in the macOS Dock: <strong>SheepStation</strong> manages your library while each guest Mac carries its own OS icon and VM name.</figcaption>
+</figure>
 <a href="product.html">Explore the app’s features →</a>
 </article>
 </section>

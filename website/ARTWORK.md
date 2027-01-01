@@ -62,8 +62,27 @@ export, and the project story pairs it with `campaign-departure.webp`. `blue-vis
 is the full-size alternate mascot study. Its 320 px web export, `blue-visor-editorial.webp`, is
 used for editorial features and the lookbook. `assets/sheep.png` is the unhelmeted rocket-boot
 source for the app, standalone engine, and Guest Tools setup icons. The browser favicon is a
-32 px floating export of `assets/sheep.png`, while the macOS app icons frame the sheep inside an
-Ice Platinum squircle.
+32 px floating export of `assets/sheep.png`, `assets/apple-touch-icon.png` is a 180×180 opaque
+Ice Platinum tile export for Safari and iOS bookmarks, and macOS app icons frame the sheep inside
+an Ice Platinum squircle.
+
+Guest Mac Dock icons (`brand.html#dock-icons`, `index.html#release-promo-modal`,
+`product.html#display`, `architecture.html#native-console`, `download.html#whats-new`,
+`setup.html#create-your-mac`): nine original
+first-party Remastered Luminous Compact-Mac WebP exports hosted on
+`https://media.allaboutken.com/n/sheepstation/website/` (`dock-icon-app-squircle.webp`,
+`dock-icon-boot-squircle.webp`, `dock-icon-system7-squircle.webp`,
+`dock-icon-macos8-squircle.webp`, `dock-icon-macos9-squircle.webp`,
+`dock-icon-os93-squircle.webp` at 256×256; `dock-icon-os93-standalone.webp` at 512×512; and
+`dock-icon-macos9-standalone.webp`, `dock-icon-macos8-standalone.webp` at 384×384).
+All compact-Mac silhouettes are clean-room original illustrations (zero Apple logos or copied
+Apple bitmaps), rendered from `SheepStation/assets/dock-icons/` with chassis-aligned scaling.
+
+Social preview cards (`og:image`, 1200×630 WebP, hosted on
+`https://media.allaboutken.com/n/sheepstation/website/`): four Graphite & Ice editorial cards
+(`og-home.webp`, `og-download.webp`, `og-setup.webp`, `og-brand.webp`) pairing Georgia headlines
+with live captures (`console-native-about.webp`, `setup-disk-choices.webp`) and the compact-Mac
+icon family.
 
 The CD generator (`tools/build-cd-case.py`) embeds the selected artwork panel and the unaltered
 SheepSSL IE 5 screenshot (`ie5-sheepssl.webp`). Text and face geometry are code-native, so updated
