@@ -940,15 +940,25 @@ export async function drainPendingOpenPaths(): Promise<void> {
 
 let fileDropChain: Promise<void> = Promise.resolve();
 
+// A queued drop can outlive a long disk check. Never reinterpret an image
+// dropped for a managed copy as a Legacy disk to attach in place.
+function wizardDropTarget(): string | null {
+  if (store.currentView !== "wizard") return null;
+  const w = store.wizardState;
+  const mode = w.machineTarget === "oldworld" ? w.diskMode : w.targetDiskMode;
+  return [store.wizardStep, w.machineTarget, w.machineCapability, mode].join("|");
+}
+
 export function handleFileDrop(paths: string[]): Promise<void> {
   if (paths.length === 0) return Promise.resolve();
   const batch = [...paths];
-  const run = fileDropChain.then(() => processFileDropBatch(batch));
+  const destination = wizardDropTarget();
+  const run = fileDropChain.then(() => processFileDropBatch(batch, destination));
   fileDropChain = run.catch(() => {});
   return run;
 }
 
-async function processFileDropBatch(paths: string[]): Promise<void> {
+async function processFileDropBatch(paths: string[], destination: string | null): Promise<void> {
   for (const rawPath of paths) {
     const classified = classifyOpenedPath(rawPath);
     const specialOutcome = await dispatchSpecialOpenedPath(classified, {
@@ -977,6 +987,10 @@ async function processFileDropBatch(paths: string[]): Promise<void> {
       notifyError: (message, durationMs) => showToast(message, "error", durationMs),
     });
     if (specialOutcome === "handled") continue;
+    if (classified.kind === "media" && destination !== wizardDropTarget()) {
+      showToast("Setup changed. Drop the file again on the matching step.", "info");
+      continue;
+    }
 
     const path = classified.path;
     const basename = classified.basename;
@@ -1014,7 +1028,7 @@ async function processFileDropBatch(paths: string[]): Promise<void> {
     } else if (onStorageStep && store.wizardState.machineTarget === "newworld" && store.wizardState.targetDiskMode === "existing" && diskExtensions.has(extension)) {
       store.wizardState.targetDiskPath = path;
       await validateNewWorldSystemDisk(path);
-      showToast("New World system disk dropped", "info");
+      if (destination === wizardDropTarget()) showToast("New World system disk dropped", "info");
     } else if (onStorageStep && wantsOs93(store.wizardState) && store.wizardState.targetDiskMode === "existing" && cdExtensions.has(extension)) {
       store.wizardState.cdPath = path;
       store.requestRender();
@@ -1023,9 +1037,12 @@ async function processFileDropBatch(paths: string[]): Promise<void> {
       store.wizardState.diskMode = "existing";
       store.wizardState.diskPath = path;
       await validateNewWorldMedia(path);
-      showToast("New World installer dropped", "info");
+      if (destination === wizardDropTarget()) showToast("New World installer dropped", "info");
     } else if (onStorageStep && store.wizardState.machineTarget === "oldworld" && diskExtensions.has(extension)) {
-      store.wizardState.diskMode = "existing";
+      if (store.wizardState.diskMode !== "existing") {
+        showToast("Choose an install CD image for a new disk. To use a disk image in place, select Change and choose an existing disk.", "error", 8000);
+        continue;
+      }
       store.wizardState.diskPath = path;
       store.requestRender();
       showToast("Disk image dropped", "info");

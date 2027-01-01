@@ -329,6 +329,61 @@ describe("Clone & Upgrade to OS 9.3 UI (#360)", () => {
     expect(renderWizardStep()).toContain("3 / 5");
   });
 
+  async function switchToLegacyMedia(): Promise<void> {
+    const act = (action: string, dataset: Record<string, string> = {}) =>
+      handleWizardAction(action, { dataset } as HTMLElement);
+    await act("wizard-back");
+    await act("experience-tier", { target: "oldworld", capability: "faithful" });
+    await act("wizard-next");
+    store.wizardState.romPath = "/legacy.rom";
+    await act("wizard-next");
+    expect(store.wizardStep).toBe(2);
+  }
+
+  it("keeps a new Legacy disk after dropping a disk image instead of the install CD", async () => {
+    store.currentView = "wizard";
+    store.wizardStep = 2;
+    await switchToLegacyMedia();
+    await handleFileDrop(["/original.img"]);
+    expect(store.wizardState.diskMode).toBe("create");
+    expect(store.wizardState.diskPath).toBe("");
+    expect(renderWizardStep()).toContain('disabled aria-describedby="wizard-needs-install-media"');
+    await handleFileDrop(["/installer.cdr"]);
+    invokeMock.mockResolvedValueOnce(makeEligibleMac());
+    await handleWizardAction("wizard-create-only", { dataset: {} } as HTMLElement);
+    expect(invokeMock).toHaveBeenCalledWith("create_vm", {
+      request: expect.objectContaining({ diskMode: "create", diskPath: "", cdPath: "/installer.cdr" }),
+    });
+  });
+
+  it("accepts a Legacy disk in place when the existing disk method was selected", async () => {
+    store.currentView = "wizard";
+    store.wizardStep = 2;
+    store.wizardState.targetDiskMode = "existing";
+    await switchToLegacyMedia();
+    await handleFileDrop(["/original.img"]);
+    expect(store.wizardState.diskMode).toBe("existing");
+    expect(store.wizardState.diskPath).toBe("/original.img");
+  });
+
+  it("never redirects a queued copy import to an in-place Legacy disk", async () => {
+    store.currentView = "wizard";
+    store.wizardStep = 2;
+    store.wizardState.targetDiskMode = "existing";
+    let finish!: (value: unknown) => void;
+    invokeMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const first = handleFileDrop(["/first.dsk"]);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("preflight_newworld_system_disk", expect.anything()));
+    const queued = handleFileDrop(["/original.img"]);
+    await switchToLegacyMedia();
+    finish({ canCompleteSafely: true });
+    await Promise.all([first, queued]);
+    expect(store.wizardState.diskMode).toBe("existing");
+    expect(store.wizardState.diskPath).toBe("");
+    expect(store.wizardState.importPlan).toBeNull();
+    expect(showToastMock).not.toHaveBeenCalledWith("New World system disk dropped", "info");
+  });
+
   it("creates fresh setup with the explicit CD and no forced Guest Tools", async () => {
     invokeMock.mockImplementation(async (cmd) => cmd === "create_vm" ? makeEligibleMac() : []);
     await handleWizardAction("wizard-create-only", { dataset: {} } as HTMLElement);
