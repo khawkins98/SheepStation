@@ -37,7 +37,8 @@ The host checks that record and both forks of every selected payload on the clea
 before recording the OS version. An interrupted attempt cannot reuse an old OS receipt.
 Disk backups and duplicates retain the unverified state, even if a later attempt on
 the original Mac succeeded. Saved sessions cannot carry this state. Save Session and
-Suspend require a completed setup or a return to a clean disk backup. Shared Folders
+Suspend require a completed setup or a return to a clean disk backup. This also applies
+to the automatic snapshot at the start of a New Classic session. Shared Folders
 and Work Disks are unavailable until the installer has released the drives.
 At launch and teardown the app clears stale session disc references left by Guest Tools
 or Guest Services. A user-selected CD stays parked for the next normal launch.

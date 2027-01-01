@@ -123,8 +123,7 @@ pub fn scrub_env(env_vars: &mut HashMap<String, String>) {
 }
 
 /// Why this Mac cannot use New Classic, in words for the Settings UI, or `None` when it can.
-/// Mirrored by `newClassicUnavailableReason` in src/settings/system-architecture.ts; the launch
-/// re-checks it, so a stale UI cannot start an ineligible Mac.
+/// Settings displays this reason and launch rechecks it for stale windows.
 pub fn newclassic_unavailable_reason(profile: &VmProfile) -> Option<&'static str> {
     if profile.machine_target != "newworld" {
         return Some("New Classic runs Mac OS 9.2.2 only, on a New World Mac.");
@@ -134,6 +133,9 @@ pub fn newclassic_unavailable_reason(profile: &VmProfile) -> Option<&'static str
     }
     if !profile.is_installed_newworld() {
         return Some("Finish installing Mac OS 9.2.2 and start this Mac once first. New Classic has no CD drive, so it cannot run the installer.");
+    }
+    if profile.unverified_os93_setup().is_some() {
+        return Some("New Classic saves a snapshot before startup. Finish OS 9.3 setup in Enhanced mode or restore a disk backup from before setup first.");
     }
     if profile.guest_virtual_memory == Some(true) {
         // #3451: only an explicit On blocks. Follow Mac OS resolves to hybrid under New Classic.
@@ -353,6 +355,8 @@ mod tests {
             (serde_json::json!({"storage_topology": null}), "own Mac OS 9.2.2 system disk"),
             (serde_json::json!({"newworld_boot_role": "installer"}), "Finish installing"),
             (serde_json::json!({"newworld_boot_role": "target-pending"}), "Finish installing"),
+            (serde_json::json!({"os93_setup": "incomplete"}), "Finish OS 9.3"),
+            (serde_json::json!({"os93_setup_deferred": true}), "Finish OS 9.3"),
             (serde_json::json!({"guest_virtual_memory": true}), "Virtual Memory"),
         ] {
             let reason = newclassic_unavailable_reason(&profile(extra.clone()))

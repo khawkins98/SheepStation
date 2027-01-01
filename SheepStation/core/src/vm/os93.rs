@@ -98,6 +98,9 @@ pub fn require_os93_machine(profile: &VmProfile) -> Result<(), String> {
 pub fn require_os93_snapshot_save(profile: &VmProfile) -> Result<(), String> {
     match profile.unverified_os93_setup() {
         None => Ok(()),
+        Some(UnverifiedOs93Setup::Deferred) if profile.disposable => Err(
+            "To save snapshots or suspend, finish OS 9.3 setup on the original Mac and create a new Spare Mac.".into(),
+        ),
         Some(UnverifiedOs93Setup::Deferred) => Err(
             "OS 9.3 setup is unfinished. Shut down and finish setup in Enhanced mode or restore a disk backup from before setup to use snapshots and suspend.".into(),
         ),
@@ -324,6 +327,16 @@ mod tests {
             }
             set_machine_capability(id, None).unwrap();
             assert!(can_save().unwrap_err().contains("disk backup"));
+            let deferred = get_profile(id).unwrap();
+            let mut spare = deferred.clone();
+            spare.disposable = true;
+            assert!(require_os93_snapshot_save(&spare).unwrap_err().contains("original Mac"));
+            assert!(set_system_architecture(id, Some("newclassic".into())).is_err());
+            assert!(take_newclassic_snapshot_with(&deferred, |_, _| {
+                panic!("an unverified disk must not replace the New Classic snapshot")
+            })
+            .unwrap_err()
+            .contains("disk backup"));
             set_machine_capability(id, Some("enhanced".into())).unwrap();
             assert!(can_save().is_err());
             restore_disk_backup(id, &clean.id).unwrap();

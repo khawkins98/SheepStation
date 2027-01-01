@@ -14,8 +14,9 @@ export function usesOs93SetupCd(vm: Pick<VmProfile, "os93_setup" | "newworld_boo
 }
 
 /** Snapshot bundles cannot preserve an unverified setup. A disk backup can. */
-export function os93SnapshotRestriction(vm: Pick<VmProfile, "os93_setup" | "os93_setup_deferred" | "newworld_boot_role">): string | null {
+export function os93SnapshotRestriction(vm: Pick<VmProfile, "os93_setup" | "os93_setup_deferred" | "newworld_boot_role" | "disposable">): string | null {
   if (vm.os93_setup_deferred) {
+    if (vm.disposable) return "To save snapshots or suspend, finish OS 9.3 setup on the original Mac and create a new Spare Mac.";
     return "To save snapshots or suspend, finish OS 9.3 setup in Enhanced mode or restore a disk backup from before setup.";
   }
   if (!vm.os93_setup) return null;

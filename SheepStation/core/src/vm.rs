@@ -3130,6 +3130,9 @@ pub(crate) fn take_newclassic_snapshot_with(
     profile: &VmProfile,
     clone: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    // Revert can happen after switching back to Coherent and finishing
+    // setup. This automatic snapshot cannot restore a verification flag.
+    require_os93_snapshot_save(profile)?;
     let disk = owned_newworld_disk(profile)?;
     crate::newclassic_snapshot::take_with(&disk, &vm_dir_for(&profile.id), clone)?;
     update_metadata(&profile.id, |vm| {

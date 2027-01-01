@@ -1023,6 +1023,9 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     vm.os93_setup = null;
     vm.os93_setup_deferred = true;
     expect(check(true)).toContain("disk backup from before setup");
+    vm.disposable = true;
+    expect(check(true)).toContain("original Mac and create a new Spare Mac");
+    vm.disposable = false;
     vm.machine_capability = null;
     check(true);
     vm.os93_setup_deferred = false;
