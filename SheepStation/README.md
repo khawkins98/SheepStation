@@ -147,7 +147,9 @@ disconnected during setup and keep their saved settings for normal boots.
 After an early restart or interrupted setup, shut down the Mac and use the Library's
 **Continue Setup** or **Retry with CD…** action with the same universal CD. During CD setup,
 both discs are reattached. If the companion reports a conflict, preserve your files and resolve
-it before retrying. Keep your backup until installation has been verified.
+it before retrying. Keep your backup until installation has been verified. To save a
+session or suspend a Mac with an unfinished installation, first finish setup in
+Enhanced mode or restore a disk backup from before setup.
 
 **Guest Tools** remain a separate optional installation. The
 [guest installer notes](../docs/dev/OS93-GUEST-INSTALLER.md) retain the earlier proof of

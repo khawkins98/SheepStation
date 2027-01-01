@@ -35,16 +35,21 @@ The guest publishes
 a completion record under System Folder/Preferences only after flushing the selected files.
 The host checks that record and both forks of every selected payload on the clean HFS+ volume
 before recording the OS version. An interrupted attempt cannot reuse an old OS receipt.
-Restoring or duplicating an unverified setup disk keeps it unverified, even if a later
-attempt on the original Mac succeeded. Shared Folders and Work Disks are unavailable
-until the installer has released the drives.
+Disk backups and duplicates retain the unverified state, even if a later attempt on
+the original Mac succeeded. Saved sessions cannot carry this state. Save Session and
+Suspend require a completed setup or a return to a clean disk backup. Shared Folders
+and Work Disks are unavailable until the installer has released the drives.
+At launch and teardown the app clears stale session disc references left by Guest Tools
+or Guest Services. A user-selected CD stays parked for the next normal launch.
 
 The system disk remains on ATA unit 0. Only cold entry into two-disc setup forces the
 Apple CD on unit 1. Guest Restart follows Startup Disk. The app requires a redirect to
 the correct hard-disk partition, followed by the expected system version and desktop.
-For an empty disk initialized by Drive Setup, the first hard-disk redirect supplies the
-partition number. The stopped disk must agree. Neither a CD boot nor a matching
-partition number alone establishes a successful upgrade.
+Both discs report 9.2.2, so the emulator also asks the guest File Manager which volume
+holds the running System file. Only drive 8 on that same Restart confirms the hard disk.
+The host can then request ejection, which checks the running volume again. For an empty
+disk initialized by Drive Setup, the first confirmed hard-disk boot supplies the
+partition number. The stopped disk must agree.
 
 Use a UI-test app build and a new private evidence directory for each run. The acceptance
 launcher uses the app's create, launch and profile commands. It has no graphical event loop,
