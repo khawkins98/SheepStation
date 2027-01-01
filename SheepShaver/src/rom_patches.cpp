@@ -8416,11 +8416,11 @@ static uint32 ns_os93_desktop_generation()
 // OS 9.2.2 reports drive 8 for the sole writable setup target and drive 4
 // for the CD. Verify the System resource file's actual volume via SysMap and
 // PBGetFCBInfo. A boot-device preference alone cannot prove it was used.
-static bool ns_os93_booted_target(uint32 generation)
+static int16 ns_os93_system_drive(uint32 generation)
 {
 	const int16 system_file = (int16)ReadMacInt16(0xa58);
 	if (system_file <= 0)
-		return false;
+		return 0;
 	SheepVar pb_var(ns_vol_SIZEOF_HVolumeParam);
 	const uint32 pb = pb_var.addr();
 	for (unsigned i = 0; i < ns_vol_SIZEOF_HVolumeParam; i += 2)
@@ -8432,9 +8432,50 @@ static bool ns_os93_booted_target(uint32 generation)
 	r.d[0] = 8; // PBGetFCBInfoSync
 	Execute68kTrap(0xa260, &r);
 	if (generation != ns_vol_boot_generation || ReadMacInt16(pb + ioResult) != noErr)
-		return false;
+		return 0;
 	const int16 system = (int16)ReadMacInt16(pb + ns_vol_ioFCBVRefNum);
-	return system != 0 && system == ns_vol_vrefnum_for_drive(8, NULL, 0, generation);
+	if (!system) return 0;
+	if (system == ns_vol_vrefnum_for_drive(8, NULL, 0, generation)) return 8;
+	if (generation == ns_vol_boot_generation &&
+	    system == ns_vol_vrefnum_for_drive(4, NULL, 0, generation)) return 4;
+	return 0;
+}
+
+// Run at the same non-reentrant idle seam as detach, but before the host
+// commits the boot role or asks for any media changes. A busy companion
+// must not veto an otherwise verified hard-disk boot.
+static void ns_os93_report_system_drive()
+{
+	static const bool setup = [] {
+		const char *mode = getenv("NS_OS93_STARTUP");
+		return mode && !strcmp(mode, "installer");
+	}();
+	if (!setup) return;
+	const uint32 boot = ns_os93_desktop_generation();
+	static uint32 reported = 0;
+	if (!boot || reported == boot || !ns_vol_mount_continuation_available()) return;
+
+	// A transient File Manager failure gets a bounded retry. Never carry
+	// the result of a trap across a reset, even if the drive number matches.
+	static uint32 probing = 0;
+	static unsigned attempts = 0;
+	static uint64 retry_at = 0;
+	if (probing != boot) {
+		probing = boot;
+		attempts = 0;
+		retry_at = 0;
+	}
+	const uint64 now = ns_vol_now_ns();
+	if (now < retry_at) return;
+	const uint32 generation = ns_vol_boot_generation;
+	const int16 drive = ns_os93_system_drive(generation);
+	if (generation != ns_vol_boot_generation || boot != ns_os93_desktop_generation()) return;
+	if (!drive && ++attempts < 5) {
+		retry_at = now + 250000000ULL;
+		return;
+	}
+	reported = boot;
+	fprintf(stderr, "[OS93] System file drive=%d generation=%u\n", (int)drive, boot);
 }
 
 // The launcher requests the staged companion's detach after seeing hard-disk
@@ -8488,7 +8529,7 @@ static void ns_vol_execute_detach(const char *path, uint32 boot_generation, NsVo
 	// request may arrive during a restart back to the Apple installer.
 	if (companion && (!ns_os93_media.can_detach(state.path, state.installed, state.drive,
 	                                           boot_generation, ns_os93_desktop_generation()) ||
-	                  !ns_os93_booted_target(generation))) {
+	                  ns_os93_system_drive(generation) != 8)) {
 		out->outcome = NS_VOL_BUSY;
 		return;
 	}
@@ -8749,6 +8790,7 @@ void ns_disk_volume_service_tick(M68kRegisters *r)
 #endif
 	ns_vol_servicing = true;
 	struct Guard { ~Guard() { ns_vol_servicing = false; } } guard;
+	ns_os93_report_system_drive();
 	for (;;) {
 		// Take one request out under the lock, then run it WITHOUT holding it:
 		// the guest traps below can take arbitrarily long, and an RPC thread

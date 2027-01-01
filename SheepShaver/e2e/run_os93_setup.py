@@ -71,12 +71,12 @@ class Product(siliconsheep.PackagedAcceptance):
 
 class OwnedLaunch:
     """Revalidate the product's exact VM/prefs owner before every RPC or UI action."""
-    def __init__(self, home, proc, boot):
+    def __init__(self, home, proc, boot, partition):
         self.home, self.proc, self.boot = home, proc, boot
         self.pid, _ = apple.managed_emulator_lease(home)
         self.identity = SimpleNamespace(emulator_pid=self.pid, run_dir=boot.parent)
         self.stat = boot.stat()
-        self.observe = lambda text: None
+        self.partition = partition
 
     def check(self):
         require(self.proc.poll() is None, "product launch exited")
@@ -91,8 +91,11 @@ class OwnedLaunch:
     def read_text(self, path):
         self.check()
         require(path == self.boot, "unexpected log")
+        # Read the manifest first. A promotion between reads can otherwise
+        # pair "checking" with a log sampled before the System volume report.
+        profile = stored_profile(self.home.parent, self.home.name)
         text = path.read_text(errors="replace")
-        self.observe(text)
+        verify_live_state(profile, text, self.partition)
         return text
 
 
@@ -116,7 +119,8 @@ def camel(field):
 
 def verify_live_state(profile, text, partition):
     after = engine.split_restart(text)[2]
-    reached = engine.selected_target(after, partition) and engine.SYSTEM in after
+    reached = (engine.selected_target(after, partition) and engine.SYSTEM in after
+               and engine.HD_SYSTEM in after.partition(engine.READY)[2].splitlines())
     if not reached:
         setup_state(profile, "pending")
     else:
@@ -190,11 +194,7 @@ def run(args):
     try:
         boot = apple.wait_for_packaged_boot_log(home, proc, timeout=120)
         require(boot is not None, "missing product boot log")
-        guard = OwnedLaunch(home, proc, boot)
-        def observe(text):
-            stored = stored_profile(adapter.library, profile["id"])
-            verify_live_state(stored, text, partition)
-        guard.observe = observe
+        guard = OwnedLaunch(home, proc, boot, partition)
         guest = engine.Desktop(root, guard, proc, partition)
         guest.boot = boot
         guest.wait(engine.READY, 120)

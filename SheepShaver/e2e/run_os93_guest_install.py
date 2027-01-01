@@ -31,6 +31,8 @@ READY = "[READY] desktop settled"
 APPLE_EJECT = "[OS93] Apple CD eject drive=4 result=0"
 GUEST_EJECT = "[ATAPI-MEDIA] guest-ejected"
 SYSTEM = "[SYSV] osVersion=0x0922"
+CD_SYSTEM = "[OS93] System file drive=4 generation=1"
+HD_SYSTEM = "[OS93] System file drive=8 generation=2"
 CD_PATH = "/pci/mac-io/ata-3/atapi-disk@1:8"
 
 
@@ -111,9 +113,13 @@ def verify_boot(text, *, cold, partition, occupied=None):
         require(selected_target(after, partition),
                 "firmware did not select the installed ATA partition")
         require(SYSTEM in after and READY in after, "new Finder did not start")
+        require(CD_SYSTEM in before.partition(READY)[2].splitlines(),
+                "missing running System on the Apple CD")
+        require(HD_SYSTEM in after.partition(READY)[2].splitlines(),
+                "missing running System on the installed hard disk")
         # A manual eject or a stale event from the installer cannot prove that
         # detaching this companion caused a guest-safe eject after HD startup.
-        desktop = after.partition(READY)[2]
+        desktop = after.partition(HD_SYSTEM)[2]
         require(GUEST_EJECT in desktop and APPLE_EJECT in desktop.splitlines(),
                 "missing automatic Apple CD eject after hard-disk Finder")
         # A healthy CD desktop alone says nothing about the installed system.
@@ -280,13 +286,13 @@ class Desktop:
         self.restart_marker = marker
         print("Finder restarted this Mac", flush=True)
         # Take guest framebuffer samples for visual review. Only the new epoch's
-        # firmware path, version and Finder can establish a successful boot.
+        # firmware path, version, Finder and System volume can establish a successful boot.
         for n in range(28):
             if READY in split_restart(self.log())[2]:
                 break
             self.capture(f"startup-{n:02}")
             time.sleep(0.6)
-        text = self.wait(READY, 65, after=self.restart_marker)
+        text = self.wait(HD_SYSTEM, 65, after=self.restart_marker)
         require(selected_target(split_restart(text)[2], self.partition),
                 "firmware did not select the installed ATA partition")
         return target

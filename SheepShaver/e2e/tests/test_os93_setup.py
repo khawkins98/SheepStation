@@ -128,13 +128,16 @@ def test_live_state_cannot_clear_on_desktop_or_restart_alone(unwind):
     engine = setup.engine
     choice = ("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='target' "
               "-> '/pci/mac-io/ata-3/ata-disk@0:8'")
-    target = "\n".join((unwind, choice, engine.SYSTEM))
+    desktop = "\n".join((unwind, choice, engine.SYSTEM, engine.READY))
+    target = desktop + "\n" + engine.HD_SYSTEM
     for text in (engine.READY, unwind, target):
         setup.verify_live_state({"os93_setup": "pending"}, text, 8)
         with pytest.raises(RuntimeError):
             setup.verify_live_state({}, text, 8)
     checking = {"os93_setup": "checking"}
-    for text in (engine.READY, target.replace("ata-disk@0", "atapi-disk@1"),
+    for text in (engine.READY, desktop, target.replace("drive=8", "drive=4"),
+                 target.replace("generation=2", "generation=1"),
+                 target.replace("ata-disk@0", "atapi-disk@1"),
                  target.replace("ata-disk@0", "ata-disk@1"), choice + "\n" + unwind + engine.SYSTEM):
         with pytest.raises(RuntimeError):
             setup.verify_live_state(checking, text, 8)

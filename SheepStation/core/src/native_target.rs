@@ -4,6 +4,8 @@
 //! rejects conflicting/malformed SYSV in that window, not lifetime OS changes
 //! or lines received after an already completed commit.
 
+use std::sync::{Arc, OnceLock};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTarget {
     MacOs921,
@@ -100,6 +102,54 @@ pub fn os93_restart_partition(line: &str, restarted: bool) -> Option<usize> {
         return None;
     }
     nvram_ata_partition(line, "0:")
+}
+
+/// Both setup volumes can reach the same 9.2.2 desktop. Open Firmware's
+/// redirect is a preference, so require the guest File Manager to locate the
+/// running System on the sole hard disk in this same boot before promotion.
+pub struct Os93BootWitness {
+    expected: Arc<OnceLock<usize>>,
+    generation: u32,
+    redirected: Option<usize>,
+    desktop: NativeTargetWitness,
+}
+
+impl Os93BootWitness {
+    pub fn new(expected: Arc<OnceLock<usize>>) -> Self {
+        Self {
+            expected,
+            // g_ns_boot_generation starts at 1 for each emulator process.
+            generation: 1,
+            redirected: None,
+            desktop: NativeTargetWitness::new(NativeTarget::MacOs922),
+        }
+    }
+
+    pub fn restart(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.redirected = None;
+        self.desktop.reset();
+    }
+
+    pub fn observe(&mut self, line: &str) -> bool {
+        if line.starts_with("[OF-BOOTDEV] /chosen bootpath from NVRAM") {
+            self.redirected = os93_restart_partition(line, self.generation > 1);
+            self.desktop.reset();
+            return false;
+        }
+        let Some(partition) = self.redirected else {
+            return false;
+        };
+        if !self.desktop.observe(line) || !line.starts_with("[OS93] System file ") {
+            return false;
+        }
+        if line != format!("[OS93] System file drive=8 generation={}", self.generation) {
+            return false;
+        }
+        // Drive Setup can partition a blank disk during the session. Don't
+        // freeze its partition on a failed boot that fell back to the CD.
+        *self.expected.get_or_init(|| partition) == partition
+    }
 }
 
 fn nvram_ata_partition(line: &str, unit: &str) -> Option<usize> {
@@ -205,6 +255,61 @@ mod tests {
         check.reset();
         assert!(!check.observe("[READY] desktop settled"));
         assert!(check.observe("[SYSV] osVersion=0x0922"));
+    }
+
+    #[test]
+    fn os93_requires_the_running_system_after_the_matching_restart() {
+        let expected = Arc::new(OnceLock::new());
+        let mut boot = Os93BootWitness::new(Arc::clone(&expected));
+        let choice = |p| format!("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='target' -> '/pci/mac-io/ata-3/ata-disk@0:{p}'");
+        let desktop = |boot: &mut Os93BootWitness, partition| {
+            assert!(!boot.observe(&choice(partition)));
+            assert!(!boot.observe("[SYSV] osVersion=0x0922"));
+            assert!(!boot.observe("[READY] desktop settled"));
+        };
+
+        desktop(&mut boot, 6);
+        assert!(!boot.observe("[OS93] System file drive=8 generation=1"));
+        boot.restart();
+        desktop(&mut boot, 6);
+        assert!(!boot.observe("[OS93] System file drive=4 generation=2"));
+        assert!(!boot.observe("[OS93] Apple CD eject drive=4 result=0"));
+        assert!(expected.get().is_none());
+
+        // After another Restart the disk may have been repartitioned. No
+        // evidence from the failed attempt can certify this generation.
+        boot.restart();
+        assert!(!boot.observe("[OS93] System file drive=8 generation=3"));
+        desktop(&mut boot, 8);
+        assert!(!boot.observe("[OS93] System file drive=8 generation=2"));
+        assert!(!boot.observe("[OS93] System file drive=8 generation=30"));
+        assert!(!boot.observe("[OS93] System file drive=8 generation=3 extra"));
+        assert!(boot.observe("[OS93] System file drive=8 generation=3"));
+        assert_eq!(expected.get(), Some(&8));
+        boot.restart();
+        desktop(&mut boot, 6);
+        assert!(!boot.observe("[OS93] System file drive=8 generation=4"));
+        assert_eq!(expected.get(), Some(&8));
+    }
+
+    #[test]
+    fn os93_system_drive_does_not_replace_boot_checks() {
+        let choice = "[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='target' -> '/pci/mac-io/ata-3/ata-disk@0:6'";
+        let version = "[SYSV] osVersion=0x0922";
+        let ready = "[READY] desktop settled";
+        for lines in [
+            vec![choice, version],
+            vec![choice, ready],
+            vec![choice, "[SYSV] osVersion=0x0921", version, ready],
+            vec![version, ready],
+        ] {
+            let mut boot = Os93BootWitness::new(Arc::new(OnceLock::from(6)));
+            boot.restart();
+            for line in lines {
+                assert!(!boot.observe(line));
+            }
+            assert!(!boot.observe("[OS93] System file drive=8 generation=2"));
+        }
     }
 
     #[test]

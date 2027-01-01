@@ -81,7 +81,7 @@ pub async fn begin_os93_setup(
 }
 
 // A fresh disk can be initialized by Drive Setup during this very session.
-// In that case bind the first ATA0 Startup Disk redirect on Restart, then
+// In that case bind the first verified ATA0 System boot on Restart, then
 // check it against the stopped disk before any host receipt is published.
 fn target_partition(profile: &VmProfile) -> Result<OnceLock<usize>, String> {
     let path = profile.system_disk.as_deref().ok_or("Missing 9.3 setup disk.")?;

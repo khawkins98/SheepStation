@@ -3808,7 +3808,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 native_system_target.unwrap_or(native_target::NativeTarget::MacOs922),
             );
             let mut native_target_committed = false;
-            let mut installer_restarted = false;
+            let mut os93_boot = os93_partition.map(native_target::Os93BootWitness::new);
             let mut installer_booted_target_disk = false;
 
             // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
@@ -3940,17 +3940,16 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             }
                         }
                     } else if installer_native_target_watch && !native_target_committed {
-                        let matched = match &os93_partition {
-                            Some(expected) => native_target::os93_restart_partition(&line, installer_restarted)
-                                .is_some_and(|p| *expected.get_or_init(|| p) == p),
-                            None => native_target::is_nvram_bootpath_to_installer_target_disk(&line),
-                        };
-                        if matched {
+                        let confirmed = if let Some(boot) = &mut os93_boot {
+                            boot.observe(&line)
+                        } else if native_target::is_nvram_bootpath_to_installer_target_disk(&line) {
                             installer_booted_target_disk = true;
                             native_target_witness.reset();
-                        } else if installer_booted_target_disk
-                            && native_target_witness.observe(&line)
-                        {
+                            false
+                        } else {
+                            installer_booted_target_disk && native_target_witness.observe(&line)
+                        };
+                        if confirmed {
                             if record_background_manifest_result(
                                 &vm_id,
                                 "confirm installed target via Startup Disk",
@@ -4055,13 +4054,13 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                         app_handle.as_ref(),
                         &vm_id,
                     ) {
-                        installer_restarted = true;
                         installer_booted_target_disk = false;
                         // Startup images are mounted again on every in-process
                         // Restart. Require fresh HD and desktop evidence before
                         // detaching this generation's disc. The role setter
                         // leaves an already installed profile unchanged.
-                        if has_os93_disc {
+                        if let Some(boot) = &mut os93_boot {
+                            boot.restart();
                             native_target_committed = false;
                         }
                     }

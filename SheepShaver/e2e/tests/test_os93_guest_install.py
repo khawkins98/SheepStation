@@ -18,6 +18,7 @@ BOTH = """[ARCHITECTURE] architecture=coherent rom=v02.28
 [DISK-BOOTDEV] /chosen bootpath '/pci/mac-io/ata-3/atapi-disk@1:8'
 [SYSV] osVersion=0x0922
 [READY] desktop settled
+[OS93] System file drive=4 generation=1
 """
 REDIRECT = ("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='target' "
             "-> '/pci/mac-io/ata-3/ata-disk@0:6'")
@@ -28,6 +29,7 @@ RESTART = f"""{session.CUDA_UNWIND_MARKER}
 [UI-AUTH] AF0-LIVE t_ms=30 phase=0 from=ffff to=0000
 [SYSV] osVersion=0x0922
 [READY] desktop settled
+[OS93] System file drive=8 generation=2
 [ATAPI-MEDIA] guest-ejected
 [OS93] Apple CD eject drive=4 result=0
 """
@@ -57,11 +59,18 @@ def test_install_and_media_free_boot_have_different_evidence(partition):
 @pytest.mark.parametrize("missing", [
     session.CUDA_UNWIND_MARKER, session.NVRAM_RESTART_RETAINED_MARKER, session.RESTART_REBIND_MARKER,
     "[SYSV]", "[READY]", "ata-disk@0:6", "[ATAPI-MEDIA] guest-ejected", "[UI-AUTH]",
-    "[OS93] Apple CD eject drive=4 result=0",
+    "[OS93] Apple CD eject drive=4 result=0", "[OS93] System file drive=8 generation=2",
 ])
 def test_pre_restart_receipts_cannot_satisfy_restart(missing):
     with pytest.raises(RuntimeError):
         verify_boot(BOTH + RESTART.replace(missing, "") + STOP, cold=False, partition=6)
+
+
+@pytest.mark.parametrize("actual", ["drive=4 generation=2", "drive=8 generation=1"])
+def test_firmware_selection_is_not_the_running_system(actual):
+    restart = RESTART.replace("drive=8 generation=2", actual)
+    with pytest.raises(RuntimeError, match="running System"):
+        verify_boot(BOTH + restart + STOP, cold=False, partition=6)
 
 
 def test_only_successful_automatic_eject_after_target_finder_counts():
