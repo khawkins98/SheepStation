@@ -1124,9 +1124,11 @@ static bool init_sdl()
 		const char *hide_win = getenv("NS_SDL_HIDE_WINDOW");
 		if (ns_console_is_native_sdl3_env(getenv("NS_CONSOLE_MANAGED")) &&
 		    std::strcmp(hide_win ? hide_win : "0", "1") != 0) {
-			SDL_SetAppMetadata("SheepStation", PACKAGE_VERSION, "com.allaboutken.sheepstation");
+			const char *dock_name = getenv("NS_DOCK_NAME");
+			const char *app_name = (dock_name && dock_name[0]) ? dock_name : "SheepStation";
+			SDL_SetAppMetadata(app_name, PACKAGE_VERSION, "com.allaboutken.sheepstation");
 			SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_TYPE_STRING, "application");
-			SDL_SetHint(SDL_HINT_APP_NAME, "SheepStation");
+			SDL_SetHint(SDL_HINT_APP_NAME, app_name);
 		}
 	}
 #endif
@@ -1149,6 +1151,11 @@ static bool init_sdl()
 		ErrorAlert(str);
 		return false;
 	}
+#if SDL_PLATFORM_MACOS
+	// Apply the guest's OS Dock icon and VM display name immediately after SDL
+	// initializes Cocoa so unbundled dev builds never flash a generic exec icon.
+	ns_macosx_set_dock_identity(getenv("NS_DOCK_NAME"), getenv("NS_DOCK_OS"));
+#endif
 	// SDL_Quit is CENSUSED but never RESCUED. Its Cocoa window teardown is
 	// main-thread-only and TRAPS from the NS_TERM_DUMP drain thread or the Mach
 	// exception thread (#481) -- skipping it is the entire reason [DUMP-DONE]

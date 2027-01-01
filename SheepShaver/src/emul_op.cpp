@@ -86,6 +86,9 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #if defined(__APPLE__)
 #include "station_disk.h"
 extern uint64_t ns_station_ata_capacity(bool *);
+#ifdef USE_SDL_VIDEO
+#include "utils_macosx.h"
+#endif
 #endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "guest_agent_bridge.h"	// Issue #159: cooperative Guest Agent bridge over 0xfe67
@@ -1649,6 +1652,9 @@ static void e2e_emit_idle_signals(void)
 			fprintf(stderr, "[SYSV] osVersion=0x%04X (%d.%d.%d)\n",
 			        sv, (sv >> 8) & 0xf, (sv >> 4) & 0xf, sv & 0xf);
 			fflush(stderr);
+#if defined(__APPLE__) && defined(USE_SDL_VIDEO)
+			ns_macosx_notify_guest_os_version((sv >> 8) & 0xf, (sv >> 4) & 0xf, sv & 0xf);
+#endif
 			ns_boot_phase_mark("sysv_identified");
 			PkKtraceMark("SYSV");	// #2847 PK-1 item 6 (no-op unless NS_PK_KTRACE)
 			ns_guest_clock_milestone("SYSV");	// #1981: no-op unless NS_GUEST_CLOCK is armed

@@ -7,6 +7,7 @@ import nativeChrome from "../../../SheepShaver/src/MacOSX/utils_macosx.mm?raw";
 import {
   buildRestoredConsoleWindowState,
   buildSdl3ChromePayload,
+  dockOsVersionForVm,
   formatSdl3CpuLabel,
   formatSdl3WindowTitle,
   isSdl3StageablePath,
@@ -133,6 +134,7 @@ describe("sdl3 console helpers", () => {
     const payload = buildSdl3ChromePayload({
       vm_id: "mac-1",
       mac_name: "Mac OS 9.2.2",
+      os_version: "Mac OS 9.2.2",
       resolution_locked: true,
       host_muted: false,
       mouse_grabbed: true,
@@ -159,10 +161,30 @@ describe("sdl3 console helpers", () => {
     expect(decoded.resolution_locked).toBe(true);
     expect(decoded.open_macs).toEqual([{ id: "mac-1", name: "Mac OS 9.2.2" }]);
     expect(JSON.parse(payload)).toMatchObject({
+      os_version: "Mac OS 9.2.2",
       guest_tools_enabled: false,
       guest_tools_update_available: true,
       guest_tools_reason: "Eject the current disc first.",
     });
+
+    expect(
+      dockOsVersionForVm(
+        { machine_target: "newworld", os_version: "Mac OS 9.2.2" },
+        { alreadyUpgraded: true, currentOsVersion: "9.3 Beta 1" },
+      ),
+    ).toBe("SheepStation OS 9.3 Beta 1");
+    expect(
+      dockOsVersionForVm({ machine_target: "newworld", os_version: "Mac OS 9.2.2" }, null),
+    ).toBe("Mac OS 9.2.2");
+    expect(
+      dockOsVersionForVm({ machine_target: "oldworld", os_version: "Mac OS 8.6.0" }, null),
+    ).toBe("Mac OS 8.6.0");
+    expect(
+      dockOsVersionForVm({ machine_target: "oldworld", os_version: null }, null),
+    ).toBe("Mac OS 8");
+    expect(
+      dockOsVersionForVm({ machine_target: "newworld", os_version: null }, null),
+    ).toBe("Mac OS 9");
 
     expect(parseSdl3CpuPercent("blocks=42 pool=10 cpu_pct=37")).toBe(37);
     expect(parseSdl3CpuPercent('{"cpu_pct":128.4}')).toBe(128);
