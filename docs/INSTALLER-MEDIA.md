@@ -8,6 +8,11 @@
 SheepStation does not distribute Apple ROMs or Mac OS media, and this page links to no download.
 You are responsible for having the right to use the software you supply.
 
+The [OS 9.3 setup in development for Beta 2](../SheepStation/README.md#os-93-setup-in-development-for-beta-2)
+requires the universal Mac OS 9.2.2 CD below, even when upgrading a copy of an existing
+system disk. To use a 9.2.2 disk without a CD, choose **Use an existing Mac OS system disk**,
+click **Continue**, then choose **Keep Mac OS 9.2.2 (Faithful)**.
+
 ## The accepted image
 
 SheepStation, bare `sheep boot` and `make e2e` are built and CI-tested against one gold-standard

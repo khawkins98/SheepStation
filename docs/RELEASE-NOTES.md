@@ -18,12 +18,14 @@ wait for disk activity to finish and try again. If it persists, use **Help → C
 
 ## In development for Beta 2
 
-[#409](https://github.com/khawkins98/SheepStation/issues/409) integrates a two-disc OS 9.3
-setup journey in the source tree. It is not part of the downloadable RC5 release described below.
-The guest payload is still named Beta 1. See the
-[setup guide](../SheepStation/README.md#os-93-setup-in-development-for-beta-2) for the universal
-Apple CD requirement, user-managed backups, restart sequence and verification after shutdown.
-No new test results are claimed here.
+In the [Beta 2 assistant](https://github.com/khawkins98/SheepStation/issues/409), **New Mac…**
+asks about your disk first. Click **Continue** to choose OS 9.3, Faithful or Legacy.
+Both OS 9.3 options use your universal Apple Mac OS 9.2.2 CD and the included companion in
+one session. Faithful can start a copy of an existing 9.2.2 disk without a CD.
+
+The [two-disc setup guide](../SheepStation/README.md#os-93-setup-in-development-for-beta-2)
+covers backups, restart and verification after shutdown. The companion installs OS 9.3 Beta 1.
+The downloadable RC5 release below still uses the earlier Library upgrade.
 
 ## What's new in v1.0.0-rc.5
 
