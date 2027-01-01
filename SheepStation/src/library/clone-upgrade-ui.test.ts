@@ -384,6 +384,29 @@ describe("Clone & Upgrade to OS 9.3 UI (#360)", () => {
     expect(showToastMock).not.toHaveBeenCalledWith("New World system disk dropped", "info");
   });
 
+  it("never validates a remembered install CD as an empty import after a ROM change", async () => {
+    const button = { dataset: { mode: "existing" } } as unknown as HTMLElement;
+    await handleWizardAction("target-disk-mode", button);
+    await handleWizardAction("clear-rom-override", button);
+    expect(store.wizardState.diskPath).toBe("/universal.iso");
+    expect(store.wizardState.mediaReady).toBeNull();
+    expect(store.wizardState.importPlan).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalledWith("preflight_newworld_media", expect.anything());
+  });
+
+  it("ignores an installer picker returning after the user chose an existing disk", async () => {
+    let finish!: (path: string) => void;
+    pickFileMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const button = { dataset: { mode: "existing" } } as unknown as HTMLElement;
+    const pending = handleWizardAction("pick-disk", button);
+    await handleWizardAction("target-disk-mode", button);
+    finish("/other.iso");
+    await pending;
+    expect(store.wizardState.diskPath).toBe("/universal.iso");
+    expect(store.wizardState.mediaReady).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
   it("creates fresh setup with the explicit CD and no forced Guest Tools", async () => {
     invokeMock.mockImplementation(async (cmd) => cmd === "create_vm" ? makeEligibleMac() : []);
     await handleWizardAction("wizard-create-only", { dataset: {} } as HTMLElement);
