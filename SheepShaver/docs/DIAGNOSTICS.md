@@ -70,9 +70,10 @@ count and not a refusal or a per-event line. A non-zero `page_end_prefix` on an 
 status is `signature-not-seen` means the installer's code may be split across a page on that
 layout, and the patch would not have applied. The remedy, a next-page read kept unmerged because it
 runs on ordinary guest code and sets the guest page table's referenced bit, is on branch
-`fix/3245-installer-patch-page-span`. Three load addresses have been seen so far (page offsets
-0x3c4, 0x3b4 and 0x724), none near a page end, and the product installs only at 256 MiB, so no
-cut is expected there.
+`fix/3245-installer-patch-page-span`. Earlier installs landed at page offsets 0x3c4, 0x3b4 and
+0x724. The [two-disc experiment](../../docs/dev/OS93-GUEST-INSTALLER.md#limits) at 256 MiB also
+saw offset 0xfc4 with the Rage 128 profile. The hook refused after 15 words and Mac OS Install
+stayed at the driver update. Check the actual summary even at the default memory size.
 
 Which installers it reaches. The 17-word signature was searched for in installer images as plain
 files (no mount, no boot) on 2026-11-22:

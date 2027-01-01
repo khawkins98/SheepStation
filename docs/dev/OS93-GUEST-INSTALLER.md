@@ -1,0 +1,111 @@
+# SheepStation OS 9.3 guest installer proof of concept
+
+[Issue #409](https://github.com/khawkins98/SheepStation/issues/409) asks how to simplify a new Mac.
+This experiment tests a single installation session with a companion disc. The normal SheepStation
+wizard and release build are unchanged.
+
+## What the user does
+
+Use a disposable disk for this trial. **There is no 9.3 uninstaller.** If you want the
+option to return to 9.2.2, shut down the Mac and back up its disk before installing.
+To go back, restore that backup.
+
+1. Start the Mac from the universal Mac OS 9.2.2 CD with **SheepStation 9.3** already mounted.
+   In Mac OS Install, install on **Macintosh HD** and choose **Quit** at the completion dialog.
+   For an existing 9.2.2 installation, skip Mac OS Install.
+2. Open **SheepStation 9.3** and double-click **Install SheepStation OS 9.3**. Check the target
+   name, choose the optional app and desktop picture, and click **Install**.
+3. Choose **Restart**. The first boot of the hard disk already has the 9.3 startup screen.
+   Mac OS Setup Assistant can still appear on a new installation.
+4. Remove both discs at the hard-disk desktop. The Apple CD supplies the live System Folder until
+   Restart. The test removes the read-only companion through SheepStation's volume service and
+   ejects the Apple CD through Finder.
+
+There is no intermediate hard-disk boot, return to the Mac library, or host-side package write.
+Mac OS continues to report 9.2.2. SheepStation OS 9.3 Beta 1 adds files and desktop integration.
+
+## Reproduce the experiment
+
+Use a [configured checkout](../GETTING-STARTED.md#configure-and-build), the e2e Python environment,
+Docker, hfsutils, Pillow, and your own [universal installer](../INSTALLER-MEDIA.md). The builder
+resolves the pinned SheepBatchImage binary as usual. Pass `--sheepbatchimage-bin PATH` if needed.
+Keep the output directory outside the checkout, on APFS, with no whitespace in its path.
+
+The following test drives Apple's normal installer UI, **including Agree**. Run it only for media
+whose terms you accept. The test uses an isolated 4 GiB disk and a private native NVRAM device.
+No guest volume is mounted on the host.
+
+```sh
+SheepShaver/tools/sheep doctor
+make -C SheepShaver build-ss nvram-creator
+out=$(mktemp -d "${TMPDIR:-/tmp}/os93-proof.XXXXXX")
+iso="$HOME/Downloads/macos-922-uni.iso"
+SheepShaver/tools/os93-installer/build.sh "$out/ppc"
+python3 SheepStation/tools/build-upgrade-disc.py --out "$out/companion" \
+    --guest-installer "$out/ppc/InstallOS93.bin"
+SheepShaver/tools/core/ns-host-lease shared --purpose "OS 9.3 companion" -- \
+    SheepShaver/e2e/.venv/bin/python -u SheepShaver/e2e/run_os93_guest_install.py \
+    --iso "$iso" --disc "$out/companion" --out "$out/new-mac"
+```
+
+For the existing-disk case use a new output directory and add `--existing PATH` to the last command.
+Use a stopped, single-volume system disk. The runner clones it before boot. Record load for functional
+runs per the [maintainer runbook](MAINTAINER-RUNBOOK.md#load-recording-and-ns-loadgatesh).
+
+## What the experiment checks
+
+- The [PowerPC application](../../SheepShaver/tools/os93-installer/install.c) requires the read-only
+  universal CD as startup disk, a separate read-only companion and one writable ATA target on drive 8.
+  It checks the blessed System Folder, Finder, Mac OS ROM and the destination System file's own
+  version resource. This bounds the experiment to the English layout and the test machine topology.
+- All selected destinations are checked before copying. The installer reads both forks back before
+  publishing staged files under their full HFS+ names. It refuses collisions and attempts to remove
+  its own partial copies on errors. The optional desktop setting uses a new Alias Manager alias and
+  preference file only on an apparently stock desktop.
+- StartLib selects and reads back the hard disk. Finder receives the Restart Apple event. If the
+  startup choice fails, the application directs the user to the Startup Disk control panel.
+- The [runner](../../SheepShaver/e2e/run_os93_guest_install.py) requires a CD desktop, one guest
+  reset in the same process, retained NVRAM ownership and an Open Firmware switch to ATA unit 1,
+  partition 6. It verifies the new Finder and the Apple menu entry, handles Setup Assistant, ejects
+  the media and waits for a guest powerdown. A separate cold start with only the hard disk on
+  ATA unit 0 checks persistence and launches the installed SheepBatchImage.
+- Each stopped disk is [read independently](../../SheepShaver/e2e/sse2e/os93_guest_receipt.py).
+  The check requires a clean HFS+ unmount, three system files and exact catalog paths, fork sizes,
+  SHA-256 digests, file types and creators. See `install/` and `cold/` for `boot-proof.json`,
+  `files.json`, logs and guest screenshots. The second launch is a test of persistence.
+
+## Results on 2026-12-31
+
+The test build on `610b15868` used the universal English CD, v02.28 ROM, 256 MiB,
+guest-controlled VM, native NVRAM and SheepStation Display with acceleration on.
+The companion image SHA-256 was
+`8b92bf2ae590b67d1ee446154e8be311864487f8c9ebe1f1fc1af4293cfd128a`.
+These are functional results with host load recorded. They make no timing claim.
+
+| Private target | Installation session | Separate cold start |
+|---|---|---|
+| Blank 4 GiB Macintosh HD | Apple installer completed, 9.3 installed before the first restart, one reset to hard disk, Setup Assistant dismissed, both discs removed | Finder and installed SheepBatchImage opened with both discs absent |
+| Clone of the clean 2 GiB 9.2.2 disk | Skipped Apple installer, one reset to hard disk, both discs removed | Finder and installed SheepBatchImage opened with both discs absent |
+
+Both disk checks matched all six payloads after each shutdown. All four emulator launches
+recorded one authentic powerdown each, clean DSErr observations and exit code 0. Additional
+guest trials refused a blank disk, returned to Finder on Cancel, and refused an existing
+StartupScreen without changing any of the six installed files or their catalog IDs.
+
+## Limits
+
+The test launcher presents the companion through the read-only virtual disk driver. The Apple CD
+occupies the only ATAPI drive. Startup media cleanup is separate from the guest application.
+The guest installer targets the fixed Beta 1 file set. The test checks the disc against its local
+build catalog. There is no guest signature verification, host-side upgrade receipt, restore point,
+power-loss recovery, or automatic installation of the separate Guest Tools package.
+
+For Beta 2, the user manages any backup. The test runner clones existing disks to isolate each
+trial. The product installer should explain the backup choice before writing, flag interrupted
+installs and let the Library recognise a completed installation without offering it again.
+
+The successful trials used 800 x 600. On the earlier Rage 128 configuration at `22c0ab8f9`,
+two blank-disk trials stopped at the Apple driver update. Both reported
+`[INSTALL-PSN-FIX]` with `status=page-cut` and 15 of 17 words matched. See
+[installer diagnostics](../../SheepShaver/docs/DIAGNOSTICS.md#installer-psn-publish-ns_nw_installer_psn_fix-3245).
+These observations do not establish that the display adapter caused the stall.

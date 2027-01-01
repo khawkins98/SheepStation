@@ -187,7 +187,7 @@ LAYERS = {
         "input_consumer_evidence install_patch_receipt install_stall jit_native_map "
         "launch_custody layout_fidelity library_manifest makefile_text memory_navigation_evidence "
         "media_preflight modal_alert modifier_fidelity mountseq native_nvram native_phase_map newworld "
-        "nvram_storage observe offline_guard persistence phase_attempt phase_profile ports "
+        "nvram_storage observe offline_guard os93_guest_receipt persistence phase_attempt phase_profile ports "
         "process_census q1a_review_handshake qemu_simpletrace_evidence "
         "qemu_ui qmp_frame_evidence repair rpc runner rust_witness session sfx_capsule shared_driver shutdown_wait "
         "system_alert uidump visual_evidence vm_policy vnc volumes "

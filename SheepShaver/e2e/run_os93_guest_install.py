@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Exercise the two-disc Classic installer on a private target, then cold-boot it alone."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager, ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from sse2e import failure_bundle, fast_path, install_patch_receipt, native_nvram, rpc, session, uidump, volumes
+import run_siliconsheep_install as apple
+from run_display_mode_matrix import STANDARD_DISPLAY_ENV
+from run_newworld_922_coexistence import parse_dump_queues
+
+from sheeplib import preformat
+from sse2e.os93_guest_receipt import verify_install
+
+CD = "Mac OS 9.2.2"
+DISC = "SheepStation 9.3"
+INSTALLER = "Install SheepStation OS 9.3"
+ABOUT = "About SheepStation OS 9.3"
+READY = "[READY] desktop settled"
+SYSTEM = "[SYSV] osVersion=0x0922"
+HD_PATH = "-> '/pci/mac-io/ata-3/ata-disk@1:6'"
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_boot(text, *, cold):
+    """A Finder on the CD or a second boot in a new emulator cannot stand in for Restart."""
+    require(native_nvram.witness(text, "on")["ok"], "missing native NVRAM ownership")
+    require("rom=v02.28" in text and SYSTEM in text and READY in text, "missing 9.2.2 boot")
+    resets = session.reset_ack_count(text)
+    require(resets == (0 if cold else 1), f"unexpected reset count {resets}")
+    if cold:
+        require("/chosen bootpath '/pci/mac-io/ata-3/ata-disk@0:6'" in text
+                and "[DISK-CLASSIC] MOUNTED" not in text, "missing standalone ATA boot")
+    else:
+        before, boundary, after = text.partition(session.CUDA_UNWIND_MARKER)
+        require(boundary and READY in before and SYSTEM in before
+                and "/chosen bootpath '/pci/mac-io/ata-3/atapi-disk@0:8'" in before,
+                "missing CD boot or guest reset")
+        require(session.NVRAM_RESTART_RETAINED_MARKER in after, "NVRAM owner lost on restart")
+        require(session.RESTART_REBIND_MARKER in after, "machine did not restart in place")
+        require(any(line.startswith("[OF-BOOTDEV]") and HD_PATH in line for line in after.splitlines()),
+                "firmware did not select the installed ATA partition")
+        require(SYSTEM in after and READY in after, "new Finder did not start")
+        require("[ATAPI-MEDIA] guest-ejected" in after, "missing guest CD eject")
+        # A healthy CD desktop alone says nothing about the installed system.
+        for stage, segment in (("CD", before), ("hard disk", after)):
+            require(failure_bundle.analyze_dserr(segment).status == "clean",
+                    f"unhealthy or unmeasured guest on {stage}")
+        require(session.powerdown_ack_count(after) == 1, "missing post-restart shutdown")
+    require(session.powerdown_ack_count(text) == 1, "missing authentic shutdown")
+    ds = failure_bundle.analyze_dserr(text)
+    require(ds.status == "clean", f"unhealthy or unmeasured guest {ds.to_dict()}")
+    return {"guest_resets": resets, "powerdowns": 1, "dserr": ds.to_dict()}
+
+
+class Desktop:
+    def __init__(self, path, guard, proc):
+        self.path, self.guard, self.proc = path, guard, proc
+        self.ui = path / "ui"
+        self.pid = guard.identity.emulator_pid
+        self.boot = guard.identity.run_dir / "boot.log"
+
+    def log(self):
+        return self.guard.read_text(self.boot)
+
+    def wait(self, marker, timeout, *, after=""):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            text = self.log()
+            if marker in (text.partition(after)[2] if after else text):
+                return text
+            time.sleep(0.25)
+        raise TimeoutError(f"did not see {marker!r} after {after!r}")
+
+    def capture(self, name):
+        self.console.capture(self.path / f"{name}.png")
+
+    def snapshot(self):
+        with uidump.foreground_snapshots():
+            return self.guard.action(lambda: uidump.snapshot(self.ui, timeout=6))
+
+    def finder(self):
+        snap = self.snapshot()
+        require(uidump.qualified_finder_owner(snap), "expected Finder\n" + snap.render())
+        return snap
+
+    def close_windows(self, target):
+        for _ in range(6):
+            snap = self.finder()
+            if uidump.finder_desktop_only(snap):
+                return snap
+            front = snap.front_window()
+            require(front and front.title in (CD, DISC, target, "Applications (Mac OS 9)"),
+                    "unexpected Finder window\n" + snap.render())
+            self.console.key("super-w")
+            time.sleep(0.6)
+        raise RuntimeError("could not reach the Finder desktop")
+
+    def open_item(self, name, parent=None, *, dialog=None):
+        # Mac OS Install and our installer take keyboard ownership as they
+        # launch. Send Open once, from an authenticated Finder window. Only
+        # the caller's separate owner check authorizes input to the new app.
+        with uidump.foreground_snapshots():
+            return self.guard.action(lambda: uidump.finder_open_and_wait(
+                self.console, self.ui, name, parent_title=parent, window_title=dialog,
+                require_front_window=dialog is None, attempts=2, timeout=12,
+                alive=lambda: self.proc.poll() is None))
+
+    def install_apple(self):
+        snap = self.finder()
+        require(snap.front_window().title == CD, "installer CD not in front")
+        uidump.sync_guest_geometry(self.console, snap)
+        self.guard.action(lambda: apple.finder_open_and_wait(
+            self.console, self.ui, self.proc, "Mac OS Install", window_title="Install Macintosh Software"))
+        self.capture("apple-welcome")
+        result = self.guard.action(lambda: apple.drive_installer(
+            self.console, self.ui, self.proc, self.path, timeout=240, emulator_pid=self.pid,
+            boot_log=self.boot, read_boot_log=self.log))
+        write_json(self.path / "apple.json", result)
+        require(result.get("quitFinderUtc"), "Mac OS Install did not return to Finder")
+        self.capture("apple-quit")
+
+    def button(self, label, name, *, title=None):
+        deadline = time.monotonic() + 16
+        while time.monotonic() < deadline:
+            snap = self.snapshot()
+            owner, win = snap.foreground_process, snap.front_window()
+            if (owner and owner.signature_hex == "53533933" and owner.type_hex == "4150504c"
+                    and win and (title is None or win.title == title)
+                    and any(it.text == label and it.enabled for it in win.items)):
+                (self.path / f"{name}.txt").write_text(snap.render())
+                self.capture(name)
+                uidump.click_item(self.console, snap, win, text=label, type="button")
+                return
+            time.sleep(0.3)
+        raise RuntimeError(f"installer never offered {label}\n{snap.render()}")
+
+    def install_upgrade(self, image, fresh):
+        self.wait("[DISK-CLASSIC] MOUNTED", 40)
+        status = self.guard.action(self.client.volume_list).by_path(str(image))
+        require(status and status.read_only and status.mount_state == "mounted",
+                "9.3 companion is not mounted read-only")
+        _, vcbs = parse_dump_queues(self.log(), "post-mount")
+        names = {v.drive: v.name for v in vcbs}
+        require(names.get(4) == CD and names.get(status.drive) == DISC and 8 in names,
+                f"incomplete CD, target and companion set {names}")
+        target = names[8]
+        print("Mounted", names, flush=True)
+        self.capture("two-discs")
+        if fresh:
+            self.install_apple()
+        self.close_windows(target)
+        self.open_item(DISC)
+        self.capture("companion")
+        require(not session.reset_ack_count(self.log()), "unexpected restart before upgrade")
+        self.open_item("Install", DISC, dialog=INSTALLER)
+        self.button("Install", "install", title=INSTALLER)
+        self.button("Restart", "restart")
+        self.wait(session.CUDA_UNWIND_MARKER, 30)
+        print("Finder restarted this Mac", flush=True)
+        # Take guest framebuffer samples for visual review. Only the new epoch's
+        # firmware path, version and Finder can establish a successful boot.
+        for n in range(28):
+            if READY in self.log().partition(session.CUDA_UNWIND_MARKER)[2]:
+                break
+            self.capture(f"startup-{n:02}")
+            time.sleep(0.6)
+        self.wait(READY, 65, after=session.CUDA_UNWIND_MARKER)
+        self.wait(HD_PATH, 5, after=session.CUDA_UNWIND_MARKER)
+        return target
+
+    def desktop(self, target):
+        self.guard.action(lambda: apple.quit_first_boot_assistant(
+            self.console, self.ui, self.proc, self.boot, appearance_timeout=10,
+            timeout=60, required=False))
+        snap = self.close_windows(target)
+        # Apple Menu Items can carry a two-byte script prefix in the menu record.
+        require(any(it.enabled and it.text in (ABOUT, "\0\0" + ABOUT)
+                    for menu in snap.menu_bar.menus if menu.role == "apple" for it in menu.items),
+                "missing About SheepStation OS 9.3 in the Apple menu")
+        write_json(self.path / "finder.json", snap.raw)
+        self.capture("finder")
+
+    def eject(self, image):
+        # The Apple CD supplies the live System Folder until Restart. Never take
+        # it away from the guest while Mac OS is running from it.
+        status = self.guard.action(lambda: volumes.detach(self.client, str(image)))
+        require(status.ok and not self.guard.action(self.client.volume_list).by_path(str(image)),
+                f"could not eject the companion {status}")
+        self.console.key("esc")
+        self.console.type_text(CD, delay=0.06)
+        time.sleep(uidump.FINDER_SELECT_SETTLE)
+        snap = self.finder()
+        require(uidump.find_menu_item(snap, "Eject", menu="Special").enabled, "CD eject unavailable")
+        self.console.key("super-e")
+        self.wait("[ATAPI-MEDIA] guest-ejected", 20, after=session.CUDA_UNWIND_MARKER)
+        self.capture("discs-ejected")
+
+    def run_app(self, target):
+        self.open_item(target)
+        self.open_item("Applications (Mac OS 9)", target)
+        self.open_item("SheepBatchImage", "Applications (Mac OS 9)")
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            snap = self.snapshot()
+            owner, win = snap.foreground_process, snap.front_window()
+            if (owner and owner.type_hex == "4150504c" and owner.signature_hex == "53624931"
+                    and win and win.title.startswith("SheepBatchImage") and not snap.modal_active):
+                self.capture("installed-app")
+                self.console.key("super-q")
+                time.sleep(2)
+                self.close_windows(target)
+                return
+            time.sleep(0.4)
+        raise RuntimeError("installed application did not open\n" + snap.render())
+
+
+@contextmanager
+def boot(path, native, target, *, iso=None, image=None):
+    cold = iso is None
+    label = "os93-proof-" + path.name
+    ui = path / "ui"
+    ui.mkdir(parents=True)
+    env = {**STANDARD_DISPLAY_ENV, "NS_SHEEPSTATION_DISPLAY": "1",
+           "NS_SHEEPSTATION_DISPLAY_ACCEL": "on", "NS_DYNAMIC_RESIZE": "1",
+           "NS_MACHINE_CAPABILITY": "enhanced", "NS_UI_DUMP_DIR": str(ui),
+           "NS_UI_FOREGROUND_SNAPSHOT": "1", "NS_UI_AUTH": "1", "NS_INPUT_LOCKOUT": "1",
+           "NS_SDL_HIDE_WINDOW": "1", "NS_TIME_SCALE": "1", "NS_SHEEPSSL": "0"}
+    if cold:
+        media = ["--system", str(target)]
+    else:
+        media = ["--optical", str(iso), "--target", str(target)]
+        env.update(NS_M18_DISK_CLASSIC="1", NS_M18_DISK_CLASSIC_IMAGE=str(image),
+                   NS_M18_DISK_CLASSIC_RO="1", NS_M18_DISK_CLASSIC_DELAY="3")
+    session.apply_console_transport_env(env, "shm")
+    args = [str(session.SHEEP), "boot", "--profile", "newworld-native-product-v0228",
+            *media, "--timeout", "360", "--label", label]
+    for key, value in env.items():
+        args += ["--env", key + "=" + value]
+    for overlay in native.env:
+        args += ["--env", overlay]
+    args = session.mark_test_boot(args + ["--", "--", "--screen", "win/800/600", *native.trailing])
+    write_json(path / "args.json", args)
+    start, binary = int(time.time()), session.EMULATOR.resolve()
+    with (path / "run.log").open("w") as log:
+        proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, pass_fds=native.pass_fds,
+                                env={**os.environ, "NS_SLOT_BINARY": str(binary)}, text=True)
+        identity = session.wait_for_lifecycle_lease(
+            proc, invocation_start=start, expected_binary=binary, expected_label=label, timeout=45)
+        write_json(path / "lease.json", identity.to_dict())
+        guard = session.LifecycleLeaseGuard(identity, proc.pid, start, binary, label)
+        guest = Desktop(path, guard, proc)
+        try:
+            with ExitStack() as stack:
+                text = guest.wait(READY, 90)
+                require(native_nvram.witness(text, "on")["ok"] and SYSTEM in text,
+                        "expected the product OS and native NVRAM")
+                sock = rpc.socket_path_from_log(text)
+                client = guard.action(lambda: rpc.RpcClient.connect(sock, timeout=10))
+                guest.client = client
+                stack.callback(client.close)
+                console = guard.action(lambda: session.attach_console(
+                    client, expected_peer_pid=guest.pid, timeout=10))
+                stack.callback(console.close)
+                guest.console = session.LeaseBoundClient(guard, console)
+                try:
+                    yield guest
+                except Exception:
+                    if proc.poll() is None:
+                        guest.capture("failure")
+                    raise
+        finally:
+            if proc.poll() is None:
+                guard.action(lambda: os.kill(guest.pid, signal.SIGUSR1), allow_clean_exit=True)
+            rc = proc.wait(timeout=370)
+            for name in ("boot.log", "launch", "prefs"):
+                shutil.copyfile(identity.run_dir / name, path / name)
+        require(rc == 0, f"guest exited {rc}")
+        text = (path / "boot.log").read_text(errors="replace")
+        result = verify_boot(text, cold=cold)
+        result["bootLogReceipts"] = fast_path.receipts(text, runner=label)
+        result["nvram"] = native_nvram.store_witness(native)
+        require(result["nvram"]["ok"], "missing valid NVRAM store")
+        if (path / "apple.json").exists():
+            ctx = install_patch_receipt.build_context(
+                guest_release="922", copy_stage_outcome="completed",
+                launch_text=(path / "launch").read_text(), environ=os.environ,
+                packaged=False, runner="run_os93_guest_install")
+            patch = install_patch_receipt.judge(text, ctx)
+            write_json(path / "apple-patch.json", patch)
+            require(patch["verdict"] == install_patch_receipt.OK, install_patch_receipt.summary(patch))
+        write_json(path / "boot-proof.json", result)
+        print(f"{path.name} verdict=PASS shutdown=clean dserr={result['dserr']['status']} "
+              f"guest_resets={result['guest_resets']} powerdowns={result['powerdowns']}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso", type=Path, required=True, help="universal Mac OS 9.2.2 CD")
+    parser.add_argument("--disc", type=Path, required=True, help="experimental upgrade bundle directory")
+    parser.add_argument("--out", type=Path, required=True, help="new directory for private evidence")
+    parser.add_argument("--existing", type=Path, help="clone a stopped 9.2.2 image and skip Apple install")
+    args = parser.parse_args()
+    root = args.out.resolve()
+    if not native_nvram.wrapped():
+        require(not root.exists(), "choose a new evidence directory")
+        return native_nvram.wrap(sys.argv[1:], Path(__file__).resolve(), root)
+    native = native_nvram.launch_inputs("on")
+    require(native.bundle == root / "vm.sheepvm", "unexpected NVRAM bundle")
+    iso = args.iso.resolve(strict=True)
+    disc = args.disc.resolve(strict=True)
+    pin = json.loads((disc / "upgrade-disc-pin.json").read_text())
+    catalog = disc / "upgrade-disc.json"
+    image = (disc / pin["image_filename"]).resolve(strict=True)
+    require(image.parent == disc and digest(image) == pin["image_sha256"]
+            and digest(catalog) == pin["catalog_sha256"]
+            and json.loads(catalog.read_bytes())["media"]["image_sha256"] == digest(image),
+            "companion image and catalog do not match their build")
+    target = root / "target.dsk"
+    require(not target.exists(), "refusing to reuse a target")
+    if args.existing:
+        subprocess.run(["/bin/cp", "-c", str(args.existing.resolve(strict=True)), str(target)], check=True)
+    else:
+        preformat.build(iso, target, 4 * 1024**3)
+    with boot(root / "install", native, target, iso=iso, image=image) as guest:
+        name = guest.install_upgrade(image, not args.existing)
+        guest.desktop(name)
+        guest.eject(image)
+    require(digest(image) == pin["image_sha256"], "companion changed")
+    write_json(root / "install" / "files.json", verify_install(target, catalog))
+    print("Verified both forks of the installed files. Starting the hard disk alone.", flush=True)
+    with boot(root / "cold", native, target) as guest:
+        guest.desktop(name)
+        guest.run_app(name)
+    write_json(root / "cold" / "files.json", verify_install(target, catalog))
+    print(f"PASS one guest restart, media-free cold boot and installed SheepBatchImage in {root}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

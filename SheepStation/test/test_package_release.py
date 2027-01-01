@@ -3070,6 +3070,40 @@ class UpgradeDiscTests(unittest.TestCase):
         }
         return bin_path, df, rf, pins
 
+    def test_experimental_installer_rejects_other_apps_and_truncation(self):
+        import startup_screen_pict
+
+        app, *_ = self._make_synthetic_batchimage()
+        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "APPL/SS93"):
+            self.bud.guest_installer_forks(app)
+        raw = startup_screen_pict.build_macbinary_ii(
+            "InstallOS93", b"Joy!peffpwpc" + bytes(200), b"resource",
+            file_type=b"APPL", creator=b"SS93", fd_flags=0,
+        )
+        app.write_bytes(raw[:384])
+        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "incomplete"):
+            self.bud.guest_installer_forks(app)
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_experimental_installer_is_disc_only(self):
+        import startup_screen_pict
+
+        app = self.tmp / "InstallOS93.bin"
+        forks = b"Joy!peffpwpc" + bytes(200), b"resources"
+        app.write_bytes(startup_screen_pict.build_macbinary_ii(
+            "InstallOS93", *forks, file_type=b"APPL", creator=b"SS93", fd_flags=0,
+        ))
+        self.assertEqual(self.bud.guest_installer_forks(app), forks)
+        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "separate"):
+            self.bud.build_upgrade_disc_bundle(self.bud.DEFAULT_OUT_DIR, guest_installer=app)
+        batch, _, _, pins = self._make_synthetic_batchimage()
+        out = self.tmp / "proof"
+        with patch.multiple(self.bud, **pins):
+            self.bud.build_upgrade_disc_bundle(out, sheepbatchimage_bin=batch, guest_installer=app)
+        catalog = json.loads((out / "upgrade-disc.json").read_text())
+        self.assertEqual([len(pkg["payloads"]) for pkg in catalog["packages"]], [5, 1])
+        self.assertNotIn(self.bud.INSTALLER_NAME, json.dumps(catalog))
+
     def test_offline_resolution_order_and_macbinary_validation(self):
         import startup_screen_pict
 

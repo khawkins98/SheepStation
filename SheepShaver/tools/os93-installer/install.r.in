@@ -1,0 +1,27 @@
+#include "Types.r"
+#include "Processes.r"
+
+resource 'SIZE' (-1) {
+    reserved, acceptSuspendResumeEvents, reserved, canBackground,
+    doesActivateOnFGSwitch, backgroundAndForeground, dontGetFrontClicks,
+    ignoreChildDiedEvents, is32BitCompatible, isHighLevelEventAware,
+    onlyLocalHLEvents, notStationeryAware, dontUseTextEditServices,
+    reserved, reserved, reserved, 1024 * 1024, 1024 * 1024
+};
+
+@artwork@
+
+resource 'DLOG' (128, purgeable) {
+    {0, 0, 238, 444}, movableDBoxProc, visible, noGoAway, 0, 128,
+    "Install SheepStation OS 9.3", centerMainScreen
+};
+resource 'DITL' (128, purgeable) {
+    {
+        {196, 332, 218, 422}, Button { enabled, "Install" },
+        {196, 228, 218, 312}, Button { enabled, "Cancel" },
+        {107, 24, 129, 416}, CheckBox { enabled, "Also install SheepBatchImage" },
+        {20, 24, 42, 421}, StaticText { disabled, "Install SheepStation OS 9.3 Beta 1 on ^0" },
+        {53, 24, 96, 421}, StaticText { disabled, "Adds a startup screen, two desktop pictures, an Apple menu item and a Read Me to Mac OS 9.2.2." },
+        {137, 24, 159, 424}, CheckBox { enabled, "Use the SheepStation desktop picture" }
+    }
+};
