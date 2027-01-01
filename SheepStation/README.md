@@ -907,7 +907,7 @@ explicit consent.
   last until the Mac stops are listed there too. Revoking one permission stops any work using it.
 - **Turning automation on while a Mac is running:** Screenshots, input and most other host-side
   tools work immediately. **SheepStation Agent** actions, the process list (`process_list`) and
-  foreground window details (`ui_snapshot`, foreground `wait_for` conditions and `verify`) need settings that are applied when the Mac starts. Choose
+  foreground window details (`ui_snapshot`, foreground `wait_for` conditions, `verify`, and `then: "front_state"`) need settings that are applied when the Mac starts. Choose
   **Shut Down**, then **Start**. **Special → Restart** is not enough, because the same emulator
   process keeps running.
 - **Checking a redraw** takes both **Observe UI structure** and **Share screen content**.
