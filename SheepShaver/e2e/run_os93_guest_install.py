@@ -122,16 +122,43 @@ class Desktop:
         return snap
 
     def close_windows(self, target):
+        allowed = (CD, DISC, target, "Applications (Mac OS 9)")
+        closing = None
         for _ in range(6):
             snap = self.finder()
             if uidump.finder_desktop_only(snap):
                 return snap
             front = snap.front_window()
-            require(front and front.title in (CD, DISC, target, "Applications (Mac OS 9)"),
+            at_desktop = front and front.role == "desktop" and front.title == "Desktop"
+            if closing and at_desktop:
+                return self._wait_for_closed_window(snap, closing)
+            require(front and not at_desktop and front.visible and front.active
+                    and not front.is_dialog and front.title in allowed
+                    and all(w.title in allowed or (w.role == "desktop" and w.title == "Desktop")
+                            for w in snap.windows),
                     "unexpected Finder window\n" + snap.render())
             self.console.key("super-w")
+            closing = front
             time.sleep(0.6)
         raise RuntimeError("could not reach the Finder desktop")
+
+    def _wait_for_closed_window(self, snap, closing):
+        # Finder can activate Desktop before unlinking the hidden WindowRecord.
+        # Only wait for the document we just closed. No more keys are safe here.
+        for _ in range(8):
+            front = snap.front_window()
+            hidden = snap.find(visible=False)
+            require(front and front.visible and front.active and front.role == "desktop"
+                    and front.title == "Desktop" and len(snap.windows) == 2 and len(hidden) == 1
+                    and not hidden[0].active and not hidden[0].is_dialog
+                    and hidden[0].title == closing.title and closing._d.get("ptr")
+                    and hidden[0]._d.get("ptr") == closing._d["ptr"],
+                    "unexpected Finder window\n" + snap.render())
+            time.sleep(0.25)
+            snap = self.finder()
+            if uidump.finder_desktop_only(snap):
+                return snap
+        raise RuntimeError("could not reach the Finder desktop\n" + snap.render())
 
     def open_item(self, name, parent=None, *, dialog=None):
         # Mac OS Install and our installer take keyboard ownership as they

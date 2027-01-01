@@ -1,8 +1,12 @@
 """The two-disc proof must distinguish the Apple CD desktop from the target desktop."""
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 from run_os93_guest_install import verify_boot
-from sse2e import session
+from sse2e import session, uidump
+from sse2e.process_census import Process
 
 BOTH = """[ARCHITECTURE] architecture=coherent rom=v02.28
 [NVRAM-NATIVE-WIRE] OWNER admitted generation=1
@@ -118,3 +122,77 @@ def test_extra_cold_boots_share_nvram_and_verify_each_stopped_disk(tmp_path, mon
         ('finder', 'Mac HD'), ('app', 'Mac HD'), ('stopped', 'cold'), ('files', 'cold'),
         ('boot', 'occupied', 'same-nvram', 'target', {'occupied': 'cd', 'display': 'rage128'}),
         ('finder', 'Mac HD'), ('app', 'Mac HD'), ('stopped', 'occupied'), ('files', 'occupied')]
+
+
+def finder_snapshot(title=None, *, hidden=False, ptr="0x1000"):
+    bounds = dict(left=0, top=0, right=0, bottom=0)
+    document = dict(windowClass="document", structBounds=bounds, contentBounds=bounds)
+    windows = []
+    if title:
+        windows.append(dict(document, index=0, ptr=ptr, title=title, active=not hidden, visible=not hidden))
+    windows.append(dict(document, index=len(windows), ptr="0x2000", role="desktop", title="Desktop",
+                        active=not title or hidden, visible=True))
+    snap = uidump.Snapshot(dict(windows=windows, frontWindowIndex=int(hidden),
+                                modalActive=False, frontWindowIsDialogRecord=False))
+    name = b"Finder".hex()
+    snap.foreground_process = Process((0, 1), name, "464e4452", "4d414353", 0, 1, 2, name)
+    return snap
+
+
+@pytest.fixture
+def desktop(monkeypatch, tmp_path):
+    import run_os93_guest_install as runner
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    identity = SimpleNamespace(emulator_pid=1, run_dir=tmp_path)
+    guest = runner.Desktop(tmp_path, SimpleNamespace(identity=identity), None)
+    guest.console = Mock()
+    guest.snapshot = Mock()
+    return guest
+
+
+def test_close_waits_for_hidden_target_to_disappear_without_more_keys(desktop):
+    closing = finder_snapshot("Mac HD", hidden=True)
+    done = finder_snapshot()
+    desktop.snapshot.side_effect = [finder_snapshot("Mac HD"), closing, closing, done]
+    assert desktop.close_windows("Mac HD") is done
+    desktop.console.key.assert_called_once_with("super-w")
+
+
+@pytest.mark.parametrize("initial", [
+    finder_snapshot("Unknown"),
+    finder_snapshot("Mac HD", hidden=True),
+])
+def test_close_refuses_unknown_or_already_hidden_window(desktop, initial):
+    desktop.snapshot.side_effect = [initial, finder_snapshot()]
+    with pytest.raises(RuntimeError, match="unexpected Finder window"):
+        desktop.close_windows("Mac HD")
+    desktop.console.key.assert_not_called()
+
+
+@pytest.mark.parametrize("unexpected", [
+    finder_snapshot("Unknown", hidden=True),
+    finder_snapshot("Mac HD", hidden=True, ptr="0x3000"),
+    finder_snapshot("Mac HD"),
+])
+def test_close_refuses_unknown_or_reopened_window_during_wait(desktop, unexpected):
+    desktop.snapshot.side_effect = [finder_snapshot("Mac HD"), finder_snapshot("Mac HD", hidden=True),
+                                    unexpected, finder_snapshot()]
+    with pytest.raises(RuntimeError, match="unexpected Finder window"):
+        desktop.close_windows("Mac HD")
+    desktop.console.key.assert_called_once_with("super-w")
+
+
+def test_close_rechecks_finder_ownership_while_waiting(desktop):
+    lost = finder_snapshot()
+    lost.foreground_process = None
+    desktop.snapshot.side_effect = [finder_snapshot("Mac HD"), finder_snapshot("Mac HD", hidden=True), lost]
+    with pytest.raises(RuntimeError, match="^expected Finder"):
+        desktop.close_windows("Mac HD")
+    desktop.console.key.assert_called_once_with("super-w")
+
+
+def test_close_stuck_hidden_target_times_out_without_more_keys(desktop):
+    desktop.snapshot.side_effect = [finder_snapshot("Mac HD")] + [finder_snapshot("Mac HD", hidden=True)] * 20
+    with pytest.raises(RuntimeError, match="could not reach the Finder desktop"):
+        desktop.close_windows("Mac HD")
+    desktop.console.key.assert_called_once_with("super-w")

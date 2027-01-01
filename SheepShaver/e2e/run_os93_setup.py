@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import run_os93_guest_install as engine
 import run_siliconsheep_install as apple
 import run_newworld
-from sse2e import rpc, session, siliconsheep, volumes
+from sse2e import fast_path, rpc, session, siliconsheep, volumes
 
 require = engine.require
 write_json = engine.write_json
@@ -266,6 +266,7 @@ def run(args):
         require(engine.digest(image) == pin["image_sha256"], "source companion changed")
         require(source is None or engine.digest(source) == source_hash, "import source changed")
         write_json(root / "result.json", dict(verdict="PASS", library=str(adapter.library), boot=proof,
+                                              bootLogReceipts=fast_path.receipts(text, runner="os93-setup"),
                                               files=files, receipts=receipts))
         print(f"PASS product setup shutdown=clean dserr=clean evidence={root}")
     finally:

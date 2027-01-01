@@ -1,4 +1,4 @@
-# SheepStation OS 9.3 guest installer proof of concept
+# SheepStation OS 9.3 guest installer and setup checks
 
 [Issue #409](https://github.com/khawkins98/SheepStation/issues/409) asks how to simplify a new Mac.
 PR #424 tested a single installation session with a companion disc while leaving the shipping
@@ -48,7 +48,40 @@ Add `--existing "$stopped_image"` to exercise a copied import. Use `--cancel-fir
 cancel and reopen the installer, `--without-app` to verify an OS-only receipt, and
 `--shared-folder` to check that the saved folder survives. The `--display` choices are
 `sheepstation`, `default` and `rage128`. The separate engine runner checks cold starts
-with an empty and an occupied optical drive. Results below describe the historical #424 trial.
+with an empty and an occupied optical drive.
+
+### Local integration results on 2027-01-01
+
+**VERIFIED** with the universal English 9.2.2 CD, v02.28 ROM, guest-controlled VM,
+256 MiB and native PRAM. The UI-test app used private Libraries and the Beta 1 companion
+with SHA-256 `6ccd5f96b7a88fdf0850f60650ba7643496e39f621645787e1986f70f516fd79`.
+These are functional checks under load. They make no speed claim.
+
+| Private target | Observations |
+|---|---|
+| Fresh 4 GiB disk on each of SheepStation Display, Standard Display and ATI Rage 128 Pro | Apple Quit, guest install, one Restart to the hard disk, 9.3 Apple menu, SheepBatchImage launch and clean shutdown. All three stopped targets matched the six selected files and both receipts. |
+| Copied 2 GiB 9.2.2 disk on SheepStation Display | Cancel returned to Finder. Reopening and deselecting SheepBatchImage produced only the five-file OS receipt. The source hash and saved Shared Folder survived. |
+
+A separate local exercise used the core Library setup command on an owned disk after a
+normal 9.2.2 boot. Forcing the emulator to stop at the companion's Restart dialog left
+`incomplete` with no receipts. Retrying on that same disk succeeded even after the test
+moved its source bundle out of the way following staging. An independent stopped-disk
+check against that bundle verified all six files and both receipts. With the bundle still
+unavailable, the same Mac then cold-booted twice, first with an empty drive and again
+with the Apple CD inserted. Both reached hard-disk Finder, retained the receipts and
+shut down cleanly.
+
+**Open reliability question.** A separate standalone Rage 128 run finished the Apple
+copy and quit, but failed the installer patch check with `status=page-cut` and 15 of 17
+words matched. The successful app run reported `status=applied`. Neither result establishes
+a display-specific cause. The first Standard Display run also exposed a test race after
+quitting SheepBatchImage. Finder briefly kept a hidden record for the window it had just
+closed. The rerun passed with a bounded wait that still requires the desktop alone.
+
+**UNMEASURED** in these runs are the graphical wizard, automatic companion detach in
+the graphical app, and a live power interruption during a file copy. The forced stop
+above occurred after the installer had published the files. The following sections
+describe the historical #424 trial.
 
 ## What the proof of concept user does
 
