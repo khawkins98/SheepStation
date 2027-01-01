@@ -6989,4 +6989,246 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn tools_list_includes_annotations_and_parameter_descriptions() {
+        let payload = list_tools_payload();
+        let tools = payload["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let ann = tool["annotations"].as_object().unwrap_or_else(|| {
+                panic!("tool {name} missing annotations")
+            });
+            for key in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+                assert!(
+                    ann.get(key).is_some_and(Value::is_boolean),
+                    "tool {name} annotation {key} missing or not boolean: {ann:?}"
+                );
+            }
+            if matches!(
+                name,
+                "list_macs"
+                    | "ui_snapshot"
+                    | "wait_for"
+                    | "process_list"
+                    | "get_vm_status"
+                    | "capture_frame"
+                    | "agent_list_finder_windows"
+                    | "agent_read"
+                    | "agent_get_script_dictionary"
+            ) {
+                assert_eq!(ann["readOnlyHint"], true, "{name}");
+                assert_eq!(ann["openWorldHint"], false, "{name}");
+            }
+            if matches!(name, "type_text" | "converged_click" | "held_menu_select" | "agent_run_script") {
+                assert_eq!(ann["openWorldHint"], true, "{name}");
+            }
+            let props = tool["inputSchema"]["properties"].as_object().unwrap();
+            for (pname, pschema) in props {
+                let desc = pschema.get("description").and_then(Value::as_str).unwrap_or("");
+                assert!(!desc.trim().is_empty(), "tool {name} parameter {pname} missing description");
+                if let Some(items_props) = pschema
+                    .get("items")
+                    .and_then(|it| it.get("properties"))
+                    .and_then(Value::as_object)
+                {
+                    for (iname, ischema) in items_props {
+                        let idesc = ischema.get("description").and_then(Value::as_str).unwrap_or("");
+                        assert!(
+                            !idesc.trim().is_empty(),
+                            "tool {name} parameter {pname}.{iname} missing description"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn after_action_front_state_and_screenshot_require_consent_and_preserve_action_success() {
+        // 1. Invalid `then` fails before asking for permission or pressing anything.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::DenySession);
+            let reply = mac.call("click_control", &json!({ "title": "Save", "then": "invalid" }));
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
+            assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.ui_snapshot_calls)), (0, 0));
+        }
+
+        // 2. `then: "front_state"` without ObserveUi refuses before clicking.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::DenySession);
+            let reply = mac.call("click_control", &json!({ "title": "Save", "then": "front_state" }));
+            assert_eq!(reply["error"]["data"]["reason"], "consent-denied", "{reply}");
+            assert_eq!(mac.vm(|vm| (vm.button_call_count, vm.ui_snapshot_calls)), (0, 0));
+        }
+
+        // 3. `then: "front_state"` with ObserveUi trims to front window and marks guest content.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("click_control", &json!({ "title": "Save", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], true, "{reply}");
+            assert_eq!(sc["content_trust"], "untrusted-guest-content", "{reply}");
+            let windows = sc["follow_up"]["snapshot"]["windows"].as_array().unwrap();
+            assert_eq!(windows.len(), 1, "expected front window only: {windows:?}");
+        }
+
+        // 4. `then: "screenshot"` with ShareScreen appends an image block.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ShareScreen, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "ok", "then": "screenshot" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["chars_sent"], 2, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "screenshot", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], true, "{reply}");
+            assert_eq!(sc["content_trust"], "untrusted-guest-content", "{reply}");
+            let content = reply["result"]["content"].as_array().unwrap();
+            assert!(content.iter().any(|c| c["type"] == "image"), "{reply}");
+        }
+
+        // 5. Follow-up capture failure preserves primary action success!
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.simulate_mid_capture_resize = true;
+            });
+            mac.decide(McpCapability::ShareScreen, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "hi", "then": "screenshot" }));
+            assert!(reply.get("error").is_none(), "{reply}");
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "screenshot", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "stale-session", "{reply}");
+        }
+
+        // 6. Revoking follow-up-only ObserveUi mid-action preserves primary action success.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let rt = mac.rt.clone();
+            let cid = mac.client_id.clone();
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_key_down =
+                Some(Arc::new(move || {
+                    let _ = rt.clients.revoke_client_grant(&cid, "mac-1", McpCapability::ObserveUi);
+                }));
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            assert!(reply.get("error").is_none(), "{reply}");
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "consent-revoked", "{reply}");
+        }
+
+        // 7. verify: true + then: "front_state" still attaches follow_up if ObserveUi is revoked mid-verify.
+        {
+            let mut mac = verifier();
+            let revoke = mac.user_does(|rt, id, _| {
+                rt.revoke_client_grant(id, "mac-1", McpCapability::ObserveUi).unwrap();
+            });
+            mac.on_snapshot(move |_, sent, _| {
+                if sent {
+                    revoke();
+                }
+                Ok(())
+            });
+            let reply = mac.call("click_control", &json!({ "title": "Save", "verify": true, "then": "front_state" }));
+            assert!(reply.get("error").is_none(), "{reply}");
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["effect"], "unknown", "{reply}");
+            assert_eq!(sc["evidence"], "interrupted", "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "consent-revoked", "{reply}");
+        }
+
+        // 8. agent_activate + then preserves content_trust on both follow_up ok and failure.
+        for fail_snap in [false, true] {
+            let mut mac = ControlOnly::new(move |vm| {
+                vm.summary.guest_agent_armed = true;
+                if fail_snap {
+                    vm.snapshot_failures = (1, "unavailable");
+                }
+                vm.on_agent_request = Some(Arc::new(|_| {
+                    Some(agent_reply("ok", json!({ "activated": true })))
+                }));
+            });
+            mac.decide(McpCapability::AgentVerbs, ConsentDecision::AllowSession);
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("agent_activate", &json!({ "name": "Finder", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "fail_snap={fail_snap}: {reply}");
+            assert_eq!(sc["content_trust"], "untrusted-guest-content", "fail_snap={fail_snap}: {reply}");
+            assert_eq!(sc["follow_up"]["ok"], !fail_snap, "fail_snap={fail_snap}: {reply}");
+        }
+
+        // 9. Audit log records `then` without leaking typed text or private window titles.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let _ = mac.call("type_text", &json!({ "text": "SecretPassword", "then": "front_state" }));
+            let _ = mac.call("click_control", &json!({ "title": "SecretBtn", "then": "front_state" }));
+            let logs = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+            let type_log = logs.iter().find(|r| r.tool == "type_text").unwrap();
+            assert!(type_log.args_summary.contains(r#""then":"front_state""#), "{type_log:?}");
+            assert!(!type_log.args_summary.contains("SecretPassword"), "{type_log:?}");
+            let click_log = logs.iter().find(|r| r.tool == "click_control").unwrap();
+            assert!(click_log.args_summary.contains(r#""then":"front_state""#), "{click_log:?}");
+            assert!(!click_log.args_summary.contains("SecretBtn"), "{click_log:?}");
+        }
+    }
+
+    #[test]
+    fn type_text_reports_chars_sent_on_success_and_mid_string_interruption() {
+        // Success reports both length and chars_sent.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            let reply = mac.call("type_text", &json!({ "text": "abc" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["length"], 3, "{reply}");
+            assert_eq!(sc["chars_sent"], 3, "{reply}");
+        }
+
+        // Empty string reports 0/0.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            let reply = mac.call("type_text", &json!({ "text": "" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["length"], 0, "{reply}");
+            assert_eq!(sc["chars_sent"], 0, "{reply}");
+        }
+
+        // Shifted string "Ab": call 1=Shift down, 2=a down, 3=a up, 4=Shift up.
+        for (fail_on, expected_sent) in [(1usize, 0usize), (2, 0), (3, 1), (4, 1)] {
+            let mut mac = ControlOnly::new(move |vm| {
+                vm.fail_key_on_call = Some(fail_on);
+            });
+            let reply = mac.call("type_text", &json!({ "text": "Ab" }));
+            assert_eq!(reply["error"]["data"]["reason"], "rpc-error", "fail_on={fail_on}: {reply}");
+            assert_eq!(reply["error"]["data"]["chars_sent"], expected_sent, "fail_on={fail_on}: {reply}");
+            assert_eq!(reply["error"]["data"]["total_chars"], 2, "fail_on={fail_on}: {reply}");
+        }
+
+        // RPC failure on the 2nd character reports 1 of 3 sent (and releases pressed keys).
+        // For lowercase ASCII: call 1=a down, 2=a up, 3=b down (fails).
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.fail_key_on_call = Some(3);
+            });
+            let reply = mac.call("type_text", &json!({ "text": "abc" }));
+            assert_eq!(reply["error"]["data"]["reason"], "rpc-error", "{reply}");
+            assert_eq!(reply["error"]["data"]["chars_sent"], 1, "{reply}");
+            assert_eq!(reply["error"]["data"]["total_chars"], 3, "{reply}");
+        }
+    }
 }

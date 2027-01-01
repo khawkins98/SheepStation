@@ -54,25 +54,64 @@ pub(super) fn capture_reply(
         return Ok(text_tool_result(&mark_guest_content(payload)));
     }
 
-    let size = [(crop[2] - crop[0]) as usize, (crop[3] - crop[1]) as usize];
-    let scaled = options.max_width.and_then(|max| scale_down(&rgba, size, max as usize));
-    if options.max_width.is_some() {
-        let [w, h] = scaled.as_ref().map_or(size, |(_, size)| *size);
-        payload["image_width"] = json!(w);
-        payload["image_height"] = json!(h);
-        if let Some([x, y, width, height]) = guest_rect {
-            payload["guest_rect"] = json!({ "x": x, "y": y, "width": width, "height": height });
+    let (b64, extra) = encode_rgba_region(frame, &rgba, crop, options.max_width, guest_rect)?;
+    if let (Some(dst), Some(src)) = (payload.as_object_mut(), extra.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
         }
     }
-    payload["mime_type"] = json!("image/png");
+    Ok(image_tool_result(&b64, &mark_guest_content(payload)))
+}
+
+/// Encode `crop` of `frame` (optionally downscaled to `max_width`) into `(base64_png, metadata)`.
+/// Shared with post-action `then: "screenshot"` replies.
+pub(super) fn encode_captured_frame(
+    frame: &CapturedFrame,
+    crop: [i32; 4],
+    max_width: Option<i32>,
+    guest_rect: Option<[i32; 4]>,
+) -> Result<(String, Value), ToolError> {
+    let rgba = decode_png_region(&frame.png_bytes, crop).map_err(ToolError::internal)?;
+    let sig = signature(&rgba, [frame.width, frame.height], crop);
+    let (b64, mut meta) = encode_rgba_region(frame, &rgba, crop, max_width, guest_rect)?;
+    meta["signature"] = json!(sig);
+    meta["width"] = json!(crop[2] - crop[0]);
+    meta["height"] = json!(crop[3] - crop[1]);
+    meta["generation"] = json!(frame.generation);
+    meta["sequence"] = json!(frame.sequence);
+    Ok((b64, meta))
+}
+
+fn encode_rgba_region(
+    frame: &CapturedFrame,
+    rgba: &[u8],
+    crop: [i32; 4],
+    max_width: Option<i32>,
+    guest_rect: Option<[i32; 4]>,
+) -> Result<(String, Value), ToolError> {
+    let size = [(crop[2] - crop[0]) as usize, (crop[3] - crop[1]) as usize];
+    let scaled = max_width.and_then(|max| scale_down(rgba, size, max as usize));
+    let mut meta = serde_json::Map::new();
+    if max_width.is_some() {
+        let [w, h] = scaled.as_ref().map_or(size, |(_, size)| *size);
+        meta.insert("image_width".to_string(), json!(w));
+        meta.insert("image_height".to_string(), json!(h));
+        if let Some([x, y, width, height]) = guest_rect {
+            meta.insert(
+                "guest_rect".to_string(),
+                json!({ "x": x, "y": y, "width": width, "height": height }),
+            );
+        }
+    }
+    meta.insert("mime_type".to_string(), json!("image/png"));
     let b64 = match scaled {
         Some((pixels, size)) => {
             encode_base64(&encode_rgba_png(&pixels, size).map_err(ToolError::internal)?)
         }
         None if crop == [0, 0, frame.width, frame.height] => encode_base64(&frame.png_bytes),
-        None => encode_base64(&encode_rgba_png(&rgba, size).map_err(ToolError::internal)?),
+        None => encode_base64(&encode_rgba_png(rgba, size).map_err(ToolError::internal)?),
     };
-    Ok(image_tool_result(&b64, &mark_guest_content(payload)))
+    Ok((b64, Value::Object(meta)))
 }
 
 /// Covers the pixels and where they are, but not the frame counters, which move even when
