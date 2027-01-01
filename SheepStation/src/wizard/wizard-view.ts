@@ -221,9 +221,7 @@ export function renderWizardStep(): string {
                 }
               </div>` })}
             <p class="ss-text-muted file-safety">
-              SheepStation attaches your disk image where it is. It never copies, moves, resizes or
-              renames the file. Mac OS does write to it once this Mac starts, exactly as SheepShaver
-              does — so use a copy if the contents are irreplaceable.
+              Mac OS writes directly to this disk image. Make a backup before you start.
             </p>
             ${!wizardState.diskPath
               ? `<p class="wizard-hint" id="wizard-needs-disk">Choose a disk image to continue.</p>`
@@ -240,9 +238,9 @@ export function renderWizardStep(): string {
                 }
               </div>` })}
             ${wizardState.diskMode === "create" && !wizardState.cdPath
-              ? `<p class="wizard-hint" id="wizard-needs-install-media">A new disk is empty. Without an
-                 install CD this Mac has no operating system and will not start up. Attach one, or go
-                 back and choose <strong>Use Existing</strong> if you already have a Mac OS disk.</p>`
+              ? `<p class="wizard-hint" id="wizard-needs-install-media">A new disk needs an install CD.
+                 If you already have a Mac OS disk, click <strong>Change…</strong> above and choose
+                 <strong>Use an existing Mac OS system disk</strong>.</p>`
               : ""}
           </div>
           `}

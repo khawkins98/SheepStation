@@ -678,7 +678,7 @@ pub(crate) fn build_native_newworld_command(
 
 pub(crate) enum NativeBootPath {
     Os93Installer(usize),
-    System(usize),
+    System(u32),
 }
 
 #[allow(clippy::too_many_arguments)]
