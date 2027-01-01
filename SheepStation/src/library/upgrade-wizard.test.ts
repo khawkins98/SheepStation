@@ -819,7 +819,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(capHtml).not.toContain("signed SheepStation Upgrade Disc");
     expect(capHtml).not.toContain("—");
 
-    store.wizardStep = 0;
+    store.wizardStep = 6;
     store.wizardState.machineTarget = "newworld";
     store.wizardState.machineCapability = "enhanced";
     store.wizardState.targetReady = true;
@@ -948,7 +948,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(store.vms.find((vm) => vm.id === "mac-922")?.os93_setup).toBeNull();
   });
 
-  it("explains on Step 2 that OS 9.3 starts from a 9.2.2 installer or system disk", () => {
+  it("explains on the media page that OS 9.3 starts from a 9.2.2 installer or system disk", () => {
     store.wizardStep = 2;
     store.wizardState.machineTarget = "newworld";
     store.wizardState.machineCapability = "enhanced";

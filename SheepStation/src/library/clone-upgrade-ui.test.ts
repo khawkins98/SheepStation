@@ -87,6 +87,7 @@ vi.mock("../settings/prefs-cache.ts", async (importOriginal) => {
 });
 
 import type { SnapshotSummary, VmProfile } from "../shared/ipc-types.ts";
+import { renderWizardStep } from "../wizard/wizard-view.ts";
 import { handleWizardAction, validateNewWorldSystemDisk } from "../wizard/wizard-actions.ts";
 import { createDefaultWizardState } from "../state/app-store.ts";
 import { store } from "../state/app-store.ts";
@@ -290,6 +291,44 @@ describe("Clone & Upgrade to OS 9.3 UI (#360)", () => {
       8000,
     );
   });
+  it("asks for the disk source before the OS and keeps that choice through Back and Legacy", async () => {
+    store.wizardStep = 0;
+    Object.assign(store.wizardState, { diskPath: "", targetReady: null });
+    const act = (action: string, dataset: Record<string, string> = {}) =>
+      handleWizardAction(action, { dataset } as HTMLElement);
+    const first = renderWizardStep();
+    expect(first).toContain("How would you like to create your Mac?");
+    expect(first.match(/data-action="target-disk-mode"/g)).toHaveLength(2);
+    expect(first).not.toContain('data-action="experience-tier"');
+    expect(first).not.toContain('data-action="wizard-back"');
+    expect(first).toContain("1 / 5");
+    await act("wizard-next");
+    expect(renderWizardStep()).toContain("What would you like to install?");
+    await act("wizard-next");
+    expect(renderWizardStep()).toContain("2 / 5");
+    await act("wizard-back");
+    await act("target-disk-mode", { mode: "existing" });
+    await act("wizard-next");
+    expect(renderWizardStep()).toContain("How would you like to use your disk?");
+    expect(renderWizardStep()).toContain("Upgrade a copy");
+    expect(renderWizardStep()).not.toContain('data-action="target-disk-mode"');
+    await act("experience-tier", { target: "oldworld", capability: "faithful" });
+    expect(store.wizardState.diskMode).toBe("existing");
+    await act("wizard-back");
+    expect(renderWizardStep()).toMatch(/data-mode="existing" role="radio" aria-checked="true"/);
+    await act("wizard-next");
+    invokeMock.mockResolvedValue({ available: true, romPath: "", detail: "" });
+    await act("experience-tier", { target: "newworld", capability: "faithful" });
+    await act("wizard-next");
+    expect(renderWizardStep()).toContain("Choose an Existing System Disk");
+    expect(renderWizardStep()).not.toContain('data-action="pick-cd"');
+    await act("wizard-back");
+    await act("experience-tier", { target: "newworld", capability: "enhanced" });
+    await act("wizard-next");
+    expect(renderWizardStep()).toContain('data-action="pick-cd"');
+    expect(renderWizardStep()).toContain("3 / 5");
+  });
+
   it("creates fresh setup with the explicit CD and no forced Guest Tools", async () => {
     invokeMock.mockImplementation(async (cmd) => cmd === "create_vm" ? makeEligibleMac() : []);
     await handleWizardAction("wizard-create-only", { dataset: {} } as HTMLElement);

@@ -1731,7 +1731,6 @@ body {
   gap: var(--ss-space-sm);
 }
 .wizard-page-count { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; color: var(--ss-text-muted); }
-.assistant-question { margin: 24px 0 16px; font-size: 13px; }
 .assistant-methods { display: flex; flex-direction: column; gap: 12px; margin-bottom: 22px; }
 .assistant-method {
   position: relative; display: flex; flex-direction: column; gap: 5px;
@@ -1933,40 +1932,6 @@ body {
 /* ===================================================================
    Disk Mode / Size Picker
    =================================================================== */
-
-/* A segmented control, not two buttons.
-   These pick between two mutually exclusive modes -- the same job as a tab -- but rendering the
-   active one as a filled primary button made it read as "the call to action" and its neighbour as
-   a lesser alternative, when neither is an action at all. macOS uses a segmented control for
-   exactly this, so: one bordered track, no gap, the selected segment filled. Parallels uses full
-   cards for its equivalent choice, which this wizard already does one step earlier -- so the
-   segmented control keeps the two levels of choice visually distinct rather than repeating it. */
-.disk-mode-toggle {
-  display: inline-flex;
-  margin-bottom: var(--ss-space-lg);
-  padding: 2px;
-  border-radius: var(--ss-radius);
-  background: var(--ss-surface-alt);
-  box-shadow:
-    inset 1px 1px 0 var(--ss-platinum-shadow),
-    inset -1px -1px 0 var(--ss-platinum-highlight);
-}
-.disk-mode-toggle .btn {
-  border-radius: calc(var(--ss-radius) - 1px);
-  box-shadow: none;
-  background: transparent;
-  color: var(--ss-text);
-  font-weight: 500;
-}
-.disk-mode-toggle .btn:hover { background: var(--ss-surface-hover); }
-.disk-mode-toggle .btn-primary {
-  background: var(--ss-surface);
-  color: var(--ss-text);
-  box-shadow:
-    inset 1px 1px 0 var(--ss-platinum-highlight),
-    inset -1px -1px 0 var(--ss-platinum-shadow);
-}
-.disk-mode-toggle .btn-primary:hover { background: var(--ss-surface); }
 
 .size-picker { display: flex; gap: var(--ss-space-sm); flex-wrap: wrap; }
 .size-btn {

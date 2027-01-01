@@ -29,7 +29,7 @@ import {
   isWizardExperienceReselect,
   wizardHasProgress,
 } from "../shared/wizard-progress.ts";
-import { setupCanRevisit, setupStepMove } from "../shared/wizard-chrome.ts";
+import { EXPERIENCE_STEP, setupCanRevisit, setupStepMove } from "../shared/wizard-chrome.ts";
 import { offersUnclassic, wantsUnclassic, type Kit } from "../shared/wizard-unclassic.ts";
 import { store } from "../state/app-store.ts";
 import { refreshLaunchTimes } from "../state/ui-helpers.ts";
@@ -262,6 +262,8 @@ export async function selectWizardExperience(
     }
     return;
   }
+  // Both architectures use the method chosen on the first page, but store it in different fields.
+  const existing = w.machineTarget === "oldworld" ? w.diskMode === "existing" : w.targetDiskMode === "existing";
   w.machineTarget = machineTarget;
   w.machineCapability = effectiveCapability;
   w.targetReady = machineTarget === "oldworld" ? true : null;
@@ -275,8 +277,8 @@ export async function selectWizardExperience(
   w.mediaReady = null;
   w.mediaDetail = "";
   w.importPlan = null;
-  w.diskMode = machineTarget === "newworld" ? "existing" : "create";
-  w.targetDiskMode = machineTarget === "newworld" ? "create" : "none";
+  w.diskMode = machineTarget === "newworld" || existing ? "existing" : "create";
+  w.targetDiskMode = machineTarget === "newworld" ? (existing ? "existing" : "create") : "none";
   w.targetDiskPath = "";
   w.osTarget = machineTarget === "newworld" ? "macos922" : "";
   w.ramMb = 256;
@@ -350,6 +352,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
 
     case "wizard-next": {
       if (store.wizardBusy) return true;
+      if (store.wizardStep === EXPERIENCE_STEP && wizardState.targetReady !== true) return true;
       const name = document.getElementById("vm-name") as HTMLInputElement | null;
       const ram = document.getElementById("ram-select") as HTMLSelectElement | null;
       if (name) wizardState.vmName = name.value.trim();
@@ -499,18 +502,19 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       return true;
     }
 
-    case "disk-mode":
-      wizardState.diskMode = target.dataset.mode as "create" | "existing";
-      store.requestRender();
-      return true;
-
     case "disk-size":
       wizardState.diskSizeGb = parseFloat(target.dataset.size || "2");
       store.requestRender();
       return true;
 
     case "target-disk-mode":
-      wizardState.targetDiskMode = target.dataset.mode as "none" | "create" | "existing";
+      if (target.dataset.mode !== "existing" && target.dataset.mode !== "create") return true;
+      if (wizardState.machineTarget === "oldworld") {
+        wizardState.diskMode = target.dataset.mode;
+        store.requestRender();
+        return true;
+      }
+      wizardState.targetDiskMode = target.dataset.mode;
       wizardState.mediaReady = null;
       wizardState.mediaDetail = "";
       wizardState.importPlan = null;

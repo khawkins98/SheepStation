@@ -72,9 +72,11 @@ export function renderWizardNav(options: { back: boolean; primary: string; busy?
           </div>`;
 }
 
-/** The conclusion has a stable legacy id (3); navigation follows the visible order, not id arithmetic. */
+// Keep the existing step IDs for media, review and the other deep links.
+export const EXPERIENCE_STEP = 6;
+
 export function setupStepOrder(oldWorld: boolean, offerApps = false): number[] {
-  return oldWorld ? [0, 1, 2, 4, 3] : offerApps ? [0, 2, 4, 5, 3] : [0, 2, 4, 3];
+  return [0, EXPERIENCE_STEP, ...(oldWorld ? [1] : []), 2, 4, ...(!oldWorld && offerApps ? [5] : []), 3];
 }
 
 export function setupStepMove(oldWorld: boolean, current: number, direction: -1 | 1, offerApps = false): number | null {

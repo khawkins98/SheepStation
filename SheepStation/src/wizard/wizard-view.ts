@@ -12,7 +12,7 @@ import { bootMediaPrompt } from "../shared/boot-media-prompt.ts";
 import { normalizeSystemDiskGiB, systemDiskSizeNote, systemDiskSizeOptions } from "../shared/system-disk-size.ts";
 import { bindWizardSystemTarget, oldWorldTargetLabel } from "../shared/wizard-system-target.ts";
 import { offersUnclassic, unclassicStep, wantsUnclassic } from "../shared/wizard-unclassic.ts";
-import { renderWizardNav, setupStepMove, setupStepOrder } from "../shared/wizard-chrome.ts";
+import { EXPERIENCE_STEP, renderWizardNav, setupStepMove, setupStepOrder } from "../shared/wizard-chrome.ts";
 import { workspaceIcon } from "../shared/workspace-icons.ts";
 import { store } from "../state/app-store.ts";
 
@@ -44,6 +44,7 @@ export function renderWizardStep(): string {
   const wizardBusy = store.wizardBusy;
   const wizardError = store.wizardError;
   const oldWorldPath = wizardState.machineTarget === "oldworld";
+  const existing = oldWorldPath ? wizardState.diskMode === "existing" : wizardState.targetDiskMode === "existing";
   const setup93 = wantsOs93(wizardState);
   const checkingFormat = setup93 && wizardState.preformatReady === null;
   const order = setupStepOrder(oldWorldPath, offersUnclassic(wizardState));
@@ -55,38 +56,45 @@ export function renderWizardStep(): string {
   let content = "";
 
   switch (wizardStep) {
-    case 0: {
+    case 0:
+      content = `<div class="wizard-section">
+        <h2 id="wizard-step-title" tabindex="-1">How would you like to create your Mac?</h2>
+        <div class="assistant-methods" role="radiogroup" aria-label="Setup method">
+          <button class="assistant-method ${!existing ? "selected" : ""}" data-action="target-disk-mode" data-mode="create" role="radio" aria-checked="${!existing}">
+            <strong>Install Mac OS on a new Mac</strong><span>Start with a blank hard disk and install Mac OS from a CD image.</span>
+          </button>
+          <button class="assistant-method ${existing ? "selected" : ""}" data-action="target-disk-mode" data-mode="existing" role="radio" aria-checked="${existing}">
+            <strong>Use an existing Mac OS system disk</strong><span>Start with a hard-disk image that already has Mac OS installed.</span>
+          </button>
+        </div>
+        ${nav({ back: false, primary: `<button class="btn btn-primary" data-action="wizard-next">Continue</button>` })}
+      </div>`;
+      break;
+
+    case EXPERIENCE_STEP: {
       const os93Selected = wizardState.machineTarget === "newworld" && wizardState.machineCapability === "enhanced";
       const faithful922Selected = wizardState.machineTarget === "newworld" && wizardState.machineCapability === "faithful";
       const legacySelected = wizardState.machineTarget === "oldworld";
       content = `<div class="wizard-section">
-        <h2 id="wizard-step-title" tabindex="-1">Select a Setup Method</h2>
-        <p>This assistant will guide you through creating and configuring a classic Mac.</p>
-        <h3 class="assistant-question">Choose your Mac experience</h3>
+        <h2 id="wizard-step-title" tabindex="-1">${existing ? "How would you like to use your disk?" : "What would you like to install?"}</h2>
         <div class="assistant-methods" role="radiogroup" aria-label="Mac experience">
           <button class="target-card assistant-method ${os93Selected ? "selected" : ""}" data-action="experience-tier" data-tier="os93" data-target="newworld" data-capability="enhanced" role="radio" aria-checked="${os93Selected}">
-            <strong>SheepStation OS 9.3 (Recommended)</strong><span>Install with your universal Mac OS 9.2.2 CD and the included SheepStation 9.3 companion in one session, then restart into OS 9.3. Existing disks are imported by copy. Hybrid, WebView, MCP, and folder sharing stay off by default.</span>
+            <strong>${existing ? "Upgrade a copy to SheepStation OS 9.3" : "SheepStation OS 9.3 (Recommended)"}</strong>
+            <span>${existing ? "Start from your universal Mac OS 9.2.2 CD and run the SheepStation 9.3 companion on a copy of your 9.2.2 disk. Your original stays unchanged." : "Install Mac OS 9.2.2 from your universal CD, then run the included SheepStation 9.3 companion before restarting."}</span>
           </button>
           <button class="target-card assistant-method ${faithful922Selected ? "selected" : ""}" data-action="experience-tier" data-tier="faithful922" data-target="newworld" data-capability="faithful" role="radio" aria-checked="${faithful922Selected}">
-            <strong>Classic Mac OS 9.2.2 (Faithful / RC4 experience)</strong><span>Stock Mac OS 9.2.2 baseline without OS 9.3 upgrade capabilities. Matches RC4 behavior.</span>
+            <strong>${existing ? "Keep Mac OS 9.2.2 (Faithful)" : "Classic Mac OS 9.2.2 (Faithful)"}</strong>
+            <span>${existing ? "Start directly from a verified copy of your 9.2.2 disk. No CD is needed." : "Install just Mac OS 9.2.2 from your universal CD image."}</span>
           </button>
           <button class="target-card assistant-method ${legacySelected ? "selected" : ""}" data-action="experience-tier" data-tier="legacy" data-target="oldworld" data-capability="faithful" role="radio" aria-checked="${legacySelected}">
-            <strong>Older Classic Mac OS 8.6 / 9.0 (Legacy / Advanced)</strong><span>Old World Power Macintosh (System 7.5 to Mac OS 9.0.4). Needs a separate ROM file; less tested.</span>
+            <strong>Older Mac OS versions (Legacy)</strong>
+            <span>${existing ? "Use a System 7.5 to Mac OS 9.0.4 disk in place. Back it up first. You’ll also need a separate ROM file." : "Install System 7.5 to Mac OS 9.0.4 using your own ROM file and installation media."}</span>
           </button>
         </div>
         ${wizardState.machineTarget === "newworld" ? `
-        <h3 class="assistant-question">How would you like to create your Mac?</h3>
-        <div class="assistant-methods" role="radiogroup" aria-label="New World setup method">
-          <button class="assistant-method ${wizardState.targetDiskMode === "create" ? "selected" : ""}" data-action="target-disk-mode" data-mode="create" role="radio" aria-checked="${wizardState.targetDiskMode === "create"}">
-            <strong>Install Mac OS onto a new Mac</strong><span>Use your universal Mac OS 9.2.2 install CD image. SheepStation creates a separate system disk.</span>
-          </button>
-          <button class="assistant-method ${wizardState.targetDiskMode === "existing" ? "selected" : ""}" data-action="target-disk-mode" data-mode="existing" role="radio" aria-checked="${wizardState.targetDiskMode === "existing"}">
-            <strong>Use an existing Mac OS system disk</strong><span>Import a disk with Mac OS 9.2.2 already installed. SheepStation makes its own verified copy.</span>
-          </button>
-        </div>
-        <p class="ss-text-muted">${wizardTargetSummary(os93Selected ? "SheepStation OS 9.3 (Mac OS 9.2.2 base) · Power Mac G4" : "Mac OS 9.2.2 · Power Mac G4", NEW_MAC_DEFAULT_GRAPHICS_ADAPTER)}</p>` : '<p>An advanced Old World Mac uses a ROM file and disk or CD image you supply.</p>'}
+        <p class="ss-text-muted">${wizardTargetSummary(os93Selected ? "SheepStation OS 9.3 (Mac OS 9.2.2 base) · Power Mac G4" : "Mac OS 9.2.2 · Power Mac G4", NEW_MAC_DEFAULT_GRAPHICS_ADAPTER)}</p>` : '<p>Older systems use an Old World Power Macintosh.</p>'}
         ${wizardState.machineTarget === "newworld" && wizardState.targetReady !== true ? `<div class="setup-callout ${wizardState.targetReady === false ? "error" : ""}" role="status">${wizardState.targetReady === false ? escapeHtml(wizardState.targetDetail) : "Checking that this computer is ready for Mac OS 9.2.2…"}</div>` : ""}
-        ${nav({ back: false, primary: `<button class="btn btn-primary" data-action="wizard-next" ${!wizardState.machineTarget || wizardState.targetReady !== true ? "disabled" : ""}>Continue</button>` })}
+        ${nav({ back: true, primary: `<button class="btn btn-primary" data-action="wizard-next" ${!wizardState.machineTarget || wizardState.targetReady !== true ? "disabled" : ""}>Continue</button>` })}
       </div>`;
       break;
     }
@@ -190,12 +198,7 @@ export function renderWizardStep(): string {
               <p><a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Installer guide: which image works and how to check it</a></p>
             ` }) : ""}
           ` : `
-          <div class="disk-mode-toggle" role="radiogroup" aria-label="Disk source">
-            <button class="btn ${wizardState.diskMode === "create" ? "btn-primary" : "btn-secondary"}"
-                    data-action="disk-mode" data-mode="create" role="radio" aria-checked="${wizardState.diskMode === "create"}">Create New Disk</button>
-            <button class="btn ${wizardState.diskMode === "existing" ? "btn-primary" : "btn-secondary"}"
-                    data-action="disk-mode" data-mode="existing" role="radio" aria-checked="${wizardState.diskMode === "existing"}">Use Existing</button>
-          </div>
+          <p class="assistant-choice">${existing ? "Existing System Disk" : "New Disk"} <button class="btn-link" data-action="wizard-goto" data-step="0">Change…</button></p>
           ${wizardState.diskMode === "create" ? `
             <div class="form-group">
               <span class="form-label" id="wizard-disk-size-label">Disk Size</span>
