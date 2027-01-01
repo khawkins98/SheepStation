@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from sse2e import failure_bundle, install_patch_receipt, native_nvram, rpc, session, uidump, volumes
+from sse2e import failure_bundle, fast_path, install_patch_receipt, native_nvram, rpc, session, uidump, volumes
 import run_siliconsheep_install as apple
 from run_display_mode_matrix import STANDARD_DISPLAY_ENV
 from run_newworld_922_coexistence import parse_dump_queues
@@ -301,6 +301,7 @@ def boot(path, native, target, *, iso=None, image=None):
         require(rc == 0, f"guest exited {rc}")
         text = (path / "boot.log").read_text(errors="replace")
         result = verify_boot(text, cold=cold)
+        result["bootLogReceipts"] = fast_path.receipts(text, runner=label)
         result["nvram"] = native_nvram.store_witness(native)
         require(result["nvram"]["ok"], "missing valid NVRAM store")
         if (path / "apple.json").exists():
