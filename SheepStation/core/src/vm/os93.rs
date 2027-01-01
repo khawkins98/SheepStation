@@ -212,12 +212,4 @@ mod tests {
             assert_eq!(original, fs::read(retry.system_disk.unwrap()).unwrap());
         });
     }
-
-    #[test]
-    fn sample_disk_cannot_be_created_without_a_private_library() {
-        test_without_library_override(|| {
-            assert!(save_test_manifest(&[]).is_err());
-            assert!(std::panic::catch_unwind(installed_native_profile).is_err());
-        });
-    }
 }

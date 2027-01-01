@@ -1271,7 +1271,11 @@ pub fn test_with_library_root(root: &Path, run: impl FnOnce()) {
             }
         }
     }
-    assert!(TEST_DIR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).replace(root.to_path_buf()).is_none());
+    let library = TestLibrary {
+        root: root.to_path_buf(),
+        owner: std::thread::current().id(),
+    };
+    assert!(TEST_DIR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).replace(library).is_none());
     let _reset = Reset(prev_sheep_cli);
     let _space = test_fixture_free_space();
     run();
@@ -1311,7 +1315,27 @@ pub(crate) fn test_fixture_free_space() -> TestFreeSpaceReset {
     TestFreeSpaceReset
 }
 #[cfg(any(test, feature = "test-support"))]
-static TEST_DIR_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
+struct TestLibrary {
+    root: PathBuf,
+    owner: std::thread::ThreadId,
+}
+#[cfg(any(test, feature = "test-support"))]
+static TEST_DIR_OVERRIDE: Mutex<Option<TestLibrary>> = Mutex::new(None);
+
+// Product code under test can use the override from worker threads. Only the
+// test holding the fixture lock may seed disks or replace the entire manifest.
+// Otherwise an unscoped parallel test can borrow an override that disappears
+// between the check and the write, falling back to the user's Library.
+#[cfg(any(test, feature = "test-support"))]
+fn fixture_library_dir() -> Result<PathBuf, &'static str> {
+    TEST_DIR_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|dir| dir.owner == std::thread::current().id())
+        .map(|dir| dir.root.clone())
+        .ok_or("VM fixture writes require this test's own isolated library")
+}
 #[cfg(any(test, feature = "test-support"))]
 static TEST_MANIFEST_SAVE_ERROR: Mutex<bool> = Mutex::new(false);
 // Pretend the host has this much free space. Why: tests that build a native 9.2.2 Mac
@@ -1441,9 +1465,9 @@ pub fn overridden_library_dir() -> Option<PathBuf> {
     if let Some(dir) = TEST_DIR_OVERRIDE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+        .as_ref()
     {
-        return Some(dir);
+        return Some(dir.root.clone());
     }
 
     ACCEPTANCE_DIR_OVERRIDE
@@ -1616,7 +1640,7 @@ pub fn migrate_library_manifest_format() -> Result<(), String> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn save_test_manifest(profiles: &[VmProfile]) -> Result<(), String> {
-    overridden_library_dir().ok_or("save_test_manifest requires an isolated test library")?;
+    fixture_library_dir()?;
     let mut snapshot = load_manifest();
     *snapshot = profiles.to_vec();
     if profiles.is_empty() {

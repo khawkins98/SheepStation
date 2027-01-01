@@ -2183,7 +2183,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn make_enhanced_mac(id: &str) -> VmProfile {
-        let vm_dir = vm::vm_dir_for(id);
+        let vm_dir = vm::test_fixtures::fixture_vm_dir(id);
         std::fs::create_dir_all(&vm_dir).unwrap();
         let disk = vm_dir.join("system.dsk");
         crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(
