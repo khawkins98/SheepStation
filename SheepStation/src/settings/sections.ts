@@ -1,4 +1,4 @@
-import { usesOs93SetupCd, needsOs93RetryCd, OS93_STEPS } from "../shared/os93-setup.ts";
+import { OS93_DISC_GUIDANCE, OS93_EJECT_FALLBACK, os93DiscLabel, usesOs93SetupCd, needsOs93RetryCd, OS93_STEPS } from "../shared/os93-setup.ts";
 /**
  * Hardware editors rendered directly or via `hardware-pages.ts`: Disks & CDs, Display,
  * Network, Input, Audio, Advanced, Diagnostics.
@@ -892,7 +892,7 @@ export function renderSettingsSectionContent(
             </div>
             <div class="form-group">
               <span class="form-label">How This Mac Starts</span>
-              <p class="ss-text-muted">${retryCd ? "This Mac starts from the hard disk until you retry setup." : checking ? "Eject the Apple CD in Finder if present." : vm.os93_setup ? "Setup uses the Apple CD and companion until the hard-disk restart. Eject the Apple CD in Finder after reaching the desktop." : nativeStorage
+              <p class="ss-text-muted">${retryCd ? "This Mac starts from the hard disk until you retry setup." : checking ? OS93_EJECT_FALLBACK : vm.os93_setup ? OS93_DISC_GUIDANCE : nativeStorage
                 ? (installPhase === "installer"
                   ? "Starts from the installer disc, with this Mac's own disk attached to install onto."
                   : "Starts from this Mac's own disk. The installer CD is ejected.")
@@ -945,7 +945,7 @@ export function renderSettingsSectionContent(
           `;
           const unclassicHoldsSlot = Boolean(isRunning && context.unclassicDiskAttached);
           const opticalBlocked = usesOs93SetupCd(vm) || Boolean(vm.exchange_disk) || unclassicHoldsSlot;
-          const opticalLabel = usesOs93SetupCd(vm) ? (vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)") : vm.runtime_optical_media
+          const opticalLabel = usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media
             ? context.discLabelFor(vm.runtime_optical_media)
             : unclassicHoldsSlot
               ? "In use by UnClassic volume"

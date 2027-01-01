@@ -1,4 +1,4 @@
-import { usesOs93SetupCd } from "../shared/os93-setup.ts";
+import { OS93_DISC_GUIDANCE, usesOs93SetupCd } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { openDialog } from "../native-dialog.ts";
@@ -707,7 +707,7 @@ export async function stageAndInsert(
   },
 ): Promise<void> {
   if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) {
-    showToast("OS 9.3 setup owns this CD drive. Eject the Apple CD in Finder if present.", "info");
+    showToast(OS93_DISC_GUIDANCE, "info");
     return;
   }
   const run = async () => {

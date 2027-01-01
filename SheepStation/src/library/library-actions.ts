@@ -1,5 +1,5 @@
 import { systemDiskLabel } from "../shared/console-resources.ts";
-import { usesOs93SetupCd, canBeginOs93, OS93_STEPS, wantsOs93 } from "../shared/os93-setup.ts";
+import { OS93_DISC_GUIDANCE, usesOs93SetupCd, canBeginOs93, OS93_STEPS, wantsOs93 } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -2520,7 +2520,7 @@ export async function handleLibraryAction(
       }
 
       case "insert-runtime-optical": {
-        if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) { showToast("Eject the Apple CD in Finder if present.", "info"); return true; }
+        if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) { showToast(OS93_DISC_GUIDANCE, "info"); return true; }
         if (!id || notifyIfUnclassicOpticalBlocked(id)) return true;
         const path = await pickFile("Insert Software", [
           {
@@ -2825,7 +2825,7 @@ export async function handleLibraryAction(
       }
 
       case "eject-runtime-optical": {
-        if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) { showToast("Eject the Apple CD in Finder if present.", "info"); return true; }
+        if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) { showToast(OS93_DISC_GUIDANCE, "info"); return true; }
         if (!id) return true;
         const expectedPath = store.vms.find((vm) => vm.id === id)?.runtime_optical_media;
         if (!expectedPath) return true;

@@ -1,4 +1,4 @@
-import { usesOs93SetupCd } from "../shared/os93-setup.ts";
+import { OS93_DISC_GUIDANCE, OS93_EJECT_FALLBACK, os93DiscLabel, usesOs93SetupCd } from "../shared/os93-setup.ts";
 import { renderGuestServices } from "./guest-services.ts";
 import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-choice.ts";
 /** Focused editors for the item/value settings list, using the existing save actions. */
@@ -185,7 +185,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       const opticalBlocked = usesOs93SetupCd(vm) || Boolean(vm.exchange_disk) || unclassicHoldsSlot;
       const installer = startupInstallerPath(vm);
       const discLabel = usesOs93SetupCd(vm)
-        ? (vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)")
+        ? os93DiscLabel(vm)
         : vm.runtime_optical_media
         ? context.discLabelFor(vm.runtime_optical_media)
         : installer
@@ -194,7 +194,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
             ? "In use by UnClassic volume"
             : "No disc inserted";
       const opticalNote = usesOs93SetupCd(vm)
-        ? "Eject the Apple CD in Finder if present."
+        ? (vm.os93_setup === "checking" ? OS93_EJECT_FALLBACK : OS93_DISC_GUIDANCE)
         : vm.exchange_disk
         ? "Disconnect the removable disk before inserting a disc."
         : unclassicHoldsSlot
@@ -302,7 +302,7 @@ export function hardwareSummary(
     case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
     case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
     case "optical": {
-      if (usesOs93SetupCd(vm)) return vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)";
+      if (usesOs93SetupCd(vm)) return os93DiscLabel(vm);
       if (vm.runtime_optical_media) return discLabelFor(vm.runtime_optical_media);
       const installer = startupInstallerPath(vm);
       if (installer) return `Startup disc · ${discLabelFor(installer)}`;

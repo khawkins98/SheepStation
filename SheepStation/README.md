@@ -138,8 +138,9 @@ disconnected during setup and keep their saved settings for normal boots.
    For an existing 9.2.2 disk, skip Apple's installer.
 3. Open **Install SheepStation OS 9.3** on the companion. Confirm the hard disk and options,
    then choose **Install** and **Restart**. Keep both discs attached through Restart.
-4. After Finder is confirmed on the hard disk, SheepStation automatically detaches the companion.
-   Eject the Apple CD through Finder. Apple's Setup Assistant can still appear on a new Mac.
+4. Once Finder starts from the hard disk, SheepStation ejects both discs automatically.
+   If the Apple CD stays on the desktop, close any files on it and eject it in Finder.
+   Apple's Setup Assistant can still appear on a new Mac.
 5. Shut down normally. The Library verifies the installed additions before showing OS 9.3.
    Mac OS itself continues to report its 9.2.2 base version. An incomplete install is not success.
 

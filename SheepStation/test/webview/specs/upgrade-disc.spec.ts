@@ -75,7 +75,7 @@ describe("SheepStation OS 9.3 setup and installed packages", () => {
       timeout: 5_000, timeoutMsg: "CD setup confirmation never opened",
     });
     const plan = await freshText("#begin-os93-confirm");
-    for (const text of ["Beta 1 Test Mac", "no uninstall", "backup", "skip Apple's installer", "Restart", "Eject the Apple CD in Finder"]) expect(plan).toContain(text);
+    for (const text of ["Beta 1 Test Mac", "no uninstall", "backup", "skip Apple's installer", "Restart", "Setup ejects both discs"]) expect(plan).toContain(text);
     await shoot("01-cd-setup-confirm.png");
     await freshClick('#begin-os93-confirm [data-modal="cancel"]', { what: "Cancel before changes" });
     await browser.waitUntil(async () => !(await $("#begin-os93-confirm").isExisting()), {

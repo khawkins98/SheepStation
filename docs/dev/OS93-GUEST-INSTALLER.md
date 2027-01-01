@@ -19,7 +19,8 @@ only writer during setup. Use native PRAM, 256 MB, automatic v02.28 ROM and Appl
 
 For a fresh disk, finish Apple's installer with Quit. For an existing 9.2.2 disk, skip it.
 Run the companion installer and retain both discs through Restart. After hard-disk Finder is
-confirmed, the app detaches the companion automatically. The user ejects Apple media in Finder.
+confirmed, the app detaches the companion and asks Mac OS to eject the original Apple CD.
+If the CD stays on the desktop, close any files on it and eject it in Finder.
 Normal shutdown permits Library verification of the additions before reporting OS 9.3.
 Interrupted setup can continue or retry with the same CD. Preserve files and resolve conflicts
 before retrying. Partial installation must not count as success. Guest Tools are separate.

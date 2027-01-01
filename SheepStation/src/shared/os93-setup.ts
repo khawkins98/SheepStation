@@ -13,6 +13,13 @@ export function usesOs93SetupCd(vm: Pick<VmProfile, "os93_setup" | "newworld_boo
   return Boolean(vm?.os93_setup && (vm.newworld_boot_role === "installer" || vm.os93_setup === "checking"));
 }
 
+export const OS93_DISC_GUIDANCE = "Setup ejects both discs after the Mac restarts from the hard disk.";
+export const OS93_EJECT_FALLBACK = "If the Apple CD stays on the desktop, eject it in Finder.";
+
+export function os93DiscLabel(vm: Pick<VmProfile, "os93_setup">): string {
+  return vm.os93_setup === "checking" ? "Setup discs eject automatically" : "OS 9.3 setup CD";
+}
+
 /** A normal launch of this Mac has no companion. Only Retry with CD stages it again. */
 export function needsOs93RetryCd(vm: Pick<VmProfile, "os93_setup" | "newworld_boot_role">): boolean {
   return vm.os93_setup === "incomplete" && !usesOs93SetupCd(vm);
@@ -29,7 +36,7 @@ export function os93Steps(mode: "create" | "existing" | "none" = "none"): string
   return `<ol class="os93-setup-steps">
     <li>${first}</li>
     <li>On the read-only companion, open <strong>Install SheepStation OS 9.3</strong>. Confirm the hard disk and options, then choose <strong>Install</strong> and <strong>Restart</strong>.</li>
-    <li>At the hard-disk desktop, SheepStation automatically detaches the companion. Eject the Apple CD in Finder.${mode === "existing" ? "" : " Setup Assistant may appear on a new Mac."}</li>
+    <li>Leave both discs in place. ${OS93_DISC_GUIDANCE}${mode === "existing" ? "" : " Setup Assistant may appear on a new Mac."}</li>
   </ol>`;
 }
 

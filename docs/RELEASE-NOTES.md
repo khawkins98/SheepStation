@@ -21,7 +21,8 @@ wait for disk activity to finish and try again. If it persists, use **Help → C
 In the [Beta 2 assistant](https://github.com/khawkins98/SheepStation/issues/409), **New Mac…**
 asks about your disk first. Click **Continue** to choose OS 9.3, Faithful or Legacy.
 Both OS 9.3 options use your universal Apple Mac OS 9.2.2 CD and the included companion in
-one session. Faithful can start a copy of an existing 9.2.2 disk without a CD.
+one session. Both discs eject automatically once Finder starts from the hard disk.
+Faithful can start a copy of an existing 9.2.2 disk without a CD.
 
 The [two-disc setup guide](../SheepStation/README.md#os-93-setup-in-development-for-beta-2)
 covers backups, restart and verification after shutdown. The companion installs OS 9.3 Beta 1.

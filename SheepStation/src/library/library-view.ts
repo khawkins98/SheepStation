@@ -1,4 +1,4 @@
-import { usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
+import { OS93_EJECT_FALLBACK, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
@@ -369,7 +369,7 @@ export function renderDetailPane(): string {
     const retryFromDisk = needsOs93RetryCd(vm);
     const title = checking ? "Verify OS 9.3 installation" : retryFromDisk ? "OS 9.3 setup needs attention" : "OS 9.3 setup in progress";
     const instructions = checking
-      ? "<p>Eject the Apple CD in Finder if present. SheepStation detaches the companion automatically. Shut down normally to verify the installed files.</p>"
+      ? `<p>Shut down normally to verify the installed files. ${OS93_EJECT_FALLBACK}</p>`
       : retryFromDisk
         ? "<p>This Mac started from the hard disk. To finish setup, shut down this Mac and choose Retry with CD in the Library. Use your universal Mac OS 9.2.2 CD.</p>"
         : OS93_STEPS + "<p>If setup was interrupted, shut down this Mac and choose Change CD in the Library to resume from your universal 9.2.2 CD. Guest Tools are separate.</p>";

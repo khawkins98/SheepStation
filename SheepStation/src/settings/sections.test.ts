@@ -1363,7 +1363,7 @@ describe("companion setup storage guidance", () => {
     expect(html).not.toContain('data-action="boot-installer-again"');
     expect(renderSettingsSectionContent({ ...vm, os93_setup: null }, false, "storage", context)).toContain('data-action="mark-installed"');
     const checking = renderSettingsSectionContent({ ...vm, os93_setup: "checking", newworld_boot_role: "installed", runtime_optical_media: "/unrelated.iso" }, true, "storage", context);
-    expect(checking).toContain("Eject the Apple CD in Finder if present.");
+    expect(checking).toContain("If the Apple CD stays on the desktop, eject it in Finder.");
     expect(checking).not.toContain("Install SheepStation OS 9.3");
     expect(checking).not.toContain("unrelated.iso");
     expect(checking).toMatch(/data-action="insert-runtime-optical"[^>]+disabled/);

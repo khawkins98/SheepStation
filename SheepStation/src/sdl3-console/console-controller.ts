@@ -1,4 +1,4 @@
-import { usesOs93SetupCd } from "../shared/os93-setup.ts";
+import { os93DiscLabel, usesOs93SetupCd } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { availableMonitors, getCurrentWindow, primaryMonitor } from "@tauri-apps/api/window";
@@ -453,7 +453,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     snapshot_busy: store.snapshotBusyByVm.has(vm.id),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached,
     has_disc: !usesOs93SetupCd(vm) && Boolean(vm.runtime_optical_media),
-    optical_label: usesOs93SetupCd(vm) ? (vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)") : vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
+    optical_label: usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
     optical_reason: reason("optical"),
     guest_tools_enabled: guestTools.enabled,
     guest_tools_update_available: guestTools.updateAvailable ?? false,
@@ -885,7 +885,7 @@ function consoleDeviceIcon(kind: "disk" | "optical"): string {
 export function renderConsoleDeviceStatuses(vm: VmProfile, isRunning: boolean): string {
   const unclassicHoldsOptical = isRunning && !vm.runtime_optical_media && store.unclassicDiskAttachedVmIds.has(vm.id);
   const installer = startupInstallerPath(vm);
-  const discLabel = usesOs93SetupCd(vm) ? (vm.os93_setup === "checking" ? "Eject the Apple CD in Finder if present." : "OS 9.3 setup CD (eject in Finder)") : vm.runtime_optical_media
+  const discLabel = usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media
     ? discLabelFor(vm.runtime_optical_media)
     : installer
       ? `Startup disc · ${discLabelFor(installer)}`

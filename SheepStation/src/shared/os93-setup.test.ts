@@ -37,7 +37,7 @@ describe("two-disc OS 9.3 setup", () => {
     expect(canBeginOs93({ ...mac, ...over } as VmProfile, status)).toBe(false);
   });
   it("explains Quit, skipping Apple installation, guest confirmation, Restart and ejection", () => {
-    for (const text of ["Quit", "skip Apple's installer", "Confirm the hard disk", "Restart", "Eject the Apple CD in Finder", "automatically detaches"]) expect(OS93_STEPS).toContain(text);
+    for (const text of ["Quit", "skip Apple's installer", "Confirm the hard disk", "Restart", "Leave both discs in place", "Setup ejects both discs after the Mac restarts from the hard disk"]) expect(OS93_STEPS).toContain(text);
   });
 });
 
