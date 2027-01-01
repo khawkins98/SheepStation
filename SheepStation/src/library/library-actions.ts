@@ -1949,6 +1949,11 @@ export async function handleLibraryAction(
           try {
             const result = await withStorageBusy(id, "Restoring this Mac's disk", () =>
               invoke<string>("restore_vm_backup", { id, backupId }));
+            // Settings has its own store. The Library must recheck the boot
+            // role and OS receipts against the replacement disk.
+            await emit("vm-updated", { id }).catch(() => {
+              showToast("The disk was restored. Reopen SheepStation to refresh this Mac in the Library.", "error");
+            });
             store.vms = await loadVms();
             await refreshVmBackups(id);
             await store.refreshVmPolicies(id, false);
