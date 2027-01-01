@@ -1052,6 +1052,7 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
     vm_ro_id = adapter.create(req_ro_path)["profile"]["id"]
     ro_home = os93_setup.contained(adapter.library / vm_ro_id, adapter.library)
     with _launch_session(adapter, vm_ro_id, ro_home, root / "ro-subcheck") as ctx:
+        _wait_log_marker(ctx.guard, ctx.boot_log, "[DISK-CLASSIC] driver open with no startup image", timeout=45.0)
         adapter.insert_optical(vm_ro_id, args.iso)
         _wait_log_marker(ctx.guard, ctx.boot_log, "[ATAPI]", timeout=30.0)
         ro_ins = adapter.insert_sheepstation_disc(vm_ro_id)
@@ -1110,6 +1111,7 @@ def run_scenario4(args: argparse.Namespace) -> dict[str, Any]:
         root / "leg1",
         extra_overlays={"NS_M18_DISK_CLASSIC": "1"},
     ) as ctx:
+        _wait_log_marker(ctx.guard, ctx.boot_log, "[DISK-CLASSIC] driver open with no startup image", timeout=45.0)
         attach_status = ctx.guard.action(lambda: volumes.attach(ctx.client, str(ro_disc), read_only=True))
         require(attach_status.ok, f"could not attach unified CD on locked-CD boot: {attach_status}")
         _wait_volume_mounted(ctx.guard, ctx.client, str(ro_disc), timeout=30.0)
