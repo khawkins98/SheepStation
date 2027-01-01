@@ -21,6 +21,7 @@
 #include <string>
 
 #include "sheepssl.h"
+#include "sheepssl_policy.h"
 
 namespace sheepssl {
 
@@ -46,7 +47,7 @@ inline GuideBrowser guide_browser_from_head(const std::string &head)
     return GuideBrowser::Unknown;
 }
 
-inline std::string guide_page(const std::string &head)
+inline std::string guide_page(const std::string &head, const std::string &ca_der = std::string())
 {
     static const char kLink[] =
         "<P><B><A HREF=\"" SHEEPSSL_CA_PATH "\">Install the SheepStation certificate</A></B></P>\r\n";
@@ -92,6 +93,18 @@ inline std::string guide_page(const std::string &head)
         sections = navigator + explorer;
     }
 
+    std::string fp_section;
+    std::string sha1_tbs, md5_der;
+    if (!ca_der.empty() && ca_fingerprints(ca_der, sha1_tbs, md5_der)) {
+        fp_section =
+            "<HR><H2>Certificate fingerprints</H2>\r\n"
+            "<P>Compare these with what your browser shows:</P>\r\n"
+            "<UL>\r\n"
+            "<LI>Internet Explorer (Fingerprint): <TT>" + sha1_tbs + "</TT>\r\n"
+            "<LI>Netscape (More Info, Certificate Fingerprint): <TT>" + md5_der + "</TT>\r\n"
+            "</UL>\r\n";
+    }
+
     return std::string(
                "<HTML><HEAD><TITLE>Install the SheepStation certificate</TITLE></HEAD><BODY>\r\n"
                "<H1>Install the SheepStation certificate</H1>\r\n"
@@ -109,7 +122,8 @@ inline std::string guide_page(const std::string &head)
            "<LI><B>Internet Explorer:</B> choose <B>Edit &gt; Preferences</B>, then <B>Security</B> "
            "under Web Browser. In the Certificate Authorities list, select <I>SheepStation Local "
            "CA</I> and click <B>Delete</B>.\r\n"
-           "</UL>\r\n"
+           "</UL>\r\n" +
+           fp_section +
            "<HR><H2>About this certificate</H2>\r\n"
            "<P>SheepStation made this certificate on the computer it runs on, and only browsers you "
            "install it in trust it. SheepStation checks every real site with the host's own "
