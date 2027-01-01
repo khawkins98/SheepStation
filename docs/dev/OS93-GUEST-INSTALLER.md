@@ -73,7 +73,31 @@ the companion. It recorded one guest Restart to `ata-disk@0:6`, clean shutdown a
 two more clean hard-disk boots, first with an empty drive and then with the Apple CD.
 The guest’s own completion record and all selected payloads matched after every stop.
 A copied existing disk passed the same three launches in the layout experiment.
-Partition 8 hard disks have synthetic coverage only.
+
+The packaged app’s acceptance commands used independent private Libraries. The test
+driver removed the companion through the volume service. The earlier graphical run
+below checked automatic removal.
+
+| Private target | Result with stable disk placement |
+|---|---|
+| Fresh 4 GiB disk on SheepStation Display, Standard Display and ATI Rage 128 Pro | All three finished Apple’s copy with Quit, restarted once, launched SheepBatchImage and shut down cleanly. The installer patch check, six payload files and two host receipts passed on each display. |
+| Copied 2 GiB 9.2.2 disk | Cancel and reopen worked. Leaving SheepBatchImage unchecked produced only the five-file OS receipt. The source hash stayed the same and the saved Shared Folder remained available. |
+| Hard disk and CD both using partition 8 | A test-only copy of the 9.2.2 disk moved the HFS partition descriptor from entry 6 to 8, leaving volume data in place. The packaged import succeeded. The standalone runner observed the real firmware redirect to `ata-disk@0:8` on Restart and both cold launches. |
+| Existing 9.2.2 Library disk | Stopping the emulator at the Restart dialog left setup incomplete with no host receipts. During retry on the same disk, the test moved the original bundle after staging. Setup succeeded. An independent check used the relocated catalog to verify all files and receipts. Both cold launches with the bundle unavailable preserved the installed state. |
+
+A separate **interrupted copy** check used a test-only companion with a dialog
+after the first successful 16 KiB write to a file fork with more data to copy. The
+test confirmed the installer’s signature and dialog, then sent `SIGTERM` to that
+private emulator before Restart. The Library reported `incomplete`, neither receipt
+existed, the staged image was released and the import source hash was unchanged.
+Retrying on the same disk with the normal companion above took one Restart.
+All six files and both receipts matched after clean shutdown. Physical power loss,
+quitting or updating the app during setup and suspend remain **UNMEASURED**.
+
+The Faithful control created a Mac through the WebView, installed 9.2.2 and booted its
+hard disk. The packaged WebView tour also checked the new and existing disk screens,
+the Legacy ROM page and a real CD image up to Review. The tour simulates file selection.
+The normal desktop build uses the native file chooser.
 
 ### Earlier integration results on 2027-01-01
 
