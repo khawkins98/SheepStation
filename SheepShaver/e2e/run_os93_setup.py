@@ -224,8 +224,13 @@ def run(args):
             require(not staged.samefile(image) and engine.digest(staged) == pin["image_sha256"]
                     and status.read_only and status.mount_state == "mounted", "bad product companion staging")
             write_json(root / "staged.json", {"path": str(staged), "sha256": engine.digest(staged)})
+            refused_snap = root / "refused-setup-snap"
+            snap_reply = guard.action(lambda: rpc.rpc_save_snapshot(client, refused_snap))
+            require(not snap_reply.get("ok"), f"snapshot save unexpectedly succeeded while RO .Disk attached: {snap_reply}")
+            require(not (refused_snap / "manifest.json").exists(), "refused snapshot created manifest.json")
             name = guest.install_upgrade(staged, source is None, cancel_first=args.cancel_first,
-                                         include_app=not args.without_app)
+                                         include_app=not args.without_app,
+                                         gt_preinstall=args.gt_preinstall)
             deadline = time.monotonic() + 30
             while True:
                 checking = adapter.profile(profile["id"])["profile"]
@@ -271,6 +276,7 @@ def run(args):
         require(source is None or engine.digest(source) == source_hash, "import source changed")
         write_json(root / "result.json", dict(verdict="PASS", library=str(adapter.library), boot=proof,
                                               bootLogReceipts=fast_path.receipts(text, runner="os93-setup"),
+                                              roDiskSnapshotRefusal=snap_reply,
                                               files=files, receipts=receipts))
         print(f"PASS product setup shutdown=clean dserr=clean evidence={root}")
     finally:

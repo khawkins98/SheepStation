@@ -11,6 +11,13 @@ import ns_hfs_disk_receipt as hfs
 OS_PACKAGE = "org.sheepstation.os"
 APP_PACKAGE = "org.sheepstation.sheepbatchimage"
 INSTALL_RECORD = "/System Folder/Preferences/SheepStation OS Receipt"
+PREINSTALLED_GUEST_TOOLS = (
+    ("/System Folder/Extensions/SheepStation Pointer", "INIT", "NSGT"),
+    ("/System Folder/Extensions/SheepStation Hibernate", "INIT", "NSGT"),
+    ("/System Folder/Extensions/SheepStation Webcam", "INIT", "NSGT"),
+    ("/System Folder/Control Panels/SheepStation Settings", "APPL", "NSGT"),
+    ("/Applications (Mac OS 9)/SheepStation Dock", "APPL", "NSGT"),
+)
 
 
 def _file(entries: dict, path: str) -> dict:
@@ -114,6 +121,28 @@ def verify_install(
         # The companion writes this only after the selected payloads finish.
         # Bind it to this verification's selection; a record alone cannot prove
         # the payloads are complete, so they must also pass the checks above.
+        guest_tools = {}
+        if gt_preinstalled:
+            for gt_path, expected_type, expected_creator in PREINSTALLED_GUEST_TOOLS:
+                gt_item = _file(entries, gt_path)
+                raw = gt_item["recordSpan"].raw
+                key_len = hfs.be16(raw, 0)
+                info = 2 + key_len + (key_len & 1) + 48
+                file_type = raw[info:info + 4].decode("mac_roman")
+                creator = raw[info + 4:info + 8].decode("mac_roman")
+                if file_type != expected_type:
+                    raise ValueError(f"{gt_path}: unexpected file_type {file_type!r}")
+                if creator != expected_creator:
+                    raise ValueError(f"{gt_path}: unexpected creator {creator!r}")
+                if not (gt_item["dataFork"]["size"] or gt_item["resourceFork"]["size"]):
+                    raise ValueError(f"empty pre-installed Guest Tool {gt_path!r}")
+                guest_tools[gt_path] = {
+                    "cnid": gt_item["cnid"],
+                    "file_type": file_type,
+                    "creator": creator,
+                    "data_fork_bytes": gt_item["dataFork"]["size"],
+                    "resource_fork_bytes": gt_item["resourceFork"]["size"],
+                }
         record_data = expected_os_receipt_bytes(
             include_app=include_app,
             gt_preinstalled=gt_preinstalled,
@@ -131,5 +160,6 @@ def verify_install(
             "clean_unmount": True,
             "system_files": system_files,
             "packages": packages,
+            "guest_tools": guest_tools,
             "install_record": install_record,
         }

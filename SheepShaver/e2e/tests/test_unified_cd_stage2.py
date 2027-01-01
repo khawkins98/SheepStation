@@ -151,3 +151,90 @@ def test_stage2_env_strips_ambient_ns_vars_and_requires_product_profile(tmp_path
         "--out", "/out",
     ])
     assert args.profile == "newworld-native-product-v0228"
+
+
+def test_verify_clean_922_boot_log_handles_restored_snapshots():
+    restored_log = "\n".join([
+        "[SNAPSHOT-RESTORE] status=ok path=/tmp/snap digest=abcd ms=100",
+        "[DESKTOP-RESTORED] guest_desktop_ready=1",
+        "[UI-AUTH] AF0-LIVE t_ms=10 phase=0 from=none to=0000",
+        stage2.session.POWERDOWN_ACK_MARKER,
+    ])
+    res = stage2.verify_clean_922_boot_log(restored_log, require_shutdown=True, allow_restored=True)
+    assert res["restored"] is True
+    assert res["dserr"] == "clean"
+    with pytest.raises(stage2.Stage2ContractError, match="rom=v02.28"):
+        stage2.verify_clean_922_boot_log(restored_log, require_shutdown=True, allow_restored=False)
+    with pytest.raises(stage2.Stage2ContractError, match="READY"):
+        stage2.verify_clean_922_boot_log(
+            "rom=v02.28\nosVersion=0x0922\n" + restored_log,
+            require_shutdown=True,
+            allow_restored=False,
+        )
+
+
+def test_simulate_updated_bundle_produces_valid_bumped_bundle(tmp_path):
+    src = tmp_path / "src-disc"
+    src.mkdir()
+    img = src / "sheepstation-disc.img"
+    img.write_bytes(b"\x00" * 1024)
+    img_sha = hashlib.sha256(img.read_bytes()).hexdigest()
+    gt_manifest = {
+        "schema": "sheepstation-guest-tools/1",
+        "disc_version": 21,
+        "volume_name": "SheepStation",
+        "components": [{"id": "pointer", "version": 1}],
+    }
+    gt_bytes = (json.dumps(gt_manifest, indent=2) + "\n").encode("utf-8")
+    (src / "guest-tools.json").write_bytes(gt_bytes)
+    artifacts = {"pointer": "deadbeef"}
+    (src / "guest-tools-bundle.json").write_text(json.dumps({
+        "schema": "sheepstation-guest-tools-bundle/1",
+        "disc_version": 21,
+        "components": {"pointer": 1},
+        "manifest_sha256": hashlib.sha256(gt_bytes).hexdigest(),
+        "template": img.name,
+        "template_sha256": img_sha,
+        "artifacts": artifacts,
+        "tools_digest": stage2.compute_tools_digest(gt_manifest, artifacts),
+    }))
+    catalog = {
+        "media": {"image_sha256": img_sha},
+        "guest_tools": {"disc_version": 21},
+    }
+    cat_bytes = (json.dumps(catalog, indent=2) + "\n").encode("utf-8")
+    (src / "upgrade-disc.json").write_bytes(cat_bytes)
+    (src / "upgrade-disc-pin.json").write_text(json.dumps({
+        "image_filename": img.name,
+        "image_sha256": img_sha,
+        "catalog_sha256": hashlib.sha256(cat_bytes).hexdigest(),
+    }))
+
+    dst = tmp_path / "updated-disc"
+    updated = stage2.simulate_updated_bundle(src, dst)
+    assert updated["disc_version"] == 22
+    assert updated["image_sha256"] != img_sha
+
+    verified = stage2.verify_unified_bundle(dst)
+    assert verified["disc_version"] == 22
+    assert verified["image_sha256"] == updated["image_sha256"]
+    rec = json.loads((dst / "guest-tools-bundle.json").read_text())
+    assert rec["disc_version"] == 22
+    assert rec["template_sha256"] == updated["image_sha256"]
+    assert rec["manifest_sha256"] == hashlib.sha256((dst / "guest-tools.json").read_bytes()).hexdigest()
+    new_gt = json.loads((dst / "guest-tools.json").read_text())
+    assert rec["tools_digest"] == stage2.compute_tools_digest(new_gt, artifacts)
+
+
+def test_stage2_product_passes_tz_and_strips_ns_env(tmp_path, monkeypatch):
+    binary = tmp_path / "SheepStation"
+    emu = tmp_path / "SheepShaver"
+    binary.touch()
+    emu.touch()
+    monkeypatch.setenv("NS_M18_DISK_CLASSIC", "1")
+    adapter = stage2.Stage2Product(
+        binary, tmp_path / "VMs", emulator=emu, disc=tmp_path / "disc", tz="America/Los_Angeles"
+    )
+    env = adapter.environment()
+    assert "NS_M18_DISK_CLASSIC" not in env
+    assert env["TZ"] == "America/Los_Angeles"
