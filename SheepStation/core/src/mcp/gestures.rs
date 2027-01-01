@@ -444,15 +444,19 @@ fn raw_char_keycode(ch: char) -> Result<i32, String> {
     Err(format!("Unsupported key character: {ch:?}"))
 }
 
-pub fn type_text_events(text: &str) -> Result<Vec<(i32, bool)>, String> {
+pub fn type_text_char_events(text: &str) -> Result<Vec<Vec<(i32, bool)>>, String> {
     // Validate whole string before emitting any events.
-    let mut per_char = Vec::with_capacity(text.len());
+    let mut per_char = Vec::with_capacity(text.chars().count());
     for ch in text.chars() {
         let mut s = [0u8; 4];
         per_char.push(key_chord_events(ch.encode_utf8(&mut s))?);
     }
+    Ok(per_char)
+}
+
+pub fn type_text_events(text: &str) -> Result<Vec<(i32, bool)>, String> {
     let mut events = Vec::new();
-    for evs in per_char {
+    for evs in type_text_char_events(text)? {
         events.extend(evs);
     }
     Ok(events)
