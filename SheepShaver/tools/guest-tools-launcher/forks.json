@@ -4,7 +4,7 @@
     "resource": "42afcbe4057503af544de5e051d012b0a32fa2bc1c6fcef76073fcb8eec131e7"
   },
   "get-classic-software": {
-    "data": "108c198dbc70d78b92d4a3a99f5d67954d42d25640a366a9ceefe4e5bef4f102",
+    "data": "59d5ea6324c72216979791aaac4096e37a8db130c666dd81b165058a73bf0c73",
     "resource": "e69e469d0d43d004fd714d9d2c406b2c6c17f3ae67bebcc7414d58bea66a7da6"
   },
   "guest-system-report": {
@@ -16,7 +16,7 @@
     "resource": "8414fff688c124890b227abbc288d29b88833af31a779b1def943fecb0a0a1ab"
   },
   "install-certificate": {
-    "data": "52a6dd8aa84672cf356cd669b06f4fb4aa34ebbe883b73926fecae86a75a0108",
+    "data": "24d33f838f88d857a09cd95d5bd40fa9de9c5e314b76c9301031c8ebf85dbb9d",
     "resource": "50816af5838ca4483ee94ae690debe6709242be652c3488d97f34d9753b9eb68"
   },
   "install-hosted-opengl": {
@@ -40,31 +40,31 @@
     "resource": "56482174294600bdeb9e3916f4012b2b67e67be974219f27af538a51e0883908"
   },
   "set-time-zone": {
-    "data": "3d97687d55522a2de5b2d5050aae00f3129f5d102c1c27f363a42d96c15459f4",
+    "data": "6aa08a6292edd075d5fc52ac364224cb9749ab324257115e9b64073c42c1f819",
     "resource": "939beeceae05332915b71fa3d5a39dde350697a07944330f44e9a3af17967d3e"
   },
   "setup-agent": {
-    "data": "32e9a10cea61b50957f7d3b6351a5f5d96762ae74a2b6fff2f512198dbb80f11",
+    "data": "6f70f339f9cc4f817fcc99e1a417db9b53c8ef524bbb75fbcc74b9494b2e027f",
     "resource": "4776ab69f70150e981bb805f9199943c4d546a17f52a523806c606fb75f5b90d"
   },
   "setup-guest-tools": {
-    "data": "a4896bcb85156afbe8739f626e6e0487dd8c19fc173184aa024c19163f818db7",
+    "data": "8c6fbe7f591e5e162cac8f992e886ef9b33a808b310f6886feb28baba86cddb1",
     "resource": "f5b8e63322879777d17a6030114993b75bd465bc975a02bbc6302950b45acf96"
   },
   "setup-hibernate": {
-    "data": "0e80b1e4ff1e2dabe0589b43f4e5b874668561044baa3465e0780e16b39a5135",
+    "data": "ea5c009bf29e4706bd4a73c7bf8a5549073a54dc3c63fd4b7b31a3f57a80dcbc",
     "resource": "8f42fabb31c732e1cfb2218db95087b5cdf76ef5a19231a3a6823784f9838c4c"
   },
   "setup-pointer": {
-    "data": "df2b187c77211e86e57bf9a2ddb2bb3f37b4ec557715a7851de6e10e6796a826",
+    "data": "aafe09cdb18be4681585160dabece2133591e7cc26e1f28bf07c45e73aecec0c",
     "resource": "92ade120bf85f03f443fefd1a38fd68221978080fd014e358b8969e7512df40e"
   },
   "setup-printer": {
-    "data": "9c8723dbe67ccfbe122ba5a181234687826da7f32469677c837a86c61513ac98",
+    "data": "d0a2fdc28441beb6f0b66b8b725a25f9c6ec9c7a56ff0d3785d3905ee221a904",
     "resource": "dc5894e0a41502dfb2fe29a285aab1fb088ce27256a74fad870322a023d958c0"
   },
   "setup-webcam": {
-    "data": "58f9dcd4cdbc9bcbd60a7f4d854dec82d494833342543578e4d8b76083d1fa4c",
+    "data": "2e1dc4e2560b76561d11f7210411daecf4d961991f4a8e97481207a391fcb048",
     "resource": "6b82acf1944f2b993fe339b3b1e7b9b183e93115f8039f3251408f8b5c123bb7"
   },
   "shared-folder-helper": {
@@ -80,7 +80,7 @@
     "resource": "d694e5974fd574820d898a3796a967396f7ca11fe7bd310f51f9252132025df3"
   },
   "sheepstation-settings": {
-    "data": "7fd6a0a76ba3ad6127293de48a82ffed6e9db36273be2165c8e3c5f19c6e943b",
+    "data": "5972c8e9bb0fe7f9093f3abd7122ef79b47527c3c93782db83408644f144426e",
     "resource": "26753552d7357c35e0bb5bef4888a6f94bccb0c889fc83903c7822d11a74fa82"
   },
   "system-preset": {

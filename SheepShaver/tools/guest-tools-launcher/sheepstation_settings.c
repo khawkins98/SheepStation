@@ -322,6 +322,7 @@ static OSErr copy_self_to_folder(OSType folder_type)
     long dir_id = 0;
     OSErr err;
 
+    if (!gt_boot_volume_is_writable()) return -44; /* wPrErr */
     if (!get_self_spec(&self_spec)) return fnfErr;
     err = FindFolder(kOnSystemDisk, folder_type, kDontCreateFolder, &vref, &dir_id);
     if (err != noErr) return err;
@@ -987,6 +988,15 @@ static void show_install_modal(SettingsUI *ui)
     AlertStdAlertParamRec params;
     SInt16 hit = 0;
     OSErr err;
+
+    if (!gt_boot_volume_is_writable()) {
+        StandardAlert(
+            kAlertStopAlert,
+            "\pStartup disk is read-only.",
+            "\pCannot install or remove SheepStation Settings while started from a locked disc. Start up from your Mac OS 9.2.2 hard disk first.",
+            NULL, &hit);
+        return;
+    }
 
     memset(&params, 0, sizeof params);
     params.movable = true;

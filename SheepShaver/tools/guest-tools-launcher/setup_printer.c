@@ -566,6 +566,14 @@ int main(void)
 
     gt_init_toolbox();
 
+    if (!gt_boot_volume_is_writable()) {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pCannot set up \"SheepStation PDF\" while started from a locked disc. "
+                 "Start up from your Mac OS 9.2.2 hard disk first.");
+        return 1;
+    }
+
     err = install_ppd(&ppd_spec);
     if (err != noErr) {
         char expl[200];
