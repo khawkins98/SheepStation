@@ -89,14 +89,20 @@ class Screen:
             rgb = bytearray(self.w * 3); rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
             rows += b"\0" + rgb
         chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
-        open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", self.w, self.h, 8, 2, 0, 0, 0))
+        try: out = open(path, "wb")
+        except OSError as e: return f"cannot write the picture: {e}"  # an OSError in serve() would end the viewer
+        with out: out.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", self.w, self.h, 8, 2, 0, 0, 0))
                                + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
         return f"ok {path} {self.w}x{self.h}"
+    def inside(self, *xy):
+        for x, y in zip(xy[::2], xy[1::2]): assert 0 <= x < self.w and 0 <= y < self.h, f"({x},{y}) is outside {self.w}x{self.h}"
     def ptr(self, x, y, b=0): self.s.sendall(struct.pack(">BBHH", 5, b, x, y)); time.sleep(.08)
     def click(self, x, y, n=1):
+        self.inside(x, y)
         self.ptr(x, y)
         for _ in range(n): self.ptr(x, y, 1); self.ptr(x, y)
     def drag(self, x1, y1, x2, y2):
+        self.inside(x1, y1, x2, y2)  # before the button goes down, or it would stay down
         self.ptr(x1, y1); self.ptr(x1, y1, 1); time.sleep(.3)
         for i in range(1, 21): self.ptr(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20, 1)
         time.sleep(.3); self.ptr(x2, y2)
@@ -136,8 +142,9 @@ def serve(vm, path):
                 c, _ = l.accept()
                 with c:
                     try: out = s.run(*json.loads(c.makefile().readline()))
-                    except (ValueError, IndexError, AssertionError, TypeError) as e: out = f"error {e!r}"
-                    c.sendall(out.encode())
+                    except (ValueError, IndexError, AssertionError, TypeError, struct.error) as e: out = f"error {e!r}"
+                    try: c.sendall(out.encode())
+                    except OSError: pass  # the caller went away (Ctrl-C); keep the one connection open
     except (EOFError, OSError): pass
     finally: os.unlink(path)
 

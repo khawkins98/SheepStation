@@ -1327,8 +1327,8 @@ gates_load5() {
 
 # gates_load_note -- one line when the host is so busy that time limits inside the gates
 # can expire. 2026-12-31, 10 cores: the 180 s compile limit and the 300 s limit in
-# test_gates_task_portable expired at loads of about 65 and 90, and not at 44; the same
-# tests passed alone. Advice only: it never changes, delays or softens a verdict.
+# test_gates_task_portable expired in gates whose load5 ended at 65 and 82. Plain test-jit
+# passed at 55 to 57, so the note means "can expire", not "will". Advice only: it never changes, delays or softens a verdict.
 gates_load_note() {
     local load cores
     load="$(gates_load5)"; cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"

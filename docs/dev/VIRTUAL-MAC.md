@@ -34,8 +34,10 @@ tools/virtual-mac/throwaway-mac.sh --copy build.zip --shot screen.png --fetch /t
 
 - `--copy FILE` puts a file in the virtual Mac's `~/in/`. Repeat it for more files.
 - `--fetch GUESTPATH:HOSTDIR` copies a file back. `--shot FILE.png` saves a picture of its screen.
-- The exit code is your command's. Exit code 90 means the script itself refused or could not start.
-- `--timeout SECS` limits your command. The default is one hour.
+- The exit code is your command's, with three exceptions. 90: the script refused or could not start. 91: your
+  command succeeded, but a picture, a `--fetch` or deleting the copy failed. 124: the time limit expired.
+- `--timeout SECS` limits your command. The default is one hour. Output is lost when the limit expires, so
+  write anything important to a file in a kept copy.
 
 Expect about a minute on top of your command. The script refuses to start with less than 30 GB free, or
 while another virtual Mac runs. Logs are in `~/Library/Logs/throwaway-mac/`.
@@ -93,11 +95,14 @@ The user and SSH were ready by then. Finish the remaining steps inside the virtu
 
 ```sh
 lume run sheep-clean-macos26 --no-display --detach
+until lume ssh sheep-clean-macos26 --timeout 10 true; do sleep 4; done
 lume cp tools/virtual-mac/finish_clean_image.sh sheep-clean-macos26:/tmp/finish.sh
 lume ssh sheep-clean-macos26 'echo lume | sudo -S bash /tmp/finish.sh'
 lume ssh sheep-clean-macos26 'rm /tmp/finish.sh /tmp/preboot.log; echo lume | sudo -S shutdown -h now'
-chmod a-w ~/.lume/sheep-clean-macos26/disk.img
+lume ls    # wait until it says "stopped"
 ```
+
+Leave the image's files writable. A copy inherits the file mode, and lume cannot start a read-only disk.
 
 The result has user `lume` with password `lume` (lume's default), SSH on, Gatekeeper and System Integrity
 Protection on, and no developer tools. Keep it that way, because that is what makes it a clean test.

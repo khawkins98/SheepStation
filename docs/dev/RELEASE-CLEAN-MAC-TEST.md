@@ -12,7 +12,7 @@ a clean Apple Silicon **test Mac** (step 3), the operator's release details, and
 Mac OS 9.2.2 installer image
 ([INSTALLER-MEDIA.md](../INSTALLER-MEDIA.md)).
 
-Without a second Mac, a [throwaway virtual Mac](VIRTUAL-MAC.md#test-a-release-zip) can settle most rows.
+Without a second Mac, a [throwaway virtual Mac](VIRTUAL-MAC.md#test-a-release-zip) can settle about half of the rows.
 Say in the report that it was virtual.
 
 ## What a run settles

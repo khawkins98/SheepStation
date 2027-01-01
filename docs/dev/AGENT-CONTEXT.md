@@ -246,7 +246,7 @@ The guest gets its own NVRAM, so settings such as the time zone last until `stop
 
 ### Trying things on a clean Mac
 
-To test a release zip, or anything that changes macOS settings or opens windows, use a throwaway macOS
+To test a release zip, or anything that changes macOS settings, use a throwaway macOS
 copy: `tools/virtual-mac/throwaway-mac.sh -- 'command'`. [`VIRTUAL-MAC.md`](VIRTUAL-MAC.md) says when it
 helps and when it does not: never for timing, graphics speed or Hypervisor.framework.
 
