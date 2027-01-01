@@ -3467,6 +3467,11 @@ pub fn mark_vm_installed(id: &str) -> Result<VmProfile, String> {
         .iter_mut()
         .find(|v| v.id == id)
         .ok_or_else(|| format!("Mac '{}' not found", id))?;
+    // A stale Apple-only confirmation must not move two-disc setup onto
+    // the provisional boot path, which has no running System volume check.
+    if vm.os93_setup.is_some() {
+        return Err("Finish OS 9.3 setup by restarting from the guest installer.".into());
+    }
     if vm.is_native_separate_newworld() {
         if matches!(
             vm.newworld_boot_role.as_deref(),
@@ -3546,10 +3551,12 @@ pub fn confirm_native_target_boot(id: &str) -> Result<VmProfile, String> {
     ) {
         return Ok(vm.clone());
     }
-    vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+    // Older builds could leave a setup Mac here via Mark Installed. Only
+    // the same-process installer Restart can authorize Checking.
     if vm.os93_setup.is_some() {
-        vm.os93_setup = Some(Os93Setup::Checking);
+        return Err("Retry OS 9.3 setup with the Mac OS 9.2.2 CD.".into());
     }
+    vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
     vm.newworld_boot_detail = None;
     vm.last_modified = Some(now_timestamp());
     let updated = vm.clone();

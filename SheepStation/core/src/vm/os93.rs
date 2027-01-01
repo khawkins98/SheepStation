@@ -160,6 +160,31 @@ mod tests {
     use crate::upgrade_disc::{self, tests as disc};
 
     #[test]
+    fn os93_setup_cannot_use_the_apple_only_boot_confirmation() {
+        with_temp_dir(|_| {
+            let mut profile = installed_native_profile();
+            profile.machine_capability = Some("enhanced".into());
+            profile.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLER.into());
+            profile.os93_setup = Some(Os93Setup::Pending);
+            let id = profile.id.clone();
+            save_test_manifest(&[profile]).unwrap();
+            assert!(mark_vm_installed(&id).is_err());
+            assert!(get_profile(&id).unwrap().boots_native_newworld_installer());
+
+            // A provisional role already saved by an earlier build cannot
+            // certify a two-disc setup with just a 9.2.2 desktop either.
+            update_metadata(&id, |p| {
+                p.newworld_boot_role = Some(NEWWORLD_BOOT_TARGET_PENDING.into())
+            })
+            .unwrap();
+            assert!(confirm_native_target_boot(&id).is_err());
+            let unchanged = get_profile(&id).unwrap();
+            assert!(!unchanged.is_installed_newworld());
+            assert_eq!(unchanged.os93_setup, Some(Os93Setup::Pending));
+        });
+    }
+
+    #[test]
     fn restored_partial_setup_cannot_borrow_a_later_verified_receipt() {
         with_temp_dir(|root| {
             let id = "partial-backup";
