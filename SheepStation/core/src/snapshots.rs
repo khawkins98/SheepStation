@@ -23,6 +23,7 @@ pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
 pub const SHEEPSTATION_DISPLAY_CAPABILITY_VERSION: u32 = 1;
 pub const SNAPSHOTS_DIR_NAME: &str = "snapshots";
 pub const RESTORE_OVERLAYS_DIR_NAME: &str = "snapshot-overlays";
+pub const SNAPSHOT_OPTICAL_DIR_NAME: &str = "snapshot-optical";
 pub const MANIFEST_FILENAME: &str = "manifest.json";
 const LABELS_FILENAME: &str = ".labels.json";
 
@@ -161,6 +162,325 @@ pub fn snapshots_root(mac_dir: &Path) -> PathBuf {
 
 pub fn restore_overlays_dir(mac_dir: &Path) -> PathBuf {
     mac_dir.join(RESTORE_OVERLAYS_DIR_NAME)
+}
+
+pub fn snapshot_optical_dir(mac_dir: &Path) -> PathBuf {
+    mac_dir.join(SNAPSHOT_OPTICAL_DIR_NAME)
+}
+
+pub fn snapshot_optical_path(mac_dir: &Path, sha256: &str) -> Result<PathBuf, String> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(format!("Invalid optical SHA-256 digest '{}'.", sha256));
+    }
+    Ok(snapshot_optical_dir(mac_dir).join(format!("{}.img", sha256.to_ascii_lowercase())))
+}
+
+pub fn is_snapshot_optical_in(path: &Path, optical_dir: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent == optical_dir {
+        return true;
+    }
+    matches!(
+        (fs::canonicalize(parent), fs::canonicalize(optical_dir)),
+        (Ok(a), Ok(b)) if a == b
+    )
+}
+
+fn sha256_regular_file(path: &Path) -> Result<(u64, String), String> {
+    use sha2::{Digest, Sha256};
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Cannot inspect '{}': {}", path.display(), e))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "Refusing symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("Cannot open '{}': {}", path.display(), e))?;
+    let mut hasher = Sha256::new();
+    let len = io::copy(&mut file, &mut hasher)
+        .map_err(|e| format!("Cannot hash '{}': {}", path.display(), e))?;
+    Ok((len, format!("{:x}", hasher.finalize())))
+}
+
+#[cfg(unix)]
+fn set_readonly_file_mode(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o444)).map_err(|e| {
+        format!(
+            "Could not mark retained optical image '{}' read-only: {}",
+            path.display(),
+            e
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn set_readonly_file_mode(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Retains any read-only `atapi0` optical image referenced by `manifest` under
+/// `<mac_dir>/snapshot-optical/<sha256>.img` (`0444`, CoW-cloned via `clone_file_cow`).
+/// Returns `Ok(None)` when the snapshot has no `atapi0` disk.
+pub fn retain_snapshot_optical(
+    mac_dir: &Path,
+    manifest: &SnapshotManifest,
+) -> Result<Option<PathBuf>, String> {
+    let Some(disk) = manifest
+        .disks
+        .iter()
+        .find(|d| d.role == "atapi0" && d.read_only)
+    else {
+        return Ok(None);
+    };
+    if !is_valid_sha256_hex(&disk.sha256) {
+        return Err(format!(
+            "Snapshot manifest has an invalid SHA-256 digest for 'atapi0': '{}'.",
+            disk.sha256
+        ));
+    }
+    let expected_sha = disk.sha256.to_ascii_lowercase();
+    let optical_dir = snapshot_optical_dir(mac_dir);
+    match fs::symlink_metadata(&optical_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "Snapshot optical cache '{}' is not a real directory.",
+                    optical_dir.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(&optical_dir).map_err(|err| {
+                format!(
+                    "Could not create snapshot optical cache '{}': {}",
+                    optical_dir.display(),
+                    err
+                )
+            })?;
+        }
+        Err(e) => {
+            return Err(format!(
+                "Could not inspect snapshot optical cache '{}': {}",
+                optical_dir.display(),
+                e
+            ));
+        }
+    }
+
+    let dst = snapshot_optical_path(mac_dir, &expected_sha)?;
+    if let Ok(meta) = fs::symlink_metadata(&dst) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "Refusing symlink or non-regular retained optical image '{}'.",
+                dst.display()
+            ));
+        }
+        if meta.len() == disk.size_bytes {
+            if let Ok((len, sha)) = sha256_regular_file(&dst) {
+                if len == disk.size_bytes && sha == expected_sha {
+                    set_readonly_file_mode(&dst)?;
+                    return Ok(Some(dst));
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o644));
+        }
+        fs::remove_file(&dst).map_err(|e| {
+            format!(
+                "Could not replace stale retained optical image '{}': {}",
+                dst.display(),
+                e
+            )
+        })?;
+    }
+
+    let src = Path::new(&disk.path);
+    let nonce = SNAPSHOT_ID_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = optical_dir.join(format!(
+        ".tmp-{}-{}-{}.img",
+        &expected_sha[..16],
+        std::process::id(),
+        nonce
+    ));
+    clone_file_cow(src, &tmp)?;
+    let (actual_len, actual_sha) = match sha256_regular_file(&tmp) {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    };
+    if actual_len != disk.size_bytes || actual_sha != expected_sha {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Optical image '{}' changed while retaining snapshot copy (expected {}, got {}).",
+            src.display(),
+            expected_sha,
+            actual_sha
+        ));
+    }
+    if let Err(err) = set_readonly_file_mode(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, &dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Could not finalize retained optical image '{}': {}",
+            dst.display(),
+            err
+        ));
+    }
+    Ok(Some(dst))
+}
+
+/// Resolves the exact `atapi0` optical image required to restore `manifest`.
+///
+/// Prefers `<mac_dir>/snapshot-optical/<sha256>.img` and falls back to `sd.path` or
+/// `fallback_path` only when size and SHA-256 match `sd.sha256`.
+pub fn resolve_snapshot_atapi0_image(
+    mac_dir: &Path,
+    manifest: &SnapshotManifest,
+    fallback_path: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(disk) = manifest.disks.iter().find(|d| d.role == "atapi0") else {
+        return Ok(None);
+    };
+    if !is_valid_sha256_hex(&disk.sha256) {
+        return Err(format!(
+            "Snapshot manifest has an invalid SHA-256 digest for 'atapi0': '{}'.",
+            disk.sha256
+        ));
+    }
+    let expected_sha = disk.sha256.to_ascii_lowercase();
+    let matches_disk = |path: &Path| -> bool {
+        sha256_regular_file(path)
+            .is_ok_and(|(len, sha)| len == disk.size_bytes && sha == expected_sha)
+    };
+
+    let retained = snapshot_optical_path(mac_dir, &expected_sha)?;
+    if let Ok(meta) = fs::symlink_metadata(&retained) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "Refusing symlink or non-regular retained optical image '{}'.",
+                retained.display()
+            ));
+        }
+        if matches_disk(&retained) {
+            return Ok(Some(retained));
+        }
+    }
+
+    if !disk.path.is_empty() {
+        let original = Path::new(&disk.path);
+        if matches_disk(original) {
+            return Ok(Some(original.to_path_buf()));
+        }
+    }
+
+    if let Some(fb) = fallback_path {
+        if matches_disk(fb) {
+            return Ok(Some(fb.to_path_buf()));
+        }
+    }
+
+    Err(format!(
+        "Cannot restore this session: the CD image required by this snapshot (role 'atapi0', sha256 {}) is missing or changed. Reinsert the matching disc or delete the snapshot.",
+        &expected_sha[..12]
+    ))
+}
+
+/// Garbage-collects unreferenced `<mac_dir>/snapshot-optical/<sha256>.img` files after
+/// snapshot deletion or pruning, while keeping anything referenced by remaining valid
+/// snapshots or `active_optical`.
+pub fn gc_snapshot_optical(snapshots_root: &Path, active_optical: Option<&Path>) {
+    let Some(mac_dir) = snapshots_root.parent() else {
+        return;
+    };
+    let optical_dir = snapshot_optical_dir(mac_dir);
+    let Ok(dir_meta) = fs::symlink_metadata(&optical_dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+    let mut keep_hashes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(entries) = fs::read_dir(snapshots_root) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(id) = file_name.to_str() else {
+                continue;
+            };
+            if validate_snapshot_id(id).is_err() {
+                continue;
+            }
+            let path = entry.path();
+            if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let Ok(manifest) = load_manifest(&path) else {
+                continue;
+            };
+            for disk in &manifest.disks {
+                if disk.role == "atapi0" && is_valid_sha256_hex(&disk.sha256) {
+                    keep_hashes.insert(disk.sha256.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    if let Some(active) = active_optical {
+        if is_snapshot_optical_in(active, &optical_dir) {
+            if let Some(stem) = active
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".img"))
+            {
+                if is_valid_sha256_hex(stem) {
+                    keep_hashes.insert(stem.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    let Ok(entries) = fs::read_dir(&optical_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(fname) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(stem) = fname.strip_suffix(".img") else {
+            continue;
+        };
+        if !is_valid_sha256_hex(stem) {
+            continue;
+        }
+        if !keep_hashes.contains(&stem.to_ascii_lowercase()) {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 /// Validates that a snapshot identifier is a single safe directory component:
@@ -742,11 +1062,19 @@ impl ClassicRestoreTarget<'_> {
     fn validate(&self, disks: &[SnapshotDisk]) -> Result<(), String> {
         use sha2::{Digest, Sha256};
 
-        for disk in disks.iter().filter(|disk| {
-            disk.mounted
-                && !disk.read_only
-                && disk.role.to_ascii_lowercase().starts_with("hle_disk_")
-        }) {
+        for disk in disks
+            .iter()
+            .filter(|disk| disk.role.to_ascii_lowercase().starts_with("hle_disk_"))
+        {
+            if disk.read_only {
+                return Err(format!(
+                    "Cannot restore disk '{}': snapshots with read-only .Disk media cannot be restored.",
+                    disk.role
+                ));
+            }
+            if !disk.mounted {
+                continue;
+            }
             if disk.role != "hle_disk_0" {
                 return Err(format!(
                     "Cannot restore disk '{}'. Only one Work Disk or Library disk can be restored.",
@@ -895,8 +1223,17 @@ fn cleanup_created_overlays(created: &[(String, PathBuf)]) {
 }
 
 /// Atomically hides and removes a snapshot bundle under `snapshots_root`,
-/// refusing path traversal, hidden names, and symlinks.
+/// refusing path traversal, hidden names, and symlinks, and garbage-collects
+/// unreferenced `snapshot-optical/*.img` files.
 pub fn delete_snapshot(snapshots_root: &Path, snapshot_id: &str) -> Result<(), String> {
+    delete_snapshot_preserving_optical(snapshots_root, snapshot_id, None)
+}
+
+pub fn delete_snapshot_preserving_optical(
+    snapshots_root: &Path,
+    snapshot_id: &str,
+    active_optical: Option<&Path>,
+) -> Result<(), String> {
     let target = snapshot_dir_for(snapshots_root, snapshot_id)?;
     let meta = fs::symlink_metadata(&target).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
@@ -927,6 +1264,7 @@ pub fn delete_snapshot(snapshots_root: &Path, snapshot_id: &str) -> Result<(), S
     fs::remove_dir_all(&trash)
         .map_err(|e| format!("Could not remove snapshot '{}': {}", snapshot_id, e))?;
     remove_snapshot_label(snapshots_root, snapshot_id);
+    gc_snapshot_optical(snapshots_root, active_optical);
     Ok(())
 }
 
@@ -1071,6 +1409,14 @@ pub fn verify_manifest_capability_compat(
 /// (or removes all of them when `keep_id` is `None`), leaving explicit named/unnamed
 /// snapshots intact. Returns the number deleted.
 pub fn prune_other_suspended_snapshots(snapshots_root: &Path, keep_id: Option<&str>) -> usize {
+    prune_other_suspended_snapshots_preserving_optical(snapshots_root, keep_id, None)
+}
+
+pub fn prune_other_suspended_snapshots_preserving_optical(
+    snapshots_root: &Path,
+    keep_id: Option<&str>,
+    active_optical: Option<&Path>,
+) -> usize {
     let Ok(all) = list_snapshots(snapshots_root) else {
         return 0;
     };
@@ -1082,7 +1428,7 @@ pub fn prune_other_suspended_snapshots(snapshots_root: &Path, keep_id: Option<&s
         if keep_id.is_some_and(|keep| keep == snap.id) {
             continue;
         }
-        if delete_snapshot(snapshots_root, &snap.id).is_ok() {
+        if delete_snapshot_preserving_optical(snapshots_root, &snap.id, active_optical).is_ok() {
             removed += 1;
         }
     }
@@ -2221,5 +2567,132 @@ mod tests {
                 bad_json["machine_capability"]
             );
         }
+    }
+
+    #[test]
+    fn atapi0_retention_survives_app_update_and_gc_cleans_unreferenced() {
+        use sha2::{Digest, Sha256};
+
+        let tmp = TempDir::new("atapi0-retain");
+        let mac_dir = tmp.path().join("test.sheepvm");
+        let root = snapshots_root(&mac_dir);
+        fs::create_dir_all(&root).unwrap();
+
+        let bundled_cd_v1 = tmp.path().join("app-v1/SheepStation.img");
+        fs::create_dir_all(bundled_cd_v1.parent().unwrap()).unwrap();
+        let bytes_v1 = b"UNIFIED-SHEEPSTATION-CD-V1-BYTES".to_vec();
+        fs::write(&bundled_cd_v1, &bytes_v1).unwrap();
+        let sha_v1 = format!("{:x}", Sha256::digest(&bytes_v1));
+
+        let cd_v2 = tmp.path().join("app-v2/SheepStation.img");
+        fs::create_dir_all(cd_v2.parent().unwrap()).unwrap();
+        let bytes_v2 = b"UNIFIED-SHEEPSTATION-CD-V2-UPDATED".to_vec();
+        fs::write(&cd_v2, &bytes_v2).unwrap();
+        let sha_v2 = format!("{:x}", Sha256::digest(&bytes_v2));
+
+        let atapi_disk = SnapshotDisk {
+            role: "atapi0".to_string(),
+            path: bundled_cd_v1.to_string_lossy().into_owned(),
+            size_bytes: bytes_v1.len() as u64,
+            sha256: sha_v1.clone(),
+            read_only: true,
+            mounted: true,
+        };
+        let m1 = sample_manifest("u1", 1_750_000_000_001, vec![atapi_disk.clone()]);
+        let m2 = sample_manifest("u2", 1_750_000_000_002, vec![atapi_disk.clone()]);
+        write_bundle(&root, "snap-1", &m1);
+        write_bundle(&root, "snap-2", &m2);
+        set_snapshot_label(&root, "snap-1", SUSPENDED_SNAPSHOT_NAME).unwrap();
+
+        let retained_path = retain_snapshot_optical(&mac_dir, &m1).unwrap().unwrap();
+        assert_eq!(retained_path, snapshot_optical_path(&mac_dir, &sha_v1).unwrap());
+        assert_eq!(fs::read(&retained_path).unwrap(), bytes_v1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::symlink_metadata(&retained_path).unwrap();
+            assert!(!meta.file_type().is_symlink());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o444);
+        }
+
+        // Simulate SheepStation app update: v1 bundled CD replaced by v2 with different SHA-256.
+        fs::write(&bundled_cd_v1, &bytes_v2).unwrap();
+        let resolved = resolve_snapshot_atapi0_image(&mac_dir, &m1, Some(&cd_v2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved, retained_path);
+
+        // Pruning snap-1 while keeping snap-2 (or active_optical) keeps sha_v1 retained.
+        assert_eq!(
+            prune_other_suspended_snapshots_preserving_optical(&root, None, Some(&retained_path)),
+            1
+        );
+        assert!(retained_path.is_file());
+
+        // Deleting snap-2 while active_optical is None removes the unreferenced retained file.
+        delete_snapshot(&root, "snap-2").unwrap();
+        assert!(!retained_path.exists());
+
+        // Without retained copy, resolving against updated v2 path fails cleanly pre-launch.
+        let err = resolve_snapshot_atapi0_image(&mac_dir, &m1, Some(&cd_v2)).unwrap_err();
+        assert!(err.contains("atapi0") && err.contains(&sha_v1[..12]), "{err}");
+
+        // Legacy fallback succeeds only when sd.path or fallback matches exact SHA-256.
+        let legacy_cd = tmp.path().join("legacy/cd.img");
+        fs::create_dir_all(legacy_cd.parent().unwrap()).unwrap();
+        fs::write(&legacy_cd, &bytes_v2).unwrap();
+        let m_legacy = sample_manifest(
+            "u-legacy",
+            1_750_000_000_003,
+            vec![SnapshotDisk {
+                role: "atapi0".to_string(),
+                path: legacy_cd.to_string_lossy().into_owned(),
+                size_bytes: bytes_v2.len() as u64,
+                sha256: sha_v2,
+                read_only: true,
+                mounted: true,
+            }],
+        );
+        assert_eq!(
+            resolve_snapshot_atapi0_image(&mac_dir, &m_legacy, None)
+                .unwrap()
+                .unwrap(),
+            legacy_cd
+        );
+    }
+
+    #[test]
+    fn classic_restore_target_rejects_readonly_hle_disk() {
+        let tmp = TempDir::new("classic-ro-refuse");
+        let volumes = tmp.path().join("volumes");
+        fs::create_dir(&volumes).unwrap();
+        let work = volumes.join("work.dsk");
+        fs::write(&work, b"work").unwrap();
+        let overlays = restore_overlays_dir(tmp.path());
+        let root = snapshots_root(tmp.path());
+
+        let disk = SnapshotDisk {
+            role: "hle_disk_0".into(),
+            path: "/tmp/SheepStation.img".into(),
+            size_bytes: 16,
+            sha256: hex64('4'),
+            read_only: true,
+            mounted: true,
+        };
+        let manifest = sample_manifest("classic-ro", 1_750_000_000_000, vec![disk]);
+        let bundle = write_bundle(&root, "snap-ro-hle", &manifest);
+
+        let err = prepare_restore_disk_overlays(
+            &bundle,
+            &overlays,
+            "inst-ro",
+            Some(ClassicRestoreTarget {
+                mac_dir: tmp.path(),
+                launch_disk: Some(&work),
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("hle_disk_0") && err.contains("read-only"), "{err}");
+        assert!(!overlays.exists());
     }
 }

@@ -1822,3 +1822,193 @@ fn an_engine_killed_by_a_signal_before_admission_is_reported_but_a_force_stop_is
         assert!(die(3, false).is_some(), "a stale Force Stop must not hide a later crash");
     });
 }
+
+#[test]
+fn snapshot_atapi0_retention_survives_app_update_and_prune_and_gcs_on_delete() {
+    let tmp = TempDir::new("ss-atapi0-retain-e2e");
+    let library = tmp.path.join("VMs");
+    let vm_id = "retain-atapi0.sheepvm";
+    let vm_dir = library.join(vm_id);
+    fs::create_dir_all(&vm_dir).unwrap();
+    let system = vm_dir.join("system.dsk");
+    fs::write(&system, b"system-disk").unwrap();
+
+    vm::test_with_library_root(&library, || {
+        let services = crate::guest_services::Session::new().unwrap();
+        let session_cd = services.disc(crate::guest_services::Disc::Updates);
+        fs::create_dir_all(session_cd.parent().unwrap()).unwrap();
+        let cd_v1_bytes = b"SHEEPSTATION-UNIFIED-CD-V1";
+        fs::write(&session_cd, cd_v1_bytes).unwrap();
+        let sha_v1 = sha256_hex(cd_v1_bytes);
+
+        let mut profile = make_in_memory_native_profile(
+            vm_id,
+            "Atapi0 Retain",
+            vm::NEWWORLD_BOOT_INSTALLED,
+        );
+        profile.system_disk = Some(system.to_string_lossy().into_owned());
+        profile.runtime_optical_media = Some(session_cd.to_string_lossy().into_owned());
+        write_manifest(&library, std::slice::from_ref(&profile));
+
+        let snap_root = crate::snapshots::snapshots_root(&vm_dir);
+        let snap_id = "snap-susp-1";
+        let bundle_dir = snap_root.join(snap_id);
+        fs::create_dir_all(&bundle_dir).unwrap();
+        let manifest = serde_json::json!({
+            "format_version": 1,
+            "snapshot_uuid": "uuid-atapi0",
+            "created_unix_ms": 1_750_000_000_000u64,
+            "build_id": "test",
+            "profile": "newworld-native-product-v0228",
+            "rom_digest_sha256": "a".repeat(64),
+            "rom_version": "v02.28",
+            "machine_form_factor": "desktop",
+            "pvr": 0x000c_0000u32,
+            "ram_size_bytes": 256u64 * 1024 * 1024,
+            "ram_page_size": 16384u64,
+            "ram_offset": 0u64,
+            "ram_layout": {
+                "ram": { "filename": "ram.bin", "size_bytes": 16384, "payload_bytes": 16384, "sha256": "b".repeat(64) },
+                "emu_lowmem": { "filename": "emu.bin", "size_bytes": 16384, "payload_bytes": 16384, "sha256": "c".repeat(64) },
+                "vram": { "filename": "vram.bin", "size_bytes": 16384, "sha256": "d".repeat(64), "width": 640, "height": 480, "depth": 32, "bytes_per_row": 2560 },
+                "nvram": { "filename": "nvram.bin", "size_bytes": 8192, "payload_bytes": 8192, "sha256": "e".repeat(64) },
+                "state": { "filename": "state.bin", "size_bytes": 4096, "payload_bytes": 4096, "sha256": "f".repeat(64) },
+            },
+            "disks": [{
+                "role": "atapi0",
+                "path": session_cd.to_string_lossy(),
+                "size_bytes": cd_v1_bytes.len() as u64,
+                "sha256": sha_v1,
+                "read_only": true,
+                "mounted": true
+            }],
+            "clock_policy": { "mode": "frozen", "ticks_16a": 1, "mac_time_20c": 2, "tb_raw": 3 },
+            "network": { "mac_address": "52:54:00:12:34:56", "mode": "slirp" },
+            "snapshot_digest": "1".repeat(64),
+        });
+        fs::write(
+            bundle_dir.join(crate::snapshots::MANIFEST_FILENAME),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        crate::snapshots::set_snapshot_label(
+            &snap_root,
+            snap_id,
+            crate::snapshots::SUSPENDED_SNAPSHOT_NAME,
+        )
+        .unwrap();
+
+        let parsed = crate::snapshots::load_manifest(&bundle_dir).unwrap();
+        let retained = crate::snapshots::retain_snapshot_optical(&vm_dir, &parsed)
+            .unwrap()
+            .expect("retained atapi0 path");
+        assert_eq!(
+            retained,
+            crate::snapshots::snapshot_optical_path(&vm_dir, &sha_v1).unwrap()
+        );
+
+        // Simulate VM exit + SheepStation app update: session disc dropped & pruned,
+        // runtime_optical_media cleared (or replaced with new CD SHA-256).
+        drop(services);
+        assert!(!session_cd.exists());
+        let pruned = prune_session_optical_media(vm::get_profile(vm_id).unwrap()).unwrap();
+        assert_eq!(pruned.runtime_optical_media, None);
+        assert!(retained.is_file(), "prune_session_optical_media must never unlink snapshot-optical/");
+
+        let cd_v2 = tmp.path.join("app-v2/SheepStation.img");
+        fs::create_dir_all(cd_v2.parent().unwrap()).unwrap();
+        fs::write(&cd_v2, b"SHEEPSTATION-UNIFIED-CD-V2-DIFFERENT-HASH").unwrap();
+        vm::set_runtime_optical_media(vm_id, Some(cd_v2.to_string_lossy().into_owned())).unwrap();
+
+        // Preflight restore succeeds using retained snapshot-optical/<sha256>.img despite v2 mismatch.
+        crate::commands::snapshots::preflight_restore_vm_snapshot(vm_id, snap_id).unwrap();
+        let resolved = crate::snapshots::resolve_snapshot_atapi0_image(
+            &vm_dir,
+            &parsed,
+            Some(&cd_v2),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resolved, retained);
+
+        // Post-Resume confirmed state updates runtime_optical_media and keeps retained image across
+        // Suspended prune while the resumed VM runs.
+        let resumed = vm::set_runtime_optical_media(
+            vm_id,
+            Some(retained.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            resumed.runtime_optical_media.as_deref(),
+            Some(retained.to_str().unwrap())
+        );
+        assert_eq!(
+            crate::snapshots::prune_other_suspended_snapshots_preserving_optical(
+                &snap_root,
+                None,
+                Some(&retained),
+            ),
+            1
+        );
+        assert!(retained.is_file());
+
+        // Cold-boot / VM-exit prune clears runtime_optical_media WITHOUT unlinking snapshot-optical/,
+        // and explicit GC removes the now-unreferenced file.
+        let after_exit = prune_session_optical_media(resumed).unwrap();
+        assert_eq!(after_exit.runtime_optical_media, None);
+        assert!(retained.is_file());
+        crate::snapshots::gc_snapshot_optical(&snap_root, None);
+        assert!(!retained.exists());
+    });
+}
+
+#[test]
+fn save_snapshot_refuses_transient_disk_in_hle_disk_0() {
+    let tmp = TempDir::new("ss-save-transient-disk");
+    let library = tmp.path.join("VMs");
+    let vm_id = "transient-disk-save.sheepvm";
+    let vm_dir = library.join(vm_id);
+    fs::create_dir_all(&vm_dir).unwrap();
+    let system = vm_dir.join("system.dsk");
+    fs::write(&system, b"system-disk").unwrap();
+
+    let mut profile = make_in_memory_native_profile(
+        vm_id,
+        "Transient Disk Save",
+        vm::NEWWORLD_BOOT_INSTALLED,
+    );
+    profile.system_disk = Some(system.to_string_lossy().into_owned());
+    write_manifest(&library, &[profile]);
+
+    vm::test_with_library_root(&library, || {
+        let state = test_app_state();
+        let lease = vm::lock_storage(vm_id).unwrap();
+        let (vm_guard, _) = RunningVmChildGuard::spawn_sleep(&state, vm_id, lease, 1);
+
+        {
+            let running = state.running.lock().unwrap();
+            let rv = running.get(vm_id).unwrap();
+            rv.set_transient_disk_attached(Some("/tmp/SheepStation.img".to_string()));
+            assert!(rv.has_transient_disk_attached());
+        }
+
+        let err = crate::commands::snapshots::save_vm_snapshot_for_state(
+            vm_id,
+            Some("ShouldFail".to_string()),
+            Some(false),
+            true,
+            &state,
+        )
+        .unwrap_err();
+        assert!(err.contains(".Disk"), "unexpected error: {err}");
+
+        {
+            let running = state.running.lock().unwrap();
+            let rv = running.get(vm_id).unwrap();
+            rv.set_transient_disk_attached(None);
+            assert!(!rv.has_transient_disk_attached());
+        }
+
+        vm_guard.stop_and_reap();
+    });
+}

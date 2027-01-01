@@ -1003,6 +1003,7 @@ pub struct VmInspectorState {
 pub(crate) struct ThumbnailStopSignal {
     pub(crate) stopped: Arc<AtomicBool>,
     pub(crate) wake: Arc<(Mutex<bool>, Condvar)>,
+    pub(crate) transient_disk_attached: Arc<Mutex<Option<String>>>,
 }
 
 impl ThumbnailStopSignal {
@@ -1010,6 +1011,7 @@ impl ThumbnailStopSignal {
         Self {
             stopped: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(false), Condvar::new())),
+            transient_disk_attached: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1099,6 +1101,26 @@ pub struct RunningVm {
     pub(crate) thumbnail_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) printer_watcher: Option<printer::VmWatcherGuard>,
     pub(crate) pending_restore_swap_guard: Option<snapshots::RestoredDiskSwapGuard>,
+}
+
+impl RunningVm {
+    pub(crate) fn set_transient_disk_attached(&self, path: Option<String>) {
+        if let Ok(mut guard) = self.thumbnail_stop.transient_disk_attached.lock() {
+            *guard = path;
+        }
+    }
+
+    pub(crate) fn transient_disk_attached(&self) -> Option<String> {
+        self.thumbnail_stop
+            .transient_disk_attached
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn has_transient_disk_attached(&self) -> bool {
+        self.os93_companion.is_some() || self.transient_disk_attached().is_some()
+    }
 }
 
 impl Drop for RunningVm {
@@ -3123,8 +3145,14 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     software_update::recover_before_start(id, &storage_lock)?;
     package_install::recover_before_start(id, &storage_lock)?;
     // #3757: clear leftovers from interrupted teardown before the ROM can try to boot them.
-    let mut profile =
-        prune_session_optical_media(vm::prune_session_only_volumes_with_lock(id, &storage_lock)?)?;
+    // On snapshot Restore, skip pruning optical media so pre-launch retained `atapi0`
+    // state is resolved from the snapshot manifest rather than cleared here.
+    let pruned_volumes = vm::prune_session_only_volumes_with_lock(id, &storage_lock)?;
+    let mut profile = if restoring {
+        pruned_volumes
+    } else {
+        prune_session_optical_media(pruned_volumes)?
+    };
     // #2681: qualified typed admission replaces the former blanket legacy-only guard. An
     // unbound profile gets exactly that guard (any native namespace still refuses); a Mac
     // created with the native-NVRAM opt-in must present its own canonical device and
@@ -3181,6 +3209,21 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     // Applies to every machine target; the NewWorld validator below repeats it for its
     // other entry points.
     reject_loader_env_vars(&resolved_env_vars)?;
+    let restore_atapi0_optical: Option<String> = if restoring {
+        let bundle_dir = resolved_env_vars
+            .get("NS_RESTORE_SNAPSHOT")
+            .ok_or("Missing NS_RESTORE_SNAPSHOT during restore")?;
+        let manifest = snapshots::load_manifest(Path::new(bundle_dir))?;
+        let fallback = profile
+            .runtime_optical_media
+            .as_deref()
+            .or(profile.installer_media.as_deref())
+            .map(Path::new);
+        snapshots::resolve_snapshot_atapi0_image(&vm::vm_dir_for(id), &manifest, fallback)?
+            .map(|p| p.to_string_lossy().into_owned())
+    } else {
+        None
+    };
     let mut rom_selection = None;
     if profile.machine_target == "newworld" {
         validate_newworld_env_vars(Some(&resolved_env_vars))?;
@@ -3390,10 +3433,12 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 .as_deref()
                 .ok_or("This New World Mac is missing its standalone system disk")?;
             if profile.boots_native_newworld_installer() {
-                let optical = profile
-                    .installer_media
-                    .as_deref()
-                    .ok_or("This New World Mac is missing its installer ISO")?;
+                let optical = if restoring {
+                    restore_atapi0_optical.as_deref()
+                } else {
+                    profile.installer_media.as_deref()
+                }
+                .ok_or("This New World Mac is missing its installer ISO")?;
                 let preflight = run_native_newworld_preflight(
                     Some(optical),
                     Some(system),
@@ -3421,8 +3466,14 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
             } else {
                 // Checking can survive an app quit just after target Finder.
                 // Keep the user's normal CD parked until setup releases the drive.
-                let optical = profile.runtime_optical_media.as_deref()
-                    .filter(|_| profile.os93_setup != Some(vm::Os93Setup::Checking));
+                let optical = if restoring {
+                    restore_atapi0_optical.as_deref()
+                } else {
+                    profile
+                        .runtime_optical_media
+                        .as_deref()
+                        .filter(|_| profile.os93_setup != Some(vm::Os93Setup::Checking))
+                };
                 let user_exchange = profile.exchange_disk.as_deref();
                 if let Some(exchange_path) = user_exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
@@ -3503,7 +3554,12 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 .map_err(|detail| native_preflight_error("NewWorld preflight failed", detail))?;
             if let Some(partition) = profile.active_boot_partition {
                 let mut overlay = preflight.needs_driver_overlay;
-                if let Some(optical) = profile.runtime_optical_media.as_deref() {
+                let persistent_optical = if restoring {
+                    restore_atapi0_optical.as_deref()
+                } else {
+                    profile.runtime_optical_media.as_deref()
+                };
+                if let Some(optical) = persistent_optical {
                     let opt_preflight = run_native_newworld_preflight(
                         Some(optical),
                         None,
@@ -3522,7 +3578,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 build_newworld_persistent_boot_command_with_transport(
                     &emulator,
                     media,
-                    profile.runtime_optical_media.as_deref(),
+                    persistent_optical,
                     partition,
                     &vm_dir,
                     overlay,
@@ -4171,6 +4227,18 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     };
 
     let thumbnail_stop = ThumbnailStopSignal::new();
+    if env_vars
+        .as_ref()
+        .is_some_and(|v| v.get("NS_M18_DISK_CLASSIC_RO").is_some_and(|r| r == "1"))
+    {
+        if let Ok(mut guard) = thumbnail_stop.transient_disk_attached.lock() {
+            *guard = env_vars
+                .as_ref()
+                .and_then(|v| v.get("NS_M18_DISK_CLASSIC_IMAGE"))
+                .cloned()
+                .or_else(|| Some("hle_disk_0".to_string()));
+        }
+    }
     let (event_thread, thumbnail_thread) = if console_transport == vm::ConsoleTransport::Sdl3 {
         if let Some(app_for_sdl3) = app_for_sdl3_launch {
             let ev_thread = spawn_sdl3_event_thread(
@@ -6417,11 +6485,23 @@ pub fn refresh_running_vms_collecting(
     // the staged Guest Services disc. Stopped observers then see an empty optical drive.
     for (id, rv) in &removed {
         native_launcher::remove_launch_receipt(&vm::vm_dir_for(id));
+        let mac_dir = vm::vm_dir_for(id);
+        let pruned_res = vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock)
+            .and_then(prune_session_optical_media);
+        if pruned_res.is_ok() {
+            let active_optical = vm::get_profile(id)
+                .ok()
+                .and_then(|p| p.runtime_optical_media)
+                .map(std::path::PathBuf::from);
+            snapshots::gc_snapshot_optical(
+                &snapshots::snapshots_root(&mac_dir),
+                active_optical.as_deref(),
+            );
+        }
         record_background_manifest_result(
             id,
             "prune session media",
-            vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock)
-                .and_then(prune_session_optical_media),
+            pruned_res,
             inspector,
             None,
         );

@@ -239,16 +239,16 @@ pub(crate) fn parse_snapshot_restore_refusal(line: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn save_vm_snapshot_impl_with_flags(
+pub(crate) fn save_vm_snapshot_for_state(
     id: &str,
     name: Option<String>,
     resync_rtc: Option<bool>,
     keep_quiesced: bool,
     state: &AppState,
-    app: &tauri::AppHandle,
 ) -> Result<snapshots::SnapshotSummary, String> {
     vm::require_plain_vm_id(id)?;
-    let root = snapshots::snapshots_root(&vm::vm_dir_for(id));
+    let mac_dir = vm::vm_dir_for(id);
+    let root = snapshots::snapshots_root(&mac_dir);
     let trimmed_name = name
         .as_deref()
         .map(str::trim)
@@ -266,14 +266,21 @@ pub(crate) fn save_vm_snapshot_impl_with_flags(
         clock_policy_mode |= 2i32;
     }
 
-    // Check the exact process lending the socket. External Linux workers
-    // and the UnClassic volume cannot be captured or restored with the Mac's RAM.
+    // Check the exact process lending the socket. External Linux workers,
+    // UnClassic, 9.3 setup, and transient .Disk companions cannot be captured
+    // or restored with the Mac's RAM.
     let reply = match with_checked_rpc(state, id, |rv| {
         // Check the profile while this exact session still owns the disk, before
         // asking the guest to quiesce for Save, Suspend or the in-app MCP.
         vm::require_os93_snapshot_save(&vm::get_profile(id)?)?;
         if rv._companion.is_some() {
             return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
+        }
+        if rv.os93_companion.is_some() {
+            return Err("Finish 9.3 setup before saving or suspending a session.".into());
+        }
+        if rv.has_transient_disk_attached() {
+            return Err("Eject or detach the temporary disc attached via the .Disk driver before saving or suspending a session.".into());
         }
         if rv.env_vars.as_ref().and_then(|vars| vars.get(HOSTED_OPENGL_ENV)).is_some_and(|value| value == "1") {
             return Err("Shut down this Mac and turn off Hosted OpenGL before saving or suspending a session.".into());
@@ -290,19 +297,47 @@ pub(crate) fn save_vm_snapshot_impl_with_flags(
         None => return Err("That Mac is not running".to_string()),
     };
 
-    if let Some(ref label) = trimmed_name {
-        snapshots::set_snapshot_label(&root, &snapshot_id, label)?;
-    }
-
-    let summary = match snapshots::load_snapshot_summary(&root, &snapshot_id) {
-        Ok(summary) => summary,
-        Err(_) => {
-            // If the engine published to reply.path explicitly, try loading its manifest directly.
-            let reply_path = Path::new(&reply.path);
-            let manifest = snapshots::load_manifest(reply_path)?;
-            snapshots::summary_from_manifest(&snapshot_id, reply_path, &manifest, trimmed_name)
+    let bundle_dir = if output_dir.join(snapshots::MANIFEST_FILENAME).is_file() {
+        output_dir.clone()
+    } else {
+        PathBuf::from(&reply.path)
+    };
+    let manifest = match snapshots::load_manifest(&bundle_dir) {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = snapshots::delete_snapshot(&root, &snapshot_id);
+            return Err(e);
         }
     };
+    if let Err(e) = snapshots::retain_snapshot_optical(&mac_dir, &manifest) {
+        let _ = snapshots::delete_snapshot(&root, &snapshot_id);
+        return Err(e);
+    }
+
+    if let Some(ref label) = trimmed_name {
+        if let Err(e) = snapshots::set_snapshot_label(&root, &snapshot_id, label) {
+            let _ = snapshots::delete_snapshot(&root, &snapshot_id);
+            return Err(e);
+        }
+    }
+
+    Ok(snapshots::summary_from_manifest(
+        &snapshot_id,
+        &bundle_dir,
+        &manifest,
+        trimmed_name,
+    ))
+}
+
+pub(crate) fn save_vm_snapshot_impl_with_flags(
+    id: &str,
+    name: Option<String>,
+    resync_rtc: Option<bool>,
+    keep_quiesced: bool,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let summary = save_vm_snapshot_for_state(id, name, resync_rtc, keep_quiesced, state)?;
     emit_vm_snapshots_changed(app, id);
     Ok(summary)
 }
@@ -599,6 +634,13 @@ pub(crate) fn preflight_restore_vm_snapshot(
     snapshots::verify_manifest_graphics_compat(&manifest, active_adapter)?;
     snapshots::verify_manifest_capability_compat(&manifest, machine_capability::effective(&profile))?;
     verify_snapshot_installer_topology(&profile, &manifest.disks)?;
+    let fallback_optical = profile
+        .runtime_optical_media
+        .as_deref()
+        .or(profile.installer_media.as_deref())
+        .map(Path::new);
+    let _resolved_atapi0 =
+        snapshots::resolve_snapshot_atapi0_image(&mac_dir, &manifest, fallback_optical)?;
     let summary = snapshots::load_snapshot_summary(&root, snapshot_id)?;
     Ok((profile, mac_dir, root, bundle_dir, summary))
 }
@@ -664,6 +706,14 @@ pub(crate) fn restore_vm_snapshot_impl(
 ) -> Result<(), String> {
     let (profile, mac_dir, root, bundle_dir, summary) =
         preflight_restore_vm_snapshot(id, snapshot_id)?;
+    let manifest = snapshots::load_manifest(&bundle_dir)?;
+    let fallback_optical = profile
+        .runtime_optical_media
+        .as_deref()
+        .or(profile.installer_media.as_deref())
+        .map(Path::new);
+    let resolved_atapi0 =
+        snapshots::resolve_snapshot_atapi0_image(&mac_dir, &manifest, fallback_optical)?;
     let is_suspended = snapshots::is_suspended_snapshot(&summary);
     let restore_env = build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override)?;
 
@@ -786,6 +836,16 @@ pub(crate) fn restore_vm_snapshot_impl(
                         if let Some(guard) = vm.pending_restore_swap_guard.take() {
                             guard.commit();
                         }
+                        drop(running);
+                        if !profile.boots_native_newworld_installer() {
+                            let optical_str = resolved_atapi0
+                                .as_ref()
+                                .map(|p| p.to_string_lossy().into_owned());
+                            if profile.runtime_optical_media != optical_str {
+                                vm::set_runtime_optical_media(id, optical_str)?;
+                            }
+                            let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+                        }
                         outcome = Some(Ok(()));
                     }
                 }
@@ -803,7 +863,11 @@ pub(crate) fn restore_vm_snapshot_impl(
             }
             if let Some(res) = outcome {
                 if res.is_ok() && is_suspended {
-                    snapshots::prune_other_suspended_snapshots(&root, None);
+                    snapshots::prune_other_suspended_snapshots_preserving_optical(
+                        &root,
+                        None,
+                        resolved_atapi0.as_deref(),
+                    );
                 }
                 return res;
             }
@@ -850,6 +914,25 @@ pub async fn restore_vm_snapshot(
     result.map_err(crate::error::CommandError::from)
 }
 
+pub(crate) fn delete_vm_snapshot_for_state(
+    id: &str,
+    snapshot_id: &str,
+    state: &AppState,
+) -> Result<(), String> {
+    let _op = SnapshotOpGuard::acquire(state, id)?;
+    let profile = vm::get_profile(id)?;
+    let is_running = state
+        .running
+        .lock()
+        .map_err(|e| e.to_string())?
+        .contains_key(id);
+    let active_optical = is_running
+        .then(|| profile.runtime_optical_media.as_deref().map(Path::new))
+        .flatten();
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(id));
+    snapshots::delete_snapshot_preserving_optical(&root, snapshot_id, active_optical)
+}
+
 #[tauri::command]
 pub async fn delete_vm_snapshot(
     id: String,
@@ -861,10 +944,7 @@ pub async fn delete_vm_snapshot(
         let _ = &state;
         let app_emit = app.clone();
         run_blocking_state(app, "Delete snapshot", move |s| {
-            let _op = SnapshotOpGuard::acquire(s, &id)?;
-            let _profile = vm::get_profile(&id)?;
-            let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
-            snapshots::delete_snapshot(&root, &snapshot_id)?;
+            delete_vm_snapshot_for_state(&id, &snapshot_id, s)?;
             emit_vm_snapshots_changed(&app_emit, &id);
             Ok(())
         })

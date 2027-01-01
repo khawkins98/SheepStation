@@ -405,11 +405,16 @@ pub(crate) fn is_guest_tools_disc(path: &Path) -> bool {
 // role. Forget only that exact reference. The live optical setter requires an
 // installed Mac, and setup may already own the drive with a different CD.
 pub(crate) fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::VmProfile, String> {
+    let snapshot_optical = snapshots::snapshot_optical_dir(&vm::vm_dir_for(&profile.id));
     if profile
         .runtime_optical_media
         .as_deref()
         .map(Path::new)
-        .is_some_and(|path| is_guest_tools_disc(path) || guest_services::is_session_disc(path))
+        .is_some_and(|path| {
+            is_guest_tools_disc(path)
+                || guest_services::is_session_disc(path)
+                || snapshots::is_snapshot_optical_in(path, &snapshot_optical)
+        })
     {
         vm::update_metadata(&profile.id, |current| {
             if current.runtime_optical_media == profile.runtime_optical_media {

@@ -334,6 +334,11 @@ static bool CheckClassicDiskForSave(const DiskVolumeState &st, const char *role,
 		    "'. Detach extra disks and restart with only the Work Disk attached.";
 		return false;
 	}
+	if (st.read_only) {
+		*error = std::string("Cannot save or suspend while a temporary read-only disc ('") + role +
+		    "') is attached via the .Disk driver. Eject/detach it first.";
+		return false;
+	}
 	if (st.host_media_present && !st.disk_in_place) {
 		*error = std::string("cannot confirm guest media for disk '") + role + "' (Work Disk)";
 		return false;
@@ -1272,6 +1277,10 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	if (MachineExperimentalTauEnabled())
 		return fail("Experimental PowerPC 7400 TAU is enabled. Turn it off before saving a session.");
 #endif
+	if (const char *os93_startup = getenv("NS_OS93_STARTUP")) {
+		if (os93_startup[0] != '\0')
+			return fail("Finish 9.3 setup before saving or suspending a session.");
+	}
 	const bool resync_rtc = (clock_policy_mode & 1) != 0;
 	const bool keep_quiesced = (clock_policy_mode & 2) != 0;
 	if (!MachineProfileIsNewWorld())
