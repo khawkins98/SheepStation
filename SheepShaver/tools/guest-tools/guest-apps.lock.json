@@ -1,7 +1,7 @@
 {
   "schema": "sheepstation-guest-apps-lock/1",
   "version": 3,
-  "content_sha256": "f601a82e6c9cab0cd5a8d90a041f4fc1b89d0278d8e08cf05768d7481ecc6a55",
+  "content_sha256": "cd131d596e8a9e38f8f9a8000a833228fb26577ce0ce23459fab190c273c797f",
   "shared_headers": {
     "version": 3,
     "files": {
@@ -11,5 +11,5 @@
     }
   },
   "repository": "https://github.com/khawkins98/SheepStation-Apps",
-  "commit": "30be5bad2756843a5f6fef3a538b002e0e898df2"
+  "commit": "28b2c0f7859bbf61ebdd3d3bf3544fbb5f288eaa"
 }
