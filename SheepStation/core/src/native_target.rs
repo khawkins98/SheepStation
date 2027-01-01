@@ -95,8 +95,11 @@ pub fn is_nvram_bootpath_to_installer_target_disk(line: &str) -> bool {
 
 /// Two-disc setup keeps the hard disk on unit 0, even on first boot.
 /// A cold redirect cannot confirm that the guest restarted into the target.
-pub fn is_os93_target_restart(line: &str, restarted: bool, partition: usize) -> bool {
-    restarted && nvram_ata_partition(line, "0:") == Some(partition)
+pub fn os93_restart_partition(line: &str, restarted: bool) -> Option<usize> {
+    if !restarted {
+        return None;
+    }
+    nvram_ata_partition(line, "0:")
 }
 
 fn nvram_ata_partition(line: &str, unit: &str) -> Option<usize> {
@@ -208,11 +211,10 @@ mod tests {
     fn os93_requires_a_restart_to_the_exact_hard_disk_partition() {
         for p in [6, 8] {
             let line = format!("[OF-BOOTDEV] /chosen bootpath from NVRAM common boot-device='@0:{p}' -> '/pci/mac-io/ata-3/ata-disk@0:{p}'");
-            assert!(is_os93_target_restart(&line, true, p));
-            assert!(!is_os93_target_restart(&line, false, p));
-            assert!(!is_os93_target_restart(&line, true, p + 1));
-            assert!(!is_os93_target_restart(&line.replace("@0:", "@1:"), true, p));
-            assert!(!is_os93_target_restart(&line.replace("ata-disk", "atapi-disk"), true, p));
+            assert_eq!(os93_restart_partition(&line, true), Some(p));
+            assert_eq!(os93_restart_partition(&line, false), None);
+            assert_eq!(os93_restart_partition(&line.replace("@0:", "@1:"), true), None);
+            assert_eq!(os93_restart_partition(&line.replace("ata-disk", "atapi-disk"), true), None);
             assert!(!is_nvram_bootpath_to_installer_target_disk(&line));
         }
     }

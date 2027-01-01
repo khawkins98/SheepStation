@@ -14,7 +14,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{atomic::{AtomicU64, Ordering}, Arc, OnceLock},
 };
 use tauri::{Emitter, Manager};
 
@@ -80,13 +80,36 @@ pub async fn begin_os93_setup(
     Ok(result)
 }
 
+// A fresh disk can be initialized by Drive Setup during this very session.
+// In that case bind the first ATA0 Startup Disk redirect on Restart, then
+// check it against the stopped disk before any host receipt is published.
+fn target_partition(profile: &VmProfile) -> Result<OnceLock<usize>, String> {
+    let path = profile.system_disk.as_deref().ok_or("Missing 9.3 setup disk.")?;
+    let partition = OnceLock::new();
+    if profile.system_disk_format.as_deref() == Some(vm::SYSTEM_DISK_BLANK)
+        && profile.system_disk_import.is_none()
+    {
+        let mut header = [0u8; 1024];
+        fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .map_err(|e| format!("Cannot read the 9.3 setup disk. {e}"))?;
+        if header == [0; 1024] {
+            return Ok(partition);
+        }
+    }
+    let index = crate::media_ops::inspect_media(std::path::Path::new(path))?
+        .partition_index
+        .ok_or("The 9.3 setup disk needs an Apple Partition Map.")?;
+    Ok(OnceLock::from(index))
+}
+
 /// The app may be replaced during a live install. Stage a private, bounded
 /// copy and verify that exact image against the original pin before exposing
 /// its path to the engine. Keep it out of the user's volume list and backups.
 pub(crate) struct Companion {
     bundle: LoadedUpgradeDiscBundle,
     pub(crate) cd_partition: usize,
-    pub(crate) target_partition: usize,
+    pub(crate) target_partition: Arc<OnceLock<usize>>,
 }
 
 impl Drop for Companion {
@@ -106,7 +129,7 @@ impl Companion {
     fn stage(
         mut source: LoadedUpgradeDiscBundle,
         cd_partition: usize,
-        target_partition: usize,
+        target_partition: OnceLock<usize>,
     ) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -124,7 +147,7 @@ impl Companion {
         let staged = Self {
             bundle: source,
             cd_partition,
-            target_partition,
+            target_partition: Arc::new(target_partition),
         };
         let b = &staged.bundle;
         let write = |path: PathBuf, data: &[u8]| {
@@ -204,13 +227,7 @@ pub(crate) fn launch(
             .as_deref()
             .ok_or("Choose the Mac OS 9.2.2 CD again.")?,
     )?;
-    // Record the partition before the guest owns the disk. A matching
-    // restart must select this partition, even if the CD has the same index.
-    let target = profile.system_disk.as_deref().ok_or("Missing 9.3 setup disk.")?;
-    let target_partition = crate::media_ops::inspect_media(std::path::Path::new(target))?
-        .partition_index
-        .ok_or("The 9.3 setup disk needs an Apple Partition Map.")?;
-    let disc = Companion::stage(bundle()?, cd_partition, target_partition)?;
+    let disc = Companion::stage(bundle()?, cd_partition, target_partition(profile)?)?;
     env.insert(STARTUP.into(), "installer".into());
     env.insert("NS_M18_DISK_CLASSIC".into(), "1".into());
     env.insert(
@@ -287,7 +304,13 @@ pub(crate) fn finish(
     let result = (|| {
         let fallback;
         let loaded = match disc {
-            Some(disc) => &disc.bundle,
+            Some(disc) => {
+                let stopped = target_partition(&profile)?;
+                if stopped.get().is_none() || stopped.get() != disc.target_partition.get() {
+                    return Err("The startup partition differs from the 9.3 installation disk.".into());
+                }
+                &disc.bundle
+            }
             None => {
                 fallback = bundle()?;
                 &fallback
@@ -308,6 +331,25 @@ pub(crate) fn finish(
 mod tests {
     use super::*;
     use vm::test_fixtures::{installed_native_profile, with_temp_dir};
+
+    #[test]
+    fn only_a_fresh_uninitialized_disk_can_defer_its_partition_to_drive_setup() {
+        with_temp_dir(|dir| {
+            let path = dir.join("blank.dsk");
+            fs::write(&path, [0; 4096]).unwrap();
+            let mut profile = installed_native_profile();
+            profile.system_disk = Some(path.to_str().unwrap().into());
+            profile.system_disk_format = None;
+            assert!(target_partition(&profile).is_err());
+            profile.system_disk_format = Some(vm::SYSTEM_DISK_BLANK.into());
+            let expected = target_partition(&profile).unwrap();
+            assert!(expected.get().is_none());
+            assert_eq!(*expected.get_or_init(|| 8), 8);
+            assert_ne!(*expected.get_or_init(|| 6), 6);
+            fs::write(&path, [1; 4096]).unwrap();
+            assert!(target_partition(&profile).is_err());
+        });
+    }
 
     #[test]
     fn stale_setup_choices_never_activate_faithful_or_an_unrequested_install() {

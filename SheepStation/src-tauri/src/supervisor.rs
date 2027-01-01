@@ -3763,7 +3763,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let launch_queue_for_reader = Arc::clone(&launch_queue);
     let shutdown_watch = Arc::new(Mutex::new(shutdown_watch::ShutdownWatch::default()));
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
-    let os93_partition = os93_companion.as_ref().map(|d| d.target_partition);
+    let os93_partition = os93_companion.as_ref().map(|d| Arc::clone(&d.target_partition));
     let has_os93_disc = os93_partition.is_some();
     let stage_guest_tools_at_launch = profile.stage_guest_tools_on_next_boot && !has_os93_disc;
     let staged_gt_attempted_run = Arc::new(AtomicU64::new(0));
@@ -3940,8 +3940,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             }
                         }
                     } else if installer_native_target_watch && !native_target_committed {
-                        let matched = match os93_partition {
-                            Some(p) => native_target::is_os93_target_restart(&line, installer_restarted, p),
+                        let matched = match &os93_partition {
+                            Some(expected) => native_target::os93_restart_partition(&line, installer_restarted)
+                                .is_some_and(|p| *expected.get_or_init(|| p) == p),
                             None => native_target::is_nvram_bootpath_to_installer_target_disk(&line),
                         };
                         if matched {

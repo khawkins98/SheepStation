@@ -146,6 +146,7 @@ export interface UnclassicInstallation {
 export type ConsoleTransport = "sdl3";
 
 export type Os93Setup = "pending" | "checking" | "incomplete";
+export type UnverifiedOs93Setup = "retry" | "deferred";
 
 export interface VmProfile {
   id: string;
@@ -350,7 +351,7 @@ export interface DiskBackup {
   installedPartition?: number | null;
   activeBootPartition?: number | null;
   newworldBootRole?: string | null;
-  os93Unverified?: "retry" | "deferred" | null;
+  os93Unverified?: UnverifiedOs93Setup | null;
   hostedOpengl?: boolean;
 }
 
