@@ -1349,7 +1349,7 @@ fn fixture_library_dir() -> Result<PathBuf, &'static str> {
         .as_ref()
         .filter(|dir| dir.owner == std::thread::current().id())
         .map(|dir| dir.root.clone())
-        .ok_or("VM fixture writes require this test's own isolated library")
+        .ok_or("Test fixture writes require this test's own isolated library")
 }
 #[cfg(any(test, feature = "test-support"))]
 static TEST_MANIFEST_SAVE_ERROR: Mutex<bool> = Mutex::new(false);
