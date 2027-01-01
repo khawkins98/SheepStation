@@ -831,7 +831,7 @@ explicit consent.
   type and creator. `agent_get_script_dictionary` decodes an application's static AppleScript dictionary (`aete` and `scsz` resources) from its resource fork without launching the app, noting when dynamic terminology (`0x8000`) is declared. Both need **SheepStation Agent** from Guest Tools 17 and never change anything; they
   refuse the `Unix` disk, file servers and disks that are not HFS or HFS Plus.
 - **Running AppleScript:** `agent_run_script` compiles and runs AppleScript inside **SheepStation
-  Agent** (10 s default / 30 s max timeout, 16 KB source / 32 KB result limits). It is refused while a
+  Agent** from Guest Tools 18 or later (10 s default / 30 s max timeout, 16 KB source / 32 KB result limits). It is refused while a
   writable Shared Folder is mounted, pauses or stops cleanly on **Stop Control** or user input, and
   returns error `-619` cleanly if a script accesses `the clipboard` in the background agent.
 - **Moving files:** MCP has no dedicated file-write tool (though AppleScript can write small files

@@ -3,11 +3,11 @@
 > **Decisions 1 to 5 approved on 2026-12-30; Decisions 6 to 8 updated on 2026-12-31 after the
 > 300-script in-process soak and architecture review.** Stages 1 and 2 (messages and cancel, then
 > reading) shipped in #389. Stage 3 (`agent_run_script` / `run_script`, in-process in the resident
-> agent) is implemented in #353; dictionaries move to a separate pure-Rust follow-up PR, and
-> Stage 4 (creating files) is dropped. See [Decisions](#decisions).
+> agent) shipped in #421, pure-Rust script dictionaries (`agent_get_script_dictionary`) shipped in
+> #422, and Stage 4 (creating files) was dropped per Decision 8. See [Decisions](#decisions).
 
 An AI client could see and drive Mac OS 9 but not read a file in it or run a script. This adds both
-through the one Guest Agent channel, with three new permissions and three new MCP tools.
+through the one Guest Agent channel, with two new permissions and three new MCP tools.
 
 ## What the code did before
 
@@ -70,9 +70,9 @@ Built in Stage 1. The exact calls are in
 |---|---|---|---|
 | `read_files` | Read files in Mac OS 9 | List folders, read files and script dictionaries | Deny, Allow This Session |
 | `run_scripts` | Run AppleScript in Mac OS 9 | Run any script. The prompt says it can change or delete files, control apps and use the network | Deny, Allow This Session |
-| `create_files` | Create files in Mac OS 9 | Create new files | Deny, Allow This Session |
+| `create_files` | Create files in Mac OS 9 | **Dropped** (Decision 8; no permission or tool shipped) | N/A |
 
-- **Separate from `agent_verbs`.** An existing Always Allow gains nothing. All three show the control
+- **Separate from `agent_verbs`.** An existing Always Allow gains nothing. Both show the control
   indicator and stop for Pause, Stop Control and the user's own input, like `agent_verbs`.
 - **No Always Allow at first.** The app must also refuse it if a caller asks for it, not only hide the
   button.
@@ -85,21 +85,26 @@ Built in Stage 1. The exact calls are in
 
 ## MCP tools
 
-Three tools, one per permission. All replies are marked as untrusted guest content.
+Three tools across two permissions. All replies are marked as untrusted guest content.
 
-**`agent_read`** (`read_files`, Stage 2; dictionaries in a separate follow-up PR)
+**`agent_read`** (`read_files`, Stage 2, #389)
 
 - Takes `vm_id`, `path`, `fork?` (`data` or `resource`), `offset?`, `limit?`, `encoding?` (`base64`, to get
   text as exact bytes). Any other argument is refused.
 - A folder returns `entries`: name, kind, type, creator, both fork sizes, modified date.
 - A file returns `text` or, if it is not plain text, `data_base64`, with type, creator and fork sizes.
-- Script dictionaries (`aete`) are deferred to a separate follow-up PR decoded purely in Rust on top of
-  `agent_read` `fork: "resource"` (zero Guest Agent C code; live 9.2.2 checks confirmed `aete` resources are
-  uncompressed).
 - Every reply has `total`, `next_offset`, `eof` and `modified`. If `modified` changes between pages, the
   client must start again.
 
-**`agent_run_script`** (`run_scripts`, Stage 3)
+**`agent_get_script_dictionary`** (`read_files`, #422)
+
+- Takes `vm_id`, `path`.
+- Reads the target's resource fork via `agent_read` (`fork: "resource"`) and decodes static `aete` and
+  `scsz` resources purely in Rust without launching the app (zero Guest Agent C changes).
+- Flags dynamic terminology (`scsz` `0x8000`) when declared, noting that the static copy may be
+  incomplete.
+
+**`agent_run_script`** (`run_scripts`, Stage 3, #421)
 
 - Takes `vm_id`, `script`, `timeout_ms?`.
 - Returns `result`, or an error with `stage` (`compile`, `run` or `display`), `error_number`, `message`,
@@ -124,8 +129,9 @@ Updated after Stage 3 measurements and review:
 
 The agent hands AppleScript two callbacks. One runs regularly during the script: it gives time to other
 apps, calls `check` and ends the script at the deadline. The other handles each Apple event the script
-sends and shortens its wait to the time left. Scripts may not show dialogs of their own. The idea is from
-Sprout's `script.c`; the code would be ours.
+sends, refusing `run script` (`'syso'/'dsct'`) for every target and self-sourced `quit` events; clamping
+outgoing Apple Event `timeOutInTicks` to the remaining deadline is tracked in #425. Scripts may not show
+dialogs of their own. The idea is from Sprout's `script.c`; the code is ours.
 
 **What this cannot stop:**
 
@@ -362,8 +368,8 @@ Updated on 2026-12-31 after the soak spike and review:
 7. **Run scripts inside the resident agent (2 MB preferred=min, 256 KB stack), no helper app.** Validated by
    the 300-script in-process soak above.
 8. **Stage 4 (`agent_create_file`) is dropped.** Scripts can already create small files when needed, and
-   `create_files` has the same risk profile as `run_scripts`. Script dictionaries (`aete`) move to a separate,
-   later PR decoded purely in Rust via `agent_read` `fork: "resource"`.
+   `create_files` has the same risk profile as `run_scripts`. Script dictionaries (`aete`) shipped in #422,
+   decoded purely in Rust via `agent_read` `fork: "resource"`.
 
 ## Edits after approval
 
