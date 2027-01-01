@@ -71,6 +71,32 @@ unavailable, the same Mac then cold-booted twice, first with an empty drive and 
 with the Apple CD inserted. Both reached hard-disk Finder, retained the receipts and
 shut down cleanly.
 
+Separate packaged WebView checks used a simulated picker with the real Apple CD image.
+New Mac created a stopped Enhanced Mac with setup pending and a single **Continue Setup**
+action. The Faithful control had no setup state. The Library check cancelled the CD picker
+and named-disk confirmation before writes, then checked an installed badge on a synthetic
+disk.
+
+A local WebDriver run followed **Create** and **Continue Setup** into a real guest on
+SheepStation Display. It used the UI-test app's SDL3 input, guest window observations and
+an isolated 4 GiB disk. Apple's installer returned to Finder on Quit. The 9.3 installer
+then restarted the same Mac into hard-disk Finder. The app moved to `checking` and
+detached the companion automatically. The engine recorded removal of the exact staged,
+read-only image on drive 1 after the second Finder. The test sent no detach request.
+Finder ejected the Apple CD and launched SheepBatchImage. After normal shutdown the
+Library displayed OS 9.3 Beta 1, all six files and both receipts matched, and the staged
+image was gone.
+
+The first WebView run through shutdown lacked a CD-phase guest error sample.
+The repeat with `NS_UI_AUTH=1` recorded clean guest error readings in both boots.
+With the desktop locked, a file-only wait expired after 135 seconds in `checking`.
+When WebDriver next read the Library, it showed the installed badge. A separate
+stopped-disk check then confirmed the six files and both receipts. The Library's
+running-status poll collects the child exit that triggers verification. The final
+WebDriver run watched the Library during shutdown in parallel with the file checks.
+It passed from New Mac through the installed badge, including both boot health checks,
+one guest Restart, one guest power-down and the installer patch check.
+
 **Open reliability question.** A separate standalone Rage 128 run finished the Apple
 copy and quit, but failed the installer patch check with `status=page-cut` and 15 of 17
 words matched. The successful app run reported `status=applied`. Neither result establishes
@@ -78,8 +104,8 @@ a display-specific cause. The first Standard Display run also exposed a test rac
 quitting SheepBatchImage. Finder briefly kept a hidden record for the window it had just
 closed. The rerun passed with a bounded wait that still requires the desktop alone.
 
-**UNMEASURED** in these runs are the graphical wizard, automatic companion detach in
-the graphical app, and a live power interruption during a file copy. The forced stop
+**UNMEASURED** in these runs are visible Console presentation on the locked desktop
+and a live power interruption during a file copy. The forced stop
 above occurred after the installer had published the files. The following sections
 describe the historical #424 trial.
 

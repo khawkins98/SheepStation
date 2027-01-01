@@ -136,7 +136,9 @@ export async function validateNewWorldMedia(path: string): Promise<void> {
         store.requestRender();
       })
       .catch(() => {
-        if (store.wizardState.diskPath === path) store.wizardState.preformatReady = false;
+        if (store.wizardState.diskPath !== path) return;
+        store.wizardState.preformatReady = false;
+        store.requestRender();
       });
   } catch (err) {
     if (

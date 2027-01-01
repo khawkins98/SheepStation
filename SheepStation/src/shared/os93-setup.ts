@@ -13,12 +13,27 @@ export function usesOs93SetupCd(vm: Pick<VmProfile, "os93_setup" | "newworld_boo
   return Boolean(vm?.os93_setup && (vm.newworld_boot_role === "installer" || vm.os93_setup === "checking"));
 }
 
-export const OS93_STEPS = `<ol class="os93-setup-steps">
-  <li><strong>Start from the universal Mac OS 9.2.2 CD.</strong> The read-only SheepStation 9.3 companion appears alongside it.</li>
-  <li><strong>New disk:</strong> run Mac OS Install, then choose Quit. <strong>Existing 9.2.2 disk:</strong> skip Apple's installer.</li>
-  <li>Open <strong>Install SheepStation OS 9.3</strong> on the companion. Confirm the hard disk and options, then choose <strong>Install</strong> and <strong>Restart</strong>.</li>
-  <li>After the hard-disk desktop is confirmed, SheepStation automatically detaches the 9.3 companion. Eject the Apple CD in Finder. Apple's Setup Assistant may still appear on a new Mac.</li>
-</ol>`;
+/** A normal launch of this Mac has no companion. Only Retry with CD stages it again. */
+export function needsOs93RetryCd(vm: Pick<VmProfile, "os93_setup" | "newworld_boot_role">): boolean {
+  return vm.os93_setup === "incomplete" && !usesOs93SetupCd(vm);
+}
+
+// The wizard knows whether the disk is new. After a restart a pending Mac
+// may already have 9.2.2, so the Library must allow for either case.
+export function os93Steps(mode: "create" | "existing" | "none" = "none"): string {
+  const first = mode === "existing"
+    ? "Start from the universal Mac OS 9.2.2 CD and skip Apple's installer."
+    : mode === "create"
+      ? "Run Mac OS Install from the universal Mac OS 9.2.2 CD. When it finishes, choose <strong>Quit</strong>."
+      : "Start from the universal Mac OS 9.2.2 CD. On a new disk, run Mac OS Install and choose <strong>Quit</strong>. If 9.2.2 is already installed, skip Apple's installer.";
+  return `<ol class="os93-setup-steps">
+    <li>${first}</li>
+    <li>On the read-only companion, open <strong>Install SheepStation OS 9.3</strong>. Confirm the hard disk and options, then choose <strong>Install</strong> and <strong>Restart</strong>.</li>
+    <li>At the hard-disk desktop, SheepStation automatically detaches the companion. Eject the Apple CD in Finder.${mode === "existing" ? "" : " Setup Assistant may appear on a new Mac."}</li>
+  </ol>`;
+}
+
+export const OS93_STEPS = os93Steps();
 
 export function canBeginOs93(vm: VmProfile, status?: UpgradeDiscStatus): boolean {
   return vm.machine_target === "newworld"

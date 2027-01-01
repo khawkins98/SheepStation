@@ -952,6 +952,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.wizardStep = 2;
     store.wizardState.machineTarget = "newworld";
     store.wizardState.machineCapability = "enhanced";
+    store.wizardState.osTarget = "macos922";
     store.wizardState.targetDiskMode = "create";
     const createHtml = renderWizardStep();
     expect(createHtml).toContain("data-os93-installer-note");
@@ -971,12 +972,44 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     const faithfulHtml = renderWizardStep();
     expect(faithfulHtml).not.toContain("data-os93-installer-note");
   });
+  it("keeps new-disk and imported-disk advice separate while the format check settles", () => {
+    store.wizardStep = 2;
+    Object.assign(store.wizardState, {
+      machineTarget: "newworld", machineCapability: "enhanced", osTarget: "macos922",
+      targetDiskMode: "create", mediaReady: true, preformatReady: null, diskPath: "/media/Apple.iso",
+    });
+    const media = renderWizardStep();
+    expect(media).toContain("Checking disk format");
+    expect(media).not.toContain("initialize it with Drive Setup");
+    store.wizardState.preformatReady = false;
+    expect(renderWizardStep()).toContain("initialize it with Drive Setup");
+    store.wizardState.preformatReady = null;
+    store.wizardStep = 3;
+    const waiting = renderWizardStep();
+    expect(waiting).toContain("checking disk format");
+    expect(waiting).not.toContain("Initialize this new disk");
+    expect(waiting).toContain("Quit");
+    expect(waiting).not.toContain("skip Apple's installer");
+    store.wizardState.preformatReady = false;
+    expect(renderWizardStep()).toContain("Initialize this new disk");
+    store.wizardState.preformatReady = true;
+    expect(renderWizardStep()).toContain("ready to install");
+    Object.assign(store.wizardState, { targetDiskMode: "existing", targetDiskPath: "/a.dsk", cdPath: "/media/Apple.iso" });
+    const copied = renderWizardStep();
+    expect(copied).toContain("skip Apple's installer");
+    expect(copied).not.toContain("choose <strong>Quit");
+    expect(copied).toContain("Installer CD: Apple.iso");
+  });
+
   it("resumes installer setup with normal launch and retries incomplete installed disks with a CD", () => {
     store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ eligible: false }));
     const vm = store.vms.find((vm) => vm.id === "mac-922")!;
     vm.os93_setup = "pending";
     vm.newworld_boot_role = "installer";
-    expect(renderDetailPane()).toContain("Continue Setup");
+    const pending = renderDetailPane();
+    expect(pending.match(/data-action="launch"/g)).toHaveLength(1);
+    expect(pending).toContain("Continue Setup");
+    expect(pending).not.toContain(">Start Up</button>");
     expect(renderDetailPane()).toContain("both discs are reattached");
     vm.os93_setup = "checking";
     expect(renderDetailPane()).toContain("Shut down normally to verify");
@@ -985,6 +1018,15 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(renderDetailPane()).toContain("Retry with CD");
     expect(renderDetailPane().match(/data-action="begin-os93-setup"/g)).toHaveLength(1);
     expect(renderDetailPane()).toContain("installation is incomplete");
+    store.runningVmIds = new Set([vm.id]);
+    const running = renderDetailPane();
+    expect(running).toContain("shut down this Mac and choose Retry with CD");
+    expect(running).not.toContain("Change CD");
+    expect(running).not.toContain("Install SheepStation OS 9.3");
+    vm.newworld_boot_role = "installer";
+    expect(renderDetailPane()).toContain("Install SheepStation OS 9.3");
+    expect(renderDetailPane()).toContain("Change CD");
+    store.runningVmIds.clear();
     store.upgradeDiscStatusByVm.set("mac-922", makeStatus({ alreadyUpgraded: true }));
     expect(renderDetailPane()).not.toContain("data-os93-setup");
   });

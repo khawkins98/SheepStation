@@ -1,4 +1,5 @@
-import { usesOs93SetupCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
+import { usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
+import { renderDisclosure } from "../shared/disclosure.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
 import { ensurePrefsLoaded, vdeLaunchNoticeFor } from "../settings-window/mac-settings.ts";
@@ -292,7 +293,9 @@ export function renderDetailPane(): string {
       vm.id,
     );
     const hasSuspended = hasSuspendedSession(store.snapshotsByVm.get(vm.id));
-    const launchLabel = escapeHtml(primaryLaunchButtonLabel(hasSuspended));
+    const setup = canBeginOs93(vm, upgradeStatus);
+    const canContinue = setup && usesOs93SetupCd(vm) && vm.os93_setup !== "checking";
+    const launchLabel = canContinue && !hasSuspended ? "Continue Setup" : escapeHtml(primaryLaunchButtonLabel(hasSuspended));
     const launchDisabled = snapshotBusy ? " disabled" : blockedWhenNoEngine();
     const spareBanner = vm.disposable
       ? `<div class="setup-callout" role="note" data-spare-mac-notice>
@@ -323,21 +326,18 @@ export function renderDetailPane(): string {
         <p>${escapeHtml(upgradeStatus.ineligibleReason)}</p>
       </div>`;
     }
-    if (canBeginOs93(vm, upgradeStatus)) {
-      const canContinue = usesOs93SetupCd(vm);
+    if (setup) {
       const retry = vm.os93_setup === "incomplete";
       const checking = vm.os93_setup === "checking";
-      const chooseCdLabel = !vm.os93_setup ? "Choose CD & Set Up…" : retry && !canContinue ? "Retry with CD…" : "Change CD…";
+      const chooseCdLabel = !vm.os93_setup ? "Choose CD & Set Up…" : needsOs93RetryCd(vm) ? "Retry with CD…" : "Change CD…";
       const disabled = hasSuspended || snapshotBusy ? "disabled" : "";
       upgradeCallout += `<div class="setup-callout upgrade-status-callout" role="status" data-os93-setup>
         <div class="upgrade-status-callout__actions">
-          ${canContinue ? `<button class="btn btn-secondary btn-sm" data-action="launch" data-id="${id}" ${disabled}>Continue Setup</button>` : ""}
           <button class="btn btn-secondary btn-sm" data-action="begin-os93-setup" data-id="${id}" ${disabled}>${chooseCdLabel}</button>
         </div>
         <strong>${retry ? "OS 9.3 setup needs attention" : checking ? "Checking OS 9.3 installation" : "Set up OS 9.3"}</strong>
-        <p>${escapeHtml(vm.name)}. ${retry ? "The installation is incomplete. Keep your backup and use the same universal 9.2.2 CD to retry. Resolve any file conflicts first." : checking ? "Shut down normally to verify the installation. Start this Mac to continue if needed." : "Use the universal Mac OS 9.2.2 CD with 256 MB, the automatic ROM and Remember PRAM settings on."}</p>
-        ${canContinue && !checking ? "<p>When you continue, both discs are reattached automatically.</p>" : ""}
-        ${checking ? "" : OS93_STEPS}
+        <p>${escapeHtml(vm.name)}. ${retry ? "The installation is incomplete. Keep your backup and use the same universal 9.2.2 CD to retry. Resolve any file conflicts first." : checking ? "Shut down normally to verify the installation. Start this Mac to continue if needed." : canContinue ? "When you continue, both discs are reattached automatically." : "Use the universal Mac OS 9.2.2 CD with 256 MB, the automatic ROM and Remember PRAM settings on."}</p>
+        ${checking ? "" : renderDisclosure({ summary: "Setup steps", body: OS93_STEPS })}
         ${hasSuspended ? "<p>Resume and shut down this Mac before setting up OS 9.3.</p>" : ""}
       </div>`;
     }
@@ -363,7 +363,18 @@ export function renderDetailPane(): string {
     ? `Camera live${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`
     : `Camera ready${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`;
   const resLocked = store.sdl3ResolutionLocked.has(vm.id);
-  const runningUpgradeCallout = "";
+  let runningUpgradeCallout = "";
+  if (vm.os93_setup && !upgradeStatus?.alreadyUpgraded) {
+    const checking = vm.os93_setup === "checking";
+    const retryFromDisk = needsOs93RetryCd(vm);
+    const title = checking ? "Verify OS 9.3 installation" : retryFromDisk ? "OS 9.3 setup needs attention" : "OS 9.3 setup in progress";
+    const instructions = checking
+      ? "<p>Eject the Apple CD in Finder if present. SheepStation detaches the companion automatically. Shut down normally to verify the installed files.</p>"
+      : retryFromDisk
+        ? "<p>This Mac started from the hard disk. To finish setup, shut down this Mac and choose Retry with CD in the Library. Use your universal Mac OS 9.2.2 CD.</p>"
+        : OS93_STEPS + "<p>If setup was interrupted, shut down this Mac and choose Change CD in the Library to resume from your universal 9.2.2 CD. Guest Tools are separate.</p>";
+    runningUpgradeCallout = `<div class="setup-callout" role="status" data-os93-setup><strong>${title}</strong>${instructions}</div>`;
+  }
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
   const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached;
@@ -401,7 +412,7 @@ export function renderDetailPane(): string {
         <p>${escapeHtml(vdeNotice.detail)}</p>
         <button class="btn btn-secondary" data-action="dismiss-vde-launch-error" data-id="${id}" data-launch-id="${vdeNotice.launchId}">Dismiss</button>
       </div>` : ""}
-      ${vm.os93_setup && !upgradeStatus?.alreadyUpgraded ? `<div class="setup-callout" role="status" data-os93-setup><strong>${vm.os93_setup === "checking" ? "Verify OS 9.3 installation" : "OS 9.3 setup in progress"}</strong>${vm.os93_setup === "checking" ? "<p>Eject the Apple CD in Finder if present. SheepStation detaches the companion automatically. Shut down normally to verify the installed files.</p>" : OS93_STEPS}<p>If setup was interrupted, shut down this Mac and choose Change CD in the Library to resume from your universal 9.2.2 CD. Guest Tools are separate.</p></div>` : runningUpgradeCallout}
+      ${runningUpgradeCallout}
       ${renderConsoleDeviceStatuses(vm, true)}
       ${renderMcpControlBanner(store.mcpControlByVm.get(vm.id) ?? null, vm.id)}
       <div class="sdl3-running-panel__controls">

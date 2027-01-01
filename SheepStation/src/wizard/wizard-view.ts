@@ -1,4 +1,4 @@
-import { wantsOs93, os93Installer, OS93_STEPS, os93SetupConflict } from "../shared/os93-setup.ts";
+import { wantsOs93, os93Installer, os93Steps, os93SetupConflict } from "../shared/os93-setup.ts";
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { displayResolution, fileName, formatGiB } from "../shared/format.ts";
@@ -44,6 +44,8 @@ export function renderWizardStep(): string {
   const wizardBusy = store.wizardBusy;
   const wizardError = store.wizardError;
   const oldWorldPath = wizardState.machineTarget === "oldworld";
+  const setup93 = wantsOs93(wizardState);
+  const checkingFormat = setup93 && wizardState.preformatReady === null;
   const order = setupStepOrder(oldWorldPath, offersUnclassic(wizardState));
   const nav = (options: Parameters<typeof renderWizardNav>[0]) => renderWizardNav({
     ...options,
@@ -130,14 +132,14 @@ export function renderWizardStep(): string {
 
             <p class="assistant-choice">${wizardState.targetDiskMode === "existing" ? "Import Existing System Disk" : "Fresh Install"} <button class="btn-link" data-action="wizard-goto" data-step="0">Change…</button></p>
             ${wizardState.targetDiskMode === "create" ? `
-              <p>Choose a universal Mac OS 9.2.2 installer ISO. SheepStation reads its ROM automatically, keeps the ISO read-only and creates a separate system disk for the installation.</p>
-              ${wizardState.machineCapability === "enhanced" ? `<div class="setup-callout" data-os93-installer-note>${OS93_STEPS}</div>` : ""}
+              <p>Choose ${setup93 ? "the universal Mac OS 9.2.2 CD image" : "a universal Mac OS 9.2.2 installer ISO"}. SheepStation reads its ROM automatically, keeps the ISO read-only and creates a separate system disk for the installation.</p>
+              ${setup93 ? `<div class="setup-callout" data-os93-installer-note>After Mac OS Install, choose <strong>Quit</strong>. Open <strong>Install SheepStation OS 9.3</strong> on the included read-only companion.</div>` : ""}
               ${renderDropZone({ action: "pick-disk", icon: "💿", chooseLabel: wizardState.diskPath ? "Choose Another…" : undefined, inner: `<div class="drop-text">${wizardState.diskPath
                   ? `<span class="file-chosen">${escapeHtml(fileName(wizardState.diskPath))}</span>`
                   : "Choose a Mac OS 9.2.2 installer ISO"}</div>` })}
             ` : `
-              <p>Choose a hard-disk image with Mac OS 9.2.2 already installed. SheepStation copies it into this Mac; the original file is never used or changed.</p>
-              ${wizardState.machineCapability === "enhanced" ? `<div class="setup-callout" data-os93-installer-note>${OS93_STEPS}</div>` : ""}
+              <p>Choose a hard-disk image with Mac OS 9.2.2 already installed. SheepStation copies it into this Mac and leaves the original unchanged.</p>
+              ${setup93 ? `<div class="setup-callout" data-os93-installer-note>The companion upgrades the copy. Start from the universal Mac OS 9.2.2 CD and skip Apple's installer.</div>` : ""}
               ${renderDropZone({ action: "pick-target-disk", icon: "💾", chooseLabel: wizardState.targetDiskPath ? "Choose Another…" : undefined, inner: `<div class="drop-text">${wizardState.targetDiskPath
                   ? `<span class="file-chosen">${escapeHtml(fileName(wizardState.targetDiskPath))}</span>`
                   : "Choose a Mac OS 9.2.2 hard-disk image"}</div>` })}
@@ -149,7 +151,7 @@ export function renderWizardStep(): string {
             ${wizardState.mediaReady === true && wizardState.targetDiskMode === "create" ? `
             <div class="form-group install-target-picker">
               <span class="form-label">Installation target</span>
-              <p class="ss-text-muted"><strong>New ${wizardState.systemDiskGiB} GiB standalone disk.</strong> SheepStation checks host free space before creating it. ${wizardState.preformatReady ? "It is prepared from your installer, so it is ready to install onto." : "Before installing, initialize it with Drive Setup (on the Mac OS 9.2.2 CD, in Utilities)."}</p>
+              <p class="ss-text-muted"><strong>New ${wizardState.systemDiskGiB} GiB standalone disk.</strong> SheepStation checks host free space before creating it. ${checkingFormat ? "Checking disk format…" : wizardState.preformatReady ? "It is prepared from your installer, so it is ready to install onto." : "Before installing, initialize it with Drive Setup (on the Mac OS 9.2.2 CD, in Utilities)."}</p>
               <label class="form-label" for="system-disk-size">Disk size</label>
               <select class="input-inline" id="system-disk-size" aria-describedby="system-disk-size-note${wizardState.systemDiskSizeError ? " system-disk-size-error" : ""}">
                 ${systemDiskSizeOptions(store.nativeSystemDiskChoices, wizardState.systemDiskGiB)}
@@ -307,11 +309,16 @@ export function renderWizardStep(): string {
       </div>`;
       break;
 
-    case 3:
+    case 3: {
+      const importing = wizardState.targetDiskMode === "existing";
+      const startHint = setup93
+        ? `${importing ? "copies your disk and starts" : "starts"} from the Apple CD with the 9.3 companion`
+        : oldWorldPath ? "starts this Mac right away"
+        : importing ? "copies your disk, then starts this Mac" : "starts the Mac OS installer right away";
       content = `
         <div class="wizard-section">
           <h2 id="wizard-step-title" tabindex="-1">Review Your Mac</h2>
-          <p class="wizard-hint wizard-hint--lead" id="wizard-create-hint"><strong>Create &amp; Start</strong> ${wizardState.machineTarget === "newworld" && wizardState.targetDiskMode !== "existing" ? "starts the Mac OS installer right away" : wizardState.machineTarget === "newworld" ? "copies your disk, then starts this Mac" : "starts this Mac right away"}. <strong>Create</strong> only adds it to your library, to start later.</p>
+          <p class="wizard-hint wizard-hint--lead" id="wizard-create-hint"><strong>Create &amp; Start</strong> ${startHint}. <strong>Create</strong> only adds it to your library, to start later.</p>
           <div class="review-card">
             <div class="review-item"><span class="review-label">Mac Name</span><strong class="review-value">${escapeHtml(wizardState.vmName)}</strong></div>
             <div class="review-grid">
@@ -357,9 +364,9 @@ export function renderWizardStep(): string {
                 <span class="review-value">${
                   wizardState.targetDiskMode === "existing"
                     ? `Managed copy of ${escapeHtml(wizardState.importPlan?.volume || fileName(wizardState.targetDiskPath) || "existing disk")}`
-                    : `New ${wizardState.systemDiskGiB} GiB standalone disk ${freshDiskReviewStatus(wizardState.preformatReady)}`
+                    : `New ${wizardState.systemDiskGiB} GiB standalone disk ${checkingFormat ? "(checking disk format…)" : freshDiskReviewStatus(wizardState.preformatReady)}`
                 }</span>
-                ${wizardState.targetDiskMode === "existing" || wizardState.preformatReady ? "" : `<span class="review-note ss-text-muted">${escapeHtml(INITIALIZE_REVIEW_LINE)}</span>`}
+                ${wizardState.targetDiskMode === "existing" || checkingFormat || wizardState.preformatReady ? "" : `<span class="review-note ss-text-muted">${escapeHtml(INITIALIZE_REVIEW_LINE)}</span>`}
               </div>
               ` : ""}
               <div class="review-item">
@@ -388,7 +395,13 @@ export function renderWizardStep(): string {
               ${wizardState.machineTarget === "newworld" ? `<div class="review-item" data-native-nvram-row><span class="review-label">PRAM</span><span class="review-value">${nativeNvramUnavailableReason(wizardState) ? "Unavailable for this Mac" : wizardState.nativeNvram ? "Remember settings" : "Off"}</span></div>` : ""}
             </div>
           </div>
-          ${wantsOs93(wizardState) ? `<div class="setup-callout" data-os93-review>${os93SetupConflict(wizardState) ? `<p role="alert">${escapeHtml(os93SetupConflict(wizardState)!)}</p>` : ""}<strong>OS 9.3 setup in this Mac</strong>${OS93_STEPS}<p>Installer CD: ${escapeHtml(fileName(os93Installer(wizardState) || ""))}</p><p>Keep 256 MB, the automatic v02.28 ROM and Remember PRAM settings enabled for the CD-to-hard-disk restart. Guest Tools are separate. This is a one-way install with no uninstall option. Keep your own disk backup to return to 9.2.2. You can cancel before creating this Mac.</p></div>` : ""}
+          ${setup93 ? `<div class="setup-callout" data-os93-review>
+            ${os93SetupConflict(wizardState) ? `<p role="alert">${escapeHtml(os93SetupConflict(wizardState)!)}</p>` : ""}
+            <strong>Set up OS 9.3</strong>
+            ${wizardState.targetDiskMode === "existing" ? `<p>Installer CD: ${escapeHtml(fileName(os93Installer(wizardState) || ""))}</p>` : ""}
+            ${os93Steps(wizardState.targetDiskMode)}
+            <p>This one-way install has no uninstall option. Keep your own backup to return to 9.2.2. Guest Tools are separate.</p>
+          </div>` : ""}
           ${wizardBusy ? `<div class="setup-callout" id="wizard-create-status" role="status" aria-live="polite" aria-busy="true" tabindex="-1">${wizardState.targetDiskMode === "existing" ? "Copying and checking your disk…" : wantsUnclassic(wizardState) ? "Creating this Mac and verifying Linux apps…" : "Creating this Mac…"}</div>` : ""}
           ${wizardError ? `<div class="setup-callout error" id="wizard-error" role="alert" tabindex="-1"><strong>Could not finish creating this Mac.</strong><pre>${escapeHtml(wizardError)}</pre></div>` : ""}
           ${nav({ back: true, busy: wizardBusy, primary: `
@@ -398,6 +411,7 @@ export function renderWizardStep(): string {
         </div>
       `;
       break;
+    }
   }
 
   return `
