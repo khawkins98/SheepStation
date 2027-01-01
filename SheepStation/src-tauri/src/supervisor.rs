@@ -62,6 +62,7 @@ pub(crate) fn set_child_session_env(
         SHEEPSTATION_DISPLAY_ENV,
         SHEEPSTATION_DISPLAY_ACCEL_ENV,
         machine_capability::ENV_KEY,
+        "NS_OS93_STARTUP",
         "NS_RESTORE_SNAPSHOT",
     ] {
         if let Some(value) = resolved.and_then(|vars| vars.get(key)) {
@@ -665,6 +666,7 @@ pub(crate) fn build_native_newworld_command(
         target,
         system,
         exchange,
+        None,
         vm_dir,
         false,
         env_vars,
@@ -674,6 +676,11 @@ pub(crate) fn build_native_newworld_command(
     )
 }
 
+pub(crate) enum NativeBootPath {
+    Os93Installer(usize),
+    System(u32),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_native_newworld_command_with_transport(
     emulator: &str,
@@ -681,6 +688,7 @@ pub(crate) fn build_native_newworld_command_with_transport(
     target: Option<&str>,
     system: Option<&str>,
     exchange: Option<&str>,
+    bootpath: Option<NativeBootPath>,
     vm_dir: &Path,
     needs_driver_overlay: bool,
     env_vars: Option<&HashMap<String, String>>,
@@ -690,18 +698,32 @@ pub(crate) fn build_native_newworld_command_with_transport(
 ) -> Result<Command, String> {
     validate_newworld_env_vars(env_vars)?;
     let profile_name = selected_product_profile(true, env_vars)?;
-    let slave = target.or(exchange);
+    // Keep the 9.3 target at its permanent ATA address so StartLib's
+    // kindless choice survives the next cold launch. Preflight still
+    // treats a blank disk as an installer target.
+    let (master, slave, path) = match bootpath {
+        Some(NativeBootPath::Os93Installer(p)) => {
+            if optical.is_none() || target.is_none() || system.is_some() || exchange.is_some() {
+                return Err("OS 9.3 setup needs an install CD and one destination disk.".into());
+            }
+            (target, None, Some(format!("/pci/mac-io/ata-3/atapi-disk@1:{p}")))
+        }
+        Some(NativeBootPath::System(p)) => {
+            (system, exchange, Some(format!("/pci/mac-io/ata-3/ata-disk@0:{p}")))
+        }
+        None => (system, target.or(exchange), None),
+    };
     let slave_removable = exchange.is_some();
     native_launcher::build_direct_managed_command(
         crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
-        system,
+        master,
         slave,
         slave_removable,
         optical,
-        None,
+        path.as_deref(),
         false,
         needs_driver_overlay,
         transport,
@@ -845,12 +867,22 @@ pub(crate) fn build_installed_native_newworld_command_with_transport(
         explicit,
         inherited,
     );
+    // When PRAM is empty, the normal profile defaults to partition 6.
+    // Use the partition we actually resolved from this Enhanced system disk.
+    let bootpath = resolved_rom
+        .filter(|binding| {
+            machine_capability::effective(profile) == machine_capability::ENHANCED
+                && binding.source_path == system
+        })
+        .and_then(|binding| binding.partition_index)
+        .map(NativeBootPath::System);
     build_native_newworld_command_with_transport(
         emulator,
         optical,
         None,
         Some(system),
         exchange,
+        bootpath,
         vm_dir,
         needs_driver_overlay,
         Some(&vars),
@@ -1041,6 +1073,7 @@ pub struct RunningVm {
     // Cross-process fail-closed ownership for VM bundle storage. UI state alone cannot stop a
     // second SheepStation/acceptance process from trying host-side exchange or backup work.
     pub(crate) _companion: Option<unclassic_mac::Session>,
+    pub(crate) os93_companion: Option<crate::commands::os93::Companion>,
     // `UnClassic.dsk` attaches onto device 1 at launch without persisting into `profile.exchange_disk`,
     // so live optical, Guest Tools, or future Guest Services insertions must check this flag.
     pub(crate) unclassic_disk_attached: bool,
@@ -2876,7 +2909,7 @@ pub(crate) fn pending_volume_for_poll<'a>(
     profile: &'a VmProfile,
     current: &volumes::VolumeListing,
 ) -> Option<&'a vm::WritableVolume> {
-    if !current.driver_open {
+    if !current.driver_open || profile.os93_setup.is_some() {
         return None;
     }
     // Wait for the launch-env volume (NS_M18_DISK_CLASSIC_IMAGE) to finish its asynchronous
@@ -3078,6 +3111,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     companion: Option<unclassic_mac::Session>,
     skip_unclassic_disk: bool,
 ) -> Result<RunningVm, String> {
+    let restoring = matches!(&launch, LaunchEnv::Restore(_));
     let env_vars = launch.checked()?;
     let storage_lock = vm::lock_storage(id)?;
     storage_lock
@@ -3096,6 +3130,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     // created with the native-NVRAM opt-in must present its own canonical device and
     // launches only with the typed handoff appended below. Clone/restore guards are
     // unchanged and still refuse every native Mac.
+    if restoring && profile.os93_setup.is_some() {
+        return Err("Finish 9.3 setup before restoring a saved session.".into());
+    }
     let native_nvram = nvram_ownership::admit_profile_launch(
         &vm::vm_dir_for(id),
         profile.native_nvram_device.as_deref(),
@@ -3261,6 +3298,12 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         )?;
     }
     check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
+    let installed_os = crate::commands::os93::installed_version(&profile);
+    let os93_companion = crate::commands::os93::launch(
+        &profile,
+        rom_selection.as_ref().map(|(binding, _)| binding.family.as_str()),
+        &mut resolved_env_vars,
+    )?;
     apply_hosted_opengl_env(
         &profile,
         rom_selection.as_ref().map(|(binding, _)| binding),
@@ -3286,7 +3329,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     vm::sync_profile_display_title(&profile)?;
     let vm_dir = vm::vm_dir_for(id);
     let console_transport = vm::effective_console_transport(&profile);
-    let initial_window_title = if let Some(os) = profile.os_version.as_deref() {
+    let initial_window_title = if let Some(version) = installed_os {
+        format!("SheepStation OS {version} - {}", profile.name)
+    } else if let Some(os) = profile.os_version.as_deref() {
         format!("{} — {}", os, profile.name)
     } else {
         profile.name.clone()
@@ -3365,6 +3410,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     Some(system),
                     None,
                     None,
+                    os93_companion.as_ref().map(|d| NativeBootPath::Os93Installer(d.cd_partition)),
                     &vm_dir,
                     preflight.needs_driver_overlay,
                     env_vars.as_ref(),
@@ -3373,7 +3419,10 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     boot_flock.as_ref(),
                 )?
             } else {
-                let optical = profile.runtime_optical_media.as_deref();
+                // Checking can survive an app quit just after target Finder.
+                // Keep the user's normal CD parked until setup releases the drive.
+                let optical = profile.runtime_optical_media.as_deref()
+                    .filter(|_| profile.os93_setup != Some(vm::Os93Setup::Checking));
                 let user_exchange = profile.exchange_disk.as_deref();
                 if let Some(exchange_path) = user_exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
@@ -3714,7 +3763,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let launch_queue_for_reader = Arc::clone(&launch_queue);
     let shutdown_watch = Arc::new(Mutex::new(shutdown_watch::ShutdownWatch::default()));
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
-    let stage_guest_tools_at_launch = profile.stage_guest_tools_on_next_boot;
+    let os93_partition = os93_companion.as_ref().map(|d| Arc::clone(&d.target_partition));
+    let has_os93_disc = os93_partition.is_some();
+    let stage_guest_tools_at_launch = profile.stage_guest_tools_on_next_boot && !has_os93_disc;
     let staged_gt_attempted_run = Arc::new(AtomicU64::new(0));
     let staged_gt_attempted_for_reader = Arc::clone(&staged_gt_attempted_run);
     let app_handle = app;
@@ -3757,6 +3808,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 native_system_target.unwrap_or(native_target::NativeTarget::MacOs922),
             );
             let mut native_target_committed = false;
+            let mut os93_boot = os93_partition.map(native_target::Os93BootWitness::new);
             let mut installer_booted_target_disk = false;
 
             // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
@@ -3888,12 +3940,16 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             }
                         }
                     } else if installer_native_target_watch && !native_target_committed {
-                        if native_target::is_nvram_bootpath_to_installer_target_disk(&line) {
+                        let confirmed = if let Some(boot) = &mut os93_boot {
+                            boot.observe(&line)
+                        } else if native_target::is_nvram_bootpath_to_installer_target_disk(&line) {
                             installer_booted_target_disk = true;
                             native_target_witness.reset();
-                        } else if installer_booted_target_disk
-                            && native_target_witness.observe(&line)
-                        {
+                            false
+                        } else {
+                            installer_booted_target_disk && native_target_witness.observe(&line)
+                        };
+                        if confirmed {
                             if record_background_manifest_result(
                                 &vm_id,
                                 "confirm installed target via Startup Disk",
@@ -3905,9 +3961,15 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             {
                                 native_target_committed = true;
                                 if let Some(app) = app_handle.as_ref() {
+                                    let generation = run_id_for_reader.load(Ordering::Relaxed);
+                                    if has_os93_disc {
+                                        crate::commands::os93::detach_after_restart(
+                                            app.clone(), vm_id.clone(), generation,
+                                        );
+                                    }
                                     let _ = app.emit(
                                         "vm-updated",
-                                        serde_json::json!({ "id": vm_id.clone(), "reason": "native-target-confirmed", "runId": run_id_for_reader.load(Ordering::Relaxed) }),
+                                        serde_json::json!({ "id": vm_id.clone(), "reason": "native-target-confirmed", "runId": generation }),
                                     );
                                 }
                             }
@@ -3993,6 +4055,14 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                         &vm_id,
                     ) {
                         installer_booted_target_disk = false;
+                        // Startup images are mounted again on every in-process
+                        // Restart. Require fresh HD and desktop evidence before
+                        // detaching this generation's disc. The role setter
+                        // leaves an already installed profile unchanged.
+                        if let Some(boot) = &mut os93_boot {
+                            boot.restart();
+                            native_target_committed = false;
+                        }
                     }
 
                     // Existing emulator receipt, not an app inference: this is printed only
@@ -4171,6 +4241,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         managed_by_sheep,
         rom_selection: rom_selection.map(|(binding, _)| binding),
         _companion: companion,
+        os93_companion,
         unclassic_disk_attached,
         _storage_lock: storage_lock,
         guest_services,
@@ -6112,6 +6183,9 @@ pub(crate) fn converge_one_pending_volume(id: &str, run_id: u64, state: &AppStat
         return;
     };
     let vm_dir = vm::vm_dir_for(id);
+    if profile.os93_setup.is_some() {
+        return;
+    }
     let attachable_paths: Vec<String> = profile
         .writable_volumes
         .iter()
@@ -6238,7 +6312,9 @@ pub fn refresh_running_vms_collecting(
             Ok(Some(status)) => {
                 r.thumbnail_stop.stop();
                 if let Some(reader) = r.reader_thread.take() {
-                    if status.code() == Some(boot_admission::SOFTWARE_FAILURE_EXIT_CODE) {
+                    if r.os93_companion.is_some()
+                        || status.code() == Some(boot_admission::SOFTWARE_FAILURE_EXIT_CODE)
+                    {
                         wait_for_last_log_lines(&reader);
                     }
                     reaped_threads.push(reader);
@@ -6305,6 +6381,16 @@ pub fn refresh_running_vms_collecting(
                 }
                 if let Ok(mut states) = inspector.lock() {
                     states.entry(id.clone()).or_default().admission_timeout = admission_timeout;
+                }
+                // The storage reservation is still held here. No relaunch or
+                // stopped-disk operation can compete with guest verification.
+                if !disk_was_busy.contains(id) {
+                    if let Err(detail) = crate::commands::os93::finish(
+                        id, &r._storage_lock, r.os93_companion.as_ref(),
+                        status.success() && !force_stopped && !admission_timed_out,
+                    ) {
+                        eprintln!("[OS93] {id}: could not confirm installation: {detail}");
+                    }
                 }
                 events.push(VmLifecycleEvent::Stopped {
                     id: id.clone(),

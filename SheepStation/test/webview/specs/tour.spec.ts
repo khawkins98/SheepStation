@@ -466,24 +466,62 @@ describe("SheepStation surface tour", () => {
 
     // ---- Setup Assistant: independent window, one decision per page --------
     if (await freshEnabled('button[data-action="wizard"]')) {
+      const methodHeading = "How would you like to create your Mac?";
+      const installHeading = "What would you like to install?";
+      const importHeading = "How would you like to use your disk?";
+      const create = '[data-action="target-disk-mode"][data-mode="create"]';
+      const existing = '[data-action="target-disk-mode"][data-mode="existing"]';
+      const enhanced = '[data-action="experience-tier"][data-tier="os93"]';
+      const faithful = '[data-action="experience-tier"][data-tier="faithful922"]';
+      const legacy = '[data-action="experience-tier"][data-tier="legacy"]';
+      const expectPage = async (heading: string, count: string) => {
+        expect(await freshText("#wizard-step-title")).toBe(heading);
+        expect(await freshText(".wizard-page-count")).toBe(count);
+      };
+      // Each decision must fit at the assistant's own size, including the last card
+      // above the fixed navigation row. A hidden or zero-sized option is a failure too.
+      const expectCards = async (action: string, count: number) => {
+        const layout = await browser.execute(() => {
+          const content = document.querySelector(".wizard-content")!;
+          const top = Math.max(0, content.getBoundingClientRect().top);
+          const bottom = Math.min(innerHeight, document.querySelector(".wizard-nav")!.getBoundingClientRect().top);
+          const cards = [...content.querySelectorAll<HTMLButtonElement>('button[role="radio"]')].map((card) => {
+            const rect = card.getBoundingClientRect();
+            const fits = getComputedStyle(card).visibility === "visible" && rect.width > 0 && rect.height > 0
+              && rect.top >= top - 1 && rect.bottom <= bottom + 1 && rect.left >= -1 && rect.right <= innerWidth + 1;
+            return { action: card.dataset.action, fits };
+          });
+          return { cards, overflow: content.scrollWidth - content.clientWidth };
+        });
+        expect(layout.overflow).toBeLessThanOrEqual(1);
+        expect(layout.cards).toHaveLength(count);
+        for (const card of layout.cards) expect(card).toEqual({ action, fits: true });
+      };
+
       await openAssistant({ what: "New Mac" });
-      await waitShown(".assistant-methods");
-      expect(await freshText("#wizard-step-title")).toBe("Select a Setup Method");
-      expect(await freshText(".wizard-page-count")).toBe("1 / 4");
-      expect(await browser.execute(() => { const el = document.querySelector(".wizard-content")!; return el.scrollWidth - el.clientWidth; })).toBeLessThanOrEqual(1);
-      // At the assistant's own size, no Mac experience card may sit behind the button row.
-      const cardsPastButtons = await browser.execute(() => {
-        const buttons = document.querySelector(".wizard-nav")!.getBoundingClientRect().top;
-        return [...document.querySelectorAll('[data-action="experience-tier"]')]
-          .map((card) => Math.round(card.getBoundingClientRect().bottom - buttons));
-      });
-      expect(cardsPastButtons).toHaveLength(3);
-      expect(Math.max(...cardsPastButtons)).toBeLessThanOrEqual(0);
-      await shoot("04-assistant-method", "Separate Setup Assistant: choose Fresh Install or an existing system disk");
+      await waitShown(existing);
+      await expectPage(methodHeading, "1 / 5");
+      await expectCards("target-disk-mode", 2);
+      expect(await freshAttr(create, "aria-checked")).toBe("true");
+      expect(await freshText(create)).toContain("Install Mac OS on a new Mac");
+      expect(await freshText(existing)).toContain("Use an existing Mac OS system disk");
+      expect(await freshAttr(existing, "aria-checked")).toBe("false");
+      await shoot("04-assistant-method", "Choose a new Mac or an existing system disk");
       await browser.execute(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
       await waitForAssistantClosed();
       await waitShown(".cc-master-detail");
       await openAssistant();
+      await freshClick('[data-action="wizard-next"]');
+      await waitShown(enhanced);
+      await expectPage(installHeading, "2 / 5");
+      await expectCards("experience-tier", 3);
+      expect(await freshAttr(enhanced, "aria-checked")).toBe("true");
+      expect(await freshAttr(faithful, "aria-checked")).toBe("false");
+      expect(await freshAttr(legacy, "aria-checked")).toBe("false");
+      expect(await freshText(enhanced)).toContain("SheepStation OS 9.3 (Recommended)");
+      expect(await freshText(faithful)).toContain("Classic Mac OS 9.2.2 (Faithful)");
+      expect(await freshText(legacy)).toContain("Older Mac OS versions (Legacy)");
+      await shoot("04a-assistant-experience", "Choose an OS for a new Mac");
       const ready = await browser.waitUntil(async () => await freshEnabled('[data-action="wizard-next"]'), { timeout: 20_000 }).then(() => true, () => false);
       if (process.env.NS_TOUR_INSTALLER && !ready) {
         throw new Error("Supported setup did not become ready; the requested installer tour was not run");
@@ -491,7 +529,8 @@ describe("SheepStation surface tour", () => {
       if (ready) {
         await freshClick('[data-action="wizard-next"]');
         await waitShown("[data-installer-help]");
-        expect(await freshText(".wizard-page-count")).toBe("2 / 4");
+        await expectPage("Choose Your Mac OS Installer", "3 / 5");
+        expect(await freshText("[data-os93-installer-note]")).toContain("Install SheepStation OS 9.3");
         await shoot("04b-assistant-media", "Installer selection has a route-specific heading");
         // An optional real installer extends the read-only tour through the supported path.
         // The library remains untouched: stop at review and return to the media page.
@@ -503,12 +542,13 @@ describe("SheepStation surface tour", () => {
           await browser.waitUntil(async () => await freshEnabled('[data-action="wizard-next"]'), { timeout: 60_000 });
           await shoot("04d-supported-media", "Recognised 9.2.2 installer");
           await freshClick('[data-action="wizard-next"]');
-          expect(await freshText("#wizard-step-title")).toBe("Select a Mac Name");
+          await expectPage("Select a Mac Name", "4 / 5");
           expect(await freshText(".wizard-section")).toContain("256 MB (default)");
           expect(await $("#ram-select").isExisting()).toBe(false);
           await shoot("04e-supported-name", "Supported Mac naming and options");
           await freshClick('[data-action="wizard-next"]');
-          expect(await freshText("#wizard-step-title")).toBe("Review Your Mac");
+          await expectPage("Review Your Mac", "5 / 5");
+          expect(await freshText(".review-card")).toContain("SheepStation OS 9.3 (Enhanced)");
           await shoot("04f-supported-review", "Supported Mac before creation");
           await resize(560, 540);
           // set_size measures the window including its title bar; the WebView is shorter.
@@ -524,7 +564,9 @@ describe("SheepStation surface tour", () => {
           await assertContained(".wizard-nav");
           await shoot("04g-supported-review-minimum", "Review at the minimum assistant size");
           await freshClick('[data-action="wizard-back"]');
+          await expectPage("Select a Mac Name", "4 / 5");
           await freshClick('[data-action="wizard-back"]');
+          await expectPage("Choose Your Mac OS Installer", "3 / 5");
           await realPicker.mockRestore();
         }
         const invalidIso = path.join(artifacts, "not-an-installer.iso");
@@ -541,28 +583,60 @@ describe("SheepStation surface tour", () => {
         await waitShown('[data-action="clear-rom-override"]');
         await picker.mockRestore();
         await freshClick('[data-action="wizard-back"]');
-        await freshClick('[data-action="target-disk-mode"][data-mode="existing"]');
-        await freshClick('[data-action="wizard-next"]');
-        await waitShown('[data-action="pick-target-disk"]');
-        expect(await $("[data-installer-help]").isExisting()).toBe(false);
-        await freshClick('[data-action="wizard-back"]');
+        await expectPage(installHeading, "2 / 5");
+      }
+      await freshClick('[data-action="wizard-back"]');
+      await expectPage(methodHeading, "1 / 5");
+      await freshClick(existing);
+      expect(await freshAttr(existing, "aria-checked")).toBe("true");
+      await freshClick('[data-action="wizard-next"]');
+      await expectPage(importHeading, "2 / 5");
+      expect(await freshAttr(enhanced, "aria-checked")).toBe("true");
+      expect(await freshText(enhanced)).toContain("Upgrade a copy to SheepStation OS 9.3");
+      expect(await freshText(faithful)).toContain("No CD is needed");
+      expect(await freshText(legacy)).toContain("disk in place");
+      await shoot("04h-assistant-import", "Choose how to use the existing disk");
+      if (ready) {
+        // Both New World tiers must keep the original disk choice. Only the companion
+        // route needs a second picker for the Apple CD that runs the upgrade.
+        for (const tier of [enhanced, faithful]) {
+          if (tier === faithful) await freshClick(faithful);
+          expect(await freshAttr(tier, "aria-checked")).toBe("true");
+          await browser.waitUntil(async () => freshEnabled('[data-action="wizard-next"]'));
+          await freshClick('[data-action="wizard-next"]');
+          await waitShown('[data-action="pick-target-disk"]');
+          await expectPage("Choose an Existing System Disk", "3 / 5");
+          expect(await $('[data-action="pick-cd"]').isExisting()).toBe(tier === enhanced);
+          expect(await $("[data-installer-help]").isExisting()).toBe(false);
+          await freshClick('[data-action="wizard-back"]');
+          await expectPage(importHeading, "2 / 5");
+        }
       }
       // Nonbootable files exercise only the advanced UI's explicit proceed-anyway path.
       // No profile is created and no guest is launched or accepted by this fixture.
-      await freshClick('[data-action="experience-tier"][data-tier="legacy"]');
+      await freshClick(legacy);
+      await expectPage(importHeading, "2 / 6");
+      await freshClick('[data-action="wizard-back"]');
+      await expectPage(methodHeading, "1 / 6");
+      expect(await freshAttr(existing, "aria-checked")).toBe("true");
       await freshClick('[data-action="wizard-next"]');
-      expect(await freshText("#wizard-step-title")).toBe("Macintosh ROM File");
+      await expectPage(importHeading, "2 / 6");
+      expect(await freshAttr(legacy, "aria-checked")).toBe("true");
+      await freshClick('[data-action="wizard-next"]');
+      await expectPage("Macintosh ROM File", "3 / 6");
       if (ready) {
         await freshClick('[data-action="wizard-back"]');
-        await freshClick('[data-action="experience-tier"][data-tier="os93"]');
-        await freshClick('[data-action="target-disk-mode"][data-mode="existing"]');
+        await expectPage(importHeading, "2 / 6");
+        await freshClick(enhanced);
         await browser.waitUntil(async () => freshEnabled('[data-action="wizard-next"]'));
+        await expectPage(importHeading, "2 / 5");
         await freshClick('[data-action="wizard-next"]');
         await waitShown('[data-action="pick-target-disk"]');
         expect(await $('[data-action="clear-rom-override"]').isExisting()).toBe(false);
         await freshClick('[data-action="wizard-back"]');
-        await freshClick('[data-action="experience-tier"][data-tier="legacy"]');
+        await freshClick(legacy);
         await freshClick('[data-action="wizard-next"]');
+        await expectPage("Macintosh ROM File", "3 / 6");
       }
       const rom = path.join(artifacts, "ui-only-invalid.rom");
       const disk = path.join(artifacts, "ui-only-nonbootable.dsk");
@@ -573,11 +647,14 @@ describe("SheepStation surface tour", () => {
       await browser.waitUntil(async () => await freshEnabled('[data-action="wizard-next"]'), { timeout: 20_000 });
       await shoot("05-assistant-rom", "Old World retains its explicit ROM page and warning");
       await freshClick('[data-action="wizard-next"]');
-      await freshClick('[data-action="disk-mode"][data-mode="existing"]');
+      await expectPage("Choose a Disk Image", "4 / 6");
+      expect(await $(".wizard-section button[data-mode]").isExisting()).toBe(false);
+      await waitShown('[data-action="pick-disk"]');
       await picker.mockResolvedValue(disk);
       await freshClick('[data-action="pick-disk"]');
+      await browser.waitUntil(async () => freshEnabled('[data-action="wizard-next"]'));
       await freshClick('[data-action="wizard-next"]');
-      expect(await freshText("#wizard-step-title")).toBe("Select a Mac Name");
+      await expectPage("Select a Mac Name", "5 / 6");
       await (await $("#vm-name")).setValue("");
       expect(await freshEnabled('[data-action="wizard-next"]')).toBe(false);
       await (await $("#vm-name")).setValue("UI Tour Mac");
@@ -588,13 +665,16 @@ describe("SheepStation surface tour", () => {
         ram.dispatchEvent(new Event("change", { bubbles: true }));
       });
       await freshClick('[data-action="wizard-back"]');
+      await expectPage("Choose a Disk Image", "4 / 6");
       await freshClick('[data-action="wizard-next"]');
+      await expectPage("Select a Mac Name", "5 / 6");
       await expect($("#ram-select")).toHaveValue("512");
       await shoot("06-assistant-name", "Name and memory are chosen before the conclusion");
       await freshClick('[data-action="wizard-next"]');
-      expect(await freshText("#wizard-step-title")).toBe("Review Your Mac");
+      await expectPage("Review Your Mac", "6 / 6");
       expect(await freshText(".review-card")).toContain("UI Tour Mac");
       expect(await freshText(".review-card")).toContain("Mac OS 8.6");
+      expect(await freshText(".review-card")).toContain(path.basename(disk));
       expect(await $("#vm-name").isExisting()).toBe(false);
       expect(await browser.execute(() => { const el = document.querySelector(".review-card")!; return el.scrollWidth - el.clientWidth; })).toBeLessThanOrEqual(1);
       expect(await $(".review-card input, .review-card select").isExisting()).toBe(false);

@@ -204,7 +204,7 @@ pub fn sha256_file_stream(path: &Path) -> Result<String, String> {
     }
 }
 
-fn sync_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
     let d = File::open(dir).map_err(|e| format!("open dir {} failed: {e}", dir.display()))?;
     d.sync_all()
         .map_err(|e| format!("sync dir {} failed: {e}", dir.display()))

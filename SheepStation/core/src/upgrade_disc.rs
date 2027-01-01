@@ -320,6 +320,252 @@ pub fn load_pinned_upgrade_disc_bundle(dir: &Path) -> Result<LoadedUpgradeDiscBu
     })
 }
 
+/// Verify the release pin, every package fork and the guest installer before launch.
+/// The caller stages this verified medium read-only; no target or OS upgrade admission is needed.
+pub fn verify_guest_companion(loaded: &LoadedUpgradeDiscBundle) -> Result<(), String> {
+    verified_guest_bundle(loaded).map(|_| ())
+}
+
+fn verified_guest_bundle(
+    loaded: &LoadedUpgradeDiscBundle,
+) -> Result<LoadedUpgradeDiscBundle, String> {
+    let fresh = load_pinned_upgrade_disc_bundle(&loaded.dir)?;
+    if fresh.pin != loaded.pin
+        || fresh.catalog_bytes != loaded.catalog_bytes
+        || fresh.media_path != loaded.media_path
+    {
+        return Err("The setup companion changed. Select the current companion and retry.".into());
+    }
+    let bytes = read_regular_file_bounded(
+        &fresh.media_path,
+        MAX_PACKAGE_MEDIA_BYTES as usize,
+        "setup companion",
+    )?;
+    if bytes.len() as u64 != fresh.catalog.media.image_size_bytes
+        || sheeppkg_v2::sha256_hex(&bytes) != fresh.pin.image_sha256
+    {
+        return Err("Setup companion image SHA-256 or size mismatch.".into());
+    }
+    for entry in &fresh.catalog.packages {
+        for p in &entry.payloads {
+            let file = sheeppkg_v2::inspect_offline_payload_bytes(&bytes, &p.source_path)?;
+            if file.data_fork.len() as u64 != p.data_fork_bytes
+                || file.resource_fork.len() as u64 != p.resource_fork_bytes
+                || sheeppkg_v2::sha256_hex(&file.data_fork) != p.data_fork_sha256
+                || sheeppkg_v2::sha256_hex(&file.resource_fork) != p.resource_fork_sha256
+                || file.file_type != p.finder_metadata.type_bytes()?
+                || file.creator != p.finder_metadata.creator_bytes()?
+                || file.fd_flags != p.finder_metadata.fd_flags
+            {
+                return Err(format!(
+                    "Setup companion payload mismatch: {}",
+                    p.source_path
+                ));
+            }
+        }
+    }
+    let app = sheeppkg_v2::inspect_offline_payload_bytes(&bytes, "/Install SheepStation OS 9.3")?;
+    if app.file_type != *b"APPL"
+        || app.creator != *b"SS93"
+        || app.fd_flags & 0x0400 == 0
+        || !app.data_fork.starts_with(b"Joy!peffpwpc")
+        || app.resource_fork.is_empty()
+    {
+        return Err("The companion has no valid guest installer application.".into());
+    }
+    // The #424 app also passed the Finder and PowerPC checks. Require an
+    // explicit declaration of the selection record checked on shutdown.
+    let resources = crate::hfs_classic::parse_resource_fork(&app.resource_fork)
+        .map_err(|detail| format!("Cannot read the guest installer's resources: {detail}"))?;
+    if !resources
+        .get(&("SS93".into(), 128))
+        .is_some_and(|(_, body)| body == b"SS93-v1")
+    {
+        return Err(
+            "Use the current 9.3 companion. This installer lacks the SS93-v1 completion record protocol."
+                .into(),
+        );
+    }
+    Ok(fresh)
+}
+
+/// Preflight an existing destination before starting the guest installer.
+pub fn verify_guest_target(path: &std::path::Path) -> Result<(), String> {
+    installed_state::DiskView::open(path)
+        .and_then(|mut disk| disk.verify_guest_baseline())
+        .map_err(|detail| format!("A clean Mac OS Extended (HFS+) 9.2.2 disk is required: {detail}"))
+}
+
+/// Adopt only a complete guest publication. The caller confirms the target, stops it under
+/// this lease and checks explicit enhanced setup intent. This never writes the guest disk.
+/// About is published last by the guest, but is not sufficient proof by itself.
+pub fn adopt_guest_install(
+    profile: &crate::vm::VmProfile,
+    vm_dir: &std::path::Path,
+    lease: &crate::vm::StorageLock,
+    loaded: &LoadedUpgradeDiscBundle,
+) -> Result<bool, String> {
+    use installed_state::{DiskView, FileState};
+    use package_install::{InstalledPayloadRecord, PackageInstalledReceipt};
+    lease.owns_bundle(vm_dir).map_err(|e| e.to_string())?;
+    if crate::snapshots::has_suspended_snapshot(&crate::snapshots::snapshots_root(vm_dir))? {
+        return Err("Resume and shut down this Mac before verifying its guest install.".into());
+    }
+    if profile.machine_capability.as_deref() != Some("enhanced") {
+        return Err("Guest OS adoption requires an explicit enhanced Mac.".into());
+    }
+    if !profile.is_installed_newworld() {
+        return Err("Guest adoption requires a confirmed installed target.".into());
+    }
+    if std::fs::canonicalize(vm_dir).map_err(|e| e.to_string())?
+        != std::fs::canonicalize(vm::vm_dir_for(&profile.id)).map_err(|e| e.to_string())?
+    {
+        return Err("Guest adoption profile and storage bundle differ.".into());
+    }
+    let fresh = verified_guest_bundle(loaded)?;
+    if fresh.catalog.target_os_version != "9.3" {
+        return Err("Guest adoption supports only OS 9.3.".into());
+    }
+    let disk_path = vm::owned_newworld_disk(profile)?;
+    let _image_lock = crate::software_update::ImageLock::acquire(&disk_path)?;
+    // An offline transaction must be settled by its owner, never implicitly adopted here.
+    if package_install::load_journal(vm_dir)?.is_some_and(|j| {
+        j.phase != package_install::PHASE_COMMITTED && j.phase != package_install::PHASE_ABORTED
+    }) {
+        return Err("An unfinished host package operation must be recovered first.".into());
+    }
+    let mut disk = DiskView::open(&disk_path)?;
+    disk.verify_guest_baseline()?;
+    let marker_record = |selected: bool| {
+        let bytes = if selected {
+            b"SS93-v1 app=1"
+        } else {
+            b"SS93-v1 app=0"
+        };
+        InstalledPayloadRecord {
+            install_path: "/System Folder/Preferences/SheepStation 9.3 Install".into(),
+            data_fork_sha256: sheeppkg_v2::sha256_hex(bytes),
+            data_fork_bytes: bytes.len() as u64,
+            resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
+            resource_fork_bytes: 0,
+            file_type: "TEXT".into(),
+            creator: "SS93".into(),
+            fd_flags: 0,
+        }
+    };
+    // This target-only completion record is published last, after all selected payloads.
+    // It establishes selection, not ownership of a coincidentally identical unchecked app.
+    let marker = match (
+        disk.state_of(&marker_record(false))?,
+        disk.state_of(&marker_record(true))?,
+    ) {
+        (FileState::Intact | FileState::Marked, _) => Some(false),
+        (_, FileState::Intact | FileState::Marked) => Some(true),
+        (FileState::Absent, FileState::Absent) => None,
+        _ => {
+            return Err(
+                "The guest install completion record is invalid. Retry the installer.".into(),
+            )
+        }
+    };
+
+    let mut receipts = Vec::new();
+    let mut os_complete = true;
+    let mut os_evidence = marker.is_some();
+    for entry in &fresh.catalog.packages {
+        if entry.kind != UPGRADE_KIND_OS && marker != Some(true) {
+            continue;
+        }
+        let records: Vec<_> = entry
+            .payloads
+            .iter()
+            .map(|p| InstalledPayloadRecord {
+                install_path: p.install_path.clone(),
+                data_fork_sha256: p.data_fork_sha256.clone(),
+                data_fork_bytes: p.data_fork_bytes,
+                resource_fork_sha256: p.resource_fork_sha256.clone(),
+                resource_fork_bytes: p.resource_fork_bytes,
+                file_type: p.finder_metadata.file_type.clone(),
+                creator: p.finder_metadata.creator.clone(),
+                fd_flags: p.finder_metadata.fd_flags,
+            })
+            .collect();
+        let states = records
+            .iter()
+            .map(|p| disk.state_of(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let complete = !states.is_empty()
+            && states
+                .iter()
+                .all(|s| matches!(s, FileState::Intact | FileState::Marked));
+        let present = states
+            .iter()
+            .any(|s| matches!(s, FileState::Intact | FileState::Marked));
+        if entry.kind == UPGRADE_KIND_OS {
+            os_complete &= complete;
+            os_evidence |= present
+                || records.iter().zip(&states).any(|(p, s)| {
+                    mac_roman::hfsplus_fold_name(&p.install_path)
+                        != installed_state::STARTUP_PICTURE
+                        && *s != FileState::Absent
+                });
+        } else if !complete {
+            return Err(format!("Guest install is incomplete or differs at {}. Retry the installer safely before continuing.", entry.package_id));
+        }
+        // A selected app without the required OS files is also a partial publication.
+        os_evidence |= present;
+        if complete {
+            receipts.push(PackageInstalledReceipt {
+                schema: package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
+                vm_id: profile.id.clone(),
+                disk_name: disk_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or("Invalid disk name")?
+                    .into(),
+                package_id: entry.package_id.clone(),
+                version: entry.version.clone(),
+                key_id: UPGRADE_DISC_PINNED_SHA256_KEY_ID.into(),
+                image_sha256: fresh.pin.image_sha256.clone(),
+                installed_at: vm::now_timestamp(),
+                payloads: records,
+            });
+        }
+    }
+    if !os_complete || marker.is_none() {
+        return if os_evidence {
+            Err("Guest OS install is partial or changed. Retry the guest installer before continuing.".into())
+        } else {
+            Ok(false)
+        };
+    }
+    if !receipts
+        .iter()
+        .any(|r| r.package_id == SHEEPSTATION_OS_PACKAGE_ID)
+    {
+        return Err("Companion does not contain the required OS package.".into());
+    }
+    // Verify everything before publishing anything. Each atomic receipt is independently
+    // retryable, including a failure after another receipt has already reached disk.
+    receipts.sort_by_key(|r| r.package_id == SHEEPSTATION_OS_PACKAGE_ID);
+    for receipt in receipts {
+        if let Some(old) = package_install::load_installed_receipt(vm_dir, &receipt.package_id)? {
+            if old.vm_id == receipt.vm_id
+                && old.disk_name == receipt.disk_name
+                && old.version == receipt.version
+                && old.image_sha256 == receipt.image_sha256
+                && old.payloads == receipt.payloads
+            {
+                package_install::sync_dir(&package_install::installed_receipts_dir(vm_dir))?;
+                continue;
+            }
+            installed_state::keep_retired_copy(vm_dir, &old)?;
+        }
+        package_install::publish_receipt(vm_dir, &receipt, "guest-adopt-receipt")?;
+    }
+    Ok(true)
+}
+
 fn title_case_slug(slug: &str) -> String {
     slug.split(['-', '_'])
         .filter(|part| !part.is_empty())
@@ -1374,6 +1620,574 @@ pub(crate) mod tests {
     const SAMPLE_TOOL_PATH: &str = "/Applications (Mac OS 9)/SampleTool";
     const README_PATH: &str = "/Applications (Mac OS 9)/SheepStation OS 9.3 Beta 1 Read Me";
 
+    // Fixture-only folder rename lets the real writer retain its Apple-path protection.
+    fn fixture_system_name(disk: &Path, from: &str, to: &str) {
+        use crate::hfs_receipt::{DiskReader, FileDiskReader, HfsPlusVolume};
+        let mut reader = FileDiskReader::open(disk).unwrap();
+        let (start, count) = crate::hfsplus_pkg_fs::locate_hfsplus_partition(&mut reader).unwrap();
+        let mut volume = HfsPlusVolume::open(&mut reader, start, count, true).unwrap();
+        let blessed = if to == "System Folder" {
+            volume
+                .catalog_inventory(&mut reader)
+                .unwrap()
+                .iter()
+                .find(|i| i.is_folder && i.name == from)
+                .unwrap()
+                .cnid
+        } else {
+            0
+        };
+        let header = volume.base + 1024;
+        let from: Vec<u8> = from.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let to: Vec<u8> = to.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(disk)
+            .unwrap();
+        let spans = volume
+            .fork_physical_spans(
+                &volume.catalog,
+                0,
+                volume.catalog.logical_size,
+                "fixture catalog",
+                true,
+            )
+            .unwrap();
+        for span in spans {
+            let bytes = reader
+                .read_at(
+                    span.start,
+                    (span.end - span.start) as usize,
+                    "fixture catalog",
+                )
+                .unwrap();
+            for i in 0..=bytes.len().saturating_sub(from.len()) {
+                if bytes[i..i + from.len()] == from {
+                    file.seek(SeekFrom::Start(span.start + i as u64)).unwrap();
+                    file.write_all(&to).unwrap();
+                }
+            }
+        }
+        file.seek(SeekFrom::Start(header + 80)).unwrap();
+        file.write_all(&blessed.to_be_bytes()).unwrap();
+        file.seek(SeekFrom::Start(header + 92)).unwrap();
+        file.write_all(&blessed.to_be_bytes()).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    pub(crate) fn guest_test_baseline(disk: &Path) {
+        fixture_system_name(disk, "System Folder", "System Foldez");
+        for name in ["System", "Finder", "Mac OS ROM"] {
+            crate::hfsplus_pkg_fs::install_file(
+                disk,
+                &HfsPlusFileSpec {
+                    install_path: &format!("/System Foldez/{name}"),
+                    data_fork: b"test system data",
+                    resource_fork: b"test resources",
+                    file_type: *b"TEST",
+                    file_creator: *b"TEST",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+        }
+        for path in [
+            "/System Foldez/Apple Menu Items",
+            "/System Foldez/Appearance/Desktop Pictures",
+            "/System Foldez/Preferences",
+        ] {
+            crate::hfsplus_pkg_fs::ensure_folder(disk, path).unwrap();
+        }
+        fixture_system_name(disk, "System Foldez", "System Folder");
+    }
+
+    pub(crate) fn write_guest_marker(disk: &Path, bytes: &[u8]) {
+        fixture_system_name(disk, "System Folder", "System Foldez");
+        crate::hfsplus_pkg_fs::ensure_folder(disk, "/System Foldez/Preferences").unwrap();
+        crate::hfsplus_pkg_fs::install_file(
+            disk,
+            &HfsPlusFileSpec {
+                install_path: "/System Foldez/Preferences/SheepStation 9.3 Install",
+                data_fork: bytes,
+                resource_fork: b"",
+                file_type: *b"TEXT",
+                file_creator: *b"SS93",
+                fd_flags: 0,
+            },
+        )
+        .unwrap();
+        fixture_system_name(disk, "System Foldez", "System Folder");
+    }
+
+    /// Local release bytes never enter the repository. Target must be a disposable stopped copy.
+    #[test]
+    #[ignore = "requires SS409_COMPANION and optionally SS409_STOPPED_TARGET"]
+    fn real_guest_companion_and_stopped_target() {
+        let dir = std::env::var_os("SS409_COMPANION").expect("SS409_COMPANION");
+        let b = load_pinned_upgrade_disc_bundle(Path::new(&dir)).unwrap();
+        verify_guest_companion(&b).unwrap();
+        let Some(target) = std::env::var_os("SS409_STOPPED_TARGET") else {
+            return;
+        };
+        let root = crate::test_support::TempDir::new("real-guest-adoption");
+        vm::test_with_library_root(root.path(), || {
+            let mut p = make_enhanced_mac("real-guest");
+            let dest = disk_of("real-guest");
+            // APFS clone avoids changing or sharing a writable inode with the supplied copy.
+            assert!(std::process::Command::new("cp")
+                .args(["-c", "-f"])
+                .arg(&target)
+                .arg(&dest)
+                .status()
+                .unwrap()
+                .success());
+            p = vm::get_profile(&p.id).unwrap();
+            let dir = vm::vm_dir_for(&p.id);
+            let lease = vm::lock_storage(&p.id).unwrap();
+            let before = package_install::sha256_file_stream(&dest).unwrap();
+            // The real guest must publish its own selection record. Keep missing
+            // and malformed marker controls in the synthetic tests below.
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert_eq!(before, package_install::sha256_file_stream(&dest).unwrap());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires SS409_COMPANION local release directory"]
+    fn real_companion_payloads_on_disposable_target() {
+        let source = std::env::var_os("SS409_COMPANION").expect("SS409_COMPANION");
+        let b = load_pinned_upgrade_disc_bundle(Path::new(&source)).unwrap();
+        verify_guest_companion(&b).unwrap();
+        let root = crate::test_support::TempDir::new("real-payload-target");
+        vm::test_with_library_root(root.path(), || {
+            let p = make_enhanced_mac("release-payloads");
+            let disk = disk_of(&p.id);
+            guest_test_baseline(&disk);
+            for entry in &b.catalog.packages {
+                for desc in &entry.payloads {
+                    let f =
+                        sheeppkg_v2::inspect_offline_payload_file(&b.media_path, &desc.source_path)
+                            .unwrap();
+                    crate::hfsplus_pkg_fs::install_file(
+                        &disk,
+                        &HfsPlusFileSpec {
+                            install_path: &desc.install_path,
+                            data_fork: &f.data_fork,
+                            resource_fork: &f.resource_fork,
+                            file_type: f.file_type,
+                            file_creator: f.creator,
+                            fd_flags: f.fd_flags,
+                        },
+                    )
+                    .unwrap();
+                }
+            }
+            write_guest_marker(&disk, b"SS93-v1 app=1");
+            let dir = vm::vm_dir_for(&p.id);
+            let lease = vm::lock_storage(&p.id).unwrap();
+            let before = package_install::sha256_file_stream(&disk).unwrap();
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert_eq!(before, package_install::sha256_file_stream(&disk).unwrap());
+            assert_eq!(
+                installed_state::installed_on_disk(&p, &dir).unwrap().len(),
+                2
+            );
+        });
+    }
+
+    pub(crate) fn guest_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
+        let mut b = load_test_bundle(dir);
+        let resources =
+            crate::preformat::build_resource_fork(&[("SS93", 128, b"SS93-v1")]).unwrap();
+        add_guest_installer(&mut b, &resources);
+        b
+    }
+
+    fn add_guest_installer(b: &mut LoadedUpgradeDiscBundle, resources: &[u8]) {
+        let paths: Vec<_> = b
+            .catalog
+            .packages
+            .iter()
+            .flat_map(|e| &e.payloads)
+            .collect();
+        let files: Vec<_> = paths
+            .iter()
+            .map(|p| {
+                sheeppkg_v2::inspect_offline_payload_file(&b.media_path, &p.source_path).unwrap()
+            })
+            .collect();
+        let mut specs: Vec<_> = paths
+            .iter()
+            .zip(&files)
+            .map(|(p, f)| HfsPlusFileSpec {
+                install_path: &p.source_path,
+                data_fork: &f.data_fork,
+                resource_fork: &f.resource_fork,
+                file_type: f.file_type,
+                file_creator: f.creator,
+                fd_flags: f.fd_flags,
+            })
+            .collect();
+        specs.push(HfsPlusFileSpec {
+            install_path: "/Install SheepStation OS 9.3",
+            data_fork: b"Joy!peffpwpcinstaller",
+            resource_fork: resources,
+            file_type: *b"APPL",
+            file_creator: *b"SS93",
+            fd_flags: 0x0400,
+        });
+        pkg_test::build_test_upgrade_disc_image(&b.media_path, &specs).unwrap();
+        let bytes = std::fs::read(&b.media_path).unwrap();
+        b.pin.image_sha256 = sheeppkg_v2::sha256_hex(&bytes);
+        b.catalog.media.image_sha256 = b.pin.image_sha256.clone();
+        b.catalog.media.image_size_bytes = bytes.len() as u64;
+        b.catalog_bytes = serde_json::to_vec(&b.catalog).unwrap();
+        b.pin.catalog_sha256 = sheeppkg_v2::sha256_hex(&b.catalog_bytes);
+        std::fs::write(
+            b.dir.join(UPGRADE_DISC_PIN_FILENAME),
+            serde_json::to_vec(&b.pin).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(b.dir.join(UPGRADE_DISC_CATALOG_FILENAME), &b.catalog_bytes).unwrap();
+    }
+
+    #[test]
+    fn guest_target_preflight_requires_a_clean_922_hfsplus_disk() {
+        vm::test_fixtures::with_temp_dir(|root| {
+            let disk = root.join("target.dsk");
+            std::fs::write(&disk, b"not an HFS+ disk").unwrap();
+            assert!(verify_guest_target(&disk).unwrap_err().contains("clean Mac OS Extended (HFS+) 9.2.2"));
+            crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(&disk, 1024);
+            guest_test_baseline(&disk);
+            verify_guest_target(&disk).unwrap();
+            let mut dirty = std::fs::read(&disk).unwrap();
+            dirty[64 * 512 + 1024 + 6] &= !1;
+            std::fs::write(&disk, dirty).unwrap();
+            assert!(verify_guest_target(&disk).unwrap_err().contains("cleanly unmounted"));
+        });
+    }
+
+    #[test]
+    fn restored_os_receipts_cannot_certify_an_interrupted_second_setup() {
+        vm::test_fixtures::with_temp_dir(|root| {
+            let b = guest_bundle(&root.join("disc"));
+            let mut p = make_enhanced_mac("retry-restored");
+            p.ram_mb = 256;
+            p.native_nvram_device = Some("test".into());
+            let disk = disk_of(&p.id);
+            guest_test_baseline(&disk);
+            let baseline = std::fs::read(&disk).unwrap();
+            let dir = vm::vm_dir_for(&p.id);
+            let lease = vm::lock_storage(&p.id).unwrap();
+            let copy = |desc: &sheeppkg_v2::PackagePayloadDescriptor| {
+                // The retry retains the identical files already copied by the first attempt.
+                if sheeppkg_v2::inspect_offline_payload_file(&disk, &desc.install_path).is_ok() {
+                    return;
+                }
+                let f = sheeppkg_v2::inspect_offline_payload_file(&b.media_path, &desc.source_path)
+                    .unwrap();
+                crate::hfsplus_pkg_fs::install_file(
+                    &disk,
+                    &HfsPlusFileSpec {
+                        install_path: &desc.install_path,
+                        data_fork: &f.data_fork,
+                        resource_fork: &f.resource_fork,
+                        file_type: f.file_type,
+                        file_creator: f.creator,
+                        fd_flags: f.fd_flags,
+                    },
+                )
+                .unwrap();
+            };
+            for entry in &b.catalog.packages {
+                for desc in &entry.payloads {
+                    copy(desc);
+                }
+            }
+            write_guest_marker(&disk, b"SS93-v1 app=1");
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert!(evaluate_upgrade_disc_status(&p, &dir, Ok(&b), true, None, false).already_upgraded);
+            std::fs::write(&disk, baseline).unwrap();
+            installed_state::reconcile_installed_packages(&p, &dir, &lease).unwrap();
+            assert!(installed_state::installed_on_disk(&p, &dir)
+                .unwrap()
+                .is_empty());
+            // A second installer copied one OS file and the app before Force Stop.
+            copy(&b.catalog.packages[0].payloads[1]);
+            for desc in &b.catalog.packages[1].payloads {
+                copy(desc);
+            }
+            assert!(installed_state::installed_on_disk(&p, &dir)
+                .unwrap()
+                .contains_key(SHEEPSTATION_OS_PACKAGE_ID));
+            for setup in [
+                vm::Os93Setup::Pending,
+                vm::Os93Setup::Checking,
+                vm::Os93Setup::Incomplete,
+            ] {
+                p.os93_setup = Some(setup);
+                let actual =
+                    installed_state::reconcile_installed_packages(&p, &dir, &lease).unwrap();
+                assert!(!actual.contains_key(SHEEPSTATION_OS_PACKAGE_ID));
+                assert!(actual.contains_key(&b.catalog.packages[1].package_id));
+                for busy in [None, Some("running")] {
+                    let status = evaluate_upgrade_disc_status(&p, &dir, Ok(&b), true, busy, false);
+                    assert!(!status.already_upgraded);
+                    assert!(!status
+                        .packages
+                        .iter()
+                        .any(|entry| entry.package_id == SHEEPSTATION_OS_PACKAGE_ID
+                            && entry.installed));
+                }
+            }
+            vm::save_test_manifest(&[p.clone()]).unwrap();
+            let cd = root.join("apple.iso");
+            std::fs::write(&cd, b"preflighted separately").unwrap();
+            vm::begin_os93_setup(&p.id, cd.to_str().unwrap(), &lease).unwrap();
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
+            for entry in &b.catalog.packages {
+                for desc in &entry.payloads {
+                    copy(desc);
+                }
+            }
+            write_guest_marker(&disk, b"SS93-v1 app=1");
+            let clean = std::fs::read(&disk).unwrap();
+            let mut dirty = clean.clone();
+            dirty[64 * 512 + 1024 + 6] &= !1;
+            std::fs::write(&disk, dirty).unwrap();
+            assert!(adopt_guest_install(&p, &dir, &lease, &b)
+                .unwrap_err()
+                .contains("cleanly unmounted"));
+            std::fs::write(&disk, &clean).unwrap();
+            package_install::set_install_fault(Some("guest-adopt-receipt-dir-sync"));
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
+            package_install::set_install_fault(None);
+            for busy in [None, Some("running")] {
+                assert!(!evaluate_upgrade_disc_status(&p, &dir, Ok(&b), true, busy, false).already_upgraded);
+            }
+            vm::save_test_manifest(&[p.clone()]).unwrap();
+            vm::begin_os93_setup(&p.id, cd.to_str().unwrap(), &lease).unwrap();
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            p.os93_setup = None; // The setup owner clears this only after successful adoption.
+            assert!(
+                evaluate_upgrade_disc_status(&p, &dir, Ok(&b), true, None, false).already_upgraded
+            );
+            assert_eq!(std::fs::read(&disk).unwrap(), clean);
+        });
+    }
+
+    #[test]
+    fn guest_adoption_requires_every_os_fork_and_retries_receipts() {
+        let root = crate::test_support::TempDir::new("guest-adoption");
+        vm::test_with_library_root(root.path(), || {
+            let b = guest_bundle(&root.path().join("disc"));
+            verify_guest_companion(&b).unwrap();
+            let p = make_enhanced_mac("guest");
+            guest_test_baseline(&disk_of("guest"));
+            let dir = vm::vm_dir_for("guest");
+            let lease = vm::lock_storage("guest").unwrap();
+            assert!(!adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            let os = &b.catalog.packages[0];
+            for (i, desc) in os.payloads.iter().enumerate() {
+                let f = sheeppkg_v2::inspect_offline_payload_file(&b.media_path, &desc.source_path)
+                    .unwrap();
+                crate::hfsplus_pkg_fs::install_file(
+                    &disk_of("guest"),
+                    &HfsPlusFileSpec {
+                        install_path: &desc.install_path,
+                        data_fork: &f.data_fork,
+                        resource_fork: &f.resource_fork,
+                        file_type: f.file_type,
+                        file_creator: f.creator,
+                        fd_flags: f.fd_flags,
+                    },
+                )
+                .unwrap();
+                if i + 1 < os.payloads.len() {
+                    assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
+                    assert!(!package_install::installed_receipts_dir(&dir).exists());
+                }
+            }
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
+            write_guest_marker(&disk_of("guest"), b"SS93-v1 app=0");
+            let before = std::fs::read(disk_of("guest")).unwrap();
+            package_install::set_install_fault(Some("guest-adopt-receipt-dir-sync"));
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
+            package_install::set_install_fault(None);
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            let receipt = std::fs::read(
+                package_install::installed_receipt_path(&dir, SHEEPSTATION_OS_PACKAGE_ID).unwrap(),
+            )
+            .unwrap();
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert_eq!(
+                receipt,
+                std::fs::read(
+                    package_install::installed_receipt_path(&dir, SHEEPSTATION_OS_PACKAGE_ID)
+                        .unwrap()
+                )
+                .unwrap()
+            );
+            assert_eq!(before, std::fs::read(disk_of("guest")).unwrap());
+            assert_eq!(
+                installed_state::installed_on_disk(&p, &dir).unwrap().len(),
+                1
+            );
+            let app = &b.catalog.packages[1].payloads[0];
+            let f =
+                sheeppkg_v2::inspect_offline_payload_file(&b.media_path, &app.source_path).unwrap();
+            crate::hfsplus_pkg_fs::install_file(
+                &disk_of("guest"),
+                &HfsPlusFileSpec {
+                    install_path: &app.install_path,
+                    data_fork: &f.data_fork,
+                    resource_fork: b"damaged",
+                    file_type: f.file_type,
+                    file_creator: f.creator,
+                    fd_flags: f.fd_flags,
+                },
+            )
+            .unwrap();
+            assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+            assert!(package_install::load_installed_receipt(
+                &dir,
+                &b.catalog.packages[1].package_id
+            )
+            .unwrap()
+            .is_none());
+        });
+    }
+
+    #[test]
+    fn guest_selection_record_and_receipt_order() {
+        let root = crate::test_support::TempDir::new("guest-selection");
+        vm::test_with_library_root(root.path(), || {
+            let b = guest_bundle(&root.path().join("disc"));
+            for (id, marker, app, success) in [
+                ("invalid", b"SS93-v1 app=0\n".as_slice(), false, false),
+                ("missing-app", b"SS93-v1 app=1".as_slice(), false, false),
+                ("selected", b"SS93-v1 app=1".as_slice(), true, true),
+                (
+                    "unchecked-identical",
+                    b"SS93-v1 app=0".as_slice(),
+                    true,
+                    true,
+                ),
+            ] {
+                let p = make_enhanced_mac(id);
+                let disk = disk_of(id);
+                guest_test_baseline(&disk);
+                for entry in &b.catalog.packages {
+                    if entry.kind != UPGRADE_KIND_OS && !app {
+                        continue;
+                    }
+                    for desc in &entry.payloads {
+                        let f = sheeppkg_v2::inspect_offline_payload_file(
+                            &b.media_path,
+                            &desc.source_path,
+                        )
+                        .unwrap();
+                        crate::hfsplus_pkg_fs::install_file(
+                            &disk,
+                            &HfsPlusFileSpec {
+                                install_path: &desc.install_path,
+                                data_fork: &f.data_fork,
+                                resource_fork: &f.resource_fork,
+                                file_type: f.file_type,
+                                file_creator: f.creator,
+                                fd_flags: f.fd_flags,
+                            },
+                        )
+                        .unwrap();
+                    }
+                }
+                write_guest_marker(&disk, marker);
+                let dir = vm::vm_dir_for(id);
+                let lease = vm::lock_storage(id).unwrap();
+                if id == "unchecked-identical" {
+                    assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+                    assert_eq!(
+                        installed_state::installed_on_disk(&p, &dir).unwrap().len(),
+                        1
+                    );
+                    assert!(package_install::load_installed_receipt(
+                        &dir,
+                        &b.catalog.packages[1].package_id
+                    )
+                    .unwrap()
+                    .is_none());
+                    continue;
+                }
+                if success {
+                    package_install::set_install_fault(Some("guest-adopt-receipt-dir-sync"));
+                    assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
+                    package_install::set_install_fault(None);
+                    assert!(package_install::load_installed_receipt(
+                        &dir,
+                        SHEEPSTATION_OS_PACKAGE_ID
+                    )
+                    .unwrap()
+                    .is_none());
+                    assert!(package_install::load_installed_receipt(
+                        &dir,
+                        &b.catalog.packages[1].package_id
+                    )
+                    .unwrap()
+                    .is_some());
+                    assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+                    assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
+                    assert_eq!(
+                        installed_state::installed_on_disk(&p, &dir).unwrap().len(),
+                        2
+                    );
+                    let mut bytes = std::fs::read(&disk).unwrap();
+                    bytes[64 * 512 + 1024 + 6] &= !1; // clear HFS+ clean-unmount bit
+                    std::fs::write(&disk, bytes).unwrap();
+                    assert!(adopt_guest_install(&p, &dir, &lease, &b)
+                        .unwrap_err()
+                        .contains("cleanly unmounted"));
+                } else {
+                    assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
+                    assert!(!package_install::installed_receipts_dir(&dir).exists());
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn guest_companion_requires_the_completion_protocol_even_when_pinned() {
+        let root = crate::test_support::TempDir::new("guest-protocol");
+        // The #424 application has resources and the same APPL/SS93 identity.
+        // The protocol must be at the declared type and ID, with an exact value.
+        for (case, item) in [
+            ("pr424", ("DLOG", 128, b"installer".as_slice())),
+            ("wrong-id", ("SS93", 129, b"SS93-v1".as_slice())),
+            ("future", ("SS93", 128, b"SS93-v10".as_slice())),
+        ] {
+            let resources = crate::preformat::build_resource_fork(&[item]).unwrap();
+            let mut b = load_test_bundle(&root.path().join(case));
+            add_guest_installer(&mut b, &resources);
+            assert!(verify_guest_companion(&b).unwrap_err().contains("SS93-v1"));
+        }
+        verify_guest_companion(&guest_bundle(&root.path().join("current"))).unwrap();
+    }
+
+    #[test]
+    fn guest_companion_refuses_missing_installer_and_changed_image() {
+        let root = crate::test_support::TempDir::new("guest-companion");
+        assert!(verify_guest_companion(&load_test_bundle(&root.path().join("old"))).is_err());
+        let b = guest_bundle(&root.path().join("new"));
+        let mut bytes = std::fs::read(&b.media_path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&b.media_path, bytes).unwrap();
+        assert!(verify_guest_companion(&b).unwrap_err().contains("SHA-256"));
+    }
+
     fn load_test_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
         load_pinned_upgrade_disc_bundle(&build_pinned_bundle(dir, false)).unwrap()
     }
@@ -1395,7 +2209,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn make_enhanced_mac(id: &str) -> VmProfile {
-        let vm_dir = vm::vm_dir_for(id);
+        let vm_dir = vm::test_fixtures::fixture_vm_dir(id);
         std::fs::create_dir_all(&vm_dir).unwrap();
         let disk = vm_dir.join("system.dsk");
         crate::hfsplus_pkg_fs::test_support::write_synthetic_hfsplus_system_image_sized(

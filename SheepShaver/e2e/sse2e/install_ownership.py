@@ -23,6 +23,8 @@ from .siliconsheep import AcceptanceError, PackagedAcceptance
 class InstallProcess(subprocess.Popen[str]):
     """Observe the supervisor's exit while keeping its private group ID pinned."""
 
+    install_claim: ExistingInstall | None = None
+
     def poll(self) -> int | None:
         if self.returncode is not None:
             return self.returncode
@@ -37,6 +39,12 @@ class InstallProcess(subprocess.Popen[str]):
             if deadline is not None and time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(self.args, timeout)
             time.sleep(0.02)
+        # A stopped-image check, backup or restore must never race a new writer.
+        # Reclaim only on the successful wait path. Cleanup must still be able
+        # to drain a failed supervisor and any surviving workers.
+        if code == 0 and self.install_claim is not None:
+            self.install_claim.claim_stopped_disk()
+            self.install_claim = None
         return code
 
     def reap(self) -> int:
@@ -70,10 +78,11 @@ def _defer_launch_cancellation():
 
 
 class ExistingInstall:
-    """Claim the bundle before profile discovery, then claim the writable inode.
+    """Reserve the bundle and pin the private disk for the entire journey.
 
-    The same open-file descriptions travel with packaged children. Close our
-    copies, never LOCK_UN: a launcher still unwinding must retain its claim.
+    The engine takes the exclusive image flock while live (#402). Keep it
+    here only while stopped. Close our copies, never LOCK_UN: a child still
+    unwinding must retain its claim. The directory lock never changes hands.
     A restore publishes a replacement disk inside this already-claimed bundle.
     External disk aliases are inadmissible, including hard links to either disk.
     """
@@ -86,34 +95,68 @@ class ExistingInstall:
         if self.home.parent != self.library or self.home.name != vm_id:
             raise AcceptanceError("existing install VM is an alias outside its library entry")
         self.custody = custody
-        self.home_fd = self._lock(self.home, os.O_DIRECTORY)
+        self.home_fd = self._pin(self.home, os.O_DIRECTORY)
+        self._lock(self.home, self.home_fd)
+        self._stopped = None
         try:
             profile = next(p for p in read_manifest(self.library) if p["id"] == vm_id)
             self.bind_disk(Path(profile["system_disk"]))
         except (OSError, ValueError, KeyError, TypeError, StopIteration) as exc:
             raise AcceptanceError(f"cannot identify existing install disk: {exc}") from exc
 
-    def _lock(self, path: Path, flags: int) -> int:
+    def _pin(self, path: Path, flags: int = 0) -> int:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | flags)
         self.custody.callback(os.close, fd)
+        return fd
+
+    @staticmethod
+    def _lock(path: Path, fd: int) -> None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise AcceptanceError(f"existing install already owns {path}") from exc
-        return fd
 
     def bind_disk(self, disk: Path) -> None:
+        if hasattr(self, "disk_fd") and self._stopped is None:
+            raise AcceptanceError("cannot replace a live install disk")
         if not disk.is_relative_to(self.home) or disk.resolve(strict=True) != disk:
             raise AcceptanceError(f"existing install disk is outside its bundle or an alias: {disk}")
         info = disk.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise AcceptanceError(f"existing install disk must be a private regular file: {disk}")
-        fd = self._lock(disk, 0)
+        fd = self._pin(disk)
         held = os.fstat(fd)
         if _file_id(held) != _file_id(info) or held.st_nlink != 1:
             raise AcceptanceError(f"existing install disk changed during claim: {disk}")
-        self.disk, self.disk_fd = disk, fd
+        self.disk, self.disk_fd, self._stopped = disk, fd, None
+        self.claim_stopped_disk()
+
+    def claim_stopped_disk(self) -> None:
+        # Use a distinct open description for the offline flock. The read-only
+        # identity descriptor stays open even while the engine owns the writer
+        # lock. Either side must refuse contention, including at the handoff.
         self.verify()
+        fd = os.open(self.disk, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        lock = os.fdopen(fd, "rb", buffering=0)
+        try:
+            if _file_id(os.fstat(fd)) != _file_id(os.fstat(self.disk_fd)):
+                raise AcceptanceError("existing install disk changed during handoff")
+            self._lock(self.disk, fd)
+            self.verify()
+            self._stopped = self.custody.enter_context(lock)
+        except BaseException:
+            lock.close()
+            raise
+
+    def require_stopped(self) -> None:
+        if self._stopped is None:
+            raise AcceptanceError("existing install requires a stopped disk")
+
+    def hand_off_to_engine(self) -> None:
+        self.verify()
+        self.require_stopped()
+        self._stopped.close()
+        self._stopped = None
 
     def verify(self, disk: Path | None = None) -> None:
         if disk is not None and disk != self.disk:
@@ -126,7 +169,8 @@ class ExistingInstall:
 
     @property
     def fds(self) -> tuple[int, int]:
-        return self.home_fd, self.disk_fd
+        # Offline helpers inherit the lock. Launch inherits only the inode pin.
+        return self.home_fd, self.disk_fd if self._stopped is None else self._stopped.fileno()
 
 
 @dataclass(frozen=True)
@@ -151,7 +195,14 @@ class ClaimedAcceptance(PackagedAcceptance):
         self.claim.verify()
         return {"pass_fds": self.claim.fds}
 
+    def one_shot(self, action: str, *args: str, timeout: float | None = None) -> dict:
+        if action != "profile":
+            self.claim.require_stopped()
+        return super().one_shot(action, *args, timeout=timeout)
+
     def launch(self, vm_id: str, overlays: dict[str, str]) -> subprocess.Popen[str]:
+        if vm_id != self.claim.home.name:
+            raise AcceptanceError("launch does not match the claimed VM")
         started = int(time.time())
         token = uuid.uuid4().hex
 
@@ -160,13 +211,19 @@ class ClaimedAcceptance(PackagedAcceptance):
             env["NS_E2E_INSTALL_CLAIM_FDS"] = f"{home_fd},{disk_fd}"
             env["NS_E2E_INSTALL_CLAIM_DISK"] = str(self.claim.disk)
             env["NS_E2E_INSTALL_CLAIM_TOKEN"] = token
-            with _defer_launch_cancellation():
-                proc = InstallProcess(*args, env=env, start_new_session=True, **options)
-                self.started[proc] = started
-                self.tokens[proc] = token
+            proc = InstallProcess(*args, env=env, start_new_session=True, **options)
+            proc.install_claim = self.claim
+            self.started[proc] = started
+            self.tokens[proc] = token
             return proc
 
-        return super().launch(vm_id, overlays, launcher=spawn)
+        with _defer_launch_cancellation():
+            self.claim.hand_off_to_engine()
+            try:
+                return super().launch(vm_id, overlays, launcher=spawn)
+            except BaseException:
+                self.claim.claim_stopped_disk()
+                raise
 
     def restore(self, vm_id: str, backup_id: str) -> dict:
         event = super().restore(vm_id, backup_id)

@@ -4339,7 +4339,7 @@ static bool parse_core99_ata3_boot_device(const char *raw,
 }
 
 bool of_ci_apply_nvram_boot_device(of_ci_context *ctx,
-                                   const of_ata_bus_topology *topology)
+                                   const of_ata_bus_topology *topology, bool guest_restart)
 {
 	/* Only applies when native NVRAM is attached and the normal ATA/ATAPI
 	 * /chosen/bootpath lane is active (not .Disk HLE StartLib mode, and not
@@ -4363,6 +4363,18 @@ bool of_ci_apply_nvram_boot_device(of_ci_context *ctx,
 		fprintf(stderr,
 		        "[OF-BOOTDEV] ignoring unsupported NVRAM boot-device='%s'; "
 		        "keeping static bootpath\n", raw);
+		return false;
+	}
+	/* StartLib can save a kindless boot-device. Keep the disk on unit 0
+	 * throughout setup, and force the launcher's CD path only on entry.
+	 * Restart then follows the guest's choice even when the hard disk and
+	 * CD have the same partition number. Never edit guest NVRAM here. */
+	const char *startup = getenv("NS_OS93_STARTUP");
+	if (startup && strcmp(startup, "installer") == 0 && !guest_restart &&
+	    topology->unit[0] == OF_ATA_DEV_DISK && topology->unit[1] == OF_ATA_DEV_ATAPI) {
+		fprintf(stderr, "[OF-BOOTDEV] ignoring setup NVRAM boot-device='%s' "
+		        "startup=%s restart=%u; keeping static bootpath\n",
+		        raw, startup, (unsigned)guest_restart);
 		return false;
 	}
 	const of_ata_dev_kind live_kind = topology->unit[unit];

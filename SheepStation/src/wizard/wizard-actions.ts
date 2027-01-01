@@ -1,3 +1,4 @@
+import { wantsOs93, os93Installer, os93SetupConflict } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -28,7 +29,7 @@ import {
   isWizardExperienceReselect,
   wizardHasProgress,
 } from "../shared/wizard-progress.ts";
-import { setupCanRevisit, setupStepMove } from "../shared/wizard-chrome.ts";
+import { EXPERIENCE_STEP, setupCanRevisit, setupStepMove } from "../shared/wizard-chrome.ts";
 import { offersUnclassic, wantsUnclassic, type Kit } from "../shared/wizard-unclassic.ts";
 import { store } from "../state/app-store.ts";
 import { refreshLaunchTimes } from "../state/ui-helpers.ts";
@@ -85,14 +86,17 @@ export async function finishSetupAssistant(vmId?: string): Promise<void> {
 
 export async function recheckSystemDiskCapacity(): Promise<void> {
   const gib = store.wizardState.systemDiskGiB;
+  const asked = wizardValidationKey(store.wizardState.diskPath);
+  const stale = () => store.wizardState.systemDiskGiB !== gib ||
+    wizardValidationIsStale(asked, wizardValidationKey(store.wizardState.diskPath));
   store.wizardState.systemDiskSizeError = "";
   store.requestRender();
   try {
     const summary = await invoke<string>("check_native_system_disk_capacity", { gib });
-    if (store.wizardState.systemDiskGiB !== gib) return;
+    if (stale()) return;
     store.wizardState.mediaDetail = replaceCapacitySummary(store.wizardState.mediaDetail, summary);
   } catch (err) {
-    if (store.wizardState.systemDiskGiB !== gib) return;
+    if (stale()) return;
     store.wizardState.systemDiskSizeError = errorMessage(err);
   }
   store.requestRender();
@@ -130,12 +134,14 @@ export async function validateNewWorldMedia(path: string): Promise<void> {
     store.wizardState.preformatReady = null;
     void invoke<SystemDiskPreformatCheck>("check_system_disk_preformat", { path })
       .then((check) => {
-        if (store.wizardState.diskPath !== path) return;
+        if (wizardValidationIsStale(asked, wizardValidationKey(store.wizardState.diskPath))) return;
         store.wizardState.preformatReady = check.ready;
         store.requestRender();
       })
       .catch(() => {
-        if (store.wizardState.diskPath === path) store.wizardState.preformatReady = false;
+        if (wizardValidationIsStale(asked, wizardValidationKey(store.wizardState.diskPath))) return;
+        store.wizardState.preformatReady = false;
+        store.requestRender();
       });
   } catch (err) {
     if (
@@ -180,10 +186,12 @@ export async function validateNewWorldSystemDisk(path: string): Promise<void> {
 export async function revalidateWizardBootMedia(): Promise<void> {
   if (store.wizardState.targetDiskMode === "existing" && store.wizardState.targetDiskPath) {
     await validateNewWorldSystemDisk(store.wizardState.targetDiskPath);
-  } else if (store.wizardState.diskPath) {
+  } else if (store.wizardState.targetDiskMode === "create" && store.wizardState.diskPath) {
     await validateNewWorldMedia(store.wizardState.diskPath);
   } else {
     store.wizardState.mediaReady = null;
+    store.wizardState.mediaDetail = "";
+    store.wizardState.importPlan = null;
   }
 }
 
@@ -259,6 +267,8 @@ export async function selectWizardExperience(
     }
     return;
   }
+  // Both architectures use the method chosen on the first page, but store it in different fields.
+  const existing = w.machineTarget === "oldworld" ? w.diskMode === "existing" : w.targetDiskMode === "existing";
   w.machineTarget = machineTarget;
   w.machineCapability = effectiveCapability;
   w.targetReady = machineTarget === "oldworld" ? true : null;
@@ -272,8 +282,8 @@ export async function selectWizardExperience(
   w.mediaReady = null;
   w.mediaDetail = "";
   w.importPlan = null;
-  w.diskMode = machineTarget === "newworld" ? "existing" : "create";
-  w.targetDiskMode = machineTarget === "newworld" ? "create" : "none";
+  w.diskMode = machineTarget === "newworld" || existing ? "existing" : "create";
+  w.targetDiskMode = machineTarget === "newworld" ? (existing ? "existing" : "create") : "none";
   w.targetDiskPath = "";
   w.osTarget = machineTarget === "newworld" ? "macos922" : "";
   w.ramMb = 256;
@@ -310,6 +320,11 @@ export async function cancelWizard(): Promise<void> {
 
 export async function handleWizardAction(action: string, target: HTMLElement): Promise<boolean> {
   const wizardState = store.wizardState;
+  // A native dialog can outlive Back, a different disk method or the assistant itself.
+  const selection = () => [wizardState.machineTarget, wizardState.machineCapability, wizardState.osTarget,
+    wizardState.targetDiskMode, wizardState.diskMode].join("|");
+  const whenOpened = selection();
+  const stillSelected = () => wizardState === store.wizardState && whenOpened === selection();
   switch (action) {
     case "wizard":
       if (!store.isAssistantWindow) {
@@ -347,10 +362,12 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
 
     case "wizard-next": {
       if (store.wizardBusy) return true;
+      if (store.wizardStep === EXPERIENCE_STEP && wizardState.targetReady !== true) return true;
       const name = document.getElementById("vm-name") as HTMLInputElement | null;
       const ram = document.getElementById("ram-select") as HTMLSelectElement | null;
       if (name) wizardState.vmName = name.value.trim();
       if (ram) wizardState.ramMb = Number(ram.value);
+      if (store.wizardStep === 2 && wantsOs93(wizardState) && !os93Installer(wizardState)) return true;
       if (store.wizardStep === 4 && !wizardState.vmName) return true;
       const next = setupStepMove(
         wizardState.machineTarget === "oldworld",
@@ -406,7 +423,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       const path = await pickFile("Select a New World ROM", [
         { name: "ROM Files", extensions: ["rom", "bin", "img", "ROM", ""] },
       ]);
-      if (path) {
+      if (path && stillSelected()) {
         wizardState.romPath = path;
         wizardState.romOverride = true;
         wizardState.mediaReady = null;
@@ -416,11 +433,11 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
         store.requestRender();
         try {
           const info = await invoke<RomInfo>("verify_rom", { path });
-          if (wizardState.romPath !== path) return true;
+          if (wizardState !== store.wizardState || wizardState.romPath !== path) return true;
           wizardState.romStatus = info.status as typeof wizardState.romStatus;
           wizardState.romName = info.name;
         } catch (err) {
-          if (wizardState.romPath !== path) return true;
+          if (wizardState !== store.wizardState || wizardState.romPath !== path) return true;
           wizardState.romStatus = "error";
           showToast(`Could not read that ROM: ${errorMessage(err)}`, "error");
         }
@@ -441,15 +458,15 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       const path = await pickFile("Select ROM File", [
         { name: "ROM Files", extensions: ["rom", "bin", "img", "ROM", ""] },
       ]);
-      if (path) {
+      if (path && stillSelected()) {
         wizardState.romPath = path;
         try {
           const info = await invoke<RomInfo>("verify_rom", { path });
-          if (wizardState.romPath !== path) return true;
+          if (wizardState !== store.wizardState || wizardState.romPath !== path) return true;
           wizardState.romStatus = info.status as "" | "verified" | "accepted" | "error";
           wizardState.romName = info.name;
         } catch {
-          if (wizardState.romPath !== path) return true;
+          if (wizardState !== store.wizardState || wizardState.romPath !== path) return true;
           wizardState.romStatus = "accepted";
         }
         store.requestRender();
@@ -472,7 +489,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
             : ["dsk", "img", "hfv", "image"],
         },
       ]);
-      if (path) {
+      if (path && stillSelected()) {
         wizardState.diskPath = path;
         if (wizardState.machineTarget === "newworld") {
           await validateNewWorldMedia(path);
@@ -487,17 +504,12 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       const path = await pickFile("Select CD Image", [
         { name: "CD Images", extensions: ["iso", "toast", "cdr", "dmg"] },
       ]);
-      if (path) {
+      if (path && stillSelected()) {
         wizardState.cdPath = path;
         store.requestRender();
       }
       return true;
     }
-
-    case "disk-mode":
-      wizardState.diskMode = target.dataset.mode as "create" | "existing";
-      store.requestRender();
-      return true;
 
     case "disk-size":
       wizardState.diskSizeGb = parseFloat(target.dataset.size || "2");
@@ -505,7 +517,13 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       return true;
 
     case "target-disk-mode":
-      wizardState.targetDiskMode = target.dataset.mode as "none" | "create" | "existing";
+      if (target.dataset.mode !== "existing" && target.dataset.mode !== "create") return true;
+      if (wizardState.machineTarget === "oldworld") {
+        wizardState.diskMode = target.dataset.mode;
+        store.requestRender();
+        return true;
+      }
+      wizardState.targetDiskMode = target.dataset.mode;
       wizardState.mediaReady = null;
       wizardState.mediaDetail = "";
       wizardState.importPlan = null;
@@ -521,7 +539,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       const path = await pickFile("Select Target Disk Image", [
         { name: "Disk Images", extensions: ["dsk", "img", "hfv", "image"] },
       ]);
-      if (path) {
+      if (path && stillSelected()) {
         wizardState.targetDiskPath = path;
         if (wizardState.machineTarget === "newworld") {
           await validateNewWorldSystemDisk(path);
@@ -536,7 +554,24 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
     case "wizard-create": {
       const startAfterCreate = action === "wizard-create";
       if (store.wizardBusy) return true;
+      if (os93SetupConflict(wizardState)) {
+        store.wizardError = os93SetupConflict(wizardState)!;
+        store.requestRender();
+        return true;
+      }
+      if (wantsOs93(wizardState) && !os93Installer(wizardState)) {
+        store.wizardError = "Choose the universal Mac OS 9.2.2 CD before creating this Mac.";
+        store.requestRender();
+        return true;
+      }
+      const reviewedSelection = JSON.stringify(wizardState);
       if (!await confirmNewWorldImport()) return true;
+      if (reviewedSelection !== JSON.stringify(wizardState)) {
+        store.wizardError = "Setup changed while confirmation was open. Review your disk and CD choices, then try again.";
+        store.requestRender();
+        return true;
+      }
+      if (store.wizardBusy) return true;
       const nameInput = document.getElementById("vm-name") as HTMLInputElement | null;
       const ramSelect = document.getElementById("ram-select") as HTMLSelectElement | null;
       if (nameInput) wizardState.vmName = nameInput.value;
@@ -549,6 +584,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       try {
         const vm = await invokeIpc("create_vm", {
           request: {
+            os93Installer: os93Installer(wizardState),
             name: wizardState.vmName,
             romPath: wizardState.romPath,
             osTarget: wizardState.osTarget,
@@ -558,7 +594,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
             diskMode: wizardState.diskMode,
             diskSizeGb: wizardState.diskSizeGb,
             diskPath: wizardState.diskPath,
-            cdPath: wizardState.cdPath,
+            cdPath: wizardState.machineTarget === "newworld" ? "" : wizardState.cdPath,
             screen: wizardState.screen,
             targetDiskMode: wizardState.targetDiskMode,
             targetDiskSizeGb: wizardState.targetDiskSizeGb,

@@ -440,6 +440,7 @@ INSTALL_PRELUDE = r'''
 #include <ctime>
 #include <string>
 #include <vector>
+#include "disk_mount_state.h"
 #include "extfs_unit62_state.h"
 using uint8=uint8_t; using uint16=uint16_t; using uint32=uint32_t;
 using uint64=uint64_t; using int16=int16_t; using uintptr=uintptr_t;

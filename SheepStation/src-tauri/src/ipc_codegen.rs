@@ -209,8 +209,8 @@ mod codegen {
             created_at: _, last_booted: _, last_modified: _, installer_partition: _,
             installed_partition: _, active_boot_partition: _, storage_topology: _,
             installer_media: _, system_disk: _, runtime_optical_media: _, exchange_disk: _,
-            exchange_disk_kind: _, exchange_disk_import: _, newworld_boot_role: _,
-            newworld_boot_detail: _, system_disk_import: _, system_disk_format: _,
+            exchange_disk_kind: _, exchange_disk_import: _, newworld_boot_role: _, os93_setup: _,
+            os93_setup_deferred: _, newworld_boot_detail: _, system_disk_import: _, system_disk_format: _,
             system_disk_bytes: _, unclassic: _, startup_sound: _, startup_sound_name: _,
             writable_volumes: _, native_nvram_device: _, native_nvram_disabled: _,
             guest_tools_seen: _, guest_tools_installed: _, guest_tools_prompt_dismissed: _,
@@ -260,7 +260,7 @@ mod codegen {
             id: _, vm_id: _, vm_name: _, created_at: _, disk_file: _, logical_bytes: _,
             allocated_bytes: _, sha256: _, copy_method: _, reason: _, cleanup_warning: _,
             storage_topology: _, installer_partition: _, installed_partition: _,
-            active_boot_partition: _, newworld_boot_role: _, hosted_opengl: _,
+            active_boot_partition: _, newworld_boot_role: _, os93_unverified: _, hosted_opengl: _,
         } = disk_backup;
         let TargetSupport { available: _, rom_path: _, detail: _ } = target_support;
         let EmulatorStatus {
@@ -358,7 +358,7 @@ mod codegen {
             target_disk_mode: _, target_disk_size_gb: _, target_disk_path: _,
             storage_topology: _, confirmed_full_copy: _, system_disk_gib: _,
             install_unclassic: _, native_nvram: _, sheepssl: _, machine_type: _,
-            machine_capability: _,
+            machine_capability: _, os93_installer: _,
         } = create_req;
         let PrefEntry { key: _, value: _, comment: _ } = pref_entry;
         match media_health_status {
@@ -608,6 +608,7 @@ mod codegen {
         CommandDef { name: "get_quit_blocking_vm_ids", args_ts: "void", result_ts: "string[]" },
         CommandDef { name: "confirm_app_quit", args_ts: "{ confirmedRunningIds: string[] }", result_ts: "void" },
         CommandDef { name: "disk_size_gb", args_ts: "{ path: string }", result_ts: "number" },
+        CommandDef { name: "begin_os93_setup", args_ts: "{ id: string; installerPath: string }", result_ts: "VmProfile" },
         CommandDef { name: "create_vm", args_ts: "{ request: CreateVmRequest }", result_ts: "VmProfile" },
         CommandDef { name: "delete_vm", args_ts: "{ id: string }", result_ts: "void" },
         CommandDef { name: "duplicate_vm", args_ts: "{ id: string; newName: string }", result_ts: "VmProfile" },
@@ -951,6 +952,9 @@ export interface UnclassicInstallation {
 
 export type ConsoleTransport = "sdl3";
 
+export type Os93Setup = "pending" | "checking" | "incomplete";
+export type UnverifiedOs93Setup = "retry" | "deferred";
+
 export interface VmProfile {
   id: string;
   name: string;
@@ -1006,6 +1010,8 @@ export interface VmProfile {
   exchange_disk_kind?: "managed-exchange" | "imported-image" | null;
   exchange_disk_import?: SystemDiskImport | null;
   writable_volumes?: WritableVolume[];
+  os93_setup?: Os93Setup | null;
+  os93_setup_deferred?: boolean;
   newworld_boot_role?: "installer" | "target-pending" | "target-failed" | "installed" | null;
   newworld_boot_detail?: string | null;
   system_disk_import?: SystemDiskImport | null;
@@ -1038,6 +1044,7 @@ export interface CreateVmRequest {
   targetDiskPath?: string;
   storageTopology?: string;
   confirmedFullCopy?: boolean;
+  os93Installer?: string | null;
   systemDiskGib?: number | null;
   installUnclassic?: boolean;
   nativeNvram?: boolean | null;
@@ -1151,6 +1158,7 @@ export interface DiskBackup {
   installedPartition?: number | null;
   activeBootPartition?: number | null;
   newworldBootRole?: string | null;
+  os93Unverified?: UnverifiedOs93Setup | null;
   hostedOpengl?: boolean;
 }
 

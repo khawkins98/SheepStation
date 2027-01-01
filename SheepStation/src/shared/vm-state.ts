@@ -1,3 +1,4 @@
+import { usesOs93SetupCd } from "./os93-setup.ts";
 /**
  * Pure predicates over a VmProfile: no DOM, no IPC, no module state.
  *
@@ -58,7 +59,7 @@ export function newWorldInstallPhase(vm: VmProfile): "source" | "installer" | "p
 
 /** Startup installer selection lives separately from discs inserted while the Mac runs. */
 export function startupInstallerPath(vm: VmProfile): string | null {
-  return vm.storage_topology === "native-separate-v1" && newWorldInstallPhase(vm) === "installer"
+  return vm.storage_topology === "native-separate-v1" && (usesOs93SetupCd(vm) || newWorldInstallPhase(vm) === "installer")
     ? vm.installer_media || null
     : null;
 }
@@ -80,10 +81,11 @@ export function startupInstallerPath(vm: VmProfile): string | null {
  */
 export type OpticalDeviceReadiness =
   | { ready: true }
-  | { ready: false; reason: "oldworld" | "not-installed" };
+  | { ready: false; reason: "oldworld" | "not-installed" | "os93-setup" };
 
 export function opticalDeviceReadiness(vm: VmProfile): OpticalDeviceReadiness {
   if (vm.machine_target !== "newworld") return { ready: false, reason: "oldworld" };
+  if (usesOs93SetupCd(vm)) return { ready: false, reason: "os93-setup" };
   if (newWorldInstallPhase(vm) !== "installed") return { ready: false, reason: "not-installed" };
   return { ready: true };
 }

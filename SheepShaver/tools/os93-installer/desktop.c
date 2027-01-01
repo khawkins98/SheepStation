@@ -2,6 +2,7 @@
  * This code runs against the inactive destination, never the live Preferences. */
 #include <Multiverse.h>
 #include <string.h>
+#include <stdio.h>
 
 static UInt32 word(const unsigned char *p)
 {
@@ -80,10 +81,25 @@ OSErr install_desktop(short volume, long system)
     if (err) return err;
     err = FSMakeFSSpec(volume, system, "\p:Preferences:Desktop Pictures Prefs", &prefs);
     if (err != fnfErr) return err ? err : dupFNErr;
-    err = FSMakeFSSpec(volume, prefs.parID, "\pSheepStation Desktop temporary", &temp);
-    if (err != fnfErr) return err ? err : dupFNErr;
-    err = FSpCreate(&temp, 'dkpx', 'PREF', smSystemScript);
+    /* Interrupted runs leave their private staging files untouched. */
+    for (unsigned n = 0; n < 10000; ++n) {
+        char name[32];
+        Str255 stage;
+        snprintf(name, sizeof name, "SS93 desktop stage %u", n);
+        stage[0] = strlen(name);
+        memcpy(stage + 1, name, stage[0]);
+        err = FSMakeFSSpec(volume, prefs.parID, stage, &temp);
+        if (!err) { err = dupFNErr; continue; }
+        if (err != fnfErr) return err;
+        err = FSpCreate(&temp, 'dkpx', 'PREF', smSystemScript);
+        if (!err) break;
+        if (err != dupFNErr) return err;
+    }
     if (err) return err;
+    FInfo info;
+    err = FSpGetFInfo(&temp, &info);
+    if (!err) { info.fdFlags |= 0x4000; err = FSpSetFInfo(&temp, &info); }
+    if (err) { FSpDelete(&temp); return err; }
     short old = CurResFile();
     FSpCreateResFile(&temp, 'dkpx', 'PREF', smSystemScript);
     err = ResError();
@@ -114,7 +130,10 @@ OSErr install_desktop(short volume, long system)
             UseResFile(old);
         } else if (!err) err = ioErr;
     }
+    if (!err) err = FlushVol(NULL, volume);
+    if (!err) { info.fdFlags &= ~0x4000; err = FSpSetFInfo(&temp, &info); }
     if (!err) err = FSpRename(&temp, prefs.name);
+    /* temp still names our private file if publication failed. */
     if (err) FSpDelete(&temp);
     return err;
 }

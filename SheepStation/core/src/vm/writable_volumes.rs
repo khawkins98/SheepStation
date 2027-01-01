@@ -96,6 +96,9 @@ impl WritableVolume {
 /// in #1011 and #1012 was measured on NewWorld, and nothing was measured on Old World,
 /// whose Device Manager this driver would reach through a different path entirely.
 pub fn writable_volumes_reason(profile: &VmProfile) -> Option<String> {
+    if profile.os93_setup.is_some() {
+        return Some("Finish 9.3 setup before adding a Work Disk.".into());
+    }
     if profile.machine_target != "newworld" {
         return Some(
             "Work Disks and writable Library titles need a New World Mac. Use Configure > \

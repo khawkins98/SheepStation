@@ -9,6 +9,7 @@ extern pascal OSErr FSpMakeFSRef(const FSSpec *, FSRef *);
 extern pascal OSErr FSMakeFSRefUnicode(const FSRef *, UInt32, const UInt16 *, UInt32, FSRef *);
 extern pascal OSErr FSRenameUnicode(const FSRef *, UInt32, const UInt16 *, UInt32, FSRef *);
 extern pascal OSErr FSDeleteObject(const FSRef *);
+extern pascal OSErr FSGetCatalogInfo(const FSRef *, UInt32, void *, void *, FSSpec *, FSRef *);
 extern pascal Boolean IsDriveSelectable(UInt16);
 extern pascal OSErr SetSelectedStartupDevice(UInt16);
 extern pascal OSErr GetSelectedStartupDevice(UInt16 *);
@@ -131,8 +132,37 @@ typedef struct {
     FSRef own;
     UInt16 name[64];
     UInt32 length;
-    Boolean created;
+    Boolean adopted, staged;
 } Copy;
+
+/* Compare lengths as well as bytes, including empty resource forks. Never adopt
+ * a prefix match or infer ownership from a SheepStation filename. */
+static OSErr equal_fork(FSSpec *a, FSSpec *b, Boolean resource)
+{
+    short in, out;
+    long left, other;
+    char x[4096], y[4096];
+    OSErr err = resource ? FSpOpenRF(a, fsRdPerm, &in) : FSpOpenDF(a, fsRdPerm, &in);
+    if (err) return err;
+    err = resource ? FSpOpenRF(b, fsRdPerm, &out) : FSpOpenDF(b, fsRdPerm, &out);
+    if (err) { FSClose(in); return err; }
+    err = GetEOF(in, &left);
+    if (!err) err = GetEOF(out, &other);
+    if (!err && left != other) err = dupFNErr;
+    while (!err && left) {
+        long n = left < (long)sizeof x ? left : (long)sizeof x, actual = n;
+        err = FSRead(in, &actual, x);
+        if (!err && actual != n) err = ioErr;
+        actual = n;
+        if (!err) err = FSRead(out, &actual, y);
+        if (!err && (actual != n || memcmp(x, y, n))) err = dupFNErr;
+        left -= n;
+    }
+    OSErr close = FSClose(out);
+    if (!err) err = close;
+    close = FSClose(in);
+    return err ? err : close;
+}
 
 static OSErr prepare(short source, short target, int index, Copy *copy)
 {
@@ -152,7 +182,18 @@ static OSErr prepare(short source, short target, int index, Copy *copy)
     if (copy->length > sizeof copy->name / sizeof copy->name[0]) return paramErr;
     for (UInt32 j = 0; j < copy->length; ++j) copy->name[j] = f->name[j];
     err = FSMakeFSRefUnicode(&parent, copy->length, copy->name, 0, &existing);
-    if (err != fnfErr) return err ? err : dupFNErr;
+    if (!err) {
+        FSSpec final;
+        err = FSGetCatalogInfo(&existing, 0, NULL, NULL, &final, NULL);
+        if (!err) err = FSpGetFInfo(&final, &info);
+        if (!err && (info.fdType != f->type || info.fdCreator != f->creator ||
+                     (info.fdFlags & 0x8000))) err = dupFNErr;
+        if (!err) err = equal_fork(&copy->from, &final, false);
+        if (!err) err = equal_fork(&copy->from, &final, true);
+        if (!err) copy->adopted = true;
+        return err;
+    }
+    if (err != fnfErr) return err;
     CInfoPBRec pb = {0};
     pb.dirInfo.ioVRefNum = target;
     pb.dirInfo.ioDrDirID = dir.parID;
@@ -162,11 +203,110 @@ static OSErr prepare(short source, short target, int index, Copy *copy)
     if (!(pb.dirInfo.ioFlAttrib & 0x10)) return dirNFErr;
     copy->temp.vRefNum = target;
     copy->temp.parID = pb.dirInfo.ioDrDirID;
-    Str255 temp;
-    gt_cstr_to_pstr("SheepStation 9.3 temporary 0", temp);
-    temp[temp[0]] += index;
-    memcpy(copy->temp.name, temp, temp[0] + 1);
     return noErr;
+}
+
+/* Called only after every read-only preflight succeeds. Existing staging names
+ * are never reused; only a newly created object's FSRef authorizes cleanup. */
+static OSErr create_stage(Copy *copy, int index, OSType creator, OSType type)
+{
+    OSErr err = dupFNErr;
+    for (unsigned n = 0; n < 10000; ++n) {
+        char name[32];
+        snprintf(name, sizeof name, "SS93 stage %d %u", index, n);
+        copy->temp.name[0] = strlen(name);
+        memcpy(copy->temp.name + 1, name, strlen(name));
+        err = FSpCreate(&copy->temp, creator, type, smSystemScript);
+        if (!err) break;
+        if (err != dupFNErr) return err;
+    }
+    if (err) return err;
+    err = FSpMakeFSRef(&copy->temp, &copy->own);
+    if (err) { FSpDelete(&copy->temp); return err; }
+    copy->staged = true;
+    FInfo info;
+    err = FSpGetFInfo(&copy->temp, &info);
+    if (!err) { info.fdFlags |= 0x4000; err = FSpSetFInfo(&copy->temp, &info); }
+    return err;
+}
+
+static OSErr publish(Copy *copy)
+{
+    FInfo info;
+    OSErr err = FSpGetFInfo(&copy->temp, &info);
+    if (!err) { info.fdFlags &= ~0x4000; err = FSpSetFInfo(&copy->temp, &info); }
+    FSRef final;
+    if (!err) err = FSRenameUnicode(&copy->own, copy->length, copy->name, 0, &final);
+    if (!err) { copy->own = final; copy->staged = false; }
+    return err;
+}
+
+static const char *marker_text(Boolean app) { return app ? "SS93-v1 app=1" : "SS93-v1 app=0"; }
+
+/* The marker records the selected app, not wallpaper or startup success. It is
+ * never updated in place, and unknown contents or another selection conflict. */
+static OSErr check_marker(FSSpec *file, Boolean app)
+{
+    FInfo info;
+    OSErr err = FSpGetFInfo(file, &info);
+    if (!err && (info.fdType != 'TEXT' || info.fdCreator != 'SS93' ||
+                 (info.fdFlags & 0x8000))) err = dupFNErr;
+    for (int resource = 0; resource < 2 && !err; ++resource) {
+        short ref;
+        err = resource ? FSpOpenRF(file, fsRdPerm, &ref) : FSpOpenDF(file, fsRdPerm, &ref);
+        if (err) break;
+        long length;
+        err = GetEOF(ref, &length);
+        long expected = resource ? 0 : strlen(marker_text(app));
+        if (!err && length != expected) err = dupFNErr;
+        if (!err && !resource) {
+            char data[32];
+            long actual = expected;
+            err = FSRead(ref, &actual, data);
+            if (!err && (actual != expected || memcmp(data, marker_text(app), expected))) err = dupFNErr;
+        }
+        OSErr close = FSClose(ref);
+        if (!err) err = close;
+    }
+    return err;
+}
+
+static OSErr prepare_marker(Target *target, Boolean app, Copy *copy)
+{
+    FSSpec final;
+    OSErr err = FSMakeFSSpec(target->volume, target->system,
+                            "\p:Preferences:SheepStation 9.3 Install", &final);
+    if (!err) {
+        err = check_marker(&final, app);
+        if (!err) copy->adopted = true;
+        return err;
+    }
+    if (err != fnfErr) return err;
+    copy->temp = final;
+    copy->length = final.name[0];
+    for (UInt32 i = 0; i < copy->length; ++i) copy->name[i] = final.name[i + 1];
+    return noErr;
+}
+
+static OSErr write_marker(Copy *copy, Boolean app)
+{
+    OSErr err = create_stage(copy, kFiles, 'SS93', 'TEXT');
+    short ref;
+    if (!err) {
+        err = FSpOpenDF(&copy->temp, fsRdWrPerm, &ref);
+        if (!err) {
+            long length = strlen(marker_text(app)), actual = length;
+            err = FSWrite(ref, &actual, marker_text(app));
+            if (!err && actual != length) err = ioErr;
+            OSErr close = FSClose(ref);
+            if (!err) err = close;
+        }
+    }
+    if (!err) err = check_marker(&copy->temp, app);
+    if (!err) err = FlushVol(NULL, copy->temp.vRefNum);
+    if (!err) err = publish(copy);
+    if (!err) err = FlushVol(NULL, copy->temp.vRefNum);
+    return err;
 }
 
 static OSErr copy_fork(Copy *copy, Boolean resource)
@@ -236,12 +376,14 @@ int main(void)
     Boolean wallpaper;
     if (!choose_install(&t, &count, &wallpaper)) return 0;
     Copy copies[kFiles] = {0};
-    OSErr err = noErr;
-    int index = 0;
-    Boolean clean = true;
+    Copy marker = {0};
+    Boolean wrote = false;
+    Boolean app = count == kFiles;
+    OSErr err = prepare_marker(&t, app, &marker);
+    const char *name = "System Folder:Preferences:SheepStation 9.3 Install";
     const char *action = "check";
     for (int i = 0; i < count && !err; ++i) {
-        index = i;
+        name = files[i].name;
         err = prepare(disc.vRefNum, t.volume, i, &copies[i]);
     }
 
@@ -250,39 +392,44 @@ int main(void)
     if (!err) action = "copy";
     for (int i = 0; i < count && !err; ++i) {
         Copy *c = &copies[i];
-        index = i;
-        err = FSpCreate(&c->temp, files[i].creator, files[i].type, smSystemScript);
+        name = files[i].name;
+        if (c->adopted) continue;
+        err = create_stage(c, i, files[i].creator, files[i].type);
+        if (!err || c->staged) wrote = true;
         if (err) break;
-        err = FSpMakeFSRef(&c->temp, &c->own);
-        if (err) {
-            clean = FSpDelete(&c->temp) == noErr;
-            break;
-        }
-        c->created = true;
         err = copy_fork(c, false);
         if (!err) err = copy_fork(c, true);
     }
+    if (!err) err = FlushVol(NULL, t.volume);
     if (!err) action = "rename";
-    for (int i = 0; i < count && !err; ++i) {
+    for (int step = 0; step < count && !err; ++step) {
+        /* About is the default-package completion marker: publish it last,
+         * after the optional app, and durably order each publication. */
+        int i = step == count - 1 ? 2 : (step >= 2 ? step + 1 : step);
         Copy *c = &copies[i];
-        FSRef published;
-        index = i;
-        err = FSRenameUnicode(&c->own, c->length, c->name, 0, &published);
-        if (!err) c->own = published;
+        if (c->adopted) continue;
+        name = files[i].name;
+        err = publish(c);
+        if (!err) err = FlushVol(NULL, t.volume);
     }
     if (!err) err = FlushVol(NULL, t.volume);
+    if (!err && !marker.adopted) {
+        action = "record completion for";
+        name = "System Folder:Preferences:SheepStation 9.3 Install";
+        wrote = true;
+        err = write_marker(&marker, app);
+    }
     if (err) {
+        Boolean clean = true;
         for (int i = 0; i < count; ++i)
-            if (copies[i].created && FSDeleteObject(&copies[i].own)) clean = false;
-        if (FlushVol(NULL, t.volume)) clean = false;
+            if (copies[i].staged && FSDeleteObject(&copies[i].own)) clean = false;
+        if (marker.staged && FSDeleteObject(&marker.own)) clean = false;
+        if (wrote && FlushVol(NULL, t.volume)) clean = false;
         char text[256];
         Str255 message;
-        if (err == dupFNErr && clean)
-            snprintf(text, sizeof text, "Could not install %s because the name is already in use. "
-                     "No existing files were replaced.", files[index].name);
-        else
-            snprintf(text, sizeof text, "Could not %s %s (error %d). %s", action, files[index].name,
-                     err, clean ? "No existing files were replaced." : "Check the disk for partial copies.");
+        snprintf(text, sizeof text, "Could not %s %.65s (error %d). Nothing replaced. "
+                 "Back up and move conflicts aside, or choose the original app option, then retry. %s",
+                 action, name, err, clean ? "Staging cleaned up." : "Check disk: staging cleanup failed.");
         gt_cstr_to_pstr(text, message);
         gt_alert(kAlertStopAlert, "\pInstallation stopped.", message);
         return 0;

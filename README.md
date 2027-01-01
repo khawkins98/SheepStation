@@ -98,10 +98,11 @@ resuming compiled game code after OpenGL calls raised the median from 31.25 to 1
 ## Is SheepStation right for you?
 
 SheepStation is built around **one** target: Mac OS 9.2.2 on Apple silicon, with tight macOS
-integration. Older releases (Old World System 7.5 through Mac OS 9.0.4, and other New World
-pairings) remain under Advanced on a
-[best-effort basis](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy). Only
-universal 9.2.2 with its own `v02.28` ROM is supported. New World ROMs must be listed in
+integration. Older releases (Old World System 7.5 through Mac OS 9.0.4 and other New World
+pairings) remain available on a
+[best-effort basis](docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy).
+For Old World, choose **Legacy** in [New Mac](SheepStation/README.md#mac-os-922-and-older-systems).
+Only universal 9.2.2 with its own `v02.28` ROM is supported. New World ROMs must be listed in
 [`SUPPORTED-ROMS.md`](docs/newworld-boot/SUPPORTED-ROMS.md) to start, and a listed ROM does not make
 every OS and media pairing supported: unlisted combinations are unverified even if they boot.
 

@@ -145,4 +145,10 @@ describe("installJustFinished", () => {
     expect(installJustFinished("b", "installed", true)).toBe(false);
     expect(installJustFinished("b", "installed", true)).toBe(false);
   });
+  it("suppresses Apple-only completion guidance throughout companion setup", () => {
+    for (const phase of ["installer", "pending", "failed", "installed"]) {
+      for (const running of [true, false]) expect(callout({ phase, running, os93Setup: "checking" })).toBe("");
+    }
+  });
+
 });

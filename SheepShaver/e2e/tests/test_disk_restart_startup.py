@@ -42,6 +42,7 @@ def test_production_startup_reuses_retained_volumes_after_restart(tmp_path):
 #include <pthread.h>
 #include <string>
 #include <vector>
+#include "disk_mount_state.h"
 #include "extfs_unit62_state.h"
 #define D(x)
 using uint32=uint32_t;using uint64=uint64_t;using uint8=uint8_t;using uint16=uint16_t;using int16=int16_t;
@@ -154,7 +155,7 @@ static bool DiskRestoreBindDriver(int16,uint32,char *,unsigned){assert(false);re
     parts.append(extract(rom, "static int ns_disk_classic_env_int(") + "\n")
     # The shared image parser, the restored-driver scan, the #149 empty resume and
     # the #169 pre-attach/bind latches, exactly as the tick sees them.
-    parts.append(rom[rom.index("static const char *ns_disk_classic_startup_image("):
+    parts.append(rom[rom.index("static NsOs93SetupMedia ns_os93_media;"):
                      rom.index("static int g_disk_classic_nw_state = ")])
     parts.append(extract(rom, "void ns_disk_classic_nw_install_tick(") + "\n")
     parts.append(r'''
@@ -207,6 +208,15 @@ int main(){
  // With no named startup image, ordinary DiskOpen still enumerates retained
  // runtime media. No fabricated mount claim is needed for startup observation.
  reset_guest();configure(nullptr,false);tick();assert(installs==4 && opens==1 && registrations==4);
+ // A warm Restart must not reopen the retired setup path. A different
+ // read-only startup disk still goes through the normal parser.
+ ns_os93_media.retire("companion.dsk");
+ reset_guest();configure("companion.dsk",true);
+ bool ro=false;
+ assert(ns_disk_classic_startup_image(&ro)==nullptr);
+ configure("tools.dsk",true);
+ const char *other=ns_disk_classic_startup_image(&ro);
+ assert(other && !strcmp(other,"tools.dsk") && ro);
  puts("production startup retained-volume restart: PASS");
 }
 ''')

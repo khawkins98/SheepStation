@@ -617,12 +617,20 @@ also retain their own exclusive wrappers. Start an exclusive diagnostic with
 `SheepShaver/tools/ns-host-lease exclusive` before acquiring any separate machine-wide lease.
 Offline calibration of retained evidence takes no admission.
 
-Packaged functional installs use shared admission. When reusing an existing VM, the installer
-claims its canonical bundle and private writable disk through Restart, stopped inspection and
-cleanup. A second installer targeting that bundle or referencing its disk through an alias is
-refused before it changes VM state. The harness reads each boot log from its own live slot
-lease. These claims coordinate the installer harness within the acceptance library.
-See [#3280](https://github.com/khawkins98/NewSheep/issues/3280).
+Packaged functional installs use shared admission. Each journey has its own writable disk.
+When continuing with a Mac created by the wizard, the harness locks its bundle throughout
+the journey and holds a read-only descriptor to check the disk's identity. It refuses a
+second install on the same bundle and rejects disk aliases. It checks each boot log
+against the launcher's receipt or its live slot lease
+([#3280](https://github.com/khawkins98/NewSheep/issues/3280)).
+
+Only one process takes the exclusive image lock at a time. The harness holds it for
+stopped inspection, backup and restore. At launch it closes its lock descriptor so the
+engine can take the lock on its own writable open, including through guest Restart
+([#402](https://github.com/khawkins98/NewSheep/pull/402)). Keeping both locks would
+make the engine reject its own test disk as busy. After a successful shutdown the harness
+must reclaim the lock before inspecting the disk. If another writer gets there first,
+the journey stops. After restore the harness checks and locks the replacement disk.
 
 The 9.2.1 investigation modes in `run_native_atapi_install.py` are evidence-calibration and bounded
 observation tools, not the packaged installation acceptance gate. Offline `--calibrate-*-receipt`

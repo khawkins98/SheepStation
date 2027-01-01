@@ -9,14 +9,14 @@ const fresh = {
 
 describe("New Mac Linux apps", () => {
   it("adds a reversible step between naming and review", () => {
-    expect(setupStepOrder(false, true)).toEqual([0, 2, 4, 5, 3]);
+    expect(setupStepOrder(false, true)).toEqual([0, 6, 2, 4, 5, 3]);
     expect(setupStepMove(false, 4, 1, true)).toBe(5);
     expect(setupStepMove(false, 5, 1, true)).toBe(3);
     expect(setupStepMove(false, 3, -1, true)).toBe(5);
     expect(setupCanRevisit(false, 3, 5, true)).toBe(true);
     expect(setupCanRevisit(false, 5, 3, true)).toBe(false);
     expect(setupCanRevisit(false, 3, 5)).toBe(false);
-    expect(setupStepOrder(true, true)).toEqual([0, 1, 2, 4, 3]);
+    expect(setupStepOrder(true, true)).toEqual([0, 6, 1, 2, 4, 3]);
   });
 
   it("explains the name, lazy startup, and persistent storage even without a usable kit", () => {

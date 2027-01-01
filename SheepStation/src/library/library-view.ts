@@ -1,3 +1,5 @@
+import { OS93_EJECT_FALLBACK, os93SnapshotRestriction, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
+import { renderDisclosure } from "../shared/disclosure.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
 import { ensurePrefsLoaded, vdeLaunchNoticeFor } from "../settings-window/mac-settings.ts";
@@ -68,7 +70,7 @@ export function renderVmRow(vm: VmProfile): string {
   const hasSuspended = !isRunning && hasSuspendedSession(store.snapshotsByVm.get(vm.id));
   const isSelected = vm.id === store.selectedVmId;
   const screenshotSrc = store.vmScreenshots.get(vm.id);
-  const detected = vm.os_version ? escapeHtml(vm.os_version) : "";
+  const detected = escapeHtml(installedOsLabel(vm, store.upgradeDiscStatusByVm.get(vm.id)));
   const targetLabel = detected || machineTargetSummary(vm);
   const upgradeStatus = store.upgradeDiscStatusByVm.get(vm.id);
   const badges = [
@@ -271,7 +273,10 @@ export function renderDetailPane(): string {
   }
   const snapshotBusyLabel = store.snapshotBusyByVm.get(vm.id) ?? null;
   const snapshotBusy = Boolean(snapshotBusyLabel);
+  const snapshotRestriction = os93SnapshotRestriction(vm);
   const snapshotsHtml = renderSnapshotsSection({
+    saveRestriction: snapshotRestriction,
+    restoreRestriction: vm.os93_setup ? snapshotRestriction : null,
     macId: vm.id,
     isRunning: running,
     isBusy: snapshotBusy,
@@ -291,7 +296,9 @@ export function renderDetailPane(): string {
       vm.id,
     );
     const hasSuspended = hasSuspendedSession(store.snapshotsByVm.get(vm.id));
-    const launchLabel = escapeHtml(primaryLaunchButtonLabel(hasSuspended));
+    const setup = canBeginOs93(vm, upgradeStatus);
+    const canContinue = setup && usesOs93SetupCd(vm) && vm.os93_setup !== "checking";
+    const launchLabel = canContinue && !hasSuspended ? "Continue Setup" : escapeHtml(primaryLaunchButtonLabel(hasSuspended));
     const launchDisabled = snapshotBusy ? " disabled" : blockedWhenNoEngine();
     const spareBanner = vm.disposable
       ? `<div class="setup-callout" role="note" data-spare-mac-notice>
@@ -322,13 +329,19 @@ export function renderDetailPane(): string {
         <p>${escapeHtml(upgradeStatus.ineligibleReason)}</p>
       </div>`;
     }
-    // An upgraded Mac is offered the next release too.
-    if (upgradeStatus?.bundledAvailable && upgradeStatus.eligible) {
-      const target = escapeHtml(upgradeStatus.targetOsVersion ?? "");
-      upgradeCallout += `<div class="setup-callout upgrade-status-callout" role="note" data-os93-upgrade-offer>
-        <strong>OS ${target} Upgrade Available</strong>
-        <p>Install the release-pinned SheepStation OS ${target} Upgrade Disc while keeping your existing files intact.</p>
-        <button class="btn btn-secondary btn-sm" data-action="install-os93-upgrade" data-id="${id}">Install OS ${target} Upgrade…</button>
+    if (setup) {
+      const retry = vm.os93_setup === "incomplete";
+      const checking = vm.os93_setup === "checking";
+      const chooseCdLabel = !vm.os93_setup ? "Choose CD & Set Up…" : needsOs93RetryCd(vm) ? "Retry with CD…" : "Change CD…";
+      const disabled = hasSuspended || snapshotBusy ? "disabled" : "";
+      upgradeCallout += `<div class="setup-callout upgrade-status-callout" role="status" data-os93-setup>
+        <div class="upgrade-status-callout__actions">
+          <button class="btn btn-secondary btn-sm" data-action="begin-os93-setup" data-id="${id}" ${disabled}>${chooseCdLabel}</button>
+        </div>
+        <strong>${retry ? "OS 9.3 setup needs attention" : checking ? "Checking OS 9.3 installation" : "Set up OS 9.3"}</strong>
+        <p>${escapeHtml(vm.name)}. ${retry ? "The installation is incomplete. Keep your backup and use the same universal 9.2.2 CD to retry. Resolve any file conflicts first." : checking ? "Shut down normally to verify the installation. Start this Mac to continue if needed." : canContinue ? "When you continue, both discs are reattached automatically." : "Use the universal Mac OS 9.2.2 CD with 256 MB, the automatic ROM and Remember PRAM settings on."}</p>
+        ${checking ? "" : renderDisclosure({ summary: "Setup steps", body: OS93_STEPS })}
+        ${hasSuspended ? "<p>Resume and shut down this Mac before setting up OS 9.3.</p>" : ""}
       </div>`;
     }
     return `<div class="detail-header"><div class="detail-header__actions">
@@ -353,36 +366,29 @@ export function renderDetailPane(): string {
     ? `Camera live${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`
     : `Camera ready${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`;
   const resLocked = store.sdl3ResolutionLocked.has(vm.id);
-  const runningUpgradeBlockedOnlyByRunning =
-    upgradeStatus?.eligible === true
-    || upgradeStatus?.ineligibleReason === "Shut down this Mac before installing the OS upgrade.";
-  const runningUpgradeReady = Boolean(
-    upgradeStatus?.bundledAvailable
-    && runningUpgradeBlockedOnlyByRunning
-    && !vm.disposable
-    && vm.machine_target === "newworld"
-    && vm.storage_topology === "native-separate-v1"
-    && vm.newworld_boot_role === "installed"
-    && (vm.machine_capability ?? "faithful") === "enhanced",
-  );
-  const upgradeTarget = escapeHtml(upgradeStatus?.targetOsVersion ?? "");
-  const runningUpgradeCallout = runningUpgradeReady
-    ? `<div class="setup-callout upgrade-status-callout" role="note" data-os93-running-upgrade-hint>
-        <strong>OS ${upgradeTarget} Upgrade Ready</strong>
-        <p>Shut down this Mac (Special &rarr; Shut Down or Power&hellip; &rarr; Shut Down), then choose Install OS ${upgradeTarget} Upgrade&hellip; here.</p>
-      </div>`
-    : "";
+  let runningUpgradeCallout = "";
+  if (vm.os93_setup && !upgradeStatus?.alreadyUpgraded) {
+    const checking = vm.os93_setup === "checking";
+    const retryFromDisk = needsOs93RetryCd(vm);
+    const title = checking ? "Verify OS 9.3 installation" : retryFromDisk ? "OS 9.3 setup needs attention" : "OS 9.3 setup in progress";
+    const instructions = checking
+      ? `<p>Shut down normally to verify the installed files. ${OS93_EJECT_FALLBACK}</p>`
+      : retryFromDisk
+        ? "<p>This Mac started from the hard disk. To finish setup, shut down this Mac and choose Retry with CD in the Library. Use your universal Mac OS 9.2.2 CD.</p>"
+        : OS93_STEPS + "<p>If setup was interrupted, shut down this Mac and choose Change CD in the Library to resume from your universal 9.2.2 CD. Guest Tools are separate.</p>";
+    runningUpgradeCallout = `<div class="setup-callout" role="status" data-os93-setup><strong>${title}</strong>${instructions}</div>`;
+  }
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
   const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached;
-  const hasDisc = Boolean(vm.runtime_optical_media);
+  const hasDisc = !usesOs93SetupCd(vm) && Boolean(vm.runtime_optical_media);
   // Once a Work Disk exists the button opens its page (Add Files…, Attach): attaching again only
   // answered with a message and left no visible way to put files on the disk.
-  const canWorkDisk = Boolean(writableVolumesFor(vm.id)?.supported ?? false);
+  const canWorkDisk = !vm.os93_setup && Boolean(writableVolumesFor(vm.id)?.supported ?? false);
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
   const queue = store.launchQueueByVm.get(vm.id);
   const queueView = queue?.waiting ? transportStatusView("connecting", queue) : null;
-  const snapshotButtons = runningSnapshotActions(snapshotBusy)
+  const snapshotButtons = runningSnapshotActions(snapshotBusy, snapshotRestriction)
     .map((item) => `<button class="btn btn-secondary" data-action="${item.action}" data-id="${id}" title="${escapeAttr(item.title)}"${item.disabled ? " disabled" : ""}>${escapeHtml(item.label)}</button>`)
     .join("");
   return `
@@ -448,6 +454,7 @@ export function renderLibrary(): string {
   const finished = new Set(store.vms.filter((vm) => vm.machine_target === "newworld"
     && installJustFinished(vm.id, newWorldInstallPhase(vm), store.runningVmIds.has(vm.id))).map((vm) => vm.id));
   const recovery = selected?.machine_target === "newworld" && (newWorldInstallPhase(selected) !== "installed" || finished.has(selected.id)) ? renderInstallCallout({
+    os93Setup: selected.os93_setup,
     phase: newWorldInstallPhase(selected),
     vmId: selected.id,
     running: store.runningVmIds.has(selected.id),

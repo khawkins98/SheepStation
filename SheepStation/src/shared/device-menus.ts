@@ -1,3 +1,4 @@
+import { usesOs93SetupCd } from "./os93-setup.ts";
 /**
  * What one device's menu contains: its whole lifecycle in one place.
  *
@@ -77,6 +78,7 @@ export interface DeviceMenuView {
 
 /** Which refusal explains this device's unavailability, or null when it is available. */
 export function opticalRefusalKey(vm: VmProfile, unclassicDiskAttached = false): RefusalKey | null {
+  if (usesOs93SetupCd(vm)) return "opticalSetup";
   const readiness = opticalDeviceReadiness(vm);
   if (!readiness.ready) {
     return readiness.reason === "oldworld"

@@ -474,6 +474,7 @@ public:
 	NewWorldBackendInfo AtaBackendInfo() const;
 	NewWorldBackendInfo AtaSlaveBackendInfo() const;
 	NewWorldBackendInfo SharedAtapiBackendInfo() const;
+	bool InitialSharedCdPresent(const char *path) const;
 	NewWorldBackendInfo StandaloneAtapiBackendInfo() const;
 	NewWorldBackendInfo UsbMassStorageBackendInfo() const;
 	const char *AtaBackendPath() const { return ata_backend_path_; }

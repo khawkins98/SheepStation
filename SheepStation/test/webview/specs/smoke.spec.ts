@@ -858,30 +858,36 @@ describe("SheepStation packaged WebView", () => {
 
     await openAssistant({ what: "Library Create button" });
 
-    // #2530: the wizard opens with Mac OS 9.2.2 already selected and its support check running,
-    // and the check's answer re-renders #app. A heading or card captured before that answer is
-    // detached afterwards and never reads as displayed (golden create failed exactly so on
-    // 2026-10-19 with a captured #wizard-step-title). So wait for the step with a fresh query
-    // per poll, then for the check (Next enabled), and only then read the step's elements.
-    await browser.waitUntil(async () => {
-      try {
-        return (await (await $("#wizard-step-title")).getText()) === "Select a Setup Method";
-      } catch {
-        return false;
-      }
-    }, { timeout: 10_000, interval: 100, timeoutMsg: "the wizard never showed step 1 (Select a Setup Method)" });
-    await waitForFreshEnabled('button[data-action="wizard-next"]');
-    // #360: step 0 offers the 3-tier experience selector with SheepStation OS 9.3 preselected.
-    await expect($("#wizard-step-title")).toHaveText("Select a Setup Method");
-    await expect($('button[data-action="experience-tier"][data-tier="os93"]')).toHaveAttribute("aria-checked", "true");
-    await expect($('button[data-action="experience-tier"][data-tier="faithful922"]')).toHaveAttribute("aria-checked", "false");
-    await expect($('button[data-action="experience-tier"][data-tier="legacy"]')).toHaveAttribute("aria-checked", "false");
-    // The explicit click still exercises the user's selection path; on an already-selected,
-    // ready card it is a no-op, so Next stays enabled.
-    await freshClick('button[data-action="target-disk-mode"][data-mode="create"]');
-    await waitForFreshEnabled('button[data-action="wizard-next"]');
-    await freshClick('button[data-action="wizard-next"]', { what: "wizard Next (step 1)" });
+    const apps = process.env.NS_SILICONSHEEP_UI_TEST_UNCLASSIC;
+    const steps = apps ? 6 : 5;
+    const next = 'button[data-action="wizard-next"]';
+    const create = 'button[data-action="target-disk-mode"][data-mode="create"]';
+    expect(await freshText("#wizard-step-title")).toBe("How would you like to create your Mac?");
+    expect(await freshText(".wizard-page-count")).toBe(`1 / ${steps}`);
+    expect(await freshAttr(create, "aria-checked")).toBe("true");
+    expect(await freshAttr('[data-action="target-disk-mode"][data-mode="existing"]', "aria-checked")).toBe("false");
+    expect(await $('[data-action="experience-tier"]').isExisting()).toBe(false);
+    await freshClick(create);
+    await waitForFreshEnabled(next);
+    await freshClick(next, { what: "continue to OS choices" });
 
+    // The automatic support check can replace #app while we inspect the default selection.
+    expect(await freshText("#wizard-step-title")).toBe("What would you like to install?");
+    expect(await freshText(".wizard-page-count")).toBe(`2 / ${steps}`);
+    expect(await $('[data-action="target-disk-mode"]').isExisting()).toBe(false);
+    const faithful = 'button[data-action="experience-tier"][data-tier="faithful922"]';
+    expect(await freshAttr('[data-action="experience-tier"][data-tier="os93"]', "aria-checked")).toBe("true");
+    expect(await freshAttr(faithful, "aria-checked")).toBe("false");
+    expect(await freshAttr('[data-action="experience-tier"][data-tier="legacy"]', "aria-checked")).toBe("false");
+    // Golden runs exercise Apple's installer alone, including the 9.2.1 and PRAM-off arms.
+    // The tour exercises the default companion route separately.
+    await freshClick(faithful);
+    await waitForFreshEnabled(next);
+    expect(await freshAttr(faithful, "aria-checked")).toBe("true");
+    await freshClick(next, { what: "continue to the Apple installer" });
+
+    expect(await freshText(".wizard-page-count")).toBe(`3 / ${steps}`);
+    expect(await $("[data-os93-installer-note]").isExisting()).toBe(false);
     await expect($("[data-action='pick-rom']")).not.toExist();
     await expect($("[data-action='pick-rom-override']")).toExist();
     // 46607a319 replaced the "ROM source: automatic from boot media" summary with this copy;
@@ -896,12 +902,12 @@ describe("SheepStation packaged WebView", () => {
     await nativePicker.mockResolvedValue(iso);
     await freshClick('button[data-action="pick-disk"]');
     await browser.waitUntil(async () => {
-      const classes = (await freshAttr(".setup-callout", "class")) ?? "";
+      const classes = (await freshAttr("[data-wizard-media-verdict]", "class")) ?? "";
       return classes.includes("success") || classes.includes("error");
     }, { timeout: 30_000, timeoutMsg: "media preflight produced no terminal verdict" });
     // The verdict re-renders the step, so read the callout fresh rather than through a handle.
-    if (!((await freshAttr(".setup-callout", "class")) ?? "").includes("success")) {
-      throw new Error(`real media preflight rejected the picker result: ${await freshText(".setup-callout")}`);
+    if (!((await freshAttr("[data-wizard-media-verdict]", "class")) ?? "").includes("success")) {
+      throw new Error(`real media preflight rejected the picker result: ${await freshText("[data-wizard-media-verdict]")}`);
     }
     // A manual choice has precedence even when the media itself contains a
     // valid ROM. An ISO is deliberately an invalid override: refuse it instead
@@ -909,15 +915,15 @@ describe("SheepStation packaged WebView", () => {
     await freshClick(".wizard-section details > summary");
     await nativePicker.mockResolvedValue(iso);
     await freshClick("[data-action='pick-rom-override']");
-    await browser.waitUntil(async () => ((await freshAttr(".setup-callout", "class")) ?? "").includes("error"),
+    await browser.waitUntil(async () => ((await freshAttr("[data-wizard-media-verdict]", "class")) ?? "").includes("error"),
       { timeout: 30_000, timeoutMsg: "invalid manual ROM was not refused" });
     await waitForFreshDisabled("[data-action='wizard-next']", { what: "wizard Next (invalid manual ROM)" });
     await freshClick(".wizard-section details > summary");
     await freshClick("[data-action='clear-rom-override']");
-    await browser.waitUntil(async () => ((await freshAttr(".setup-callout", "class")) ?? "").includes("success"),
+    await browser.waitUntil(async () => ((await freshAttr("[data-wizard-media-verdict]", "class")) ?? "").includes("success"),
       { timeout: 30_000, timeoutMsg: "returning to automatic ROM selection did not revalidate media" });
     await waitForFreshEnabled('button[data-action="wizard-next"]');
-    await expect($(".setup-callout.success")).toBeDisplayed();
+    await expect($("[data-wizard-media-verdict].success")).toBeDisplayed();
     const systemDiskGiB = await nativeSystemDiskGiB();
     await expect($(".install-target-picker")).toHaveText(
       expect.stringContaining(`New ${systemDiskGiB} GiB standalone disk`),
@@ -937,6 +943,7 @@ describe("SheepStation packaged WebView", () => {
     await freshClick('button[data-action="wizard-next"]', { what: "wizard Next (Boot Media)" });
 
     await expect($("#wizard-step-title")).toHaveText("Select a Mac Name");
+    expect(await freshText(".wizard-page-count")).toBe(`4 / ${steps}`);
     await freshSetValue("#vm-name", guest.journeyName, { what: "Mac Name field" });
     if (guest.release === "921") {
       await freshClick("[data-native-target-choice] summary");
@@ -955,9 +962,9 @@ describe("SheepStation packaged WebView", () => {
       }
     }
     await freshClick('button[data-action="wizard-next"]', { what: "wizard Next (Mac Name)" });
-    const apps = process.env.NS_SILICONSHEEP_UI_TEST_UNCLASSIC;
     if (apps && guest.release === "922") {
       await expect($("#wizard-step-title")).toHaveText("UnClassic");
+      expect(await freshText(".wizard-page-count")).toBe("5 / 6");
       expect(await freshSelected("#wizard-unclassic")).toBe(true);
       await browser.saveScreenshot(path.join(artifacts, "webview-unclassic.png"));
       const guide = ".assistant-unclassic-guide";
@@ -974,7 +981,9 @@ describe("SheepStation packaged WebView", () => {
       await freshClick('[data-action="wizard-next"]');
     }
     await expect($("#wizard-step-title")).toHaveText("Review Your Mac");
+    expect(await freshText(".wizard-page-count")).toBe(apps && guest.release === "922" ? "6 / 6" : "5 / 5");
     await expect($(".review-card")).toHaveText(expect.stringContaining(path.basename(iso)));
+    expect(await freshText(".review-card")).toContain(`${guest.name} (Faithful)`);
     // #2640: the universal 9.2.2 installer can pre-format the new disk; the 9.2.1 one cannot,
     // so it keeps the blank disk and its Initialize guidance. The check is asynchronous.
     const diskStatus = guest.release === "922" ? "(ready to install)" : "(unformatted)";
@@ -983,6 +992,13 @@ describe("SheepStation packaged WebView", () => {
     { timeout: 30_000, timeoutMsg: `Review did not say the new disk is ${diskStatus}` });
     await browser.saveScreenshot(path.join(artifacts, "webview-review.png"));
     await freshClick('button[data-action="wizard-create-only"]');
+    // The assistant stays open while a new disk is formatted. Spend the Library
+    // settle budget on publication and rendering together, and keep the normal
+    // window-close check for the handoff after publication.
+    const settleBy = Date.now() + 30_000;
+    await browser.waitUntil(() => fs.existsSync(path.join(library, "vms.json"))
+      && readManifest(library).length === 1,
+    { timeout: 30_000, timeoutMsg: "New Mac did not publish the formatted disk in the Library" });
     await waitForAssistantClosed();
 
     await browser.waitUntil(async () => {
@@ -991,7 +1007,7 @@ describe("SheepStation packaged WebView", () => {
       } catch {
         return false;
       }
-    }, { timeout: 30_000, timeoutMsg: "created VM did not settle in the Library" });
+    }, { timeout: Math.max(1, settleBy - Date.now()), timeoutMsg: "created VM did not settle in the Library" });
 
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
@@ -1042,7 +1058,9 @@ describe("SheepStation packaged WebView", () => {
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
     expect(manifest[0].machine_type).toBe("auto");
-    expect(manifest[0].machine_capability).toBe(guest.release === "922" ? "enhanced" : undefined);
+    // Native profiles omit the default Faithful capability.
+    expect(manifest[0].machine_capability).toBeUndefined();
+    expect(manifest[0].os93_setup).toBeUndefined();
     const createdId = manifest[0].id as string;
     await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
     await focusMacSettings(createdId);

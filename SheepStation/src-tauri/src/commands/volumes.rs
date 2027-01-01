@@ -116,7 +116,12 @@ pub(crate) fn volume_verb(
     path: &str,
     read_only: Option<bool>,
 ) -> Result<Option<volumes::VolumeStatus>, String> {
-    let reply = with_borrowed_rpc(state, id, |client| {
+    let reply = with_checked_rpc(state, id, |rv| {
+        if method == rpc_client::METHOD_VOLUME_ATTACH && rv.os93_companion.is_some() {
+            return Err("Finish 9.3 setup before attaching another disk.".into());
+        }
+        Ok(())
+    }, |client| {
         client.with_read_timeout(VOLUME_RPC_TIMEOUT, |client| match read_only {
             Some(read_only) => {
                 client.invoke_string_int32(method, path, if read_only { 1 } else { 0 })
@@ -338,6 +343,11 @@ pub(crate) fn with_vm_storage_lease<T>(
     let _op_guard = op_mutex.lock().unwrap_or_else(|e| e.into_inner());
     let running_lease = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
+        // Refuse before creating a Work Disk or persisting attach_at_start.
+        // The installer keeps its drive topology through the guest Restart.
+        if running.get(id).is_some_and(|vm| vm.os93_companion.is_some()) {
+            return Err("Finish 9.3 setup before changing Work Disks.".into());
+        }
         running.get(id).map(|vm| vm._storage_lock.clone())
     };
     let lease = match running_lease {

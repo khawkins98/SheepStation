@@ -1,4 +1,5 @@
 """Existing installer admission and launch-generation refusal controls (#3280)."""
+import fcntl
 import json
 import os
 import signal
@@ -25,6 +26,90 @@ def library_vm(library, disk_target=None):
         os.link(disk_target, disk)
     (library / "vms.json").write_text(json.dumps([{"id": vm_id, "system_disk": str(disk)}]))
     return vm_id, home, disk
+
+
+def assert_writer_excluded(disk):
+    with disk.open("r+b") as writer, pytest.raises(BlockingIOError):
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_engine_owns_private_image_only_while_running(tmp_path):
+    library = tmp_path.resolve() / "VMs"
+    vm_id, home, disk = library_vm(library)
+    binary = tmp_path / "engine"
+    binary.write_text(f"#!{sys.executable}\n" + """
+import fcntl, os, time
+from pathlib import Path
+home_fd, pin = map(int, os.environ["NS_E2E_INSTALL_CLAIM_FDS"].split(","))
+disk = Path(os.environ["NS_E2E_INSTALL_CLAIM_DISK"])
+assert os.path.samestat(disk.parent.stat(), os.fstat(home_fd))
+with disk.open("r+b") as writer:
+    assert os.path.samestat(os.fstat(writer.fileno()), os.fstat(pin))
+    fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("holding", flush=True)
+    deadline = time.monotonic() + 10
+    while not (disk.parent / "finish").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+""")
+    binary.chmod(0o700)
+    with ExitStack() as active:
+        claim = ExistingInstall(library, vm_id, active)
+        adapter = ClaimedAcceptance(binary, claim, emulator=binary)
+        active.callback(adapter.cleanup)
+        for _ in range(2):
+            assert_writer_excluded(disk)
+            proc = adapter.launch(vm_id, {})
+            assert proc.stdout.readline().strip() == "holding"
+            assert_writer_excluded(disk)
+            with pytest.raises(AcceptanceError, match="already owns"), ExitStack() as other:
+                ExistingInstall(library, vm_id, other)
+            with pytest.raises(AcceptanceError, match="stopped disk"):
+                adapter.launch(vm_id, {})
+            with pytest.raises(AcceptanceError, match="stopped disk"):
+                adapter.restore(vm_id, "unsafe")
+            (home / "finish").touch()
+            assert proc.wait(timeout=5) == proc.wait(timeout=0) == 0
+            (home / "finish").unlink()
+            assert_writer_excluded(disk)
+    with disk.open("r+b") as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_stopped_claim_rejects_competing_writer_and_replacement(tmp_path):
+    library = tmp_path.resolve() / "VMs"
+    vm_id, _, disk = library_vm(library)
+    with ExitStack() as active:
+        claim = ExistingInstall(library, vm_id, active)
+        claim.hand_off_to_engine()
+        with disk.open("r+b") as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(AcceptanceError, match="already owns"):
+                claim.claim_stopped_disk()
+            with pytest.raises(AcceptanceError, match="stopped disk"):
+                claim.require_stopped()
+            assert_writer_excluded(disk)
+        claim.claim_stopped_disk()
+        assert_writer_excluded(disk)
+        claim.hand_off_to_engine()
+        disk.unlink()
+        disk.write_bytes(b"replacement")
+        with pytest.raises(AcceptanceError, match="claim changed"):
+            claim.claim_stopped_disk()
+
+
+def test_spawn_failure_reclaims_offline_lock(tmp_path):
+    library = tmp_path.resolve() / "VMs"
+    vm_id, _, disk = library_vm(library)
+    binary = tmp_path / "missing"
+    binary.touch()
+    with ExitStack() as active:
+        claim = ExistingInstall(library, vm_id, active)
+        adapter = ClaimedAcceptance(binary, claim, emulator=binary)
+        binary.unlink()
+        with pytest.raises(FileNotFoundError):
+            adapter.launch(vm_id, {})
+        assert_writer_excluded(disk)
 
 
 def test_rejects_canonical_bundle_and_aliased_disk_without_mutating(tmp_path):
@@ -67,6 +152,7 @@ def test_child_retains_claim_after_caller_closes_it(tmp_path):
         try:
             assert worker.stdout.readline().strip() == "holding"
             active.close()
+            assert_writer_excluded(disk)
             with pytest.raises(AcceptanceError, match="already owns"), ExitStack() as contender:
                 ExistingInstall(library, vm_id, contender)
         finally:
@@ -87,6 +173,7 @@ def test_rebinds_replacement_disk_without_releasing_bundle(tmp_path):
         restored.write_bytes(b"restored")
         claim.bind_disk(restored)
         claim.verify(restored)
+        assert_writer_excluded(restored)
         with pytest.raises(AcceptanceError, match="already owns"), ExitStack() as contender:
             ExistingInstall(library, vm_id, contender)
 

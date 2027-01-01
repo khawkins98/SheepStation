@@ -1,3 +1,4 @@
+import { os93DiscLabel, os93SnapshotRestriction, usesOs93SetupCd } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { availableMonitors, getCurrentWindow, primaryMonitor } from "@tauri-apps/api/window";
@@ -284,7 +285,7 @@ export async function syncSdl3WindowTitleForVm(vmId: string): Promise<void> {
   if (!vm) return;
   const frontApp = store.consoleFrontAppByVm.get(vmId) ?? null;
   const mcpControl = store.mcpControlByVm.get(vmId) ?? null;
-  const nextTitle = formatSdl3WindowTitle(vm, frontApp, true, mcpControl);
+  const nextTitle = formatSdl3WindowTitle(vm, frontApp, true, mcpControl, store.upgradeDiscStatusByVm.get(vmId));
   if (store.sdl3WindowTitleByVm.get(vmId) === nextTitle) return;
   try {
     await invoke("set_vm_window_title", { id: vmId, title: nextTitle });
@@ -311,6 +312,7 @@ export async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
       frontApp,
       true,
       store.mcpControlByVm.get(vm.id) ?? null,
+      store.upgradeDiscStatusByVm.get(vm.id),
     );
     if (store.sdl3WindowTitleByVm.get(vm.id) !== nextTitle) {
       await invoke("set_vm_window_title", { id: vm.id, title: nextTitle });
@@ -448,10 +450,10 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     fullscreen: store.sdl3FullscreenByVm.get(vm.id) ?? false,
     seamless: store.sdl3SeamlessByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
-    snapshot_busy: store.snapshotBusyByVm.has(vm.id),
+    snapshot_busy: store.snapshotBusyByVm.has(vm.id) || Boolean(os93SnapshotRestriction(vm)),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached,
-    has_disc: Boolean(vm.runtime_optical_media),
-    optical_label: vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
+    has_disc: !usesOs93SetupCd(vm) && Boolean(vm.runtime_optical_media),
+    optical_label: usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
     optical_reason: reason("optical"),
     guest_tools_enabled: guestTools.enabled,
     guest_tools_update_available: guestTools.updateAvailable ?? false,
@@ -883,7 +885,7 @@ function consoleDeviceIcon(kind: "disk" | "optical"): string {
 export function renderConsoleDeviceStatuses(vm: VmProfile, isRunning: boolean): string {
   const unclassicHoldsOptical = isRunning && !vm.runtime_optical_media && store.unclassicDiskAttachedVmIds.has(vm.id);
   const installer = startupInstallerPath(vm);
-  const discLabel = vm.runtime_optical_media
+  const discLabel = usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media
     ? discLabelFor(vm.runtime_optical_media)
     : installer
       ? `Startup disc · ${discLabelFor(installer)}`
@@ -1017,7 +1019,7 @@ export async function pollConsoleDeviceActivity(vmId: string) {
     updateConsoleDeviceIndicator(vmId, "system", systemWriting || counters.systemReads !== previous.systemReads, systemWriting);
     updateConsoleDeviceIndicator(vmId, "exchange", exchangeWriting || counters.exchangeReads !== previous.exchangeReads, exchangeWriting);
     updateConsoleDeviceIndicator(vmId, "optical", counters.opticalReads !== previous.opticalReads, false);
-    if (counters.guestEjects > previous.guestEjects) {
+    if (!usesOs93SetupCd(store.vms.find((vm) => vm.id === vmId)) && counters.guestEjects > previous.guestEjects) {
       void (async () => {
         try {
           await invoke("eject_runtime_optical", { id: vmId });
@@ -1088,7 +1090,7 @@ export function showConsoleCloseDecision(
     id: "console-close-modal",
     titleId: "console-close-title",
     descriptionId: "console-close-description",
-    html: renderConsoleCloseDecision(vm.name, options),
+    html: renderConsoleCloseDecision(vm.name, { ...options, canSuspend: !os93SnapshotRestriction(vm) }),
     attr: "closeDecision",
     initialFocus: "keep-running",
   });

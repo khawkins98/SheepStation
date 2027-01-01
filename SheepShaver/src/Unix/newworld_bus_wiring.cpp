@@ -752,6 +752,17 @@ static void ns_runtime_optical_swap_locked(void *opaque)
 	    &swap->occupied, &swap->generation, swap->incoming_path);
 }
 
+// Read the live attachment under the same lock as optical changes. Never
+// retain that lock while entering Mac OS, which needs the ATA channel.
+bool ns_os93_initial_cd_present()
+{
+	bool present = false;
+	return MMIOBusWithRegion(ATA_CORE99_BASE, [](void *result) {
+		*static_cast<bool *>(result) = newworld_machine.InitialSharedCdPresent(
+		    getenv(ATA_ENV_ATAPI_IMAGE));
+	}, &present) && present;
+}
+
 int ns_runtime_optical_insert(const char *path, char *status, size_t status_size)
 {
 	NsRuntimeOpticalSwap swap = {};

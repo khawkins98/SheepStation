@@ -85,28 +85,28 @@ export function snapshotMetaLine(snapshot: SnapshotSummary): string {
   return parts.join(" · ");
 }
 
-export function runningSnapshotActions(isBusy: boolean): RunningSnapshotAction[] {
+export function runningSnapshotActions(isBusy: boolean, restriction?: string | null): RunningSnapshotAction[] {
   return [
     {
       action: "save-snapshot",
       label: "Save Snapshot",
-      title: "Capture this running Mac's memory, devices, and disk state.",
-      disabled: isBusy,
+      title: restriction ?? "Capture this running Mac's memory, devices, and disk state.",
+      disabled: isBusy || Boolean(restriction),
     },
     {
       action: "suspend-to-disk",
       label: "Suspend & Close",
-      title: "Save a snapshot of this Mac to disk and stop it cleanly.",
-      disabled: isBusy,
+      title: restriction ?? "Save a snapshot of this Mac to disk and stop it cleanly.",
+      disabled: isBusy || Boolean(restriction),
     },
   ];
 }
 
 export function snapshotRowView(
   snapshot: SnapshotSummary,
-  options: { isRunning: boolean; isBusy: boolean },
+  options: { isRunning: boolean; isBusy: boolean; restoreRestriction?: string | null },
 ): SnapshotRowView {
-  const canRestore = !options.isRunning && !options.isBusy;
+  const canRestore = !options.isRunning && !options.isBusy && !options.restoreRestriction;
   const restoreTitle = options.isBusy
     ? "Another snapshot action is in progress for this Mac."
     : options.isRunning
@@ -120,7 +120,7 @@ export function snapshotRowView(
     meta: snapshotMetaLine(snapshot),
     canRestore,
     restoreLabel: isSuspendedSnapshot(snapshot) ? "Resume" : "Restore",
-    restoreTitle,
+    restoreTitle: options.restoreRestriction ?? restoreTitle,
     canDelete: !options.isBusy,
   };
 }
@@ -249,6 +249,8 @@ export function renderSnapshotsSection(options: {
   isRunning: boolean;
   isBusy: boolean;
   busyLabel?: string | null;
+  saveRestriction?: string | null;
+  restoreRestriction?: string | null;
   snapshots: SnapshotSummary[];
   resyncRtc: boolean;
   loaded: boolean;
@@ -271,12 +273,13 @@ export function renderSnapshotsSection(options: {
   if (!options.loaded && options.snapshots.length === 0) {
     body = `<p class="ss-text-muted snapshots-panel__empty">Loading snapshots…</p>`;
   } else if (options.snapshots.length === 0) {
-    body = `<p class="ss-text-muted snapshots-panel__empty">${escapeHtml(snapshotEmptyMessage(options.isRunning))}</p>`;
+    body = options.saveRestriction ? "" : `<p class="ss-text-muted snapshots-panel__empty">${escapeHtml(snapshotEmptyMessage(options.isRunning))}</p>`;
   } else {
     const items = options.snapshots.map((snapshot) => {
       const row = snapshotRowView(snapshot, {
         isRunning: options.isRunning,
         isBusy: options.isBusy,
+        restoreRestriction: options.restoreRestriction,
       });
       const snapIdAttr = escapeAttr(row.id);
       return `
@@ -299,7 +302,7 @@ export function renderSnapshotsSection(options: {
           </div>
         </li>`;
     }).join("");
-    body = `${options.isRunning ? '<p class="ss-text-muted snapshots-panel__empty">Shut down or suspend this Mac to restore a snapshot.</p>' : ""}<ul class="snapshots-panel__list">${items}</ul>`;
+    body = `${options.isRunning && !options.saveRestriction ? '<p class="ss-text-muted snapshots-panel__empty">Shut down or suspend this Mac to restore a snapshot.</p>' : ""}<ul class="snapshots-panel__list">${items}</ul>`;
   }
 
   return `
@@ -309,6 +312,7 @@ export function renderSnapshotsSection(options: {
         ${resyncToggle}
       </div>
       ${busyStatus}
+      ${options.saveRestriction ? `<p class="ss-text-muted snapshots-panel__empty">${escapeHtml(options.saveRestriction)}</p>` : ""}
       ${body}
     </section>`;
 }

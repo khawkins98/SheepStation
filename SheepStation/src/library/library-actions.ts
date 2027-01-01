@@ -1,3 +1,5 @@
+import { systemDiskLabel } from "../shared/console-resources.ts";
+import { OS93_DISC_GUIDANCE, usesOs93SetupCd, canBeginOs93, OS93_STEPS, wantsOs93 } from "../shared/os93-setup.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -99,7 +101,6 @@ import {
   isValidUpgradeDiscStatus,
   refreshAllUpgradeDiscStatuses,
   refreshUpgradeDiscStatus,
-  showUpgradeWizardModal,
 } from "./upgrade-wizard.ts";
 import {
   blockedWhenNoEngine,
@@ -510,7 +511,8 @@ export const runningPoller = new RunningPoller({
       invalidateMachineTypeStatus(id);
       invalidateMachineCapabilityStatus(id);
       store.vmMediaHealth.delete(id);
-      void refreshUpgradeDiscStatus(id);
+      store.vms = await loadVms();
+      await refreshUpgradeDiscStatus(id);
       if (store.selectedVmId === id) {
         syncAdmissionCountdown();
       }
@@ -814,15 +816,12 @@ export function showVmActionsMenu(
   );
   const canMarkInstalled =
     !isRunning
+    && !vmForMenu?.os93_setup
     && ((vmForMenu?.storage_topology === "native-separate-v1"
       && vmForMenu.newworld_boot_role === "installer")
       || (vmForMenu?.installed_partition != null
         && vmForMenu.active_boot_partition !== vmForMenu.installed_partition));
   const canCloneUpgrade = Boolean(vmForMenu && isEligibleFaithful922ForCloneUpgrade(vmForMenu));
-  const upgradeStatus = store.upgradeDiscStatusByVm.get(vmId);
-  const canInstallOs93Upgrade = Boolean(
-    upgradeStatus?.bundledAvailable && upgradeStatus.eligible,
-  );
   const hasSuspendedSnapshot = Boolean(findActiveSuspendedSnapshot(store.snapshotsByVm.get(vmId) ?? []));
   setPopupExpanded(returnFocus.opener, true);
   const menu = document.createElement("div");
@@ -851,8 +850,7 @@ export function showVmActionsMenu(
       : ""}
     <button class="context-menu__item" data-action="rename" data-id="${escapeAttr(vmId)}">${workspaceIcon("rename", 16)} Rename…</button>
     <button class="context-menu__item" data-action="duplicate" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("duplicate", 16)} Duplicate</button>
-    ${canInstallOs93Upgrade ? `<button class="context-menu__item" data-action="install-os93-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}">${workspaceIcon("check", 16)} Install OS ${escapeHtml(upgradeStatus?.targetOsVersion ?? "")} Upgrade…</button>` : ""}
-    ${canCloneUpgrade ? `<button class="context-menu__item" data-action="clone-and-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning || isStarting || hasSuspendedSnapshot ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before cloning and upgrading it to OS 9.3." : isStarting ? "Wait for startup to finish before cloning and upgrading this Mac to OS 9.3." : hasSuspendedSnapshot ? "Resume and shut down this Mac, or delete its Suspended snapshot, before cloning and upgrading." : "Create an enhanced SheepStation OS 9.3 copy while keeping this Mac untouched as a backup."}">${workspaceIcon("duplicate", 16)} Clone &amp; Upgrade to OS 9.3…</button>` : ""}
+    ${canCloneUpgrade ? `<button class="context-menu__item" data-action="clone-and-upgrade" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning || isStarting || hasSuspendedSnapshot ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before cloning and upgrading it to OS 9.3." : isStarting ? "Wait for startup to finish before cloning and upgrading this Mac to OS 9.3." : hasSuspendedSnapshot ? "Resume and shut down this Mac, or delete its Suspended snapshot, before cloning and upgrading." : "Create an Enhanced copy ready for CD-based OS 9.3 setup while keeping this Mac untouched as a backup."}">${workspaceIcon("duplicate", 16)} Create Enhanced Copy for OS 9.3 Setup…</button>` : ""}
     <button class="context-menu__item" data-action="create-spare" data-id="${escapeAttr(vmId)}" data-name="${escapeAttr(vmName)}" ${isRunning ? "disabled" : ""} title="${isRunning ? "Shut down this Mac before creating a Spare Mac." : "Create a disposable cold-boot copy with camera, microphone, networking, clipboard, shared folders, and automation disabled."}">${workspaceIcon("duplicate", 16)} New Spare Mac…</button>
     <button class="context-menu__item" data-action="reveal" data-id="${escapeAttr(vmId)}">${workspaceIcon("shared-folder", 16)} Show Files</button>
     <div class="context-menu__sep"></div>
@@ -942,15 +940,25 @@ export async function drainPendingOpenPaths(): Promise<void> {
 
 let fileDropChain: Promise<void> = Promise.resolve();
 
+// A queued drop can outlive a long disk check. Never reinterpret an image
+// dropped for a managed copy as a Legacy disk to attach in place.
+function wizardDropTarget(): string | null {
+  if (store.currentView !== "wizard") return null;
+  const w = store.wizardState;
+  const mode = w.machineTarget === "oldworld" ? w.diskMode : w.targetDiskMode;
+  return [store.wizardStep, w.machineTarget, w.machineCapability, mode].join("|");
+}
+
 export function handleFileDrop(paths: string[]): Promise<void> {
   if (paths.length === 0) return Promise.resolve();
   const batch = [...paths];
-  const run = fileDropChain.then(() => processFileDropBatch(batch));
+  const destination = wizardDropTarget();
+  const run = fileDropChain.then(() => processFileDropBatch(batch, destination));
   fileDropChain = run.catch(() => {});
   return run;
 }
 
-async function processFileDropBatch(paths: string[]): Promise<void> {
+async function processFileDropBatch(paths: string[], destination: string | null): Promise<void> {
   for (const rawPath of paths) {
     const classified = classifyOpenedPath(rawPath);
     const specialOutcome = await dispatchSpecialOpenedPath(classified, {
@@ -979,6 +987,10 @@ async function processFileDropBatch(paths: string[]): Promise<void> {
       notifyError: (message, durationMs) => showToast(message, "error", durationMs),
     });
     if (specialOutcome === "handled") continue;
+    if (classified.kind === "media" && destination !== wizardDropTarget()) {
+      showToast("Setup changed. Drop the file again on the matching step.", "info");
+      continue;
+    }
 
     const path = classified.path;
     const basename = classified.basename;
@@ -1016,14 +1028,21 @@ async function processFileDropBatch(paths: string[]): Promise<void> {
     } else if (onStorageStep && store.wizardState.machineTarget === "newworld" && store.wizardState.targetDiskMode === "existing" && diskExtensions.has(extension)) {
       store.wizardState.targetDiskPath = path;
       await validateNewWorldSystemDisk(path);
-      showToast("New World system disk dropped", "info");
+      if (destination === wizardDropTarget()) showToast("New World system disk dropped", "info");
+    } else if (onStorageStep && wantsOs93(store.wizardState) && store.wizardState.targetDiskMode === "existing" && cdExtensions.has(extension)) {
+      store.wizardState.cdPath = path;
+      store.requestRender();
+      showToast("Setup CD selected", "info");
     } else if (onStorageStep && store.wizardState.machineTarget === "newworld" && store.wizardState.targetDiskMode === "create" && cdExtensions.has(extension)) {
       store.wizardState.diskMode = "existing";
       store.wizardState.diskPath = path;
       await validateNewWorldMedia(path);
-      showToast("New World installer dropped", "info");
+      if (destination === wizardDropTarget()) showToast("New World installer dropped", "info");
     } else if (onStorageStep && store.wizardState.machineTarget === "oldworld" && diskExtensions.has(extension)) {
-      store.wizardState.diskMode = "existing";
+      if (store.wizardState.diskMode !== "existing") {
+        showToast("Choose an install CD image for a new disk. To use a disk image in place, select Change and choose an existing disk.", "error", 8000);
+        continue;
+      }
       store.wizardState.diskPath = path;
       store.requestRender();
       showToast("Disk image dropped", "info");
@@ -1947,6 +1966,11 @@ export async function handleLibraryAction(
           try {
             const result = await withStorageBusy(id, "Restoring this Mac's disk", () =>
               invoke<string>("restore_vm_backup", { id, backupId }));
+            // Settings has its own store. The Library must recheck the boot
+            // role and OS receipts against the replacement disk.
+            await emit("vm-updated", { id }).catch(() => {
+              showToast("The disk was restored. Reopen SheepStation to refresh this Mac in the Library.", "error");
+            });
             store.vms = await loadVms();
             await refreshVmBackups(id);
             await store.refreshVmPolicies(id, false);
@@ -2049,17 +2073,17 @@ export async function handleLibraryAction(
         }
         const proposedName = await askText({
           id: "clone-and-upgrade-confirm",
-          title: "Clone & Upgrade to OS 9.3",
+          title: "Create Enhanced Copy for OS 9.3 Setup",
           label: "Name for the OS 9.3 copy",
           initial: `${vmName} (OS 9.3)`,
-          confirmLabel: "Clone & Upgrade",
+          confirmLabel: "Create Copy",
           opener: target,
           busy: () => store.storageBusy,
           body: `
             <p>Creates a separate copy of <strong>${escapeHtml(vmName)}</strong> set to
               <strong>SheepStation OS 9.3 (Enhanced)</strong>.</p>
             <p class="ss-text-muted">Your original Mac OS 9.2.2 Mac and its disk are left untouched
-              as a backup. Select the copy and run the OS 9.3 Beta 1 Upgrade Wizard when ready.</p>`,
+              as a backup. The copy enables Enhanced capabilities; OS 9.3 is not installed yet. Select it in the Library and choose your universal Mac OS 9.2.2 CD to run companion setup.</p>`,
           validate: (value) => {
             if ([...value].some((ch) => ch.charCodeAt(0) < 32)) {
               return "Mac name cannot contain control characters.";
@@ -2080,7 +2104,7 @@ export async function handleLibraryAction(
             showToast(upgraded.shared_disk_warning, "error", 10000);
           } else {
             showToast(
-              `Created SheepStation OS 9.3 copy “${upgraded.name}”. Your original Mac is untouched.`,
+              `Created Enhanced copy ready for OS 9.3 setup “${upgraded.name}”. Your original Mac is untouched.`,
               "success",
               8000,
             );
@@ -2092,35 +2116,31 @@ export async function handleLibraryAction(
         return true;
       }
 
-      case "install-os93-upgrade": {
-        if (!id) return true;
-        const upgradeVm = store.vms.find((vm) => vm.id === id);
-        if (!upgradeVm) return true;
-        const freshStatus = await refreshUpgradeDiscStatus(id, false);
-        if (!freshStatus) {
-          showToast("Could not inspect the bundled OS Upgrade Disc.", "error", 8000);
-          return true;
+      case "install-os93-upgrade":
+      case "begin-os93-setup": {
+        if (!id || store.runningVmIds.has(id) || store.pendingStarts.has(id) || store.storageBusy) return true;
+        const vm = store.vms.find((item) => item.id === id);
+        if (!vm || findActiveSuspendedSnapshot(store.snapshotsByVm.get(id) ?? []) || !canBeginOs93(vm, store.upgradeDiscStatusByVm.get(id))) return true;
+        const targetIdentity = JSON.stringify([vm.name, vm.system_disk, vm.disk_paths]);
+        // A picker/confirmation can outlive a launch, removal, or verified receipt refresh.
+        const stillEligible = () => !store.runningVmIds.has(id) && !store.pendingStarts.has(id)
+          && !store.storageBusy && store.vms.some((item) => item.id === id && JSON.stringify([item.name, item.system_disk, item.disk_paths]) === targetIdentity && canBeginOs93(item, store.upgradeDiscStatusByVm.get(id)))
+          && !findActiveSuspendedSnapshot(store.snapshotsByVm.get(id) ?? []);
+        const installerPath = await pickFile("Choose Universal Mac OS 9.2.2 CD", [{ name: "Installer CD Image", extensions: ["iso", "toast", "cdr", "dmg"] }]);
+        if (!installerPath || !stillEligible()) return true;
+        if (!await askConfirm({
+          busy: () => store.storageBusy, id: "begin-os93-confirm", title: `Set Up OS 9.3 on ${vm.name}?`, confirmLabel: "Prepare & Start",
+          body: `<p><strong>Target: ${escapeHtml(vm.name)}</strong></p><p>System disk: ${escapeHtml(systemDiskLabel(vm))}</p><p>Apple CD: ${escapeHtml(installerPath)}</p><p>This updates this Mac's disk. Back it up yourself before continuing. There is no uninstall option; returning to 9.2.2 requires restoring your own backup.</p>${OS93_STEPS}<p>Cancel now to leave this Mac unchanged.</p>`,
+        })) return true;
+        if (!stillEligible()) return true;
+        try {
+          await withStorageBusy(id, "Preparing OS 9.3 setup", () => invokeIpc("begin_os93_setup", { id, installerPath }));
+          store.vms = await store.hooks.loadVms();
+          await startMac(id);
+        } catch (err) {
+          showToast(`Could not prepare OS 9.3 setup: ${errorMessage(err)}. Keep your backup and select the universal Mac OS 9.2.2 CD again to retry.`, "error", 12000);
         }
-        if (!freshStatus.bundledAvailable) {
-          showToast(
-            freshStatus.unavailableReason ?? "No bundled SheepStation OS Upgrade Disc was found in this build.",
-            "error",
-            8000,
-          );
-          return true;
-        }
-        if (!freshStatus.eligible) {
-          showToast(
-            freshStatus.ineligibleReason ?? "This Mac is not eligible for the OS upgrade.",
-            "info",
-            8000,
-          );
-          return true;
-        }
-        const outcome = await showUpgradeWizardModal(upgradeVm, freshStatus, target);
-        if (outcome === "start") {
-          await startMac(upgradeVm.id);
-        }
+        store.requestRender();
         return true;
       }
 
@@ -2160,7 +2180,7 @@ export async function handleLibraryAction(
       }
 
       case "mark-installed":
-        if (id) {
+        if (id && !store.vms.find((vm) => vm.id === id)?.os93_setup) {
           const vm = store.vms.find((candidate) => candidate.id === id);
           const native = vm?.storage_topology === "native-separate-v1";
           const status = native ? await refreshGuestToolsStatus(id, false) : null;
@@ -2211,6 +2231,7 @@ export async function handleLibraryAction(
         return true;
 
       case "boot-installer-again":
+        if (store.vms.find((vm) => vm.id === id)?.os93_setup) return true;
         if (id && await askConfirm({
           id: "boot-installer-again-confirm",
           title: "Use the installer at the next start?",
@@ -2235,6 +2256,7 @@ export async function handleLibraryAction(
         return true;
 
       case "locate-native-installer": {
+        if (store.vms.find((vm) => vm.id === id)?.os93_setup) return true;
         const path = await pickFile("Locate Mac OS 9.2.2 Installer ISO", [
           { name: "Optical Images", extensions: ["iso", "toast", "cdr", "dmg"] },
         ]);
@@ -2498,6 +2520,7 @@ export async function handleLibraryAction(
       }
 
       case "insert-runtime-optical": {
+        if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) { showToast(OS93_DISC_GUIDANCE, "info"); return true; }
         if (!id || notifyIfUnclassicOpticalBlocked(id)) return true;
         const path = await pickFile("Insert Software", [
           {
@@ -2802,6 +2825,7 @@ export async function handleLibraryAction(
       }
 
       case "eject-runtime-optical": {
+        if (usesOs93SetupCd(store.vms.find((vm) => vm.id === id))) { showToast(OS93_DISC_GUIDANCE, "info"); return true; }
         if (!id) return true;
         const expectedPath = store.vms.find((vm) => vm.id === id)?.runtime_optical_media;
         if (!expectedPath) return true;
