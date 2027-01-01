@@ -1211,18 +1211,17 @@ def _audit_readme_homebrew_spdx(app: Path, index: Path,
             and has_licence_taken
             and provides == [f"MacOS/{BINARY_NAME} (static)"]
         )
-        if name == "upgrade-disc":
-            if spdx_values or provides != [f"Contents/{UPGRADE_DISC_DIR}"]:
+        if name == "sheepstation-disc":
+            if spdx_values or provides != [f"Contents/{SHEEPSTATION_DISC_DIR}"]:
                 problems.append(
-                    f"{index.relative_to(app)}: upgrade-disc/ must declare exact "
-                    f"Provides: Contents/{UPGRADE_DISC_DIR} with no SPDX line (#3740)"
+                    f"{index.relative_to(app)}: sheepstation-disc/ must declare exact "
+                    f"Provides: Contents/{SHEEPSTATION_DISC_DIR} with no SPDX line (#3740)"
                 )
             continue
 
         is_non_homebrew = not spdx_values and (
             name == "NewSheep"
             or name == SHEEPSSL_NOTICE_DIR
-            or (name == "guest-tools" and any(p.startswith(f"Contents/{GUEST_TOOLS_DIR}") for p in provides))
             or is_static_sheepssl
         )
         if is_non_homebrew:
@@ -1922,35 +1921,56 @@ def sheepssl_problems(app: Path, inspector: Callable[[Path], MachO] = inspect,
     return problems
 
 
-# --- Guest Tools disc (#3757) ------------------------------------------------------------------
+# --- Unified SheepStation Disc (#434) ---------------------------------------------------------
 #
-# WHY. SheepStation inserts a "Guest Tools" disc into a running Mac: a general package of things
-# installed into the guest, listed in SheepShaver/tools/guest-tools/guest-tools.json. Its first
-# component installs the SheepSSL CA through #3755's "Install Certificate" program, a PowerPC
-# Retro68 build. Users must need neither Docker nor hfsutils, so build-release.sh builds the
-# program (pinned Retro68 image, or a cached build given by NS_GUEST_TOOLS_LAUNCHER) and the
-# disc *template* (`make-guest-tools-disc.py --release-bundle`), and this step ships that bundle as
-# Contents/Resources/guest-tools. The app writes this host's CA into the template's zero
-# placeholders at run time (guest_tools.rs). The program's runtime notice ships beside the others.
+# Ships one immutable 16 MiB APM+HFS CD bundle under Contents/Resources/sheepstation-disc/
+# (built by make-guest-tools-disc.py --release-bundle --with-os93) carrying Guest Tools,
+# pinned SheepStation-Apps (sheepstation-apps-disc.lock.json), and OS 9.3 installer payloads,
+# with unified notices under Contents/Resources/Licenses/sheepstation-disc/.
 
-GUEST_TOOLS_DIR = "Resources/guest-tools"
-GUEST_TOOLS_LICENCE_DIR = f"{LICENCE_DIR}/guest-tools"
-DEFAULT_GUEST_TOOLS_BUNDLE = REPO_ROOT / "SheepShaver" / "build" / "guest-tools" / "bundle"
-GUEST_TOOLS_SHIPPED = ("guest-tools.json", "guest-tools-bundle.json")
-GUEST_TOOLS_NOTICE = "launcher-NOTICE.txt"
-# Programs built in SheepStation-Apps: their own notice, plus the record that pins it (checked
-# here, not shipped, because its commit may predate a squash merge; the index names the lock's).
+SHEEPSTATION_DISC_DIR = "Resources/sheepstation-disc"
+SHEEPSTATION_DISC_LICENCE_DIR = f"{LICENCE_DIR}/sheepstation-disc"
+DEFAULT_SHEEPSTATION_DISC_BUNDLE = REPO_ROOT / "SheepShaver" / "build" / "sheepstation-disc"
+SHEEPSTATION_DISC_SHIPPED = (
+    "guest-tools.json",
+    "guest-tools-bundle.json",
+    "upgrade-disc.json",
+    "upgrade-disc-pin.json",
+)
+SHEEPSTATION_DISC_NOTICE = "NOTICE.txt"
 GUEST_APPS_NOTICE = "guest-apps-NOTICE.txt"
 GUEST_APPS_RECORD = "guest-apps-bundle.json"
 GUEST_APPS_ATTRIBUTION = ("SheepStation-Apps", "libretrocrt", "libgcc", "newlib",
                           "GCC Runtime Library Exception")
-GUEST_TOOLS_BUILDER = REPO_ROOT / "SheepShaver" / "tools" / "make-guest-tools-disc.py"
+GUEST_TOOLS_BUILDER = REPO_ROOT / "SheepShaver" / "tools" / "core" / "make-guest-tools-disc.py"
+
+UPGRADE_DISC_PIN_SCHEMA = "sheepstation-upgrade-disc-pin/1"
+UPGRADE_DISC_SCHEMA = "sheepstation-upgrade-disc/1"
+UPGRADE_DISC_ID = "org.sheepstation.upgrade-disc"
+UPGRADE_DISC_VERSION = "9.3.0"
+UPGRADE_TARGET_OS_VERSION = "9.3"
+UPGRADE_MIN_OS_VERSION = "9.2.2"
+UPGRADE_VOLUME_NAME = "SheepStation"
+UPGRADE_OS_PACKAGE_ID = "org.sheepstation.os"
+UPGRADE_BATCHIMAGE_VERSION = "1.0.0"
+UPGRADE_MIN_GUEST_TOOLS_DISC_VERSION = 15
+UPGRADE_WALLPAPER_PURPLE_NAME = "SheepStation 9.3"
+UPGRADE_WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
+UPGRADE_ABOUT_OS93_NAME = "About SheepStation OS 9.3"
+UPGRADE_ALLOWED_SYSTEM_FOLDER_INSTALL_PATHS = frozenset({
+    "/system folder/startupscreen",
+    f"/system folder/apple menu items/{UPGRADE_ABOUT_OS93_NAME.lower()}",
+    f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_PURPLE_NAME.lower()}",
+    f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_CLASSIC_NAME.lower()}",
+})
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _guest_tools_builder():
-    """make-guest-tools-disc.py as a module: one manifest validator and one image reader."""
+    """make-guest-tools-disc.py as a module: one manifest validator, builder, and image reader."""
     spec = importlib.util.spec_from_file_location("make_guest_tools_disc", GUEST_TOOLS_BUILDER)
     module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
 
@@ -1961,808 +1981,559 @@ def guest_apps_problems(bundle: Path) -> list[str]:
     try:
         record = apps.check_manifest((bundle / GUEST_APPS_RECORD).read_bytes(), apps.read_lock())
     except (OSError, ValueError) as exc:
-        return [f"Guest Tools {GUEST_APPS_RECORD}: {exc}"]
+        return [f"SheepStation Disc {GUEST_APPS_RECORD}: {exc}"]
     notice = (bundle / GUEST_APPS_NOTICE).read_bytes()
     if apps.sha(notice) != record["files"][apps.NOTICE]:
-        return [f"Guest Tools {GUEST_APPS_NOTICE} is not the notice pinned by {apps.LOCK.name}"]
+        return [f"SheepStation Disc {GUEST_APPS_NOTICE} is not the notice pinned by {apps.LOCK.name}"]
     revision = record["toolchain"].rsplit(":", 1)[-1]
     text = notice.decode(errors="replace")
-    return [f"Guest Tools {GUEST_APPS_NOTICE} lacks {required!r} attribution"
+    return [f"SheepStation Disc {GUEST_APPS_NOTICE} lacks {required!r} attribution"
             for required in (*GUEST_APPS_ATTRIBUTION, revision) if required not in text]
 
 
-def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> list[str]:
-    """What is wrong with a Guest Tools bundle directory; [] when it is shippable.
-
-    Checks the record against the manifest and the template bytes, that the template holds every
-    manifest file (the launcher included, with its type/creator) at its folder path, and that
-    every host-generated file is still an all-zero placeholder: a template that already carries a
-    CA (this build host's) must never ship.
-    """
+def sheepstation_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> list[str]:
+    """Verify the unified 16 MiB SheepStation Disc bundle against pinned release invariants."""
     import hashlib
     import io
+    import startup_screen_pict
+
+    gt = _guest_tools_builder()
+    from core import apm
+    from sheeplib import hfs
+
     problems: list[str] = []
-    names = GUEST_TOOLS_SHIPPED
+    names = SHEEPSTATION_DISC_SHIPPED
     if require_notice:
-        names += (GUEST_TOOLS_NOTICE, GUEST_APPS_NOTICE, GUEST_APPS_RECORD)
+        names += (SHEEPSTATION_DISC_NOTICE, GUEST_APPS_NOTICE, GUEST_APPS_RECORD)
     missing = [n for n in names if not (bundle / n).is_file()]
     if missing:
-        return [f"Guest Tools bundle {bundle} lacks {', '.join(missing)} "
+        return [f"SheepStation Disc bundle {bundle} lacks {', '.join(missing)} "
                 "(make -C SheepShaver guest-tools-launcher, then "
-                "python3 SheepShaver/tools/make-guest-tools-disc.py --release-bundle)"]
+                "python3 SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle --with-os93)"]
+
+    try:
+        apps_lock = gt.guest_apps.read_lock()
+        sbi_pin = gt.guest_apps.disc_app_pin("sheepbatchimage", lock=apps_lock)
+    except Exception as exc:
+        return [f"Cannot read {gt.guest_apps.LOCK.name}: {exc}"]
+
     if require_notice:
-        notice_text = (bundle / GUEST_TOOLS_NOTICE).read_text(errors="replace")
-        for required in ("Isaac Braud", "SheepRazor", "GPL-2.0-or-later"):
+        notice_text = (bundle / SHEEPSTATION_DISC_NOTICE).read_text(errors="replace")
+        for required in (
+            "Isaac Braud",
+            "SheepRazor",
+            "SheepStation-Apps",
+            sbi_pin["source_commit"],
+            "libretrocrt",
+            "libgcc",
+            "newlib",
+            "GCC Runtime Library Exception",
+            "GPL-2.0-or-later",
+        ):
             if required not in notice_text:
-                problems.append(f"Guest Tools {GUEST_TOOLS_NOTICE} lacks {required!r} attribution")
+                problems.append(f"SheepStation Disc {SHEEPSTATION_DISC_NOTICE} lacks {required!r} attribution")
         problems += guest_apps_problems(bundle)
-    gt = _guest_tools_builder()
+
     try:
         manifest = gt.load_manifest(bundle / "guest-tools.json")
     except gt.ManifestError as exc:
-        return [f"Guest Tools manifest: {exc}"]
+        return problems + [f"SheepStation Disc guest-tools.json: {exc}"]
     try:
         record = json.loads((bundle / "guest-tools-bundle.json").read_text())
     except json.JSONDecodeError as exc:
-        return [f"Guest Tools bundle record is not JSON: {exc}"]
+        return problems + [f"SheepStation Disc guest-tools-bundle.json is not JSON: {exc}"]
     if record.get("schema") != gt.BUNDLE_SCHEMA:
-        problems.append(f"Guest Tools bundle record schema is not {gt.BUNDLE_SCHEMA}")
+        problems.append(f"SheepStation Disc guest-tools-bundle.json schema is not {gt.BUNDLE_SCHEMA}")
     manifest_bytes = (bundle / "guest-tools.json").read_bytes()
     if record.get("manifest_sha256") != hashlib.sha256(manifest_bytes).hexdigest():
-        problems.append("Guest Tools bundle record does not match its manifest")
+        problems.append("SheepStation Disc bundle record does not match its manifest")
     if record.get("disc_version") != manifest["disc_version"] or record.get("components") != {
             c["id"]: c["version"] for c in manifest["components"]}:
-        problems.append("Guest Tools bundle record versions do not match its manifest")
-    template_name = str(record.get("template", ""))
-    template = bundle / template_name
-    if not template_name or "/" in template_name or not template.is_file():
-        return problems + [f"Guest Tools template {template_name!r} is missing"]
-    disc = template.read_bytes()
-    if record.get("template_sha256") != hashlib.sha256(disc).hexdigest():
-        problems.append("Guest Tools template does not match its bundle record")
+        problems.append("SheepStation Disc bundle record versions do not match its manifest")
+
+    disc_filename = str(record.get("template", ""))
+    disc_path = bundle / disc_filename
+    if not disc_filename or "/" in disc_filename or not disc_path.is_file():
+        return problems + [f"SheepStation Disc image {disc_filename!r} is missing"]
+    disc_bytes = disc_path.read_bytes()
+    actual_image_sha = hashlib.sha256(disc_bytes).hexdigest()
+    if record.get("template_sha256") != actual_image_sha:
+        problems.append("SheepStation Disc image does not match guest-tools-bundle.json")
+
     wanted_artifacts = gt.known_artifacts(manifest)
     artifacts = record.get("artifacts")
     if not isinstance(artifacts, dict):
-        return problems + ["Guest Tools bundle artifacts must be a mapping"]
+        return problems + ["SheepStation Disc bundle artifacts must be a mapping"]
     if set(artifacts) != wanted_artifacts:
-        return problems + [f"Guest Tools bundle artifacts missing {sorted(wanted_artifacts - set(artifacts))}, "
+        return problems + [f"SheepStation Disc artifacts missing {sorted(wanted_artifacts - set(artifacts))}, "
                            f"unexpected {sorted(set(artifacts) - wanted_artifacts)}"]
-    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+    if any(not isinstance(value, str) or not _HEX64_RE.fullmatch(value)
            for value in artifacts.values()):
-        return problems + ["Guest Tools bundle artifacts must include one SHA-256 per manifest program"]
+        return problems + ["SheepStation Disc bundle artifacts must include one SHA-256 per program"]
     digest = gt.compute_tools_digest(manifest, artifacts)
     if record.get("tools_digest") != digest:
-        problems.append("Guest Tools bundle tools_digest does not match the manifest and artifacts")
+        problems.append("SheepStation Disc tools_digest does not match manifest and artifacts")
+
+    # Verify the immutable 16 MiB optical contract and zero host placeholders.
+    if len(disc_bytes) != gt.IMAGE_BYTES or len(disc_bytes) % apm.OPTICAL_SECTOR_BYTES != 0:
+        problems.append(f"SheepStation Disc size {len(disc_bytes)} != {gt.IMAGE_BYTES}")
     try:
-        from sheeplib import hfs  # SheepShaver/tools is on sys.path once the builder loaded
-        vol = hfs.HfsVolume(io.BytesIO(disc), base=gt.apm_hfs_base(disc))
-        files, _folders = vol.catalog_records()
+        _ddr, parts = apm.parse(disc_bytes)
+        hfs_parts = [p for p in parts if p.type == "Apple_HFS"]
+        if len(hfs_parts) != 1:
+            return problems + [f"SheepStation Disc has {len(hfs_parts)} Apple_HFS partitions (expected 1)"]
+        base = hfs_parts[0].start * apm.BS
+        vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=base)
+        files, folders = vol.catalog_records()
         by_path = {vol.path_of(r): r for r in files}
-    except (Exception, SystemExit) as exc:  # the reader raises HfsError; apm_hfs_base exits
-        return problems + [f"Guest Tools template is not a readable APM+HFS disc: {exc}"]
-    # A bundle can be internally consistent yet contain another APPL/NSGT
-    # program. Trust this checkout's slot mapping and reviewed payloads,
-    # independently of the supplied template and its self-reported digests.
+    except Exception as exc:
+        return problems + [f"SheepStation Disc is not a readable APM+HFS image: {exc}"]
+
+    if any(disc_bytes[base + 106:base + 122]):
+        problems.append("SheepStation Disc HFS boot block 106..122 must be all zeros (no AutoStart)")
+    if int.from_bytes(disc_bytes[base + 1024 + 0x64:base + 1024 + 0x68], "big") != 2:
+        problems.append("SheepStation Disc HFS MDB drFndrInfo[2] must equal 2 (root CNID)")
+    if ("Start Setup",) in by_path:
+        problems.append("SheepStation Disc must not contain legacy hidden 'Start Setup'")
+
     try:
-        if manifest != gt.load_manifest(gt.DEFAULT_MANIFEST):
-            return problems + ["Guest Tools manifest differs from the release source"]
+        expected_manifest = gt.load_manifest(gt.DEFAULT_MANIFEST)
+        if manifest != expected_manifest:
+            return problems + ["SheepStation Disc guest-tools.json differs from release source"]
         pins = gt.release_forks()
     except (OSError, ValueError) as exc:
         return problems + [f"Cannot validate Guest Tools fork lock: {exc}"]
+
+    if manifest["disc_version"] < UPGRADE_MIN_GUEST_TOOLS_DISC_VERSION:
+        problems.append(
+            f"guest-tools.json disc_version {manifest['disc_version']!r} < {UPGRADE_MIN_GUEST_TOOLS_DISC_VERSION}"
+        )
 
     def check_forks(rec, artifact):
         try:
             actual = gt.fork_hashes(vol.read_fork(rec), vol.read_fork(rec, resource=True))
         except hfs.HfsError as exc:
-            problems.append(f"Cannot read Guest Tools {artifact}: {exc}")
+            problems.append(f"Cannot read SheepStation Disc {artifact}: {exc}")
             return
         if actual != pins[artifact]:
-            problems.append(f"Guest Tools fork mismatch for {artifact}")
+            problems.append(f"SheepStation Disc fork mismatch for {artifact}")
 
-    if vol.volname != manifest["volume_name"]:
-        problems.append(f"Guest Tools template volume is {vol.volname!r}, "
-                        f"not {manifest['volume_name']!r}")
+    if vol.volname != manifest["volume_name"] or vol.volname != UPGRADE_VOLUME_NAME:
+        problems.append(f"SheepStation Disc volume is {vol.volname!r}, expected {UPGRADE_VOLUME_NAME!r}")
     for rec in files:
-        if rec.ftype == b"shlb" or rec.name.lower() == "opengllibrary":
+        lname = rec.name.lower()
+        if rec.ftype == b"shlb" or lname in ("opengllibrary", "system", "finder", "mac os rom"):
             problems.append(
-                f"Guest Tools template bundles forbidden library {':'.join(vol.path_of(rec))} "
-                "(Apple OpenGLLibrary or shlb binaries must never ship)"
+                f"SheepStation Disc bundles forbidden file {':'.join(vol.path_of(rec))} "
+                "(Apple OpenGLLibrary, shlb, or system binaries must never ship)"
             )
     if any("wizard_entry" in c for c in manifest["components"]):
         index_rec = by_path.get((gt.WIZARD_INDEX,))
         if index_rec is None or index_rec.ftype + index_rec.creator != b"TEXTttxt":
-            problems.append(f"Guest Tools template lacks {gt.WIZARD_INDEX} (TEXT/ttxt)")
+            problems.append(f"SheepStation Disc lacks {gt.WIZARD_INDEX} (TEXT/ttxt)")
         else:
-            # Setup launches the folder and entry named in this index. Even
-            # intact programs can run under the wrong label if a row is stale.
             try:
                 if vol.read_fork(index_rec) != gt.wizard_index(manifest, digest):
-                    problems.append("Guest Tools wizard index differs from the release manifest")
+                    problems.append("SheepStation Disc wizard index differs from release manifest")
             except hfs.HfsError as exc:
-                problems.append(f"Cannot read Guest Tools wizard index: {exc}")
+                problems.append(f"Cannot read SheepStation Disc wizard index: {exc}")
     wizard = manifest.get("wizard")
     if wizard is not None:
-        wpath = (wizard["name"],)
-        wrec = by_path.get(wpath)
+        wrec = by_path.get((wizard["name"],))
         wcode = (wizard["type"] + wizard["creator"]).encode("mac_roman")
         if wrec is None or wrec.ftype + wrec.creator != wcode:
-            problems.append(f"Guest Tools template lacks {wizard['name']} "
-                            f"({wizard['type']}/{wizard['creator']})")
+            problems.append(f"SheepStation Disc lacks {wizard['name']} ({wizard['type']}/{wizard['creator']})")
         elif wrec.rlen == 0:
-            problems.append(f"Guest Tools template {wizard['name']} has no resource fork; "
-                            "the wizard program was not built into it")
+            problems.append(f"SheepStation Disc {wizard['name']} has no resource fork")
         else:
             check_forks(wrec, wizard["artifact"])
-        if manifest["disc_version"] >= 9 and wizard["artifact"] == "setup-guest-tools":
-            # The ordinary disc must never auto-launch. Only the verified wrapper
-            # variant opts in, and its short target must be the same application.
-            base = gt.apm_hfs_base(disc)
-            hidden = by_path.get(("Start Setup",))
-            if any(disc[base + 106:base + 122]):
-                problems.append("Guest Tools template has a nonempty AutoStart slot")
-            if (not hidden or not wrec or not hidden.fd_flags & 0x4000
-                    or hidden.ftype + hidden.creator != wcode
-                    or any(vol.read_fork(hidden, resource=r) != vol.read_fork(wrec, resource=r)
-                           for r in (False, True))):
-                problems.append("Guest Tools template needs a hidden Start Setup copy of the wizard")
     for component in manifest["components"]:
         for entry in component["files"]:
+            if "host" in entry:
+                problems.append(
+                    f"Shipped SheepStation Disc manifest must not declare host placeholder "
+                    f"{component['folder']}:{entry['name']}"
+                )
+                continue
             path = (component["folder"], entry["name"])
             rec = by_path.get(path)
             code = (entry["type"] + entry["creator"]).encode("mac_roman")
             if rec is None or rec.ftype + rec.creator != code:
-                problems.append(f"Guest Tools template lacks {':'.join(path)} "
-                                f"({entry['type']}/{entry['creator']})")
+                problems.append(f"SheepStation Disc lacks {':'.join(path)} ({entry['type']}/{entry['creator']})")
                 continue
-            if "host" in entry:
-                body = vol.read_fork(rec)
-                if rec.dlen != entry["reserve_bytes"] or any(body):
-                    problems.append(f"Guest Tools template {':'.join(path)} is not an untouched "
-                                    "placeholder (a host's CA must never ship)")
-            elif "artifact" in entry and rec.rlen == 0:
-                problems.append(f"Guest Tools template {':'.join(path)} has no resource fork; "
-                                "the program was not built into it")
+            if "artifact" in entry and rec.rlen == 0:
+                problems.append(f"SheepStation Disc {':'.join(path)} has no resource fork")
             elif "artifact" in entry:
                 check_forks(rec, entry["artifact"])
-    return problems
 
-
-def stage_guest_tools(bundle: Path, stage_dir: Path) -> dict[str, Path]:
-    """Stage the Guest Tools bundle and its program notice for the tauri overlay.
-
-    Call AFTER `stage_licences` (it writes the index this appends to).
-    """
-    problems = guest_tools_bundle_problems(bundle)
-    if problems:
-        raise PackagingError("Guest Tools: " + "; ".join(problems))
-    index = stage_dir / "Licenses" / LICENCE_INDEX
-    if not index.is_file():
-        raise PackagingError(f"stage_licences must run first: no {index}")
-    record = json.loads((bundle / "guest-tools-bundle.json").read_text())
-    target = stage_dir / "guest-tools"
-    if target.exists():
-        shutil.rmtree(target)
-    target.mkdir(parents=True)
-    staged: dict[str, Path] = {}
-    for name in (*GUEST_TOOLS_SHIPPED, record["template"]):
-        shutil.copyfile(bundle / name, target / name)
-        (target / name).chmod(0o644)
-        staged[f"{GUEST_TOOLS_DIR}/{name}"] = target / name
-    notice_dir = stage_dir / "Licenses" / "guest-tools"
-    notice_dir.mkdir(parents=True, exist_ok=True)
-    for source, name in ((GUEST_TOOLS_NOTICE, "NOTICE.txt"),
-                         (GUEST_APPS_NOTICE, GUEST_APPS_NOTICE)):
-        shutil.copyfile(bundle / source, notice_dir / name)
-        (notice_dir / name).chmod(0o644)
-        staged[f"{GUEST_TOOLS_LICENCE_DIR}/{name}"] = notice_dir / name
-    apps_lock = _guest_tools_builder().guest_apps.read_lock()
-    with index.open("a") as handle:
-        handle.write("\n".join([
-            "Guest Tools disc",
-            "----------------",
-            "guest-tools/",
-            f"  Provides: Contents/{GUEST_TOOLS_DIR} (the disc SheepStation puts in a running Mac)",
-            "  The disc's helper programs are SheepStation's own code (GPL-2.0-or-later), built",
-            "  with Retro68. The opt-in Hosted OpenGL setup helpers embed the SheepRazor v0.2.2",
-            "  PowerPC CFM guest OpenGL shim by Isaac Braud (GPL-2.0-or-later; zero Apple binaries",
-            "  are bundled). NOTICE.txt names SheepRazor v0.2.2 and the Retro68, libgcc and newlib",
-            "  runtime pieces linked into the helpers (GPL-3.0-or-later with the GCC Runtime",
-            "  Library Exception 3.1; newlib's BSD-style licences).",
-            f"  {GUEST_APPS_NOTICE} covers the programs built from the SheepStation-Apps",
-            f"  repository. Source: {apps_lock['repository']}",
-            f"  commit {apps_lock['commit']}",
-            "",
-        ]))
-    return staged
-
-
-def guest_tools_problems(app: Path) -> list[str]:
-    """The packaged app must carry a shippable Guest Tools bundle and the program's notice."""
-    contents = app / "Contents"
-    shipped = contents / GUEST_TOOLS_DIR
-    if not shipped.is_dir():
-        return [f"no Guest Tools bundle at {GUEST_TOOLS_DIR} (#3757)"]
-    # In the app the program's notice lives with the other notices, not beside the bundle.
-    problems = guest_tools_bundle_problems(shipped, require_notice=False)
-    notice_file = contents / GUEST_TOOLS_LICENCE_DIR / "NOTICE.txt"
-    if not notice_file.is_file():
-        problems.append(f"no Guest Tools program notice at {GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt")
-    else:
-        notice_text = notice_file.read_text(errors="replace")
-        for required in ("Isaac Braud", "SheepRazor", "GPL-2.0-or-later"):
-            if required not in notice_text:
-                problems.append(
-                    f"{GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt lacks {required!r} attribution"
-                )
-    apps_notice = contents / GUEST_TOOLS_LICENCE_DIR / GUEST_APPS_NOTICE
-    text = apps_notice.read_text(errors="replace") if apps_notice.is_file() else ""
-    if any(required not in text for required in GUEST_APPS_ATTRIBUTION):
-        problems.append(f"no complete SheepStation-Apps notice at "
-                        f"{GUEST_TOOLS_LICENCE_DIR}/{GUEST_APPS_NOTICE}")
-    index = contents / LICENCE_DIR / LICENCE_INDEX
-    if "guest-tools/" not in (index.read_text(errors="replace") if index.is_file() else ""):
-        problems.append(f"{LICENCE_DIR}/{LICENCE_INDEX} has no entry for guest-tools/")
-    return problems
-
-
-# --- SheepStation OS 9.3 Beta 1 Upgrade Disc --------------------------------------------------
-
-UPGRADE_DISC_DIR = "Resources/upgrade-disc"
-UPGRADE_DISC_LICENCE_DIR = f"{LICENCE_DIR}/upgrade-disc"
-DEFAULT_UPGRADE_DISC_BUNDLE = APP_ROOT / "build" / "upgrade-disc"
-UPGRADE_DISC_NOTICE = "NOTICE.txt"
-UPGRADE_DISC_PIN_SCHEMA = "sheepstation-upgrade-disc-pin/1"
-UPGRADE_DISC_SCHEMA = "sheepstation-upgrade-disc/1"
-UPGRADE_DISC_ID = "org.sheepstation.upgrade-disc"
-UPGRADE_DISC_VERSION = "9.3.0-beta.1"
-UPGRADE_TARGET_OS_VERSION = "9.3"
-UPGRADE_MIN_OS_VERSION = "9.2.2"
-UPGRADE_DISC_VOLUME_NAME = "SheepStation 9.3"
-UPGRADE_VOLUME_NAME = UPGRADE_DISC_VOLUME_NAME
-UPGRADE_IMAGE_FILENAME = "SheepStation-OS-9.3-Beta-1-Upgrade-Disc.dsk"
-UPGRADE_OS_PACKAGE_ID = "org.sheepstation.os"
-UPGRADE_BATCHIMAGE_PACKAGE_ID = "org.sheepstation.sheepbatchimage"
-UPGRADE_BATCHIMAGE_VERSION = "1.0.0"
-UPGRADE_BATCHIMAGE_APPS_REV = "74e1d2086edd34e6e11198faa9aed351c8725c3d"
-UPGRADE_BATCHIMAGE_PEF_SHA256 = (
-    "6d62fd93f1874f48a6202788b304273960203fe52c7b7ff9f6e7df54151da2f9"
-)
-UPGRADE_BATCHIMAGE_PEF_BYTES = 171793
-UPGRADE_BATCHIMAGE_RESOURCE_SHA256 = (
-    "fb42566898c00f61d6d623558935bf839076e7307f051251a755852298e3e955"
-)
-UPGRADE_BATCHIMAGE_RESOURCE_BYTES = 436
-UPGRADE_GUEST_APPS_LOCK_COMMIT = "28b2c0f7859bbf61ebdd3d3bf3544fbb5f288eaa"
-UPGRADE_MIN_GUEST_TOOLS_DISC_VERSION = 15
-UPGRADE_DISC_SHIPPED = ("upgrade-disc.json", "upgrade-disc-pin.json")
-UPGRADE_DISC_ATTRIBUTION = (
-    "SheepStation-Apps",
-    UPGRADE_BATCHIMAGE_APPS_REV,
-    "libretrocrt",
-    "libgcc",
-    "newlib",
-    "GCC Runtime Library Exception",
-    "GPL-2.0-or-later",
-)
-UPGRADE_WALLPAPER_PURPLE_NAME = "SheepStation 9.3"
-UPGRADE_WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
-UPGRADE_ABOUT_OS93_NAME = "About SheepStation OS 9.3"
-UPGRADE_ALLOWED_SYSTEM_FOLDER_INSTALL_PATHS = frozenset({
-    "/system folder/startupscreen",
-    f"/system folder/apple menu items/{UPGRADE_ABOUT_OS93_NAME.lower()}",
-    f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_PURPLE_NAME.lower()}",
-    f"/system folder/appearance/desktop pictures/{UPGRADE_WALLPAPER_CLASSIC_NAME.lower()}",
-})
-UPGRADE_DISC_BUILDER = APP_ROOT / "tools" / "build-upgrade-disc.py"
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-def _upgrade_disc_builder():
-    spec = importlib.util.spec_from_file_location("build_upgrade_disc", UPGRADE_DISC_BUILDER)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
-
-
-def upgrade_disc_bundle_problems(bundle: Path, require_notice: bool = True) -> list[str]:
-    """Verify the OS 9.3 Beta 1 Upgrade Disc bundle against pinned Beta 1 invariants."""
-    import hashlib
-    import io
-    import startup_screen_pict
-    from core import apm
-    from sheeplib import hfs
-
-    problems: list[str] = []
-    required_files = UPGRADE_DISC_SHIPPED + ((UPGRADE_DISC_NOTICE,) if require_notice else ())
-    missing = [name for name in required_files if not (bundle / name).is_file()]
-    if missing:
-        return [
-            f"Upgrade Disc bundle {bundle} lacks {', '.join(missing)} "
-            "(run python3 SheepStation/tools/build-upgrade-disc.py)"
-        ]
-
-    if require_notice:
-        notice_text = (bundle / UPGRADE_DISC_NOTICE).read_text(errors="replace")
-        for needle in UPGRADE_DISC_ATTRIBUTION:
-            if needle not in notice_text:
-                problems.append(
-                    f"Upgrade Disc {UPGRADE_DISC_NOTICE} lacks {needle!r} attribution"
-                )
-
+    # Verify OS 9.3 + SheepBatchImage catalog, pin, and payloads inside the same unified image.
     try:
         pin = json.loads((bundle / "upgrade-disc-pin.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        return problems + [f"Upgrade Disc pin is unreadable: {exc}"]
+        return problems + [f"SheepStation Disc upgrade-disc-pin.json is unreadable: {exc}"]
     if not isinstance(pin, dict):
-        return problems + ["Upgrade Disc pin must be a JSON object"]
+        return problems + ["SheepStation Disc upgrade-disc-pin.json must be a JSON object"]
     expected_pin_keys = {
-        "schema",
-        "disc_id",
-        "target_os_version",
-        "verification",
-        "catalog_sha256",
-        "image_sha256",
-        "image_filename",
+        "schema", "disc_id", "target_os_version", "verification",
+        "catalog_sha256", "image_sha256", "image_filename",
     }
     if set(pin) != expected_pin_keys:
-        problems.append(
-            f"Upgrade Disc pin keys {sorted(pin)} != {sorted(expected_pin_keys)}"
-        )
+        problems.append(f"SheepStation Disc pin keys {sorted(pin)} != {sorted(expected_pin_keys)}")
     if pin.get("schema") != UPGRADE_DISC_PIN_SCHEMA:
-        problems.append(f"Upgrade Disc pin schema {pin.get('schema')!r} != {UPGRADE_DISC_PIN_SCHEMA!r}")
+        problems.append(f"SheepStation Disc pin schema {pin.get('schema')!r} != {UPGRADE_DISC_PIN_SCHEMA!r}")
     if pin.get("disc_id") != UPGRADE_DISC_ID:
-        problems.append(f"Upgrade Disc pin disc_id {pin.get('disc_id')!r} != {UPGRADE_DISC_ID!r}")
+        problems.append(f"SheepStation Disc pin disc_id {pin.get('disc_id')!r} != {UPGRADE_DISC_ID!r}")
     if pin.get("target_os_version") != UPGRADE_TARGET_OS_VERSION:
-        problems.append(
-            f"Upgrade Disc pin target_os_version {pin.get('target_os_version')!r} != {UPGRADE_TARGET_OS_VERSION!r}"
-        )
+        problems.append(f"SheepStation Disc pin target_os_version {pin.get('target_os_version')!r} != {UPGRADE_TARGET_OS_VERSION!r}")
     if pin.get("verification") != "release-pinned-sha256":
-        problems.append(
-            f"Upgrade Disc pin verification {pin.get('verification')!r} != 'release-pinned-sha256'"
-        )
-    image_filename = str(pin.get("image_filename", ""))
-    if image_filename != UPGRADE_IMAGE_FILENAME or "/" in image_filename:
-        problems.append(
-            f"Upgrade Disc pin image_filename {image_filename!r} != {UPGRADE_IMAGE_FILENAME!r}"
-        )
+        problems.append(f"SheepStation Disc pin verification {pin.get('verification')!r} != 'release-pinned-sha256'")
+    if pin.get("image_filename") != disc_filename:
+        problems.append(f"SheepStation Disc pin image_filename {pin.get('image_filename')!r} != {disc_filename!r}")
+    if pin.get("image_sha256") != actual_image_sha:
+        problems.append("SheepStation Disc pin image_sha256 mismatches disc bytes")
 
     catalog_bytes = (bundle / "upgrade-disc.json").read_bytes()
     actual_catalog_sha = hashlib.sha256(catalog_bytes).hexdigest()
-    pin_catalog_sha = pin.get("catalog_sha256")
-    if not isinstance(pin_catalog_sha, str) or not _HEX64_RE.fullmatch(pin_catalog_sha):
-        problems.append("Upgrade Disc pin catalog_sha256 must be 64 lowercase hex characters")
-    elif pin_catalog_sha != actual_catalog_sha:
-        problems.append(
-            f"Upgrade Disc catalog_sha256 mismatch: pin={pin_catalog_sha}, actual={actual_catalog_sha}"
-        )
-
-    disc_path = bundle / UPGRADE_IMAGE_FILENAME
-    if not disc_path.is_file():
-        return problems + [f"Upgrade Disc image {UPGRADE_IMAGE_FILENAME} is missing"]
-    disc_bytes = disc_path.read_bytes()
-    actual_image_sha = hashlib.sha256(disc_bytes).hexdigest()
-    pin_image_sha = pin.get("image_sha256")
-    if not isinstance(pin_image_sha, str) or not _HEX64_RE.fullmatch(pin_image_sha):
-        problems.append("Upgrade Disc pin image_sha256 must be 64 lowercase hex characters")
-    elif pin_image_sha != actual_image_sha:
-        problems.append(
-            f"Upgrade Disc image_sha256 mismatch: pin={pin_image_sha}, actual={actual_image_sha}"
-        )
+    if pin.get("catalog_sha256") != actual_catalog_sha:
+        problems.append("SheepStation Disc upgrade-disc-pin.json catalog_sha256 mismatch")
 
     try:
         catalog = json.loads(catalog_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return problems + [f"Upgrade Disc catalog is unreadable: {exc}"]
+        return problems + [f"SheepStation Disc upgrade-disc.json is unreadable: {exc}"]
     if not isinstance(catalog, dict):
-        return problems + ["Upgrade Disc catalog must be a JSON object"]
-
+        return problems + ["SheepStation Disc upgrade-disc.json must be a JSON object"]
     expected_catalog_keys = {
-        "schema",
-        "disc_id",
-        "disc_version",
-        "target_os_version",
-        "min_os_version",
-        "requires_profile",
-        "requires_host_caps",
-        "media",
-        "guest_tools",
-        "packages",
+        "schema", "disc_id", "disc_version", "target_os_version", "min_os_version",
+        "requires_profile", "requires_host_caps", "media", "guest_tools", "packages",
     }
     if set(catalog) != expected_catalog_keys:
-        problems.append(
-            f"Upgrade Disc catalog keys {sorted(catalog)} != {sorted(expected_catalog_keys)}"
-        )
+        problems.append(f"SheepStation Disc catalog keys {sorted(catalog)} != {sorted(expected_catalog_keys)}")
     if catalog.get("schema") != UPGRADE_DISC_SCHEMA:
-        problems.append(f"Upgrade Disc schema {catalog.get('schema')!r} != {UPGRADE_DISC_SCHEMA!r}")
+        problems.append(f"SheepStation Disc catalog schema {catalog.get('schema')!r} != {UPGRADE_DISC_SCHEMA!r}")
     if catalog.get("disc_id") != UPGRADE_DISC_ID:
-        problems.append(f"Upgrade Disc disc_id {catalog.get('disc_id')!r} != {UPGRADE_DISC_ID!r}")
+        problems.append(f"SheepStation Disc catalog disc_id {catalog.get('disc_id')!r} != {UPGRADE_DISC_ID!r}")
     if catalog.get("disc_version") != UPGRADE_DISC_VERSION:
-        problems.append(
-            f"Upgrade Disc disc_version {catalog.get('disc_version')!r} != {UPGRADE_DISC_VERSION!r}"
-        )
+        problems.append(f"SheepStation Disc catalog disc_version {catalog.get('disc_version')!r} != {UPGRADE_DISC_VERSION!r}")
     if catalog.get("target_os_version") != UPGRADE_TARGET_OS_VERSION:
-        problems.append(
-            f"Upgrade Disc target_os_version {catalog.get('target_os_version')!r} != {UPGRADE_TARGET_OS_VERSION!r}"
-        )
+        problems.append("SheepStation Disc catalog target_os_version mismatch")
     if catalog.get("min_os_version") != UPGRADE_MIN_OS_VERSION:
-        problems.append(
-            f"Upgrade Disc min_os_version {catalog.get('min_os_version')!r} != {UPGRADE_MIN_OS_VERSION!r}"
-        )
-    if catalog.get("requires_profile") != "enhanced":
-        problems.append(
-            f"Upgrade Disc requires_profile {catalog.get('requires_profile')!r} != 'enhanced'"
-        )
-    if catalog.get("requires_host_caps") != []:
-        problems.append(
-            f"Upgrade Disc requires_host_caps {catalog.get('requires_host_caps')!r} must be []"
-        )
+        problems.append("SheepStation Disc catalog min_os_version mismatch")
+    if catalog.get("requires_profile") != "enhanced" or catalog.get("requires_host_caps") != []:
+        problems.append("SheepStation Disc catalog profile/caps mismatch")
 
     media = catalog.get("media")
     if not isinstance(media, dict) or set(media) != {"image_sha256", "image_size_bytes", "volume_name"}:
-        problems.append("Upgrade Disc media descriptor is malformed")
+        problems.append("SheepStation Disc catalog media descriptor is malformed")
     else:
-        if media.get("image_sha256") != actual_image_sha:
-            problems.append("Upgrade Disc catalog media.image_sha256 mismatches disc bytes")
-        if media.get("image_size_bytes") != len(disc_bytes):
-            problems.append("Upgrade Disc catalog media.image_size_bytes mismatches disc size")
-        if media.get("volume_name") != UPGRADE_VOLUME_NAME:
-            problems.append(
-                f"Upgrade Disc media.volume_name {media.get('volume_name')!r} != {UPGRADE_VOLUME_NAME!r}"
-            )
-
-    try:
-        gt_manifest_path = REPO_ROOT / "SheepShaver" / "tools" / "guest-tools" / "guest-tools.json"
-        gt_lock_path = REPO_ROOT / "SheepShaver" / "tools" / "guest-tools" / "guest-apps.lock.json"
-        expected_gt_version = json.loads(gt_manifest_path.read_text(encoding="utf-8"))["disc_version"]
-        actual_lock_commit = json.loads(gt_lock_path.read_text(encoding="utf-8"))["commit"]
-    except (OSError, KeyError, json.JSONDecodeError) as exc:
-        return problems + [f"Cannot read Guest Tools checkout pins: {exc}"]
-
-    if actual_lock_commit != UPGRADE_GUEST_APPS_LOCK_COMMIT:
-        problems.append(
-            f"guest-apps.lock.json commit {actual_lock_commit!r} != pinned {UPGRADE_GUEST_APPS_LOCK_COMMIT!r}"
-        )
-    if not isinstance(expected_gt_version, int) or expected_gt_version < UPGRADE_MIN_GUEST_TOOLS_DISC_VERSION:
-        problems.append(
-            f"guest-tools.json disc_version {expected_gt_version!r} must be >= {UPGRADE_MIN_GUEST_TOOLS_DISC_VERSION}"
-        )
+        if (media.get("image_sha256") != actual_image_sha
+                or media.get("image_size_bytes") != len(disc_bytes)
+                or media.get("volume_name") != UPGRADE_VOLUME_NAME):
+            problems.append("SheepStation Disc catalog media descriptor mismatches disc")
 
     gt_hook = catalog.get("guest_tools")
     if not isinstance(gt_hook, dict) or not set(gt_hook).issubset(
         {"disc_version", "disc_path", "guest_apps_lock_commit", "optional"}
     ):
-        problems.append("Upgrade Disc guest_tools hook is missing or malformed")
+        problems.append("SheepStation Disc catalog guest_tools hook is malformed")
     else:
-        if gt_hook.get("disc_version") != expected_gt_version:
-            problems.append(
-                f"Upgrade Disc guest_tools.disc_version {gt_hook.get('disc_version')!r} "
-                f"!= guest-tools.json {expected_gt_version!r}"
-            )
-        if gt_hook.get("guest_apps_lock_commit") != UPGRADE_GUEST_APPS_LOCK_COMMIT:
-            problems.append(
-                f"Upgrade Disc guest_tools.guest_apps_lock_commit "
-                f"{gt_hook.get('guest_apps_lock_commit')!r} != {UPGRADE_GUEST_APPS_LOCK_COMMIT!r}"
-            )
-        if gt_hook.get("optional") is not True:
-            problems.append("Upgrade Disc guest_tools.optional must be true")
-        if gt_hook.get("disc_path") is not None:
-            problems.append("Upgrade Disc guest_tools.disc_path must be null or omitted")
-
-    packages = catalog.get("packages")
-    if not isinstance(packages, list) or not packages:
-        return problems + ["Upgrade Disc packages must be a non-empty list"]
-
-    try:
-        if len(disc_bytes) % apm.OPTICAL_SECTOR_BYTES != 0:
-            problems.append(
-                f"Upgrade Disc size {len(disc_bytes)} is not a multiple of {apm.OPTICAL_SECTOR_BYTES}"
-            )
-        _ddr, parts = apm.parse(disc_bytes)
-        hfs_parts = [p for p in parts if p.type == "Apple_HFS"]
-        if len(hfs_parts) != 1:
-            return problems + [f"Upgrade Disc has {len(hfs_parts)} Apple_HFS partitions (expected 1)"]
-        vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=hfs_parts[0].start * apm.BS)
-        files, folders = vol.catalog_records()
-        by_path = {vol.path_of(f): f for f in files}
-    except Exception as exc:
-        return problems + [f"Upgrade Disc is not a readable APM+HFS image: {exc}"]
-
-    if vol.volname != UPGRADE_VOLUME_NAME:
-        problems.append(f"Upgrade Disc HFS volume name {vol.volname!r} != {UPGRADE_VOLUME_NAME!r}")
+        if gt_hook.get("disc_version") != manifest["disc_version"]:
+            problems.append("SheepStation Disc guest_tools.disc_version mismatch")
+        if gt_hook.get("guest_apps_lock_commit") != apps_lock["commit"]:
+            problems.append("SheepStation Disc guest_tools.guest_apps_lock_commit mismatches lockfile")
+        if gt_hook.get("optional") is not True or gt_hook.get("disc_path") is not None:
+            problems.append("SheepStation Disc guest_tools hook must have optional=true, disc_path=null")
 
     root_folders = [f for f in folders if f.parent == 1 and f.dirid == 2]
     if len(root_folders) != 1 or (root_folders[0].fd_flags & 0x0400) == 0:
-        problems.append("Upgrade Disc root directory is missing kHasCustomIcon (0x0400)")
-
+        problems.append("SheepStation Disc root directory is missing kHasCustomIcon (0x0400)")
     icon_rec = by_path.get(("Icon\r",))
-    if (
-        icon_rec is None
-        or icon_rec.ftype != b"icon"
-        or icon_rec.creator != b"MACS"
-        or (icon_rec.fd_flags & 0x4000) == 0
-        or icon_rec.dlen != 0
-        or icon_rec.rlen == 0
-    ):
-        problems.append("Upgrade Disc is missing invisible :Icon\\r custom volume icon")
+    if (icon_rec is None or icon_rec.ftype != b"icon" or icon_rec.creator != b"MACS"
+            or (icon_rec.fd_flags & 0x4000) == 0 or icon_rec.dlen != 0 or icon_rec.rlen == 0):
+        problems.append("SheepStation Disc is missing invisible :Icon\\r custom volume icon")
     else:
         try:
             icon_rsrc = hfs.parse_resource_fork(vol.read_fork(icon_rec, resource=True))
             for rtype in ("ICN#", "icl4", "icl8", "ics#", "ics4", "ics8", "icns"):
                 if (rtype, -16455) not in icon_rsrc or not icon_rsrc[(rtype, -16455)][1]:
-                    problems.append(f"Upgrade Disc :Icon\\r missing resource ({rtype!r}, -16455)")
+                    problems.append(f"SheepStation Disc :Icon\\r missing ({rtype!r}, -16455)")
         except Exception as exc:
-            problems.append(f"Upgrade Disc :Icon\\r resource fork invalid: {exc}")
-
-    for rec in files:
-        lname = rec.name.lower()
-        if rec.ftype == b"shlb" or lname in ("opengllibrary", "system", "finder", "mac os rom"):
-            problems.append(
-                f"Upgrade Disc bundles forbidden file {':'.join(vol.path_of(rec))}"
-            )
+            problems.append(f"SheepStation Disc :Icon\\r resource fork invalid: {exc}")
 
     try:
-        bud = _upgrade_disc_builder()
         expected_ss_df, expected_ss_rf = startup_screen_pict.build_startup_screen_forks(
             REPO_ROOT / startup_screen_pict.DEFAULT_ASSET_REL
         )
         expected_ss_rf_sha = hashlib.sha256(expected_ss_rf).hexdigest()
-        expected_purple_df = bud.encode_desktop_picture_jpeg(REPO_ROOT / bud.DEFAULT_PURPLE_TILE_REL)
-        expected_classic_df = bud.encode_desktop_picture_jpeg(REPO_ROOT / bud.DEFAULT_CLASSIC_TILE_REL)
-        expected_gt_ver = int(bud.load_guest_tools_hook()["disc_version"])
-        expected_about_df = bud.build_about_os93_text(expected_gt_ver)
+        expected_purple_df = gt.encode_desktop_picture_jpeg(REPO_ROOT / gt.DEFAULT_PURPLE_TILE_REL)
+        expected_classic_df = gt.encode_desktop_picture_jpeg(REPO_ROOT / gt.DEFAULT_CLASSIC_TILE_REL)
+        expected_about_df = gt.build_about_os93_text(int(manifest["disc_version"]))
     except Exception as exc:
         return problems + [f"Cannot compute expected StartupScreen or wallpaper payloads: {exc}"]
 
-    # A pre-staged bundle can bypass the MacBinary builder. Check the actual disc application.
-    companion = by_path.get(("Install SheepStation OS 9.3",))
+    companion = by_path.get((gt.OS_UPGRADES_DIR, gt.INSTALLER_NAME))
     try:
         if (companion is None or companion.ftype != b"APPL" or companion.creator != b"SS93"
                 or companion.fd_flags != 0x0400 or companion.dlen < 12 or companion.rlen == 0
                 or vol.read_fork(companion)[:12] != b"Joy!peffpwpc"):
-            problems.append("Upgrade Disc requires /Install SheepStation OS 9.3 (APPL/SS93 PowerPC)")
+            problems.append(f"SheepStation Disc requires /{gt.OS_UPGRADES_DIR}/{gt.INSTALLER_NAME} (APPL/SS93 PowerPC)")
         else:
-            bud.require_installer_protocol(vol.read_fork(companion, resource=True))
-    except (hfs.HfsError, bud.UpgradeDiscBuildError) as exc:
-        problems.append(f"Upgrade Disc installer is incompatible: {exc}")
+            res_map = hfs.parse_resource_fork(vol.read_fork(companion, resource=True))
+            proto = res_map.get(("SS93", 128))
+            if proto is None or proto[1] not in (b"SS93-v1", b"SHEEPSTATION-OS-RECEIPT/1"):
+                problems.append("SheepStation Disc guest installer lacks SS93 #128 protocol resource")
+    except Exception as exc:
+        problems.append(f"SheepStation Disc installer is incompatible: {exc}")
 
+    packages = catalog.get("packages")
+    if not isinstance(packages, list) or not packages:
+        return problems + ["SheepStation Disc packages must be a non-empty list"]
     by_pkg_id: dict[str, dict] = {}
     seen_installs: set[str] = set()
     for entry in packages:
         if not isinstance(entry, dict):
-            problems.append("Upgrade Disc package entry must be an object")
+            problems.append("SheepStation Disc package entry must be an object")
             continue
         pkg_id = entry.get("package_id")
         if not isinstance(pkg_id, str) or not pkg_id or pkg_id in by_pkg_id:
-            problems.append(f"Invalid or duplicate Upgrade Disc package_id {pkg_id!r}")
+            problems.append(f"Invalid or duplicate SheepStation Disc package_id {pkg_id!r}")
             continue
         by_pkg_id[pkg_id] = entry
         if entry.get("kind") not in ("os_upgrade", "app", "core_system", "guest_integration"):
-            problems.append(f"Upgrade Disc package {pkg_id} has invalid kind {entry.get('kind')!r}")
-        if entry.get("requires_profile") != "enhanced":
-            problems.append(f"Upgrade Disc package {pkg_id} requires_profile must be 'enhanced'")
-        if entry.get("requires_host_caps") != []:
-            problems.append(f"Upgrade Disc package {pkg_id} requires_host_caps must be []")
-        if entry.get("restart_mode") != "none":
-            problems.append(f"Upgrade Disc package {pkg_id} restart_mode must be 'none'")
-
+            problems.append(f"SheepStation Disc package {pkg_id} has invalid kind {entry.get('kind')!r}")
+        if entry.get("requires_profile") != "enhanced" or entry.get("requires_host_caps") != [] or entry.get("restart_mode") != "none":
+            problems.append(f"SheepStation Disc package {pkg_id} policy fields invalid")
         payloads = entry.get("payloads")
         if not isinstance(payloads, list) or not payloads:
-            problems.append(f"Upgrade Disc package {pkg_id} must declare payloads")
+            problems.append(f"SheepStation Disc package {pkg_id} must declare payloads")
             continue
         for desc in payloads:
             if not isinstance(desc, dict):
-                problems.append(f"Upgrade Disc package {pkg_id} has non-object payload")
+                problems.append(f"SheepStation Disc package {pkg_id} has non-object payload")
                 continue
             src = str(desc.get("source_path", ""))
             dst = str(desc.get("install_path", ""))
             if not src.startswith("/") or not dst.startswith("/"):
-                problems.append(f"Upgrade Disc payload paths must start with '/': {src!r} -> {dst!r}")
+                problems.append(f"SheepStation Disc payload paths must start with '/': {src!r} -> {dst!r}")
                 continue
             if dst.lower().startswith("/system folder/") and dst.lower() not in UPGRADE_ALLOWED_SYSTEM_FOLDER_INSTALL_PATHS:
-                problems.append(f"Upgrade Disc payload targets forbidden System Folder path {dst!r}")
+                problems.append(f"SheepStation Disc payload targets forbidden System Folder path {dst!r}")
             if dst.lower() in seen_installs:
-                problems.append(f"Duplicate Upgrade Disc install_path {dst!r}")
+                problems.append(f"Duplicate SheepStation Disc install_path {dst!r}")
             seen_installs.add(dst.lower())
             fm = desc.get("finder_metadata")
             if not isinstance(fm, dict) or set(fm) != {"file_type", "creator", "fd_flags"}:
-                problems.append(f"Upgrade Disc payload {src} has malformed finder_metadata")
+                problems.append(f"SheepStation Disc payload {src} has malformed finder_metadata")
                 continue
-            key = tuple(src[1:].split("/"))
-            rec = by_path.get(key)
+            rec = by_path.get(tuple(src[1:].split("/")))
             if rec is None:
-                problems.append(f"Upgrade Disc missing payload {src}")
+                problems.append(f"SheepStation Disc missing payload {src}")
                 continue
             try:
                 exp_code = (str(fm["file_type"]) + str(fm["creator"])).encode("mac_roman")
             except UnicodeEncodeError as exc:
-                problems.append(f"Upgrade Disc payload {src} Finder metadata not MacRoman: {exc}")
+                problems.append(f"SheepStation Disc payload {src} Finder metadata not MacRoman: {exc}")
                 continue
-            if (
-                rec.ftype + rec.creator != exp_code
-                or rec.fd_flags != fm["fd_flags"]
-            ):
-                problems.append(f"Upgrade Disc payload {src} Finder metadata mismatch on disc")
+            if rec.ftype + rec.creator != exp_code or rec.fd_flags != fm["fd_flags"]:
+                problems.append(f"SheepStation Disc payload {src} Finder metadata mismatch on disc")
                 continue
             df = vol.read_fork(rec)
             rf = vol.read_fork(rec, resource=True)
             if len(df) != desc.get("data_fork_bytes") or hashlib.sha256(df).hexdigest() != desc.get("data_fork_sha256"):
-                problems.append(f"Upgrade Disc payload {src} data fork mismatch on disc")
+                problems.append(f"SheepStation Disc payload {src} data fork mismatch on disc")
             if len(rf) != desc.get("resource_fork_bytes") or hashlib.sha256(rf).hexdigest() != desc.get("resource_fork_sha256"):
-                problems.append(f"Upgrade Disc payload {src} resource fork mismatch on disc")
+                problems.append(f"SheepStation Disc payload {src} resource fork mismatch on disc")
 
     os_pkg = by_pkg_id.get(UPGRADE_OS_PACKAGE_ID)
     if os_pkg is None:
-        problems.append(f"Upgrade Disc missing required package {UPGRADE_OS_PACKAGE_ID!r}")
+        problems.append(f"SheepStation Disc missing required package {UPGRADE_OS_PACKAGE_ID!r}")
     else:
         if os_pkg.get("kind") != "os_upgrade" or os_pkg.get("version") != UPGRADE_DISC_VERSION:
-            problems.append(f"Upgrade Disc {UPGRADE_OS_PACKAGE_ID} version/kind mismatch")
+            problems.append(f"SheepStation Disc {UPGRADE_OS_PACKAGE_ID} version/kind mismatch")
         by_dst = {p.get("install_path"): p for p in os_pkg.get("payloads", []) if isinstance(p, dict)}
         ss = by_dst.get("/System Folder/StartupScreen")
-        if ss is None:
-            problems.append("Upgrade Disc os_upgrade missing /System Folder/StartupScreen")
+        if ss is None or (
+            ss.get("source_path") != f"/{gt.OS_UPGRADES_DIR}/StartupScreen"
+            or ss.get("data_fork_bytes") != len(expected_ss_df)
+            or ss.get("data_fork_sha256") != hashlib.sha256(expected_ss_df).hexdigest()
+            or ss.get("resource_fork_bytes") != len(expected_ss_rf)
+            or ss.get("resource_fork_sha256") != expected_ss_rf_sha
+            or ss.get("finder_metadata") != {"file_type": "PICT", "creator": "ttxt", "fd_flags": 0}
+        ):
+            problems.append("SheepStation Disc /System Folder/StartupScreen differs from deterministic C2 PICT")
+        rm = by_dst.get(gt.OS93_README_INSTALL_PATH)
+        if rm is None or rm.get("source_path") != f"/{gt.OS_UPGRADES_DIR}/{gt.OS93_README_DISC_NAME}":
+            problems.append("SheepStation Disc os_upgrade missing Read Me payload")
         else:
-            if (
-                ss.get("data_fork_bytes") != len(expected_ss_df)
-                or ss.get("data_fork_sha256") != hashlib.sha256(expected_ss_df).hexdigest()
-                or ss.get("resource_fork_bytes") != len(expected_ss_rf)
-                or ss.get("resource_fork_sha256") != expected_ss_rf_sha
-                or ss.get("finder_metadata") != {"file_type": "PICT", "creator": "ttxt", "fd_flags": 0}
-            ):
-                problems.append("Upgrade Disc /System Folder/StartupScreen differs from deterministic C2 PICT")
-        rm = by_dst.get("/Applications (Mac OS 9)/SheepStation OS 9.3 Beta 1 Read Me")
-        if rm is None:
-            problems.append("Upgrade Disc os_upgrade missing Read Me payload")
-        else:
-            rm_rec = by_path.get(tuple(str(rm.get("source_path", ""))[1:].split("/")))
+            rm_rec = by_path.get((gt.OS_UPGRADES_DIR, gt.OS93_README_DISC_NAME))
             if rm_rec is not None:
                 rm_text = vol.read_fork(rm_rec).decode("mac_roman", "replace")
-                if "\n" in rm_text or "\u2014" in rm_text or "Apple" in rm_text:
-                    problems.append("Upgrade Disc Read Me violates MacRoman CR / no-em-dash / zero-Apple-trademark rule")
+                if "\n" in rm_text or "\u2014" in rm_text or "Apple" in rm_text.replace("Apple Menu Items", ""):
+                    problems.append("SheepStation Disc Read Me violates MacRoman CR / no-em-dash / zero-Apple rule")
         empty_sha = hashlib.sha256(b"").hexdigest()
         about_dst = f"/System Folder/Apple Menu Items/{UPGRADE_ABOUT_OS93_NAME}"
-        about_src = f"/{UPGRADE_ABOUT_OS93_NAME}"
+        about_src = f"/{gt.OS_UPGRADES_DIR}/{UPGRADE_ABOUT_OS93_NAME}"
         about = by_dst.get(about_dst)
-        if about is None:
-            problems.append(f"Upgrade Disc os_upgrade missing {about_dst}")
-        else:
-            if (
-                about.get("source_path") != about_src
-                or about.get("data_fork_bytes") != len(expected_about_df)
-                or about.get("data_fork_sha256") != hashlib.sha256(expected_about_df).hexdigest()
-                or about.get("resource_fork_bytes") != 0
-                or about.get("resource_fork_sha256") != empty_sha
-                or about.get("finder_metadata") != {"file_type": "TEXT", "creator": "ttxt", "fd_flags": 0}
-            ):
-                problems.append(f"Upgrade Disc {about_dst} differs from deterministic About text")
-            about_rec = by_path.get((UPGRADE_ABOUT_OS93_NAME,))
-            if about_rec is not None:
-                about_text = vol.read_fork(about_rec).decode("mac_roman", "replace")
-                if "\n" in about_text or "\u2014" in about_text or "Apple" in about_text:
-                    problems.append("Upgrade Disc About item violates MacRoman CR / no-em-dash / zero-Apple-trademark rule")
+        if about is None or (
+            about.get("source_path") != about_src
+            or about.get("data_fork_bytes") != len(expected_about_df)
+            or about.get("data_fork_sha256") != hashlib.sha256(expected_about_df).hexdigest()
+            or about.get("resource_fork_bytes") != 0
+            or about.get("resource_fork_sha256") != empty_sha
+            or about.get("finder_metadata") != {"file_type": "TEXT", "creator": "ttxt", "fd_flags": 0}
+        ):
+            problems.append(f"SheepStation Disc {about_dst} differs from deterministic About text")
         for wp_name, expected_wp in (
             (UPGRADE_WALLPAPER_PURPLE_NAME, expected_purple_df),
             (UPGRADE_WALLPAPER_CLASSIC_NAME, expected_classic_df),
         ):
             wp_dst = f"/System Folder/Appearance/Desktop Pictures/{wp_name}"
-            wp_src = f"/Desktop Pictures/{wp_name}"
+            wp_src = f"/{gt.OS_UPGRADES_DIR}/Desktop Pictures/{wp_name}"
             wp = by_dst.get(wp_dst)
-            if wp is None:
-                problems.append(f"Upgrade Disc os_upgrade missing {wp_dst}")
-            else:
-                if (
-                    wp.get("source_path") != wp_src
-                    or wp.get("data_fork_bytes") != len(expected_wp)
-                    or wp.get("data_fork_sha256") != hashlib.sha256(expected_wp).hexdigest()
-                    or wp.get("resource_fork_bytes") != 0
-                    or wp.get("resource_fork_sha256") != empty_sha
-                    or wp.get("finder_metadata") != {"file_type": "JPEG", "creator": "apcp", "fd_flags": 0}
-                ):
-                    problems.append(f"Upgrade Disc {wp_dst} differs from deterministic JPEG asset")
-                wp_rec = by_path.get(("Desktop Pictures", wp_name))
-                if wp_rec is not None and not vol.read_fork(wp_rec).startswith(b"\xff\xd8\xff\xe0"):
-                    problems.append(f"Upgrade Disc {wp_src} lacks baseline JFIF header")
+            if wp is None or (
+                wp.get("source_path") != wp_src
+                or wp.get("data_fork_bytes") != len(expected_wp)
+                or wp.get("data_fork_sha256") != hashlib.sha256(expected_wp).hexdigest()
+                or wp.get("resource_fork_bytes") != 0
+                or wp.get("resource_fork_sha256") != empty_sha
+                or wp.get("finder_metadata") != {"file_type": "JPEG", "creator": "apcp", "fd_flags": 0}
+            ):
+                problems.append(f"SheepStation Disc {wp_dst} differs from deterministic JPEG asset")
 
-    sbi_pkg = by_pkg_id.get(UPGRADE_BATCHIMAGE_PACKAGE_ID)
+    sbi_pkg = by_pkg_id.get(sbi_pin["package_id"])
     if sbi_pkg is None:
-        problems.append(f"Upgrade Disc missing required package {UPGRADE_BATCHIMAGE_PACKAGE_ID!r}")
+        problems.append(f"SheepStation Disc missing required package {sbi_pin['package_id']!r}")
     else:
         if sbi_pkg.get("kind") != "app" or sbi_pkg.get("version") != UPGRADE_BATCHIMAGE_VERSION:
-            problems.append(f"Upgrade Disc {UPGRADE_BATCHIMAGE_PACKAGE_ID} version/kind mismatch")
+            problems.append(f"SheepStation Disc {sbi_pin['package_id']} version/kind mismatch")
         sbi_payloads = sbi_pkg.get("payloads", [])
         if len(sbi_payloads) != 1:
-            problems.append("Upgrade Disc SheepBatchImage must declare exactly 1 payload")
+            problems.append("SheepStation Disc SheepBatchImage must declare exactly 1 payload")
         else:
             p0 = sbi_payloads[0]
             if (
-                p0.get("install_path") != "/Applications (Mac OS 9)/SheepBatchImage"
-                or p0.get("data_fork_bytes") != UPGRADE_BATCHIMAGE_PEF_BYTES
-                or p0.get("data_fork_sha256") != UPGRADE_BATCHIMAGE_PEF_SHA256
-                or p0.get("resource_fork_bytes") != UPGRADE_BATCHIMAGE_RESOURCE_BYTES
-                or p0.get("resource_fork_sha256") != UPGRADE_BATCHIMAGE_RESOURCE_SHA256
-                or p0.get("finder_metadata") != {"file_type": "APPL", "creator": "SbI1", "fd_flags": 0}
+                p0.get("source_path") != f"/{gt.APPLICATIONS_DIR}/{sbi_pin['name']}"
+                or p0.get("install_path") != sbi_pin["install_path"]
+                or p0.get("data_fork_sha256") != sbi_pin["pef_sha256"]
+                or p0.get("resource_fork_sha256") != sbi_pin["resource_sha256"]
+                or p0.get("finder_metadata") != {
+                    "file_type": sbi_pin["file_type"],
+                    "creator": sbi_pin["creator"],
+                    "fd_flags": 0,
+                }
             ):
-                problems.append("Upgrade Disc SheepBatchImage payload does not match pinned Beta 1 hashes")
+                problems.append("SheepStation Disc SheepBatchImage payload does not match sheepstation-apps-disc.lock.json")
 
     return problems
 
 
-def stage_upgrade_disc(bundle: Path, stage_dir: Path) -> dict[str, Path]:
-    """Stage the OS 9.3 Beta 1 Upgrade Disc and its notice for the tauri overlay.
+def stage_sheepstation_disc(bundle: Path, stage_dir: Path) -> dict[str, Path]:
+    """Stage the unified 16 MiB SheepStation Disc and its notices for the tauri overlay.
 
     Call AFTER `stage_licences` (it writes the index this appends to).
     """
-    problems = upgrade_disc_bundle_problems(bundle, require_notice=True)
+    problems = sheepstation_disc_bundle_problems(bundle, require_notice=True)
     if problems:
-        raise PackagingError("Upgrade Disc: " + "; ".join(problems))
+        raise PackagingError("SheepStation Disc: " + "; ".join(problems))
     index = stage_dir / "Licenses" / LICENCE_INDEX
     if not index.is_file():
         raise PackagingError(f"stage_licences must run first: no {index}")
-    target = stage_dir / "upgrade-disc"
+    record = json.loads((bundle / "guest-tools-bundle.json").read_text())
+    target = stage_dir / "sheepstation-disc"
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
     staged: dict[str, Path] = {}
-    for name in (*UPGRADE_DISC_SHIPPED, UPGRADE_IMAGE_FILENAME):
+    for name in (*SHEEPSTATION_DISC_SHIPPED, record["template"]):
         shutil.copyfile(bundle / name, target / name)
         (target / name).chmod(0o644)
-        staged[f"{UPGRADE_DISC_DIR}/{name}"] = target / name
-    notice_dir = stage_dir / "Licenses" / "upgrade-disc"
+        staged[f"{SHEEPSTATION_DISC_DIR}/{name}"] = target / name
+    notice_dir = stage_dir / "Licenses" / "sheepstation-disc"
     notice_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(bundle / UPGRADE_DISC_NOTICE, notice_dir / "NOTICE.txt")
-    (notice_dir / "NOTICE.txt").chmod(0o644)
-    staged[f"{UPGRADE_DISC_LICENCE_DIR}/NOTICE.txt"] = notice_dir / "NOTICE.txt"
+    for source, name in ((SHEEPSTATION_DISC_NOTICE, "NOTICE.txt"),
+                         (GUEST_APPS_NOTICE, GUEST_APPS_NOTICE)):
+        shutil.copyfile(bundle / source, notice_dir / name)
+        (notice_dir / name).chmod(0o644)
+        staged[f"{SHEEPSTATION_DISC_LICENCE_DIR}/{name}"] = notice_dir / name
+    apps = _guest_tools_builder().guest_apps
+    apps_lock = apps.read_lock()
+    sbi_pin = apps.disc_app_pin("sheepbatchimage", lock=apps_lock)
     with index.open("a") as handle:
         handle.write("\n".join([
-            "SheepStation OS 9.3 Beta 1 Upgrade Disc",
-            "---------------------------------------",
-            "upgrade-disc/",
-            f"  Provides: Contents/{UPGRADE_DISC_DIR}",
-            "  Bundles the Install SheepStation OS 9.3 companion, StartupScreen, Read Me,",
-            "  and the SheepBatchImage",
-            "  PowerPC application built from SheepStation-Apps (GPL-2.0-or-later; zero Apple",
-            "  binaries are bundled). NOTICE.txt names the SheepStation-Apps commit, the",
-            "  #![no_std] sheep-batch-filter staticlib, and the Retro68, libgcc, and newlib",
-            "  runtime pieces (GPL-3.0-or-later with GCC Runtime Library Exception 3.1; newlib's",
-            "  BSD-style licences).",
-            "  Source: https://github.com/khawkins98/SheepStation-Apps",
-            f"  commit {UPGRADE_BATCHIMAGE_APPS_REV}",
+            "SheepStation Disc",
+            "-----------------",
+            "sheepstation-disc/",
+            f"  Provides: Contents/{SHEEPSTATION_DISC_DIR}",
+            "  Unified 16 MiB immutable disc carrying Guest Tools helpers, OS 9.3 payloads,",
+            "  SheepRazor v0.2.2 (Isaac Braud, GPL-2.0-or-later; zero Apple binaries), and",
+            "  SheepStation-Apps tools including SheepBatchImage. NOTICE.txt and",
+            f"  {GUEST_APPS_NOTICE} name Retro68, libretrocrt, libgcc, newlib (GPL-3.0-or-later",
+            "  with GCC Runtime Library Exception 3.1; newlib BSD-style licences).",
+            f"  Source: {apps_lock['repository']}",
+            f"  commit {apps_lock['commit']} (SheepBatchImage {sbi_pin['source_commit']})",
             "",
         ]))
     return staged
 
 
-def upgrade_disc_problems(app: Path) -> list[str]:
-    """The packaged app must carry a verified OS 9.3 Beta 1 Upgrade Disc and notice."""
+def sheepstation_disc_problems(app: Path) -> list[str]:
+    """The packaged app must ship only the unified SheepStation Disc and its unified notice."""
     contents = app / "Contents"
-    shipped = contents / UPGRADE_DISC_DIR
+    problems: list[str] = []
+    for legacy in (
+        "Resources/guest-tools",
+        "Resources/upgrade-disc",
+        f"{LICENCE_DIR}/guest-tools",
+        f"{LICENCE_DIR}/upgrade-disc",
+    ):
+        if (contents / legacy).exists():
+            problems.append(f"retired legacy directory {legacy} must not ship")
+    shipped = contents / SHEEPSTATION_DISC_DIR
     if not shipped.is_dir():
-        return [f"no Upgrade Disc bundle at {UPGRADE_DISC_DIR}"]
-    problems = upgrade_disc_bundle_problems(shipped, require_notice=False)
-    notice_file = contents / UPGRADE_DISC_LICENCE_DIR / "NOTICE.txt"
+        return problems + [f"no unified SheepStation Disc bundle at {SHEEPSTATION_DISC_DIR}"]
+    problems += sheepstation_disc_bundle_problems(shipped, require_notice=False)
+    gt = _guest_tools_builder()
+    apps_lock = gt.guest_apps.read_lock()
+    sbi_pin = gt.guest_apps.disc_app_pin("sheepbatchimage", lock=apps_lock)
+    notice_file = contents / SHEEPSTATION_DISC_LICENCE_DIR / "NOTICE.txt"
     if not notice_file.is_file():
-        problems.append(f"no Upgrade Disc notice at {UPGRADE_DISC_LICENCE_DIR}/NOTICE.txt")
+        problems.append(f"no SheepStation Disc notice at {SHEEPSTATION_DISC_LICENCE_DIR}/NOTICE.txt")
     else:
         notice_text = notice_file.read_text(errors="replace")
-        for needle in UPGRADE_DISC_ATTRIBUTION:
-            if needle not in notice_text:
+        for required in (
+            "Isaac Braud",
+            "SheepRazor",
+            "SheepStation-Apps",
+            sbi_pin["source_commit"],
+            "libretrocrt",
+            "libgcc",
+            "newlib",
+            "GCC Runtime Library Exception",
+            "GPL-2.0-or-later",
+        ):
+            if required not in notice_text:
                 problems.append(
-                    f"{UPGRADE_DISC_LICENCE_DIR}/NOTICE.txt lacks {needle!r} attribution"
+                    f"{SHEEPSTATION_DISC_LICENCE_DIR}/NOTICE.txt lacks {required!r} attribution"
                 )
+    apps_notice = contents / SHEEPSTATION_DISC_LICENCE_DIR / GUEST_APPS_NOTICE
+    text = apps_notice.read_text(errors="replace") if apps_notice.is_file() else ""
+    if any(required not in text for required in GUEST_APPS_ATTRIBUTION):
+        problems.append(f"no complete SheepStation-Apps notice at "
+                        f"{SHEEPSTATION_DISC_LICENCE_DIR}/{GUEST_APPS_NOTICE}")
     index = contents / LICENCE_DIR / LICENCE_INDEX
     if not index.is_file():
-        problems.append(f"{LICENCE_DIR}/{LICENCE_INDEX} has no entry for upgrade-disc/")
+        problems.append(f"{LICENCE_DIR}/{LICENCE_INDEX} has no entry for sheepstation-disc/")
     else:
         sections = _parse_readme_sections(index.read_text(errors="replace"))
-        upgrade_sections = [body for name, body in sections if name == "upgrade-disc"]
-        if len(upgrade_sections) != 1:
+        disc_sections = [body for name, body in sections if name == "sheepstation-disc"]
+        if len(disc_sections) != 1:
             problems.append(
-                f"{LICENCE_DIR}/{LICENCE_INDEX} must declare exactly one upgrade-disc/ section"
+                f"{LICENCE_DIR}/{LICENCE_INDEX} must declare exactly one sheepstation-disc/ section"
             )
         else:
             provides: list[str] = []
             spdx_values: list[str] = []
-            for raw in upgrade_sections[0]:
+            for raw in disc_sections[0]:
                 stripped = raw.strip()
                 if stripped.startswith("Provides:"):
                     provides.extend(
@@ -2773,10 +2544,10 @@ def upgrade_disc_problems(app: Path) -> list[str]:
                 match = SPDX_LINE_RE.match(raw)
                 if match:
                     spdx_values.append(match.group(1).strip())
-            if provides != [f"Contents/{UPGRADE_DISC_DIR}"] or spdx_values:
+            if provides != [f"Contents/{SHEEPSTATION_DISC_DIR}"] or spdx_values:
                 problems.append(
-                    f"{LICENCE_DIR}/{LICENCE_INDEX} upgrade-disc/ must declare exact "
-                    f"Provides: Contents/{UPGRADE_DISC_DIR} with no SPDX line"
+                    f"{LICENCE_DIR}/{LICENCE_INDEX} sheepstation-disc/ must declare exact "
+                    f"Provides: Contents/{SHEEPSTATION_DISC_DIR} with no SPDX line"
                 )
     return problems
 
@@ -3133,8 +2904,7 @@ def verify_app(app: Path) -> list[str]:
     problems += app_dependency_problems(app)
     problems += unar_problems(app)
     problems += mcp_packaging_problems(app)
-    problems += guest_tools_problems(app)
-    problems += upgrade_disc_problems(app)
+    problems += sheepstation_disc_problems(app)
     problems += entitlement_problems(app)
     verify_targets = [
         ("unar", ["codesign", "--verify", "--strict", str(contents / "MacOS" / UNAR_NAME)]),
@@ -3740,12 +3510,9 @@ def main(argv: list[str]) -> int:
                         help="the SheepSSL prefix the engine linked, checked for the release "
                              "floor (default: read from the checkout's SheepShaver Makefile when "
                              "--emulator is the checkout build)")
-    parser.add_argument("--guest-tools-bundle", type=Path, default=DEFAULT_GUEST_TOOLS_BUNDLE,
-                        help="Guest Tools bundle to ship as Contents/Resources/guest-tools "
-                             "(default: make-guest-tools-disc.py --release-bundle output)")
-    parser.add_argument("--upgrade-disc-bundle", type=Path, default=DEFAULT_UPGRADE_DISC_BUNDLE,
-                        help="Upgrade Disc bundle to ship as Contents/Resources/upgrade-disc "
-                             "(default: build-upgrade-disc.py output)")
+    parser.add_argument("--sheepstation-disc-bundle", type=Path, default=DEFAULT_SHEEPSTATION_DISC_BUNDLE,
+                        help="Unified SheepStation Disc bundle to ship as Contents/Resources/sheepstation-disc "
+                             "(default: make-guest-tools-disc.py --release-bundle --with-os93 output)")
     parser.add_argument("--check-sheepssl-deps", type=Path, metavar="PREFIX",
                         help="only check a SheepSSL prefix (pinned stamp, every archive member "
                              f"minos <= {RELEASE_MACOS_TARGET}), then exit (build-release.sh)")
@@ -3894,11 +3661,9 @@ def main(argv: list[str]) -> int:
                                   source_url=source_url, release_tag=release_tag, offer=offer)
         licences.update(stage_sheepssl_licences(ssl_sources, ssl_tarballs, args.stage_dir,
                                                 release_tag=release_tag))
-        guest_tools = stage_guest_tools(args.guest_tools_bundle, args.stage_dir)
-        upgrade_disc = stage_upgrade_disc(args.upgrade_disc_bundle, args.stage_dir)
+        sheepstation_disc = stage_sheepstation_disc(args.sheepstation_disc_bundle, args.stage_dir)
         staged.update(licences)
-        staged.update(guest_tools)
-        staged.update(upgrade_disc)
+        staged.update(sheepstation_disc)
         overlay_path = args.stage_dir / "tauri.release.conf.json"
         overlay_path.write_text(json.dumps(overlay(staged, minos), indent=2) + "\n")
         if cellar_override is not None:

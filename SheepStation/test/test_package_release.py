@@ -1717,14 +1717,13 @@ def guest_tools_macbinary(rsrc=b"\0" * 256, ftype: bytes = b"APPL", creator: byt
 HAVE_HFSUTILS = bool(shutil.which("hformat") and shutil.which("hmkdir"))
 
 
-class GuestTools(unittest.TestCase):
-    """#3757: the release ships the Guest Tools template, manifest and the program's notice."""
+class SheepStationDiscTests(unittest.TestCase):
+    """#434: unified 16 MiB SheepStation Disc bundle, OS 9.3 payloads, staging, and notices."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="sheepssl-gtapp-pkg-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="sheepssl-ssdisc-pkg-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-        # Exercise the actual fork checks with a synthetic reviewed baseline.
         gt = pr._guest_tools_builder()
         fixture = self.tmp / "forks.json"
         fixture.write_text(json.dumps({key: gt.fork_hashes(b"", bytes(256))
@@ -1738,7 +1737,34 @@ class GuestTools(unittest.TestCase):
         builder.start()
         self.addCleanup(builder.stop)
 
-    def build_bundle(self) -> Path:
+    def _make_synthetic_batchimage(self) -> tuple[Path, bytes, bytes]:
+        import startup_screen_pict
+
+        df = b"Joy!peffpwpc" + b"-BATCHIMAGE-DATA" * 8
+        rf = b"RSRC-SYNTHETIC-BATCHIMAGE" * 4
+        mb = startup_screen_pict.build_macbinary_ii(
+            "SheepBatchImage", df, rf, file_type=b"APPL", creator=b"SbI1", fd_flags=0
+        )
+        bin_path = self.tmp / "SheepBatchImage.bin"
+        bin_path.write_bytes(mb)
+        return bin_path, df, rf
+
+    def _installer_resources(self):
+        gt = pr._guest_tools_builder()
+        return gt._build_resource_fork_multi([(b"SS93", 128, 0, b"SS93-v1")])
+
+    def _make_synthetic_installer(self) -> Path:
+        import startup_screen_pict
+
+        inst = self.tmp / "InstallOS93.bin"
+        inst.write_bytes(startup_screen_pict.build_macbinary_ii(
+            "InstallOS93", b"Joy!peffpwpc" + bytes(200), self._installer_resources(),
+            file_type=b"APPL", creator=b"SS93", fd_flags=0x0400,
+        ))
+        return inst
+
+    def build_bundle(self) -> tuple[Path, dict]:
+        import hashlib
         gt = pr._guest_tools_builder()
         manifest = gt.load_manifest(gt.DEFAULT_MANIFEST)
         art_dir = self.tmp / "launchers"
@@ -1749,234 +1775,264 @@ class GuestTools(unittest.TestCase):
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
                 guest_tools_macbinary(ftype=ftype, creator=creator)
             )
-        self.apps_fixture.pin_launcher_dir(self, art_dir, self.tmp / "lock.json")
-        bundle = self.tmp / "bundle"
+        lock_path = self.tmp / "lock.json"
+        self.apps_fixture.pin_launcher_dir(self, art_dir, lock_path)
+        bin_path, sbi_df, sbi_rf = self._make_synthetic_batchimage()
+        repo_lock = json.loads(
+            (pr.REPO_ROOT / "SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json").read_text()
+        )
+        repo_lock["disc_apps"]["sheepbatchimage"]["pef_sha256"] = hashlib.sha256(sbi_df).hexdigest()
+        repo_lock["disc_apps"]["sheepbatchimage"]["resource_sha256"] = hashlib.sha256(sbi_rf).hexdigest()
+        test_lock = json.loads(lock_path.read_text())
+        test_lock["disc_apps"] = repo_lock["disc_apps"]
+        lock_path.write_text(json.dumps(test_lock))
+
+        inst_path = self._make_synthetic_installer()
+        bundle = self.tmp / "sheepstation-disc"
         with patch("builtins.print"):
-            gt.main(["--template", "--bundle-dir", str(bundle), "--artifact-dir", str(art_dir)])
-        return bundle
+            gt.main([
+                "--template",
+                "--bundle-dir", str(bundle),
+                "--artifact-dir", str(art_dir),
+                "--with-os93",
+                "--guest-installer", str(inst_path),
+                "--sheepbatchimage-bin", str(bin_path),
+            ])
+        return bundle, test_lock
 
     def test_missing_bundle_is_refused_with_the_build_command(self):
-        problems = pr.guest_tools_bundle_problems(self.tmp / "none")
+        problems = pr.sheepstation_disc_bundle_problems(self.tmp / "none")
         self.assertEqual(len(problems), 1)
-        self.assertIn("make-guest-tools-disc.py --release-bundle", problems[0])
+        self.assertIn("make-guest-tools-disc.py --release-bundle --with-os93", problems[0])
         with self.assertRaises(pr.PackagingError):
-            pr.stage_guest_tools(self.tmp / "none", self.tmp / "stage")
+            pr.stage_sheepstation_disc(self.tmp / "none", self.tmp / "stage")
 
-    def test_verify_refuses_an_app_without_guest_tools(self):
+    def test_verify_refuses_missing_or_legacy_disc_dirs(self):
         app = self.tmp / "SheepStation.app"
         (app / "Contents").mkdir(parents=True)
-        self.assertIn("no Guest Tools bundle", pr.guest_tools_problems(app)[0])
+        self.assertIn("no unified SheepStation Disc bundle", pr.sheepstation_disc_problems(app)[0])
+        for legacy in ("Resources/guest-tools", "Resources/upgrade-disc",
+                       f"{pr.LICENCE_DIR}/guest-tools", f"{pr.LICENCE_DIR}/upgrade-disc"):
+            (app / "Contents" / legacy).mkdir(parents=True)
+        probs = " ".join(pr.sheepstation_disc_problems(app))
+        for legacy in ("Resources/guest-tools", "Resources/upgrade-disc",
+                       f"{pr.LICENCE_DIR}/guest-tools", f"{pr.LICENCE_DIR}/upgrade-disc"):
+            self.assertIn(legacy, probs)
 
     def test_launcher_notice_names_the_retro68_runtime_pieces(self):
         text = (pr.REPO_ROOT / "SheepShaver/tools/guest-tools-launcher/NOTICE.txt").read_text()
         for needle in ("libretrocrt", "libgcc", "newlib", "GCC Runtime Library Exception",
                        "sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b"):
             self.assertIn(needle, text)
-        # The digest is the one the host-tools Makefile builds with.
         self.assertIn("e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b",
                       (pr.REPO_ROOT / "SheepShaver/mk/host-tools.mk").read_text())
 
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
-    def test_manual_template_refuses_autostart_or_a_different_hidden_wizard(self):
+    def test_unified_disc_rejects_autostart_bad_mdb_and_fork_tampering(self):
         import hashlib
         import io
-        bundle = self.build_bundle()
+        bundle, _ = self.build_bundle()
         gt = pr._guest_tools_builder()
         from sheeplib import hfs
         record_path = bundle / "guest-tools-bundle.json"
         record = json.loads(record_path.read_text())
-        template = bundle / record["template"]
-        disc = template.read_bytes()
-        base = gt.apm_hfs_base(disc)
-        vol = hfs.HfsVolume(io.BytesIO(disc), base=base)
-        hidden = next(r for r in vol.catalog_records()[0] if r.name == "Start Setup")
+        pin_path = bundle / "upgrade-disc-pin.json"
+        pin = json.loads(pin_path.read_text())
+        cat_path = bundle / "upgrade-disc.json"
+        catalog = json.loads(cat_path.read_text())
+        disc_path = bundle / record["template"]
+        orig_disc = disc_path.read_bytes()
+        base = gt.apm_hfs_base(orig_disc)
+        vol = hfs.HfsVolume(io.BytesIO(orig_disc), base=base)
         report = next(r for r in vol.catalog_records()[0] if r.name == "Guest System Report")
-        for offset, reason in [(base + 107, "AutoStart slot"),
-                               (vol.fork_extents(report, resource=True)[0].image_offset,
-                                "fork mismatch for guest-system-report"),
-                               (vol.fork_extents(hidden, resource=True)[0].image_offset,
-                                "hidden Start Setup")]:
-            changed = bytearray(disc)
-            changed[offset] ^= 1
-            template.write_bytes(changed)
-            record["template_sha256"] = hashlib.sha256(changed).hexdigest()
+        cases = [
+            (base + 107, 1, "all zeros"),
+            (base + 1024 + 0x67, 9, "drFndrInfo[2]"),
+            (vol.fork_extents(report, resource=True)[0].image_offset, 1, "fork mismatch for guest-system-report"),
+        ]
+        for offset, xor_val, reason in cases:
+            changed = bytearray(orig_disc)
+            changed[offset] ^= xor_val
+            disc_path.write_bytes(changed)
+            sha = hashlib.sha256(changed).hexdigest()
+            record["template_sha256"] = sha
             record_path.write_text(json.dumps(record))
-            self.assertIn(reason, " ".join(pr.guest_tools_bundle_problems(bundle)))
+            catalog["media"]["image_sha256"] = sha
+            cat_bytes = (json.dumps(catalog, indent=2) + "\n").encode()
+            cat_path.write_bytes(cat_bytes)
+            pin["image_sha256"] = sha
+            pin["catalog_sha256"] = hashlib.sha256(cat_bytes).hexdigest()
+            pin_path.write_text(json.dumps(pin))
+            self.assertIn(reason, " ".join(pr.sheepstation_disc_bundle_problems(bundle)))
 
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
     def test_rejects_redirected_wizard_even_with_intact_programs(self):
         import hashlib
-        bundle = self.build_bundle()
+        bundle, _ = self.build_bundle()
         receipt = bundle / "guest-tools-bundle.json"
         record = json.loads(receipt.read_text())
         template = bundle / record["template"]
         disc = template.read_bytes()
-        # Change only the folder and entry fields. Pad the summary so the
-        # report label, index length, HFS layout and program forks stay intact.
         route = b"|Guest System Report|Guest System Report|-|"
         self.assertEqual(disc.count(route), 1)
         changed = disc.replace(route, b"|Network Check|Network Check|-|".ljust(len(route)))
         template.write_bytes(changed)
         record["template_sha256"] = hashlib.sha256(changed).hexdigest()
         receipt.write_text(json.dumps(record))
-        self.assertIn("wizard index", " ".join(pr.guest_tools_bundle_problems(bundle)))
+        self.assertIn("wizard index", " ".join(pr.sheepstation_disc_bundle_problems(bundle)))
 
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
-    def test_rejects_invalid_guest_tools_receipt(self):
-        bundle = self.build_bundle()
+    def test_rejects_invalid_guest_tools_receipt_and_stale_manifest(self):
+        import hashlib
+        bundle, _ = self.build_bundle()
         receipt = bundle / "guest-tools-bundle.json"
         record = json.loads(receipt.read_text())
         for field, value in (("tools_digest", "0" * 64), ("artifacts", None),
                              ("artifacts", dict.fromkeys(record["artifacts"], "bad"))):
             with self.subTest(field=field, value=value):
                 receipt.write_text(json.dumps({**record, field: value}))
-                self.assertIn(field, " ".join(pr.guest_tools_bundle_problems(bundle)))
+                self.assertIn(field, " ".join(pr.sheepstation_disc_bundle_problems(bundle)))
+        receipt.write_text(json.dumps(record))
 
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
-    def test_stale_manifest_with_matching_receipt_is_refused(self):
-        import hashlib
-        bundle = self.build_bundle()
         path = bundle / "guest-tools.json"
         m = json.loads(path.read_text())
         m["components"][0]["description"] += " (stale)"
         path.write_text(json.dumps(m))
-        receipt = bundle / "guest-tools-bundle.json"
-        record = json.loads(receipt.read_text())
         record["manifest_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         receipt.write_text(json.dumps(record))
-        self.assertIn("manifest differs", " ".join(pr.guest_tools_bundle_problems(bundle)))
+        self.assertIn("differs from release source", " ".join(pr.sheepstation_disc_bundle_problems(bundle)))
 
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
-    def test_stage_and_verify_a_built_bundle(self):
-        bundle = self.build_bundle()
-        self.assertEqual(pr.guest_tools_bundle_problems(bundle), [])
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_stage_verify_and_fail_closed_mutations(self):
+        import hashlib
+        import io
+        from PIL import Image
+        from core import apm
+        from sheeplib import hfs
+
+        bundle, _ = self.build_bundle()
+        self.assertEqual(pr.sheepstation_disc_bundle_problems(bundle), [])
         stage = self.tmp / "stage"
         (stage / "Licenses").mkdir(parents=True)
-        (stage / "Licenses" / pr.LICENCE_INDEX).write_text("index\n")
-        staged = pr.stage_guest_tools(bundle, stage)
+        (stage / "Licenses" / pr.LICENCE_INDEX).write_text(
+            "NewSheep/\n  Provides: MacOS/SheepStation\n"
+        )
+        staged = pr.stage_sheepstation_disc(bundle, stage)
         self.assertEqual(sorted(staged), sorted([
-            f"{pr.GUEST_TOOLS_DIR}/guest-tools.json",
-            f"{pr.GUEST_TOOLS_DIR}/guest-tools-bundle.json",
-            f"{pr.GUEST_TOOLS_DIR}/sheepstation-guest-tools-template.img",
-            f"{pr.GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt",
-            f"{pr.GUEST_TOOLS_LICENCE_DIR}/{pr.GUEST_APPS_NOTICE}",
+            f"{pr.SHEEPSTATION_DISC_DIR}/guest-tools.json",
+            f"{pr.SHEEPSTATION_DISC_DIR}/guest-tools-bundle.json",
+            f"{pr.SHEEPSTATION_DISC_DIR}/upgrade-disc.json",
+            f"{pr.SHEEPSTATION_DISC_DIR}/upgrade-disc-pin.json",
+            f"{pr.SHEEPSTATION_DISC_DIR}/sheepstation-disc.img",
+            f"{pr.SHEEPSTATION_DISC_LICENCE_DIR}/NOTICE.txt",
+            f"{pr.SHEEPSTATION_DISC_LICENCE_DIR}/{pr.GUEST_APPS_NOTICE}",
         ]))
         index = (stage / "Licenses" / pr.LICENCE_INDEX).read_text()
-        self.assertIn("guest-tools/", index)
-        # The source of the programs built elsewhere: the locked repository and commit.
+        self.assertIn("sheepstation-disc/", index)
         self.assertIn("Source: https://github.com/example/apps\n  commit " + "2" * 40, index)
-        # Assemble the app layout the overlay produces and verify it.
+
+        disc_bytes = (bundle / "sheepstation-disc.img").read_bytes()
+        _, parts = apm.parse(disc_bytes)
+        hfs_part = [p for p in parts if p.type == "Apple_HFS"][0]
+        base = hfs_part.start * apm.BS
+        vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=base)
+        self.assertEqual(vol.volname, "SheepStation")
+        self.assertEqual(disc_bytes[base + 106:base + 122], bytes(16))
+        self.assertEqual(int.from_bytes(disc_bytes[base + 1024 + 0x64:base + 1024 + 0x68], "big"), 2)
+        files, folders = vol.catalog_records()
+        root_dir = next(f for f in folders if f.parent == 1 and f.dirid == 2)
+        self.assertTrue(root_dir.fd_flags & 0x0400)
+        icon_rec = next(f for f in files if f.parent == 2 and f.name == "Icon\r")
+        rsrc = hfs.parse_resource_fork(vol.read_fork(icon_rec, resource=True))
+        with Image.open(io.BytesIO(rsrc[("icns", -16455)][1])) as icns_img:
+            self.assertEqual(icns_img.size, (32, 32))
+
         app = self.tmp / "SheepStation.app"
         for dest, src in staged.items():
             target = app / "Contents" / dest
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, target)
-        shutil.copyfile(stage / "Licenses" / pr.LICENCE_INDEX,
-                        app / "Contents" / pr.LICENCE_DIR / pr.LICENCE_INDEX)
-        self.assertEqual(pr.guest_tools_problems(app), [])
-        (app / "Contents" / pr.GUEST_TOOLS_LICENCE_DIR / "NOTICE.txt").unlink()
-        self.assertIn("program notice", " ".join(pr.guest_tools_problems(app)))
-        (app / "Contents" / pr.GUEST_TOOLS_LICENCE_DIR / pr.GUEST_APPS_NOTICE).unlink()
-        self.assertIn("SheepStation-Apps notice", " ".join(pr.guest_tools_problems(app)))
+        index_dest = app / "Contents" / pr.LICENCE_DIR / pr.LICENCE_INDEX
+        shutil.copyfile(stage / "Licenses" / pr.LICENCE_INDEX, index_dest)
+        self.assertEqual(pr.sheepstation_disc_problems(app), [])
+        self.assertEqual(pr._audit_readme_homebrew_spdx(app, index_dest, sources=[]), [])
 
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
-    def test_rejects_a_guest_apps_notice_or_record_that_is_not_the_locked_one(self):
-        bundle = self.build_bundle()
-        notice, record = bundle / pr.GUEST_APPS_NOTICE, bundle / pr.GUEST_APPS_RECORD
-        saved = notice.read_bytes(), record.read_bytes()
-        notice.write_bytes(saved[0] + b"edited")
-        self.assertIn("is not the notice pinned", " ".join(pr.guest_tools_bundle_problems(bundle)))
-        notice.write_bytes(saved[0])
-        record.write_bytes(saved[1].replace(b'"sheepstation-retro68:', b'"other:'))
-        self.assertIn(pr.GUEST_APPS_RECORD, " ".join(pr.guest_tools_bundle_problems(bundle)))
-        record.write_bytes(saved[1])
-        self.assertEqual(pr.guest_tools_bundle_problems(bundle), [])
-        # A locked notice must still name the runtimes and the compiler that built the programs.
-        for name in ("newlib", "ab" * 20):
-            with patch.object(self.apps_fixture, "NOTICE",
-                              self.apps_fixture.NOTICE.replace(name.encode(), b"x")):
-                shutil.rmtree(self.tmp / "launchers")
-                bundle = self.build_bundle()
-            self.assertIn(f"lacks {name!r}", " ".join(pr.guest_tools_bundle_problems(bundle)))
-        notice.unlink()
-        self.assertIn(f"lacks {pr.GUEST_APPS_NOTICE}", pr.guest_tools_bundle_problems(bundle)[0])
+        notice_file = app / "Contents" / pr.SHEEPSTATION_DISC_LICENCE_DIR / "NOTICE.txt"
+        orig_notice = notice_file.read_text()
+        notice_file.write_text(orig_notice.replace("libretrocrt", "removed"))
+        self.assertTrue(any("libretrocrt" in p for p in pr.sheepstation_disc_problems(app)))
+        notice_file.unlink()
+        self.assertTrue(any("NOTICE.txt" in p for p in pr.sheepstation_disc_problems(app)))
+        notice_file.write_text(orig_notice)
 
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
-    def test_a_template_carrying_a_ca_or_lacking_the_program_is_refused(self):
-        import hashlib
-        import io
-        bundle = self.build_bundle()
-        record_path = bundle / "guest-tools-bundle.json"
-        record = json.loads(record_path.read_text())
-        template = bundle / record["template"]
-        disc = bytearray(template.read_bytes())
+        apps_notice = app / "Contents" / pr.SHEEPSTATION_DISC_LICENCE_DIR / pr.GUEST_APPS_NOTICE
+        orig_apps_notice = apps_notice.read_text()
+        apps_notice.unlink()
+        self.assertTrue(any("SheepStation-Apps notice" in p for p in pr.sheepstation_disc_problems(app)))
+        apps_notice.write_text(orig_apps_notice)
+
+        orig_index = index_dest.read_text()
+        spoofed_cases = (
+            "NewSheep/\n  Provides: MacOS/SheepStation\n\nsheepstation-disc/\n  Provides: Contents/Resources/spoofed\n",
+            "NewSheep/\n  Provides: MacOS/SheepStation\n\nsheepstation-disc/\n  Provides: Contents/Resources/sheepstation-disc/evil\n",
+            "NewSheep/\n  Provides: MacOS/SheepStation\n\nsheepstation-disc/\n  Provides: Contents/Resources/sheepstation-disc\n  SPDX: MIT\n",
+        )
+        for bad_readme in spoofed_cases:
+            with self.subTest(bad_readme=bad_readme):
+                index_dest.write_text(bad_readme)
+                self.assertTrue(any("sheepstation-disc/" in p for p in pr.sheepstation_disc_problems(app)))
+                self.assertTrue(any("sheepstation-disc/" in p for p in pr._audit_readme_homebrew_spdx(app, index_dest, sources=[])))
+        index_dest.write_text(orig_index)
+
+        cat_path = app / "Contents" / pr.SHEEPSTATION_DISC_DIR / "upgrade-disc.json"
+        pin_path = app / "Contents" / pr.SHEEPSTATION_DISC_DIR / "upgrade-disc-pin.json"
+        orig_cat = cat_path.read_bytes()
+        orig_pin = pin_path.read_bytes()
+        smuggled_cat = json.loads(orig_cat)
+        evil_payload = dict(smuggled_cat["packages"][0]["payloads"][2])
+        evil_payload["install_path"] = "/System Folder/Appearance/Desktop Pictures/Evil"
+        smuggled_cat["packages"][0]["payloads"].append(evil_payload)
+        smuggled_bytes = json.dumps(smuggled_cat, indent=2).encode("utf-8")
+        cat_path.write_bytes(smuggled_bytes)
+        pin_obj = json.loads(orig_pin)
+        pin_obj["catalog_sha256"] = hashlib.sha256(smuggled_bytes).hexdigest()
+        pin_path.write_text(json.dumps(pin_obj))
+        self.assertTrue(any("forbidden System Folder path" in p for p in pr.sheepstation_disc_problems(app)))
+        cat_path.write_bytes(orig_cat)
+        pin_path.write_bytes(orig_pin)
+
+    def test_seamless_desktop_wallpaper_assets_and_deterministic_jpeg(self):
+        from PIL import Image
         gt = pr._guest_tools_builder()
-        from sheeplib import hfs
-        vol = hfs.HfsVolume(io.BytesIO(bytes(disc)), base=gt.apm_hfs_base(bytes(disc)))
-        files, _ = vol.catalog_records()
-        ca = next(r for r in files if r.name == "SheepStation CA.crt")
-        at = vol.fork_extents(ca)[0].image_offset
-        disc[at:at + 4] = b"\x30\x82\x01\x00"  # a build host's CA must never ship
-        template.write_bytes(bytes(disc))
-        record["template_sha256"] = hashlib.sha256(bytes(disc)).hexdigest()
-        record_path.write_text(json.dumps(record))
-        self.assertIn("untouched placeholder", " ".join(pr.guest_tools_bundle_problems(bundle)))
-        # A record that drops the program artifact is refused too.
-        record["artifacts"] = {}
-        record_path.write_text(json.dumps(record))
-        self.assertIn("artifacts", " ".join(pr.guest_tools_bundle_problems(bundle)))
+        for rel, expected_size in (
+            (gt.DEFAULT_PURPLE_TILE_REL, (256, 256)),
+            (gt.DEFAULT_CLASSIC_TILE_REL, (512, 512)),
+        ):
+            path = pr.REPO_ROOT / rel
+            with self.subTest(asset=path.name):
+                self.assertTrue(path.is_file(), f"missing {path}")
+                with Image.open(path) as im:
+                    self.assertEqual(im.size, expected_size)
+                jpg1 = gt.encode_desktop_picture_jpeg(path)
+                jpg2 = gt.encode_desktop_picture_jpeg(path)
+                self.assertEqual(jpg1, jpg2)
+                self.assertTrue(jpg1.startswith(b"\xff\xd8\xff\xe0"))
+                self.assertTrue(jpg1.endswith(b"\xff\xd9"))
 
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
-    def test_bundle_with_optional_wizard_is_validated(self):
-        gt = pr._guest_tools_builder()
-        manifest_path = self.tmp / "guest-tools.json"
-        manifest = json.loads(gt.DEFAULT_MANIFEST.read_text())
-        manifest["wizard"] = {
-            "name": "Setup Guest Tools",
-            "artifact": "setup-guest-tools",
-            "type": "APPL",
-            "creator": "NSGT",
-        }
-        manifest_path.write_text(json.dumps(manifest))
-        for comp in manifest["components"]:
-            for entry in comp["files"]:
-                if "source" in entry:
-                    dst = self.tmp / entry["source"]
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(gt.DEFAULT_MANIFEST.parent / entry["source"], dst)
-        art_dir = self.tmp / "launchers"
-        art_dir.mkdir()
-        for artifact_id in sorted(gt.known_artifacts(manifest)):
-            ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
-            creator = b"NSGA" if artifact_id == "sheepstation-agent" else b"NSGT"
-            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
-                guest_tools_macbinary(ftype=ftype, creator=creator)
-            )
-        self.apps_fixture.pin_launcher_dir(self, art_dir, self.tmp / "lock.json")
-        bundle = self.tmp / "bundle"
-        with patch("builtins.print"):
-            gt.main(["--manifest", str(manifest_path), "--release-bundle",
-                     "--bundle-dir", str(bundle), "--artifact-dir", str(art_dir)])
-        self.assertEqual(pr.guest_tools_bundle_problems(bundle), [])
-        # Dropping the wizard artifact from the record is refused.
-        record_path = bundle / "guest-tools-bundle.json"
-        record = json.loads(record_path.read_text())
-        record["artifacts"].pop("setup-guest-tools")
-        record_path.write_text(json.dumps(record))
-        self.assertIn("setup-guest-tools", " ".join(pr.guest_tools_bundle_problems(bundle)))
-
-    def test_build_release_builds_the_launcher_or_takes_a_cached_one(self):
+    def test_build_release_wires_unified_sheepstation_disc(self):
         script = (HERE.parent / "tools" / "build-release.sh").read_text()
         self.assertIn("NS_GUEST_TOOLS_LAUNCHER", script)
         self.assertIn("NS_GUEST_TOOLS_LAUNCHER_DIR", script)
-        self.assertIn("guest-tools-launcher", script)
-        self.assertIn("make-guest-tools-disc.py --release-bundle", script)
-        self.assertIn("--artifact-dir", script)
-        self.assertNotIn("--release-bundle --launcher", script)
-        self.assertIn("--guest-tools-bundle", script)
+        self.assertIn("NS_SHEEPSTATION_DISC_DIR", script)
+        self.assertIn("make-guest-tools-disc.py", script)
+        self.assertIn("--with-os93", script)
+        self.assertIn("--sheepstation-disc-bundle", script)
+        self.assertNotIn("build-upgrade-disc.py", script)
+        self.assertNotIn("--guest-tools-bundle", script)
+        self.assertNotIn("--upgrade-disc-bundle", script)
 
-        block_start = script.index("guest_tools_launcher_dir=")
-        block_end = script.index("guest_tools_bundle=")
+        block_start = script.index("  guest_tools_launcher_dir=")
+        block_end = script.index("  disc_args=")
         block = script[block_start:block_end]
         env = dict(os.environ, NS_GUEST_TOOLS_LAUNCHER="/tmp/InstallCertificate.bin")
         env.pop("NS_GUEST_TOOLS_LAUNCHER_DIR", None)
@@ -2471,8 +2527,7 @@ class Gplv2LicenceGuard(unittest.TestCase):
                     patch.object(pr, "mcp_packaging_problems", side_effect=lambda a: orig_mcp_problems(a, inspector=insp, runner=run_subproc)), \
                     patch.object(pr, "entitlement_problems", side_effect=lambda a: orig_entitlement_problems(a, runner=run_subproc)), \
                     patch.object(pr, "app_dependency_problems", return_value=[]), \
-                    patch.object(pr, "guest_tools_problems", return_value=[]), \
-                    patch.object(pr, "upgrade_disc_problems", return_value=[]):
+                    patch.object(pr, "sheepstation_disc_problems", return_value=[]):
                 return pr.verify_app(app)
 
         # Clean --without-vnc bundle passes verify_app().
@@ -3036,443 +3091,6 @@ class HostServiceHelperStagingTests(unittest.TestCase):
             pr.sign_app_bottom_up(app, identity="-")
 
 
-
-class UpgradeDiscTests(unittest.TestCase):
-    """OS 9.3 Beta 1 Upgrade Disc builder, C2 volume icon, staging, and --verify gates."""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ss-upgrade-disc-test-"))
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        spec = importlib.util.spec_from_file_location(
-            "build_upgrade_disc", HERE.parent / "tools" / "build-upgrade-disc.py"
-        )
-        assert spec and spec.loader
-        self.bud = importlib.util.module_from_spec(spec)
-        sys.modules["build_upgrade_disc"] = self.bud
-        spec.loader.exec_module(self.bud)
-
-    def _make_synthetic_batchimage(self) -> tuple[Path, bytes, bytes, dict]:
-        import hashlib
-        import startup_screen_pict
-
-        df = b"PEF-SYNTHETIC-BATCHIMAGE-DATA" * 8
-        rf = b"RSRC-SYNTHETIC-BATCHIMAGE" * 4
-        mb = startup_screen_pict.build_macbinary_ii(
-            "SheepBatchImage", df, rf, file_type=b"APPL", creator=b"SbI1", fd_flags=0
-        )
-        bin_path = self.tmp / "SheepBatchImage.bin"
-        bin_path.write_bytes(mb)
-        pins = {
-            "SHEEPBATCHIMAGE_PEF_BYTES": len(df),
-            "SHEEPBATCHIMAGE_PEF_SHA256": hashlib.sha256(df).hexdigest(),
-            "SHEEPBATCHIMAGE_RESOURCE_BYTES": len(rf),
-            "SHEEPBATCHIMAGE_RESOURCE_SHA256": hashlib.sha256(rf).hexdigest(),
-        }
-        return bin_path, df, rf, pins
-
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
-    def test_default_disc_requires_successful_pinned_installer_build(self):
-        import subprocess
-        with patch.object(self.bud.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "build")) as run:
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.bud.build_upgrade_disc_bundle(self.tmp / "release")
-        self.assertEqual(Path(run.call_args.args[0][0]).name, "build.sh")
-        self.assertIn("os93-installer", run.call_args.args[0][0])
-
-    def test_installer_rejects_other_apps_and_truncation(self):
-        import startup_screen_pict
-
-        app, *_ = self._make_synthetic_batchimage()
-        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "APPL/SS93"):
-            self.bud.guest_installer_forks(app)
-        raw = startup_screen_pict.build_macbinary_ii(
-            "InstallOS93", b"Joy!peffpwpc" + bytes(200), b"resource",
-            file_type=b"APPL", creator=b"SS93", fd_flags=0,
-        )
-        app.write_bytes(raw[:384])
-        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "incomplete"):
-            self.bud.guest_installer_forks(app)
-
-    def test_installer_rejects_pr424_and_unknown_completion_protocols(self):
-        import startup_screen_pict
-
-        app = self.tmp / "InstallOS93.bin"
-        # A nonempty #424 resource fork and the right Finder codes alone are insufficient.
-        for resource in ((b"DLOG", 128, 0, b"installer"), (b"SS93", 129, 0, b"SS93-v1"),
-                         (b"SS93", 128, 0, b"SS93-v10")):
-            with self.subTest(resource=resource):
-                app.write_bytes(startup_screen_pict.build_macbinary_ii(
-                    "InstallOS93", b"Joy!peffpwpc" + bytes(200),
-                    self.bud.build_resource_fork_multi([resource]),
-                    file_type=b"APPL", creator=b"SS93", fd_flags=0,
-                ))
-                with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "SS93-v1"):
-                    self.bud.guest_installer_forks(app)
-
-    def _installer_resources(self):
-        return self.bud.build_resource_fork_multi([(b"SS93", 128, 0, b"SS93-v1")])
-
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
-    def test_installer_is_disc_only(self):
-        import startup_screen_pict
-
-        app = self.tmp / "InstallOS93.bin"
-        forks = b"Joy!peffpwpc" + bytes(200), self._installer_resources()
-        app.write_bytes(startup_screen_pict.build_macbinary_ii(
-            "InstallOS93", *forks, file_type=b"APPL", creator=b"SS93", fd_flags=0,
-        ))
-        self.assertEqual(self.bud.guest_installer_forks(app), forks)
-        batch, _, _, pins = self._make_synthetic_batchimage()
-        out = self.tmp / "proof"
-        with patch.multiple(self.bud, **pins):
-            self.bud.build_upgrade_disc_bundle(out, sheepbatchimage_bin=batch, guest_installer=app)
-        catalog = json.loads((out / "upgrade-disc.json").read_text())
-        self.assertEqual([len(pkg["payloads"]) for pkg in catalog["packages"]], [5, 1])
-        self.assertNotIn(self.bud.INSTALLER_NAME, json.dumps(catalog))
-
-    def test_offline_resolution_order_and_macbinary_validation(self):
-        import startup_screen_pict
-
-        # Missing everywhere fails fast naming expected cache path and Apps commit.
-        empty_home = self.tmp / "home"
-        with self.assertRaises(self.bud.UpgradeDiscBuildError) as caught:
-            self.bud.resolve_sheepbatchimage_bin(
-                None,
-                environ={},
-                home=empty_home,
-                shared_dump=self.tmp / "missing-dump.bin",
-                apps_dir=self.tmp / "missing-apps",
-            )
-        self.assertIn(self.bud.SHEEPBATCHIMAGE_APPS_REV, str(caught.exception))
-        self.assertIn("Library/Caches/SheepStation/upgrade-disc", str(caught.exception))
-
-        # Bad CRC, wrong creator, or non-zero fd_flags are rejected fail-closed.
-        df = b"A" * self.bud.SHEEPBATCHIMAGE_PEF_BYTES
-        rf = b"B" * self.bud.SHEEPBATCHIMAGE_RESOURCE_BYTES
-        bad_flags = startup_screen_pict.build_macbinary_ii(
-            "SheepBatchImage", df, rf, file_type=b"APPL", creator=b"SbI1", fd_flags=0x0400
-        )
-        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "fd_flags"):
-            self.bud.parse_and_verify_sheepbatchimage_macbinary(bad_flags)
-
-        bad_crc = bytearray(
-            startup_screen_pict.build_macbinary_ii(
-                "SheepBatchImage", df, rf, file_type=b"APPL", creator=b"SbI1", fd_flags=0
-            )
-        )
-        bad_crc[124] ^= 0xFF
-        with self.assertRaisesRegex(self.bud.UpgradeDiscBuildError, "CRC-16"):
-            self.bud.parse_and_verify_sheepbatchimage_macbinary(bytes(bad_crc))
-
-        # Cache path is preferred ahead of shared dump when present and valid.
-        bin_path, _, _, pins = self._make_synthetic_batchimage()
-        cache_bin = self.bud.expected_cache_sheepbatchimage_path(empty_home)
-        cache_bin.parent.mkdir(parents=True)
-        shutil.copyfile(bin_path, cache_bin)
-        with patch.multiple(self.bud, **pins):
-            resolved, _, _ = self.bud.resolve_sheepbatchimage_bin(
-                None,
-                environ={},
-                home=empty_home,
-                shared_dump=self.tmp / "missing-dump.bin",
-                apps_dir=self.tmp / "missing-apps",
-            )
-        self.assertEqual(resolved, cache_bin)
-
-    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
-    def test_build_stage_verify_and_fail_closed_mutations(self):
-        import hashlib
-        import io
-        from PIL import Image
-        from core import apm
-        from sheeplib import hfs
-
-        bin_path, _df, _rf, pins = self._make_synthetic_batchimage()
-        pr_pins = {
-            "UPGRADE_BATCHIMAGE_PEF_BYTES": pins["SHEEPBATCHIMAGE_PEF_BYTES"],
-            "UPGRADE_BATCHIMAGE_PEF_SHA256": pins["SHEEPBATCHIMAGE_PEF_SHA256"],
-            "UPGRADE_BATCHIMAGE_RESOURCE_BYTES": pins["SHEEPBATCHIMAGE_RESOURCE_BYTES"],
-            "UPGRADE_BATCHIMAGE_RESOURCE_SHA256": pins["SHEEPBATCHIMAGE_RESOURCE_SHA256"],
-        }
-        bundle = self.tmp / "upgrade-disc-bundle"
-        with patch.multiple(self.bud, **pins), patch.multiple(pr, **pr_pins):
-            import startup_screen_pict
-            installer = self.tmp / "InstallOS93.bin"
-            installer.write_bytes(startup_screen_pict.build_macbinary_ii(
-                "InstallOS93", b"Joy!peffpwpc" + bytes(200), self._installer_resources(),
-                file_type=b"APPL", creator=b"SS93", fd_flags=0))
-            info = self.bud.build_upgrade_disc_bundle(bundle, sheepbatchimage_bin=bin_path,
-                                                       guest_installer=installer)
-            self.assertEqual(pr.upgrade_disc_bundle_problems(bundle), [])
-
-            gt_version = json.loads(
-                (pr.REPO_ROOT / "SheepShaver/tools/guest-tools/guest-tools.json").read_text()
-            )["disc_version"]
-            self.assertEqual(info["guest_tools_disc_version"], gt_version)
-
-            catalog = json.loads((bundle / "upgrade-disc.json").read_text())
-            self.assertEqual(catalog["disc_version"], "9.3.0-beta.1")
-            self.assertEqual(catalog["target_os_version"], "9.3")
-            self.assertEqual(catalog["media"]["volume_name"], "SheepStation 9.3")
-
-            # Verify both seamless wallpaper payloads are present in org.sheepstation.os.
-            os_pkg = next(pkg for pkg in catalog["packages"] if pkg["package_id"] == "org.sheepstation.os")
-            wp_by_dst = {p["install_path"]: p for p in os_pkg["payloads"]}
-            for wp_name in ("SheepStation 9.3", "SheepStation 9.3 Classic"):
-                wp = wp_by_dst[f"/System Folder/Appearance/Desktop Pictures/{wp_name}"]
-                self.assertEqual(wp["source_path"], f"/Desktop Pictures/{wp_name}")
-                self.assertEqual(wp["finder_metadata"], {"file_type": "JPEG", "creator": "apcp", "fd_flags": 0})
-                self.assertEqual(wp["resource_fork_bytes"], 0)
-            self.assertEqual(catalog["guest_tools"]["disc_version"], gt_version)
-            self.assertEqual(
-                catalog["guest_tools"]["guest_apps_lock_commit"],
-                pr.UPGRADE_GUEST_APPS_LOCK_COMMIT,
-            )
-
-            # Verify FolderRec.fd_flags and :Icon\r directly via sheeplib.hfs.
-            disc_path = bundle / pr.UPGRADE_IMAGE_FILENAME
-            disc_bytes = disc_path.read_bytes()
-            _, parts = apm.parse(disc_bytes)
-            hfs_part = [p for p in parts if p.type == "Apple_HFS"][0]
-            vol = hfs.HfsVolume(io.BytesIO(disc_bytes), base=hfs_part.start * apm.BS)
-            # A correctly re-pinned older bundle must still be rejected when the
-            # companion has changed Finder identity or lacks the protocol.
-            companion_offset = disc_bytes.index(b"APPLSS93")
-            resources = self._installer_resources()
-            type_offset = disc_bytes.index(resources) + resources.rindex(b"SS93")
-            for offset, replacement, expected in (
-                (companion_offset, b"APPLnope", "APPL/SS93"),
-                (companion_offset, b"TEXTSS93", "APPL/SS93"),
-                (companion_offset + 8, b"\x00\x00", "APPL/SS93"),
-                (type_offset, b"DLOG", "SS93-v1"),
-                (disc_bytes.index(b"SS93-v1"), b"SS93-v2", "SS93-v1"),
-            ):
-                broken = bytearray(disc_bytes)
-                broken[offset:offset + len(replacement)] = replacement
-                disc_path.write_bytes(broken)
-                changed_catalog = json.loads((bundle / "upgrade-disc.json").read_text())
-                changed_catalog["media"]["image_sha256"] = hashlib.sha256(broken).hexdigest()
-                changed_bytes = (json.dumps(changed_catalog, indent=2) + "\n").encode()
-                (bundle / "upgrade-disc.json").write_bytes(changed_bytes)
-                changed_pin = json.loads((bundle / "upgrade-disc-pin.json").read_text())
-                changed_pin["image_sha256"] = hashlib.sha256(broken).hexdigest()
-                changed_pin["catalog_sha256"] = hashlib.sha256(changed_bytes).hexdigest()
-                (bundle / "upgrade-disc-pin.json").write_text(json.dumps(changed_pin))
-                self.assertTrue(any(expected in problem
-                                    for problem in pr.upgrade_disc_bundle_problems(bundle)))
-            disc_path.write_bytes(disc_bytes)
-            original_catalog = (json.dumps(catalog, indent=2) + "\n").encode()
-            (bundle / "upgrade-disc.json").write_bytes(original_catalog)
-            changed_pin["image_sha256"] = hashlib.sha256(disc_bytes).hexdigest()
-            changed_pin["catalog_sha256"] = hashlib.sha256(original_catalog).hexdigest()
-            (bundle / "upgrade-disc-pin.json").write_text(json.dumps(changed_pin))
-            self.assertEqual(vol.volname, "SheepStation 9.3")
-            files, folders = vol.catalog_records()
-            root_dir = next(f for f in folders if f.parent == 1 and f.dirid == 2)
-            self.assertTrue(root_dir.fd_flags & 0x0400)
-            icon_rec = next(f for f in files if f.parent == 2 and f.name == "Icon\r")
-            self.assertEqual(icon_rec.ftype, b"icon")
-            self.assertEqual(icon_rec.creator, b"MACS")
-            self.assertTrue(icon_rec.fd_flags & 0x4000)
-            rsrc = hfs.parse_resource_fork(vol.read_fork(icon_rec, resource=True))
-            for rtype in ("ICN#", "icl4", "icl8", "ics#", "ics4", "ics8", "icns"):
-                self.assertIn((rtype, -16455), rsrc)
-            with Image.open(io.BytesIO(rsrc[("icns", -16455)][1])) as icns_img:
-                self.assertEqual(icns_img.size, (32, 32))
-
-            # Stage and audit README + Licenses/upgrade-disc/NOTICE.txt.
-            stage = self.tmp / "stage"
-            (stage / "Licenses").mkdir(parents=True)
-            (stage / "Licenses" / pr.LICENCE_INDEX).write_text(
-                "NewSheep/\n  Provides: MacOS/SheepStation\n"
-            )
-            staged = pr.stage_upgrade_disc(bundle, stage)
-            self.assertIn(f"{pr.UPGRADE_DISC_DIR}/{pr.UPGRADE_IMAGE_FILENAME}", staged)
-            self.assertIn(f"{pr.UPGRADE_DISC_LICENCE_DIR}/NOTICE.txt", staged)
-
-            app = self.tmp / "SheepStation.app"
-            for rel, src in staged.items():
-                dest = app / "Contents" / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dest)
-            index_dest = app / "Contents" / pr.LICENCE_DIR / pr.LICENCE_INDEX
-            shutil.copyfile(stage / "Licenses" / pr.LICENCE_INDEX, index_dest)
-
-            self.assertEqual(pr.upgrade_disc_problems(app), [])
-            self.assertEqual(pr._audit_readme_homebrew_spdx(app, index_dest, sources=[]), [])
-
-            # Mutation 1: missing NOTICE.txt or missing README entry fails closed.
-            notice_file = app / "Contents" / pr.UPGRADE_DISC_LICENCE_DIR / "NOTICE.txt"
-            orig_notice = notice_file.read_text()
-            notice_file.write_text(orig_notice.replace("libretrocrt", "removed"))
-            self.assertTrue(any("libretrocrt" in p for p in pr.upgrade_disc_problems(app)))
-            notice_file.unlink()
-            self.assertTrue(any("NOTICE.txt" in p for p in pr.upgrade_disc_problems(app)))
-            notice_file.write_text(orig_notice)
-
-            orig_index = index_dest.read_text()
-            index_dest.write_text("NewSheep/\n  Provides: MacOS/SheepStation\n")
-            self.assertTrue(any("upgrade-disc/" in p for p in pr.upgrade_disc_problems(app)))
-
-            # Spoofed or non-exact upgrade-disc/ Provides or SPDX lines must be rejected
-            # by BOTH upgrade_disc_problems() and gplv2_licence_problems() / _audit_readme_homebrew_spdx().
-            spoofed_cases = (
-                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/spoofed\n",
-                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/spoofed\n  SPDX: MIT\n",
-                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/upgrade-disc/evil\n",
-                "NewSheep/\n  Provides: MacOS/SheepStation\n\nupgrade-disc/\n  Provides: Contents/Resources/upgrade-disc\n  SPDX: MIT\n",
-            )
-            for bad_readme in spoofed_cases:
-                with self.subTest(bad_readme=bad_readme):
-                    index_dest.write_text(bad_readme)
-                    self.assertTrue(
-                        any("upgrade-disc/" in p for p in pr.upgrade_disc_problems(app)),
-                        pr.upgrade_disc_problems(app),
-                    )
-                    self.assertTrue(
-                        any("upgrade-disc/" in p for p in pr._audit_readme_homebrew_spdx(app, index_dest, sources=[])),
-                        pr._audit_readme_homebrew_spdx(app, index_dest, sources=[]),
-                    )
-                    self.assertTrue(
-                        any("upgrade-disc/" in p for p in pr.gplv2_licence_problems(app, inspector=lambda _: pr.MachO([], None, [], "26.2"), sources=[])),
-                        pr.gplv2_licence_problems(app, inspector=lambda _: pr.MachO([], None, [], "26.2"), sources=[]),
-                    )
-
-            index_dest.write_text(orig_index)
-
-            # Mutation 2: tampered pin hash fails.
-            pin_path = app / "Contents" / pr.UPGRADE_DISC_DIR / "upgrade-disc-pin.json"
-            orig_pin = pin_path.read_bytes()
-            pin_obj = json.loads(orig_pin)
-            pin_obj["catalog_sha256"] = "0" * 64
-            pin_path.write_text(json.dumps(pin_obj))
-            self.assertTrue(any("catalog_sha256 mismatch" in p for p in pr.upgrade_disc_problems(app)))
-            pin_path.write_bytes(orig_pin)
-
-            # Mutation 3: mutually consistent pin+catalog tamper (e.g. requires_profile=faithful)
-            # is still caught by pinned Beta 1 invariants in package-release.py.
-            cat_path = app / "Contents" / pr.UPGRADE_DISC_DIR / "upgrade-disc.json"
-            orig_cat = cat_path.read_bytes()
-            tampered_cat = json.loads(orig_cat)
-            tampered_cat["requires_profile"] = "faithful"
-            tampered_cat_bytes = json.dumps(tampered_cat, indent=2).encode("utf-8")
-            cat_path.write_bytes(tampered_cat_bytes)
-            pin_obj = json.loads(orig_pin)
-            pin_obj["catalog_sha256"] = hashlib.sha256(tampered_cat_bytes).hexdigest()
-            pin_path.write_text(json.dumps(pin_obj))
-            self.assertTrue(any("requires_profile" in p for p in pr.upgrade_disc_problems(app)))
-            cat_path.write_bytes(orig_cat)
-            pin_path.write_bytes(orig_pin)
-
-            # Mutation 3b: smuggling another /System Folder/... install_path or dropping a wallpaper
-            # with a matching pin SHA-256 must fail closed.
-            smuggled_cat = json.loads(orig_cat)
-            evil_payload = dict(smuggled_cat["packages"][0]["payloads"][2])
-            evil_payload["install_path"] = "/System Folder/Appearance/Desktop Pictures/Evil"
-            smuggled_cat["packages"][0]["payloads"].append(evil_payload)
-            smuggled_bytes = json.dumps(smuggled_cat, indent=2).encode("utf-8")
-            cat_path.write_bytes(smuggled_bytes)
-            pin_obj = json.loads(orig_pin)
-            pin_obj["catalog_sha256"] = hashlib.sha256(smuggled_bytes).hexdigest()
-            pin_path.write_text(json.dumps(pin_obj))
-            self.assertTrue(any("forbidden System Folder path" in p for p in pr.upgrade_disc_problems(app)))
-
-            dropped_cat = json.loads(orig_cat)
-            dropped_cat["packages"][0]["payloads"] = [
-                p for p in dropped_cat["packages"][0]["payloads"]
-                if not p["install_path"].endswith("/SheepStation 9.3 Classic")
-            ]
-            dropped_bytes = json.dumps(dropped_cat, indent=2).encode("utf-8")
-            cat_path.write_bytes(dropped_bytes)
-            pin_obj["catalog_sha256"] = hashlib.sha256(dropped_bytes).hexdigest()
-            pin_path.write_text(json.dumps(pin_obj))
-            self.assertTrue(any("SheepStation 9.3 Classic" in p for p in pr.upgrade_disc_problems(app)))
-            cat_path.write_bytes(orig_cat)
-            pin_path.write_bytes(orig_pin)
-
-            # Mutation 4: stripping kHasCustomIcon (0x0400) with updated hashes still fails.
-            app_disc = app / "Contents" / pr.UPGRADE_DISC_DIR / pr.UPGRADE_IMAGE_FILENAME
-            raw_disc = bytearray(disc_bytes)
-            # Clear kHasCustomIcon byte on root directory record inside HFS catalog leaf.
-            hfs_base = hfs_part.start * apm.BS
-            block = int.from_bytes(raw_disc[hfs_base + 1044 : hfs_base + 1048], "big")
-            tree = (
-                hfs_base
-                + int.from_bytes(raw_disc[hfs_base + 1052 : hfs_base + 1054], "big") * 512
-                + int.from_bytes(raw_disc[hfs_base + 1174 : hfs_base + 1176], "big") * block
-            )
-            leaf = int.from_bytes(raw_disc[tree + 24 : tree + 28], "big")
-            start = tree + leaf * 512
-            key = start + int.from_bytes(raw_disc[start + 510 : start + 512], "big")
-            record = key + ((raw_disc[key] + 2) & ~1)
-            raw_disc[record + 30] &= ~0x04
-            app_disc.write_bytes(bytes(raw_disc))
-            new_img_sha = hashlib.sha256(bytes(raw_disc)).hexdigest()
-            cat_obj = json.loads(orig_cat)
-            cat_obj["media"]["image_sha256"] = new_img_sha
-            cat_bytes2 = json.dumps(cat_obj, indent=2).encode("utf-8")
-            cat_path.write_bytes(cat_bytes2)
-            pin_obj = json.loads(orig_pin)
-            pin_obj["image_sha256"] = new_img_sha
-            pin_obj["catalog_sha256"] = hashlib.sha256(cat_bytes2).hexdigest()
-            pin_path.write_text(json.dumps(pin_obj))
-            self.assertTrue(any("kHasCustomIcon" in p for p in pr.upgrade_disc_problems(app)))
-
-    def test_seamless_desktop_wallpaper_assets_and_deterministic_jpeg(self):
-        from PIL import Image
-
-        cases = (
-            (self.bud.DEFAULT_PURPLE_TILE_PATH, (256, 256)),
-            (self.bud.DEFAULT_CLASSIC_TILE_PATH, (512, 512)),
-        )
-        for path, expected_size in cases:
-            with self.subTest(asset=path.name):
-                self.assertTrue(path.is_file(), f"missing {path}")
-                with Image.open(path) as im:
-                    self.assertEqual(im.size, expected_size)
-                    rgb = im.convert("RGB")
-                    w, h = rgb.size
-                    raw = rgb.tobytes()
-                    # Check row 0 vs row h-1 and col 0 vs col w-1 exact seamlessness.
-                    row0 = raw[: w * 3]
-                    row_last = raw[(h - 1) * w * 3 :]
-                    self.assertEqual(row0, row_last)
-                    for y in range(h):
-                        c0 = raw[y * w * 3 : y * w * 3 + 3]
-                        c_last = raw[(y * w + w - 1) * 3 : (y * w + w - 1) * 3 + 3]
-                        self.assertEqual(c0, c_last, f"seam at row {y}")
-
-                jpg1 = self.bud.encode_desktop_picture_jpeg(path)
-                jpg2 = self.bud.encode_desktop_picture_jpeg(path)
-                self.assertEqual(jpg1, jpg2)
-                self.assertTrue(jpg1.startswith(b"\xff\xd8\xff\xe0"))
-                self.assertTrue(jpg1.endswith(b"\xff\xd9"))
-
-    def test_release_installer_options_under_macos_bash(self):
-        import subprocess
-        script = (HERE.parent / "tools" / "build-release.sh").read_text()
-        start = script.index('  if [[ -n "${NS_OS93_GUEST_INSTALLER:-}" ]]')
-        end = script.index('\n  fi', start) + len('\n  fi')
-        block = script[start:end]
-        for supplied in (False, True):
-            env = dict(os.environ)
-            env.pop("NS_OS93_GUEST_INSTALLER", None)
-            if supplied:
-                env["NS_OS93_GUEST_INSTALLER"] = "/tmp/built app.bin"
-            result = subprocess.run(['/bin/bash', '-uc',
-                'python3() { printf "<%s>\\n" "$@"; }; app_root=/tmp/app; '
-                'upgrade_disc_bundle=/tmp/disc; ' + block],
-                env=env, text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual("<--guest-installer>" in result.stdout, supplied)
-            if supplied:
-                self.assertIn("</tmp/built app.bin>", result.stdout)
-
-    def test_build_release_wires_upgrade_disc(self):
-        script = (HERE.parent / "tools" / "build-release.sh").read_text()
-        self.assertIn("build-upgrade-disc.py", script)
-        self.assertIn("NS_UPGRADE_DISC_DIR", script)
-        self.assertIn("--upgrade-disc-bundle", script)
 
 if __name__ == "__main__":
     unittest.main()

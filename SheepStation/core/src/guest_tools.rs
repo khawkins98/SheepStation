@@ -412,11 +412,11 @@ fn exe_inside_dir(exe: &Path, dir: &Path) -> bool {
     }
 }
 
-/// Where the bundle lives. Release: `Contents/Resources/guest-tools` (package-release.py).
-/// `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds — including
-/// release-profile `pnpm build` bundles run out of Cargo's `target/` directory before
-/// `package-release.py` stages `Contents/Resources/guest-tools` — fall back to the checkout's
-/// `SheepShaver/tools/make-guest-tools-disc.py --release-bundle` output. Installed or relocated
+/// Where the unified SheepStation Disc bundle lives. Release: `Contents/Resources/sheepstation-disc`
+/// (package-release.py). `NS_GUEST_TOOLS_BUNDLE` overrides (tests and lanes). Development builds —
+/// including release-profile `pnpm build` bundles run out of Cargo's `target/` directory before
+/// `package-release.py` stages `Contents/Resources/sheepstation-disc` — fall back to the checkout's
+/// `SheepShaver/tools/core/make-guest-tools-disc.py --release-bundle` output. Installed or relocated
 /// release apps never fall back to the build checkout.
 pub fn locate_bundle_dir() -> Option<PathBuf> {
     let explicit = std::env::var("NS_GUEST_TOOLS_BUNDLE").ok();
@@ -444,14 +444,14 @@ fn locate_bundle_dir_with(
     let mut candidates = Vec::new();
     if let Some(exe) = exe {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("../Resources/guest-tools"));
+            candidates.push(dir.join("../Resources/sheepstation-disc"));
         }
     }
     if let Some(manifest_dir) = manifest_dir {
         let target_dir = manifest_dir.join("target");
         let in_checkout_target = exe.map(|p| exe_inside_dir(p, &target_dir)).unwrap_or(false);
         if allow_dev_fallback || in_checkout_target {
-            candidates.push(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"));
+            candidates.push(manifest_dir.join("../../SheepShaver/build/sheepstation-disc"));
         }
     }
     candidates.into_iter().find(|p| p.join(BUNDLE_RECORD).is_file())
@@ -741,9 +741,119 @@ pub fn apm_hfs_base(img: &[u8]) -> Result<usize, String> {
 }
 
 enum PrivateDisc {
-    Updates,
     Profile,
     Workshop,
+}
+
+const MAX_UNIFIED_DISC_BYTES: usize = 16 * 1024 * 1024;
+const OPTICAL_SECTOR_BYTES: usize = 2048;
+
+/// Validate a private or downloaded unified 16 MiB `SheepStation` CD image.
+/// Rejects legacy `Sheep Updates` / `Start Setup` / non-zero AutoStart / `shlb` discs.
+pub fn check_updates_disc(img: &[u8]) -> Result<(), String> {
+    if img.is_empty()
+        || img.len() > MAX_UNIFIED_DISC_BYTES
+        || img.len() % OPTICAL_SECTOR_BYTES != 0
+    {
+        return Err("Unexpected unified disc size".into());
+    }
+    let hfs = HfsImage::open(img)?;
+    let mdb = hfs.base + 1024;
+    let label = b"\x0cSheepStation";
+    if be16(img, 2)? != 512
+        || be32(img, 4)? as usize * 512 != img.len()
+        || be32(img, 516)? != 1
+        || hfs.base != 64 * 512
+        || be32(img, 524)? as usize * 512 + hfs.base != img.len()
+        || img.get(mdb + 36..mdb + 36 + label.len()) != Some(label)
+        || hfs.catalog_size > 512 * 1024
+        || hfs.base + hfs.al_bl_st * 512 + hfs.num_blocks * hfs.al_blk_siz > img.len()
+    {
+        return Err("Unexpected unified SheepStation disc volume".into());
+    }
+    if img
+        .get(hfs.base + 106..hfs.base + 122)
+        .is_none_or(|s| s.iter().any(|&b| b != 0))
+    {
+        return Err("Unified SheepStation disc boot block AutoStart slot must be empty".into());
+    }
+    if be32(img, mdb + 0x64)? != 2 {
+        return Err("Unified SheepStation disc MDB drFndrInfo[2] must target root CNID 2".into());
+    }
+    let records = hfs.leaf_records(img)?;
+    for (_, name, _, rec) in &records {
+        if rec.first() == Some(&2) && rec.len() >= 12 {
+            if &rec[4..8] == b"shlb" || name.eq_ignore_ascii_case(b"opengllibrary") {
+                return Err(
+                    "Unified SheepStation disc must not contain shlb or OpenGLLibrary".into(),
+                );
+            }
+        }
+    }
+    if records
+        .iter()
+        .any(|(p, n, _, _)| *p == 2 && n.eq_ignore_ascii_case(b"Start Setup"))
+    {
+        return Err("Unified SheepStation disc must not contain legacy Start Setup".into());
+    }
+    let child = |parent: u32, name: &[u8]| {
+        let mut matches = records
+            .iter()
+            .filter(|(p, n, _, _)| *p == parent && n.eq_ignore_ascii_case(name));
+        let (_, _, _, record) = matches.next().ok_or("Missing unified disc item")?;
+        if matches.next().is_some() {
+            return Err("Duplicate unified disc item");
+        }
+        Ok(record.as_slice())
+    };
+    let folder = |parent, name: &[u8]| -> Result<u32, String> {
+        let r = child(parent, name)?;
+        if r.first() != Some(&1) || be32(r, 6)? < 16 {
+            return Err("Invalid unified disc folder".into());
+        }
+        be32(r, 6)
+    };
+    let index = child(2, b"Guest Tools Index")?;
+    if index.len() < 102
+        || index[0] != 2
+        || &index[4..12] != b"TEXTttxt"
+        || be32(index, 26)? == 0
+    {
+        return Err("Missing or invalid Guest Tools Index".into());
+    }
+    let setup = child(2, b"SheepStation Setup")?;
+    if setup.len() < 102
+        || setup[0] != 2
+        || &setup[4..12] != b"APPLNSGT"
+        || be16(setup, 12)? & 0x4000 != 0
+        || be32(setup, 36)? == 0
+    {
+        return Err("Missing or invalid SheepStation Setup".into());
+    }
+    let os_upgrades = folder(2, b"OS Upgrades")?;
+    let installer = child(os_upgrades, b"Install SheepStation OS")?;
+    if os_upgrades == 2
+        || installer.len() < 102
+        || installer[0] != 2
+        || &installer[4..12] != b"APPLSS93"
+        || be32(installer, 26)? == 0
+        || be32(installer, 36)? == 0
+    {
+        return Err("Missing or invalid OS Upgrades/Install SheepStation OS".into());
+    }
+    let apps = folder(2, b"Applications")?;
+    let batch = child(apps, b"SheepBatchImage")?;
+    if apps == 2
+        || apps == os_upgrades
+        || batch.len() < 102
+        || batch[0] != 2
+        || &batch[4..12] != b"APPLSbI1"
+        || be32(batch, 26)? == 0
+        || be32(batch, 36)? == 0
+    {
+        return Err("Missing or invalid Applications/SheepBatchImage".into());
+    }
+    Ok(())
 }
 
 /// The private builder emits either a standalone profile or a larger disc
@@ -757,15 +867,10 @@ pub fn check_runtime_disc(img: &[u8]) -> Result<(), String> {
     check_private_disc(img, layout)
 }
 
-pub fn check_updates_disc(img: &[u8]) -> Result<(), String> {
-    check_private_disc(img, PrivateDisc::Updates)
-}
-
 /// Catalog structure prevents accidental selections. It cannot authenticate
 /// executables or their payloads. Runtime forks are checked by SystemProfile.
 fn check_private_disc(img: &[u8], layout: PrivateDisc) -> Result<(), String> {
     let label: &[u8] = match layout {
-        PrivateDisc::Updates => b"\x0dSheep Updates",
         PrivateDisc::Profile => b"\x0eSystem Profile",
         PrivateDisc::Workshop => b"\x0eSheep Workshop",
     };
@@ -792,46 +897,19 @@ fn check_private_disc(img: &[u8], layout: PrivateDisc) -> Result<(), String> {
         if r.first() != Some(&1) || be32(r, 6)? < 16 { return Err("Invalid update folder".into()); }
         be32(r, 6)
     };
-    if !matches!(layout, PrivateDisc::Updates) {
-        let parent = if matches!(layout, PrivateDisc::Workshop) { folder(2, b"System Updates")? } else { 2 };
-        for (name, kind) in [
-            ("SystemProfile", b"APPLSyP1"),
-            ("RuntimeLab", b"APPLRtL1"),
-            ("Identity", b"APPLIC91"),
-            ("CarbonLib", b"INITcbon"),
-            ("AppleScript 1.8.3.smi", b"APPLoneb"),
-        ] {
-            let file = child(parent, name.as_bytes())?;
-            if file.len() < 102 || file[0] != 2 || &file[4..12] != kind
-                || be32(file, 26)? == 0 || be32(file, 36)? == 0
-            {
-                return Err(format!("Invalid runtime item {name}"));
-            }
-        }
-        return Ok(());
-    }
-    let root = folder(2, b"Sheep Updates")?;
-    let packages = folder(root, b"Packages")?;
-    // The launcher delegates to its sibling. A legacy standalone disc
-    // cannot be distinguished safely by the launcher creator alone.
-    for (name, identity) in [
-        (b"Sheep Update".as_slice(), b"APPLSUd1"),
-        (b"SheepPkg".as_slice(), b"APPLShP1"),
+    let parent = if matches!(layout, PrivateDisc::Workshop) { folder(2, b"System Updates")? } else { 2 };
+    for (name, kind) in [
+        ("SystemProfile", b"APPLSyP1"),
+        ("RuntimeLab", b"APPLRtL1"),
+        ("Identity", b"APPLIC91"),
+        ("CarbonLib", b"INITcbon"),
+        ("AppleScript 1.8.3.smi", b"APPLoneb"),
     ] {
-        let app = child(root, name)?;
-        if root == packages || app.len() < 102 || app[0] != 2 || &app[4..12] != identity
-            || be16(app, 12)? & 0x8000 != 0
-            || be32(app, 26)? == 0 || be32(app, 36)? == 0
+        let file = child(parent, name.as_bytes())?;
+        if file.len() < 102 || file[0] != 2 || &file[4..12] != kind
+            || be32(file, 26)? == 0 || be32(file, 36)? == 0
         {
-            return Err("Missing or invalid updater or package manager".into());
-        }
-    }
-    // These are layout witnesses. SheepPkg owns the full package and
-    // receipt checks. A successful probe does not establish authenticity.
-    for name in ["Monitor 1.shp", "Monitor 2.shp", "SheepDisk.shp", "SheepEdit.shp"] {
-        let file = child(packages, name.as_bytes())?;
-        if file.len() < 102 || file[0] != 2 || be32(file, 26)? == 0 {
-            return Err("Missing update package".into());
+            return Err(format!("Invalid runtime item {name}"));
         }
     }
     Ok(())
@@ -1174,21 +1252,41 @@ pub fn ensure_startup_disc(
     ensure_variant(bundle, &out_dir.join(STARTUP_DIR), inputs, in_use, true)
 }
 
-fn request_setup(img: &mut [u8]) -> Result<(), String> {
+fn verify_unified_startup_disc(bundle: &Bundle, img: &[u8]) -> Result<(), String> {
+    let wizard = bundle
+        .manifest
+        .wizard
+        .as_ref()
+        .ok_or("Guest Tools manifest declares no setup wizard")?;
     let hfs = HfsImage::open(img)?;
-    let target = hfs.find_file(img, "", "Start Setup")?;
-    if &target.file_type != b"APPL" || &target.creator != b"NSGT"
-        || be16(img, target.record_at + 12)? & 0x4000 == 0
-    {
-        return Err("Guest Tools setup target is not the hidden wizard".into());
-    }
-    // QuickTime CD AutoStart uses a four-byte signature and an eleven-byte
-    // Pascal filename. Never change the guest's AutoPlay preference.
-    let slot = img.get_mut(hfs.base + 106..hfs.base + 122).ok_or("short HFS boot block")?;
+    let slot = img
+        .get(hfs.base + 106..hfs.base + 122)
+        .ok_or("short HFS boot block")?;
     if slot.iter().any(|&byte| byte != 0) {
-        return Err("Guest Tools boot block is already in use".into());
+        return Err("Guest Tools boot block AutoStart slot must be all zeros".into());
     }
-    slot.copy_from_slice(b"\0jph\x0bStart Setup");
+    if be32(img, hfs.base + 1024 + 0x64)? != 2 {
+        return Err("Guest Tools MDB drFndrInfo[2] must equal 2".into());
+    }
+    if hfs.find_file(img, "", "Start Setup").is_ok() {
+        return Err("Unified SheepStation disc must not carry legacy Start Setup".into());
+    }
+    let target = hfs.find_file(img, "", &wizard.name)?;
+    if target.file_type != wizard.file_type.as_bytes()
+        || target.creator != wizard.creator.as_bytes()
+        || be16(img, target.record_at + 12)? & 0x4000 != 0
+        || be32(img, target.record_at + 36)? == 0
+    {
+        return Err("Guest Tools setup target is missing or invalid".into());
+    }
+    for (_, name, _, rec) in hfs.leaf_records(img)? {
+        if rec.first() == Some(&2)
+            && rec.len() >= 12
+            && (&rec[4..8] == b"shlb" || name.eq_ignore_ascii_case(b"opengllibrary"))
+        {
+            return Err("Unified SheepStation disc must not contain shlb or OpenGLLibrary".into());
+        }
+    }
     Ok(())
 }
 
@@ -1218,7 +1316,9 @@ fn ensure_variant(
         return Err("Guest Tools template does not match its bundle record; reinstall SheepStation".into());
     }
     fill_template(&bundle.manifest, &mut img, inputs)?;
-    if startup { request_setup(&mut img)?; }
+    if startup {
+        verify_unified_startup_disc(bundle, &img)?;
+    }
     let image_sha256 = sha256_hex(&img);
     let name = format!("{DISC_PREFIX}{}.img", &image_sha256[..16]);
     fs::create_dir_all(out_dir).map_err(|e| format!("Could not create {}: {e}", out_dir.display()))?;
@@ -3149,7 +3249,12 @@ mod tests {
         let path = crate::test_support::repo_root()
             .join("SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 20);
+        assert_eq!(manifest.disc_version, 21);
+        assert!(manifest
+            .components
+            .iter()
+            .flat_map(|c| &c.files)
+            .all(|f| f.host.is_none()));
         let agent_comp = manifest.components.iter().find(|c| c.id == "guest-agent").unwrap();
         assert_eq!(agent_comp.folder, "SheepStation Agent");
         assert_eq!(agent_comp.wizard_order, Some(72));
@@ -3194,11 +3299,11 @@ mod tests {
         assert_eq!(printer_comp.applies_when.as_deref(), Some(CHECK_PRINTER_ON));
         assert_eq!(printer_comp.wizard_order, Some(25));
         assert_eq!(printer_comp.wizard_entry.as_deref(), Some("Setup Printer"));
-        assert_eq!(manifest.volume_name, "SheepStation Guest Tools");
+        assert_eq!(manifest.volume_name, "SheepStation");
         assert_eq!(
             manifest.wizard,
             Some(WizardEntry {
-                name: "Setup Guest Tools".into(),
+                name: "SheepStation Setup".into(),
                 artifact: "setup-guest-tools".into(),
                 file_type: "APPL".into(),
                 creator: "NSGT".into(),
@@ -3447,6 +3552,7 @@ mod tests {
         img[mdb + 18..mdb + 20].copy_from_slice(&((hfs_blocks - 8) as u16).to_be_bytes());
         img[mdb + 20..mdb + 24].copy_from_slice(&(AL as u32).to_be_bytes());
         img[mdb + 28..mdb + 30].copy_from_slice(&(al_bl_st as u16).to_be_bytes());
+        img[mdb + 0x64..mdb + 0x68].copy_from_slice(&2u32.to_be_bytes());
         // Catalog: allocation blocks 0..8 (header node 0, leaf nodes 1..), 4096 bytes.
         let cat_blocks = 8usize;
         img[mdb + 146..mdb + 150].copy_from_slice(&((cat_blocks * AL) as u32).to_be_bytes());
@@ -3460,12 +3566,15 @@ mod tests {
         let mut next_id = 16u32;
         let folder_rec = |id: u32| { let mut d = vec![0u8; 70]; d[0] = 1; d[6..10].copy_from_slice(&id.to_be_bytes()); d };
         records.push((1, "Test".into(), folder_rec(2)));
-        if manifest.wizard.is_some() {
-            let mut hidden = vec![0u8; 102];
-            hidden[0] = 2;
-            hidden[4..12].copy_from_slice(b"APPLNSGT");
-            hidden[12] = 0x40;
-            records.push((2, "Start Setup".into(), hidden));
+        if let Some(wizard) = &manifest.wizard {
+            let mut wiz = vec![0u8; 102];
+            wiz[0] = 2;
+            wiz[4..8].copy_from_slice(wizard.file_type.as_bytes());
+            wiz[8..12].copy_from_slice(wizard.creator.as_bytes());
+            wiz[20..24].copy_from_slice(&next_id.to_be_bytes());
+            next_id += 1;
+            wiz[36..40].copy_from_slice(&256u32.to_be_bytes());
+            records.push((2, wizard.name.clone(), wiz));
         }
         let mut file_rec = |img: &mut Vec<u8>, parent: u32, f: &FileEntry, data: Vec<u8>| {
             let blocks = data.len().div_ceil(AL).max(1);
@@ -3625,28 +3734,129 @@ mod tests {
     }
 
     #[test]
-    fn autostart_only_marks_the_opted_in_copy() {
+    fn startup_disc_verifies_immutable_boot_block_and_auto_open_mdb() {
         let root = tempdir("opt-in");
         let out = root.join("out");
         let mut json = manifest_json();
-        json["disc_version"] = 9.into();
+        json["disc_version"] = 21.into();
         json["wizard"] = serde_json::json!({
-            "name": "Setup Guest Tools", "artifact": "setup-guest-tools", "type": "APPL", "creator": "NSGT"
+            "name": "SheepStation Setup", "artifact": "setup-guest-tools", "type": "APPL", "creator": "NSGT"
         });
         let bundle = write_bundle(&root.join("b1"), &json);
         let inputs = HostInputs::default();
         let startup = ensure_startup_disc(&bundle, &out, &inputs, &HashSet::new()).unwrap();
         let manual = ensure_disc(&bundle, &out, &inputs, &HashSet::new()).unwrap();
         let mut image = fs::read(&startup.path).unwrap();
-        let offset = apm_hfs_base(&image).unwrap() + 106;
-        assert_eq!(&image[offset..offset+16], b"\0jph\x0bStart Setup");
-        assert!(request_setup(&mut image).is_err());
-        image[offset..offset+16].fill(0);
+        let base = apm_hfs_base(&image).unwrap();
+        let offset = base + 106;
+        assert_eq!(&image[offset..offset + 16], &[0u8; 16]);
+        assert_eq!(be32(&image, base + 1024 + 0x64).unwrap(), 2);
         assert_eq!(image, fs::read(&manual.path).unwrap());
+        verify_unified_startup_disc(&bundle, &image).unwrap();
+        // Legacy AutoStart slot, bad drFndrInfo[2], or missing wizard must fail closed.
+        let mut with_autostart = image.clone();
+        with_autostart[offset..offset + 16].copy_from_slice(b"\0jph\x0bStart Setup");
+        assert!(verify_unified_startup_disc(&bundle, &with_autostart).is_err());
+        image[base + 1024 + 0x64..base + 1024 + 0x68].copy_from_slice(&0u32.to_be_bytes());
+        assert!(verify_unified_startup_disc(&bundle, &image).is_err());
         for disc in [startup, manual] {
             assert!(!holding_older_disc(Some(&disc.path.to_string_lossy()), &out, Some(&bundle)));
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn check_updates_disc_validates_unified_16mib_layout_and_rejects_legacy_discs() {
+        let hfs_blocks = 32704usize; // 16 MiB - 64*512
+        let base = 64 * 512usize;
+        let mut img = vec![0u8; 16 * 1024 * 1024];
+        let total_blocks = (img.len() / 512) as u32;
+        img[0..2].copy_from_slice(b"ER");
+        img[2..4].copy_from_slice(&512u16.to_be_bytes());
+        img[4..8].copy_from_slice(&total_blocks.to_be_bytes());
+        img[512..514].copy_from_slice(b"PM");
+        img[516..520].copy_from_slice(&1u32.to_be_bytes());
+        img[520..524].copy_from_slice(&64u32.to_be_bytes());
+        img[524..528].copy_from_slice(&(hfs_blocks as u32).to_be_bytes());
+        img[512 + 48..512 + 57].copy_from_slice(b"Apple_HFS");
+        let mdb = base + 1024;
+        let al_bl_st = 4usize;
+        img[mdb..mdb + 2].copy_from_slice(&0x4244u16.to_be_bytes());
+        img[mdb + 18..mdb + 20].copy_from_slice(&((hfs_blocks - 8) as u16).to_be_bytes());
+        img[mdb + 20..mdb + 24].copy_from_slice(&(AL as u32).to_be_bytes());
+        img[mdb + 28..mdb + 30].copy_from_slice(&(al_bl_st as u16).to_be_bytes());
+        img[mdb + 36..mdb + 49].copy_from_slice(b"\x0cSheepStation");
+        img[mdb + 0x64..mdb + 0x68].copy_from_slice(&2u32.to_be_bytes());
+        let cat_blocks = 8usize;
+        img[mdb + 146..mdb + 150].copy_from_slice(&((cat_blocks * AL) as u32).to_be_bytes());
+        img[mdb + 150..mdb + 152].copy_from_slice(&0u16.to_be_bytes());
+        img[mdb + 152..mdb + 154].copy_from_slice(&(cat_blocks as u16).to_be_bytes());
+        let cat = base + al_bl_st * 512;
+        let folder_rec = |id: u32| {
+            let mut d = vec![0u8; 70];
+            d[0] = 1;
+            d[6..10].copy_from_slice(&id.to_be_bytes());
+            d
+        };
+        let file_rec = |kind: &[u8; 8], dlen: u32, rlen: u32| {
+            let mut d = vec![0u8; 102];
+            d[0] = 2;
+            d[4..12].copy_from_slice(kind);
+            d[26..30].copy_from_slice(&dlen.to_be_bytes());
+            d[36..40].copy_from_slice(&rlen.to_be_bytes());
+            d
+        };
+        let records: Vec<(u32, &str, Vec<u8>)> = vec![
+            (1, "SheepStation", folder_rec(2)),
+            (2, "Guest Tools Index", file_rec(b"TEXTttxt", 64, 0)),
+            (2, "SheepStation Setup", file_rec(b"APPLNSGT", 128, 256)),
+            (2, "OS Upgrades", folder_rec(16)),
+            (16, "Install SheepStation OS", file_rec(b"APPLSS93", 128, 256)),
+            (2, "Applications", folder_rec(17)),
+            (17, "SheepBatchImage", file_rec(b"APPLSbI1", 128, 256)),
+        ];
+        img[cat + 8] = 1;
+        img[cat + 14 + 10..cat + 14 + 14].copy_from_slice(&1u32.to_be_bytes());
+        img[cat + 14 + 18..cat + 14 + 20].copy_from_slice(&512u16.to_be_bytes());
+        let chunks: Vec<_> = records.chunks(3).collect();
+        for (n, chunk) in chunks.iter().enumerate() {
+            let node = cat + (n + 1) * 512;
+            img[node + 8] = 0xff;
+            img[node + 10..node + 12].copy_from_slice(&(chunk.len() as u16).to_be_bytes());
+            if n + 1 < chunks.len() {
+                img[node..node + 4].copy_from_slice(&((n + 2) as u32).to_be_bytes());
+            }
+            let mut off = 14usize;
+            for (i, (parent, name, data)) in chunk.iter().enumerate() {
+                let mut rec = vec![(6 + name.len()) as u8, 0];
+                rec.extend(parent.to_be_bytes());
+                rec.push(name.len() as u8);
+                rec.extend(name.as_bytes());
+                if rec.len() % 2 == 1 {
+                    rec.push(0);
+                }
+                rec.extend(data);
+                img[node + off..node + off + rec.len()].copy_from_slice(&rec);
+                img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i]
+                    .copy_from_slice(&(off as u16).to_be_bytes());
+                off += rec.len();
+            }
+            img[node + 512 - 2 * (chunk.len() + 1)..node + 512 - 2 * chunk.len()]
+                .copy_from_slice(&(off as u16).to_be_bytes());
+        }
+        check_updates_disc(&img).unwrap();
+
+        let mut bad_autostart = img.clone();
+        bad_autostart[base + 106] = 1;
+        assert!(check_updates_disc(&bad_autostart).is_err());
+
+        let mut bad_mdb = img.clone();
+        bad_mdb[mdb + 0x64..mdb + 0x68].copy_from_slice(&0u32.to_be_bytes());
+        assert!(check_updates_disc(&bad_mdb).is_err());
+
+        let mut bad_size = img.clone();
+        bad_size.push(0);
+        assert!(check_updates_disc(&bad_size).is_err());
     }
 
     #[test]
@@ -3985,7 +4195,7 @@ mod tests {
     fn locate_bundle_dir_prefers_override_then_packaged_then_checkout_target_only() {
         let root = tempdir("locate-bundle");
         let manifest_dir = root.join("SheepStation/src-tauri");
-        let checkout_bundle = root.join("SheepShaver/build/guest-tools/bundle");
+        let checkout_bundle = root.join("SheepShaver/build/sheepstation-disc");
         fs::create_dir_all(&checkout_bundle).unwrap();
         fs::write(checkout_bundle.join(BUNDLE_RECORD), b"{}").unwrap();
 
@@ -3996,23 +4206,23 @@ mod tests {
         );
 
         // 2. Dev release bundle inside Cargo's target/ falls back to checkout bundle when
-        //    Contents/Resources/guest-tools has not been staged yet.
+        //    Contents/Resources/sheepstation-disc has not been staged yet.
         let dev_app = manifest_dir.join("target/release/bundle/macos/SheepStation.app/Contents");
         let dev_exe = dev_app.join("MacOS/SheepStation");
         fs::create_dir_all(dev_exe.parent().unwrap()).unwrap();
         fs::write(&dev_exe, b"").unwrap();
         assert_eq!(
             locate_bundle_dir_with(None, Some(&dev_exe), Some(&manifest_dir), false),
-            Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
+            Some(manifest_dir.join("../../SheepShaver/build/sheepstation-disc"))
         );
 
-        // 3. Packaged Contents/Resources/guest-tools ALWAYS wins over the checkout fallback.
-        let packaged = dev_app.join("Resources/guest-tools");
+        // 3. Packaged Contents/Resources/sheepstation-disc ALWAYS wins over the checkout fallback.
+        let packaged = dev_app.join("Resources/sheepstation-disc");
         fs::create_dir_all(&packaged).unwrap();
         fs::write(packaged.join(BUNDLE_RECORD), b"{}").unwrap();
         assert_eq!(
             locate_bundle_dir_with(None, Some(&dev_exe), Some(&manifest_dir), false),
-            Some(dev_exe.parent().unwrap().join("../Resources/guest-tools"))
+            Some(dev_exe.parent().unwrap().join("../Resources/sheepstation-disc"))
         );
 
         // 4. Installed / relocated release app outside target/ NEVER leaks the checkout bundle.
@@ -4027,7 +4237,7 @@ mod tests {
         // 5. Debug/test builds still fall back even when exe is outside target/.
         assert_eq!(
             locate_bundle_dir_with(None, Some(&installed_exe), Some(&manifest_dir), true),
-            Some(manifest_dir.join("../../SheepShaver/build/guest-tools/bundle"))
+            Some(manifest_dir.join("../../SheepShaver/build/sheepstation-disc"))
         );
 
         let _ = fs::remove_dir_all(&root);

@@ -50,12 +50,15 @@ Why the certificate component cannot install the CA by itself: docs/dev/SHEEPSSL
 profile.
 """
 import argparse
+from collections import deque
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -63,6 +66,7 @@ import time
 from pathlib import Path
 
 _TOOLS = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _TOOLS.parents[1]
 for _sub in (_TOOLS, _TOOLS / "core"):
     if str(_sub) not in sys.path:
         sys.path.insert(0, str(_sub))
@@ -74,25 +78,30 @@ HERE = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = HERE / "guest-tools" / "guest-tools.json"
 SCHEMA = "sheepstation-guest-tools/1"
 BUNDLE_SCHEMA = "sheepstation-guest-tools-bundle/1"
-TEMPLATE_NAME = "sheepstation-guest-tools-template.img"
+TEMPLATE_NAME = "sheepstation-disc.img"
 BUNDLE_RECORD = "guest-tools-bundle.json"
 # The Install Certificate program's runtime notice, shipped by package-release.py beside the
-# other notices. It is the only program on the disc today; a second one adds its notice here.
+# other notices.
 LAUNCHER_NOTICE = HERE / "guest-tools-launcher" / "NOTICE.txt"
 BUNDLE_NOTICE = "launcher-NOTICE.txt"
+UNIFIED_NOTICE = "NOTICE.txt"
 # Programs from SheepStation-Apps carry their own notice. The bundle record that pins it travels
 # with it, so package-release.py can check the notice it ships against the lock.
 APPS_NOTICE = "guest-apps-NOTICE.txt"
 APPS_RECORD = "guest-apps-bundle.json"
-DEFAULT_BUNDLE_DIR = HERE.parent / "build" / "guest-tools" / "bundle"
+DEFAULT_BUNDLE_DIR = HERE.parent / "build" / "sheepstation-disc"
 DEFAULT_LAUNCHER_DIR = HERE.parent / "build" / "guest-tools" / "launcher"
 DEFAULT_LAUNCHER = DEFAULT_LAUNCHER_DIR / "InstallCertificate.bin"
 TOP_READ_ME = "Read Me"
 WIZARD_INDEX = "Guest Tools Index"
-RESERVED_ROOT_NAMES = (TOP_READ_ME, WIZARD_INDEX)
-# The HFS volume plus headroom; 4 MiB keeps room for future small components. The image is a
-# whole number of 2,048-byte CD sectors, which `sheep preflight --optical` requires.
-IMAGE_BYTES = 4 * 1024 * 1024
+OS_UPGRADES_DIR = "OS Upgrades"
+APPLICATIONS_DIR = "Applications"
+RESERVED_ROOT_NAMES = (TOP_READ_ME, WIZARD_INDEX, OS_UPGRADES_DIR, APPLICATIONS_DIR, "Icon\r")
+# Unified 16 MiB immutable APM+HFS CD (8,192 x 2,048-byte optical sectors).
+# apm.wrap_hfs_data_only prepends DATA_HFS_START (64) x 512-byte sectors (32,768 bytes),
+# so formatting the raw HFS volume at IMAGE_BYTES - 32,768 yields exact 16,777,216 bytes.
+IMAGE_BYTES = 16 * 1024 * 1024
+HFS_VOLUME_BYTES = IMAGE_BYTES - apm.DATA_HFS_START * apm.BS
 MAX_NAME = 31          # HFS file and folder names
 MAX_VOLUME_NAME = 27   # HFS volume names
 MAX_RESERVE = 64 * 1024
@@ -102,7 +111,30 @@ LINE_ENDINGS = {"cr": "\r", "crlf": "\r\n"}
 WIZARD_MODES = ("run", "interactive")
 WIZARD_FIELDS = ("wizard_order", "wizard_default", "wizard_entry", "wizard_mode")
 WIZARD_SUMMARY_MAX = 120
-WIZARD_MAX_ITEMS = 16  # kMaxWizardItems in setup_guest_tools.c
+WIZARD_MAX_ITEMS = 256  # setup_guest_tools.c dynamically allocates wizard items (cap 256)
+
+# Unified OS 9.3 + SheepBatchImage release catalog constants (consolidated from build-upgrade-disc.py).
+UPGRADE_DISC_SCHEMA = "sheepstation-upgrade-disc/1"
+UPGRADE_DISC_PIN_SCHEMA = "sheepstation-upgrade-disc-pin/1"
+UPGRADE_DISC_ID = "org.sheepstation.upgrade-disc"
+UPGRADE_DISC_VERSION = "9.3.0"
+UPGRADE_TARGET_OS_VERSION = "9.3"
+UPGRADE_MIN_OS_VERSION = "9.2.2"
+UPGRADE_REQUIRES_PROFILE = "enhanced"
+UPGRADE_CATALOG_FILENAME = "upgrade-disc.json"
+UPGRADE_PIN_FILENAME = "upgrade-disc-pin.json"
+INSTALLER_NAME = "Install SheepStation OS"
+ABOUT_OS93_NAME = "About SheepStation OS 9.3"
+OS93_README_DISC_NAME = "Read Me (OS 9.3)"
+OS93_README_INSTALL_PATH = "/Applications (Mac OS 9)/SheepStation OS 9.3 Read Me"
+WALLPAPER_PURPLE_NAME = "SheepStation 9.3"
+WALLPAPER_CLASSIC_NAME = "SheepStation 9.3 Classic"
+SHEEPSTATION_OS_PACKAGE_ID = "org.sheepstation.os"
+SHEEPBATCHIMAGE_VERSION = "1.0.0"
+DEFAULT_PURPLE_TILE_REL = Path("SheepStation/assets/os93-beta1-desktop-tile-purple.png")
+DEFAULT_CLASSIC_TILE_REL = Path("SheepStation/assets/os93-beta1-desktop-tile-classic.png")
+ICON_RESOURCE_ID = -16455
+ICON_RESOURCE_TYPES = (b"ICN#", b"icl4", b"icl8", b"ics#", b"ics4", b"ics8", b"icns")
 # Kept for the Makefile's --launcher flag: the certificate component's program.
 LAUNCHER_ARTIFACT = "install-certificate"
 ARTIFACT_FILENAMES = {
@@ -497,8 +529,8 @@ def top_read_me(m):
         )
     for c in m["components"]:
         parts.append(f"{c['folder']} (version {c['version']})\r{c['description']}\r\r")
-    parts.append(f"Guest Tools disc version {m['disc_version']}. SheepStation makes this disc; "
-                 "to get the newest one, eject it and choose Insert Guest Tools again.\r")
+    parts.append(f"SheepStation disc version {m['disc_version']}. SheepStation makes this disc; "
+                 "to get the newest one, eject it and choose Insert SheepStation Disc again.\r")
     return "".join(parts).encode("ascii")
 
 
@@ -748,15 +780,6 @@ def _plan_inputs(m, manifest_dir, inputs, host_mode, der, timezone):
             check_macbinary(wdata, wizard["type"], wizard["creator"], wizard["artifact"])
             wdata = apply_macbinary_icon_flags(wdata)
             out.append(("", wizard["name"], "macbinary", wdata, wizard["type"], wizard["creator"]))
-            # Classic CD AutoStart accepts at most eleven bytes. Keep the descriptive
-            # Finder name and hide the short launch target. Only the opted-in wrapper
-            # adds the boot-block request, never this template or a manual insertion.
-            if m["disc_version"] >= 9 and wizard["artifact"] == "setup-guest-tools":
-                hidden = bytearray(wdata)
-                hidden[73] |= 0x40
-                hidden[122:124] = bytes([129, 129])
-                hidden[124:126] = _macbinary_crc16(hidden[:124]).to_bytes(2, "big")
-                out.append(("", "Start Setup", "macbinary", bytes(hidden), wizard["type"], wizard["creator"]))
     for c in m["components"]:
         for f in c["files"]:
             ftype, creator = f["type"], f["creator"]
@@ -796,24 +819,37 @@ def run(cmd, env):
 
 def verify_image(disc, m, planned, template):
     """Read the finished image back with the read-only HFS reader and check every planned file
-    is at its path with its type/creator, and (template) that host placeholders have exactly
-    their reserve as one contiguous extent: the precondition guest_tools.rs relies on."""
+    is at its path with its type/creator, and verify the immutable 16 MiB CD boot-block /
+    Finder auto-open / forbidden-file invariants."""
     import io
-    vol = hfs.HfsVolume(io.BytesIO(disc), base=apm_hfs_base(disc))
+    if len(disc) != IMAGE_BYTES or len(disc) % apm.OPTICAL_SECTOR_BYTES != 0:
+        sys.exit(f"self-check failed: disc size {len(disc)} != {IMAGE_BYTES}")
+    base = apm_hfs_base(disc)
+    if disc[base + 106:base + 122] != bytes(16):
+        sys.exit("self-check failed: HFS boot block 106..122 must be all zeros (no AutoStart)")
+    if struct.unpack_from(">I", disc, base + 1024 + 0x64)[0] != 2:
+        sys.exit("self-check failed: HFS MDB drFndrInfo[2] must equal 2 (root CNID)")
+    vol = hfs.HfsVolume(io.BytesIO(disc), base=base)
     if vol.volname != m["volume_name"]:
         sys.exit(f"self-check failed: volume name {vol.volname!r}")
     files, _folders = vol.catalog_records()
     by_path = {vol.path_of(r): r for r in files}
+    if ("Start Setup",) in by_path:
+        sys.exit("self-check failed: legacy hidden 'Start Setup' must not exist on unified disc")
+    for rec in files:
+        lname = rec.name.lower()
+        if rec.ftype == b"shlb" or lname in ("opengllibrary", "system", "finder", "mac os rom"):
+            sys.exit(f"self-check failed: forbidden file {':'.join(vol.path_of(rec))}")
     reserves = {(c["folder"], f["name"]): f.get("reserve_bytes")
                 for c in m["components"] for f in c["files"] if "host" in f}
     for folder, name, kind, data, ftype, creator in planned:
-        key = (folder, name) if folder else (name,)
+        key = tuple(folder.split("/")) + (name,) if folder else (name,)
         rec = by_path.get(key)
         if rec is None or rec.ftype != ftype.encode("mac_roman") \
                 or rec.creator != creator.encode("mac_roman"):
             sys.exit(f"self-check failed: {':'.join(key)} ({ftype}/{creator}) missing")
-        if key == (WIZARD_INDEX,) and not (rec.fd_flags & 0x4000):
-            sys.exit(f"self-check failed: {WIZARD_INDEX} must be hidden (kIsInvisible)")
+        if key in ((WIZARD_INDEX,), ("Icon\r",)) and not (rec.fd_flags & 0x4000):
+            sys.exit(f"self-check failed: {':'.join(key)} must be hidden (kIsInvisible)")
         if kind == "macbinary" and (rec.fd_flags >> 8) != data[73]:
             sys.exit(f"self-check failed: {':'.join(key)} Finder flags 0x{rec.fd_flags:04x} "
                      f"do not match MacBinary fdFlags_hi 0x{data[73]:02x}")
@@ -838,10 +874,501 @@ def apm_hfs_base(disc):
     return hfs_parts[0].start * apm.BS
 
 
-def build(out, m, manifest_dir, inputs, host_mode="fill", der=None, timezone=None):
+def _set_mdb_open_root(raw: bytearray) -> None:
+    """Set HFS MDB drFndrInfo[2] = 2 (root CNID) so Classic Finder opens the CD window natively."""
+    if raw[1024:1026] != b"BD":
+        sys.exit("self-check failed: missing HFS MDB signature")
+    struct.pack_into(">I", raw, 1024 + 0x64, 2)
+    alt = len(raw) - 1024
+    if alt > 1024 and raw[alt:alt + 2] == b"BD":
+        struct.pack_into(">I", raw, alt + 0x64, 2)
+
+
+def _startup_screen_pict_mod():
+    path = _REPO_ROOT / "SheepStation" / "tools" / "startup_screen_pict.py"
+    spec = importlib.util.spec_from_file_location("startup_screen_pict", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def build_os93_read_me_text(guest_tools_disc_version: int) -> bytes:
+    lines = [
+        "SheepStation OS 9.3",
+        "===================",
+        "",
+        "Clean-room OS 9.3 upgrade and setup companion for Mac OS 9.2.2 in SheepStation.",
+        "",
+        "Installed items:",
+        "1. System Folder:StartupScreen (SheepStation C2 PICT ID 0).",
+        "2. Applications (Mac OS 9):SheepStation OS 9.3 Read Me (this file).",
+        "3. System Folder:Apple Menu Items:About SheepStation OS 9.3.",
+        "4. System Folder:Appearance:Desktop Pictures:SheepStation 9.3 and Classic.",
+        "5. Applications (Mac OS 9):SheepBatchImage (optional batch image tool).",
+        f"6. Optional Guest Tools pre-install (disc version {guest_tools_disc_version}).",
+        "",
+        "OS upgrades are forward-only (9.2.2 to 9.3) and require an enhanced Mac.",
+        "This disc carries zero third-party or proprietary system files.",
+        "",
+    ]
+    text = "\r".join(lines)
+    if "\u2014" in text or "Apple" in text.replace("Apple Menu Items", ""):
+        sys.exit("OS 9.3 Read Me must not contain em dashes or 'Apple'")
+    return text.encode("mac_roman", "strict")
+
+
+def build_about_os93_text(guest_tools_disc_version: int) -> bytes:
+    lines = [
+        "About SheepStation OS 9.3",
+        "=========================",
+        "",
+        "SheepStation OS 9.3 adds clean-room artwork, documentation, and",
+        "optional tools to a Mac OS 9.2.2 installation running in SheepStation.",
+        "",
+        "What is included:",
+        "- System Folder: StartupScreen (SheepStation C2 PICT ID 0).",
+        "- System Folder: Appearance: Desktop Pictures (SheepStation 9.3 and Classic).",
+        "- Applications (Mac OS 9): SheepStation OS 9.3 Read Me.",
+        "- Applications (Mac OS 9): SheepBatchImage (when selected).",
+        f"- Optional Guest Tools disc version {guest_tools_disc_version}.",
+        "",
+        "OS upgrades are forward-only (9.2.2 to 9.3). Keep a backup via Clone",
+        "and Upgrade or Duplicate in SheepStation if you want a separate 9.2.2 copy.",
+        "",
+    ]
+    text = "\r".join(lines)
+    if "\u2014" in text or "Apple" in text.replace("Apple Menu Items", ""):
+        sys.exit("About SheepStation OS 9.3 must not contain em dashes or 'Apple'")
+    return text.encode("mac_roman", "strict")
+
+
+def encode_desktop_picture_jpeg(tile_path: Path) -> bytes:
+    import io
+    from PIL import Image
+    if not tile_path.is_file():
+        sys.exit(f"missing wallpaper tile {tile_path}")
+    with Image.open(tile_path) as im:
+        rgb = im.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=92, subsampling=0, optimize=False, progressive=False)
+    data = buf.getvalue()
+    if not data.startswith(b"\xff\xd8\xff\xe0"):
+        sys.exit(f"desktop picture {tile_path} is not a baseline JFIF JPEG")
+    return data
+
+
+_MAC_4BIT_PALETTE = (
+    (255, 255, 255), (255, 255, 0), (255, 102, 0), (221, 0, 0),
+    (255, 0, 153), (51, 0, 153), (0, 0, 204), (0, 153, 255),
+    (0, 170, 0), (0, 102, 0), (102, 51, 0), (153, 102, 51),
+    (204, 204, 204), (136, 136, 136), (68, 68, 68), (0, 0, 0),
+)
+
+
+def _build_mac_8bit_palette():
+    cube_steps = (255, 204, 153, 102, 51, 0)
+    pal = [(r, g, b) for r in cube_steps for g in cube_steps for b in cube_steps]
+    pal.pop()
+    ramp = (238, 221, 187, 170, 136, 119, 85, 68, 34, 17)
+    pal.extend((v, 0, 0) for v in ramp)
+    pal.extend((0, v, 0) for v in ramp)
+    pal.extend((0, 0, v) for v in ramp)
+    pal.extend((v, v, v) for v in ramp)
+    pal.append((0, 0, 0))
+    return tuple(pal)
+
+
+_MAC_8BIT_PALETTE = _build_mac_8bit_palette()
+
+
+def _nearest_palette_idx(rgb, palette):
+    r, g, b = rgb
+    best_idx, best_dist = 0, 1 << 30
+    for idx, (pr, pg, pb) in enumerate(palette):
+        dr, dg, db = r - pr, g - pg, b - pb
+        dist = dr * dr + dg * dg + db * db
+        if dist < best_dist:
+            best_dist, best_idx = dist, idx
+            if dist == 0:
+                break
+    return best_idx
+
+
+def _extract_c2_sheep_badge(asset_path: Path):
+    from PIL import Image
+    if not asset_path.is_file():
+        sys.exit(f"missing C2 startup screen asset {asset_path}")
+    with Image.open(asset_path) as im:
+        crop = im.convert("RGB").crop((93, 42, 290, 177)).convert("RGBA")
+    w, h = crop.size
+    px = crop.load()
+    visited = bytearray(w * h)
+    q = deque([(x, 0) for x in range(w)] + [(x, h - 1) for x in range(w)]
+              + [(0, y) for y in range(h)] + [(w - 1, y) for y in range(h)])
+    while q:
+        cx, cy = q.popleft()
+        pos = cy * w + cx
+        if visited[pos]:
+            continue
+        visited[pos] = 1
+        r, g, b, _ = px[cx, cy]
+        if r >= 238 and g >= 238 and b >= 238:
+            px[cx, cy] = (255, 255, 255, 0)
+            if cx > 0:
+                q.append((cx - 1, cy))
+            if cx + 1 < w:
+                q.append((cx + 1, cy))
+            if cy > 0:
+                q.append((cx, cy - 1))
+            if cy + 1 < h:
+                q.append((cx, cy + 1))
+    return crop.crop(crop.getbbox())
+
+
+def _render_cd_icon(size: int, badge_rgba):
+    from PIL import Image, ImageDraw
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    disc = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(disc)
+    cx = cy = (size - 1) / 2.0
+    outer_r = size * 0.455
+    inner_r = size * 0.135
+    hub_r = size * 0.068
+    px = disc.load()
+    for y in range(size):
+        for x in range(size):
+            dx, dy = x - cx, y - cy
+            d = (dx * dx + dy * dy) ** 0.5
+            if inner_r <= d <= outer_r:
+                shine = max(0.0, min(1.0, (dx + dy) / (2.0 * outer_r) * 0.4 + 0.55))
+                ring = int(206 + 38 * shine)
+                if d > outer_r - 1.1:
+                    px[x, y] = (128, 128, 146, 255)
+                elif d < inner_r + 1.1:
+                    px[x, y] = (146, 146, 166, 255)
+                else:
+                    px[x, y] = (min(255, ring), min(255, ring), min(255, ring + 10), 255)
+            elif hub_r <= d < inner_r:
+                px[x, y] = (232, 232, 240, 220)
+    draw.ellipse((cx - hub_r, cy - hub_r, cx + hub_r, cy + hub_r), fill=(0, 0, 0, 0))
+    canvas.alpha_composite(disc)
+    bw = max(10, round(size * 0.62))
+    bh = max(8, round(bw * badge_rgba.height / badge_rgba.width))
+    badge = badge_rgba.resize((bw, bh), Image.Resampling.LANCZOS)
+    canvas.alpha_composite(badge, ((size - bw) // 2, size - bh - (1 if size >= 32 else 0)))
+    return canvas
+
+
+def _encode_classic_icon_triplet(im):
+    size = im.size[0]
+    pixels = list(im.getdata())
+    stride = size // 8
+    fg, mask = bytearray(stride * size), bytearray(stride * size)
+    for y in range(size):
+        for x in range(size):
+            r, g, b, a = pixels[y * size + x]
+            if a >= 128:
+                mask[y * stride + (x // 8)] |= 1 << (7 - (x % 8))
+                if (0.299 * r + 0.587 * g + 0.114 * b) < 160:
+                    fg[y * stride + (x // 8)] |= 1 << (7 - (x % 8))
+    icl4 = bytearray((size * size) // 2)
+    icl8 = bytearray(size * size)
+    for i, (r, g, b, a) in enumerate(pixels):
+        idx4 = 0 if a < 128 else _nearest_palette_idx((r, g, b), _MAC_4BIT_PALETTE)
+        idx8 = 0 if a < 128 else _nearest_palette_idx((r, g, b), _MAC_8BIT_PALETTE)
+        if i % 2 == 0:
+            icl4[i // 2] |= (idx4 & 0x0F) << 4
+        else:
+            icl4[i // 2] |= idx4 & 0x0F
+        icl8[i] = idx8 & 0xFF
+    return bytes(fg) + bytes(mask), bytes(icl4), bytes(icl8)
+
+
+def _icns_packbits_channel(channel: bytes) -> bytes:
+    out = bytearray()
+    i, n = 0, len(channel)
+    lit_start = 0
+
+    def flush_literals(end_idx: int) -> None:
+        nonlocal lit_start
+        while lit_start < end_idx:
+            take = min(128, end_idx - lit_start)
+            out.append(take - 1)
+            out.extend(channel[lit_start:lit_start + take])
+            lit_start += take
+
+    while i < n:
+        val, run_len = channel[i], 1
+        while i + run_len < n and run_len < 130 and channel[i + run_len] == val:
+            run_len += 1
+        if run_len >= 3:
+            flush_literals(i)
+            out.append(run_len + 125)
+            out.append(channel[i])
+            i += run_len
+            lit_start = i
+        else:
+            i += 1
+            if i - lit_start == 128:
+                flush_literals(i)
+    flush_literals(n)
+    return bytes(out)
+
+
+def _encode_icns_32bit_and_mask(im):
+    pixels = list(im.getdata())
+    r_plane = bytes(p[0] if p[3] > 0 else 0 for p in pixels)
+    g_plane = bytes(p[1] if p[3] > 0 else 0 for p in pixels)
+    b_plane = bytes(p[2] if p[3] > 0 else 0 for p in pixels)
+    mask = bytes(p[3] for p in pixels)
+    compressed = (_icns_packbits_channel(r_plane)
+                  + _icns_packbits_channel(g_plane)
+                  + _icns_packbits_channel(b_plane))
+    if len(compressed) in (len(pixels) * 3, len(pixels) * 4):
+        def literal_only(ch: bytes) -> bytes:
+            out = bytearray()
+            for off in range(0, len(ch), 128):
+                chunk = ch[off:off + 128]
+                out.append(len(chunk) - 1)
+                out.extend(chunk)
+            return bytes(out)
+        compressed = literal_only(r_plane) + literal_only(g_plane) + literal_only(b_plane)
+    return compressed, mask
+
+
+def _build_resource_fork_multi(resources) -> bytes:
+    by_type = {}
+    for rtype, rid, attrs, blob in resources:
+        by_type.setdefault(rtype, []).append((rid, attrs, blob))
+    data_area = bytearray()
+    type_list = bytearray(struct.pack(">H", len(by_type) - 1))
+    ref_list = bytearray()
+    ref_base = 2 + len(by_type) * 8
+    for rtype, items in by_type.items():
+        type_list.extend(struct.pack(">4sHH", rtype, len(items) - 1, ref_base + len(ref_list)))
+        for rid, attrs, blob in items:
+            offset_in_data = len(data_area)
+            data_area.extend(struct.pack(">I", len(blob)))
+            data_area.extend(blob)
+            attr_and_off = ((attrs & 0xFF) << 24) | (offset_in_data & 0xFFFFFF)
+            ref_list.extend(struct.pack(">hhII", rid, -1, attr_and_off, 0))
+    data_off = 256
+    data_len = len(data_area)
+    map_off = data_off + data_len
+    type_list_off = 28
+    map_len = type_list_off + len(type_list) + len(ref_list)
+    header = struct.pack(">IIII", data_off, map_off, data_len, map_len)
+    rmap = bytearray(type_list_off)
+    rmap[0:16] = header
+    struct.pack_into(">HH", rmap, 24, type_list_off, map_len)
+    return header + bytes(240) + bytes(data_area) + bytes(rmap) + bytes(type_list) + bytes(ref_list)
+
+
+def build_volume_icon_macbinary(asset_path: Path) -> bytes:
+    badge = _extract_c2_sheep_badge(asset_path)
+    icon32, icon16 = _render_cd_icon(32, badge), _render_cd_icon(16, badge)
+    icn_hash, icl4, icl8 = _encode_classic_icon_triplet(icon32)
+    ics_hash, ics4, ics8 = _encode_classic_icon_triplet(icon16)
+    il32, l8mk = _encode_icns_32bit_and_mask(icon32)
+    is32, s8mk = _encode_icns_32bit_and_mask(icon16)
+    icns_body = bytearray()
+    for tag, blob in ((b"ICN#", icn_hash), (b"icl4", icl4), (b"icl8", icl8),
+                      (b"il32", il32), (b"l8mk", l8mk),
+                      (b"ics#", ics_hash), (b"ics4", ics4), (b"ics8", ics8),
+                      (b"is32", is32), (b"s8mk", s8mk)):
+        icns_body.extend(struct.pack(">4sI", tag, 8 + len(blob)))
+        icns_body.extend(blob)
+    icns_blob = struct.pack(">4sI", b"icns", 8 + len(icns_body)) + bytes(icns_body)
+    res_map = {b"ICN#": icn_hash, b"icl4": icl4, b"icl8": icl8,
+               b"ics#": ics_hash, b"ics4": ics4, b"ics8": ics8, b"icns": icns_blob}
+    rfork = _build_resource_fork_multi([(rtype, ICON_RESOURCE_ID, 0x20, res_map[rtype])
+                                        for rtype in ICON_RESOURCE_TYPES])
+    return _startup_screen_pict_mod().build_macbinary_ii(
+        "Icon\r", b"", rfork, file_type=b"icon", creator=b"MACS", fd_flags=0x4000,
+    )
+
+
+def _mark_volume_icon(raw: bytearray, volume_name: bytes) -> None:
+    def word(offset: int) -> int:
+        return struct.unpack_from(">H", raw, offset)[0]
+
+    def longword(offset: int) -> int:
+        return struct.unpack_from(">I", raw, offset)[0]
+
+    block = longword(1024 + 20)
+    tree = word(1024 + 28) * 512 + word(1024 + 150) * block
+    leaf = longword(tree + 24)
+    if (raw[1024:1026] != b"BD" or word(tree + 32) != 512 or not leaf
+            or (leaf + 1) * 512 > word(1024 + 152) * block):
+        sys.exit("Unexpected HFS catalog layout while marking kHasCustomIcon")
+    start = tree + leaf * 512
+    key = start + word(start + 510)
+    record = key + ((raw[key] + 2) & ~1)
+    expected_key_name = bytes([len(volume_name)]) + volume_name
+    if (raw[start + 8] != 255 or key != start + 14 or record + 32 > start + 510
+            or longword(key + 2) != 1
+            or raw[key + 6:key + 7 + len(volume_name)] != expected_key_name
+            or word(record) != 256 or longword(record + 6) != 2):
+        sys.exit(f"Cannot identify HFS root directory record for {volume_name!r}")
+    raw[record + 30] |= 0x04
+
+
+def resolve_sheepbatchimage_bin(explicit=None, artifact_dir=None, lock=None):
+    pin = guest_apps.disc_app_pin("sheepbatchimage", lock=lock)
+    candidates = []
+    if explicit is not None:
+        candidates.append(Path(explicit))
+    elif os.environ.get("NS_SHEEPBATCHIMAGE_BIN"):
+        candidates.append(Path(os.environ["NS_SHEEPBATCHIMAGE_BIN"]))
+    else:
+        if artifact_dir is not None:
+            candidates.append(Path(artifact_dir) / "SheepBatchImage.bin")
+            candidates.append(Path(artifact_dir) / guest_apps.STAGED / "SheepBatchImage.bin")
+        candidates.append(
+            Path.home() / "Library" / "Caches" / "SheepStation" / "upgrade-disc"
+            / pin["source_commit"] / "SheepBatchImage.bin"
+        )
+        lock_data = guest_apps.read_lock() if lock is None else lock
+        candidates.append(guest_apps.CACHE / lock_data["content_sha256"] / "SheepBatchImage.bin")
+    chosen = next((p for p in candidates if p.is_file()), None)
+    if chosen is None:
+        tried = ", ".join(str(p) for p in candidates)
+        sys.exit(f"missing pinned SheepBatchImage.bin (tried: {tried})")
+    raw = chosen.read_bytes()
+    if len(raw) < 128 or raw[0] != 0 or raw[74] != 0:
+        sys.exit(f"{chosen}: invalid MacBinary header")
+    nlen = raw[1]
+    if nlen != len(b"SheepBatchImage") or raw[2:2 + nlen] != b"SheepBatchImage":
+        sys.exit(f"{chosen}: MacBinary name != 'SheepBatchImage'")
+    expected_code = (pin["file_type"] + pin["creator"]).encode("mac_roman")
+    if raw[65:73] != expected_code:
+        sys.exit(f"{chosen}: Finder metadata != {pin['file_type']}/{pin['creator']}")
+    if ((raw[73] << 8) | raw[101]) != 0:
+        sys.exit(f"{chosen}: MacBinary fd_flags must be 0x0000")
+    stored_crc = int.from_bytes(raw[124:126], "big")
+    if raw[122] == 129 or stored_crc != 0:
+        if stored_crc != _macbinary_crc16(raw[:124]):
+            sys.exit(f"{chosen}: MacBinary CRC-16 mismatch")
+    df, rf = macbinary_forks(raw)
+    if sha256_hex(df) != pin["pef_sha256"] or sha256_hex(rf) != pin["resource_sha256"]:
+        sys.exit(f"{chosen}: SheepBatchImage payload SHA-256 mismatch against {guest_apps.LOCK.name}")
+    if not df.startswith(b"Joy!peffpwpc"):
+        sys.exit(f"{chosen}: SheepBatchImage data fork is not PowerPC PEF")
+    return chosen, df, rf, pin
+
+
+def _resolve_guest_installer(explicit=None, artifact_dir=None, build_dir=None):
+    cand = explicit
+    if cand is None and os.environ.get("NS_OS93_GUEST_INSTALLER"):
+        cand = Path(os.environ["NS_OS93_GUEST_INSTALLER"])
+    if cand is None and artifact_dir is not None and (Path(artifact_dir) / "InstallOS93.bin").is_file():
+        cand = Path(artifact_dir) / "InstallOS93.bin"
+    if cand is None:
+        if build_dir is None:
+            sys.exit("missing InstallOS93.bin (--guest-installer or --with-os93 build dir required)")
+        subprocess.run([str(HERE / "os93-installer" / "build.sh"), str(build_dir)], check=True)
+        cand = Path(build_dir) / "InstallOS93.bin"
+    raw = Path(cand).read_bytes()
+    if len(raw) < 128 or raw[0] != 0:
+        sys.exit(f"{cand}: invalid InstallOS93.bin MacBinary")
+    df, rf = macbinary_forks(raw)
+    if not df.startswith(b"Joy!peffpwpc"):
+        sys.exit(f"{cand}: InstallOS93.bin must be a PowerPC PEF application")
+    resources = hfs.parse_resource_fork(rf)
+    proto = resources.get(("SS93", 128))
+    if proto is None or proto[1] not in (b"SS93-v1", b"SHEEPSTATION-OS-RECEIPT/1"):
+        sys.exit(f"{cand}: InstallOS93.bin lacks SS93 #128 protocol resource")
+    return df, rf
+
+
+def build_unified_notice_text(pin, lock):
+    launcher_notice = LAUNCHER_NOTICE.read_text(encoding="utf-8", errors="replace").strip()
+    return "\n".join([
+        "SheepStation Unified Disc - Third-Party & Runtime Notices",
+        "=========================================================",
+        "",
+        launcher_notice,
+        "",
+        "SheepStation OS 9.3 Core & SheepBatchImage",
+        "------------------------------------------",
+        f"- SheepBatchImage (org.sheepstation.sheepbatchimage, APPL/SbI1): built from",
+        f"  {lock['repository']} at commit {pin['source_commit']} (GPL-2.0-or-later).",
+        "- Retro68 runtime pieces linked into Install SheepStation OS and SheepBatchImage:",
+        "  libretrocrt, libgcc, and newlib (GPL-3.0-or-later with GCC Runtime Library",
+        "  Exception 3.1; newlib BSD-style licences).",
+        "- StartupScreen ('PICT' ID 0), Desktop Pictures, and OS 9.3 docs: clean-room",
+        "  SheepStation artwork and text (GPL-2.0-or-later).",
+        "",
+    ])
+
+
+def _plan_os93_inputs(m, lock, *, guest_installer=None, sheepbatchimage_bin=None,
+                      artifact_dir=None, build_dir=None):
+    ssp = _startup_screen_pict_mod()
+    asset_path = _REPO_ROOT / ssp.DEFAULT_ASSET_REL
+    purple_tile = _REPO_ROOT / DEFAULT_PURPLE_TILE_REL
+    classic_tile = _REPO_ROOT / DEFAULT_CLASSIC_TILE_REL
+
+    inst_df, inst_rf = _resolve_guest_installer(
+        explicit=guest_installer, artifact_dir=artifact_dir, build_dir=build_dir
+    )
+    _, batch_df, batch_rf, sbi_pin = resolve_sheepbatchimage_bin(
+        explicit=sheepbatchimage_bin, artifact_dir=artifact_dir, lock=lock
+    )
+    startup_df, startup_rf = ssp.build_startup_screen_forks(asset_path)
+    readme_df = build_os93_read_me_text(int(m["disc_version"]))
+    about_df = build_about_os93_text(int(m["disc_version"]))
+    purple_df = encode_desktop_picture_jpeg(purple_tile)
+    classic_df = encode_desktop_picture_jpeg(classic_tile)
+    icon_mb = build_volume_icon_macbinary(asset_path)
+
+    installer_mb = ssp.build_macbinary_ii(
+        INSTALLER_NAME, inst_df, inst_rf, file_type=b"APPL", creator=b"SS93", fd_flags=0x0400,
+    )
+    startup_mb = ssp.build_macbinary_ii(
+        "StartupScreen", startup_df, startup_rf, file_type=b"PICT", creator=b"ttxt", fd_flags=0x0000,
+    )
+    batch_mb = ssp.build_macbinary_ii(
+        sbi_pin["name"], batch_df, batch_rf,
+        file_type=sbi_pin["file_type"].encode("mac_roman"),
+        creator=sbi_pin["creator"].encode("mac_roman"),
+        fd_flags=0x0000,
+    )
+    extra_dirs = [
+        f":{OS_UPGRADES_DIR}",
+        f":{OS_UPGRADES_DIR}:Desktop Pictures",
+        f":{APPLICATIONS_DIR}",
+    ]
+    extra_planned = [
+        ("", "Icon\r", "macbinary", icon_mb, "icon", "MACS"),
+        (OS_UPGRADES_DIR, INSTALLER_NAME, "macbinary", installer_mb, "APPL", "SS93"),
+        (OS_UPGRADES_DIR, "StartupScreen", "macbinary", startup_mb, "PICT", "ttxt"),
+        (OS_UPGRADES_DIR, OS93_README_DISC_NAME, "data", readme_df, "TEXT", "ttxt"),
+        (OS_UPGRADES_DIR, ABOUT_OS93_NAME, "data", about_df, "TEXT", "ttxt"),
+        (f"{OS_UPGRADES_DIR}/Desktop Pictures", WALLPAPER_PURPLE_NAME, "data", purple_df, "JPEG", "apcp"),
+        (f"{OS_UPGRADES_DIR}/Desktop Pictures", WALLPAPER_CLASSIC_NAME, "data", classic_df, "JPEG", "apcp"),
+        (APPLICATIONS_DIR, sbi_pin["name"], "macbinary", batch_mb, sbi_pin["file_type"], sbi_pin["creator"]),
+    ]
+    payloads = {
+        "startup": (startup_df, startup_rf),
+        "readme_df": readme_df,
+        "about_df": about_df,
+        "purple_df": purple_df,
+        "classic_df": classic_df,
+        "batch_df": batch_df,
+        "batch_rf": batch_rf,
+        "sbi_pin": sbi_pin,
+    }
+    return extra_dirs, extra_planned, payloads
+
+
+def build(out, m, manifest_dir, inputs, host_mode="fill", der=None, timezone=None,
+          extra_dirs=(), extra_planned=(), custom_icon=False):
     # Validate manifest, source files, MacBinary headers, and host reserves before requiring
     # hfsutils so input-validation paths fail closed identically even where hformat is absent.
     planned = _plan_inputs(m, manifest_dir, inputs, host_mode, der, timezone=timezone)
+    planned.extend(extra_planned)
     for tool in ("hformat", "hmkdir", "hcopy", "hattrib", "hls", "humount"):
         if not shutil.which(tool):
             sys.exit(f"{tool} not found: brew install hfsutils (see Brewfile)")
@@ -851,12 +1378,15 @@ def build(out, m, manifest_dir, inputs, host_mode="fill", der=None, timezone=Non
         env = dict(os.environ, HOME=str(t))  # private $HOME/.hcwd (see module docstring)
         img = t / "disc.img"
         with open(img, "wb") as f:
-            f.truncate(IMAGE_BYTES)
+            f.truncate(HFS_VOLUME_BYTES)
         run(["hformat", "-l", m["volume_name"], str(img)], env)
         for c in m["components"]:
             run(["hmkdir", ":" + c["folder"]], env)
+        for d in extra_dirs:
+            run(["hmkdir", d], env)
         for folder, name, kind, data, ftype, creator in planned:
-            dest = (":" + folder + ":" + name) if folder else (":" + name)
+            hfs_folder = folder.replace("/", ":") if folder else ""
+            dest = (":" + hfs_folder + ":" + name) if hfs_folder else (":" + name)
             src = t / "src.bin"
             src.write_bytes(data)
             if kind == "macbinary":
@@ -867,10 +1397,16 @@ def build(out, m, manifest_dir, inputs, host_mode="fill", der=None, timezone=Non
                 run(["hattrib", "-t", ftype, "-c", creator, dest], env)
         if any(folder == "" and name == WIZARD_INDEX for folder, name, *_ in planned):
             run(["hattrib", "+i", ":" + WIZARD_INDEX], env)
+        if any(folder == "" and name == "Icon\r" for folder, name, *_ in planned):
+            run(["hattrib", "+i", ":Icon\r"], env)
         listing = subprocess.run(["hls", "-lR"], check=True, env=env, capture_output=True,
                                  text=True).stdout
         run(["humount"], env)
-        disc = apm.wrap_hfs_data_only(img.read_bytes(), name=m["volume_name"].encode("mac_roman"))
+        raw = bytearray(img.read_bytes())
+        _set_mdb_open_root(raw)
+        if custom_icon:
+            _mark_volume_icon(raw, m["volume_name"].encode("mac_roman"))
+        disc = apm.wrap_hfs_data_only(bytes(raw), name=m["volume_name"].encode("mac_roman"))
         verify_image(disc, m, planned, host_mode == "template")
         tmp_out = out.with_name(out.name + ".part")
         tmp_out.write_bytes(disc)
@@ -885,9 +1421,111 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_bundle(bundle_dir, manifest_path, m, inputs, artifact_dir=None):
-    """Template + manifest + record, the directory package-release.py ships as
-    Contents/Resources/guest-tools and guest_tools.rs reads."""
+def _write_upgrade_disc_metadata(bundle_dir, m, disc, payloads, lock):
+    image_sha = sha256_hex(disc)
+    startup_df, startup_rf = payloads["startup"]
+    readme_df = payloads["readme_df"]
+    about_df = payloads["about_df"]
+    purple_df = payloads["purple_df"]
+    classic_df = payloads["classic_df"]
+    batch_df = payloads["batch_df"]
+    batch_rf = payloads["batch_rf"]
+    sbi_pin = payloads["sbi_pin"]
+    empty_sha = sha256_hex(b"")
+
+    def payload_desc(src, dst, df, rf, ftype, creator):
+        return {
+            "source_path": src,
+            "install_path": dst,
+            "data_fork_sha256": sha256_hex(df),
+            "data_fork_bytes": len(df),
+            "resource_fork_sha256": sha256_hex(rf),
+            "resource_fork_bytes": len(rf),
+            "finder_metadata": {"file_type": ftype, "creator": creator, "fd_flags": 0},
+        }
+
+    catalog = {
+        "schema": UPGRADE_DISC_SCHEMA,
+        "disc_id": UPGRADE_DISC_ID,
+        "disc_version": UPGRADE_DISC_VERSION,
+        "target_os_version": UPGRADE_TARGET_OS_VERSION,
+        "min_os_version": UPGRADE_MIN_OS_VERSION,
+        "requires_profile": UPGRADE_REQUIRES_PROFILE,
+        "requires_host_caps": [],
+        "media": {
+            "image_sha256": image_sha,
+            "image_size_bytes": len(disc),
+            "volume_name": m["volume_name"],
+        },
+        "guest_tools": {
+            "disc_version": int(m["disc_version"]),
+            "disc_path": None,
+            "guest_apps_lock_commit": lock["commit"],
+            "optional": True,
+        },
+        "packages": [
+            {
+                "package_id": SHEEPSTATION_OS_PACKAGE_ID,
+                "version": UPGRADE_DISC_VERSION,
+                "kind": "os_upgrade",
+                "requires_profile": UPGRADE_REQUIRES_PROFILE,
+                "requires_host_caps": [],
+                "restart_mode": "none",
+                "dependencies": [],
+                "payloads": [
+                    payload_desc(f"/{OS_UPGRADES_DIR}/StartupScreen",
+                                 "/System Folder/StartupScreen",
+                                 startup_df, startup_rf, "PICT", "ttxt"),
+                    payload_desc(f"/{OS_UPGRADES_DIR}/{OS93_README_DISC_NAME}",
+                                 OS93_README_INSTALL_PATH,
+                                 readme_df, b"", "TEXT", "ttxt"),
+                    payload_desc(f"/{OS_UPGRADES_DIR}/{ABOUT_OS93_NAME}",
+                                 f"/System Folder/Apple Menu Items/{ABOUT_OS93_NAME}",
+                                 about_df, b"", "TEXT", "ttxt"),
+                    payload_desc(f"/{OS_UPGRADES_DIR}/Desktop Pictures/{WALLPAPER_PURPLE_NAME}",
+                                 f"/System Folder/Appearance/Desktop Pictures/{WALLPAPER_PURPLE_NAME}",
+                                 purple_df, b"", "JPEG", "apcp"),
+                    payload_desc(f"/{OS_UPGRADES_DIR}/Desktop Pictures/{WALLPAPER_CLASSIC_NAME}",
+                                 f"/System Folder/Appearance/Desktop Pictures/{WALLPAPER_CLASSIC_NAME}",
+                                 classic_df, b"", "JPEG", "apcp"),
+                ],
+            },
+            {
+                "package_id": sbi_pin["package_id"],
+                "version": SHEEPBATCHIMAGE_VERSION,
+                "kind": "app",
+                "requires_profile": UPGRADE_REQUIRES_PROFILE,
+                "requires_host_caps": [],
+                "restart_mode": "none",
+                "dependencies": [],
+                "payloads": [
+                    payload_desc(f"/{APPLICATIONS_DIR}/{sbi_pin['name']}",
+                                 sbi_pin["install_path"],
+                                 batch_df, batch_rf, sbi_pin["file_type"], sbi_pin["creator"]),
+                ],
+            },
+        ],
+    }
+    assert empty_sha == sha256_hex(b"")
+    catalog_bytes = (json.dumps(catalog, indent=2) + "\n").encode("utf-8")
+    pin = {
+        "schema": UPGRADE_DISC_PIN_SCHEMA,
+        "disc_id": UPGRADE_DISC_ID,
+        "target_os_version": UPGRADE_TARGET_OS_VERSION,
+        "verification": "release-pinned-sha256",
+        "catalog_sha256": sha256_hex(catalog_bytes),
+        "image_sha256": image_sha,
+        "image_filename": TEMPLATE_NAME,
+    }
+    (bundle_dir / UPGRADE_CATALOG_FILENAME).write_bytes(catalog_bytes)
+    (bundle_dir / UPGRADE_PIN_FILENAME).write_text(json.dumps(pin, indent=2) + "\n")
+    (bundle_dir / UNIFIED_NOTICE).write_text(build_unified_notice_text(sbi_pin, lock))
+
+
+def write_bundle(bundle_dir, manifest_path, m, inputs, artifact_dir=None, *,
+                 with_os93=False, guest_installer=None, sheepbatchimage_bin=None):
+    """Unified disc image + manifest + bundle records, shipped as
+    Contents/Resources/sheepstation-disc."""
     missing = sorted(known_artifacts(m) - set(inputs))
     if missing:
         sys.exit(f"a release bundle needs every artifact; missing: {', '.join(missing)}")
@@ -900,17 +1538,37 @@ def write_bundle(bundle_dir, manifest_path, m, inputs, artifact_dir=None):
         # Feed the same normalized snapshot to both the wizard index and
         # bundle receipt. Never rewrite a caller's cached launchers.
         inputs = {k: release_macbinary(k, v) for k, v in inputs.items()}
+    include_os93 = bool(with_os93 or guest_installer is not None or sheepbatchimage_bin is not None)
     if bundle_dir.exists():
         shutil.rmtree(bundle_dir)  # never ship a stale file from an earlier bundle
     bundle_dir.mkdir(parents=True)
     template = bundle_dir / TEMPLATE_NAME
-    disc, _ = build(template, m, manifest_path.parent, inputs, host_mode="template")
+    extra_dirs, extra_planned, payloads = (), (), None
+    lock = guest_apps.read_lock() if include_os93 else None
+    if include_os93:
+        with tempfile.TemporaryDirectory(prefix="ns-os93-build-") as os93_tmp:
+            extra_dirs, extra_planned, payloads = _plan_os93_inputs(
+                m,
+                lock,
+                guest_installer=guest_installer,
+                sheepbatchimage_bin=sheepbatchimage_bin,
+                artifact_dir=artifact_dir,
+                build_dir=Path(os93_tmp),
+            )
+            disc, _ = build(
+                template, m, manifest_path.parent, inputs, host_mode="template",
+                extra_dirs=extra_dirs, extra_planned=extra_planned, custom_icon=True,
+            )
+    else:
+        disc, _ = build(template, m, manifest_path.parent, inputs, host_mode="template")
     manifest_bytes = manifest_path.read_bytes()
     (bundle_dir / "guest-tools.json").write_bytes(manifest_bytes)
     shutil.copyfile(LAUNCHER_NOTICE, bundle_dir / BUNDLE_NOTICE)
     if apps:
         (bundle_dir / APPS_NOTICE).write_bytes(apps[guest_apps.NOTICE])
         (bundle_dir / APPS_RECORD).write_bytes(apps[guest_apps.MANIFEST])
+    if include_os93 and payloads is not None and lock is not None:
+        _write_upgrade_disc_metadata(bundle_dir, m, disc, payloads, lock)
     artifact_hashes = {k: sha256_hex(v) for k, v in inputs.items()}
     tools_digest = compute_tools_digest(m, artifact_hashes)
     record = {
@@ -924,7 +1582,7 @@ def write_bundle(bundle_dir, manifest_path, m, inputs, artifact_dir=None):
         "tools_digest": tools_digest,
     }
     (bundle_dir / BUNDLE_RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    print(f"bundle {bundle_dir}: template sha256 {record['template_sha256']}")
+    print(f"bundle {bundle_dir}: disc sha256 {record['template_sha256']}")
     return record
 
 
@@ -933,23 +1591,28 @@ def main(argv=None):
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     ap.add_argument("--out", type=Path, help="complete disc image (default mode)")
     ap.add_argument("--template", action="store_true",
-                    help="host files become zero placeholders (release template)")
+                    help="write immutable unified release bundle (zeros any test fixture host slots)")
     ap.add_argument("--release-bundle", action="store_true",
                     help="the release bundle with default paths: --template --bundle-dir "
                          f"{DEFAULT_BUNDLE_DIR} --artifact-dir {DEFAULT_LAUNCHER_DIR}")
     ap.add_argument("--bundle-dir", type=Path,
-                    help="with --template: write template, manifest and bundle record here")
+                    help="with --template: write disc, manifest and bundle record here")
+    ap.add_argument("--with-os93", action="store_true",
+                    help="include OS 9.3 installer payloads, SheepBatchImage, and upgrade-disc catalog")
+    ap.add_argument("--guest-installer", type=Path,
+                    help="explicitly built InstallOS93.bin (otherwise built with pinned Retro68)")
+    ap.add_argument("--sheepbatchimage-bin", type=Path,
+                    help="explicit pinned SheepBatchImage.bin MacBinary II file")
     ap.add_argument("--artifact", action="append", default=[], metavar="ID=PATH",
                     help="a build artifact named by the manifest (MacBinary)")
     ap.add_argument("--artifact-dir", type=Path,
                     help="directory holding built MacBinary artifacts named in ARTIFACT_FILENAMES")
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--state-dir", type=Path,
-                     help="bridge state directory holding sheepssl-ca.der")
-    src.add_argument("--ca", type=Path, help="CA certificate, DER")
+                     help="bridge state directory holding sheepssl-ca.der (custom manifests only)")
+    src.add_argument("--ca", type=Path, help="CA certificate, DER (custom manifests only)")
     src.add_argument("--without-ca", action="store_true",
-                     help="leave host-generated files off; the launchers still fetch the CA "
-                          "from the running bridge")
+                     help="omit host-generated entries if a custom manifest declares any")
     lg = ap.add_mutually_exclusive_group()
     lg.add_argument("--launcher", type=Path,
                     help=f"same as --artifact {LAUNCHER_ARTIFACT}=PATH (make guest-tools-launcher)")
@@ -1010,14 +1673,20 @@ def main(argv=None):
     if a.template:
         if not a.bundle_dir or a.out:
             sys.exit("--template writes a release bundle: give --bundle-dir and not --out")
-        write_bundle(a.bundle_dir, a.manifest, m, inputs, artifact_dir)
+        write_bundle(
+            a.bundle_dir, a.manifest, m, inputs, artifact_dir,
+            with_os93=a.with_os93,
+            guest_installer=a.guest_installer,
+            sheepbatchimage_bin=a.sheepbatchimage_bin,
+        )
         return
     if not a.out:
         sys.exit("--out is required (or --template --bundle-dir)")
     if not a.launcher and not a.without_launcher and LAUNCHER_ARTIFACT not in artifacts:
         sys.exit("give --launcher BIN (make guest-tools-launcher) or --without-launcher")
+    has_host_files = any("host" in f for c in m["components"] for f in c["files"])
     host_mode, der = "fill", None
-    if a.without_ca:
+    if not has_host_files or a.without_ca:
         host_mode = "omit"
     else:
         der, path = ca_bytes(a.state_dir, a.ca)

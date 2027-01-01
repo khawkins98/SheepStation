@@ -1,9 +1,9 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 20,
-  "volume_name": "SheepStation Guest Tools",
+  "disc_version": 21,
+  "volume_name": "SheepStation",
   "wizard": {
-    "name": "Setup Guest Tools",
+    "name": "SheepStation Setup",
     "artifact": "setup-guest-tools",
     "type": "APPL",
     "creator": "NSGT"
@@ -49,20 +49,6 @@
           "name": "Read Me",
           "source": "secure-web-certificate/read-me.txt",
           "line_endings": "cr",
-          "type": "TEXT",
-          "creator": "ttxt"
-        },
-        {
-          "name": "SheepStation CA.crt",
-          "host": "sheepssl-ca-der",
-          "reserve_bytes": 8192,
-          "type": "BINA",
-          "creator": "????"
-        },
-        {
-          "name": "Fingerprints",
-          "host": "sheepssl-ca-fingerprints",
-          "reserve_bytes": 1024,
           "type": "TEXT",
           "creator": "ttxt"
         }
@@ -123,13 +109,6 @@
           "artifact": "set-time-zone",
           "type": "APPL",
           "creator": "NSGT"
-        },
-        {
-          "name": "Host Time Zone",
-          "host": "host-timezone",
-          "reserve_bytes": 512,
-          "type": "TEXT",
-          "creator": "ttxt"
         },
         {
           "name": "Read Me",

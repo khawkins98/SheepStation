@@ -1,16 +1,17 @@
 //! Host-configured Sheep Apps channel. The webview and guest supply neither URLs nor pins.
-use super::{private, read_image, root, write_new};
+use super::{private, root, write_new};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
     fs,
-    io::Read,
-    os::unix::fs::DirBuilderExt,
+    io::{self, Read},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::Path,
     process::{Command, Stdio},
 };
 
-const SIZE: usize = 8 * 1024 * 1024 + 32768;
+const SECTOR_BYTES: usize = 2048;
+const MAX_DISC_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,6 +63,31 @@ pub fn configured() -> bool {
     channel().is_some()
 }
 
+fn read_cached_disc(path: &Path) -> io::Result<Vec<u8>> {
+    if !path.is_absolute() || !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("Choose a local file, not a link."));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    let size = metadata.len();
+    if !metadata.is_file()
+        || size == 0
+        || size > MAX_DISC_BYTES as u64
+        || size % SECTOR_BYTES as u64 != 0
+    {
+        return Err(io::Error::other("Unexpected disc image size."));
+    }
+    let mut bytes = Vec::new();
+    file.take(size + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size {
+        return Err(io::Error::other("Disc image changed while reading."));
+    }
+    Ok(bytes)
+}
+
 fn download(url: &str) -> Result<Vec<u8>, String> {
     // Older curl versions cannot bound chunked responses with --max-filesize
     // alone. Cap the pipe too and require an exact 200, even for a pinned body.
@@ -83,7 +109,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
             "--max-time",
             "90",
             "--max-filesize",
-            &SIZE.to_string(),
+            &MAX_DISC_BYTES.to_string(),
             "--write-out",
             "%{http_code}",
             "--url",
@@ -99,13 +125,20 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .stdout
         .take()
         .unwrap()
-        .take((SIZE + 4) as u64)
+        .take((MAX_DISC_BYTES + 4) as u64)
         .read_to_end(&mut data);
     let status = child.wait().map_err(|e| e.to_string())?;
-    if result.is_err() || !status.success() || data.len() != SIZE + 3 || &data[SIZE..] != b"200" {
+    if result.is_err()
+        || !status.success()
+        || data.len() < SECTOR_BYTES + 3
+        || &data[data.len() - 3..] != b"200"
+    {
         return Err("Download failed. Try the cached disc or select a local file.".into());
     }
-    data.truncate(SIZE);
+    data.truncate(data.len() - 3);
+    if data.len() > MAX_DISC_BYTES || data.len() % SECTOR_BYTES != 0 {
+        return Err("Download failed. Try the cached disc or select a local file.".into());
+    }
     Ok(data)
 }
 
@@ -131,10 +164,14 @@ impl UpdateSource {
                 private(directory, true)
                     .and_then(|_| private(&path, false))
                     .map_err(|_| "No private cached disc. Download a verified copy first.")?;
-                read_image(&path, &[8]).map_err(|e| e.to_string())?
+                read_cached_disc(&path).map_err(|e| e.to_string())?
             }
         };
-        if bytes.len() != SIZE || format!("{:x}", Sha256::digest(&bytes)) != pin {
+        if bytes.is_empty()
+            || bytes.len() > MAX_DISC_BYTES
+            || bytes.len() % SECTOR_BYTES != 0
+            || format!("{:x}", Sha256::digest(&bytes)) != pin
+        {
             return Err("Sheep Updates does not match the configured disc checksum.".into());
         }
         crate::guest_tools::check_updates_disc(&bytes)?;
@@ -189,13 +226,16 @@ mod tests {
         let dir = &session.path;
         let path = dir.join("Current.dsk");
         write_new(&path, b"previous").unwrap();
-        let bad = vec![0; SIZE];
+        let bad = vec![0; MAX_DISC_BYTES];
         let pin = format!("{:x}", Sha256::digest(&bad));
         assert!(UpdateSource::Download
             .checked(dir, &pin, || Err("offline".into()))
             .is_err());
         assert!(UpdateSource::Download
-            .checked(dir, &pin, || Ok(vec![1; SIZE]))
+            .checked(dir, &pin, || Ok(vec![1; MAX_DISC_BYTES]))
+            .is_err());
+        assert!(UpdateSource::Download
+            .checked(dir, &pin, || Ok(vec![0; MAX_DISC_BYTES - 1]))
             .is_err());
         assert!(UpdateSource::Download
             .checked(dir, &pin, || Ok(bad))
@@ -232,7 +272,8 @@ mod tests {
         );
         let path = dir.join("Current.dsk");
         let mut damaged = bytes;
-        damaged[SIZE - 1] ^= 1;
+        let last = damaged.len() - 1;
+        damaged[last] ^= 1;
         fs::write(&path, damaged).unwrap();
         assert!(UpdateSource::Cached
             .checked(dir, &pin, || panic!())
