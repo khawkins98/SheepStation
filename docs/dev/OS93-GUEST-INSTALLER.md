@@ -6,6 +6,10 @@ wizard and release build are unchanged.
 
 ## What the user does
 
+Use a disposable disk for this trial. **There is no 9.3 uninstaller.** If you want the
+option to return to 9.2.2, shut down the Mac and back up its disk before installing.
+To go back, restore that backup.
+
 1. Start the Mac from the universal Mac OS 9.2.2 CD with **SheepStation 9.3** already mounted.
    In Mac OS Install, install on **Macintosh HD** and choose **Quit** at the completion dialog.
    For an existing 9.2.2 installation, skip Mac OS Install.
@@ -94,9 +98,11 @@ The test launcher presents the companion through the read-only virtual disk driv
 occupies the only ATAPI drive. Startup media cleanup is separate from the guest application.
 The guest installer targets the fixed Beta 1 file set. The test checks the disc against its local
 build catalog. There is no guest signature verification, host-side upgrade receipt, restore point,
-power-loss recovery, or automatic installation of the separate Guest Tools package. Use disposable
-targets only. A production integration would need to reconcile the host library's upgrade state
-and preserve the existing backup and recovery guarantees.
+power-loss recovery, or automatic installation of the separate Guest Tools package.
+
+For Beta 2, the user manages any backup. The test runner clones existing disks to isolate each
+trial. The product installer should explain the backup choice before writing, flag interrupted
+installs and let the Library recognise a completed installation without offering it again.
 
 The successful trials used 800 x 600. On the earlier Rage 128 configuration at `22c0ab8f9`,
 two blank-disk trials stopped at the Apple driver update. Both reported
