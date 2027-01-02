@@ -641,6 +641,29 @@ def _open_finder_sequence(
     return snap
 
 
+def _wait_unified_cd_auto_open(
+    guard: Stage2OwnedLaunch,
+    ui_dir: Path,
+    console: Any,
+    proc: subprocess.Popen[str],
+    *,
+    timeout: float = 12.0,
+) -> uidump.Snapshot:
+    """Wait for Finder's native drFndrInfo[2] auto-open of SheepStation, or open it."""
+    try:
+        with uidump.foreground_snapshots():
+            return guard.action(
+                lambda: uidump.wait_for_window(
+                    ui_dir,
+                    title=UNIFIED_VOLUME_NAME,
+                    require_front_window=True,
+                    timeout=timeout,
+                )
+            )
+    except TimeoutError:
+        return _open_finder_sequence(guard, console, ui_dir, proc, (UNIFIED_VOLUME_NAME,))
+
+
 def _wait_app_window(
     guard: Stage2OwnedLaunch,
     console: Any,
@@ -778,7 +801,7 @@ def run_scenario2(args: argparse.Namespace) -> dict[str, Any]:
         first_insert = adapter.insert_sheepstation_disc(vm_id)
         require(first_insert.get("route") == "atapi", f"expected atapi route, got {first_insert}")
 
-        _open_finder_sequence(ctx.guard, ctx.console, ctx.ui_dir, ctx.proc, (UNIFIED_VOLUME_NAME,))
+        _wait_unified_cd_auto_open(ctx.guard, ctx.ui_dir, ctx.console, ctx.proc)
         _open_finder_sequence(
             ctx.guard, ctx.console, ctx.ui_dir, ctx.proc, ("SheepStation Setup",), last_is_app=True
         )
@@ -954,6 +977,20 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         require(insert_event.get("route") == "transient-disk", f"expected transient-disk route: {insert_event}")
         disc_path = insert_event["disc"]
         _wait_volume_mounted(ctx.guard, ctx.client, disc_path, timeout=30.0)
+        # Allow Finder's native drFndrInfo[2] = 2 auto-open to settle before opening IE5.
+        try:
+            with uidump.foreground_snapshots():
+                ctx.guard.action(
+                    lambda: uidump.wait_for_window(
+                        ctx.ui_dir,
+                        title=UNIFIED_VOLUME_NAME,
+                        require_front_window=True,
+                        timeout=8.0,
+                    )
+                )
+        except TimeoutError:
+            pass
+        _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
 
         # Verify double-attach refusal.
         double_refused = False

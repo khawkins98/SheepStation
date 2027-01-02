@@ -270,3 +270,36 @@ def test_run_unified_cd_stage2_runs_directly_without_pythonpath():
     )
     assert proc.returncode == 0, proc.stderr
     assert "Stage 2 Unified SheepStation CD acceptance witnesses" in proc.stdout
+
+
+def test_wait_unified_cd_auto_open_returns_on_auto_open_and_falls_back_on_timeout(tmp_path, monkeypatch):
+    class FakeGuard:
+        def action(self, fn):
+            return fn()
+
+    sentinel_auto = object()
+    sentinel_fallback = object()
+    calls = []
+
+    def fake_wait_for_window(dump_dir, *, title=None, title_contains=None, window_class=None,
+                             require_front_window=False, timeout=30.0, poll=0.5):
+        calls.append((dump_dir, title, require_front_window, timeout))
+        return sentinel_auto
+
+    monkeypatch.setattr(stage2.uidump, "wait_for_window", fake_wait_for_window)
+    monkeypatch.setattr(
+        stage2,
+        "_open_finder_sequence",
+        lambda *args, **kwargs: sentinel_fallback,
+    )
+
+    res = stage2._wait_unified_cd_auto_open(FakeGuard(), tmp_path, None, None, timeout=5.0)
+    assert res is sentinel_auto
+    assert calls == [(tmp_path, "SheepStation", True, 5.0)]
+
+    def fake_wait_timeout(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(stage2.uidump, "wait_for_window", fake_wait_timeout)
+    res_fallback = stage2._wait_unified_cd_auto_open(FakeGuard(), tmp_path, None, None, timeout=5.0)
+    assert res_fallback is sentinel_fallback
