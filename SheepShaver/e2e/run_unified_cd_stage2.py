@@ -135,6 +135,7 @@ def verify_clean_922_boot_log(
         "restored": is_restored,
         "dserr": "clean",
         "shutdown": "clean" if require_shutdown else "running",
+        "bootLogReceipts": fast_path.receipts(boot_log_text, runner="unified-cd-stage2"),
     }
 
 
@@ -848,7 +849,7 @@ def run_scenario1(args: argparse.Namespace) -> dict[str, Any]:
     ]
     if args.existing:
         cmd.extend(["--existing", str(args.existing)])
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=1800)
 
     boot_log_text = (s1_dir / "boot.log").read_text(encoding="utf-8", errors="replace")
     final_profile = json.loads((s1_dir / "final.json").read_text(encoding="utf-8"))

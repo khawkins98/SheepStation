@@ -183,6 +183,7 @@ def test_verify_clean_922_boot_log_handles_restored_snapshots():
     res = stage2.verify_clean_922_boot_log(restored_log, require_shutdown=True, allow_restored=True)
     assert res["restored"] is True
     assert res["dserr"] == "clean"
+    assert "bootLogReceipts" in res
     with pytest.raises(stage2.Stage2ContractError, match="rom=v02.28"):
         stage2.verify_clean_922_boot_log(restored_log, require_shutdown=True, allow_restored=False)
     with pytest.raises(stage2.Stage2ContractError, match="READY"):
@@ -284,6 +285,7 @@ def test_run_unified_cd_stage2_runs_directly_without_pythonpath():
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     assert proc.returncode == 0, proc.stderr
     assert "Stage 2 Unified SheepStation CD acceptance witnesses" in proc.stdout
@@ -976,7 +978,7 @@ def test_run_scenario1_accepts_finish_93_setup_snapshot_refusal(tmp_path, monkey
         },
     }))
 
-    monkeypatch.setattr(stage2.subprocess, "run", lambda cmd, check=True: None)
+    monkeypatch.setattr(stage2.subprocess, "run", lambda cmd, **_kwargs: None)
     args = stage2.parse_args([
         "--scenario", "scenario1-enhanced-two-disc",
         "--package-binary", "/bin/true",

@@ -61,6 +61,8 @@ def inventory():
 
 # Each entry needs a disposition in the ledger. Remove entries when migrating.
 REVIEWED = {
+    "e2e/run_os93_guest_install.py:Desktop.open_setup_mode2 (finder_open)": 1,
+    "e2e/run_unified_cd_stage2.py:_open_finder_sequence (finder_open)": 1,
     "e2e/sse2e/photoshop_finder.py:_open_finder_path (finder_open)": 1,
     "e2e/sse2e/uidump.py:_finder_open_reissuing (finder_open)": 1,
     "e2e/sse2e/uidump.py:finder_open_and_wait (finder_open)": 1,
