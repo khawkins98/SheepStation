@@ -11,10 +11,9 @@
  * Off keeps the device and its saved settings on disk, untouched, and starts the Mac on the
  * standard PRAM file instead; turning it back on uses the same saved settings again.
  *
- * Every eligible Mac is meant to have it. One without a device and without a recorded Off (a Mac
- * from before this was the default, or an imported one) gets it at its next cold start
- * (core/src/vm/native_nvram_start.rs); `native_nvram_disabled` records the user's Off with or
- * without a device.
+ * Every eligible Mac is meant to have it. One from before this was the default, without a device
+ * and without a recorded Off, gets it at its next cold start (core/src/vm/native_nvram_start.rs);
+ * `native_nvram_disabled` records the user's Off with or without a device.
  *
  * Eligibility mirrors vm.rs native_nvram_unavailable_reason (the backend re-checks it and
  * returns the same sentences): a New World Mac with its own system disk, Mac OS 9.2.2, and the
@@ -28,11 +27,11 @@ export const NATIVE_NVRAM_LABEL = "Remember PRAM settings (recommended)";
  * - Forgotten: without the device Mac OS has no NVRAM service and reads every PRAM byte as zero
  *   (docs/newworld-boot/NVRAM.md).
  * - Clock: it has no clock service either, and only while it sleeps does Mac OS read the clock
- *   itself (same page, measured on the desktop machine type).
+ *   itself (same page). "Can show", because this was measured on the desktop machine type only.
  * - OS 9.3: vm/os93.rs require_os93_machine refuses setup without the device.
  */
 const OFF_MEANS =
-  "Mac OS forgets these settings at every restart, the clock shows 12:00 AM while the Mac sleeps "
+  "Mac OS forgets these settings at every restart, the clock can show 12:00 AM while the Mac sleeps "
   + "(it is right again after waking), and SheepStation OS 9.3 cannot be installed.";
 
 export const NATIVE_NVRAM_NOTE =
@@ -48,7 +47,10 @@ export const NATIVE_NVRAM_HELP = {
     + "when you restart or shut down, like a real Mac.",
   onNextStart: "On from the next start: this Mac then gets its own PRAM and keeps settings such as "
     + "the highlight colour, startup disk, sound and time zone when you restart or shut down. "
-    + "Mac OS starts from its factory settings, so you may need to set them again once.",
+    + "Mac OS starts from its factory settings, so you may need to set them again once. "
+    + "A suspended Mac first resumes as it was, and gets it at the first start after a shutdown.",
+  onInCoherent: "On in Coherent Memory: New Classic does not use this setting. This Mac gets its own "
+    + "PRAM at its first start in Coherent Memory, unless you turn this off.",
   offRetained: "Off: Mac OS keeps settings such as the highlight colour, startup disk, sound and time "
     + `zone in PRAM. While this is off, ${OFF_MEANS} `
     + "The settings this Mac saved while it was on are kept, and come back if you turn it on again.",
@@ -81,11 +83,11 @@ export const NATIVE_NVRAM_CONFIRM = {
     confirmLabel: "Turn Off",
   },
   offBeforeFirst: {
-    title: "Leave Remember PRAM Settings Off?",
+    title: "Turn Off Remember PRAM Settings?",
     body: "Mac OS keeps settings such as the highlight colour, startup disk, sound and time zone in PRAM. "
       + `While this is off, ${OFF_MEANS} `
       + "SheepStation won't turn it on by itself. You can turn it on here at any time.",
-    confirmLabel: "Leave Off",
+    confirmLabel: "Turn Off",
   },
   cancelLabel: "Cancel",
 } as const;
@@ -157,16 +159,22 @@ export interface NativeNvramProfile {
   media_rom?: { family: string } | null;
   native_nvram_device?: string | null;
   native_nvram_disabled?: boolean | null;
+  disposable?: boolean;
+  system_architecture?: string | null;
 }
 
 export type NativeNvramSettingState =
   | { kind: "on" }
   | { kind: "on-next-start" }
+  | { kind: "on-in-coherent" }
   | { kind: "off-retained" }
   | { kind: "off-new" }
   | { kind: "unavailable"; reason: string };
 
-/** The Settings switch's state for one Mac (mirrors vm.rs native_nvram_status). */
+/**
+ * The Settings switch's state for one Mac (mirrors vm.rs native_nvram_status, and
+ * native_nvram_due for a Mac that nobody has decided about).
+ */
 export function nativeNvramSettingState(vm: NativeNvramProfile): NativeNvramSettingState {
   if (vm.native_nvram_device) return vm.native_nvram_disabled ? { kind: "off-retained" } : { kind: "on" };
   if (vm.machine_target !== "newworld") return { kind: "unavailable", reason: "It is available only for Mac OS 9.2.2 Macs." };
@@ -175,12 +183,22 @@ export function nativeNvramSettingState(vm: NativeNvramProfile): NativeNvramSett
   if ((vm.rom_override && vm.rom_override !== "") || vm.media_rom?.family !== "v02.28") {
     return { kind: "unavailable", reason: "It needs the Mac OS 9.2.2 ROM from the installer or disk, not a custom ROM." };
   }
-  return vm.native_nvram_disabled ? { kind: "off-new" } : { kind: "on-next-start" };
+  // No start gives an older Spare Mac a device, so it is off until its user turns it on here.
+  if (vm.native_nvram_disabled || vm.disposable) return { kind: "off-new" };
+  return { kind: vm.system_architecture === "newclassic" ? "on-in-coherent" : "on-next-start" };
 }
 
-/** Whether the Settings select shows On. */
-export function nativeNvramShownOn(state: NativeNvramSettingState): boolean {
-  return state.kind === "on" || state.kind === "on-next-start";
+/** What the select (on or off) and the row in the settings list (words) show. One function for
+ * both, so that the list cannot say Off for a Mac whose page says On. */
+export function nativeNvramShown(state: NativeNvramSettingState): { on: boolean; row: string } {
+  switch (state.kind) {
+    case "on": return { on: true, row: "Remembered" };
+    case "on-next-start": return { on: true, row: "On from next start" };
+    case "on-in-coherent": return { on: true, row: "On in Coherent Memory" };
+    case "off-retained":
+    case "off-new": return { on: false, row: "Off" };
+    case "unavailable": return { on: false, row: "Unavailable" };
+  }
 }
 
 /** Which confirmation a requested change needs, or null when nothing changes. */
@@ -193,7 +211,7 @@ export function nativeNvramConfirmFor(
     if (state.kind === "off-retained") return NATIVE_NVRAM_CONFIRM.onRetained;
     return null;
   }
-  if (state.kind === "on-next-start") return NATIVE_NVRAM_CONFIRM.offBeforeFirst;
+  if (state.kind === "on-next-start" || state.kind === "on-in-coherent") return NATIVE_NVRAM_CONFIRM.offBeforeFirst;
   return state.kind === "on" ? NATIVE_NVRAM_CONFIRM.off : null;
 }
 
@@ -201,6 +219,7 @@ export function nativeNvramHelp(state: NativeNvramSettingState): string {
   switch (state.kind) {
     case "on": return NATIVE_NVRAM_HELP.on;
     case "on-next-start": return NATIVE_NVRAM_HELP.onNextStart;
+    case "on-in-coherent": return NATIVE_NVRAM_HELP.onInCoherent;
     case "off-retained": return NATIVE_NVRAM_HELP.offRetained;
     case "off-new": return NATIVE_NVRAM_HELP.offNew;
     case "unavailable": return `Unavailable. ${state.reason}`;

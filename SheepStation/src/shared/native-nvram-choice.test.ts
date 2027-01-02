@@ -9,7 +9,7 @@ import {
   nativeNvramOffered,
   nativeNvramRequestValue,
   nativeNvramSettingState,
-  nativeNvramShownOn,
+  nativeNvramShown,
   nativeNvramStartNotice,
   nativeNvramUnavailableReason,
   type NativeNvramProfile,
@@ -63,6 +63,9 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
       .toEqual({ kind: "off-retained" });
     expect(nativeNvramSettingState(legacy922)).toEqual({ kind: "on-next-start" });
     expect(nativeNvramSettingState({ ...legacy922, native_nvram_disabled: true })).toEqual({ kind: "off-new" });
+    // The two Macs that no start of their own gives a device (native_nvram_start.rs native_nvram_due).
+    expect(nativeNvramSettingState({ ...legacy922, disposable: true })).toEqual({ kind: "off-new" });
+    expect(nativeNvramSettingState({ ...legacy922, system_architecture: "newclassic" })).toEqual({ kind: "on-in-coherent" });
     expect(nativeNvramSettingState({ ...legacy922, rom_override: "/x.rom" }).kind).toBe("unavailable");
     expect(nativeNvramSettingState({ ...legacy922, media_rom: { family: "v02.27" } }).kind).toBe("unavailable");
     expect(nativeNvramSettingState({ ...legacy922, storage_topology: "legacy-combined-v1" }).kind).toBe("unavailable");
@@ -79,10 +82,15 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
     expect(nativeNvramConfirmFor({ kind: "on" }, "off")).toBe(NATIVE_NVRAM_CONFIRM.off);
     expect(nativeNvramConfirmFor({ kind: "on-next-start" }, "off")).toBe(NATIVE_NVRAM_CONFIRM.offBeforeFirst);
     expect(nativeNvramConfirmFor({ kind: "on-next-start" }, "on")).toBeNull();
+    expect(nativeNvramConfirmFor({ kind: "on-in-coherent" }, "off")).toBe(NATIVE_NVRAM_CONFIRM.offBeforeFirst);
+    expect(nativeNvramConfirmFor({ kind: "on-in-coherent" }, "on")).toBeNull();
     expect(nativeNvramConfirmFor({ kind: "off-new" }, "off")).toBeNull();
     expect(nativeNvramConfirmFor({ kind: "on" }, "on")).toBeNull();
     expect(nativeNvramConfirmFor({ kind: "off-retained" }, "off")).toBeNull();
     expect(nativeNvramConfirmFor({ kind: "unavailable", reason: "x" }, "on")).toBeNull();
+    // The select says On before this question, so the answer turns it off; it does not "leave" it off.
+    expect(NATIVE_NVRAM_CONFIRM.offBeforeFirst.title).toBe(NATIVE_NVRAM_CONFIRM.off.title);
+    expect(NATIVE_NVRAM_CONFIRM.offBeforeFirst.confirmLabel).toBe("Turn Off");
     expect(NATIVE_NVRAM_CONFIRM.off.body).toMatch(/saved PRAM settings are kept/);
     expect(NATIVE_NVRAM_CONFIRM.onNew.body).toMatch(/won't carry over/);
     expect(NATIVE_NVRAM_CONFIRM.onRetained.body).toMatch(/won't carry over/);
@@ -101,7 +109,7 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
       NATIVE_NVRAM_CONFIRM.offBeforeFirst.body,
     ]) {
       expect(text).toContain("forgets these settings at every restart");
-      expect(text).toContain("12:00 AM while the Mac sleeps (it is right again after waking)");
+      expect(text).toContain("the clock can show 12:00 AM while the Mac sleeps (it is right again after waking)");
       expect(text).toContain("SheepStation OS 9.3 cannot be installed");
       expect(text).not.toMatch(/—|NVRAM|device/);
     }
@@ -109,12 +117,11 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
     expect(NATIVE_NVRAM_CONFIRM.off.body).toContain("saved while it was on cannot be opened");
   });
 
-  it("shows a Mac that gets it at its next start as on, and lets its user say no first", () => {
-    expect(nativeNvramShownOn({ kind: "on" })).toBe(true);
-    expect(nativeNvramShownOn({ kind: "on-next-start" })).toBe(true);
-    expect(nativeNvramShownOn({ kind: "off-new" })).toBe(false);
-    expect(nativeNvramShownOn({ kind: "off-retained" })).toBe(false);
-    expect(nativeNvramShownOn({ kind: "unavailable", reason: "x" })).toBe(false);
+  it("shows a Mac that will get it as on, and lets its user say no first", () => {
+    const on = (state: Parameters<typeof nativeNvramShown>[0]) => nativeNvramShown(state).on;
+    expect([on({ kind: "on" }), on({ kind: "on-next-start" }), on({ kind: "on-in-coherent" })]).toEqual([true, true, true]);
+    expect([on({ kind: "off-new" }), on({ kind: "off-retained" }), on({ kind: "unavailable", reason: "x" })])
+      .toEqual([false, false, false]);
   });
 
   it("tells once what a start changed and where to turn it off, or why it could not", () => {
@@ -127,7 +134,12 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
     expect(failed.endsWith("The disk is full.")).toBe(true);
   });
 
+  it("does not promise a suspended Mac that its next start, which resumes it, changes this", () => {
+    expect(NATIVE_NVRAM_HELP.onNextStart).toContain("A suspended Mac first resumes as it was");
+  });
+
   it("explains the current state", () => {
+    expect(nativeNvramHelp({ kind: "on-in-coherent" })).toBe(NATIVE_NVRAM_HELP.onInCoherent);
     expect(nativeNvramHelp({ kind: "on-next-start" })).toBe(NATIVE_NVRAM_HELP.onNextStart);
     expect(nativeNvramHelp({ kind: "on" })).toBe(NATIVE_NVRAM_HELP.on);
     expect(nativeNvramHelp({ kind: "off-retained" })).toBe(NATIVE_NVRAM_HELP.offRetained);
