@@ -68,6 +68,10 @@ extern void HostGamepadState(const int8_t axes[4], const uint8_t triggers[2],
  * for real Talk-R0 polling and no longer raise the HLE INTFLAG_ADB shortcut.
  */
 extern void ADBSetHardwareInputMode(bool enabled);
+/* Says at bring-up that Mac OS polls this machine for input (the bridge above will come).
+ * Keys and buttons then wait for it from power-on, also through a Restart, and never raise
+ * INTFLAG_ADB, which stops such a Mac while its ROM sets up ADB. */
+extern void ADBSetInputPolled(bool polled);
 extern void ADBSetHardwareInputModeAtPosition(bool enabled, int cursor_x, int cursor_y);
 extern void ADBSetHardwareInputGuestPosition(int cursor_x, int cursor_y);
 /* mouse_handler is the guest-negotiated ADB handler ID (Listen R3). 4 selects the
