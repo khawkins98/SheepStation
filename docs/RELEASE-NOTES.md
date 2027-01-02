@@ -28,6 +28,14 @@ The [two-disc setup guide](../SheepStation/README.md#os-93-setup-in-development-
 covers backups, restart and verification after shutdown. The companion installs OS 9.3 Beta 1.
 The downloadable RC5 release below still uses the earlier Library upgrade.
 
+**Older Macs get their own PRAM.** PRAM is the small memory where Mac OS keeps settings such as the
+time zone and startup disk. A Mac OS 9.2.2 Mac that never had **Remember PRAM settings** gets it at
+its next start, and SheepStation tells you once. Its disks are not changed. Mac OS starts from its
+factory PRAM settings, so you may need to set the time zone again once. Macs where you chose **Off**
+stay Off. While it is off, Mac OS forgets these settings at every restart, the clock shows 12:00 AM
+while the Mac sleeps (it is right again after waking), and SheepStation OS 9.3 cannot be installed.
+Suspended Macs and snapshots from before still open.
+
 ## What's new in v1.0.0-rc.5
 
 RC5 is a manual download. In-app update downloads remain disabled for this

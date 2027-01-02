@@ -333,6 +333,19 @@ describe("focused hardware editors", () => {
     }
   });
 
+  it("shows an undecided Mac as On from the next start, and a recorded Off as Off", () => {
+    const undecided: VmProfile = { ...mac, storage_topology: "native-separate-v1", os_target: "macos922",
+      media_rom: { family: "v02.28" } as VmProfile["media_rom"] };
+    const pram = (vm: VmProfile) => renderHardwarePage(vm, false, "pram", context);
+    const due = pram(undecided);
+    expect(due).toContain('<option value="on" selected>');
+    expect(due).toContain("On from the next start");
+    const off = pram({ ...undecided, native_nvram_disabled: true });
+    expect(off).toContain('<option value="off" selected>');
+    expect(off).toContain("the clock shows 12:00 AM while the Mac sleeps");
+    expect(off).not.toContain("On from the next start");
+  });
+
   it("renders the Reset PRAM note and aria-describedby on the PRAM page", () => {
     const withNvram: VmProfile = { ...mac, native_nvram_device: "a".repeat(32) };
     const stopped = renderHardwarePage(withNvram, false, "pram", context);

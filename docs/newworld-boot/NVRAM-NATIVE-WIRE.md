@@ -26,14 +26,19 @@ supervisor relaunch are retired (`#3507`).
 
 ## SiliconSheep: Remember PRAM settings
 
-SiliconSheep calls this "Remember PRAM settings". It is on by default for an eligible
-new Mac: Mac OS 9.2.2, native-separate storage, and the media's own v02.28 ROM (no
+SheepStation calls this "Remember PRAM settings". It is on by default for every eligible
+Mac: Mac OS 9.2.2, native-separate storage, and the media's own v02.28 ROM (no
 override). An ineligible Mac gets no device, and the wizard says why. The manifest holds
-`native_nvram_device` (the bound device id) and `native_nvram_disabled` (the user's Off).
+`native_nvram_device` (the bound device id) and `native_nvram_disabled` (the user's Off, with
+or without a device). Neither field set means that nobody chose: the next cold start binds one.
 
 - **Create / Settings On (no device yet):** `begin_new_device` writes only the typed
   intent, and one manifest save binds it. No Store bytes are written and nothing is
   imported from the legacy PRAM file; the guest authors its defaults.
+- **First cold start of a Mac that nobody chose for** (`vm/native_nvram_start.rs`, called by the
+  supervisor under the start's own lease, after that start has found the v02.28 ROM): the same
+  bind as Settings On. A failure leaves the profile unchanged and the Mac starts on the legacy path.
+  Disposable Macs and New Classic Macs are left alone.
 - **Launch (On):** `admit_launch` requires the bound device's canonical journal. It
   appends `NS_NVRAM_NATIVE_WIRE=1` (quiet), the `--nvram-*` scalars and an inherited lock
   FD. `--nvram-create-transaction` is sent only until the engine's receipt exists.
@@ -42,9 +47,15 @@ override). An ineligible Mac gets no device, and the wizard says why. The manife
 - **Off:** records `native_nvram_disabled`. Launch skips the handoff and uses the legacy
   PRAM file. The namespace is retained untouched (Off must work on a damaged store,
   because Off is the remedy). On again reuses the same device.
-- **Unbound namespace** (a store with no binding): still refuses launch, On and Duplicate.
+- **Restore launch:** the engine requires section 8 of `state.bin` exactly when the wire is on
+  (`native_wire_restore_active_bank`). `snapshot_state.rs` reads the section list with the
+  checks of `vm_snapshot.cpp`; a state without the section launches as Off does. Anything it cannot
+  read with certainty changes nothing, and the engine refuses it itself.
+- **Unbound namespace** (a store with no binding): still refuses launch, On and Duplicate. The
+  exception is a creation that no engine ever opened; it is renamed aside
+  ([rule](NVRAM-PRODUCT-OWNERSHIP.md#identity-and-creation)).
 - **Duplicate:** never copies `nvram-state`. A copy of an On Mac gets a fresh device; a
-  copy of an Off Mac gets none.
+  copy of an Off Mac gets none and is Off too.
 - **Disk-only restore:** allowed for a Mac with a device (on or off). It replaces only the
   disk and leaves `nvram-state` and the NVRAM fields untouched, as on a real Mac (maintainer
   decision, 2026-10-31). The UI says "Restoring the disk doesn't change this Mac's PRAM

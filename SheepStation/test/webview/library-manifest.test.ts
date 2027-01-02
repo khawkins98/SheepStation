@@ -87,13 +87,17 @@ describe("read-only Rust manifest format contract", () => {
         fs.writeFileSync(path.join(root, "vms.json"), JSON.stringify(value));
         expect(() => assertCreated(readManifest, root, expect, path, fs, iso, guest, "on")).toThrow();
         profile.storage_topology = "native-separate-v1";
-        // #2681: On requires a bound device; Off requires none.
+        // #2681: On requires a bound device; Off requires none, and the recorded choice.
         fs.writeFileSync(path.join(root, "vms.json"), JSON.stringify(value));
         expect(() => assertCreated(readManifest, root, expect, path, fs, iso, guest, "off")).toThrow();
         delete profile.native_nvram_device;
         fs.writeFileSync(path.join(root, "vms.json"), JSON.stringify(value));
+        expect(() => assertCreated(readManifest, root, expect, path, fs, iso, guest, "off")).toThrow();
+        profile.native_nvram_disabled = true;
+        fs.writeFileSync(path.join(root, "vms.json"), JSON.stringify(value));
         assertCreated(readManifest, root, expect, path, fs, iso, guest, "off");
         expect(() => assertCreated(readManifest, root, expect, path, fs, iso, guest, "on")).toThrow();
+        delete profile.native_nvram_disabled;
         profile.native_nvram_device = "c".repeat(32);
       }
     } finally {

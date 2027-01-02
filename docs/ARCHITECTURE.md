@@ -971,7 +971,8 @@ exact universal v02.28 ROM:
   mismatch or damaged Store; it never reformats over one.
 
 The emulator switch stays off unless a launcher sets it. Since [#2759](https://github.com/khawkins98/NewSheep/issues/2759), SheepStation's per-Mac
-**Remember PRAM settings** sets it, and it is on by default for eligible new 9.2.2 Macs. It was
+**Remember PRAM settings** sets it: on for every eligible 9.2.2 Mac (an older one gets its device at
+its next cold start) unless the user chose Off. It was
 accepted on universal 9.2.2 x v02.28 x hybrid (guest VM declined), later on Coherent VM-on
 (10/10, [#3422](https://github.com/khawkins98/NewSheep/issues/3422)), and it is regression-tested by
 `make e2e-nvram` and the golden journey.
