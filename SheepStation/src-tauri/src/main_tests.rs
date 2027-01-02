@@ -4645,7 +4645,8 @@ fn launches_follow_the_mac_and_the_session_they_open_child() {
         fs::write(tools.join("rom.json"), serde_json::to_vec(&rom(family)).unwrap()).unwrap();
     };
     disk_has_rom("v02.28");
-    let names = ["existing", "declined", "failing", "other-rom", "suspended"];
+    let names =
+        ["existing", "declined", "failing", "other-rom", "suspended", "named-only", "interrupted"];
     let profiles: Vec<_> = names
         .iter()
         .map(|name| {
@@ -4778,6 +4779,27 @@ fn launches_follow_the_mac_and_the_session_they_open_child() {
     assert!(vm::get_profile("suspended.sheepvm").unwrap().native_nvram_device.is_none());
     snapshots::delete_snapshot(&snapshots_dir, "snap-sleep").unwrap();
     assert!(has_device(&cold("suspended.sheepvm")));
+
+    // Restoring a named snapshot is no cold start either. The start after it is one.
+    let named = save("named-only.sheepvm", "snap-named", &["wire=".to_string()]);
+    assert!(!has_device(&restore("named-only.sheepvm", &named)));
+    assert!(vm::get_profile("named-only.sheepvm").unwrap().native_nvram_device.is_none());
+    assert!(has_device(&cold("named-only.sheepvm")));
+    assert!(!has_device(&restore("named-only.sheepvm", &named)));
+
+    // The app stopped between creating a device and saving it. Every kind of start goes on.
+    let interrupt = || {
+        let id = "interrupted.sheepvm";
+        let lease = vm::lock_storage(id).unwrap();
+        lease
+            .begin_new_device(&vm::vm_dir_for(id), crate::nvram_ownership::CONTEXT_DIGEST)
+            .unwrap();
+    };
+    interrupt();
+    let named = save("interrupted.sheepvm", "snap-named", &["wire=".to_string()]);
+    assert!(!has_device(&restore("interrupted.sheepvm", &named)));
+    interrupt();
+    assert!(has_device(&cold("interrupted.sheepvm")));
 
     // The device cannot be made: the Mac starts as before, and the next start tries again.
     // Only an access list can refuse a new folder alone, without stopping the rest of the start.
