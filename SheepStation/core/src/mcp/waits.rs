@@ -289,9 +289,10 @@ fn watch_frames(
             };
             check()?;
             if size.is_none() {
-                before = verify_bound_after(backend, &before, vm_id, true)?;
-                session.update_snapshot(vm_id, before.clone());
+                let after = verify_bound_after(backend, &before, vm_id, true)?;
                 check()?;
+                before = after;
+                session.update_snapshot(vm_id, before.clone());
                 watched.samples += 1;
                 watched.unreadable += 1;
                 frames = FrameStability::default();

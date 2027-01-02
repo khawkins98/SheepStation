@@ -1279,7 +1279,11 @@ pub fn dispatch_tool_call(
             primary_caps.push(McpCapability::ShareScreen);
         }
     } else if meta.name == "wait_for"
-        && arguments.get("condition").and_then(Value::as_str) == Some("frame_stable")
+        && arguments
+            .get("condition")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            == Some("frame_stable")
     {
         // Keep audit tier/capability consistent when a malformed frame_stable call is refused.
         effective_tier = McpCapabilityTier::HostObservedReadonly;
