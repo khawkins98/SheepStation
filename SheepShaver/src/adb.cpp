@@ -108,8 +108,11 @@ static uint8 key_reg_3[2] = {0x62, 0x05};	// Keyboard ADB register 3
 
 static uint8 m_keyboard_type = 0x05;
 
-// ADB mouse motion lock (for platforms that use separate input thread)
-static B2_mutex *mouse_lock;
+// ADB mouse motion lock (for platforms that use separate input thread).
+// Atomic because the RPC thread runs before ADBInit() makes the lock: until then the input
+// functions below find none and drop what comes. ADBInit() stores it last, so whoever sees
+// the lock also sees everything that bring-up and ADBInit() set before it.
+static std::atomic<B2_mutex *> mouse_lock{nullptr};
 
 // #334: machine-layer ADB input queue. This stays separate from the historical
 // HLE buffers above so hardware mode has exactly one consumer. The input producer
@@ -126,7 +129,7 @@ static bool hw_input_mode = false;
  * up ADB stops the start for good: a key or click about 3 s after the start left the screen
  * black. Not proved: which answer the ROM then waits for. OldWorld, New Classic and
  * NS_M18_ADB_HLE_BRIDGE=0 keep the interrupt: they read the flag, or have no polling to wait
- * for. Set at bring-up, before any input can arrive. */
+ * for. Set at bring-up, which comes before ADBInit(); earlier input is dropped (mouse_lock). */
 static bool adb_input_polled = false;
 static int hw_mouse_dx = 0, hw_mouse_dy = 0;
 static int hw_guest_x = 0, hw_guest_y = 0;
@@ -843,8 +846,6 @@ void ADBInit(void)
     const char *phase = getenv("NS_INPUT_PHASE_RUN");
     ns_phase_enabled = phase && strlen(phase)==32 &&
         strspn(phase, "0123456789abcdef")==32;
-	mouse_lock = B2_create_mutex();
-    ns_phase_live = mouse_lock != NULL;
 	(void)hw_key_trace_enabled();
 	adb_mouse_button_queue_reset(&hw_mouse_button_queue);
 	m_keyboard_type = (uint8)PrefsFindInt32("keyboardtype");
@@ -852,6 +853,9 @@ void ADBInit(void)
 	hle_mouse_r3_seen = false;
 	hle_key_r3_seen = false;
 	hle_input_bridge_ready = false;
+	B2_mutex *const lock = B2_create_mutex();
+	ns_phase_live = lock != NULL;
+	mouse_lock = lock;	// last: from here on other threads may bring input
 }
 
 
@@ -1141,6 +1145,8 @@ static void ns_adb_mm_trace(const char *branch, int x, int y)
 
 void ADBMouseMoved(int x, int y)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
 	if (hw_input_mode) {
 		if (relative_mouse) {
@@ -1192,6 +1198,8 @@ void ADBMouseMoved(int x, int y)
 
 void ADBMouseDown(int button)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
 	if (hw_input_mode || adb_input_polled) {
 		if (button >= 0 && button < 2)
@@ -1216,6 +1224,8 @@ void ADBMouseDown(int button)
 
 void ADBMouseUp(int button)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
 	if (hw_input_mode || adb_input_polled) {
 		if (button >= 0 && button < 2)
@@ -1240,8 +1250,9 @@ void ADBMouseUp(int button)
 
 void ADBSetRelMouseMode(bool relative)
 {
-	if (mouse_lock)
-		B2_lock_mutex(mouse_lock);
+	B2_mutex *const lock = mouse_lock;	// once: ADBInit() may store it meanwhile
+	if (lock)
+		B2_lock_mutex(lock);
 	if (relative_mouse != relative) {
 		/* #1128: this bit has more than one writer with DIFFERENT delivery semantics --
 		 * the SDL grab path applies it on a main-thread queue and only on a grab
@@ -1255,15 +1266,15 @@ void ADBSetRelMouseMode(bool relative)
 		fflush(stderr);
 		relative_mouse = relative;
 		mouse_x = mouse_y = 0;
-		if (mouse_lock) {
+		if (lock) {
 			adb_lat_discard(hw_mouse_dx, hw_mouse_dy, false);
 			hw_mouse_dx = hw_mouse_dy = 0;
 			hw_abs_valid = false;
 			hw_guest_valid = false;
 		}
     }
-	if (mouse_lock)
-		B2_unlock_mutex(mouse_lock);
+	if (lock)
+		B2_unlock_mutex(lock);
 }
 
 
@@ -1457,6 +1468,8 @@ static void hw_key_push_locked(uint8 code)
 
 void ADBKeyDown(int code)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
 	if (hw_input_mode || adb_input_polled) {
 		hw_key_push_locked((uint8)code);
@@ -1483,6 +1496,8 @@ void ADBKeyDown(int code)
 
 void ADBKeyUp(int code)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
 	if (hw_input_mode || adb_input_polled) {
 		hw_key_push_locked((uint8)(code | 0x80));
@@ -1502,8 +1517,8 @@ void ADBKeyUp(int code)
 	TriggerInterrupt();
 }
 
-/* #2502: a Restart or a restored session discards the ring (hw_key_reset_queue); owed key-ups
- * go with it, counted as reset_lost_up/owed_reset, since the queue starts empty there. */
+/* #2502: a Restart, or a restored session that had set up ADB, discards the ring
+ * (hw_key_reset_queue); owed key-ups go with it, counted as reset_lost_up/owed_reset. */
 static void hw_key_drop_owed_on_reset(void)
 {
 	hw_key_reset_discarded_up += hw_owed.count;
@@ -1660,7 +1675,8 @@ void ADBRestoreHardwareInputBridge(uint8 keyboard_addr, uint8 mouse_addr)
 	key_reg_3[0] = (key_reg_3[0] & 0xf0) | keyboard_addr;
 	mouse_reg_3[0] = (mouse_reg_3[0] & 0xf0) | mouse_addr;
 	hle_key_r3_seen = hle_mouse_r3_seen = hle_input_bridge_ready = true;
-	// Keys pressed while the session loaded are not for the Mac that now goes on.
+	// Keys that waited are not for the Mac that now goes on. A session saved before Mac OS
+	// had set up ADB does not come here: its queue is kept, as in any start.
 	adb_mouse_button_queue_reset(&hw_mouse_button_queue);
 	hw_key_reset_queue();
 	hw_key_drop_owed_on_reset();

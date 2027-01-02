@@ -4,7 +4,7 @@
 A key or a click about 3 s after the start raised INTFLAG_ADB. Nothing in a NewWorld Mac reads
 that flag, but the external interrupt it makes arrived while the ROM set up ADB, and the start
 stood still for good (black screen). Such input now waits in the hardware queues, without an
-interrupt, until Mac OS polls.
+interrupt, until Mac OS polls. Input that comes over RPC before ADBInit() is dropped.
 
 This compiles the whole production adb.cpp with small stand-ins for the guest, and runs it with
 the production sync half of nw_adb_bridge_service() and the production bring-up lines. It shows
@@ -76,9 +76,13 @@ extern "C" unsigned long long ns_m18_cursor_sample_index(void) { return 0; }
 extern "C" double ns_m18_uptime_s(void) { return 0; }
 B2_mutex *B2_create_mutex() { auto *m = new B2_mutex; pthread_mutex_init(m, 0); return m; }
 void B2_delete_mutex(B2_mutex *m) { delete m; }
-void B2_lock_mutex(B2_mutex *m) { pthread_mutex_lock(m); }
-void B2_unlock_mutex(B2_mutex *m) { pthread_mutex_unlock(m); }
-int32_t PrefsFindInt32(const char *) { return 5; }
+void B2_lock_mutex(B2_mutex *m) { CHECK(m); pthread_mutex_lock(m); }
+void B2_unlock_mutex(B2_mutex *m) { CHECK(m); pthread_mutex_unlock(m); }
+static bool during_init = false;	// ADBInit() reads a setting: input in the middle of it
+int32_t PrefsFindInt32(const char *) {
+	if (during_init) { ADBKeyDown(9); ADBMouseDown(1); }
+	return 5;
+}
 static uint8 ram[0x10000];
 uint8 ReadMacInt8(uint32 a) { return ram[a & 0xffff]; }
 uint16 ReadMacInt16(uint32 a) { return (uint16)(ReadMacInt8(a) << 8 | ReadMacInt8(a + 1)); }
@@ -142,6 +146,14 @@ typedef std::vector<int> V;
 
 int main(int, char **argv) {
 	const char *what = argv[1];
+	CASE("before") {	// RPC input before and in ADBInit(): there is no lock yet, nothing is taken
+		ADBKeyDown(8); ADBKeyUp(8); ADBMouseDown(0); ADBMouseUp(0); ADBMouseMoved(5, 5);
+		ADBSetRelMouseMode(true); ADBSetRelMouseMode(false);
+		during_init = true; power_on(); during_init = false;
+		CHECK(raised == 0);
+		ADBKeyDown(1); find_devices(); tick();
+		CHECK((poll_keys() == V{1}) && poll_buttons().empty() && raised == 0);
+	}
 	CASE("early") {		// Shift held, a tap, a click: one interrupt is one too many
 		power_on();
 		ADBKeyDown(0x38); ADBKeyDown(0); ADBKeyUp(0);
@@ -248,7 +260,7 @@ int main(int, char **argv) {
 	puts("PASS"); return 0;
 }
 """
-CASES = ("early", "renumber", "reset", "restart", "restore", "motion", "flood", "other", "threads")
+CASES = ("before", "early", "renumber", "reset", "restart", "restore", "motion", "flood", "other", "threads")
 
 
 class EarlyInputTests(unittest.TestCase):
@@ -292,7 +304,18 @@ class EarlyInputTests(unittest.TestCase):
         reset = between(ADB, "void ADBResetForRestart(void)\n{", "\n}")
         ready = "\t\t\thle_input_bridge_ready = true;\n"
         declare = "ADBSetInputPolled(hle_bridge);"
+        guard = "\tif (!mouse_lock)\n\t\treturn;\n\tB2_lock_mutex(mouse_lock);\n"
+        click = "void ADBMouseDown(int button)\n{\n"
+        publish = "\tmouse_lock = lock;\t// last: from here on other threads may bring input\n"
+        create = "\tB2_mutex *const lock = B2_create_mutex();\n"
+        setting = "\tm_keyboard_type = (uint8)PrefsFindInt32("
         mistakes = {
+            "a click before ADBInit() uses the missing lock": (
+                ADB.replace(click + guard, click + "\tB2_lock_mutex(mouse_lock);\n"), BRINGUP,
+                {"before"}),
+            "the lock is there before ADBInit() is done": (
+                ADB.replace(publish, "").replace(create, "").replace(
+                    setting, create + publish + setting), BRINGUP, {"before"}),
             "the fault itself": (ADB, BRINGUP.replace(declare, ""), {"early", "threads"}),
             "only keys wait, a click still interrupts": (
                 ADB.replace(polled + "\n\t\tif (button", "if (hw_input_mode) {\n\t\tif (button"),
