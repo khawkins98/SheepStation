@@ -103,6 +103,34 @@ pub enum Progress {
     Unreadable,
 }
 
+/// Three matching samples leave room for a redraw after a window first appears.
+/// A quiet display alone cannot establish that the command succeeded.
+#[derive(Default)]
+pub(crate) struct FrameStability {
+    last: Option<String>,
+    streak: u32,
+}
+
+impl FrameStability {
+    /// The caller checks that the capture is fresh and from the same display.
+    /// A known starting image (for example a blank window) never counts.
+    pub(crate) fn look(&mut self, signature: String, since: Option<&str>) -> Progress {
+        if since == Some(&signature) {
+            *self = Self::default();
+            return Progress::NotMet;
+        }
+        if self.last.as_ref() != Some(&signature) {
+            let first = self.last.is_none();
+            self.last = Some(signature);
+            self.streak = 1;
+            // A change ends a single check, but starts a new streak on a timed wait.
+            return if first { Progress::Confirming } else { Progress::NotMet };
+        }
+        self.streak += 1;
+        if self.streak >= 3 { Progress::Met } else { Progress::Confirming }
+    }
+}
+
 pub struct Wait {
     condition: Condition,
     fresh: Fresh,
@@ -282,6 +310,25 @@ mod tests {
 
     fn item(snapshot: &mut Value, index: usize) -> &mut Value {
         &mut snapshot["windows"][0]["items"][index - 1]
+    }
+
+    #[test]
+    fn stable_frames_must_be_consecutive_and_different_from_the_starting_image() {
+        use Progress::{Confirming, Met, NotMet};
+        let mut frames = FrameStability::default();
+        let mut look = |s: &str| frames.look(s.to_string(), Some("blank"));
+        for _ in 0..4 {
+            assert_eq!(look("blank"), NotMet);
+        }
+        assert_eq!(look("title"), Confirming);
+        assert_eq!(look("title"), Confirming);
+        assert_eq!(look("blank"), NotMet);
+        assert_eq!(look("title"), Confirming);
+        assert_eq!(look("partial"), NotMet);
+        assert_eq!(look("partial"), Confirming);
+        assert_eq!(look("drawn"), NotMet);
+        assert_eq!(look("drawn"), Confirming);
+        assert_eq!(look("drawn"), Met);
     }
 
     #[test]

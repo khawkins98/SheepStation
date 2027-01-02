@@ -1,6 +1,6 @@
 //! Persistent JSONL audit log for MCP tool calls and refusals (#160 D1 §8).
 
-use crate::driver::observe::Condition;
+use super::waits;
 use crate::mcp::redact::scrub_host_paths_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -304,7 +304,7 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         ];
         // A name can also end up in the wrong argument.
         let well_formed = |key: &str, v: &Value| match key {
-            "condition" => v.as_str().is_some_and(|c| Condition::NAMES.contains(&c)),
+            "condition" => v.as_str().is_some_and(|c| waits::condition_names().any(|name| name == c)),
             "timeout_ms" | "offset" | "limit" => v.is_u64(),
             "fork" => matches!(v.as_str(), Some("data" | "resource")),
             "encoding" => v == "base64",
@@ -325,6 +325,21 @@ pub fn summarize_tool_args(known_tool: Option<&str>, args: &Value) -> String {
         return summarize_args(&Value::Object(kept.collect()));
     }
     if !matches!(known_tool, None | Some("type_text" | "input_key")) {
+        let mut filtered: Option<serde_json::Map<String, Value>> = None;
+        for (k, v) in map {
+            if !k.eq_ignore_ascii_case("then") {
+                continue;
+            }
+            let valid = k == "then"
+                && v.as_str()
+                    .is_some_and(|s| matches!(s, "none" | "front_state" | "screenshot"));
+            if !valid {
+                filtered.get_or_insert_with(|| map.clone()).remove(k);
+            }
+        }
+        if let Some(filtered) = filtered {
+            return summarize_args(&Value::Object(filtered));
+        }
         return summarize_args(args);
     }
     let mut kept = serde_json::Map::new();
@@ -828,5 +843,38 @@ mod tests {
         let query = AuditQuery { vm_id: Some(id.into()), ..Default::default() };
         assert_eq!(sink.query(&query).unwrap().len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summarize_tool_args_filters_invalid_then_uniformly() {
+        for tool in ["input_pointer", "agent_open"] {
+            let valid = summarize_tool_args(
+                Some(tool),
+                &serde_json::json!({ "vm_id": "mac-1", "then": "front_state" }),
+            );
+            assert!(valid.contains(r#""then":"front_state""#), "{tool}: {valid}");
+
+            for bad in [
+                serde_json::json!("secret-payload"),
+                serde_json::json!(123),
+                serde_json::json!(["front_state"]),
+            ] {
+                let summary = summarize_tool_args(
+                    Some(tool),
+                    &serde_json::json!({ "vm_id": "mac-1", "then": bad }),
+                );
+                assert!(summary.contains(r#""vm_id":"mac-1""#), "{tool}: {summary}");
+                assert!(!summary.contains("then"), "{tool}: {summary}");
+                assert!(!summary.contains("secret-payload"), "{tool}: {summary}");
+            }
+
+            let upper = summarize_tool_args(
+                Some(tool),
+                &serde_json::json!({ "vm_id": "mac-1", "THEN": "secret-payload", "Then": "front_state" }),
+            );
+            assert!(upper.contains(r#""vm_id":"mac-1""#), "{tool}: {upper}");
+            assert!(!upper.to_ascii_lowercase().contains("then"), "{tool}: {upper}");
+            assert!(!upper.contains("secret-payload"), "{tool}: {upper}");
+        }
     }
 }

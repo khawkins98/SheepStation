@@ -117,6 +117,9 @@ mod tests {
         ignore_cancels: u32,
         /// Runs once, during the session read that precedes an action.
         on_session_read: Option<Arc<dyn Fn() + Send + Sync>>,
+        /// Runs once, during a session read taken after at least `n` key events.
+        on_session_read_after_keys: Option<(usize, Arc<dyn Fn() + Send + Sync>)>,
+        session_read_calls: u32,
         snapshot_calls: u32,
         control: Option<Arc<ControlCoordinator>>,
         ui: FakeUi,
@@ -361,6 +364,8 @@ mod tests {
                     on_capture: None,
                     ignore_cancels: 0,
                     on_session_read: None,
+                    on_session_read_after_keys: None,
+                    session_read_calls: 0,
                     snapshot_calls: 0,
                     control: None,
                     ui: FakeUi::default(),
@@ -436,6 +441,8 @@ mod tests {
                     on_capture: None,
                     ignore_cancels: 0,
                     on_session_read: None,
+                    on_session_read_after_keys: None,
+                    session_read_calls: 0,
                     snapshot_calls: 0,
                     control: None,
                     ui: FakeUi::default(),
@@ -466,9 +473,28 @@ mod tests {
         }
 
         fn read_session_snapshot(&self, vm_id: &str) -> Result<(SessionSnapshot, bool), ToolError> {
-            let callback =
-                self.vms.lock().unwrap().get_mut(vm_id).and_then(|vm| vm.on_session_read.take());
+            let (callback, after_keys_callback) = {
+                let mut guard = self.vms.lock().unwrap();
+                let vm = guard.get_mut(vm_id);
+                let mut cb = None;
+                let mut after_keys = None;
+                if let Some(vm) = vm {
+                    vm.session_read_calls += 1;
+                    cb = vm.on_session_read.take();
+                    if vm
+                        .on_session_read_after_keys
+                        .as_ref()
+                        .is_some_and(|(min_keys, _)| vm.key_call_count >= *min_keys)
+                    {
+                        after_keys = vm.on_session_read_after_keys.take().map(|(_, f)| f);
+                    }
+                }
+                (cb, after_keys)
+            };
             if let Some(callback) = callback {
+                callback();
+            }
+            if let Some(callback) = after_keys_callback {
                 callback();
             }
             self.strike(vm_id, Event::SessionRead);
@@ -1436,9 +1462,187 @@ mod tests {
         assert!(log.contains("window_absent") && log.contains("observe_ui"), "{log}");
     }
 
+    fn frame_observer() -> ControlOnly {
+        let mac = ControlOnly::new(|vm| {
+            vm.session.canvas_size = (160, 120);
+            vm.guest_screen_size = Some((80, 60));
+        });
+        mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
+        mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+        mac.decide(McpCapability::ShareScreen, ConsentDecision::AllowSession);
+        mac
+    }
+
+    #[test]
+    fn frame_stable_counts_fresh_captures_after_the_last_redraw() {
+        // Like About This Computer opening, the first capture precedes painting.
+        for (timeout, met, samples) in [(0, false, 2), (5000, true, 4)] {
+            let mut mac = frame_observer();
+            {
+                let mut vms = mac.backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                vm.pressed_buttons.push((0, true));
+                vm.menu_draws_after = 1;
+            }
+            let reply = mac.call("wait_for", &json!({
+                "condition": "frame_stable", "timeout_ms": timeout
+            }));
+            assert_eq!(waited(&reply), json!([met, samples, 0]), "{reply}");
+            assert_eq!(mac.vm(|vm| vm.session.sequence), samples);
+        }
+    }
+
+    #[test]
+    fn frame_stable_uses_the_same_guest_rectangle_and_signature_as_capture_frame() {
+        let mut mac = frame_observer();
+        let mut args = json!({ "x": 4, "y": 3, "width": 8, "height": 6 });
+        let capture = mac.call("capture_frame", &args);
+        let sig = capture["result"]["structuredContent"]["signature"].as_str().unwrap();
+        args["condition"] = json!("frame_stable");
+        args["timeout_ms"] = json!(0);
+        args["since"] = json!(sig);
+        // On this double-size canvas (5,5) is outside the guest rectangle, (18,14) inside.
+        for (dot, want) in [((5, 5), json!([false, 1, 0])), ((18, 14), json!([true, 3, 0]))] {
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().capture_dot = Some(dot);
+            let reply = mac.call("wait_for", &args);
+            assert_eq!(waited(&reply), want, "{reply}");
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["tier"], "host-observed");
+            assert_eq!(sc["condition"], "frame_stable");
+            assert_eq!(reply["result"]["content"].as_array().unwrap().len(), 1);
+            assert_eq!(reply["result"]["content"][0]["type"], "text");
+            for private in [sig, "signature", "image/png", "Secret Merger"] {
+                assert!(!reply.to_string().contains(private), "{reply}");
+            }
+        }
+        let records = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+        let waits: Vec<_> = records.iter().filter(|r| r.tool == "wait_for").collect();
+        assert_eq!(waits.len(), 2);
+        for r in waits {
+            assert_eq!(r.capability.as_deref(), Some("observe_ui+share_screen"));
+            assert_eq!(r.tier, "host-observed");
+            assert!(r.args_summary.contains("frame_stable") && !r.args_summary.contains(sig), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn frame_stable_requires_both_grants_throughout_and_refuses_a_resize() {
+        let args = json!({ "condition": "frame_stable", "timeout_ms": 0 });
+        use McpCapability::{ObserveUi, ShareScreen};
+        for (allowed, denied) in [(ObserveUi, ShareScreen), (ShareScreen, ObserveUi)] {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(allowed, ConsentDecision::AllowSession);
+            mac.decide(denied, ConsentDecision::DenySession);
+            let reply = mac.call("wait_for", &args);
+            assert_eq!(reply["error"]["data"]["reason"], "consent-denied", "{reply}");
+            assert_eq!(mac.vm(|vm| vm.session.sequence), 0);
+
+            let mut mac = frame_observer();
+            let (rt, client) = (Arc::downgrade(&mac.rt), mac.client_id.clone());
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_capture =
+                Some(Arc::new(move || {
+                    rt.upgrade().unwrap().revoke_client_grant(&client, "mac-1", denied).unwrap();
+                }));
+            let reply = mac.call("wait_for", &args);
+            assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{reply}");
+            assert_eq!(mac.vm(|vm| vm.session.sequence), 1);
+        }
+
+        let mut mac = frame_observer();
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().simulate_mid_capture_resize = true;
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(reply["error"]["code"], MCP_ERR_STALE_SESSION, "{reply}");
+        assert_eq!(mac.vm(|vm| vm.session.sequence), 1);
+    }
+
+    #[test]
+    fn frame_stable_restarts_a_crop_after_an_unreadable_screen_size() {
+        let mut mac = frame_observer();
+        let backend = Arc::downgrade(&mac.backend);
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_capture =
+            Some(Arc::new(move || {
+                let backend = backend.upgrade().unwrap();
+                let mut vms = backend.vms.lock().unwrap();
+                vms.get_mut("mac-1").unwrap().snapshot_failures = (1, "snapshot-busy");
+            }));
+        let mut args = json!({
+            "condition": "frame_stable", "timeout_ms": 5000,
+            "x": 4, "y": 3, "width": 8, "height": 6
+        });
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(waited(&reply), json!([true, 5, 1]), "{reply}");
+        assert_eq!(mac.vm(|vm| vm.session.sequence), 4);
+
+        args["timeout_ms"] = json!(0);
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().guest_screen_size = None;
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(waited(&reply), json!([false, 1, 1]), "{reply}");
+        assert_eq!(mac.vm(|vm| vm.session.sequence), 4, "no guessed crop");
+    }
+
+    #[test]
+    fn frame_stable_uses_the_screen_sharing_lease_even_without_input() {
+        let args = json!({ "condition": "frame_stable", "timeout_ms": 0 });
+        let mut mac = frame_observer();
+        mac.rt.control.acquire_for_tool("mac-1", "other", "Other", false).unwrap();
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(reply["error"]["data"]["reason"], "control-busy", "{reply}");
+        assert_eq!(mac.vm(|vm| vm.session.sequence), 0);
+
+        let mut mac = frame_observer();
+        mac.rt.on_user_input("mac-1", None);
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(waited(&reply), json!([true, 3, 0]), "{reply}");
+        let status = mac.rt.control.status_for_vm("mac-1").unwrap();
+        assert!(status.active && status.client_id == mac.client_id);
+
+        let mut mac = frame_observer();
+        let ended = mac.user_does(|rt, client, _| {
+            rt.revoke_client_grant(client, "mac-1", McpCapability::ControlInput).unwrap();
+        });
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_capture = Some(Arc::new(ended));
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(reply["error"]["data"]["reason"], "control-stopped", "{reply}");
+        assert_eq!(mac.vm(|vm| vm.session.sequence), 1);
+    }
+
+    #[test]
+    fn frame_stable_rejects_replayed_frames_and_stops_at_pause_or_timeout() {
+        let args = json!({ "condition": "frame_stable", "timeout_ms": 0 });
+        let mut mac = frame_observer();
+        let backend = Arc::downgrade(&mac.backend);
+        {
+            let mut vms = mac.backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.session.sequence = 1;
+            vm.on_capture = Some(Arc::new(move || {
+                // Simulate the backend returning sequence 1 again.
+                backend.upgrade().unwrap().vms.lock().unwrap().get_mut("mac-1").unwrap()
+                    .session.sequence = 0;
+            }));
+        }
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(reply["error"]["code"], MCP_ERR_STALE_SESSION, "{reply}");
+
+        let mut mac = frame_observer();
+        let rt = Arc::downgrade(&mac.rt);
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_capture =
+            Some(Arc::new(move || rt.upgrade().unwrap().pause_vm_control("mac-1")));
+        let reply = mac.call("wait_for", &args);
+        assert_eq!(reply["error"]["data"]["reason"], "paused-by-user", "{reply}");
+        assert_eq!(mac.vm(|vm| vm.session.sequence), 1);
+
+        let mut mac = frame_observer();
+        let reply = mac.call("wait_for", &json!({
+            "condition": "frame_stable", "timeout_ms": 200
+        }));
+        assert_eq!(waited(&reply), json!([false, 1, 0]), "{reply}");
+    }
+
     #[test]
     fn wait_for_refuses_arguments_it_cannot_honour() {
         let mut mac = observer();
+        mac.decide(McpCapability::ShareScreen, ConsentDecision::AllowSession);
         for args in [
             json!({ "condition": "Secret", "window_title": "x" }),
             json!({ "window_title": "x" }),
@@ -1449,11 +1653,17 @@ mod tests {
             wait_args("window_present", "x", 30_001),
             json!({ "condition": "window_present", "window_title": "x", "timeout_ms": "Secret" }),
             json!({ "condition": "window_present", "window_title": "x", "timeout_ms": -1 }),
+            json!({ "condition": "frame_stable", "window_title": "Secret" }),
+            json!({ "condition": "frame_stable", "since": "bad" }),
+            json!({ "condition": "frame_stable", "x": 0, "y": 0, "width": 20 }),
+            json!({ "condition": "frame_stable", "x": 0, "y": 0, "width": "4", "height": 2 }),
+            json!({ "condition": "window_present", "window_title": "x", "since": "a".repeat(64) }),
+            json!({ "condition": "window_present", "window_title": "x", "x": 0 }),
         ] {
             let reply = mac.call("wait_for", &args);
             assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{args}: {reply}");
         }
-        assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 0);
+        assert_eq!(mac.vm(|vm| (vm.ui_snapshot_calls, vm.session.sequence)), (0, 0));
         let log = std::fs::read_to_string(mac.dir.join("audit.jsonl")).unwrap();
         assert!(!log.contains("Secret"), "{log}");
     }
@@ -1636,6 +1846,7 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             // These validate their call before asking for consent.
             let args = match name {
+                "wait_for" => wait_args("window_present", "Example", 0),
                 "agent_read" | "agent_get_script_dictionary" => json!({ "path": "HD:" }),
                 "agent_run_script" => json!({ "script": "1 + 1" }),
                 _ => json!({}),
@@ -3682,6 +3893,7 @@ mod tests {
             mac.rt.clients.revoke_client_grant(&mac.client_id, "mac-1", McpCapability::ControlInput).unwrap();
             mac.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let args = match name {
+                "wait_for" => wait_args("window_present", "Example", 0),
                 "agent_read" | "agent_get_script_dictionary" => json!({ "path": "HD:" }),
                 "agent_run_script" => json!({ "script": "1 + 1" }),
                 _ => json!({}),
@@ -4153,6 +4365,7 @@ mod tests {
         assert_eq!(cap1["result"]["structuredContent"]["generation"], 1);
 
         // 2. A region capture at generation 1 -> 1 succeeds cleanly.
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().guest_screen_size = Some((800, 600));
         let reg1 = rpc_exchange(
             &mut stream,
             &json!({
@@ -4275,6 +4488,16 @@ mod tests {
 
         let mut stream = connect_and_authenticate(&dir, &token).unwrap();
 
+        // Arm mac-1 before checking consent denial so pre-consent agent-unarmed does not shadow it.
+        backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .summary
+            .guest_agent_armed = true;
+
         // 2. Consent gating refuses AgentVerbs when denied.
         let denied = rpc_exchange(
             &mut stream,
@@ -4319,6 +4542,14 @@ mod tests {
         assert_eq!(mac_off["error"]["code"], MCP_ERR_DISABLED);
 
         // 4. Unarmed at launch (guest_agent_armed == false) refuses with outcome=refused.
+        backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .summary
+            .guest_agent_armed = false;
         let unarmed = rpc_exchange(
             &mut stream,
             &json!({
@@ -4691,6 +4922,8 @@ mod tests {
         backend.vms.lock().unwrap().get_mut("mac-1").unwrap().guest_screen_size = None;
         let blind = meta(&call(&whole, json!({ "max_width": 100 })));
         assert!(blind.get("guest_rect").is_none() && blind["image_width"] == 100, "{blind}");
+        let cropped = call(&region, json!({}));
+        assert!(cropped["error"].is_object() && !cropped.to_string().contains("signature"), "{cropped}");
 
         // A call that is not allowed says nothing about the pixels, even with the right signature.
         let since = json!({ "since": blind["signature"] });
@@ -7282,6 +7515,247 @@ mod tests {
             assert_eq!(reply["error"]["data"]["reason"], "rpc-error", "{reply}");
             assert_eq!(reply["error"]["data"]["chars_sent"], 1, "{reply}");
             assert_eq!(reply["error"]["data"]["total_chars"], 3, "{reply}");
+        }
+    }
+
+    #[test]
+    fn follow_up_front_state_retries_transient_errors_and_fails_fast_when_disabled() {
+        // Use type_text because it takes 0 UI snapshots of its own, so ui_snapshot_calls counts
+        // only capture_follow_up attempts.
+        // Transient snapshot-busy retries once and succeeds.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.snapshot_failures = (1, "snapshot-busy");
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], true, "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 2, "expected 1 retry after snapshot-busy");
+        }
+
+        // Transient non-QUALIFIED foreground frame retries once and succeeds.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.background_snapshots = 1;
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], true, "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 2, "expected 1 retry after unqualified frame");
+        }
+
+        // Permanent foreground_disabled fails fast on the first attempt without retrying.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.foreground_disabled = true;
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["kind"], "front_state", "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "foreground-unqualified", "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 1);
+        }
+    }
+
+    #[test]
+    fn type_text_post_loop_revocation_preserves_chars_sent_and_total_chars() {
+        let mut mac = ControlOnly::new(|_| {});
+        let rt = mac.rt.clone();
+        let cid = mac.client_id.clone();
+        mac.backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .on_session_read_after_keys = Some((
+            2,
+            Arc::new(move || {
+                let _ = rt
+                    .clients
+                    .revoke_client_grant(&cid, "mac-1", McpCapability::ControlInput);
+            }),
+        ));
+        let reply = mac.call("type_text", &json!({ "text": "a" }));
+        assert_eq!(reply["error"]["code"], MCP_ERR_CONSENT, "{reply}");
+        assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{reply}");
+        assert_eq!(reply["error"]["data"]["chars_sent"], 1, "{reply}");
+        assert_eq!(reply["error"]["data"]["total_chars"], 1, "{reply}");
+    }
+
+    #[test]
+    fn agent_verbs_refuse_unarmed_before_asking_for_consent() {
+        for (tool, args) in [
+            ("agent_open", json!({ "kind": "app", "name": "SimpleText", "then": "screenshot" })),
+            ("agent_quit", json!({ "name": "SimpleText", "then": "screenshot" })),
+            ("agent_activate", json!({ "name": "SimpleText", "then": "screenshot" })),
+            ("agent_list_finder_windows", json!({})),
+        ] {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.summary.guest_agent_armed = false;
+            });
+            mac.decide(McpCapability::AgentVerbs, ConsentDecision::DenySession);
+            mac.decide(McpCapability::ShareScreen, ConsentDecision::DenySession);
+            let reply = mac.call(tool, &args);
+            assert_eq!(reply["error"]["code"], MCP_ERR_AGENT, "{tool}: {reply}");
+            assert_eq!(reply["error"]["data"]["reason"], "refused", "{tool}: {reply}");
+            assert!(
+                reply["error"]["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("agent-unarmed"),
+                "{tool}: {reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn follow_up_front_state_stops_on_pause_revocation_and_missing_ownership() {
+        // Manual Pause during an unqualified foreground snapshot stops retries immediately with
+        // paused-by-user without making a second ui_snapshot call.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.background_snapshots = 2;
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let rt = Arc::downgrade(&mac.rt);
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.on_snapshot =
+                Some(Arc::new(move |_, _, _| {
+                    rt.upgrade().unwrap().pause_vm_control("mac-1");
+                    Ok(())
+                }));
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "paused-by-user", "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 1);
+        }
+
+        // Revoking ObserveUi while ui_snapshot returns a disabled/unqualified frame returns
+        // consent-revoked without leaking uiOwnership status or reason.
+        {
+            let mut mac = ControlOnly::new(|vm| {
+                vm.foreground_disabled = true;
+            });
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            let (rt, cid) = (Arc::downgrade(&mac.rt), mac.client_id.clone());
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.on_snapshot =
+                Some(Arc::new(move |_, _, _| {
+                    rt.upgrade().unwrap().revoke_client_grant(&cid, "mac-1", McpCapability::ObserveUi).unwrap();
+                    Ok(())
+                }));
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "consent-revoked", "{reply}");
+            assert!(!sc["follow_up"].to_string().contains("disabled"), "{reply}");
+            assert!(!sc["follow_up"].to_string().contains("UNAVAILABLE"), "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 1);
+        }
+
+        // Missing uiOwnership fails fast on 1 attempt with foreground-unqualified.
+        {
+            let mut mac = ControlOnly::new(|_| {});
+            mac.decide(McpCapability::ObserveUi, ConsentDecision::AllowSession);
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.on_snapshot =
+                Some(Arc::new(|_, _, out| {
+                    out.as_object_mut().unwrap().remove("uiOwnership");
+                    Ok(())
+                }));
+            let reply = mac.call("type_text", &json!({ "text": "a", "then": "front_state" }));
+            let sc = &reply["result"]["structuredContent"];
+            assert_eq!(sc["ok"], true, "{reply}");
+            assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+            assert_eq!(sc["follow_up"]["reason"], "foreground-unqualified", "{reply}");
+            assert_eq!(mac.vm(|vm| vm.ui_snapshot_calls), 1);
+        }
+    }
+
+    #[test]
+    fn follow_up_screenshot_refuses_when_control_input_revoke_releases_lease() {
+        let mut mac = verifier();
+        mac.decide(McpCapability::ShareScreen, ConsentDecision::AllowSession);
+        let (rt, cid) = (Arc::downgrade(&mac.rt), mac.client_id.clone());
+        mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ui.on_snapshot =
+            Some(Arc::new(move |_, released, _| {
+                if released {
+                    rt.upgrade()
+                        .unwrap()
+                        .revoke_client_grant(&cid, "mac-1", McpCapability::ControlInput)
+                        .unwrap();
+                }
+                Ok(())
+            }));
+        let reply = mac.call(
+            "click_control",
+            &json!({ "title": "Save", "verify": true, "then": "screenshot" }),
+        );
+        let sc = &reply["result"]["structuredContent"];
+        assert_eq!(sc["ok"], true, "{reply}");
+        assert_eq!(sc["gesture"], "sent", "{reply}");
+        assert_eq!(sc["follow_up"]["kind"], "screenshot", "{reply}");
+        assert_eq!(sc["follow_up"]["ok"], false, "{reply}");
+        assert_eq!(sc["follow_up"]["reason"], "control-stopped", "{reply}");
+    }
+
+    #[test]
+    fn malformed_frame_stable_wait_audits_host_observed_and_both_capabilities() {
+        let mut mac = frame_observer();
+        let reply = mac.call("wait_for", &json!({ "condition": "frame_stable", "x": 10 }));
+        assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
+        let entries = mac.rt.audit.query(&AuditQuery::default()).unwrap();
+        let last = entries.last().expect("audit entry recorded");
+        assert_eq!(last.tool, "wait_for");
+        assert_eq!(last.tier, McpCapabilityTier::HostObservedReadonly.as_str());
+        assert_eq!(last.capability.as_deref(), Some("observe_ui+share_screen"));
+    }
+
+    #[test]
+    fn frame_stable_checks_authority_before_session_read_and_rejects_bad_crop_or_gen_zero() {
+        // Revoke during the first capture; check() must refuse before any extra
+        // read_session_snapshot RPC.
+        {
+            let mut mac = frame_observer();
+            let (rt, cid) = (Arc::downgrade(&mac.rt), mac.client_id.clone());
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_capture =
+                Some(Arc::new(move || {
+                    rt.upgrade()
+                        .unwrap()
+                        .revoke_client_grant(&cid, "mac-1", McpCapability::ShareScreen)
+                        .unwrap();
+                }));
+            let reply = mac.call("wait_for", &json!({ "condition": "frame_stable", "timeout_ms": 0 }));
+            assert_eq!(reply["error"]["data"]["reason"], "consent-revoked", "{reply}");
+            assert_eq!(mac.vm(|vm| vm.session_read_calls), 1);
+        }
+
+        // Out-of-bounds crop fails with invalid-params.
+        {
+            let mut mac = frame_observer();
+            let reply = mac.call(
+                "wait_for",
+                &json!({ "condition": "frame_stable", "x": 75, "y": 0, "width": 10, "height": 10, "timeout_ms": 0 }),
+            );
+            assert_eq!(reply["error"]["data"]["reason"], "invalid-params", "{reply}");
+        }
+
+        // generation == 0 fails closed with stale-session.
+        {
+            let mut mac = frame_observer();
+            mac.backend.vms.lock().unwrap().get_mut("mac-1").unwrap().next_capture_generation = 0;
+            let reply = mac.call("wait_for", &json!({ "condition": "frame_stable", "timeout_ms": 0 }));
+            assert_eq!(reply["error"]["code"], MCP_ERR_STALE_SESSION, "{reply}");
         }
     }
 }
