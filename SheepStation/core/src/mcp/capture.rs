@@ -19,19 +19,26 @@ impl CaptureOptions {
             None => None,
             Some(_) => Some(require_i32_range(arguments, "max_width", 1, MAX_COORDINATE)?),
         };
-        let since = match arguments.get("since") {
-            None => None,
-            Some(Value::String(s)) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Some(s.to_ascii_lowercase())
-            }
-            Some(_) => {
-                return Err(ToolError::invalid_params(
-                    "Parameter 'since' must be a 'signature' from an earlier capture",
-                ))
-            }
-        };
-        Ok(Self { max_width, since })
+        Ok(Self { max_width, since: parse_since(arguments)? })
     }
+}
+
+pub(super) fn parse_since(arguments: &Value) -> Result<Option<String>, ToolError> {
+    match arguments.get("since") {
+        None => Ok(None),
+        Some(Value::String(s)) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(Some(s.to_ascii_lowercase()))
+        }
+        Some(_) => Err(ToolError::invalid_params(
+            "Parameter 'since' must be a 'signature' from an earlier capture",
+        )),
+    }
+}
+
+/// Compare the same pixels as `capture_frame`, without encoding or sharing an image.
+pub(super) fn frame_signature(frame: &CapturedFrame, crop: [i32; 4]) -> Result<String, ToolError> {
+    let rgba = decode_png_region(&frame.png_bytes, crop).map_err(ToolError::internal)?;
+    Ok(signature(&rgba, [frame.width, frame.height], crop))
 }
 
 /// Build the reply for `crop` of `frame`. Call this only once the capture has passed its session

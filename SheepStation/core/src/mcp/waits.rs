@@ -1,15 +1,17 @@
-//! Repeated looks at the front application: `wait_for`, and `verify` after a gesture. What a snapshot means is decided in
-//! `driver::observe`.
+//! Sample the front application or screen for `wait_for`, or check `verify` after a gesture.
+//! `driver::observe` decides what each sample means.
 
 use super::auth::AuthenticatedClient;
+use super::capture::{frame_signature, parse_since};
 use super::consent::{McpCapability, McpCapabilityTier};
-use super::gestures::SessionSnapshot;
+use super::gestures::{map_region_to_canvas, SessionSnapshot};
 use super::tools::{
     check_authority, check_bound_before, check_connection, check_not_paused, optional_name,
-    required_name, text_tool_result, verify_bound_after, ClientSessionState, ToolError,
-    ToolServices, MCP_ERR_INTERNAL, TEMPORARY_SNAPSHOT_REASONS,
+    parse_region, required_name, text_tool_result, verify_bound_after, ClientSessionState, ToolError,
+    ToolServices, MCP_ERR_CONTROL_BUSY, MCP_ERR_INTERNAL, TEMPORARY_SNAPSHOT_REASONS,
 };
-use crate::driver::observe::{Condition, Effect, Fresh, Judgement, Progress, Wait};
+use crate::driver::lookup::screen_size;
+use crate::driver::observe::{Condition, Effect, FrameStability, Fresh, Judgement, Progress, Wait};
 use serde_json::{json, Value};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,11 +94,64 @@ fn watch(
     }
 }
 
-fn parse_condition(arguments: &Value) -> Result<(Condition, &str), ToolError> {
+const FRAME_STABLE: &str = "frame_stable";
+
+pub(super) fn condition_names() -> impl Iterator<Item = &'static str> {
+    Condition::NAMES.into_iter().chain([FRAME_STABLE])
+}
+
+enum Target {
+    Ui(Condition),
+    Frame { region: Option<[i32; 4]>, since: Option<String> },
+}
+
+/// Parse once, before consent. The condition that requests screen access must
+/// be the very same one that selects the frame sampler.
+pub(super) struct Request<'a> {
+    name: &'a str,
+    timeout: Duration,
+    target: Target,
+}
+
+pub(super) fn parse(arguments: &Value) -> Result<Request<'_>, ToolError> {
     let name = required_name(arguments, "condition")?;
+    let timeout_ms = match &arguments["timeout_ms"] {
+        Value::Null => DEFAULT_WAIT_MS,
+        v => v.as_u64().filter(|ms| *ms <= MAX_WAIT_MS).ok_or_else(|| {
+            ToolError::invalid_params(format!(
+                "Parameter 'timeout_ms' must be an integer between 0 and {MAX_WAIT_MS}"
+            ))
+        })?,
+    };
+    let (target, used): (_, &[&str]) = if name == FRAME_STABLE {
+        let target = Target::Frame { region: parse_region(arguments)?, since: parse_since(arguments)? };
+        (target, &["x", "y", "width", "height", "since"])
+    } else {
+        let (condition, used) = parse_ui_condition(name, arguments)?;
+        (Target::Ui(condition), used)
+    };
+    // Keep ignoring extensions to the original UI calls. For a screen wait,
+    // a misspelt rectangle must never silently select the whole display.
+    if let Some(fields) = arguments.as_object() {
+        for (key, value) in fields {
+            let key = key.as_str();
+            let known = matches!(key, "window_title" | "menu_title" | "item_title"
+                | "submenu_item_title" | "title" | "x" | "y" | "width" | "height" | "since");
+            if (name == FRAME_STABLE || known)
+                && !matches!(key, "vm_id" | "condition" | "timeout_ms")
+                && !used.contains(&key) && !value.is_null()
+            {
+                return Err(ToolError::invalid_params(format!("'{name}' does not take '{key}'")));
+            }
+        }
+    }
+    Ok(Request { name, timeout: Duration::from_millis(timeout_ms), target })
+}
+
+fn parse_ui_condition(name: &str, arguments: &Value) -> Result<(Condition, &'static [&'static str]), ToolError> {
     let owned = |key| required_name(arguments, key).map(str::to_string);
     let maybe = |key| optional_name(arguments, key).map(|v| v.map(str::to_string));
-    let (condition, used): (_, &[&str]) = match name {
+    Ok(match name {
         "window_present" => {
             (Condition::WindowPresent { title: owned("window_title")? }, &["window_title"])
         }
@@ -120,58 +175,177 @@ fn parse_condition(arguments: &Value) -> Result<(Condition, &str), ToolError> {
         ),
         _ => {
             return Err(ToolError::invalid_params(format!(
-                "Parameter 'condition' must be one of: {}", Condition::NAMES.join(", ")
+                "Parameter 'condition' must be one of: {}", condition_names().collect::<Vec<_>>().join(", ")
             )))
         }
-    };
-    // Dropping a name would wait for something other than what the client meant.
-    for key in ["window_title", "menu_title", "item_title", "submenu_item_title", "title"] {
-        if !used.contains(&key) && !arguments[key].is_null() {
-            return Err(ToolError::invalid_params(format!("'{name}' does not take '{key}'")));
-        }
-    }
-    Ok((condition, name))
+    })
 }
 
-pub(super) fn wait_for(
+impl Request<'_> {
+    pub(super) fn needs_screen(&self) -> bool {
+        matches!(self.target, Target::Frame { .. })
+    }
+
+    pub(super) fn tier(&self) -> McpCapabilityTier {
+        if self.needs_screen() {
+            McpCapabilityTier::HostObservedReadonly
+        } else {
+            McpCapabilityTier::HostInitiatedGuestQuery
+        }
+    }
+
+    pub(super) fn run(
+        self,
+        services: &ToolServices,
+        client: &AuthenticatedClient,
+        session: &ClientSessionState,
+        vm_id: &str,
+        disconnected: &dyn Fn() -> bool,
+    ) -> Result<Value, ToolError> {
+        let visual = self.needs_screen();
+        let tier = self.tier();
+        let check = || {
+            check_connection(disconnected)?;
+            check_authority(services, client, vm_id, McpCapability::ObserveUi)?;
+            // A wait stops for the same pauses as a capture. Only a pixel
+            // comparison needs the additional screen-sharing grant.
+            if visual {
+                check_authority(services, client, vm_id, McpCapability::ShareScreen)?;
+                // Revoking input can also release a shared lease. Ordinary
+                // physical input leaves it active and does not stop capture.
+                let owner = services.control.status_for_vm(vm_id);
+                if !owner.is_some_and(|s| s.active && s.client_id == client.client_id) {
+                    return Err(ToolError::new(
+                        MCP_ERR_CONTROL_BUSY, "control-stopped", "Screen sharing was stopped",
+                    ));
+                }
+                Ok(())
+            } else {
+                check_not_paused(services, vm_id, McpCapability::ShareScreen)
+            }
+        };
+        let started = Instant::now();
+        let watched = match self.target {
+            Target::Ui(condition) => {
+                let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+                let mut wait = Wait::new(condition);
+                watch(services, vm_id, &before, self.timeout, &check, &mut |snap| wait.look(snap))?
+            }
+            Target::Frame { region, since } => {
+                watch_frames(services, session, vm_id, self.timeout, &check, region, since.as_deref())?
+            }
+        };
+        Ok(text_tool_result(&json!({
+            "vm_id": vm_id,
+            "tier": tier.as_str(),
+            "condition": self.name,
+            "met": watched.met,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "samples": watched.samples,
+            "unreadable_samples": watched.unreadable,
+        })))
+    }
+}
+
+/// Keep a full poll interval between samples. A final pair of captures
+/// squeezed together at the deadline would make a redraw look settled.
+fn watch_frames(
     services: &ToolServices,
-    client: &AuthenticatedClient,
     session: &ClientSessionState,
     vm_id: &str,
-    arguments: &Value,
-    disconnected: &dyn Fn() -> bool,
-) -> Result<Value, ToolError> {
-    let (condition, name) = parse_condition(arguments)?;
-    let timeout_ms = match &arguments["timeout_ms"] {
-        Value::Null => DEFAULT_WAIT_MS,
-        v => v.as_u64().filter(|ms| *ms <= MAX_WAIT_MS).ok_or_else(|| {
-            ToolError::invalid_params(format!(
-                "Parameter 'timeout_ms' must be an integer between 0 and {MAX_WAIT_MS}"
-            ))
-        })?,
-    };
-    let check = || {
-        check_connection(disconnected)?;
-        check_authority(services, client, vm_id, McpCapability::ObserveUi)?;
-        // A single look is allowed during Pause, but a wait is work the user asked to stop. It
-        // stops for the same pauses as captures: the user's own input does not end it.
-        check_not_paused(services, vm_id, McpCapability::ShareScreen)
-    };
-    let started = Instant::now();
-    let before = check_bound_before(&*services.backend, session, vm_id, false)?;
-    let mut wait = Wait::new(condition);
-    let timeout = Duration::from_millis(timeout_ms);
-    let watched = watch(services, vm_id, &before, timeout, &check, &mut |snap| wait.look(snap))?;
-    Ok(text_tool_result(&json!({
-        "vm_id": vm_id,
-        "tier": McpCapabilityTier::HostInitiatedGuestQuery.as_str(),
-        "condition": name,
-        "met": watched.met,
-        "elapsed_ms": started.elapsed().as_millis() as u64,
-        "samples": watched.samples,
-        // Without this, a guest too busy to answer would look like a condition that is false.
-        "unreadable_samples": watched.unreadable,
-    })))
+    timeout: Duration,
+    check: &dyn Fn() -> Result<(), ToolError>,
+    region: Option<[i32; 4]>,
+    since: Option<&str>,
+) -> Result<Watched, ToolError> {
+    let backend = &*services.backend;
+    let deadline = Instant::now() + timeout;
+    let mut before = check_bound_before(backend, session, vm_id, region.is_some())?;
+    let mut watched = Watched::default();
+    let mut frames = FrameStability::default();
+    let mut dimensions = None;
+    loop {
+        if watched.samples > 0 {
+            if !timeout.is_zero() && Instant::now() + POLL >= deadline {
+                break;
+            }
+            thread::sleep(POLL);
+            check()?;
+            before = verify_bound_after(backend, &before, vm_id, true)?;
+            session.update_snapshot(vm_id, before.clone());
+        } else {
+            check()?;
+        }
+        if !timeout.is_zero() && Instant::now() >= deadline {
+            break;
+        }
+        let guest = if region.is_some() {
+            // A busy guest may not report its screen size during a redraw.
+            // Never compare a crop in two different coordinate systems.
+            let size = match backend.ui_snapshot(vm_id, "plain", None) {
+                Ok(snap) => screen_size(&snap),
+                Err(e) if TEMPORARY_SNAPSHOT_REASONS.contains(&e.reason.as_str()) => None,
+                Err(e) => return Err(e),
+            };
+            check()?;
+            if size.is_none() {
+                let after = verify_bound_after(backend, &before, vm_id, true)?;
+                check()?;
+                before = after;
+                session.update_snapshot(vm_id, before.clone());
+                watched.samples += 1;
+                watched.unreadable += 1;
+                frames = FrameStability::default();
+                if timeout.is_zero() {
+                    break;
+                }
+                continue;
+            }
+            if !timeout.is_zero() && Instant::now() >= deadline {
+                break;
+            }
+            size
+        } else {
+            None
+        };
+        let frame = backend.capture_frame(vm_id)?;
+        check()?;
+        // A replay of the same acquisition cannot confirm a quiet screen.
+        let size = (frame.width, frame.height);
+        if frame.generation == 0 || frame.sequence <= before.sequence
+            || dimensions.replace((size, guest)).is_some_and(|old| old != (size, guest))
+        {
+            return Err(ToolError::stale("stale-session", "Display changed or repeated a frame"));
+        }
+        let crop = match region {
+            Some([x, y, w, h]) => map_region_to_canvas([x, y, x + w, y + h], guest, size)
+                .map_err(ToolError::invalid_params)?.0,
+            None => [0, 0, frame.width, frame.height],
+        };
+        let signature = frame_signature(&frame, crop)?;
+        // The first capture can establish the display generation. A different
+        // client can advance the shared tracker further while we decode.
+        let after = verify_bound_after(backend, &before, vm_id, true)?;
+        if frame.generation != after.generation || after.sequence < frame.sequence {
+            return Err(ToolError::stale("stale-session", "Display changed during capture"));
+        }
+        check()?;
+        session.update_snapshot(vm_id, after.clone());
+        before = after;
+        watched.samples += 1;
+        if !timeout.is_zero() && Instant::now() >= deadline {
+            break;
+        }
+        match frames.look(signature, since) {
+            Progress::Met => {
+                watched.met = true;
+                break;
+            }
+            Progress::NotMet if timeout.is_zero() => break,
+            _ => {}
+        }
+    }
+    Ok(watched)
 }
 
 /// What a gesture changed, with the evidence. Never an error, as the gesture was already sent.
