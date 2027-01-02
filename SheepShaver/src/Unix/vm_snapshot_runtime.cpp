@@ -2277,8 +2277,11 @@ extern "C" bool ss_snapshot_save_to_bundle(const char *output_dir, int clock_pol
 
 extern "C" void ss_snapshot_get_restore_status(bool *restoring_out, bool *completed_out)
 {
+	// Clients refuse a Mac while it restores, so `restoring` has to end with the restore. It is
+	// not "this run was launched as a restore": that stays true until the process exits.
+	const bool completed = g_restore_completed.load(std::memory_order_acquire);
 	if (restoring_out)
-		*restoring_out = g_was_restore_launch.load(std::memory_order_acquire);
+		*restoring_out = g_was_restore_launch.load(std::memory_order_acquire) && !completed;
 	if (completed_out)
-		*completed_out = g_restore_completed.load(std::memory_order_acquire);
+		*completed_out = completed;
 }

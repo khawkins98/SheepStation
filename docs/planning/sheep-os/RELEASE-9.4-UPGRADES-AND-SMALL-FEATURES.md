@@ -25,6 +25,7 @@ check passes, and the release does not wait for any one of them.
 | Restore a disk backup or snapshot and see the right OS version | A restored disk can show the wrong version | Read the version from the restored disk's own record |
 | Restore a backup or snapshot at any point of an install | Not covered by a test | Interrupt each step, restore and start the Mac |
 | Read why a Mac did not start when its disk is in use | A draft is in [#402](https://github.com/khawkins98/SheepStation/pull/402) | Start a second Mac on one disk. The first keeps running and the message names the cause. |
+| Use the MCP tools with a Mac you resumed or restored from a snapshot | Refused until the Mac is shut down. Fixed after rc.5. | Save and restore a Mac, then read its status and its screen through MCP |
 | Convert a folder of pictures when a worker is lost | `SheepBatchImage` can stay busy until relaunch | Lose a worker on purpose. The app reports one failed file and carries on. |
 
 ## 3. Features
