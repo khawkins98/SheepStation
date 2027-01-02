@@ -215,9 +215,17 @@ class Desktop:
                 require_front_window=dialog is None, attempts=2, timeout=12,
                 alive=lambda: self.proc.poll() is None))
 
-    def install_apple(self):
+    def install_apple(self, target=None):
         snap = self.finder()
-        require(snap.front_window().title == CD, "installer CD not in front")
+        front = snap.front_window()
+        if not front or front.title != CD:
+            require(front and front.title in (CD, DISC), "installer CD not in front")
+            if target is not None:
+                self.close_windows(target)
+                self.open_item(CD)
+                snap = self.finder()
+                front = snap.front_window()
+        require(front and front.title == CD, "installer CD not in front")
         uidump.sync_guest_geometry(self.console, snap)
         self.guard.action(lambda: apple.finder_open_and_wait(
             self.console, self.ui, self.proc, "Mac OS Install", window_title="Install Macintosh Software"))
@@ -297,7 +305,7 @@ class Desktop:
         print("Mounted", names, flush=True)
         self.capture("two-discs")
         if fresh:
-            self.install_apple()
+            self.install_apple(target)
         self.close_windows(target)
         self.open_item(DISC)
         self.capture("companion")

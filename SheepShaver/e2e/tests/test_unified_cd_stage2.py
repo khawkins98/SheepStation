@@ -856,3 +856,84 @@ def test_run_live_resolves_symlinked_iso_path(tmp_path, monkeypatch):
     ])
     stage2.run_live(args)
     assert seen["iso"] == real_iso.resolve()
+
+
+def test_check_sheepssl_guide_in_ie5_retries_once_and_propagates_failure(tmp_path, monkeypatch, virtual_time):
+    from types import SimpleNamespace
+
+    virtual_time(stage2)
+    bounds = {"left": 0, "top": 20, "right": 600, "bottom": 450}
+
+    def make_snap(sig, title, *, is_dialog=False, role=None):
+        s = stage2.uidump.Snapshot({
+            "frontWindowIndex": 0,
+            "windows": [{
+                "index": 0,
+                "title": title,
+                **({"role": role} if role else {}),
+                "visible": True,
+                "active": True,
+                "isDialog": is_dialog,
+                "contentBounds": bounds,
+                "structBounds": bounds,
+                "items": [],
+            }],
+        })
+        s.foreground_process = SimpleNamespace(name="App", type_hex="4150504c", signature_hex=sig)
+        return s
+
+    class FakeGuard:
+        def action(self, fn):
+            return fn()
+
+        def read_text(self, path):
+            return "[SHEEPSSL] conn=1 plain_request=\"GET 10.0.2.2 /\" served=index bytes=3773\n"
+
+    class FakeConsole:
+        def key(self, k):
+            pass
+
+        def type_text(self, t, delay=0.04):
+            pass
+
+        def capture(self, path):
+            pass
+
+    ctx = SimpleNamespace(
+        guard=FakeGuard(),
+        console=FakeConsole(),
+        ui_dir=tmp_path / "ui",
+        proc=None,
+        boot_log=tmp_path / "boot.log",
+        leg_dir=tmp_path,
+    )
+
+    events = []
+    snaps = [
+        make_snap("4d534945", "Start"),
+        make_snap("4d534945", "Install the SheepStation certificate"),
+        make_snap("4d414353", "Desktop", role="desktop"),
+    ]
+
+    def flaky_open(*args, **kwargs):
+        events.append("open")
+        if len(events) == 1:
+            raise TimeoutError("transient finder race")
+
+    monkeypatch.setattr(stage2, "_open_finder_sequence", flaky_open)
+    monkeypatch.setattr(stage2, "_close_finder_windows", lambda *a, **kw: events.append("close"))
+    monkeypatch.setattr(stage2, "_snapshot", lambda g, d: snaps.pop(0))
+    monkeypatch.setattr(stage2.uidump, "qualified_finder_owner", lambda s: s.foreground_process.signature_hex == "4d414353")
+
+    res = stage2._check_sheepssl_guide_in_ie5(ctx, "AA:BB", "CC:DD")
+    assert res["ie5_checked"] == "verified"
+    assert events == ["open", "close", "open"]
+
+    # If the retry also fails, the exception propagates (never returns skipped-not-found).
+    monkeypatch.setattr(
+        stage2,
+        "_open_finder_sequence",
+        lambda *a, **kw: (_ for _ in ()).throw(stage2.Stage2ContractError("IE5 missing")),
+    )
+    with pytest.raises(stage2.Stage2ContractError, match="IE5 missing"):
+        stage2._check_sheepssl_guide_in_ie5(ctx, "AA:BB", "CC:DD")

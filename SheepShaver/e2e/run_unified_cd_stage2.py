@@ -1000,20 +1000,27 @@ def _check_sheepssl_guide_in_ie5(
     expected_sha1: str,
     expected_md5: str,
 ) -> dict[str, str]:
-    """If Internet Explorer 5 is present, open http://10.0.2.2:4430/ and verify SheepSSL guide."""
-    # Navigate IE5 to http://10.0.2.2:4430/ if installed under Applications (Mac OS 9).
+    """Open Internet Explorer 5 at http://10.0.2.2:4430/ and verify the SheepSSL guide."""
+    ie5_path = ("untitled", "Applications (Mac OS 9)", "Internet Explorer 5", "Internet Explorer")
     try:
         _open_finder_sequence(
             ctx.guard,
             ctx.console,
             ctx.ui_dir,
             ctx.proc,
-            ("untitled", "Applications (Mac OS 9)", "Internet Explorer 5", "Internet Explorer"),
+            ie5_path,
             last_is_app=True,
         )
     except Exception:
-        # Fallback if startup disk is not named "untitled": verify DER fingerprints + guide URL only.
-        return {"ie5_checked": "skipped-not-found"}
+        _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
+        _open_finder_sequence(
+            ctx.guard,
+            ctx.console,
+            ctx.ui_dir,
+            ctx.proc,
+            ie5_path,
+            last_is_app=True,
+        )
 
     deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
@@ -1147,6 +1154,7 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         ca_der_path = adapter.library.parent / "sheepssl" / "sheepssl-ca.der"
         require(ca_der_path.is_file(), f"missing SheepSSL CA DER at {ca_der_path}")
         sha1_tbs, md5_der = ca_fingerprints_from_der(ca_der_path.read_bytes())
+        _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
         ie5_info = _check_sheepssl_guide_in_ie5(ctx, sha1_tbs, md5_der)
         _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
 
