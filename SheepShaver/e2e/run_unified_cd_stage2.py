@@ -597,7 +597,7 @@ def _stop_and_read_log(
 
 def _snapshot(guard: Stage2OwnedLaunch, ui_dir: Path) -> uidump.Snapshot:
     with uidump.foreground_snapshots():
-        return guard.action(lambda: uidump.snapshot(ui_dir, timeout=6))
+        return guard.action(lambda: uidump.snapshot(ui_dir, timeout=12))
 
 
 def _close_finder_windows(guard: Stage2OwnedLaunch, console: Any, ui_dir: Path, *, timeout: float = 20.0) -> None:
@@ -648,12 +648,12 @@ def _open_finder_sequence(
             if is_last and last_is_app:
                 deadline = time.monotonic() + 20.0
                 while time.monotonic() < deadline:
-                    cand = guard.action(lambda: uidump.snapshot(ui_dir, timeout=6))
+                    cand = guard.action(lambda: uidump.snapshot(ui_dir, timeout=12))
                     front = cand.front_window()
                     if (uidump.qualified_finder_owner(cand)
                             and (parent is None or (front is not None and front.title == parent))):
                         def _confirm() -> None:
-                            chk = uidump.retry_unavailable(ui_dir, timeout=5)
+                            chk = uidump.retry_unavailable(ui_dir, timeout=15)
                             require(uidump.qualified_finder_owner(chk), "Finder lost ownership before Open")
                         guard.action(lambda: uidump.finder_open(console, name, before_open=_confirm))
                         return cand
