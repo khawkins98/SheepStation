@@ -523,3 +523,18 @@ def test_wait_app_window_guards_click_and_retries_until_dismissed(tmp_path, monk
             button_text="OK",
         )
     assert click_count["n"] == 3
+
+
+def test_wait_runtime_optical_media_polls_until_committed(monkeypatch, virtual_time):
+    virtual_time(stage2)
+    calls = {"n": 0}
+
+    class FakeAdapter:
+        def profile(self, vm_id):
+            calls["n"] += 1
+            media = None if calls["n"] < 3 else "/tmp/vm/snapshot-optical/abc.img"
+            return {"profile": {"id": vm_id, "runtime_optical_media": media}}
+
+    prof = stage2._wait_runtime_optical_media(FakeAdapter(), "vm-1", timeout=5.0)
+    assert calls["n"] == 3
+    assert prof["runtime_optical_media"] == "/tmp/vm/snapshot-optical/abc.img"

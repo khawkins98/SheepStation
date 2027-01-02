@@ -801,6 +801,18 @@ def _wait_volume_mounted(
     raise TimeoutError(f"transient volume {path!r} did not mount in guest")
 
 
+def _wait_runtime_optical_media(
+    adapter: Stage2Product, vm_id: str, *, timeout: float = 5.0
+) -> dict[str, Any]:
+    """Poll profile until acceptance_cli commits restored runtime_optical_media."""
+    deadline = time.monotonic() + timeout
+    profile = adapter.profile(vm_id)["profile"]
+    while profile.get("runtime_optical_media") is None and time.monotonic() < deadline:
+        time.sleep(0.15)
+        profile = adapter.profile(vm_id)["profile"]
+    return profile
+
+
 def run_scenario1(args: argparse.Namespace) -> dict[str, Any]:
     s1_dir = args.out / "scenario1"
     cmd = [
@@ -921,7 +933,7 @@ def run_scenario2(args: argparse.Namespace) -> dict[str, Any]:
     adapter.disc = updated_disc_dir
 
     with _launch_session(adapter, vm_id, home, root / "leg2", restore_snapshot="snap-s2-faithful") as ctx:
-        resumed_profile = adapter.profile(vm_id)["profile"]
+        resumed_profile = _wait_runtime_optical_media(adapter, vm_id, timeout=5.0)
         retained_media = resumed_profile.get("runtime_optical_media")
         require(retained_media is not None, "resumed profile missing runtime_optical_media")
         retained_path = os93_setup.contained(Path(retained_media), home)
