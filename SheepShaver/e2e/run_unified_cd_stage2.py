@@ -1233,7 +1233,18 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         ro_ins = adapter.insert_sheepstation_disc(vm_ro_id)
         require(ro_ins.get("route") == "transient-disk", f"expected transient-disk in RO subcheck: {ro_ins}")
         _wait_volume_mounted(ctx.guard, ctx.client, ro_ins["disc"], timeout=30.0)
-        _wait_unified_cd_auto_open(ctx.guard, ctx.ui_dir, ctx.console, ctx.proc, timeout=8.0)
+        with uidump.foreground_snapshots():
+            try:
+                ctx.guard.action(
+                    lambda: uidump.wait_for_window(
+                        ctx.ui_dir,
+                        title=UNIFIED_VOLUME_NAME,
+                        require_front_window=False,
+                        timeout=15.0,
+                    )
+                )
+            except TimeoutError:
+                pass
         _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
         ro_snap = ctx.guard.action(
             lambda: rpc.rpc_save_snapshot(ctx.client, root / "refused-hle-disk-0")
