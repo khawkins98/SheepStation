@@ -17,6 +17,7 @@ use crate::mcp::gestures::{
     drag_from_title, evaluate_pointer_convergence, interpolate_drag,
     map_guest_to_canvas, map_region_to_canvas, pointer_within_tolerance, submenu_waypoints,
     type_text_char_events, validate_held_menu_bounds, validate_session_continuity, SessionSnapshot,
+    StaleSessionReason,
     CONVERGED_CLICK_SETTLE_MS, DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX,
     MAX_COORDINATE,
 };
@@ -1291,10 +1292,7 @@ pub fn dispatch_tool_call(
                 ));
             }
             if session.is_invalidated(vm_id) {
-                return Err(ToolError::stale(
-                    "stale-session",
-                    "Session was invalidated by an earlier restart or shutdown",
-                ));
+                return Err(ended_run("Session was invalidated by an earlier restart or shutdown"));
             }
             // All ask the guest which application is in front.
             if VERIFYING_TOOLS.contains(&meta.name)
@@ -1586,6 +1584,15 @@ fn acquire_control_if_needed(
     }
 }
 
+/// A connection is bound to one run of a Mac and stays refused when that run has ended, so that a
+/// client cannot carry on in the next one (after Resume, Restore or a new start) by mistake.
+fn ended_run(what: &str) -> ToolError {
+    ToolError::stale(
+        "stale-session",
+        format!("{what}; reconnect this MCP client to use the Mac again"),
+    )
+}
+
 pub(super) fn check_bound_before(
     backend: &dyn McpBackend,
     session: &ClientSessionState,
@@ -1599,10 +1606,7 @@ pub(super) fn check_bound_before(
             .map_err(|_| ToolError::internal("Session lock poisoned"))?;
         if let Some(bound) = guard.get(vm_id) {
             if bound.invalidated {
-                return Err(ToolError::stale(
-                    "stale-session",
-                    "Session was invalidated by an earlier restart or shutdown",
-                ));
+                return Err(ended_run("Session was invalidated by an earlier restart or shutdown"));
             }
         }
     }
@@ -1622,16 +1626,16 @@ pub(super) fn check_bound_before(
         .map_err(|_| ToolError::internal("Session lock poisoned"))?;
     if let Some(bound) = guard.get_mut(vm_id) {
         if bound.invalidated {
-            return Err(ToolError::stale(
-                "stale-session",
-                "Session was invalidated by an earlier restart or shutdown",
-            ));
+            return Err(ended_run("Session was invalidated by an earlier restart or shutdown"));
         }
         if let Err(reason) = validate_session_continuity(&bound.snapshot, &live, pin_generation) {
-            return Err(ToolError::stale(
-                "stale-session",
-                format!("Session changed ({})", reason.as_str()),
-            ));
+            let changed = format!("Session changed ({})", reason.as_str());
+            return Err(match reason {
+                StaleSessionReason::Exit | StaleSessionReason::Restart => ended_run(&changed),
+                StaleSessionReason::Resize | StaleSessionReason::StaleFrame => {
+                    ToolError::stale("stale-session", changed)
+                }
+            });
         }
         bound.snapshot = live.clone();
     } else {

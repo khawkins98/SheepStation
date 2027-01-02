@@ -184,6 +184,13 @@ int main() {
             "ns_emul_op_on_snapshot_restore must run before NS_RESTORE_PARK_AND_RESAVE",
         )
 
+        # MCP tools may use the Mac from this store on, so everything they reach must be up.
+        done = "g_restore_completed.store(true"
+        self.assertEqual(rt.count(done), 1)
+        for earlier in ("guest_clock_unsuspend_after_restore();", "!g_host.start_post_restore_runtime()",
+                        "ns_guest_agent_on_snapshot_restore();"):
+            self.assertLess(rt.rindex(earlier), rt.index(done), earlier)
+
         emul_src = EMUL_OP_CPP.read_text(encoding="utf-8")
         idle_block = extract_brace_block(emul_src, "static void ns_idle_time_service(uint32 caller_a5)")
         self.assertIn("const bool ready_emitted = g_ready_emitted;", idle_block)
