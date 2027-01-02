@@ -2341,18 +2341,22 @@ static void wp3_observe_shutdown_action(const ns_shutdown::Target &target, unsig
  * once per request, so a request in either state was lost: no dialog, and the Mac kept
  * running. So wake the guest first, and press when it listens again.
  *
- * Bounds: returns true to keep the request pending, for at most 25 s; then the key is
- * pressed as before (a guest that did not enable USB remote wake cannot be woken here).
+ * Bounds: returns true to keep the request pending, for at most 25 s after the request;
+ * then the key is pressed as before, whether the guest woke or not (a guest that did not
+ * enable USB remote wake cannot be woken here). Both times are guest time: that clock
+ * stands still while this process is stopped or the host sleeps. With the host's clock for
+ * the 25 s, such a stop used them up and the key came too early again.
  * The sleep is read from the USB controller, so a guest without it is never held back.
  * This sends no key and writes no guest memory. It does not cover a Power key that the
  * user or the window's close box presses. */
-static double s_power_wake_t = -1.0;	// start of the wait, -1 = no wait
+extern uint64_t vclk_guest_now_ns(void *);	// main_unix.cpp; the clock the USB controller uses
+static double s_power_wake_t = -1.0;	// start of the wait in guest time, -1 = no wait
 static bool power_request_waits_for_wake(void)
 {
 	static const uint64 settle_ns = 10000000000ull;	// the 8 s above, with a margin
 	static const double give_up_s = 25.0;
 	const bool awake = newworld_wake_guest(settle_ns);
-	const double now = power_receipt_now();
+	const double now = vclk_guest_now_ns(NULL) * 1e-9;
 	if (!awake && s_power_wake_t < 0.0) {
 		s_power_wake_t = now;
 		fprintf(stderr, "[BOOT] host power request: guest sleeps or has just woken; "
@@ -2363,7 +2367,7 @@ static bool power_request_waits_for_wake(void)
 		return true;
 	if (s_power_wake_t >= 0.0) {
 		fprintf(stderr, "[BOOT] host power request: guest %s after %.1f s\n",
-		        awake ? "ready" : "did not wake", now - s_power_wake_t);
+		        awake ? "ready" : "not ready", now - s_power_wake_t);
 		fflush(stderr);
 	}
 	s_power_wake_t = -1.0;
