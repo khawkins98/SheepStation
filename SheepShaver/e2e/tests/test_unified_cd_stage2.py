@@ -759,3 +759,70 @@ def test_check_sheepssl_guide_in_ie5_dismisses_error_dialog_and_quit_prompt(tmp_
     assert clicks == [("Error", {"text": "OK", "type": "button"})]
     assert "return" in ctx.console.keys
     assert ctx.console.captures == [tmp_path / "sheepssl-guide-ie5.png"]
+
+
+def test_close_finder_windows_activates_and_closes_windows_behind_desktop(tmp_path, monkeypatch, virtual_time):
+    from types import SimpleNamespace
+
+    virtual_time(stage2)
+    bounds = {"left": 0, "top": 20, "right": 800, "bottom": 600}
+    folder_bounds = {"left": 100, "top": 80, "right": 420, "bottom": 320}
+
+    def finder_snap(windows):
+        s = stage2.uidump.Snapshot({
+            "frontWindowIndex": 0,
+            "windows": windows,
+        })
+        s.foreground_process = SimpleNamespace(name="Finder", type_hex="464e4452", signature_hex="4d414353")
+        return s
+
+    desktop = {
+        "index": 0,
+        "title": "Desktop",
+        "role": "desktop",
+        "visible": True,
+        "active": True,
+        "contentBounds": bounds,
+        "structBounds": bounds,
+        "items": [],
+    }
+    folder = {
+        "index": 1,
+        "title": "Internet Explorer 5",
+        "visible": True,
+        "active": False,
+        "contentBounds": folder_bounds,
+        "structBounds": folder_bounds,
+        "items": [],
+    }
+    folder_front = {**folder, "index": 0, "active": True}
+    desktop_back = {**desktop, "index": 1, "active": False}
+
+    # Iteration 1: Desktop frontmost above folder -> clicks folder to activate.
+    # Iteration 2: folder frontmost -> sends super-w to close folder.
+    # Iteration 3: Desktop-only -> returns cleanly.
+    snaps = [
+        finder_snap([desktop, folder]),
+        finder_snap([folder_front, desktop_back]),
+        finder_snap([desktop]),
+    ]
+    events = []
+
+    class FakeGuard:
+        def action(self, fn):
+            return fn()
+
+    class FakeConsole:
+        def key(self, k):
+            events.append(("key", k))
+
+    monkeypatch.setattr(stage2, "_snapshot", lambda g, d: snaps.pop(0))
+    monkeypatch.setattr(stage2.uidump, "qualified_finder_owner", lambda s: True)
+    monkeypatch.setattr(
+        stage2.uidump,
+        "click_window",
+        lambda c, s, w: events.append(("click_window", w.title)),
+    )
+
+    stage2._close_finder_windows(FakeGuard(), FakeConsole(), tmp_path / "ui")
+    assert events == [("click_window", "Internet Explorer 5"), ("key", "super-w")]

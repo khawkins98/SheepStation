@@ -608,8 +608,23 @@ def _close_finder_windows(guard: Stage2OwnedLaunch, console: Any, ui_dir: Path, 
             return
         front = snap.front_window()
         if uidump.qualified_finder_owner(snap) and front is not None and front.visible and not front.is_dialog:
-            if not (front.role == "desktop" and front.title == "Desktop"):
-                console.key("super-w")
+            if front.role == "desktop" and front.title == "Desktop":
+                other = next(
+                    (
+                        w
+                        for w in snap.windows
+                        if w.visible
+                        and not w.is_dialog
+                        and not (w.role == "desktop" and w.title == "Desktop")
+                    ),
+                    None,
+                )
+                if other is not None:
+                    guard.action(lambda s=snap, w=other: uidump.click_window(console, s, w))
+                    time.sleep(0.3)
+                    continue
+            else:
+                guard.action(lambda: console.key("super-w"))
                 time.sleep(0.5)
                 continue
         time.sleep(0.3)
