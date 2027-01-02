@@ -344,6 +344,8 @@ describe("focused hardware editors", () => {
     ["a Mac nobody has decided about", {}, "On from next start", "on", "On from the next start"],
     ["a New Classic Mac nobody has decided about", { system_architecture: "newclassic" },
       "On in Coherent Memory", "on", "at its first start in Coherent Memory"],
+    ["a New Classic Mac that has its own PRAM", { native_nvram_device: "a".repeat(32), system_architecture: "newclassic" },
+      "On in Coherent Memory", "on", "are kept, and come back when it starts in Coherent Memory"],
     ["a Spare Mac without PRAM", { disposable: true }, "Off", "off", offNew],
     ["a Mac its user said no for", { native_nvram_disabled: true }, "Off", "off", offNew],
     ["the same in New Classic", { native_nvram_disabled: true, system_architecture: "newclassic" }, "Off", "off", offNew],

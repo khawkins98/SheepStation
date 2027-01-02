@@ -1166,7 +1166,11 @@ isolated_nvram_scenario!(
         assert!(refused.contains("free space"), "{refused}");
         unchanged("no space");
 
+        // One save: after a crash between two, the Mac would have one half without the other.
+        let saves = || TEST_MANIFEST_SAVES.load(std::sync::atomic::Ordering::Relaxed);
+        let before = saves();
         let pending = begin().unwrap();
+        assert_eq!(saves() - before, 1);
         assert_eq!(pending.os93_setup, Some(Os93Setup::Pending));
         assert!(pending.boots_native_newworld_installer());
         assert!(admit(&pending).unwrap().is_some(), "the start that follows has the device");

@@ -185,8 +185,9 @@ date/time always comes from the host on start.
   not use it.
 - **Setting up OS 9.3** turns it on first if you never chose **Off**, because the 9.3 installer
   needs it. If that fails, the Mac stays as it was and a message says why.
-- **Spare Macs** get it when they are made, if the original Mac has it or would get it. An older
-  Spare Mac without it stays **Off** until you turn it on.
+- **Spare Macs** get it when they are made, if the original Mac has it or would get it at its next
+  start. A Spare Mac made earlier, or from a New Classic Mac without it, stays **Off** until you
+  turn it on.
 - **Macs that cannot have it:** **Unavailable for this Mac** (greyed out, with the reason) if the
   Mac does not run 9.2.2, lacks its own system disk, or uses a custom ROM rather than its
   installer/disk ROM.

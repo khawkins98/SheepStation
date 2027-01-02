@@ -61,6 +61,8 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
     expect(nativeNvramSettingState({ ...legacy922, native_nvram_device: "a".repeat(32) })).toEqual({ kind: "on" });
     expect(nativeNvramSettingState({ ...legacy922, native_nvram_device: "a".repeat(32), native_nvram_disabled: true }))
       .toEqual({ kind: "off-retained" });
+    expect(nativeNvramSettingState({ ...legacy922, native_nvram_device: "a".repeat(32), system_architecture: "newclassic" }))
+      .toEqual({ kind: "on-kept-for-coherent" });
     expect(nativeNvramSettingState(legacy922)).toEqual({ kind: "on-next-start" });
     expect(nativeNvramSettingState({ ...legacy922, native_nvram_disabled: true })).toEqual({ kind: "off-new" });
     // The two Macs that no start of their own gives a device (native_nvram_start.rs native_nvram_due).
@@ -80,6 +82,9 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
     expect(nativeNvramConfirmFor({ kind: "off-new" }, "on")).toBe(NATIVE_NVRAM_CONFIRM.onNew);
     expect(nativeNvramConfirmFor({ kind: "off-retained" }, "on")).toBe(NATIVE_NVRAM_CONFIRM.onRetained);
     expect(nativeNvramConfirmFor({ kind: "on" }, "off")).toBe(NATIVE_NVRAM_CONFIRM.off);
+    // It has saved settings, so its question is the one that says they are kept.
+    expect(nativeNvramConfirmFor({ kind: "on-kept-for-coherent" }, "off")).toBe(NATIVE_NVRAM_CONFIRM.off);
+    expect(nativeNvramConfirmFor({ kind: "on-kept-for-coherent" }, "on")).toBeNull();
     expect(nativeNvramConfirmFor({ kind: "on-next-start" }, "off")).toBe(NATIVE_NVRAM_CONFIRM.offBeforeFirst);
     expect(nativeNvramConfirmFor({ kind: "on-next-start" }, "on")).toBeNull();
     expect(nativeNvramConfirmFor({ kind: "on-in-coherent" }, "off")).toBe(NATIVE_NVRAM_CONFIRM.offBeforeFirst);
@@ -125,11 +130,14 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
   });
 
   it("tells once what a start changed and where to turn it off, or why it could not", () => {
-    const done = nativeNvramStartNotice({ id: "a", name: "My Mac", error: null });
+    const done = nativeNvramStartNotice({ id: "a", name: "My Mac", error: null, setup: false });
     expect(done).toContain("“My Mac” now has its own PRAM");
     expect(done).toContain("set them again once");
     expect(done).toContain("shut the Mac down and choose Mac Settings -> PRAM");
-    const failed = nativeNvramStartNotice({ id: "a", name: "My Mac", error: "The disk is full." });
+    const setup = nativeNvramStartNotice({ id: "a", name: "My Mac", error: null, setup: true });
+    expect(setup).toContain("leave it on");
+    expect(setup).not.toContain("turn this off");
+    const failed = nativeNvramStartNotice({ id: "a", name: "My Mac", error: "The disk is full.", setup: false });
     expect(failed).toContain("The Mac starts as before, and the next start tries again.");
     expect(failed.endsWith("The disk is full.")).toBe(true);
   });
@@ -140,6 +148,7 @@ describe("Remember PRAM settings in Configure (#2681)", () => {
 
   it("explains the current state", () => {
     expect(nativeNvramHelp({ kind: "on-in-coherent" })).toBe(NATIVE_NVRAM_HELP.onInCoherent);
+    expect(nativeNvramHelp({ kind: "on-kept-for-coherent" })).toBe(NATIVE_NVRAM_HELP.onKeptForCoherent);
     expect(nativeNvramHelp({ kind: "on-next-start" })).toBe(NATIVE_NVRAM_HELP.onNextStart);
     expect(nativeNvramHelp({ kind: "on" })).toBe(NATIVE_NVRAM_HELP.on);
     expect(nativeNvramHelp({ kind: "off-retained" })).toBe(NATIVE_NVRAM_HELP.offRetained);

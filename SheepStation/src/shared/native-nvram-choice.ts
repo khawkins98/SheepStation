@@ -51,6 +51,8 @@ export const NATIVE_NVRAM_HELP = {
     + "A suspended Mac first resumes as it was, and gets it at the first start after a shutdown.",
   onInCoherent: "On in Coherent Memory: New Classic does not use this setting. This Mac gets its own "
     + "PRAM at its first start in Coherent Memory, unless you turn this off.",
+  onKeptForCoherent: "On in Coherent Memory: New Classic does not use this setting. The PRAM settings "
+    + "this Mac has saved are kept, and come back when it starts in Coherent Memory.",
   offRetained: "Off: Mac OS keeps settings such as the highlight colour, startup disk, sound and time "
     + `zone in PRAM. While this is off, ${OFF_MEANS} `
     + "The settings this Mac saved while it was on are kept, and come back if you turn it on again.",
@@ -101,15 +103,20 @@ export interface NativeNvramAtStart {
   name: string;
   /** Null when the Mac got its device; otherwise why it did not and started as before. */
   error: string | null;
+  /** True when OS 9.3 setup gave it the device. */
+  setup: boolean;
 }
 
-/** Told once: the event is sent by the one start that changed something, or could not. */
+/** Told once: the event is sent by the one start or setup that changed something, or could not. */
 export function nativeNvramStartNotice(event: NativeNvramAtStart): string {
   return event.error === null
     ? `“${event.name}” now has its own PRAM. Mac OS keeps settings such as the highlight colour, `
       + "startup disk, sound and time zone when you restart or shut down. It starts from its factory "
-      + "settings, so you may need to set them again once. To turn this off, shut the Mac down and "
-      + "choose Mac Settings -> PRAM."
+      + "settings, so you may need to set them again once. "
+      // Turning it off in the middle of OS 9.3 setup would stop the setup.
+      + (event.setup
+        ? "OS 9.3 setup needs it, so leave it on."
+        : "To turn this off, shut the Mac down and choose Mac Settings -> PRAM.")
     : `SheepStation could not turn on Remember PRAM settings for “${event.name}”. `
       + `The Mac starts as before, and the next start tries again. ${event.error}`;
 }
@@ -167,6 +174,7 @@ export type NativeNvramSettingState =
   | { kind: "on" }
   | { kind: "on-next-start" }
   | { kind: "on-in-coherent" }
+  | { kind: "on-kept-for-coherent" }
   | { kind: "off-retained" }
   | { kind: "off-new" }
   | { kind: "unavailable"; reason: string };
@@ -176,7 +184,11 @@ export type NativeNvramSettingState =
  * native_nvram_due for a Mac that nobody has decided about).
  */
 export function nativeNvramSettingState(vm: NativeNvramProfile): NativeNvramSettingState {
-  if (vm.native_nvram_device) return vm.native_nvram_disabled ? { kind: "off-retained" } : { kind: "on" };
+  if (vm.native_nvram_device) {
+    if (vm.native_nvram_disabled) return { kind: "off-retained" };
+    // supervisor.rs does not attach the device in New Classic.
+    return { kind: vm.system_architecture === "newclassic" ? "on-kept-for-coherent" : "on" };
+  }
   if (vm.machine_target !== "newworld") return { kind: "unavailable", reason: "It is available only for Mac OS 9.2.2 Macs." };
   if (vm.storage_topology !== "native-separate-v1") return { kind: "unavailable", reason: "It needs a Mac with its own system disk." };
   if (vm.os_target && vm.os_target !== "macos922") return { kind: "unavailable", reason: "It is available only for Mac OS 9.2.2." };
@@ -194,7 +206,8 @@ export function nativeNvramShown(state: NativeNvramSettingState): { on: boolean;
   switch (state.kind) {
     case "on": return { on: true, row: "Remembered" };
     case "on-next-start": return { on: true, row: "On from next start" };
-    case "on-in-coherent": return { on: true, row: "On in Coherent Memory" };
+    case "on-in-coherent":
+    case "on-kept-for-coherent": return { on: true, row: "On in Coherent Memory" };
     case "off-retained":
     case "off-new": return { on: false, row: "Off" };
     case "unavailable": return { on: false, row: "Unavailable" };
@@ -212,7 +225,7 @@ export function nativeNvramConfirmFor(
     return null;
   }
   if (state.kind === "on-next-start" || state.kind === "on-in-coherent") return NATIVE_NVRAM_CONFIRM.offBeforeFirst;
-  return state.kind === "on" ? NATIVE_NVRAM_CONFIRM.off : null;
+  return state.kind === "on" || state.kind === "on-kept-for-coherent" ? NATIVE_NVRAM_CONFIRM.off : null;
 }
 
 export function nativeNvramHelp(state: NativeNvramSettingState): string {
@@ -220,6 +233,7 @@ export function nativeNvramHelp(state: NativeNvramSettingState): string {
     case "on": return NATIVE_NVRAM_HELP.on;
     case "on-next-start": return NATIVE_NVRAM_HELP.onNextStart;
     case "on-in-coherent": return NATIVE_NVRAM_HELP.onInCoherent;
+    case "on-kept-for-coherent": return NATIVE_NVRAM_HELP.onKeptForCoherent;
     case "off-retained": return NATIVE_NVRAM_HELP.offRetained;
     case "off-new": return NATIVE_NVRAM_HELP.offNew;
     case "unavailable": return `Unavailable. ${state.reason}`;

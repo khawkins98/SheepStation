@@ -3125,7 +3125,9 @@ pub(crate) fn report_nvram_at_start(
             Some(reason.as_str())
         }
     };
-    let payload = serde_json::json!({ "id": profile.id, "name": profile.name, "error": reason });
+    let payload = serde_json::json!({
+        "id": profile.id, "name": profile.name, "error": reason, "setup": profile.os93_setup.is_some(),
+    });
     match app {
         Some(app) => {
             let _ = app.emit(NATIVE_NVRAM_AT_START_EVENT, payload);

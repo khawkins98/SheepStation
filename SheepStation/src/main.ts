@@ -1145,8 +1145,9 @@ async function init(): Promise<void> {
     }
   });
 
-  // Sent once, by the cold start that gave this Mac its NVRAM device or could not. It stays long
-  // enough to outlast the Mac's own window opening over the Library.
+  // Sent once, by the cold start or OS 9.3 setup that gave this Mac its NVRAM device, or by the
+  // cold start that could not. It stays long enough to outlast the Mac's own window opening over
+  // the Library.
   void listen<NativeNvramAtStart>("native-nvram-at-start", (event) => {
     const { id } = event.payload;
     showToast(nativeNvramStartNotice(event.payload), "info", 60000, {

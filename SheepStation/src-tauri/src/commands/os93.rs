@@ -83,7 +83,7 @@ pub async fn begin_os93_setup(
         move |id| begin_stopped(id, &installer_path),
     )
     .await?;
-    // The same words as after the start that would have done it. That start now finds it done.
+    // The start that follows finds the device there and says nothing, so it is told here.
     if pram_turned_on {
         report_nvram_at_start(Some(&app), &result, &vm::NvramAtStart::TurnedOn);
     }

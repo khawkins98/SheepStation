@@ -1356,6 +1356,9 @@ fn fixture_library_dir() -> Result<PathBuf, &'static str> {
 }
 #[cfg(any(test, feature = "test-support"))]
 static TEST_MANIFEST_SAVE_ERROR: Mutex<bool> = Mutex::new(false);
+/// Saves that reached the library file, for changes that must be one save.
+#[cfg(any(test, feature = "test-support"))]
+static TEST_MANIFEST_SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 // Pretend the host has this much free space. Why: tests that build a native 9.2.2 Mac
 // hit the real free-space preflight (4 GiB disk + 0.25 GiB headroom), so they failed
 // on CI runners with ~2 GiB free even though they test something else entirely.
@@ -1591,6 +1594,8 @@ pub(in crate::vm) fn save_manifest_with_policy_permit(
             "injected manifest save failure".into(),
         ));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    TEST_MANIFEST_SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let callback = |stage: crate::manifest_store::CommitStage| {
         // The short library lock follows any bundle/Store lease. Policy marker
         // publication takes this same lock, so metadata-only writers cannot slip
