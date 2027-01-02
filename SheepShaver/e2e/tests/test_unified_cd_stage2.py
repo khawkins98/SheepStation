@@ -401,3 +401,125 @@ def test_stage2_owned_launch_retries_transient_lease_miss(tmp_path, monkeypatch,
     )
     with pytest.raises(stage2.siliconsheep.AcceptanceError, match="no lease"):
         stage2.Stage2OwnedLaunch(tmp_path, FakeProc(rc=1), boot_log)
+
+
+def test_wait_app_window_guards_click_and_retries_until_dismissed(tmp_path, monkeypatch, virtual_time):
+    virtual_time(stage2)
+
+    class FakeGuard:
+        def __init__(self):
+            self.actions = 0
+
+        def action(self, fn):
+            self.actions += 1
+            return fn()
+
+    class FakeConsole:
+        def __init__(self):
+            self.captures = []
+
+        def capture(self, path):
+            self.captures.append(path)
+
+    def make_snap(*, open_app=True):
+        from types import SimpleNamespace
+        bounds = {"left": 0, "top": 20, "right": 400, "bottom": 300}
+        if open_app:
+            snap = stage2.uidump.Snapshot({
+                "frontWindowIndex": 0,
+                "windows": [{
+                    "index": 0,
+                    "title": "",
+                    "visible": True,
+                    "active": True,
+                    "isDialog": True,
+                    "contentBounds": bounds,
+                    "structBounds": bounds,
+                    "items": [
+                        {
+                            "index": 1,
+                            "type": "staticText",
+                            "text": "SheepStation OS 9.3 requires an Enhanced Mac.",
+                            "rect": {"left": 10, "top": 10, "right": 300, "bottom": 30},
+                        },
+                        {
+                            "index": 2,
+                            "type": "button",
+                            "text": "OK",
+                            "enabled": True,
+                            "rect": {"left": 10, "top": 50, "right": 70, "bottom": 70},
+                        },
+                    ],
+                }],
+            })
+            snap.foreground_process = SimpleNamespace(
+                name="Install SheepStation OS",
+                type_hex="4150504c",
+                signature_hex="53533933",
+            )
+            return snap
+        snap = stage2.uidump.Snapshot({
+            "frontWindowIndex": 0,
+            "windows": [{
+                "index": 0,
+                "title": "Desktop",
+                "role": "desktop",
+                "visible": True,
+                "contentBounds": bounds,
+                "structBounds": bounds,
+                "items": [],
+            }],
+        })
+        snap.foreground_process = SimpleNamespace(
+            name="Finder",
+            type_hex="464e4452",
+            signature_hex="4d414353",
+        )
+        return snap
+
+    # Dismisses only after the second click attempt.
+    click_count = {"n": 0}
+    snapshots = [make_snap(open_app=True)]
+
+    def fake_click_item(console, snap, win, **kwargs):
+        click_count["n"] += 1
+        assert kwargs == {"text": "OK", "type": "button"}
+
+    def fake_snapshot(guard, ui_dir):
+        if snapshots:
+            return snapshots.pop(0)
+        return make_snap(open_app=(click_count["n"] < 2))
+
+    monkeypatch.setattr(stage2.uidump, "click_item", fake_click_item)
+    monkeypatch.setattr(stage2, "_snapshot", fake_snapshot)
+
+    guard = FakeGuard()
+    console = FakeConsole()
+    res = stage2._wait_app_window(
+        guard,
+        console,
+        tmp_path / "ui",
+        tmp_path,
+        "os93-faithful-refusal",
+        signature_hex="53533933",
+        button_text="OK",
+        required_substrings=("SheepStation OS 9.3 requires an Enhanced Mac.",),
+    )
+    assert "SheepStation OS 9.3 requires an Enhanced Mac." in res["text"]
+    assert click_count["n"] == 2
+    assert guard.actions == 2
+
+    # Refuses to dismiss across all 3 attempts -> raises Stage2ContractError.
+    click_count["n"] = 0
+    monkeypatch.setattr(stage2, "_snapshot", lambda g, d: make_snap(open_app=True))
+    with pytest.raises(stage2.Stage2ContractError, match="did not dismiss"):
+        stage2._wait_app_window(
+            FakeGuard(),
+            FakeConsole(),
+            tmp_path / "ui",
+            tmp_path,
+            "os93-faithful-refusal",
+            signature_hex="53533933",
+            button_text="OK",
+        )
+    assert click_count["n"] == 3

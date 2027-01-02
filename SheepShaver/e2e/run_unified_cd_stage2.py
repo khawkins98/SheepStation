@@ -716,7 +716,45 @@ def _wait_app_window(
                 (leg_dir / f"{name}.txt").write_text(rendered, encoding="utf-8")
                 console.capture(leg_dir / f"{name}.png")
                 if button_text is not None:
-                    uidump.click_item(console, snap, win, text=button_text, type="button")
+                    cur_snap, cur_win = snap, win
+                    dismissed = False
+                    for _attempt in range(3):
+                        guard.action(
+                            lambda s=cur_snap, w=cur_win: uidump.click_item(
+                                console, s, w, text=button_text, type="button"
+                            )
+                        )
+                        dismiss_deadline = time.monotonic() + 4.0
+                        while time.monotonic() < dismiss_deadline:
+                            check_snap = _snapshot(guard, ui_dir)
+                            cur_owner, check_win = (
+                                check_snap.foreground_process,
+                                check_snap.front_window(),
+                            )
+                            still_open = bool(
+                                cur_owner
+                                and cur_owner.signature_hex == signature_hex
+                                and cur_owner.type_hex == "4150504c"
+                                and check_win
+                                and check_win.visible
+                                and (title is None or check_win.title == title)
+                                and check_win.title == win.title
+                                and any(
+                                    it.text == button_text and it.enabled
+                                    for it in check_win.items
+                                )
+                            )
+                            if not still_open:
+                                dismissed = True
+                                break
+                            cur_snap, cur_win = check_snap, check_win
+                            time.sleep(0.25)
+                        if dismissed:
+                            break
+                    if not dismissed:
+                        raise Stage2ContractError(
+                            f"{name} did not dismiss after clicking {button_text!r}:\n{cur_snap.render()}"
+                        )
                 return {"raw": snap.raw, "text": all_text, "rendered": rendered}
         time.sleep(0.3)
     rendered = last_snap.render() if last_snap is not None else "<no snapshot>"
