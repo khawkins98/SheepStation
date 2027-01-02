@@ -1,4 +1,4 @@
-import { OS93_EJECT_FALLBACK, os93SnapshotRestriction, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
+import { OS93_EJECT_FALLBACK, os93SnapshotRestriction, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, libraryRowOsSubtitle } from "../shared/os93-setup.ts";
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
@@ -70,9 +70,9 @@ export function renderVmRow(vm: VmProfile): string {
   const hasSuspended = !isRunning && hasSuspendedSession(store.snapshotsByVm.get(vm.id));
   const isSelected = vm.id === store.selectedVmId;
   const screenshotSrc = store.vmScreenshots.get(vm.id);
-  const detected = escapeHtml(installedOsLabel(vm, store.upgradeDiscStatusByVm.get(vm.id)));
-  const targetLabel = detected || machineTargetSummary(vm);
   const upgradeStatus = store.upgradeDiscStatusByVm.get(vm.id);
+  const detected = escapeHtml(libraryRowOsSubtitle(vm, upgradeStatus));
+  const targetLabel = detected || machineTargetSummary(vm);
   const badges = [
     upgradeStatus?.alreadyUpgraded
       ? `<span class="vm-row__badge vm-row__badge--os93">OS ${escapeHtml(upgradeStatus.currentOsVersion)}</span>`

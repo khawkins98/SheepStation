@@ -1328,7 +1328,7 @@ pub(crate) fn os_version_of(
 }
 
 /// Refuse a Mac that was never a Mac OS 9.2.2 NewWorld install.
-pub(crate) fn require_upgrade_baseline(profile: &VmProfile) -> Result<(), String> {
+pub fn require_upgrade_baseline(profile: &VmProfile) -> Result<(), String> {
     if !profile.is_installed_newworld() {
         return Err("SheepStation Upgrade Disc requires an installed NewWorld Mac".into());
     }

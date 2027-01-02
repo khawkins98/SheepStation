@@ -755,12 +755,15 @@ pub(crate) fn update_vm_setting_for_state(
             } else {
                 Some(vm::lock_storage(id)?)
             };
-            let os_version = vm::get_profile(id).ok().and_then(|p| p.os_version);
+            let profile = vm::get_profile(id);
             vm::rename_profile(id, trimmed)?;
-            let live_title = if let Some(os) = os_version.as_deref() {
-                format!("{} — {}", os, trimmed)
-            } else {
-                trimmed.to_string()
+            let live_title = match profile {
+                Ok(p) => crate::supervisor::vm_window_title_for_profile(
+                    &p,
+                    &vm::vm_dir_for(id),
+                    Some(trimmed),
+                ),
+                Err(_) => trimmed.to_string(),
             };
             (is_running, live_title)
         };

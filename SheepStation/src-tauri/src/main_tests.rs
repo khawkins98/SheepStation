@@ -11442,3 +11442,432 @@ fn update_vm_setting_machine_capability_idle_guards_and_status_running_as() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+fn write_test_os_receipt(vm_dir: &Path, vm_id: &str, disk_name: &str, version: &str) {
+    let receipt = crate::package_install::PackageInstalledReceipt {
+        schema: crate::package_install::SHEEPPKG_V2_RECEIPT_SCHEMA,
+        vm_id: vm_id.to_string(),
+        disk_name: disk_name.to_string(),
+        package_id: crate::sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID.to_string(),
+        version: version.to_string(),
+        key_id: crate::sheeppkg_v2::UPGRADE_DISC_PINNED_SHA256_KEY_ID.to_string(),
+        image_sha256: "0".repeat(64),
+        installed_at: "2027-01-01T00:00:00Z".to_string(),
+        payloads: Vec::new(),
+    };
+    let path = crate::package_install::installed_receipt_path(
+        vm_dir,
+        crate::sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID,
+    )
+    .unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+}
+
+#[test]
+fn os93_window_title_and_dock_identity_follow_canonical_receipt_and_fallbacks() {
+    let base = std::env::temp_dir().join(format!(
+        "ss-os93-title-dock-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let lib = base.join("library");
+    let nw_id = "nw-93";
+    let nw_dir = lib.join(nw_id);
+    fs::create_dir_all(&nw_dir).unwrap();
+    let disk_path = nw_dir.join("system.dsk");
+    fs::write(&disk_path, b"disk").unwrap();
+    let restored_disk_path = nw_dir.join("restored-backup.dsk");
+    fs::write(&restored_disk_path, b"restored").unwrap();
+
+    let base_profile = profile_from_json(serde_json::json!({
+        "id": nw_id,
+        "name": "Aurora 9.3",
+        "machine_target": "newworld",
+        "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+        "system_disk": disk_path.to_string_lossy(),
+        "newworld_boot_role": crate::vm::NEWWORLD_BOOT_INSTALLED,
+        "os_target": "macos922",
+        "os_version": "Mac OS 9.2.2",
+        "machine_capability": "enhanced"
+    }));
+
+    vm::test_with_library_root(&lib, || {
+        // 1. Beta 1 ("9.3" receipt): launch NS_WINDOW_TITLE + NS_DOCK_OS + Gestalt baseline preserved.
+        write_test_os_receipt(&nw_dir, nw_id, "system.dsk", "9.3");
+        let title_beta1 = vm_window_title_for_profile(&base_profile, &nw_dir, None);
+        assert_eq!(title_beta1, "SheepStation OS 9.3 Beta 1 \u{2014} Aurora 9.3");
+        assert_eq!(
+            dock_os_version_for_profile(&base_profile, &nw_dir),
+            "SheepStation OS 9.3 Beta 1"
+        );
+        let mut launch_cmd = super::build_installed_native_newworld_command_with_transport(
+            "/bin/SheepShaver",
+            None,
+            disk_path.to_str().unwrap(),
+            None,
+            &nw_dir,
+            &base_profile,
+            &crate::prefs::PrefsFile::parse(""),
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            false,
+            crate::vm::ConsoleTransport::Sdl3,
+            &title_beta1,
+            None,
+        )
+        .unwrap();
+        apply_guest_dock_identity_env(&base_profile, &nw_dir, crate::vm::ConsoleTransport::Sdl3, &mut launch_cmd);
+        let envs: HashMap<String, Option<String>> = launch_cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|s| s.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(
+            envs.get("NS_WINDOW_TITLE").and_then(|v| v.as_deref()),
+            Some("SheepStation OS 9.3 Beta 1 \u{2014} Aurora 9.3")
+        );
+        assert_eq!(
+            envs.get("NS_DOCK_OS").and_then(|v| v.as_deref()),
+            Some("SheepStation OS 9.3 Beta 1")
+        );
+        assert_eq!(base_profile.os_version.as_deref(), Some("Mac OS 9.2.2"));
+
+        // 2. Stage 2 / final ("9.3.0" receipt).
+        write_test_os_receipt(&nw_dir, nw_id, "system.dsk", "9.3.0");
+        assert_eq!(
+            vm_window_title_for_profile(&base_profile, &nw_dir, None),
+            "SheepStation OS 9.3 \u{2014} Aurora 9.3"
+        );
+        assert_eq!(
+            dock_os_version_for_profile(&base_profile, &nw_dir),
+            "SheepStation OS 9.3"
+        );
+
+        // 3. Baseline guard parity: require_upgrade_baseline failing rejects the receipt.
+        let mut wrong_target = base_profile.clone();
+        wrong_target.os_target = Some("macos904".into());
+        assert_eq!(crate::commands::os93::installed_version_in(&wrong_target, &nw_dir), None);
+
+        let mut wrong_gestalt = base_profile.clone();
+        wrong_gestalt.os_version = Some("Mac OS 9.0.4".into());
+        assert_eq!(crate::commands::os93::installed_version_in(&wrong_gestalt, &nw_dir), None);
+        assert_eq!(
+            vm_window_title_for_profile(&wrong_gestalt, &nw_dir, None),
+            "Mac OS 9.0.4 \u{2014} Aurora 9.3"
+        );
+        assert_eq!(dock_os_version_for_profile(&wrong_gestalt, &nw_dir), "Mac OS 9.0.4");
+
+        let mut not_installed = base_profile.clone();
+        not_installed.newworld_boot_role = Some(crate::vm::NEWWORLD_BOOT_INSTALLER.into());
+        assert_eq!(crate::commands::os93::installed_version_in(&not_installed, &nw_dir), None);
+
+        // 4. Partial / deferred setup suppresses OS 9.3 receipt across title and Dock.
+        let mut setup_active = base_profile.clone();
+        setup_active.os93_setup = Some(crate::vm::Os93Setup::Incomplete);
+        assert_eq!(crate::commands::os93::installed_version_in(&setup_active, &nw_dir), None);
+        assert_eq!(
+            vm_window_title_for_profile(&setup_active, &nw_dir, None),
+            "Mac OS 9.2.2 \u{2014} Aurora 9.3"
+        );
+        assert_eq!(dock_os_version_for_profile(&setup_active, &nw_dir), "Mac OS 9.2.2");
+
+        let mut setup_deferred = base_profile.clone();
+        setup_deferred.os93_setup_deferred = true;
+        assert_eq!(crate::commands::os93::installed_version_in(&setup_deferred, &nw_dir), None);
+        assert_eq!(
+            vm_window_title_for_profile(&setup_deferred, &nw_dir, None),
+            "Mac OS 9.2.2 \u{2014} Aurora 9.3"
+        );
+        assert_eq!(dock_os_version_for_profile(&setup_deferred, &nw_dir), "Mac OS 9.2.2");
+
+        // 5. Post-backup-restore rollback: disk changed to restored 9.2.2 image falls back cleanly.
+        let mut restored = base_profile.clone();
+        restored.system_disk = Some(restored_disk_path.to_string_lossy().into_owned());
+        assert_eq!(crate::commands::os93::installed_version_in(&restored, &nw_dir), None);
+        assert_eq!(
+            vm_window_title_for_profile(&restored, &nw_dir, None),
+            "Mac OS 9.2.2 \u{2014} Aurora 9.3"
+        );
+        assert_eq!(dock_os_version_for_profile(&restored, &nw_dir), "Mac OS 9.2.2");
+
+        // 6. Classic Faithful 9.2.2, OldWorld 8.6, and pre-boot os_version: None preservation.
+        let classic_dir = lib.join("classic-922");
+        fs::create_dir_all(&classic_dir).unwrap();
+        let classic = profile_from_json(serde_json::json!({
+            "id": "classic-922",
+            "name": "Faithful 9.2.2",
+            "machine_target": "newworld",
+            "os_version": "Mac OS 9.2.2"
+        }));
+        assert_eq!(
+            vm_window_title_for_profile(&classic, &classic_dir, None),
+            "Mac OS 9.2.2 \u{2014} Faithful 9.2.2"
+        );
+        assert_eq!(dock_os_version_for_profile(&classic, &classic_dir), "Mac OS 9.2.2");
+
+        let mut oldworld = profile_from_json(serde_json::json!({
+            "id": "ow-86",
+            "name": "Performa 8.6",
+            "machine_target": "oldworld",
+            "os_version": "Mac OS 8.6"
+        }));
+        let ow_dir = lib.join("ow-86");
+        fs::create_dir_all(&ow_dir).unwrap();
+        assert_eq!(
+            vm_window_title_for_profile(&oldworld, &ow_dir, None),
+            "Mac OS 8.6 \u{2014} Performa 8.6"
+        );
+        assert_eq!(dock_os_version_for_profile(&oldworld, &ow_dir), "Mac OS 8.6");
+
+        oldworld.os_version = None;
+        assert_eq!(vm_window_title_for_profile(&oldworld, &ow_dir, None), "Performa 8.6");
+        assert_eq!(dock_os_version_for_profile(&oldworld, &ow_dir), "Mac OS 8");
+
+        let mut nw_preboot = classic.clone();
+        nw_preboot.os_version = None;
+        assert_eq!(vm_window_title_for_profile(&nw_preboot, &classic_dir, None), "Faithful 9.2.2");
+        assert_eq!(dock_os_version_for_profile(&nw_preboot, &classic_dir), "Mac OS 9");
+    });
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn mcp_window_title_for_profile_formats_os93_across_all_control_states() {
+    let base = std::env::temp_dir().join(format!(
+        "ss-mcp-os93-title-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let lib = base.join("library");
+    let vm_id = "mcp-93";
+    let vm_dir = lib.join(vm_id);
+    fs::create_dir_all(&vm_dir).unwrap();
+    let disk_path = vm_dir.join("system.dsk");
+    fs::write(&disk_path, b"disk").unwrap();
+
+    let profile = profile_from_json(serde_json::json!({
+        "id": vm_id,
+        "name": "Studio Mac",
+        "machine_target": "newworld",
+        "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+        "system_disk": disk_path.to_string_lossy(),
+        "newworld_boot_role": crate::vm::NEWWORLD_BOOT_INSTALLED,
+        "os_target": "macos922",
+        "os_version": "Mac OS 9.2.2",
+        "machine_capability": "enhanced"
+    }));
+
+    vm::test_with_library_root(&lib, || {
+        write_test_os_receipt(&vm_dir, vm_id, "system.dsk", "9.3");
+
+        assert_eq!(
+            crate::commands::mcp::mcp_window_title_for_profile(&profile, &vm_dir, None),
+            "SheepStation OS 9.3 Beta 1 \u{2014} Studio Mac"
+        );
+
+        let active = crate::mcp::control::McpControlStatus {
+            vm_id: vm_id.into(),
+            active: true,
+            client_id: "c1".into(),
+            client_name: "Claude Desktop".into(),
+            paused_by_user: false,
+            manually_paused: false,
+            paused_reason: None,
+        };
+        assert_eq!(
+            crate::commands::mcp::mcp_window_title_for_profile(&profile, &vm_dir, Some(&active)),
+            "SheepStation OS 9.3 Beta 1 \u{2014} Studio Mac [Remote Control: Claude Desktop]"
+        );
+
+        let paused_with_client = crate::mcp::control::McpControlStatus {
+            paused_by_user: true,
+            manually_paused: true,
+            paused_reason: Some("User moved mouse".into()),
+            ..active.clone()
+        };
+        assert_eq!(
+            crate::commands::mcp::mcp_window_title_for_profile(
+                &profile,
+                &vm_dir,
+                Some(&paused_with_client),
+            ),
+            "SheepStation OS 9.3 Beta 1 \u{2014} Studio Mac [Remote Control Paused: Claude Desktop]"
+        );
+
+        let orphaned_pause = crate::mcp::control::McpControlStatus {
+            active: false,
+            client_id: String::new(),
+            client_name: String::new(),
+            paused_by_user: true,
+            manually_paused: true,
+            paused_reason: Some("User clicked pause".into()),
+            vm_id: vm_id.into(),
+        };
+        assert_eq!(
+            crate::commands::mcp::mcp_window_title_for_profile(
+                &profile,
+                &vm_dir,
+                Some(&orphaned_pause),
+            ),
+            "SheepStation OS 9.3 Beta 1 \u{2014} Studio Mac [Remote Control Paused]"
+        );
+    });
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn live_rename_on_os93_updates_sdl3_window_title_and_preserves_gestalt_baseline() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    let base = std::env::temp_dir().join(format!(
+        "ss-os93-rename-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let socket_path =
+        std::path::PathBuf::from(format!("/tmp/ns-os93-rename-{}.sock", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_file(&socket_path);
+    struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+            let _ = fs::remove_file(&self.1);
+        }
+    }
+    let _cleanup = Cleanup(base.clone(), socket_path.clone());
+
+    let lib = base.join("library");
+    let vm_id = "rename-93";
+    let vm_dir = lib.join(vm_id);
+    fs::create_dir_all(&vm_dir).unwrap();
+    let disk_path = vm_dir.join("system.dsk");
+    fs::write(&disk_path, b"disk").unwrap();
+
+    let profile = profile_from_json(serde_json::json!({
+        "id": vm_id,
+        "name": "Original 9.3",
+        "machine_target": "newworld",
+        "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+        "system_disk": disk_path.to_string_lossy(),
+        "newworld_boot_role": crate::vm::NEWWORLD_BOOT_INSTALLED,
+        "os_target": "macos922",
+        "os_version": "Mac OS 9.2.2",
+        "machine_capability": "enhanced"
+    }));
+    fs::write(
+        lib.join("vms.json"),
+        serde_json::to_vec(&vec![profile]).unwrap(),
+    )
+    .unwrap();
+    write_test_os_receipt(&vm_dir, vm_id, "system.dsk", "9.3");
+
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    fs::write(
+        vm_dir.join("rpc_socket"),
+        socket_path.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+
+    vm::test_with_library_root(&lib, || {
+        let state = tests::test_app_state();
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let lease = vm::lock_storage(vm_id).unwrap();
+        state.running.lock().unwrap().insert(
+            vm_id.to_string(),
+            RunningVm {
+                child,
+                startup_sound: None,
+                console_transport: crate::vm::ConsoleTransport::Sdl3,
+                launched_at_ms: 0,
+                run_id: Arc::new(AtomicU64::new(1)),
+                rpc: None,
+                rpc_borrowed: false,
+                managed_by_sheep: false,
+                rom_selection: None,
+                _companion: None,
+                os93_companion: None,
+                unclassic_disk_attached: false,
+                guest_services: None,
+                _storage_lock: lease,
+                env_vars: None,
+                resolved_machine_type: None,
+                resolved_machine_capability: Some("enhanced".to_string()),
+                guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                shutdown_watch: Arc::new(Mutex::new(
+                    crate::shutdown_watch::ShutdownWatch::default(),
+                )),
+                thumbnail_stop: ThumbnailStopSignal::new(),
+                reader_thread: None,
+                event_thread: None,
+                thumbnail_thread: None,
+                printer_watcher: None,
+                pending_restore_swap_guard: None,
+                log_path: None,
+            },
+        );
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut captured: Vec<(i32, String)> = Vec::new();
+            for _ in 0..2 {
+                let mut hdr = [0u8; 16];
+                if stream.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let method = i32::from_be_bytes(hdr[4..8].try_into().unwrap());
+                let len = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+                let mut buf = vec![0u8; len];
+                stream.read_exact(&mut buf).unwrap();
+                let mut end = [0u8; 4];
+                stream.read_exact(&mut end).unwrap();
+                captured.push((method, String::from_utf8(buf).unwrap()));
+                stream.write_all(&(-3002i32).to_be_bytes()).unwrap();
+            }
+            captured
+        });
+
+        update_vm_setting_for_state(vm_id, "name", "Renamed Mac", &state).unwrap();
+        let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
+        let _ = rv.child.wait();
+        drop(rv);
+
+        let calls = server.join().unwrap();
+        assert_eq!(
+            calls.first(),
+            Some(&(
+                rpc_client::METHOD_SET_WINDOW_TITLE,
+                "SheepStation OS 9.3 Beta 1 \u{2014} Renamed Mac".to_string()
+            ))
+        );
+        assert_eq!(
+            calls.get(1),
+            Some(&(
+                rpc_client::METHOD_SYNC_GUEST_NAME,
+                "Renamed Mac".to_string()
+            ))
+        );
+
+        let updated = vm::get_profile(vm_id).unwrap();
+        assert_eq!(updated.name, "Renamed Mac");
+        assert_eq!(updated.os_version.as_deref(), Some("Mac OS 9.2.2"));
+    });
+}
