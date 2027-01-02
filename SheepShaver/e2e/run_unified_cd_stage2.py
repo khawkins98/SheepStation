@@ -409,7 +409,15 @@ class Stage2OwnedLaunch:
         self.home = home
         self.proc = proc
         self.boot = boot_log
-        self.pid, _ = apple.managed_emulator_lease(home)
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                self.pid, _ = apple.managed_emulator_lease(home)
+                break
+            except siliconsheep.AcceptanceError:
+                if proc.poll() is not None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
         self.identity = SimpleNamespace(emulator_pid=self.pid, run_dir=boot_log.parent)
         self.stat = boot_log.stat()
 
@@ -519,11 +527,23 @@ def _launch_session(
         **siliconsheep.STARTUP_MEMORY_ALERT_OVERLAY,
         **(extra_overlays or {}),
     }
+    prev_link = home / "last_run.log"
+    prev_log: Path | None = None
+    if prev_link.exists():
+        try:
+            prev_log = prev_link.resolve(strict=True)
+        except OSError:
+            prev_log = None
     adapter.console_owner_pid = os.getpid()
     proc = adapter.launch(vm_id, overlays, restore_snapshot=restore_snapshot)
     apple.ACTIVE_LAUNCHES.append((proc, home))
     try:
-        boot_log = apple.wait_for_packaged_boot_log(home, proc, timeout=120)
+        if prev_log is not None:
+            boot_log = apple.wait_for_new_packaged_boot_log(
+                home, prev_log, proc, timeout=120, expected_generation=1
+            )
+        else:
+            boot_log = apple.wait_for_packaged_boot_log(home, proc, timeout=120)
         require(boot_log is not None, f"missing packaged boot log for {leg_dir.name}")
         guard = Stage2OwnedLaunch(home, proc, boot_log)
         ready_marker = (

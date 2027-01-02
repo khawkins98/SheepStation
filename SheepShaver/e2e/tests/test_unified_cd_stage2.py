@@ -303,3 +303,101 @@ def test_wait_unified_cd_auto_open_returns_on_auto_open_and_falls_back_on_timeou
     monkeypatch.setattr(stage2.uidump, "wait_for_window", fake_wait_timeout)
     res_fallback = stage2._wait_unified_cd_auto_open(FakeGuard(), tmp_path, None, None, timeout=5.0)
     assert res_fallback is sentinel_fallback
+
+
+def test_launch_session_uses_new_boot_log_when_last_run_exists(tmp_path, monkeypatch):
+    home = tmp_path / "vm"
+    logs_dir = home / "logs"
+    logs_dir.mkdir(parents=True)
+    leg1_log = logs_dir / "1001.log"
+    leg1_log.write_text("[READY] desktop settled\n")
+    leg2_log = logs_dir / "1002.log"
+    leg2_log.write_text("[DESKTOP-RESTORED] guest_desktop_ready=1\n[RPC] socket=/tmp/s.sock\n")
+
+    calls = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+    class FakeAdapter:
+        console_owner_pid = None
+
+        def launch(self, vm_id, overlays, *, restore_snapshot=None):
+            return FakeProc()
+
+    class FakeClient:
+        def close(self):
+            pass
+
+    class FakeConsole:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(stage2.apple, "ACTIVE_LAUNCHES", [])
+    monkeypatch.setattr(stage2.apple, "cleanup_active_launches", lambda: None)
+    monkeypatch.setattr(stage2.apple, "managed_emulator_lease", lambda h: (4242, None))
+    monkeypatch.setattr(
+        stage2.apple,
+        "wait_for_packaged_boot_log",
+        lambda h, proc, timeout=120: calls.append(("first", h, timeout)) or leg1_log,
+    )
+    monkeypatch.setattr(
+        stage2.apple,
+        "wait_for_new_packaged_boot_log",
+        lambda h, prev, proc, timeout=120, expected_generation=2: calls.append(
+            ("new", h, prev, timeout, expected_generation)
+        ) or leg2_log,
+    )
+    monkeypatch.setattr(stage2.rpc, "socket_path_from_log", lambda text: "/tmp/s.sock")
+    monkeypatch.setattr(stage2.rpc.RpcClient, "connect", lambda sock, timeout=10: FakeClient())
+    monkeypatch.setattr(stage2.session, "attach_console", lambda client, expected_peer_pid, timeout=10: FakeConsole())
+
+    # Leg 1: no last_run.log yet -> wait_for_packaged_boot_log
+    with stage2._launch_session(FakeAdapter(), "vm1", home, tmp_path / "leg1") as ctx:
+        assert ctx.boot_log == leg1_log
+    assert calls == [("first", home, 120)]
+
+    # Leg 2: last_run.log points to leg1_log -> wait_for_new_packaged_boot_log(..., expected_generation=1)
+    (home / "last_run.log").symlink_to(leg1_log)
+    calls.clear()
+    with stage2._launch_session(
+        FakeAdapter(), "vm1", home, tmp_path / "leg2", restore_snapshot="snap-s2-faithful"
+    ) as ctx:
+        assert ctx.boot_log == leg2_log
+    assert calls == [("new", home, leg1_log.resolve(), 120, 1)]
+
+
+def test_stage2_owned_launch_retries_transient_lease_miss(tmp_path, monkeypatch, virtual_time):
+    virtual_time(stage2)
+    boot_log = tmp_path / "boot.log"
+    boot_log.write_text("hi\n")
+
+    class FakeProc:
+        def __init__(self, rc=None):
+            self.rc = rc
+
+        def poll(self):
+            return self.rc
+
+    attempts = {"n": 0}
+
+    def flaky_lease(home):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise stage2.siliconsheep.AcceptanceError("lease not published yet")
+        return 9999, None
+
+    monkeypatch.setattr(stage2.apple, "managed_emulator_lease", flaky_lease)
+    guard = stage2.Stage2OwnedLaunch(tmp_path, FakeProc(), boot_log)
+    assert guard.pid == 9999
+    assert attempts["n"] == 3
+
+    # Exited child must propagate immediately without burning the retry window.
+    monkeypatch.setattr(
+        stage2.apple,
+        "managed_emulator_lease",
+        lambda home: (_ for _ in ()).throw(stage2.siliconsheep.AcceptanceError("no lease")),
+    )
+    with pytest.raises(stage2.siliconsheep.AcceptanceError, match="no lease"):
+        stage2.Stage2OwnedLaunch(tmp_path, FakeProc(rc=1), boot_log)
