@@ -179,6 +179,14 @@ static int run_setup_agent(void)
 
     gt_init_toolbox();
 
+    if (!gt_boot_volume_is_writable()) {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pCannot install \"SheepStation Agent\" while started from a locked disc. "
+                 "Start up from your Mac OS 9.2.2 hard disk first.");
+        return 1;
+    }
+
     if (!gt_host_present()) {
         gt_alert(kAlertStopAlert,
                  "\pSheepStation Agent is not supported here.",

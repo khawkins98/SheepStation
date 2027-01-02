@@ -1629,6 +1629,78 @@ void TestMachineCapabilityCompat()
 	std::printf("  PASS test_machine_capability_compat\n");
 }
 
+void TestAtapi0ContentAddressedRetentionCompat()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	const std::string bundled_cd = tmp.path + "/app-v1/SheepStation.img";
+	const std::string retained_dir = tmp.path + "/mac/snapshot-optical";
+	CHECK(::mkdir((tmp.path + "/app-v1").c_str(), 0755) == 0);
+	CHECK(::mkdir((tmp.path + "/mac").c_str(), 0755) == 0);
+	CHECK(::mkdir(retained_dir.c_str(), 0755) == 0);
+
+	std::vector<uint8_t> cd_bytes(32768u, 0x4cu);
+	cd_bytes[4096] = 0x5au;
+	WriteBytesFile(bundled_cd, cd_bytes);
+
+	std::string cd_sha, err;
+	uint64_t cd_size = 0;
+	CHECK(Sha256File(bundled_cd, &cd_sha, &cd_size, &err));
+
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput in = MakeSampleBundleInput(bundled_cd, cd_sha, cd_size,
+	                                            ram, emu, nvram, vram);
+	in.manifest_template.disks.clear();
+	DiskDescriptor cd_desc;
+	cd_desc.role = "atapi0";
+	cd_desc.path = bundled_cd;
+	cd_desc.size_bytes = cd_size;
+	cd_desc.sha256 = cd_sha;
+	cd_desc.read_only = true;
+	cd_desc.mounted = true;
+	in.manifest_template.disks.push_back(cd_desc);
+
+	const std::string bundle_dir = tmp.path + "/snap-atapi";
+	SnapshotManifest written;
+	CHECK(VmSnapshotWriteBundle(bundle_dir, in, &written, &err));
+
+	// Retain content-addressed copy and simulate an app update mutating/deleting the original path.
+	const std::string retained_cd = retained_dir + "/" + cd_sha + ".img";
+	CHECK(VmSnapshotCloneDiskOrCopy(bundled_cd, retained_cd, nullptr, &err));
+	std::vector<uint8_t> new_cd_bytes(32768u, 0x77u);
+	WriteBytesFile(bundled_cd, new_cd_bytes);
+
+	RuntimeCompatExpectation rt;
+	rt.build_id = written.build_id;
+	rt.profile = written.profile;
+	rt.rom_digest_sha256 = written.rom_digest_sha256;
+	rt.rom_version = written.rom_version;
+	rt.machine_form_factor = written.machine_form_factor;
+	rt.ram_size_bytes = written.ram_size_bytes;
+	rt.host_page_size = written.ram_page_size;
+
+	// Using the updated bundled CD path fails SHA-256 check cleanly.
+	DiskDescriptor rt_new_cd = cd_desc;
+	rt_new_cd.path = bundled_cd;
+	rt_new_cd.sha256.clear();
+	rt.disks.push_back(rt_new_cd);
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("'atapi0' sha256 mismatch") != std::string::npos);
+
+	// Using the retained content-addressed path succeeds despite original path changing.
+	rt.disks[0].path = retained_cd;
+	CHECK(VmSnapshotVerifyCompat(written, rt, &err));
+
+	// Missing atapi0 fails cleanly by role name.
+	rt.disks.clear();
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("missing runtime disk for snapshot role 'atapi0'") != std::string::npos);
+
+	++g_passed;
+	std::printf("  PASS test_atapi0_content_addressed_retention_compat\n");
+}
+
 } // namespace
 
 int main()
@@ -1652,6 +1724,7 @@ int main()
 	TestExperimentalTauPolicy();
 	TestExperimentalCore99G4Policy();
 	TestMachineCapabilityCompat();
+	TestAtapi0ContentAddressedRetentionCompat();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

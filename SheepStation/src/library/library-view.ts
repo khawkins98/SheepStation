@@ -273,7 +273,9 @@ export function renderDetailPane(): string {
   }
   const snapshotBusyLabel = store.snapshotBusyByVm.get(vm.id) ?? null;
   const snapshotBusy = Boolean(snapshotBusyLabel);
-  const snapshotRestriction = os93SnapshotRestriction(vm);
+  const transientDiscAttached = running && store.transientDiscAttachedVmIds.has(vm.id);
+  const snapshotRestriction = os93SnapshotRestriction(vm)
+    ?? (transientDiscAttached ? "Detach SheepStation Disc before saving a snapshot or suspending this Mac." : null);
   const snapshotsHtml = renderSnapshotsSection({
     saveRestriction: snapshotRestriction,
     restoreRestriction: vm.os93_setup ? snapshotRestriction : null,
@@ -432,6 +434,7 @@ export function renderDetailPane(): string {
             ? `<button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${id}">Eject Disc</button>`
             : `<button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${id}">Insert Disc…</button>`)
           : ""}
+        ${transientDiscAttached ? `<button class="btn btn-secondary" data-action="detach-transient-sheepstation-disc" data-id="${id}">Detach SheepStation Disc</button>` : ""}
         ${canWorkDisk ? `<button class="btn btn-secondary" data-action="${workDiskVolume(vm.id) ? "open-work-disk-settings" : "work-disk-attach"}" data-id="${id}">Work Disk…</button>` : ""}
         <button class="btn btn-secondary" data-action="capture-sdl3-screenshot" data-id="${id}">Screenshot</button>
         ${opticalReady ? `<button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>` : ""}

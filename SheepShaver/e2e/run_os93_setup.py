@@ -23,6 +23,7 @@ from sse2e import fast_path, rpc, session, siliconsheep
 
 require = engine.require
 write_json = engine.write_json
+UNIFIED_DISC = "SheepStation"
 
 
 def contained(path, parent):
@@ -64,7 +65,9 @@ class Product(siliconsheep.PackagedAcceptance):
         env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
         # The host stages a run-specific companion in the process temp directory.
         env.update(TMPDIR=str(self.library.parent),
-                   NS_SLOT_BINARY=str(self.emulator), NS_UPGRADE_DISC_BUNDLE=str(self.disc),
+                   NS_SLOT_BINARY=str(self.emulator),
+                   NS_UPGRADE_DISC_BUNDLE=str(self.disc),
+                   NS_GUEST_TOOLS_BUNDLE=str(self.disc),
                    NS_SHEEPSSL_DIR=str(self.library.parent / "sheepssl"))
         return env
 
@@ -209,7 +212,10 @@ def run(args):
             guest.wait("[DISK-CLASSIC] MOUNTED", 40)
             # Observe the actual product mount, never inject a companion path.
             mounted = guard.action(client.volume_list)
-            candidates = [s for s in mounted.volumes if s.path and s.volume_name == engine.DISC]
+            candidates = [
+                s for s in mounted.volumes
+                if s.path and s.volume_name in (UNIFIED_DISC, engine.DISC)
+            ]
             require(len(candidates) == 1, "expected one staged companion")
             status = candidates[0]
             staged = contained(status.path, private)
@@ -218,8 +224,13 @@ def run(args):
             require(not staged.samefile(image) and engine.digest(staged) == pin["image_sha256"]
                     and status.read_only and status.mount_state == "mounted", "bad product companion staging")
             write_json(root / "staged.json", {"path": str(staged), "sha256": engine.digest(staged)})
+            refused_snap = root / "refused-setup-snap"
+            snap_reply = guard.action(lambda: rpc.rpc_save_snapshot(client, refused_snap))
+            require(not snap_reply.get("ok"), f"snapshot save unexpectedly succeeded while RO .Disk attached: {snap_reply}")
+            require(not (refused_snap / "manifest.json").exists(), "refused snapshot created manifest.json")
             name = guest.install_upgrade(staged, source is None, cancel_first=args.cancel_first,
-                                         include_app=not args.without_app)
+                                         include_app=not args.without_app,
+                                         gt_preinstall=args.gt_preinstall)
             deadline = time.monotonic() + 30
             while True:
                 checking = adapter.profile(profile["id"])["profile"]
@@ -243,8 +254,15 @@ def run(args):
         final = adapter.profile(profile["id"])["profile"]
         setup_state(final, None)
         setup_state(stored_profile(adapter.library, profile["id"]), None)
+        require(not final.get("stage_guest_tools_on_next_boot"),
+                "unified two-disc OS 9.3 setup must complete in one Restart without second-boot ATAPI staging")
         write_json(root / "final.json", final)
-        files = engine.verify_install(target, catalog, include_app=not args.without_app)
+        files = engine.verify_install(
+            target,
+            catalog,
+            include_app=not args.without_app,
+            gt_preinstalled=args.gt_preinstall,
+        )
         require(files["partition"] == partition, "installed files are on a different partition")
         receipts = verify_receipts(home, final, catalog, pin, include_app=not args.without_app)
         if args.shared_folder:
@@ -258,6 +276,7 @@ def run(args):
         require(source is None or engine.digest(source) == source_hash, "import source changed")
         write_json(root / "result.json", dict(verdict="PASS", library=str(adapter.library), boot=proof,
                                               bootLogReceipts=fast_path.receipts(text, runner="os93-setup"),
+                                              roDiskSnapshotRefusal=snap_reply,
                                               files=files, receipts=receipts))
         print(f"PASS product setup shutdown=clean dserr=clean evidence={root}")
     finally:
@@ -273,6 +292,7 @@ def main():
     parser.add_argument("--display", choices=("sheepstation", "default", "rage128"))
     parser.add_argument("--cancel-first", action="store_true", help="Cancel once, reopen and install")
     parser.add_argument("--without-app", action="store_true", help="Verify an OS-only installation")
+    parser.add_argument("--gt-preinstall", action="store_true", help="Expect GT_PREINSTALLED=1 in SheepStation OS Receipt")
     parser.add_argument("--shared-folder", action="store_true", help="Keep a private Shared Folder configured")
     run(parser.parse_args())
 

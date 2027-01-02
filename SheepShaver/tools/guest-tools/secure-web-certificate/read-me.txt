@@ -22,7 +22,7 @@ WHAT THIS DOES
 
 The SheepStation certificate authority was made on the computer that runs SheepStation, and only browsers you install it in trust it. SheepStation checks every real web site with that computer's own security settings before showing it here. If a site cannot be checked, you see a SheepStation page that says so, instead of the site. The padlock in your browser describes the connection to SheepStation, not to the site itself. Nothing in this folder changes your browsers by itself: each browser asks you first.
 
-To check the certificate, compare the browser's fingerprint with the "Fingerprints" file in this folder.
+To check the certificate, compare the browser's fingerprint with the Fingerprints shown at http://10.0.2.2:4430/ in either browser.
 
 REMOVE
 

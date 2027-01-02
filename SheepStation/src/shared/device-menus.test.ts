@@ -90,6 +90,24 @@ describe("device menus", () => {
     const stoppedItems = deviceMenuItems("optical", mac(), stoppedUnclassic);
     expect(stoppedItems[0].explanation).toBeUndefined();
     expect(stoppedItems.find((i) => i.action === "insert-runtime-optical")?.enabled).toBe(true);
+
+    const dualDriverUnclassic = {
+      ...view,
+      running: true,
+      unclassicDiskAttached: true,
+      guestTools: { enabled: true, reason: null },
+    };
+    const dualItems = deviceMenuItems("optical", mac(), dualDriverUnclassic);
+    expect(dualItems.find((i) => i.action === "insert-guest-tools")?.enabled).toBe(true);
+    expect(dualItems.find((i) => i.action === "insert-guest-tools")?.label).toBe("Insert SheepStation Disc");
+    expect(dualItems.find((i) => i.action === "insert-runtime-optical")?.enabled).toBe(false);
+
+    const transientAttached = deviceMenuItems("optical", mac(), {
+      ...view,
+      transientDiscAttached: true,
+      guestTools: { enabled: false, reason: "already attached" },
+    });
+    expect(transientAttached.find((i) => i.action === "detach-transient-sheepstation-disc")?.enabled).toBe(true);
   });
 
   it("keeps the Work Disk independent of the drive being occupied", () => {

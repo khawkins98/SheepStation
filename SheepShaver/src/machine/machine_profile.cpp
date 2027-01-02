@@ -15,6 +15,7 @@
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
 #include "sysdeps.h"
 #include "prefs.h"
+#include "guest_settings_bridge.h"
 #endif
 
 static MachineConfig g_config = {
@@ -1442,6 +1443,7 @@ void MachineConfigInit(void)
 	g_tau_auto_coupled_by_core99 =
 	    g_config.experimental_core99_g4 && (tau_env == NULL || *tau_env == '\0');
 	g_config_initialized = true;
+	ns_guest_settings_set_machine_capability_enhanced(MachineCapabilityIsEnhanced() ? 1 : 0);
 	if (warning)
 		fprintf(stderr, "[MACHINE] WARNING: %s\n", warning);
 	fprintf(stderr, "[MACHINE] profile=%s mmio_bus=%s\n",

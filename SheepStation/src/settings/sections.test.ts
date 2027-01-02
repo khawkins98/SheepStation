@@ -347,8 +347,8 @@ describe("Optical Drive settings", () => {
       guestTools: baseStatus,
     });
     expect(applicable).toContain('id="guest-tools-group"');
-    expect(applicable).toContain('"Setup Guest Tools"');
-    expect(applicable).toContain("type “setup” in the disc window and press Command-O");
+    expect(applicable).toContain('"SheepStation Setup"');
+    expect(applicable).toContain("type “sheep” in the disc window and press Command-O");
     expect(applicable).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
     expect(applicable).not.toContain("SheepSSL is off for this Mac.");
 
@@ -797,8 +797,8 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
         expect(off).not.toContain('id="sheepssl-reason"');
         expect(off).toContain("Automatic: currently off.");
         expect(off).toContain("macOS checks each site’s certificate");
-        expect(off).toContain("Insert Guest Tools");
-        expect(off).toContain('"Setup Guest Tools"');
+        expect(off).toContain("Insert SheepStation Disc");
+        expect(off).toContain('"SheepStation Setup"');
         expect(off).toContain("<code>http://10.0.2.2:4430/</code>");
         expect(off).toContain("(port 443) only");
         expect(off).toContain("Automatic follows SheepStation’s default.");

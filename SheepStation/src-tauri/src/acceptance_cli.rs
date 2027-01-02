@@ -413,6 +413,84 @@ impl OpticalDrive for OwnerDrive {
     }
 }
 
+#[cfg(feature = "ui-test")]
+impl VolumeControlRpc for OwnerDrive {
+    fn stats(&mut self) -> Result<String, String> {
+        acceptance_emit(serde_json::json!({"event": "volumeStats"}));
+        self.0.with_read_timeout(std::time::Duration::from_secs(2), |c| {
+            c.read_owner_reply(rpc_client::METHOD_GET_STATS)
+        })
+    }
+    fn list_volumes(&mut self) -> Result<String, String> {
+        acceptance_emit(serde_json::json!({"event": "volumeList"}));
+        self.0.with_read_timeout(VOLUME_LIST_TIMEOUT, |c| {
+            c.read_owner_reply(rpc_client::METHOD_VOLUME_LIST)
+        })
+    }
+    fn attach_volume(&mut self, path: &str, read_only: bool) -> Result<String, String> {
+        acceptance_emit(serde_json::json!({
+            "event": "volumeAttach", "path": path, "readOnly": read_only
+        }));
+        self.0.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+            c.read_owner_reply(rpc_client::METHOD_VOLUME_ATTACH)
+        })
+    }
+    fn detach_volume(&mut self, path: &str) -> Result<String, String> {
+        acceptance_emit(serde_json::json!({"event": "volumeDetach", "path": path}));
+        self.0.with_read_timeout(VOLUME_RPC_TIMEOUT, |c| {
+            c.read_owner_reply(rpc_client::METHOD_VOLUME_DETACH)
+        })
+    }
+}
+
+enum DiscRpc {
+    Direct(rpc_client::RpcClient),
+    #[cfg(feature = "ui-test")]
+    Owner(OwnerDrive),
+}
+
+impl DiscRpc {
+    fn connect(args: &[String], id: &str, with_rom: bool) -> Result<(Self, Option<vm::MediaRom>), String> {
+        let dir = vm::vm_dir_for(id);
+        if acceptance_console_owner(args)?.is_some() {
+            #[cfg(feature = "ui-test")]
+            {
+                use std::os::fd::AsFd;
+                let fd = std::io::stdin().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+                let stream = std::os::unix::net::UnixStream::from(fd);
+                let path = std::fs::read_to_string(dir.join("rpc_socket")).map_err(|e| e.to_string())?;
+                let peer = stream.peer_addr().map_err(|e| e.to_string())?;
+                if peer.as_pathname() != Some(std::path::Path::new(path.trim())) {
+                    return Err("SheepStation Disc socket does not belong to this Mac".into());
+                }
+                let client = rpc_client::RpcClient::from_console_owner(stream)?;
+                let rom = if with_rom { Some(external_live_rom(id, &client)?) } else { None };
+                return Ok((Self::Owner(OwnerDrive(client)), rom));
+            }
+        }
+        let client = rpc_client::RpcClient::connect_from_vm(&dir)
+            .map_err(|err| format!("{GUEST_TOOLS_NOT_RUNNING} ({err})"))?;
+        let rom = if with_rom { Some(external_live_rom(id, &client)?) } else { None };
+        Ok((Self::Direct(client), rom))
+    }
+
+    fn as_volume_rpc(&mut self) -> &mut dyn VolumeControlRpc {
+        match self {
+            Self::Direct(c) => c,
+            #[cfg(feature = "ui-test")]
+            Self::Owner(d) => d,
+        }
+    }
+
+    fn as_optical_drive(&mut self) -> &mut dyn OpticalDrive {
+        match self {
+            Self::Direct(c) => c,
+            #[cfg(feature = "ui-test")]
+            Self::Owner(d) => d,
+        }
+    }
+}
+
 // Only the two optical commands can borrow a dedicated, already connected
 // socket from the UI harness. Never change the running engine's owner.
 // Bind the endpoint to this live launch before trusting even an eject reply.
@@ -447,7 +525,7 @@ fn optical_client(
 /// and SHM frames when a ui-test `launch` names the harness as console owner (#29).
 pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     let command = args.first().ok_or(
-        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|set-sheepssl-simplify|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
+        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|set-sheepssl-simplify|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|retain-snapshot|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|insert-sheepstation-disc|detach-sheepstation-disc|eject-optical|volume-probe|launch> ...".to_string(),
     )?;
     let library =
         vm::set_acceptance_vm_library(Path::new(&acceptance_arg(args, "--library")?).into())?;
@@ -711,6 +789,36 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             }));
             Ok(0)
         }
+        "retain-snapshot" => {
+            let id = acceptance_arg(args, "--id")?;
+            let bundle_dir = PathBuf::from(acceptance_arg(args, "--bundle-dir")?);
+            let label = args
+                .windows(2)
+                .find(|pair| pair[0] == "--label")
+                .map(|pair| pair[1].clone());
+            let _profile = vm::get_profile(&id)?;
+            let mac_dir = vm::vm_dir_for(&id);
+            let root = snapshots::snapshots_root(&mac_dir);
+            let manifest = snapshots::load_manifest(&bundle_dir)?;
+            let retained = snapshots::retain_snapshot_optical(&mac_dir, &manifest)?;
+            let snapshot_id = bundle_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("Invalid snapshot bundle dir: {}", bundle_dir.display()))?;
+            snapshots::validate_snapshot_id(snapshot_id)?;
+            if let Some(ref lbl) = label {
+                snapshots::set_snapshot_label(&root, snapshot_id, lbl)?;
+            }
+            acceptance_emit(serde_json::json!({
+                "event": "snapshotRetained",
+                "id": id,
+                "snapshotId": snapshot_id,
+                "bundleDir": bundle_dir,
+                "retainedOptical": retained,
+                "label": label,
+            }));
+            Ok(0)
+        }
         // The Work Disk create, driven through the SHIPPED binary rather than a test that
         // calls `vm::create_work_disk` in-process. The size ceiling is the reason this
         // exists: a volume past the old 2000 MB cap has to be measured end to end -- made
@@ -798,34 +906,91 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             acceptance_emit(serde_json::json!({"event": "opticalInserted", "profile": profile}));
             Ok(0)
         }
-        // #3757: Insert Guest Tools against a Mac another `--acceptance launch` is running. A
-        // connected RPC socket is this seam's "running"; the tray check is the command's own.
-        "insert-guest-tools" => {
+        // #3757 / #434: Insert SheepStation Disc (ATAPI-first, or transient read-only `.Disk`
+        // fallback when slot 1 is occupied on Coherent NewWorld) against a live `--acceptance launch`.
+        "insert-guest-tools" | "insert-sheepstation-disc" => {
             let id = acceptance_arg(args, "--id")?;
             let profile = vm::get_profile(&id)?;
-            let client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id));
-            if let Some(reason) = guest_tools_insert_refusal(client.is_ok(), &profile) {
-                return Err(reason);
-            }
-            let mut client = client?;
-            let disc = prepare_guest_tools_disc(false)?;
-            let selection = external_live_rom(&id, &client)?;
-            let path = disc.path.to_string_lossy().into_owned();
-            insert_runtime_optical_impl(
-                &id,
-                &path,
-                Some(&mut client),
-                Some(&selection),
-                None,
-                None,
+            let (mut client, selection) = DiscRpc::connect(args, &id, true)?;
+            let listing_reply = client.as_volume_rpc().list_volumes()?;
+            let listing = volumes::parse_listing(&listing_reply)?;
+            let existing_transient = listing
+                .volumes
+                .into_iter()
+                .find(|v| is_guest_tools_disc(Path::new(&v.path)))
+                .map(|v| v.path);
+            let route = sheepstation_disc_insert_route(
+                true,
+                false,
+                false,
+                existing_transient.as_deref(),
+                &profile,
             )?;
+            let disc = prepare_guest_tools_disc(false)?;
+            let path = disc.path.to_string_lossy().into_owned();
+            match route {
+                SheepStationDiscInsertRoute::Atapi => {
+                    insert_runtime_optical_impl(
+                        &id,
+                        &path,
+                        Some(client.as_optical_drive()),
+                        selection.as_ref(),
+                        None,
+                        None,
+                    )?;
+                }
+                SheepStationDiscInsertRoute::TransientDisk => {
+                    verify_work_mount_settled_for_transient_disk(
+                        &id,
+                        &profile,
+                        &disc.path,
+                        client.as_volume_rpc(),
+                    )?;
+                    attach_transient_sheepstation_disc_impl(&disc.path, client.as_volume_rpc())?;
+                }
+            }
             let profile = vm::set_guest_tools_seen(
                 &id,
                 guest_tools::SeenGuestTools::from_stamp(&disc.stamp),
             )?;
             acceptance_emit(serde_json::json!({
-                "event": "guestToolsInserted", "profile": profile, "disc": path,
-                "rebuilt": disc.rebuilt, "stamp": disc.stamp,
+                "event": "guestToolsInserted",
+                "route": match route {
+                    SheepStationDiscInsertRoute::Atapi => "atapi",
+                    SheepStationDiscInsertRoute::TransientDisk => "transient-disk",
+                },
+                "profile": profile,
+                "disc": path,
+                "rebuilt": disc.rebuilt,
+                "stamp": disc.stamp,
+            }));
+            Ok(0)
+        }
+        "detach-sheepstation-disc" => {
+            let id = acceptance_arg(args, "--id")?;
+            let explicit_path = args
+                .windows(2)
+                .find(|pair| pair[0] == "--path")
+                .map(|pair| pair[1].clone());
+            let (mut client, _) = DiscRpc::connect(args, &id, false)?;
+            let target_path = if let Some(path) = explicit_path {
+                path
+            } else {
+                let listing_reply = client.as_volume_rpc().list_volumes()?;
+                let listing = volumes::parse_listing(&listing_reply)?;
+                listing
+                    .volumes
+                    .into_iter()
+                    .find(|v| is_guest_tools_disc(Path::new(&v.path)))
+                    .map(|v| v.path)
+                    .ok_or_else(|| {
+                        "SheepStation Disc is not attached in the companion drive.".to_string()
+                    })?
+            };
+            detach_transient_disk_with_rpc(client.as_volume_rpc(), &target_path)?;
+            acceptance_emit(serde_json::json!({
+                "event": "sheepstationDiscDetached",
+                "disc": target_path,
             }));
             Ok(0)
         }
@@ -911,12 +1076,22 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         "launch" => {
             let id = acceptance_arg(args, "--id")?;
             let env_vars = acceptance_env(args)?;
+            let restore_snapshot_id = args
+                .windows(2)
+                .find(|pair| pair[0] == "--restore-snapshot")
+                .map(|pair| pair[1].clone());
+            if restore_snapshot_id.is_none()
+                && args.iter().any(|arg| arg == "--restore-snapshot")
+            {
+                return Err("--restore-snapshot requires a snapshot ID".to_string());
+            }
             let vm_home = vm::vm_dir_for(&id);
             let profile = vm::get_profile(&id)?;
             let install_claim_token =
                 read_install_claim_from_env(&vm_home, profile.system_disk.as_deref())?;
             // #29: optional, ui-test only; see CONSOLE_OWNER_OVERRIDE.
-            if let Some(_pid) = acceptance_console_owner(args)? {
+            let console_owner_override = acceptance_console_owner(args)?;
+            if let Some(_pid) = console_owner_override {
                 #[cfg(feature = "ui-test")]
                 CONSOLE_OWNER_OVERRIDE
                     .set(_pid)
@@ -925,14 +1100,89 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             let inspector = Arc::new(Mutex::new(HashMap::new()));
             let mut running = HashMap::new();
             let next_run_id = Arc::new(AtomicU64::new(1));
-            let rv = spawn_vm(
-                &id,
-                Some(env_vars),
-                &inspector,
-                &running,
-                None,
-                &next_run_id,
-            )?;
+
+            struct AcceptanceRestoreState {
+                snapshot_id: String,
+                root: PathBuf,
+                boot_log_path: Option<PathBuf>,
+                restore_pid: u32,
+                restore_run: Arc<AtomicU64>,
+                profile: VmProfile,
+                resolved_atapi0: Option<PathBuf>,
+                is_suspended: bool,
+                confirmed: bool,
+            }
+
+            let (mut restore_state, rv) = if let Some(snapshot_id) = restore_snapshot_id {
+                let (restore_profile, mac_dir, root, bundle_dir, summary) =
+                    preflight_restore_vm_snapshot(&id, &snapshot_id)?;
+                let manifest = snapshots::load_manifest(&bundle_dir)?;
+                let fallback_optical = restore_profile
+                    .runtime_optical_media
+                    .as_deref()
+                    .or(restore_profile.installer_media.as_deref())
+                    .map(Path::new);
+                let resolved_atapi0 =
+                    snapshots::resolve_snapshot_atapi0_image(&mac_dir, &manifest, fallback_optical)?;
+                let is_suspended = snapshots::is_suspended_snapshot(&summary);
+                let mut restore_env = env_vars;
+                restore_env.extend(build_restore_snapshot_env(&bundle_dir, None, None)?);
+                let swap_guard = swap_in_snapshot_disks(
+                    &id,
+                    &restore_profile,
+                    &mac_dir,
+                    &bundle_dir,
+                    true,
+                )?;
+                if restore_profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+                    vm::retry_native_target_boot(&id)?;
+                }
+                let mut rv = match spawn_vm_with_companion_and_ids(
+                    &id,
+                    LaunchEnv::Restore(restore_env),
+                    &inspector,
+                    &[],
+                    None,
+                    &next_run_id,
+                    None,
+                    false,
+                ) {
+                    Ok(rv) => rv,
+                    Err(detail) => {
+                        drop(swap_guard);
+                        return Err(sanitize_snapshot_error(detail));
+                    }
+                };
+                let restore_run = rv.run_id.clone();
+                let restore_pid = rv.child.id();
+                let boot_log_path = rv.log_path.clone();
+                rv.pending_restore_swap_guard = swap_guard;
+                (
+                    Some(AcceptanceRestoreState {
+                        snapshot_id,
+                        root,
+                        boot_log_path,
+                        restore_pid,
+                        restore_run,
+                        profile: restore_profile,
+                        resolved_atapi0,
+                        is_suspended,
+                        confirmed: false,
+                    }),
+                    rv,
+                )
+            } else {
+                let rv = spawn_vm(
+                    &id,
+                    Some(env_vars),
+                    &inspector,
+                    &running,
+                    None,
+                    &next_run_id,
+                )?;
+                (None, rv)
+            };
+
             let mut claim_guard = if let Some(token) = install_claim_token.as_deref() {
                 let emulator_pid = rv.child.id();
                 let receipt_res = rv
@@ -962,6 +1212,62 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
 
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
+                if let Some(ref mut rs) = restore_state {
+                    if !rs.confirmed {
+                        let confirmed_now = if console_owner_override.is_none() {
+                            rpc_client::RpcClient::connect_from_vm(&vm_home)
+                                .ok()
+                                .filter(|c| c.peer_pid().is_ok_and(|pid| pid == rs.restore_pid))
+                                .and_then(|mut c| c.get_snapshot_status().ok())
+                                .is_some_and(|st| restore_confirmed(&st))
+                        } else {
+                            rs.boot_log_path
+                                .as_deref()
+                                .and_then(|p| std::fs::read_to_string(p).ok())
+                                .is_some_and(|text| text.contains("[SNAPSHOT-RESTORE] status=ok "))
+                        };
+                        if confirmed_now {
+                            if let Some(vm) = running
+                                .get_mut(&id)
+                                .filter(|vm| std::sync::Arc::ptr_eq(&vm.run_id, &rs.restore_run))
+                            {
+                                if let Some(guard) = vm.pending_restore_swap_guard.take() {
+                                    guard.commit();
+                                }
+                            }
+                            if !rs.profile.boots_native_newworld_installer() {
+                                let optical_str = rs
+                                    .resolved_atapi0
+                                    .as_ref()
+                                    .map(|p| p.to_string_lossy().into_owned());
+                                if rs.profile.runtime_optical_media != optical_str {
+                                    if let Err(err) =
+                                        vm::set_runtime_optical_media(&id, optical_str.clone())
+                                    {
+                                        eprintln!(
+                                            "[SNAPSHOT-RESTORE] warning: failed to update runtime_optical_media for '{}': {}",
+                                            id, err
+                                        );
+                                    }
+                                }
+                            }
+                            if rs.is_suspended {
+                                snapshots::prune_other_suspended_snapshots_preserving_optical(
+                                    &rs.root,
+                                    None,
+                                    rs.resolved_atapi0.as_deref(),
+                                );
+                            }
+                            rs.confirmed = true;
+                            acceptance_emit(serde_json::json!({
+                                "event": "snapshotRestored",
+                                "id": id,
+                                "snapshotId": rs.snapshot_id,
+                                "runtimeOpticalMedia": rs.resolved_atapi0,
+                            }));
+                        }
+                    }
+                }
                 for event in refresh_running_vms(&mut running, &inspector) {
                     match event {
                         VmLifecycleEvent::Stopped {
@@ -971,6 +1277,18 @@ pub fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                         } => {
                             if let Some(guard) = claim_guard.as_mut() {
                                 guard.remove();
+                            }
+                            if restore_state.as_ref().is_some_and(|rs| !rs.confirmed) {
+                                if let Some(reason) = inspector.lock().ok().and_then(|states| {
+                                    states
+                                        .get(&id)
+                                        .and_then(|s| s.snapshot_restore_refusal.clone())
+                                }) {
+                                    return Err(sanitize_snapshot_error(format!(
+                                        "Snapshot restore refused: {reason}"
+                                    )));
+                                }
+                                return Err("Snapshot restore failed during Mac startup".to_string());
                             }
                             // #3013: the journey step already ran inside refresh_running_vms;
                             // report its receipt state so the packaged lanes can check it.

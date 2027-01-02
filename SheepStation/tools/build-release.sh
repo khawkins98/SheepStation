@@ -7,45 +7,38 @@ app_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 "$app_root/tools/package-release.py" --preflight "$@"
 export MACOSX_DEPLOYMENT_TARGET=26.2
 
-# Guest Tools (#3757, #3769): the disc SheepStation inserts into a running Mac. Built before the
-# engine, so a missing Docker or hfsutils fails in seconds. Its helper programs are PowerPC Retro68
-# builds. Users never need Docker: the release builds them here in the pinned Retro68 image
-# (make guest-tools-launcher; Docker must be running), or takes a cached directory from
-# NS_GUEST_TOOLS_LAUNCHER_DIR. Single-file NS_GUEST_TOOLS_LAUNCHER is rejected because a release
-# bundle requires every helper artifact in the manifest.
-# Programs built in SheepStation-Apps come from the bundle pinned by guest-apps.lock.json
-# (tools/core/guest_apps.py). A cached launcher directory carries its own copy of that bundle;
-# make-guest-tools-disc.py refuses it when it is damaged or older than the lock.
-# hfsutils (Brewfile) then writes the disc template the app ships. The app writes each host's
-# host-generated files into it at run time (package-release.py checks the placeholders).
+# Unified SheepStation Disc (#434): immutable 16 MiB CD carrying Guest Tools, pinned
+# SheepStation-Apps (sheepstation-apps-disc.lock.json), and OS 9.3 installer payloads. Built
+# before the engine so missing Docker or hfsutils fails in seconds. Users never need Docker:
+# release builds run make guest-tools-launcher (or use NS_GUEST_TOOLS_LAUNCHER_DIR) and
+# make-guest-tools-disc.py --release-bundle --with-os93, or take a pre-staged directory via
+# NS_SHEEPSTATION_DISC_DIR.
 cd "$app_root/../SheepShaver"
-guest_tools_launcher_dir="${NS_GUEST_TOOLS_LAUNCHER_DIR:-}"
-guest_tools_launcher="${NS_GUEST_TOOLS_LAUNCHER:-}"
-if [[ -n "$guest_tools_launcher_dir" ]]; then
-  echo "Guest Tools: using cached launcher directory $guest_tools_launcher_dir"
-  python3 tools/core/make-guest-tools-disc.py --release-bundle --artifact-dir "$guest_tools_launcher_dir"
-elif [[ -n "$guest_tools_launcher" ]]; then
-  echo "NS_GUEST_TOOLS_LAUNCHER only names a single Install Certificate binary" \
-    "($guest_tools_launcher), but the Guest Tools release bundle requires all helper artifacts." \
-    "Pass the cached launcher directory in NS_GUEST_TOOLS_LAUNCHER_DIR instead." >&2
-  exit 1
+sheepstation_disc_bundle="${NS_SHEEPSTATION_DISC_DIR:-$PWD/build/sheepstation-disc}"
+if [[ -n "${NS_SHEEPSTATION_DISC_DIR:-}" ]]; then
+  echo "SheepStation Disc: using pre-staged directory $sheepstation_disc_bundle"
 else
-  make guest-tools-launcher
-  python3 tools/core/make-guest-tools-disc.py --release-bundle --artifact-dir "$PWD/build/guest-tools/launcher"
-fi
-guest_tools_bundle="$PWD/build/guest-tools/bundle"
-
-# SheepStation OS 9.3 Beta 1 Upgrade Disc: release-pinned SHA-256 bundle staged into
-# Contents/Resources/upgrade-disc/ (zero P-256 keys, Guest Tools v14 lock untouched).
-upgrade_disc_bundle="${NS_UPGRADE_DISC_DIR:-$app_root/build/upgrade-disc}"
-if [[ -n "${NS_UPGRADE_DISC_DIR:-}" ]]; then
-  echo "Upgrade Disc: using pre-staged directory $upgrade_disc_bundle"
-else
-  if [[ -n "${NS_OS93_GUEST_INSTALLER:-}" ]]; then
-    python3 "$app_root/tools/build-upgrade-disc.py" --out-dir "$upgrade_disc_bundle" --guest-installer "$NS_OS93_GUEST_INSTALLER"
+  guest_tools_launcher_dir="${NS_GUEST_TOOLS_LAUNCHER_DIR:-}"
+  guest_tools_launcher="${NS_GUEST_TOOLS_LAUNCHER:-}"
+  if [[ -n "$guest_tools_launcher_dir" ]]; then
+    echo "SheepStation Disc: using cached launcher directory $guest_tools_launcher_dir"
+  elif [[ -n "$guest_tools_launcher" ]]; then
+    echo "NS_GUEST_TOOLS_LAUNCHER only names a single Install Certificate binary" \
+      "($guest_tools_launcher), but the unified disc bundle requires all helper artifacts." \
+      "Pass the cached launcher directory in NS_GUEST_TOOLS_LAUNCHER_DIR instead." >&2
+    exit 1
   else
-    python3 "$app_root/tools/build-upgrade-disc.py" --out-dir "$upgrade_disc_bundle"
+    make guest-tools-launcher
+    guest_tools_launcher_dir="$PWD/build/guest-tools/launcher"
   fi
+  disc_args=(--release-bundle --with-os93 --bundle-dir "$sheepstation_disc_bundle" --artifact-dir "$guest_tools_launcher_dir")
+  if [[ -n "${NS_OS93_GUEST_INSTALLER:-}" ]]; then
+    disc_args+=(--guest-installer "$NS_OS93_GUEST_INSTALLER")
+  fi
+  if [[ -n "${NS_SHEEPBATCHIMAGE_BIN:-}" ]]; then
+    disc_args+=(--sheepbatchimage-bin "$NS_SHEEPBATCHIMAGE_BIN")
+  fi
+  python3 tools/core/make-guest-tools-disc.py "${disc_args[@]}"
 fi
 
 # SheepSSL (#3757): release engines ship the HTTPS bridge, linked statically against the pinned,
@@ -114,5 +107,4 @@ fi
 
 cd "$app_root"
 exec python3 tools/package-release.py --sheepssl-prefix "$sheepssl_prefix" \
-  --sheepssl-sources "$sheepssl_root/dl" --guest-tools-bundle "$guest_tools_bundle" \
-  --upgrade-disc-bundle "$upgrade_disc_bundle" "$@"
+  --sheepssl-sources "$sheepssl_root/dl" --sheepstation-disc-bundle "$sheepstation_disc_bundle" "$@"

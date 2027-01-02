@@ -23,7 +23,12 @@
  *   - Advises when System Folder:Preferences:Display Preferences may be stale.
  */
 #include "guest_tools_common.h"
+#ifdef SETUP_GUEST_TOOLS_HOST_TEST
+#define GT_SETTINGS_QUERY_HOST_TEST 1
+#endif
+#include "gt_settings_query.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 #ifndef SETUP_GUEST_TOOLS_HOST_TEST
 typedef SInt32 OSStatus;
@@ -56,7 +61,10 @@ typedef void *ControlHandle;
 #endif
 
 enum {
-    kMaxWizardItems = 16,
+    kMaxWizardItemsCap = 256,
+    kMaxWizardIndexBytes = 64 * 1024,
+    kMaxVisibleChooseRows = 12,
+    kMaxVisibleReviewRows = 13,
     kModeRun = 0,
     kModeInteractive = 1
 };
@@ -79,6 +87,7 @@ typedef enum {
 typedef struct {
     long order;
     Boolean default_checked;
+    Boolean initial_checked;
     Boolean checked;
     Boolean ca_not_ready;
     int mode;
@@ -88,7 +97,6 @@ typedef struct {
     char entry[32];
     char applies_when[32];
     char summary[144];
-    ControlHandle ctrl;
     ItemOutcome outcome;
 } WizardItem;
 
@@ -96,8 +104,16 @@ typedef struct {
     long disc_version;
     char tools_digest[80];
     int count;
-    WizardItem items[kMaxWizardItems];
+    int capacity;
+    WizardItem *items;
 } WizardManifest;
+
+static void free_wizard_manifest(WizardManifest *m)
+{
+    if (m == NULL) return;
+    free(m->items);
+    memset(m, 0, sizeof *m);
+}
 
 typedef struct {
     Boolean present;
@@ -232,14 +248,14 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
         if (pos < len) pos++;
 
         if (!saw_header) {
-            if (strcmp(line, "SHEEPSTATION-WIZARD/1") != 0) return false;
+            if (strcmp(line, "SHEEPSTATION-WIZARD/1") != 0) goto fail;
             saw_header = true;
             continue;
         }
         if (!saw_version) {
             if (strncmp(line, "DISC_VERSION=", 13) != 0 ||
                 !parse_positive_int(line + 13, 1, &out->disc_version)) {
-                return false;
+                goto fail;
             }
             saw_version = true;
             continue;
@@ -247,23 +263,38 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
         if (!saw_digest && out->count == 0 && strncmp(line, "TOOLS_DIGEST=", 13) == 0) {
             const char *dig = line + 13;
             if (!is_valid_digest_token(dig) || strcmp(dig, "-") == 0) {
-                return false;
+                goto fail;
             }
             copy_cstr(out->tools_digest, sizeof out->tools_digest, dig);
             saw_digest = true;
             continue;
         }
-        if (out->count >= kMaxWizardItems) {
+        if (out->count >= kMaxWizardItemsCap) {
             /* Never offer to run a silently truncated setup plan. */
-            return false;
+            goto fail;
+        }
+        if (out->count >= out->capacity) {
+            int next_cap = out->capacity == 0 ? 16 : out->capacity * 2;
+            WizardItem *grown;
+            if (next_cap > kMaxWizardItemsCap) next_cap = kMaxWizardItemsCap;
+            grown = (WizardItem *)realloc(out->items, (size_t)next_cap * sizeof(WizardItem));
+            if (grown == NULL) goto fail;
+            out->items = grown;
+            out->capacity = next_cap;
         }
         if (!parse_item_line(line, &out->items[out->count])) {
-            return false;
+            goto fail;
         }
         out->count++;
     }
 
-    return saw_header && saw_version && out->count > 0;
+    if (saw_header && saw_version && out->count > 0) {
+        return true;
+    }
+
+fail:
+    free_wizard_manifest(out);
+    return false;
 }
 
 static size_t format_tools_receipt(char *buf, size_t cap, long disc_version,
@@ -412,6 +443,57 @@ static Boolean is_localized_disabled_folder_name(const char *name)
     return false;
 }
 
+static Boolean is_enhanced_only_item(const WizardItem *item)
+{
+    if (item == NULL) return false;
+    return strcmp(item->applies_when, "enhanced") == 0 ||
+           strcmp(item->applies_when, "os93") == 0 ||
+           ascii_contains_ci(item->id, "os93") ||
+           ascii_contains_ci(item->id, "sheepstation-os");
+}
+
+static void filter_manifest_for_capability(WizardManifest *m, Boolean enhanced)
+{
+    int keep = 0;
+    if (m == NULL || m->items == NULL || enhanced) return;
+    for (int i = 0; i < m->count; i++) {
+        if (!is_enhanced_only_item(&m->items[i])) {
+            if (keep != i) m->items[keep] = m->items[i];
+            keep++;
+        }
+    }
+    m->count = keep;
+}
+
+typedef struct {
+    OSErr (*publish_fn)(long disc_version, const char *tools_digest, const char *display_sig);
+    Boolean (*emit_fn)(unsigned long disc_version, Boolean cert_installed, Boolean tz_installed);
+    void (*alert_fn)(OSErr err);
+} ToolsCommitOps;
+
+static Boolean commit_tools_receipt_and_notify(const WizardManifest *m,
+                                               const char *display_sig,
+                                               Boolean ran_any,
+                                               Boolean installed_any,
+                                               Boolean had_failure,
+                                               Boolean stopped_early,
+                                               const ToolsCommitOps *ops)
+{
+    if (!m || !ops || !ops->publish_fn || !ran_any || had_failure ||
+        stopped_early || m->disc_version <= 0) {
+        return false;
+    }
+    OSErr receipt_err = ops->publish_fn(m->disc_version, m->tools_digest, display_sig);
+    if (receipt_err != 0) {
+        if (ops->alert_fn) ops->alert_fn(receipt_err);
+        return false;
+    }
+    if (installed_any && ops->emit_fn) {
+        return ops->emit_fn((unsigned long)m->disc_version, false, false);
+    }
+    return true;
+}
+
 #ifndef SETUP_GUEST_TOOLS_HOST_TEST
 
 static OSErr get_self_parent(short *out_vref, long *out_par_id, Boolean *first_start)
@@ -434,24 +516,7 @@ static OSErr get_self_parent(short *out_vref, long *out_par_id, Boolean *first_s
     return noErr;
 }
 
-static Boolean sheepssl_ca_ready(short root_vref, long root_dir)
-{
-    FSSpec spec;
-    short ref = 0;
-    long eof = 0;
-    OSErr err;
-
-    err = FSMakeFSSpec(root_vref, root_dir,
-                       "\p:Secure Web Certificate:SheepStation CA.crt", &spec);
-    if (err != noErr) return false;
-    err = FSpOpenDF(&spec, fsRdPerm, &ref);
-    if (err != noErr) return false;
-    err = GetEOF(ref, &eof);
-    FSClose(ref);
-    return (err == noErr && eof > 0);
-}
-
-static void apply_applicability_hints(WizardManifest *m, short root_vref, long root_dir, Boolean first_start)
+static void apply_applicability_hints(WizardManifest *m, Boolean first_start)
 {
     Boolean checked_ca = false;
     Boolean ca_ready = false;
@@ -462,7 +527,7 @@ static void apply_applicability_hints(WizardManifest *m, short root_vref, long r
         item->ca_not_ready = false;
         if (strcmp(item->applies_when, "sheepssl-on") == 0) {
             if (!checked_ca) {
-                ca_ready = sheepssl_ca_ready(root_vref, root_dir);
+                ca_ready = gt_query_sheepssl_effective();
                 checked_ca = true;
             }
             if (!ca_ready) {
@@ -480,18 +545,28 @@ static void apply_applicability_hints(WizardManifest *m, short root_vref, long r
     }
 }
 
-/* One layout for the entire manifest, including the 16-entry limit on a
- * 640 x 480 Mac. Review and results use the same order as the launch loop. */
-enum { kChoose, kReview, kResults, kWidth = 564, kListTop = 67 };
+/* Scrollable Appearance list box layout fitting 640 x 480 cleanly across
+ * Choose, Review, and Results pages for up to kMaxWizardItemsCap entries. */
+enum {
+    kChoose,
+    kReview,
+    kResults,
+    kWidth = 564,
+    kListTop = 67,
+    kScrollBarProc = 16,
+    kScrollBarThumbPart = 129
+};
 extern pascal SInt32 DrawThemePrimaryGroup(const Rect *, UInt32);
 extern pascal SInt32 DrawThemeFocusRect(const Rect *, Boolean);
+extern pascal OSStatus DrawThemeListBoxFrame(const Rect *, UInt32);
 
 typedef struct {
     WindowPtr window;
-    ControlHandle primary, secondary, back, defaults, clear;
+    ControlHandle primary, secondary, back, defaults, clear, scrollbar;
+    ControlHandle row_ctrls[kMaxVisibleChooseRows];
     WizardManifest *manifest;
-    short page, cursor, stride, rowHeight, bottom, firstRow, listBottom, choiceBottom;
-    Boolean initial[kMaxWizardItems];
+    short page, cursor, top_row, visible_rows, max_review_rows;
+    short stride, rowHeight, bottom, firstRow, listBottom, choiceBottom;
     Boolean active, stopped, restart;
 } SetupView;
 
@@ -510,6 +585,16 @@ static int selected_count(const SetupView *v)
     return n;
 }
 
+static Boolean choose_has_scrollbar(const SetupView *v)
+{
+    return v->manifest->count > v->visible_rows;
+}
+
+static Boolean review_has_scrollbar(const SetupView *v)
+{
+    return selected_count(v) > v->max_review_rows;
+}
+
 static const char *outcome_name(const WizardItem *item)
 {
     switch (item->outcome) {
@@ -522,8 +607,6 @@ static const char *outcome_name(const WizardItem *item)
         default: return "Skipped";
     }
 }
-
-extern pascal OSStatus DrawThemeListBoxFrame(const Rect *, UInt32);
 
 /* The resource compiler and the lookup table share one mapping. The
  * three wizard-only icons below are defined in setup_guest_tools.r. */
@@ -568,67 +651,97 @@ static void draw_setup(const SetupView *v)
                  choosing ? v->listBottom : v->bottom, kWidth-16};
     UInt32 state = v->active ? 1 : 0;
     ForeColor(blackColor);
-    if (!choosing || v->firstRow >= 56) {
-        PlotIconID(&icon, 0, 0, 128);
-        caption(60, 10, 360, 18, v->page == kChoose ? "Choose Guest Tools" :
-                v->page == kReview ? "Review your choices" :
-                v->stopped ? "Setup stopped" : "Setup results", true);
-        if (!choosing) caption(60, 29, 484, 16,
-                v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
-                "Unconfirmed means the tool did not report a result.", false);
-        snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
-        caption(453, 12, 96, 16, text, false);
-    }
+    PlotIconID(&icon, 0, 0, 128);
+    caption(60, 10, 360, 18, v->page == kChoose ? "Choose Guest Tools" :
+            v->page == kReview ? "Review your choices" :
+            v->stopped ? "Setup stopped" : "Setup results", true);
+    if (!choosing) caption(60, 29, 484, 16,
+            v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
+            "Unconfirmed means the tool did not report a result.", false);
+    snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
+    caption(453, 12, 96, 16, text, false);
     if (!choosing) DrawThemePrimaryGroup(&list, state);
 
     if (v->page == kChoose) {
-        short y = v->firstRow + v->cursor * v->rowHeight;
-        Rect ring = {y+1, 48, y+15, kWidth-24};
+        Boolean has_scroll = choose_has_scrollbar(v);
+        short body_right = has_scroll ? (short)(list.right - 16) : (short)(list.right - 1);
         Rect pane = {v->listBottom+8, 16, v->bottom, kWidth-16};
         DrawThemePrimaryGroup(&pane, state);
         DrawThemeListBoxFrame(&list, state);
         heading(16, 63, list.top, "Run");
         heading(63, 374, list.top, "Guest Tool");
-        heading(374, kWidth-16, list.top, "During Setup");
+        heading(374, has_scroll ? (short)(kWidth - 32) : (short)(kWidth - 16), list.top, "During Setup");
+        if (has_scroll) heading((short)(kWidth - 32), (short)(kWidth - 16), list.top, "");
+
         RGBColor saved;
         GetBackColor(&saved);
         BackColor(whiteColor);
-        Rect body = {list.top+17, list.left, list.bottom, list.right};
+        Rect body = {list.top + 17, list.left + 1, list.bottom - 1, body_right};
         EraseRect(&body);
-        for (int i = 0; i < m->count; i++) {
-            const WizardItem *item = &m->items[i];
-            short top = v->firstRow + i * v->rowHeight;
+
+        RgnHandle saved_clip = NewRgn();
+        if (saved_clip) GetClip(saved_clip);
+        ClipRect(&body);
+
+        for (int r = 0; r < v->visible_rows && (v->top_row + r) < m->count; r++) {
+            int idx = v->top_row + r;
+            const WizardItem *item = &m->items[idx];
+            short top = (short)(v->firstRow + r * v->rowHeight);
             tool_icon(item, 65, top+1);
-            caption(87, top, 285, 17, item->name, true);
-            caption(383, top+2, 154, 15, item->ca_not_ready ? "Certificate not ready" :
+            caption(87, top, has_scroll ? 269 : 285, 17, item->name, true);
+            caption(383, top+2, has_scroll ? 132 : 154, 15, item->ca_not_ready ? "SheepSSL is off" :
                     item->mode == kModeInteractive ? "Follow the prompts" :
                     (!strcmp(item->id, "hibernate") || !strcmp(item->id, "webcam") ||
                      !strcmp(item->id, "pointer")) ?
                     "May require restart" : "", false);
         }
         /* TextEdit erases its text boxes, including adjacent focus edges. */
-        DrawThemeFocusRect(&ring, v->active);
+        if (v->cursor >= v->top_row && v->cursor < v->top_row + v->visible_rows) {
+            short y = (short)(v->firstRow + (v->cursor - v->top_row) * v->rowHeight);
+            Rect ring = {y+1, 48, y+15, has_scroll ? (short)(kWidth - 36) : (short)(kWidth - 24)};
+            DrawThemeFocusRect(&ring, v->active);
+        }
+        if (saved_clip) {
+            SetClip(saved_clip);
+            DisposeRgn(saved_clip);
+        }
+
         RGBBackColor(&saved);
         caption(28, pane.top+5, 510, 17, focus->name, true);
         caption(28, pane.top+24, 510, 28, focus->summary, false);
         snprintf(text, sizeof text, "Open later from the %s folder on the disc.", focus->folder);
         caption(28, pane.bottom-18, 510, 16, focus->ca_not_ready ?
-                "Certificate not ready. Check SheepSSL on the host." :
+                "SheepSSL is off. Turn on SheepSSL in Networking." :
                 focus->mode == kModeInteractive ?
                 "Return to Setup to continue or skip this tool." : text, false);
     } else {
-        int row = 0;
+        Boolean has_scroll = review_has_scrollbar(v);
+        Rect body = {58, 18, v->bottom - 2, has_scroll ? (short)(kWidth - 36) : (short)(kWidth - 18)};
+        RgnHandle saved_clip = NewRgn();
+        if (saved_clip) GetClip(saved_clip);
+        ClipRect(&body);
+
+        int sel_idx = 0;
+        int drawn = 0;
         for (int i = 0; i < m->count; i++) {
             const WizardItem *item = &m->items[i];
             if (!item->checked) continue;
-            short y = kListTop + row * v->stride;
-            snprintf(text, sizeof text, "%d.", ++row);
-            caption(30, y+2, 26, 16, text, false);
-            tool_icon(item, 55, y+1);
-            caption(78, y, 279, 18, item->name, true);
-            caption(366, y+2, 170, 16, v->page == kResults ? outcome_name(item) :
-                    item->ca_not_ready ? "Certificate not ready" :
-                    item->mode == kModeInteractive ? "Follow the prompts" : "Wait for tool to close", false);
+            if (sel_idx >= v->top_row && drawn < v->max_review_rows) {
+                short y = (short)(kListTop + drawn * v->stride);
+                snprintf(text, sizeof text, "%d.", sel_idx + 1);
+                caption(30, y+2, 26, 16, text, false);
+                tool_icon(item, 55, y+1);
+                caption(78, y, has_scroll ? 263 : 279, 18, item->name, true);
+                caption(366, y+2, has_scroll ? 148 : 170, 16, v->page == kResults ? outcome_name(item) :
+                        item->ca_not_ready ? "SheepSSL is off" :
+                        item->mode == kModeInteractive ? "Follow the prompts" : "Wait for tool to close", false);
+                drawn++;
+            }
+            sel_idx++;
+        }
+        if (saved_clip) {
+            SetClip(saved_clip);
+            DisposeRgn(saved_clip);
         }
     }
     if (v->page == kResults)
@@ -640,6 +753,76 @@ static void draw_setup(const SetupView *v)
     }
 }
 
+static void sync_choose_checkboxes(SetupView *v)
+{
+    for (int r = 0; r < v->visible_rows; r++) {
+        ControlHandle cb = v->row_ctrls[r];
+        int idx = v->top_row + r;
+        if (!cb) continue;
+        if (v->page == kChoose && idx < v->manifest->count) {
+            SetControlValue(cb, v->manifest->items[idx].checked ? 1 : 0);
+            ShowControl(cb);
+        } else {
+            HideControl(cb);
+        }
+    }
+}
+
+static void clamp_top_row(SetupView *v)
+{
+    short max_top = 0;
+    if (v->page == kChoose) {
+        max_top = (short)(v->manifest->count - v->visible_rows);
+    } else {
+        max_top = (short)(selected_count(v) - v->max_review_rows);
+    }
+    if (max_top < 0) max_top = 0;
+    if (v->top_row < 0) v->top_row = 0;
+    if (v->top_row > max_top) v->top_row = max_top;
+}
+
+static void ensure_cursor_visible(SetupView *v)
+{
+    if (v->page != kChoose) return;
+    if (v->cursor < 0) v->cursor = 0;
+    if (v->cursor >= v->manifest->count) v->cursor = (short)(v->manifest->count - 1);
+    if (v->cursor < v->top_row) v->top_row = v->cursor;
+    if (v->cursor >= v->top_row + v->visible_rows) {
+        v->top_row = (short)(v->cursor - v->visible_rows + 1);
+    }
+    clamp_top_row(v);
+}
+
+static SetupView *g_scroll_view = NULL;
+
+static pascal void scroll_action_proc(ControlHandle ctrl, ControlPartCode part)
+{
+    SetupView *v = g_scroll_view;
+    short max_val;
+    short page_step;
+    short next;
+    if (v == NULL || ctrl != v->scrollbar) return;
+    max_val = GetControlMaximum(ctrl);
+    page_step = (v->page == kChoose) ? (v->visible_rows > 1 ? v->visible_rows - 1 : 1)
+                                     : (v->max_review_rows > 1 ? v->max_review_rows - 1 : 1);
+    next = v->top_row;
+    if (part == 20 /* kControlUpButtonPart */) next--;
+    else if (part == 21 /* kControlDownButtonPart */) next++;
+    else if (part == 22 /* kControlPageUpPart */) next -= page_step;
+    else if (part == 23 /* kControlPageDownPart */) next += page_step;
+    else return;
+    if (next < 0) next = 0;
+    if (next > max_val) next = max_val;
+    if (next != v->top_row) {
+        v->top_row = next;
+        SetControlValue(ctrl, next);
+        if (v->page == kChoose) sync_choose_checkboxes(v);
+        SetPort(v->window);
+        draw_setup(v);
+        Draw1Control(ctrl);
+    }
+}
+
 static void refresh_setup(SetupView *v)
 {
     Boolean choose = v->page == kChoose;
@@ -648,7 +831,8 @@ static void refresh_setup(SetupView *v)
     short bottom = v->choiceBottom;
     if (!choose) {
         int rows = selected_count(v);
-        bottom = kListTop + (rows < 2 ? 2 : rows) * v->stride + 10;
+        int shown = rows < 2 ? 2 : (rows > v->max_review_rows ? v->max_review_rows : rows);
+        bottom = (short)(kListTop + shown * v->stride + 10);
     }
     if (bottom != v->bottom) {
         // Keep short runs compact. Move the controls together so Back can
@@ -659,12 +843,26 @@ static void refresh_setup(SetupView *v)
         MoveControl(v->secondary, 344, bottom+13);
         MoveControl(v->primary, 448, bottom+13);
     }
-    for (int i = 0; i < v->manifest->count; i++) {
-        WizardItem *item = &v->manifest->items[i];
-        if (choose) {
-            SetControlValue(item->ctrl, item->checked);
-            ShowControl(item->ctrl);
-        } else if (item->ctrl) HideControl(item->ctrl);
+    clamp_top_row(v);
+    sync_choose_checkboxes(v);
+    if (v->scrollbar) {
+        Boolean need_sb = choose ? choose_has_scrollbar(v) : review_has_scrollbar(v);
+        if (need_sb) {
+            short max_val = choose ? (short)(v->manifest->count - v->visible_rows)
+                                   : (short)(selected_count(v) - v->max_review_rows);
+            if (choose) {
+                MoveControl(v->scrollbar, kWidth - 32, v->firstRow - 3);
+                SizeControl(v->scrollbar, 16, v->listBottom - (v->firstRow - 3));
+            } else {
+                MoveControl(v->scrollbar, kWidth - 34, 58);
+                SizeControl(v->scrollbar, 16, v->bottom - 60);
+            }
+            SetControlMaximum(v->scrollbar, max_val);
+            SetControlValue(v->scrollbar, v->top_row);
+            ShowControl(v->scrollbar);
+        } else {
+            HideControl(v->scrollbar);
+        }
     }
     if (choose) {
         ShowControl(v->defaults);
@@ -705,24 +903,29 @@ static pascal OSErr quit_setup(const AppleEvent *event, AppleEvent *reply, long 
 static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Boolean restart)
 {
     const Rect scr = qd.screenBits.bounds;
+    short scr_h = (short)(scr.bottom - scr.top);
+    short max_choose = (scr_h >= 480) ? kMaxVisibleChooseRows : 10;
     SetupView view = {0}, *v = &view;
+    ControlActionUPP scroll_upp = NULL;
+    if (max_choose < 4) max_choose = 4;
     v->manifest = m;
     v->page = results ? kResults : kChoose;
     v->active = true;
     v->restart = restart;
     v->stopped = stopped;
-    v->stride = m->count <= 12 ? 22 : 288 / m->count;
-    /* At 13-16 rows reclaim the decorative header before sacrificing the
-     * description or pushing any buttons below the 480-pixel desktop. */
-    v->rowHeight = m->count == 16 ? 17 : 18;
-    v->firstRow = m->count <= 12 ? 59 : 26;
-    v->listBottom = v->firstRow + m->count * v->rowHeight + 5;
-    v->choiceBottom = v->bottom = v->listBottom + 80;
-    short height = v->bottom + 49;
-    short x = scr.left + (scr.right-scr.left-kWidth)/2;
-    short y = scr.top + 42 + (scr.bottom-scr.top-height-64)/2;
-    if (y < scr.top + 44) y = scr.top + 44;
-    Rect bounds = {y,x,y+height,x+kWidth};
+    v->visible_rows = (short)(m->count < max_choose ? m->count : max_choose);
+    if (v->visible_rows < 1) v->visible_rows = 1;
+    v->max_review_rows = (scr_h >= 480) ? kMaxVisibleReviewRows : 10;
+    v->stride = 22;
+    v->rowHeight = 18;
+    v->firstRow = 59;
+    v->listBottom = (short)(v->firstRow + v->visible_rows * v->rowHeight + 4);
+    v->choiceBottom = v->bottom = (short)(v->listBottom + 80);
+    short height = (short)(v->bottom + 49);
+    short x = (short)(scr.left + (scr.right - scr.left - kWidth) / 2);
+    short y = (short)(scr.top + 42 + (scr.bottom - scr.top - height - 64) / 2);
+    if (y < scr.top + 44) y = (short)(scr.top + 44);
+    Rect bounds = {y, x, (short)(y + height), (short)(x + kWidth)};
     /* On 9.2.2 a frontmost movableDBoxProc suppressed the Power-key
      * confirmation before Finder could send Quit. Keep the wizard modeless
      * even on the results screen with Restart available. */
@@ -736,15 +939,22 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     if (CreateRootControl(win, &root_ctrl) != noErr) goto failed;
     if (!results) {
         for (int i = 0; i < m->count; i++) {
-            WizardItem *item = &m->items[i];
-            short top = v->firstRow + v->rowHeight * i;
-            Rect r = {top,26,top+v->rowHeight,46};
-            v->initial[i] = item->checked;
-            item->ctrl = NewControl(win, &r, "\p", false, item->checked, 0, 1, checkBoxProc, i);
-            if (!item->ctrl) goto failed;
+            m->items[i].initial_checked = m->items[i].checked;
+        }
+        for (int r = 0; r < v->visible_rows; r++) {
+            short top = (short)(v->firstRow + v->rowHeight * r);
+            Rect cr = {top, 26, (short)(top + v->rowHeight), 46};
+            v->row_ctrls[r] = NewControl(win, &cr, "\p", false, 0, 0, 1, checkBoxProc, r);
+            if (!v->row_ctrls[r]) goto failed;
         }
     }
-    short buttons = v->bottom + 13;
+    {
+        Rect sr = {v->firstRow - 3, kWidth - 32, v->listBottom, kWidth - 16};
+        v->scrollbar = NewControl(win, &sr, "\p", false, 0, 0, 0, kScrollBarProc, 0);
+        if (!v->scrollbar) goto failed;
+    }
+    scroll_upp = NewControlActionUPP(scroll_action_proc);
+    short buttons = (short)(v->bottom + 13);
     if (!results) {
         v->defaults = setup_button(win, 133, buttons, 100, "\pDefaults");
         v->clear = setup_button(win, 243, buttons, 86, "\pClear All");
@@ -798,32 +1008,78 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
                     SetPort(win);
                     GlobalToLocal(&local_pt);
                     cpart = FindControl(local_pt, win, &ctrl);
-                    if (ctrl && cpart && TrackControl(ctrl, local_pt, NULL))
+                    if (ctrl == v->scrollbar && cpart) {
+                        if (cpart == kScrollBarThumbPart) {
+                            if (TrackControl(ctrl, local_pt, NULL)) {
+                                v->top_row = GetControlValue(ctrl);
+                                refresh_setup(v);
+                            }
+                        } else {
+                            g_scroll_view = v;
+                            (void)TrackControl(ctrl, local_pt, scroll_upp);
+                            g_scroll_view = NULL;
+                            v->top_row = GetControlValue(ctrl);
+                            refresh_setup(v);
+                        }
+                    } else if (ctrl && cpart && TrackControl(ctrl, local_pt, NULL)) {
                         pressed = ctrl;
-                    else if (!ctrl && v->page == kChoose && local_pt.h >= 48 &&
-                             local_pt.h < kWidth-24 && local_pt.v >= v->firstRow &&
-                             local_pt.v < v->listBottom-5) {
-                        /* Reading a row must never opt into installing it. */
-                        v->cursor = (local_pt.v - v->firstRow) / v->rowHeight;
-                        InvalRect(&win->portRect);
+                    } else if (!ctrl && v->page == kChoose) {
+                        short row_right = choose_has_scrollbar(v) ? (short)(kWidth - 32) : (short)(kWidth - 24);
+                        short rows_bottom = (short)(v->firstRow + v->visible_rows * v->rowHeight);
+                        if (local_pt.h >= 48 && local_pt.h < row_right &&
+                            local_pt.v >= v->firstRow && local_pt.v < rows_bottom) {
+                            /* Reading a row must never opt into installing it. */
+                            int idx = v->top_row + (local_pt.v - v->firstRow) / v->rowHeight;
+                            if (idx >= 0 && idx < m->count) {
+                                v->cursor = (short)idx;
+                                InvalRect(&win->portRect);
+                            }
+                        }
                     }
                 }
                 break;
             }
             case keyDown:
             case autoKey: {
-                unsigned char ch = ev.message & charCodeMask;
+                unsigned char ch = (unsigned char)(ev.message & charCodeMask);
                 if (ch == 0x1B || (ch == '.' && (ev.modifiers & cmdKey))) {
                     if (ev.what == keyDown) done = true;
                 } else if (ch == 13 || ch == 3) {
                     if (ev.what == keyDown && selected_count(v)) pressed = v->primary;
                 } else if (v->page == kChoose && !(ev.modifiers & cmdKey)) {
-                    if (ch == ' ' && ev.what == keyDown) pressed = m->items[v->cursor].ctrl;
-                    if (ch == 30 || ch == 31) {
-                        v->cursor = (v->cursor + (ch == 30 ? m->count-1 : 1)) % m->count;
-                        InvalRect(&win->portRect);
+                    if (ch == ' ' && ev.what == keyDown) {
+                        ensure_cursor_visible(v);
+                        m->items[v->cursor].checked = !m->items[v->cursor].checked;
+                        refresh_setup(v);
+                    } else if (ch == 30 || ch == 31) {
+                        if (ch == 30) v->cursor = (short)((v->cursor + m->count - 1) % m->count);
+                        else v->cursor = (short)((v->cursor + 1) % m->count);
+                        ensure_cursor_visible(v);
+                        refresh_setup(v);
+                    } else if (ch == 11 || ch == 12) {
+                        short step = v->visible_rows > 1 ? (short)(v->visible_rows - 1) : 1;
+                        v->cursor = (short)(ch == 11 ? v->cursor - step : v->cursor + step);
+                        if (v->cursor < 0) v->cursor = 0;
+                        if (v->cursor >= m->count) v->cursor = (short)(m->count - 1);
+                        ensure_cursor_visible(v);
+                        refresh_setup(v);
+                    } else if (ch == 1 || ch == 4) {
+                        v->cursor = (short)(ch == 1 ? 0 : m->count - 1);
+                        ensure_cursor_visible(v);
+                        refresh_setup(v);
                     }
-                } else if (v->page == kReview && ch == 28) pressed = v->back;
+                } else if (v->page == kReview && ch == 28) {
+                    pressed = v->back;
+                } else if (v->page != kChoose && !(ev.modifiers & cmdKey)) {
+                    if (ch == 30 || ch == 31 || ch == 11 || ch == 12) {
+                        short step = (ch == 11 || ch == 12)
+                            ? (v->max_review_rows > 1 ? (short)(v->max_review_rows - 1) : 1)
+                            : 1;
+                        v->top_row = (short)((ch == 30 || ch == 11) ? v->top_row - step : v->top_row + step);
+                        clamp_top_row(v);
+                        refresh_setup(v);
+                    }
+                }
                 break;
             }
             case updateEvt:
@@ -852,32 +1108,42 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
         }
         if (!pressed) continue;
         if (pressed == v->primary) {
-            if (v->page == kChoose && selected_count(v)) v->page = kReview;
-            else if (v->page != kChoose) {
+            if (v->page == kChoose && selected_count(v)) {
+                v->page = kReview;
+                v->top_row = 0;
+            } else if (v->page != kChoose) {
                 accepted = v->page == kReview;
                 done = true;
             }
         } else if (pressed == v->secondary) {
             accepted = results && restart;
             done = true;
-        } else if (pressed == v->back) v->page = kChoose;
-        else if (pressed == v->defaults || pressed == v->clear) {
-            for (int i = 0; i < m->count; i++) m->items[i].checked = pressed == v->defaults && v->initial[i];
-        } else if (v->page == kChoose) {
+        } else if (pressed == v->back) {
+            v->page = kChoose;
+            ensure_cursor_visible(v);
+        } else if (pressed == v->defaults || pressed == v->clear) {
             for (int i = 0; i < m->count; i++) {
-                if (pressed == m->items[i].ctrl) {
-                    v->cursor = i;
-                    m->items[i].checked = !m->items[i].checked;
+                m->items[i].checked = (pressed == v->defaults) && m->items[i].initial_checked;
+            }
+        } else if (v->page == kChoose) {
+            for (int r = 0; r < v->visible_rows; r++) {
+                if (pressed == v->row_ctrls[r]) {
+                    int idx = v->top_row + r;
+                    if (idx < m->count) {
+                        v->cursor = (short)idx;
+                        m->items[idx].checked = !m->items[idx].checked;
+                    }
                     break;
                 }
             }
         }
         if (!done) refresh_setup(v);
     }
-    for (int i = 0; i < m->count; i++) m->items[i].ctrl = NULL;
+    if (scroll_upp) DisposeControlActionUPP(scroll_upp);
     DisposeWindow(win);
     return accepted;
 failed:
+    if (scroll_upp) DisposeControlActionUPP(scroll_upp);
     if (win) DisposeWindow(win);
     if (results) {
         gt_alert(kAlertCautionAlert, "\pNot enough memory to show setup results.",
@@ -1323,17 +1589,151 @@ static Boolean confirm_disabled_extension_override(const char *ext_name)
     return !gt_confirm(msg_p, expl_p, "\pKeep Disabled", "\pRun Anyway");
 }
 
+static void alert_receipt_error(OSErr err)
+{
+    char msg[180];
+    Str255 msg_p;
+    snprintf(msg, sizeof msg,
+             "Could not save Guest Tools receipt (error %d).", (int)err);
+    gt_cstr_to_pstr(msg, msg_p);
+    gt_alert(kAlertCautionAlert,
+             "\pGuest Tools could not record installation.",
+             msg_p);
+}
+
+static Boolean valid_mode2_system(short volume, long system_dir)
+{
+    FSSpec system, file;
+    short old, ref;
+    Handle vers;
+    Boolean ok;
+
+    if (FSMakeFSSpec(volume, 2 /* kRoot */, "\p:System Folder:System", &system) != noErr ||
+        system.parID != system_dir ||
+        FSMakeFSSpec(volume, system_dir, "\pFinder", &file) != noErr ||
+        FSMakeFSSpec(volume, system_dir, "\pMac OS ROM", &file) != noErr) {
+        return false;
+    }
+
+    old = CurResFile();
+    ref = FSpOpenResFile(&system, fsRdPerm);
+    if (ref == -1) return false;
+    vers = Get1Resource('vers', 1);
+    ok = vers && GetHandleSize(vers) >= 2 && (*vers)[0] == 9 && (*vers)[1] == 0x22;
+    CloseResFile(ref);
+    UseResFile(old);
+    return ok;
+}
+
+static Boolean find_mode2_target(short source_vref, Str255 out_hd_name)
+{
+    short boot = 0;
+    long sys = 0;
+    Boolean cd = false;
+    Boolean companion = false;
+    short hd_vol = 0;
+    long hd_sys = 0;
+
+    if (FindFolder(-32768, kSystemFolderType, false, &boot, &sys) != noErr ||
+        source_vref == boot) {
+        return false;
+    }
+    for (short i = 1; i < 128; i++) {
+        Str255 name;
+        HParamBlockRec pb;
+        OSErr err;
+        memset(&pb, 0, sizeof pb);
+        pb.volumeParam.ioVolIndex = i;
+        pb.volumeParam.ioNamePtr = name;
+        err = PBHGetVInfoSync(&pb);
+        if (err == nsvErr) {
+            return cd && companion && hd_vol != 0 && valid_mode2_system(hd_vol, hd_sys);
+        }
+        if (err != noErr) return false;
+        if (gt_is_ejected(&pb)) continue;
+        {
+            short vol = pb.volumeParam.ioVRefNum;
+            Boolean locked = (pb.volumeParam.ioVAtrb & 0x8080) != 0;
+            if (vol == boot) {
+                cd = locked && EqualString(name, "\pMac OS 9.2.2", true, true);
+            } else if (vol == source_vref) {
+                companion = locked && EqualString(name, "\pSheepStation", true, true);
+            } else if (!locked) {
+                if (hd_vol != 0 || pb.volumeParam.ioVDrvInfo != 8) return false;
+                hd_vol = vol;
+                hd_sys = pb.volumeParam.ioVFndrInfo[0];
+                memcpy(out_hd_name, name, (size_t)name[0] + 1);
+            }
+        }
+    }
+    return false;
+}
+
+static int run_mode2_on_locked_cd(short root_vref, long root_dir, Boolean machine_enhanced)
+{
+    Str255 hd_name;
+    FSSpec installer_spec;
+    FInfo finfo;
+
+    if (!machine_enhanced) {
+        gt_alert(kAlertStopAlert,
+                 "\pSheepStation OS 9.3 requires an Enhanced Mac.",
+                 "\pGuest Tools cannot be installed while started from a locked disc, and OS 9.3 "
+                 "requires an Enhanced Mac. Use \"Clone & Upgrade to OS 9.3...\" in SheepStation instead.");
+        return 0;
+    }
+
+    if (!find_mode2_target(root_vref, hd_name) ||
+        FSMakeFSSpec(root_vref, root_dir, "\p:OS Upgrades:Install SheepStation OS", &installer_spec) != noErr ||
+        FSpGetFInfo(&installer_spec, &finfo) != noErr ||
+        finfo.fdType != 'APPL' || finfo.fdCreator != 'SS93') {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pStart up from your Mac OS 9.2.2 hard disk to install Guest Tools, or finish "
+                 "Mac OS Install on a single hard disk first to install SheepStation OS 9.3.");
+        return 0;
+    }
+
+    {
+        char hd_c[64];
+        char msg_c[160];
+        Str255 msg_p;
+        gt_pstr_to_cstr(hd_name, hd_c, sizeof hd_c);
+        snprintf(msg_c, sizeof msg_c, "Install SheepStation OS 9.3 on \"%s\"?", hd_c);
+        gt_cstr_to_pstr(msg_c, msg_p);
+        if (gt_confirm(msg_p,
+                       "\pWhile started from the Mac OS 9.2.2 CD, Guest Tools for the running "
+                       "system are skipped. Launch Install SheepStation OS to install OS 9.3 "
+                       "and optionally pre-install Guest Tools onto your hard disk before restarting.",
+                       "\pInstall OS 9.3...", "\pCancel")) {
+            LaunchParamBlockRec lp;
+            memset(&lp, 0, sizeof lp);
+            lp.launchBlockID = extendedBlock;
+            lp.launchEPBLength = extendedBlockLen;
+            lp.launchControlFlags = launchContinue | launchNoFileFlags;
+            lp.launchAppSpec = &installer_spec;
+            if (LaunchApplication(&lp) != noErr) {
+                gt_alert(kAlertStopAlert,
+                         "\pCould not open Install SheepStation OS.",
+                         "\pOpen the OS Upgrades folder on the SheepStation disc and double-click Install SheepStation OS.");
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
     FSSpec idx_spec;
-    char idx_buf[8192];
+    char *idx_buf = NULL;
     size_t idx_len = 0;
-    WizardManifest manifest;
+    WizardManifest manifest = {0};
     ToolsReceipt prior_receipt;
     GtFolderLoc ext_disabled;
     char cur_display_sig[64];
     Boolean ati_disabled = false;
     Boolean stale_display_prefs = false;
+    Boolean machine_enhanced = false;
     short root_vref = 0;
     long root_dir = 0;
     Boolean stopped_early = false;
@@ -1354,20 +1754,53 @@ int main(void)
         AEInstallEventHandler('NSGT', 'xErr', handler, kChildError, false);
     }
 
-    if (get_self_parent(&root_vref, &root_dir, &first_start) != noErr ||
-        gt_document_beside_me("\pGuest Tools Index", &idx_spec) != noErr) {
+    if (get_self_parent(&root_vref, &root_dir, &first_start) != noErr) {
         gt_alert(kAlertStopAlert,
-                 "\p\"Guest Tools Index\" was not found beside this program.",
-                 "\pRun Setup Guest Tools from the SheepStation Guest Tools disc.");
+                 "\pCould not locate the SheepStation disc.",
+                 "\pRun SheepStation Setup from the SheepStation disc.");
         return 0;
     }
 
-    if (gt_read_file_text(&idx_spec, idx_buf, sizeof idx_buf, &idx_len) != noErr ||
-        idx_len >= sizeof idx_buf - 1 ||
+    machine_enhanced = gt_query_machine_enhanced();
+
+    if (!gt_boot_volume_is_writable()) {
+        return run_mode2_on_locked_cd(root_vref, root_dir, machine_enhanced);
+    }
+
+    if (gt_document_beside_me("\pGuest Tools Index", &idx_spec) != noErr) {
+        gt_alert(kAlertStopAlert,
+                 "\p\"Guest Tools Index\" was not found beside this program.",
+                 "\pRun SheepStation Setup from the SheepStation disc.");
+        return 0;
+    }
+
+    idx_buf = (char *)malloc(kMaxWizardIndexBytes + 2);
+    if (idx_buf == NULL) {
+        gt_alert(kAlertStopAlert,
+                 "\pNot enough memory to read Guest Tools Index.",
+                 "\pClose other applications and try again.");
+        return 0;
+    }
+
+    if (gt_read_file_text(&idx_spec, idx_buf, kMaxWizardIndexBytes + 2, &idx_len) != noErr ||
+        idx_len > kMaxWizardIndexBytes ||
         !parse_wizard_index(idx_buf, idx_len, &manifest)) {
+        free(idx_buf);
+        free_wizard_manifest(&manifest);
         gt_alert(kAlertStopAlert,
                  "\p\"Guest Tools Index\" is missing or unreadable.",
-                 "\pEject Guest Tools and choose Insert Guest Tools again in SheepStation.");
+                 "\pEject SheepStation and choose Insert SheepStation Disc again in SheepStation.");
+        return 0;
+    }
+    free(idx_buf);
+    idx_buf = NULL;
+
+    filter_manifest_for_capability(&manifest, machine_enhanced);
+    if (manifest.count <= 0) {
+        free_wizard_manifest(&manifest);
+        gt_alert(kAlertStopAlert,
+                 "\pNo eligible items found in Guest Tools Index.",
+                 "\pCheck your Mac configuration in SheepStation and try again.");
         return 0;
     }
 
@@ -1382,7 +1815,7 @@ int main(void)
         stale_display_prefs = true;
     }
 
-    apply_applicability_hints(&manifest, root_vref, root_dir, first_start);
+    apply_applicability_hints(&manifest, first_start);
 
     if (tools_upgrade_status(&manifest, &prior_receipt) == kUpgradeAvailable) {
         char msg[128];
@@ -1411,6 +1844,7 @@ int main(void)
     }
 
     if (!run_setup(&manifest, false, false, false)) {
+        free_wizard_manifest(&manifest);
         return 0;
     }
 
@@ -1496,11 +1930,12 @@ int main(void)
     {
         /* Atomic commit order: only publish the versioned receipt LAST after
          * selected steps complete without failure and FlushVol succeeds.
-         * Also emit the host installation receipt only when at least one
-         * component reported kInstalled (removals still defer restart). */
+         * Also emit the host installation receipt only when receipt write
+         * succeeds and at least one component reported kInstalled. */
         Boolean installed_any = false;
         Boolean ran_any = false;
         Boolean had_failure = false;
+        ToolsCommitOps ops;
         for (i = 0; i < manifest.count; i++) {
             if (manifest.items[i].outcome == kInstalled) installed_any = true;
             if (manifest.items[i].outcome == kOutcomeRan ||
@@ -1512,18 +1947,17 @@ int main(void)
                 had_failure = true;
             }
         }
-        if (ran_any && !had_failure && !stopped_early && manifest.disc_version > 0) {
-            (void)publish_tools_receipt_atomic(manifest.disc_version,
-                                               manifest.tools_digest,
-                                               cur_display_sig);
-        }
-        if (installed_any && manifest.disc_version > 0) {
-            gt_emit_guest_tools_installed((unsigned long)manifest.disc_version, false, false);
-        }
+        ops.publish_fn = publish_tools_receipt_atomic;
+        ops.emit_fn = gt_emit_guest_tools_installed;
+        ops.alert_fn = alert_receipt_error;
+        (void)commit_tools_receipt_and_notify(&manifest, cur_display_sig,
+                                              ran_any, installed_any,
+                                              had_failure, stopped_early, &ops);
     }
 
     bring_self_to_front();
     if (run_setup(&manifest, true, stopped_early, restart_pending)) request_finder_restart();
+    free_wizard_manifest(&manifest);
     return 0;
 }
 #endif /* !SETUP_GUEST_TOOLS_HOST_TEST */

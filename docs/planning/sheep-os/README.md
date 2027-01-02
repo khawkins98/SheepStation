@@ -11,7 +11,8 @@
 [9.3 #333](https://github.com/khawkins98/SheepStation/issues/333) ·
 [9.5 #335](https://github.com/khawkins98/SheepStation/issues/335) ·
 [9.6 #336](https://github.com/khawkins98/SheepStation/issues/336) ·
-[Multiprocessing #334](https://github.com/khawkins98/SheepStation/issues/334)
+[Multiprocessing #334](https://github.com/khawkins98/SheepStation/issues/334) ·
+[Unified SheepStation CD #434](https://github.com/khawkins98/SheepStation/issues/434)
 
 The releases build on an existing installation. Dotted arrows show where
 qualified multiprocessing features could join a release. Each release keeps
@@ -54,8 +55,11 @@ offers forward-only upgrades from any earlier supported version to a newer upgra
 (refusing OS downgrades and pointing users to Clone/Duplicate instead), and provides clean
 catalog hooks for Guest Tools installation alongside OS upgrade payloads and native Rust apps.
 **OS 9.3 Beta 1** ships on this unified Upgrade Disc carrying **`SheepBatchImage`**, with Guest
-Tools 17 staged as a separate disc. Hybrid, WebView, UnClassic, MCP, and folder sharing remain
-opt-in and default-off.
+Tools 17 staged as a separate disc. Post-Beta-2 consolidation of Guest Tools, SheepStation Apps,
+and versioned OS installers (`9.3` to `9.6`) onto one unified **SheepStation** CD is tracked in
+[#434](https://github.com/khawkins98/SheepStation/issues/434) and detailed in
+[`UNIFIED-PACKAGE-AND-ECOSYSTEM.md`](UNIFIED-PACKAGE-AND-ECOSYSTEM.md). Hybrid, WebView, UnClassic,
+MCP, and folder sharing remain opt-in and default-off.
 
 > **Governance note ([`MACHINE-LAYER-PLAN.md §8`](../MACHINE-LAYER-PLAN.md#8-enhanced-substrate-parked)):** This roadmap is a structured design reference, not an open-ended mega-epic. Every implementation stage must be filed as an individual bounded outcome issue, and core OS stages are gated behind **7 mandatory pre-commitment spikes** documented in [`RISKS-AND-RED-TEAM-LEDGER.md`](RISKS-AND-RED-TEAM-LEDGER.md#5-mandatory-pre-commitment-spikes).
 
@@ -171,7 +175,7 @@ Each document in `docs/planning/sheep-os/` owns one layer of the roadmap:
 | Document | Scope |
 |---|---|
 | [`README.md`](README.md) | This file: vision, trademark/IP rules, milestones, and navigation. |
-| [`UNIFIED-PACKAGE-AND-ECOSYSTEM.md`](UNIFIED-PACKAGE-AND-ECOSYSTEM.md) | Consolidating Guest Tools, Sheep Apps, host-signed `SheepPkg` v2, UnClassic, Hybrid `1.0`/`1.1`, and `SHEEP-WEBVIEW`; temporary read-only depot experiment; trust-lane separation; snapshot quiesce/rehydrate with persisted `BootEpoch`. |
+| [`UNIFIED-PACKAGE-AND-ECOSYSTEM.md`](UNIFIED-PACKAGE-AND-ECOSYSTEM.md) | Consolidating Guest Tools, Sheep Apps, and versioned OS installers onto one unified `SheepStation` CD ([#434](https://github.com/khawkins98/SheepStation/issues/434)); host-signed `SheepPkg` v2; optional Classic Finder layout and mosaic artwork polish; UnClassic, Hybrid `1.0`/`1.1`, and `SHEEP-WEBVIEW`; temporary read-only depot experiment; trust-lane separation; snapshot quiesce/rehydrate with persisted `BootEpoch`. |
 | [`RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md`](RELEASE-9.3-RESILIENCE-AND-FOUNDATION.md) | Detailed engineering plan for **9.3**: `faithful`/`enhanced` profile split, `VMGB_ACCESS_WRITE` edge audit, host liveness and cancellation, guest app SDK, Spare Mac preview, developer memory diagnostics, `SheepMonitor` Memory Advisor and host-observed verification gates. |
 | [`RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md`](RELEASE-9.4-UPGRADES-AND-SMALL-FEATURES.md) | **9.4**: upgrade paths, app updates, restoring during an install, and small features left from 9.3. |
 | [`RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md`](RELEASE-9.5-PREEMPTIVE-CARBON-AND-PROTECTED-MEMORY.md) | Detailed engineering plan for **9.5** & **SMP Parallel Track**: contained modules, the stock CPU driver's contract, four SMP steps, and demoted research on native isolation, the native API and the hypercall. |

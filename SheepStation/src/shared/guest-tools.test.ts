@@ -5,10 +5,12 @@ import mediaModalsTs from "../library/media-modals.ts?raw";
 import uiHelpersTs from "../state/ui-helpers.ts?raw";
 import {
   GUEST_TOOLS_CHECKING,
+  GUEST_TOOLS_LABEL,
   GUEST_TOOLS_NOT_RUNNING,
   GUEST_TOOLS_TRAY_FULL,
   GUEST_TOOLS_UNCLASSIC_SLOT_BUSY,
   GUEST_TOOLS_UPDATE_LABEL,
+  SHEEPSTATION_DISC_ALREADY_ATTACHED,
   guestToolsInstallSummary,
   guestToolsInsertedMessage,
   guestToolsNotes,
@@ -79,18 +81,39 @@ function status(applies: boolean | null = true, over: Partial<GuestToolsStatus> 
   };
 }
 
-describe("Insert Guest Tools readiness", () => {
-  it("is enabled only while the Mac runs with an empty drive", () => {
+describe("Insert SheepStation Disc readiness", () => {
+  it("is enabled when the Mac runs with an empty drive or via .Disk fallback when slot 1 is occupied", () => {
     expect(guestToolsReadiness(mac(), true, status())).toEqual({ enabled: true, reason: null });
+    expect(guestToolsReadiness(mac({ runtime_optical_media: "/tmp/other.iso" }), true, status())).toEqual({ enabled: true, reason: null });
+    expect(guestToolsReadiness(mac({ exchange_disk: "/tmp/x.dsk" }), true, status())).toEqual({ enabled: true, reason: null });
+    expect(guestToolsReadiness(mac(), true, status(), false, true)).toEqual({ enabled: true, reason: null });
   });
 
   it("refuses a stopped Mac: never a startup disc", () => {
     expect(guestToolsReadiness(mac(), false, status())).toEqual({ enabled: false, reason: GUEST_TOOLS_NOT_RUNNING });
   });
 
-  it("refuses a full tray and never ejects on its own", () => {
-    const vm = mac({ runtime_optical_media: "/tmp/other.iso" });
-    expect(guestToolsReadiness(vm, true, status())).toEqual({ enabled: false, reason: GUEST_TOOLS_TRAY_FULL });
+  it("refuses double-attach when already attached in .Disk or ATAPI, and excludes New Classic", () => {
+    expect(guestToolsReadiness(mac(), true, status(), true)).toEqual({
+      enabled: false,
+      reason: SHEEPSTATION_DISC_ALREADY_ATTACHED,
+    });
+    expect(
+      guestToolsReadiness(
+        mac({ runtime_optical_media: "/tmp/guest-tools/sheepstation-guest-tools-17.img" }),
+        true,
+        status(),
+      ),
+    ).toEqual({
+      enabled: false,
+      reason: SHEEPSTATION_DISC_ALREADY_ATTACHED,
+    });
+    expect(
+      guestToolsReadiness(mac({ system_architecture: "newclassic" }), true, status()).enabled,
+    ).toBe(false);
+    expect(GUEST_TOOLS_TRAY_FULL).toBeTruthy();
+    expect(GUEST_TOOLS_UNCLASSIC_SLOT_BUSY).toBeTruthy();
+    expect(GUEST_TOOLS_LABEL).toBe("Insert SheepStation Disc");
   });
 
   it("is not SheepSSL-gated: a component that does not apply still lets the disc go in", () => {
@@ -98,9 +121,8 @@ describe("Insert Guest Tools readiness", () => {
   });
 
   it("says why when the drive itself cannot take a disc, or the build has no disc", () => {
-    const removable = guestToolsReadiness(mac({ exchange_disk: "/tmp/x.dsk" }), true, status());
-    expect(removable.enabled).toBe(false);
-    expect(removable.reason).toContain("removable disk");
+    const oldworld = guestToolsReadiness(mac({ machine_target: "oldworld" }), true, status());
+    expect(oldworld.enabled).toBe(false);
     expect(guestToolsReadiness(mac(), true, undefined)).toEqual({ enabled: false, reason: GUEST_TOOLS_CHECKING });
     const missing = guestToolsReadiness(mac(), true, status(true, { available: false, unavailableReason: "No disc in this build." }));
     expect(missing).toEqual({ enabled: false, reason: "No disc in this build." });
@@ -134,13 +156,14 @@ describe("Guest Tools at installer ejection", () => {
     expect(setupDiscChoices(false, true, 0)).not.toContain("tools-after-install");
     expect(setupDiscChoices(true, false, 9)).not.toContain("updates-after-install");
     const html = setupDiscChoices(true, true, 9);
-    expect(html.match(/name="setup-disc"/g)).toHaveLength(4);
+    expect(html.match(/name="setup-disc"/g)).toHaveLength(3);
+    expect(html).toContain('value="tools"');
     expect(html).toContain('value="runtime"');
     expect(html).toContain("English Mac OS 9.2.2 only");
     expect(setupDiscChoices(true, false, 9)).not.toContain("runtime-after-install");
     expect(html.match(/ checked/g)).toHaveLength(1);
     expect(html).toContain('value="skip" checked');
-    expect(html).toContain("trusted local");
+    expect(html).toContain("Insert SheepStation Disc");
   });
 
   it.each(["updates", "runtime"] as const)("only requests the %s picker once for the selected run", (disc) => {
@@ -302,9 +325,9 @@ describe("shouldPromptGuestTools", () => {
     expect(shouldPromptGuestTools(mac(), true, status(true, { unclassicDiskAttached: true }), false)).toBe(false);
   });
 
-  it("disables Guest Tools readiness when UnClassic holds the second disk slot", () => {
-    const readiness = guestToolsReadiness(mac(), true, status(true, { unclassicDiskAttached: true }));
-    expect(readiness).toEqual({ enabled: false, reason: GUEST_TOOLS_UNCLASSIC_SLOT_BUSY });
+  it("keeps readiness enabled even when UnClassic holds device 1 while auto-prompt stays off", () => {
+    const readiness = guestToolsReadiness(mac(), true, status(true, { unclassicDiskAttached: true }), false, true);
+    expect(readiness).toEqual({ enabled: true, reason: null });
   });
 });
 
@@ -381,9 +404,12 @@ describe("Guest Tools surfaces", () => {
     expect(applicable).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
     expect(applicable).not.toContain("SheepSSL is off for this Mac.");
     expect(applicable).toContain("Install Certificate");
-    const full = renderGuestToolsGroup(mac({ runtime_optical_media: "/tmp/a.iso" }), true, status());
+    const full = renderGuestToolsGroup(mac({ runtime_optical_media: "/tmp/guest-tools/sheepstation-guest-tools-2.img" }), true, status());
     expect(full).toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
-    expect(full).toContain(GUEST_TOOLS_TRAY_FULL);
+    expect(full).toContain(SHEEPSTATION_DISC_ALREADY_ATTACHED);
+    const detached = renderGuestToolsGroup(mac(), true, status(), true);
+    expect(detached).toContain('data-action="detach-transient-sheepstation-disc"');
+    expect(detached).toContain("Detach SheepStation Disc");
     expect(applicable).not.toContain('id="guest-tools-update"');
   });
 
@@ -413,7 +439,7 @@ describe("Guest Tools surfaces", () => {
       holdingOlderDisc: true,
     }));
     expect(discBumpOnly).toContain("disc v2");
-    expect(discBumpOnly).toContain("older Guest Tools disc is in the drive");
+    expect(discBumpOnly).toContain("older SheepStation Disc is in the drive");
 
     const menuItems = deviceMenuItems("optical", mac(), {
       ...view,
@@ -446,12 +472,12 @@ describe("Guest Tools surfaces", () => {
     expect(guestToolsUpdateCue(unavailable)).toBeNull();
   });
 
-  it("points the insert toast to Setup Guest Tools and warms Guest Tools status in main.ts", () => {
+  it("points the insert toast to SheepStation Setup and warms Guest Tools status in main.ts", () => {
     const toast = guestToolsInsertedMessage(status());
     expect(toast).toContain("SheepStation Guest Tools");
-    expect(toast).toContain('"Setup Guest Tools"');
+    expect(toast).toContain('"SheepStation Setup"');
     expect(toast).not.toContain("Install Certificate");
-    expect(guestToolsInsertedMessage(null)).toContain('"Setup Guest Tools"');
+    expect(guestToolsInsertedMessage(null)).toContain('"SheepStation Setup"');
 
     expect(mediaModalsTs).toContain("guestToolsInsertedMessage(status)");
     expect(mediaModalsTs).not.toContain("const first = guestToolsNotes(status)[0]");

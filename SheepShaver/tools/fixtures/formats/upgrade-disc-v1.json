@@ -8,12 +8,12 @@
   "requires_host_caps": [],
   "media": {
     "image_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "image_size_bytes": 2097152,
-    "volume_name": "SheepStation Upgrade Disc"
+    "image_size_bytes": 16777216,
+    "volume_name": "SheepStation"
   },
   "guest_tools": {
-    "disc_version": 14,
-    "guest_apps_lock_commit": "c53454be6d9624bb30b78d9287f8d08b438ad9e",
+    "disc_version": 21,
+    "guest_apps_lock_commit": "28b2c0f7859bbf61ebdd3d3bf3544fbb5f288eaa",
     "optional": true
   },
   "packages": [

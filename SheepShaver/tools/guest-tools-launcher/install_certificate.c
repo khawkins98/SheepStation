@@ -144,6 +144,14 @@ int main(void)
 
     gt_init_toolbox();
 
+    if (!gt_boot_volume_is_writable()) {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pCannot install the SheepStation certificate while started from a locked disc. "
+                 "Start up from your Mac OS 9.2.2 hard disk first.");
+        return 0;
+    }
+
     for (i = 0; i < 2; i++) {
         gBrowsers[i].found = gt_find_app(gBrowsers[i].creator, &gBrowsers[i].app);
     }

@@ -40,7 +40,7 @@ mkdir -p "$NS_UPGRADE_SCREENSHOT_DIR"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/siliconsheep-upgrade-disc.XXXXXX")"
 library="$work/VMs"
-upgrade_bundle="$work/upgrade-disc"
+upgrade_bundle="$work/sheepstation-disc"
 mkdir -p "$library/upgrade-mac.sheepvm" "$upgrade_bundle"
 
 cleanup() {
@@ -55,11 +55,11 @@ sys_disk="$library/upgrade-mac.sheepvm/system.dsk"
   -p sheepstation-core --example sheeppkg_v2_trial --features test-support -- \
   write-synthetic-hfsplus "$sys_disk" 2048)
 
-build_args=(--out-dir "$upgrade_bundle")
+disc_args=(--release-bundle --with-os93 --bundle-dir "$upgrade_bundle" --artifact-dir "$repo_root/SheepShaver/build/guest-tools/launcher")
 if [ -n "$sheepbatchimage_bin" ]; then
-  build_args+=(--sheepbatchimage-bin "$sheepbatchimage_bin")
+  disc_args+=(--sheepbatchimage-bin "$sheepbatchimage_bin")
 fi
-python3 "$app_root/tools/build-upgrade-disc.py" "${build_args[@]}"
+python3 "$repo_root/SheepShaver/tools/core/make-guest-tools-disc.py" "${disc_args[@]}"
 
 python3 - "$library" "$sys_disk" <<'PY'
 import json
@@ -109,6 +109,7 @@ export NS_SILICONSHEEP_UI_TEST_LIBRARY="$library"
 export NS_SILICONSHEEP_UI_TEST_ISO="$library"
 export NS_SILICONSHEEP_UI_TEST_PHASE="upgrade-disc"
 export NS_UPGRADE_DISC_BUNDLE="$upgrade_bundle"
+export NS_GUEST_TOOLS_BUNDLE="$upgrade_bundle"
 
 echo "=== SheepStation OS 9.3 setup and installed packages ==="
 (cd "$app_root" && "$host_lease" gui --purpose "SheepStation webview upgrade-disc" -- \

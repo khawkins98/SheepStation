@@ -11,6 +11,7 @@ import {
   guestToolsInsertedMessage,
   guestToolsReadiness,
   shouldPromptGuestTools,
+  TRANSIENT_SHEEPSTATION_DISC_SENTINEL,
   type GuestToolsStatus,
 } from "../shared/guest-tools.ts";
 import {
@@ -529,19 +530,19 @@ export async function showGuestToolsPrompt(vm: VmProfile): Promise<void> {
     store.guestToolsPromptedThisSession.add(currentVm.id);
     const choice = await openModal<"insert" | "not-now">({
       id: "guest-tools-prompt-modal",
-      title: `Set Up Guest Tools for ${currentVm.name}?`,
+      title: `Set Up SheepStation Disc for ${currentVm.name}?`,
       describedBy: "guest-tools-prompt-desc",
       cancelValue: "not-now",
       busy: () => store.storageBusy,
       body: `
         <div id="guest-tools-prompt-desc">
-          <p>Guest Tools installs the SheepStation certificate for <code>https://</code> browsing, syncs this Mac's time zone, and sets up your shared folder.</p>
-          <p>It also includes Desktop Setup, System Preset, and Get Classic Software on one disc you can run inside Mac OS.</p>
+          <p>The SheepStation Disc installs the SheepStation certificate for <code>https://</code> browsing, syncs this Mac's time zone, and includes Mac OS apps and setup tools.</p>
+          <p>It includes Desktop Setup, System Preset, OS Upgrades, SheepBatchImage, and Get Classic Software on one disc you can run inside Mac OS.</p>
         </div>
         <label class="guest-tools-prompt-remember"><input type="checkbox" id="guest-tools-dont-ask"> Don't ask again for this Mac</label>
         <div class="modal-panel__actions">
           <button class="btn btn-secondary" data-modal="cancel">Not Now</button>
-          <button class="btn btn-primary" data-modal="insert">Insert Guest Tools</button>
+          <button class="btn btn-primary" data-modal="insert">Insert SheepStation Disc</button>
         </div>`,
       wire: (shell) => {
         promptState.checkbox = shell.query<HTMLInputElement>("#guest-tools-dont-ask");
@@ -554,7 +555,7 @@ export async function showGuestToolsPrompt(vm: VmProfile): Promise<void> {
         store.vms = await store.hooks.loadVms();
         await emit("vm-updated", { id: vm.id });
       } catch (err) {
-        showToast(`Could not save your Guest Tools preference. ${errorMessage(err)}`, "error", 8000);
+        showToast(`Could not save your SheepStation Disc preference. ${errorMessage(err)}`, "error", 8000);
       }
     }
     if (choice === "insert") {
@@ -572,7 +573,14 @@ export function reloadGuestToolsStatus(vmId: string, rerender = true): Promise<G
 
 export function guestToolsReadinessFor(vm: VmProfile) {
   const status = store.guestToolsStatusByVm.get(vm.id);
-  const readiness = guestToolsReadiness(vm, store.runningVmIds.has(vm.id), status);
+  const running = store.runningVmIds.has(vm.id);
+  const readiness = guestToolsReadiness(
+    vm,
+    running,
+    status,
+    running && store.transientDiscAttachedVmIds.has(vm.id),
+    running && store.unclassicDiskAttachedVmIds.has(vm.id),
+  );
   return {
     ...readiness,
     ...(status?.available && status.updateAvailable ? { updateAvailable: true } : {}),
@@ -586,24 +594,46 @@ export function notifyIfUnclassicOpticalBlocked(id: string): boolean {
 }
 
 export async function insertGuestTools(id: string, expectedRunId?: number): Promise<void> {
-  if (notifyIfUnclassicOpticalBlocked(id)) return;
   store.toolsAfterInstall.clear(id);
-  await withStorageBusy(id, "Inserting Guest Tools…", async () => {
+  await withStorageBusy(id, "Inserting SheepStation Disc…", async () => {
     try {
       const updated = await invoke<VmProfile>("insert_guest_tools", { id, expectedRunId });
       const status = await reloadGuestToolsStatus(id, false) ?? store.guestToolsStatusByVm.get(id);
       if (updated.runtime_optical_media) {
-        saveDiscTitle(updated.runtime_optical_media, status?.volumeName || "SheepStation Guest Tools");
+        saveDiscTitle(updated.runtime_optical_media, status?.volumeName || "SheepStation");
       }
       store.vms = await store.hooks.loadVms();
       await emit("vm-updated", { id });
       showToast(expectedRunId && (status?.discVersion ?? 0) >= 9
-        ? "Guest Tools inserted. If the wizard doesn’t open, double-click Setup Guest Tools on the disc."
+        ? "SheepStation Disc inserted. If the wizard doesn’t open, double-click SheepStation Setup on the disc."
         : guestToolsInsertedMessage(status), "success", 10000);
     } catch (err) {
-      showToast(`Could not insert Guest Tools. ${errorMessage(err)}`, "error", 10000);
+      showToast(`Could not insert SheepStation Disc. ${errorMessage(err)}`, "error", 10000);
     }
-  }, "Preparing the Guest Tools disc for this Mac.");
+  }, "Preparing the SheepStation Disc for this Mac.");
+}
+
+export async function detachTransientSheepstationDisc(id: string): Promise<void> {
+  await withStorageBusy(id, "Detaching SheepStation Disc…", async () => {
+    try {
+      const live = store.runningVmIds.has(id);
+      const run = live
+        ? (await invoke<Record<string, { runId: number }>>("get_vm_launch_times"))[id]
+        : undefined;
+      await invoke("eject_runtime_optical", {
+        id,
+        expectedPath: TRANSIENT_SHEEPSTATION_DISC_SENTINEL,
+        expectedRunId: run?.runId,
+      });
+      store.transientDiscAttachedVmIds.delete(id);
+      store.vms = await store.hooks.loadVms();
+      await emit("vm-updated", { id });
+      showToast("SheepStation Disc detached.", "success");
+      store.requestRender();
+    } catch (err) {
+      showToast(`Could not detach SheepStation Disc: ${errorMessage(err)}`, "error", 10000);
+    }
+  }, "Unmounting the SheepStation Disc from this Mac.");
 }
 
 export function confirmForceEject(opener?: HTMLElement): Promise<boolean> {

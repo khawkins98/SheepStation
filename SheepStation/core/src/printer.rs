@@ -2307,6 +2307,11 @@ mod tests {
             .join("SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest_bytes = std::fs::read(&manifest_path).unwrap();
         let manifest = crate::guest_tools::Manifest::parse(&manifest_bytes).unwrap();
+        assert_eq!(manifest.volume_name, "SheepStation");
+        assert_eq!(
+            manifest.wizard.as_ref().map(|w| w.name.as_str()),
+            Some("SheepStation Setup")
+        );
         let printer_comp = manifest
             .components
             .iter()

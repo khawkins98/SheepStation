@@ -269,6 +269,7 @@ export function renderSettings(): string {
         hostMediaDevices: store.hostMediaDevicesSnapshot,
         unclassicRuntimeAvailable: runtimeAvailable,
         unclassicDiskAttached: store.unclassicDiskAttachedVmIds.has(vm.id),
+        transientDiscAttached: store.transientDiscAttachedVmIds.has(vm.id),
         unclassicView: unclassic.view,
         vmPolicies: store.vmPoliciesByVm.get(vm.id) ?? null,
         mcpControlStatus: store.mcpControlByVm.get(vm.id) ?? null,

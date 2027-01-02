@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string>
 #include <string.h>
+#include <time.h>
 
 namespace {
 
@@ -68,6 +69,18 @@ std::atomic<uint32_t> s_snapshot_d3_extra{0};
  * single atomic word so read_status never observes a torn mask/bits update. */
 std::atomic<uint32_t> s_live_state{0};
 std::atomic<uint32_t> s_generation{1};
+std::atomic<bool> s_machine_capability_enhanced{false};
+
+struct TzTestOverride {
+	bool enabled = false;
+	int32_t gmt_offset_sec = 0;
+	int is_dst = 0;
+	int valid = 0;
+	char tz_name[64] = "";
+};
+
+std::mutex s_tz_test_mutex;
+TzTestOverride s_tz_test_override;
 
 std::mutex s_name_mutex;
 char s_vm_name_macroman[NS_GS_NAME_MAX_LEN + 1] = "";
@@ -284,6 +297,73 @@ bool parse_guest_tools_installed_args(const char *args, size_t args_len, char *c
 	return written > 0 && static_cast<size_t>(written) < canonical_cap;
 }
 
+size_t sanitize_tzname(const char *raw, char out[NS_GS_TZNAME_MAX_LEN + 1]) {
+	char filtered[NS_GS_TZNAME_MAX_LEN + 1];
+	size_t flen = 0;
+	if (raw) {
+		for (const unsigned char *p = reinterpret_cast<const unsigned char *>(raw); *p; ++p) {
+			if (*p >= 0x20u && *p <= 0x7eu) {
+				if (flen < NS_GS_TZNAME_MAX_LEN)
+					filtered[flen++] = static_cast<char>(*p);
+			}
+		}
+	}
+	size_t start = 0;
+	while (start < flen && filtered[start] == ' ')
+		++start;
+	size_t end = flen;
+	while (end > start && filtered[end - 1] == ' ')
+		--end;
+	size_t out_len = end - start;
+	if (out_len == 0) {
+		memcpy(out, "UTC", 4);
+		return 3u;
+	}
+	if (out_len > NS_GS_TZNAME_MAX_LEN)
+		out_len = NS_GS_TZNAME_MAX_LEN;
+	memcpy(out, filtered + start, out_len);
+	out[out_len] = '\0';
+	return out_len;
+}
+
+void read_live_or_override_timezone(int32_t *out_offset,
+                                    int *out_dst,
+                                    char out_name[NS_GS_TZNAME_MAX_LEN + 1],
+                                    int *out_valid) {
+	{
+		std::lock_guard<std::mutex> lock(s_tz_test_mutex);
+		if (s_tz_test_override.enabled) {
+			*out_offset = s_tz_test_override.gmt_offset_sec;
+			*out_dst = s_tz_test_override.is_dst ? 1 : 0;
+			*out_valid = s_tz_test_override.valid ? 1 : 0;
+			sanitize_tzname(s_tz_test_override.tz_name, out_name);
+			return;
+		}
+	}
+	tzset();
+	const time_t now = time(nullptr);
+	struct tm tm_local;
+	memset(&tm_local, 0, sizeof(tm_local));
+	if (now == static_cast<time_t>(-1) || localtime_r(&now, &tm_local) == nullptr) {
+		*out_offset = 0;
+		*out_dst = 0;
+		*out_valid = 0;
+		sanitize_tzname(nullptr, out_name);
+		return;
+	}
+	const long gmtoff = tm_local.tm_gmtoff;
+	const int is_dst = (tm_local.tm_isdst > 0) ? 1 : 0;
+	const bool in_range = (gmtoff >= -NS_GS_TZ_MAX_GMT_OFFSET_SEC &&
+	                       gmtoff <= NS_GS_TZ_MAX_GMT_OFFSET_SEC);
+	*out_offset = in_range ? static_cast<int32_t>(gmtoff) : 0;
+	*out_dst = is_dst;
+	*out_valid = in_range ? 1 : 0;
+	const char *zone = tm_local.tm_zone;
+	if (!zone || !*zone)
+		zone = tzname[is_dst ? 1 : 0];
+	sanitize_tzname(zone, out_name);
+}
+
 } // namespace
 
 int ns_guest_settings_parse_request(const char *str, size_t len, NsGuestSettingsRequest *out) {
@@ -310,6 +390,23 @@ int ns_guest_settings_parse_request(const char *str, size_t len, NsGuestSettings
 
 	if (body_len == 6 && memcmp(body, "status", 6) == 0) {
 		out->kind = NS_GS_REQ_STATUS;
+		return 1;
+	}
+
+	if (body_len == 10 && memcmp(body, "capability", 10) == 0) {
+		out->kind = NS_GS_REQ_CAPABILITY;
+		return 1;
+	}
+
+	if (body_len == 8 && memcmp(body, "timezone", 8) == 0) {
+		out->kind = NS_GS_REQ_TIMEZONE;
+		return 1;
+	}
+
+	if (body_len == 8 && memcmp(body, "tzname:", 7) == 0 &&
+	    body[7] >= '0' && body[7] < static_cast<char>('0' + NS_GS_TZNAME_MAX_CHUNKS)) {
+		out->kind = NS_GS_REQ_TZNAME;
+		out->value = body[7] - '0';
 		return 1;
 	}
 
@@ -473,6 +570,10 @@ void ns_guest_settings_set_live_flag(uint32_t flag_bit, int enabled) {
 		s_generation.fetch_add(1u, std::memory_order_acq_rel);
 }
 
+void ns_guest_settings_set_machine_capability_enhanced(int enhanced) {
+	s_machine_capability_enhanced.store(enhanced != 0, std::memory_order_release);
+}
+
 void ns_guest_settings_reset_for_test(void) {
 	s_snapshot_valid.store(false, std::memory_order_release);
 	s_snapshot_d0.store(0u, std::memory_order_release);
@@ -481,6 +582,11 @@ void ns_guest_settings_reset_for_test(void) {
 	s_live_state.store(0u, std::memory_order_release);
 	s_generation.store(1u, std::memory_order_release);
 	s_name_gen.store(1u, std::memory_order_release);
+	s_machine_capability_enhanced.store(false, std::memory_order_release);
+	{
+		std::lock_guard<std::mutex> lock(s_tz_test_mutex);
+		s_tz_test_override = TzTestOverride{};
+	}
 	{
 		std::lock_guard<std::mutex> lock(s_name_mutex);
 		s_vm_name_macroman[0] = '\0';
@@ -488,6 +594,121 @@ void ns_guest_settings_reset_for_test(void) {
 	}
 	std::lock_guard<std::mutex> lock(s_rate_mutex);
 	s_rate_state = RateLimitState{};
+}
+
+void ns_guest_settings_read_capability(uint32_t out_regs[4]) {
+	if (!out_regs)
+		return;
+	const bool enhanced = s_machine_capability_enhanced.load(std::memory_order_acquire);
+	out_regs[0] = NS_GS_CAP_HEADER | (enhanced ? (uint32_t)NS_GS_CAP_FLAG_ENHANCED : 0u);
+	out_regs[1] = 0u;
+	out_regs[2] = 0u;
+	out_regs[3] = 0u;
+}
+
+void ns_guest_settings_encode_timezone(int32_t gmt_offset_sec,
+                                       int is_dst,
+                                       const char *tz_name,
+                                       int valid,
+                                       uint32_t out_regs[4]) {
+	if (!out_regs)
+		return;
+	const bool offset_ok = (gmt_offset_sec >= -NS_GS_TZ_MAX_GMT_OFFSET_SEC &&
+	                        gmt_offset_sec <= NS_GS_TZ_MAX_GMT_OFFSET_SEC);
+	if (!valid || !offset_ok) {
+		out_regs[0] = NS_GS_TZ_HEADER;
+		out_regs[1] = 0u;
+		out_regs[2] = 0u;
+		out_regs[3] = 0u;
+		return;
+	}
+	char clean_name[NS_GS_TZNAME_MAX_LEN + 1];
+	const size_t name_len = sanitize_tzname(tz_name, clean_name);
+	const uint32_t dst_bit = is_dst ? (uint32_t)NS_GS_TZ_FLAG_DST : 0u;
+	out_regs[0] = NS_GS_TZ_HEADER |
+	              NS_GS_TZ_FLAG_VALID |
+	              dst_bit |
+	              (static_cast<uint32_t>(name_len & 0xffu) << 8);
+	out_regs[1] = static_cast<uint32_t>(gmt_offset_sec);
+	out_regs[2] = is_dst ? 1u : 0u;
+	out_regs[3] = 0u;
+}
+
+void ns_guest_settings_encode_tzname_chunk(const char *tz_name,
+                                           unsigned chunk_index,
+                                           uint32_t out_regs[4]) {
+	if (!out_regs)
+		return;
+	out_regs[0] = 0u;
+	out_regs[1] = 0u;
+	out_regs[2] = 0u;
+	out_regs[3] = 0u;
+	if (chunk_index >= NS_GS_TZNAME_MAX_CHUNKS)
+		return;
+
+	char clean_name[NS_GS_TZNAME_MAX_LEN + 1];
+	const size_t total_len = sanitize_tzname(tz_name, clean_name);
+	uint8_t bytes[NS_GS_TZNAME_CHUNK_BYTES] = {0};
+	size_t chunk_len = 0;
+	const size_t offset = static_cast<size_t>(chunk_index) * NS_GS_TZNAME_CHUNK_BYTES;
+	if (offset < total_len) {
+		chunk_len = total_len - offset;
+		if (chunk_len > NS_GS_TZNAME_CHUNK_BYTES)
+			chunk_len = NS_GS_TZNAME_CHUNK_BYTES;
+		memcpy(bytes, clean_name + offset, chunk_len);
+	}
+
+	out_regs[0] = NS_GS_TZNAME_HEADER |
+	              (static_cast<uint32_t>(total_len & 0xffu) << 8) |
+	              static_cast<uint32_t>(chunk_len & 0xffu);
+	for (unsigned w = 0; w < 3u; ++w) {
+		const unsigned base = w * 4u;
+		out_regs[1u + w] =
+			(static_cast<uint32_t>(bytes[base + 0u]) << 24) |
+			(static_cast<uint32_t>(bytes[base + 1u]) << 16) |
+			(static_cast<uint32_t>(bytes[base + 2u]) << 8) |
+			static_cast<uint32_t>(bytes[base + 3u]);
+	}
+}
+
+void ns_guest_settings_read_timezone(uint32_t out_regs[4]) {
+	if (!out_regs)
+		return;
+	int32_t gmt_offset = 0;
+	int is_dst = 0;
+	int valid = 0;
+	char tz_name[NS_GS_TZNAME_MAX_LEN + 1];
+	read_live_or_override_timezone(&gmt_offset, &is_dst, tz_name, &valid);
+	ns_guest_settings_encode_timezone(gmt_offset, is_dst, tz_name, valid, out_regs);
+}
+
+void ns_guest_settings_read_tzname_chunk(unsigned chunk_index, uint32_t out_regs[4]) {
+	if (!out_regs)
+		return;
+	int32_t gmt_offset = 0;
+	int is_dst = 0;
+	int valid = 0;
+	char tz_name[NS_GS_TZNAME_MAX_LEN + 1];
+	read_live_or_override_timezone(&gmt_offset, &is_dst, tz_name, &valid);
+	ns_guest_settings_encode_tzname_chunk(tz_name, chunk_index, out_regs);
+}
+
+void ns_guest_settings_set_tz_override_for_test(int enabled,
+                                                int32_t gmt_offset_sec,
+                                                int is_dst,
+                                                const char *tz_name,
+                                                int valid) {
+	std::lock_guard<std::mutex> lock(s_tz_test_mutex);
+	s_tz_test_override.enabled = (enabled != 0);
+	s_tz_test_override.gmt_offset_sec = gmt_offset_sec;
+	s_tz_test_override.is_dst = is_dst ? 1 : 0;
+	s_tz_test_override.valid = valid ? 1 : 0;
+	if (tz_name) {
+		strncpy(s_tz_test_override.tz_name, tz_name, sizeof(s_tz_test_override.tz_name) - 1);
+		s_tz_test_override.tz_name[sizeof(s_tz_test_override.tz_name) - 1] = '\0';
+	} else {
+		s_tz_test_override.tz_name[0] = '\0';
+	}
 }
 
 void ns_guest_settings_read_status(int subscriber_connected,
@@ -656,6 +877,18 @@ int ns_guest_settings_dispatch(const char *str,
 
 	case NS_GS_REQ_READ_NAME:
 		ns_guest_settings_read_name_chunk(static_cast<unsigned>(req.value), regs);
+		break;
+
+	case NS_GS_REQ_CAPABILITY:
+		ns_guest_settings_read_capability(regs);
+		break;
+
+	case NS_GS_REQ_TIMEZONE:
+		ns_guest_settings_read_timezone(regs);
+		break;
+
+	case NS_GS_REQ_TZNAME:
+		ns_guest_settings_read_tzname_chunk(static_cast<unsigned>(req.value), regs);
 		break;
 
 	case NS_GS_REQ_OPEN_SECTION:

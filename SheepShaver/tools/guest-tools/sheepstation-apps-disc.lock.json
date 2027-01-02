@@ -1,0 +1,27 @@
+{
+  "schema": "sheepstation-guest-apps-lock/1",
+  "version": 3,
+  "content_sha256": "388a22d6e826a5b170f80f1bed1bcc0a5a985297ecbfe598c3985b65cec4cd71",
+  "shared_headers": {
+    "version": 4,
+    "files": {
+      "gt_host_guard.h": "09b93e6a4014a6d7458c019f084fd7839cefaaa5c945bc8d9ecd447c1426e427",
+      "guest_tools_common.h": "7bda5f3c0477057252c7e67a9cdec0bca9b1c78a21a1815e0cb2763564516b06",
+      "restart_request.h": "25ed19b8abf21a937ec064dd5b034abe63fae326704f6f74035338daa5ea96a4"
+    }
+  },
+  "repository": "https://github.com/khawkins98/SheepStation-Apps",
+  "commit": "890865c068614566183e502f2ec6883129e9e31a",
+  "disc_apps": {
+    "sheepbatchimage": {
+      "package_id": "org.sheepstation.sheepbatchimage",
+      "name": "SheepBatchImage",
+      "install_path": "/Applications (Mac OS 9)/SheepBatchImage",
+      "source_commit": "74e1d2086edd34e6e11198faa9aed351c8725c3d",
+      "file_type": "APPL",
+      "creator": "SbI1",
+      "pef_sha256": "6d62fd93f1874f48a6202788b304273960203fe52c7b7ff9f6e7df54151da2f9",
+      "resource_sha256": "fb42566898c00f61d6d623558935bf839076e7307f051251a755852298e3e955"
+    }
+  }
+}

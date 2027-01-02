@@ -104,6 +104,14 @@ static int run_extension(void)
 
     gt_init_toolbox();
 
+    if (!gt_boot_volume_is_writable()) {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pCannot install \"SheepStation Pointer\" while started from a locked disc. "
+                 "Start up from your Mac OS 9.2.2 hard disk first.");
+        return 1;
+    }
+
     if (!emulator_supports_pointer()) {
         gt_alert(kAlertStopAlert,
                  "\pPointer extension is not supported here.",

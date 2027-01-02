@@ -523,6 +523,7 @@ fn cmd_prepare_upgrade_disc(
         other => return Err(format!("unsupported target_os {other:?}")),
     };
 
+    let lock = sheeppkg_v2::sheepstation_apps_disc_lock().unwrap();
     let catalog = UpgradeDiscCatalog {
         schema: UPGRADE_DISC_SCHEMA.into(),
         disc_id: "org.sheepstation.upgrade-disc".into(),
@@ -534,12 +535,12 @@ fn cmd_prepare_upgrade_disc(
         media: PackageMediaDescriptor {
             image_sha256: img_sha.clone(),
             image_size_bytes: img_bytes.len() as u64,
-            volume_name: "SheepStation Upgrade Disc".into(),
+            volume_name: "SheepStation".into(),
         },
         guest_tools: Some(UpgradeDiscGuestToolsHook {
-            disc_version: 14,
+            disc_version: 21,
             disc_path: None,
-            guest_apps_lock_commit: GUEST_TOOLS_V14_LOCK_COMMIT.into(),
+            guest_apps_lock_commit: lock.commit,
             optional: true,
         }),
         packages: vec![

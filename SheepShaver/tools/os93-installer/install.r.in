@@ -11,23 +11,24 @@ resource 'SIZE' (-1) {
 
 @artwork@
 
-/* The #424 installer had the same Finder identity and payload version.
- * Declare the completion record protocol separately so a stale application
- * is rejected before setup. Keep this in step with marker_text in install.c. */
-data 'SS93' (128) { "SS93-v1" };
+/* Completion record protocol v2: matches marker_text() and upgrade_disc.rs
+ * GUEST_OS_RECEIPT_PATH ("SHEEPSTATION-OS-RECEIPT/1"). */
+data 'SS93' (128) { "SHEEPSTATION-OS-RECEIPT/1" };
 
 resource 'DLOG' (128, purgeable) {
-    {0, 0, 290, 444}, movableDBoxProc, visible, noGoAway, 0, 128,
+    {0, 0, 338, 464}, movableDBoxProc, visible, noGoAway, 0, 128,
     "Install SheepStation OS 9.3", centerMainScreen
 };
 resource 'DITL' (128, purgeable) {
     {
-        {250, 332, 272, 422}, Button { enabled, "Install" },
-        {250, 228, 272, 312}, Button { enabled, "Cancel" },
-        {107, 24, 129, 416}, CheckBox { enabled, "Also install SheepBatchImage" },
-        {20, 24, 42, 421}, StaticText { disabled, "Install SheepStation OS 9.3 Beta 1 on ^0" },
-        {53, 24, 96, 421}, StaticText { disabled, "Adds a startup screen, two desktop pictures, an Apple menu item and a Read Me to Mac OS 9.2.2." },
-        {137, 24, 159, 424}, CheckBox { enabled, "Use the SheepStation desktop picture" },
-        {170, 24, 238, 421}, StaticText { disabled, "One-way upgrade: no uninstall. To return to 9.2.2, restore your own backup. Cancel now to back up this disk first." }
+        {298, 352, 320, 442}, Button { enabled, "Install" },
+        {298, 248, 320, 332}, Button { enabled, "Cancel" },
+        {104, 24, 126, 440}, CheckBox { enabled, "Also install SheepBatchImage" },
+        {20, 24, 42, 440}, StaticText { disabled, "Install SheepStation OS 9.3 on ^0" },
+        {50, 24, 93, 440}, StaticText { disabled, "Adds a startup screen, two desktop pictures, an Apple menu item and a Read Me to Mac OS 9.2.2." },
+        {132, 24, 154, 440}, CheckBox { enabled, "Use the SheepStation desktop picture" },
+        {240, 24, 286, 440}, StaticText { disabled, "One-way upgrade: no uninstall. To return to 9.2.2, restore your own backup. Cancel now to back up this disk first." },
+        {160, 24, 182, 440}, CheckBox { enabled, "Pre-install Guest Tools (Pointer, Hibernate, Webcam, Settings, Dock)" },
+        {186, 44, 226, 440}, StaticText { disabled, "Interactive tools (Install Certificate, Set Time Zone, Setup Printer) run after restarting from the hard disk." }
     }
 };

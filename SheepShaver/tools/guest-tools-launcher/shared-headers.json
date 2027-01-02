@@ -1,9 +1,9 @@
 {
   "schema": "sheepstation-guest-shared-headers/1",
-  "version": 3,
+  "version": 4,
   "files": {
     "gt_host_guard.h": "09b93e6a4014a6d7458c019f084fd7839cefaaa5c945bc8d9ecd447c1426e427",
-    "guest_tools_common.h": "27f07209d05ee72df7a7e820be5b10949b31a55b15e1f777e87175a142dfafa9",
+    "guest_tools_common.h": "7bda5f3c0477057252c7e67a9cdec0bca9b1c78a21a1815e0cb2763564516b06",
     "restart_request.h": "25ed19b8abf21a937ec064dd5b034abe63fae326704f6f74035338daa5ea96a4"
   }
 }

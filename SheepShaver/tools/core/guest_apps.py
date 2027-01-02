@@ -5,9 +5,10 @@
   guest_apps.py stage DIR     copy the verified programs and bundle into a launcher directory
   guest_apps.py install DIR   verify a freshly built bundle and cache it
 
-guest-tools/guest-apps.lock.json pins one bundle by content_sha256. NS_GUEST_APPS_BUNDLE names a
-bundle directory; otherwise the cache under ~/Library/Caches/SheepStation/guest-apps is used.
-Nothing is downloaded, and a wrong bundle is an error rather than a reason to look elsewhere.
+guest-tools/sheepstation-apps-disc.lock.json pins one bundle by content_sha256 plus pinned disc
+apps such as SheepBatchImage. NS_GUEST_APPS_BUNDLE names a bundle directory; otherwise the cache
+under ~/Library/Caches/SheepStation/guest-apps is used. Nothing is downloaded, and a wrong bundle
+is an error rather than a reason to look elsewhere.
 
 The programs share one type and creator, so only hashes tell them apart. forks.json remains the
 second check, reviewed here and independent of what the bundle says about itself.
@@ -26,7 +27,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
 TOOLS = SCRIPT.parents[1]
-LOCK = TOOLS / "guest-tools" / "guest-apps.lock.json"
+LOCK = TOOLS / "guest-tools" / "sheepstation-apps-disc.lock.json"
 SHARED_HEADERS = TOOLS / "guest-tools-launcher" / "shared-headers.json"
 CACHE = Path.home() / "Library" / "Caches" / "SheepStation" / "guest-apps"
 BUNDLE_ENV = "NS_GUEST_APPS_BUNDLE"
@@ -84,19 +85,53 @@ def read_json(raw, label):
     return value
 
 
+DISC_APP_KEYS = {
+    "package_id",
+    "name",
+    "install_path",
+    "source_commit",
+    "file_type",
+    "creator",
+    "pef_sha256",
+    "resource_sha256",
+}
+
+
 def read_lock():
     lock = read_json(LOCK.read_bytes(), LOCK.name)
-    require(set(lock) == {"schema", "version", "content_sha256", "shared_headers", "repository",
-                          "commit"}
+    base_keys = {"schema", "version", "content_sha256", "shared_headers", "repository", "commit"}
+    require(set(lock) in (base_keys, base_keys | {"disc_apps"})
             and isinstance(lock["shared_headers"], dict)
             and set(lock["shared_headers"]) == {"version", "files"}
             and lock["schema"] == LOCK_SCHEMA and type(lock["version"]) is int
             and re.fullmatch(r"[0-9a-f]{64}", str(lock["content_sha256"]))
             and re.fullmatch(REPOSITORY, str(lock["repository"]))
             and re.fullmatch(COMMIT, str(lock["commit"])), f"{LOCK.name} is malformed")
+    if "disc_apps" in lock:
+        disc_apps = lock["disc_apps"]
+        require(isinstance(disc_apps, dict), f"{LOCK.name} is malformed")
+        for entry in disc_apps.values():
+            require(
+                isinstance(entry, dict)
+                and set(entry) == DISC_APP_KEYS
+                and all(isinstance(v, str) and v for v in entry.values())
+                and re.fullmatch(COMMIT, entry["source_commit"])
+                and len(entry["file_type"]) == 4
+                and len(entry["creator"]) == 4
+                and re.fullmatch(r"[0-9a-f]{64}", entry["pef_sha256"])
+                and re.fullmatch(r"[0-9a-f]{64}", entry["resource_sha256"]),
+                f"{LOCK.name} is malformed",
+            )
     require(lock["content_sha256"] != UNPINNED,
             f"{LOCK.name} is a placeholder: no SheepStation-Apps bundle is pinned yet")
     return lock
+
+
+def disc_app_pin(key, lock=None):
+    data = read_lock() if lock is None else lock
+    disc_apps = data.get("disc_apps") or {}
+    require(key in disc_apps, f"{LOCK.name} does not declare disc_apps[{key!r}]")
+    return disc_apps[key]
 
 
 def local_headers():

@@ -476,4 +476,28 @@ static inline Boolean gt_emit_guest_tools_installed(unsigned long disc_version,
     return out_regs[0] == 1u;
 }
 
+/*
+ * Return true iff the current boot volume (the one holding the active System
+ * Folder) is mounted read-write (neither hardware-locked bit 7 nor
+ * software-locked bit 15). Uses ioVolIndex = 0 and ioNamePtr = NULL so
+ * PBHGetVInfoSync queries boot_vref directly instead of iterating by index.
+ */
+static inline Boolean gt_boot_volume_is_writable(void)
+{
+    short boot_vref = 0;
+    long sys_dir = 0;
+    HParamBlockRec pb;
+    if (FindFolder(-32768 /* kOnSystemDisk */, kSystemFolderType, false, &boot_vref, &sys_dir) != noErr) {
+        return false;
+    }
+    memset(&pb, 0, sizeof pb);
+    pb.volumeParam.ioVolIndex = 0;
+    pb.volumeParam.ioNamePtr = NULL;
+    pb.volumeParam.ioVRefNum = boot_vref;
+    if (PBHGetVInfoSync(&pb) != noErr) {
+        return false;
+    }
+    return (pb.volumeParam.ioVAtrb & 0x8080) == 0;
+}
+
 #endif /* GUEST_TOOLS_COMMON_H */
