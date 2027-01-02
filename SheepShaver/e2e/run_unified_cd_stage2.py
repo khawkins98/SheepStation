@@ -822,8 +822,15 @@ def run_scenario2(args: argparse.Namespace) -> dict[str, Any]:
         require(first_insert.get("route") == "atapi", f"expected atapi route, got {first_insert}")
 
         _wait_unified_cd_auto_open(ctx.guard, ctx.ui_dir, ctx.console, ctx.proc)
+        time.sleep(1.0)
+        _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
         _open_finder_sequence(
-            ctx.guard, ctx.console, ctx.ui_dir, ctx.proc, ("SheepStation Setup",), last_is_app=True
+            ctx.guard,
+            ctx.console,
+            ctx.ui_dir,
+            ctx.proc,
+            (UNIFIED_VOLUME_NAME, "SheepStation Setup"),
+            last_is_app=True,
         )
         _wait_app_window(
             ctx.guard,
