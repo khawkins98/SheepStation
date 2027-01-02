@@ -538,3 +538,53 @@ def test_wait_runtime_optical_media_polls_until_committed(monkeypatch, virtual_t
     prof = stage2._wait_runtime_optical_media(FakeAdapter(), "vm-1", timeout=5.0)
     assert calls["n"] == 3
     assert prof["runtime_optical_media"] == "/tmp/vm/snapshot-optical/abc.img"
+
+
+def test_verify_no_os93_writes_closes_real_hfs_reader(tmp_path, monkeypatch):
+    disk = tmp_path / "target.dsk"
+    disk.write_bytes(b"\x00" * 512)
+    opened_readers = []
+
+    real_reader_cls = stage2.hfs.Reader
+
+    def track_reader(path):
+        r = real_reader_cls(path)
+        opened_readers.append(r)
+        return r
+
+    class FakeVolume:
+        def __init__(self, paths):
+            self._paths = paths
+
+        def catalog_inventory(self):
+            return [
+                {"parentCNID": 2, "name": Path(p).name, "path": p}
+                for p in self._paths
+            ]
+
+    monkeypatch.setattr(stage2.hfs, "Reader", track_reader)
+    monkeypatch.setattr(stage2.hfs, "parse_apm", lambda reader: [{"type": "Apple_HFS"}])
+
+    monkeypatch.setattr(
+        stage2.hfs,
+        "select_volume",
+        lambda reader, parts: (parts[0], FakeVolume(["/System Folder/Finder"]), []),
+    )
+    stage2._verify_no_os93_writes(disk)
+    assert len(opened_readers) == 1
+    assert not hasattr(opened_readers[0], "__exit__")
+    assert opened_readers[0].fp.closed
+
+    monkeypatch.setattr(
+        stage2.hfs,
+        "select_volume",
+        lambda reader, parts: (
+            parts[0],
+            FakeVolume(["/System Folder/Preferences/SheepStation OS Receipt"]),
+            [],
+        ),
+    )
+    with pytest.raises(stage2.Stage2ContractError, match="Faithful Mac must not contain OS 9.3 artifact"):
+        stage2._verify_no_os93_writes(disk)
+    assert len(opened_readers) == 2
+    assert opened_readers[1].fp.closed

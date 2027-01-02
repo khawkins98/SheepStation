@@ -8,7 +8,7 @@ contracts only; live Mac OS 9.2.2 acceptance runs require a built unified
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import json
 import os
@@ -762,7 +762,7 @@ def _wait_app_window(
 
 
 def _verify_no_os93_writes(disk_path: Path) -> None:
-    with hfs.Reader(disk_path) as reader:
+    with closing(hfs.Reader(disk_path)) as reader:
         _part, volume, rejected = hfs.select_volume(reader, hfs.parse_apm(reader))
         require(not rejected, "expected single Apple_HFS partition on target")
         entries = {(i["parentCNID"], i["name"]): i for i in volume.catalog_inventory()}
